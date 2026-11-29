@@ -1131,14 +1131,14 @@ describe("multi-user management routes", () => {
     const created = await api(app, bobCookie, "POST", personal, { localPart: "Project-1" });
     expect(created.statusCode).toBe(201);
     const custom = created.json().address;
-    expect(custom.address).toBe("inbox-project-1@mail.example.com");
+    expect(custom.address).toBe("project-1@mail.example.com");
     const secondary = await api(app, bobCookie, "POST", personal, {
       localPart: "Project-1",
       domain: "inbox.example.net",
     });
     expect(secondary.statusCode).toBe(201);
     const secondaryAddress = secondary.json().address;
-    expect(secondaryAddress.address).toBe("inbox-project-1@inbox.example.net");
+    expect(secondaryAddress.address).toBe("project-1@inbox.example.net");
     expect(
       (await api(app, bobCookie, "POST", personal, { domain: "other.example.com" })).statusCode,
     ).toBe(400);

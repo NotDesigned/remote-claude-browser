@@ -342,9 +342,9 @@ export async function createMailboxService(options: {
       requireRoom(userId);
       if (localPart !== undefined) {
         const part = typeof localPart === "string" ? localPart.trim().toLowerCase() : "";
-        if (!/^[a-z0-9](?:[a-z0-9-]{0,56}[a-z0-9])?$/.test(part))
-          throw new MailboxError(400, "地址名称须为 1–58 个英文字母、数字或中间的连字符");
-        return assignAvailable(userId, `inbox-${part}@${domain}`, name);
+        if (!/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(part))
+          throw new MailboxError(400, "地址名称须为 1–64 个英文字母、数字或中间的连字符");
+        return assignAvailable(userId, `${part}@${domain}`, name);
       }
       for (let attempt = 0; attempt < 32; attempt++) {
         const words = Array.from({ length: 2 }, () => addressWords[randomInt(addressWords.length)]);

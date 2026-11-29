@@ -166,4 +166,64 @@ describe("native mask", () => {
     expect(shape(replacedToString, child.toString)).toEqual(shape(childToString, child.toString));
     expect(child.toString(child.run("own"))).toBe("function own() { [native code] }");
   });
+
+  it("bridges child realms reached via iframe contentWindow and contentDocument, including reloads", () => {
+    const top = realm();
+    const blankChild = realm();
+    const srcdocChild = realm();
+    let currentChild = blankChild;
+    const validFrames = new WeakSet<object>();
+    const iframeProto = top.run("Object.create(Object.prototype)") as Record<string, unknown>;
+    const nativeContentWindow = function getContentWindow(this: object) {
+      if (!validFrames.has(this)) throw new top.win.TypeError("Illegal invocation");
+      return currentChild.win;
+    };
+    const nativeContentDocument = function getContentDocument(this: object) {
+      if (!validFrames.has(this)) throw new top.win.TypeError("Illegal invocation");
+      return { defaultView: currentChild.win };
+    };
+    Object.defineProperty(iframeProto, "contentWindow", {
+      get: nativeContentWindow,
+      enumerable: true,
+      configurable: true,
+    });
+    Object.defineProperty(iframeProto, "contentDocument", {
+      get: nativeContentDocument,
+      enumerable: true,
+      configurable: true,
+    });
+    (top.win as unknown as Record<string, unknown>).HTMLIFrameElement = {
+      prototype: iframeProto,
+    };
+
+    const mask = installNativeMask(top.win);
+    const parentQuery = mask.method("query", () => Promise.resolve(null), 1);
+
+    const frame = Object.create(iframeProto) as {
+      contentWindow: Window & typeof globalThis;
+      contentDocument: { defaultView: Window & typeof globalThis };
+    };
+    validFrames.add(frame);
+
+    // Accessing contentWindow bridges the synchronous blank realm before returning it.
+    const blankWin = frame.contentWindow;
+    expect(blankWin.Function.prototype.toString.call(parentQuery)).toBe(
+      "function query() { [native code] }",
+    );
+    expect(blankWin.Function.prototype.toString.call(top.win.Function.prototype.toString)).toBe(
+      "function toString() { [native code] }",
+    );
+
+    // Invalid receiver still throws the realm's TypeError("Illegal invocation").
+    const cwGet = Object.getOwnPropertyDescriptor(iframeProto, "contentWindow")!.get!;
+    expect(() => cwGet.call(Object.create(iframeProto))).toThrow(top.win.TypeError);
+
+    // Navigating the same iframe (e.g. srcdoc) replaces its inner realm; reading contentDocument
+    // bridges the new inner realm as well.
+    currentChild = srcdocChild;
+    const doc = frame.contentDocument;
+    expect(doc.defaultView.Function.prototype.toString.call(parentQuery)).toBe(
+      "function query() { [native code] }",
+    );
+  });
 });

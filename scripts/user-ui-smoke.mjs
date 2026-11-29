@@ -117,7 +117,7 @@ const server = createServer(async (request, response) => {
         id: `address-${addresses.length}`,
         address: userId
           ? body.address
-          : `${body.localPart ? `inbox-${body.localPart.toLowerCase()}` : "amber-dawn"}@${domain}`,
+          : `${body.localPart ? body.localPart.toLowerCase() : "amber-dawn"}@${domain}`,
         label: body.label ?? "",
         createdAt: 1,
       };
@@ -489,7 +489,7 @@ try {
   assert.equal(await domain.inputValue(), mailDomain);
   await domain.selectOption(secondMailDomain);
   await inbox.getByLabel("地址名称（选填）", { exact: true }).fill("Mixed-Case");
-  const customAddress = `inbox-mixed-case@${secondMailDomain}`;
+  const customAddress = `mixed-case@${secondMailDomain}`;
   await mailboxAddress.filter({ hasText: customAddress }).waitFor();
   await inbox.getByRole("button", { name: "创建地址", exact: true }).click();
   await inbox.getByRole("button", { name: "新建地址", exact: true }).waitFor();

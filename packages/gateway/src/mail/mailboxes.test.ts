@@ -85,6 +85,15 @@ it("routes verified delivery to matching addresses and serves message bodies onl
     expect(response.statusCode).toBe(201);
     const { address: first } = response.json();
     const second = store.createAddress("owner", undefined, undefined, secondDomain);
+    const custom = store.createAddress("owner", "自建", "Alice-64", secondDomain);
+    expect(custom.address).toBe(`alice-64@${secondDomain}`);
+    expect(store.createAddress("owner", "", "a".repeat(64)).address).toBe(
+      `${"a".repeat(64)}@${provider.domain}`,
+    );
+    expect(() => store.createAddress("owner", "", "a".repeat(65))).toThrow("1–64");
+    store.deleteAddress("owner", custom.id);
+    const allOwner = store.listAddresses("owner");
+    store.deleteAddress("owner", allOwner.find((a) => a.address.startsWith("aaaa"))!.id);
     const third = store.createAddress("other");
     expect(first.label).toBe("我的账号");
     expect(first.address).toMatch(/^[a-z]+-[a-z]+@mail\.example\.com$/);

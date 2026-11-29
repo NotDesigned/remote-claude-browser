@@ -63,7 +63,9 @@ export function createPhoneTargetPreparer(deps: PhoneIdentityDeps) {
       commands.push(
         deps.send(target.sessionId, "Emulation.setTouchEmulationEnabled", {
           enabled: true,
-          maxTouchPoints: 5,
+          // Keep maxTouchPoints at 1 (not > 1): Chromium with a macOS UA and maxTouchPoints > 1
+          // matches the desktop-mode iPadOS signature and causes OS/engine mismatch detections.
+          maxTouchPoints: 1,
         }),
       );
     if (commands.length > 0)

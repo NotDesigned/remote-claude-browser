@@ -12,7 +12,7 @@
 
 ### 变更
 
-- 页面模式下往输入框粘贴很多行（例如 claude.ai 的输入框，超过一定高度后在框内滚动）后，输入框不再一直跳回开头：以前粘贴后每打一个字，采集脚本都把整段文字重新写入页面的输入框，输入框的滚动框被清空的一瞬间回到顶部，网页又不会自己滚回光标处，工作台跟着显示开头；工作台回放里为显示光标而产生的滚动还被当成用户滚动发给页面，和页面来回拉扯。现在只写入变化的那段文字，写入后像打字一样把滚动框滚到光标处；回放因打字或粘贴自己产生的滚动不再发给页面，用户手动滚动输入框仍然生效。手机键盘剪贴板一次插入多行文字、以及单写者输入（`MIRROR_PROXY_INPUT=on`）下的粘贴，光标也不再停在末尾之前几行，之后打的字接在粘贴内容末尾。
+无
 
 ### 移除
 
@@ -21,6 +21,28 @@
 ### 升级步骤
 
 无
+
+## [0.5.3] - 2026-11-29
+
+### 新增
+
+无
+
+### 变更
+
+- 「收件箱」新建地址填写名称时不再添加 `inbox-` 前缀，直接创建 `名称@收件域名`（长度上限同步放宽至 64 个字符）。
+- 跨帧函数掩码与手机触控一致性加固：
+  - 录制代理的原生函数掩码表改为跨同源子帧共享，并在读取同源 `iframe` / `frame` / `object` 的 `contentWindow` 与 `contentDocument` 时同步桥接子帧的 `Function.prototype.toString`，消除新建空白子帧或 `srcdoc` 子帧对主页面包装函数的跨 realm 探测，同时移除了隐身验收基线中的全部 `xrealm.tostring` 遗留项。
+  - 手机端会话启用触控模拟时将 `maxTouchPoints` 设为 `1`，避免 `macOS` 浏览器配置因 `Macintosh` + 多点触控被识别为 iPadOS 而触发系统/引擎不一致警告。
+- 页面模式下往输入框粘贴很多行（例如 claude.ai 的输入框，超过一定高度后在框内滚动）后，输入框不再一直跳回开头：以前粘贴后每打一个字，采集脚本都把整段文字重新写入页面的输入框，输入框的滚动框被清空的一瞬间回到顶部，网页又不会自己滚回光标处，工作台跟着显示开头；工作台回放里为显示光标而产生的滚动还被当成用户滚动发给页面，和页面来回拉扯。现在只写入变化的那段文字，写入后像打字一样把滚动框滚到光标处；回放因打字或粘贴自己产生的滚动不再发给页面，用户手动滚动输入框仍然生效。手机键盘剪贴板一次插入多行文字、以及单写者输入（`MIRROR_PROXY_INPUT=on`）下的粘贴，光标也不再停在末尾之前几行，之后打的字接在粘贴内容末尾。
+
+### 移除
+
+无
+
+### 升级步骤
+
+- 正常升级：`docker compose up -d --build`（使用预构建镜像的，把 `.env` 里的 `SERVER_IMAGE`、`CPA_BROKER_IMAGE`、`CPA_BROKER_ENGINE_IMAGE` 一并更新到 `v0.5.3` 后执行 `docker compose up -d`）。
 
 ## [0.5.2] - 2026-11-28
 
@@ -359,7 +381,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.5.2...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.5.3...HEAD
+[0.5.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.4.0...v0.5.0

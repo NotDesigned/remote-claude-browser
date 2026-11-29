@@ -7,8 +7,8 @@
  * realm: `Function.prototype.toString` is replaced once, by a function that is itself masked, and
  * reads the text from a WeakMap holding what the browser printed for the original.
  *
- * What it cannot hide is tracked in the stealth baseline (packages/gateway/src/browser): another
- * realm's toString, stack frames, and the wrapper's realm.
+ * What it cannot hide is tracked in the stealth baseline (packages/gateway/src/browser): stack
+ * frames and the wrapper's realm.
  */
 
 type AnyFunction = (...args: never[]) => unknown;
@@ -46,25 +46,44 @@ export interface NativeMask {
 }
 
 const masks = new WeakMap<object, NativeMask>();
+const texts = new WeakMap<object, string>();
+const apply = Reflect.apply;
+const defineProperty = Object.defineProperty;
+const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+const weakGet = WeakMap.prototype.get;
+const weakSet = WeakMap.prototype.set;
+const textOf = (value: object): string | undefined => apply(weakGet, texts, [value]);
+const remember = (value: object, text: string): void => {
+  apply(weakSet, texts, [value, text]);
+};
 
-/** Idempotent per realm. Must run before any page script. */
+const CHILD_FRAME_ACCESSORS = [
+  ["HTMLIFrameElement", "contentWindow"],
+  ["HTMLIFrameElement", "contentDocument"],
+  ["HTMLFrameElement", "contentWindow"],
+  ["HTMLFrameElement", "contentDocument"],
+  ["HTMLObjectElement", "contentWindow"],
+  ["HTMLObjectElement", "contentDocument"],
+] as const;
+
+function bridgeChildWindow(child: unknown): void {
+  if (child === null || child === undefined) return;
+  try {
+    const target = child as Window & typeof globalThis;
+    // Accessing .Function on a cross-origin WindowProxy throws SecurityError.
+    if (target.Function?.prototype !== undefined) installNativeMask(target);
+  } catch {
+    // Cross-origin or detached child frame: leave untouched.
+  }
+}
+
+/** Idempotent per inner realm. Must run before any page script. */
 export function installNativeMask(win: Window): NativeMask {
-  const existing = masks.get(win);
-  if (existing !== undefined) return existing;
   const realm = win as Window & typeof globalThis;
   const FunctionPrototype = realm.Function.prototype;
+  const existing = apply(weakGet, masks, [FunctionPrototype]) as NativeMask | undefined;
+  if (existing !== undefined) return existing;
   const nativeToString = FunctionPrototype.toString;
-  // Captured now: a page may replace any of these later, and would see every call through them.
-  const apply = Reflect.apply;
-  const defineProperty = Object.defineProperty;
-  const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
-  const weakGet = WeakMap.prototype.get;
-  const weakSet = WeakMap.prototype.set;
-  const texts = new WeakMap<object, string>();
-  const textOf = (value: object): string | undefined => apply(weakGet, texts, [value]);
-  const remember = (value: object, text: string): void => {
-    apply(weakSet, texts, [value, text]);
-  };
   /** What the browser prints for `original`, or what was registered for it. */
   const printed = (original: object): string =>
     textOf(original) ?? (apply(nativeToString, original, []) as string);
@@ -175,6 +194,47 @@ export function installNativeMask(win: Window): NativeMask {
     enumerable: descriptor?.enumerable ?? false,
     configurable: descriptor?.configurable ?? true,
   });
-  masks.set(win, mask);
+  apply(weakSet, masks, [FunctionPrototype, mask]);
+
+  // Synchronous same-origin child realms (fresh about:blank iframes, srcdoc frames) are reached via
+  // contentWindow / contentDocument before any new-document script can run in them. Wrap those
+  // getters in a Proxy of the native getter so their prototype, brand checks, and realm stay native
+  // while ensuring the child realm's Function.prototype.toString shares our masked function table.
+  const globals = realm as unknown as Record<string, { prototype?: object } | undefined>;
+  for (const [ctorName, prop] of CHILD_FRAME_ACCESSORS) {
+    const proto = globals[ctorName]?.prototype;
+    if (!proto) continue;
+    const propDesc = getOwnPropertyDescriptor(proto, prop);
+    const nativeGet = propDesc?.get;
+    if (typeof nativeGet !== "function") continue;
+    const isDocument = prop === "contentDocument";
+    const wrappedGet = new Proxy(nativeGet, {
+      apply(target, thisArg: unknown, args: unknown[]): unknown {
+        const value = apply(target, thisArg, args);
+        if (isDocument) {
+          if (value !== null && value !== undefined) {
+            try {
+              bridgeChildWindow((value as Document).defaultView);
+            } catch {
+              // Ignore detached or cross-origin documents.
+            }
+          }
+        } else {
+          bridgeChildWindow(value);
+        }
+        return value;
+      },
+    });
+    remember(wrappedGet, printed(nativeGet));
+    try {
+      defineProperty(proto, prop, {
+        ...propDesc,
+        get: wrappedGet,
+      });
+    } catch {
+      // Ignore non-configurable frame accessors in synthetic test realms.
+    }
+  }
+
   return mask;
 }

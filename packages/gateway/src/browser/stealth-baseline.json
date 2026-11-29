@@ -3,8 +3,5 @@
   "shadow.composed": "P3: the closed-root shim really opens closed roots",
   "stack.shape": "P3: wrappers add stack frames",
   "trust.editable": "P1: contenteditable text sync still uses execCommand",
-  "trust.value": "P1: value controls are still set from inside the page",
-  "xrealm.tostring:hidden": "P3: another realm's toString sees the wrappers",
-  "xrealm.tostring:srcdoc": "P3: another realm's toString sees the wrappers",
-  "xrealm.tostring:visible": "P3: another realm's toString sees the wrappers"
+  "trust.value": "P1: value controls are still set from inside the page"
 }

@@ -45,6 +45,10 @@ describe("createPhoneTargetPreparer", () => {
       "Emulation.setDeviceMetricsOverride",
       "Emulation.setTouchEmulationEnabled",
     ]);
+    expect(send).toHaveBeenCalledWith("s", "Emulation.setTouchEmulationEnabled", {
+      enabled: true,
+      maxTouchPoints: 1,
+    });
   });
 
   it("leaves child frame identity untouched", async () => {

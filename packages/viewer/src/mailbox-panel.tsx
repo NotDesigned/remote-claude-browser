@@ -308,8 +308,8 @@ export function MailboxPanel({
                       name="localPart"
                       placeholder="留空生成双词地址"
                       title="使用英文字母、数字和中间的连字符"
-                      pattern="[A-Za-z0-9](?:[A-Za-z0-9\-]{0,56}[A-Za-z0-9])?"
-                      maxLength={58}
+                      pattern="[A-Za-z0-9](?:[A-Za-z0-9\-]{0,62}[A-Za-z0-9])?"
+                      maxLength={64}
                       value={localPart}
                       disabled={saving}
                       autoCapitalize="none"
@@ -319,7 +319,7 @@ export function MailboxPanel({
                   </label>
                   {localPart && (
                     <p class="mailbox-address user-panel-muted">
-                      inbox-{localPart.toLowerCase()}@{domain}
+                      {localPart.toLowerCase()}@{domain}
                     </p>
                   )}
                   <label>
