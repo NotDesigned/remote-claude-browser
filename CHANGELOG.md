@@ -22,6 +22,24 @@
 
 无
 
+## [0.5.4] - 2026-11-29
+
+### 新增
+
+- 新增 [AGENTS.md](AGENTS.md)，记录对手模型、防护边界、指纹与反检测验证站点基线及提交纪律。
+
+### 变更
+
+- 录制代理主 realm 的同源子帧访问器（`HTMLIFrameElement` / `HTMLFrameElement` / `HTMLObjectElement` 的 `contentWindow` 与 `contentDocument`）改用原生掩码访问器替代 `Proxy`，并在跨 realm `Proxy` 上补齐循环 `__proto__` 校验，消除 `Object.setPrototypeOf(fn, fn)` 类的 `Proxy` 探测（`bot-detector.rebrowser.net` 的 `nativeTampering` 检测转为全绿）。
+
+### 移除
+
+无
+
+### 升级步骤
+
+- 正常升级：`docker compose up -d --build`（使用预构建镜像的，把 `.env` 里的 `SERVER_IMAGE`、`CPA_BROKER_IMAGE`、`CPA_BROKER_ENGINE_IMAGE` 一并更新到 `v0.5.4` 后执行 `docker compose up -d`）。
+
 ## [0.5.3] - 2026-11-29
 
 ### 新增
@@ -381,7 +399,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.5.3...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.5.4...HEAD
+[0.5.4]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.5.0...v0.5.1

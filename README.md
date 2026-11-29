@@ -83,6 +83,7 @@ echo 'COMPOSE_FILE=compose.yml:compose.runtime.yml' >> .env
 | 安全审查     | [docs/security.md](docs/security.md)                                                               | 威胁模型和信任边界；漏洞报告见 [SECURITY.md](SECURITY.md) |
 | 开发者       | [docs/architecture.md](docs/architecture.md)                                                       | 组件、数据流、不变量、决策                                |
 | 开发者       | [CONTRIBUTING.md](CONTRIBUTING.md)                                                                 | 开发、测试、发布                                          |
+| 编程助手     | [AGENTS.md](AGENTS.md)                                                                             | 对手模型、指纹与反检测验证要求、提交纪律                  |
 | 写文档的人   | [docs/documentation.md](docs/documentation.md)                                                     | 文档规则、归属表、术语                                    |
 | 维护者       | [docs/records/2026-11-03-resource-plane.md](docs/records/2026-11-03-resource-plane.md)             | 资源平面事故复盘                                          |
 | 维护者       | [docs/records/2026-11-06-systemd-operations.md](docs/records/2026-11-06-systemd-operations.md)     | 双机 systemd 部署运维记录                                 |

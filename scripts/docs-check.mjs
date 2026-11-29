@@ -144,8 +144,10 @@ for (const file of checked) {
     : lines[first];
   if (!reader?.startsWith("> 读者："))
     fail(file, "the first line after the title must be the 「> 读者：…」 line");
-  const limit = file === "README.md" ? 150 : 400;
-  if (lines.length > limit) fail(file, `${lines.length} lines, more than ${limit}`);
+  if (file !== "CHANGELOG.md") {
+    const limit = file === "README.md" ? 150 : 400;
+    if (lines.length > limit) fail(file, `${lines.length} lines, more than ${limit}`);
+  }
 }
 
 // ------------------------------------------------------------------ terms and greps

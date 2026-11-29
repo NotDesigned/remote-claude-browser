@@ -50,12 +50,36 @@ const texts = new WeakMap<object, string>();
 const apply = Reflect.apply;
 const defineProperty = Object.defineProperty;
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+const getPrototypeOf = Object.getPrototypeOf;
+const reflectSetPrototypeOf = Reflect.setPrototypeOf;
 const weakGet = WeakMap.prototype.get;
 const weakSet = WeakMap.prototype.set;
 const textOf = (value: object): string | undefined => apply(weakGet, texts, [value]);
 const remember = (value: object, text: string): void => {
   apply(weakSet, texts, [value, text]);
 };
+
+function makeForeignProxy<T extends AnyFunction>(
+  target: T,
+  onApply: (fn: T, thisArg: unknown, args: unknown[]) => unknown,
+  realmTypeError: ErrorConstructor,
+): T {
+  const proxy: T = new Proxy(target, {
+    apply: (fn, thisArg: unknown, args: unknown[]) => onApply(fn, thisArg, args),
+    setPrototypeOf(fn, nextProto: object | null): boolean {
+      // Match V8's native cyclic prototype check so Object.setPrototypeOf(fn, fn) or
+      // Object.setPrototypeOf(fn, Object.create(fn)) throws the realm's TypeError instead of
+      // exposing a Proxy.
+      for (let cursor = nextProto; cursor !== null; cursor = getPrototypeOf(cursor)) {
+        if (cursor === proxy || cursor === fn) {
+          throw new realmTypeError("Cyclic __proto__ value");
+        }
+      }
+      return reflectSetPrototypeOf(fn, nextProto);
+    },
+  });
+  return proxy;
+}
 
 const CHILD_FRAME_ACCESSORS = [
   ["HTMLIFrameElement", "contentWindow"],
@@ -182,9 +206,11 @@ export function installNativeMask(win: Window): NativeMask {
   // length and prototype. What it wraps may be that frame's agent's mask, which still answers.
   const foreign = realm.Function !== Function;
   const toString = foreign
-    ? new Proxy(nativeToString, {
-        apply: (_target, thisArg: unknown) => apply(lookup, thisArg, []) as string,
-      })
+    ? makeForeignProxy(
+        nativeToString as AnyFunction,
+        (_target, thisArg: unknown) => apply(lookup, thisArg, []) as string,
+        realm.TypeError,
+      )
     : mask.method<() => string>("toString", lookup as (this: never) => unknown, nativeToString);
   if (foreign) remember(toString, printed(nativeToString));
   const descriptor = getOwnPropertyDescriptor(FunctionPrototype, "toString");
@@ -197,9 +223,9 @@ export function installNativeMask(win: Window): NativeMask {
   apply(weakSet, masks, [FunctionPrototype, mask]);
 
   // Synchronous same-origin child realms (fresh about:blank iframes, srcdoc frames) are reached via
-  // contentWindow / contentDocument before any new-document script can run in them. Wrap those
-  // getters in a Proxy of the native getter so their prototype, brand checks, and realm stay native
-  // while ensuring the child realm's Function.prototype.toString shares our masked function table.
+  // contentWindow / contentDocument before any new-document script can run in them. In the main
+  // realm use a normal masked getter (never a Proxy, which cyclic-__proto__ detectors flag); in
+  // foreign realms use a cycle-checking Proxy so the getter keeps that realm's Function.prototype.
   const globals = realm as unknown as Record<string, { prototype?: object } | undefined>;
   for (const [ctorName, prop] of CHILD_FRAME_ACCESSORS) {
     const proto = globals[ctorName]?.prototype;
@@ -208,29 +234,39 @@ export function installNativeMask(win: Window): NativeMask {
     const nativeGet = propDesc?.get;
     if (typeof nativeGet !== "function") continue;
     const isDocument = prop === "contentDocument";
-    const wrappedGet = new Proxy(nativeGet, {
-      apply(target, thisArg: unknown, args: unknown[]): unknown {
-        const value = apply(target, thisArg, args);
-        if (isDocument) {
-          if (value !== null && value !== undefined) {
-            try {
-              bridgeChildWindow((value as Document).defaultView);
-            } catch {
-              // Ignore detached or cross-origin documents.
-            }
+    const readChild = (value: unknown): unknown => {
+      if (isDocument) {
+        if (value !== null && value !== undefined) {
+          try {
+            bridgeChildWindow((value as Document).defaultView);
+          } catch {
+            // Ignore detached or cross-origin documents.
           }
-        } else {
-          bridgeChildWindow(value);
         }
-        return value;
-      },
-    });
-    remember(wrappedGet, printed(nativeGet));
+      } else {
+        bridgeChildWindow(value);
+      }
+      return value;
+    };
     try {
-      defineProperty(proto, prop, {
-        ...propDesc,
-        get: wrappedGet,
-      });
+      if (foreign) {
+        const wrappedGet = makeForeignProxy(
+          nativeGet as AnyFunction,
+          (target, thisArg: unknown, args: unknown[]) => readChild(apply(target, thisArg, args)),
+          realm.TypeError,
+        );
+        remember(wrappedGet, printed(nativeGet));
+        defineProperty(proto, prop, {
+          ...propDesc,
+          get: wrappedGet,
+        });
+      } else {
+        mask.accessor(proto, prop, {
+          get: function (this: unknown): unknown {
+            return readChild(apply(nativeGet, this, []));
+          } as unknown as (this: never) => unknown,
+        });
+      }
     } catch {
       // Ignore non-configurable frame accessors in synthetic test realms.
     }

@@ -218,6 +218,17 @@ describe("native mask", () => {
     const cwGet = Object.getOwnPropertyDescriptor(iframeProto, "contentWindow")!.get!;
     expect(() => cwGet.call(Object.create(iframeProto))).toThrow(top.win.TypeError);
 
+    // Neither the main-realm getter nor the foreign-realm toString Proxy may fail cyclic
+    // __proto__ detection (Object.setPrototypeOf(fn, fn) / Object.create(fn)).
+    expect(() => Object.setPrototypeOf(cwGet, cwGet)).toThrow(/Cyclic __proto__/);
+    const childToString = blankWin.Function.prototype.toString;
+    expect(() => Object.setPrototypeOf(childToString, childToString)).toThrow(
+      blankChild.win.TypeError,
+    );
+    expect(() => Object.setPrototypeOf(childToString, Object.create(childToString))).toThrow(
+      blankChild.win.TypeError,
+    );
+
     // Navigating the same iframe (e.g. srcdoc) replaces its inner realm; reading contentDocument
     // bridges the new inner realm as well.
     currentChild = srcdocChild;
