@@ -237,10 +237,12 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       targetWidth <= screenLimit.width &&
       targetHeight <= screenLimit.height
     ) {
+      // Clear any active Emulation override BEFORE resizing the native window so Blink updates its
+      // layout viewport to the new window contents size rather than snapping back to stale metrics.
+      await sendBounded(state, "Emulation.clearDeviceMetricsOverride").catch(() => undefined);
       await opts
         .resizeWindow(state.target.targetId, targetWidth, targetHeight)
         .catch(() => undefined);
-      await sendBounded(state, "Emulation.clearDeviceMetricsOverride").catch(() => undefined);
       return;
     }
     await sendBounded(state, "Emulation.setDeviceMetricsOverride", {

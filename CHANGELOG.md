@@ -22,6 +22,24 @@
 
 无
 
+## [0.5.5] - 2026-11-29
+
+### 新增
+
+无
+
+### 变更
+
+- 修复桌面原生视口模式（`nativeScreen`）在进出画面模式、缩放回退或同窗多标签切换后页面模式所有按钮无法点击的问题：调整 `viewport.ts` 与 `px.ts` 的调用顺序，先执行 `Emulation.clearDeviceMetricsOverride` 再调用 `Browser.setContentsSize`，避免 Blink 视口回弹到旧尺寸导致每 5.5 秒重试且输入门锁死；若原生窗口缩放二次校验仍未生效，自动按标签回退至保留原生屏幕指标的 `Emulation.setDeviceMetricsOverride` 以解锁输入。
+
+### 移除
+
+无
+
+### 升级步骤
+
+与 `0.5.4` 相同，按[部署文档 · 升级](docs/deployment.md#升级)更新镜像并执行 `docker compose up -d`（源码部署执行 `docker compose up -d --build`）。
+
 ## [0.5.4] - 2026-11-29
 
 ### 新增

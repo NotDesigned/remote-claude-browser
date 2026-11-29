@@ -148,6 +148,8 @@ interface TabNegotiation {
   applying: boolean;
   inFlight: boolean;
   geometryRetryUsed: boolean;
+  usedNativeDesktop: boolean;
+  nativeFallbackUsed: boolean;
   debounceTimer?: ReturnType<typeof setTimeout>;
   snapshotRetryTimer?: ReturnType<typeof setTimeout>;
 }
@@ -196,6 +198,8 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
         applying: false,
         inFlight: false,
         geometryRetryUsed: false,
+        usedNativeDesktop: false,
+        nativeFallbackUsed: false,
       };
       state.desired = desired;
       state.lastViewAt = now();
@@ -234,10 +238,20 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
             meta.data.width === state.desired.w &&
             meta.data.height === state.desired.h;
       if (matchesGeometry === false) {
-        // The recorder can lag Chromium's override: retry once quickly, then at the usual interval.
-        if (viewportSnapshot && state.inFlight && !state.geometryRetryUsed) {
-          state.geometryRetryUsed = true;
-          scheduleSnapshotRetry(snapshot.tab, state, Math.min(debounceMs, snapshotRetryMs));
+        if (viewportSnapshot && state.inFlight) {
+          if (!state.geometryRetryUsed) {
+            // The recorder can lag Chromium's override: retry once quickly, then at the usual interval.
+            state.geometryRetryUsed = true;
+            scheduleSnapshotRetry(snapshot.tab, state, Math.min(debounceMs, snapshotRetryMs));
+          } else if (state.usedNativeDesktop && !state.nativeFallbackUsed) {
+            // Native Browser.setContentsSize did not reach this tab's Blink viewport (for example,
+            // a background tab in a shared Chrome window or a window whose X11 bounds already match
+            // while Blink retains stale pre-emulation dimensions). Fall back to per-tab
+            // Emulation.setDeviceMetricsOverride (keeping native screen.* metrics) so input unlocks.
+            state.inFlight = false;
+            clearSnapshotRetry(state);
+            void apply(snapshot.tab, state, true);
+          }
         }
         return;
       }
@@ -317,7 +331,11 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
     state.debounceTimer.unref?.();
   }
 
-  async function apply(tabId: TabId, state: TabNegotiation): Promise<void> {
+  async function apply(
+    tabId: TabId,
+    state: TabNegotiation,
+    forceDeviceMetrics = false,
+  ): Promise<void> {
     if (!current(tabId, state) || state.inFlight || state.applying) return;
     const desired = state.desired;
     const sessionId = deps.sessionFor(tabId);
@@ -332,6 +350,7 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
       const targetHeight = Math.round(desired.h * zoom);
       const screenLimit = deps.screen ?? { width: 1920, height: 1080 };
       const useNativeDesktop =
+        !forceDeviceMetrics &&
         deps.nativeScreen === true &&
         deps.resizeWindow !== undefined &&
         deps.mobile !== true &&
@@ -341,12 +360,16 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
         targetHeight >= 240 &&
         targetWidth <= screenLimit.width &&
         targetHeight <= screenLimit.height;
-      if (deps.resizeWindow !== undefined && deps.mobile !== true && !hub.pixelGrabbing) {
-        await deps.resizeWindow(tabId, targetWidth, targetHeight).catch(() => undefined);
-      }
       if (useNativeDesktop) {
+        // Clear any active Emulation override BEFORE resizing the native window: while an override
+        // is active, Chromium resizes the X11 window without updating Blink's saved non-emulated
+        // size, so clearing afterwards snaps innerWidth/innerHeight back to the stale dimensions.
         await deps.send(sessionId, "Emulation.clearDeviceMetricsOverride").catch(() => undefined);
+        await deps.resizeWindow!(tabId, targetWidth, targetHeight).catch(() => undefined);
       } else {
+        if (deps.resizeWindow !== undefined && deps.mobile !== true && !hub.pixelGrabbing) {
+          await deps.resizeWindow(tabId, targetWidth, targetHeight).catch(() => undefined);
+        }
         await deps.send(sessionId, "Emulation.setDeviceMetricsOverride", {
           width: targetWidth,
           height: targetHeight,
@@ -361,6 +384,8 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
       hub.viewport = { w: desired.w, h: desired.h, dpr: desired.dpr };
       state.appliedRevision = desired.revision;
       state.inFlight = true;
+      state.usedNativeDesktop = useNativeDesktop;
+      state.nativeFallbackUsed = forceDeviceMetrics;
       state.geometryRetryUsed = false;
       scheduleSnapshotRetry(tabId, state);
       hub.requestSnapshot("viewport");

@@ -420,4 +420,108 @@ describe("ViewportAgreement", () => {
       agreement.dispose();
     });
   });
+
+  describe("native desktop viewport", () => {
+    it("clears device metrics override before resizing the native window", async () => {
+      vi.useFakeTimers();
+      try {
+        const order: string[] = [];
+        const hub: ViewportHub = { viewport: null, requestSnapshot: vi.fn() };
+        const agreement = createViewportAgreement({
+          send: async (_sessionId, method) => {
+            order.push(method);
+            return {};
+          },
+          resizeWindow: async (_tabId, width, height) => {
+            order.push(`resizeWindow:${width}x${height}`);
+          },
+          sessionFor: () => "session-1",
+          hubFor: () => hub,
+          isDriver: () => true,
+          nativeScreen: true,
+          screen: { width: 2560, height: 1440 },
+          debounceMs: 5,
+          snapshotRetryMs: 50,
+        });
+
+        agreement.handle("driver", { t: "view", tab: "t1", w: 1200, h: 800, dpr: 2 });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(order).toEqual(["Emulation.clearDeviceMetricsOverride", "resizeWindow:1200x800"]);
+        agreement.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("falls back to per-tab Emulation metrics when native window resize cannot update Blink", async () => {
+      vi.useFakeTimers();
+      try {
+        const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+        const requestSnapshot = vi.fn();
+        const hub: ViewportHub = { viewport: null, requestSnapshot };
+        const recordedSnapshot = (epoch: number, width: number, height: number) => ({
+          ...snapshot(epoch, "viewport"),
+          data: [
+            {
+              type: EventType.Meta as const,
+              timestamp: epoch,
+              data: { href: "https://platform.claude.com/", width, height },
+            },
+          ],
+        });
+        const agreement = createViewportAgreement({
+          send: async (_sessionId, method, params) => {
+            calls.push({ method, params });
+            return {};
+          },
+          resizeWindow: async () => undefined,
+          sessionFor: () => "session-1",
+          hubFor: () => hub,
+          isDriver: () => true,
+          nativeScreen: true,
+          screen: { width: 2560, height: 1440 },
+          debounceMs: 5,
+          snapshotRetryMs: 50,
+        });
+
+        agreement.handle("driver", { t: "view", tab: "t1", w: 1200, h: 800, dpr: 2 });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(calls).toEqual([
+          { method: "Emulation.clearDeviceMetricsOverride", params: undefined },
+        ]);
+        expect(requestSnapshot).toHaveBeenCalledTimes(1);
+
+        // First snapshot still has stale pre-emulation dimensions -> fast retry.
+        agreement.noteSnapshot(recordedSnapshot(1, 2560, 1353));
+        expect(agreement.gate.allowsInput("driver", "t1")).toBe(false);
+        await vi.advanceTimersByTimeAsync(5);
+        expect(requestSnapshot).toHaveBeenCalledTimes(2);
+
+        // Second snapshot is still stuck -> fall back to per-tab Emulation override (keeping native screen.*).
+        agreement.noteSnapshot(recordedSnapshot(2, 2560, 1353));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(calls).toEqual([
+          { method: "Emulation.clearDeviceMetricsOverride", params: undefined },
+          {
+            method: "Emulation.setDeviceMetricsOverride",
+            params: {
+              width: 1200,
+              height: 800,
+              deviceScaleFactor: 2,
+              mobile: false,
+            },
+          },
+        ]);
+        expect(requestSnapshot).toHaveBeenCalledTimes(3);
+
+        // Fallback snapshot matches -> input unlocks cleanly.
+        expect(agreement.noteSnapshot(recordedSnapshot(3, 1200, 800))).toBe("viewport");
+        expect(agreement.handle("driver", { t: "view-ack", tab: "t1", epoch: 3 })).toBe(true);
+        expect(agreement.gate.allowsInput("driver", "t1")).toBe(true);
+        agreement.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
 });
