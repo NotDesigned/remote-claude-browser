@@ -9,6 +9,7 @@ import {
   attachKeyCapture,
   deepActiveElement,
   isEchoField,
+  isTextEditable,
   quietKeyboardCorrections,
   type EditableFocus,
 } from "./keys";
@@ -97,7 +98,15 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
     focusMirror: () => replayFrame.focus?.({ preventScroll: true }),
     proxyMode: () => options.proxy?.active() === true,
   });
-  const stopFollowing = onRemoteFocus(options.replayer, (focus) => {
+  const stopFollowing = onRemoteFocus(options.replayer, (reported) => {
+    // The page counts a date, time or number input as a text field; here it is a control whose
+    // own picker or spinner edits it (isTextEditable), never the proxy or a hidden keyboard.
+    let focus = reported;
+    if (focus.editable) {
+      const node = options.replayer.getMirror().getNode(focus.id) as Element | null;
+      if (node?.nodeType === 1 && node.tagName.toLowerCase() === "input" && !isTextEditable(node))
+        focus = { ...focus, editable: false };
+    }
     if (options.proxy?.active() === true) options.proxy.input.remoteFocus(focus);
     follower.remoteFocus(focus);
   });

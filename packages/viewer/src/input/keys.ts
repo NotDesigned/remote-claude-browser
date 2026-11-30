@@ -614,17 +614,28 @@ export function collectSubtreeNodeIds(
   return ids;
 }
 
+/**
+ * Inputs that are not text fields here: buttons and boxes, and the ones a browser edits with its
+ * own picker or spinner (a date, a time, a number, a colour, a slider). Their value goes to the
+ * page whole, as a select's does (change.ts), never through single-writer input's proxy.
+ */
 const NON_TEXT_INPUT_TYPES = new Set([
   "button",
   "checkbox",
   "color",
+  "date",
+  "datetime-local",
   "file",
   "hidden",
   "image",
+  "month",
+  "number",
   "radio",
   "range",
   "reset",
   "submit",
+  "time",
+  "week",
 ]);
 
 /**

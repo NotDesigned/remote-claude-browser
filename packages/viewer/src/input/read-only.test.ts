@@ -145,4 +145,22 @@ describe("read-only replay fields", () => {
     expect(textFieldOf(button as never)).toBe(null);
     expect(textFieldOf(null)).toBe(null);
   });
+
+  it("leaves inputs a browser edits with its own picker or spinner to the replay", () => {
+    const input = (type: string) => {
+      const element = {
+        nodeType: 1,
+        tagName: "INPUT",
+        type,
+        disabled: false,
+        readOnly: false,
+        closest: () => element,
+      };
+      return element;
+    };
+    for (const type of ["date", "time", "datetime-local", "month", "week", "number", "color"])
+      expect(textFieldOf(input(type) as never), type).toBe(null);
+    for (const type of ["text", "search", "email", "url", "tel", "password"])
+      expect(textFieldOf(input(type) as never), type).not.toBe(null);
+  });
 });
