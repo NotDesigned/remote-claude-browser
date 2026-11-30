@@ -34,7 +34,6 @@
 import {
   MAX_ACK_FAILED,
   UNKNOWN_FENCE_ERROR,
-  editHash,
   expectHead,
   expectTail,
   isAckedInput,

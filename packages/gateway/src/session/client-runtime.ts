@@ -202,6 +202,8 @@ export async function createClientRuntime(
       return (await pixelWindow?.pointer({ ...message, vx: x * zoom, vy: y * zoom })) ?? false;
     },
     viewportFor: (tab) => viewport.viewportFor(tab),
+    // An AliasMode persona's platform is what the page sees; a native account runs on Linux.
+    remotePlatform: () => (account.identity.fingerprint?.platform === "macos" ? "mac" : "other"),
   });
   if (ackConfig.acks !== "off")
     acks = createAckScheduler({

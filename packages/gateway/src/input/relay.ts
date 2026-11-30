@@ -78,6 +78,11 @@ export interface InputRelayDeps {
   onReset?(tabId: string): void;
   /** The tab is gone (forgetTab), after onReset. */
   onForget?(tabId: string): void;
+  /**
+   * The platform the page believes it runs on (the account's persona): "mac" binds editing
+   * shortcuts to Meta, anything else to Ctrl. Select all is sent with the page's own modifier.
+   */
+  remotePlatform?(tabId: string): "mac" | "other";
 }
 
 export type InputMsg = Extract<
@@ -151,17 +156,18 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
   >();
   const generations = new Map<string, number>();
   const rectFallbacks = new Map<string, number>();
-  /** Tab -> why its last field sync failed. */
-  const failedValues = new Map<string, string>();
-  const valueStatus = (tab: string, failed: boolean, reason?: string) => {
+  /** Tab -> why its last field sync failed, and the field it was for. */
+  const failedValues = new Map<string, { reason: string; node: number }>();
+  const valueStatus = (tab: string, failed: boolean, reason?: string, node = -1) => {
     if (!failed) {
       if (!failedValues.delete(tab)) return;
       deps.onValueStatus?.(tab, false);
       return;
     }
     const why = reason ?? "远端页面未接受这次输入";
-    if (failedValues.get(tab) === why) return;
-    failedValues.set(tab, why);
+    const previous = failedValues.get(tab);
+    failedValues.set(tab, { reason: why, node });
+    if (previous?.reason === why) return;
     deps.onValueStatus?.(tab, true, why);
   };
   const rectCache = new Map<string, { at: number; value: ResolvedRect }>();
@@ -304,7 +310,12 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     ]).size;
   relay.rectFallbacksFor = (tabId) => rectFallbacks.get(tabId) ?? 0;
   relay.valueStatusMessages = () =>
-    [...failedValues].map(([tab, reason]) => ({ t: "input-status", tab, failed: true, reason }));
+    [...failedValues].map(([tab, { reason }]) => ({
+      t: "input-status",
+      tab,
+      failed: true,
+      reason,
+    }));
   return relay;
 
   /** The page's caret around a multi-line insert (`caret-tail`); a failure only leaves it be. */
@@ -320,6 +331,13 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     }
   }
 
+  function enterBlocked(msg: Extract<InputMsg, { t: "key" }>): boolean {
+    const failed = failedValues.get(msg.tab);
+    if (failed === undefined) return false;
+    const node = (msg.expect as { node?: unknown } | undefined)?.node;
+    return typeof node !== "number" || failed.node < 0 || node === failed.node;
+  }
+
   async function dispatch(viewerId: string, msg: InputMsg, generation: number): Promise<boolean> {
     const valid = () =>
       (generations.get(msg.tab) ?? 0) === generation &&
@@ -330,7 +348,10 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     // submit that stale text, so it stays blocked until a field sync succeeds. Clicks are let
     // through: a click cannot send the field's text, and blocking it left no way to click back
     // into the field (or anywhere else) to recover, so the person was stuck until a reload.
-    if (failedValues.has(msg.tab) && msg.t === "key" && msg.key === "Enter") return false;
+    // Only the field that failed is stale: an Enter that says which field it submits (`expect`,
+    // single-writer input sends its text as keys, never as a value) goes when that is another one,
+    // such as a text field after a select or checkbox the page refused.
+    if (msg.t === "key" && msg.key === "Enter" && enterBlocked(msg)) return false;
 
     const sessionId = deps.sessionFor(msg.tab);
     if (sessionId === undefined) return false;
@@ -391,6 +412,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
             msg.tab,
             !response.ok,
             response.ok ? undefined : valueFailureReason(response.err),
+            msg.nodeId,
           );
           return response.ok;
         }
@@ -427,7 +449,8 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       }
     } catch (error) {
       reportFailure(`${msg.t} was dropped`, error);
-      if (msg.t === "value" && valid()) valueStatus(msg.tab, true, valueFailureReason(error));
+      if (msg.t === "value" && valid())
+        valueStatus(msg.tab, true, valueFailureReason(error), msg.nodeId);
       // Navigation/detach can invalidate a session between authorization and dispatch. Input is
       // ephemeral; dropping that event is safer than turning a transient race into a WS failure.
       return false;
@@ -703,11 +726,19 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       ((msg.mods & Mod.Shift) !== 0 && msg.key === "Insert")
     )
       return;
-    const description = describeKey(msg.code, msg.key, msg.mods);
+    // Select all goes with the page's own modifier (a Windows viewer's Ctrl+A on a Mac persona
+    // moves to the line's start there; a Mac viewer's Cmd+A on Linux does nothing), and as the
+    // editing command itself: Chromium's own key bindings follow the real OS, not the persona.
+    const selectAll = isSelectAll(msg);
+    const mods = selectAll
+      ? (msg.mods & ~(Mod.Ctrl | Mod.Meta)) |
+        (deps.remotePlatform?.(msg.tab) === "mac" ? Mod.Meta : Mod.Ctrl)
+      : msg.mods;
+    const description = describeKey(msg.code, msg.key, mods);
     if (msg.kind === "up") {
       await deps.send(sessionId, "Input.dispatchKeyEvent", {
         type: "keyUp",
-        modifiers: msg.mods,
+        modifiers: mods,
         key: description.key,
         code: description.code,
         windowsVirtualKeyCode: description.keyCode,
@@ -723,7 +754,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     const text = typed ?? description.text;
     await deps.send(sessionId, "Input.dispatchKeyEvent", {
       type: text ? "keyDown" : "rawKeyDown",
-      modifiers: msg.mods,
+      modifiers: mods,
       key: typed ?? description.key,
       code: description.code,
       text,
@@ -731,6 +762,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       windowsVirtualKeyCode: description.keyCode,
       location: description.location,
       isKeypad: description.location === 3,
+      ...(selectAll ? { commands: ["selectAll"] } : {}),
     });
   }
 }
@@ -881,6 +913,15 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, what = "re
 export function appendedText(base: string, value: string): string | null {
   if (value.length <= base.length || !value.startsWith(base)) return null;
   return value.slice(base.length);
+}
+
+/** Ctrl+A or Cmd+A alone (no Alt or Shift): select all, whichever the viewer's platform. */
+export function isSelectAll(msg: Extract<InputMsg, { t: "key" }>): boolean {
+  return (
+    (msg.mods & (Mod.Ctrl | Mod.Meta)) !== 0 &&
+    (msg.mods & (Mod.Alt | Mod.Shift)) === 0 &&
+    (msg.code === "KeyA" || (msg.code === "" && msg.key.toLowerCase() === "a"))
+  );
 }
 
 /** A key message's own typed text, when it is one a key could type. */

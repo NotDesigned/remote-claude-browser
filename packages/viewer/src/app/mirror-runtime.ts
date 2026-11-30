@@ -10,6 +10,7 @@ import type {
   InputAckMsg,
   ResumeCursor,
   TabId,
+  Up,
 } from "@mirror/protocol";
 import {
   CAP_LIVE_TREE,
@@ -526,7 +527,9 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         tab,
         proxy: { active: proxyActive, input: proxyInput },
         send: (message) => {
-          if (presentation.canInput(tab, "dom")) socket?.send(message);
+          if (!presentation.canInput(tab, "dom")) return;
+          if (message.t === "value") lastValues.set(message.tab, message);
+          socket?.send(message);
         },
         onEditableFocus: echo.setFocused,
         onEditableInput: echo.input,
@@ -576,12 +579,17 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     },
     onPaint: () => paintedFrames++,
   });
+  /** The last whole value sent per tab, for 「重新同步」 in single-writer input. */
+  const lastValues = new Map<TabId, Extract<Up, { t: "value" }>>();
   const inputResync = createInputResync({
     valueFor: (tab) => {
       const replayer = mirror.getReplayer();
       const root = replayer?.iframe.contentDocument;
       if (!replayer || !root || mirror.getActiveTab() !== tab) return null;
-      return focusedValueMessage(root, tab, (node) => replayer.getMirror().getId(node));
+      const focused = focusedValueMessage(root, tab, (node) => replayer.getMirror().getId(node));
+      // Single-writer input sends text as keys: what can fail is a control's whole value (a
+      // select, a checkbox, a date), sent again as it was.
+      return focused ?? (proxyActive() ? (lastValues.get(tab) ?? null) : null);
     },
     send: (message) => {
       if (presentation.canInput(message.tab, "dom")) socket?.send(message);

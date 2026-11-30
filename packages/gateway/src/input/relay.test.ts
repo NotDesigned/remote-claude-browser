@@ -34,6 +34,7 @@ function harness(
     wheelpoint?: (command: Extract<AgentCmdInput, { cmd: "wheelpoint" }>) => Promise<CmdRes>;
     caretTail?: () => Promise<CmdRes>;
     cdpError?: (method: string) => Error | undefined;
+    remotePlatform?: () => "mac" | "other";
     hooks?: Pick<
       Parameters<typeof createInputRelay>[0],
       "onDispatched" | "beforeDispatch" | "onReset"
@@ -90,6 +91,7 @@ function harness(
     viewportFor: () => ({ w: 640, h: 480 }),
     rectTimeoutMs: options.rectTimeoutMs ?? 10,
     nativePointer: options.nativePointer,
+    ...(options.remotePlatform ? { remotePlatform: options.remotePlatform } : {}),
     ...options.hooks,
   });
   return { relay, cdp, commands, notes, rectCalls: () => rectCalls };
@@ -306,6 +308,73 @@ describe("InputRelay", () => {
     expect(await h.relay("driver", value)).toBe(true);
     expect(await h.relay("driver", enter)).toBe(true);
     expect(h.cdp[0]?.params).toMatchObject({ key: "Enter" });
+  });
+  it("lets an Enter for another field through after a control's failed value", async () => {
+    const h = harness({ value: async () => ({ reqId: 1, ok: false }) });
+    // A select the page refused (single-writer input sends only controls as values).
+    const select: InputMsg = { t: "value", tab: "tab-1", nodeId: 7, value: "b", commit: true };
+    const enter = (node: number): InputMsg => ({
+      t: "key",
+      tab: "tab-1",
+      kind: "down",
+      key: "Enter",
+      code: "Enter",
+      mods: 0,
+      expect: { node, len: 5, hash: "00000000", head: "00000000" },
+    });
+    expect(await h.relay("driver", select)).toBe(false);
+    // The composer (node 42) was typed into with keys: its Enter is not stale.
+    expect(await h.relay("driver", enter(42))).toBe(true);
+    expect(h.cdp[0]?.params).toMatchObject({ key: "Enter" });
+    h.cdp.length = 0;
+    // The failed field itself, or an Enter that does not say, stays blocked.
+    expect(await h.relay("driver", enter(7))).toBe(false);
+    const { expect: _expect, ...bare } = enter(42) as Extract<InputMsg, { t: "key" }>;
+    expect(await h.relay("driver", bare)).toBe(false);
+    expect(h.cdp).toEqual([]);
+  });
+  it("selects all with the page's own modifier, as the editing command too", async () => {
+    for (const [platform, mods, sent] of [
+      ["mac", 2, 4],
+      ["mac", 4, 4],
+      ["other", 4, 2],
+      ["other", 2, 2],
+    ] as const) {
+      const h = harness({ remotePlatform: () => platform });
+      const key = (kind: "down" | "up"): InputMsg => ({
+        t: "key",
+        tab: "tab-1",
+        kind,
+        key: "a",
+        code: "KeyA",
+        mods,
+      });
+      expect(await h.relay("driver", key("down"))).toBe(true);
+      expect(await h.relay("driver", key("up"))).toBe(true);
+      expect(h.cdp.map(({ params }) => params)).toEqual([
+        expect.objectContaining({
+          type: "rawKeyDown",
+          key: "a",
+          modifiers: sent,
+          commands: ["selectAll"],
+        }),
+        expect.objectContaining({ type: "keyUp", key: "a", modifiers: sent }),
+      ]);
+      expect(h.cdp[1]?.params).not.toHaveProperty("commands");
+    }
+    // Shift or Alt with it is something else: sent as it came.
+    const h = harness({ remotePlatform: () => "mac" });
+    const shifted: InputMsg = {
+      t: "key",
+      tab: "tab-1",
+      kind: "down",
+      key: "A",
+      code: "KeyA",
+      mods: 2 | 8,
+    };
+    expect(await h.relay("driver", shifted)).toBe(true);
+    expect(h.cdp[0]?.params).toMatchObject({ modifiers: 10 });
+    expect(h.cdp[0]?.params).not.toHaveProperty("commands");
   });
   it("tells a newly connected viewer which tabs failed, and why, until a sync succeeds", async () => {
     let answer: CmdRes = { reqId: 1, ok: false, err: "editable text does not match" };
