@@ -25,6 +25,8 @@ export type PlanOp =
   | { t: "char"; text: string }
   /** Any other text (an IME's commit, a soft keyboard's word, a paste): Input.insertText. */
   | { t: "insert"; text: string }
+  /** Ctrl/Cmd+A: the whole field selected (the gateway sends the page's own shortcut). */
+  | { t: "selectAll" }
   /**
    * Where a caret key, a press or a drag puts the selection, as this viewer predicts it (offsets
    * into the text it applies to): drawn until the page's acknowledgement says where it is. Never
@@ -145,6 +147,23 @@ function finish(
   return presses > MAX_PLAN_PRESSES ? "fallback" : ops;
 }
 
+/**
+ * An edit too far from the caret to tell with presses, of a field whose whole text the proxy
+ * holds: select all of it and type the new text over it (trusted, as a person would), then the
+ * arrows back to the caret. Null when the caret would take too many of those as well.
+ */
+export function planReplaceAll(next: ProxyState): PlanOp[] | null {
+  const ops: PlanOp[] = [{ t: "selectAll" }];
+  ops.push(
+    next.value === "" ? { t: "press", key: "Backspace" } : { t: "insert", text: next.value },
+  );
+  const caret = Math.max(0, Math.min(next.selEnd, next.value.length));
+  const back = graphemeCount(next.value.slice(caret));
+  if (back > MAX_PLAN_PRESSES) return null;
+  for (let index = 0; index < back; index++) ops.push({ t: "press", key: "ArrowLeft" });
+  return ops;
+}
+
 function textOp(text: string, lastKey: string | undefined): PlanOp {
   return lastKey !== undefined && text === lastKey && graphemeCount(text) === 1
     ? { t: "char", text }
@@ -165,6 +184,11 @@ export function applyOps(
     if (op.t === "select") {
       anchor = Math.max(0, Math.min(op.anchor, text.length));
       caret = Math.max(0, Math.min(op.head, text.length));
+      continue;
+    }
+    if (op.t === "selectAll") {
+      anchor = 0;
+      caret = text.length;
       continue;
     }
     if (anchor !== caret) {

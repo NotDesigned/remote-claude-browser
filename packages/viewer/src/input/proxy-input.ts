@@ -16,7 +16,7 @@
  * restarts a phone keyboard.
  */
 import type { RemoteFocus, TabId, Up } from "@mirror/protocol";
-import { editHash } from "@mirror/protocol";
+import { editHash, Mod } from "@mirror/protocol";
 import { createCompositionGuard } from "./composition-guard";
 import { eventMods, isPasteShortcut } from "./encode";
 import type { HiddenKeyboard } from "./focus-follow";
@@ -28,6 +28,7 @@ import {
   MAX_PLAN_PRESSES,
   opText,
   planEdit,
+  planReplaceAll,
   type PlanOp,
   type ProxyState,
 } from "./proxy-plan";
@@ -308,6 +309,10 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
         send(keyMessage("up", op.key, op.key, 0));
       } else if (op.t === "select") {
         continue;
+      } else if (op.t === "selectAll") {
+        send(keyMessage("down", "a", "KeyA", Mod.Ctrl));
+        effect();
+        send(keyMessage("up", "a", "KeyA", Mod.Ctrl));
       } else if (op.t === "char" && keyEvent !== null) {
         const mods = eventMods(keyEvent);
         send(keyMessage("down", keyEvent.key, keyEvent.code, mods, op.text));
@@ -462,7 +467,13 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
     const next = current();
     const keyEvent = lastKey;
     lastKey = null;
-    const ops = planEdit(model, next, keyEvent?.key);
+    let ops = planEdit(model, next, keyEvent?.key);
+    if (ops === "fallback" && !password && model.start === 0) {
+      // A big edit (an autocorrect or a replacement of many words) of a field the proxy holds
+      // whole: the whole field is selected and typed again.
+      const whole = overlay.predicted();
+      if (whole !== null && whole.text === model.value) ops = planReplaceAll(next) ?? "fallback";
+    }
     if (ops === "fallback") {
       if (options.lab) options.lab.planFallback += 1;
       overlay.undelivered(next.value.slice(Math.min(model.selStart, next.selStart)), false);
@@ -707,6 +718,20 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
       followProxySelection();
     }, 0);
   };
+  /** Selects all of the page's field (Ctrl+A, made the page's own by the gateway), predicted. */
+  const selectAll = (id: TabId) => {
+    const before = options.lastStamped(id);
+    options.send(keyMessage("down", "a", "KeyA", Mod.Ctrl));
+    const iseq = options.lastStamped(id);
+    options.send(keyMessage("up", "a", "KeyA", Mod.Ctrl));
+    const state = overlay.predicted();
+    if (iseq > before && state !== null)
+      predictSelection({ anchor: 0, head: state.text.length }, state.text, iseq);
+    else {
+      model = { ...model, selStart: 0, selEnd: model.value.length };
+      caretUnknown = true;
+    }
+  };
   const followProxySelection = () => {
     if (disposed || password || !hasFocus() || guard.composing) return;
     if (element.value !== model.value) return;
@@ -715,6 +740,12 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
     const id = tab();
     if (id === null) return;
     const value = model.value;
+    if (value !== "" && state.selStart === 0 && state.selEnd === value.length) {
+      // All the proxy holds: the keyboard's Select All (its window is all it can reach). The page
+      // selects all of its field, as Ctrl/Cmd+A does (the gateway sends the page's own shortcut).
+      selectAll(id);
+      return;
+    }
     const backward = element.selectionDirection === "backward";
     const anchor = backward ? state.selEnd : state.selStart;
     const head = backward ? state.selStart : state.selEnd;

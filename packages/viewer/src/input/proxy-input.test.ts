@@ -351,6 +351,55 @@ describe("proxy input", () => {
     expect(sent).toEqual([{ t: "text", tab: "t", insert: "lost!" }]);
   });
 
+  it("sends an edit too big for presses as select all and the new text, when it holds it all", () => {
+    const { field, sent, overlay, lab, replayText, settle } = setup();
+    const before = "the quick brown fox jumps over the lazy dog and runs far away";
+    typeInto(field(), before);
+    replayText.value = before;
+    settle(before);
+    sent.length = 0;
+    // An autocorrect that rewrites most of it, with the caret at its end.
+    const after = "A slow red fox walked under a sleepy cat and stayed close by";
+    typeInto(field(), after);
+    expect(lab.planFallback).toBe(0);
+    expect(sent).toEqual([
+      { t: "key", tab: "t", kind: "down", key: "a", code: "KeyA", mods: 2 },
+      { t: "key", tab: "t", kind: "up", key: "a", code: "KeyA", mods: 2 },
+      { t: "text", tab: "t", insert: after },
+    ]);
+    expect(overlay.predicted()?.text).toBe(after);
+  });
+
+  it("selects all of the page's field when the keyboard selects all the proxy holds", () => {
+    const { doc, field, sent, overlay, replayText, settle, timers } = setup();
+    const text = "x".repeat(150);
+    typeInto(field(), text);
+    replayText.value = text;
+    settle(text);
+    sent.length = 0;
+    // The window holds the last 64 code units; the keyboard's Select All selects them.
+    expect(field().value).toHaveLength(64);
+    field().selectionStart = 0;
+    field().selectionEnd = 64;
+    doc.emit(fakeEvent("selectionchange"));
+    for (const timer of timers.splice(0)) timer();
+    expect(sent).toEqual([
+      { t: "key", tab: "t", kind: "down", key: "a", code: "KeyA", mods: 2 },
+      { t: "key", tab: "t", kind: "up", key: "a", code: "KeyA", mods: 2 },
+    ]);
+    expect(overlay.predicted()).toMatchObject({ anchor: 0, caret: 150 });
+    // The proxy now holds all of it, selected: Backspace deletes it all on the page too.
+    expect(field().value).toBe(text);
+    expect([field().selectionStart, field().selectionEnd]).toEqual([0, 150]);
+    sent.length = 0;
+    typeInto(field(), "", 0);
+    expect(sent).toEqual([
+      { t: "key", tab: "t", kind: "down", key: "Backspace", code: "Backspace", mods: 0 },
+      { t: "key", tab: "t", kind: "up", key: "Backspace", code: "Backspace", mods: 0 },
+    ]);
+    expect(overlay.predicted()?.text).toBe("");
+  });
+
   it("releases forwarded keys on dispose", () => {
     const { proxy, field, sent } = setup();
     field().emit(key("ArrowUp", "ArrowUp"));
