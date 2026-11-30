@@ -263,6 +263,8 @@ interface Mirror {
   cdp: CDPSession;
   acks: AckHarness;
   counters: { editableResyncs: number; bytesUp: number; bytesDown: number };
+  /** Holds the viewer's input at the gateway (nothing reaches the page) until called with false. */
+  hold(on: boolean): void;
 }
 
 /** The text checks; SMOKE_STRICT_TEXT=0 measures them without failing, for experiments. */
@@ -364,6 +366,16 @@ async function run(
   acks.attach(relay);
   let queue = Promise.resolve();
   const counters = { editableResyncs: 0, bytesUp: 0, bytesDown: 0 };
+  let held: InputMsg[] | null = null;
+  const hold = (on: boolean) => {
+    if (on) {
+      held ??= [];
+      return;
+    }
+    const messages = held ?? [];
+    held = null;
+    for (const message of messages) void relay("viewer", message);
+  };
   const onConnection = (raw: any) => {
     const slow = slowSocket(raw, link);
     const socket: SlowSocket = {
@@ -447,8 +459,10 @@ async function run(
           for (const down of hub.joinPayload()) socket.send(JSON.stringify(down));
         } else hub.requestSnapshot("resync");
       }
-      if (["ptr", "key", "text", "value", "scroll", "ime"].includes(message.t))
-        void relay("viewer", message as InputMsg);
+      if (["ptr", "key", "text", "value", "scroll", "ime"].includes(message.t)) {
+        if (held !== null) held.push(message as InputMsg);
+        else void relay("viewer", message as InputMsg);
+      }
     });
   };
   wss.on("connection", onConnection);
@@ -505,6 +519,7 @@ async function run(
       cdp,
       acks,
       counters,
+      hold,
     });
     // The gate records the ack checks with its measurements instead of stopping on them.
     if (body !== gate) await checkAcks(label, body.name, page, acks);
@@ -1141,7 +1156,7 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
     `${label} ${name}: the editor's text came after its ack ${JSON.stringify(acks.richOrdering)}`,
   );
   // Something was checked: the field's node in the acks is the one rrweb's events name.
-  if (name === "textarea")
+  if (name === "textarea" || name === "fields")
     assert.ok(acks.ordering.inOrder >= 3, `${label} ${name}: no burst's value was ordered`);
   else assert.ok(acks.richOrdering.inOrder > 0, `${label} ${name}: no burst's text was ordered`);
   assert.ok(
@@ -1520,6 +1535,133 @@ async function caret(mirror: Mirror): Promise<void> {
   console.log(`${label}: the caret and selection follow arrows, presses and typing.`);
 }
 
+/** Fields styled as real pages style theirs, for the fields scenario (ids f-*). */
+const STYLED_FIELDS = String.raw`() => {
+  document.getElementById("thread").style.display = "none";
+  const box = document.createElement("div");
+  box.id = "styled";
+  box.style.cssText = "padding:8px;background:#fff";
+  box.innerHTML =
+    '<input id="f-search" placeholder="Search chats" style="box-sizing:border-box;display:block;width:300px;height:44px;padding:0 12px;border:1px solid #888;border-radius:22px;font:15px sans-serif;color:#111;background:#fff;margin:0 0 6px">' +
+    '<input id="f-tall" style="box-sizing:content-box;display:block;width:300px;height:30px;padding:9px 16px;border:1px solid #888;font:18px sans-serif;color:#111;background:#fff;margin:0 0 6px">' +
+    '<input id="f-line" style="display:block;width:300px;height:40px;line-height:40px;padding:0 8px;border:1px solid #888;font:14px serif;color:#111;background:#fff;margin:0 0 6px">' +
+    '<input id="f-center" style="display:block;width:300px;height:36px;padding:2px 6px;border:1px solid #888;font:16px sans-serif;letter-spacing:1px;text-align:center;color:#111;background:#fff;margin:0 0 6px">' +
+    '<textarea id="f-pad" rows="2" style="display:block;width:300px;padding:14px 10px;line-height:1.8;border:1px solid #888;font:15px sans-serif;color:#111;background:#fff;margin:0 0 6px"></textarea>' +
+    '<div id="f-ce" contenteditable="true" style="width:300px;min-height:30px;padding:10px;line-height:2.2;border:1px solid #888;font:17px sans-serif;color:#111;background:#fff"></div>';
+  document.body.prepend(box);
+}`;
+
+/** The box around the dark pixels (text, not borders or placeholders) of a clip of the viewer. */
+async function inkBox(
+  page: Page,
+  clip: { x: number; y: number; width: number; height: number },
+): Promise<{ left: number; top: number; right: number; bottom: number } | null> {
+  const png = await page.screenshot({ clip });
+  return page.evaluate(`(${INK_BOX})(${JSON.stringify(png.toString("base64"))})`);
+}
+const INK_BOX = String.raw`async (data) => {
+    const blob = await (await fetch("data:image/png;base64," + data)).blob();
+    const bitmap = await createImageBitmap(blob);
+    const canvas = document.createElement("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext("2d");
+    context.drawImage(bitmap, 0, 0);
+    const pixels = context.getImageData(0, 0, bitmap.width, bitmap.height).data;
+    // Screenshot pixels to CSS pixels.
+    const ratio = window.devicePixelRatio || 1;
+    let left = Infinity;
+    let top = Infinity;
+    let right = -Infinity;
+    let bottom = -Infinity;
+    for (let y = 0; y < bitmap.height; y++)
+      for (let x = 0; x < bitmap.width; x++) {
+        const at = (y * bitmap.width + x) * 4;
+        const luminance = 0.3 * pixels[at] + 0.59 * pixels[at + 1] + 0.11 * pixels[at + 2];
+        if (luminance >= 100) continue;
+        left = Math.min(left, x);
+        top = Math.min(top, y);
+        right = Math.max(right, x + 1);
+        bottom = Math.max(bottom, y + 1);
+      }
+    if (left === Infinity) return null;
+    const css = (value) => Math.round((value / ratio) * 10) / 10;
+    return { left: css(left), top: css(top), right: css(right), bottom: css(bottom) };
+}`;
+
+/**
+ * Text typed into differently styled fields (single-line inputs that center their text, with
+ * padding, a line height, centered text; a padded textarea; an editing host with a tall line) is
+ * predicted exactly where the page then shows it: while the page has none of it (its input held
+ * at the gateway) the predicted glyphs are drawn, and once the page's echo is in the replay its
+ * glyphs must cover the same box, within 2 px.
+ */
+async function fields(mirror: Mirror): Promise<void> {
+  const { label, page, remote, mirrored, type, hold } = mirror;
+  if (!proxyInput) {
+    console.log(`${label}: the fields scenario checks the prediction (single-writer input only).`);
+    return;
+  }
+  await remote.evaluate(`(${STYLED_FIELDS})()`);
+  await mirrored.locator("#f-ce").waitFor();
+  // The caret blinks: it is not part of what is compared.
+  await page.addStyleTag({ content: ".proxy-caret{visibility:hidden!important}" });
+  const settle = async () => {
+    await page.waitForTimeout(300);
+    await page.waitForFunction(
+      () => {
+        const lab = (window as any).__mirrorInputLab;
+        return lab.outstanding("composer") === 0 && lab.proxy.state().pending === 0;
+      },
+      undefined,
+      { timeout: 15_000 },
+    );
+    await page.waitForTimeout(300);
+  };
+  const misses: string[] = [];
+  for (const id of ["f-search", "f-tall", "f-line", "f-center", "f-pad", "f-ce"]) {
+    const field = mirrored.locator(`#${id}`);
+    await field.click();
+    await settle();
+    for (const [step, text] of [
+      ["empty", "Hg jy"],
+      ["appended", " Qp!"],
+    ] as const) {
+      const box = (await field.boundingBox())!;
+      // The field's own box: the fields are 6 px apart, so nothing of another one is in it.
+      const clip = {
+        x: Math.max(0, Math.floor(box.x) - 2),
+        y: Math.max(0, Math.floor(box.y) - 2),
+        width: Math.ceil(box.width) + 4,
+        height: Math.ceil(box.height) + 4,
+      };
+      hold(true);
+      await type(text, 20);
+      await page.waitForTimeout(250);
+      const predicted = await inkBox(page, clip);
+      const state = await page.evaluate(() => (window as any).__mirrorInputLab.proxy.state());
+      hold(false);
+      await settle();
+      const shown = await inkBox(page, clip);
+      const where = JSON.stringify({ predicted, shown, drawn: state.text, chip: state.chip });
+      console.log(`${label} fields ${id} ${step}: ${where}`);
+      if (predicted === null || shown === null) {
+        misses.push(`${id} ${step}: nothing drawn ${where}`);
+        continue;
+      }
+      const off = Math.max(
+        Math.abs(predicted.left - shown.left),
+        Math.abs(predicted.top - shown.top),
+        Math.abs(predicted.right - shown.right),
+        Math.abs(predicted.bottom - shown.bottom),
+      );
+      if (off > 2) misses.push(`${id} ${step}: the prediction is ${off}px off ${where}`);
+    }
+  }
+  assert.deepEqual(misses, [], `${label} fields: predicted text is not where the page shows it`);
+  console.log(`${label}: predicted text in styled fields lands where the page shows it.`);
+}
+
 /** The P1 gate on SMOKE_DEVICE (desktop unless set): measured, judged by p1-gate.sh. */
 async function gate(mirror: Mirror): Promise<void> {
   const result = await proxyGate({
@@ -1569,6 +1711,8 @@ const runs: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> 
         ["Phone", true, caret, "caret"],
       ] as const)
     : []),
+  ["Desktop", false, fields, "fields"],
+  ["Phone", true, fields, "fields"],
 ];
 try {
   if (only.includes("gate")) await run(phone ? "Phone" : "Desktop", phone, gate);

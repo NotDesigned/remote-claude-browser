@@ -105,11 +105,44 @@ const COPIED_STYLES = [
   "lineHeight",
   "textTransform",
   "textIndent",
+  "textAlign",
   "tabSize",
   "direction",
   "overflowWrap",
   "wordBreak",
 ] as const;
+
+/**
+ * A hidden copy of a text input's or textarea's box, laid out as the browser lays out its text: a
+ * single-line input centres its line vertically in the content box (whatever the padding and
+ * line height), and both align it as the field does. Text goes into `content`; the caller removes
+ * `clone` again in the same task.
+ */
+export function valueLayout(
+  field: HTMLInputElement | HTMLTextAreaElement,
+  style: CSSStyleDeclaration,
+): { clone: HTMLDivElement; content: HTMLDivElement } {
+  const doc = field.ownerDocument;
+  const clone = doc.createElement("div");
+  for (const name of COPIED_STYLES) clone.style[name] = style[name];
+  const textarea = field.tagName.toLowerCase() === "textarea";
+  Object.assign(clone.style, {
+    position: "absolute",
+    visibility: "hidden",
+    top: "0px",
+    left: "-9999px",
+    overflow: "hidden",
+    whiteSpace: textarea ? "pre-wrap" : "pre",
+    ...(textarea ? { display: "block" } : { display: "flex", alignItems: "center" }),
+  });
+  const content = doc.createElement("div");
+  Object.assign(content.style, {
+    whiteSpace: textarea ? "pre-wrap" : "pre",
+    ...(textarea ? {} : { flex: "0 0 auto", width: "100%", minWidth: "0" }),
+  });
+  clone.append(content);
+  return { clone, content };
+}
 
 /** The caret in a text input or textarea at `offset` of its value, in its own document. */
 function valueCaret(
@@ -121,22 +154,13 @@ function valueCaret(
   const host = doc.documentElement;
   if (view === null || host === null) return null;
   const style = view.getComputedStyle(field);
-  const clone = doc.createElement("div");
-  for (const name of COPIED_STYLES) clone.style[name] = style[name];
-  const textarea = field.tagName.toLowerCase() === "textarea";
-  Object.assign(clone.style, {
-    position: "absolute",
-    visibility: "hidden",
-    top: "0px",
-    left: "-9999px",
-    overflow: "hidden",
-    whiteSpace: textarea ? "pre-wrap" : "pre",
-  });
-  const value = field.type === "password" ? "•".repeat(field.value.length) : field.value;
+  const { clone, content } = valueLayout(field, style);
+  const value = field.type === "password" ? "\u2022".repeat(field.value.length) : field.value;
   const before = doc.createTextNode(value.slice(0, offset));
   const marker = doc.createElement("span");
-  marker.textContent = value.slice(offset) || ".";
-  clone.append(before, marker);
+  // An empty field or a caret at the end: a zero-width marker on the same line.
+  marker.textContent = value.slice(offset) || "\u200b";
+  content.append(before, marker);
   host.appendChild(clone);
   try {
     const cloneRect = clone.getBoundingClientRect();
@@ -349,24 +373,14 @@ function valueOffsetAt(
   const value = field.type === "password" ? "•".repeat(field.value.length) : field.value;
   if (value.length > MAX_HIT_CHARS) return null;
   const style = view.getComputedStyle(field);
-  const clone = doc.createElement("div");
-  for (const name of COPIED_STYLES) clone.style[name] = style[name];
-  const textarea = field.tagName.toLowerCase() === "textarea";
-  Object.assign(clone.style, {
-    position: "absolute",
-    visibility: "hidden",
-    top: "0px",
-    left: "-9999px",
-    overflow: "hidden",
-    whiteSpace: textarea ? "pre-wrap" : "pre",
-  });
+  const { clone, content } = valueLayout(field, style);
   const spans: HTMLSpanElement[] = [];
   for (const character of value) {
     const span = doc.createElement("span");
     span.textContent = character;
     spans.push(span);
   }
-  clone.append(...spans);
+  content.append(...spans);
   host.appendChild(clone);
   try {
     const cloneRect = clone.getBoundingClientRect();

@@ -26,6 +26,7 @@ import type { SettledAck } from "./input-seq";
 import { applyOps, commonEnds, type PlanOp } from "./proxy-plan";
 import {
   caretRect,
+  frameTransform,
   isValueField,
   localCaret,
   offsetAtPoint,
@@ -113,6 +114,8 @@ export interface PredictOverlayOptions {
     selection?: typeof selectionRects;
     /** Where offset `offset` of a span of the prediction line is (viewer coordinates). */
     span?(span: HTMLElement, offset: number): { left: number; top: number; height: number } | null;
+    /** Draw a text input's or textarea's prediction as a copy of the field (needs real layout). */
+    ghost?: boolean;
   };
 }
 
@@ -269,7 +272,30 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
   caretMark.className = "proxy-caret";
   Object.assign(caretMark.style, { position: "fixed", display: "none", pointerEvents: "none" });
   ensureCaretStyle(doc);
-  layer.append(highlight, masks, line, caretMark, chip, failChip);
+  // A text input or textarea: its whole text as predicted, in a copy of the field's box laid
+  // over it (an input centres its line, aligns and scrolls it: only a copy lays it out the same).
+  const ghost = doc.createElement("div");
+  ghost.className = "proxy-ghost";
+  const ghostContent = doc.createElement("div");
+  const ghostBefore = doc.createElement("span");
+  const ghostInserted = doc.createElement("span");
+  const ghostPreedit = doc.createElement("span");
+  ghostPreedit.style.textDecoration = "underline";
+  const ghostAfter = doc.createElement("span");
+  ghostContent.append(ghostBefore, ghostInserted, ghostPreedit, ghostAfter);
+  ghost.append(ghostContent);
+  Object.assign(ghost.style, {
+    position: "fixed",
+    display: "none",
+    pointerEvents: "none",
+    overflow: "hidden",
+    boxSizing: "content-box",
+    margin: "0",
+    border: "0",
+    transformOrigin: "0 0",
+  });
+  const useGhost = options.measure === undefined || options.measure.ghost === true;
+  layer.append(ghost, highlight, masks, line, caretMark, chip, failChip);
   doc.body.appendChild(layer);
 
   let target: OverlayTarget | null = null;
@@ -339,7 +365,175 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
     line.style.display = "none";
     masks.replaceChildren();
     chip.style.display = "none";
+    ghost.style.display = "none";
   };
+
+  /**
+   * Lays the copy of a text input or textarea over it, holding its text as predicted: `before`
+   * and `after` the edit as the replay has them, `insert` and the preedit as typed. False when the
+   * field's frame cannot be reached (the caller draws the line instead).
+   */
+  const drawGhost = (
+    element: HTMLInputElement | HTMLTextAreaElement,
+    before: string,
+    insert: string,
+    preeditText: string,
+    after: string,
+    caretPoint: { span: HTMLElement; offset: number },
+    late: boolean,
+  ): boolean => {
+    const view = element.ownerDocument.defaultView;
+    const map = frameTransform(element.ownerDocument, doc);
+    if (view === null || map === null) return false;
+    const style = view.getComputedStyle(element);
+    const rect = element.getBoundingClientRect();
+    const textarea = element.tagName.toLowerCase() === "textarea";
+    const px = (value: string) => parseFloat(value) || 0;
+    const padding = {
+      top: px(style.paddingTop),
+      right: px(style.paddingRight),
+      bottom: px(style.paddingBottom),
+      left: px(style.paddingLeft),
+    };
+    const fill = background(element);
+    const corner = (radius: string, border: string) => `${Math.max(0, px(radius) - px(border))}px`;
+    // The padding box, in the field's document, scaled as the replay is.
+    Object.assign(ghost.style, {
+      display: textarea ? "block" : "flex",
+      alignItems: textarea ? "" : "center",
+      left: `${map.x + (rect.left + element.clientLeft) * map.scale}px`,
+      top: `${map.y + (rect.top + element.clientTop) * map.scale}px`,
+      width: `${Math.max(0, element.clientWidth - padding.left - padding.right)}px`,
+      height: `${Math.max(0, element.clientHeight - padding.top - padding.bottom)}px`,
+      paddingTop: `${padding.top}px`,
+      paddingRight: `${padding.right}px`,
+      paddingBottom: `${padding.bottom}px`,
+      paddingLeft: `${padding.left}px`,
+      transform: map.scale === 1 ? "none" : `scale(${map.scale})`,
+      background: fill,
+      borderTopLeftRadius: corner(style.borderTopLeftRadius, style.borderLeftWidth),
+      borderTopRightRadius: corner(style.borderTopRightRadius, style.borderRightWidth),
+      borderBottomRightRadius: corner(style.borderBottomRightRadius, style.borderRightWidth),
+      borderBottomLeftRadius: corner(style.borderBottomLeftRadius, style.borderLeftWidth),
+      color: style.color,
+      fontFamily: style.fontFamily,
+      fontSize: style.fontSize,
+      fontStyle: style.fontStyle,
+      fontWeight: style.fontWeight,
+      fontVariant: style.fontVariant,
+      fontStretch: style.fontStretch,
+      letterSpacing: style.letterSpacing,
+      wordSpacing: style.wordSpacing,
+      lineHeight: style.lineHeight,
+      textTransform: style.textTransform,
+      textIndent: style.textIndent,
+      textAlign: style.textAlign,
+      direction: style.direction,
+      tabSize: style.tabSize,
+      overflowWrap: textarea ? style.overflowWrap : "normal",
+      wordBreak: style.wordBreak,
+      whiteSpace: textarea ? "pre-wrap" : "pre",
+    });
+    Object.assign(ghostContent.style, {
+      whiteSpace: textarea ? "pre-wrap" : "pre",
+      overflow: textarea ? "visible" : "hidden",
+      flex: textarea ? "" : "0 0 auto",
+      width: textarea ? "" : "100%",
+      minWidth: "0",
+    });
+    const empty = before === "" && insert === "" && preeditText === "" && after === "";
+    const placeholder = empty ? (element.getAttribute("placeholder") ?? "") : "";
+    if (placeholder !== "") {
+      // An emptied field shows its placeholder again, as the page's will.
+      ghostBefore.textContent = "";
+      ghostAfter.textContent = placeholder;
+      ghostAfter.style.color = view.getComputedStyle(element, "::placeholder").color;
+    } else {
+      ghostBefore.textContent = before;
+      ghostAfter.textContent = after;
+      ghostAfter.style.color = "";
+    }
+    ghostInserted.textContent = insert;
+    ghostInserted.style.textDecoration = late ? "underline dotted" : "none";
+    ghostPreedit.textContent = preeditText;
+    ghost.style.display = textarea ? "block" : "flex";
+    // Scrolled as the field is, then on to the caret as the page will scroll it.
+    const scroller = textarea ? ghost : ghostContent;
+    scroller.scrollLeft = element.scrollLeft;
+    scroller.scrollTop = element.scrollTop;
+    const caret = ghostPoint(caretPoint.span, caretPoint.offset);
+    if (caret !== null) {
+      const bounds = scroller.getBoundingClientRect();
+      const inset = textarea ? padding : { top: 0, right: 0, bottom: 0, left: 0 };
+      const rightEdge = bounds.right - inset.right * map.scale;
+      const leftEdge = bounds.left + inset.left * map.scale;
+      if (caret.left > rightEdge) scroller.scrollLeft += (caret.left - rightEdge) / map.scale;
+      else if (caret.left < leftEdge) scroller.scrollLeft -= (leftEdge - caret.left) / map.scale;
+      const bottomEdge = bounds.bottom - inset.bottom * map.scale;
+      const topEdge = bounds.top + inset.top * map.scale;
+      if (caret.top + caret.height > bottomEdge)
+        scroller.scrollTop += (caret.top + caret.height - bottomEdge) / map.scale;
+      else if (caret.top < topEdge) scroller.scrollTop -= (topEdge - caret.top) / map.scale;
+    }
+    return true;
+  };
+
+  /** Where `offset` of one of the copy's spans is (Infinity: its end), in viewer coordinates. */
+  const ghostPoint = (
+    span: HTMLElement,
+    offset: number,
+  ): { left: number; top: number; height: number } | null => {
+    const text = span.firstChild;
+    try {
+      const range = doc.createRange();
+      if (text !== null && text.nodeType === 3) {
+        const length = (text as Text).data.length;
+        range.setStart(text, Math.min(offset, length));
+      } else range.setStart(span, 0);
+      range.collapse(true);
+      const rect = [...range.getClientRects()].find((r) => r.height > 0);
+      if (rect !== undefined) return { left: rect.left, top: rect.top, height: rect.height };
+      // An empty span: a zero-width mark in its place.
+      const mark = doc.createElement("span");
+      mark.textContent = "​";
+      span.append(mark);
+      const box = mark.getBoundingClientRect();
+      mark.remove();
+      return box.height > 0 ? { left: box.left, top: box.top, height: box.height } : null;
+    } catch {
+      return null;
+    }
+  };
+
+  /** Rects covering [lo, hi) of the predicted text in the copy of a text field. */
+  const ghostRects = (lo: number, hi: number, from: number, insertLength: number): DOMRect[] => {
+    const start = ghostSpanAt(lo, from, insertLength);
+    const end = ghostSpanAt(hi, from, insertLength);
+    const point = ({ span, offset }: { span: HTMLElement; offset: number }) => {
+      const text = span.firstChild;
+      return text !== null && text.nodeType === 3
+        ? { node: text, offset: Math.min(offset, (text as Text).data.length) }
+        : { node: span as Node, offset: 0 };
+    };
+    try {
+      const range = doc.createRange();
+      const a = point(start);
+      const b = point(end);
+      range.setStart(a.node, a.offset);
+      range.setEnd(b.node, b.offset);
+      return [...range.getClientRects()].filter((rect) => rect.width > 0 && rect.height > 0);
+    } catch {
+      return [];
+    }
+  };
+
+  /** The copy's span and offset in it of `offset` of the predicted text (before, insert, after). */
+  const ghostSpanAt = (offset: number, from: number, insertLength: number) =>
+    offset <= from
+      ? { span: ghostBefore, offset }
+      : offset <= from + insertLength
+        ? { span: ghostInserted, offset: offset - from }
+        : { span: ghostAfter, offset: offset - from - insertLength };
 
   const background = (element: Element): string => {
     let current: Element | null = element;
@@ -432,8 +626,35 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
       drawCaret(element, start, predicted, from, insertLength, false);
       return;
     }
-    const caret = measureCaret(element, from, doc);
     const late = remaining.some((edit) => edit.dispatch?.late === true);
+    if (useGhost && isValueField(element)) {
+      const mask = (text: string) => (password ? "•".repeat(text.length) : text);
+      const preeditText = preedit === null ? "" : password ? "•".repeat(preedit.length) : preedit;
+      const head = predicted.caret;
+      const caretPoint =
+        preeditText !== ""
+          ? { span: ghostPreedit, offset: preeditText.length }
+          : ghostSpanAt(head, from, insertLength);
+      if (
+        drawGhost(
+          element,
+          mask(start.text.slice(0, from)),
+          insert,
+          preeditText,
+          mask(start.text.slice(to)),
+          caretPoint,
+          late,
+        )
+      ) {
+        line.style.display = "none";
+        masks.replaceChildren();
+        chip.style.display = "none";
+        drawCaret(element, start, predicted, from, insertLength, false, true);
+        return;
+      }
+    }
+    ghost.style.display = "none";
+    const caret = measureCaret(element, from, doc);
     if (caret === null || (!isValueField(element) && getComputedDirection(element) === "rtl")) {
       line.style.display = "none";
       masks.replaceChildren();
@@ -542,6 +763,7 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
     from: number,
     insertLength: number,
     lineShown: boolean,
+    inGhost = false,
   ) => {
     const head = predicted.caret;
     const anchor = predicted.anchor ?? head;
@@ -553,7 +775,19 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
           ? Math.max(from, offset - delta)
           : from;
     let box: CaretBox | null = null;
-    if (lineShown) {
+    /** The copy of a text field shows the text as predicted: its caret and selection are there. */
+    const near = inGhost ? measureCaret(element, from, doc) : null;
+    const ghostBox = (offset: number): CaretBox | null => {
+      if (near === null) return null;
+      const at =
+        preedit !== null && ghostPreedit.textContent !== ""
+          ? { span: ghostPreedit, offset: ghostPreedit.textContent!.length }
+          : ghostSpanAt(offset, from, insertLength);
+      const point = ghostPoint(at.span, at.offset);
+      return point === null ? null : { ...point, box: near.box, scale: near.scale };
+    };
+    if (inGhost) box = ghostBox(head);
+    else if (lineShown) {
       const near = measureCaret(element, from, doc);
       if (near !== null && preedit !== null && preeditSpan.textContent !== "")
         box = spanCaret(preeditSpan, preeditSpan.textContent!.length, near);
@@ -598,7 +832,9 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
     if (anchor !== head) {
       const lo = Math.min(anchor, head);
       const hi = Math.max(anchor, head);
-      const rects = measureSelection(element, toReplay(lo), toReplay(hi), doc);
+      const rects = inGhost
+        ? ghostRects(lo, hi, from, insertLength)
+        : measureSelection(element, toReplay(lo), toReplay(hi), doc);
       highlight.replaceChildren(
         ...rects.map((rect) => {
           const mark = doc.createElement("div");
