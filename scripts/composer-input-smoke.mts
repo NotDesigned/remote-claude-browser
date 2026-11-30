@@ -304,9 +304,19 @@ async function run(
     acks.observe(downs);
     for (const down of downs) broadcast(down);
   });
+  // A Mac persona (AliasMode's default): the page's editor binds its shortcuts to Meta.
+  const remoteMac = MAC_REMOTE.has(body);
   await remote.addInitScript({ content: createAgentBundle({ canvas: { enabled: false } }) });
   await remote.route(remoteUrl, (route) =>
-    route.fulfill({ contentType: "text/html", body: remoteHtml }),
+    route.fulfill({
+      contentType: "text/html",
+      body: remoteMac
+        ? remoteHtml.replace(
+            "<script>",
+            `<script>Object.defineProperty(navigator, "platform", { get: () => "MacIntel" });</script><script>`,
+          )
+        : remoteHtml,
+    }),
   );
   await remote.goto(remoteUrl);
   await remote.waitForFunction(() => typeof (window as any).__mirror_cmd === "function");
@@ -358,6 +368,7 @@ async function run(
     allowsInput: () => true,
     noteInput: () => hub.noteInput(),
     viewportFor: () => viewport,
+    remotePlatform: () => (remoteMac ? "mac" : "other"),
     onValueStatus: (tab, failed, reason) => {
       if (failed) failures.push(`${label}: ${reason}`);
       broadcast({ t: "input-status", tab, failed, ...(reason ? { reason } : {}) });
@@ -1163,7 +1174,8 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
     result.maxAckDeflated <= 160,
     `${label} ${name}: an ack took ${result.maxAckDeflated} bytes deflated`,
   );
-  if (result.fencesPerBurst !== null)
+  // The select-all runs type 150 characters in one go: a burst that long is fenced every 64.
+  if (result.fencesPerBurst !== null && !name.startsWith("selectAll"))
     assert.ok(
       result.fencesPerBurst <= 2,
       `${label} ${name}: ${result.fencesPerBurst} fences per burst (${inputFences} for ${finals.length})`,
@@ -1662,6 +1674,110 @@ async function fields(mirror: Mirror): Promise<void> {
   console.log(`${label}: predicted text in styled fields lands where the page shows it.`);
 }
 
+/** The field's text on the page (the composer's, a textarea's or an input's). */
+const pageText = (remote: Page, selector: string) =>
+  remote.evaluate((selector) => {
+    if (selector === "#composer") {
+      const view = (window as any).composerView;
+      return view.state.doc.textBetween(0, view.state.doc.content.size, "\n") as string;
+    }
+    return (document.querySelector(selector) as HTMLInputElement).value;
+  }, selector);
+
+/**
+ * Select all, then Backspace, Delete or typing over it, in the composer, a textarea and an input,
+ * with more text than the proxy's window holds: the page's field must end up empty (or holding
+ * just what was typed). On a desktop by Ctrl+A or Cmd+A (both: a Windows viewer on a Mac persona,
+ * a Mac viewer), on a phone by the keyboard's own Select All (the proxy's whole window selected).
+ */
+async function selectAll(mirror: Mirror): Promise<void> {
+  const { label, softKeyboard, page, remote, mirrored, type } = mirror;
+  await remote.evaluate(`(${STYLED_FIELDS})()`);
+  await mirrored.locator("#f-search").waitFor();
+  const platform = await remote.evaluate(() => navigator.platform);
+  console.log(`${label} select all: the page's platform is ${platform}`);
+  /**
+   * Until the viewer has its acks and its prediction is gone. A page that only changed its
+   * selection may leave the last ack waiting for the stream's next event: that is counted, not
+   * waited out, since what is checked here is the page's own text.
+   */
+  let unsettled = 0;
+  const settle = async () => {
+    await page.waitForTimeout(300);
+    await page
+      .waitForFunction(
+        () => {
+          const lab = (window as any).__mirrorInputLab;
+          const proxy = lab.proxy?.active() === true;
+          return lab.outstanding("composer") === 0 && (!proxy || lab.proxy.state().pending === 0);
+        },
+        undefined,
+        { timeout: 5_000 },
+      )
+      .catch(() => {
+        unsettled += 1;
+      });
+    await page.waitForTimeout(300);
+  };
+  const long =
+    "A message much longer than the window the proxy holds around its caret, " +
+    "typed in one go so that select all has to reach well past either end of it.";
+  const ways: Array<"Control" | "Meta" | "native"> = !proxyInput
+    ? ["Control"]
+    : softKeyboard
+      ? ["native"]
+      : ["Control", "Meta"];
+  const misses: string[] = [];
+  for (const selector of ["#composer", "#plain", "#f-search"])
+    for (const way of ways)
+      for (const then of ["Backspace", "Delete", "replace"] as const) {
+        const step = `${selector} ${way}+A then ${then}`;
+        await mirrored.locator(selector).click();
+        await settle();
+        if ((await pageText(remote, selector)) !== "") {
+          misses.push(`${step}: the field was not empty to begin with`);
+          continue;
+        }
+        await type(long, 2);
+        await settle();
+        const typed = await pageText(remote, selector);
+        if (typed !== long) {
+          misses.push(`${step}: typing gave ${JSON.stringify(typed)}`);
+          continue;
+        }
+        if (way === "native")
+          await page.evaluate(() =>
+            (document.querySelector("[data-proxy-input]") as HTMLTextAreaElement).select(),
+          );
+        else await page.keyboard.press(`${way}+a`);
+        await settle();
+        if (then === "replace") await type("new", 20);
+        else await page.keyboard.press(then);
+        await settle();
+        const text = await pageText(remote, selector);
+        const expected = then === "replace" ? "new" : "";
+        if (text !== expected) misses.push(`${step}: the page holds ${JSON.stringify(text)}`);
+        // Empty again for the next step, as the page would be.
+        if (text !== "")
+          await remote.evaluate((selector) => {
+            if (selector === "#composer") {
+              const view = (window as any).composerView;
+              view.dispatch(view.state.tr.delete(0, view.state.doc.content.size));
+            } else (document.querySelector(selector) as HTMLInputElement).value = "";
+          }, selector);
+        await settle();
+      }
+  assert.deepEqual(misses, [], `${label} select all: the page's field was not emptied or replaced`);
+  console.log(
+    `${label}: select all then delete or type empties or replaces the field (${unsettled} waits for an ack ran out).`,
+  );
+}
+async function selectAllMac(mirror: Mirror): Promise<void> {
+  await selectAll(mirror);
+}
+/** Runs whose page is a Mac persona's. */
+const MAC_REMOTE = new Set<(mirror: Mirror) => Promise<void>>([selectAllMac]);
+
 /** The P1 gate on SMOKE_DEVICE (desktop unless set): measured, judged by p1-gate.sh. */
 async function gate(mirror: Mirror): Promise<void> {
   const result = await proxyGate({
@@ -1690,7 +1806,10 @@ async function gate(mirror: Mirror): Promise<void> {
 }
 
 // COMPOSER_SMOKE_ONLY=Desktop,rounds (any of Desktop, Phone, rounds, sends, slow-page, textarea,
-// paste, caret) runs part of it; COMPOSER_SMOKE_ONLY=gate runs only the gate.
+// paste, caret, fields, select-all, select-all-mac) runs part of it; COMPOSER_SMOKE_ONLY=gate runs
+// only the gate. fields and the select-all runs are long: they run only when named.
+const NAMED_ONLY = new Set(["fields", "select-all", "select-all-mac"]);
+
 const only = (process.env.COMPOSER_SMOKE_ONLY ?? "").split(",").filter(Boolean);
 const phone = device === "iphone" || device === "pixel";
 const runs: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> = [
@@ -1713,12 +1832,20 @@ const runs: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> 
     : []),
   ["Desktop", false, fields, "fields"],
   ["Phone", true, fields, "fields"],
+  ["Desktop", false, selectAll, "select-all"],
+  ["Phone", true, selectAll, "select-all"],
+  ["Desktop", false, selectAllMac, "select-all-mac"],
+  ["Phone", true, selectAllMac, "select-all-mac"],
 ];
 try {
   if (only.includes("gate")) await run(phone ? "Phone" : "Desktop", phone, gate);
   else
     for (const [label, soft, body, name] of runs)
-      if (only.every((part) => part === label || part === name)) await run(label, soft, body);
+      if (
+        only.every((part) => part === label || part === name) &&
+        (!NAMED_ONLY.has(name) || only.includes(name))
+      )
+        await run(label, soft, body);
   console.log(`composer-input acks: ${JSON.stringify(measured)}`);
   if (liveTree) {
     console.log(`composer-input live tree: ${JSON.stringify(treeRuns)}`);
