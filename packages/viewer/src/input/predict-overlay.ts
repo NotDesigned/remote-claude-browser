@@ -397,14 +397,31 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
     };
     const fill = background(element);
     const corner = (radius: string, border: string) => `${Math.max(0, px(radius) - px(border))}px`;
+    // The content box from the border box and the computed borders and padding: an input's
+    // clientLeft and clientWidth include its padding in newer Chromium (its inner editor is what
+    // scrolls). A textarea's clientWidth leaves out its scrollbar, which its text does too.
+    const border = {
+      top: px(style.borderTopWidth),
+      right: px(style.borderRightWidth),
+      bottom: px(style.borderBottomWidth),
+      left: px(style.borderLeftWidth),
+    };
+    const content = {
+      width: textarea
+        ? element.clientWidth - padding.left - padding.right
+        : rect.width - border.left - border.right - padding.left - padding.right,
+      height: textarea
+        ? element.clientHeight - padding.top - padding.bottom
+        : rect.height - border.top - border.bottom - padding.top - padding.bottom,
+    };
     // The padding box, in the field's document, scaled as the replay is.
     Object.assign(ghost.style, {
       display: textarea ? "block" : "flex",
       alignItems: textarea ? "" : "center",
-      left: `${map.x + (rect.left + element.clientLeft) * map.scale}px`,
-      top: `${map.y + (rect.top + element.clientTop) * map.scale}px`,
-      width: `${Math.max(0, element.clientWidth - padding.left - padding.right)}px`,
-      height: `${Math.max(0, element.clientHeight - padding.top - padding.bottom)}px`,
+      left: `${map.x + (rect.left + border.left) * map.scale}px`,
+      top: `${map.y + (rect.top + border.top) * map.scale}px`,
+      width: `${Math.max(0, content.width)}px`,
+      height: `${Math.max(0, content.height)}px`,
       paddingTop: `${padding.top}px`,
       paddingRight: `${padding.right}px`,
       paddingBottom: `${padding.bottom}px`,
