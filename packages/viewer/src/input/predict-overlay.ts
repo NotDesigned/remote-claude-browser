@@ -16,9 +16,9 @@
  * 500 ms), when they are shown as late for one frame first.
  */
 import {
-  EXPECT_TAIL,
   editHash,
   editableText,
+  expectHead,
   normalizeEditableText,
   type EditExpect,
 } from "@mirror/protocol";
@@ -1101,7 +1101,7 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
         node: target.nodeId,
         len: text.length,
         hash: editHash(text),
-        head: editHash(text.slice(0, Math.max(0, text.length - EXPECT_TAIL))),
+        head: expectHead(text),
       };
     },
     predicted() {

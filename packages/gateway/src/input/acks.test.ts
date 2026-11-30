@@ -2,7 +2,7 @@ import {
   EventType,
   UNKNOWN_FENCE_ERROR,
   editHash,
-  expectTail,
+  expectHead,
   type AgentCmdInput,
   type AgentMsg,
   type CmdRes,
@@ -552,7 +552,7 @@ describe("submit guard", () => {
     node,
     len: text.length,
     hash: editHash(text),
-    head: editHash(text.slice(0, text.length - expectTail(text.length))),
+    head: expectHead(text),
   });
   const fence = (text: string | null, node = 9) => ({
     n: 1,

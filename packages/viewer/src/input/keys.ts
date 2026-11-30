@@ -7,7 +7,7 @@
  * composition commits are forwarded as text.
  */
 import {
-  expectTail,
+  expectHead,
   Mod,
   editHash,
   editableText,
@@ -559,7 +559,7 @@ export function editExpect(element: Element, getNodeId: (node: Node) => number):
     node,
     len: text.length,
     hash: editHash(text),
-    head: editHash(text.slice(0, text.length - expectTail(text.length))),
+    head: expectHead(text),
   };
 }
 

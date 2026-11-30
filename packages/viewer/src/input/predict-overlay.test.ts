@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { editHash } from "@mirror/protocol";
+import { editHash, expectHead } from "@mirror/protocol";
 import type { SettledAck } from "./input-seq";
 import {
   createPredictOverlay,
@@ -174,6 +174,16 @@ describe("prediction overlay", () => {
     field.value = "abc";
     overlay.push(typed("d", 5));
     expect(overlay.expectFor()).toMatchObject({ len: 4, hash: editHash("abcd") });
+  });
+
+  it("gives Enter of a short text the head the gateway's guard compares", () => {
+    // "abc" (3 code units): the guard lets the last one differ and compares the first 2, which
+    // is what it computes from the page's "abd" too.
+    const { overlay } = setup();
+    overlay.push(typed("c", 3));
+    expect(overlay.expectFor()).toMatchObject({ len: 3, head: expectHead("abc") });
+    expect(overlay.expectFor()!.head).toBe(editHash("ab"));
+    expect(overlay.expectFor()!.head).toBe(expectHead("abd", 3));
   });
 
   it("gives a password's Enter no hash", () => {

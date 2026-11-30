@@ -35,6 +35,7 @@ import {
   MAX_ACK_FAILED,
   UNKNOWN_FENCE_ERROR,
   editHash,
+  expectHead,
   expectTail,
   isAckedInput,
   isIseq,
@@ -189,7 +190,7 @@ export function classifySubmit(expect: EditExpect, fence: FenceResult | "timeout
     text !== undefined &&
     expect.len - tail > 0 &&
     Math.abs(edit.len - expect.len) <= tail &&
-    editHash(text.slice(0, expect.len - tail)) === expect.head
+    expectHead(text, expect.len) === expect.head
   )
     return "rewrite";
   return "stale";

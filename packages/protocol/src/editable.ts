@@ -1,4 +1,6 @@
 /** Plain-text editing contract shared by the mirror and the authoritative browser. */
+import { expectTail } from "./wire";
+
 export interface EditableTextNode {
   readonly nodeType: number;
   readonly nodeName: string;
@@ -57,6 +59,15 @@ export function editHash(text: string): string {
     hash = Math.imul(hash, 0x01000193) >>> 0;
   }
   return hash.toString(16).padStart(8, "0");
+}
+
+/**
+ * The submit guard's `head` (EditExpect): the editHash of the first `len - expectTail(len)` code
+ * units of a normalized text, `len` being what the viewer showed. The viewer computes it from its
+ * own text, the gateway from the page's text with the viewer's `len`: one function on both sides.
+ */
+export function expectHead(text: string, len: number = text.length): string {
+  return editHash(text.slice(0, Math.max(0, len - expectTail(len))));
 }
 
 /**
