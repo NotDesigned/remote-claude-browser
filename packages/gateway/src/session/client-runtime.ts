@@ -265,6 +265,7 @@ export async function createClientRuntime(
     releasePixel: (tab) => pixelCapacity.release(sid, tab),
     backlogged: () => deps.backlogged(sid),
     ...(account.zoomReady ? { browserZoom } : {}),
+    unzoomable: (tab) => scoped.isTemporary(tab),
     mobile: phone,
     screen: account.identity.screen,
     nativeScreen,

@@ -51,6 +51,43 @@ describe("Claude account identity", () => {
     await expect(readClaudeLogin(browser, targets)).resolves.toBeUndefined();
     expect(fetcher).not.toHaveBeenCalled();
   });
+  it("never asks a temporary tab, whose login is not the profile's", async () => {
+    const { browser, targets, fetcher } = fixture();
+    vi.mocked(browser.sendBrowser!).mockResolvedValue({
+      targetInfos: [
+        {
+          targetId: "temp",
+          type: "page",
+          url: "https://claude.ai/new",
+          browserContextId: "ctx-temp",
+        },
+        { targetId: "tab", type: "page", url: "https://claude.ai/new", browserContextId: "own" },
+      ],
+    });
+    targets.set("temp-session", "temp");
+    const ignore = (context: string | undefined) => context === "ctx-temp";
+    await expect(readClaudeLogin(browser, targets, ignore)).resolves.toEqual({
+      signedIn: true,
+      email: "work@example.com",
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(browser.send).mock.calls.map(([session]) => session)).not.toContain(
+      "temp-session",
+    );
+    // With only the temporary tab on Claude, nothing speaks for the profile.
+    vi.mocked(browser.sendBrowser!).mockResolvedValue({
+      targetInfos: [
+        {
+          targetId: "temp",
+          type: "page",
+          url: "https://claude.ai/new",
+          browserContextId: "ctx-temp",
+        },
+      ],
+    });
+    await expect(readClaudeLogin(browser, targets, ignore)).resolves.toBeUndefined();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
   it("reads through the browser's main frame in a private world, even when its id differs from the target", async () => {
     const { browser, send, fetcher, targets } = fixture();
     await expect(readClaudeLogin(browser, targets)).resolves.toEqual({

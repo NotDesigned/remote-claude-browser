@@ -1,7 +1,30 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { FrontendUser } from "../auth/users";
 import type { ProfileRecord } from "../session/profiles";
-import { likelyExitZone, type AccountPoolDeps } from "./account-pool";
+import { leaveSignInPages, likelyExitZone, type AccountPoolDeps } from "./account-pool";
+
+describe("pages left on the sign-in screen when the profile signs in", () => {
+  it("move on, except a temporary tab, which has none of the profile's cookies", () => {
+    const send = vi.fn(async () => ({}));
+    const page = (id: string) => ({ targetId: id, sessionId: `s-${id}`, type: "page" as const });
+    const login = "https://claude.ai/login?returnTo=%2Fnew";
+    const workspace = {
+      browser: { send },
+      targets: new Map([
+        ["own", page("own")],
+        ["temp", page("temp")],
+        ["other", page("other")],
+      ]),
+      metadata: new Map([
+        ["own", { targetId: "own", type: "page", url: login, title: "" }],
+        ["temp", { targetId: "temp", type: "page", url: login, title: "" }],
+        ["other", { targetId: "other", type: "page", url: "https://example.test/", title: "" }],
+      ]),
+    };
+    leaveSignInPages([workspace], { isTemporary: (id) => id === "temp" }, () => {});
+    expect(send.mock.calls).toEqual([["s-own", "Page.navigate", { url: "https://claude.ai/new" }]]);
+  });
+});
 
 const user = (id: string): FrontendUser => ({
   id,

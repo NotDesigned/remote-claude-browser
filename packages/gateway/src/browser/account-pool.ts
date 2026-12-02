@@ -161,6 +161,9 @@ export function createAccountPool(deps: AccountPoolDeps) {
     const frameOwners = new Map<string, string>();
     const sessionTargets = new Map<string, string>();
     const login = createClaudeLoginTracker(browser, sessionTargets, {
+      // A temporary tab's login (an email link opened there) is not the profile's. The pool is
+      // made below; the tracker only asks once a check runs, which is later.
+      ignoreContext: (contextId) => pool.isTemporaryContext(contextId),
       email: profiles.get(id)?.email,
       signedIn: profiles.get(id)?.signedIn,
       unavailable: profiles.get(id)?.unavailable,
@@ -168,17 +171,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
     });
     const pool = createClientBrowserPool(browser, {
       windowSize: identity.screen,
-      onSignedIn: () => {
-        for (const workspace of deps.workspacesOn(id))
-          for (const target of workspace.targets.values()) {
-            if (target.type !== "page") continue;
-            const destination = afterSignInUrl(workspace.metadata.get(target.targetId)?.url);
-            if (destination === null) continue;
-            void workspace.browser
-              .send(target.sessionId, "Page.navigate", { url: destination })
-              .catch((error) => report("shared login navigation failed", error));
-          }
-      },
+      onSignedIn: () => leaveSignInPages(deps.workspacesOn(id), pool, report),
       onLoginState: login.observe,
     });
     const sessionFrames = createSessionFrames(frameOwners);
@@ -500,6 +493,26 @@ export function createAccountPool(deps: AccountPoolDeps) {
       for (const account of [...accounts.values()]) await close(account);
     },
   };
+}
+
+/**
+ * The profile's own login cookie (in its default context) signed in: its pages left on Claude's
+ * sign-in screen move on. A temporary tab has none of the profile's cookies and is left alone.
+ */
+export function leaveSignInPages(
+  workspaces: Iterable<WorkspacePages>,
+  pool: Pick<ReturnType<typeof createClientBrowserPool>, "isTemporary">,
+  report: (message: string, error: unknown) => void,
+): void {
+  for (const workspace of workspaces)
+    for (const target of workspace.targets.values()) {
+      if (target.type !== "page" || pool.isTemporary(target.targetId)) continue;
+      const destination = afterSignInUrl(workspace.metadata.get(target.targetId)?.url);
+      if (destination === null) continue;
+      void workspace.browser
+        .send(target.sessionId, "Page.navigate", { url: destination })
+        .catch((error) => report("shared login navigation failed", error));
+    }
 }
 
 /** Sends a microphone state or sound to the page showing `tab`, if it still does. */

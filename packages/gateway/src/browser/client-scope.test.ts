@@ -532,6 +532,212 @@ describe("shared-browser client scopes", () => {
   });
 });
 
+describe("temporary contexts", () => {
+  /** Chromium's side: contexts it made, pages created in them, and disposal closing them. */
+  const contextBrowser = () => {
+    const browser = new FakeBrowser();
+    const original = browser.sendBrowser.getMockImplementation()!;
+    let contexts = 0,
+      pages = 0;
+    const live = new Set<string>();
+    browser.sendBrowser.mockImplementation(async (method, params = {}) => {
+      if (method === "Target.createBrowserContext") {
+        const browserContextId = `ctx-${++contexts}`;
+        live.add(browserContextId);
+        return { browserContextId };
+      }
+      if (method === "Target.disposeBrowserContext") {
+        live.delete(params.browserContextId as string);
+        for (const ref of [...browser.refs.values()])
+          if (ref.browserContextId === params.browserContextId) browser.detach(ref);
+        return {};
+      }
+      if (method === "Target.createTarget") {
+        const contextId = params.browserContextId as string | undefined;
+        if (contextId !== undefined && !live.has(contextId))
+          throw new Error("Failed to find browser context");
+        const targetId = `page-${++pages}`;
+        browser.attach({
+          targetId,
+          sessionId: `session-${pages}`,
+          type: "page",
+          ...(contextId === undefined ? {} : { browserContextId: contextId }),
+        });
+        return { targetId };
+      }
+      return original(method, params);
+    });
+    const calls = (name: string) =>
+      browser.sendBrowser.mock.calls
+        .filter(([method]) => method === name)
+        .map(([, params]) => params ?? {});
+    return { browser, live, calls };
+  };
+
+  it("opens a page in the session's own empty context, with downloads denied there", async () => {
+    const { browser, live, calls } = contextBrowser();
+    const pool = createClientBrowserPool(browser as never);
+    const a = pool.scope("a");
+    const context = await a.temporaryContext();
+    expect(calls("Target.createBrowserContext")).toEqual([{ disposeOnDetach: true }]);
+    expect(calls("Browser.setDownloadBehavior")).toEqual([
+      { behavior: "deny", browserContextId: context },
+    ]);
+    // Asking again reuses it: one context per session, however many temporary tabs.
+    await expect(a.temporaryContext()).resolves.toBe(context);
+    const { targetId } = (await a.sendBrowser!("Target.createTarget", {
+      url: "https://claude.ai/magic-link#token",
+      browserContextId: context,
+    })) as { targetId: string };
+    const normal = (await a.sendBrowser!("Target.createTarget", { url: "about:blank" })) as {
+      targetId: string;
+    };
+    expect(calls("Target.createTarget").map((params) => params.browserContextId)).toEqual([
+      context,
+      undefined,
+    ]);
+    expect(a.ownsTarget(targetId)).toBe(true);
+    expect(a.isTemporary(targetId)).toBe(true);
+    expect(a.isTemporary(normal.targetId)).toBe(false);
+    expect(pool.isTemporary(targetId)).toBe(true);
+    expect(pool.isTemporaryContext(context)).toBe(true);
+    expect(pool.isTemporaryContext(undefined)).toBe(false);
+    expect(live.has(context)).toBe(true);
+    pool.dispose();
+  });
+
+  it("refuses any context but the session's own live temporary one", async () => {
+    const { browser, calls } = contextBrowser();
+    const pool = createClientBrowserPool(browser as never);
+    const a = pool.scope("a"),
+      b = pool.scope("b");
+    const theirs = await b.temporaryContext();
+    for (const browserContextId of [theirs, "ctx-made-elsewhere", 7, null])
+      await expect(
+        a.sendBrowser!("Target.createTarget", { url: "about:blank", browserContextId }),
+      ).rejects.toThrow("shared browser profile");
+    // Nor can a scope create or dispose contexts itself.
+    await expect(a.sendBrowser!("Target.createBrowserContext", {})).rejects.toThrow(
+      "not available",
+    );
+    await expect(
+      a.sendBrowser!("Target.disposeBrowserContext", { browserContextId: theirs }),
+    ).rejects.toThrow("not available");
+    expect(calls("Target.createTarget")).toEqual([]);
+    pool.dispose();
+  });
+
+  it("disposes the context with its last page, and the next temporary tab starts empty", async () => {
+    const { browser, live, calls } = contextBrowser();
+    const pool = createClientBrowserPool(browser as never);
+    const a = pool.scope("a");
+    const context = await a.temporaryContext();
+    const open = async () =>
+      (
+        (await a.sendBrowser!("Target.createTarget", {
+          url: "https://example.test/",
+          browserContextId: await a.temporaryContext(),
+        })) as { targetId: string }
+      ).targetId;
+    const first = await open(),
+      second = await open();
+    // A popup the temporary page opens lives in the same context and keeps it alive.
+    browser.attach({
+      targetId: "popup",
+      sessionId: "session-popup",
+      type: "page",
+      openerTabId: first,
+      browserContextId: context,
+    });
+    await Promise.resolve();
+    expect(a.isTemporary("popup")).toBe(true);
+    await a.sendBrowser!("Target.closeTarget", { targetId: first });
+    await a.sendBrowser!("Target.closeTarget", { targetId: "popup" });
+    expect(calls("Target.disposeBrowserContext")).toEqual([]);
+    await a.sendBrowser!("Target.closeTarget", { targetId: second });
+    await vi.waitFor(() => expect(live.has(context)).toBe(false));
+    expect(calls("Target.disposeBrowserContext")).toEqual([{ browserContextId: context }]);
+    expect(pool.isTemporaryContext(context)).toBe(false);
+    const next = await a.temporaryContext();
+    expect(next).not.toBe(context);
+    pool.dispose();
+  });
+
+  it("disposes the session's context when the session closes", async () => {
+    const { browser, live } = contextBrowser();
+    const pool = createClientBrowserPool(browser as never);
+    const a = pool.scope("a"),
+      b = pool.scope("b");
+    const mine = await a.temporaryContext(),
+      theirs = await b.temporaryContext();
+    await a.sendBrowser!("Target.createTarget", { url: "about:blank", browserContextId: mine });
+    await b.sendBrowser!("Target.createTarget", { url: "about:blank", browserContextId: theirs });
+    // An unused context goes too.
+    const c = pool.scope("c");
+    const unused = await c.temporaryContext();
+    await a.close();
+    await c.close();
+    expect(live.has(mine)).toBe(false);
+    expect(live.has(unused)).toBe(false);
+    expect(live.has(theirs)).toBe(true);
+    pool.dispose();
+  });
+
+  it("gives a context up when downloads cannot be turned off in it", async () => {
+    const { browser, live, calls } = contextBrowser();
+    const inner = browser.sendBrowser.getMockImplementation()!;
+    browser.sendBrowser.mockImplementation(async (method, params = {}) => {
+      if (method === "Browser.setDownloadBehavior") throw new Error("not supported");
+      return inner(method, params);
+    });
+    const pool = createClientBrowserPool(browser as never);
+    const a = pool.scope("a");
+    await expect(a.temporaryContext()).rejects.toThrow("not supported");
+    expect(live.size).toBe(0);
+    expect(calls("Target.disposeBrowserContext")).toEqual([{ browserContextId: "ctx-1" }]);
+    // The next try starts over rather than reusing the failed one.
+    await expect(a.temporaryContext()).rejects.toThrow("not supported");
+    expect(calls("Target.createBrowserContext")).toHaveLength(2);
+    pool.dispose();
+  });
+
+  it("never hands a temporary page to another session", async () => {
+    const { browser } = contextBrowser();
+    const pool = createClientBrowserPool(browser as never);
+    const a = pool.scope("a");
+    pool.scope("b");
+    const context = await a.temporaryContext();
+    // A page in the context that is not (yet) claimed, as after its opener's owner closed.
+    browser.attach({
+      targetId: "stray",
+      sessionId: "session-stray",
+      type: "page",
+      browserContextId: context,
+    });
+    expect(pool.unownedPages().map((target) => target.targetId)).not.toContain("stray");
+    expect(() => pool.adopt("b", "stray")).toThrow("temporary page");
+    pool.dispose();
+  });
+
+  it("reads the login cookie of the profile's own context only", async () => {
+    vi.useFakeTimers();
+    try {
+      const { browser } = contextBrowser();
+      const pool = createClientBrowserPool(browser as never, { onLoginState: () => {} });
+      await pool.scope("a").temporaryContext();
+      await vi.advanceTimersByTimeAsync(5_000);
+      const reads = browser.sendBrowser.mock.calls.filter(
+        ([method]) => method === "Storage.getCookies",
+      );
+      expect(reads.length).toBeGreaterThan(0);
+      for (const [, params] of reads) expect(params?.browserContextId).toBeUndefined();
+      pool.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("noticing a sign-in", () => {
   const login = (value?: string) => ({
     cookies: value ? [{ name: "sessionKey", domain: ".claude.ai", value }] : [],

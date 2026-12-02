@@ -17,6 +17,8 @@ export interface TargetRef {
   openerTabId?: string;
   /** Owning attached target for an OOPIF, taken from its parent CDP session. */
   parentTargetId?: string;
+  /** The Chromium browser context, when Chromium reports one (see client-scope temporary tabs). */
+  browserContextId?: string;
 }
 
 /** Raw CDP command sender, bound to a browser connection. Owner: browser domain. */

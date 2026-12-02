@@ -50,6 +50,7 @@ export interface BrowserTargetInfo {
   title: string;
   openerTabId?: string;
   parentTargetId?: string;
+  browserContextId?: string;
 }
 
 /** Typed CDP notifications emitted by an attached flat session. Extend this browser-owned
@@ -142,6 +143,9 @@ function toTargetInfo(targetInfo: Protocol.Target.TargetInfo): BrowserTargetInfo
     title: targetInfo.title,
     ...(targetInfo.openerId === undefined ? {} : { openerTabId: targetInfo.openerId }),
     ...(targetInfo.parentId === undefined ? {} : { parentTargetId: targetInfo.parentId }),
+    ...(targetInfo.browserContextId === undefined
+      ? {}
+      : { browserContextId: targetInfo.browserContextId }),
   };
 }
 
@@ -158,6 +162,9 @@ function toTargetRef(
     sessionId,
     type: targetInfo.type,
     ...(targetInfo.openerId === undefined ? {} : { openerTabId: targetInfo.openerId }),
+    ...(targetInfo.browserContextId === undefined
+      ? {}
+      : { browserContextId: targetInfo.browserContextId }),
   };
 }
 

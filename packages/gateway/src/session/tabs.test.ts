@@ -603,6 +603,67 @@ describe("createTabLifecycle", () => {
     lifecycle.dispose();
   });
 
+  it("opens a temporary tab in the scope's temporary context and marks it for viewers", async () => {
+    const browser = Object.assign(new MockBrowser(), {
+      temporaryContext: vi.fn(async () => "ctx-temp"),
+      isTemporary: (targetId: string) => targetId === "created-tab",
+    });
+    const published: Down[] = [];
+    const lifecycle = createTabLifecycle({
+      browser,
+      agentLink: {
+        msgs: () => new MessageQueue(),
+        sendCmd: async () => ({ reqId: 1, ok: true }),
+      },
+      sessionId: "session",
+      assetTokenKey: Buffer.alloc(32, 9),
+      publish: (message) => published.push(message),
+    });
+    browser.attach({ targetId: "tab-1", sessionId: "cdp-1", type: "page" });
+    await lifecycle.handle({
+      t: "nav",
+      tab: "tab-1",
+      action: "newtab",
+      url: "https://claude.ai/magic-link#abc",
+      temp: true,
+    });
+    // Without the flag a new tab stays in the profile's own context.
+    browser.nextCreatedTarget = "normal-tab";
+    await lifecycle.handle({ t: "nav", tab: "tab-1", action: "newtab", url: "https://a.test/" });
+    expect(browser.temporaryContext).toHaveBeenCalledTimes(1);
+    expect(browser.browserCalls.filter((call) => call.method === "Target.createTarget")).toEqual([
+      {
+        method: "Target.createTarget",
+        params: { url: "https://claude.ai/magic-link#abc", browserContextId: "ctx-temp" },
+      },
+      { method: "Target.createTarget", params: { url: "https://a.test/" } },
+    ]);
+    browser.attach({ targetId: "created-tab", sessionId: "cdp-temp", type: "page" });
+    const { tabs } = await lifecycle.tabsMessage();
+    expect(tabs.find((tab) => tab.id === "created-tab")?.temp).toBe(true);
+    expect(tabs.find((tab) => tab.id === "tab-1")).not.toHaveProperty("temp");
+    lifecycle.dispose();
+  });
+
+  it("refuses a temporary tab where the browser has no temporary context", async () => {
+    const browser = new MockBrowser();
+    const lifecycle = createTabLifecycle({
+      browser,
+      agentLink: {
+        msgs: () => new MessageQueue(),
+        sendCmd: async () => ({ reqId: 1, ok: true }),
+      },
+      sessionId: "session",
+      assetTokenKey: Buffer.alloc(32, 9),
+      publish: () => undefined,
+    });
+    await expect(
+      lifecycle.handle({ t: "nav", tab: "", action: "newtab", url: "https://a.test/", temp: true }),
+    ).rejects.toThrow("no temporary context");
+    expect(browser.browserCalls).toEqual([]);
+    lifecycle.dispose();
+  });
+
   it("creates and activates a replacement before closing the sole tab", async () => {
     const browser = new MockBrowser();
     browser.autoAttachCreatedTarget = true;

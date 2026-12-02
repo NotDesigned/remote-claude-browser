@@ -313,6 +313,41 @@ describe("session runtime registry", () => {
     expect(starts.at(-1)!.start.sleeping).toBeUndefined();
   });
 
+  it("does not remember a temporary tab when the session goes to sleep", async () => {
+    let tabs = [
+      { url: "https://a.test/", active: false },
+      { url: "https://claude.ai/magic-link#secret", active: true, temp: true },
+      { url: "https://b.test/", active: false },
+    ];
+    const { registry, acquire, starts } = await fixture({
+      async start(record, start) {
+        starts.push({ record, start });
+        const runtime: FakeRuntime = {
+          sid: record.sid,
+          account: { id: "default" },
+          urls: start.sleeping?.urls ?? [],
+          tabs: { size: tabs.length, tabsMessage: async () => ({ tabs }) },
+          stop: vi.fn(async () => {}),
+        };
+        start.attach(runtime);
+        return runtime;
+      },
+    });
+    const record = await acquire();
+    await registry.ensure(record.sid);
+    await registry.sleep(record.sid, record);
+    await registry.ensure(record.sid);
+    expect(starts.at(-1)!.start.sleeping).toMatchObject({
+      urls: ["https://a.test/", "https://b.test/"],
+      active: -1,
+    });
+    // Only temporary tabs: nothing to reopen, so the session starts as a new one would.
+    tabs = [{ url: "https://claude.ai/magic-link#secret", active: true, temp: true }];
+    await registry.sleep(record.sid, record);
+    await registry.ensure(record.sid);
+    expect(starts.at(-1)!.start.sleeping).toBeUndefined();
+  });
+
   it("releases a session asleep for a day instead of starting it", async () => {
     const { registry, acquire, sessions, advance } = await fixture();
     const record = await acquire();

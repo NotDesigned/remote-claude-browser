@@ -18,6 +18,13 @@ describe("wire envelope", () => {
       { t: "hello", viewerId: "v1", role: "driver", sessionId: "s1", serverTs: 1_721_234_567 },
       { t: "pong", id: 7, sentTs: 1_721_234_500, serverTs: 1_721_234_567 },
       { t: "tabs", tabs: [{ id: "T1", url: "https://x/", title: "x", active: true }] },
+      {
+        t: "tabs",
+        tabs: [
+          { id: "T1", url: "https://x/", title: "x", active: false },
+          { id: "T2", url: "https://x/login", title: "", active: true, temp: true },
+        ],
+      },
       { t: "chrome", tab: "T1", url: "https://x/", loading: false, canBack: true, canFwd: false },
       { t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [], reason: "nav" },
       { t: "delta", tab: "T1", epoch: 1, seq: 2, data: [] },
@@ -95,6 +102,7 @@ describe("wire envelope", () => {
       { t: "ime", tab: "T1", text: "こん", selStart: 2, selEnd: 2 },
       { t: "scroll", tab: "T1", nodeId: 0, x: 0, y: 500 },
       { t: "nav", tab: "T1", action: "go", url: "https://x/" },
+      { t: "nav", tab: "T1", action: "newtab", url: "https://x/login", temp: true },
       { t: "resync-req", tab: "T1", reason: "seq gap" },
       { t: "driver-transfer", to: "v2" },
       {

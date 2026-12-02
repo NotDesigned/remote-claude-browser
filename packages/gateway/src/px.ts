@@ -100,6 +100,11 @@ export interface ScreencastOpts {
   createVideoEncoder?: VideoEncoderFactory;
   /** Lets the highest quality reach device resolution; without it frames stop at CSS pixels. */
   browserZoom?: BrowserZoom;
+  /**
+   * Tabs the zoom extension cannot reach (temporary contexts, where extensions do not run): they
+   * stay at 100% rather than have a failed zoom turn it off for every tab.
+   */
+  unzoomable?(tabId: string): boolean;
   /** The page lays out as on a phone, following its viewport meta tag. */
   mobile?: boolean;
   /** The account's screen, for the page's screen metrics. */
@@ -216,6 +221,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   const zoomWanted = (state: TabState): number => {
     const viewport = state.hub.viewport;
     if (!viewport || !opts.browserZoom || zoomBroken || videoBroken) return 1;
+    if (opts.unzoomable?.(state.target.targetId)) return 1;
     if (!videoWanted) return 1;
     const density = Math.min(viewport.dpr, CAPTURE_PRESETS[quality].maxZoom);
     return zoomLevelFor(density, viewport.w, viewport.h);

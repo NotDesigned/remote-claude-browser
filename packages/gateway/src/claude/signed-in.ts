@@ -41,13 +41,16 @@ const READ_LOGIN = `(async () => {
 export async function readClaudeLogin(
   browser: BrowserHandle,
   sessionTargets: ReadonlyMap<string, string>,
+  /** Browser contexts whose pages do not speak for the profile (temporary tabs). */
+  ignoreContext: (browserContextId: string | undefined) => boolean = () => false,
 ): Promise<ClaudeLogin | undefined> {
   if (!browser.sendBrowser) return undefined;
   const { targetInfos } = (await browser.sendBrowser("Target.getTargets")) as {
-    targetInfos: { targetId: string; type: string; url: string }[];
+    targetInfos: { targetId: string; type: string; url: string; browserContextId?: string }[];
   };
   for (const info of targetInfos) {
     if (info.type !== "page" || !isClaudeUrl(info.url)) continue;
+    if (ignoreContext(info.browserContextId)) continue;
     const session = [...sessionTargets].find(([, target]) => target === info.targetId)?.[0];
     if (!session) continue;
     try {
@@ -89,6 +92,8 @@ export function createClaudeLoginTracker(
     email?: string | null;
     signedIn?: boolean;
     unavailable?: boolean;
+    /** See readClaudeLogin. */
+    ignoreContext?: (browserContextId: string | undefined) => boolean;
     save(login: ClaudeLogin): Promise<void>;
   },
 ) {
@@ -118,7 +123,7 @@ export function createClaudeLoginTracker(
         return;
       const version = generation;
       pending = true;
-      void readClaudeLogin(browser, sessionTargets)
+      void readClaudeLogin(browser, sessionTargets, options.ignoreContext)
         .then((login) => {
           if (disposed || generation !== version || login === undefined) return;
           state = login;

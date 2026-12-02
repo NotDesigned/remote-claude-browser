@@ -16,6 +16,7 @@ import { createRewriteStage } from "../assets/rewrite";
 import { TabHub, type LiveTreeOptions, type RewriteStage } from "../hub/tabhub";
 import type { TargetRef } from "../types";
 import type { BrowserHandle, BrowserTargetInfo } from "../browser/launch";
+import type { ClientBrowserScope } from "../browser/client-scope";
 
 type TabNavMsg = Extract<Up, { t: "nav" }>;
 type TabsMsg = Extract<Down, { t: "tabs" }>;
@@ -23,7 +24,8 @@ type TabsMsg = Extract<Down, { t: "tabs" }>;
 type TabBrowser = Pick<
   BrowserHandle,
   "send" | "sendBrowser" | "onAttached" | "onDetached" | "onTargetInfoChanged" | "onSessionEvent"
->;
+> &
+  Partial<Pick<ClientBrowserScope, "temporaryContext" | "isTemporary">>;
 
 const NEW_TAB_URL = "https://claude.ai/";
 
@@ -55,7 +57,7 @@ export interface TabLifecycle {
   hubFor(tabId: string): TabHub | undefined;
   /** Current metadata for a newly connected viewer; lifecycle changes still publish globally. */
   tabsMessage(): Promise<TabsMsg>;
-  open(url?: string, background?: boolean): Promise<string>;
+  open(url?: string, background?: boolean, temporary?: boolean): Promise<string>;
   handle(msg: TabNavMsg): Promise<void>;
   dispose(): void;
 }
@@ -252,6 +254,7 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
           : (info?.title ?? ""),
       ...(favicon === undefined ? {} : { favicon }),
       active: tabId === activeTabId,
+      ...(opts.browser.isTemporary?.(tabId) ? { temp: true } : {}),
     };
   };
 
@@ -357,9 +360,16 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     if (neighbor !== undefined) await activate(neighbor);
   };
 
-  const create = async (url?: string, background = false): Promise<string> => {
+  const create = async (url?: string, background = false, temporary = false): Promise<string> => {
+    let browserContextId: string | undefined;
+    if (temporary) {
+      if (opts.browser.temporaryContext === undefined)
+        throw new Error("This browser has no temporary context");
+      browserContextId = await opts.browser.temporaryContext();
+    }
     const result = (await sendBrowser("Target.createTarget", {
       url: url === undefined || url.trim() === "" ? NEW_TAB_URL : url,
+      ...(browserContextId === undefined ? {} : { browserContextId }),
     })) as { targetId?: unknown } | undefined;
     if (typeof result?.targetId !== "string") {
       throw new Error("Target.createTarget returned no targetId");
@@ -484,7 +494,7 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     async handle(msg) {
       switch (msg.action) {
         case "newtab":
-          await create(msg.url);
+          await create(msg.url, false, msg.temp === true);
           return;
         case "close":
           await close(msg.tab);

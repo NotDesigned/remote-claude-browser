@@ -14,7 +14,7 @@ export interface RegisteredRuntime {
   readonly account: { readonly id: string };
   readonly tabs: {
     readonly size: number;
-    tabsMessage(): Promise<{ tabs: readonly { url: string; active: boolean }[] }>;
+    tabsMessage(): Promise<{ tabs: readonly { url: string; active: boolean; temp?: boolean }[] }>;
   };
   stop(): Promise<void>;
 }
@@ -239,12 +239,15 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
             tabs = runtime && runtime.tabs.size > 0 ? await runtime.tabs.tabsMessage() : null;
           },
           async afterStop() {
-            if (tabs)
+            // A temporary tab is not reopened: its context, and the login it held, are gone, and
+            // its address (an email sign-in link, say) must not land in the profile's own context.
+            const kept = tabs?.tabs.filter((tab) => tab.temp !== true) ?? [];
+            if (kept.length > 0)
               sleepingWindows.set(sid, {
                 token: current,
                 profile: deps.sessions.profileOf(sid),
-                urls: tabs.tabs.map((tab) => tab.url),
-                active: tabs.tabs.findIndex((tab) => tab.active),
+                urls: kept.map((tab) => tab.url),
+                active: kept.findIndex((tab) => tab.active),
               });
             await deps.sessions.setSleeping(current, true);
           },

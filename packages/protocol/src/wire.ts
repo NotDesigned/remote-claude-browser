@@ -52,6 +52,11 @@ export interface TabMeta {
   title: string;
   favicon?: string;
   active: boolean;
+  /**
+   * The tab is in the session's temporary browser context: the profile's exit and identity, but
+   * none of its cookies or storage, all discarded when the last temporary tab closes.
+   */
+  temp?: boolean;
 }
 
 export interface PresenceEntry {
@@ -438,6 +443,8 @@ export type Up =
       tab: TabId;
       action: "go" | "back" | "fwd" | "reload" | "newtab" | "close" | "activate";
       url?: string;
+      /** With `newtab`: open it in the session's temporary browser context (see TabMeta.temp). */
+      temp?: boolean;
     }
   /** `video` says this browser can decode H.264 frames, which replace JPEG frames. */
   | { t: "mode"; tab: TabId; mode: "dom" | "px"; quality?: PxQuality; video?: boolean }

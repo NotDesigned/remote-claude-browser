@@ -11,6 +11,15 @@ export interface ClientBrowserScope extends BrowserHandle {
   readonly sid: string;
   ownsTarget(targetId: string): boolean;
   targets(): TargetRef[];
+  /**
+   * The session's temporary browser context, created on first use: the same Chromium (so the same
+   * exit, identity and recorder) with its own empty cookie jar and storage. Target.createTarget
+   * accepts its id as browserContextId; it is disposed with its last page, with the scope, or when
+   * the gateway's CDP connection ends.
+   */
+  temporaryContext(): Promise<string>;
+  /** Whether a target of this scope lives in a temporary context. */
+  isTemporary(targetId: string): boolean;
   /** Stop facade callbacks without closing the physical browser or releasing live ownership. */
   dispose(): void;
 }
@@ -21,6 +30,10 @@ export interface ClientBrowserPool {
   adopt(sid: string, targetId: string): void;
   ownerOf(targetId: string): string | undefined;
   unownedPages(): TargetRef[];
+  /** Whether a target lives in a temporary context one of the scopes created. */
+  isTemporary(targetId: string): boolean;
+  /** Whether a browser context is one of the scopes' temporary contexts. */
+  isTemporaryContext(browserContextId: string | undefined): boolean;
   /** Unsubscribe and forget pool bookkeeping; the caller still owns physical Chrome shutdown. */
   dispose(): void;
 }
@@ -36,7 +49,20 @@ interface ScopeState {
   unsubscribe: Set<() => void>;
   pendingCreates: Map<string, { resolve(): void; reject(error: Error): void }>;
   creates: Set<Promise<unknown>>;
+  /** The scope's temporary context while it is usable (being created, or created). */
+  temporary?: Promise<string>;
+  temporaryId?: string;
   closePromise?: Promise<void>;
+}
+
+/** A temporary browser context a scope created; only its scope may open pages in it. */
+interface TemporaryContext {
+  sid: string;
+  /** Its pages: created roots from the acknowledgement on, and popups from their attach. */
+  pages: Set<string>;
+  /** createTarget calls in flight for it. */
+  creating: number;
+  disposing?: Promise<void>;
 }
 
 const CREATE_ATTACH_TIMEOUT_MS = 10_000;
@@ -68,7 +94,50 @@ export function createClientBrowserPool(
   // A disposed facade's late create result must not appear in a replacement with the same SID.
   const retiredTargets = new Set<string>();
   const scopes = new Map<string, ScopeState>();
+  const temporaryContexts = new Map<string, TemporaryContext>();
   let disposed = false;
+
+  const contextOf = (targetId: string): string | undefined =>
+    targets.get(targetId)?.browserContextId ?? infos.get(targetId)?.browserContextId;
+  const isTemporaryContext = (id: string | undefined) =>
+    id !== undefined && temporaryContexts.has(id);
+  const isTemporary = (targetId: string): boolean => {
+    if (isTemporaryContext(contextOf(targetId))) return true;
+    for (const context of temporaryContexts.values()) if (context.pages.has(targetId)) return true;
+    return false;
+  };
+  /**
+   * Disposing a context closes whatever is left in it. Its entry stays until Chromium answers, so a
+   * late detach of one of its pages is still recognised as temporary.
+   */
+  const disposeContext = (id: string): Promise<void> => {
+    const context = temporaryContexts.get(id);
+    if (!context) return Promise.resolve();
+    if (context.disposing) return context.disposing;
+    const state = scopes.get(context.sid);
+    if (state?.temporaryId === id) {
+      // A new temporary tab after this one gets a new, empty context.
+      delete state.temporary;
+      delete state.temporaryId;
+    }
+    context.disposing = (async () => {
+      try {
+        if (!disposed) await poolSend("Target.disposeBrowserContext", { browserContextId: id });
+      } catch {
+        // The browser is gone, or the context already went with its last window.
+      } finally {
+        temporaryContexts.delete(id);
+      }
+    })();
+    return context.disposing;
+  };
+  /** A temporary context goes as soon as it holds no page and none is being opened in it. */
+  const disposeIfEmpty = (id: string | undefined): void => {
+    if (id === undefined) return;
+    const context = temporaryContexts.get(id);
+    if (context && !context.disposing && context.pages.size === 0 && context.creating === 0)
+      void disposeContext(id);
+  };
 
   const liveScope = (sid: string) => {
     const state = scopes.get(sid);
@@ -106,6 +175,8 @@ export function createClientBrowserPool(
     if (previous) sessions.delete(previous.sessionId);
     targets.set(target.targetId, target);
     sessions.set(target.sessionId, target.targetId);
+    if (target.type === "page" && target.browserContextId !== undefined)
+      temporaryContexts.get(target.browserContextId)?.pages.add(target.targetId);
     if (retiredTargets.has(target.targetId)) return;
     const owner = owners.get(target.targetId);
     if (owner !== undefined) {
@@ -130,6 +201,7 @@ export function createClientBrowserPool(
     if (disposed || targets.get(target.targetId)?.sessionId !== target.sessionId) return;
     const owner = owners.get(target.targetId);
     const retired = retiredTargets.has(target.targetId);
+    const context = target.type === "page" ? contextOf(target.targetId) : undefined;
     targets.delete(target.targetId);
     sessions.delete(target.sessionId);
     infos.delete(target.targetId);
@@ -142,6 +214,11 @@ export function createClientBrowserPool(
         state.pendingCreates.get(target.targetId)?.reject(new Error("Created page detached"));
         for (const callback of state.detached) callback(target);
       }
+    }
+    if (target.type === "page") {
+      for (const [id, temporary] of temporaryContexts)
+        if (temporary.pages.delete(target.targetId)) disposeIfEmpty(id);
+      disposeIfEmpty(context);
     }
   });
   browser.onTargetInfoChanged((info) => {
@@ -258,11 +335,12 @@ export function createClientBrowserPool(
         // Keep ownership on cleanup failure so no other client can adopt a surviving page.
       }
     };
-    const createPage = async (url: string): Promise<unknown> => {
+    const createPage = async (url: string, browserContextId?: string): Promise<unknown> => {
       // Force an independent window rather than another background tab in a client's window.
       const offset = (openedWindows++ % WINDOW_OFFSETS) * WINDOW_OFFSET_STEP;
       const result = (await rootSend("Target.createTarget", {
         url,
+        ...(browserContextId === undefined ? {} : { browserContextId }),
         newWindow: true,
         // Chromium would offset it from the last active window, which may be in a picture's slot.
         // Each keeps an edge showing, as Chromium stops drawing a window that is fully covered.
@@ -275,6 +353,8 @@ export function createClientBrowserPool(
       };
       if (typeof result.targetId !== "string")
         throw new Error("Target.createTarget returned no id");
+      if (browserContextId !== undefined)
+        temporaryContexts.get(browserContextId)?.pages.add(result.targetId);
       if (disposed || state.disposed || state.closing) {
         if (!owners.has(result.targetId)) owners.set(result.targetId, sid);
         createdRoots.add(result.targetId);
@@ -293,6 +373,52 @@ export function createClientBrowserPool(
         await cleanupCreatedPage(result.targetId);
         throw error;
       }
+    };
+    const createTemporaryContext = async (): Promise<string> => {
+      const { browserContextId } = (await rootSend("Target.createBrowserContext", {
+        // Should the gateway's connection end (a restart), Chromium disposes of it by itself.
+        disposeOnDetach: true,
+      })) as { browserContextId?: unknown };
+      if (typeof browserContextId !== "string")
+        throw new Error("Target.createBrowserContext returned no id");
+      temporaryContexts.set(browserContextId, { sid, pages: new Set(), creating: 0 });
+      try {
+        // Downloads reach the shared spool only from the profile's own context, whose behaviour
+        // the download manager sets. A new context would otherwise save them where Chromium likes.
+        await rootSend("Browser.setDownloadBehavior", { behavior: "deny", browserContextId });
+        ensureActive();
+      } catch (error) {
+        await disposeContext(browserContextId);
+        throw error;
+      }
+      return browserContextId;
+    };
+    const temporaryContext = (): Promise<string> => {
+      ensureActive();
+      if (!state.temporary) {
+        const creating = createTemporaryContext();
+        state.temporary = creating;
+        void creating.then(
+          (id) => {
+            if (state.temporary === creating) state.temporaryId = id;
+          },
+          () => {
+            if (state.temporary === creating) delete state.temporary;
+          },
+        );
+      }
+      return state.temporary;
+    };
+    const disposeOwnContexts = async (): Promise<void> => {
+      const pending = state.temporary;
+      delete state.temporary;
+      delete state.temporaryId;
+      await pending?.catch(() => undefined);
+      await Promise.all(
+        [...temporaryContexts]
+          .filter(([, context]) => context.sid === sid)
+          .map(([id]) => disposeContext(id)),
+      );
     };
     const closeOwned = (): Promise<void> => {
       if (state.closePromise) return state.closePromise;
@@ -323,6 +449,8 @@ export function createClientBrowserPool(
               }
             }),
           );
+          // Whatever is left in a temporary context goes with it, and so do its cookies.
+          await disposeOwnContexts();
           const failure = results.find((result) => result.status === "rejected");
           if (failure?.status === "rejected") throw failure.reason;
         } finally {
@@ -335,6 +463,8 @@ export function createClientBrowserPool(
       sid,
       ownsTarget,
       targets: ownTargets,
+      temporaryContext,
+      isTemporary: (targetId) => ownsTarget(targetId) && isTemporary(targetId),
       async send(sessionId, method, params) {
         ensureActive();
         const targetId = sessions.get(sessionId);
@@ -348,15 +478,28 @@ export function createClientBrowserPool(
       async sendBrowser(method, params = {}) {
         ensureActive();
         if (method === "Target.createTarget") {
-          if (params.browserContextId !== undefined)
+          const contextId = params.browserContextId;
+          // The profile's own context, or this scope's live temporary one: never a context named
+          // by anyone else, which could hold another session's or another profile's state.
+          const context =
+            typeof contextId === "string" ? temporaryContexts.get(contextId) : undefined;
+          if (contextId !== undefined && (context?.sid !== sid || context.disposing))
             throw new Error("Client windows must use the shared browser profile");
           if (typeof params.url !== "string") throw new TypeError("A new page requires a URL");
-          const creating = createPage(params.url);
+          if (context) context.creating++;
+          const creating = createPage(params.url, context ? (contextId as string) : undefined);
           state.creates.add(creating);
           void creating.then(
             () => state.creates.delete(creating),
             () => state.creates.delete(creating),
           );
+          if (context)
+            void creating
+              .catch(() => undefined)
+              .finally(() => {
+                context.creating--;
+                disposeIfEmpty(contextId as string);
+              });
           return creating;
         }
         if (method === "Target.activateTarget" || method === "Target.closeTarget") {
@@ -464,6 +607,7 @@ export function createClientBrowserPool(
         throw new Error("Create an active client scope before adoption");
       if (targets.get(targetId)?.type !== "page" || retiredTargets.has(targetId))
         throw new Error("Only an attached root page can be adopted");
+      if (isTemporary(targetId)) throw new Error("A temporary page cannot change hands");
       claim(sid, targetId);
     },
     ownerOf: (targetId) => (retiredTargets.has(targetId) ? undefined : owners.get(targetId)),
@@ -472,8 +616,11 @@ export function createClientBrowserPool(
         (target) =>
           target.type === "page" &&
           !owners.has(target.targetId) &&
-          !retiredTargets.has(target.targetId),
+          !retiredTargets.has(target.targetId) &&
+          !isTemporary(target.targetId),
       ),
+    isTemporary,
+    isTemporaryContext,
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -486,6 +633,7 @@ export function createClientBrowserPool(
       infos.clear();
       createdRoots.clear();
       retiredTargets.clear();
+      temporaryContexts.clear();
     },
   };
 }
