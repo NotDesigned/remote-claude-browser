@@ -13,7 +13,11 @@
 // the gateway and the viewers. "slow-page" has the page apply IME text 400 ms late; "textarea"
 // checks that a burst's last value is in the stream before its ack; "paste" pastes 60 lines into
 // the composer, whose box scrolls (as claude.ai's does), and checks that both boxes stay at the
-// caret, at the end, while more is typed, and stay where they are scrolled by hand.
+// caret, at the end, while more is typed, and stay where they are scrolled by hand. "keyboard"
+// (phone) opens an emulated soft keyboard over the composer at the bottom of the page, one that
+// shrinks the visual viewport and one that shrinks the window (SMOKE_KEYBOARD=visual or window
+// picks one), and checks that the caret and the composer stay above it while typing, with no new
+// viewport sent and the mirror never inert.
 //
 // SMOKE_INPUT=proxy runs single-writer input (MIRROR_PROXY_INPUT=on: the viewer types into its
 // local proxy, the page gets trusted keys and text only); "legacy" (the default) does not.
@@ -262,7 +266,7 @@ interface Mirror {
   compose(pinyin: string, text: string): Promise<void>;
   cdp: CDPSession;
   acks: AckHarness;
-  counters: { editableResyncs: number; bytesUp: number; bytesDown: number };
+  counters: { editableResyncs: number; bytesUp: number; bytesDown: number; views: number };
   /** Holds the viewer's input at the gateway (nothing reaches the page) until called with false. */
   hold(on: boolean): void;
 }
@@ -376,7 +380,7 @@ async function run(
   });
   acks.attach(relay);
   let queue = Promise.resolve();
-  const counters = { editableResyncs: 0, bytesUp: 0, bytesDown: 0 };
+  const counters = { editableResyncs: 0, bytesUp: 0, bytesDown: 0, views: 0 };
   let held: InputMsg[] | null = null;
   const hold = (on: boolean) => {
     if (on) {
@@ -440,6 +444,7 @@ async function run(
             serverTs: Date.now(),
           }),
         );
+      if (message.t === "view") counters.views += 1;
       if (message.t === "view")
         queue = queue.then(async () => {
           viewport = { w: message.w, h: message.h };
@@ -1805,8 +1810,184 @@ async function gate(mirror: Mirror): Promise<void> {
     await writeFile(process.env.SMOKE_GATE_OUT, JSON.stringify(record));
 }
 
+/**
+ * Where the viewer shows the composer, against the part of the window the person sees (the
+ * visual viewport), and the state of the mirror. A string, so that the bundler's helpers stay out.
+ */
+const KEYBOARD_VIEW = String.raw`() => {
+  const visual = window.visualViewport;
+  const frame = document.querySelector("#mirror-host iframe");
+  const rect = frame.getBoundingClientRect();
+  const scale = frame.offsetWidth > 0 ? rect.width / frame.offsetWidth : 1;
+  const box = frame.contentDocument.querySelector("#composer").getBoundingClientRect();
+  const host = document.querySelector("#mirror-host");
+  const active = document.activeElement;
+  return {
+    top: visual.offsetTop,
+    bottom: visual.offsetTop + visual.height,
+    field: { top: rect.top + box.top * scale, bottom: rect.top + box.bottom * scale },
+    shift: host.dataset.keyboardShift ?? null,
+    proxyFocused: active !== null && active.getAttribute("data-proxy-input") === "true",
+    inert: host.inert,
+    ready: host.getAttribute("data-input-ready"),
+  };
+}`;
+type KeyboardView = {
+  top: number;
+  bottom: number;
+  field: { top: number; bottom: number };
+  shift: string | null;
+  proxyFocused: boolean;
+  inert: boolean;
+  ready: string | null;
+};
+
+/**
+ * A soft keyboard over the composer at the bottom of the page, as claude.ai's is: typing goes on,
+ * and the caret and the composer must be above the keyboard, the focus must stay where it is, the
+ * mirror must never go inert and no new viewport may be sent while typing. Two keyboards: one
+ * that shrinks only the visual viewport (iOS, Android Chrome; emulated by stubbing
+ * window.visualViewport, which is what the viewer reads), and one that shrinks the window (Android
+ * WebViews; emulated by resizing the viewport). Neither proves what a real iOS keyboard does to
+ * a fixed, focused field: that needs a device.
+ */
+async function keyboard(mirror: Mirror): Promise<void> {
+  const { label, page, remote, type, counters } = mirror;
+  const settle = async () => {
+    await page.waitForTimeout(300);
+    await page.waitForFunction(
+      () => {
+        const lab = (window as any).__mirrorInputLab;
+        if (lab === undefined) return true;
+        const proxy = lab.proxy?.active() === true;
+        return lab.outstanding("composer") === 0 && (!proxy || lab.proxy.state().pending === 0);
+      },
+      undefined,
+      { timeout: 15_000 },
+    );
+    await page.waitForTimeout(300);
+  };
+  const view = (): Promise<KeyboardView> => page.evaluate(`(${KEYBOARD_VIEW})()`);
+  // Any moment the mirror goes inert or not ready while the keyboard is up.
+  await page.evaluate(String.raw`(() => {
+    const host = document.querySelector("#mirror-host");
+    const seen = (window.__keyboardSeen = { inert: 0, notReady: 0 });
+    new MutationObserver(() => {
+      if (host.inert) seen.inert += 1;
+      if (host.getAttribute("data-input-ready") !== "true") seen.notReady += 1;
+    }).observe(host, { attributes: true, attributeFilter: ["inert", "data-input-ready"] });
+  })()`);
+  const expectAbove = async (step: string, text: string) => {
+    const shown = await view();
+    const caret = await viewerCaret(page, [text.length]);
+    const where = JSON.stringify({ shown, caret: caret.caret });
+    assert.ok(caret.caret !== null, `${label} keyboard ${step}: no caret shown (${where})`);
+    assert.ok(
+      caret.caret!.y >= shown.top && caret.caret!.y <= shown.bottom,
+      `${label} keyboard ${step}: the caret is behind the keyboard (${where})`,
+    );
+    assert.ok(
+      shown.field.bottom <= shown.bottom + 1 && shown.field.top >= shown.top,
+      `${label} keyboard ${step}: the composer is not above the keyboard (${where})`,
+    );
+    if (proxyInput)
+      assert.ok(shown.proxyFocused, `${label} keyboard ${step}: the proxy lost focus (${where})`);
+    assert.equal(shown.inert, false, `${label} keyboard ${step}: the mirror is inert (${where})`);
+    return shown;
+  };
+  const expectTyped = async (step: string, text: string) => {
+    const field = await pageField(remote);
+    textCheck.equal(field.text, text, `${label} keyboard ${step}: the page's text`);
+  };
+
+  await settle();
+  const before = await view();
+  const size = page.viewportSize()!;
+  let text = "";
+  const views = counters.views;
+
+  // Any viewport sent, or a moment inert or not ready, since the keyboard opened.
+  const expectUndisturbed = async (step: string) => {
+    const seen = await page.evaluate(() => (window as any).__keyboardSeen);
+    const where = JSON.stringify({ views: counters.views - views, seen });
+    assert.equal(
+      counters.views - views,
+      0,
+      `${label} keyboard ${step}: a viewport was sent (${where})`,
+    );
+    assert.deepEqual(
+      seen,
+      { inert: 0, notReady: 0 },
+      `${label} keyboard ${step}: the mirror went inert or not ready (${where})`,
+    );
+  };
+  // SMOKE_KEYBOARD=visual or window runs one of the two.
+  const keyboards = (process.env.SMOKE_KEYBOARD ?? "visual,window").split(",");
+
+  if (keyboards.includes("visual")) {
+    // iOS and Android Chrome: the keyboard covers the bottom of the window.
+    await page.evaluate(String.raw`((height) => {
+      const visual = window.visualViewport;
+      Object.defineProperty(visual, "height", { configurable: true, get: () => height });
+      Object.defineProperty(visual, "offsetTop", { configurable: true, get: () => 0 });
+      visual.dispatchEvent(new Event("resize"));
+    })(${Math.round(size.height * 0.55)})`);
+    await page.waitForTimeout(400);
+    await expectAbove("open (visual viewport)", text);
+    for (const part of ["typed above ", "the keyboard"]) {
+      await type(part);
+      text += part;
+      await page.waitForTimeout(200);
+      await expectAbove(`typing "${text}" (visual viewport)`, text);
+    }
+    await settle();
+    await expectTyped("visual viewport", text);
+    await expectUndisturbed("visual viewport");
+    await page.evaluate(String.raw`(() => {
+      delete window.visualViewport.height;
+      delete window.visualViewport.offsetTop;
+      window.visualViewport.dispatchEvent(new Event("resize"));
+    })()`);
+    await page.waitForTimeout(400);
+    const closed = await view();
+    const where = JSON.stringify({ before, closed });
+    assert.equal(closed.shift, null, `${label} keyboard: the page did not move back (${where})`);
+    assert.ok(
+      Math.abs(closed.field.bottom - before.field.bottom) <= 2,
+      `${label} keyboard: the composer is not back where it was (${where})`,
+    );
+  }
+
+  if (keyboards.includes("window")) {
+    // Android WebViews: the window itself shrinks.
+    await page.setViewportSize({ width: size.width, height: Math.round(size.height * 0.55) });
+    await page.waitForTimeout(600);
+    await expectUndisturbed("open (window)");
+    await expectAbove("open (window)", text);
+    for (const part of [" and in", " a WebView"]) {
+      await type(part);
+      text += part;
+      await page.waitForTimeout(200);
+      await expectAbove(`typing "${text}" (window)`, text);
+    }
+    // Past the deferred viewport's own look again.
+    await page.waitForTimeout(1_500);
+    await expectAbove("held open (window)", text);
+    await settle();
+    await expectTyped("window", text);
+    await expectUndisturbed("window");
+    await page.setViewportSize(size);
+    await page.waitForTimeout(1_500);
+    const after = await view();
+    assert.equal(after.shift, null, `${label} keyboard: the page did not move back (window)`);
+    await expectUndisturbed("closed (window)");
+  }
+  console.log(`keyboard ${JSON.stringify({ label, keyboards, views: counters.views - views })}`);
+  console.log(`${label}: the composer stays above a soft keyboard while typing.`);
+}
+
 // COMPOSER_SMOKE_ONLY=Desktop,rounds (any of Desktop, Phone, rounds, sends, slow-page, textarea,
-// paste, caret, fields, select-all, select-all-mac) runs part of it; COMPOSER_SMOKE_ONLY=gate runs
+// paste, keyboard, caret, fields, select-all, select-all-mac) runs part of it; COMPOSER_SMOKE_ONLY=gate runs
 // only the gate. fields and the select-all runs are long: they run only when named.
 const NAMED_ONLY = new Set(["fields", "select-all", "select-all-mac"]);
 
@@ -1821,6 +2002,7 @@ const runs: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> 
   ["Desktop", false, textarea, "textarea"],
   ["Desktop", false, paste, "paste"],
   ["Phone", true, paste, "paste"],
+  ["Phone", true, keyboard, "keyboard"],
   // On the legacy path the replay's own field holds the selection, and the page's changes patched
   // into it over a slow link can collapse it (typing then lands beside it): only single-writer
   // input promises the caret scenario there.
