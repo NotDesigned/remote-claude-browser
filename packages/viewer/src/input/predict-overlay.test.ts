@@ -89,6 +89,27 @@ describe("prediction overlay", () => {
     expect(overlay.pending()).toBe(2);
   });
 
+  it("draws again once after the replay played a batch of events, before the frame", async () => {
+    const { field, overlay } = setup();
+    overlay.push(typed("c", 3));
+    overlay.push(typed("d", 5));
+    // The replay plays the page's echo of "c" (several events in one batch).
+    field.value = "abc";
+    overlay.replayed();
+    overlay.replayed();
+    expect(shown(overlay)).toBe("cd");
+    await Promise.resolve();
+    expect(shown(overlay)).toBe("d");
+  });
+
+  it("does nothing on the replay's events with nothing pending", async () => {
+    const { overlay } = setup();
+    const before = overlay.state();
+    overlay.replayed();
+    await Promise.resolve();
+    expect(overlay.state()).toBe(before);
+  });
+
   it("keeps the ops of an edit its ack did not cover yet", () => {
     const { field, overlay } = setup();
     overlay.push({

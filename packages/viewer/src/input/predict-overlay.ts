@@ -300,6 +300,7 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
   const useGhost = options.measure === undefined || options.measure.ghost === true;
   // An editing host: its text as predicted, in the replay's own editor (needs real layout too).
   const inPlace = createInPlacePatch();
+  let replayedQueued = false;
   layer.append(ghost, highlight, masks, line, caretMark, chip, failChip);
   doc.body.appendChild(layer);
 
@@ -1223,8 +1224,14 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
     lastSelection: () => selection,
     render: draw,
     replayed() {
-      if (edits.length === 0 && preedit === null && inPlace.host() === null) return;
-      draw();
+      // Once after the replay's batch of events (a microtask: before the frame is drawn).
+      if (replayedQueued || (edits.length === 0 && preedit === null && inPlace.host() === null))
+        return;
+      replayedQueued = true;
+      queueMicrotask(() => {
+        replayedQueued = false;
+        if (edits.length > 0 || preedit !== null || inPlace.host() !== null) draw();
+      });
     },
     state: () => last,
     replayChanged() {
