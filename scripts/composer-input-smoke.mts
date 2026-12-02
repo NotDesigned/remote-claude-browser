@@ -17,7 +17,11 @@
 // (phone) opens an emulated soft keyboard over the composer at the bottom of the page, one that
 // shrinks the visual viewport and one that shrinks the window (SMOKE_KEYBOARD=visual or window
 // picks one), and checks that the caret and the composer stay above it while typing, with no new
-// viewport sent and the mirror never inert.
+// viewport sent and the mirror never inert. "midedit" (single-writer input; run it over a slow
+// link, SMOKE_RTT_MS=300) deletes, types, replaces and puts lines in the middle of the text in the
+// composer, a textarea, an input and a plain editing host, and checks from screenshots that the
+// viewer shows the result where the page then does before the page has it, and that nothing moves
+// when the page's answer lands.
 //
 // SMOKE_INPUT=proxy runs single-writer input (MIRROR_PROXY_INPUT=on: the viewer types into its
 // local proxy, the page gets trusted keys and text only); "legacy" (the default) does not.

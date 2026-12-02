@@ -132,6 +132,10 @@ jobs:
               SMOKE_INPUT=proxy COMPOSER_SMOKE_ONLY=Desktop,select-all pnpm run test:composer-input
               SMOKE_INPUT=proxy COMPOSER_SMOKE_ONLY=Phone,select-all pnpm run test:composer-input
               SMOKE_INPUT=proxy COMPOSER_SMOKE_ONLY=Desktop,select-all-mac pnpm run test:composer-input
+          - name: "proxy, edits in the middle"
+            run: |
+              SMOKE_INPUT=proxy SMOKE_RTT_MS=300 COMPOSER_SMOKE_ONLY=midedit pnpm run test:composer-input
+              SMOKE_INPUT=proxy SMOKE_RTT_MS=300 SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone,midedit pnpm run test:composer-input
     env:
       CHROME_PATH: /usr/bin/google-chrome
     steps:
