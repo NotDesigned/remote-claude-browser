@@ -1686,7 +1686,10 @@ const pageText = (remote: Page, selector: string) =>
       const view = (window as any).composerView;
       return view.state.doc.textBetween(0, view.state.doc.content.size, "\n") as string;
     }
-    return (document.querySelector(selector) as HTMLInputElement).value;
+    const field = document.querySelector(selector) as HTMLInputElement;
+    // A plain editing host: its lines as shown.
+    if (field.isContentEditable) return field.innerText.replace(/\n$/, "");
+    return field.value;
   }, selector);
 
 /**
@@ -1779,6 +1782,217 @@ async function selectAll(mirror: Mirror): Promise<void> {
 }
 async function selectAllMac(mirror: Mirror): Promise<void> {
   await selectAll(mirror);
+}
+
+/**
+ * How far apart the dark pixels (text) of two screenshots of the same clip are: the dark pixels of
+ * each that have none of the other's within `radius` CSS pixels, and how many dark pixels each has.
+ */
+const INK_DIFF = String.raw`async ({ a, b, radius }) => {
+  const mask = async (data) => {
+    const blob = await (await fetch("data:image/png;base64," + data)).blob();
+    const bitmap = await createImageBitmap(blob);
+    const canvas = document.createElement("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext("2d");
+    context.drawImage(bitmap, 0, 0);
+    const pixels = context.getImageData(0, 0, bitmap.width, bitmap.height).data;
+    const dark = new Uint8Array(bitmap.width * bitmap.height);
+    let count = 0;
+    for (let at = 0; at < dark.length; at++) {
+      const luminance = 0.3 * pixels[at * 4] + 0.59 * pixels[at * 4 + 1] + 0.11 * pixels[at * 4 + 2];
+      if (luminance < 100) {
+        dark[at] = 1;
+        count += 1;
+      }
+    }
+    return { dark, width: bitmap.width, height: bitmap.height, count };
+  };
+  const one = await mask(a);
+  const two = await mask(b);
+  if (one.width !== two.width || one.height !== two.height) return { sizes: false };
+  const { width, height } = one;
+  const r = Math.max(1, Math.round(radius * (window.devicePixelRatio || 1)));
+  // Each mask grown by r in both directions (a square), rows then columns.
+  const grow = (dark) => {
+    const rows = new Uint8Array(dark.length);
+    for (let y = 0; y < height; y++)
+      for (let x = 0; x < width; x++) {
+        if (!dark[y * width + x]) continue;
+        for (let dx = Math.max(0, x - r); dx <= Math.min(width - 1, x + r); dx++) rows[y * width + dx] = 1;
+      }
+    const out = new Uint8Array(dark.length);
+    for (let y = 0; y < height; y++)
+      for (let x = 0; x < width; x++) {
+        if (!rows[y * width + x]) continue;
+        for (let dy = Math.max(0, y - r); dy <= Math.min(height - 1, y + r); dy++) out[dy * width + x] = 1;
+      }
+    return out;
+  };
+  const grownOne = grow(one.dark);
+  const grownTwo = grow(two.dark);
+  let missA = 0;
+  let missB = 0;
+  for (let at = 0; at < one.dark.length; at++) {
+    if (one.dark[at] && !grownTwo[at]) missA += 1;
+    if (two.dark[at] && !grownOne[at]) missB += 1;
+  }
+  return { sizes: true, missA, missB, inkA: one.count, inkB: two.count };
+}`;
+type InkDiff = { sizes: boolean; missA: number; missB: number; inkA: number; inkB: number };
+const inkDiff = (page: Page, a: Buffer, b: Buffer, radius = 2): Promise<InkDiff> =>
+  page.evaluate(
+    `(${INK_DIFF})(${JSON.stringify({ a: a.toString("base64"), b: b.toString("base64"), radius })})`,
+  );
+/** Pixels of one shot with nothing of the other's within the radius (screenshot pixels). */
+const inkMisses = (diff: InkDiff) => (diff.sizes ? Math.max(diff.missA, diff.missB) : Infinity);
+
+/**
+ * Edits in the middle of what is typed (typing ABCD, then deleting C with the caret between C and
+ * D, once left D where it was for a round trip before the page's echo moved it), in the composer,
+ * a textarea, a text input and a plain editing host: deleting with Backspace and with Delete,
+ * typing in the middle, replacing a selection, and a line break in the middle then joining the
+ * lines again. While the page has none of an edit (its input held at the gateway) the viewer must
+ * already show the text where the page will show it, at two moments; and nothing may move from
+ * then on, at any moment until and after the page's answer is in. Compared as the screenshots'
+ * text pixels (each within 2 px of the other's), the caret within 2 px.
+ */
+async function midEdit(mirror: Mirror): Promise<void> {
+  const { label, page, remote, mirrored, type, hold } = mirror;
+  if (!proxyInput) {
+    console.log(`${label}: the midedit scenario checks the prediction (single-writer input only).`);
+    return;
+  }
+  await remote.evaluate(`(${STYLED_FIELDS})()`);
+  await mirrored.locator("#f-ce").waitFor();
+  // The caret blinks: it is measured, not compared as pixels.
+  await page.addStyleTag({ content: ".proxy-caret{visibility:hidden!important}" });
+  const lab = () =>
+    page.evaluate(() => {
+      const lab = (window as any).__mirrorInputLab;
+      const caret = document.querySelector(".proxy-caret") as HTMLElement | null;
+      const rect =
+        caret !== null && getComputedStyle(caret).display !== "none"
+          ? caret.getBoundingClientRect()
+          : null;
+      return {
+        outstanding: lab.outstanding("composer") as number,
+        pending: lab.proxy.state().pending as number,
+        predicted: (lab.proxy.predicted()?.text ?? null) as string | null,
+        caret: rect === null ? null : { x: rect.left, y: rect.top, h: rect.height },
+      };
+    });
+  const settle = async () => {
+    await page.waitForTimeout(200);
+    await page.waitForFunction(
+      () => {
+        const lab = (window as any).__mirrorInputLab;
+        return lab.outstanding("composer") === 0 && lab.proxy.state().pending === 0;
+      },
+      undefined,
+      { timeout: 15_000 },
+    );
+    await page.waitForTimeout(300);
+  };
+  const misses: string[] = [];
+  const results: Array<Record<string, unknown>> = [];
+  for (const selector of ["#composer", "#f-pad", "#f-search", "#f-ce"]) {
+    const field = mirrored.locator(selector);
+    await field.click();
+    await settle();
+    await type("ABCD", 30);
+    await settle();
+    const typed = await pageText(remote, selector);
+    if (typed !== "ABCD") {
+      misses.push(`${selector}: typing gave ${JSON.stringify(typed)}`);
+      continue;
+    }
+    const press = async (key: string, times = 1) => {
+      for (let index = 0; index < times; index++) await page.keyboard.press(key);
+    };
+    const multiline = selector !== "#f-search";
+    const steps: Array<[string, () => Promise<void>, string]> = [
+      ["Backspace deletes C", () => press("ArrowLeft").then(() => press("Backspace")), "ABD"],
+      ["typed in the middle", () => type("xy", 30), "ABxyD"],
+      ["Delete before x", () => press("ArrowLeft", 2).then(() => press("Delete")), "AByD"],
+      ["a selection replaced", () => press("Shift+ArrowRight").then(() => type("QR", 30)), "ABQRD"],
+      ...(multiline
+        ? ([
+            ["a line break in the middle", () => press("Shift+Enter"), "ABQR\nD"],
+            ["the lines joined again", () => press("Backspace"), "ABQRD"],
+          ] as Array<[string, () => Promise<void>, string]>)
+        : []),
+    ];
+    for (const [step, act, expected] of steps) {
+      const where = `${selector} ${step}`;
+      const box = (await field.boundingBox())!;
+      const clip = {
+        x: Math.max(0, Math.floor(box.x) - 2),
+        y: Math.max(0, Math.floor(box.y) - 2),
+        width: Math.ceil(box.width) + 4,
+        height: Math.ceil(box.height) + 4 + (multiline ? 30 : 0),
+      };
+      const before = await page.screenshot({ clip });
+      hold(true);
+      await act();
+      await page.waitForTimeout(50);
+      const early = await page.screenshot({ clip });
+      await page.waitForTimeout(250);
+      const late = await page.screenshot({ clip });
+      const held = await lab();
+      // Until the page's answer is in, and right after.
+      hold(false);
+      const landing: Buffer[] = [];
+      const until = Date.now() + 3_000;
+      while (Date.now() < until) {
+        landing.push(await page.screenshot({ clip }));
+        const now = await lab();
+        if (now.outstanding === 0 && now.pending === 0) break;
+      }
+      await settle();
+      const final = await page.screenshot({ clip });
+      const answered = await lab();
+      const text = await pageText(remote, selector);
+      const record: Record<string, unknown> = { label, where, text };
+      if (text !== expected) misses.push(`${where}: the page holds ${JSON.stringify(text)}`);
+      if (held.predicted !== expected)
+        misses.push(`${where}: the viewer predicted ${JSON.stringify(held.predicted)}`);
+      const moved = await inkDiff(page, before, final);
+      record.changed = inkMisses(moved);
+      if (inkMisses(moved) < 20) misses.push(`${where}: the edit changed nothing on screen`);
+      for (const [moment, shot] of [
+        ["50 ms after the edit", early],
+        ["300 ms after the edit", late],
+        ...landing.map((shot, index) => [`while the answer lands (${index})`, shot] as const),
+      ] as const) {
+        const diff = await inkDiff(page, shot, final);
+        const off = inkMisses(diff);
+        record[moment] = off;
+        if (off > 4)
+          misses.push(
+            `${where}: ${moment} the viewer showed something else than the page then did (${off} pixels off, ${JSON.stringify(diff)})`,
+          );
+      }
+      if (held.caret !== null && answered.caret !== null) {
+        const off = Math.max(
+          Math.abs(held.caret.x - answered.caret.x),
+          Math.abs(held.caret.y - answered.caret.y),
+        );
+        record.caret = Math.round(off * 10) / 10;
+        if (off > 2)
+          misses.push(`${where}: the caret moved ${off.toFixed(1)} px when the page answered`);
+      } else if (held.caret === null) misses.push(`${where}: no caret shown before the answer`);
+      results.push(record);
+      console.log(`midedit ${JSON.stringify(record)}`);
+    }
+  }
+  assert.deepEqual(
+    misses,
+    [],
+    `${label} midedit: edits in the middle are not shown as the page shows them`,
+  );
+  console.log(`${label}: edits in the middle show at once where the page then shows them.`);
 }
 /** Runs whose page is a Mac persona's. */
 const MAC_REMOTE = new Set<(mirror: Mirror) => Promise<void>>([selectAllMac]);
@@ -1987,9 +2201,10 @@ async function keyboard(mirror: Mirror): Promise<void> {
 }
 
 // COMPOSER_SMOKE_ONLY=Desktop,rounds (any of Desktop, Phone, rounds, sends, slow-page, textarea,
-// paste, keyboard, caret, fields, select-all, select-all-mac) runs part of it; COMPOSER_SMOKE_ONLY=gate runs
-// only the gate. fields and the select-all runs are long: they run only when named.
-const NAMED_ONLY = new Set(["fields", "select-all", "select-all-mac"]);
+// paste, keyboard, caret, fields, select-all, select-all-mac, midedit) runs part of it;
+// COMPOSER_SMOKE_ONLY=gate runs only the gate. fields, the select-all runs and midedit are long:
+// they run only when named.
+const NAMED_ONLY = new Set(["fields", "select-all", "select-all-mac", "midedit"]);
 
 const only = (process.env.COMPOSER_SMOKE_ONLY ?? "").split(",").filter(Boolean);
 const phone = device === "iphone" || device === "pixel";
@@ -2018,6 +2233,8 @@ const runs: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> 
   ["Phone", true, selectAll, "select-all"],
   ["Desktop", false, selectAllMac, "select-all-mac"],
   ["Phone", true, selectAllMac, "select-all-mac"],
+  ["Desktop", false, midEdit, "midedit"],
+  ["Phone", true, midEdit, "midedit"],
 ];
 try {
   if (only.includes("gate")) await run(phone ? "Phone" : "Desktop", phone, gate);
