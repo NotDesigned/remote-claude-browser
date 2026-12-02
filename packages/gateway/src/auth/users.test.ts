@@ -35,6 +35,7 @@ describe("front-end users", () => {
       enabled: true,
       createdAt: 42,
       maxSessions: null,
+      keepOffline: null,
     });
     expect(await store.authenticate("ADMIN", PASSWORD)).toEqual(store.bootstrapAdmin);
     expect(await store.authenticate("admin", "incorrect-password")).toBeNull();
@@ -338,6 +339,50 @@ it("stores session limits without revoking logins and rejects invalid quotas", a
     });
   await store.updateUser(user.id, { maxSessions: null });
   expect(store.getUser(user.id)?.maxSessions).toBeNull();
+});
+
+it("stores the offline sessions a user keeps, null following the default", async () => {
+  const store = await memoryStore();
+  const user = await store.createUser({
+    username: "keeper",
+    password: "keeper-password",
+    keepOffline: 5,
+  });
+  expect(user.keepOffline).toBe(5);
+  const login = store.issueSession(user.id);
+  await store.updateUser(user.id, { keepOffline: 0 });
+  // Not a reason to sign the user out.
+  expect(store.session(login.token)?.keepOffline).toBe(0);
+  for (const keepOffline of [-1, 1.5, "2", true, Number.MAX_SAFE_INTEGER + 1])
+    await expect(store.updateUser(user.id, { keepOffline })).rejects.toMatchObject({
+      statusCode: 400,
+      code: "USER_KEEP_OFFLINE",
+    });
+  await expect(
+    store.createUser({ username: "bad-keep", password: "keeper-password", keepOffline: -2 }),
+  ).rejects.toMatchObject({ code: "USER_KEEP_OFFLINE" });
+  expect(store.getUser(user.id)?.keepOffline).toBe(0);
+  await store.updateUser(user.id, { maxSessions: 2 });
+  expect(store.getUser(user.id)?.keepOffline).toBe(0);
+  await store.updateUser(user.id, { keepOffline: null });
+  expect(store.getUser(user.id)?.keepOffline).toBeNull();
+});
+
+it("adds the offline keep column to a store created before it", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "users-keep-"));
+  directories.push(dir);
+  const file = join(dir, "users.sqlite");
+  const store = await createUserStore({ file, bootstrapPassword: PASSWORD });
+  const adminId = store.bootstrapAdmin.id;
+  store.close();
+  const legacy = new DatabaseSync(file);
+  legacy.exec("ALTER TABLE users DROP COLUMN keep_offline");
+  legacy.close();
+  const migrated = await createUserStore({ file });
+  stores.push(migrated);
+  expect(migrated.getUser(adminId)?.keepOffline).toBeNull();
+  await migrated.updateUser(adminId, { keepOffline: 4 });
+  expect(migrated.getUser(adminId)?.keepOffline).toBe(4);
 });
 
 it("announces every revocation of a user's logins, once committed", async () => {

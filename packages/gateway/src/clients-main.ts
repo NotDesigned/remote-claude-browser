@@ -73,7 +73,11 @@ import { ClientSessionError, createClientSessions, isClientSlot } from "./sessio
 import { createIdleReaper, PAGE_GENERATING_EXPRESSION } from "./session/idle-reaper";
 import { createLifecycleLock } from "./session/lifecycle-lock";
 import { createProfileStore } from "./session/profiles";
-import { ACCOUNT_IDLE_CLOSE_MS, sessionIdleGraceMs } from "./session/resource-policy";
+import {
+  ACCOUNT_IDLE_CLOSE_MS,
+  idleKeepPerUser,
+  sessionIdleGraceMs,
+} from "./session/resource-policy";
 import { createSessionRuntimeRegistry } from "./session/runtime-registry";
 import { createViewerHub } from "./ws/viewer-hub";
 
@@ -85,6 +89,7 @@ export async function startClientGateway(
   } = {},
 ) {
   const e2e = process.env.MIRROR_E2E === "1";
+  const idleKeepDefault = idleKeepPerUser(process.env.MIRROR_IDLE_KEEP_PER_USER);
   // MIRROR_LIVE_TREE and its limits: refused at startup when malformed.
   const liveTree = processLiveTreeConfig();
   const liveTreeOptions: LiveTreeOptions | false = liveTree.enabled
@@ -358,7 +363,12 @@ export async function startClientGateway(
         {
           e2e,
           sessions: clientSessions,
-          memoryShort: () => resources.memoryShort(),
+          memoryShort: async () => {
+            const short = await resources.memoryShort();
+            // Refused for memory: make room by sleeping the longest idle offline session.
+            if (short) idleReaper.pressure();
+            return short;
+          },
           openAccount: (id) => accounts.open(id),
           publish: (sid, message) => hub.publish(sid, message),
           isDriver: (viewerId, sid) => hub.isDriver(viewerId, sid),
@@ -403,7 +413,11 @@ export async function startClientGateway(
     profileUser,
     proxyCatalog,
     checkedExitZone: (userId, proxyId) => checkedZones.get(`${userId}/${proxyId}`),
-    memoryShort: (extraBytes) => resources.memoryShort(extraBytes),
+    memoryShort: async (extraBytes) => {
+      const short = await resources.memoryShort(extraBytes);
+      if (short) idleReaper.pressure();
+      return short;
+    },
     isPhoneSession: (sid) => clientSessions.get(sid)?.phone === true,
     isClosing: (sid) => registry.isClosing(sid),
     workspacesOn: (accountId) =>
@@ -492,11 +506,18 @@ export async function startClientGateway(
       clientSessions
         .all()
         .filter((record) => registry.isStarted(record.sid))
-        .map((record) => ({ sid: record.sid, token: record })),
+        .map((record) => ({
+          sid: record.sid,
+          token: record,
+          user: access.userIdForOwner(record.owner),
+        })),
     isOnline: (sid) => hub.onlineSessions().has(sid),
+    keepOffline: (userId) => userStore.getUser(userId)?.keepOffline ?? idleKeepDefault,
     isBusy: async (sid) => {
       const runtime = registry.get(sid);
       if (!runtime) return false;
+      // DOM fingerprints of the pages writing a reply, which tell a stuck one apart.
+      const writing: string[] = [];
       for (const target of runtime.targets.values()) {
         if (target.type !== "page") continue;
         const user = profileUser(runtime.account.id);
@@ -520,8 +541,9 @@ export async function startClientGateway(
           "Idle page inspection timed out",
         );
         if (generating === true) return true;
+        if (typeof generating === "string") writing.push(generating);
       }
-      return false;
+      return writing.length > 0 && { activity: writing.join("|") };
     },
     release: (sid, token) => registry.sleep(sid, token),
     graceMs: sessionIdleGraceMs(process.env.MIRROR_IDLE_GRACE_MS, e2e),
@@ -641,6 +663,7 @@ export async function startClientGateway(
       report,
     }),
     idleReaper,
+    idleKeepDefault,
     platforms,
     requirePlatform,
     profileSystem,

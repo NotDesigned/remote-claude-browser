@@ -144,6 +144,8 @@ export function registerAdminRoutes(
           .length,
       })),
       sessions,
+      // What a user without their own "keepOffline" gets.
+      keepOfflineDefault: ctx.idleKeepDefault,
       resources: ctx.status(),
       assetLanes: ctx.assetLanes(),
       runningProfiles: accounts.size,
@@ -169,7 +171,13 @@ export function registerAdminRoutes(
     },
   );
   app.post<{
-    Body: { username?: unknown; password?: unknown; role?: unknown; maxSessions?: unknown };
+    Body: {
+      username?: unknown;
+      password?: unknown;
+      role?: unknown;
+      maxSessions?: unknown;
+      keepOffline?: unknown;
+    };
   }>("/api/users", { bodyLimit: 4096, config: workspace.config }, async (request, reply) => {
     return await lock.run(async () => {
       requireAdmin(request.raw);
@@ -178,6 +186,7 @@ export function registerAdminRoutes(
         password: request.body?.password,
         role: request.body?.role,
         maxSessions: request.body?.maxSessions,
+        keepOffline: request.body?.keepOffline,
       });
       try {
         await profiles.defaultFor(user);
@@ -196,6 +205,7 @@ export function registerAdminRoutes(
       role?: unknown;
       enabled?: unknown;
       maxSessions?: unknown;
+      keepOffline?: unknown;
     };
   }>("/api/users/:id", { bodyLimit: 4096, config: workspace.config }, async (request) => {
     return await lock.run(async () => {

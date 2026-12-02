@@ -15,6 +15,8 @@ export interface FrontendUser {
   enabled: boolean;
   createdAt: number;
   maxSessions?: number | null;
+  /** Offline sessions kept running at once; null follows MIRROR_IDLE_KEEP_PER_USER. */
+  keepOffline?: number | null;
 }
 
 export interface UserSession {
@@ -29,6 +31,7 @@ export interface CreateUserInput {
   password: unknown;
   role?: unknown;
   maxSessions?: unknown;
+  keepOffline?: unknown;
 }
 
 export interface UpdateUserInput {
@@ -37,6 +40,7 @@ export interface UpdateUserInput {
   role?: unknown;
   enabled?: unknown;
   maxSessions?: unknown;
+  keepOffline?: unknown;
 }
 
 /** An external sign-in (OIDC) attached to a user: issuer + subject identify the person. */
@@ -92,6 +96,7 @@ interface UserRow {
   enabled: number;
   created_at: number;
   max_sessions: number | null;
+  keep_offline: number | null;
 }
 
 export interface UserStore {
@@ -201,6 +206,15 @@ export async function createUserStore(options: UserStoreOptions): Promise<UserSt
     )
       db.exec(
         "ALTER TABLE users ADD COLUMN max_sessions INTEGER CHECK (max_sessions IS NULL OR max_sessions >= 0)",
+      );
+    if (
+      !db
+        .prepare("PRAGMA table_info(users)")
+        .all()
+        .some((column) => column.name === "keep_offline")
+    )
+      db.exec(
+        "ALTER TABLE users ADD COLUMN keep_offline INTEGER CHECK (keep_offline IS NULL OR keep_offline >= 0)",
       );
 
     // Dummy verification follows the same scrypt path for an unknown username.
@@ -423,12 +437,13 @@ export async function createUserStore(options: UserStoreOptions): Promise<UserSt
         const username = cleanUsername(input.username);
         const role = cleanRole(input.role ?? "user");
         const maxSessions = cleanSessionLimit(input.maxSessions ?? null);
+        const keepOffline = cleanKeepOffline(input.keepOffline ?? null);
         const hash = await hashPassword(input.password);
         const id = `user-${randomUUID()}`;
         try {
           db.prepare(
-            "INSERT INTO users (id, username, username_key, password_hash, role, enabled, created_at, max_sessions) VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
-          ).run(id, username.name, username.key, hash, role, now(), maxSessions);
+            "INSERT INTO users (id, username, username_key, password_hash, role, enabled, created_at, max_sessions, keep_offline) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)",
+          ).run(id, username.name, username.key, hash, role, now(), maxSessions, keepOffline);
         } catch (error) {
           if (isUsernameConflict(error)) throw duplicateUsername();
           throw error;
@@ -441,6 +456,8 @@ export async function createUserStore(options: UserStoreOptions): Promise<UserSt
         const role = input.role === undefined ? undefined : cleanRole(input.role);
         const maxSessions =
           input.maxSessions === undefined ? undefined : cleanSessionLimit(input.maxSessions);
+        const keepOffline =
+          input.keepOffline === undefined ? undefined : cleanKeepOffline(input.keepOffline);
         if (input.enabled !== undefined && typeof input.enabled !== "boolean")
           throw new UserStoreError(400, "USER_ENABLED", "用户状态无效");
         const hash = input.password === undefined ? undefined : await hashPassword(input.password);
@@ -453,7 +470,7 @@ export async function createUserStore(options: UserStoreOptions): Promise<UserSt
               input.enabled === undefined ? current.enabled === 1 : (input.enabled as boolean);
             protectLastAdmin(current, nextRole, enabled);
             db.prepare(
-              "UPDATE users SET username = ?, username_key = ?, password_hash = ?, role = ?, enabled = ?, max_sessions = ? WHERE id = ?",
+              "UPDATE users SET username = ?, username_key = ?, password_hash = ?, role = ?, enabled = ?, max_sessions = ?, keep_offline = ? WHERE id = ?",
             ).run(
               username?.name ?? current.username,
               username?.key ?? current.username_key,
@@ -461,6 +478,7 @@ export async function createUserStore(options: UserStoreOptions): Promise<UserSt
               nextRole,
               enabled ? 1 : 0,
               maxSessions === undefined ? current.max_sessions : maxSessions,
+              keepOffline === undefined ? current.keep_offline : keepOffline,
               id,
             );
             if (hash !== undefined || nextRole !== current.role || !enabled) {
@@ -647,6 +665,7 @@ function publicUser(row: UserRow): FrontendUser {
     enabled: row.enabled === 1,
     createdAt: row.created_at,
     maxSessions: row.max_sessions,
+    keepOffline: row.keep_offline,
   };
 }
 
@@ -671,6 +690,17 @@ function cleanSessionLimit(value: unknown): number | null {
   if (value === null) return null;
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
     throw new UserStoreError(400, "USER_SESSION_LIMIT", "会话上限需要填写非负整数，或留空表示不限");
+  return value;
+}
+
+function cleanKeepOffline(value: unknown): number | null {
+  if (value === null) return null;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
+    throw new UserStoreError(
+      400,
+      "USER_KEEP_OFFLINE",
+      "离线保留数需要填写非负整数，或留空使用默认值",
+    );
   return value;
 }
 

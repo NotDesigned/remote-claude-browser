@@ -317,7 +317,14 @@ describe("multi-user management routes", () => {
     expect(initial.statusCode).toBe(200);
     expect(
       initial.json().users.find((user: { id: string }) => user.id === current.id),
-    ).toMatchObject({ profileCount: 1, sessionCount: 2, onlineSessions: 0, maxSessions: null });
+    ).toMatchObject({
+      profileCount: 1,
+      sessionCount: 2,
+      onlineSessions: 0,
+      maxSessions: null,
+      keepOffline: null,
+    });
+    expect(initial.json().keepOfflineDefault).toBe(3);
     expect(initial.json().sessions).toHaveLength(2);
     // How page assets were fetched, counts only.
     expect(initial.json().assetLanes).toEqual({
@@ -340,6 +347,44 @@ describe("multi-user management routes", () => {
       (await api(app, bobCookie, "PATCH", `/api/users/${bob.id}`, { maxSessions: null }))
         .statusCode,
     ).toBe(403);
+    expect(
+      (await api(app, bobCookie, "PATCH", `/api/users/${bob.id}`, { keepOffline: 9 })).statusCode,
+    ).toBe(403);
+    for (const keepOffline of [-1, 1.5, "2", true]) {
+      const refused = await api(app, admin, "PATCH", `/api/users/${bob.id}`, { keepOffline });
+      expect(refused.statusCode).toBe(400);
+      expect(refused.json().code).toBe("USER_KEEP_OFFLINE");
+    }
+    const kept = await api(app, admin, "PATCH", `/api/users/${bob.id}`, { keepOffline: 1 });
+    expect(kept.statusCode).toBe(200);
+    expect(kept.json().keepOffline).toBe(1);
+    // Not a reason to sign the user out.
+    expect((await api(app, bobCookie, "GET", "/api/me")).statusCode).toBe(200);
+    expect(
+      (await api(app, admin, "GET", "/api/admin/overview"))
+        .json()
+        .users.find((user: { id: string }) => user.id === bob.id),
+    ).toMatchObject({ keepOffline: 1 });
+    expect(
+      (await api(app, admin, "PATCH", `/api/users/${bob.id}`, { keepOffline: null })).json()
+        .keepOffline,
+    ).toBeNull();
+    const created = await api(app, admin, "POST", "/api/users", {
+      username: "carol",
+      password: BOB_PASSWORD,
+      keepOffline: 2,
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().keepOffline).toBe(2);
+    expect(
+      (
+        await api(app, admin, "POST", "/api/users", {
+          username: "dave",
+          password: BOB_PASSWORD,
+          keepOffline: -1,
+        })
+      ).json().code,
+    ).toBe("USER_KEEP_OFFLINE");
     expect(
       (await api(app, admin, "PATCH", `/api/users/${current.id}`, { maxSessions: 1 })).statusCode,
     ).toBe(200);
@@ -1181,6 +1226,7 @@ describe("multi-user management routes", () => {
       "createdAt",
       "enabled",
       "id",
+      "keepOffline",
       "maxSessions",
       "role",
       "username",

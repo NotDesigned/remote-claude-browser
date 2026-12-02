@@ -47,6 +47,8 @@ export interface GatewayContext {
   hub: ViewerHub;
   workspace: WorkspaceErrors;
   idleReaper: ReturnType<typeof createIdleReaper>;
+  /** Offline sessions a user keeps running unless an admin set their own number. */
+  idleKeepDefault: number;
   /** The system identities a new profile may take; the first is the default. */
   platforms: readonly BrowserPlatform[];
   requirePlatform(value: unknown): BrowserPlatform;
