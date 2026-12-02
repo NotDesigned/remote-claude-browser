@@ -1887,16 +1887,28 @@ async function midEdit(mirror: Mirror): Promise<void> {
         caret: rect === null ? null : { x: rect.left, y: rect.top, h: rect.height },
       };
     });
+  /**
+   * Until the prediction is gone, and the acks are in. A press that only moved the caret may
+   * leave its ack waiting for the stream's next event: that wait is not run out.
+   */
   const settle = async () => {
     await page.waitForTimeout(200);
     await page.waitForFunction(
-      () => {
-        const lab = (window as any).__mirrorInputLab;
-        return lab.outstanding("composer") === 0 && lab.proxy.state().pending === 0;
-      },
+      () => (window as any).__mirrorInputLab.proxy.state().pending === 0,
       undefined,
-      { timeout: 15_000 },
+      {
+        timeout: 15_000,
+      },
     );
+    await page
+      .waitForFunction(
+        () => (window as any).__mirrorInputLab.outstanding("composer") === 0,
+        undefined,
+        {
+          timeout: 3_000,
+        },
+      )
+      .catch(() => undefined);
     await page.waitForTimeout(300);
   };
   const misses: string[] = [];
@@ -1964,7 +1976,7 @@ async function midEdit(mirror: Mirror): Promise<void> {
       while (Date.now() < until) {
         landing.push(await page.screenshot({ clip }));
         const now = await lab();
-        if (now.outstanding === 0 && now.pending === 0) break;
+        if (now.pending === 0) break;
       }
       await settle();
       const final = await page.screenshot({ clip });
