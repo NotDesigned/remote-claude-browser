@@ -100,6 +100,8 @@ export interface ProxyInput extends HiddenKeyboard {
   release(): void;
   /** 「放回」: text back into the proxy at its caret, to be sent with the next edit. */
   putBack(text: string): void;
+  /** What lies under the proxy moved (keyboard-reveal.ts): it goes back to the caret. */
+  reposition(): void;
   composing(): boolean;
   model(): ProxyState & { start: number };
   dispose(): void;
@@ -967,6 +969,9 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
       forgetAfterSend();
       // Not refilled from the replay until the person comes back to a field.
       released = true;
+    },
+    reposition() {
+      if (!disposed && hasFocus()) place();
     },
     composing: () => guard.composing,
     model: () => model,

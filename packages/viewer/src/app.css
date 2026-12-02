@@ -563,6 +563,12 @@ body,
   overflow: hidden;
 }
 
+/* A phone's soft keyboard covers the field being typed in: the page moves up above it
+   (input/keyboard-reveal.ts). `translate` composes with the fitted scale's `transform`. */
+#mirror-host[data-keyboard-shift] .mirror-stage:not([data-parked]) > .mirror-replayer {
+  translate: 0 calc(-1 * var(--keyboard-shift, 0px));
+}
+
 .mirror-replayer[data-fit] {
   min-width: 0;
   min-height: 0;

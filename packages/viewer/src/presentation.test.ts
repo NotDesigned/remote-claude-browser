@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EventType, type Down, type Up } from "@mirror/protocol";
 import type { Mirror } from "./mirror";
-import { createPresentation, defersViewport } from "./presentation";
+import { createPresentation, defersViewport, editingIn } from "./presentation";
 
 function snapshot(tab = "a", w = 1280, h = 800): Extract<Down, { t: "snapshot" }> {
   return {
@@ -218,5 +218,92 @@ describe("keyboard-driven resizes", () => {
     expect(defersViewport(view, { ...view, w: 700, h: 380 }, true)).toBe(false);
     expect(defersViewport(view, { ...view, dpr: 2, h: 380 }, true)).toBe(false);
     expect(defersViewport(undefined, { ...view, h: 380 }, true)).toBe(false);
+  });
+});
+
+describe("editing on a phone", () => {
+  const field = (
+    tag: string,
+    attributes: Record<string, string> = {},
+    ownerDocument?: unknown,
+  ) => ({
+    tagName: tag.toUpperCase(),
+    type: "text",
+    disabled: false,
+    readOnly: false,
+    isContentEditable: false,
+    ownerDocument,
+    getAttribute: (name: string) => attributes[name] ?? null,
+  });
+  const phone = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile/15E148";
+  const phoneView = {
+    devicePixelRatio: 1,
+    navigator: { userAgent: phone },
+    matchMedia: () => ({ matches: true }),
+  };
+  const page = (view: unknown) => {
+    const doc: Record<string, unknown> = {
+      defaultView: view,
+      body: field("body"),
+      activeElement: null,
+    };
+    const inside = new Set<unknown>();
+    const host = { ownerDocument: doc, contains: (node: unknown) => inside.has(node) };
+    return { doc, inside, host: host as unknown as HTMLElement };
+  };
+
+  it("counts single-writer input's proxy, which lives outside the mirror, as editing", () => {
+    const { doc, host } = page(phoneView);
+    doc.activeElement = field("textarea", { "data-proxy-input": "true" }, doc);
+    expect(editingIn(host)).toBe(true);
+    // The password proxy is an input.
+    doc.activeElement = field("input", { "data-proxy-input": "true" }, doc);
+    expect(editingIn(host)).toBe(true);
+  });
+
+  it("still counts a field in the mirror or in the replay's frame, and nothing else", () => {
+    const { doc, inside, host } = page(phoneView);
+    const own = field("textarea", {}, doc);
+    doc.activeElement = own;
+    expect(editingIn(host)).toBe(false);
+    inside.add(own);
+    expect(editingIn(host)).toBe(true);
+    doc.activeElement = field("input", {}, {});
+    expect(editingIn(host)).toBe(true);
+    doc.activeElement = doc.body;
+    expect(editingIn(host)).toBe(false);
+  });
+
+  it("is never editing on a desktop, proxy or not", () => {
+    const { doc, host } = page({
+      navigator: { userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome/130" },
+      matchMedia: () => ({ matches: false }),
+    });
+    doc.activeElement = field("textarea", { "data-proxy-input": "true" }, doc);
+    expect(editingIn(host)).toBe(false);
+  });
+
+  it("defers the keyboard's height-only resize while the proxy has focus", () => {
+    const { controller, host, send } = fixture();
+    controller.snapshotApplied(snapshot());
+    expect(controller.canInput("a", "dom")).toBe(true);
+    const doc = host.ownerDocument as Record<string, unknown>;
+    Object.assign(doc, {
+      defaultView: phoneView,
+      body: field("body"),
+      activeElement: field("textarea", { "data-proxy-input": "true" }, doc),
+    });
+    Object.assign(host, { contains: () => false });
+    send.mockClear();
+    host.clientHeight = 450;
+    controller.resized();
+    vi.advanceTimersByTime(5_000);
+    expect(send).not.toHaveBeenCalled();
+    expect(controller.canInput("a", "dom")).toBe(true);
+    expect(host.inert).toBe(false);
+    // The keyboard closes: the page already has this size, so there is nothing to report.
+    host.clientHeight = 800;
+    vi.advanceTimersByTime(2_000);
+    expect(send).not.toHaveBeenCalled();
   });
 });

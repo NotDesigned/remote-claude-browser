@@ -35,15 +35,19 @@ export function defersViewport(
 }
 
 /**
- * On a phone, a text field in the mirror, or pixel mode's keyboard textarea, has focus. A desktop
- * has no soft keyboard, and its pixel textarea keeps focus all the time.
+ * On a phone, a text field in the mirror, pixel mode's keyboard textarea, or single-writer input's
+ * proxy (proxy-input.ts, in the viewer's body) has focus: the soft keyboard is up for the mirror.
+ * A desktop has no soft keyboard, and its pixel textarea keeps focus all the time.
  */
-function editingIn(host: HTMLElement): boolean {
+export function editingIn(host: HTMLElement): boolean {
   if (followsFocusByItself(host.ownerDocument.defaultView)) return false;
   const active = deepActiveElement(host.ownerDocument);
   if (active === null || active === host.ownerDocument.body) return false;
   return (
-    isTextEditable(active) && (host.contains(active) || active.ownerDocument !== host.ownerDocument)
+    isTextEditable(active) &&
+    (host.contains(active) ||
+      active.ownerDocument !== host.ownerDocument ||
+      active.getAttribute("data-proxy-input") === "true")
   );
 }
 

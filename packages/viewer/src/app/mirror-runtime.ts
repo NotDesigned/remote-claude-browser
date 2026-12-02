@@ -45,6 +45,8 @@ import {
   type ProxyLab,
 } from "../input/predict-overlay";
 import { createProxyInput, type ProxyInput } from "../input/proxy-input";
+import { createKeyboardReveal } from "../input/keyboard-reveal";
+import { frameTransform } from "../input/caret";
 import { inputModeOverride } from "./input-mode";
 import type { VoiceLink } from "../media/voice";
 import { createMirror, type Mirror } from "../mirror";
@@ -55,7 +57,7 @@ import {
   replayScrollPosition,
   watchReplayScrollRestores,
 } from "../pipeline/scroll";
-import { createPresentation } from "../presentation";
+import { createPresentation, editingIn } from "../presentation";
 import { createRebuildRestoreHooks } from "../rebuild-restore";
 import { createResyncController, RESYNC_WINDOW_MS } from "../resync";
 import type { LinkTarget } from "../shell-bar";
@@ -292,6 +294,48 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     },
     ...(inputLabOn ? { lab: proxyLab } : {}),
   });
+  // A phone's soft keyboard over the field being typed in: move the replay up above it.
+  const keyboardReveal = createKeyboardReveal({
+    view: window,
+    host,
+    editing: () => editingIn(host),
+    caret: () => {
+      if (proxyInput.hasFocus()) {
+        const box = predictOverlay.caret();
+        return box === null
+          ? null
+          : { top: box.top, bottom: box.top + box.height, fieldBottom: box.box.bottom };
+      }
+      // The legacy path: the replay's own field has focus.
+      const root = mirror.getIframe()?.contentDocument;
+      const active = root ? deepActiveElement(root) : null;
+      if (active === null || !isTextEditable(active)) return null;
+      const map = frameTransform(active.ownerDocument, document);
+      if (map === null) return null;
+      const field = active.getBoundingClientRect();
+      const selection = active.ownerDocument.getSelection();
+      const range = selection !== null && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+      const rect =
+        range !== null && active.contains(range.endContainer)
+          ? range.getBoundingClientRect()
+          : null;
+      const line = rect !== null && rect.height > 0 ? rect : field;
+      return {
+        top: map.y + line.top * map.scale,
+        bottom: map.y + line.bottom * map.scale,
+        fieldBottom: map.y + field.bottom * map.scale,
+      };
+    },
+    contentBottom: () => mirror.getIframe()?.getBoundingClientRect().bottom ?? null,
+    moved: () => {
+      predictOverlay.render();
+      proxyInput.reposition();
+    },
+  });
+  // Typing can move the caret to a new line, under the keyboard.
+  const revealOnInput = () => keyboardReveal.update();
+  document.addEventListener("input", revealOnInput, true);
+  document.addEventListener("keyup", revealOnInput, true);
   let replayAppliedFrame: number | null = null;
   /** An IME composition is open in the replay (see attachInteraction). */
   let composing = false;
@@ -482,6 +526,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     editableBusy: () => echo.typingWithin(EDITABLE_TYPING_MS),
     onApplied: (tab, epoch, nextSeq) => {
       sequencer.applied(tab, epoch, nextSeq);
+      // The field may have grown a line, or the page moved it.
+      keyboardReveal.update();
       // The page may have changed the field by itself (a late clear): reseed once per frame.
       if (replayAppliedFrame === null && proxyActive())
         replayAppliedFrame = requestAnimationFrame(() => {
@@ -673,6 +719,9 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       for (const timer of downloadTimers) clearTimeout(timer);
       socket?.close();
       resizeObserver.disconnect();
+      keyboardReveal.dispose();
+      document.removeEventListener("input", revealOnInput, true);
+      document.removeEventListener("keyup", revealOnInput, true);
       window.removeEventListener("resize", presentation.resized);
       runtime.socket = null;
       options.voice()?.setSender(null);
