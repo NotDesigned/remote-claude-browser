@@ -225,7 +225,13 @@ export function createIdleReaper(options: IdleReaperOptions): {
       const byUser = new Map<string, Entry[]>();
       for (const entry of offline) {
         const user = entry.record.user;
-        if (user === undefined || released.has(entry)) continue;
+        // Sessions that reconnected or went away meanwhile no longer count.
+        try {
+          if (user === undefined || released.has(entry) || stale(entry)) continue;
+        } catch (error) {
+          report(error);
+          continue;
+        }
         byUser.set(user, [...(byUser.get(user) ?? []), entry]);
       }
       for (const [user, entries] of byUser) {
