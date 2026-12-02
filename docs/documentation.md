@@ -156,7 +156,7 @@
 | 可用的 compose 组合                                                                               | `docs/deployment.md`「可用的 compose 组合」              |
 | 公网入口需要转发的路径                                                                            | `docs/deployment.md`「公网入口」                         |
 | 备份清单（各 sqlite 文件、`proxy-sources.json`、runtime 密钥、浏览器配置数据、每个用户的 CPA 卷） | `docs/deployment.md`「备份」                             |
-| 超时与上限（登录有效期、会话宽限、空闲关闭、休眠、每人配置数、内存准入、PID）                     | `docs/deployment.md`「资源与超时」                       |
+| 超时与上限（登录有效期、会话宽限、每人离线保留、空闲关闭、休眠、每人配置数、内存准入、PID）                     | `docs/deployment.md`「资源与超时」                       |
 | 环境变量和构建参数                                                                                | `docs/configuration.md`                                  |
 | 浏览器配置、页面模式和画面模式、「设置出口」「检查出口」、当地时间、系统身份                      | `docs/usage.md`                                          |
 | CPA 的使用、调用 Key、原生管理面板                                                                | `docs/usage.md`「CPA」                                   |
