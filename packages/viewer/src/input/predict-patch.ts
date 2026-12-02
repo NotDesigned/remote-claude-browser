@@ -167,6 +167,9 @@ export function createInPlacePatch(): InPlacePatch {
       if (point.container.nodeType === 3)
         return { node: point.container as Text, offset: point.offset };
       if (!blockHasLayout(point.container)) return null;
+      // An empty line's own break goes with text in the line (a filler keeps it if it stays empty).
+      const children = point.container.childNodes;
+      if (children.length === 1 && children[0]!.nodeName === "BR") hide(children[0] as Element);
       const text = doc.createTextNode("");
       point.container.insertBefore(text, point.container.childNodes[point.offset] ?? null);
       add(text);
@@ -247,6 +250,9 @@ export function createInPlacePatch(): InPlacePatch {
         hide(node as Element);
     };
 
+    const hasText = (block: Node) =>
+      viewText(block, { skip: (node) => next.hidden.has(node as Element) }) !== "";
+
     const inline = startBlock === endBlock && (lines.length === 1 || startBlock === host);
     if (inline) {
       if (start.node !== end.node) {
@@ -323,8 +329,6 @@ export function createInPlacePatch(): InPlacePatch {
       }
       setData(start.node, start.node.data.slice(0, start.offset) + first);
       insertAfter(start.node, lines.length === 1 ? [...firstRest, ...tail] : firstRest);
-      const hasText = (block: Node) =>
-        viewText(block, { skip: (node) => next.hidden.has(node as Element) }) !== "";
       let ref: Node = endBlock;
       for (let index = 1; index < lines.length; index++) {
         const block = startBlock.cloneNode(false) as Element;
@@ -337,11 +341,12 @@ export function createInPlacePatch(): InPlacePatch {
         insertAfter(ref, [block]);
         ref = block;
       }
-      if (startBlock !== host && !hasText(startBlock)) {
-        const br = filler();
-        startBlock.appendChild(br);
-        add(br);
-      }
+    }
+    // A line left with no text keeps its height, as the editor's own trailing break does.
+    if (!hasText(startBlock)) {
+      const br = filler();
+      startBlock.appendChild(br);
+      add(br);
     }
 
     // An empty editor's placeholder goes once it holds text, as the page's will.
