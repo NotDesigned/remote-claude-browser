@@ -17,6 +17,7 @@ const admin = {
   role: "admin",
   enabled: true,
   maxSessions: null,
+  keepOffline: null,
   createdAt: 1,
 };
 const regular = {
@@ -25,6 +26,7 @@ const regular = {
   role: "user",
   enabled: true,
   maxSessions: null,
+  keepOffline: null,
   createdAt: 2,
 };
 const users = new Map([admin, regular].map((user) => [user.id, { ...user }]));
@@ -151,6 +153,7 @@ const server = createServer(async (request, response) => {
     if (url.pathname === "/api/admin/overview") {
       if (current.role !== "admin") return json(response, 403, { error: "需要管理员权限" });
       return json(response, 200, {
+        keepOfflineDefault: 3,
         users: [...users.values()].map((user) => ({
           ...user,
           profileCount: 1,
@@ -226,6 +229,7 @@ const server = createServer(async (request, response) => {
               role: body.role,
               enabled: true,
               maxSessions: body.maxSessions ?? null,
+              keepOffline: body.keepOffline ?? null,
               createdAt: Date.now(),
             }
           : { ...users.get(id), ...changes };
@@ -335,6 +339,19 @@ try {
   await panel.getByText("更改已保存。", { exact: true }).waitFor();
   assert.equal(users.get(createdId).maxSessions, null);
   checks.sessionLimitAndUnlimited = true;
+
+  await panel.getByText("默认 3 个", { exact: false }).waitFor();
+  await panel.getByLabel("离线保留（留空用默认）", { exact: true }).fill("1");
+  await panel.getByRole("button", { name: "保存更改", exact: true }).click();
+  await panel.getByText("更改已保存。", { exact: true }).waitFor();
+  assert.equal(users.get(createdId).keepOffline, 1);
+  assert.deepEqual(lastChangeKeys, ["keepOffline"]);
+  await panel.getByText("离线保留 1", { exact: false }).waitFor();
+  await panel.getByLabel("离线保留（留空用默认）", { exact: true }).fill("");
+  await panel.getByRole("button", { name: "保存更改", exact: true }).click();
+  await panel.getByText("更改已保存。", { exact: true }).waitFor();
+  assert.equal(users.get(createdId).keepOffline, null);
+  checks.offlineKeepAndDefault = true;
 
   await panel.getByLabel("用户名", { exact: true }).fill("fixture-renamed");
   await panel.getByLabel("新密码（留空则保持）", { exact: true }).fill("fixture-new-password");

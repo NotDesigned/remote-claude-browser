@@ -23,6 +23,7 @@ interface UserFields {
   role: UserRole;
   enabled: boolean;
   maxSessions: string;
+  keepOffline: string;
 }
 
 const emptyUser = (): UserFields => ({
@@ -32,7 +33,12 @@ const emptyUser = (): UserFields => ({
   role: "user",
   enabled: true,
   maxSessions: "",
+  keepOffline: "",
 });
+
+/** A number field: empty is null. */
+const countOrNull = (value: string) => (value === "" ? null : Number(value));
+const countField = (value: number | null) => (value === null ? "" : String(value));
 
 function UserMailboxes({ userId, enabled }: { userId: string; enabled: boolean }) {
   const [mailboxes, setMailboxes] =
@@ -147,7 +153,8 @@ export function AdminPanel({
         ? {
             ...user,
             password: "",
-            maxSessions: user.maxSessions === null ? "" : String(user.maxSessions),
+            maxSessions: countField(user.maxSessions),
+            keepOffline: countField(user.keepOffline),
           }
         : emptyUser(),
     );
@@ -164,6 +171,9 @@ export function AdminPanel({
     ...((fields.maxSessions === "" ? null : Number(fields.maxSessions)) !==
     baseline.current?.maxSessions
       ? { maxSessions: fields.maxSessions === "" ? null : Number(fields.maxSessions) }
+      : {}),
+    ...(countOrNull(fields.keepOffline) !== baseline.current?.keepOffline
+      ? { keepOffline: countOrNull(fields.keepOffline) }
       : {}),
   };
   const hasChanges = fields.id === null || Object.keys(changes).length > 0;
@@ -182,13 +192,15 @@ export function AdminPanel({
               password: fields.password,
               role: fields.role,
               maxSessions: fields.maxSessions === "" ? null : Number(fields.maxSessions),
+              keepOffline: countOrNull(fields.keepOffline),
             })
           : await updateUser(fields.id, changes);
       baseline.current = saved;
       setFields({
         ...saved,
         password: "",
-        maxSessions: saved.maxSessions === null ? "" : String(saved.maxSessions),
+        maxSessions: countField(saved.maxSessions),
+        keepOffline: countField(saved.keepOffline),
       });
       setNotice(fields.id === null ? `已创建用户「${saved.username}」。` : "更改已保存。");
       onChanged();
@@ -359,6 +371,7 @@ export function AdminPanel({
                   {user.profileCount} 个配置 · {user.onlineSessions} 在线 / {user.sessionCount}{" "}
                   个会话
                   {user.maxSessions !== null && ` · 上限 ${user.maxSessions}`}
+                  {user.keepOffline !== null && ` · 离线保留 ${user.keepOffline}`}
                 </span>
               </button>
             ))}
@@ -430,6 +443,23 @@ export function AdminPanel({
               </label>
               <p class="user-panel-muted">
                 包含在线和休眠会话。0 禁止新建；调整上限不结束已有会话，重连不占新名额。
+              </p>
+              <label>
+                离线保留（留空用默认）
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={fields.keepOffline}
+                  disabled={pending}
+                  onInput={(event) =>
+                    setFields({ ...fields, keepOffline: event.currentTarget.value })
+                  }
+                />
+              </label>
+              <p class="user-panel-muted">
+                所有设备都断开后仍保留页面的会话数，默认 {overview?.keepOfflineDefault ?? "—"}{" "}
+                个。超出时最久未用的先休眠，正在生成回复的除外；0 表示断开后很快休眠。
               </p>
               {fields.id !== null && (
                 <button

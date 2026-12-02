@@ -13,6 +13,8 @@ export interface ManagedUser extends FrontendUser {
   enabled: boolean;
   createdAt: number;
   maxSessions: number | null;
+  /** Offline sessions kept running; null follows the server default. */
+  keepOffline: number | null;
 }
 
 export interface UserChanges {
@@ -21,6 +23,7 @@ export interface UserChanges {
   role?: UserRole;
   enabled?: boolean;
   maxSessions?: number | null;
+  keepOffline?: number | null;
 }
 
 export interface MyAccount {
@@ -39,7 +42,13 @@ export async function currentUser(fetcher?: typeof fetch): Promise<FrontendUser>
 }
 
 export function createUser(
-  details: { username: string; password: string; role: UserRole; maxSessions?: number | null },
+  details: {
+    username: string;
+    password: string;
+    role: UserRole;
+    maxSessions?: number | null;
+    keepOffline?: number | null;
+  },
   fetcher?: typeof fetch,
 ): Promise<ManagedUser> {
   return apiRequest("/api/users", "POST", details, fetcher);
@@ -88,6 +97,8 @@ export interface AdminOverview {
     sso?: string | null;
   })[];
   sessions: AdminSession[];
+  /** Offline sessions kept per user when a user has no number of their own. */
+  keepOfflineDefault: number;
   resources: ServerStatusMsg;
   runningProfiles: number;
 }
