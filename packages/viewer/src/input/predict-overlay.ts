@@ -1224,13 +1224,14 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
     lastSelection: () => selection,
     render: draw,
     replayed() {
+      // Only a prediction drawn into the replay's own nodes can be undone by what it plays (a
+      // copy of a text field and the line are the overlay's own: its frame loop redraws them).
       // Once after the replay's batch of events (a microtask: before the frame is drawn).
-      if (replayedQueued || (edits.length === 0 && preedit === null && inPlace.host() === null))
-        return;
+      if (replayedQueued || inPlace.host() === null) return;
       replayedQueued = true;
       queueMicrotask(() => {
         replayedQueued = false;
-        if (edits.length > 0 || preedit !== null || inPlace.host() !== null) draw();
+        if (inPlace.host() !== null) draw();
       });
     },
     state: () => last,
