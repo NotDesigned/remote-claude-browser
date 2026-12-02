@@ -195,7 +195,8 @@ fetch_from_browser https://example.com/
 echo "The firewall blocks private addresses, and names still resolve for public ones."
 
 # CPA instances from the real cpa-broker: each on its own internal network, out of Compose's view.
-if [[ ${SMOKE_HOSTNET:-} != 1 ]]; then
+# SMOKE_SKIP_CPA=1 leaves them out, on a host whose deployment runs CPA instances of its own.
+if [[ ${SMOKE_HOSTNET:-} != 1 && ${SMOKE_SKIP_CPA:-} != 1 ]]; then
   # An instance keeps the keys it was created with, as the gateway's store does.
   declare -A cpa_keys
   as_cpa_client() {

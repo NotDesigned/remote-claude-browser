@@ -383,6 +383,68 @@ async function checkAccounts(page) {
   console.log("Accounts keep their cookies apart.");
 }
 
+/**
+ * A temporary tab: the profile's exit and browser, mirrored like any tab, but none of its cookies;
+ * what it sets goes when it closes, and never reaches the profile.
+ */
+async function checkTemporaryTab(page) {
+  const mirrored = () => page.frameLocator("#mirror-host .mirror-stage:not([data-parked]) iframe");
+  const visit = async (path, selector) => {
+    const address = page.locator("#urlbar input");
+    await address.fill(`${fixtureOrigin}${path}`);
+    await address.press("Enter");
+    return mirrored().locator(selector).innerText({ timeout: 60_000 });
+  };
+  const activeTemp = page.locator('.browser-tab[data-active="true"][data-temp="true"]');
+  const openTemporary = async () => {
+    const count = await page.locator(".browser-tab").count();
+    await page.locator("#new-temp-tab").click();
+    await activeTemp.waitFor({ timeout: 60_000 });
+    assert.equal(await page.locator(".browser-tab").count(), count + 1);
+    await page
+      .locator('#urlbar button[aria-label="Reload"]:not([disabled])')
+      .waitFor({ timeout: 60_000 });
+  };
+  const closeTemporary = async () => {
+    await activeTemp.locator(".tab-close").click();
+    await page.locator('.browser-tab[data-temp="true"]').waitFor({ state: "detached" });
+  };
+
+  assert.match(await visit("/cookies/set?value=first", "#cookies"), /"mirror":\s*"first"/);
+  const own = JSON.parse(await visit("/whoami", "#whoami"));
+
+  await openTemporary();
+  assert.equal(await activeTemp.locator(".tab-temp-badge").innerText(), "临时");
+  assert.match(
+    (await activeTemp.locator(".tab-activate").getAttribute("title")) ?? "",
+    /不带任何登录数据/,
+  );
+  // Mirrored as any tab is, and without the profile's cookie.
+  assert.doesNotMatch(
+    await visit("/cookies", "#cookies"),
+    /mirror/,
+    "A temporary tab sent the profile's cookie",
+  );
+  const temporary = JSON.parse(await visit("/whoami", "#whoami"));
+  assert.deepEqual(temporary, own, "A temporary tab left by another way or as another browser");
+  assert.match(await visit("/cookies/set?value=temporary", "#cookies"), /"mirror":\s*"temporary"/);
+  await closeTemporary();
+
+  // The profile's own cookie is as it was; the temporary one went with its tab.
+  assert.match(await visit("/cookies", "#cookies"), /"mirror":\s*"first"/);
+  await openTemporary();
+  assert.doesNotMatch(
+    await visit("/cookies", "#cookies"),
+    /mirror/,
+    "A closed temporary tab's cookie survived",
+  );
+  await closeTemporary();
+  console.log(
+    "A temporary tab leaves by the profile's exit as the same browser, without its cookies, " +
+      "and keeps nothing once closed.",
+  );
+}
+
 async function checkForm(page, address, mirrored) {
   await address.fill(fixturePage(FORM_PAGE));
   await address.press("Enter");
@@ -908,6 +970,7 @@ report();
   await checkNestedFramesRepeatedly(page, address);
   await checkPageSleep(page, address);
   await checkAccounts(page);
+  await checkTemporaryTab(page);
 }
 
 /** The composer check on a phone, whose soft keyboard closes once nothing is focused. */

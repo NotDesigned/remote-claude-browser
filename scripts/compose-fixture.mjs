@@ -32,8 +32,22 @@ const server = createServer({ maxHeaderSize: 128 * 1024 }, (request, reply) => {
     reply
       .writeHead(200, { "content-type": "text/javascript; charset=utf-8" })
       .end(readFileSync(COMPOSER_SCRIPT));
+  } else if (url.pathname === "/whoami") {
+    // Where the browser's request came from, as the exit's far side sees it.
+    const text = JSON.stringify({
+      address: request.socket.remoteAddress,
+      userAgent: request.headers["user-agent"],
+      language: request.headers["accept-language"],
+    })
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;");
+    reply
+      .writeHead(200, { "content-type": "text/html; charset=utf-8" })
+      .end(`<!doctype html><meta charset="utf-8"><pre id="whoami">${text}</pre>`);
   } else if (url.pathname === "/cookies/set") {
-    reply.writeHead(302, { "set-cookie": "mirror=first; Path=/", location: "/cookies" }).end();
+    // ?value= names the cookie's value, so a check can tell apart where it was set.
+    const value = (url.searchParams.get("value") ?? "first").replace(/[^a-z]/g, "");
+    reply.writeHead(302, { "set-cookie": `mirror=${value}; Path=/`, location: "/cookies" }).end();
   } else if (url.pathname === "/cookies") {
     const cookies = Object.fromEntries(
       (request.headers.cookie ?? "")

@@ -200,6 +200,48 @@ async function cdpProbe(input) {
     const clocks = clockProbe.result.value;
     assert.deepEqual(clocks.main, exitTimeZones[input.exit]);
     assert.deepEqual(clocks.worker, exitTimeZones[input.exit]);
+    // A temporary tab (the gateway's incognito-like context in the same Chromium) leaves through
+    // the same exit, in the same zone, with none of the profile's storage; it goes when disposed.
+    const { browserContextId } = await send("Target.createBrowserContext", {
+      disposeOnDetach: true,
+    });
+    await send("Browser.setDownloadBehavior", { behavior: "deny", browserContextId });
+    const { targetId: tempId } = await send("Target.createTarget", {
+      url: "about:blank",
+      browserContextId,
+    });
+    const { sessionId: tempSession } = await send("Target.attachToTarget", {
+      targetId: tempId,
+      flatten: true,
+    });
+    await send("Page.navigate", { url: "http://203.0.113.10/page?temporary" }, tempSession);
+    let tempTitle;
+    for (let n = 0; n < 40; n++) {
+      tempTitle = await evaluate(tempSession, "document.title");
+      if (tempTitle === input.exit) break;
+      await delay(100);
+    }
+    assert.equal(tempTitle, input.exit, "the temporary context left through another exit");
+    assert.equal(
+      await evaluate(tempSession, "localStorage.getItem('profile-egress')"),
+      null,
+      "the temporary context sees the profile's storage",
+    );
+    assert.deepEqual(
+      await evaluate(
+        tempSession,
+        `({ timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            winterOffset: new Date("2026-01-15T12:00:00.000Z").getTimezoneOffset(),
+            summerOffset: new Date("2026-07-15T12:00:00.000Z").getTimezoneOffset() })`,
+      ),
+      exitTimeZones[input.exit],
+    );
+    await send("Target.disposeBrowserContext", { browserContextId });
+    const { targetInfos } = await send("Target.getTargets");
+    assert.ok(
+      !targetInfos.some((info) => info.targetId === tempId),
+      "the temporary page outlived its context",
+    );
     const image = await send("Page.captureScreenshot", { format: "png" }, sessionId);
     assert.ok(Buffer.from(image.data, "base64").length > 500);
     const platform = (
@@ -293,6 +335,7 @@ async function cdpProbe(input) {
       platform,
       engine,
       extensionPerTabZoom: true,
+      temporaryContextSameExit: true,
       localFileBlocked: true,
       persistentProfile: !input.persist,
       timeZone: clocks.main.timeZone,
@@ -1260,6 +1303,7 @@ exec sh /acceptance/profile-network.sh "$@"
         privateReadOnlyExtensionMounts: true,
         assetDnsUsesSelectedExit: true,
         extensionPerTabZoom: true,
+        temporaryContextSameExit: true,
         selectedExitTimeZones: true,
         actualExitLocations: true,
         workerLocalTime: true,
