@@ -108,3 +108,24 @@
   overflow-wrap: anywhere;
   user-select: none;
 }
+.mailbox-link-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mailbox-link-actions button {
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+/* A temporary window keeps nothing: the dashed edge matches its tab's badge. */
+.mailbox-panel .mailbox-link-temporary {
+  border-style: dashed;
+  background: var(--surface);
+  color: var(--ink);
+}
+.mailbox-panel .mailbox-link-temporary:hover:enabled {
+  background: var(--hover);
+}

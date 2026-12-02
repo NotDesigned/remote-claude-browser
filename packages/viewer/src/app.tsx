@@ -210,8 +210,14 @@ export function App() {
           browserProfileName={clientPhase === "ready" ? currentProfile?.name : undefined}
           onOpenMailUrlInBrowser={
             clientPhase === "ready" && connection === "open"
-              ? (url) => {
-                  runtime.send({ t: "nav", tab: activeTab ?? "", action: "newtab", url });
+              ? (url, options) => {
+                  runtime.send({
+                    t: "nav",
+                    tab: activeTab ?? "",
+                    action: "newtab",
+                    url,
+                    ...(options?.temporary ? { temp: true } : {}),
+                  });
                   dispatchPanels({ type: "browser-opened" });
                 }
               : undefined

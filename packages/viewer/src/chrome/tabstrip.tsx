@@ -17,6 +17,10 @@ export interface TabStripProps {
 
 const NEW_TAB_URL = "https://claude.ai/";
 
+/** What a temporary tab (and the inbox's button that opens one) is, for its tooltip. */
+export const TEMPORARY_WINDOW_HINT =
+  "临时窗口：使用当前浏览器配置的出口与指纹，但不带任何登录数据；关闭后连同 Cookie 一并丢弃";
+
 export function TabStrip({ tabs, chromeByTab = {}, send, onActivate }: TabStripProps) {
   const activeTab = tabs.find((tab) => tab.active) ?? tabs[0];
   return (
@@ -28,11 +32,13 @@ export function TabStrip({ tabs, chromeByTab = {}, send, onActivate }: TabStripP
             const url = chrome?.url ?? tab.url;
             const loading = chrome?.loading ?? false;
             const label = tab.title || url || "新标签页";
+            const temp = tab.temp === true;
             return (
               <div
                 className="browser-tab"
                 data-active={tab.active || undefined}
                 data-loading={loading || undefined}
+                data-temp={temp || undefined}
                 key={tab.id}
               >
                 <button
@@ -41,7 +47,8 @@ export function TabStrip({ tabs, chromeByTab = {}, send, onActivate }: TabStripP
                   role="tab"
                   aria-selected={tab.active}
                   aria-controls="mirror-host"
-                  title={url}
+                  aria-label={temp ? `临时 ${label}` : undefined}
+                  title={temp ? `${TEMPORARY_WINDOW_HINT}\n${url}` : url}
                   onClick={() => onActivate(tab.id)}
                 >
                   {tab.favicon === undefined ? (
@@ -65,6 +72,11 @@ export function TabStrip({ tabs, chromeByTab = {}, send, onActivate }: TabStripP
                         event.currentTarget.hidden = true;
                       }}
                     />
+                  )}
+                  {temp && (
+                    <span className="tab-temp-badge" aria-hidden="true">
+                      临时
+                    </span>
                   )}
                   <span className="tab-title">{label}</span>
                   <span
@@ -99,6 +111,26 @@ export function TabStrip({ tabs, chromeByTab = {}, send, onActivate }: TabStripP
         >
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
             <path d="M12 5v14M5 12h14" />
+          </svg>
+        </button>
+        <button
+          id="new-temp-tab"
+          type="button"
+          aria-label="新建临时标签页"
+          title={`新建临时标签页（${TEMPORARY_WINDOW_HINT}）`}
+          onClick={() =>
+            send({
+              t: "nav",
+              tab: activeTab?.id ?? "",
+              action: "newtab",
+              url: NEW_TAB_URL,
+              temp: true,
+            })
+          }
+        >
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
+            <rect x="4" y="4" width="16" height="16" rx="3" stroke-dasharray="3 2.4" />
+            <path d="M12 8.5v7M8.5 12h7" />
           </svg>
         </button>
       </div>

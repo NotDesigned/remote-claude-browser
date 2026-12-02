@@ -94,6 +94,41 @@ describe("P2 viewer tab strip", () => {
     ]);
   });
 
+  it("marks a temporary tab with a badge, a dashed style and a tooltip saying what it is", () => {
+    const tabs: Extract<Down, { t: "tabs" }>["tabs"] = [
+      { id: "own", title: "Claude", url: "https://claude.ai/new", active: false },
+      { id: "temp", title: "", url: "https://claude.ai/magic-link", active: true, temp: true },
+    ];
+    const tree = TabStrip({ tabs, send: vi.fn(), onActivate: vi.fn() });
+    const descendants = children(tree);
+    const containers = descendants.filter((node) => node.props.className === "browser-tab");
+    expect(containers.map((node) => node.props["data-temp"])).toEqual([undefined, true]);
+    const badges = descendants.filter((node) => node.props.className === "tab-temp-badge");
+    expect(badges).toHaveLength(1);
+    expect(badges[0]?.props.children).toBe("临时");
+    const [own, temp] = descendants.filter((node) => node.props.role === "tab");
+    expect(own?.props.title).toBe("https://claude.ai/new");
+    expect(temp?.props.title).toContain("不带任何登录数据");
+    expect(temp?.props.title).toContain("关闭后");
+    expect(temp?.props.title).toContain("https://claude.ai/magic-link");
+    expect(temp?.props["aria-label"]).toBe("临时 https://claude.ai/magic-link");
+  });
+
+  it("opens a new temporary tab from its own small button", () => {
+    const sent: Up[] = [];
+    const tree = TabStrip({
+      tabs: [{ id: "own", title: "Claude", url: "https://claude.ai/new", active: true }],
+      send: (message) => sent.push(message),
+      onActivate: vi.fn(),
+    });
+    const button = children(tree).find((node) => node.props.id === "new-temp-tab");
+    expect(button?.props["aria-label"]).toBe("新建临时标签页");
+    (button?.props.onClick as () => void)();
+    expect(sent).toEqual([
+      { t: "nav", tab: "own", action: "newtab", url: "https://claude.ai/", temp: true },
+    ]);
+  });
+
   it("keeps New tab enabled and sends newtab when there are no tabs", () => {
     const sent: Up[] = [];
     const tree = TabStrip({ tabs: [], send: (message) => sent.push(message), onActivate: vi.fn() });

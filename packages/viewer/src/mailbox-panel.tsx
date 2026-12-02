@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { writeLocalClipboard } from "./chrome/clipboard";
+import { TEMPORARY_WINDOW_HINT } from "./chrome/tabstrip";
 import { Panel, useConfirm } from "./panel";
 import { usePolling } from "./polling";
 import {
@@ -58,12 +59,68 @@ export function extractMailLinks(text: string): string[] {
   return links;
 }
 
+/**
+ * The links of a mail, each opened in the remote browser: in the profile itself, or in a temporary
+ * window. An email sign-in link (Claude's, for one) may fail where its site is already signed in,
+ * and the temporary window is the incognito window that link wants.
+ */
+export function MailLinkList({
+  links,
+  browserProfileName,
+  connected,
+  onOpen,
+}: {
+  links: readonly string[];
+  browserProfileName?: string;
+  connected: boolean;
+  onOpen(url: string, temporary?: boolean): void;
+}) {
+  return (
+    <div class="mailbox-links" role="region" aria-label="邮件内链接">
+      <p class="user-panel-muted mailbox-links-hint">
+        {connected
+          ? `为避免暴露本机网络地址，请通过远程浏览器${browserProfileName ? `（${browserProfileName}）` : ""}打开邮件链接。登录链接在已登录的浏览器里打不开时，可改用「在临时窗口打开」：`
+          : "当前未连接远程浏览器；请勿复制到本机浏览器打开邮件链接。"}
+      </p>
+      <ul class="mailbox-link-list">
+        {links.map((url) => (
+          <li key={url} class="mailbox-link-item">
+            <code class="mailbox-link-url">{stripBidiControls(url)}</code>
+            <span class="mailbox-link-actions">
+              <button
+                type="button"
+                class="user-panel-save"
+                disabled={!connected}
+                onClick={() => onOpen(url)}
+              >
+                在远程浏览器打开
+              </button>
+              <button
+                type="button"
+                class="mailbox-link-temporary"
+                disabled={!connected}
+                title={TEMPORARY_WINDOW_HINT}
+                onClick={() => onOpen(url, true)}
+              >
+                在临时窗口打开
+              </button>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export interface MailboxPanelProps {
   onClose(): void;
   /** Active remote browser profile name, when connected. */
   browserProfileName?: string;
-  /** Opens a link inside the remote proxied browser instead of the viewer's local device. */
-  onOpenUrlInBrowser?(url: string): void;
+  /**
+   * Opens a link inside the remote proxied browser instead of the viewer's local device; with
+   * `temporary`, in a temporary tab (same exit and identity, none of the profile's logins).
+   */
+  onOpenUrlInBrowser?(url: string, options?: { temporary?: boolean }): void;
   /** Navigates to the browser profile picker when no remote browser session is open yet. */
   onChooseBrowser?(): void;
 }
@@ -520,12 +577,12 @@ export function MailboxPanel({
                         ...extractMailLinks(contents.text),
                       ]),
                     ].slice(0, MAX_MAIL_LINKS);
-                    const activateMailUrl = (url: string) => {
+                    const activateMailUrl = (url: string, temporary = false) => {
                       if (!onOpenUrlInBrowser) {
                         setError("当前未连接远程浏览器；请先选择远程浏览器后再打开邮件链接。");
                         return;
                       }
-                      onOpenUrlInBrowser(url);
+                      onOpenUrlInBrowser(url, temporary ? { temporary: true } : undefined);
                     };
                     return (
                       <>
@@ -551,28 +608,12 @@ export function MailboxPanel({
                           <pre class="mailbox-body">{contents.text || "邮件没有正文。"}</pre>
                         )}
                         {links.length > 0 && (
-                          <div class="mailbox-links" role="region" aria-label="邮件内链接">
-                            <p class="user-panel-muted mailbox-links-hint">
-                              {onOpenUrlInBrowser
-                                ? `为避免暴露本机网络地址，请通过远程浏览器${browserProfileName ? `（${browserProfileName}）` : ""}打开邮件链接：`
-                                : "当前未连接远程浏览器；请勿复制到本机浏览器打开邮件链接。"}
-                            </p>
-                            <ul class="mailbox-link-list">
-                              {links.map((url) => (
-                                <li key={url} class="mailbox-link-item">
-                                  <code class="mailbox-link-url">{stripBidiControls(url)}</code>
-                                  <button
-                                    type="button"
-                                    class="user-panel-save"
-                                    disabled={!onOpenUrlInBrowser}
-                                    onClick={() => activateMailUrl(url)}
-                                  >
-                                    在远程浏览器打开
-                                  </button>
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
+                          <MailLinkList
+                            links={links}
+                            browserProfileName={browserProfileName}
+                            connected={Boolean(onOpenUrlInBrowser)}
+                            onOpen={activateMailUrl}
+                          />
                         )}
                       </>
                     );

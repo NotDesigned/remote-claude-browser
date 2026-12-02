@@ -18,7 +18,7 @@ export interface WorkspacePanelsProps {
   browserSessionId: string | undefined;
   browserProxyId: string | null | undefined;
   browserProfileName?: string;
-  onOpenMailUrlInBrowser?(url: string): void;
+  onOpenMailUrlInBrowser?(url: string, options?: { temporary?: boolean }): void;
   onBrowseProfiles?(): void;
   remoteCcCode: string | null;
   /** Back from linking single sign-on. */

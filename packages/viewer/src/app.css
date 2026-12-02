@@ -52,6 +52,7 @@ body,
 .tab-favicon-placeholder svg,
 .tab-close svg,
 #new-tab svg,
+#new-temp-tab svg,
 #urlbar svg {
   width: 18px;
   height: 18px;
@@ -104,7 +105,8 @@ body,
 
 .tab-activate,
 .tab-close,
-#new-tab {
+#new-tab,
+#new-temp-tab {
   flex: 0 0 30px;
   width: 30px;
   height: 29px;
@@ -174,7 +176,8 @@ body,
 }
 
 .tab-close,
-#new-tab {
+#new-tab,
+#new-temp-tab {
   display: grid;
   place-items: center;
   padding: 0;
@@ -182,7 +185,8 @@ body,
 }
 
 .tab-close:hover,
-#new-tab:not(:disabled):hover {
+#new-tab:not(:disabled):hover,
+#new-temp-tab:hover {
   color: var(--ink);
   background: var(--hover);
 }
@@ -202,10 +206,28 @@ body,
   }
 }
 
-#new-tab {
+#new-tab,
+#new-temp-tab {
   align-self: center;
   width: 30px;
   height: 28px;
+}
+
+/* A temporary tab: none of the profile's logins, discarded on close. Dashed like its button. */
+.browser-tab[data-temp="true"] {
+  border-style: dashed;
+  border-color: var(--line-strong);
+}
+
+.tab-temp-badge {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  color: var(--accent);
+  border: 1px dashed currentColor;
+  border-radius: 4px;
 }
 
 #urlbar {
