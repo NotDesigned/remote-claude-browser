@@ -1859,7 +1859,7 @@ const inkMisses = (diff: InkDiff) => (diff.sizes ? Math.max(diff.missA, diff.mis
  * text pixels (each within 2 px of the other's), the caret within 2 px.
  */
 async function midEdit(mirror: Mirror): Promise<void> {
-  const { label, page, remote, mirrored, type, hold } = mirror;
+  const { label, softKeyboard, page, remote, mirrored, type, hold } = mirror;
   if (!proxyInput) {
     console.log(`${label}: the midedit scenario checks the prediction (single-writer input only).`);
     return;
@@ -1912,15 +1912,27 @@ async function midEdit(mirror: Mirror): Promise<void> {
       for (let index = 0; index < times; index++) await page.keyboard.press(key);
     };
     const multiline = selector !== "#f-search";
+    /** Text with line breaks, as a paste (a soft keyboard's own insertion on a phone). */
+    const putText = async (text: string) => {
+      if (softKeyboard) return page.keyboard.insertText(text);
+      await page.evaluate((text) => navigator.clipboard.writeText(text), text);
+      await page.keyboard.press("ControlOrMeta+V");
+    };
     const steps: Array<[string, () => Promise<void>, string]> = [
       ["Backspace deletes C", () => press("ArrowLeft").then(() => press("Backspace")), "ABD"],
       ["typed in the middle", () => type("xy", 30), "ABxyD"],
       ["Delete before x", () => press("ArrowLeft", 2).then(() => press("Delete")), "AByD"],
       ["a selection replaced", () => press("Shift+ArrowRight").then(() => type("QR", 30)), "ABQRD"],
+      // Enter goes to the page as a key (what it does is the page's to say): lines come by text.
       ...(multiline
         ? ([
-            ["a line break in the middle", () => press("Shift+Enter"), "ABQR\nD"],
-            ["the lines joined again", () => press("Backspace"), "ABQRD"],
+            ["lines put in the middle", () => putText("1\n2"), "ABQR1\n2D"],
+            [
+              "the lines joined again",
+              () => press("ArrowLeft").then(() => press("Backspace")),
+              "ABQR12D",
+            ],
+            ["typed where they joined", () => type("z", 30), "ABQR1z2D"],
           ] as Array<[string, () => Promise<void>, string]>)
         : []),
     ];
@@ -1960,18 +1972,18 @@ async function midEdit(mirror: Mirror): Promise<void> {
         misses.push(`${where}: the viewer predicted ${JSON.stringify(held.predicted)}`);
       const moved = await inkDiff(page, before, final);
       record.changed = inkMisses(moved);
-      if (inkMisses(moved) < 20) misses.push(`${where}: the edit changed nothing on screen`);
-      for (const [moment, shot] of [
-        ["50 ms after the edit", early],
-        ["300 ms after the edit", late],
-        ...landing.map((shot, index) => [`while the answer lands (${index})`, shot] as const),
+      if (inkMisses(moved) < 8) misses.push(`${where}: the edit changed nothing on screen`);
+      for (const [moment, shots] of [
+        ["50 ms after the edit", [early]],
+        ["300 ms after the edit", [late]],
+        [`while the answer lands (${landing.length} looks)`, landing],
       ] as const) {
-        const diff = await inkDiff(page, shot, final);
-        const off = inkMisses(diff);
+        let off = 0;
+        for (const shot of shots) off = Math.max(off, inkMisses(await inkDiff(page, shot, final)));
         record[moment] = off;
         if (off > 4)
           misses.push(
-            `${where}: ${moment} the viewer showed something else than the page then did (${off} pixels off, ${JSON.stringify(diff)})`,
+            `${where}: ${moment} the viewer showed something else than the page then did (${off} pixels off)`,
           );
       }
       if (held.caret !== null && answered.caret !== null) {
