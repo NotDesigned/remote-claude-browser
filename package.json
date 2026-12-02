@@ -47,6 +47,7 @@
     "test:live-tree-accept": "bash scripts/limited-run.sh pnpm -F @mirror/gateway exec tsx src/hub/live-tree.accept.ts",
     "probe:oopif": "bash scripts/limited-run.sh tsx scripts/probe-oopif.ts",
     "test:stealth": "bash scripts/limited-run.sh tsx packages/gateway/src/browser/stealth.accept.ts",
+    "test:temporary-tabs": "bash scripts/limited-run.sh pnpm -F @mirror/gateway exec tsx src/browser/temporary-context.accept.ts",
     "smoke:compose": "bash scripts/limited-run.sh bash -c 'bash scripts/compose-smoke.sh'",
     "smoke:browser-filesystem": "bash scripts/limited-run.sh node scripts/browser-filesystem-smoke.mjs",
     "check:compose": "bash scripts/compose-config-check.sh",
