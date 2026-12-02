@@ -574,4 +574,25 @@ describe("leaving Claude's sign-in pages", () => {
     expect(afterSignInUrl("https://accounts.google.com/login")).toBeNull();
     expect(afterSignInUrl(undefined)).toBeNull();
   });
+
+  it("leaves pages that finish a sign-in themselves where they are", () => {
+    // The email link page signs in, then continues to its own destination.
+    expect(
+      afterSignInUrl("https://claude.ai/magic-link#0123abcd:dXNlckBleGFtcGxlLmNvbQ=="),
+    ).toBeNull();
+    // Claude Code's authorization page is where the user is going, not a sign-in screen.
+    expect(
+      afterSignInUrl(
+        "https://claude.ai/oauth/authorize?code=true&client_id=c&response_type=code&state=s",
+      ),
+    ).toBeNull();
+    expect(afterSignInUrl("https://claude.ai/login/google-auth?code=x&state=y")).toBeNull();
+    expect(afterSignInUrl("https://claude.ai/auth/callback?code=x")).toBeNull();
+    // The sign-in screen that sent the email link goes on to the authorization it was asked for.
+    expect(
+      afterSignInUrl(
+        "https://claude.ai/login?returnTo=%2Foauth%2Fauthorize%3Fcode%3Dtrue%26client_id%3Dc",
+      ),
+    ).toBe("https://claude.ai/oauth/authorize?code=true&client_id=c");
+  });
 });

@@ -508,11 +508,16 @@ export function isClaudeUrl(url: string | undefined): boolean {
   }
 }
 
-/** Where a page on Claude's sign-in screens should go once signed in; null for any other page. */
+/**
+ * Where a page left on Claude's sign-in screen should go once the profile signed in; null for any
+ * other page. Only the bare /login and /logout screens qualify: the email link page (/magic-link),
+ * an OAuth authorization (/oauth/..., such as Claude Code's) and the steps under /login/... finish
+ * the sign-in themselves, and moving them away midway breaks it.
+ */
 export function afterSignInUrl(url: string | undefined): string | null {
   if (!isClaudeUrl(url)) return null;
   const page = new URL(url!);
-  if (!/^\/(login|logout|oauth|auth|magic-link)(\/|$)/i.test(page.pathname)) return null;
+  if (!/^\/(login|logout)\/?$/i.test(page.pathname)) return null;
   const back = page.searchParams.get("returnTo") ?? "";
   const safe =
     back.startsWith("/") && !back.startsWith("//") && !/^\/(login|logout)(\/|\?|$)/i.test(back);
