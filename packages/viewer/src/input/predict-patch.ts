@@ -268,8 +268,11 @@ export function createInPlacePatch(): InPlacePatch {
       setData(start.node, data.slice(0, start.offset) + first);
       insertAfter(start.node, extra);
     } else {
-      if (startBlock === host || endBlock === host) return fail();
+      // Lines as blocks (an editor's paragraphs). A first line of the host's own inline text
+      // (a plain editing host's, before its first block) can take a block's line joined to it.
+      if (endBlock === host || (startBlock === host && lines.length > 1)) return fail();
       if (
+        startBlock !== host &&
         startBlock !== endBlock &&
         (startBlock.contains(endBlock) || endBlock.contains(startBlock))
       )
@@ -296,52 +299,45 @@ export function createInPlacePatch(): InPlacePatch {
         const part = rest(child);
         if (part !== null) tail.push(part);
       }
-      // The start's line ends at the edit.
-      for (
-        let node = following(start.node, startBlock);
-        node !== null;
-        node = following(node, startBlock)
-      )
-        clear(node);
-      setData(start.node, start.node.data.slice(0, start.offset) + first);
-      insertAfter(start.node, firstRest);
-      if (startBlock !== endBlock) {
-        // The lines in between, and the end's line (its tail is carried over).
-        let node = following(startBlock, host, false);
-        while (node !== null && node !== endBlock) {
-          if (node.nodeType === 1 && BLOCK.test(node.nodeName) && !node.contains(endBlock)) {
-            hide(node as Element);
-            node = following(node, host, false);
-            continue;
-          }
-          if (!node.contains(endBlock)) clear(node);
-          node = following(node, host);
+      // The start's line ends at the edit; the lines in between and the end's line are hidden
+      // (its tail is carried over).
+      const within = startBlock === endBlock ? startBlock : host;
+      let node = following(start.node, within);
+      while (node !== null && node !== endBlock) {
+        if (
+          startBlock !== endBlock &&
+          node.nodeType === 1 &&
+          BLOCK.test(node.nodeName) &&
+          !node.contains(endBlock)
+        ) {
+          hide(node as Element);
+          node = following(node, within, false);
+          continue;
         }
+        if (!node.contains(endBlock)) clear(node);
+        node = following(node, within);
+      }
+      if (startBlock !== endBlock) {
         if (node === null) return fail();
         hide(endBlock);
       }
+      setData(start.node, start.node.data.slice(0, start.offset) + first);
+      insertAfter(start.node, lines.length === 1 ? [...firstRest, ...tail] : firstRest);
       const hasText = (block: Node) =>
         viewText(block, { skip: (node) => next.hidden.has(node as Element) }) !== "";
-      if (lines.length === 1) {
-        for (const node of tail) {
-          startBlock.appendChild(node);
-          add(node);
-        }
-      } else {
-        let ref: Node = endBlock;
-        for (let index = 1; index < lines.length; index++) {
-          const block = startBlock.cloneNode(false) as Element;
-          block.removeAttribute("id");
-          const kept = withoutEmpty(block.getAttribute("class") ?? "");
-          if (kept !== null) block.setAttribute("class", kept);
-          block.append(...lines[index]!.map(make));
-          if (index === lines.length - 1) block.append(...tail);
-          if (!hasText(block)) block.append(filler());
-          insertAfter(ref, [block]);
-          ref = block;
-        }
+      let ref: Node = endBlock;
+      for (let index = 1; index < lines.length; index++) {
+        const block = startBlock.cloneNode(false) as Element;
+        block.removeAttribute("id");
+        const kept = withoutEmpty(block.getAttribute("class") ?? "");
+        if (kept !== null) block.setAttribute("class", kept);
+        block.append(...lines[index]!.map(make));
+        if (index === lines.length - 1) block.append(...tail);
+        if (!hasText(block)) block.append(filler());
+        insertAfter(ref, [block]);
+        ref = block;
       }
-      if (!hasText(startBlock)) {
+      if (startBlock !== host && !hasText(startBlock)) {
         const br = filler();
         startBlock.appendChild(br);
         add(br);
