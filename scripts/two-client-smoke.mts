@@ -1008,29 +1008,13 @@ try {
   const cTab = (await state("c", third.sid)).tabs[0]!.tab;
   await waitFor(
     async () => await evaluate("c", third.sid, cTab, "!!document.querySelector('#editor')"),
-    "C fixture ready for idle protection",
+    "C fixture ready before going idle",
   );
-  assert.equal(
-    await evaluate(
-      "c",
-      third.sid,
-      cTab,
-      `(() => { const stop=document.createElement('button');stop.id='idle-busy-stop';stop.setAttribute('aria-label','Stop response');stop.textContent='Stop';document.body.append(stop);return stop.getClientRects().length>0; })()`,
-    ),
-    true,
-  );
+  // Only claude.ai pages count as writing a reply; the reaper's unit tests cover that deferral.
   const beforeIdleB = await editor("b", second.sid, bTab);
   await c.close();
   await waitFor(() => b.status?.clientsOnline === 1, "closed C is offline while B remains online");
-  const busyStatus = await advanceIdle(61000);
-  assertStatus(busyStatus, 1, 2, 0);
-  assert.equal(
-    (await request("c", `/__e2e/state?sid=${third.sid}`)).status,
-    200,
-    "busy offline generation must retain its window",
-  );
-  await evaluate("c", third.sid, cTab, "document.querySelector('#idle-busy-stop').remove(); true");
-  const reclaimedStatus = await advanceIdle(3000);
+  const reclaimedStatus = await advanceIdle(61000);
   assertStatus(reclaimedStatus, 1, 2, 0);
   assert.equal((await (await request("b", "/healthz")).json()).clients, 1);
   const oneDay = 24 * 60 * 60 * 1000;
@@ -1070,7 +1054,7 @@ try {
     "dormant session still reconnects after another session opens",
   );
   assert.equal((await lease("c", "c-test")).sid, third.sid);
-  checks.idleBusyProtectionAndAutomaticReclaim = true;
+  checks.idleAutomaticReclaim = true;
   await finalC.close();
   await waitFor(() => b.status?.clientsOnline === 2, "final C disconnects");
   assertStatus(await advanceIdle(61_000), 2, 3, 0);
