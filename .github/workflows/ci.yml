@@ -61,7 +61,6 @@ jobs:
   browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    needs: quality
     env:
       CHROME_PATH: /usr/bin/google-chrome
     steps:
@@ -83,34 +82,71 @@ jobs:
         run: pnpm run probe:oopif
       - name: Test that nested frames send their documents once
         run: node packages/agent/test/frames.acceptance.mjs
-      - name: Test picture mode, touch input and a ProseMirror composer
+      - name: Test picture mode and touch input
         run: |
           pnpm run test:pixel-ui
           pnpm run test:mobile-input
-          MIRROR_LIVE_TREE_VERIFY=1 pnpm run test:composer-input
-          SMOKE_RTT_MS=300 SMOKE_JITTER_MS=50 SMOKE_STALL_RATE=0.02 pnpm run test:composer-input
-          SMOKE_RTT_MS=300 SMOKE_JITTER_MS=50 COMPOSER_SMOKE_ONLY=rounds pnpm run test:composer-input
-          MIRROR_INPUT_ACKS=off pnpm run test:composer-input
-          MIRROR_LIVE_TREE=0 pnpm run test:composer-input
-      - name: Test single-writer input over a lossy link (desktop and phone)
-        run: |
-          SMOKE_INPUT=proxy SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 pnpm run test:composer-input
-          SMOKE_INPUT=proxy SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 SMOKE_DEVICE=desktop COMPOSER_SMOKE_ONLY=gate SMOKE_GATE_OUT=gate-desktop.json pnpm run test:composer-input
-          SMOKE_INPUT=proxy SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=gate SMOKE_GATE_OUT=gate-pixel.json pnpm run test:composer-input
-      - name: Test single-writer prediction placement and select all
-        run: |
-          SMOKE_INPUT=proxy COMPOSER_SMOKE_ONLY=fields pnpm run test:composer-input
-          SMOKE_INPUT=proxy SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone,fields pnpm run test:composer-input
-          SMOKE_INPUT=proxy SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=keyboard pnpm run test:composer-input
-          SMOKE_INPUT=proxy SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=keyboard pnpm run test:composer-input
-          SMOKE_INPUT=proxy COMPOSER_SMOKE_ONLY=Desktop,select-all pnpm run test:composer-input
-          SMOKE_INPUT=proxy COMPOSER_SMOKE_ONLY=Phone,select-all pnpm run test:composer-input
-          SMOKE_INPUT=proxy COMPOSER_SMOKE_ONLY=Desktop,select-all-mac pnpm run test:composer-input
       - name: Test video and sound over WebRTC
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends ffmpeg
           xvfb-run --auto-servernum pnpm run test:rtc-media
+
+  # The composer-input smoke in each input mode and link condition, one runner each.
+  composer:
+    name: composer (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: "legacy, live tree verified"
+            run: |
+              MIRROR_LIVE_TREE_VERIFY=1 pnpm run test:composer-input
+          - name: "legacy, 300 ms with stalls"
+            run: |
+              SMOKE_RTT_MS=300 SMOKE_JITTER_MS=50 SMOKE_STALL_RATE=0.02 pnpm run test:composer-input
+              SMOKE_RTT_MS=300 SMOKE_JITTER_MS=50 COMPOSER_SMOKE_ONLY=rounds pnpm run test:composer-input
+          - name: "legacy, acks off"
+            run: |
+              MIRROR_INPUT_ACKS=off pnpm run test:composer-input
+          - name: "legacy, live tree off"
+            run: |
+              MIRROR_LIVE_TREE=0 pnpm run test:composer-input
+          - name: "proxy, lossy link"
+            run: |
+              SMOKE_INPUT=proxy SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 pnpm run test:composer-input
+          - name: "proxy, gate"
+            run: |
+              SMOKE_INPUT=proxy SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 SMOKE_DEVICE=desktop COMPOSER_SMOKE_ONLY=gate SMOKE_GATE_OUT=gate-desktop.json pnpm run test:composer-input
+              SMOKE_INPUT=proxy SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=gate SMOKE_GATE_OUT=gate-pixel.json pnpm run test:composer-input
+          - name: "proxy, placement and keyboard"
+            run: |
+              SMOKE_INPUT=proxy COMPOSER_SMOKE_ONLY=fields pnpm run test:composer-input
+              SMOKE_INPUT=proxy SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone,fields pnpm run test:composer-input
+              SMOKE_INPUT=proxy SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=keyboard pnpm run test:composer-input
+              SMOKE_INPUT=proxy SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=keyboard pnpm run test:composer-input
+          - name: "proxy, select all"
+            run: |
+              SMOKE_INPUT=proxy COMPOSER_SMOKE_ONLY=Desktop,select-all pnpm run test:composer-input
+              SMOKE_INPUT=proxy COMPOSER_SMOKE_ONLY=Phone,select-all pnpm run test:composer-input
+              SMOKE_INPUT=proxy COMPOSER_SMOKE_ONLY=Desktop,select-all-mac pnpm run test:composer-input
+    env:
+      CHROME_PATH: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 9.15.9
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - name: Test the composer
+        run: ${{ matrix.run }}
 
   # The gateway's live tree against real Chromium: scripted changes on a long conversation and
   # seeded fuzz, each checkpoint compared with the page's own snapshot and with a replay of the
@@ -118,7 +154,6 @@ jobs:
   live-tree:
     runs-on: ubuntu-24.04
     timeout-minutes: 50
-    needs: quality
     env:
       CHROME_PATH: /usr/bin/google-chrome
     steps:
@@ -141,7 +176,6 @@ jobs:
   containers:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    needs: quality
     env:
       CHROME_PATH: /usr/bin/google-chrome
       # The CPA images the Compose smoke builds. Named here, it keeps them for the CPA smokes
