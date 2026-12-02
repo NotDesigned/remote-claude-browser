@@ -2,10 +2,12 @@
  * The prediction overlay of single-writer input (mosh-style).
  *
  * What was typed into the proxy (proxy-input.ts) and is not in the replay yet is drawn at the
- * replay field's caret, in one layer above the replay that takes no pointer events: inserted text
- * inline in the field's font, deleted text masked with the field's background, an IME's preedit
- * underlined, a password as dots. Where the caret cannot be measured, a small chip above the field
- * shows the pending text instead.
+ * replay field, with the text after an edit moved where the edit puts it: an editing host's text
+ * as predicted in the replay's own editor (predict-patch.ts), a text input's or textarea's in a
+ * copy of the field laid over it; an IME's preedit underlined, a password as dots. Where neither
+ * can be drawn, inserted text is drawn at the caret in the field's font and deleted text masked
+ * with its background; where the caret cannot be measured, a small chip above the field shows the
+ * pending text instead.
  *
  * The page stays the only writer. Each edit is dropped when the acknowledgement of its input has
  * settled (input-seq.ts: the replay has just applied the page's changes up to that input), in the
@@ -15,13 +17,7 @@
  * about the page: its edits go once the replay's field changes, or after max(150 ms, 2 RTT +
  * 500 ms), when they are shown as late for one frame first.
  */
-import {
-  editHash,
-  editableText,
-  expectHead,
-  normalizeEditableText,
-  type EditExpect,
-} from "@mirror/protocol";
+import { editHash, expectHead, normalizeEditableText, type EditExpect } from "@mirror/protocol";
 import type { SettledAck } from "./input-seq";
 import { applyOps, commonEnds, type PlanOp } from "./proxy-plan";
 import {
@@ -34,6 +30,8 @@ import {
   selectionRects,
   type CaretBox,
 } from "./caret";
+import { viewText } from "./editable-view";
+import { createInPlacePatch, replayEditableText, shownView, type PatchRun } from "./predict-patch";
 
 export interface OverlayTarget {
   nodeId: number;
@@ -167,6 +165,11 @@ export interface PredictOverlay {
   /** The caret the page reported last for the target (offset into its text). */
   lastSelection(): [number, number] | null;
   render(): void;
+  /**
+   * The replay just played an event: what it changed is drawn over again before the next frame
+   * (an editing host's prediction lives in the replay's own nodes).
+   */
+  replayed(): void;
   state(): OverlayState;
   /** The replay was rebuilt: keep the edits, measure again once it settles. */
   replayChanged(): void;
@@ -178,7 +181,7 @@ export interface PredictOverlay {
 export function replayFieldText(node: Node): string {
   const element = node as HTMLElement;
   if (isValueField(element)) return normalizeEditableText(element.value ?? "");
-  return normalizeEditableText(editableText(element as never));
+  return normalizeEditableText(replayEditableText(element));
 }
 
 /** The selection highlight drawn over a replay field. */
@@ -295,6 +298,8 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
     transformOrigin: "0 0",
   });
   const useGhost = options.measure === undefined || options.measure.ghost === true;
+  // An editing host: its text as predicted, in the replay's own editor (needs real layout too).
+  const inPlace = createInPlacePatch();
   layer.append(ghost, highlight, masks, line, caretMark, chip, failChip);
   doc.body.appendChild(layer);
 
@@ -362,6 +367,7 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
   };
 
   const hide = () => {
+    inPlace.revert();
     line.style.display = "none";
     masks.replaceChildren();
     chip.style.display = "none";
@@ -644,6 +650,39 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
       return;
     }
     const late = remaining.some((edit) => edit.dispatch?.late === true);
+    if (useGhost && !isValueField(element) && !password) {
+      // The edit's text with the preedit at the caret, in place of what the replay has there.
+      const at = predicted.caret;
+      const pre = preedit ?? "";
+      const delta = predicted.text.length - start.text.length;
+      const lo = pre === "" ? from : Math.min(from, at);
+      const hi = pre === "" ? from + insertLength : Math.max(from + insertLength, at);
+      const style = late ? ("late" as const) : undefined;
+      const runs: PatchRun[] =
+        pre === ""
+          ? [{ text: predicted.text.slice(lo, hi), style }]
+          : [
+              { text: predicted.text.slice(lo, at), style },
+              { text: pre, style: "preedit" },
+              { text: predicted.text.slice(at, hi), style },
+            ];
+      const shown =
+        start.text.slice(0, lo) +
+        runs.map((run) => run.text).join("") +
+        start.text.slice(hi - delta);
+      if (inPlace.apply(element, lo, hi - delta, runs, shown)) {
+        line.style.display = "none";
+        masks.replaceChildren();
+        chip.style.display = "none";
+        ghost.style.display = "none";
+        drawCaret(element, start, predicted, from, insertLength, false, false, {
+          at,
+          length: pre.length,
+        });
+        return;
+      }
+    }
+    inPlace.revert();
     if (useGhost && isValueField(element)) {
       const mask = (text: string) => (password ? "•".repeat(text.length) : text);
       const preeditText = preedit === null ? "" : password ? "•".repeat(preedit.length) : preedit;
@@ -771,7 +810,9 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
   /**
    * The caret and selection, where the page reported them with every prediction applied: in the
    * prediction line for a caret inside text not in the replay yet, else in the replay's field (an
-   * offset after the predicted text maps back to where the replay has it).
+   * offset after the predicted text maps back to where the replay has it). With the prediction
+   * drawn into an editing host (`inPlace`), the host shows the predicted text with the preedit of
+   * `length` at `at`: offsets are the predicted ones, moved past the preedit.
    */
   const drawCaret = (
     element: HTMLElement,
@@ -781,16 +822,21 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
     insertLength: number,
     lineShown: boolean,
     inGhost = false,
+    inPlace: { at: number; length: number } | null = null,
   ) => {
     const head = predicted.caret;
     const anchor = predicted.anchor ?? head;
     const delta = predicted.text.length - start.text.length;
     const toReplay = (offset: number) =>
-      offset <= from
-        ? offset
-        : offset >= from + insertLength
-          ? Math.max(from, offset - delta)
-          : from;
+      inPlace !== null
+        ? inPlace.length > 0 && offset >= inPlace.at
+          ? offset + inPlace.length
+          : offset
+        : offset <= from
+          ? offset
+          : offset >= from + insertLength
+            ? Math.max(from, offset - delta)
+            : from;
     let box: CaretBox | null = null;
     /** The copy of a text field shows the text as predicted: its caret and selection are there. */
     const near = inGhost ? measureCaret(element, from, doc) : null;
@@ -1149,7 +1195,16 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
     vertical(head, direction, again) {
       const element = field();
       const state = overlay.predicted();
-      if (element === null || state === null || state.text !== replayFieldText(element))
+      // What is on screen must be the text predicted (a host can show it before the replay has it).
+      const shown =
+        element === null || isValueField(element)
+          ? null
+          : normalizeEditableText(viewText(element, shownView(element)));
+      if (
+        element === null ||
+        state === null ||
+        (state.text !== replayFieldText(element) && state.text !== shown)
+      )
         return null;
       try {
         const at = localCaret(element, head);
@@ -1167,6 +1222,10 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
     pending: () => edits.length,
     lastSelection: () => selection,
     render: draw,
+    replayed() {
+      if (edits.length === 0 && preedit === null && inPlace.host() === null) return;
+      draw();
+    },
     state: () => last,
     replayChanged() {
       hiddenUntilSettled = edits.length > 0;

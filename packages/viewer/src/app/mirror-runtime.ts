@@ -535,7 +535,10 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
           proxyInput.replayApplied();
         });
     },
-    onEditablePatched: () => echo.settled(),
+    onEditablePatched: () => {
+      echo.settled();
+      predictOverlay.replayed();
+    },
     watchReplayer: (_tab, replayer) => watchReplayScrollRestores(replayer, scroll),
     attachInteraction(tab, replayer) {
       // A press inside the mirror happens in its frame, out of the page's listeners' sight.
@@ -568,6 +571,10 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       };
       // A new replay of the page: the overlay measures again once an ack settles on it.
       predictOverlay.replayChanged();
+      // An editing host's prediction is drawn in the replay's own nodes: whatever the replay
+      // changes there is drawn over again in the same task, before a frame can show it.
+      const replayed = () => predictOverlay.replayed();
+      replayer.on("event-cast", replayed);
       const detachInput = attachMirrorInput({
         replayer,
         tab,
@@ -600,6 +607,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         scrollFilter: scroll,
       });
       return () => {
+        replayer.off("event-cast", replayed);
         unlockCleanup();
         detachInput();
       };

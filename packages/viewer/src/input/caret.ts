@@ -4,24 +4,19 @@
  * The replay is an iframe (possibly scaled, possibly with frames inside it); the prediction
  * overlay and the proxy input live in the viewer document above it. An editing host is measured
  * with a Range at editablePoint; a text input or textarea, whose text a Range cannot reach, with a
- * clone that copies its box and font, measured and removed again in the same task.
+ * clone that copies its box and font, measured and removed again in the same task. An editing
+ * host with a prediction drawn into it (predict-patch.ts) is measured as it is shown: offsets are
+ * of the predicted text.
  */
-import {
-  editableOffset,
-  editablePoint as protocolPoint,
-  editableText,
-  type EditableTextNode,
-} from "@mirror/protocol";
+import { viewOffset, viewPoint, viewText } from "./editable-view";
+import { shownView } from "./predict-patch";
 
-/** editablePoint over real DOM nodes. */
+/** editablePoint over real DOM nodes, as the host is shown. */
 function editablePoint(
   root: HTMLElement,
   offset: number,
 ): { container: Node; offset: number } | null {
-  const point = protocolPoint(root as unknown as EditableTextNode, offset);
-  return point === null
-    ? null
-    : { container: point.container as unknown as Node, offset: point.offset };
+  return viewPoint(root, offset, shownView(root));
 }
 
 export interface CaretBox {
@@ -347,18 +342,14 @@ export function offsetAtPoint(field: HTMLElement, clientX: number, clientY: numb
     node = null;
   }
   if (node !== null && (node === field || field.contains(node))) {
-    const found = editableOffset(
-      field as unknown as EditableTextNode,
-      node as unknown as EditableTextNode,
-      offset,
-    );
+    const found = viewOffset(field, node, offset, shownView(field));
     if (found >= 0) return found;
   }
   const rect = field.getBoundingClientRect();
   if (clientY < rect.top || (clientY <= rect.bottom && clientX < rect.left)) return 0;
   // A node before the field in the document: its start; anything else: its end.
   if (node !== null && node !== field && field.compareDocumentPosition(node) & 2) return 0;
-  return editableText(field as unknown as EditableTextNode).length;
+  return viewText(field, shownView(field)).length;
 }
 
 function valueOffsetAt(

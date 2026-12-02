@@ -19,7 +19,8 @@
  * keyboard, which closes once nothing is focused, stays open, and no key lands on the page body
  * while the remote focus report is on its way.
  */
-import { editableText, type RemoteFocus } from "@mirror/protocol";
+import type { RemoteFocus } from "@mirror/protocol";
+import { replayEditableText } from "./predict-patch";
 import { deepActiveElement, isTextEditable } from "./keys";
 import { isElement } from "./pointer";
 
@@ -141,7 +142,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
   const textAtEnter = new WeakMap<Element, string>();
   const textOf = (field: Element) =>
     (field as HTMLElement).isContentEditable
-      ? editableText(field as HTMLElement)
+      ? replayEditableText(field)
       : ((field as HTMLInputElement).value ?? "");
   /** The focused field was just removed while someone typed in it: take the one put in its place. */
   const replaceRemoved = (gone: Element, doc: Document) => {
