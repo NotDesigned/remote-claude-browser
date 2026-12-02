@@ -207,6 +207,48 @@ jobs:
         run: docker build client
       - name: Build the deployment's images and test them with the real Compose files
         run: pnpm smoke:compose
+      # The host-network variant takes the longest; pull requests skip it.
+      - name: Test it on the host's network, with video and sound
+        if: github.event_name != 'pull_request'
+        run: pnpm smoke:compose
+        env:
+          SMOKE_HOSTNET: "1"
+          SMOKE_VIDEO: "1"
+          SMOKE_CANVAS: "1"
+          MIRROR_CANVAS_SITES: "*"
+
+  # The server image's runtime pieces, beside the Compose smoke: same images, built here.
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CHROME_PATH: /usr/bin/google-chrome
+      # The CPA images the Compose smoke builds. Named here, it keeps them for the CPA smokes
+      # below; its own project-scoped default tags are removed when it ends.
+      CPA_BROKER_IMAGE: remote-claude-browser-cpa-broker:ci
+      CPA_BROKER_ENGINE_IMAGE: remote-claude-browser-cpa:ci
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 9.15.9
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Load the server's AppArmor profile, as deployers do
+        run: |
+          sudo bash scripts/install-apparmor.sh
+          sudo grep -x 'remote-claude-browser (enforce)' /sys/kernel/security/apparmor/profiles
+          # The host keeps Ubuntu's restriction on unprivileged user namespaces.
+          test "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1
+          sudo bash scripts/check-host.sh
+      - name: Build the server and CPA images
+        run: |
+          docker build -q -t remote-claude-browser-server:local -f deploy/Dockerfile.server .
+          docker build -q -t "$CPA_BROKER_ENGINE_IMAGE" -f deploy/Dockerfile.cpa --target cpa .
+          docker build -q -t "$CPA_BROKER_IMAGE" -f deploy/Dockerfile.cpa-broker .
       - name: Test proxy, CPA and user management on desktop and phone
         run: |
           pnpm --filter @mirror/viewer... run build
@@ -233,15 +275,6 @@ jobs:
             remote-claude-browser-server:local --test /checks/egress-proxy.test.mjs
       - name: Test Xray TUN, interface-bound UDP, outage blocking and restart
         run: bash scripts/proxy-smoke.sh
-      # The host-network variants take the longest; pull requests skip them.
-      - name: Test it on the host's network, with video and sound
-        if: github.event_name != 'pull_request'
-        run: pnpm smoke:compose
-        env:
-          SMOKE_HOSTNET: "1"
-          SMOKE_VIDEO: "1"
-          SMOKE_CANVAS: "1"
-          MIRROR_CANVAS_SITES: "*"
       - name: Test Xray routing and cleanup on the host network
         if: github.event_name != 'pull_request'
         run: bash scripts/proxy-smoke.sh
