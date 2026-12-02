@@ -101,6 +101,8 @@ jobs:
         run: |
           SMOKE_INPUT=proxy COMPOSER_SMOKE_ONLY=fields pnpm run test:composer-input
           SMOKE_INPUT=proxy SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone,fields pnpm run test:composer-input
+          SMOKE_INPUT=proxy SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=keyboard pnpm run test:composer-input
+          SMOKE_INPUT=proxy SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=keyboard pnpm run test:composer-input
           SMOKE_INPUT=proxy COMPOSER_SMOKE_ONLY=Desktop,select-all pnpm run test:composer-input
           SMOKE_INPUT=proxy COMPOSER_SMOKE_ONLY=Phone,select-all pnpm run test:composer-input
           SMOKE_INPUT=proxy COMPOSER_SMOKE_ONLY=Desktop,select-all-mac pnpm run test:composer-input
