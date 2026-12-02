@@ -20,6 +20,7 @@ import { join } from "node:path";
 
 import type { Down } from "@mirror/protocol";
 
+import { createAssetFetcher } from "../assets/fetch";
 import { createTabLifecycle } from "../session/tabs";
 import { createAgentLink } from "./agentlink";
 import { createClientBrowserPool } from "./client-scope";
@@ -189,6 +190,24 @@ async function main(): Promise<void> {
     assert(!jar.includes("temporary"), "the temporary tab's cookie reached the profile's jar");
     await scope.send(sessionOf(own)!, "Page.navigate", { url: `${base}/show?own` });
     assert.equal((await request("/show?own")).cookie, "profile=kept");
+
+    // The mirror's assets load through each tab's own frame, so with that tab's cookies.
+    const assets = createAssetFetcher({
+      send: scope.send,
+      sessionFor: (ref) => sessionOf(ref.tabId),
+      directFallback: "off",
+    });
+    for (const [tab, name, cookie] of [
+      [temp, "temp", "temporary=kept"],
+      [own, "own", "profile=kept"],
+    ] as const) {
+      const fetched = await assets.fetch({
+        ref: { url: `${base}/asset?${name}`, sessionId: "session-a", tabId: tab },
+      });
+      assert.equal(fetched.lane, "cdp");
+      for await (const chunk of fetched.body) void chunk;
+      assert.equal((await request(`/asset?${name}`)).cookie, cookie, `the ${name} asset's cookie`);
+    }
 
     // Closing the last temporary tab disposes of its context, and its cookie with it.
     await tabs.handle({ t: "nav", tab: temp, action: "close" });

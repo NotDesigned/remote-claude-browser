@@ -246,8 +246,25 @@ async function runMode(
   };
 
   try {
+    // STEALTH_TEMPORARY_CONTEXT=1 probes a temporary tab instead: a page in a disposable browser
+    // context of the same Chrome, as the gateway opens one (session/tabs.ts, temp).
+    let contextId: string | undefined;
+    if (process.env.STEALTH_TEMPORARY_CONTEXT === "1") {
+      ({ browserContextId: contextId } = (await browser.sendBrowser!(
+        "Target.createBrowserContext",
+        { disposeOnDetach: true },
+      )) as { browserContextId: string });
+      await browser.sendBrowser!("Target.createTarget", {
+        url: "about:blank",
+        browserContextId: contextId,
+      });
+    }
     const page = await waitFor("page target", () =>
-      [...targets.values()].find((target) => target.type === "page"),
+      [...targets.values()].find(
+        (target) =>
+          target.type === "page" &&
+          (contextId === undefined || target.browserContextId === contextId),
+      ),
     );
     await rawSend(page.sessionId, "Emulation.setDeviceMetricsOverride", {
       width: VIEWPORT.w,

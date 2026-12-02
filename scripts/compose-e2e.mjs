@@ -389,11 +389,15 @@ async function checkAccounts(page) {
  */
 async function checkTemporaryTab(page) {
   const mirrored = () => page.frameLocator("#mirror-host .mirror-stage:not([data-parked]) iframe");
+  let visits = 0;
   const visit = async (path, selector) => {
+    // The page shown before (another tab's, even) may have the same element: wait for this one.
+    const nonce = `visit${++visits}`;
     const address = page.locator("#urlbar input");
-    await address.fill(`${fixtureOrigin}${path}`);
+    await address.fill(`${fixtureOrigin}${path}${path.includes("?") ? "&" : "?"}n=${nonce}`);
     await address.press("Enter");
-    return mirrored().locator(selector).innerText({ timeout: 60_000 });
+    await mirrored().locator("#nonce", { hasText: nonce }).waitFor({ timeout: 60_000 });
+    return mirrored().locator(selector).innerText();
   };
   const activeTemp = page.locator('.browser-tab[data-active="true"][data-temp="true"]');
   const openTemporary = async () => {

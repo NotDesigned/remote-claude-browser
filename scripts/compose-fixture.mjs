@@ -17,6 +17,9 @@ writeFileSync(
 const proxy = spawn("xray", ["run", "-config", "/tmp/smoke-exit.json"], { stdio: "inherit" });
 const server = createServer({ maxHeaderSize: 128 * 1024 }, (request, reply) => {
   const url = new URL(request.url, "http://fixture.test");
+  // ?n= marks one visit, so a check reads this page and not the one shown before it.
+  const nonce = (url.searchParams.get("n") ?? "").replace(/[^a-z0-9]/gi, "");
+  const nonceTag = nonce ? `<p id="nonce">${nonce}</p>` : "";
   if (url.pathname === "/geo") {
     setTimeout(() => {
       reply.writeHead(200, { "content-type": "application/json" }).end(
@@ -32,6 +35,11 @@ const server = createServer({ maxHeaderSize: 128 * 1024 }, (request, reply) => {
     reply
       .writeHead(200, { "content-type": "text/javascript; charset=utf-8" })
       .end(readFileSync(COMPOSER_SCRIPT));
+  } else if (url.pathname === "/cookies/set") {
+    // ?value= names the cookie's value, so a check can tell apart where it was set.
+    const value = (url.searchParams.get("value") ?? "first").replace(/[^a-z]/g, "");
+    const location = nonce ? `/cookies?n=${nonce}` : "/cookies";
+    reply.writeHead(302, { "set-cookie": `mirror=${value}; Path=/`, location }).end();
   } else if (url.pathname === "/whoami") {
     // Where the browser's request came from, as the exit's far side sees it.
     const text = JSON.stringify({
@@ -43,11 +51,7 @@ const server = createServer({ maxHeaderSize: 128 * 1024 }, (request, reply) => {
       .replaceAll("<", "&lt;");
     reply
       .writeHead(200, { "content-type": "text/html; charset=utf-8" })
-      .end(`<!doctype html><meta charset="utf-8"><pre id="whoami">${text}</pre>`);
-  } else if (url.pathname === "/cookies/set") {
-    // ?value= names the cookie's value, so a check can tell apart where it was set.
-    const value = (url.searchParams.get("value") ?? "first").replace(/[^a-z]/g, "");
-    reply.writeHead(302, { "set-cookie": `mirror=${value}; Path=/`, location: "/cookies" }).end();
+      .end(`<!doctype html><meta charset="utf-8"><pre id="whoami">${text}</pre>${nonceTag}`);
   } else if (url.pathname === "/cookies") {
     const cookies = Object.fromEntries(
       (request.headers.cookie ?? "")
@@ -58,7 +62,7 @@ const server = createServer({ maxHeaderSize: 128 * 1024 }, (request, reply) => {
     const text = JSON.stringify({ cookies }).replaceAll("&", "&amp;").replaceAll("<", "&lt;");
     reply
       .writeHead(200, { "content-type": "text/html; charset=utf-8" })
-      .end(`<!doctype html><meta charset="utf-8"><pre id="cookies">${text}</pre>`);
+      .end(`<!doctype html><meta charset="utf-8"><pre id="cookies">${text}</pre>${nonceTag}`);
   } else {
     const html = Buffer.from(url.searchParams.get("html") ?? "", "base64url");
     reply.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html);
