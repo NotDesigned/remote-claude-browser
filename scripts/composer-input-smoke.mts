@@ -2358,6 +2358,25 @@ async function voice(mirror: Mirror): Promise<void> {
     if (softKeyboard) await mirrored.locator(button).tap();
     else await mirrored.locator(button).click();
   };
+  /** Until no input has reached the gateway for a while: what is on its way has arrived. */
+  const quiet = async () => {
+    for (let waited = 0, seen = -1; waited < 10_000; waited += 300) {
+      if (sentInput.length === seen) return;
+      seen = sentInput.length;
+      await page.waitForTimeout(300);
+    }
+  };
+  /** Until the viewer's input is all acknowledged (nothing to wait for without acks). */
+  const acknowledged = () =>
+    page
+      .waitForFunction(
+        () => (window as any).__mirrorInputLab?.outstanding("composer") === 0,
+        null,
+        {
+          timeout: 10_000,
+        },
+      )
+      .catch(() => undefined);
   const modes = (process.env.SMOKE_VOICE_MODES ?? "plain,refocus,focus,readonly,remount").split(
     ",",
   );
@@ -2370,21 +2389,42 @@ async function voice(mirror: Mirror): Promise<void> {
     const words = typed === "" ? "draft before dictation" : ` more ${mode}`;
     await type(words, 20);
     typed += words;
-    await page.waitForTimeout(1_000);
+    await remote
+      .waitForFunction(
+        (text) => {
+          const view = (window as any).composerView;
+          return view.state.doc.textBetween(0, view.state.doc.content.size, "\n").includes(text);
+        },
+        words.trim(),
+        { timeout: 10_000 },
+      )
+      .catch(() => undefined);
+    await acknowledged();
+    await quiet();
     const before = await composerText();
     assert.ok(before.includes(words.trim()), `${label} ${name}: typing did not arrive`);
     await remote.evaluate((on) => ((window as any).voice.mode = on), mode);
     const log = await remote.evaluate(() => (window as any).inputLog.length as number);
+    const from = sentInput.length;
     await press();
-    // What the press sent: everything after it, until the page stops listening, is the viewer's.
-    await page.waitForTimeout(300);
-    const pressed = sentInput.length;
+    // What the press sent, up to its release: everything after it, until the page stops listening,
+    // is the viewer's own.
+    let pressed = -1;
+    for (let waited = 0; pressed < 0 && waited < 10_000; waited += 50) {
+      const up = sentInput.findIndex(
+        (message, index) => index >= from && message.t === "ptr" && message.kind === "up",
+      );
+      if (up >= 0) pressed = up + 1;
+      else await page.waitForTimeout(50);
+    }
+    assert.ok(pressed > 0, `${label} ${name}: the press on the mic button never arrived`);
     // The page types what it hears; the viewer gets each change and must leave the page alone,
     // through a press on the page's own controls and a rebuild of the replay.
     await page.waitForTimeout(800);
     await press("#mute");
     // The press is acknowledged before the rebuild, whose snapshot would leave its fence unanswered.
-    await page.waitForTimeout(1_000);
+    await page.waitForTimeout(500);
+    await acknowledged();
     mirror.resnapshot();
     await page.waitForTimeout(1_400);
     const state = await remote.evaluate(() => ({ ...(window as any).voice }));
@@ -2433,8 +2473,14 @@ const runs: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> 
   ["Desktop", false, paste, "paste"],
   ["Phone", true, paste, "paste"],
   ["Phone", true, keyboard, "keyboard"],
-  ["Desktop", false, voice, "voice"],
-  ["Phone", true, voice, "voice"],
+  // The page's own typing into a focused composer is answered with whole snapshots without the
+  // live tree, which the ack checks count against a run: dictation runs with it, as deployed.
+  ...(liveTree
+    ? ([
+        ["Desktop", false, voice, "voice"],
+        ["Phone", true, voice, "voice"],
+      ] as const)
+    : []),
   // On the legacy path the replay's own field holds the selection, and the page's changes patched
   // into it over a slow link can collapse it (typing then lands beside it): only single-writer
   // input promises the caret scenario there.
