@@ -58,6 +58,12 @@ export function attachChangeCapture(options: ChangeCaptureOptions): {
   const forwardedClock = options.forwardedClock ?? createForwardedInputClock();
   const valueClock = createForwardedInputClock();
   const lastValues = new WeakMap<ValueControl, string>();
+  /**
+   * Fields the person edited since their text last went out (keys sent as keys, a composition not
+   * committed yet): what a press must commit first. Once sent, a field is not sent again until the
+   * person edits it again. What the page changes there by itself (dictation, a late clear) is the
+   * page's own, and a press elsewhere must not write the replay's copy of it back.
+   */
   const editedValues = new WeakSet<ValueControl>();
   const editedContenteditables = new WeakSet<HTMLElement>();
   const passwordBefore = new WeakMap<HTMLInputElement, PasswordSelection>();
@@ -106,6 +112,7 @@ export function attachChangeCapture(options: ChangeCaptureOptions): {
     const value = sendableText(host);
     const base = editBases.get(host) ?? sentEditables.get(host);
     editBases.delete(host);
+    editedContenteditables.delete(host);
     sentEditables.set(host, value);
     options.send({
       t: "value",
@@ -157,6 +164,7 @@ export function attachChangeCapture(options: ChangeCaptureOptions): {
         .map((option) => option.value);
     }
     options.send(message);
+    editedValues.delete(control);
     valueClock.mark(nodeId, now());
     lastValues.set(control, control.value);
     // Only raw key/text forwarding may suppress its matching native input event.

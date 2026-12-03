@@ -205,6 +205,12 @@ describe("P1 input capture", () => {
     expect(sent).toEqual([
       { t: "value", tab: "T1", nodeId: 47, value: input.value, commit: false },
     ]);
+    // Sent: a later press sends it again only after the person edits it again, never for what
+    // the page wrote there by itself (dictation), which the replay's copy would write back.
+    change.flush(input as unknown as Element, true);
+    input.value = "选中替换后的最终问题，听写的文字";
+    change.flush(input as unknown as Element, true);
+    expect(sent).toHaveLength(1);
     change.dispose();
   });
   it("suppresses a trusted anchor click locally while preserving upstream pointer relay", () => {

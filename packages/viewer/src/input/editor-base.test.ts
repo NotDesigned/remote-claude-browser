@@ -49,14 +49,14 @@ function editor(nodeId: number, initial: string) {
 function capture() {
   const doc = new FakeDocument();
   const sent: Up[] = [];
-  attachChangeCapture({
+  const change = attachChangeCapture({
     doc: doc as unknown as Document,
     tab: "T1",
     getNodeId: (node) => (node as unknown as { nodeId: number }).nodeId,
     send: (message) => sent.push(message),
     committedContenteditable: true,
   });
-  return { doc, sent };
+  return { doc, sent, change };
 }
 
 describe("editor edits carry the text they were made on", () => {
@@ -128,5 +128,47 @@ describe("editor edits carry the text they were made on", () => {
     expect(sent).toEqual([
       { t: "value", tab: "T1", nodeId: 62, value: "x", commit: false, base: "" },
     ]);
+  });
+});
+
+describe("a press elsewhere commits only what the person has not sent", () => {
+  it("sends nothing for text that already went out, nor for what the page wrote by itself", () => {
+    const { doc, sent, change } = capture();
+    const host = editor(63, "");
+    doc.fire("beforeinput", { target: host, isTrusted: true, inputType: "insertText" });
+    host.textContent = "draft";
+    doc.fire("input", { target: host, isTrusted: true, inputType: "insertText" });
+    expect(sent).toHaveLength(1);
+    // The person presses the page's mic button: the draft is on the page already.
+    change.flush(host as unknown as Element, true);
+    expect(sent).toHaveLength(1);
+    // The page types what it hears into its composer, and this replay shows it. Another press
+    // (the page's stop or mute button) must not write the replay's copy back over it: the page
+    // would get focus moved into its composer and an edit there, which ends its dictation.
+    host.textContent = "draft heard0 heard1";
+    change.flush(host as unknown as Element, true);
+    change.flush(host as unknown as Element, true);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("still commits a composition the press interrupts, once", () => {
+    const { doc, sent, change } = capture();
+    const host = editor(64, "ni");
+    doc.fire("beforeinput", { target: host, isTrusted: true, inputType: "insertCompositionText" });
+    host.textContent = "ni你";
+    doc.fire("input", { target: host, isTrusted: true, isComposing: true });
+    expect(sent).toEqual([]);
+    change.flush(host as unknown as Element, true);
+    change.flush(host as unknown as Element, true);
+    expect(sent).toEqual([
+      { t: "value", tab: "T1", nodeId: 64, value: "ni你", commit: false, base: "ni" },
+    ]);
+    // Typing again makes the field the person's to commit once more.
+    doc.fire("beforeinput", { target: host, isTrusted: true, inputType: "insertCompositionText" });
+    host.textContent = "ni你好";
+    doc.fire("input", { target: host, isTrusted: true, isComposing: true });
+    change.flush(host as unknown as Element, true);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toMatchObject({ value: "ni你好", base: "ni你" });
   });
 });
