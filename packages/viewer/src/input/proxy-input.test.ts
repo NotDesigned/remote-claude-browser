@@ -569,3 +569,60 @@ describe("proxy input: caret and selection", () => {
     expect(sent).toEqual([]);
   });
 });
+
+describe("a proxy that follows the page by itself sends the page nothing", () => {
+  const run = (timers: Array<() => void>) => {
+    for (const timer of timers.splice(0)) timer();
+  };
+
+  it("leaves a caret moved without the person in the proxy alone, on the page", () => {
+    // Focused because the page focused its composer (focus-follow), never typed in.
+    const { doc, field, sent, replayText, proxy, timers } = setup();
+    replayText.value = "draft heard0 heard1";
+    proxy.replayApplied();
+    expect(field().value).toBe("draft heard0 heard1");
+    sent.length = 0;
+    // The browser or a keyboard puts the caret elsewhere in the field focused by script.
+    field().setSelectionRange(0, 0);
+    doc.emit(fakeEvent("selectionchange"));
+    run(timers);
+    expect(sent).toEqual([]);
+    // The proxy goes back to where the page has its caret, so typing would land there.
+    expect([field().selectionStart, field().selectionEnd]).toEqual([19, 19]);
+  });
+
+  it("sends nothing after a press elsewhere, while the page types into its composer", () => {
+    const { doc, field, sent, replayText, settle, proxy, timers } = setup();
+    typeInto(field(), "draft");
+    replayText.value = "draft";
+    settle("draft");
+    // The person presses the page's mic button: the proxy lets go.
+    proxy.release();
+    sent.length = 0;
+    // The page puts focus back into its composer and types what it hears; the viewer follows.
+    proxy.remoteFocus({ id: 7, editable: true });
+    proxy.focus();
+    for (const heard of [" heard0", " heard1", " heard2"]) {
+      replayText.value += heard;
+      proxy.replayApplied();
+      field().setSelectionRange(2, 2);
+      doc.emit(fakeEvent("selectionchange"));
+      run(timers);
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it("follows the caret again once the person types or presses the field", () => {
+    const { doc, field, sent, replayText, proxy, timers } = setup();
+    replayText.value = "hello world";
+    proxy.replayApplied();
+    proxy.pressed(field() as never);
+    sent.length = 0;
+    field().setSelectionRange(8, 8);
+    doc.emit(fakeEvent("selectionchange"));
+    run(timers);
+    expect(sent.filter((message) => message.t === "key" && message.kind === "down")).toHaveLength(
+      3,
+    );
+  });
+});

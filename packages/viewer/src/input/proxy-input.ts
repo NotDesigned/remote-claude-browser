@@ -189,6 +189,13 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
   let intendedBlur = false;
   /** Let go of by a click elsewhere: no reseed until a field is focused again. */
   let released = false;
+  /**
+   * The person typed in the proxy, or pressed a text field, since the proxy last let go or followed
+   * the page's focus to another field. Only then is a move of the proxy's caret theirs (a soft
+   * keyboard's cursor control) and followed on the page; one the browser or a keyboard makes in a
+   * proxy focused by the page's own focus change is not, and must not send the page keys.
+   */
+  let engaged = false;
   const platform = platformOf(doc.defaultView?.navigator);
   /** A press in the field whose drag extends the selection: by character, word or line. */
   let drag: { origin: Sel; unit: "char" | "word" | "line" } | null = null;
@@ -539,6 +546,7 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (disposed || !event.isTrusted) return;
+    engaged = true;
     if (
       guard.composing ||
       event.isComposing ||
@@ -604,6 +612,7 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
   };
   const onBeforeInput = (event: InputEvent) => {
     if (disposed || !event.isTrusted) return;
+    engaged = true;
     if (event.inputType === "insertFromDrop" || event.inputType === "deleteByDrag") {
       event.preventDefault();
       return;
@@ -624,6 +633,7 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
   const onInput = (event: Event) => {
     const edit = event as InputEvent;
     if (disposed || !edit.isTrusted) return;
+    engaged = true;
     if (edit.isComposing) {
       guard.composingInput(edit);
       overlay.preedit(composedText());
@@ -650,6 +660,7 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
   };
   const onCompositionStart = (event: CompositionEvent) => {
     if (disposed) return;
+    if (event.isTrusted) engaged = true;
     guard.start(event);
     lastKey = null;
   };
@@ -739,6 +750,11 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
     if (element.value !== model.value) return;
     const state = current();
     if (state.selStart === model.selStart && state.selEnd === model.selEnd) return;
+    if (!engaged) {
+      // Not the person's: the proxy goes back to where the page has its caret, here only.
+      setRange(model.selStart, model.selEnd, false);
+      return;
+    }
     const id = tab();
     if (id === null) return;
     const value = model.value;
@@ -863,6 +879,7 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
     flush,
     pressed(field) {
       if (disposed) return;
+      engaged = true;
       let host = field as HTMLElement;
       while ((host.parentElement as HTMLElement | null)?.isContentEditable === true)
         host = host.parentElement!;
@@ -887,6 +904,7 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
           if (focusId !== null) return;
           flush();
           blur();
+          engaged = false;
           overlay.setTarget(null);
         }, BLUR_GRACE_MS);
         focusId = null;
@@ -901,6 +919,8 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
       mirrorAttributes();
       if (changed) {
         caretUnknown = true;
+        // The page moved focus by itself (a press here names its field first: pressed).
+        engaged = false;
         reseedFromReplay();
       }
       if (hasFocus()) place();
@@ -920,6 +940,7 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
     seed,
     pointer(field, press) {
       if (disposed || tab() === null) return;
+      engaged = true;
       const node = replayNode();
       if (node === null || !(node === field || node.contains(field))) return;
       const state = overlay.predicted();
@@ -967,6 +988,7 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
     release() {
       if (disposed) return;
       forgetAfterSend();
+      engaged = false;
       // Not refilled from the replay until the person comes back to a field.
       released = true;
     },
