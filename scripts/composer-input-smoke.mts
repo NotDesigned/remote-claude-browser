@@ -17,11 +17,13 @@
 // (phone) opens an emulated soft keyboard over the composer at the bottom of the page, one that
 // shrinks the visual viewport and one that shrinks the window (SMOKE_KEYBOARD=visual or window
 // picks one), and checks that the caret and the composer stay above it while typing, with no new
-// viewport sent and the mirror never inert. "midedit" (single-writer input; run it over a slow
-// link, SMOKE_RTT_MS=300) deletes, types, replaces and puts lines in the middle of the text in the
-// composer, a textarea, an input and a plain editing host, and checks from screenshots that the
-// viewer shows the result where the page then does before the page has it, and that nothing moves
-// when the page's answer lands.
+// viewport sent and the mirror never inert. "voice" presses the page's mic button after typing,
+// and the page types what it hears into the composer by itself: nothing but the person's presses
+// may reach the page meanwhile, and its dictation must not be ended. "midedit" (single-writer
+// input; run it over a slow link, SMOKE_RTT_MS=300) deletes, types, replaces and puts lines in the
+// middle of the text in the composer, a textarea, an input and a plain editing host, and checks
+// from screenshots that the viewer shows the result where the page then does before the page has
+// it, and that nothing moves when the page's answer lands.
 //
 // SMOKE_INPUT=proxy runs single-writer input (MIRROR_PROXY_INPUT=on: the viewer types into its
 // local proxy, the page gets trusted keys and text only); "legacy" (the default) does not.
@@ -132,7 +134,7 @@ const send = (text) => {
     }, 30);
 };
 // As claude.ai's: the editor sits in a box of limited height that scrolls when the text is longer.
-const view = PMComposer.mount(document.getElementById("scroller"), { onSend: send });
+let view = PMComposer.mount(document.getElementById("scroller"), { onSend: send });
 window.composerView = view;
 // Where the composer's box was put, each time it scrolled (the paste scenario).
 window.scrollLog = [];
@@ -171,6 +173,104 @@ button.textContent = "Send";
 button.addEventListener("mousedown", (event) => event.preventDefault());
 button.addEventListener("click", () => sendLater());
 document.getElementById("bar").append(button);
+// Dictation as claude.ai's: the mic button starts a recognition session that types what it hears
+// into the composer by itself. The page's own focus, key, input or selection change in the
+// composer ends it, as one the person makes would: window.voice.stoppedBy says which. As it
+// starts, window.voice.mode has the page leave focus on the button ("plain"), put it back into
+// the composer ("refocus"), focus the composer anew with each piece it types ("focus"), make the
+// composer read-only while it listens ("readonly"), or mount the composer anew with its text and
+// focus it ("remount").
+window.voice = { running: false, mode: "plain", stoppedBy: null, words: 0, sessions: 0, history: [] };
+let voiceSelf = false;
+let voiceTimer = null;
+let voiceArmedAt = 0;
+const selectionKey = () => {
+  const s = document.getSelection();
+  return s ? [s.anchorNode && s.anchorNode.nodeName, s.anchorOffset, s.focusNode && s.focusNode.nodeName, s.focusOffset, s.anchorNode && s.anchorNode.textContent].join("|") : "";
+};
+let voiceSelection = "";
+const voiceStop = (reason) => {
+  if (!window.voice.running) return;
+  window.voice.running = false;
+  window.voice.stoppedBy = reason;
+  window.voice.history.push("stopped by " + reason);
+  clearInterval(voiceTimer);
+  if (window.voice.mode === "readonly") view.setProps({ editable: () => true });
+};
+const voiceWatch = (event) => {
+  if (!window.voice.running || voiceSelf || performance.now() < voiceArmedAt) return;
+  if (event.type === "selectionchange") {
+    if (selectionKey() === voiceSelection) return;
+  } else if (event.type === "focusin" || event.type === "focusout") {
+    // Pressing the page's own controls moves focus to them: the person's press, not a stop.
+    const controls = [mic, mute];
+    if (controls.includes(event.target) || controls.includes(event.relatedTarget)) return;
+  }
+  const target = event.target && event.target.closest ? event.target.closest("#composer, #mic, #mute, #send") : null;
+  voiceStop(event.type + " on " + (target ? target.id : event.target === document ? "document" : "other"));
+};
+for (const type of ["focusin", "focusout", "keydown", "keyup", "beforeinput", "input", "compositionstart", "paste", "selectionchange"])
+  document.addEventListener(type, voiceWatch, true);
+const mic = document.createElement("button");
+mic.id = "mic";
+mic.type = "button";
+mic.textContent = "Mic";
+mic.addEventListener("click", () => {
+  if (window.voice.running) {
+    voiceStop("mic");
+    return;
+  }
+  window.voice.running = true;
+  window.voice.history.push("started");
+  window.voice.stoppedBy = null;
+  window.voice.words = 0;
+  window.voice.sessions += 1;
+  voiceSelf = true;
+  const mode = window.voice.mode;
+  // As the session starts, after the press: the focus report of the press goes out first.
+  if (mode === "refocus") setTimeout(() => {
+    voiceSelf = true;
+    view.focus();
+    voiceSelf = false;
+    voiceSelection = selectionKey();
+  }, 120);
+  if (mode === "readonly") view.setProps({ editable: () => false });
+  if (mode === "remount") {
+    const text = view.state.doc.textBetween(0, view.state.doc.content.size, "\\n");
+    view.destroy();
+    view = PMComposer.mount(document.getElementById("scroller"), { onSend: send });
+    window.composerView = view;
+    view.dispatch(view.state.tr.insertText(text, 1));
+    view.focus();
+  }
+  voiceSelf = false;
+  voiceSelection = selectionKey();
+  // What the press itself does (its focus change, its click) is over before listening starts.
+  voiceArmedAt = performance.now() + 150;
+  voiceTimer = setInterval(() => {
+    voiceSelf = true;
+    const end = view.state.doc.content.size - 1;
+    // "focus" mode: the page focuses its composer with each piece it types (blurring it first).
+    if (mode === "focus") {
+      document.activeElement && document.activeElement.blur && document.activeElement.blur();
+      view.focus();
+    }
+    view.dispatch(view.state.tr.insertText(" heard" + window.voice.words, end));
+    window.voice.words += 1;
+    voiceSelf = false;
+    // The editor puts its own selection where it inserted (when it has focus) as it updates.
+    voiceSelection = selectionKey();
+  }, 250);
+});
+document.getElementById("bar").append(mic);
+// A control of the listening page (mute, say): pressing it leaves focus where it is.
+const mute = document.createElement("button");
+mute.id = "mute";
+mute.type = "button";
+mute.textContent = "Mute";
+mute.addEventListener("mousedown", (event) => event.preventDefault());
+mute.addEventListener("click", () => (window.voice.muted = !window.voice.muted));
+document.getElementById("bar").append(mute);
 document.getElementById("composer").focus();
 </script>`;
 const remoteUrl = "https://claude.ai/composer-input-fixture";
@@ -273,6 +373,10 @@ interface Mirror {
   counters: { editableResyncs: number; bytesUp: number; bytesDown: number; views: number };
   /** Holds the viewer's input at the gateway (nothing reaches the page) until called with false. */
   hold(on: boolean): void;
+  /** Every input message the viewer sent, in order. */
+  sentInput: Up[];
+  /** Has the page take a whole snapshot, as a viewport change does: the replay is rebuilt. */
+  resnapshot(): void;
 }
 
 /** The text checks; SMOKE_STRICT_TEXT=0 measures them without failing, for experiments. */
@@ -386,6 +490,7 @@ async function run(
   let queue = Promise.resolve();
   const counters = { editableResyncs: 0, bytesUp: 0, bytesDown: 0, views: 0 };
   let held: InputMsg[] | null = null;
+  const sentInput: Up[] = [];
   const hold = (on: boolean) => {
     if (on) {
       held ??= [];
@@ -480,6 +585,7 @@ async function run(
         } else hub.requestSnapshot("resync");
       }
       if (["ptr", "key", "text", "value", "scroll", "ime"].includes(message.t)) {
+        sentInput.push(message);
         if (held !== null) held.push(message as InputMsg);
         else void relay("viewer", message as InputMsg);
       }
@@ -540,6 +646,8 @@ async function run(
       acks,
       counters,
       hold,
+      sentInput,
+      resnapshot: () => hub.requestSnapshot("viewport"),
     });
     // The gate records the ack checks with its measurements instead of stopping on them.
     if (body !== gate) await checkAcks(label, body.name, page, acks);
@@ -2228,8 +2336,87 @@ async function keyboard(mirror: Mirror): Promise<void> {
   console.log(`${label}: the composer stays above a soft keyboard while typing.`);
 }
 
+/**
+ * Dictation: after typing in the composer, the person presses the page's mic button and the page
+ * types what it hears by itself. Nothing but that press may reach the page while it listens: no
+ * focus, key, text or selection change in its composer, which would end the page's recognition
+ * (claude.ai's does). As it starts listening the page leaves focus on the button, puts it back
+ * into its composer, focuses the composer with each piece it types, makes the composer read-only
+ * or mounts it anew; meanwhile the person presses another of its controls and the replay is
+ * rebuilt. The viewer may follow the page's focus, but only here: a press elsewhere once wrote
+ * the replay's copy of the composer back to the page (legacy input), which focused and edited it.
+ * SMOKE_VOICE_MODES=plain,refocus,focus,readonly,remount picks the rounds.
+ */
+async function voice(mirror: Mirror): Promise<void> {
+  const { label, softKeyboard, page, remote, mirrored, type, sentInput } = mirror;
+  const composerText = () =>
+    remote.evaluate(() => {
+      const view = (window as any).composerView;
+      return view.state.doc.textBetween(0, view.state.doc.content.size, "\n") as string;
+    });
+  const press = async (button = "#mic") => {
+    if (softKeyboard) await mirrored.locator(button).tap();
+    else await mirrored.locator(button).click();
+  };
+  const modes = (process.env.SMOKE_VOICE_MODES ?? "plain,refocus,focus,readonly,remount").split(
+    ",",
+  );
+  let typed = "";
+  for (const mode of modes) {
+    const name = `${mode} dictation`;
+    // The run has put the caret in the composer already; each later round puts it back there.
+    if (typed !== "") await mirrored.locator("#composer").click();
+    await page.waitForTimeout(typed === "" ? 1_500 : 300);
+    const words = typed === "" ? "draft before dictation" : ` more ${mode}`;
+    await type(words, 20);
+    typed += words;
+    await page.waitForTimeout(1_000);
+    const before = await composerText();
+    assert.ok(before.includes(words.trim()), `${label} ${name}: typing did not arrive`);
+    await remote.evaluate((on) => ((window as any).voice.mode = on), mode);
+    const log = await remote.evaluate(() => (window as any).inputLog.length as number);
+    await press();
+    // What the press sent: everything after it, until the page stops listening, is the viewer's.
+    await page.waitForTimeout(300);
+    const pressed = sentInput.length;
+    // The page types what it hears; the viewer gets each change and must leave the page alone,
+    // through a press on the page's own controls and a rebuild of the replay.
+    await page.waitForTimeout(800);
+    await press("#mute");
+    // The press is acknowledged before the rebuild, whose snapshot would leave its fence unanswered.
+    await page.waitForTimeout(1_000);
+    mirror.resnapshot();
+    await page.waitForTimeout(1_400);
+    const state = await remote.evaluate(() => ({ ...(window as any).voice }));
+    // The press on the mute button is the person's; nothing else may go out.
+    const sent = sentInput
+      .slice(pressed)
+      .filter((message) => message.t !== "ptr")
+      .map((message) => JSON.stringify(message));
+    const after = await remote.evaluate(
+      (from) =>
+        ((window as any).inputLog as Array<{ type: string; key?: string; target: string }>)
+          .slice(from)
+          .map((entry) => `${entry.type}:${entry.key ?? ""}@${entry.target}`),
+      log,
+    );
+    // Stop listening, as the person would, before the next round or run.
+    await press();
+    await page.waitForTimeout(500);
+    console.log(`voice ${JSON.stringify({ label, name, state, inputs: after, sent })}`);
+    assert.equal(state.stoppedBy, null, `${label} ${name}: the page's dictation was ended`);
+    assert.ok(state.words >= 8, `${label} ${name}: the page heard ${state.words} words`);
+    assert.deepEqual(after, [], `${label} ${name}: keys or text reached the page while listening`);
+    assert.deepEqual(sent, [], `${label} ${name}: the viewer sent input while the page listened`);
+    const text = await composerText();
+    assert.ok(text.startsWith(before), `${label} ${name}: the composer lost what was typed`);
+    assert.ok(text.includes(" heard7"), `${label} ${name}: dictated text is missing`);
+  }
+  console.log(`${label}: dictation runs to its end, the page's input left alone.`);
+}
+
 // COMPOSER_SMOKE_ONLY=Desktop,rounds (any of Desktop, Phone, rounds, sends, slow-page, textarea,
-// paste, keyboard, caret, fields, select-all, select-all-mac, midedit) runs part of it;
+// paste, keyboard, voice, caret, fields, select-all, select-all-mac, midedit) runs part of it;
 // COMPOSER_SMOKE_ONLY=gate runs only the gate. fields, the select-all runs and midedit are long:
 // they run only when named.
 const NAMED_ONLY = new Set(["fields", "select-all", "select-all-mac", "midedit"]);
@@ -2246,6 +2433,8 @@ const runs: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> 
   ["Desktop", false, paste, "paste"],
   ["Phone", true, paste, "paste"],
   ["Phone", true, keyboard, "keyboard"],
+  ["Desktop", false, voice, "voice"],
+  ["Phone", true, voice, "voice"],
   // On the legacy path the replay's own field holds the selection, and the page's changes patched
   // into it over a slow link can collapse it (typing then lands beside it): only single-writer
   // input promises the caret scenario there.
