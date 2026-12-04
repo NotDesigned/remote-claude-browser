@@ -6,6 +6,7 @@ import {
   commonEnds,
   graphemeCount,
   planEdit,
+  selectionPresses,
   type PlanOp,
   type ProxyState,
 } from "./proxy-plan";
@@ -222,5 +223,51 @@ describe("helpers", () => {
       text: "ab",
       caret: 2,
     });
+  });
+});
+
+describe("selection presses", () => {
+  const keys = (presses: ReturnType<typeof selectionPresses>) =>
+    presses?.map((press) => `${press.shift ? "Shift+" : ""}${press.key}`);
+
+  it("walks a caret to the anchor, then Shift+arrows to the head", () => {
+    expect(
+      keys(selectionPresses("hello world", { anchor: 2, head: 2 }, { anchor: 6, head: 8 })),
+    ).toEqual([...Array(4).fill("ArrowRight"), "Shift+ArrowRight", "Shift+ArrowRight"]);
+    expect(
+      keys(selectionPresses("hello world", { anchor: 9, head: 9 }, { anchor: 8, head: 6 })),
+    ).toEqual(["ArrowLeft", "Shift+ArrowLeft", "Shift+ArrowLeft"]);
+  });
+
+  it("collapses a selection to the end nearer the new anchor first, whatever its direction", () => {
+    // An end handle moved: the anchor stays at the start.
+    expect(
+      keys(selectionPresses("hello world", { anchor: 6, head: 11 }, { anchor: 6, head: 9 })),
+    ).toEqual(["ArrowLeft", ...Array(3).fill("Shift+ArrowRight")]);
+    // A start handle moved: the anchor is the end.
+    expect(
+      keys(selectionPresses("hello world", { anchor: 11, head: 6 }, { anchor: 11, head: 4 })),
+    ).toEqual(["ArrowRight", ...Array(7).fill("Shift+ArrowLeft")]);
+  });
+
+  it("counts graphemes, not code units", () => {
+    expect(keys(selectionPresses("a👍🏽b", { anchor: 0, head: 0 }, { anchor: 0, head: 6 }))).toEqual([
+      "Shift+ArrowRight",
+      "Shift+ArrowRight",
+      "Shift+ArrowRight",
+    ]);
+  });
+
+  it("gives up past its limit, and clamps offsets to the text", () => {
+    const text = "x".repeat(100);
+    expect(selectionPresses(text, { anchor: 0, head: 0 }, { anchor: 0, head: 100 }, 50)).toBeNull();
+    expect(
+      selectionPresses(text, { anchor: 0, head: 0 }, { anchor: 0, head: 50 }, 50),
+    ).toHaveLength(50);
+    expect(keys(selectionPresses("ab", { anchor: 5, head: 5 }, { anchor: -3, head: 1 }))).toEqual([
+      "ArrowLeft",
+      "ArrowLeft",
+      "Shift+ArrowRight",
+    ]);
   });
 });

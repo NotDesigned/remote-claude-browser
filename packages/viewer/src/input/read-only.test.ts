@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { attachReadOnly, textFieldOf } from "./read-only";
 import { FakeDocument, FakeElement, fakeEvent } from "./proxy-test-dom";
 
-function setup(active = true) {
+function setup(active = true, claimed = () => false) {
   const doc = new FakeDocument();
   const composer = new FakeElement("div", doc);
   composer.isContentEditable = true;
@@ -34,6 +34,7 @@ function setup(active = true) {
         }`,
       ),
     toViewer: (point) => ({ clientX: point.clientX * 2 + 1, clientY: point.clientY * 2 + 1 }),
+    claimed,
   });
   const fire = (type: string, target: FakeElement, init: Record<string, unknown> = {}) =>
     doc.emit(fakeEvent(type, { target, button: 0, clientX: 5, clientY: 6, ...init }));
@@ -131,6 +132,14 @@ describe("read-only replay fields", () => {
     tap({ x: 1, y: 2 }, { x: 1, y: 2 }, 900);
     tap({ x: 1, y: 2 }, { x: 60, y: 2 }, 100);
     expect(calls.filter((call) => call.startsWith("pointer"))).toEqual([]);
+  });
+
+  it("still focuses the proxy, but places no caret, for a gesture touch selection took", () => {
+    const claim = { taken: true };
+    const { textarea, calls, fire } = setup(true, () => claim.taken);
+    fire("touchstart", textarea, { touches: [{ clientX: 1, clientY: 2 }], timeStamp: 0 });
+    fire("touchend", textarea, { changedTouches: [{ clientX: 1, clientY: 2 }], timeStamp: 80 });
+    expect(calls).toEqual(["flush", "pressed TEXTAREA", "focus 3,5"]);
   });
 
   it("leaves a tap's compatibility mouse press to touchend", () => {

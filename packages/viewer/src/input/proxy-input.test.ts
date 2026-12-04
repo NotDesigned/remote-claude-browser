@@ -626,3 +626,109 @@ describe("a proxy that follows the page by itself sends the page nothing", () =>
     );
   });
 });
+
+describe("proxy input: touch selection", () => {
+  const long = Array.from({ length: 80 }, (_, index) => `word${index}`).join(" ");
+  function typed(text = "hello world") {
+    const context = setup();
+    typeInto(context.field(), text);
+    context.replayText.value = text;
+    context.settle(text);
+    context.sent.length = 0;
+    return context;
+  }
+  const keysDown = (sent: Up[]) =>
+    sent.flatMap((message) =>
+      message.t === "key" && message.kind === "down"
+        ? [`${message.mods & 8 ? "Shift+" : ""}${message.key}`]
+        : [],
+    );
+
+  it("walks the page's selection to a dragged range with arrows, its anchor known", () => {
+    const { proxy, overlay, replayField, sent } = typed();
+    // A word selected (a long press: the proxy's double-press prediction).
+    const press = { clientX: 1, clientY: 0, detail: 2, shift: false };
+    proxy.pointer(replayField as never, { ...press, phase: "down" });
+    proxy.pointer(replayField as never, { ...press, phase: "up" });
+    expect(proxy.selection()).toMatchObject({ anchor: 0, head: 5 });
+    sent.length = 0;
+    // Its end handle dragged two further.
+    expect(proxy.selectRange(0, 7)).toBe(true);
+    expect(keysDown(sent)).toEqual(["ArrowLeft", ...Array(7).fill("Shift+ArrowRight")]);
+    expect(overlay.predicted()).toMatchObject({ anchor: 0, caret: 7 });
+    expect(proxy.selectedText()).toBe("hello w");
+  });
+
+  it("applies a dragged range from the page's selection, not the handle's preview", () => {
+    const { proxy, overlay, sent } = typed();
+    proxy.selectRange(6, 11);
+    sent.length = 0;
+    proxy.previewSelection(11, 2);
+    expect(overlay.predicted()).toMatchObject({ anchor: 11, caret: 2 });
+    expect(sent).toEqual([]);
+    expect(proxy.selectRange(11, 2, { anchor: 6, head: 11 })).toBe(true);
+    // To the end nearer the new anchor (11), then Shift+Left to 2.
+    expect(keysDown(sent)).toEqual(["ArrowRight", ...Array(9).fill("Shift+ArrowLeft")]);
+    expect(overlay.predicted()).toMatchObject({ anchor: 11, caret: 2 });
+  });
+
+  it("selects all through the select-all mapping, and refuses a walk too long", () => {
+    const { proxy, sent } = typed(long);
+    expect(proxy.selectRange(0, long.length)).toBe(true);
+    expect(sent).toEqual([
+      { t: "key", tab: "t", kind: "down", key: "a", code: "KeyA", mods: 2 },
+      { t: "key", tab: "t", kind: "up", key: "a", code: "KeyA", mods: 2 },
+    ]);
+    sent.length = 0;
+    expect(proxy.selectRange(1, long.length - 1, { anchor: 0, head: 0 })).toBe(false);
+    expect(sent).toEqual([]);
+  });
+
+  it("copies the whole selected text, past the proxy's window", () => {
+    const { proxy, field, replayText, settle, sent } = setup();
+    // A long draft already in the page's field: the proxy holds a window at the caret (the end).
+    replayText.value = long;
+    settle(long);
+    expect(field().value.length).toBeLessThan(long.length);
+    expect(long.endsWith(field().value)).toBe(true);
+    // Two words at the end, inside the window.
+    expect(proxy.selectRange(long.length - 12, long.length)).toBe(true);
+    expect(proxy.selectedText()).toBe(long.slice(-12));
+    // To the anchor, then Shift+arrows to the head: 24 presses, and Ctrl+A.
+    proxy.selectAll();
+    expect(sent.filter((message) => message.t === "key" && message.kind === "down")).toHaveLength(
+      25,
+    );
+    expect(proxy.selectedText()).toBe(long);
+  });
+
+  it("cuts with one Backspace over the page's selection, and types text at the caret", () => {
+    const { proxy, overlay, sent } = typed();
+    proxy.selectRange(6, 11);
+    sent.length = 0;
+    expect(proxy.deleteSelection()).toBe(true);
+    expect(keysDown(sent)).toEqual(["Backspace"]);
+    expect(overlay.predicted()).toMatchObject({ text: "hello ", caret: 6 });
+    sent.length = 0;
+    expect(proxy.deleteSelection()).toBe(false);
+    proxy.insertText("there");
+    expect(sent).toEqual([{ t: "text", tab: "t", insert: "there" }]);
+    expect(overlay.predicted()).toMatchObject({ text: "hello there", caret: 11 });
+  });
+
+  it("types pasted text over a selection, replacing it", () => {
+    const { proxy, overlay, sent } = typed();
+    proxy.selectRange(0, 5);
+    sent.length = 0;
+    proxy.insertText("howdy");
+    expect(sent).toEqual([{ t: "text", tab: "t", insert: "howdy" }]);
+    expect(overlay.predicted()).toMatchObject({ text: "howdy world", caret: 5 });
+  });
+
+  it("has no selection for a password", () => {
+    const { proxy, password } = setup();
+    proxy.pressed(password as never);
+    expect(proxy.selection()).toBeNull();
+    expect(proxy.selectRange(0, 1)).toBe(false);
+  });
+});

@@ -349,6 +349,36 @@ describe("mobile input capture", () => {
     expect(start.preventDefault).not.toHaveBeenCalled();
   });
 
+  it("sends no tap, drag or scroll for a gesture touch selection took", () => {
+    const doc = new FakeDocument();
+    const target = new FakeElement(20);
+    const sent: Up[] = [];
+    const claim = { taken: false };
+    attachTouchCapture({
+      doc: doc as unknown as Document,
+      tab: "T1",
+      getNodeId: (node) => (node as unknown as FakeElement).nodeId,
+      send: (message) => sent.push(message),
+      claimed: () => claim.taken,
+    });
+    // A long press: held, taken, let go.
+    doc.fire("touchstart", touch(target, [{ x: 20, y: 30 }]));
+    claim.taken = true;
+    doc.fire("touchend", touchEnd(target, { x: 20, y: 30 }));
+    // Taken, then the finger moves on (sideways, which would drag).
+    claim.taken = false;
+    doc.fire("touchstart", touch(target, [{ x: 20, y: 30 }]));
+    claim.taken = true;
+    doc.fire("touchmove", touch(target, [{ x: 80, y: 31 }]));
+    doc.fire("touchend", touchEnd(target, { x: 80, y: 31 }));
+    expect(sent).toEqual([]);
+    // The next gesture is a tap again.
+    claim.taken = false;
+    doc.fire("touchstart", touch(target, [{ x: 20, y: 30 }]));
+    doc.fire("touchend", touchEnd(target, { x: 20, y: 30 }));
+    expect(sent).toHaveLength(3);
+  });
+
   it("does not click after touch cancellation or an untrusted touch", () => {
     const doc = new FakeDocument();
     const target = new FakeElement(20);
