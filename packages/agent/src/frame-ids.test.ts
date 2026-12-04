@@ -30,6 +30,8 @@ function loadIframeManager(
     "genId",
     "window",
     "hardening",
+    "reflectApply",
+    "nativeHasOwn",
     `const __publicField = (obj, key, value) => { obj[key] = value; return value; };
 ${classes}
 return IframeManager;`,
@@ -40,6 +42,8 @@ return IframeManager;`,
     () => nextId++,
     { addEventListener() {} },
     hardening,
+    Reflect.apply,
+    Object.prototype.hasOwnProperty,
   );
 }
 
