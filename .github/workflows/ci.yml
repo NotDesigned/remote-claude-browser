@@ -65,6 +65,8 @@ jobs:
         run: pnpm run probe:oopif
       - name: Test that nested frames send their documents once
         run: node packages/agent/test/frames.acceptance.mjs
+      - name: Test injection, launch, the recorder's transport footprint and viewport changes
+        run: pnpm run test:accept
       - name: Test picture mode and touch input
         run: |
           pnpm run test:pixel-ui

@@ -51,6 +51,7 @@
     "probe:oopif": "bash scripts/limited-run.sh tsx scripts/probe-oopif.ts",
     "test:stealth": "bash scripts/limited-run.sh tsx packages/gateway/src/browser/stealth.accept.ts",
     "test:temporary-tabs": "bash scripts/limited-run.sh pnpm -F @mirror/gateway exec tsx src/browser/temporary-context.accept.ts",
+    "test:accept": "bash scripts/limited-run.sh bash -c 'for test in browser/inject browser/launch browser/normalization hub/viewport; do pnpm -F @mirror/gateway exec tsx src/$test.accept.ts || exit; done'",
     "smoke:compose": "bash scripts/limited-run.sh bash scripts/compose-smoke.sh",
     "smoke:browser-filesystem": "bash scripts/limited-run.sh node scripts/browser-filesystem-smoke.mjs",
     "check:compose": "bash scripts/compose-config-check.sh",
