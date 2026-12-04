@@ -10,8 +10,6 @@
 // and never the toggle.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
-import { resolve, extname } from "node:path";
 import { createRequire } from "node:module";
 import { chromium, type BrowserContext } from "playwright";
 import { createAgentBundle } from "../packages/agent/dist/index.js";
@@ -24,7 +22,7 @@ import {
 } from "../packages/protocol/src/index";
 import { TabHub } from "../packages/gateway/src/hub/tabhub";
 import { createInputRelay, type InputMsg } from "../packages/gateway/src/input/relay";
-import { viewerDist } from "./viewer-dist.mjs";
+import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use limited-run.sh");
@@ -78,21 +76,8 @@ const server = createServer(async (request, response) => {
       .end(JSON.stringify({ sid: "client-1", label: "Tap QA", sharedAccount: true }));
     return;
   }
-  const file = resolve(root, path === "/" ? "index.html" : "." + path);
-  if (!file.startsWith(root + "/")) return void response.writeHead(403).end();
-  try {
-    const types: Record<string, string> = {
-      ".js": "text/javascript",
-      ".css": "text/css",
-      ".html": "text/html",
-    };
-    const body = await readFile(file);
-    response
-      .writeHead(200, { "content-type": types[extname(file)] ?? "application/octet-stream" })
-      .end(body);
-  } catch {
-    response.writeHead(404).end();
-  }
+  // Any failure to read a file is a 404 here.
+  await serveViewerFile(root, path, response).catch(() => response.writeHead(404).end());
 });
 await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
