@@ -18,7 +18,7 @@
  */
 import { EventType, IncrementalSource, type eventWithTime } from "@mirror/protocol";
 import type { RewriteStage } from "../hub/tabhub";
-import { ANY_SESSION_TAB, sealAssetToken } from "./token";
+import { ANY_SESSION_TAB, assetPath } from "./token";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -790,11 +790,7 @@ function proxyUrl(url: string, key: Buffer, ctx: RewriteContext): string {
   // A blob belongs to its page. Everything else keeps its address, and so its cached copy, when
   // the session gets a new tab.
   const tabId = url.startsWith("blob:") ? ctx.tabId : ANY_SESSION_TAB;
-  const token = sealAssetToken(
-    { url, sessionId: ctx.sessionId, tabId, documentUrl: ctx.documentUrl },
-    key,
-  );
-  return `/s/${encodeURIComponent(ctx.sessionId)}/a/${token}`;
+  return assetPath({ url, sessionId: ctx.sessionId, tabId, documentUrl: ctx.documentUrl }, key);
 }
 
 function contextFor(ctx: RewriteContext, nodeId: unknown): RewriteContext {

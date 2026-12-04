@@ -27,7 +27,7 @@ import { createAssetCache } from "./assets/cache";
 import { createAssetFetcher } from "./assets/fetch";
 import { assetLimitsFromEnv } from "./assets/limits";
 import { registerAssetRoutes } from "./assets/route";
-import { ANY_SESSION_TAB, sealAssetToken } from "./assets/token";
+import { ANY_SESSION_TAB, assetPath } from "./assets/token";
 import { createAccountPool, sendNotify } from "./browser/account-pool";
 import { configuredBrowserEngine } from "./browser/engine";
 import { evaluateInPage } from "./browser/evaluate";
@@ -439,11 +439,10 @@ export async function startClientGateway(
     iconUrl(sid, url, documentOrigin) {
       const key = registry.isClosing(sid) ? undefined : registry.get(sid)?.assetKey;
       if (key === undefined) return undefined;
-      const token = sealAssetToken(
+      return assetPath(
         { url, sessionId: sid, tabId: ANY_SESSION_TAB, documentUrl: `${documentOrigin}/` },
         key,
       );
-      return `/s/${encodeURIComponent(sid)}/a/${token}`;
     },
     activate: (sid, tab) =>
       void hub.activateTab(sid, tab).catch((error) => report("notification tab activation", error)),
