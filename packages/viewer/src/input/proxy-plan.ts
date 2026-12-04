@@ -57,6 +57,18 @@ export function graphemeCount(text: string): number {
   return count;
 }
 
+/** The arrow, and how many presses of it (one per grapheme), that move a caret from `from` to `to`. */
+export function arrowWalk(
+  text: string,
+  from: number,
+  to: number,
+): { key: "ArrowLeft" | "ArrowRight"; count: number } {
+  return {
+    key: to < from ? "ArrowLeft" : "ArrowRight",
+    count: graphemeCount(text.slice(Math.min(from, to), Math.max(from, to))),
+  };
+}
+
 const isHigh = (code: number) => code >= 0xd800 && code <= 0xdbff;
 const isLow = (code: number) => code >= 0xdc00 && code <= 0xdfff;
 
@@ -135,15 +147,9 @@ function finish(
   next: ProxyState,
 ): PlanOp[] | "fallback" {
   const target = Math.max(0, Math.min(next.selEnd, next.value.length));
-  if (target < at) {
-    const count = graphemeCount(next.value.slice(target, at));
-    for (let index = 0; index < count; index++) ops.push({ t: "press", key: "ArrowLeft" });
-    presses += count;
-  } else if (target > at) {
-    const count = graphemeCount(next.value.slice(at, target));
-    for (let index = 0; index < count; index++) ops.push({ t: "press", key: "ArrowRight" });
-    presses += count;
-  }
+  const { key, count } = arrowWalk(next.value, at, target);
+  for (let index = 0; index < count; index++) ops.push({ t: "press", key });
+  presses += count;
   return presses > MAX_PLAN_PRESSES ? "fallback" : ops;
 }
 
@@ -158,9 +164,9 @@ export function planReplaceAll(next: ProxyState): PlanOp[] | null {
     next.value === "" ? { t: "press", key: "Backspace" } : { t: "insert", text: next.value },
   );
   const caret = Math.max(0, Math.min(next.selEnd, next.value.length));
-  const back = graphemeCount(next.value.slice(caret));
-  if (back > MAX_PLAN_PRESSES) return null;
-  for (let index = 0; index < back; index++) ops.push({ t: "press", key: "ArrowLeft" });
+  const { key, count } = arrowWalk(next.value, next.value.length, caret);
+  if (count > MAX_PLAN_PRESSES) return null;
+  for (let index = 0; index < count; index++) ops.push({ t: "press", key });
   return ops;
 }
 
@@ -297,8 +303,7 @@ export function selectionPresses(
     at = left ? lo : hi;
   }
   const walk = (start: number, end: number, shift: boolean) => {
-    const key = end < start ? "ArrowLeft" : "ArrowRight";
-    const count = graphemeCount(text.slice(Math.min(start, end), Math.max(start, end)));
+    const { key, count } = arrowWalk(text, start, end);
     for (let index = 0; index < count && presses.length <= max; index++)
       presses.push({ key, shift });
   };

@@ -9,7 +9,7 @@
  * planned by proxy-plan.ts (Backspaces, Deletes, the text); any other edit selects the range it
  * replaced and types the new text over it.
  */
-import { commonEnds, graphemeCount, nextGrapheme, planEdit, previousGrapheme } from "./proxy-plan";
+import { arrowWalk, commonEnds, nextGrapheme, planEdit, previousGrapheme } from "./proxy-plan";
 
 /** A field's text and selection: `anchor` stays, `head` is where the caret is drawn. */
 export interface FieldState {
@@ -54,8 +54,7 @@ const ABSOLUTE_PENALTY = 4;
 /** Arrow presses (one per grapheme) from `from` to `to` in `text`. */
 function arrows(text: string, from: number, to: number, shift: boolean): HybridOp[] {
   if (from === to) return [];
-  const key: ArrowKey = to < from ? "ArrowLeft" : "ArrowRight";
-  const count = graphemeCount(text.slice(Math.min(from, to), Math.max(from, to)));
+  const { key, count } = arrowWalk(text, from, to);
   const ops: HybridOp[] = [];
   for (let index = 0; index < count; index++)
     ops.push(shift ? { t: "key", key, shift: true } : { t: "key", key });

@@ -24,7 +24,7 @@ import { pastedFiles } from "./keys";
 import { isPasswordField } from "./password";
 import type { SettledAck } from "./input-seq";
 import {
-  graphemeCount,
+  arrowWalk,
   MAX_PLAN_PRESSES,
   opText,
   planEdit,
@@ -32,6 +32,7 @@ import {
   selectionPresses,
   type PlanOp,
   type ProxyState,
+  type SelectPress,
 } from "./proxy-plan";
 import { replayFieldText, type PredictOverlay, type ProxyLab } from "./predict-overlay";
 import { lineAt, moveSelection, platformOf, wordAt, type Sel } from "./caret-moves";
@@ -753,6 +754,12 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
       caretUnknown = true;
     }
   };
+  /** Arrow presses to the page, Shift held for those that extend the selection. */
+  const sendPresses = (id: TabId, presses: readonly SelectPress[]) => {
+    const send = (message: Up) => options.send(message);
+    for (const press of presses)
+      sendKeyPress(send, id, press.key, press.key, press.shift ? Mod.Shift : 0);
+  };
   const followProxySelection = () => {
     if (disposed || password || !hasFocus() || guard.composing) return;
     if (element.value !== model.value) return;
@@ -776,10 +783,9 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
     const anchor = backward ? state.selEnd : state.selStart;
     const head = backward ? state.selStart : state.selEnd;
     const from = model.selStart === model.selEnd ? model.selStart : null;
-    const presses: Array<{ key: "ArrowLeft" | "ArrowRight"; shift: boolean }> = [];
+    const presses: SelectPress[] = [];
     const walk = (at: number, to: number, shift: boolean) => {
-      const key = to < at ? "ArrowLeft" : "ArrowRight";
-      const count = graphemeCount(value.slice(Math.min(at, to), Math.max(at, to)));
+      const { key, count } = arrowWalk(value, at, to);
       for (let index = 0; index < count; index++) presses.push({ key, shift });
     };
     let at = from;
@@ -796,8 +802,7 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
       caretUnknown = true;
       return;
     }
-    for (const press of presses)
-      sendKeyPress(options.send, id, press.key, press.key, press.shift ? Mod.Shift : 0);
+    sendPresses(id, presses);
     overlay.select(model.start + anchor, model.start + head, options.lastStamped(id));
   };
 
@@ -1045,8 +1050,7 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
       const presses = selectionPresses(state.text, { anchor: state.anchor, head: state.caret }, to);
       if (presses === null) return false;
       const before = options.lastStamped(id);
-      for (const press of presses)
-        sendKeyPress(options.send, id, press.key, press.key, press.shift ? Mod.Shift : 0);
+      sendPresses(id, presses);
       const last = options.lastStamped(id);
       if (last > before) predictSelection(to, state.text, last);
       else caretUnknown = true;

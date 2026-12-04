@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   MAX_PLAN_PRESSES,
   applyOps,
+  arrowWalk,
   commonEnds,
   graphemeCount,
   planEdit,
@@ -43,6 +44,15 @@ const replays = (prev: ProxyState, next: ProxyState, lastKey?: string) => {
   expect(page.caret).toBe(Math.min(next.selEnd, next.value.length));
   return ops as PlanOp[];
 };
+
+describe("arrowWalk", () => {
+  it("counts one press per grapheme, in the direction of the target", () => {
+    const text = "a👨‍👩‍👧b🇯🇵c";
+    expect(arrowWalk(text, 0, text.length)).toEqual({ key: "ArrowRight", count: 5 });
+    expect(arrowWalk(text, text.length, 1)).toEqual({ key: "ArrowLeft", count: 4 });
+    expect(arrowWalk(text, 3, 3).count).toBe(0);
+  });
+});
 
 describe("planEdit: typing", () => {
   it("does nothing when the text did not change", () => {
