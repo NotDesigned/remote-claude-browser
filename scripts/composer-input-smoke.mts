@@ -70,13 +70,13 @@ import {
   type Down,
   type Up,
 } from "../packages/protocol/src/index";
-import { encodeDownOnce, TabHub, type LiveTreeOptions } from "../packages/gateway/src/hub/tabhub";
-import { TreeBudget } from "../packages/gateway/src/hub/live-tree/budget";
+import { encodeDownOnce, TabHub } from "../packages/gateway/src/hub/tabhub";
 import { pageSyncMetrics } from "../packages/gateway/src/hub/live-tree/metrics";
 import { createInputRelay, type InputMsg } from "../packages/gateway/src/input/relay";
 import { CATCH_UP_INTERVAL_MS, ViewerConn } from "../packages/gateway/src/ws/viewerconn";
 import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
 import { chromePath } from "./lib/chrome.mjs";
+import { smokeLiveTree } from "./lib/live-tree.mts";
 import { describeLink, slowLinkConfig, slowSocket, type SlowSocket } from "./lib/slow-link.mts";
 import {
   coverageProblems,
@@ -412,18 +412,7 @@ const contextFor = (softKeyboard: boolean): BrowserContextOptions => {
     ? { viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true }
     : { viewport: { width: 1100, height: 800 } };
 };
-const liveTree: LiveTreeOptions | false =
-  process.env.MIRROR_LIVE_TREE !== "0"
-    ? {
-        ringEvents: 2_000,
-        ringBytes: 2 * 1024 * 1024,
-        maxNodes: 400_000,
-        maxBytes: 48 * 1024 * 1024,
-        maxSidecar: 20_000,
-        verify: process.env.MIRROR_LIVE_TREE_VERIFY === "1",
-        budget: new TreeBudget(256 * 1024 * 1024),
-      }
-    : false;
+const liveTree = smokeLiveTree();
 console.log(
   `composer-input: ${describeLink(link)}, MIRROR_INPUT_ACKS=${ackMode}, MIRROR_LIVE_TREE=${liveTree ? 1 : 0}`,
 );

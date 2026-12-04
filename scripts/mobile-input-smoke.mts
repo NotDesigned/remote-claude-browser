@@ -18,11 +18,11 @@ import {
   type Up,
 } from "../packages/protocol/src/index";
 import { TabHub } from "../packages/gateway/src/hub/tabhub";
-import { TreeBudget } from "../packages/gateway/src/hub/live-tree/budget";
 import { createInputRelay, type InputMsg } from "../packages/gateway/src/input/relay";
 import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
 import { writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
+import { smokeLiveTree } from "./lib/live-tree.mts";
 import { describeLink, slowLinkConfig, slowSocket, type SlowSocket } from "./lib/slow-link.mts";
 import {
   coverageProblems,
@@ -90,22 +90,8 @@ const ackMode = smokeAckMode();
 console.log(`mobile-input: ${describeLink(link)}, MIRROR_INPUT_ACKS=${ackMode}`);
 const sockets = new Set<{ raw: any; slow: SlowSocket }>();
 // As the gateway runs it: with the live tree unless MIRROR_LIVE_TREE=0.
-const liveTree = process.env.MIRROR_LIVE_TREE !== "0";
-const hub = new TabHub({
-  sessionId: "client-1",
-  tabId: "mobile",
-  liveTree: liveTree
-    ? {
-        ringEvents: 2_000,
-        ringBytes: 2 * 1024 * 1024,
-        maxNodes: 400_000,
-        maxBytes: 48 * 1024 * 1024,
-        maxSidecar: 20_000,
-        verify: process.env.MIRROR_LIVE_TREE_VERIFY === "1",
-        budget: new TreeBudget(256 * 1024 * 1024),
-      }
-    : false,
-});
+const liveTree = smokeLiveTree();
+const hub = new TabHub({ sessionId: "client-1", tabId: "mobile", liveTree });
 const chunks = new ChunkReassembler();
 const pending = new Map<number, (reply: CmdRes) => void>();
 const received: Up[] = [];
