@@ -134,6 +134,35 @@ const NATIVE_EDITING_KEYS = new Set([
   "PageDown",
 ]);
 const NATIVE_EDITING_SHORTCUTS = new Set(["a", "x", "z", "y", "v"]);
+
+/** Keys that only move the caret or the selection. */
+export const CARET_KEYS: ReadonlySet<string> = new Set([
+  "ArrowLeft",
+  "ArrowRight",
+  "ArrowUp",
+  "ArrowDown",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+]);
+
+/**
+ * A keydown single-writer and hybrid input leave to the text it makes: one an IME or a soft
+ * keyboard sends while it composes or stands in for its text (229, Process), a dead key, or one the
+ * browser cannot name. Key capture here (onKey) has its own, different test.
+ */
+export function isImePlaceholderKey(
+  event: Pick<KeyboardEvent, "isComposing" | "keyCode" | "key">,
+): boolean {
+  return (
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.key === "Process" ||
+    event.key === "Dead" ||
+    event.key === "Unidentified"
+  );
+}
 const FUNCTION_KEY = /^F(?:[1-9]|1\d|2[0-4])$/;
 
 /** True only when a key default could leave the mirrored field or invoke viewer-browser UI. */

@@ -42,15 +42,18 @@ import {
 } from "@mirror/protocol";
 import { eventMods, keyMessage, sendKeyPress } from "./encode";
 import {
+  CARET_KEYS,
   collectSubtreeNodeIds,
   editExpect,
   editingHostOf,
+  isImePlaceholderKey,
   isContenteditableEchoField,
   isTextEditable,
   pastedFiles,
   type EditableFocus,
 } from "./keys";
 import { isPasswordField } from "./password";
+import { isElement } from "./pointer";
 import type { SettledAck } from "./input-seq";
 import { commonEnds } from "./proxy-plan";
 import {
@@ -234,16 +237,6 @@ interface EnterMark {
   deferred: boolean;
 }
 
-const CARET_KEYS = new Set([
-  "ArrowLeft",
-  "ArrowRight",
-  "ArrowUp",
-  "ArrowDown",
-  "Home",
-  "End",
-  "PageUp",
-  "PageDown",
-]);
 /** Keys a page menu attached to the field takes while it is open. */
 const MENU_KEYS = new Set(["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"]);
 /** How far from the field a visible listbox or menu still belongs to it, in CSS pixels. */
@@ -286,9 +279,6 @@ const MODIFIER_KEYS = new Set([
   "Fn",
   "OS",
 ]);
-
-const isElement = (target: EventTarget | null): target is Element =>
-  target !== null && typeof target === "object" && (target as Node).nodeType === 1;
 
 /** The text field hybrid input edits at `target`: a text input, a textarea or an editing host. */
 export function hybridFieldElement(target: EventTarget | null): HTMLElement | null {
@@ -1056,14 +1046,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const session = sessionAt(event.target);
     if (session === null) return;
     personAt = now();
-    if (
-      event.isComposing ||
-      session.composing ||
-      event.keyCode === 229 ||
-      event.key === "Process" ||
-      event.key === "Dead" ||
-      event.key === "Unidentified"
-    ) {
+    if (session.composing || isImePlaceholderKey(event)) {
       session.lastKey = null;
       return;
     }

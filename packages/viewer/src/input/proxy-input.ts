@@ -20,11 +20,12 @@ import { editHash, Mod } from "@mirror/protocol";
 import { createCompositionGuard } from "./composition-guard";
 import { eventMods, isPasteShortcut, keyEventMessage, keyMessage, sendKeyPress } from "./encode";
 import type { HiddenKeyboard } from "./focus-follow";
-import { pastedFiles } from "./keys";
+import { CARET_KEYS, isImePlaceholderKey, pastedFiles } from "./keys";
 import { isPasswordField } from "./password";
 import type { SettledAck } from "./input-seq";
 import {
   arrowWalk,
+  isLow,
   MAX_PLAN_PRESSES,
   opText,
   planEdit,
@@ -168,8 +169,6 @@ export function proxyWindow(
   return { value: text.slice(start, end), start, selStart: lo - start, selEnd: hi - start };
 }
 
-const isLow = (code: number) => code >= 0xdc00 && code <= 0xdfff;
-
 /** Keys forwarded as keys: they move the caret, leave the field or are shortcuts. */
 const FORWARDED_KEYS = new Set([
   "ArrowLeft",
@@ -185,17 +184,6 @@ const FORWARDED_KEYS = new Set([
   "Enter",
   "Insert",
 ]);
-const CARET_KEYS = new Set([
-  "ArrowLeft",
-  "ArrowRight",
-  "ArrowUp",
-  "ArrowDown",
-  "Home",
-  "End",
-  "PageUp",
-  "PageDown",
-]);
-
 export function createProxyInput(options: ProxyInputOptions): ProxyInput {
   const doc = options.doc;
   const now = options.now ?? (() => performance.now());
@@ -556,14 +544,7 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
   const onKeyDown = (event: KeyboardEvent) => {
     if (disposed || !event.isTrusted) return;
     engaged = true;
-    if (
-      guard.composing ||
-      event.isComposing ||
-      event.keyCode === 229 ||
-      event.key === "Process" ||
-      event.key === "Dead" ||
-      event.key === "Unidentified"
-    ) {
+    if (guard.composing || isImePlaceholderKey(event)) {
       lastKey = null;
       return;
     }

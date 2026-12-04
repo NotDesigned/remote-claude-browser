@@ -7,6 +7,7 @@ import { createForwardedInputClock } from "./forwarded";
 import {
   attachKeyCapture,
   editingHostOf,
+  isImePlaceholderKey,
   isLocalShortcut,
   shouldPreventEchoFieldDefault,
 } from "./keys";
@@ -450,6 +451,20 @@ describe("P1 input capture", () => {
       { t: "key", kind: "down", key: "l" },
       { t: "key", kind: "down", key: "q" },
     ]);
+  });
+
+  it("tells the keys single-writer and hybrid input leave to the IME", () => {
+    const key = (key: string, keyCode = 0, isComposing = false) => ({ key, keyCode, isComposing });
+    for (const placeholder of [
+      key("a", 0, true),
+      key("a", 229),
+      key("Process"),
+      key("Dead"),
+      key("Unidentified"),
+    ])
+      expect(isImePlaceholderKey(placeholder)).toBe(true);
+    for (const typed of [key("a", 65), key("Enter", 13), key("ArrowLeft", 37)])
+      expect(isImePlaceholderKey(typed)).toBe(false);
   });
 
   it("finds the outermost editing host, and none for a non-element target", () => {

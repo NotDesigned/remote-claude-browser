@@ -70,7 +70,8 @@ export function arrowWalk(
 }
 
 const isHigh = (code: number) => code >= 0xd800 && code <= 0xdbff;
-const isLow = (code: number) => code >= 0xdc00 && code <= 0xdfff;
+/** A low (trailing) surrogate: a code unit that never starts a character. */
+export const isLow = (code: number) => code >= 0xdc00 && code <= 0xdfff;
 
 /** The common prefix and suffix of a and b, never splitting a surrogate pair. */
 export function commonEnds(a: string, b: string): { prefix: number; suffix: number } {
