@@ -465,7 +465,8 @@ export async function startClientGateway(
     pixelCapacity,
     status,
     touch: (sid) => idleReaper.touch(sid),
-    // Read for each connection: deploy-viewer.sh publishes a viewer without restarting this.
+    // Read for each connection, so a viewer build replaced on disk is picked up without
+    // restarting the gateway.
     build: () => viewerBuildId(),
     isStopping,
     onPresence: (sid) => notifications.presenceChanged(sid),
