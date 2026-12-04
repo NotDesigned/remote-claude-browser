@@ -7,7 +7,7 @@
  * - Target.setAutoAttach({autoAttach:true, flatten:true, waitForDebuggerOnStart:true,
  *   filter:[{type:"page"},{type:"iframe"}]}).
  * - Workers/service-workers: resume immediately, never inject.
- * - Expose the raw flat session BEFORE resume — injection (P0-INJECT) must run its sequence
+ * - Expose the raw flat session BEFORE resume — injection (inject.ts) must run its sequence
  *   first, or every new target hangs paused.
  *
  * The same BrowserHandle adapter also supports broker transports and remote CDP endpoints.

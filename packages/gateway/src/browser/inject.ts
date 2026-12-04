@@ -1,11 +1,18 @@
 /**
  * Browser-agent injection pipeline.
  *
- * On every attached page/iframe target run the D1 attach sequence IN THIS ORDER:
- *   Page.enable -> webdriver safeguard -> isolated bridge + MAIN agent new-document scripts ->
- *   Runtime.runIfWaitingForDebugger -> create isolated worlds and add context-scoped bindings
- * `runImmediately:true` covers attaching to an already-loaded document (first attach after
- * session start).
+ * Every attached page or iframe target arrives paused (waitForDebuggerOnStart) and gets, in this
+ * order:
+ *   Page.enable -> the caller's per-target preparation (phone emulation, theme) ->
+ *   isolated bridge + MAIN agent new-document scripts -> Runtime.runIfWaitingForDebugger ->
+ *   isolated worlds with context-scoped bindings for the current frame tree.
+ * This file's commands up to the resume are sent in order and awaited only after it: a page opened
+ * in a new window does not answer until it is resumed. The isolated worlds come after the resume as
+ * Page.createIsolatedWorld can wait on a paused out-of-process child while its parent waits for that
+ * child to load. `runImmediately: true` covers a document that already loaded before the attach.
+ *
+ * Runtime.enable is never sent: Runtime.bindingCalled works without it. Both bindings are added
+ * only in the isolated bridge world, so no CDP binding ever appears in MAIN.
  *
  * Gotchas: Runtime.bindingCalled fires per execution context — dedupe by msgId. Commands and node
  * handles use Runtime.callFunctionOn against the acquired per-document bridge RemoteObject.
@@ -22,8 +29,6 @@ import {
 } from "./bridge";
 import type { BrowserHandle } from "./launch";
 
-/** Native AutomationControlled already returns false. This conditional fallback only changes the
- * descriptor if a future Chromium/embedder regresses despite the launch invariant. */
 /** MIRROR_CANVAS_SITES: comma-separated, "none" for no sites, unset for the challenge providers. */
 export function canvasSites(value: string | undefined): string[] {
   if (value === undefined || value.trim() === "") return [...DEFAULT_CANVAS_SITES];
