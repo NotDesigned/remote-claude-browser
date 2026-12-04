@@ -40,6 +40,7 @@
     "check:rrweb": "bash scripts/limited-run.sh bash -c 'node scripts/check-rrweb-versions.mjs'",
     "test:browser-lifecycle": "bash scripts/limited-run.sh tsx --test scripts/nav-bfcache.test.ts",
     "test:rtc-media": "bash scripts/limited-run.sh bash -c 'tsx scripts/rtc-media-acceptance.ts'",
+    "test:voice-echo": "bash scripts/limited-run.sh tsx scripts/voice-echo-smoke.mts",
     "test:pixel-ui": "bash scripts/limited-run.sh node scripts/pixel-smoke.mjs",
     "test:mobile-input": "bash scripts/limited-run.sh tsx scripts/mobile-input-smoke.mts",
     "test:composer-input": "bash scripts/limited-run.sh tsx scripts/composer-input-smoke.mts",

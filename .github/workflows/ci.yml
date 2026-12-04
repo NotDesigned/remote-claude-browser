@@ -95,6 +95,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends ffmpeg
           xvfb-run --auto-servernum pnpm run test:rtc-media
+      - name: Test that Claude's voice does not come back as the microphone
+        run: pnpm run test:voice-echo
 
   # The composer-input smoke in each input mode and link condition, one runner each.
   composer:
