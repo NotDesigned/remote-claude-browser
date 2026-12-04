@@ -123,7 +123,7 @@ Dependabot（`.github/dependabot.yml`）每周检查 npm 依赖、Compose 文件
 
 ### 质量
 
-- [ ] Node 和 pnpm 版本在 `package.json`、`.nvmrc` 和 CI 里一致。
+- [ ] Node 版本在 `.nvmrc` 和 `package.json` 的 `engines` 里一致，pnpm 版本在 `package.json` 的 `packageManager` 和 `engines` 里一致；CI 从这两个文件读取版本。
 - [ ] `pnpm install --frozen-lockfile`
 - [ ] `pnpm audit:prod`
 - [ ] `CHROME_PATH=/path/to/chrome pnpm run ci`

@@ -1,0 +1,14 @@
+name: Load the server's AppArmor profile
+description: >-
+  Loads the profile as deployers do, then checks it is enforced, that the host keeps Ubuntu's
+  restriction on unprivileged user namespaces, and the rest of check-host.sh.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        sudo bash scripts/install-apparmor.sh
+        sudo grep -x 'remote-claude-browser (enforce)' /sys/kernel/security/apparmor/profiles
+        # The host keeps Ubuntu's restriction on unprivileged user namespaces.
+        test "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1
+        sudo bash scripts/check-host.sh

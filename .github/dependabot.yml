@@ -33,7 +33,8 @@ updates:
     directories: [/, /client]
     schedule:
       interval: weekly
+  # The workflows and the composite actions they share, whose pinned actions need updates too.
   - package-ecosystem: github-actions
-    directory: /
+    directories: ["/", "/.github/actions/*"]
     schedule:
       interval: weekly
