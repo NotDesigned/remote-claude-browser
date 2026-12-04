@@ -9,7 +9,7 @@
  * planned by proxy-plan.ts (Backspaces, Deletes, the text); any other edit selects the range it
  * replaced and types the new text over it.
  */
-import { arrowWalk, commonEnds, nextGrapheme, planEdit, previousGrapheme } from "./proxy-plan";
+import { arrowWalk, commonEnds, planEdit } from "./proxy-plan";
 
 /** A field's text and selection: `anchor` stays, `head` is where the caret is drawn. */
 export interface FieldState {
@@ -135,18 +135,32 @@ export function planHybridEdit(
     // proxy-plan leaves the caret at next's selection end.
     caret = hi(nextSel);
   } else {
-    // Select what the edit replaced and type the new text over it.
-    const { prefix, suffix } = commonEnds(prev.text, next.text);
-    const from = prefix;
-    const to = prev.text.length - suffix;
-    const inserted = next.text.slice(prefix, next.text.length - suffix);
-    ops.push(...walkOps(prev.text, prevSel, { anchor: from, head: to }));
-    if (inserted !== "") ops.push(...insertOps(inserted, shiftEnter));
-    else if (to > from) ops.push({ t: "key", key: "Backspace" });
-    caret = from + inserted.length;
+    const replaced = replaceOps(prev.text, prevSel, next.text, shiftEnter);
+    ops.push(...replaced.ops);
+    caret = replaced.caret;
   }
   ops.push(...walkOps(next.text, { anchor: caret, head: caret }, nextSel));
   return ops;
+}
+
+/**
+ * The ops that select what changed from `before` to `after` (the page's selection being `sel`,
+ * null when not known) and type the new text over it, or delete it; and where the caret ends.
+ */
+function replaceOps(
+  before: string,
+  sel: Sel | null,
+  after: string,
+  shiftEnter: boolean,
+): { ops: HybridOp[]; caret: number } {
+  const { prefix, suffix } = commonEnds(before, after);
+  const from = prefix;
+  const to = before.length - suffix;
+  const inserted = after.slice(prefix, after.length - suffix);
+  const ops = walkOps(before, sel, { anchor: from, head: to });
+  if (inserted !== "") ops.push(...insertOps(inserted, shiftEnter));
+  else if (to > from) ops.push({ t: "key", key: "Backspace" });
+  return { ops, caret: from + inserted.length };
 }
 
 /** Text as it is typed: Shift+Enter's line break as that key, the rest as Input.insertText. */
@@ -195,58 +209,8 @@ export function restoreOps(
   caret: number,
 ): HybridOp[] | null {
   if (page === wanted || !holds(wanted, page)) return null;
-  const { prefix, suffix } = commonEnds(page, wanted);
-  const from = prefix;
-  const to = page.length - suffix;
-  const inserted = wanted.slice(prefix, wanted.length - suffix);
-  const ops = walkOps(page, pageSel, { anchor: from, head: to });
-  if (inserted !== "") ops.push({ t: "insert", text: inserted });
-  else if (to > from) ops.push({ t: "key", key: "Backspace" });
-  const at = from + inserted.length;
+  // Typed as text, a line break included: this is no Shift+Enter of the person's.
+  const { ops, caret: at } = replaceOps(page, pageSel, wanted, false);
   ops.push(...walkOps(wanted, { anchor: at, head: at }, { anchor: caret, head: caret }));
   return ops;
-}
-
-/**
- * Applies ops to a field as a browser does (tests, and checking a plan): arrows move by a
- * grapheme and collapse a selection to the side they point to, Shift+arrows move only the head,
- * Backspace and Delete remove a selection or a grapheme, text replaces the selection.
- */
-export function simulate(state: FieldState, ops: readonly HybridOp[]): FieldState {
-  let { text } = state;
-  let anchor = clamp(state.anchor, text);
-  let head = clamp(state.head, text);
-  const replace = (insert: string) => {
-    const from = Math.min(anchor, head);
-    const to = Math.max(anchor, head);
-    text = text.slice(0, from) + insert + text.slice(to);
-    anchor = head = from + insert.length;
-  };
-  for (const op of ops) {
-    if (op.t === "selectAll") {
-      anchor = 0;
-      head = text.length;
-    } else if (op.t === "char" || op.t === "insert") replace(op.text);
-    else if (op.t === "newline") replace("\n");
-    else if (op.key === "Backspace" || op.key === "Delete") {
-      if (anchor !== head) replace("");
-      else if (op.key === "Backspace") {
-        const step = previousGrapheme(text, head);
-        anchor = head - step;
-        replace("");
-      } else {
-        const step = nextGrapheme(text, head);
-        head += step;
-        replace("");
-      }
-    } else if (op.shift === true) {
-      head += op.key === "ArrowLeft" ? -previousGrapheme(text, head) : nextGrapheme(text, head);
-    } else if (anchor !== head) {
-      anchor = head = op.key === "ArrowLeft" ? Math.min(anchor, head) : Math.max(anchor, head);
-    } else {
-      head += op.key === "ArrowLeft" ? -previousGrapheme(text, head) : nextGrapheme(text, head);
-      anchor = head;
-    }
-  }
-  return { text, anchor, head };
 }
