@@ -55,14 +55,10 @@ export function createRuntimeClient(options: { socketPath?: string } = {}) {
   const call = <T>(method: string, path: string, body?: unknown) =>
     runtimeRequest<T>(path, method, body, options.socketPath);
   return {
-    startEgress: (id: string, node?: MihomoProxy) =>
-      call<RuntimeEgress>(
-        "POST",
-        `/egress/${encodeURIComponent(id)}/start`,
-        node === undefined ? {} : { node },
-      ),
+    startEgress: (id: string, node: MihomoProxy) =>
+      call<RuntimeEgress>("POST", `/egress/${encodeURIComponent(id)}/start`, { node }),
     stopEgress: (id: string) => call<void>("DELETE", `/egress/${encodeURIComponent(id)}`),
-    timeZoneForEgress: (id = "deployment-default") =>
+    timeZoneForEgress: (id: string) =>
       call<ExitMetadata>("POST", `/egress/${encodeURIComponent(id)}/timezone`),
     egressStatus: (id: string) =>
       call<ExitHealth>("GET", `/egress/${encodeURIComponent(id)}/status`),

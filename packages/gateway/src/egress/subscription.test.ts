@@ -101,12 +101,5 @@ describe("Mihomo subscription import", () => {
         }),
       ),
     ).toThrow("private-key");
-    const config = createMihomoConfig(
-      { name: "deployment", type: "direct" },
-      { tun: false, listenAddress: "127.0.0.1", port: 8782 },
-    );
-    expect(config.proxies).toEqual([]);
-    expect(config.rules.at(-1)).toBe("MATCH,DIRECT");
-    expect(config.dns.nameserver).toEqual(["https://1.1.1.1/dns-query#DIRECT"]);
   });
 });
