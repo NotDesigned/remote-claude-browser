@@ -4,8 +4,6 @@
 // acknowledged once, in order, none refused.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
-import { resolve, extname } from "node:path";
 import { createRequire } from "node:module";
 import { chromium, webkit } from "playwright";
 import { createAgentBundle } from "../packages/agent/dist/index.js";
@@ -22,7 +20,7 @@ import {
 import { TabHub } from "../packages/gateway/src/hub/tabhub";
 import { TreeBudget } from "../packages/gateway/src/hub/live-tree/budget";
 import { createInputRelay, type InputMsg } from "../packages/gateway/src/input/relay";
-import { viewerDist } from "./viewer-dist.mjs";
+import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
 import { writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 import { describeLink, slowLinkConfig, slowSocket, type SlowSocket } from "./lib/slow-link.mts";
@@ -76,27 +74,8 @@ const server = createServer(async (request, response) => {
     );
     return;
   }
-  const file = resolve(root, path === "/" ? "index.html" : "." + path);
-  if (!file.startsWith(root + "/")) {
-    response.writeHead(403).end();
-    return;
-  }
-  try {
-    const body = await readFile(file);
-    response
-      .writeHead(200, {
-        "content-type":
-          (
-            { ".js": "text/javascript", ".css": "text/css", ".html": "text/html" } as Record<
-              string,
-              string
-            >
-          )[extname(file)] ?? "application/octet-stream",
-      })
-      .end(body);
-  } catch {
-    response.writeHead(404).end();
-  }
+  // Any failure to read a file is a 404 here.
+  await serveViewerFile(root, path, response).catch(() => response.writeHead(404).end());
 });
 await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
