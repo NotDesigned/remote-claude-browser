@@ -72,8 +72,6 @@ export const ENGAGED_MS = 3_000;
 export const DISPATCH_WAIT_MS = 500;
 /** The page keeps the text Enter sent this long after it: it did not send it. */
 export const RELEASE_MS = 5_000;
-/** An editing host's page copy is checked this long after its text may have been sent. */
-export const VERIFY_MS = 1_500;
 /** Shift+Enter's line break comes this soon after its key. */
 const SHIFT_ENTER_MS = 1_000;
 
@@ -411,7 +409,6 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   let remoteFocusId: number | null = null;
   let mark: EnterMark | null = null;
   let releaseTimer: unknown = null;
-  let verifyTimer: unknown = null;
   /** A patch was asked for to see whether edits of the sent text that waited can go. */
   let releaseCheck = false;
   /** When the person last pressed or typed in the field being edited. */
@@ -632,7 +629,6 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         m.localEnd = end <= m.localEnd ? m.localEnd + next.text.length - m.local.length : prefix;
         m.deferred = true;
         scheduleRelease();
-        scheduleVerify();
       }
       m.local = next.text;
       const map = toPage(m.localEnd);
@@ -702,21 +698,6 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (focused === null || !inField(session, focused)) return false;
     return options.reconcile?.() === true;
   };
-  /** A sent text's field, shortly after: the page's copy, in case its clear never showed here. */
-  const scheduleVerify = () => {
-    if (verifyTimer !== null) clearTimer(verifyTimer);
-    verifyTimer = setTimer(() => {
-      verifyTimer = null;
-      const session = current;
-      if (mark === null || session === null || mark.session !== session) return;
-      if (session.field.kind !== "editable") return;
-      if (!idle()) {
-        scheduleVerify();
-        return;
-      }
-      verify(session);
-    }, VERIFY_MS);
-  };
   /** The page's text of the field as this replay last showed it. */
   const pageText = (session: Session) =>
     session.field.kind === "value"
@@ -770,21 +751,28 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const sel = mapSel(old, page, personSel);
     let wanted: string | null = null;
     let caret = 0;
-    if (m !== null && !holds(page, m.sent)) {
-      // The page took the sent text away: edits of it that waited go with it.
-      const typed = m.session === session ? m.local.slice(m.localEnd) : "";
+    let rebased: EnterMark | null = null;
+    const typed = m === null || m.session !== session ? "" : m.local.slice(m.localEnd);
+    if (m !== null && holds(typed, page)) {
+      // The page holds nothing but (part of) what was typed after Enter: it took the sent text
+      // away, and edits of it that waited go with it.
       caret = Math.max(0, Math.min(typed.length, session.localSel.head - m.localEnd));
-      if (restore && typed.trim() !== "" && page !== typed && holds(typed, page)) wanted = typed;
+      if (restore && typed.trim() !== "" && page !== typed) wanted = typed;
       mark = null;
       if (releaseTimer !== null) clearTimer(releaseTimer);
       releaseTimer = null;
-    } else if (m !== null) {
-      // The page changed its field otherwise: its change wins, edits of the sent text that
-      // waited are dropped (they were planned against text the page no longer holds).
-      mark = null;
-      if (releaseTimer !== null) clearTimer(releaseTimer);
-      releaseTimer = null;
-    }
+    } else if (m !== null && m.session === session) {
+      // The page changed its field otherwise (a rewrite, or text this replay showed stale): its
+      // text wins, and stays apart from what follows it. Edits that waited are dropped (they
+      // were planned against text the page does not hold).
+      const sent = page.startsWith(m.sent)
+        ? m.sent
+        : typed !== "" && page.endsWith(typed)
+          ? page.slice(0, page.length - typed.length)
+          : page;
+      rebased = { session, sent, localEnd: sent.length, local: page, deferred: false };
+      mark = sent.trim() === "" ? null : rebased;
+    } else if (m !== null) mark = null;
     if (lab) {
       lab.changes.push(
         `${old.length}->${page.length} mark=${m === null ? "none" : m.session === session ? "own" : "orphan"} restore=${restore} wanted=${wanted?.length ?? "-"}`,
@@ -806,6 +794,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     session.selKnown = sent;
     if (session.field.kind === "value") session.pageValue = undefined;
     if (lab) lab.restores += 1;
+    session.native = true;
     holdEcho(session);
   };
 
@@ -930,6 +919,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     session.localSel = { anchor: from + 1, head: from + 1 };
     session.selKnown = sent;
     if (lab) lab.edits += 1;
+    session.native = true;
     holdEcho(session);
   };
 
@@ -943,7 +933,6 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (text.trim() === "" || session.field.text() !== text) return;
     mark = { session, sent: text, localEnd: text.length, local: text, deferred: false };
     scheduleRelease();
-    scheduleVerify();
   };
 
   const inField = (session: Session, target: EventTarget | null) =>
@@ -1305,7 +1294,6 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       disposed = true;
       if (selectionTimer !== null) clearTimer(selectionTimer);
       if (syncTimer !== null) clearTimer(syncTimer);
-      if (verifyTimer !== null) clearTimer(verifyTimer);
       current = null;
     },
   };
