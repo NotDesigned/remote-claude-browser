@@ -170,8 +170,9 @@ const VERIFY_INTERVAL_MS = 30_000;
 export class TabHub implements BudgetMember {
   readonly tabId: TabId;
   /**
-   * Gateway-assigned; a new one on: new docId, forced snapshot, viewport change (D4/D7). Unique
-   * across hubs, so it also identifies this hub; 0 until the first snapshot.
+   * Gateway-assigned; a new one with each page snapshot (new docId, viewport change, or one the
+   * hub asked for) and with a verify mismatch. Unique across hubs, so it also identifies this
+   * hub; 0 until the first snapshot.
    */
   epoch = 0;
   /** Current agent docId (per-document epoch from the page). */
@@ -310,7 +311,7 @@ export class TabHub implements BudgetMember {
     if (msg.kind === "cmdres") return [];
 
     if (msg.kind === "hello") {
-      // Only a top-level recorder owns a tab's canonical stream (D2).
+      // Only a top-level recorder owns a tab's canonical stream: frames are stitched into it.
       if (!msg.isTop) return [];
       if (this.hasDocument && msg.docId === this.docId) return [];
 
@@ -426,7 +427,7 @@ export class TabHub implements BudgetMember {
   }
 
   /**
-   * Viewer join / resync — same code path (D4). A resumable cursor gets the deltas it lacks;
+   * Viewer join / resync: the same code path. A resumable cursor gets the deltas it lacks;
    * otherwise [resync, snapshot]: with the live tree, a snapshot synthesized from it at `seq`;
    * in the legacy store, Meta+FullSnapshot and then the whole delta buffer (seq its last event).
    * The caller then feeds the live tail.
