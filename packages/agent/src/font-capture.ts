@@ -7,7 +7,7 @@
  */
 
 import { encodeBase64 } from "./base64";
-import type { NativeMask } from "./native-mask";
+import { cycleCheckedProxy, type NativeMask } from "./native-mask";
 
 const SYNTHETIC_STYLE_ID = 1_000_000_000;
 /** Lets several fonts arriving together cost one more snapshot. */
@@ -91,7 +91,7 @@ export function installFontCapture(target: Window, options: FontCaptureOptions =
   const mask = options.mask;
   if (typeof win.FontFace === "function") {
     const original = win.FontFace;
-    win.FontFace = new Proxy(win.FontFace, {
+    const handler: ProxyHandler<typeof FontFace> = {
       construct(constructor, args: unknown[], newTarget) {
         const face = Reflect.construct(constructor, args, newTarget) as object;
         const source = capturedSource(args[1], target.location.href);
@@ -103,8 +103,19 @@ export function installFontCapture(target: Window, options: FontCaptureOptions =
           });
         return face;
       },
-    });
-    mask?.mask(win.FontFace, original);
+    };
+    if (mask === undefined) {
+      win.FontFace = new Proxy(original, handler);
+    } else {
+      // Hardening: a Proxy that passes the cyclic __proto__ test, and that its prototype names as
+      // its constructor, as the browser's FontFace.prototype.constructor names FontFace.
+      const proxy = cycleCheckedProxy(original, handler, win.TypeError);
+      win.FontFace = proxy;
+      const constructor = Object.getOwnPropertyDescriptor(original.prototype, "constructor");
+      if (constructor?.value === original)
+        Object.defineProperty(original.prototype, "constructor", { ...constructor, value: proxy });
+      mask.mask(proxy, original);
+    }
   }
 
   const prototype =

@@ -1,6 +1,8 @@
+import { createContext, runInContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { encodeBase64 } from "./base64";
 import { addFontsToSnapshot, fontFaceRule, installFontCapture } from "./font-capture";
+import { installNativeMask } from "./native-mask";
 
 class FakeFontFace {
   constructor(
@@ -91,6 +93,92 @@ describe("installFontCapture", () => {
     expect(timers).toHaveLength(1);
     timers[0]!();
     expect(onLateFont).toHaveBeenCalledOnce();
+  });
+});
+
+describe("installFontCapture with hardening", () => {
+  /** A page realm whose FontFace is a built-in-like class, with the agent's mask installed. */
+  function hardenedPage() {
+    const context = createContext({});
+    const realm = runInContext(
+      `globalThis.FontFace = class FontFace { constructor(family, source) { this.family = family; } };
+       globalThis.location = { href: "https://frame.test/" };
+       globalThis`,
+      context,
+    ) as Window & typeof globalThis;
+    const originalFontFace = realm.FontFace;
+    installFontCapture(realm, { mask: installNativeMask(realm) });
+    const run = <T>(code: string): T => runInContext(code, context) as T;
+    return { realm, originalFontFace, run };
+  }
+
+  it("throws the realm's TypeError when the page makes FontFace's prototype chain a cycle", () => {
+    const { realm, run } = hardenedPage();
+    for (const code of [
+      "Object.setPrototypeOf(FontFace, FontFace)",
+      "Object.setPrototypeOf(FontFace, Object.create(FontFace))",
+    ]) {
+      let thrown: unknown;
+      try {
+        run(code);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(realm.TypeError);
+      expect((thrown as Error).message).toBe("Cyclic __proto__ value");
+    }
+    // An ordinary prototype still takes, and can be put back.
+    expect(
+      run(`(() => {
+        const before = Object.getPrototypeOf(FontFace);
+        const other = function () {};
+        Object.setPrototypeOf(FontFace, other);
+        const took = Object.getPrototypeOf(FontFace) === other;
+        Object.setPrototypeOf(FontFace, before);
+        return took && Object.getPrototypeOf(FontFace) === before;
+      })()`),
+    ).toBe(true);
+  });
+
+  it("constructs and answers instanceof as before, and is its prototype's constructor", () => {
+    const { originalFontFace, run } = hardenedPage();
+    const descriptor = run<PropertyDescriptor>(
+      "Object.getOwnPropertyDescriptor(FontFace.prototype, 'constructor')",
+    );
+    expect(descriptor).toMatchObject({ writable: true, enumerable: false, configurable: true });
+    expect(
+      run(`(() => {
+        const face = new FontFace("Icons", "url(i.woff2)");
+        return [
+          face instanceof FontFace,
+          face.constructor === FontFace,
+          FontFace.prototype.constructor === FontFace,
+          face.family,
+          FontFace.name,
+          FontFace.length,
+        ];
+      })()`),
+    ).toEqual([true, true, true, "Icons", "FontFace", 2]);
+    expect(run("FontFace") === originalFontFace).toBe(false);
+    expect(run("Object.getPrototypeOf(new FontFace('x', 'y'))")).toBe(originalFontFace.prototype);
+    expect(() => run("FontFace('x', 'y')")).toThrow(/class constructor/i);
+  });
+
+  it("ignores traps a page puts on Object.prototype", () => {
+    const { run } = hardenedPage();
+    // In the browser the agent shares the page's Object.prototype; here the agent's is this realm's.
+    Object.defineProperty(Object.prototype, "get", {
+      configurable: true,
+      writable: true,
+      value: () => "page",
+    });
+    let name: unknown;
+    try {
+      name = run("FontFace.name");
+    } finally {
+      delete (Object.prototype as { get?: unknown }).get;
+    }
+    expect(name).toBe("FontFace");
   });
 });
 
