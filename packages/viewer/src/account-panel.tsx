@@ -1,4 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
+import { useAsyncAction } from "./async-action";
 import { Panel, useConfirm } from "./panel";
 import {
   changeMyPassword,
@@ -30,9 +31,7 @@ export function AccountPanel({
   const [sessions, setSessions] = useState<MyBrowserSession[] | null>(null);
   const [currentPassword, setCurrentPassword] = useState("");
   const [password, setPassword] = useState("");
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(initialNotice ?? null);
+  const { busy, error, notice, setError, setNotice, run } = useAsyncAction(initialNotice ?? null);
   // What sign-in methods the account has decides which password section shows: wait for it.
   const [account, setAccount] = useState<MyAccount | "loading" | { failed: string }>("loading");
   const [accountAttempt, setAccountAttempt] = useState(0);
@@ -66,7 +65,7 @@ export function AccountPanel({
   }, []);
   const endSession = async (session: MyBrowserSession) => {
     if (
-      pending ||
+      busy ||
       !(await confirm({
         title: `结束「${session.label}」？`,
         message: "此会话中的网页会关闭，浏览器配置的网站登录和数据会保留。",
@@ -75,19 +74,12 @@ export function AccountPanel({
       }))
     )
       return;
-    setPending(true);
-    setError(null);
-    setNotice(null);
-    try {
+    await run(async () => {
       await endMyBrowserSession(session.sid);
       setSessions((items) => items!.filter((item) => item.sid !== session.sid));
       setNotice("会话已结束，浏览器配置已保留。");
       onSessionEnded(session.sid);
-    } catch (failure) {
-      setError((failure as Error).message);
-    } finally {
-      setPending(false);
-    }
+    });
   };
   const loaded = typeof account === "object" && !("failed" in account) ? account : null;
   return (
@@ -116,7 +108,7 @@ export function AccountPanel({
           <h3 id="account-sessions-title">我的浏览器会话</h3>
           <button
             type="button"
-            disabled={pending}
+            disabled={busy}
             onClick={() => {
               setError(null);
               void myBrowserSessions()
@@ -151,7 +143,7 @@ export function AccountPanel({
                 </div>
                 <button
                   type="button"
-                  disabled={pending}
+                  disabled={busy}
                   aria-label={`结束会话「${session.label}」`}
                   onClick={() => void endSession(session)}
                 >
@@ -212,20 +204,12 @@ export function AccountPanel({
       ) : loaded ? (
         <form
           class="user-panel-form account-password"
-          onSubmit={async (event) => {
+          onSubmit={(event) => {
             event.preventDefault();
-            if (pending) return;
-            setPending(true);
-            setError(null);
-            setNotice(null);
-            try {
+            void run(async () => {
               await changeMyPassword(currentPassword, password);
               window.location.assign("/gate");
-            } catch (failure) {
-              setError((failure as Error).message);
-            } finally {
-              setPending(false);
-            }
+            });
           }}
         >
           <h3>修改密码</h3>
@@ -237,7 +221,7 @@ export function AccountPanel({
               autoComplete="current-password"
               required
               value={currentPassword}
-              disabled={pending}
+              disabled={busy}
               onInput={(event) => setCurrentPassword(event.currentTarget.value)}
             />
           </label>
@@ -249,12 +233,12 @@ export function AccountPanel({
               minLength={8}
               required
               value={password}
-              disabled={pending}
+              disabled={busy}
               onInput={(event) => setPassword(event.currentTarget.value)}
             />
           </label>
           <div class="user-panel-actions">
-            <button type="submit" class="user-panel-save" disabled={pending}>
+            <button type="submit" class="user-panel-save" disabled={busy}>
               修改密码并重新登录
             </button>
           </div>

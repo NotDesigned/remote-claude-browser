@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
+import { useAsyncAction } from "./async-action";
 import { Panel, useConfirm } from "./panel";
 import { usePolling } from "./polling";
 import { adminMailboxApi, mailboxLabel } from "./mailboxes";
@@ -43,8 +44,7 @@ const countField = (value: number | null) => (value === null ? "" : String(value
 function UserMailboxes({ userId, enabled }: { userId: string; enabled: boolean }) {
   const [mailboxes, setMailboxes] =
     useState<Awaited<ReturnType<typeof adminMailboxApi.addresses>>>();
-  const [assigning, setAssigning] = useState(false);
-  const [error, setError] = useState<string>();
+  const { busy: assigning, error, setError, run } = useAsyncAction();
   useEffect(() => {
     let active = true;
     void adminMailboxApi.addresses(userId).then(
@@ -61,20 +61,14 @@ function UserMailboxes({ userId, enabled }: { userId: string; enabled: boolean }
   }, [userId]);
 
   if (!mailboxes?.enabled && !error) return null;
-  const assign = async (form: HTMLFormElement) => {
+  const assign = (form: HTMLFormElement) => {
     const current = mailboxes!;
     const address = String(new FormData(form).get("address"));
-    setAssigning(true);
-    setError(undefined);
-    try {
+    return run(async () => {
       const result = await adminMailboxApi.assign(userId, address);
       setMailboxes({ ...current, addresses: [...current.addresses, result.address] });
       form.reset();
-    } catch (failure) {
-      setError((failure as Error).message);
-    } finally {
-      setAssigning(false);
-    }
+    });
   };
   return (
     <form
@@ -142,9 +136,7 @@ export function AdminPanel({
   const [sessionUser, setSessionUser] = useState("");
   const [fields, setFields] = useState<UserFields>(emptyUser);
   const loading = polled.data === undefined && polled.error === null;
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const { busy, error, notice, setError, setNotice, run } = useAsyncAction();
 
   const choose = (user?: ManagedUser) => {
     baseline.current = user ?? null;
@@ -168,9 +160,8 @@ export function AdminPanel({
     ...(fields.role !== baseline.current?.role ? { role: fields.role } : {}),
     ...(fields.enabled !== baseline.current?.enabled ? { enabled: fields.enabled } : {}),
     ...(fields.password ? { password: fields.password } : {}),
-    ...((fields.maxSessions === "" ? null : Number(fields.maxSessions)) !==
-    baseline.current?.maxSessions
-      ? { maxSessions: fields.maxSessions === "" ? null : Number(fields.maxSessions) }
+    ...(countOrNull(fields.maxSessions) !== baseline.current?.maxSessions
+      ? { maxSessions: countOrNull(fields.maxSessions) }
       : {}),
     ...(countOrNull(fields.keepOffline) !== baseline.current?.keepOffline
       ? { keepOffline: countOrNull(fields.keepOffline) }
@@ -180,18 +171,15 @@ export function AdminPanel({
   // Through the poller, so an older poll still in flight cannot overwrite the result.
   const reload = () => polled.refresh();
   const save = async () => {
-    if (pending || !hasChanges) return;
-    setPending(true);
-    setError(null);
-    setNotice(null);
-    try {
+    if (!hasChanges) return;
+    await run(async () => {
       const saved =
         fields.id === null
           ? await createUser({
               username: fields.username.trim(),
               password: fields.password,
               role: fields.role,
-              maxSessions: fields.maxSessions === "" ? null : Number(fields.maxSessions),
+              maxSessions: countOrNull(fields.maxSessions),
               keepOffline: countOrNull(fields.keepOffline),
             })
           : await updateUser(fields.id, changes);
@@ -205,16 +193,12 @@ export function AdminPanel({
       setNotice(fields.id === null ? `已创建用户「${saved.username}」。` : "更改已保存。");
       onChanged();
       await reload();
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "保存失败，请稍后重试。");
-    } finally {
-      setPending(false);
-    }
+    });
   };
   const remove = async () => {
     if (
       !fields.id ||
-      pending ||
+      busy ||
       !(await confirm({
         title: `删除用户「${fields.username}」及其数据？`,
         message: [
@@ -226,26 +210,20 @@ export function AdminPanel({
       }))
     )
       return;
-    setPending(true);
-    setError(null);
-    setNotice(null);
-    try {
-      await deleteUser(fields.id);
+    const id = fields.id;
+    await run(async () => {
+      await deleteUser(id);
       baseline.current = null;
       setFields(emptyUser());
       setNotice("用户及其数据已删除。");
       onChanged();
       await reload();
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "删除失败，请稍后重试。");
-    } finally {
-      setPending(false);
-    }
+    });
   };
 
   const endSession = async (session: AdminSession) => {
     if (
-      pending ||
+      busy ||
       !(await confirm({
         title: `结束「${session.username}」的${session.label}？`,
         message: "远程页面会关闭，浏览器登录资料保留。",
@@ -254,19 +232,12 @@ export function AdminPanel({
       }))
     )
       return;
-    setPending(true);
-    setError(null);
-    setNotice(null);
-    try {
+    await run(async () => {
       await endAdminSession(session.sid);
       await reload();
       setNotice("会话已结束。");
       onChanged();
-    } catch (failure) {
-      setError((failure as Error).message);
-    } finally {
-      setPending(false);
-    }
+    });
   };
   const memory = (value: number | null | undefined) =>
     value == null ? "—" : `${(value / 1024 ** 3).toFixed(1)} GB`;
@@ -317,7 +288,7 @@ export function AdminPanel({
         ))}
         <button
           type="button"
-          disabled={pending || loading}
+          disabled={busy || loading}
           onClick={() => void reload().catch((failure: Error) => setError(failure.message))}
         >
           刷新
@@ -332,12 +303,12 @@ export function AdminPanel({
         </div>
       )}
       {tab === "users" && (
-        <div class="user-panel-content" aria-busy={pending || loading}>
+        <div class="user-panel-content" aria-busy={busy || loading}>
           <nav class="user-panel-list" aria-label="前端用户">
             <button
               type="button"
               class="user-panel-new"
-              disabled={pending}
+              disabled={busy}
               aria-pressed={fields.id === null}
               onClick={() => choose()}
             >
@@ -352,7 +323,7 @@ export function AdminPanel({
               <button
                 type="button"
                 key={user.id}
-                disabled={pending}
+                disabled={busy}
                 class="user-panel-person"
                 aria-pressed={fields.id === user.id}
                 onClick={() => choose(user)}
@@ -395,7 +366,7 @@ export function AdminPanel({
                   required
                   maxLength={64}
                   value={fields.username}
-                  disabled={pending}
+                  disabled={busy}
                   onInput={(event) => setFields({ ...fields, username: event.currentTarget.value })}
                 />
               </label>
@@ -407,7 +378,7 @@ export function AdminPanel({
                   autoComplete="new-password"
                   required={fields.id === null}
                   value={fields.password}
-                  disabled={pending}
+                  disabled={busy}
                   onInput={(event) => setFields({ ...fields, password: event.currentTarget.value })}
                 />
               </label>
@@ -419,7 +390,7 @@ export function AdminPanel({
                 <select
                   name="role"
                   value={fields.role}
-                  disabled={pending}
+                  disabled={busy}
                   onChange={(event) =>
                     setFields({ ...fields, role: event.currentTarget.value as UserRole })
                   }
@@ -435,7 +406,7 @@ export function AdminPanel({
                   min="0"
                   step="1"
                   value={fields.maxSessions}
-                  disabled={pending}
+                  disabled={busy}
                   onInput={(event) =>
                     setFields({ ...fields, maxSessions: event.currentTarget.value })
                   }
@@ -451,7 +422,7 @@ export function AdminPanel({
                   min="0"
                   step="1"
                   value={fields.keepOffline}
-                  disabled={pending}
+                  disabled={busy}
                   onInput={(event) =>
                     setFields({ ...fields, keepOffline: event.currentTarget.value })
                   }
@@ -478,7 +449,7 @@ export function AdminPanel({
                   <input
                     type="checkbox"
                     checked={fields.enabled}
-                    disabled={pending || fields.id === current.id}
+                    disabled={busy || fields.id === current.id}
                     onChange={(event) =>
                       setFields({ ...fields, enabled: event.currentTarget.checked })
                     }
@@ -496,15 +467,15 @@ export function AdminPanel({
                 <button
                   class="user-panel-save"
                   type="submit"
-                  disabled={pending || loading || !hasChanges}
+                  disabled={busy || loading || !hasChanges}
                 >
-                  {pending ? "处理中…" : fields.id === null ? "创建用户" : "保存更改"}
+                  {busy ? "处理中…" : fields.id === null ? "创建用户" : "保存更改"}
                 </button>
                 {fields.id !== null && fields.id !== current.id && (
                   <button
                     class="user-panel-delete"
                     type="button"
-                    disabled={pending}
+                    disabled={busy}
                     onClick={() => void remove()}
                   >
                     删除用户与数据
@@ -560,7 +531,7 @@ export function AdminPanel({
                 <button
                   type="button"
                   class="user-panel-delete"
-                  disabled={pending}
+                  disabled={busy}
                   onClick={() => void endSession(session)}
                 >
                   结束会话

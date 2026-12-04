@@ -29,9 +29,9 @@ import {
 import { ExitHealthDetails } from "./exit-health";
 import { proxyApi, type ExitHealth } from "./network-api";
 import { onOutsidePress } from "./outside-press";
-import { createInFlightGuard } from "./async-action";
+import { useAsyncAction } from "./async-action";
 import { useConfirm } from "./panel";
-import { usePolling } from "./polling";
+import { failureMessage, usePolling } from "./polling";
 import "./profile-picker.css";
 
 const LAST_ACCOUNT_KEY = "mirror.last-account";
@@ -311,16 +311,14 @@ export function ProfilePicker(props: {
   logoutError: string | null;
 }) {
   const [accounts, setAccounts] = useState<AccountInfo[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // One action (open, create, save) at a time; each failure shows as `error`.
+  const { busy, error, setError, run } = useAsyncAction();
   const { confirm, dialog } = useConfirm();
-  // One create or open at a time: `disabled={busy}` only applies after the next render.
-  const [actions] = useState(createInFlightGuard);
   const [selection, setSelection] = useState<{ profile?: string; exit?: string }>({});
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [defaultId, setDefaultId] = useState<string | null>(null);
   const [name, setName] = useState("");
-  const [busy, setBusy] = useState(false);
   const [creationProxies, setCreationProxies] = useState<ProxyChoice[] | null>(null);
   const [creationProxyId, setCreationProxyId] = useState("");
   const [platforms, setPlatforms] = useState<BrowserPlatform[]>([]);
@@ -400,11 +398,9 @@ export function ProfilePicker(props: {
     void polled.refresh();
     props.onChanged?.();
   };
-  const rename = async (event: Event) => {
+  const rename = (event: Event) => {
     event.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
+    void run(async () => {
       const saved = await renameAccount(editing!, name.trim());
       setAccounts((previous) =>
         previous!.map((account) =>
@@ -414,27 +410,17 @@ export function ProfilePicker(props: {
       setEditing(null);
       setName("");
       changed();
-    } catch (reason) {
-      setError((reason as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    });
   };
-  const makeDefault = async (id: string) => {
-    setBusy(true);
-    setError(null);
-    try {
+  const makeDefault = (id: string) =>
+    run(async () => {
       await setDefaultAccount(id);
       setDefaultId(id);
       changed();
-    } catch (reason) {
-      setError((reason as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   const remove = async (account: AccountInfo) => {
     if (
+      busy ||
       !(await confirm({
         title: `删除「${account.name}」？`,
         message:
@@ -444,34 +430,21 @@ export function ProfilePicker(props: {
       }))
     )
       return;
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       await deleteAccount(account.id);
       setAccounts((previous) => previous!.filter((entry) => entry.id !== account.id));
       changed();
       if (props.current === account.id) props.onDeleted!();
-    } catch (reason) {
-      setError((reason as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
-  const editProxy = async (account: AccountInfo) => {
-    setBusy(true);
-    setError(null);
-    try {
+  const editProxy = (account: AccountInfo) =>
+    run(async () => {
       setProxyEditor({ account, choices: await listProxyChoices(), value: account.proxyId ?? "" });
       setPlatformEditor(null);
       setEditing(null);
       setCreating(false);
-    } catch (reason) {
-      setError((reason as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   const saveProxy = async (event: Event) => {
     event.preventDefault();
     const { account, value, choices } = proxyEditor!;
@@ -499,18 +472,12 @@ export function ProfilePicker(props: {
       )
         return;
     }
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       await setAccountProxy(account.id, value || null);
       setProxyEditor(null);
       changed();
       if (props.current === account.id) window.location.reload();
-    } catch (reason) {
-      setError((reason as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const savePlatform = async (event: Event) => {
@@ -532,18 +499,12 @@ export function ProfilePicker(props: {
       }))
     )
       return;
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       await setAccountPlatform(account.id, value);
       setPlatformEditor(null);
       changed();
       if (props.current === account.id) window.location.reload();
-    } catch (reason) {
-      setError((reason as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const open = async (id: string) => {
@@ -551,28 +512,15 @@ export function ProfilePicker(props: {
     remember(id);
   };
 
-  const pick = (id: string) =>
-    actions.run(async () => {
-      setBusy(true);
-      setError(null);
-      try {
-        await open(id);
-      } catch (reason) {
-        setError((reason as Error).message);
-      } finally {
-        setBusy(false);
-      }
-    });
+  const pick = (id: string) => run(() => open(id));
   const creationProxy = creationProxies?.find((node) => node.id === creationProxyId);
   const canCreate = !busy && name.trim() !== "" && !!creationProxy;
   const create = async (event: SubmitEvent) => {
     event.preventDefault();
     if (!canCreate || !creationProxy) return;
-    await actions.run(() => createAndOpen(creationProxy));
+    await run(() => createAndOpen(creationProxy));
   };
   const createAndOpen = async (creationProxy: ProxyChoice) => {
-    setError(null);
-    setBusy(true);
     setCreationProgress("正在检查出口…");
     let created = false;
     try {
@@ -589,9 +537,9 @@ export function ProfilePicker(props: {
       setName("");
       await open(made.id);
     } catch (reason) {
-      setError((created ? "配置已创建，打开失败，可从列表重试：" : "") + (reason as Error).message);
+      if (!created) throw reason;
+      throw new Error(`配置已创建，打开失败，可从列表重试：${failureMessage(reason, "")}`);
     } finally {
-      setBusy(false);
       setCreationProgress("");
     }
   };
