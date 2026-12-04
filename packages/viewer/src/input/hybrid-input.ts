@@ -1413,7 +1413,6 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (!active()) return;
       const session = watched();
       lab?.changes.push(`patched ${session?.field.text().length ?? -1}`);
-      lastPageAt = now();
       if (session !== null && session.field.kind === "editable") rememberIds(session);
       const check = releaseCheck;
       releaseCheck = false;
