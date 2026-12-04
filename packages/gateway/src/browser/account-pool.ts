@@ -57,9 +57,9 @@ export interface WorkspacePages {
 }
 
 /** Headroom for another Chrome plus its private Xvfb display before the first page. */
-export const ACCOUNT_MEMORY_BYTES = 560 * 1048576;
+const ACCOUNT_MEMORY_BYTES = 560 * 1048576;
 
-export const CHROME_ARGS = [
+const CHROME_ARGS = [
   "--disable-dev-shm-usage",
   // Nobody is at this browser to click: Claude's sound starts without a gesture here, and the
   // viewer's own browser applies its own rule.
@@ -515,7 +515,6 @@ export function leaveSignInPages(
     }
 }
 
-/** Sends a microphone state or sound to the page showing `tab`, if it still does. */
 /** Frames a CDP session reported, kept only as long as they can exist. */
 export const MAX_FRAMES_PER_SESSION = 1024;
 
@@ -562,12 +561,18 @@ export function createSessionFrames(frameOwners: Map<string, string>) {
   };
 }
 
+/** The CDP session of the page that shows `tab` now, if a page still does. */
+function sessionShowing(account: VoiceTarget, tab: string): string | undefined {
+  return [...account.sessionTargets].find(([, target]) => target === tab)?.[0];
+}
+
+/** Sends a microphone state or sound to the page showing `tab`, if it still does. */
 export function sendVoice(
   account: VoiceTarget,
   tab: string,
   value: { state: boolean } | { pcm: string },
 ): void {
-  const session = [...account.sessionTargets].find(([, target]) => target === tab)?.[0];
+  const session = sessionShowing(account, tab);
   if (session)
     void callAgentBridge(account.browser, session, "voice", [value]).catch(() => {
       // The page navigated away, which ends its use of the microphone as well.
@@ -576,7 +581,7 @@ export function sendVoice(
 
 /** Delivers a website-notification message (NotifyAgentIn) to a page's agent. */
 export function sendNotify(account: VoiceTarget, tab: string, value: object): void {
-  const session = [...account.sessionTargets].find(([, target]) => target === tab)?.[0];
+  const session = sessionShowing(account, tab);
   if (session)
     void callAgentBridge(account.browser, session, "notify", [value]).catch(() => {
       // The page navigated away; its next document says hello again.
