@@ -105,20 +105,10 @@ export function createViewerHub(deps: ViewerHubDeps) {
       hub.suspect();
     }
   };
-  /**
-   * This viewer's own catch-up of one tab, from the live tree: the subtree of `node` when it can
-   * be had (after the deltas the viewer lacks), else the tab's whole state.
-   */
+  /** This viewer's own catch-up of one tab from the live tree (editorCatchUp), else its state. */
   const treeCatchUp = (viewer: ViewerConn, hub: TabHub, node: number | undefined) => (): Down[] => {
-    if (node !== undefined) {
-      const cursor = viewer.cursorFor(hub.tabId);
-      const subtree = hub.subtreeDown(node);
-      if (subtree !== null && cursor !== undefined && hub.canResume(cursor.epoch, cursor.nextSeq)) {
-        pageSyncMetrics.subtree.served += 1;
-        return [...hub.joinPayload(cursor), subtree];
-      }
-      pageSyncMetrics.subtree.fallback += 1;
-    }
+    const own = hub.editorCatchUp(viewer.cursorFor(hub.tabId), node);
+    if (own !== null) return own;
     noteWholeCatchUp(viewer, hub);
     return hub.joinPayload();
   };
@@ -191,13 +181,16 @@ export function createViewerHub(deps: ViewerHubDeps) {
       // With the live tree, any viewer's resync is its own: answered from the gateway's state,
       // never by asking the page for a snapshot that every viewer would rebuild from.
       if (deps.liveTree && hub !== undefined && hub.treeState !== "off" && viewer !== undefined) {
-        viewer.requestCatchUp(message.tab, treeCatchUp(viewer, hub, resyncNode(message.node)));
+        // An editor's (naming its node) is built from what this viewer was sent: the tab's deltas
+        // keep going to it while the catch-up waits.
+        const node = resyncNode(message.node);
+        viewer.requestCatchUp(message.tab, treeCatchUp(viewer, hub, node), node !== undefined);
         return;
       }
       // This viewer's typing echo went its own way; the stream itself is fine, so the cached
       // state answers it without making every viewer rebuild from a new page snapshot.
       if (message.reason === LOCAL_RESYNC_REASON && hub !== undefined && viewer !== undefined) {
-        viewer.requestCatchUp(message.tab, () => hub.joinPayload());
+        viewer.requestCatchUp(message.tab, () => hub.joinPayload(), true);
         return;
       }
       hub?.requestSnapshot("resync");

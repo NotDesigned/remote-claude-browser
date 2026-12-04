@@ -67,6 +67,61 @@ describe("ViewerConn with the live tree", () => {
     viewer.dispose();
   });
 
+  it("holds back the tab's deltas the fan-out flushes as a waiting catch-up goes", () => {
+    vi.useFakeTimers();
+    const socket = new MockSocket();
+    const viewer = new ViewerConn(socket, () => [], { catchUpIntervalMs: 1_000, drainPollMs: 10 });
+    viewer.send(snapshot(1), JSON.stringify(snapshot(1)));
+    let current = 1;
+    viewer.requestCatchUp("T1", () => [snapshot(current)]);
+    viewer.requestCatchUp("T1", () => [snapshot(current)]);
+    current = 2;
+    expect(viewer.send(delta(2), JSON.stringify(delta(2)))).toBe(false);
+    // The fan-out's pending batch, flushed just before the catch-up is built, holds delta 3: sent
+    // ahead of the catch-up, it would reach the viewer after 1, past the 2 it never got.
+    viewer.setBeforeResync(() => {
+      current = 3;
+      viewer.send(delta(3), JSON.stringify(delta(3)));
+    });
+    vi.advanceTimersByTime(1_000);
+    expect(
+      socket.messages.map((message) => `${message.t}:${(message as { seq: number }).seq}`),
+    ).toEqual(["snapshot:1", "snapshot:1", "snapshot:3"]);
+    expect(viewer.send(delta(4), JSON.stringify(delta(4)))).toBe(true);
+    viewer.dispose();
+  });
+
+  it("keeps a tab's deltas flowing while an editor's catch-up waits, built from what was sent", () => {
+    vi.useFakeTimers();
+    const socket = new MockSocket();
+    const viewer = new ViewerConn(socket, () => [], { catchUpIntervalMs: 1_000, drainPollMs: 10 });
+    viewer.send(snapshot(1), JSON.stringify(snapshot(1)));
+    // The editor's catch-up: what the viewer lacks after its cursor, then the editor where the
+    // page stands.
+    let last = 1;
+    const editor = (): Down[] => {
+      const tail: Down[] = [];
+      for (let seq = viewer.cursorFor("T1")!.nextSeq; seq <= last; seq++) tail.push(delta(seq));
+      return [...tail, { t: "caught-up", tab: "T1", epoch: 1, seq: last }];
+    };
+    viewer.requestCatchUp("T1", editor, true);
+    viewer.requestCatchUp("T1", editor, true);
+    // The page in view goes on while the second waits out the interval.
+    for (const seq of [2, 3]) {
+      last = seq;
+      expect(viewer.send(delta(seq), JSON.stringify(delta(seq)))).toBe(true);
+    }
+    vi.advanceTimersByTime(1_000);
+    expect(
+      socket.messages.map((message) => `${message.t}:${(message as { seq: number }).seq}`),
+    ).toEqual(["snapshot:1", "caught-up:1", "delta:2", "delta:3", "caught-up:3"]);
+    // A catch-up that covers the deltas, asked for while the editor's waits, holds them back.
+    viewer.requestCatchUp("T1", editor, true);
+    viewer.requestCatchUp("T1", () => [snapshot(4)]);
+    expect(viewer.send(delta(4), JSON.stringify(delta(4)))).toBe(false);
+    viewer.dispose();
+  });
+
   it("drains a stall from its own cursors, so a short one costs only the tail", () => {
     vi.useFakeTimers();
     const socket = new MockSocket();
