@@ -25,7 +25,6 @@
  * or blocked) is refused in the relay's queue (refuse), so an ack never covers input still queued.
  * A viewer that does not hold the tab's acks, or input to a tab that has closed, gets its own
  * final dispatch ack listing what was refused, and no fence.
- *
  */
 import {
   MAX_ACK_FAILED,
