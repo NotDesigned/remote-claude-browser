@@ -1,0 +1,66 @@
+/**
+ * The style rules rrweb inserts into every replay document (its insertStyleRules), again after each
+ * FullSnapshot, and the cursor overlay's own enforcement. Each rule says why it is there.
+ */
+
+/**
+ * rrweb's cursor is useful replay chrome, but it must never become an input surface. The
+ * insertStyleRules copy is installed in every rebuilt replay document; the inline enforcement
+ * covers rrweb 2.1.1's cursor element, which is a sibling layered over the replay iframe.
+ */
+const REPLAY_CURSOR_OVERLAY_SELECTOR =
+  '.replayer-mouse, .replayer-mouse-tail, [class^="replayer-mouse-"], [class*=" replayer-mouse-"]';
+
+export const REPLAY_CURSOR_PASSTHROUGH_RULE = `html ${REPLAY_CURSOR_OVERLAY_SELECTOR.replaceAll(", ", ", html ")} { pointer-events: none !important; }`;
+
+export function enforceReplayCursorPassthrough(iframe: HTMLIFrameElement): void {
+  const wrapper = iframe.parentElement;
+  if (wrapper === null) return;
+  for (const overlay of wrapper.querySelectorAll<HTMLElement>(REPLAY_CURSOR_OVERLAY_SELECTOR)) {
+    overlay.style.setProperty("pointer-events", "none", "important");
+  }
+}
+
+/**
+ * The replay's copy of a text field takes focus while the person types in it, and the browser's
+ * own focus ring there is no part of the page. Forced colors keep it: there it may be the only sign
+ * of focus.
+ */
+const REPLAY_TEXT_FOCUS_RULE = `
+  @media (forced-colors: none) {
+    :is(textarea, [contenteditable]:not([contenteditable="false"]),
+        input:not([type]), input:is([type="text"], [type="search"], [type="email"],
+        [type="tel"], [type="url"], [type="password"], [type="number"])):focus {
+      outline: none !important;
+    }
+  }
+`;
+
+/**
+ * Claude paints some image thumbnails on a canvas and keeps the same image in a transparent <img>
+ * beside it. Canvas pixels are not mirrored, so the replay shows that <img> instead of a blank box.
+ * insertRule accepts @supports on any browser, so one without :has() only skips hiding the canvas.
+ */
+export const REPLAY_THUMBNAIL_RULES = [
+  "canvas[data-cds-tile-picture] ~ img { opacity: 1 !important; }",
+  "@supports selector(:has(a)) { canvas[data-cds-tile-picture]:has(~ img[src]) { visibility: hidden !important; } }",
+];
+
+/**
+ * Claude places its slash command menu with CSS anchor positioning, on a span it wraps around the
+ * typed command. That span is inside the editor, whose remote changes the replay holds back while
+ * the person types into its local copy, so the menu finds no anchor and falls to the page's left
+ * edge. The focused editor stands in, and the span takes over once it arrives: of two elements with
+ * one anchor name, the browser uses the later one.
+ */
+const REPLAY_ANCHOR_RULES = [
+  ".ProseMirror:focus, .ProseMirror-focused { anchor-name: --slash-command-menu; }",
+];
+
+/** Every rule, in the order the replay document gets them. */
+export const REPLAY_STYLE_RULES: readonly string[] = [
+  REPLAY_CURSOR_PASSTHROUGH_RULE,
+  REPLAY_TEXT_FOCUS_RULE,
+  ...REPLAY_THUMBNAIL_RULES,
+  ...REPLAY_ANCHOR_RULES,
+];

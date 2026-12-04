@@ -1,4 +1,4 @@
-import { REPLAY_THUMBNAIL_RULES } from "./replay-thumbnails";
+import { REPLAY_CURSOR_PASSTHROUGH_RULE, REPLAY_THUMBNAIL_RULES } from "./replay-styles";
 import type { eventWithTime } from "@mirror/protocol";
 import { EventType, IncrementalSource } from "@mirror/protocol";
 import { afterEach, vi, describe, expect, it } from "vitest";
@@ -169,7 +169,6 @@ import {
 } from "./mirror";
 import { EventPipeline } from "./pipeline";
 import { RebuildRestoreHooks } from "./rebuild-restore";
-import { REPLAY_CURSOR_PASSTHROUGH_RULE } from "./replay-cursor";
 
 class FakeElement {
   className = "";

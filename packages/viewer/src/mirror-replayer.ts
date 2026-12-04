@@ -15,29 +15,17 @@ import {
 import type { ServerClock } from "./clock";
 import type { EventPipeline } from "./pipeline";
 import type { RebuildRestoreHooks, RebuildRestorePoint, RestoreContext } from "./rebuild-restore";
-import { enforceReplayCursorPassthrough, REPLAY_CURSOR_PASSTHROUGH_RULE } from "./replay-cursor";
 import {
   createCanvasRtc,
   type CanvasRtc,
   type CanvasRtcMessage,
   type CanvasRtcOptions,
 } from "./media/canvas-rtc";
-import { REPLAY_ANCHOR_RULES } from "./replay-anchors";
 import { closeReplayDocument } from "./replay-document";
-import { REPLAY_THUMBNAIL_RULES } from "./replay-thumbnails";
+import { enforceReplayCursorPassthrough, REPLAY_STYLE_RULES } from "./replay-styles";
 import { createCanvasCompositor, type CanvasCompositor } from "./media/canvas";
 import { workingMarkReplay } from "./working-mark";
 import { latestRemoteFocus, remoteFocusReplay } from "./remote-focus";
-
-const REPLAY_TEXT_FOCUS_RULE = `
-  @media (forced-colors: none) {
-    :is(textarea, [contenteditable]:not([contenteditable="false"]),
-        input:not([type]), input:is([type="text"], [type="search"], [type="email"],
-        [type="tel"], [type="url"], [type="password"], [type="number"])):focus {
-      outline: none !important;
-    }
-  }
-`;
 
 type Snapshot = Extract<Down, { t: "snapshot" }>;
 
@@ -311,14 +299,9 @@ export function buildLive(options: BuildLiveOptions): BuildResult {
       // rrweb option enables WebKit input callbacks in that CSP-protected document.
       UNSAFE_replayCanvas: true,
       mouseTail: false,
-      // rrweb inserts these rules into the replay document again after every FullSnapshot.
-      // Keep replay cursor chrome visible, but permanently remove it from hit testing.
-      insertStyleRules: [
-        REPLAY_CURSOR_PASSTHROUGH_RULE,
-        REPLAY_TEXT_FOCUS_RULE,
-        ...REPLAY_THUMBNAIL_RULES,
-        ...REPLAY_ANCHOR_RULES,
-      ],
+      // rrweb inserts these rules into the replay document again after every FullSnapshot. Among
+      // them, the cursor chrome stays visible but is permanently out of hit testing.
+      insertStyleRules: [...REPLAY_STYLE_RULES],
       // Old join-buffer deltas are applied synchronously. rrweb's virtual-DOM optimization
       // otherwise waits for a replay Flush event that live addEvent() does not emit.
       useVirtualDom: false,
