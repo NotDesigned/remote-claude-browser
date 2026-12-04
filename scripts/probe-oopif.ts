@@ -20,6 +20,7 @@ import {
   type BrowserTargetInfo,
 } from "../packages/gateway/src/browser/launch";
 import type { AgentLink, TargetRef } from "../packages/gateway/src/types";
+import { waitFor as waitForValue } from "./lib/wait.mts";
 
 const START_TIMEOUT_MS = 60_000;
 const ACTION_TIMEOUT_MS = 20_000;
@@ -77,24 +78,12 @@ function freePort(): Promise<number> {
   });
 }
 
-async function waitFor<T>(
+function waitFor<T>(
   description: string,
   timeoutMs: number,
   read: () => T | undefined | Promise<T | undefined>,
 ): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  let lastError: unknown;
-  while (Date.now() < deadline) {
-    try {
-      const value = await read();
-      if (value !== undefined) return value;
-    } catch (error) {
-      lastError = error;
-    }
-    await new Promise((resolveWait) => setTimeout(resolveWait, POLL_MS));
-  }
-  const detail = lastError instanceof Error ? `: ${lastError.message}` : "";
-  throw new Error(`Timed out waiting for ${description}${detail}`);
+  return waitForValue(description, read, { timeoutMs, pollMs: POLL_MS });
 }
 
 function closeServer(server: Server): Promise<void> {

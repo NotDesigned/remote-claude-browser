@@ -13,6 +13,7 @@ import { launchBrowser } from "../packages/gateway/src/browser/launch";
 import { createTabLifecycle } from "../packages/gateway/src/session/tabs";
 import type { TargetRef } from "../packages/gateway/src/types";
 import { chromePath } from "./lib/chrome.mjs";
+import { waitFor as waitForValue } from "./lib/wait.mts";
 
 const TIMEOUT_MS = 20_000;
 
@@ -21,15 +22,8 @@ interface DocumentState {
   epoch: number;
 }
 
-async function waitFor<T>(description: string, read: () => T | undefined): Promise<T> {
-  const deadline = Date.now() + TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    const value = read();
-    if (value !== undefined) return value;
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  throw new Error(`Timed out waiting for ${description}`);
-}
+const waitFor = <T>(description: string, read: () => T | undefined): Promise<T> =>
+  waitForValue(description, read, { timeoutMs: TIMEOUT_MS, pollMs: 25 });
 
 function fixtureServer(): Server {
   return createServer((request, response) => {
