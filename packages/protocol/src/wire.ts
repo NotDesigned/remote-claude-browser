@@ -163,6 +163,13 @@ export const MAX_HELD_TABS = 8;
 /** An `input-ack` lists at most this many refused inputs. */
 export const MAX_ACK_FAILED = 32;
 
+/**
+ * WebSocket close codes after which a viewer does not reconnect: another page of the same client
+ * took the session over, or the session ended for good.
+ */
+export const VIEWER_REPLACED_CODE = 4009;
+export const SESSION_ENDED_CODE = 4010;
+
 /** Sent only to the viewer whose input it covers. */
 export interface InputAckMsg {
   t: "input-ack";

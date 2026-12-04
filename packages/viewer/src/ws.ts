@@ -11,6 +11,8 @@ import {
   decodeVidBinary,
   encodeMsg,
   resolveSheetRefs,
+  SESSION_ENDED_CODE,
+  VIEWER_REPLACED_CODE,
   type Down,
   type Up,
 } from "@mirror/protocol";
@@ -115,8 +117,6 @@ const STALL_MEMORY_MS = 120_000;
 export const RECONNECT_MAX_MS = 10_000;
 /** A connection open this long counts as a success, and the next reconnect is quick again. */
 export const STABLE_MS = 10_000;
-export const VIEWER_REPLACED_CODE = 4009;
-export const SESSION_ENDED_CODE = 4010;
 
 export function connectGateway(
   url: string,

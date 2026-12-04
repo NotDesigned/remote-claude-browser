@@ -9,6 +9,7 @@ import {
   encodeMsg,
   LOCAL_RESYNC_REASON,
   resyncNode,
+  SESSION_ENDED_CODE,
   type Down,
   type ServerStatusMsg,
   type TabId,
@@ -33,8 +34,6 @@ import type { ViewerConn } from "./viewerconn";
 /** Frames wait before encoding beyond this, since a viewer cannot skip one once it is encoded. */
 const VIDEO_BACKLOG_BYTES = 512 * 1024;
 
-/** The close code that tells a viewer its session ended for good. */
-export const SESSION_ENDED_CODE = 4010;
 /**
  * One viewer asking this many whole catch-ups of one tab and epoch within the window makes the
  * gateway check its tree against the page (storm breaker).

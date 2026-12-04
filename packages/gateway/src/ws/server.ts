@@ -14,6 +14,7 @@ import {
   encodeVidBinary,
   MAX_KNOWN_SHEETS,
   SHEET_HASH,
+  VIEWER_REPLACED_CODE,
   type Down,
   type ResumeCursor,
   type Up,
@@ -31,7 +32,6 @@ import {
 } from "./viewerconn";
 
 export const DEFAULT_BATCH_MS = 16;
-export const VIEWER_REPLACED_CODE = 4009;
 /** How often each viewer connection is pinged, which also keeps a tunnel from idling it out. */
 export const KEEPALIVE_MS = 30_000;
 const KEEPALIVE_MISSES = 2;
