@@ -72,6 +72,8 @@ export const ENGAGED_MS = 3_000;
 export const DISPATCH_WAIT_MS = 500;
 /** The page keeps the text Enter sent this long after it: it did not send it. */
 export const RELEASE_MS = 5_000;
+/** A page change of the editing host while the person is not editing it: its copy this soon after. */
+export const MUTATION_CHECK_MS = 300;
 /** Shift+Enter's line break comes this soon after its key. */
 const SHIFT_ENTER_MS = 1_000;
 
@@ -131,6 +133,8 @@ export interface HybridInputOptions {
   lastStamped(tab: TabId): number;
   outstanding(tab: TabId): number;
   getNodeId(node: Node): number;
+  /** The replay node of a recorder id. */
+  nodeFor?(id: number): Node | null;
   /** The echo filter, which holds back the page's changes to an editing host while it is typed in. */
   echo?: {
     input(focus: EditableFocus): void;
@@ -159,6 +163,12 @@ export interface HybridInput {
   localPress(target: EventTarget | null): boolean;
   /** The page's focus report. */
   remoteFocus(focus: RemoteFocus | null): void;
+  /**
+   * The page changed nodes (recorder ids): when that is the editing host being edited and the
+   * person is not editing it, its copy is asked for shortly (the change may not apply to nodes
+   * this browser made).
+   */
+  pageMutation(ids: readonly number[]): void;
   /** A text field's value in the page's stream (rrweb Input): true when hybrid input takes it. */
   pageValue(nodeId: number, text: string): boolean;
   /** An acknowledgement of the active tab settled. */
@@ -409,6 +419,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   let remoteFocusId: number | null = null;
   let mark: EnterMark | null = null;
   let releaseTimer: unknown = null;
+  let mutationTimer: unknown = null;
   /** A patch was asked for to see whether edits of the sent text that waited can go. */
   let releaseCheck = false;
   /** When the person last pressed or typed in the field being edited. */
@@ -1202,6 +1213,23 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     remoteFocus(focus) {
       remoteFocusId = focus === null || !focus.editable ? null : focus.id;
     },
+    pageMutation(ids) {
+      const session = current;
+      if (!active() || session === null || session.field.kind !== "editable") return;
+      if (options.nodeFor === undefined || mutationTimer !== null) return;
+      const host = session.field.element;
+      const touched = ids.some((id) => {
+        const node = options.nodeFor!(id);
+        return node !== null && (node === host || host.contains(node));
+      });
+      if (!touched) return;
+      mutationTimer = setTimer(() => {
+        mutationTimer = null;
+        if (current !== session || !idle()) return;
+        const asked = verify(session);
+        lab?.changes.push(`page mutation: reconcile ${asked}`);
+      }, MUTATION_CHECK_MS);
+    },
     pageValue(id, text) {
       const session = current;
       if (!active() || session === null || session.field.kind !== "value") return false;
@@ -1237,10 +1265,12 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         edit.hash !== "" &&
         idle() &&
         (editHash(session.field.text()) !== edit.hash || session.native)
-      )
+      ) {
         // The same text, edited here natively, is in nodes of this browser's making: the page's
         // own nodes are taken, so that its later changes (a clear after sending) apply here.
-        options.reconcile?.();
+        const asked = options.reconcile?.() === true;
+        lab?.changes.push(`reconcile ${asked}`);
+      }
     },
     replayApplied() {
       if (!active() || current === null || current.field.kind !== "editable") return;
@@ -1248,6 +1278,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     },
     patched() {
       if (!active()) return;
+      lab?.changes.push(`patched ${current?.field.text().length ?? -1}`);
       const session = current;
       const check = releaseCheck;
       releaseCheck = false;
@@ -1294,6 +1325,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       disposed = true;
       if (selectionTimer !== null) clearTimer(selectionTimer);
       if (syncTimer !== null) clearTimer(syncTimer);
+      if (mutationTimer !== null) clearTimer(mutationTimer);
       current = null;
     },
   };

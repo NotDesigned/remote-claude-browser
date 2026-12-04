@@ -158,6 +158,8 @@ export interface EchoFilterOptions {
    * the replay does not apply it.
    */
   ownsValue?(nodeId: number, text: string): boolean;
+  /** Every page change of the document's nodes (the ids it removes, adds under, changes), as it comes. */
+  onMutation?(ids: readonly number[]): void;
 }
 
 /** A field's text as the page's editHash sees it. */
@@ -351,6 +353,14 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
       return null;
     }
     if (data.source === IncrementalSource.Mutation) {
+      if (options.onMutation !== undefined)
+        options.onMutation([
+          ...data.removes.map((mutation) => mutation.id),
+          ...data.removes.map((mutation) => mutation.parentId),
+          ...data.adds.map((mutation) => mutation.parentId),
+          ...data.texts.map((mutation) => mutation.id),
+          ...data.attributes.map((mutation) => mutation.id),
+        ]);
       // The page removed an editing host itself (a chat composer mounted anew after sending):
       // that is not an echo of typing. Kept here, the old editor would keep focus and take keys
       // the page has nowhere to put, so its removal, and anything it adds in its place, show.

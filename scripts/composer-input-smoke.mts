@@ -1272,6 +1272,13 @@ async function afterEnter({ label, page, remote, mirrored, type }: Mirror): Prom
       view.dispatch(view.state.tr.delete(0, view.state.doc.content.size));
     });
     await page.waitForTimeout(2_500 + link.rttMs * 4);
+    if (process.env.SMOKE_DEBUG)
+      console.log(
+        "after-enter dom",
+        await mirrored.locator("#composer").evaluate((node) => node.innerHTML),
+        await remote.evaluate(() => document.querySelector("#composer")!.innerHTML),
+        await page.evaluate(() => (window as any).__mirrorInputLab.hybrid.lab.changes.slice(-6)),
+      );
   }
   if (hybridInput)
     textCheck.deepEqual(problems, [], `${label}: text typed after Enter was not kept`);
