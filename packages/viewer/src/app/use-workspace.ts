@@ -4,10 +4,12 @@
  */
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { listAccounts, type AccountList } from "../accounts";
+import { GATE_PATH } from "../api";
 import { cpaApi, isCpaBrowserAuthorization, type CpaBrowserAuthorization } from "../network-api";
 import { takeRemoteCcLink } from "../network-remote-cc-panel";
 import { readJson, removeItem, removePrefixed, sessionArea, writeJson } from "../storage";
 import { currentUser, logout, type FrontendUser } from "../users";
+import { replaceAddress } from "./address";
 import type { PanelAction } from "./panels";
 
 /** A CPA authorization waiting for the person to choose its browser. */
@@ -96,7 +98,7 @@ export function useWorkspaceUser({ fixturePath, sid, stop, onNotAdmin }: Workspa
       await logout();
       removePrefixed(sessionArea(), "mirror-cpa-");
       latest.current.stop();
-      window.location.assign("/gate");
+      window.location.assign(GATE_PATH);
     } catch (error) {
       setLogoutError(error instanceof Error ? error.message : "退出失败，请稍后重试。");
       setLogoutPending(false);
@@ -134,7 +136,7 @@ export function useEntryLinks(
     remoteCcLinkOpened.current = true;
     // Read the address again: the session may have rewritten it since the link was opened.
     const current = takeRemoteCcLink(window.location.href);
-    if (current) window.history.replaceState(window.history.state, "", current.url);
+    if (current) replaceAddress(current.url);
     if (!remoteCcLink.code) return;
     dispatchPanels({ type: "open", panel: "network", networkTab: "remote-cc" });
   }, [user, remoteCcLink]);
@@ -143,11 +145,7 @@ export function useEntryLinks(
     accountLinkedShown.current = true;
     const url = new URL(window.location.href);
     url.searchParams.delete("account");
-    window.history.replaceState(
-      window.history.state,
-      "",
-      `${url.pathname}${url.search}${url.hash}`,
-    );
+    replaceAddress(url);
     dispatchPanels({ type: "open", panel: "account" });
   }, [user, accountLinked]);
   return {

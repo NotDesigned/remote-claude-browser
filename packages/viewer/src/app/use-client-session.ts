@@ -9,12 +9,11 @@ import {
   resumesClientSession,
 } from "../client-session";
 import { myBrowserSessions } from "../users";
+import { replaceAddress } from "./address";
 import { initialSession, sessionReducer, type SessionState } from "./session-state";
 
 /** How often a session this page lost its connection to is looked for. */
 const SESSION_CHECK_INTERVAL_MS = 5_000;
-
-const replaceAddress = (url: string) => window.history.replaceState(window.history.state, "", url);
 
 export interface ClientSessionControl {
   state: SessionState;
@@ -82,7 +81,7 @@ export function useClientSession(): ClientSessionControl {
         if (!active || !mountedRef.current || controller.signal.aborted) return;
         const currentUrl = new URL(window.location.href);
         currentUrl.searchParams.set("sid", session.sid);
-        replaceAddress(`${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`);
+        replaceAddress(currentUrl);
         dispatch({ type: "started", session });
       } catch (error) {
         if (!active || !mountedRef.current || controller.signal.aborted) return;

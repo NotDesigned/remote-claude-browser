@@ -1,4 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
+import { GATE_PATH } from "./api";
 import { useAsyncAction } from "./async-action";
 import { Panel, useConfirm } from "./panel";
 import {
@@ -208,7 +209,7 @@ export function AccountPanel({
             event.preventDefault();
             void run(async () => {
               await changeMyPassword(currentPassword, password);
-              window.location.assign("/gate");
+              window.location.assign(GATE_PATH);
             });
           }}
         >
