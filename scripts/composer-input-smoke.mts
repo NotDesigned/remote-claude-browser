@@ -49,7 +49,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
-import { resolve, extname } from "node:path";
 import { createRequire } from "node:module";
 import { writeFile } from "node:fs/promises";
 import {
@@ -76,7 +75,7 @@ import { TreeBudget } from "../packages/gateway/src/hub/live-tree/budget";
 import { pageSyncMetrics } from "../packages/gateway/src/hub/live-tree/metrics";
 import { createInputRelay, type InputMsg } from "../packages/gateway/src/input/relay";
 import { CATCH_UP_INTERVAL_MS, ViewerConn } from "../packages/gateway/src/ws/viewerconn";
-import { viewerDist } from "./viewer-dist.mjs";
+import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 import { describeLink, slowLinkConfig, slowSocket, type SlowSocket } from "./lib/slow-link.mts";
 import {
@@ -375,24 +374,8 @@ const server = createServer(async (request, response) => {
       .end(JSON.stringify({ sid: "client-1", label: "Composer QA", sharedAccount: true }));
     return;
   }
-  const file = resolve(root, path === "/" ? "index.html" : "." + path);
-  if (!file.startsWith(root + "/")) {
-    response.writeHead(403).end();
-    return;
-  }
-  try {
-    const body = await readFile(file);
-    const types: Record<string, string> = {
-      ".js": "text/javascript",
-      ".css": "text/css",
-      ".html": "text/html",
-    };
-    response
-      .writeHead(200, { "content-type": types[extname(file)] ?? "application/octet-stream" })
-      .end(body);
-  } catch {
-    response.writeHead(404).end();
-  }
+  // Any failure to read a file is a 404 here.
+  await serveViewerFile(root, path, response).catch(() => response.writeHead(404).end());
 });
 await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
