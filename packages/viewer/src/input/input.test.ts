@@ -4,7 +4,12 @@ import { decodeUp, editHash, encodeMsg, type Up } from "@mirror/protocol";
 import { attachChangeCapture } from "./change";
 import { attachDefaultActionContainment, externalLink } from "./default-actions";
 import { createForwardedInputClock } from "./forwarded";
-import { attachKeyCapture, isLocalShortcut, shouldPreventEchoFieldDefault } from "./keys";
+import {
+  attachKeyCapture,
+  editingHostOf,
+  isLocalShortcut,
+  shouldPreventEchoFieldDefault,
+} from "./keys";
 import {
   attachPointerCapture,
   createTouchMouseFilter,
@@ -445,6 +450,23 @@ describe("P1 input capture", () => {
       { t: "key", kind: "down", key: "l" },
       { t: "key", kind: "down", key: "q" },
     ]);
+  });
+
+  it("finds the outermost editing host, and none for a non-element target", () => {
+    const page = new FakeElement(1);
+    const outer = new FakeElement(2);
+    outer.isContentEditable = true;
+    outer.parentElement = page;
+    const inner = new FakeElement(3);
+    inner.isContentEditable = true;
+    inner.parentElement = outer;
+    expect(editingHostOf(inner as unknown as Element)).toBe(outer);
+    expect(editingHostOf(outer as unknown as Element)).toBe(outer);
+    expect(editingHostOf(page as unknown as Element)).toBeNull();
+    expect(editingHostOf(null)).toBeNull();
+    // A text node inside an editor is not an element.
+    const text = { nodeType: 3, isContentEditable: true, parentElement: outer };
+    expect(editingHostOf(text as unknown as EventTarget)).toBeNull();
   });
 
   it("lets printable contenteditable keys edit natively while containing browser shortcuts", () => {

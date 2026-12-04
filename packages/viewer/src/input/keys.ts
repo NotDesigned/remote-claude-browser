@@ -106,6 +106,21 @@ export function isEchoField(element: Element): element is HTMLElement {
   return isValueEchoField(element) || isContenteditableEchoField(element);
 }
 
+/** The outermost editing host around `target`, or null outside one. */
+export function editingHostOf(target: EventTarget | null): HTMLElement | null {
+  if (!isElement(target) || !isContenteditableEchoField(target)) return null;
+  let host = target;
+  while (host.parentElement !== null && isContenteditableEchoField(host.parentElement))
+    host = host.parentElement;
+  return host;
+}
+
+/** An editing host's text as sent: an editor holding only blank lines holds nothing. */
+export function sendableText(host: HTMLElement): string {
+  const text = editableText(host);
+  return text.trim() ? text : "";
+}
+
 const NATIVE_EDITING_KEYS = new Set([
   "Backspace",
   "Delete",
@@ -173,14 +188,6 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
     options.flushComposing?.(target, true);
     sendKeyPress(send, options.tab, "Enter", "Enter", mods);
   };
-  const editingHost = (target: EventTarget | null): HTMLElement | null => {
-    if (!isElement(target) || !isContenteditableEchoField(target)) return null;
-    let host = target;
-    while (host.parentElement !== null && isContenteditableEchoField(host.parentElement)) {
-      host = host.parentElement;
-    }
-    return host;
-  };
   const notifyFocus = () => {
     const active = deepActiveElement(options.focusRoot ?? options.doc);
     if (!isTextEditable(active)) {
@@ -223,7 +230,7 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
       }
     }
     if (kind === "up" && composingKeyUps.delete(keyId)) return;
-    const host = editingHost(event.target);
+    const host = editingHostOf(event.target);
     // Before the IME placeholder bail-out: a Process key here means an IME is starting with no
     // field to compose in. Moving focus now lets the composition, or the letter, land in one.
     if (
@@ -305,11 +312,11 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
   const onBeforeInput = (event: InputEvent) => {
     if (owned(event)) return;
     // Shift+Enter in an editing host is a native line break (onKey left it alone).
-    if (editingHost(event.target) !== null && event.inputType === "insertLineBreak") return;
+    if (editingHostOf(event.target) !== null && event.inputType === "insertLineBreak") return;
     if (
       !event.isTrusted ||
       event.isComposing ||
-      (composition !== null && composition.target === editingHost(event.target)) ||
+      (composition !== null && composition.target === editingHostOf(event.target)) ||
       (event.inputType !== "insertLineBreak" && event.inputType !== "insertParagraph") ||
       !isElement(event.target) ||
       !isEchoField(event.target)
@@ -333,7 +340,7 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
     if (files.length > 0) {
       options.onPasteFiles?.(files);
       const text = event.clipboardData?.getData("text/plain") ?? "";
-      const host = editingHost(event.target);
+      const host = editingHostOf(event.target);
       if (text === "" || host !== null) {
         // A native paste would put the image into the local mirror only. Insert the text part as
         // plain text instead, which change capture forwards.
@@ -350,7 +357,7 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
       // Value fields and non-editable targets take only the text below.
     }
     // A native paste into an editing host reaches the page through change capture.
-    if (editingHost(event.target) !== null) return;
+    if (editingHostOf(event.target) !== null) return;
     const target = isElement(event.target) ? event.target : focused?.element;
     if (target !== undefined && isValueEchoField(target)) {
       // The native input event carries the complete post-paste value, including
@@ -371,21 +378,21 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
     if (owned(event)) return;
     if (placeholderDown !== null) placeholderDown.composed = true;
     if (!event.isTrusted) return;
-    const target = editingHost(event.target);
+    const target = editingHostOf(event.target);
     if (target === null) return;
     composition = { target, preedit: null };
     forwardedClock.forget(nearestNodeId(target, options.getNodeId));
   };
   const onCompositionUpdate = (event: CompositionEvent) => {
     if (!event.isTrusted || owned(event)) return;
-    const target = editingHost(event.target);
+    const target = editingHostOf(event.target);
     if (composition === null || composition.target !== target) return;
     composition.preedit = event.data;
   };
   const onCompositionEnd = (event: CompositionEvent) => {
     if (owned(event)) return;
     if (placeholderDown !== null) placeholderDown.composed = true;
-    const target = editingHost(event.target);
+    const target = editingHostOf(event.target);
     if (target === null) return;
     if (!event.isTrusted) {
       // Chromium can expose an untrusted compositionend after trusted native IME input. Only the
@@ -405,7 +412,7 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
   const onInput = (event: Event) => {
     const input = event as InputEvent;
     if (!input.isTrusted || owned(event)) return;
-    if (editingHost(input.target) !== null && !input.isComposing) composition = null;
+    if (editingHostOf(input.target) !== null && !input.isComposing) composition = null;
   };
 
   options.doc.addEventListener("focusin", onFocusIn, true);
@@ -465,12 +472,12 @@ export function editExpect(element: Element, getNodeId: (node: Node) => number):
   if (isValueEchoField(element)) {
     field = element;
     raw = typeof element.value === "string" ? element.value : "";
-  } else if (isContenteditableEchoField(element)) {
-    field = element;
-    while (field.parentElement !== null && isContenteditableEchoField(field.parentElement))
-      field = field.parentElement;
-    raw = editableText(field);
-  } else return null;
+  } else {
+    const host = editingHostOf(element);
+    if (host === null) return null;
+    field = host;
+    raw = editableText(host);
+  }
   const node = getNodeId(field);
   if (node < 0) return null;
   if (isPasswordField(field)) return { node, len: raw.length, hash: "", head: "" };

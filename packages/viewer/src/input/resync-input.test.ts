@@ -91,7 +91,7 @@ describe("input resync", () => {
     resync.dispose();
   });
 
-  it("reads the focused text field, with its selection, but never a password", () => {
+  it("reads the focused text field, with its selection, but never a password or a file input", () => {
     const field = {
       tagName: "INPUT",
       type: "text",
@@ -112,8 +112,12 @@ describe("input resync", () => {
       selectionStart: 1,
       selectionEnd: 2,
     });
-    field.type = "password";
-    expect(focusedValueMessage(doc, "T1", () => 3)).toBeNull();
+    // A password field is remembered as one, so each type gets a field of its own.
+    for (const type of ["file", "checkbox", "radio", "password"]) {
+      const other = { ...field, type };
+      const focused = { activeElement: other } as unknown as Document;
+      expect(focusedValueMessage(focused, "T1", () => 3)).toBeNull();
+    }
   });
 });
 

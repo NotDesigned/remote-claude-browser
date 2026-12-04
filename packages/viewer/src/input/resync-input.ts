@@ -9,8 +9,8 @@
  * With input acks (`ackMode`), the page's own answer says which `value` was refused: that one
  * failure is answered by sending the field again once, at once, and nothing is retried on a timer.
  */
-import { editableText, type TabId, type Up } from "@mirror/protocol";
-import { deepActiveElement, isContenteditableEchoField, isValueEchoField } from "./keys";
+import type { TabId, Up } from "@mirror/protocol";
+import { deepActiveElement, editingHostOf, isValueEchoField, sendableText } from "./keys";
 import { isPasswordField } from "./password";
 
 type ValueMessage = Extract<Up, { t: "value" }>;
@@ -26,18 +26,15 @@ export function focusedValueMessage(
 ): ValueMessage | null {
   const active = deepActiveElement(root);
   if (active === null) return null;
-  if (isContenteditableEchoField(active)) {
-    let host: HTMLElement = active;
-    while (host.parentElement !== null && isContenteditableEchoField(host.parentElement))
-      host = host.parentElement;
+  const host = editingHostOf(active);
+  if (host !== null) {
     const nodeId = getNodeId(host);
     if (nodeId < 0) return null;
-    const text = editableText(host);
-    return { t: "value", tab, nodeId, value: text.trim() ? text : "", commit: false };
+    return { t: "value", tab, nodeId, value: sendableText(host), commit: false };
   }
+  // A value field, which leaves out checkboxes and radios, but not a file input.
   if (!isValueEchoField(active) || isPasswordField(active)) return null;
-  const type = active.tagName.toLowerCase() === "input" ? active.type.toLowerCase() : "";
-  if (type === "checkbox" || type === "radio" || type === "file") return null;
+  if (active.tagName.toLowerCase() === "input" && active.type.toLowerCase() === "file") return null;
   const nodeId = getNodeId(active);
   if (nodeId < 0) return null;
   const message: ValueMessage = { t: "value", tab, nodeId, value: active.value, commit: false };

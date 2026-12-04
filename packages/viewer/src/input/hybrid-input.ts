@@ -44,6 +44,7 @@ import { eventMods } from "./encode";
 import {
   collectSubtreeNodeIds,
   editExpect,
+  editingHostOf,
   isContenteditableEchoField,
   isTextEditable,
   pastedFiles,
@@ -291,13 +292,9 @@ const isElement = (target: EventTarget | null): target is Element =>
 
 /** The text field hybrid input edits at `target`: a text input, a textarea or an editing host. */
 export function hybridFieldElement(target: EventTarget | null): HTMLElement | null {
+  const host = editingHostOf(target);
+  if (host !== null) return host;
   if (!isElement(target)) return null;
-  if (isContenteditableEchoField(target)) {
-    let host = target as HTMLElement;
-    while (host.parentElement !== null && isContenteditableEchoField(host.parentElement))
-      host = host.parentElement;
-    return host;
-  }
   const tag = target.tagName.toLowerCase();
   if ((tag === "input" || tag === "textarea") && isTextEditable(target))
     return target as HTMLElement;
