@@ -23,11 +23,12 @@
  * viewer whose last `view-ack` epoch != the tab's current epoch — this single rule prevents
  * every "clicked on stale layout" bug.
  *
- * ## key-event rule (D3)
- * Everything keyboard goes as raw `key` down/up pairs, translated server-side through a vendored
- * US layout table into Input.dispatchKeyEvent. `text` (-> Input.insertText) is reserved for
- * exactly two producers: IME commit and paste. Local echo is a viewer-side prediction layer, not
- * a different server path.
+ * ## key-event rule
+ * Keys go as `key` down/up pairs, translated server-side through a vendored US layout table into
+ * Input.dispatchKeyEvent; a keyDown may carry the text it typed here (`text`, which older gateways
+ * ignore). The `text` message (-> Input.insertText) carries text inserted in one piece: IME
+ * commits, pastes, a soft keyboard's words, and the inserts of single-writer and hybrid input.
+ * Local echo is a viewer-side prediction layer, not a different server path.
  *
  * ## backpressure (D4)
  * If a viewer's ws.bufferedAmount > 8MB the gateway marks it stalled: stop deltas/px; when
@@ -434,7 +435,7 @@ export type Up =
        */
       text?: string;
     }
-  /** IME commit + paste ONLY (D3/D5) -> Input.insertText. */
+  /** Text inserted in one piece (an IME commit, a paste, a keyboard's word) -> Input.insertText. */
   | { t: "text"; tab: TabId; insert: string; iseq?: number }
   /** Committed text or value-control state, including contenteditable text. */
   | {
