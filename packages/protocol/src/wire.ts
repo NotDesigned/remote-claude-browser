@@ -127,6 +127,16 @@ export function expectTail(len: number): number {
 export const CAP_INPUT_ACKS = "ack1";
 export const CAP_ACK_ECHO = "ackecho1";
 export const CAP_PROXY_INPUT = "proxyin1";
+/**
+ * `hybridin1`: hybrid input is offered (MIRROR_PROXY_INPUT=on or hybrid). The person edits the
+ * replay's own field natively, as on the legacy path, and the viewer sends each committed edit as
+ * the trusted keys and text single-writer input sends; acknowledgements decide when the page's own
+ * changes to the field show. A tab uses it with `?input=hybrid`, or by default with `hybriddef1`.
+ * Listed only with `ack1`.
+ */
+export const CAP_HYBRID_INPUT = "hybridin1";
+/** `hybriddef1`: hybrid input is the default for tabs that ask for nothing (MIRROR_PROXY_INPUT=hybrid). */
+export const CAP_HYBRID_DEFAULT = "hybriddef1";
 
 /** The most code units a `key` message's `text` may carry (one grapheme, as a key types it). */
 export const MAX_KEY_TEXT = 8;

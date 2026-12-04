@@ -691,8 +691,8 @@ describe("ack configuration", () => {
   });
 
   it("advertises single-writer input only with acks, and refuses it without them", () => {
-    expect(ackCaps("shadow", "on")).toEqual(["ack1", "proxyin1"]);
-    expect(ackCaps("on", "on")).toEqual(["ack1", "ackecho1", "proxyin1"]);
+    expect(ackCaps("shadow", "on")).toEqual(["ack1", "proxyin1", "hybridin1"]);
+    expect(ackCaps("on", "on")).toEqual(["ack1", "ackecho1", "proxyin1", "hybridin1"]);
     expect(ackCaps("off", "on")).toEqual([]);
     expect(ackCaps("on", "off")).toEqual(["ack1", "ackecho1"]);
     expect(proxyInputConfig({})).toBe("off");
@@ -703,8 +703,17 @@ describe("ack configuration", () => {
       /needs input acks/,
     );
     expect(() => proxyInputConfig({ MIRROR_PROXY_INPUT: "yes" })).toThrow(
-      /MIRROR_PROXY_INPUT must be off or on/,
+      /MIRROR_PROXY_INPUT must be off, on or hybrid/,
     );
+  });
+
+  it("offers hybrid input as the default with MIRROR_PROXY_INPUT=hybrid, only with acks", () => {
+    expect(proxyInputConfig({ MIRROR_PROXY_INPUT: "hybrid" })).toBe("hybrid");
+    expect(ackCaps("shadow", "hybrid")).toEqual(["ack1", "proxyin1", "hybridin1", "hybriddef1"]);
+    expect(ackCaps("off", "hybrid")).toEqual([]);
+    expect(() =>
+      proxyInputConfig({ MIRROR_PROXY_INPUT: "hybrid", MIRROR_INPUT_ACKS: "off" }),
+    ).toThrow(/MIRROR_PROXY_INPUT=hybrid needs input acks/);
   });
 });
 

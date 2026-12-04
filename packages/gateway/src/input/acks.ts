@@ -81,27 +81,40 @@ export function inputAckConfig(env: Record<string, string | undefined> = process
   };
 }
 
-export type ProxyInputMode = "off" | "on";
+export type ProxyInputMode = "off" | "on" | "hybrid";
 
 /**
- * MIRROR_PROXY_INPUT: single-writer input (`proxyin1`), "off" unless set. It needs input acks,
- * so "on" with MIRROR_INPUT_ACKS=off is refused at startup, as is a value it does not know.
+ * MIRROR_PROXY_INPUT: how page-mode tabs type, "off" unless set. "off" is the legacy way; "on"
+ * makes single-writer input (`proxyin1`) the default and offers hybrid input (`hybridin1`) to tabs
+ * that ask for it (`?input=hybrid`); "hybrid" makes hybrid input the default (`hybriddef1`) and
+ * still offers single-writer input to tabs that ask (`?input=proxy`). Both need input acks, so
+ * "on" or "hybrid" with MIRROR_INPUT_ACKS=off is refused at startup, as is a value it does not
+ * know.
  */
 export function proxyInputConfig(
   env: Record<string, string | undefined> = process.env,
 ): ProxyInputMode {
   const raw = env.MIRROR_PROXY_INPUT;
   const mode = raw === undefined || raw === "" ? "off" : raw;
-  if (mode !== "off" && mode !== "on") throw new Error("MIRROR_PROXY_INPUT must be off or on");
-  if (mode === "on" && inputAckConfig(env).acks === "off")
-    throw new Error("MIRROR_PROXY_INPUT=on needs input acks: MIRROR_INPUT_ACKS must not be off");
+  if (mode !== "off" && mode !== "on" && mode !== "hybrid")
+    throw new Error("MIRROR_PROXY_INPUT must be off, on or hybrid");
+  if (mode !== "off" && inputAckConfig(env).acks === "off")
+    throw new Error(
+      `MIRROR_PROXY_INPUT=${mode} needs input acks: MIRROR_INPUT_ACKS must not be off`,
+    );
   return mode;
 }
 
-/** `hello.caps` for a gateway running acks in this mode, and single-writer input when on. */
+/**
+ * `hello.caps` for a gateway running acks in this mode, and the input modes it offers: single-writer
+ * and hybrid input with "on" or "hybrid" (only with acks), hybrid as the default with "hybrid".
+ */
 export function ackCaps(mode: InputAcksMode, proxy: ProxyInputMode = "off"): string[] {
   const caps = mode === "off" ? [] : mode === "shadow" ? ["ack1"] : ["ack1", "ackecho1"];
-  return mode !== "off" && proxy === "on" ? [...caps, "proxyin1"] : caps;
+  if (mode === "off" || proxy === "off") return caps;
+  return proxy === "hybrid"
+    ? [...caps, "proxyin1", "hybridin1", "hybriddef1"]
+    : [...caps, "proxyin1", "hybridin1"];
 }
 
 export interface AckHub {

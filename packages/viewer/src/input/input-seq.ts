@@ -20,6 +20,8 @@ import {
   CAP_INPUT_ACKS,
   isAckedInput,
   CAP_PROXY_INPUT,
+  CAP_HYBRID_INPUT,
+  CAP_HYBRID_DEFAULT,
   type EditState,
   type InputAckMsg,
   type TabId,
@@ -84,6 +86,10 @@ export interface InputSequencer {
   echoEnabled(): boolean;
   /** Single-writer input is offered (`proxyin1`, only with `ack1`). */
   proxyEnabled(): boolean;
+  /** Hybrid input is offered (`hybridin1`, only with `ack1`). */
+  hybridEnabled(): boolean;
+  /** Hybrid input is the default (`hybriddef1`, with `hybridin1` and `ack1`). */
+  hybridDefault(): boolean;
   /** The message as it goes on the wire: with `iseq` for input when acks are on. */
   stamp(msg: Up): Up;
   /** The newest iseq sent for the tab on this connection, 0 before any. */
@@ -254,6 +260,11 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
     enabled: () => caps.includes(CAP_INPUT_ACKS),
     echoEnabled: () => caps.includes(CAP_INPUT_ACKS) && caps.includes(CAP_ACK_ECHO),
     proxyEnabled: () => caps.includes(CAP_INPUT_ACKS) && caps.includes(CAP_PROXY_INPUT),
+    hybridEnabled: () => caps.includes(CAP_INPUT_ACKS) && caps.includes(CAP_HYBRID_INPUT),
+    hybridDefault: () =>
+      caps.includes(CAP_INPUT_ACKS) &&
+      caps.includes(CAP_HYBRID_INPUT) &&
+      caps.includes(CAP_HYBRID_DEFAULT),
     stamp(msg) {
       if (!caps.includes(CAP_INPUT_ACKS)) {
         if (msg.t === "key" && msg.expect !== undefined) {
