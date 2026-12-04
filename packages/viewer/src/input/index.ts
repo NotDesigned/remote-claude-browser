@@ -20,6 +20,7 @@ import { attachPointerCapture, createTouchMouseFilter, type SendInput } from "./
 import { attachTouchCapture } from "./touch";
 import { attachWheelCapture } from "./wheel";
 import { attachReadOnly } from "./read-only";
+import { attachTouchSelect, createGestureClaim, type TouchSelectionUi } from "./touch-select";
 import { frameTransform } from "./caret";
 import type { ProxyInput } from "./proxy-input";
 import { attachScrollSync, type ScrollFilter } from "../pipeline/scroll";
@@ -44,7 +45,12 @@ export interface MirrorInputOptions {
    * Single-writer input (proxy-input.ts). The proxy belongs to the runtime and outlives this
    * replay; while `active()`, typing goes only to it and the replay's text fields are read-only.
    */
-  proxy?: { active(): boolean; input: ProxyInput };
+  proxy?: {
+    active(): boolean;
+    input: ProxyInput;
+    /** Selecting with a finger in a field (touch-select.ts), on a touch screen. */
+    touchSelect?: { enabled(): boolean; ui?: TouchSelectionUi; haptic?(): void };
+  };
 }
 
 /**
@@ -120,6 +126,25 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
     documents.set(doc, () => {
       for (const cleanup of cleanups) cleanup();
     });
+    // A gesture touch selection takes is not also a tap, drag or scroll: its listeners go first.
+    const claim = createGestureClaim();
+    const touchSelect = options.proxy?.touchSelect;
+    if (options.proxy !== undefined && touchSelect !== undefined)
+      cleanups.push(
+        attachTouchSelect({
+          doc,
+          rootDoc,
+          tab: options.tab,
+          getNodeId,
+          send: options.send,
+          active: options.proxy.active,
+          enabled: touchSelect.enabled,
+          proxy: options.proxy.input,
+          claim,
+          ...(touchSelect.ui === undefined ? {} : { ui: touchSelect.ui }),
+          ...(touchSelect.haptic === undefined ? {} : { haptic: touchSelect.haptic }),
+        }),
+      );
     cleanups.push(
       attachDefaultActionContainment({
         doc,
@@ -153,6 +178,7 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
               pressed: options.proxy.input.pressed,
               clickedElsewhere: options.proxy.input.release,
               pointer: options.proxy.input.pointer,
+              claimed: claim.taken,
               toViewer: (point) => {
                 const map = frameTransform(doc, viewerDoc);
                 return map === null
@@ -211,6 +237,7 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
         ...(options.linkToOpen === undefined ? {} : { linkToOpen: options.linkToOpen }),
         ...(options.openLink === undefined ? {} : { openLink: options.openLink }),
         beforePointerDown,
+        claimed: claim.taken,
       }),
       change.dispose,
       keepCaretThroughMultilineInserts(doc),

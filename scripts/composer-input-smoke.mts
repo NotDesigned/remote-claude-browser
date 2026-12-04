@@ -2455,11 +2455,516 @@ async function voice(mirror: Mirror): Promise<void> {
   console.log(`${label}: dictation runs to its end, the page's input left alone.`);
 }
 
+/**
+ * Where offset `offset` of a replay field's text is, in viewer coordinates (the middle of its
+ * line): an editing host's by a Range, a text input's or textarea's by a copy of the field laid
+ * out the same. A string, so that the bundler's helpers stay out of it.
+ */
+const FIELD_POINT = String.raw`({ selector, offset }) => {
+  const frame = document.querySelector("#mirror-host iframe");
+  const doc = frame.contentDocument;
+  const field = doc.querySelector(selector);
+  const frameRect = frame.getBoundingClientRect();
+  const scale = frame.offsetWidth > 0 ? frameRect.width / frame.offsetWidth : 1;
+  const map = (x, y) => ({
+    x: frameRect.left + (frame.clientLeft + x) * scale,
+    y: frameRect.top + (frame.clientTop + y) * scale,
+  });
+  if (field.isContentEditable) {
+    const walker = doc.createTreeWalker(field, NodeFilter.SHOW_TEXT);
+    let left = offset;
+    let last = null;
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      last = node;
+      if (left <= node.data.length) {
+        const range = doc.createRange();
+        range.setStart(node, left);
+        range.collapse(true);
+        let rect = range.getClientRects()[0];
+        if (!rect || rect.height === 0) {
+          range.setStart(node, Math.max(0, left - 1));
+          range.setEnd(node, left);
+          const before = range.getClientRects()[0];
+          rect = new DOMRect(before.right, before.top, 0, before.height);
+        }
+        return { ...map(rect.left, rect.top + rect.height / 2), height: rect.height * scale };
+      }
+      left -= node.data.length;
+    }
+    throw new Error("offset past the text of " + selector);
+  }
+  const style = getComputedStyle(field);
+  const copy = doc.createElement("div");
+  for (const name of style) copy.style.setProperty(name, style.getPropertyValue(name));
+  const rect = field.getBoundingClientRect();
+  Object.assign(copy.style, {
+    position: "fixed",
+    left: rect.left + "px",
+    top: rect.top + "px",
+    margin: "0",
+    overflow: "hidden",
+    visibility: "hidden",
+    whiteSpace: field.tagName === "TEXTAREA" ? "pre-wrap" : "pre",
+    overflowWrap: field.tagName === "TEXTAREA" ? "break-word" : "normal",
+  });
+  const mark = doc.createElement("span");
+  mark.textContent = "​";
+  copy.append(field.value.slice(0, offset), mark, field.value.slice(offset));
+  doc.body.append(copy);
+  const at = mark.getBoundingClientRect();
+  copy.remove();
+  const x = at.left - field.scrollLeft;
+  const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
+  // A single line input centres its line: its middle is the field's.
+  const y =
+    field.tagName === "TEXTAREA"
+      ? at.top - field.scrollTop + at.height / 2
+      : rect.top + rect.height / 2;
+  return { ...map(x, y), height: lineHeight * scale };
+}`;
+
+/** The touch selection's handles and bar as shown in the viewer (phone-select). */
+const SELECT_UI = String.raw`() => {
+  const shown = (element) => element !== null && getComputedStyle(element).display !== "none";
+  const box = (element) => {
+    const rect = element.getBoundingClientRect();
+    return { x: rect.x, y: rect.y, w: rect.width, h: rect.height };
+  };
+  const start = document.querySelector('[data-select-handle="start"]');
+  const end = document.querySelector('[data-select-handle="end"]');
+  const bar = document.querySelector("[data-select-bar]");
+  const buttons = bar === null ? [] : [...bar.querySelectorAll("[data-select-action]")]
+    .filter((button) => shown(button))
+    .map((button) => ({
+      action: button.getAttribute("data-select-action"),
+      label: button.textContent,
+      box: box(button),
+    }));
+  const visual = window.visualViewport;
+  const top = visual ? visual.offsetTop : 0;
+  return {
+    start: shown(start) ? box(start) : null,
+    end: shown(end) ? box(end) : null,
+    stem: shown(start) ? start.firstElementChild.offsetHeight : shown(end) ? end.firstElementChild.offsetHeight : 0,
+    bar: shown(bar) ? box(bar) : null,
+    buttons,
+    visible: { top, bottom: top + (visual ? visual.height : innerHeight), width: innerWidth },
+  };
+}`;
+
+/**
+ * Selecting text with a finger on a phone, under single-writer input: a long press selects the
+ * word under it on the page, the handles drawn at its ends move either end, and the bar's 复制,
+ * 剪切, 粘贴 and 全选 copy, delete, type over and select all of the page's field, in the composer,
+ * a textarea and an input. A double tap selects a word too, and a tap collapses the selection.
+ * Each step must reach the page as exactly the trusted input it needs (a mouse double click, arrow
+ * presses, a Backspace, text) and nothing else; the clipboard must hold the page's text, all of it
+ * even past the proxy's window.
+ */
+async function phoneSelect(mirror: Mirror): Promise<void> {
+  const { label, page, remote, mirrored, cdp, sentInput } = mirror;
+  if (!proxyInput) {
+    console.log(`${label}: the phone-select scenario is single-writer input's.`);
+    return;
+  }
+  // Text selected in the page outside a field (a reply), by long press, before the fields go.
+  const earlier = await mirrored.locator(".earlier").first().boundingBox();
+  const touch = (type: "touchStart" | "touchMove" | "touchEnd", x = 0, y = 0) =>
+    cdp.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: type === "touchEnd" ? [] : [{ x, y }],
+    });
+  const longPress = async (point: Point) => {
+    await touch("touchStart", point.x, point.y);
+    await page.waitForTimeout(750);
+    await touch("touchEnd");
+  };
+  const tap = async (point: Point) => {
+    await touch("touchStart", point.x, point.y);
+    await page.waitForTimeout(40);
+    await touch("touchEnd");
+  };
+  if (earlier !== null) {
+    const before = sentInput.length;
+    await longPress({ x: earlier.x + 40, y: earlier.y + earlier.height / 2 });
+    await page.waitForTimeout(500);
+    const replaySelected = await page.evaluate(
+      () =>
+        (document.querySelector("#mirror-host iframe") as HTMLIFrameElement).contentDocument
+          ?.getSelection()
+          ?.toString() ?? "",
+    );
+    console.log(
+      `${label} phone-select: a long press on a reply selects ${JSON.stringify(replaySelected)} in the replay; sent ${JSON.stringify(sentInput.slice(before).map((m) => m.t + ":" + ("kind" in m ? m.kind : "")))}`,
+    );
+    const shown = (await page.evaluate(`(${SELECT_UI})()`)) as { start: unknown; bar: unknown };
+    assert.ok(
+      shown.start === null && shown.bar === null,
+      `${label} phone-select: field selection UI shown for a reply`,
+    );
+  }
+  await remote.evaluate(`(${STYLED_FIELDS})()`);
+  await mirrored.locator("#f-search").waitFor();
+  await page.waitForTimeout(400);
+
+  let unsettled = 0;
+  const settle = async () => {
+    await page.waitForTimeout(300);
+    await page
+      .waitForFunction(
+        () => {
+          const lab = (window as any).__mirrorInputLab;
+          return lab.outstanding("composer") === 0 && lab.proxy.state().pending === 0;
+        },
+        undefined,
+        { timeout: 5_000 },
+      )
+      .catch(() => {
+        unsettled += 1;
+      });
+    await page.waitForTimeout(300);
+  };
+  const pointOf = (selector: string, offset: number): Promise<Point & { height: number }> =>
+    page.evaluate(`(${FIELD_POINT})(${JSON.stringify({ selector, offset })})`);
+  /** The page's text and selection in a field, and whether it has focus. */
+  const pageSelection = (selector: string) =>
+    remote.evaluate((selector) => {
+      if (selector === "#composer") {
+        const view = (window as any).composerView;
+        const { from, to } = view.state.selection;
+        const doc = view.state.doc;
+        return {
+          text: doc.textBetween(0, doc.content.size, "\n") as string,
+          sel: [doc.textBetween(0, from, "\n").length, doc.textBetween(0, to, "\n").length],
+          focused: view.hasFocus() as boolean,
+        };
+      }
+      const field = document.querySelector(selector) as HTMLInputElement;
+      return {
+        text: field.value,
+        sel: [field.selectionStart ?? -1, field.selectionEnd ?? -1],
+        focused: document.activeElement === field,
+      };
+    }, selector);
+  const setText = (selector: string, text: string) =>
+    remote.evaluate(
+      ({ selector, text }) => {
+        if (selector === "#composer") {
+          const view = (window as any).composerView;
+          view.dispatch(view.state.tr.insertText(text, 0, view.state.doc.content.size));
+        } else (document.querySelector(selector) as HTMLInputElement).value = text;
+      },
+      { selector, text },
+    );
+  type Box = { x: number; y: number; w: number; h: number };
+  type Ui = {
+    start: Box | null;
+    end: Box | null;
+    stem: number;
+    bar: Box | null;
+    buttons: Array<{ action: string; label: string; box: Box }>;
+    visible: { top: number; bottom: number; width: number };
+  };
+  const ui = (): Promise<Ui> => page.evaluate(`(${SELECT_UI})()`);
+  const sentSince = (from: number) =>
+    sentInput
+      .slice(from)
+      .map((message) =>
+        message.t === "ptr"
+          ? `ptr:${message.pointerType ?? "mouse"}:${message.kind}${message.clicks ? `:${message.clicks}` : ""}${message.mods ? `:m${message.mods}` : ""}`
+          : message.t === "key"
+            ? `key:${message.kind}:${message.key}${message.mods ? `:m${message.mods}` : ""}`
+            : message.t === "text"
+              ? `text:${message.insert}`
+              : message.t,
+      );
+  const misses: string[] = [];
+  const expect = (ok: boolean, what: string) => {
+    if (!ok) misses.push(what);
+  };
+  const tapAction = async (step: string, action: string): Promise<boolean> => {
+    const shown = await ui();
+    const button = shown.buttons.find((entry) => entry.action === action);
+    if (button === undefined) {
+      misses.push(`${step}: no ${action} on the bar (${JSON.stringify(shown)})`);
+      return false;
+    }
+    await page.touchscreen.tap(button.box.x + button.box.w / 2, button.box.y + button.box.h / 2);
+    return true;
+  };
+  /** Drags a handle so that its end lands at offset `to`. */
+  const dragHandle = async (selector: string, which: "start" | "end", to: number) => {
+    const shown = await ui();
+    const handle = which === "start" ? shown.start : shown.end;
+    if (handle === null) return false;
+    // The knob, below the line; the line's middle is where the handle's end is.
+    const grip = { x: handle.x + handle.w / 2, y: handle.y + shown.stem + 6 };
+    const line = { x: handle.x + handle.w / 2, y: handle.y + shown.stem / 2 };
+    const target = await pointOf(selector, to);
+    const finger = { x: target.x + grip.x - line.x, y: target.y + grip.y - line.y };
+    await touch("touchStart", grip.x, grip.y);
+    for (let step = 1; step <= 6; step++)
+      await touch(
+        "touchMove",
+        grip.x + ((finger.x - grip.x) * step) / 6,
+        grip.y + ((finger.y - grip.y) * step) / 6,
+      );
+    await page.waitForTimeout(100);
+    await touch("touchEnd");
+    return true;
+  };
+  const wordAt = (text: string, word: string) => {
+    const start = text.indexOf(word);
+    if (start < 0) throw new Error(`${word} is not in ${text}`);
+    return { start, end: start + word.length, middle: start + Math.floor(word.length / 2) };
+  };
+  const barCheck = (step: string, shown: Ui, labels: string[]) => {
+    expect(
+      JSON.stringify(shown.buttons.map((button) => button.label)) === JSON.stringify(labels),
+      `${step}: the bar shows ${JSON.stringify(shown.buttons.map((b) => b.label))}`,
+    );
+    if (shown.bar !== null)
+      expect(
+        shown.bar.y >= shown.visible.top &&
+          shown.bar.y + shown.bar.h <= shown.visible.bottom &&
+          shown.bar.x >= 0 &&
+          shown.bar.x + shown.bar.w <= shown.visible.width,
+        `${step}: the bar is off screen (${JSON.stringify(shown)})`,
+      );
+  };
+  const long =
+    "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango";
+  const cases: Array<{ selector: string; text: string; words: string[] }> = [
+    {
+      selector: "#composer",
+      text: long,
+      words: ["bravo", "charlie", "echo", "golf", "delta", "hotel", "india", "kilo"],
+    },
+    {
+      selector: "#plain",
+      text: long,
+      words: ["bravo", "charlie", "echo", "golf", "delta", "hotel", "india", "kilo"],
+    },
+    {
+      selector: "#f-search",
+      text: "alpha bravo charlie delta echo golf",
+      words: ["bravo", "charlie", "echo", "golf", "delta", "alpha", "echo", "bravo"],
+    },
+  ];
+  for (const { selector, text, words } of cases) {
+    const [first, word, last, other, cutWord, pasteWord, doubleWord, tapWord] = words as [
+      string,
+      string,
+      string,
+      string,
+      string,
+      string,
+      string,
+      string,
+    ];
+    const step = (name: string) => `${selector} ${name}`;
+    /** What each step found on the page and the clipboard, for the log. */
+    const seen: Record<string, unknown> = {};
+    await setText(selector, text);
+    await settle();
+
+    // A long press selects the word under the finger, on the page.
+    let from = sentInput.length;
+    const target = wordAt(text, word);
+    await longPress(await pointOf(selector, target.middle));
+    await settle();
+    let state = await pageSelection(selector);
+    seen.longPress = { sel: state.sel, sent: sentSince(from) };
+    expect(state.focused, `${step("long press")}: the page's field is not focused`);
+    expect(
+      JSON.stringify(state.sel) === JSON.stringify([target.start, target.end]),
+      `${step("long press")}: the page selected ${JSON.stringify(state.sel)} (${JSON.stringify(state.text.slice(state.sel[0], state.sel[1]))}), not ${word}`,
+    );
+    let sent = sentSince(from);
+    expect(
+      sent.length > 0 && sent.every((entry) => entry.startsWith("ptr:mouse:")),
+      `${step("long press")}: sent ${JSON.stringify(sent)}`,
+    );
+    let shown = await ui();
+    expect(
+      shown.start !== null && shown.end !== null,
+      `${step("long press")}: no handles (${JSON.stringify(shown)})`,
+    );
+    barCheck(step("long press"), shown, ["剪切", "复制", "粘贴", "全选"]);
+
+    // The end handle to the end of a later word, then the start handle to an earlier one.
+    const end = wordAt(text, last).end;
+    from = sentInput.length;
+    expect(await dragHandle(selector, "end", end), `${step("end handle")}: no end handle`);
+    await settle();
+    state = await pageSelection(selector);
+    seen.endHandle = { sel: state.sel, presses: sentSince(from).length / 2 };
+    expect(
+      JSON.stringify(state.sel) === JSON.stringify([target.start, end]),
+      `${step("end handle")}: the page selected ${JSON.stringify(state.sel)}, not ${JSON.stringify([target.start, end])}`,
+    );
+    sent = sentSince(from);
+    expect(
+      sent.length > 0 && sent.every((entry) => /^key:(down|up):Arrow(Left|Right)/.test(entry)),
+      `${step("end handle")}: sent ${JSON.stringify(sent)}`,
+    );
+    const start = wordAt(text, first).start;
+    from = sentInput.length;
+    expect(await dragHandle(selector, "start", start), `${step("start handle")}: no start handle`);
+    await settle();
+    state = await pageSelection(selector);
+    seen.startHandle = { sel: state.sel, presses: sentSince(from).length / 2 };
+    expect(
+      JSON.stringify(state.sel) === JSON.stringify([start, end]),
+      `${step("start handle")}: the page selected ${JSON.stringify(state.sel)}, not ${JSON.stringify([start, end])}`,
+    );
+    sent = sentSince(from);
+    expect(
+      sent.every((entry) => /^key:(down|up):Arrow(Left|Right)/.test(entry)),
+      `${step("start handle")}: sent ${JSON.stringify(sent)}`,
+    );
+
+    // 复制: the clipboard holds the page's text; nothing reaches the page.
+    await page.evaluate(() => navigator.clipboard.writeText("before"));
+    from = sentInput.length;
+    if (await tapAction(step("copy"), "copy")) {
+      await settle();
+      const copied = await page.evaluate(() => navigator.clipboard.readText());
+      seen.copy = copied;
+      expect(
+        copied === text.slice(start, end),
+        `${step("copy")}: copied ${JSON.stringify(copied)}`,
+      );
+      expect(
+        sentSince(from).length === 0,
+        `${step("copy")}: sent ${JSON.stringify(sentSince(from))}`,
+      );
+      expect(
+        (await pageSelection(selector)).text === text,
+        `${step("copy")}: the page's text changed`,
+      );
+    }
+
+    // 全选, then 复制: all of the field, past the proxy's window.
+    await longPress(await pointOf(selector, wordAt(text, other).middle));
+    await settle();
+    from = sentInput.length;
+    if (await tapAction(step("select all"), "selectAll")) {
+      await settle();
+      state = await pageSelection(selector);
+      expect(
+        JSON.stringify(state.sel) === JSON.stringify([0, text.length]),
+        `${step("select all")}: the page selected ${JSON.stringify(state.sel)}`,
+      );
+      sent = sentSince(from);
+      expect(
+        JSON.stringify(sent) === JSON.stringify(["key:down:a:m2", "key:up:a:m2"]),
+        `${step("select all")}: sent ${JSON.stringify(sent)}`,
+      );
+      shown = await ui();
+      barCheck(step("select all"), shown, ["剪切", "复制", "粘贴"]);
+      if (await tapAction(step("copy all"), "copy")) {
+        await settle();
+        const copied = await page.evaluate(() => navigator.clipboard.readText());
+        seen.copyAll = copied.length;
+        expect(copied === text, `${step("copy all")}: copied ${JSON.stringify(copied)}`);
+      }
+    }
+
+    // 剪切: copied, then deleted on the page as a Backspace over it.
+    const cut = wordAt(text, cutWord);
+    await longPress(await pointOf(selector, cut.middle));
+    await settle();
+    from = sentInput.length;
+    if (await tapAction(step("cut"), "cut")) {
+      await settle();
+      const copied = await page.evaluate(() => navigator.clipboard.readText());
+      expect(copied === cutWord, `${step("cut")}: copied ${JSON.stringify(copied)}`);
+      state = await pageSelection(selector);
+      seen.cut = { copied, text: state.text };
+      const expected = text.slice(0, cut.start) + text.slice(cut.end);
+      expect(
+        state.text === expected,
+        `${step("cut")}: the page holds ${JSON.stringify(state.text)}`,
+      );
+      sent = sentSince(from);
+      expect(
+        JSON.stringify(sent) === JSON.stringify(["key:down:Backspace", "key:up:Backspace"]),
+        `${step("cut")}: sent ${JSON.stringify(sent)}`,
+      );
+    }
+
+    // 粘贴: the clipboard typed over the selection.
+    let current = (await pageSelection(selector)).text;
+    await page.evaluate(() => navigator.clipboard.writeText("PASTED"));
+    const paste = wordAt(current, pasteWord);
+    await longPress(await pointOf(selector, paste.middle));
+    await settle();
+    from = sentInput.length;
+    if (await tapAction(step("paste"), "paste")) {
+      await settle();
+      state = await pageSelection(selector);
+      seen.paste = state.text;
+      const expected = current.slice(0, paste.start) + "PASTED" + current.slice(paste.end);
+      expect(
+        state.text === expected,
+        `${step("paste")}: the page holds ${JSON.stringify(state.text)}`,
+      );
+      sent = sentSince(from);
+      expect(
+        JSON.stringify(sent) === JSON.stringify(["text:PASTED"]),
+        `${step("paste")}: sent ${JSON.stringify(sent)}`,
+      );
+    }
+
+    // A double tap selects a word; a tap elsewhere collapses it.
+    current = (await pageSelection(selector)).text;
+    const double = wordAt(current, doubleWord);
+    const doublePoint = await pointOf(selector, double.middle);
+    await tap(doublePoint);
+    await page.waitForTimeout(80);
+    await tap(doublePoint);
+    await settle();
+    state = await pageSelection(selector);
+    seen.doubleTap = state.sel;
+    expect(
+      JSON.stringify(state.sel) === JSON.stringify([double.start, double.end]),
+      `${step("double tap")}: the page selected ${JSON.stringify(state.sel)}`,
+    );
+    const tapAt = wordAt(current, tapWord).start;
+    from = sentInput.length;
+    await tap(await pointOf(selector, tapAt));
+    await settle();
+    state = await pageSelection(selector);
+    expect(
+      state.sel[0] === state.sel[1] && Math.abs(state.sel[0]! - tapAt) <= 1,
+      `${step("tap")}: the page's selection is ${JSON.stringify(state.sel)}`,
+    );
+    sent = sentSince(from);
+    expect(
+      sent.every((entry) => entry.startsWith("ptr:touch:")),
+      `${step("tap")}: sent ${JSON.stringify(sent)}`,
+    );
+    shown = await ui();
+    expect(
+      shown.start === null && shown.end === null && shown.bar === null,
+      `${step("tap")}: the selection UI is still shown (${JSON.stringify(shown)})`,
+    );
+    console.log(`${label} phone-select ${selector}: ${JSON.stringify(seen)}`);
+    await setText(selector, "");
+    await settle();
+  }
+  assert.deepEqual(misses, [], `${label} phone-select`);
+  console.log(
+    `${label}: long press, handles, double tap and 剪切/复制/粘贴/全选 select and edit the page's fields (${unsettled} waits for an ack ran out).`,
+  );
+}
+
 // COMPOSER_SMOKE_ONLY=Desktop,rounds (any of Desktop, Phone, rounds, sends, slow-page, textarea,
-// paste, keyboard, voice, caret, fields, select-all, select-all-mac, midedit) runs part of it;
-// COMPOSER_SMOKE_ONLY=gate runs only the gate. fields, the select-all runs and midedit are long:
-// they run only when named.
-const NAMED_ONLY = new Set(["fields", "select-all", "select-all-mac", "midedit"]);
+// paste, keyboard, voice, caret, fields, select-all, select-all-mac, midedit, phone-select) runs
+// part of it; COMPOSER_SMOKE_ONLY=gate runs only the gate. fields, the select-all runs, midedit
+// and phone-select are long: they run only when named.
+const NAMED_ONLY = new Set(["fields", "select-all", "select-all-mac", "midedit", "phone-select"]);
 
 const only = (process.env.COMPOSER_SMOKE_ONLY ?? "").split(",").filter(Boolean);
 const phone = device === "iphone" || device === "pixel";
@@ -2498,6 +3003,7 @@ const runs: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> 
   ["Phone", true, selectAllMac, "select-all-mac"],
   ["Desktop", false, midEdit, "midedit"],
   ["Phone", true, midEdit, "midedit"],
+  ["Phone", true, phoneSelect, "phone-select"],
 ];
 try {
   if (only.includes("gate")) await run(phone ? "Phone" : "Desktop", phone, gate);

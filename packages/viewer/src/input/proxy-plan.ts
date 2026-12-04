@@ -260,3 +260,49 @@ function firstSegment(text: string): number {
   const parts = segments(text);
   return parts.length === 0 ? 0 : parts[0]!.length;
 }
+
+/** One arrow press of a selection walk: Shift held extends the selection. */
+export interface SelectPress {
+  key: "ArrowLeft" | "ArrowRight";
+  shift: boolean;
+}
+
+/** More presses than this and a selection is not walked with arrows (the caller falls back). */
+export const MAX_SELECT_PRESSES = 240;
+
+/**
+ * The arrow presses that take the page's selection from `from` to `to` (anchor and head, offsets
+ * into `text`): a selection first collapses to the end nearer the new anchor (a plain arrow,
+ * which every platform takes to that end), the caret walks to the anchor, and Shift+arrows walk
+ * on to the head. Whatever direction the page gave its old selection, the new one's anchor is
+ * known. Null when that takes more than `max` presses.
+ */
+export function selectionPresses(
+  text: string,
+  from: { anchor: number; head: number },
+  to: { anchor: number; head: number },
+  max = MAX_SELECT_PRESSES,
+): SelectPress[] | null {
+  const clamp = (at: number) => Math.max(0, Math.min(at, text.length));
+  const anchor = clamp(to.anchor);
+  const head = clamp(to.head);
+  const presses: SelectPress[] = [];
+  const lo = clamp(Math.min(from.anchor, from.head));
+  const hi = clamp(Math.max(from.anchor, from.head));
+  let at = clamp(from.head);
+  if (lo !== hi) {
+    // To the end nearer the new anchor.
+    const left = Math.abs(lo - anchor) <= Math.abs(hi - anchor);
+    presses.push({ key: left ? "ArrowLeft" : "ArrowRight", shift: false });
+    at = left ? lo : hi;
+  }
+  const walk = (start: number, end: number, shift: boolean) => {
+    const key = end < start ? "ArrowLeft" : "ArrowRight";
+    const count = graphemeCount(text.slice(Math.min(start, end), Math.max(start, end)));
+    for (let index = 0; index < count && presses.length <= max; index++)
+      presses.push({ key, shift });
+  };
+  walk(at, anchor, false);
+  walk(anchor, head, true);
+  return presses.length > max ? null : presses;
+}

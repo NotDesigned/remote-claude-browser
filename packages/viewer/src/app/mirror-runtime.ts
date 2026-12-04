@@ -18,6 +18,7 @@ import {
   IncrementalSource,
   LOCAL_RESYNC_REASON,
   MAX_HELD_TABS,
+  Mod,
   editHash,
 } from "@mirror/protocol";
 import { apiRequest } from "../api";
@@ -47,6 +48,8 @@ import {
 import { createProxyInput, type ProxyInput } from "../input/proxy-input";
 import { createKeyboardReveal } from "../input/keyboard-reveal";
 import { frameTransform } from "../input/caret";
+import { createSelectionUi } from "../input/selection-ui";
+import { pointerPosition } from "../input/pointer";
 import { inputModeOverride } from "./input-mode";
 import type { VoiceLink } from "../media/voice";
 import { createMirror, type Mirror } from "../mirror";
@@ -294,6 +297,35 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     },
     ...(inputLabOn ? { lab: proxyLab } : {}),
   });
+  // Selecting with a finger in a replay field: handles and the 剪切 / 复制 / 粘贴 / 全选 bar.
+  const selectionUi = createSelectionUi({
+    doc: document,
+    proxy: proxyInput,
+    field: () => {
+      const target = predictOverlay.target();
+      const node = target === null ? null : replayNode(target.nodeId);
+      return node !== null && node.nodeType === 1 ? (node as HTMLElement) : null;
+    },
+    shiftPressAt: (field, point) => {
+      const tab = activeTab();
+      const replayer = mirror.getReplayer();
+      const nodeId = replayer?.getMirror().getId(field) ?? -1;
+      if (tab === null || replayer === null || replayer === undefined || nodeId < 0) return false;
+      if (!presentation.canInput(tab, "dom") || socket === null) return false;
+      const root = replayer.iframe.contentDocument ?? undefined;
+      const position = pointerPosition(
+        point,
+        { nodeId, element: field, rect: field.getBoundingClientRect() },
+        field.ownerDocument,
+        root,
+      );
+      const press = { t: "ptr", tab, ...position, button: 0, mods: Mod.Shift, clicks: 1 } as const;
+      socket.send({ ...press, kind: "down", buttons: 1 });
+      socket.send({ ...press, kind: "up", buttons: 0 });
+      return true;
+    },
+  });
+  const touchScreen = () => (navigator.maxTouchPoints ?? 0) > 0 || "ontouchstart" in window;
   // A phone's soft keyboard over the field being typed in: move the replay up above it.
   const keyboardReveal = createKeyboardReveal({
     view: window,
@@ -578,7 +610,21 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       const detachInput = attachMirrorInput({
         replayer,
         tab,
-        proxy: { active: proxyActive, input: proxyInput },
+        proxy: {
+          active: proxyActive,
+          input: proxyInput,
+          touchSelect: {
+            enabled: touchScreen,
+            ui: selectionUi,
+            haptic: () => {
+              try {
+                navigator.vibrate?.(8);
+              } catch {
+                // No haptics here.
+              }
+            },
+          },
+        },
         send: (message) => {
           if (!presentation.canInput(tab, "dom")) return;
           if (message.t === "value") lastValues.set(message.tab, message);
@@ -734,6 +780,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       runtime.socket = null;
       options.voice()?.setSender(null);
       presentation.dispose();
+      selectionUi.dispose();
       proxyInput.dispose();
       predictOverlay.dispose();
       if (replayAppliedFrame !== null) cancelAnimationFrame(replayAppliedFrame);

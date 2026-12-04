@@ -29,6 +29,7 @@ import {
   opText,
   planEdit,
   planReplaceAll,
+  selectionPresses,
   type PlanOp,
   type ProxyState,
 } from "./proxy-plan";
@@ -104,6 +105,32 @@ export interface ProxyInput extends HiddenKeyboard {
   reposition(): void;
   composing(): boolean;
   model(): ProxyState & { start: number };
+  /**
+   * Touch selection (selection-ui.ts). The field's whole text with the selection as predicted
+   * (null without a field, or for a password, whose text the viewer never has).
+   */
+  selection(): { text: string; anchor: number; head: number } | null;
+  /** The selected text, from the field's whole text as predicted (not just the proxy's window). */
+  selectedText(): string;
+  /** Draws anchor..head as the selection while a handle is dragged; nothing is sent. */
+  previewSelection(anchor: number, head: number): void;
+  /**
+   * Makes anchor..head the page's selection with trusted arrow presses (Shift for the selected
+   * part), shown at once; false when that would take too many presses (nothing is sent then).
+   * `from` is the page's selection, when what is drawn (a handle's preview) is not.
+   */
+  selectRange(anchor: number, head: number, from?: { anchor: number; head: number }): boolean;
+  /**
+   * The page's selection was set some other way (a Shift+press sent by the caller): anchor..head
+   * is shown until the page's answer to the input just sent.
+   */
+  selectedByPointer(anchor: number, head: number): void;
+  /** Selects all of the page's field (the gateway's select-all mapping), shown at once. */
+  selectAll(): void;
+  /** Deletes the selection as a Backspace over it would (a planned edit); false: none. */
+  deleteSelection(): boolean;
+  /** Types `text` over the selection or at the caret (a planned edit, as the keyboard's paste). */
+  insertText(text: string): void;
   dispose(): void;
 }
 
@@ -997,6 +1024,99 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
     },
     composing: () => guard.composing,
     model: () => model,
+    selection() {
+      if (disposed || password) return null;
+      const state = overlay.predicted();
+      return state === null ? null : { text: state.text, anchor: state.anchor, head: state.caret };
+    },
+    selectedText,
+    previewSelection(anchor, head) {
+      const id = tab();
+      if (disposed || password || id === null) return;
+      // Until the page answers the input that applies it (selectRange, sent next).
+      overlay.select(anchor, head, options.lastStamped(id) + 1);
+    },
+    selectRange(anchor, head, from) {
+      const id = tab();
+      if (disposed || password || id === null || guard.composing) return false;
+      const predicted = overlay.predicted();
+      if (predicted === null) return false;
+      const state =
+        from === undefined
+          ? predicted
+          : { text: predicted.text, anchor: from.anchor, caret: from.head };
+      const length = state.text.length;
+      const to = {
+        anchor: Math.max(0, Math.min(anchor, length)),
+        head: Math.max(0, Math.min(head, length)),
+      };
+      engaged = true;
+      vertical = false;
+      if (to.anchor === state.anchor && to.head === state.caret) {
+        syncSelection(state.text, to.anchor, to.head);
+        return true;
+      }
+      if (
+        length > 0 &&
+        Math.min(to.anchor, to.head) === 0 &&
+        Math.max(to.anchor, to.head) === length
+      ) {
+        selectAll(id);
+        return true;
+      }
+      const presses = selectionPresses(state.text, { anchor: state.anchor, head: state.caret }, to);
+      if (presses === null) return false;
+      const before = options.lastStamped(id);
+      for (const press of presses) {
+        const mods = press.shift ? Mod.Shift : 0;
+        options.send(keyMessage("down", press.key, press.key, mods));
+        options.send(keyMessage("up", press.key, press.key, mods));
+      }
+      const last = options.lastStamped(id);
+      if (last > before) predictSelection(to, state.text, last);
+      else caretUnknown = true;
+      return true;
+    },
+    selectedByPointer(anchor, head) {
+      const id = tab();
+      if (disposed || password || id === null) return;
+      engaged = true;
+      const state = overlay.predicted();
+      if (state === null) return;
+      predictSelection({ anchor, head }, state.text, options.lastStamped(id));
+    },
+    selectAll() {
+      const id = tab();
+      if (disposed || id === null) return;
+      engaged = true;
+      selectAll(id);
+    },
+    deleteSelection() {
+      if (disposed || tab() === null) return false;
+      if (guard.composing) flush();
+      const state = current();
+      if (
+        state.selStart === state.selEnd ||
+        state.selStart !== model.selStart ||
+        state.selEnd !== model.selEnd ||
+        element.value !== model.value
+      )
+        return false;
+      engaged = true;
+      element.setRangeText("", state.selStart, state.selEnd, "end");
+      plan(null);
+      return true;
+    },
+    insertText(text) {
+      if (disposed || text === "" || tab() === null) return;
+      if (guard.composing) flush();
+      if (element.value !== model.value) return;
+      engaged = true;
+      const start = element.selectionStart ?? element.value.length;
+      const end = element.selectionEnd ?? element.value.length;
+      element.setRangeText(text, Math.min(start, end), Math.max(start, end), "end");
+      plan(null);
+    },
     dispose() {
       if (disposed) return;
       flush();

@@ -31,6 +31,8 @@ export interface ReadOnlyOptions {
   clickedElsewhere?(): void;
   /** A press, drag or release in a text field, or a tap on one (in `doc`'s coordinates). */
   pointer?(field: Element, press: ProxyPointer): void;
+  /** A gesture touch selection took (touch-select.ts): it is no tap. */
+  claimed?(): boolean;
   /** Maps a point in `doc` to the viewer document (the replay may be scaled or nested). */
   toViewer?(point: { clientX: number; clientY: number }): { clientX: number; clientY: number };
 }
@@ -118,6 +120,7 @@ export function attachReadOnly(options: ReadOnlyOptions): () => void {
     if (
       touch !== undefined &&
       start !== null &&
+      options.claimed?.() !== true &&
       Math.hypot(touch.clientX - start.x, touch.clientY - start.y) < TAP_SLOP &&
       event.timeStamp - start.at < TAP_MS
     ) {

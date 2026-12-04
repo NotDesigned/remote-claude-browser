@@ -24,6 +24,8 @@ export interface TouchCaptureOptions {
   movementEpsilonPx?: number;
   /** Schedule one verification tick; called repeatedly until movement or the settle deadline. */
   afterEvent?: (callback: () => void) => void;
+  /** A gesture touch selection took (touch-select.ts): no tap, drag or scroll is sent for it. */
+  claimed?(): boolean;
 }
 
 const TOUCH_SLOP_PX = 10;
@@ -197,6 +199,10 @@ export function attachTouchCapture(options: TouchCaptureOptions): () => void {
       return;
     }
 
+    if (gesture.mode === "pending" && options.claimed?.() === true) {
+      gesture = null;
+      return;
+    }
     const touch = event.touches[0]!;
     if (gesture.mode === "pending") {
       const deltaX = -(touch.clientX - gesture.startX);
@@ -295,6 +301,11 @@ export function attachTouchCapture(options: TouchCaptureOptions): () => void {
     if (!event.isTrusted) return;
     const current = gesture;
     const touch = event.changedTouches[0];
+    if (current?.mode === "pending" && options.claimed?.() === true) {
+      if (touch !== undefined) options.mouseFilter?.touch(touch);
+      gesture = null;
+      return;
+    }
     if (current?.mode === "drag") {
       // No click follows a drag.
       event.preventDefault();
