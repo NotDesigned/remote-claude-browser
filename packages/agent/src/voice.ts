@@ -20,7 +20,6 @@ const MIC_LEAD_S = 0.06;
 const MIC_MAX_LAG_S = 0.4;
 
 export type VoiceOut = { audio: string } | { mic: boolean };
-export type VoiceIn = { state: boolean } | { pcm: string };
 
 export interface VoiceBridge {
   receive(value: unknown): void;
@@ -501,7 +500,7 @@ export function installVoiceBridge(
 
   return {
     receive(value) {
-      const message = value as Partial<VoiceIn & { state: boolean; pcm: string }>;
+      const message = value as Partial<{ state: boolean; pcm: string }>;
       if (typeof message.state === "boolean") {
         micOpen = message.state;
         if (message.state && !micGrantedOnce) {

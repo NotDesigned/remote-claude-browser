@@ -1,7 +1,6 @@
 /** Per-session recorder controls embedded into the injected agent bundle. */
 
-import { BINDING_NAME } from "@mirror/protocol";
-import { DEFAULT_CANVAS_SITES } from "./canvas-sampler";
+import { BINDING_NAME, DEFAULT_CANVAS_SITES } from "@mirror/protocol";
 
 export const AGENT_CONFIG_KEY = Symbol.for("@mirror/agent/config");
 
@@ -40,10 +39,10 @@ export interface AgentBridgeConfig {
   stitchKey: string;
 }
 
-export const MIN_CANVAS_FPS = 4;
-export const MAX_CANVAS_FPS = 15;
-export const MIN_CANVAS_QUALITY = 0.1;
-export const MAX_CANVAS_QUALITY = 1;
+const MIN_CANVAS_FPS = 4;
+const MAX_CANVAS_FPS = 15;
+const MIN_CANVAS_QUALITY = 0.1;
+const MAX_CANVAS_QUALITY = 1;
 
 export const DEFAULT_AGENT_CONFIG: AgentConfig = {
   canvas: {

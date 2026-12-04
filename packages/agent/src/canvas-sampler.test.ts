@@ -1,12 +1,12 @@
 // @vitest-environment node
-import { EventType, IncrementalSource, type eventWithTime } from "@mirror/protocol";
-import { describe, expect, it } from "vitest";
 import {
   DEFAULT_CANVAS_SITES,
-  matchesCanvasSite,
-  startCanvasSampler,
-  type CanvasSamplerNatives,
-} from "./canvas-sampler";
+  EventType,
+  IncrementalSource,
+  type eventWithTime,
+} from "@mirror/protocol";
+import { describe, expect, it } from "vitest";
+import { matchesCanvasSite, startCanvasSampler, type CanvasSamplerNatives } from "./canvas-sampler";
 
 const at = (hostname: string, pathname = "/") => ({ hostname, pathname });
 

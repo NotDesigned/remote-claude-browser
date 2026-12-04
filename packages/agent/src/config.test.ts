@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { DEFAULT_CANVAS_SITES } from "./canvas-sampler";
+import { DEFAULT_CANVAS_SITES } from "@mirror/protocol";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_AGENT_CONFIG, readAgentConfig } from "./config";
 

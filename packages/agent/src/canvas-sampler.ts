@@ -9,15 +9,8 @@
  * and sends a picture only when it changed. Its events take the shape of rrweb's sampled canvas
  * snapshots, which the viewer paints with a compositor that accepts nothing else.
  */
-import {
-  DEFAULT_CANVAS_SITES,
-  EventType,
-  IncrementalSource,
-  type eventWithTime,
-} from "@mirror/protocol";
+import { EventType, IncrementalSource, type eventWithTime } from "@mirror/protocol";
 import { encodeBase64 } from "./base64";
-
-export { DEFAULT_CANVAS_SITES };
 
 export function matchesCanvasSite(
   location: Pick<Location, "hostname" | "pathname">,
@@ -101,7 +94,7 @@ function canvasesIn(root: Document, found: HTMLCanvasElement[] = []): HTMLCanvas
   return found;
 }
 
-export function snapshotEvent(
+function snapshotEvent(
   id: number,
   width: number,
   height: number,
