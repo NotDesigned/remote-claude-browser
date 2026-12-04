@@ -62,6 +62,8 @@ Mihomo 可以用 IPv4 或 IPv6 连接节点。浏览器流量、DNS、WebRTC 和
 
 画面模式截取配置的 X11 显示，包括原生菜单，以 CDP 截屏为后备，并保持 DOM 采集继续运行。WebRTC 信令留在隔离环境里。
 
+语音不经过服务器的系统声音：服务器镜像里没有 PulseAudio、PipeWire 或声卡。采集脚本在页面里接管声音和麦克风（`packages/agent/src/voice.ts`）：页面经 Web Audio 送到扬声器的声音和媒体元素播放的声音汇到一个只用于采集的混音节点，按语音格式（24 kHz 单声道 16 位）经 CDP 桥和 WebSocket 送到查看端；页面 `getUserMedia` 得到的麦克风音轨只由查看端发来的麦克风采样驱动，和混音节点不相连，所以页面播放的声音不会进入页面自己的麦克风。查看端（`packages/viewer/src/media/voice.ts`）用开启回声消除、降噪和自动增益的约束采集麦克风；收到的声音在 Web Audio 里排好时间后，经页面内部的一对 `RTCPeerConnection`（只用本机候选地址，不出设备）变成一路 WebRTC 远端音轨，由同一文档里的 `<audio>` 元素播放，因为设备的回声消除（iOS 的语音处理、Chrome 的 WebRTC 回声消除）认得这类声音，直接用 Web Audio 播放的声音不一定能消除。录音和播放共用一个 `AudioContext`，录音期间 Safari 的 `navigator.audioSession` 设为 `play-and-record`。这对连接 5 秒内连不上或之后断开时，声音改为直接用 Web Audio 播放，期间按半双工处理：播放中和结束后 0.3 秒内不发送麦克风采样；麦克风打开时再试一次连接。`pnpm run test:voice-echo` 在真实 Chromium 里检查这两侧。
+
 ## 会话和恢复
 
 会话没有全局数量上限；新建和恢复按可用内存准入，打开新的配置还要预留浏览器和显示的内存。查看端标签页隐藏时断开；离线的会话有宽限期，期间正在生成回复或进行 CPA 授权会推迟回收，每个用户同时保留的离线会话数也有上限；没有会话使用的配置在空闲一段时间后关闭浏览器。具体数值见[部署 · 资源与超时](deployment.md#资源与超时)。网站登录持久保存；休眠会话恢复的是网址，不是未保存的页面和表单状态。
