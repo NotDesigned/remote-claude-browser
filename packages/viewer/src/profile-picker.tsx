@@ -25,15 +25,10 @@ import { dismissOnOutsideOrEscape } from "./outside-press";
 import { useAsyncAction } from "./async-action";
 import { useConfirm } from "./panel";
 import { failureMessage, usePolling } from "./polling";
-import type { ThemePreference } from "./shell-bar";
+import type { ThemePreference } from "./app/use-theme";
+import { ThemeMenuSection } from "./shell-bar";
 import { WorkspaceMenu, type WorkspaceMenuProps } from "./workspace-menu";
 import "./profile-picker.css";
-
-const THEMES: [ThemePreference, string][] = [
-  ["auto", "跟随系统"],
-  ["light", "浅色"],
-  ["dark", "深色"],
-];
 
 const LAST_ACCOUNT_KEY = "mirror.last-account";
 const PLATFORM_LABELS: Record<BrowserPlatform, string> = {
@@ -567,21 +562,7 @@ export function ProfilePicker(props: {
           )}
           {props.workspace && (
             <WorkspaceMenu {...props.workspace}>
-              <div class="shell-menu-section" role="group" aria-label="外观">
-                <span>外观</span>
-                <div class="shell-menu-choices">
-                  {THEMES.map(([value, label]) => (
-                    <button
-                      key={value}
-                      type="button"
-                      aria-pressed={props.theme === value}
-                      onClick={() => props.onTheme(value)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              <ThemeMenuSection theme={props.theme} onTheme={props.onTheme} />
             </WorkspaceMenu>
           )}
         </div>
