@@ -1887,23 +1887,42 @@ const near = (a: Point, b: Point) => Math.abs(a.x - b.x) <= 3 && Math.abs(a.y - 
  * and Shift+arrows move and extend it at once, a press places it, a double-click selects a word,
  * Ctrl+A selects all, and typing after moving the caret lands in the middle of the text.
  */
+/**
+ * In the viewer: every input acknowledged and, with single-writer input, nothing the proxy still
+ * holds. Without the inputlab (never the case here: inputlab=1) there is nothing to wait for.
+ */
+const LAB_SETTLED = () => {
+  const lab = (window as any).__mirrorInputLab;
+  if (lab === undefined) return true;
+  const proxy = lab.proxy?.active() === true;
+  return lab.outstanding("composer") === 0 && (!proxy || lab.proxy.state().pending === 0);
+};
+
+/**
+ * Waits `before` ms, then until LAB_SETTLED holds (a slow link takes longer), then 300 ms for the
+ * replay to show it. Whether it held within `timeoutMs`; `strict` throws instead.
+ */
+async function settled(
+  page: Page,
+  timeoutMs: number,
+  { before = 300, strict = false } = {},
+): Promise<boolean> {
+  await page.waitForTimeout(before);
+  let held = true;
+  try {
+    await page.waitForFunction(LAB_SETTLED, undefined, { timeout: timeoutMs });
+  } catch (error) {
+    if (strict) throw error;
+    held = false;
+  }
+  await page.waitForTimeout(300);
+  return held;
+}
+
 async function caret(mirror: Mirror): Promise<void> {
   const { label, softKeyboard, page, remote, type } = mirror;
-  /** Until every input was acknowledged and the replay shows it (a slow link takes longer). */
-  const settle = async () => {
-    await page.waitForTimeout(400);
-    await page.waitForFunction(
-      () => {
-        const lab = (window as any).__mirrorInputLab;
-        if (lab === undefined) return true;
-        const proxy = lab.proxy?.active() === true;
-        return lab.outstanding("composer") === 0 && (!proxy || lab.proxy.state().pending === 0);
-      },
-      undefined,
-      { timeout: 15_000 },
-    );
-    await page.waitForTimeout(300);
-  };
+  /** Until every input was acknowledged and the replay shows it. */
+  const settle = () => settled(page, 15_000, { before: 400, strict: true });
   /**
    * The viewer shows a caret at `at`, or with `selected`, that text highlighted from offset `at`
    * to `to`. Right away (the prediction) when `soon`, else once the page has answered.
@@ -2256,21 +2275,7 @@ async function selectAll(mirror: Mirror): Promise<void> {
    */
   let unsettled = 0;
   const settle = async () => {
-    await page.waitForTimeout(300);
-    await page
-      .waitForFunction(
-        () => {
-          const lab = (window as any).__mirrorInputLab;
-          const proxy = lab.proxy?.active() === true;
-          return lab.outstanding("composer") === 0 && (!proxy || lab.proxy.state().pending === 0);
-        },
-        undefined,
-        { timeout: 5_000 },
-      )
-      .catch(() => {
-        unsettled += 1;
-      });
-    await page.waitForTimeout(300);
+    if (!(await settled(page, 5_000))) unsettled += 1;
   };
   const long =
     "A message much longer than the window the proxy holds around its caret, " +
@@ -2691,20 +2696,7 @@ type KeyboardView = {
  */
 async function keyboard(mirror: Mirror): Promise<void> {
   const { label, page, remote, type, counters } = mirror;
-  const settle = async () => {
-    await page.waitForTimeout(300);
-    await page.waitForFunction(
-      () => {
-        const lab = (window as any).__mirrorInputLab;
-        if (lab === undefined) return true;
-        const proxy = lab.proxy?.active() === true;
-        return lab.outstanding("composer") === 0 && (!proxy || lab.proxy.state().pending === 0);
-      },
-      undefined,
-      { timeout: 15_000 },
-    );
-    await page.waitForTimeout(300);
-  };
+  const settle = () => settled(page, 15_000, { strict: true });
   const view = (): Promise<KeyboardView> => page.evaluate(`(${KEYBOARD_VIEW})()`);
   // Any moment the mirror goes inert or not ready while the keyboard is up.
   await page.evaluate(String.raw`(() => {
@@ -3097,23 +3089,7 @@ async function phoneSelect(mirror: Mirror): Promise<void> {
 
   let unsettled = 0;
   const settle = async () => {
-    await page.waitForTimeout(300);
-    await page
-      .waitForFunction(
-        () => {
-          const lab = (window as any).__mirrorInputLab;
-          return (
-            lab.outstanding("composer") === 0 &&
-            (!lab.proxy.active() || lab.proxy.state().pending === 0)
-          );
-        },
-        undefined,
-        { timeout: 5_000 },
-      )
-      .catch(() => {
-        unsettled += 1;
-      });
-    await page.waitForTimeout(300);
+    if (!(await settled(page, 5_000))) unsettled += 1;
   };
   const pointOf = (selector: string, offset: number): Promise<Point & { height: number }> =>
     page.evaluate(`(${FIELD_POINT})(${JSON.stringify({ selector, offset })})`);
