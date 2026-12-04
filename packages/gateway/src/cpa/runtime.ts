@@ -38,8 +38,15 @@ interface RestoreFailure {
   proxyId?: string;
   code: string;
 }
+/** Bindings saved before every credential needed its own exit; they count as unbound. */
+export const LEGACY_DEFAULT_EXIT = "deployment-default";
+/** Whether a stored binding names an exit node rather than the legacy value. */
+const boundExit = (proxyId: string) => proxyId !== LEGACY_DEFAULT_EXIT;
+/** A node id a request may bind: no whitespace, and never the legacy value. */
+export const PROXY_NODE_PATTERN = `^(?!${LEGACY_DEFAULT_EXIT}$)\\S+$`;
+const PROXY_NODE = new RegExp(PROXY_NODE_PATTERN);
 const proxyNode = (proxyId: string): string => {
-  if (typeof proxyId !== "string" || !/^(?!deployment-default$)\S+$/.test(proxyId))
+  if (typeof proxyId !== "string" || !PROXY_NODE.test(proxyId))
     throw new CpaError(400, "CPA_PROXY_REQUIRED", "请先选择出口节点");
   return proxyId;
 };
@@ -81,7 +88,7 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
   };
   const binding = (id: string, name: string) => {
     const proxyId = store.credentialProxy(id, name);
-    return proxyId && proxyId !== "deployment-default" ? proxyId : null;
+    return proxyId && boundExit(proxyId) ? proxyId : null;
   };
   const managed = (user: FrontendUser, id: string) => {
     if (!options.userEnabled(user.id)) throw new CpaError(403, "USER_DISABLED", "这个用户已停用");
@@ -151,7 +158,7 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
     for (const proxyId of new Set(
       store.credentialBindings(value.id).map((entry) => entry.proxyId),
     )) {
-      if (proxyId === "deployment-default") continue;
+      if (!boundExit(proxyId)) continue;
       const key = `${value.id}:${proxyId}`;
       let health: CpaExitHealth;
       try {
@@ -288,7 +295,7 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
       }
       const resolved = new Map<string, CpaProxy>();
       for (const { name, proxyId } of store.credentialBindings(value.id)) {
-        if (proxyId === "deployment-default" || (ids && !ids.includes(proxyId))) continue;
+        if (!boundExit(proxyId) || (ids && !ids.includes(proxyId))) continue;
         try {
           let proxy = resolved.get(proxyId);
           if (!proxy) {
@@ -539,9 +546,7 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
     check(user: FrontendUser, id: string) {
       return lifecycle.run(async () => {
         const value = running(managed(user, id));
-        const bindings = store
-          .credentialBindings(id)
-          .filter((entry) => entry.proxyId !== "deployment-default");
+        const bindings = store.credentialBindings(id).filter((entry) => boundExit(entry.proxyId));
         for (const proxyId of new Set(bindings.map((entry) => entry.proxyId))) {
           try {
             const proxy = await options.checkProxyForUser(user, proxyId, value);

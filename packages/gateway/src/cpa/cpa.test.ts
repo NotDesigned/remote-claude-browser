@@ -9,7 +9,7 @@ import { registerErrorHandler } from "../http-errors";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FrontendUser } from "../auth/users";
 import { createCpaStore, type CpaInstance, type CpaStore } from "./store";
-import { createCpaRuntime } from "./runtime";
+import { createCpaRuntime, PROXY_NODE_PATTERN } from "./runtime";
 import type { ExitHealth as CpaExitHealth } from "../egress/timezone";
 import type { CpaDriver, CpaRequest } from "./broker-client";
 import { cpaInferencePath, registerCpaInferenceRoutes, registerCpaRoutes } from "./routes";
@@ -519,6 +519,10 @@ describe("CPA authorization lifecycle", () => {
 });
 
 describe("CPA v8 contract", () => {
+  it("refuses the legacy binding by the same pattern in the request schema and the runtime", () => {
+    expect(PROXY_NODE_PATTERN).toBe("^(?!deployment-default$)\\S+$");
+  });
+
   it.each([undefined, null, "", " ", "deployment-default", " deployment-default "])(
     "rejects a missing or implicit public exit before resolving a proxy or creating OAuth state: %j",
     async (proxyId) => {
