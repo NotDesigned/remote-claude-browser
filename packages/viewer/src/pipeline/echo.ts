@@ -152,6 +152,12 @@ export interface EchoFilterOptions {
    * ceiling, or the decay timer (inputlab).
    */
   onWindowClosed?(closed: { nodeId: number; ms: number; how: "ack" | "liveness" | "decay" }): void;
+  /**
+   * A text field's value in the page's stream (rrweb Input): true when someone else takes it
+   * (hybrid input shows the page's value itself, once the page has acknowledged every input), and
+   * the replay does not apply it.
+   */
+  ownsValue?(nodeId: number, text: string): boolean;
 }
 
 /** A field's text as the page's editHash sees it. */
@@ -494,6 +500,7 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
       } as eventWithTime;
     }
     if (data.source !== IncrementalSource.Input || data.isChecked) return event;
+    if (options.ownsValue?.(data.id, data.text) === true) return null;
     const state = nodes.get(data.id);
     if (state === undefined || !isValueEchoField(state.element)) return event;
     if (isPasswordField(state.element) && data.text !== "") {

@@ -41,6 +41,8 @@ export interface ChangeCaptureOptions {
   clearTimer?: typeof clearTimeout;
   onEditableInput?(focus: EditableFocus): void;
   committedContenteditable?: boolean;
+  /** Text fields someone else edits (hybrid input): never sent from here. */
+  owns?(target: EventTarget | null): boolean;
 }
 
 type ValueControl = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
@@ -71,8 +73,9 @@ export function attachChangeCapture(options: ChangeCaptureOptions): {
     if (isElement(target) && isPasswordField(target))
       passwordBefore.set(target, passwordSelection(target));
   };
+  const owned = (target: EventTarget | null) => options.owns?.(target) === true;
   const onBeforeInput = (event: InputEvent) => {
-    if (!event.isTrusted) return;
+    if (!event.isTrusted || owned(event.target)) return;
     capturePassword(event.target);
     if (
       options.committedContenteditable &&
@@ -190,7 +193,7 @@ export function attachChangeCapture(options: ChangeCaptureOptions): {
   };
 
   const onInput = (event: Event) => {
-    if (!event.isTrusted) return;
+    if (!event.isTrusted || owned(event.target)) return;
     if (isElement(event.target) && isContenteditableEchoField(event.target)) {
       const host = contenteditableHost(event.target);
       const resolved = resolvePointerTarget(host, options.getNodeId);
@@ -261,7 +264,7 @@ export function attachChangeCapture(options: ChangeCaptureOptions): {
   };
 
   const onChange = (event: Event) => {
-    if (!event.isTrusted) return;
+    if (!event.isTrusted || owned(event.target)) return;
     const resolved = resolveControl(event.target);
     if (resolved === null) return;
     if (isPasswordField(resolved.control)) {
@@ -286,7 +289,7 @@ export function attachChangeCapture(options: ChangeCaptureOptions): {
   };
 
   const onCompositionStart = (event: CompositionEvent) => {
-    if (!event.isTrusted) return;
+    if (!event.isTrusted || owned(event.target)) return;
     const resolved = resolveControl(event.target);
     if (resolved === null || !isEchoField(resolved.control) || isPasswordField(resolved.control))
       return;
@@ -295,7 +298,7 @@ export function attachChangeCapture(options: ChangeCaptureOptions): {
   };
 
   const onCompositionEnd = (event: CompositionEvent) => {
-    if (!event.isTrusted) return;
+    if (!event.isTrusted || owned(event.target)) return;
     if (
       options.committedContenteditable &&
       isElement(event.target) &&
@@ -315,6 +318,7 @@ export function attachChangeCapture(options: ChangeCaptureOptions): {
   };
 
   const flush = (target: Element, complete = false) => {
+    if (owned(target)) return;
     if (options.committedContenteditable && isContenteditableEchoField(target)) {
       const host = contenteditableHost(target);
       if (complete && editedContenteditables.has(host)) sendEditable(host);

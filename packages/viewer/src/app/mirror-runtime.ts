@@ -46,11 +46,17 @@ import {
   type ProxyLab,
 } from "../input/predict-overlay";
 import { createProxyInput, type ProxyInput } from "../input/proxy-input";
+import {
+  createHybridInput,
+  createHybridLab,
+  type HybridInput,
+  type HybridLab,
+} from "../input/hybrid-input";
 import { createKeyboardReveal } from "../input/keyboard-reveal";
 import { frameTransform } from "../input/caret";
 import { createSelectionUi } from "../input/selection-ui";
 import { pointerPosition } from "../input/pointer";
-import { inputModeOverride } from "./input-mode";
+import { inputModeOverride, resolveInputMode, type InputMode } from "./input-mode";
 import type { VoiceLink } from "../media/voice";
 import { createMirror, type Mirror } from "../mirror";
 import { EventPipeline } from "../pipeline";
@@ -97,7 +103,16 @@ export interface InputLabHandle {
     how: "ack" | "liveness" | "decay";
     at: number;
   }>;
-  caps(): { acks: boolean; echo: boolean; proxy: boolean };
+  caps(): { acks: boolean; echo: boolean; proxy: boolean; hybrid: boolean };
+  /** The mode this tab types in (input-mode.ts). */
+  mode(): InputMode;
+  /** Hybrid input (hybrid-input.ts). */
+  hybrid: {
+    active(): boolean;
+    lab: HybridLab;
+    model(): ReturnType<HybridInput["model"]>;
+    idle(): boolean;
+  };
   /** Single-writer input (predict-overlay.ts, proxy-input.ts). */
   proxy: {
     active(): boolean;
@@ -252,14 +267,17 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     mark: (tab, played) => mirror.mark(tab, played),
   });
   const activeTab = () => mirror.getActiveTab();
-  // Single-writer input: on when the gateway offers it and this viewer drives, unless this tab
-  // asked for the legacy way.
+  // Single-writer or hybrid input, as the gateway offers them and this tab asked (input-mode.ts),
+  // while this viewer drives.
   const inputOverride = inputModeOverride(window.location.search, sessionStorageOrNull());
-  const proxyActive = () =>
-    inputOverride !== "legacy" &&
-    sequencer.enabled() &&
-    sequencer.proxyEnabled() &&
-    presentation.isDriver();
+  const inputMode = (): InputMode =>
+    resolveInputMode(inputOverride, {
+      proxy: sequencer.enabled() && sequencer.proxyEnabled(),
+      hybrid: sequencer.enabled() && sequencer.hybridEnabled(),
+      hybridDefault: sequencer.hybridDefault(),
+    });
+  const proxyActive = () => inputMode() === "proxy" && presentation.isDriver();
+  const hybridActive = () => inputMode() === "hybrid" && presentation.isDriver();
   const proxyLab = createProxyLab();
   const replayNode = (id: number) => mirror.getReplayer()?.getMirror().getNode(id) ?? null;
   const predictOverlay = createPredictOverlay({
@@ -326,6 +344,35 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     },
   });
   const touchScreen = () => (navigator.maxTouchPoints ?? 0) > 0 || "ontouchstart" in window;
+  const hybridLab = createHybridLab();
+  const hybridInput: HybridInput = createHybridInput({
+    active: hybridActive,
+    tab: activeTab,
+    send: (message) =>
+      "tab" in message && presentation.canInput(message.tab, "dom")
+        ? (socket?.send(message) ?? false)
+        : false,
+    lastStamped: sequencer.lastStamped,
+    outstanding: sequencer.outstanding,
+    getNodeId: (node) => mirror.getReplayer()?.getMirror().getId(node) ?? -1,
+    echo: {
+      input: (focus) => echo.input(focus),
+      keyDown: (event, focus) => echo.keyDown(event, focus),
+    },
+    reconcile: () => {
+      const tab = presentation.activeTab();
+      if (tab === null || !presentation.canInput(tab, "dom") || mirror.getActiveTab() !== tab)
+        return false;
+      mirror.reconcileEditable(LOCAL_RESYNC_REASON);
+      return true;
+    },
+    onPasteFiles: (files) => {
+      const tab = activeTab();
+      if (tab !== null && presentation.canInput(tab, "dom") && sessionId !== null)
+        void uploadPastedFiles(tab, files, sessionId);
+    },
+    ...(inputLabOn ? { lab: hybridLab } : {}),
+  });
   // A phone's soft keyboard over the field being typed in: move the replay up above it.
   const keyboardReveal = createKeyboardReveal({
     view: window,
@@ -379,7 +426,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       if (inputLab.windows.length > INPUT_LAB_LOG) inputLab.windows.shift();
     },
     acks: {
-      enabled: sequencer.echoEnabled,
+      // Hybrid input decides by acks whatever the gateway's echo mode.
+      enabled: () => sequencer.echoEnabled() || (hybridActive() && sequencer.enabled()),
       subscribe: (listener) =>
         sequencer.subscribe((settled) => {
           if (settled.tab === activeTab()) listener(settled);
@@ -397,6 +445,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     // The reason asks the gateway to answer this page alone from its cached state, not every
     // viewer from a new page snapshot; the mirror takes only the focused editor from it.
     onContenteditableReconcile: () => {
+      // Hybrid input: the page's copy is taken only once every input is acknowledged.
+      if (hybridActive() && !hybridInput.idle()) return false;
       const tab = presentation.activeTab();
       if (tab === null || !presentation.canInput(tab, "dom") || mirror.getActiveTab() !== tab)
         return false;
@@ -404,6 +454,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       return true;
     },
     nodeFor: (id) => mirror.getReplayer()?.getMirror().getNode(id) ?? null,
+    ownsValue: (id, text) => hybridInput.pageValue(id, text),
   });
   // A file input in the mirror opens its own picker, and the same click reaches the remote page.
   let mirrorPickerOpenedAt = Number.NEGATIVE_INFINITY;
@@ -555,21 +606,25 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       }) ?? false,
     // Synchronous, so that it always comes before the tab activation it may precede.
     onHeldChange: (cursors) => sendHeld(cursors),
-    editableBusy: () => echo.typingWithin(EDITABLE_TYPING_MS),
+    editableBusy: () =>
+      echo.typingWithin(EDITABLE_TYPING_MS) || (hybridActive() && !hybridInput.idle()),
+    editablePatchPatient: hybridActive,
     onApplied: (tab, epoch, nextSeq) => {
       sequencer.applied(tab, epoch, nextSeq);
       // The field may have grown a line, or the page moved it.
       keyboardReveal.update();
       // The page may have changed the field by itself (a late clear): reseed once per frame.
-      if (replayAppliedFrame === null && proxyActive())
+      if (replayAppliedFrame === null && (proxyActive() || hybridActive()))
         replayAppliedFrame = requestAnimationFrame(() => {
           replayAppliedFrame = null;
-          proxyInput.replayApplied();
+          if (proxyActive()) proxyInput.replayApplied();
+          else hybridInput.replayApplied();
         });
     },
     onEditablePatched: () => {
       echo.settled();
       predictOverlay.replayed();
+      hybridInput.patched();
     },
     watchReplayer: (_tab, replayer) => watchReplayScrollRestores(replayer, scroll),
     attachInteraction(tab, replayer) {
@@ -625,6 +680,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
             },
           },
         },
+        hybrid: hybridInput,
         send: (message) => {
           if (!presentation.canInput(tab, "dom")) return;
           if (message.t === "value") lastValues.set(message.tab, message);
@@ -670,6 +726,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     preferredQuality: () => preferredPxQuality(viewStorage()),
     onTab: (tab) => {
       proxyInput.flush();
+      hybridInput.flush();
       dispatch({ type: "active-tab", tab });
     },
     onViewMode: (mode) => dispatch({ type: "view-mode", mode }),
@@ -687,8 +744,9 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       const root = replayer?.iframe.contentDocument;
       if (!replayer || !root || mirror.getActiveTab() !== tab) return null;
       const focused = focusedValueMessage(root, tab, (node) => replayer.getMirror().getId(node));
-      // Single-writer input sends text as keys: what can fail is a control's whole value (a
-      // select, a checkbox, a date), sent again as it was.
+      // Single-writer and hybrid input send text as keys: what can fail is a control's whole
+      // value (a select, a checkbox, a date), sent again as it was.
+      if (hybridActive()) return lastValues.get(tab) ?? null;
       return focused ?? (proxyActive() ? (lastValues.get(tab) ?? null) : null);
     },
     send: (message) => {
@@ -706,7 +764,15 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       acks: sequencer.enabled(),
       echo: sequencer.echoEnabled(),
       proxy: proxyActive(),
+      hybrid: hybridActive(),
     }),
+    mode: inputMode,
+    hybrid: {
+      active: hybridActive,
+      lab: hybridLab,
+      model: hybridInput.model,
+      idle: hybridInput.idle,
+    },
     windows: [],
     proxy: {
       active: proxyActive,
@@ -719,6 +785,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   };
   sequencer.subscribe((settled) => {
     if (settled.tab === activeTab() && proxyActive()) proxyInput.settled(settled);
+    if (settled.tab === activeTab() && hybridActive()) hybridInput.settled(settled);
     inputResync.settled(settled.tab, settled.failedValue);
     // Shadow measurement: at a burst's final ack, does this replay's field hash as the page's?
     let localHash: string | undefined;
@@ -782,6 +849,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       presentation.dispose();
       selectionUi.dispose();
       proxyInput.dispose();
+      hybridInput.dispose();
       predictOverlay.dispose();
       if (replayAppliedFrame !== null) cancelAnimationFrame(replayAppliedFrame);
       inputResync.dispose();
@@ -896,6 +964,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         // Another viewer drives now: this one types nothing and predicts nothing.
         proxyInput.flush();
         proxyInput.blur();
+        hybridInput.flush();
         predictOverlay.clear();
         uploads.clear();
         uploadRequest?.abort();

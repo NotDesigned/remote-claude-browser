@@ -1,0 +1,546 @@
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+import { editHash, type Up } from "@mirror/protocol";
+import { createHybridInput, createHybridLab, ENGAGED_MS, type HybridField } from "./hybrid-input";
+import type { FieldState, Sel } from "./hybrid-plan";
+import type { SettledAck } from "./input-seq";
+import { FakeDocument, FakeElement, fakeEvent } from "./proxy-test-dom";
+
+/** An editing host as hybrid input sees it: its text and selection, changed by the test. */
+function fakeEditable(element: FakeElement) {
+  const state: FieldState = { text: "", anchor: 0, head: 0 };
+  const field: HybridField = {
+    element: element as never,
+    kind: "editable",
+    singleLine: false,
+    read: () => ({ ...state }),
+    text: () => state.text,
+    write(text: string, sel: Sel) {
+      state.text = text;
+      state.anchor = sel.anchor;
+      state.head = sel.head;
+    },
+  };
+  return { state, field };
+}
+
+function setup(options: { editable?: boolean; tag?: string } = {}) {
+  const doc = new FakeDocument();
+  const field = doc.createElement(options.editable ? "div" : (options.tag ?? "textarea"));
+  if (options.editable) {
+    field.isContentEditable = true;
+    field.setAttribute("contenteditable", "true");
+  }
+  doc.body.append(field);
+  const other = doc.createElement("button");
+  doc.body.append(other);
+  const editable = options.editable ? fakeEditable(field) : null;
+  const sent: Up[] = [];
+  let stamped = 0;
+  let settledTo = 0;
+  let clock = 1_000;
+  const timers = new Map<number, { at: number; callback: () => void }>();
+  let timerIds = 0;
+  const lab = createHybridLab();
+  const echoed: number[] = [];
+  const reconciles: number[] = [];
+  const hybrid = createHybridInput({
+    active: () => true,
+    tab: () => "t",
+    send: (message) => {
+      sent.push(message);
+      if (message.t === "key" || message.t === "text") stamped += 1;
+      return true;
+    },
+    lastStamped: () => stamped,
+    outstanding: () => stamped - settledTo,
+    getNodeId: (node) => (node === (field as never) ? 7 : -1),
+    echo: {
+      input: (focus) => echoed.push(focus.nodeId),
+      keyDown: () => undefined,
+    },
+    reconcile: () => {
+      reconciles.push(stamped);
+      return true;
+    },
+    ...(editable === null ? {} : { fieldFor: () => editable.field }),
+    lab,
+    now: () => clock,
+    setTimer: (callback, ms) => {
+      timers.set(++timerIds, { at: clock + ms, callback });
+      return timerIds;
+    },
+    clearTimer: (timer) => void timers.delete(timer as number),
+  });
+  hybrid.attach(doc as never);
+  hybrid.remoteFocus({ id: 7, editable: true });
+
+  const read = (): FieldState =>
+    editable !== null
+      ? { ...editable.state }
+      : { text: field.value, anchor: field.selectionStart!, head: field.selectionEnd! };
+  const set = (text: string, anchor = text.length, head = anchor) => {
+    if (editable !== null) Object.assign(editable.state, { text, anchor, head });
+    else {
+      field.value = text;
+      field.setSelectionRange(Math.min(anchor, head), Math.max(anchor, head));
+      field.selectionDirection = head < anchor ? "backward" : "forward";
+    }
+  };
+  const emit = (type: string, init: Record<string, unknown> = {}) =>
+    doc.emit(fakeEvent(type, { target: field, ...init }));
+  const focus = () => {
+    field.focus();
+    emit("focusin");
+  };
+  /** The person types `text` at the caret (or over the selection), one key at a time. */
+  const type = (text: string) => {
+    for (const character of text) {
+      emit("keydown", { key: character, code: `Key${character.toUpperCase()}` });
+      emit("beforeinput", { inputType: "insertText", data: character, isComposing: false });
+      const { text: value, anchor, head } = read();
+      const from = Math.min(anchor, head);
+      const to = Math.max(anchor, head);
+      set(value.slice(0, from) + character + value.slice(to), from + character.length);
+      emit("input", { inputType: "insertText", data: character, isComposing: false });
+      emit("keyup", { key: character, code: `Key${character.toUpperCase()}` });
+    }
+  };
+  /** A native edit of another kind (paste, autocorrect, dictation, deletion): the field after it. */
+  const edit = (inputType: string, text: string, anchor = text.length, head = anchor) => {
+    emit("beforeinput", { inputType, isComposing: false });
+    set(text, anchor, head);
+    emit("input", { inputType, isComposing: false });
+  };
+  /** The page acknowledges everything sent; its field holds `text` with the selection `sel`. */
+  const settle = (text: string, sel: [number, number] = [text.length, text.length]) => {
+    settledTo = stamped;
+    const ack: SettledAck = {
+      tab: "t",
+      iseq: stamped,
+      mode: "page",
+      fenced: true,
+      edit: { node: 7, len: text.length, hash: editHash(text), sel },
+      failed: [],
+      failedValue: false,
+      final: true,
+    };
+    hybrid.settled(ack);
+  };
+  const advance = (ms: number) => {
+    clock += ms;
+    for (const [id, timer] of [...timers].sort((a, b) => a[1].at - b[1].at)) {
+      if (timer.at > clock) continue;
+      timers.delete(id);
+      timer.callback();
+    }
+  };
+  /** What was sent, key presses (downs only) and text, in a short form. */
+  const log = () =>
+    sent.flatMap((message) => {
+      if (message.t === "text") return [`text:${message.insert}`];
+      if (message.t !== "key" || message.kind !== "down")
+        return message.t === "key" ? [] : [message.t];
+      const mods = (message.mods & 2 ? "Ctrl+" : "") + (message.mods & 8 ? "Shift+" : "");
+      return [message.text !== undefined ? `char:${message.text}` : `${mods}${message.key}`];
+    });
+  const clear = () => {
+    sent.length = 0;
+  };
+  return {
+    doc,
+    field,
+    other,
+    hybrid,
+    sent,
+    lab,
+    echoed,
+    reconciles,
+    read,
+    set,
+    emit,
+    focus,
+    type,
+    edit,
+    settle,
+    advance,
+    log,
+    clear,
+    outstanding: () => stamped - settledTo,
+  };
+}
+
+describe("hybrid input: delivery", () => {
+  it("sends typed keys as keys, and never the field's whole text", () => {
+    const t = setup();
+    t.focus();
+    t.type("hi");
+    expect(t.log()).toEqual(["char:h", "char:i"]);
+    expect(t.sent.some((message) => message.t === "value")).toBe(false);
+    expect(t.hybrid.model()).toMatchObject({ text: "hi", anchor: 2, head: 2, selKnown: true });
+  });
+
+  it("leaves the field's own events alone for the legacy capture (owns)", () => {
+    const t = setup();
+    expect(t.hybrid.owns(t.field as never)).toBe(true);
+    expect(t.hybrid.owns(t.other as never)).toBe(false);
+    const box = t.doc.createElement("input");
+    box.type = "checkbox";
+    expect(t.hybrid.owns(box as never)).toBe(false);
+  });
+
+  it("sends an IME's text once its composition ends, nothing while it composes", () => {
+    const t = setup();
+    t.focus();
+    t.emit("compositionstart", { data: "" });
+    t.set("n");
+    t.emit("input", { isComposing: true, inputType: "insertCompositionText" });
+    t.set("ni");
+    t.emit("input", { isComposing: true, inputType: "insertCompositionText" });
+    expect(t.log()).toEqual([]);
+    t.set("你");
+    t.emit("compositionend", { data: "你" });
+    expect(t.log()).toEqual(["text:你"]);
+  });
+
+  it("sends paste, autocorrect, dictation and deletions as the edit they made", () => {
+    const t = setup();
+    t.focus();
+    t.type("I saw teh");
+    t.clear();
+    t.edit("insertReplacementText", "I saw the");
+    t.edit("insertFromPaste", "I saw the\ncat");
+    t.edit("insertText", "I saw the\ncat and dog");
+    t.edit("deleteWordBackward", "I saw the\ncat and ");
+    t.edit("deleteContentBackward", "I saw the\ncat and");
+    expect(t.log()).toEqual([
+      "Backspace",
+      "Backspace",
+      "text:he",
+      "text:\ncat",
+      "text: and dog",
+      "Backspace",
+      "Backspace",
+      "Backspace",
+      "Backspace",
+    ]);
+    expect(t.lab.edits).toBe(14);
+  });
+
+  it("moves the page's caret where the person put theirs before typing there", () => {
+    const t = setup();
+    t.focus();
+    t.type("hello");
+    t.settle("hello");
+    t.clear();
+    // A tap in the field the page has focused: it stays here (localPress), the caret moves.
+    expect(t.hybrid.localPress(t.field as never)).toBe(true);
+    t.emit("mousedown");
+    t.set("hello", 2);
+    t.emit("selectionchange");
+    t.advance(200);
+    expect(t.log()).toEqual(["ArrowLeft", "ArrowLeft", "ArrowLeft"]);
+    t.type("X");
+    expect(t.log()).toEqual(["ArrowLeft", "ArrowLeft", "ArrowLeft", "char:X"]);
+    expect(t.hybrid.model()).toMatchObject({ text: "heXllo", anchor: 3 });
+  });
+
+  it("moves it before the edit even without a selectionchange", () => {
+    const t = setup();
+    t.focus();
+    t.type("hello");
+    t.clear();
+    t.set("hello", 0, 5);
+    t.type("bye");
+    // Select All, then the typed letters replace it.
+    expect(t.log()).toEqual(["Ctrl+a", "char:b", "char:y", "char:e"]);
+  });
+
+  it("mirrors a selection with Shift+arrows, so a long press's selection is the page's", () => {
+    const t = setup();
+    t.focus();
+    t.type("hello world");
+    t.settle("hello world");
+    t.clear();
+    t.emit("touchstart");
+    t.set("hello world", 6, 11);
+    t.emit("selectionchange");
+    t.emit("touchend");
+    t.advance(200);
+    expect(t.log()).toEqual(
+      ["ArrowLeft", ...Array(5).fill("ArrowLeft"), ...Array(5).fill("Shift+ArrowRight")].slice(1),
+    );
+    expect(t.hybrid.model()).toMatchObject({ anchor: 6, head: 11 });
+  });
+
+  it("does not move the page's caret for a selection move the person did not make", () => {
+    const t = setup();
+    t.focus();
+    t.type("hello");
+    t.settle("hello");
+    t.advance(ENGAGED_MS + 10);
+    t.clear();
+    t.set("hello", 0);
+    t.emit("selectionchange");
+    t.advance(200);
+    expect(t.log()).toEqual([]);
+  });
+
+  it("starts from an end of the field where the page's caret is not known", () => {
+    const t = setup();
+    t.set("hello");
+    t.focus();
+    t.type("!");
+    expect(t.log()).toEqual(["Ctrl+a", "ArrowRight", "char:!"]);
+  });
+
+  it("sends Enter after the edits before it, with what the field shows", () => {
+    const t = setup();
+    t.focus();
+    t.type("hi");
+    const enter = t.emit("keydown", { key: "Enter", code: "Enter" });
+    expect(enter.defaultPrevented).toBe(true);
+    const down = t.sent.at(-1) as Extract<Up, { t: "key" }>;
+    expect(down).toMatchObject({ key: "Enter", kind: "down" });
+    expect(down.expect).toMatchObject({ node: 7, len: 2, hash: editHash("hi") });
+    t.emit("keyup", { key: "Enter", code: "Enter" });
+    expect(t.sent.at(-1)).toMatchObject({ key: "Enter", kind: "up" });
+  });
+
+  it("sends a soft keyboard's Return without a key as Enter", () => {
+    const t = setup();
+    t.focus();
+    t.type("hi");
+    t.clear();
+    const event = t.emit("beforeinput", { inputType: "insertParagraph", isComposing: false });
+    expect(event.defaultPrevented).toBe(true);
+    expect(t.log()).toEqual(["Enter"]);
+  });
+
+  it("makes Shift+Enter's line break here and sends it as the key", () => {
+    const t = setup();
+    t.focus();
+    t.type("a");
+    t.clear();
+    t.emit("keydown", { key: "Enter", code: "Enter", shiftKey: true });
+    t.edit("insertLineBreak", "a\n");
+    expect(t.log()).toEqual(["Shift+Enter"]);
+  });
+
+  it("sends Tab and the page's shortcuts as keys, after the edits before them", () => {
+    const t = setup();
+    t.focus();
+    t.type("a");
+    t.clear();
+    const tab = t.emit("keydown", { key: "Tab", code: "Tab" });
+    expect(tab.defaultPrevented).toBe(true);
+    expect(t.log()).toEqual(["Tab"]);
+    t.emit("keyup", { key: "Tab", code: "Tab" });
+    expect(t.sent.at(-1)).toMatchObject({ key: "Tab", kind: "up" });
+    // The page may have moved its caret: the next edit starts from an end of the field.
+    expect(t.hybrid.model()?.selKnown).toBe(false);
+    // Native edits are not sent as keys.
+    t.clear();
+    for (const key of ["ArrowLeft", "Backspace"]) {
+      expect(t.emit("keydown", { key, code: key }).defaultPrevented).toBe(false);
+    }
+    expect(t.emit("keydown", { key: "a", code: "KeyA", ctrlKey: true }).defaultPrevented).toBe(
+      false,
+    );
+    expect(t.log()).toEqual([]);
+  });
+
+  it("sends a press the page has not focused yet, and then starts from an end", () => {
+    const t = setup();
+    t.hybrid.remoteFocus({ id: 3, editable: true });
+    t.focus();
+    t.type("ab");
+    expect(t.hybrid.localPress(t.field as never)).toBe(false);
+    t.emit("mousedown");
+    expect(t.hybrid.model()?.selKnown).toBe(false);
+  });
+});
+
+describe("hybrid input: the page's changes", () => {
+  it("holds the page's value back until every input is acknowledged", () => {
+    const t = setup();
+    t.focus();
+    t.type("a--");
+    // The page's input rule made "--" a dash; its value comes while input is outstanding.
+    expect(t.hybrid.pageValue(7, "a—")).toBe(true);
+    t.advance(1);
+    expect(t.read().text).toBe("a--");
+    t.settle("a—");
+    expect(t.read()).toEqual({ text: "a—", anchor: 2, head: 2 });
+    expect(t.hybrid.model()).toMatchObject({ text: "a—", anchor: 2 });
+    // Another field's value is not taken.
+    expect(t.hybrid.pageValue(9, "x")).toBe(false);
+  });
+
+  it("shows a change the page makes by itself at once when nothing is outstanding", () => {
+    const t = setup();
+    t.focus();
+    t.type("draft");
+    t.settle("draft");
+    t.hybrid.pageValue(7, "");
+    t.advance(1);
+    expect(t.read().text).toBe("");
+    expect(t.log().filter((entry) => entry.startsWith("text"))).toEqual([]);
+  });
+
+  it("keeps what was typed after Enter when the page cleared before it landed", () => {
+    const t = setup();
+    t.focus();
+    t.type("hello");
+    t.settle("hello");
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    t.emit("keyup", { key: "Enter", code: "Enter" });
+    t.type("world");
+    expect(t.read().text).toBe("helloworld");
+    t.clear();
+    t.hybrid.pageValue(7, "world");
+    t.settle("world");
+    expect(t.read()).toEqual({ text: "world", anchor: 5, head: 5 });
+    expect(t.log()).toEqual([]);
+  });
+
+  it("types back what was typed after Enter when the page cleared after it landed", () => {
+    const t = setup();
+    t.focus();
+    t.type("hello");
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    t.emit("keyup", { key: "Enter", code: "Enter" });
+    t.type("world");
+    // The page had not cleared yet when it acknowledged everything.
+    t.hybrid.pageValue(7, "helloworld");
+    t.settle("helloworld");
+    expect(t.read().text).toBe("helloworld");
+    t.clear();
+    // Then it clears (late), taking what was typed after Enter with it.
+    t.hybrid.pageValue(7, "");
+    t.advance(1);
+    expect(t.read()).toEqual({ text: "world", anchor: 5, head: 5 });
+    expect(t.log()).toEqual(["text:world"]);
+    expect(t.lab.restores).toBe(1);
+    // Never again, and never the sent text.
+    t.settle("world");
+    t.hybrid.pageValue(7, "world");
+    t.advance(1);
+    expect(t.log()).toEqual(["text:world"]);
+  });
+
+  it("types back only the part the page lost", () => {
+    const t = setup();
+    t.focus();
+    t.type("hello");
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    t.emit("keyup", { key: "Enter", code: "Enter" });
+    t.type("world");
+    t.clear();
+    // The page cleared after "wor" had landed: it holds "ld".
+    t.hybrid.pageValue(7, "ld");
+    t.settle("ld", [2, 2]);
+    expect(t.read().text).toBe("world");
+    expect(t.log().filter((entry) => entry.startsWith("text"))).toEqual(["text:wor"]);
+  });
+
+  it("lets the page's change win when Enter did not send (a line break)", () => {
+    const t = setup();
+    t.focus();
+    t.type("hello");
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    t.emit("keyup", { key: "Enter", code: "Enter" });
+    t.type("x");
+    t.clear();
+    t.hybrid.pageValue(7, "hello\nx");
+    t.settle("hello\nx");
+    expect(t.read().text).toBe("hello\nx");
+    expect(t.log()).toEqual([]);
+  });
+
+  it("takes the page's caret where the person is not at the field", () => {
+    const t = setup();
+    t.focus();
+    t.type("hello");
+    t.advance(ENGAGED_MS + 10);
+    t.settle("hello", [0, 0]);
+    expect(t.read()).toEqual({ text: "hello", anchor: 0, head: 0 });
+    expect(t.hybrid.model()).toMatchObject({ anchor: 0, selKnown: true });
+  });
+
+  it("moves the page's caret to the person's while they are at the field", () => {
+    const t = setup();
+    t.focus();
+    t.type("hello");
+    t.clear();
+    t.settle("hello", [0, 0]);
+    expect(t.log()).toEqual(Array(5).fill("ArrowRight"));
+  });
+
+  it("ignores a password's masked value, but not its emptying", () => {
+    const t = setup({ tag: "input" });
+    t.field.type = "password";
+    t.focus();
+    t.type("pw");
+    t.settle("pw");
+    expect(t.hybrid.pageValue(7, "**")).toBe(true);
+    t.advance(1);
+    expect(t.read().text).toBe("pw");
+    t.hybrid.pageValue(7, "");
+    t.advance(1);
+    expect(t.read().text).toBe("");
+  });
+});
+
+describe("hybrid input: editing hosts", () => {
+  it("holds the page's echo back while typing, and takes its change once acknowledged", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("a--");
+    expect(t.echoed.length).toBeGreaterThan(0);
+    // The replay applied the page's rewrite (its echo window closed early, say).
+    t.set("a—", 0);
+    t.hybrid.replayApplied();
+    expect(t.hybrid.model()?.text).toBe("a--");
+    t.settle("a—");
+    expect(t.hybrid.model()).toMatchObject({ text: "a—", anchor: 2 });
+    expect(t.read()).toEqual({ text: "a—", anchor: 2, head: 2 });
+  });
+
+  it("asks for the page's copy when its text differs once everything is acknowledged", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("abc");
+    t.settle("abcd");
+    expect(t.reconciles).toHaveLength(1);
+  });
+
+  it("takes a page change shown before the next edit as the page's, not the person's", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("one");
+    t.settle("one");
+    t.clear();
+    // Dictation on the page added words; the replay shows them.
+    t.set("one two", 7);
+    t.type("!");
+    expect(t.log()).toEqual(["char:!"]);
+    expect(t.lab.adopted).toBe(1);
+  });
+
+  it("types back what was typed after Enter into a composer the page cleared late", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("hello");
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    t.emit("keyup", { key: "Enter", code: "Enter" });
+    t.type("world");
+    t.settle("helloworld");
+    t.clear();
+    // The page's clear, patched into the replay.
+    t.set("", 0);
+    t.hybrid.patched();
+    expect(t.log()).toEqual(["text:world"]);
+    expect(t.read()).toEqual({ text: "world", anchor: 5, head: 5 });
+  });
+});

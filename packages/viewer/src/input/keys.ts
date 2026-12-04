@@ -51,6 +51,11 @@ export interface KeyCaptureOptions {
    * to where the remote page types (see focus-follow.ts), so the key lands there instead.
    */
   routeTyping?(event: KeyboardEvent): boolean;
+  /**
+   * Text fields someone else edits (hybrid input, hybrid-input.ts): their keys, text, IME and
+   * paste are left alone here.
+   */
+  owns?(target: EventTarget | null): boolean;
 }
 
 /** Explicitly local browser/mirror shortcuts. They never reach the remote page. */
@@ -222,8 +227,9 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
     if (target !== undefined) options.flushComposing?.(target);
     queueMicrotask(notifyFocus);
   };
+  const owned = (event: Event) => options.owns?.(event.target) === true;
   const onKey = (event: KeyboardEvent, kind: "down" | "up") => {
-    if (!event.isTrusted) return;
+    if (!event.isTrusted || owned(event)) return;
     const keyId = event.code || event.key;
     if (
       kind === "up" &&
@@ -323,6 +329,7 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
   const onKeyDown = (event: KeyboardEvent) => onKey(event, "down");
   const onKeyUp = (event: KeyboardEvent) => onKey(event, "up");
   const onBeforeInput = (event: InputEvent) => {
+    if (owned(event)) return;
     if (
       options.committedContenteditable &&
       editingHost(event.target) !== null &&
@@ -351,7 +358,7 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
     sendKeyPress(send, options.tab, "Enter", "Enter", mods);
   };
   const onPaste = (event: ClipboardEvent) => {
-    if (!event.isTrusted) return;
+    if (!event.isTrusted || owned(event)) return;
     const files = options.onPasteFiles === undefined ? [] : pastedFiles(event.clipboardData);
     if (files.length > 0) {
       options.onPasteFiles?.(files);
@@ -390,6 +397,7 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
     }
   };
   const onCompositionStart = (event: CompositionEvent) => {
+    if (owned(event)) return;
     if (placeholderDown !== null) placeholderDown.composed = true;
     if (!event.isTrusted) return;
     const target = editingHost(event.target);
@@ -398,13 +406,14 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
     forwardedClock.forget(nearestNodeId(target, options.getNodeId));
   };
   const onCompositionUpdate = (event: CompositionEvent) => {
-    if (!event.isTrusted) return;
+    if (!event.isTrusted || owned(event)) return;
     const target = editingHost(event.target);
     if (composition?.target !== target || !composition.trustedSession || !composition.active)
       return;
     composition.trustedPreedit = event.data;
   };
   const onCompositionEnd = (event: CompositionEvent) => {
+    if (owned(event)) return;
     if (placeholderDown !== null) placeholderDown.composed = true;
     const target = editingHost(event.target);
     if (target === null) return;
@@ -436,7 +445,7 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
   };
   const onInput = (event: Event) => {
     const input = event as InputEvent;
-    if (!input.isTrusted) return;
+    if (!input.isTrusted || owned(event)) return;
     if (options.committedContenteditable && editingHost(input.target) !== null) {
       if (!input.isComposing) composition = null;
       return;

@@ -1,0 +1,1011 @@
+/**
+ * Hybrid input: the person edits the replay's own text field natively, as on the legacy path, so
+ * the device's caret, selection handles, long-press menus, copy and paste, autocorrect, dictation
+ * and IME work as in any field; what reaches the page is single-writer input's: trusted keys and
+ * Input.insertText, each with an input sequence number, never a whole-field `value` and never
+ * execCommand in the page.
+ *
+ * Delivery. Each committed edit (an `input` outside a composition, a composition's end, a paste,
+ * a cut, a drop, an autocorrect's replacement, a deletion of any extent) is the difference between
+ * the field before it (taken at `beforeinput` or `compositionstart`) and after it. The page's caret
+ * is first moved to where the edit began, then hybrid-plan.ts tells the edit as keys. The model is
+ * what the page's field holds and where its selection is, as far as this viewer has sent: a moved
+ * selection (a tap, a drag, arrows, a long press, Select All) is sent as arrow presses from the
+ * model's selection, Shift held to select, or from an end of the field after Select All when the
+ * page's caret is not known (a press that reached the page, a key the page handled). Selection
+ * moves are sent shortly after they settle while the person is at the field, and always before the
+ * next edit, Enter or a forwarded key. Enter, Tab, Escape and shortcuts that are not native edits
+ * go to the page as keys, after every edit before them.
+ *
+ * Convergence. While the page has not acknowledged everything sent, its changes to the field are
+ * held back: a text input's or textarea's replay value is taken over only here (pageValue), an
+ * editing host's mutations by the echo filter (pipeline/echo.ts) in ack mode. Once every input is
+ * acknowledged and the person is not mid-edit, the page's field is the truth: what it changed by
+ * itself (cleared after sending, an input rule, autocomplete) is shown, the caret mapped through
+ * the change, and the model becomes the page's text.
+ *
+ * Enter. The page's change wins, but what the person typed after Enter stays: it went to the page
+ * as input after Enter. When the page took the sent text away and holds only part of what was typed
+ * after it (it cleared after some of it had landed), that text is typed into the cleared field
+ * again, and nothing else: the sent text is never typed again.
+ */
+import {
+  editableOffset,
+  editablePoint,
+  editableText,
+  normalizeEditableText,
+  editHash,
+  Mod,
+  type RemoteFocus,
+  type TabId,
+  type Up,
+} from "@mirror/protocol";
+import { eventMods } from "./encode";
+import {
+  collectSubtreeNodeIds,
+  editExpect,
+  isContenteditableEchoField,
+  isTextEditable,
+  pastedFiles,
+  type EditableFocus,
+} from "./keys";
+import { isPasswordField } from "./password";
+import type { SettledAck } from "./input-seq";
+import { commonEnds } from "./proxy-plan";
+import {
+  holds,
+  mapSel,
+  planHybridEdit,
+  restoreOps,
+  typedAfter,
+  walkOps,
+  type FieldState,
+  type HybridOp,
+  type LastKey,
+  type Sel,
+} from "./hybrid-plan";
+
+/** A selection move is sent once it has been still this long. */
+export const SELECTION_SETTLE_MS = 120;
+/** How long after the person's last press or key in the field a selection move is theirs. */
+export const ENGAGED_MS = 3_000;
+/** After an ack the gateway could not fence, the page's value waits this long before it shows. */
+export const DISPATCH_WAIT_MS = 500;
+/** Shift+Enter's line break comes this soon after its key. */
+const SHIFT_ENTER_MS = 1_000;
+
+/** A field as hybrid input reads and writes it. */
+export interface HybridField {
+  readonly element: HTMLElement;
+  readonly kind: "value" | "editable";
+  /** A single-line input: Shift+Enter breaks no line there. */
+  readonly singleLine: boolean;
+  read(): FieldState;
+  text(): string;
+  /** Shows `text` (only the part that differs is written) with the selection `sel`. */
+  write(text: string, sel: Sel): void;
+}
+
+export interface HybridLab {
+  edits: number;
+  ops: number;
+  presses: number;
+  inserts: number;
+  walks: number;
+  walkPresses: number;
+  enters: number;
+  forwarded: number;
+  pageApplied: number;
+  restores: number;
+  adopted: number;
+  undelivered: number;
+}
+
+export function createHybridLab(): HybridLab {
+  return {
+    edits: 0,
+    ops: 0,
+    presses: 0,
+    inserts: 0,
+    walks: 0,
+    walkPresses: 0,
+    enters: 0,
+    forwarded: 0,
+    pageApplied: 0,
+    restores: 0,
+    adopted: 0,
+    undelivered: 0,
+  };
+}
+
+export interface HybridInputOptions {
+  /** Hybrid input is this tab's mode and this viewer drives. */
+  active(): boolean;
+  tab(): TabId | null;
+  /** Sends one input message; false when it was not sent. */
+  send(message: Up): boolean;
+  lastStamped(tab: TabId): number;
+  outstanding(tab: TabId): number;
+  getNodeId(node: Node): number;
+  /** The echo filter, which holds back the page's changes to an editing host while it is typed in. */
+  echo?: {
+    input(focus: EditableFocus): void;
+    keyDown(event: KeyboardEvent, focus: EditableFocus | null): void;
+  };
+  /** Asks for the page's copy of the focused editing host (the mirror's editable patch). */
+  reconcile?(): boolean;
+  onPasteFiles?(files: File[]): void;
+  /** The field of a replay element (tests replace it). */
+  fieldFor?(element: Element): HybridField | null;
+  lab?: HybridLab;
+  now?(): number;
+  setTimer?(callback: () => void, ms: number): unknown;
+  clearTimer?(timer: unknown): void;
+}
+
+export interface HybridInput {
+  /** Listens in one replay document; returns the cleanup. */
+  attach(doc: Document): () => void;
+  /** The target is a text field hybrid input edits: the legacy capture leaves it alone. */
+  owns(target: EventTarget | null): boolean;
+  /**
+   * A press in the field being edited, which the page has focused already: it only moves the
+   * selection, which goes to the page as arrows, so the press itself is not sent.
+   */
+  localPress(target: EventTarget | null): boolean;
+  /** The page's focus report. */
+  remoteFocus(focus: RemoteFocus | null): void;
+  /** A text field's value in the page's stream (rrweb Input): true when hybrid input takes it. */
+  pageValue(nodeId: number, text: string): boolean;
+  /** An acknowledgement of the active tab settled. */
+  settled(ack: SettledAck): void;
+  /** The replay applied more of the page's stream. */
+  replayApplied(): void;
+  /** The focused editing host was patched from the page's copy. */
+  patched(): void;
+  /** Nothing sent is unacknowledged and the person is not in the middle of an edit. */
+  idle(): boolean;
+  /** Sends what is edited and not sent yet, an open composition's text too (a press elsewhere). */
+  flush(): void;
+  /** The field being edited, as the page holds it as far as this viewer knows (inputlab). */
+  model(): (FieldState & { selKnown: boolean; nodeId: number }) | null;
+  dispose(): void;
+}
+
+interface Session {
+  field: HybridField;
+  model: FieldState;
+  /** The page's selection is the model's. */
+  selKnown: boolean;
+  /** The field before the edit under way. */
+  before: FieldState | null;
+  composing: boolean;
+  lastKey: { key: LastKey; event: KeyboardEvent } | null;
+  /** Value fields: the page's latest value from the stream, held back while typing. */
+  pageValue: string | undefined;
+  /** The person's selection, last seen while the field held the model's text. */
+  localSel: Sel;
+}
+
+interface EnterMark {
+  session: Session;
+  /** The text Enter sent (as far as this viewer knows). */
+  sent: string;
+  /** What has been typed since. */
+  typed: string;
+}
+
+const CARET_KEYS = new Set([
+  "ArrowLeft",
+  "ArrowRight",
+  "ArrowUp",
+  "ArrowDown",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+]);
+const NATIVE_SHORTCUTS = new Set(["a", "c", "x", "v", "z", "y"]);
+const MODIFIER_KEYS = new Set([
+  "Shift",
+  "Control",
+  "Alt",
+  "AltGraph",
+  "Meta",
+  "CapsLock",
+  "NumLock",
+  "ScrollLock",
+  "Fn",
+  "OS",
+]);
+
+const isElement = (target: EventTarget | null): target is Element =>
+  target !== null && typeof target === "object" && (target as Node).nodeType === 1;
+
+/** The text field hybrid input edits at `target`: a text input, a textarea or an editing host. */
+export function hybridFieldElement(target: EventTarget | null): HTMLElement | null {
+  if (!isElement(target)) return null;
+  if (isContenteditableEchoField(target)) {
+    let host = target as HTMLElement;
+    while (host.parentElement !== null && isContenteditableEchoField(host.parentElement))
+      host = host.parentElement;
+    return host;
+  }
+  const tag = target.tagName.toLowerCase();
+  if ((tag === "input" || tag === "textarea") && isTextEditable(target))
+    return target as HTMLElement;
+  return null;
+}
+
+/** An editing host's text as the page measures it, a no-break space read as a space. */
+export function editableFieldText(host: Node): string {
+  return editableText(host as never).replace(/ /g, " ");
+}
+
+/** The replay element's field, as hybrid input reads and writes it. */
+export function domField(element: Element): HybridField | null {
+  const host = hybridFieldElement(element);
+  if (host === null) return null;
+  if (!isContenteditableEchoField(host)) {
+    const control = host as HTMLInputElement | HTMLTextAreaElement;
+    const read = (): FieldState => {
+      const text = control.value ?? "";
+      const start = control.selectionStart ?? text.length;
+      const end = control.selectionEnd ?? start;
+      return control.selectionDirection === "backward"
+        ? { text, anchor: end, head: start }
+        : { text, anchor: start, head: end };
+    };
+    return {
+      element: control,
+      kind: "value",
+      singleLine: control.tagName.toLowerCase() === "input",
+      read,
+      text: () => control.value ?? "",
+      write(text, sel) {
+        if (control.value !== text) control.value = text;
+        try {
+          const backward = sel.head < sel.anchor;
+          control.setSelectionRange(
+            Math.min(sel.anchor, sel.head),
+            Math.max(sel.anchor, sel.head),
+            backward ? "backward" : "forward",
+          );
+        } catch {
+          // Some inputs have no selection.
+        }
+      },
+    };
+  }
+  const doc = host.ownerDocument;
+  const text = () => editableFieldText(host);
+  const select = (sel: Sel) => {
+    const anchor = editablePoint(host as never, sel.anchor) as {
+      container: Node;
+      offset: number;
+    } | null;
+    const head = editablePoint(host as never, sel.head) as {
+      container: Node;
+      offset: number;
+    } | null;
+    const selection = doc.getSelection();
+    if (anchor === null || head === null || selection === null) return;
+    try {
+      selection.setBaseAndExtent(anchor.container, anchor.offset, head.container, head.offset);
+    } catch {
+      // A point the selection refuses: it stays where it is.
+    }
+  };
+  return {
+    element: host,
+    kind: "editable",
+    singleLine: false,
+    read() {
+      const value = text();
+      const selection = doc.getSelection();
+      let anchor = value.length;
+      let head = value.length;
+      if (selection?.anchorNode && selection.focusNode) {
+        const a = editableOffset(
+          host as never,
+          selection.anchorNode as never,
+          selection.anchorOffset,
+        );
+        const h = editableOffset(
+          host as never,
+          selection.focusNode as never,
+          selection.focusOffset,
+        );
+        if (a >= 0 && h >= 0) {
+          anchor = a;
+          head = h;
+        }
+      }
+      return { text: value, anchor, head };
+    },
+    text,
+    write(next, sel) {
+      const current = text();
+      if (current !== next) {
+        // Only the part that differs: the rest keeps its nodes and their replay ids.
+        const { prefix, suffix } = commonEnds(current, next);
+        const from = editablePoint(host as never, prefix) as {
+          container: Node;
+          offset: number;
+        } | null;
+        const to = editablePoint(host as never, current.length - suffix) as {
+          container: Node;
+          offset: number;
+        } | null;
+        if (from !== null && to !== null) {
+          const range = doc.createRange();
+          range.setStart(from.container, from.offset);
+          range.setEnd(to.container, to.offset);
+          range.deleteContents();
+          const inserted = next.slice(prefix, next.length - suffix);
+          if (inserted !== "") range.insertNode(doc.createTextNode(inserted));
+        }
+      }
+      select(sel);
+    },
+  };
+}
+
+const sameSel = (a: Sel, b: Sel) => a.anchor === b.anchor && a.head === b.head;
+
+export function createHybridInput(options: HybridInputOptions): HybridInput {
+  const now = options.now ?? (() => performance.now());
+  const setTimer = options.setTimer ?? ((callback, ms) => setTimeout(callback, ms));
+  const clearTimer = options.clearTimer ?? ((timer) => clearTimeout(timer as number));
+  const fieldFor = options.fieldFor ?? domField;
+  const lab = options.lab;
+  const sessions = new WeakMap<Element, Session>();
+  let current: Session | null = null;
+  let remoteFocusId: number | null = null;
+  let mark: EnterMark | null = null;
+  /** When the person last pressed or typed in the field being edited. */
+  let personAt = Number.NEGATIVE_INFINITY;
+  let touching = false;
+  let shiftEnterAt = Number.NEGATIVE_INFINITY;
+  let selectionTimer: unknown = null;
+  let syncTimer: unknown = null;
+  /** The newest final ack the page fenced, for the field's selection. */
+  let lastAck: SettledAck | null = null;
+  /** The last ack could not be fenced: the stream may not have the page's value yet. */
+  let dispatchUntil = Number.NEGATIVE_INFINITY;
+  const forwarded = new Map<string, KeyboardEvent>();
+  let disposed = false;
+
+  const active = () => !disposed && options.active();
+  const nodeId = (session: Session) => options.getNodeId(session.field.element);
+  const engaged = () => touching || now() - personAt < ENGAGED_MS;
+
+  const editableFocus = (session: Session): EditableFocus => ({
+    element: session.field.element,
+    nodeId: nodeId(session),
+    subtreeNodeIds: collectSubtreeNodeIds(session.field.element, options.getNodeId),
+  });
+  /** An editing host's page changes are held back while it is typed in (echo.ts). */
+  const holdEcho = (session: Session) => {
+    if (session.field.kind === "editable" && nodeId(session) >= 0)
+      options.echo?.input(editableFocus(session));
+  };
+
+  const keyMessage = (
+    tab: TabId,
+    kind: "down" | "up",
+    key: string,
+    code: string,
+    mods: number,
+    text?: string,
+  ): Up => ({ t: "key", tab, kind, key, code, mods, ...(text === undefined ? {} : { text }) });
+
+  /** Sends the ops; false when any of them was not sent. */
+  const sendOps = (ops: readonly HybridOp[], keyEvent: KeyboardEvent | null, walk = false) => {
+    const tab = options.tab();
+    if (tab === null) return false;
+    let sent = true;
+    const send = (message: Up) => {
+      if (!options.send(message)) sent = false;
+    };
+    for (const op of ops) {
+      if (op.t === "key") {
+        const mods = op.shift === true ? Mod.Shift : 0;
+        send(keyMessage(tab, "down", op.key, op.key, mods));
+        send(keyMessage(tab, "up", op.key, op.key, mods));
+        if (lab) {
+          lab.presses += 1;
+          if (walk) lab.walkPresses += 1;
+        }
+      } else if (op.t === "selectAll") {
+        send(keyMessage(tab, "down", "a", "KeyA", Mod.Ctrl));
+        send(keyMessage(tab, "up", "a", "KeyA", Mod.Ctrl));
+      } else if (op.t === "newline") {
+        send(keyMessage(tab, "down", "Enter", "Enter", Mod.Shift));
+        send(keyMessage(tab, "up", "Enter", "Enter", Mod.Shift));
+      } else if (op.t === "char" && keyEvent !== null) {
+        const mods = eventMods(keyEvent);
+        send(keyMessage(tab, "down", keyEvent.key, keyEvent.code, mods, op.text));
+        send(keyMessage(tab, "up", keyEvent.key, keyEvent.code, mods));
+      } else {
+        send({ t: "text", tab, insert: op.text });
+        if (lab) lab.inserts += 1;
+      }
+    }
+    if (lab) {
+      lab.ops += ops.length;
+      if (!sent) lab.undelivered += 1;
+    }
+    return sent;
+  };
+
+  const begin = (element: HTMLElement): Session | null => {
+    let session = sessions.get(element);
+    if (session === undefined) {
+      const field = fieldFor(element);
+      if (field === null) return null;
+      const read = field.read();
+      session = {
+        field,
+        model: read,
+        selKnown: false,
+        before: null,
+        composing: false,
+        lastKey: null,
+        pageValue: undefined,
+        localSel: { anchor: read.anchor, head: read.head },
+      };
+      sessions.set(element, session);
+    } else if (!session.composing && session.field.text() !== session.model.text) {
+      // The page changed the field while it was not being edited here: that is its text now.
+      const read = session.field.read();
+      session.model = read;
+      session.localSel = { anchor: read.anchor, head: read.head };
+      session.selKnown = false;
+      session.pageValue = undefined;
+    }
+    session.before = null;
+    current = session;
+    return session;
+  };
+
+  /** The session of the field at `target`, begun if focus came without a focusin seen here. */
+  const sessionAt = (target: EventTarget | null): Session | null => {
+    const element = hybridFieldElement(target);
+    if (element === null) return null;
+    if (current?.field.element === element) return current;
+    return begin(element);
+  };
+
+  /** The person is in the middle of an edit: their text has not all been planned. */
+  const personDirty = (session: Session) =>
+    session.composing ||
+    session.before !== null ||
+    (session.field.kind === "value" && session.field.text() !== session.model.text);
+
+  const idle = () => {
+    const tab = options.tab();
+    if (tab === null) return true;
+    if (options.outstanding(tab) > 0) return false;
+    return current === null || !personDirty(current);
+  };
+
+  /**
+   * An editing host holds other text than the model while the person is not editing: the page's
+   * change, applied by the replay. Taken as the page's before the person's next edit is planned.
+   */
+  const adoptDrift = (session: Session) => {
+    if (session.field.kind !== "editable" || session.composing) return;
+    const text = session.field.text();
+    if (text === session.model.text) return;
+    pageChanged(session, text, false);
+    if (lab) lab.adopted += 1;
+  };
+
+  const captureBefore = (session: Session) => {
+    if (session.before !== null) return;
+    adoptDrift(session);
+    session.before = session.field.read();
+  };
+
+  /** Moves the page's selection to `to`, from the model's. */
+  const walk = (session: Session, to: Sel) => {
+    const ops = walkOps(session.model.text, session.selKnown ? session.model : null, to);
+    session.model = { ...session.model, anchor: to.anchor, head: to.head };
+    session.selKnown = true;
+    if (ops.length === 0) return;
+    if (lab) lab.walks += 1;
+    if (!sendOps(ops, null, true)) session.selKnown = false;
+  };
+
+  /** Plans and sends the person's edit of the field since the model. */
+  const commit = (session: Session, flush = false) => {
+    if (session.composing && !flush) return;
+    const next = session.field.read();
+    const before =
+      session.before !== null && session.before.text === session.model.text ? session.before : null;
+    session.before = null;
+    const lastKey = session.lastKey;
+    session.lastKey = null;
+    if (next.text === session.model.text) return;
+    if (options.tab() === null) return;
+    const from: Sel = before ?? session.model;
+    if (!session.selKnown || !sameSel(from, session.model)) walk(session, from);
+    const ops = planHybridEdit(
+      { text: session.model.text, anchor: from.anchor, head: from.head },
+      next,
+      lastKey?.key ?? null,
+    );
+    const sent = sendOps(ops, lastKey?.event ?? null);
+    session.model = next;
+    session.localSel = { anchor: next.anchor, head: next.head };
+    session.selKnown = sent;
+    if (session.field.kind === "value") session.pageValue = undefined;
+    if (lab) lab.edits += 1;
+    holdEcho(session);
+    if (mark !== null && mark.session === session) {
+      if (!holds(next.text, mark.sent)) mark = null;
+      else mark.typed = typedAfter(mark.sent, next.text);
+    }
+  };
+
+  /** Sends a moved selection: arrows from the model's to the person's. */
+  const syncSelection = (session: Session) => {
+    if (session.composing) return;
+    if (session.field.text() !== session.model.text) {
+      if (session.field.kind === "value") commit(session);
+      else adoptDrift(session);
+    }
+    const local = session.field.read();
+    if (local.text !== session.model.text) return;
+    session.localSel = { anchor: local.anchor, head: local.head };
+    if (session.selKnown && sameSel(local, session.model)) return;
+    walk(session, local);
+  };
+
+  const scheduleSelection = () => {
+    if (selectionTimer !== null) clearTimer(selectionTimer);
+    selectionTimer = setTimer(() => {
+      selectionTimer = null;
+      if (active() && current !== null && engaged()) syncSelection(current);
+    }, SELECTION_SETTLE_MS);
+  };
+
+  /**
+   * The page's field holds `page`, other than the model: its own change. Shown here with the
+   * person's caret mapped through it; with Enter's text taken away, what was typed after Enter is
+   * put back if the page lost it (`restore`: only once every input is acknowledged).
+   */
+  const pageChanged = (session: Session, page: string, restore: boolean) => {
+    const old = session.model.text;
+    const personSel = session.localSel;
+    const sel = mapSel(old, page, personSel);
+    let wanted: string | null = null;
+    if (
+      mark !== null &&
+      (mark.session === session || mark.session.field.element.isConnected === false) &&
+      !holds(page, mark.sent)
+    ) {
+      // The page took the sent text away.
+      const typed = mark.typed;
+      if (restore && typed.trim() !== "" && page !== typed && holds(typed, page)) wanted = typed;
+      mark = null;
+    }
+    session.field.write(page, sel);
+    session.model = { text: page, anchor: sel.anchor, head: sel.head };
+    session.localSel = sel;
+    session.pageValue = session.field.kind === "value" ? page : undefined;
+    if (lab) lab.pageApplied += 1;
+    if (wanted === null) return;
+    const caret = mapSel(old, wanted, personSel).head;
+    const ops = restoreOps(page, session.selKnown ? session.model : null, wanted, caret);
+    if (ops === null) return;
+    const sent = sendOps(ops, null);
+    session.field.write(wanted, { anchor: caret, head: caret });
+    session.model = { text: wanted, anchor: caret, head: caret };
+    session.localSel = { anchor: caret, head: caret };
+    session.selKnown = sent;
+    if (session.field.kind === "value") session.pageValue = undefined;
+    if (lab) lab.restores += 1;
+    holdEcho(session);
+  };
+
+  /** With nothing outstanding, the page's field is the truth: its changes show, its caret is known. */
+  const syncPage = () => {
+    const session = current;
+    if (session === null || !active() || !idle()) return;
+    if (now() < dispatchUntil) {
+      scheduleSync(dispatchUntil - now());
+      return;
+    }
+    if (session.field.element.isConnected === false) return;
+    const page =
+      session.field.kind === "value"
+        ? (session.pageValue ?? session.model.text)
+        : session.field.text();
+    if (page !== session.model.text) {
+      pageChanged(session, page, true);
+      return;
+    }
+    // The page's caret, from its acknowledgement, where it reports this field and this text.
+    const edit = lastAck?.edit;
+    const tab = options.tab();
+    if (
+      edit === undefined ||
+      edit === null ||
+      tab === null ||
+      lastAck!.iseq !== options.lastStamped(tab) ||
+      edit.node !== nodeId(session) ||
+      edit.hash === "" ||
+      edit.hash !== editHash(session.model.text) ||
+      // Offsets past a trailing line break are not reported.
+      normalizeEditableText(session.model.text).length !== session.model.text.length
+    )
+      return;
+    const pageSel = { anchor: edit.sel[0], head: edit.sel[1] };
+    if (session.selKnown && sameSel(pageSel, session.model)) return;
+    session.model = { ...session.model, ...pageSel };
+    session.selKnown = true;
+    const local = session.field.read();
+    if (local.text !== session.model.text || sameSel(local, pageSel)) return;
+    // The person's caret goes to the page while they are at the field; otherwise the page's shows.
+    if (engaged()) walk(session, local);
+    else {
+      session.field.write(session.model.text, pageSel);
+      session.localSel = pageSel;
+    }
+  };
+
+  const scheduleSync = (ms = 0) => {
+    if (syncTimer !== null) return;
+    syncTimer = setTimer(() => {
+      syncTimer = null;
+      syncPage();
+    }, ms);
+  };
+
+  /** Enter (or Ctrl/Cmd+Enter): after every edit before it, with what the field shows. */
+  const sendEnter = (session: Session, mods: number, event: KeyboardEvent | null) => {
+    commit(session, true);
+    syncSelection(session);
+    const tab = options.tab();
+    if (tab === null) return;
+    const expect = editExpect(session.field.element, options.getNodeId);
+    const down = keyMessage(tab, "down", "Enter", "Enter", mods);
+    options.send(expect === null ? down : ({ ...down, expect } as Up));
+    if (event !== null) forwarded.set(event.code || event.key, event);
+    else options.send(keyMessage(tab, "up", "Enter", "Enter", mods));
+    if (lab) lab.enters += 1;
+    if ((mods & Mod.Shift) === 0)
+      mark =
+        session.model.text.trim() === "" ? null : { session, sent: session.model.text, typed: "" };
+    if (session.field.kind === "editable")
+      options.echo?.keyDown(
+        { key: "Enter", shiftKey: (mods & Mod.Shift) !== 0, isComposing: false } as KeyboardEvent,
+        editableFocus(session),
+      );
+  };
+
+  const inField = (session: Session, target: EventTarget | null) =>
+    isElement(target) &&
+    (session.field.element === target || session.field.element.contains(target));
+
+  const onFocusIn = (event: FocusEvent) => {
+    if (!active()) return;
+    const element = hybridFieldElement(event.target);
+    if (element === null || current?.field.element === element) return;
+    if (current !== null) end();
+    begin(element);
+  };
+  const end = () => {
+    const session = current;
+    if (session === null) return;
+    commit(session, true);
+    session.composing = false;
+    current = null;
+  };
+  const onFocusOut = (event: FocusEvent) => {
+    const session = current;
+    if (session === null || !inField(session, event.target)) return;
+    const doc = session.field.element.ownerDocument;
+    queueMicrotask(() => {
+      if (current !== session) return;
+      const focused = doc.activeElement;
+      if (focused !== null && inField(session, focused)) return;
+      end();
+    });
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (!event.isTrusted || !active()) return;
+    const session = sessionAt(event.target);
+    if (session === null) return;
+    personAt = now();
+    if (
+      event.isComposing ||
+      session.composing ||
+      event.keyCode === 229 ||
+      event.key === "Process" ||
+      event.key === "Dead" ||
+      event.key === "Unidentified"
+    ) {
+      session.lastKey = null;
+      return;
+    }
+    const altGraph = event.getModifierState?.("AltGraph") === true;
+    const shortcut = (event.ctrlKey || event.metaKey) && !altGraph;
+    if (event.key === "Enter") {
+      if (event.shiftKey && !shortcut && !event.altKey && !session.field.singleLine) {
+        // A line break, made here natively and sent as Shift+Enter.
+        session.lastKey = { key: { key: "Enter", shift: true }, event };
+        shiftEnterAt = now();
+        return;
+      }
+      event.preventDefault();
+      sendEnter(session, eventMods(event), event);
+      return;
+    }
+    if ([...event.key].length === 1 && !shortcut) {
+      session.lastKey = { key: { key: event.key, shift: event.shiftKey }, event };
+      return;
+    }
+    session.lastKey = null;
+    if (
+      event.key === "Backspace" ||
+      event.key === "Delete" ||
+      CARET_KEYS.has(event.key) ||
+      MODIFIER_KEYS.has(event.key) ||
+      (shortcut && !event.altKey && NATIVE_SHORTCUTS.has(event.key.toLowerCase()))
+    )
+      return;
+    // Tab, Escape, function keys and the page's own shortcuts: the page's to handle, after every
+    // edit and selection move before them.
+    event.preventDefault();
+    commit(session, true);
+    syncSelection(session);
+    const tab = options.tab();
+    if (tab === null) return;
+    options.send(keyMessage(tab, "down", event.key, event.code, eventMods(event)));
+    forwarded.set(event.code || event.key, event);
+    // The page may move its caret.
+    if (event.key !== "Escape") session.selKnown = false;
+    if (lab) lab.forwarded += 1;
+  };
+  const onKeyUp = (event: KeyboardEvent) => {
+    if (!event.isTrusted) return;
+    const down = forwarded.get(event.code || event.key);
+    if (down === undefined) return;
+    forwarded.delete(event.code || event.key);
+    event.preventDefault();
+    const tab = options.tab();
+    if (tab !== null) options.send(keyMessage(tab, "up", down.key, down.code, eventMods(event)));
+  };
+
+  const onBeforeInput = (event: InputEvent) => {
+    if (!event.isTrusted || !active()) return;
+    const session = sessionAt(event.target);
+    if (session === null) return;
+    personAt = now();
+    const type = event.inputType;
+    if (
+      (type === "insertParagraph" || type === "insertLineBreak") &&
+      !event.isComposing &&
+      !session.composing
+    ) {
+      if (now() - shiftEnterAt < SHIFT_ENTER_MS && !session.field.singleLine) {
+        shiftEnterAt = Number.NEGATIVE_INFINITY;
+        captureBefore(session);
+        holdEcho(session);
+        return;
+      }
+      // A soft keyboard's Return without a key event: the page gets Enter.
+      event.preventDefault();
+      sendEnter(session, 0, null);
+      return;
+    }
+    if (!event.isComposing && !session.composing) captureBefore(session);
+    holdEcho(session);
+  };
+  const onInput = (event: Event) => {
+    const edit = event as InputEvent;
+    if (!edit.isTrusted || !active()) return;
+    const session = sessionAt(edit.target);
+    if (session === null) return;
+    holdEcho(session);
+    if (edit.isComposing) {
+      session.composing = true;
+      return;
+    }
+    // Some keyboards end a composition with input alone.
+    session.composing = false;
+    commit(session);
+  };
+  const onCompositionStart = (event: CompositionEvent) => {
+    if (!event.isTrusted || !active()) return;
+    const session = sessionAt(event.target);
+    if (session === null) return;
+    personAt = now();
+    captureBefore(session);
+    session.composing = true;
+    session.lastKey = null;
+  };
+  const onCompositionEnd = (event: CompositionEvent) => {
+    if (!active()) return;
+    const session = sessionAt(event.target);
+    if (session === null || !session.composing) return;
+    session.composing = false;
+    commit(session);
+  };
+  const onPaste = (event: ClipboardEvent) => {
+    if (!event.isTrusted || !active()) return;
+    const session = sessionAt(event.target);
+    if (session === null) return;
+    personAt = now();
+    const files = options.onPasteFiles === undefined ? [] : pastedFiles(event.clipboardData);
+    if (files.length === 0) return;
+    options.onPasteFiles?.(files);
+    // The image goes to the page as an attachment; only text is pasted here.
+    event.preventDefault();
+    const text = event.clipboardData?.getData("text/plain") ?? "";
+    if (text === "") return;
+    captureBefore(session);
+    const at = session.field.read();
+    const from = Math.min(at.anchor, at.head);
+    const to = Math.max(at.anchor, at.head);
+    const caret = from + text.length;
+    session.field.write(at.text.slice(0, from) + text + at.text.slice(to), {
+      anchor: caret,
+      head: caret,
+    });
+    commit(session);
+  };
+  const onPress = (event: Event) => {
+    if (!event.isTrusted || !active()) return;
+    const session = current;
+    if (event.type === "touchstart" || event.type === "touchend" || event.type === "touchcancel")
+      touching = event.type === "touchstart";
+    if (session === null) return;
+    if (inField(session, event.target)) {
+      personAt = now();
+      // A press that reaches the page puts its caret under the pointer, not where it is here.
+      if (event.type === "mousedown" && !localPressAt(event.target)) session.selKnown = false;
+    }
+  };
+  const onClick = (event: MouseEvent) => {
+    if (!event.isTrusted || !active() || current === null) return;
+    if (inField(current, event.target)) return;
+    // A press elsewhere (a send button) may send the field: what is typed afterwards is kept, as
+    // after Enter.
+    const session = current;
+    mark =
+      session.model.text.trim() === "" ? null : { session, sent: session.model.text, typed: "" };
+  };
+  const onTap = (event: TouchEvent) => {
+    if (!event.isTrusted || !active() || current === null) return;
+    if (inField(current, event.target) && !localPressAt(event.target)) current.selKnown = false;
+  };
+  const onSelectionChange = () => {
+    const session = current;
+    if (!active() || session === null || session.composing) return;
+    if (session.field.text() !== session.model.text) return;
+    const local = session.field.read();
+    session.localSel = { anchor: local.anchor, head: local.head };
+    if (session.selKnown && sameSel(local, session.model)) return;
+    if (engaged()) scheduleSelection();
+  };
+
+  const localPressAt = (target: EventTarget | null) => {
+    const session = current;
+    if (!active() || session === null || !inField(session, target)) return false;
+    if (remoteFocusId === null || remoteFocusId !== nodeId(session)) return false;
+    const doc = session.field.element.ownerDocument;
+    const focused = doc.activeElement;
+    return focused !== null && inField(session, focused);
+  };
+
+  return {
+    attach(doc) {
+      const listen = <K extends string>(type: K, listener: (event: never) => void) =>
+        doc.addEventListener(type, listener as EventListener, true);
+      const unlisten = (type: string, listener: (event: never) => void) =>
+        doc.removeEventListener(type, listener as EventListener, true);
+      const pairs: Array<[string, (event: never) => void]> = [
+        ["focusin", onFocusIn],
+        ["focusout", onFocusOut],
+        ["keydown", onKeyDown],
+        ["keyup", onKeyUp],
+        ["beforeinput", onBeforeInput],
+        ["input", onInput],
+        ["compositionstart", onCompositionStart],
+        ["compositionend", onCompositionEnd],
+        ["paste", onPaste],
+        ["mousedown", onPress],
+        ["touchstart", onPress],
+        ["touchend", onPress],
+        ["touchcancel", onPress],
+        ["touchend", onTap],
+        ["click", onClick],
+      ];
+      for (const [type, listener] of pairs) listen(type, listener);
+      doc.addEventListener("selectionchange", onSelectionChange);
+      return () => {
+        for (const [type, listener] of pairs) unlisten(type, listener);
+        doc.removeEventListener("selectionchange", onSelectionChange);
+        if (current !== null && current.field.element.ownerDocument === doc) current = null;
+      };
+    },
+    owns: (target) => active() && hybridFieldElement(target) !== null,
+    localPress: localPressAt,
+    remoteFocus(focus) {
+      remoteFocusId = focus === null || !focus.editable ? null : focus.id;
+    },
+    pageValue(id, text) {
+      const session = current;
+      if (!active() || session === null || session.field.kind !== "value") return false;
+      if (id < 0 || nodeId(session) !== id) return false;
+      session.pageValue = text;
+      if (isPasswordField(session.field.element)) {
+        // The stream masks a password: only its emptying is the page's own change.
+        if (text !== "") {
+          session.pageValue = undefined;
+          return true;
+        }
+      }
+      scheduleSync();
+      return true;
+    },
+    settled(ack) {
+      if (!active()) return;
+      if (ack.final && !ack.fenced) dispatchUntil = now() + DISPATCH_WAIT_MS;
+      if (ack.mode === "page") lastAck = ack;
+      const session = current;
+      if (session === null) return;
+      const tab = options.tab();
+      if (tab === null || options.outstanding(tab) > 0) return;
+      syncPage();
+      // An editing host whose replay text differs from the page's: its copy is asked for.
+      const edit = ack.mode === "page" ? ack.edit : undefined;
+      if (
+        ack.final &&
+        session.field.kind === "editable" &&
+        edit !== undefined &&
+        edit !== null &&
+        edit.node === nodeId(session) &&
+        edit.hash !== "" &&
+        idle() &&
+        editHash(session.field.text()) !== edit.hash
+      )
+        options.reconcile?.();
+    },
+    replayApplied() {
+      if (!active() || current === null || current.field.kind !== "editable") return;
+      syncPage();
+    },
+    patched() {
+      if (!active()) return;
+      syncPage();
+    },
+    idle,
+    flush() {
+      if (!active() || current === null) return;
+      commit(current, true);
+    },
+    model() {
+      const session = current;
+      if (session === null) return null;
+      return { ...session.model, selKnown: session.selKnown, nodeId: nodeId(session) };
+    },
+    dispose() {
+      if (disposed) return;
+      const tab = options.tab();
+      if (tab !== null)
+        for (const down of forwarded.values())
+          options.send(keyMessage(tab, "up", down.key, down.code, eventMods(down)));
+      forwarded.clear();
+      disposed = true;
+      if (selectionTimer !== null) clearTimer(selectionTimer);
+      if (syncTimer !== null) clearTimer(syncTimer);
+      current = null;
+    },
+  };
+}

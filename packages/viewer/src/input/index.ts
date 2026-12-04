@@ -23,6 +23,7 @@ import { attachReadOnly } from "./read-only";
 import { attachTouchSelect, createGestureClaim, type TouchSelectionUi } from "./touch-select";
 import { frameTransform } from "./caret";
 import type { ProxyInput } from "./proxy-input";
+import type { HybridInput } from "./hybrid-input";
 import { attachScrollSync, type ScrollFilter } from "../pipeline/scroll";
 
 export interface MirrorInputOptions {
@@ -51,6 +52,11 @@ export interface MirrorInputOptions {
     /** Selecting with a finger in a field (touch-select.ts), on a touch screen. */
     touchSelect?: { enabled(): boolean; ui?: TouchSelectionUi; haptic?(): void };
   };
+  /**
+   * Hybrid input (hybrid-input.ts): it belongs to the runtime; while it is active, text fields in
+   * the replay are edited natively and their edits reach the page only through it.
+   */
+  hybrid?: HybridInput;
 }
 
 /**
@@ -114,6 +120,7 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
         focus = { ...focus, editable: false };
     }
     if (options.proxy?.active() === true) options.proxy.input.remoteFocus(focus);
+    options.hybrid?.remoteFocus(focus);
     follower.remoteFocus(focus);
   });
   const viewerDoc = replayFrame.ownerDocument;
@@ -191,6 +198,8 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
             }),
           ]),
     );
+    if (options.hybrid !== undefined) cleanups.push(options.hybrid.attach(doc));
+    const owns = options.hybrid?.owns;
     const change = attachChangeCapture({
       doc,
       tab: options.tab,
@@ -199,12 +208,14 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
       forwardedClock,
       committedContenteditable: true,
       onEditableInput: options.onEditableInput,
+      ...(owns === undefined ? {} : { owns }),
     });
     const mouseFilter = createTouchMouseFilter();
     // What is still being composed goes out before the press does (a phone keyboard keeps a word
     // composing until a space): the press may be the send button.
     const beforePointerDown = () => {
       if (options.proxy?.active() === true) options.proxy.input.flush();
+      options.hybrid?.flush();
       const focused = deepActiveElement(rootDoc);
       if (focused && isEchoField(focused)) change.flush(focused, true);
     };
@@ -219,12 +230,14 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
         opensLocally: (event) =>
           event.type === "contextmenu" || event.button === 2
             ? opensLocalTextMenu(event.target)
-            : event.button === 0 &&
-              !event.altKey &&
-              !event.ctrlKey &&
-              !event.metaKey &&
-              !event.shiftKey &&
-              (options.linkToOpen?.(event.target) ?? null) !== null,
+            : event.button === 0 && options.hybrid?.localPress(event.target) === true
+              ? true
+              : event.button === 0 &&
+                !event.altKey &&
+                !event.ctrlKey &&
+                !event.metaKey &&
+                !event.shiftKey &&
+                (options.linkToOpen?.(event.target) ?? null) !== null,
         beforePointerDown,
       }),
       attachTouchCapture({
@@ -234,6 +247,9 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
         getNodeId,
         send: options.send,
         mouseFilter,
+        ...(options.hybrid === undefined
+          ? {}
+          : { localTap: (target: EventTarget) => options.hybrid!.localPress(target) }),
         ...(options.linkToOpen === undefined ? {} : { linkToOpen: options.linkToOpen }),
         ...(options.openLink === undefined ? {} : { openLink: options.openLink }),
         beforePointerDown,
@@ -255,6 +271,7 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
         onEditableFocus: options.onEditableFocus,
         onKeyDown: options.onKeyDown,
         routeTyping: follower.routeTyping,
+        ...(owns === undefined ? {} : { owns }),
         onPasteFiles:
           options.onPasteFiles === undefined
             ? undefined

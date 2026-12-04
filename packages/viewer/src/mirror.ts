@@ -134,6 +134,12 @@ export interface MirrorOpts {
   onHeldChange?(cursors: ResumeCursor[]): void;
   /** The person typed so recently that the editor's text is still on its way to the page. */
   editableBusy?(): boolean;
+  /**
+   * Busy editors wait for their catch-up as long as they are busy, instead of the replay being
+   * rebuilt after a few tries (hybrid input: the person's edits are all sent as keys, and the
+   * replay's field must not be taken away from under them).
+   */
+  editablePatchPatient?(): boolean;
   /** An editor was brought back in step in place: what held it apart is settled. */
   onEditablePatched?(): void;
   /**
@@ -554,7 +560,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
       if (state !== live || sync.activeTab !== pending.tab) return;
       if (opts.editableBusy?.() === true) {
         // Text typed since is not in the catch-up: taking it now would take those keys away.
-        if (pending.retries >= EDITABLE_PATCH_RETRIES) {
+        if (pending.retries >= EDITABLE_PATCH_RETRIES && opts.editablePatchPatient?.() !== true) {
           requestFreshSnapshot(pending.tab, pending.reason);
           return;
         }

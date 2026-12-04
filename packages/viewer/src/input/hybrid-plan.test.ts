@@ -1,0 +1,190 @@
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+import {
+  mapOffset,
+  planHybridEdit,
+  restoreOps,
+  simulate,
+  typedAfter,
+  walkOps,
+  type FieldState,
+  type HybridOp,
+} from "./hybrid-plan";
+
+const at = (text: string, anchor: number, head = anchor): FieldState => ({ text, anchor, head });
+/** The edit's ops, checked to make the page's field what the person's field holds. */
+const plan = (prev: FieldState, next: FieldState, key?: string, shift = false) => {
+  const ops = planHybridEdit(prev, next, key === undefined ? null : { key, shift });
+  expect(simulate(prev, ops)).toEqual(next);
+  return ops;
+};
+const count = (ops: HybridOp[], key: string) =>
+  ops.filter((op) => op.t === "key" && op.key === key).length;
+
+describe("hybrid edit plans", () => {
+  it("types a key's character as that key, an IME's or a keyboard's word as text", () => {
+    expect(plan(at("hell", 4), at("hello", 5), "o")).toEqual([{ t: "char", text: "o" }]);
+    expect(plan(at("ni ", 3), at("ni 你好", 5))).toEqual([{ t: "insert", text: "你好" }]);
+  });
+
+  it("deletes backward, forward, a word and a line", () => {
+    expect(plan(at("hello", 5), at("hell", 4))).toEqual([{ t: "key", key: "Backspace" }]);
+    expect(plan(at("hello", 0), at("ello", 0))).toEqual([{ t: "key", key: "Delete" }]);
+    // Alt+Backspace (deleteWordBackward).
+    expect(count(plan(at("one two", 7), at("one ", 4)), "Backspace")).toBe(3);
+    // Cmd+Backspace (deleteSoftLineBackward) over more than 48 graphemes: selected, then deleted.
+    const line = "x".repeat(80);
+    const ops = plan(at(line, 80), at("", 0));
+    expect(ops.filter((op) => op.t === "key" && op.key === "Backspace")).toHaveLength(1);
+  });
+
+  it("replaces a selection with what is typed over it, or deletes it", () => {
+    expect(plan(at("say hello now", 4, 9), at("say bye now", 7))).toEqual([
+      { t: "insert", text: "bye" },
+    ]);
+    expect(plan(at("say hello now", 9, 4), at("say  now", 4))).toEqual([
+      { t: "key", key: "Backspace" },
+    ]);
+  });
+
+  it("puts an autocorrect of the word before the caret right (insertReplacementText)", () => {
+    // "teh " -> "the ": deleted back to where it differs and typed again from the caret.
+    const ops = plan(at("I saw teh ", 10), at("I saw the ", 10));
+    expect(ops.at(-1)).toEqual({ t: "insert", text: "he " });
+  });
+
+  it("types dictation's words and a paste of several lines at the caret", () => {
+    expect(plan(at("Note: ", 6), at("Note: buy milk and eggs", 23))).toEqual([
+      { t: "insert", text: "buy milk and eggs" },
+    ]);
+    const pasted = "line 1\nline 2\nline 3";
+    expect(plan(at("ab", 1), at(`a${pasted}b`, 1 + pasted.length))).toEqual([
+      { t: "insert", text: pasted },
+    ]);
+  });
+
+  it("sends Shift+Enter's line break as the key", () => {
+    expect(plan(at("ab", 2), at("ab\n", 3), "Enter", true)).toEqual([{ t: "newline" }]);
+  });
+
+  it("edits a multi-paragraph editing host, a paragraph break counting as one", () => {
+    // Merging two paragraphs with Backspace at the start of the second.
+    expect(plan(at("one\ntwo", 4), at("onetwo", 3))).toEqual([{ t: "key", key: "Backspace" }]);
+    // Typing in the first paragraph while the caret is there.
+    expect(plan(at("one\ntwo", 3), at("ones\ntwo", 4), "s")).toEqual([{ t: "char", text: "s" }]);
+  });
+
+  it("selects an edit far from the caret and types over it", () => {
+    const text = "a".repeat(100) + " middle " + "b".repeat(100);
+    const next = text.replace("middle", "centre");
+    // The person's caret was at the start; something replaced a word in the middle.
+    const ops = plan(at(text, 0), at(next, 0));
+    expect(ops.filter((op) => op.t === "insert")).toEqual([{ t: "insert", text: "centr" }]);
+    // Walked there from the nearer place it can start: the caret, or an end of the field.
+    expect(ops.length).toBeLessThan(115);
+  });
+
+  it("leaves the page's selection where the person's is after the edit", () => {
+    const ops = plan(at("abc", 3), at("abcd", 4, 1));
+    expect(ops.filter((op) => op.t === "key" && op.shift === true)).toHaveLength(3);
+  });
+
+  it("is right for random edits and selections", () => {
+    let seed = 7;
+    const random = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed % n;
+    };
+    const alphabet = ["a", "b", " ", "\n", "é", "👍", "中"];
+    const word = (n: number) =>
+      Array.from({ length: n }, () => alphabet[random(alphabet.length)]).join("");
+    for (let round = 0; round < 400; round++) {
+      const text = word(random(30));
+      const a = random(text.length + 1);
+      const h = random(4) === 0 ? random(text.length + 1) : a;
+      const from = Math.min(a, h) + random(Math.abs(h - a) + 1);
+      const to = Math.min(text.length, from + random(5));
+      const inserted = word(random(6));
+      const nextText = text.slice(0, from) + inserted + text.slice(to);
+      const caret = random(nextText.length + 1);
+      const prev = at(text, a, h);
+      const next = at(nextText, caret);
+      // Offsets that split a surrogate pair are no caret a person can have.
+      const splits = (value: string, offset: number) =>
+        offset > 0 && /[\ud800-\udbff]/.test(value[offset - 1] ?? "") && offset < value.length;
+      if (splits(text, a) || splits(text, h) || splits(nextText, caret)) continue;
+      const ops = planHybridEdit(prev, next);
+      expect(simulate(prev, ops), JSON.stringify({ prev, next })).toEqual(next);
+    }
+  });
+});
+
+describe("hybrid selection moves", () => {
+  it("walks the caret with arrows, Shift held to select", () => {
+    expect(walkOps("hello", { anchor: 5, head: 5 }, { anchor: 3, head: 3 })).toEqual([
+      { t: "key", key: "ArrowLeft" },
+      { t: "key", key: "ArrowLeft" },
+    ]);
+    const select = walkOps("hello world", { anchor: 0, head: 0 }, { anchor: 6, head: 11 });
+    expect(simulate(at("hello world", 0), select)).toEqual(at("hello world", 6, 11));
+    // A backward selection (a drag to the left, a long press's handle).
+    const back = walkOps("hello world", { anchor: 11, head: 11 }, { anchor: 11, head: 6 });
+    expect(simulate(at("hello world", 11), back)).toEqual(at("hello world", 11, 6));
+  });
+
+  it("collapses a selection from its nearer end", () => {
+    expect(walkOps("hello world", { anchor: 0, head: 11 }, { anchor: 11, head: 11 })).toEqual([
+      { t: "key", key: "ArrowRight" },
+    ]);
+  });
+
+  it("selects all with Select All", () => {
+    expect(walkOps("hello", { anchor: 2, head: 2 }, { anchor: 0, head: 5 })).toEqual([
+      { t: "selectAll" },
+    ]);
+  });
+
+  it("starts from an end of the field when the page's caret is not known", () => {
+    const text = "x".repeat(50);
+    const ops = walkOps(text, null, { anchor: 48, head: 48 });
+    expect(ops.slice(0, 2)).toEqual([{ t: "selectAll" }, { t: "key", key: "ArrowRight" }]);
+    expect(count(ops, "ArrowLeft")).toBe(2);
+    expect(simulate(at(text, 13), ops)).toEqual(at(text, 48));
+    expect(walkOps("", null, { anchor: 0, head: 0 })).toEqual([]);
+  });
+
+  it("moves nothing when the selection is where it should be", () => {
+    expect(walkOps("abc", { anchor: 1, head: 2 }, { anchor: 1, head: 2 })).toEqual([]);
+  });
+});
+
+describe("page changes and Enter", () => {
+  it("maps the caret through the page's own change", () => {
+    // An input rule: "--" became "—" just before the caret.
+    expect(mapOffset("a--", "a—", 3)).toBe(2);
+    // The composer cleared after sending.
+    expect(mapOffset("hello", "", 5)).toBe(0);
+    // A change after the caret leaves it.
+    expect(mapOffset("ab cd", "ab cde", 1)).toBe(1);
+    // A change around the caret puts it after the new text.
+    expect(mapOffset("# title", "title", 1)).toBe(0);
+  });
+
+  it("knows what was typed after Enter", () => {
+    expect(typedAfter("hello", "helloworld")).toBe("world");
+    expect(typedAfter("hello", "hello")).toBe("");
+    expect(typedAfter("hello", "xhello")).toBe("x");
+  });
+
+  it("types back only what the page lost of the text typed after Enter", () => {
+    // The page cleared after all of it had landed.
+    expect(restoreOps("", null, "world", 5)).toEqual([{ t: "insert", text: "world" }]);
+    // It cleared after "wor": "ld" came after the clear.
+    const ops = restoreOps("ld", { anchor: 2, head: 2 }, "world", 5)!;
+    expect(simulate(at("ld", 2), ops)).toEqual(at("world", 5));
+    expect(ops.filter((op) => op.t === "insert")).toEqual([{ t: "insert", text: "wor" }]);
+    // The page holds all of it, or something else: nothing is typed.
+    expect(restoreOps("world", null, "world", 5)).toBeNull();
+    expect(restoreOps("other", null, "world", 5)).toBeNull();
+  });
+});

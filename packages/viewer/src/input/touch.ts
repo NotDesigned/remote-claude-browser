@@ -18,6 +18,8 @@ export interface TouchCaptureOptions {
   getNodeId(node: Node): number;
   send: SendInput;
   beforePointerDown?(): void;
+  /** A tap that stays here (hybrid input: a tap in the field being edited moves its caret). */
+  localTap?(target: EventTarget): boolean;
   mouseFilter?: TouchMouseFilter;
   now?: () => number;
   settleMs?: number;
@@ -86,6 +88,7 @@ export function attachTouchCapture(options: TouchCaptureOptions): () => void {
       options.openLink?.(url);
       return;
     }
+    if (options.localTap?.(current.target) === true) return;
     options.beforePointerDown?.();
     const target = resolveClickTarget(current.target, options.getNodeId);
     const position = pointerPosition(touch, target, options.doc, options.rootDoc);
