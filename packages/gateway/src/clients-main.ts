@@ -43,7 +43,7 @@ import { registerDownloadRoutes } from "./downloads";
 import { createProxyCatalog, ProxyCatalogError } from "./egress/catalog";
 import { registerProxyRoutes } from "./egress/routes";
 import { createRuntimeClient } from "./egress/runtime-client";
-import { createExitCheckLimiter } from "./egress/probe-limit";
+import { createExitChecker, createExitCheckLimiter } from "./egress/probe-limit";
 import { createScopedExits, egressScope } from "./egress/scoped-exits";
 import { registerErrorHandler } from "./http-errors";
 import { createMailboxService, registerMailboxRoutes, RESEND_WEBHOOK_PATH } from "./mail/mailboxes";
@@ -189,38 +189,10 @@ export async function startClientGateway(
   });
   /** Each check of a node starts its own probe egress; these are bounded per user and in all. */
   const exitChecks = createExitCheckLimiter();
-  /** The zone each user's latest check of a node found: a profile created on it starts sooner. */
-  const checkedZones = new Map<string, { timeZone: string; checkedAt: number }>();
-  const checkProxy = async (user: FrontendUser, id: string) => {
-    const node = proxyCatalog.getNodeConfig(user, id);
-    return exitChecks.run(user.id, async () => {
-      const probeId = `probe-${randomBytes(16).toString("hex")}`;
-      try {
-        try {
-          await networkRuntime.startEgress(probeId, node);
-          const health = await networkRuntime.checkEgress(probeId);
-          if (health.status === "healthy" && health.timeZone) {
-            const key = `${user.id}/${id}`;
-            checkedZones.delete(key);
-            checkedZones.set(key, {
-              timeZone: health.timeZone,
-              checkedAt: health.checkedAt ?? Date.now(),
-            });
-            if (checkedZones.size > 1000) checkedZones.delete(checkedZones.keys().next().value!);
-          }
-          return health;
-        } finally {
-          await networkRuntime.stopEgress(probeId);
-        }
-      } catch {
-        return {
-          status: "error" as const,
-          checkedAt: Date.now(),
-          error: "出口检测失败，请检查节点后重试",
-        };
-      }
-    });
-  };
+  const exitChecker = createExitChecker({ runtime: networkRuntime, limiter: exitChecks });
+  // The node lookup refuses one the user may not use, unchanged, before any probe starts.
+  const checkProxy = async (user: FrontendUser, id: string) =>
+    exitChecker.check(user.id, id, proxyCatalog.getNodeConfig(user, id));
   const cpaStore = process.env.CPA_BROKER_SOCKET
     ? await createCpaStore({
         file: join(profile, "cpa.sqlite"),
@@ -416,7 +388,7 @@ export async function startClientGateway(
     profiles: accountStore,
     profileUser,
     proxyCatalog,
-    checkedExitZone: (userId, proxyId) => checkedZones.get(`${userId}/${proxyId}`),
+    checkedExitZone: exitChecker.checkedZone,
     memoryShort,
     isPhoneSession: (sid) => clientSessions.get(sid)?.phone === true,
     isClosing: (sid) => registry.isClosing(sid),
