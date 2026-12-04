@@ -1,9 +1,9 @@
 /** Browser contract test: viewer audio stays isolated without invented Web API objects. */
 import assert from "node:assert/strict";
-import { access } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { chromePath } from "./harness.mjs";
 
 const workspace = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const require = createRequire(resolve(workspace, "packages/gateway/package.json"));
@@ -18,22 +18,8 @@ const fixtureSource = (
     write: false,
   })
 ).outputFiles[0].text;
-let executablePath;
-for (const path of [
-  process.env.CHROME_PATH,
-  "/usr/bin/chromium",
-  "/usr/bin/google-chrome",
-  "/opt/claude-test-chrome/chrome",
-].filter(Boolean)) {
-  try {
-    await access(path);
-    executablePath = path;
-    break;
-  } catch {}
-}
-assert(executablePath, "Set CHROME_PATH to run voice acceptance");
 const browser = await puppeteer.launch({
-  executablePath,
+  executablePath: await chromePath(),
   pipe: true,
   headless: !process.env.DISPLAY,
   args: [
