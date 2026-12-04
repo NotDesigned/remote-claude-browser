@@ -72,6 +72,8 @@ export const ENGAGED_MS = 3_000;
 export const DISPATCH_WAIT_MS = 500;
 /** The page keeps the text Enter sent this long after it: it did not send it. */
 export const RELEASE_MS = 5_000;
+/** An editing host's page copy is checked this long after its text may have been sent. */
+export const VERIFY_MS = 1_500;
 /** Shift+Enter's line break comes this soon after its key. */
 const SHIFT_ENTER_MS = 1_000;
 
@@ -409,6 +411,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   let remoteFocusId: number | null = null;
   let mark: EnterMark | null = null;
   let releaseTimer: unknown = null;
+  let verifyTimer: unknown = null;
+  /** A patch was asked for to see whether edits of the sent text that waited can go. */
+  let releaseCheck = false;
   /** When the person last pressed or typed in the field being edited. */
   let personAt = Number.NEGATIVE_INFINITY;
   let touching = false;
@@ -627,6 +632,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         m.localEnd = end <= m.localEnd ? m.localEnd + next.text.length - m.local.length : prefix;
         m.deferred = true;
         scheduleRelease();
+        scheduleVerify();
       }
       m.local = next.text;
       const map = toPage(m.localEnd);
@@ -673,10 +679,43 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       releaseTimer = null;
       const session = current;
       if (mark === null || session === null || mark.session !== session) return;
+      if (!idle()) {
+        scheduleRelease();
+        return;
+      }
+      if (session.field.kind === "editable") {
+        // An editing host's replay may miss the page's change: its copy is asked for, and the
+        // edits that waited go only if it still holds the sent text (patched).
+        if (verify(session)) releaseCheck = true;
+        else scheduleRelease();
+        return;
+      }
       // Still the page's text, every input acknowledged: it kept what Enter would have sent.
-      if (idle() && pageText(session) === session.model.text) release(session);
+      if (pageText(session) === session.model.text) release(session);
       else scheduleRelease();
     }, RELEASE_MS);
+  };
+  /** Asks for the page's copy of the editing host being edited, if it has focus here. */
+  const verify = (session: Session) => {
+    const doc = session.field.element.ownerDocument;
+    const focused = doc.activeElement;
+    if (focused === null || !inField(session, focused)) return false;
+    return options.reconcile?.() === true;
+  };
+  /** A sent text's field, shortly after: the page's copy, in case its clear never showed here. */
+  const scheduleVerify = () => {
+    if (verifyTimer !== null) clearTimer(verifyTimer);
+    verifyTimer = setTimer(() => {
+      verifyTimer = null;
+      const session = current;
+      if (mark === null || session === null || mark.session !== session) return;
+      if (session.field.kind !== "editable") return;
+      if (!idle()) {
+        scheduleVerify();
+        return;
+      }
+      verify(session);
+    }, VERIFY_MS);
   };
   /** The page's text of the field as this replay last showed it. */
   const pageText = (session: Session) =>
@@ -806,12 +845,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     session.selKnown = true;
     const local = session.field.read();
     if (local.text !== session.model.text || sameSel(local, pageSel)) return;
-    // The person's caret goes to the page while they are at the field; otherwise the page's shows.
-    if (engaged()) walk(session, local);
-    else {
-      session.field.write(session.model.text, pageSel);
-      session.localSel = pageSel;
-    }
+    // Acks answer this viewer's own input: where the page's caret differs from the person's, those
+    // inputs put it elsewhere (a vertical move, a paste's caret), however late the answer came.
+    walk(session, local);
   };
 
   const scheduleSync = (ms = 0) => {
@@ -907,6 +943,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (text.trim() === "" || session.field.text() !== text) return;
     mark = { session, sent: text, localEnd: text.length, local: text, deferred: false };
     scheduleRelease();
+    scheduleVerify();
   };
 
   const inField = (session: Session, target: EventTarget | null) =>
@@ -1223,6 +1260,22 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     patched() {
       if (!active()) return;
       const session = current;
+      const check = releaseCheck;
+      releaseCheck = false;
+      if (
+        check &&
+        session !== null &&
+        mark !== null &&
+        mark.session === session &&
+        mark.deferred &&
+        session.field.text() === session.model.text
+      ) {
+        // The page still holds the sent text: the edits of it that waited are shown and sent.
+        session.native = false;
+        session.field.write(mark.local, session.localSel);
+        release(session);
+        return;
+      }
       if (session !== null && session.field.kind === "editable") {
         session.native = false;
         // The patch puts the caret back by its distance from the end: the person's goes back.
@@ -1252,6 +1305,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       disposed = true;
       if (selectionTimer !== null) clearTimer(selectionTimer);
       if (syncTimer !== null) clearTimer(syncTimer);
+      if (verifyTimer !== null) clearTimer(verifyTimer);
       current = null;
     },
   };

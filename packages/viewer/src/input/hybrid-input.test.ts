@@ -537,14 +537,15 @@ describe("hybrid input: the page's changes", () => {
     expect(t.log()).toEqual(["text:next"]);
   });
 
-  it("takes the page's caret where the person is not at the field", () => {
+  it("moves the page's caret to the person's however late its acknowledgement says otherwise", () => {
     const t = setup();
     t.focus();
     t.type("hello");
     t.advance(ENGAGED_MS + 10);
-    t.settle("hello", [0, 0]);
-    expect(t.read()).toEqual({ text: "hello", anchor: 0, head: 0 });
-    expect(t.hybrid.model()).toMatchObject({ anchor: 0, selKnown: true });
+    t.clear();
+    t.settle("hello", [4, 4]);
+    expect(t.read()).toEqual({ text: "hello", anchor: 5, head: 5 });
+    expect(t.log()).toEqual(["ArrowRight"]);
   });
 
   it("moves the page's caret to the person's while they are at the field", () => {
@@ -632,6 +633,44 @@ describe("hybrid input: editing hosts", () => {
     t.emit("focusout");
     expect(t.log()).toEqual([]);
     expect(t.hybrid.model()?.text ?? "note heard0 heard1").toBe("note heard0 heard1");
+  });
+
+  it("sends a held edit of the sent text only once the page's copy shows it kept the text", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("line");
+    t.settle("line");
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    t.emit("keyup", { key: "Enter", code: "Enter" });
+    t.edit("deleteContentBackward", "lin");
+    t.settle("line");
+    t.clear();
+    t.reconciles.length = 0;
+    t.advance(RELEASE_MS + 1);
+    expect(t.reconciles.length).toBeGreaterThan(0);
+    expect(t.log()).toEqual([]);
+    // The page's copy, patched in: it still holds the sent text.
+    t.set("line", 4);
+    t.hybrid.patched();
+    expect(t.log()).toEqual(["Backspace"]);
+    expect(t.read().text).toBe("lin");
+  });
+
+  it("drops a held edit when the page's copy shows the field cleared", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("line");
+    t.settle("line");
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    t.emit("keyup", { key: "Enter", code: "Enter" });
+    t.edit("deleteContentBackward", "lin");
+    t.settle("line");
+    t.clear();
+    t.advance(RELEASE_MS + 1);
+    t.set("", 0);
+    t.hybrid.patched();
+    expect(t.log()).toEqual([]);
+    expect(t.read().text).toBe("");
   });
 
   it("types back what was typed after Enter into a composer the page cleared late", () => {

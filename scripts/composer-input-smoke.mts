@@ -962,7 +962,11 @@ async function sends(mirror: Mirror) {
       () => (window as any).composerView.state.doc.textContent as string,
     );
     const here = (await mirrored.locator("#composer").textContent()) ?? "";
-    console.log(JSON.stringify({ label, case: scenario.name, sent, pageText, here }));
+    const changes = await page.evaluate(() => {
+      const lab = (window as any).__mirrorInputLab;
+      return lab.hybrid?.active() ? (lab.hybrid.lab.changes.splice(0) as string[]) : undefined;
+    });
+    console.log(JSON.stringify({ label, case: scenario.name, sent, pageText, here, changes }));
     const wrong = [
       ...(JSON.stringify(sent) === JSON.stringify([scenario.expected])
         ? []
@@ -1813,19 +1817,41 @@ async function caret(mirror: Mirror): Promise<void> {
     await settle();
     await expectPage("two lines", "one\ntwo!", [8, 8]);
     await expectShown("two lines", 8);
-    await press("ArrowUp");
-    await expectShown("up", 3, "", true);
-    await settle();
-    await expectPage("up", "one\ntwo!", [3, 3]);
-    await press("ArrowDown");
-    await expectShown("down", 8, "", true);
-    await settle();
-    await expectPage("down", "one\ntwo!", [8, 8]);
-    await press("ArrowLeft");
-    await press("ArrowUp");
-    await expectShown("left, up", 3, "", true);
-    await settle();
-    await expectPage("left, up", "one\ntwo!", [3, 3]);
+    if (hybridInput) {
+      // The browser moves the caret up and down itself (its own column memory): wherever it
+      // goes, the page's caret follows.
+      const local = async () =>
+        (await page.evaluate(() => (window as any).__mirrorInputLab.hybrid.local())) as {
+          anchor: number;
+          head: number;
+        };
+      for (const keys of [["ArrowUp"], ["ArrowDown"], ["ArrowLeft", "ArrowUp"]]) {
+        for (const key of keys) await press(key);
+        await settle();
+        const here = await local();
+        assert.equal(
+          here.head <= 3,
+          keys.at(-1) === "ArrowUp",
+          `${label} caret ${keys.join("+")}: the caret is on the wrong line (${here.head})`,
+        );
+        await expectShown(keys.join("+"), here.head);
+        await expectPage(keys.join("+"), "one\ntwo!", [here.anchor, here.head]);
+      }
+    } else {
+      await press("ArrowUp");
+      await expectShown("up", 3, "", true);
+      await settle();
+      await expectPage("up", "one\ntwo!", [3, 3]);
+      await press("ArrowDown");
+      await expectShown("down", 8, "", true);
+      await settle();
+      await expectPage("down", "one\ntwo!", [8, 8]);
+      await press("ArrowLeft");
+      await press("ArrowUp");
+      await expectShown("left, up", 3, "", true);
+      await settle();
+      await expectPage("left, up", "one\ntwo!", [3, 3]);
+    }
   }
   console.log(`${label}: the caret and selection follow arrows, presses and typing.`);
 }
@@ -2223,10 +2249,11 @@ async function midEdit(mirror: Mirror): Promise<void> {
     if (hybridInput)
       await field.evaluate((node) => {
         const style = node.ownerDocument.createElement("style");
-        style.textContent = "*{caret-color:transparent!important}";
-        node.ownerDocument.head.append(style);
         // Nor is the spell checker's underline, which the device draws when it gets to it.
-        node.setAttribute("spellcheck", "false");
+        style.textContent =
+          "*{caret-color:transparent!important}" +
+          "::spelling-error,::grammar-error{text-decoration:none!important}";
+        node.ownerDocument.head.append(style);
       });
     await type("ABCD", 30);
     await settle();
