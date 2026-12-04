@@ -33,8 +33,8 @@
 // typed after Enter must end up in both composers, and the sent text never again (asserted for
 // hybrid input, measured for the others). "remount" (hybrid input) has the page mount a new
 // composer in place of the one Enter sent from, as scripts/compose-e2e.mjs does: typing on after
-// each send, the keys keep going to the composer and the mirror is not rebuilt (the text is
-// checked on a direct link only). With hybrid input,
+// each send, the keys keep going to the composer, each message reaches the page as typed, and the
+// mirror is not rebuilt. With hybrid input,
 // no run that only types and sends may rebuild the mirror (performance "mirror-rebuild").
 // SMOKE_DEVICE=desktop|iphone|pixel picks the viewer device (Playwright's descriptors, on
 // Chromium); COMPOSER_SMOKE_ONLY=gate runs the P1 gate (scripts/lib/proxy-gate.mts) on it and
@@ -1451,20 +1451,7 @@ async function remount({ label, page, remote, mirrored, type }: Mirror): Promise
   console.log(
     `remount ${JSON.stringify({ label, mode: inputMode, sent, lost, frames, rebuilds })}`,
   );
-  // Over a slow link, much is typed on before the replay shows the page's new composer; carried
-  // into it here, it can meet the page's own echo of it, and what is typed next can land amiss:
-  // the text is checked on a direct link, as scripts/compose-e2e.mjs checks it, and measured
-  // otherwise.
-  if (link.rttMs === 0 && link.lossRate === 0 && link.stallRate === 0)
-    textCheck.deepEqual(
-      sent,
-      expected,
-      `${label} remount: messages did not reach the page as typed`,
-    );
-  else if (JSON.stringify(sent) !== JSON.stringify(expected))
-    console.log(
-      `${label} remount text over ${describeLink(link)} (measured): ${JSON.stringify(sent)}`,
-    );
+  textCheck.deepEqual(sent, expected, `${label} remount: messages did not reach the page as typed`);
   assert.deepEqual(lost, [], `${label} remount: focus left the composer while typing`);
   assert.equal(rebuilds, 0, `${label} remount: the mirror was rebuilt while typing`);
   assert.equal(frames, 1, `${label} remount: the replay's frame was replaced while typing`);

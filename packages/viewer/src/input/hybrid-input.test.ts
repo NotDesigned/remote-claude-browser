@@ -189,14 +189,29 @@ describe("hybrid input: delivery", () => {
   it("takes text carried into a composer the page mounted anew as the page's, not as typing", () => {
     const t = setup({ editable: true });
     t.focus();
-    // What was typed after sending reached the page's new composer already (focus-follow.ts).
+    // What was typed after sending reached the page's new composer already (focus-follow.ts);
+    // its replay brings it, in the page's own nodes.
     expect(t.hybrid.carry(t.field as never, "ab")).toBe(true);
-    expect(t.read()).toEqual({ text: "ab", anchor: 2, head: 2 });
+    expect(t.read().text).toBe("");
     expect(t.log()).toEqual([]);
-    expect(t.echoed).toEqual([7]);
-    // Typing goes on after it, and only what is typed now reaches the page.
-    t.type("c");
+    // Typed meanwhile: sent after it, and left to the replay to show.
+    t.emit("keydown", { key: "c", code: "KeyC" });
+    const typed = fakeEvent("beforeinput", {
+      target: t.field,
+      inputType: "insertText",
+      data: "c",
+      isComposing: false,
+    });
+    t.doc.emit(typed);
+    expect(typed.defaultPrevented).toBe(true);
     expect(t.log()).toEqual(["char:c"]);
+    expect(t.hybrid.model()).toMatchObject({ text: "abc", anchor: 3, selKnown: true });
+    // The page's text shows: the caret goes after it, and typing is made here again.
+    t.set("abc", 0);
+    t.hybrid.replayApplied();
+    expect(t.read()).toEqual({ text: "abc", anchor: 3, head: 3 });
+    t.type("d");
+    expect(t.log()).toEqual(["char:c", "char:d"]);
     expect(t.hybrid.carry(t.other as never, "x")).toBe(false);
   });
 
