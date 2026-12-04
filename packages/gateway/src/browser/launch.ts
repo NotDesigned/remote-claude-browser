@@ -21,7 +21,6 @@ import {
   type Protocol,
 } from "puppeteer-core";
 import type { CdpSend, TargetEvents, TargetRef } from "../types";
-import { TargetRegistry } from "./targets";
 import type { BrowserEngine } from "./identity";
 
 export interface LaunchOpts {
@@ -95,26 +94,20 @@ export interface BrowserHandle extends TargetEvents {
   close(): Promise<void>;
 }
 
-type TargetCallback = (target: TargetRef) => void;
-type TargetInfoCallback = (info: BrowserTargetInfo) => void;
-type BindingCalledCallback = (
-  sessionId: string,
-  event: Protocol.Runtime.BindingCalledEvent,
-) => void;
-type FrameNavigatedCallback = (sessionId: string, event: Protocol.Page.FrameNavigatedEvent) => void;
-type NavigatedWithinDocumentCallback = (
-  sessionId: string,
-  event: Protocol.Page.NavigatedWithinDocumentEvent,
-) => void;
-type LifecycleEventCallback = (sessionId: string, event: Protocol.Page.LifecycleEventEvent) => void;
-type ScreencastFrameCallback = (
-  sessionId: string,
-  event: Protocol.Page.ScreencastFrameEvent,
-) => void;
-type FileChooserOpenedCallback = (
-  sessionId: string,
-  event: Protocol.Page.FileChooserOpenedEvent,
-) => void;
+/**
+ * The events relayed from every watched flat session. Written as a record so that an event added to
+ * FlatSessionEventMap but left out here, or listed here but missing from it, fails to compile.
+ */
+const SESSION_EVENTS = Object.keys({
+  "Runtime.bindingCalled": true,
+  "Page.frameNavigated": true,
+  "Page.frameStartedNavigating": true,
+  "Page.navigatedWithinDocument": true,
+  "Page.lifecycleEvent": true,
+  "Page.screencastFrame": true,
+  "Page.fileChooserOpened": true,
+} satisfies Record<keyof FlatSessionEventMap, true>) as (keyof FlatSessionEventMap)[];
+type SessionEventCallback = (sessionId: string, event: unknown) => void;
 
 /** Adapt Puppeteer's strongly keyed CDP session to the frozen gateway command boundary. */
 async function sendOnSession(
@@ -182,21 +175,14 @@ async function resumeIgnoredTarget(parentSession: CDPSession, sessionId: string)
 async function browserHandle(browser: Browser): Promise<BrowserHandle> {
   try {
     const rootSession = await browser.target().createCDPSession();
-    const registry = new TargetRegistry();
+    /** targetId -> ref of every attached page and iframe target. */
+    const targets = new Map<string, TargetRef>();
     const sessionTargets = new Map<string, string>();
     const targetInfos = new Map<string, BrowserTargetInfo>();
-    const attachedCallbacks = new Set<TargetCallback>();
-    const detachedCallbacks = new Set<TargetCallback>();
-    const infoCallbacks = new Set<TargetInfoCallback>();
-    const bindingCalledCallbacks = new Set<BindingCalledCallback>();
-    const frameNavigatedCallbacks = new Set<FrameNavigatedCallback>();
-    const frameStartedNavigatingCallbacks = new Set<
-      (sessionId: string, event: Protocol.Page.FrameStartedNavigatingEvent) => void
-    >();
-    const navigatedWithinDocumentCallbacks = new Set<NavigatedWithinDocumentCallback>();
-    const lifecycleEventCallbacks = new Set<LifecycleEventCallback>();
-    const screencastFrameCallbacks = new Set<ScreencastFrameCallback>();
-    const fileChooserOpenedCallbacks = new Set<FileChooserOpenedCallback>();
+    const attachedCallbacks = new Set<(target: TargetRef) => void>();
+    const detachedCallbacks = new Set<(target: TargetRef) => void>();
+    const infoCallbacks = new Set<(info: BrowserTargetInfo) => void>();
+    const sessionCallbacks = new Map<keyof FlatSessionEventMap, Set<SessionEventCallback>>();
     const browserEventCallbacks = new Map<
       keyof BrowserSessionEventMap,
       Set<(event: BrowserSessionEventMap[keyof BrowserSessionEventMap]) => void>
@@ -231,10 +217,11 @@ async function browserHandle(browser: Browser): Promise<BrowserHandle> {
       if (target.type === "iframe" && parentTargetId !== undefined)
         target.parentTargetId = parentTargetId;
 
-      const previous = registry.targets.get(target.targetId);
+      // A process swap re-attaches a known target on a new session, which replaces the old one.
+      const previous = targets.get(target.targetId);
       if (previous?.sessionId === target.sessionId) return;
 
-      registry.add(target);
+      targets.set(target.targetId, target);
       sessionTargets.set(target.sessionId, target.targetId);
       targetInfos.set(target.targetId, toTargetInfo(event.targetInfo));
       for (const callback of attachedCallbacks) callback(target);
@@ -244,12 +231,13 @@ async function browserHandle(browser: Browser): Promise<BrowserHandle> {
       const targetId = sessionTargets.get(event.sessionId) ?? event.targetId;
       if (targetId === undefined) return;
 
-      const target = registry.targets.get(targetId);
+      const target = targets.get(targetId);
       sessionTargets.delete(event.sessionId);
+      // The old session of a process-swapped target detaches after its replacement attached.
       if (target?.sessionId !== event.sessionId) return;
 
       targetInfos.delete(targetId);
-      registry.remove(targetId);
+      targets.delete(targetId);
       if (target) {
         for (const callback of detachedCallbacks) callback(target);
       }
@@ -267,27 +255,13 @@ async function browserHandle(browser: Browser): Promise<BrowserHandle> {
       session.on("Target.attachedToTarget", (event) => handleAttached(session, event));
       session.on("Target.detachedFromTarget", handleDetached);
       session.on("Target.targetInfoChanged", handleTargetInfoChanged);
-      session.on("Runtime.bindingCalled", (event) => {
-        for (const callback of bindingCalledCallbacks) callback(session.id(), event);
-      });
-      session.on("Page.frameNavigated", (event) => {
-        for (const callback of frameNavigatedCallbacks) callback(session.id(), event);
-      });
-      session.on("Page.frameStartedNavigating", (event) => {
-        for (const callback of frameStartedNavigatingCallbacks) callback(session.id(), event);
-      });
-      session.on("Page.navigatedWithinDocument", (event) => {
-        for (const callback of navigatedWithinDocumentCallbacks) callback(session.id(), event);
-      });
-      session.on("Page.lifecycleEvent", (event) => {
-        for (const callback of lifecycleEventCallbacks) callback(session.id(), event);
-      });
-      session.on("Page.screencastFrame", (event) => {
-        for (const callback of screencastFrameCallbacks) callback(session.id(), event);
-      });
-      session.on("Page.fileChooserOpened", (event) => {
-        for (const callback of fileChooserOpenedCallbacks) callback(session.id(), event);
-      });
+      for (const method of SESSION_EVENTS) {
+        session.on(method, (event) => {
+          const callbacks = sessionCallbacks.get(method);
+          if (callbacks === undefined) return;
+          for (const callback of callbacks) callback(session.id(), event);
+        });
+      }
     }
 
     watchSession(rootSession);
@@ -326,46 +300,11 @@ async function browserHandle(browser: Browser): Promise<BrowserHandle> {
         return dynamicRoot.send(method, params);
       },
       onSessionEvent(method, callback) {
-        switch (method) {
-          case "Runtime.bindingCalled": {
-            const bindingCallback = callback as BindingCalledCallback;
-            bindingCalledCallbacks.add(bindingCallback);
-            return () => bindingCalledCallbacks.delete(bindingCallback);
-          }
-          case "Page.frameNavigated": {
-            const frameCallback = callback as FrameNavigatedCallback;
-            frameNavigatedCallbacks.add(frameCallback);
-            return () => frameNavigatedCallbacks.delete(frameCallback);
-          }
-          case "Page.frameStartedNavigating": {
-            const startedCallback = callback as (
-              sessionId: string,
-              event: Protocol.Page.FrameStartedNavigatingEvent,
-            ) => void;
-            frameStartedNavigatingCallbacks.add(startedCallback);
-            return () => frameStartedNavigatingCallbacks.delete(startedCallback);
-          }
-          case "Page.navigatedWithinDocument": {
-            const withinDocumentCallback = callback as NavigatedWithinDocumentCallback;
-            navigatedWithinDocumentCallbacks.add(withinDocumentCallback);
-            return () => navigatedWithinDocumentCallbacks.delete(withinDocumentCallback);
-          }
-          case "Page.lifecycleEvent": {
-            const lifecycleCallback = callback as LifecycleEventCallback;
-            lifecycleEventCallbacks.add(lifecycleCallback);
-            return () => lifecycleEventCallbacks.delete(lifecycleCallback);
-          }
-          case "Page.screencastFrame": {
-            const screencastCallback = callback as ScreencastFrameCallback;
-            screencastFrameCallbacks.add(screencastCallback);
-            return () => screencastFrameCallbacks.delete(screencastCallback);
-          }
-          case "Page.fileChooserOpened": {
-            const chooserCallback = callback as FileChooserOpenedCallback;
-            fileChooserOpenedCallbacks.add(chooserCallback);
-            return () => fileChooserOpenedCallbacks.delete(chooserCallback);
-          }
-        }
+        let callbacks = sessionCallbacks.get(method);
+        if (callbacks === undefined) sessionCallbacks.set(method, (callbacks = new Set()));
+        const sessionCallback = callback as SessionEventCallback;
+        callbacks.add(sessionCallback);
+        return () => callbacks.delete(sessionCallback);
       },
       onBrowserEvent(method, callback) {
         let callbacks = browserEventCallbacks.get(method);
@@ -383,7 +322,7 @@ async function browserHandle(browser: Browser): Promise<BrowserHandle> {
         attachedCallbacks.add(callback);
         // setAutoAttach can synchronously report the initial page before launchBrowser returns.
         // Replay current refs so an injector always gets a chance to resume every target.
-        for (const target of registry.targets.values()) callback(target);
+        for (const target of targets.values()) callback(target);
       },
       onDetached(callback) {
         detachedCallbacks.add(callback);

@@ -52,7 +52,7 @@ export interface InputRelayDeps {
   /** Private recorder bridge used for DOM RemoteObjects without a page-global helper. */
   callBridge?: ResolveNodeDeps["callBridge"];
   callFrame?: ResolveNodeDeps["callFrame"];
-  /** Live targetId -> CDP sessionId resolution comes from the browser TargetRegistry. */
+  /** Live targetId -> CDP sessionId, which changes when an out-of-process frame swaps process. */
   sessionFor(targetId: string): string | undefined;
   /** Role state is injected by the WS/roles composition; non-drivers are always rejected. */
   isDriver(viewerId: string): boolean;
