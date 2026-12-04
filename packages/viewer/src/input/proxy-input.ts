@@ -25,6 +25,7 @@ import { isPasswordField } from "./password";
 import type { SettledAck } from "./input-seq";
 import {
   arrowWalk,
+  commonEnds,
   isLow,
   MAX_PLAN_PRESSES,
   opText,
@@ -635,17 +636,7 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
   /** The text of the open composition: what the proxy holds beyond the model. */
   const composedText = () => {
     const next = current().value;
-    const before = model.value;
-    let prefix = 0;
-    while (prefix < before.length && prefix < next.length && before[prefix] === next[prefix])
-      prefix++;
-    let suffix = 0;
-    while (
-      suffix < before.length - prefix &&
-      suffix < next.length - prefix &&
-      before[before.length - 1 - suffix] === next[next.length - 1 - suffix]
-    )
-      suffix++;
+    const { prefix, suffix } = commonEnds(model.value, next);
     return next.slice(prefix, next.length - suffix);
   };
   const onCompositionStart = (event: CompositionEvent) => {
