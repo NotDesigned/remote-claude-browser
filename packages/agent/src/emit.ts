@@ -1,9 +1,10 @@
 /**
- * Chunked emission through the CDP binding.
+ * Chunked emission to the gateway.
  *
- * The binding is installed via Runtime.addBinding BEFORE this script runs (D1 attach order),
- * so in production the queue never fills. The retry queue exists so the bundle can also run in
- * a plain browser page with a stubbed/late `__mirror_emit` (the P0-AGENT acceptance test).
+ * In production the agent hands this the private bridge's handle (index.ts): messages wait in the
+ * queue until the gateway's isolated bridge signals ready, and then go out through it. Without a
+ * handle (the standalone bundle that fixtures and smokes run), the binding is a function on window,
+ * possibly a late one, and the queue polls for it.
  *
  * A binding that never comes must not keep every event of a busy page. The queue keeps its first
  * message and drops the oldest after it: the numbers missing between them tell the gateway that
@@ -46,8 +47,7 @@ export function createEmitter(
     chunks.reduce((total, chunk) => total + chunk.length, 0);
 
   const binding = (): BindingFn | null => {
-    const retained = bindingHandle?.get();
-    if (retained !== undefined) return retained;
+    if (bindingHandle !== undefined) return bindingHandle.get() ?? null;
     const scope = window as unknown as Record<string, unknown>;
     const fn = scope[bindingName];
     if (typeof fn !== "function") return null;

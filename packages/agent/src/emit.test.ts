@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { ChunkReassembler, type AgentMsg } from "@mirror/protocol";
+import { BINDING_NAME, ChunkReassembler, type AgentMsg } from "@mirror/protocol";
 import { afterEach, expect, it, vi } from "vitest";
 import { createEmitter, MAX_QUEUED_CHARS, MAX_QUEUED_MESSAGES, type BindingFn } from "./emit";
 
@@ -11,7 +11,6 @@ afterEach(() => {
 /** An emitter whose binding comes only when `ready` is called. */
 function lateBinding() {
   vi.useFakeTimers();
-  vi.stubGlobal("window", {});
   const payloads: string[] = [];
   let binding: BindingFn | undefined;
   const emitter = createEmitter(7, { get: () => binding });
@@ -66,4 +65,34 @@ it("drops whole messages, never part of one, to stay within its size", async () 
     .filter((msg) => msg !== null);
   expect(reassembler.pendingCount).toBe(0);
   expect(complete.map((msg) => (msg as AgentMsg & { ts: number }).ts)).toEqual([0, 4, 5]);
+});
+
+it("with the bridge's handle, never looks for a binding on window", async () => {
+  vi.useFakeTimers();
+  const payloads: string[] = [];
+  vi.stubGlobal("window", { [BINDING_NAME]: (payload: string) => payloads.push(payload) });
+  let binding: BindingFn | undefined;
+  const emitter = createEmitter(7, { get: () => binding });
+  emitter.emit({ kind: "hello", docId: 7, url: "", isTop: true, ts: 0 });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(payloads).toEqual([]);
+  binding = (payload) => payloads.push(payload);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(ids(payloads)).toEqual([0]);
+});
+
+it("without a handle, waits for a binding on window and makes it non-enumerable", async () => {
+  vi.useFakeTimers();
+  const payloads: string[] = [];
+  const page: Record<string, unknown> = {};
+  vi.stubGlobal("window", page);
+  const emitter = createEmitter(7);
+  emitter.emit({ kind: "hello", docId: 7, url: "", isTop: true, ts: 0 });
+  page[BINDING_NAME] = (payload: string) => payloads.push(payload);
+  expect(Object.getOwnPropertyDescriptor(page, BINDING_NAME)?.enumerable).toBe(true);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(ids(payloads)).toEqual([0]);
+  expect(Object.getOwnPropertyDescriptor(page, BINDING_NAME)?.enumerable).toBe(false);
+  emitter.emit({ kind: "hello", docId: 7, url: "", isTop: true, ts: 1 });
+  expect(ids(payloads)).toEqual([0, 1]);
 });
