@@ -1,6 +1,7 @@
 /**
  * Outbound-target policy shared by every gateway-side fetch that a user can steer (asset proxy
- * fallback, proxy subscriptions): only public unicast addresses may be reached.
+ * fallback, proxy subscriptions): only public unicast addresses may be reached. The inbox applies
+ * the same address rules to the links it shows.
  *
  * Checking a hostname and then letting the HTTP client resolve it again leaves a DNS-rebinding
  * window. `createPublicOnlyAgent` closes it: the socket's own lookup resolves once, rejects the
