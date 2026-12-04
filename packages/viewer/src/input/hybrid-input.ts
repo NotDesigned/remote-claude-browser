@@ -691,10 +691,16 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         return;
       }
       if (session.field.kind === "editable") {
+        if (!mark.deferred) {
+          // Long enough for the page to have cleared: what follows is the field as it is, and
+          // nothing is typed back into a field that may have moved on to the next message.
+          mark = null;
+          return;
+        }
         // An editing host's replay may miss the page's change: its copy is asked for, and the
         // edits that waited go only if it still holds the sent text (patched).
         if (verify(session)) releaseCheck = true;
-        else scheduleRelease();
+        else mark = null;
         return;
       }
       // Still the page's text, every input acknowledged: it kept what Enter would have sent.
