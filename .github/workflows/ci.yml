@@ -159,6 +159,7 @@ jobs:
             run: |
               SMOKE_INPUT=hybrid COMPOSER_SMOKE_ONLY=select-all pnpm run test:composer-input
               SMOKE_INPUT=hybrid SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone,phone-select pnpm run test:composer-input
+              SMOKE_INPUT=hybrid SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 COMPOSER_SMOKE_ONLY=slash-menu pnpm run test:composer-input
               SMOKE_INPUT=hybrid SMOKE_RTT_MS=300 COMPOSER_SMOKE_ONLY=Desktop,midedit pnpm run test:composer-input
               SMOKE_INPUT=hybrid SMOKE_RTT_MS=300 SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone,midedit pnpm run test:composer-input
     env:

@@ -462,6 +462,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   /** When the person last pressed or typed in the field being edited. */
   let personAt = Number.NEGATIVE_INFINITY;
   let touching = false;
+  /** When the page's own change to the field was last shown here. */
+  let lastPageAt = Number.NEGATIVE_INFINITY;
   let shiftEnterAt = Number.NEGATIVE_INFINITY;
   let selectionTimer: unknown = null;
   let syncTimer: unknown = null;
@@ -474,7 +476,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
 
   const active = () => !disposed && options.active();
   const nodeId = (session: Session) => options.getNodeId(session.field.element);
-  const engaged = () => touching || now() - personAt < ENGAGED_MS;
+  /**
+   * A selection move is the person's: they pressed or typed in the field lately, and the page has
+   * not changed the field since (its change, applied here, moves the caret too: dictation).
+   */
+  const engaged = () => personAt >= lastPageAt && (touching || now() - personAt < ENGAGED_MS);
 
   const editableFocus = (session: Session): EditableFocus => ({
     element: session.field.element,
@@ -868,6 +874,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     session.selKnown = false;
     session.pageValue = session.field.kind === "value" ? page : undefined;
     if (lab) lab.pageApplied += 1;
+    lastPageAt = now();
     if (wanted === null) return;
     const ops = restoreOps(page, session.selKnown ? session.model : null, wanted, caret);
     if (ops === null) return;
@@ -1406,6 +1413,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (!active()) return;
       const session = watched();
       lab?.changes.push(`patched ${session?.field.text().length ?? -1}`);
+      lastPageAt = now();
       if (session !== null && session.field.kind === "editable") rememberIds(session);
       const check = releaseCheck;
       releaseCheck = false;
