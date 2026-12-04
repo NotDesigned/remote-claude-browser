@@ -39,6 +39,7 @@ import {
   type SnapshotReason,
   type TabId,
 } from "@mirror/protocol";
+import { DeltaRing } from "./delta-ring";
 import { sharedTreeBudget, type BudgetMember, type TreeBudget } from "./live-tree/budget";
 import { LiveTree, significantMismatches, TreeBroken } from "./live-tree/live-tree";
 import {
@@ -138,12 +139,6 @@ export type NeedSnapshotListener = (reason: SnapshotReason) => unknown;
  */
 export type TreeState = "off" | "none" | "live" | "broken" | "dormant" | "legacy";
 
-interface RingEntry {
-  seq: number;
-  event: eventWithTime;
-  bytes: number;
-}
-
 /** A page snapshot the gateway asked for to check its tree, waiting for its frame documents. */
 interface PendingVerify {
   meta: eventWithTime;
@@ -220,6 +215,8 @@ export class TabHub implements BudgetMember {
   private pendingSnapshotReason: SnapshotReason | null = null;
   private queuedSnapshotReason: SnapshotReason | null = null;
   private snapshotSeq = 0;
+  /** The document whose snapshot opened the current epoch. */
+  private epochDocId = -1;
   private nextMeta: eventWithTime | null = null;
   private pendingFullSnapshot: eventWithTime | null = null;
   private disposed = false;
@@ -233,12 +230,11 @@ export class TabHub implements BudgetMember {
   private readonly treeOpts: LiveTreeOptions | null;
   private readonly budget: TreeBudget | null;
   private tree: LiveTree | null = null;
+  /** The tree version whose synthesis was last counted in the metrics. */
+  private lastSynthVersion = -1;
   treeState: TreeState;
-  private ring: RingEntry[] = [];
-  private ringHead = 0;
-  private ringBytes = 0;
-  /** The seq of the oldest event the ring holds (seq + 1 when it holds none). */
-  private ringStartSeq = 1;
+  /** The tail of recent deltas; only the live tree pushes to it. */
+  private readonly ring: DeltaRing;
   /** A document that uses the legacy store. */
   private legacyDocId: number | null = null;
   private breaks: number[] = [];
@@ -285,11 +281,14 @@ export class TabHub implements BudgetMember {
       for (const name of ["ringEvents", "ringBytes", "maxNodes", "maxBytes", "maxSidecar"] as const)
         assertPositiveLimit(name, tree[name]);
       this.treeOpts = tree;
+      this.ring = new DeltaRing(tree.ringEvents, tree.ringBytes);
       this.budget = tree.budget ?? sharedTreeBudget(256 * 1024 * 1024);
       this.budget.register(this);
       this.treeState = "none";
     } else {
       this.treeOpts = null;
+      // Never pushed to: without the live tree it stays empty and only follows seq.
+      this.ring = new DeltaRing(0, 0);
       this.budget = null;
       this.treeState = "off";
     }
@@ -378,7 +377,7 @@ export class TabHub implements BudgetMember {
     const bytes = utf8JsonBytes(down);
 
     if (this.usesTree) {
-      if (this.treeState !== "dormant") this.pushRing({ seq, event, bytes });
+      if (this.treeState !== "dormant") this.ring.push({ seq, event, bytes });
       if (this.pendingVerify !== null) this.pendingVerify.checkout.push(event);
       if (this.treeState === "live") this.applyToTree(event);
       out.push(down);
@@ -405,23 +404,20 @@ export class TabHub implements BudgetMember {
     return (this.meta !== null && this.snapshot !== null) || this.historyDropped;
   }
 
-  /** The document whose snapshot opened the current epoch. */
-  private epochDocId = -1;
-
   /**
    * True when a reconnecting viewer that has applied everything before `nextSeq` in `epoch` can
    * continue from this hub's buffer instead of receiving a fresh snapshot.
    */
   canResume(epoch: number, nextSeq: number): boolean {
     // Epochs are unique to this hub, so a matching one also proves the cursor came from it.
-    if (epoch === 0 || epoch !== this.epoch) return false;
-    if (this.usesTree) {
-      if (!this.streaming || this.treeState === "dormant") return false;
+    if (epoch === 0 || epoch !== this.epoch || !this.streaming) return false;
+    if (this.usesTree)
       return (
-        Number.isSafeInteger(nextSeq) && nextSeq >= this.ringStartSeq && nextSeq <= this.seq + 1
+        this.treeState !== "dormant" &&
+        Number.isSafeInteger(nextSeq) &&
+        nextSeq >= this.ring.startSeq &&
+        nextSeq <= this.seq + 1
       );
-    }
-    if ((this.meta === null || this.snapshot === null) && !this.historyDropped) return false;
     const offset = nextSeq - (this.snapshotSeq + 1);
     return Number.isSafeInteger(offset) && offset >= 0 && offset <= this.deltas.length;
   }
@@ -468,8 +464,7 @@ export class TabHub implements BudgetMember {
   /** The deltas from `nextSeq` on, from the ring or the legacy buffer. */
   private tail(nextSeq: number): eventWithTime[] {
     if (!this.usesTree) return this.deltas.slice(nextSeq - (this.snapshotSeq + 1));
-    const start = this.ringHead + (nextSeq - this.ringStartSeq);
-    return this.ring.slice(start).map((entry) => entry.event);
+    return this.ring.from(nextSeq);
   }
 
   /** The tree as a snapshot at `seq` of the current epoch; null without a live tree. */
@@ -492,8 +487,6 @@ export class TabHub implements BudgetMember {
       reason: "resync",
     };
   }
-
-  private lastSynthVersion = -1;
 
   /**
    * The current content of node `id` (LiveTree subtree) at `seq` of the current epoch, for one
@@ -593,7 +586,7 @@ export class TabHub implements BudgetMember {
     this.clearSnapshotRequest();
     this.epochDocId = -1;
     this.dropTree(this.treeOpts === null ? "off" : "none");
-    this.clearRing(this.seq + 1);
+    this.ring.clear(this.seq + 1);
     this.breaks = [];
   }
 
@@ -611,7 +604,7 @@ export class TabHub implements BudgetMember {
     this.needSnapshotListeners.clear();
     this.downListeners.clear();
     this.dropTree(this.treeState);
-    this.clearRing(this.seq + 1);
+    this.ring.clear(this.seq + 1);
     this.budget?.unregister(this);
   }
 
@@ -650,7 +643,7 @@ export class TabHub implements BudgetMember {
   }
 
   treeBytes(): number {
-    return this.tree === null ? 0 : this.tree.estBytes + this.ringBytes;
+    return this.tree === null ? 0 : this.tree.estBytes + this.ring.bytes;
   }
 
   /** The budget let this tab go: its tree and tail are dropped until a viewer needs it again. */
@@ -659,7 +652,7 @@ export class TabHub implements BudgetMember {
     pageSyncMetrics.dormant += 1;
     logTree(`${this.tabId} dormant (${this.treeBytes()} bytes)`);
     this.dropTree("dormant");
-    this.clearRing(this.seq + 1);
+    this.ring.clear(this.seq + 1);
   }
 
   /** For metrics: what this hub's tree holds. */
@@ -671,7 +664,7 @@ export class TabHub implements BudgetMember {
       nodes: stats?.nodes ?? 0,
       estBytes: stats?.estBytes ?? 0,
       sidecar: stats?.sidecar ?? 0,
-      ring: this.ring.length - this.ringHead,
+      ring: this.ring.size,
     };
   }
 
@@ -776,7 +769,7 @@ export class TabHub implements BudgetMember {
     if (this.usesTree) {
       // The hub keeps the tree, not the page's snapshot.
       this.snapshot = null;
-      this.clearRing(this.snapshotSeq + 1);
+      this.ring.clear(this.snapshotSeq + 1);
       this.seedTree(meta, full);
     } else {
       this.snapshot = external;
@@ -902,7 +895,7 @@ export class TabHub implements BudgetMember {
     logTree(`${this.tabId} uses the legacy store for this document (${kind})`);
     this.legacyDocId = this.docId;
     this.dropTree("legacy");
-    this.clearRing(this.seq + 1);
+    this.ring.clear(this.seq + 1);
     this.historyDropped = true;
     this.snapshotSeq = this.seq;
     if (!this.snapshotRequested) this.requestSnapshot("resync", "broken");
@@ -950,33 +943,6 @@ export class TabHub implements BudgetMember {
       this.anomaliesCounted[key] = value;
     }
     noteAnomalies(delta);
-  }
-
-  private pushRing(entry: RingEntry): void {
-    if (this.ring.length - this.ringHead === 0) this.ringStartSeq = entry.seq;
-    this.ring.push(entry);
-    this.ringBytes += entry.bytes;
-    const opts = this.treeOpts!;
-    while (
-      this.ring.length - this.ringHead > opts.ringEvents ||
-      (this.ringBytes > opts.ringBytes && this.ring.length - this.ringHead > 1)
-    ) {
-      const oldest = this.ring[this.ringHead]!;
-      this.ringHead += 1;
-      this.ringBytes -= oldest.bytes;
-      this.ringStartSeq = oldest.seq + 1;
-    }
-    if (this.ringHead > 1024 && this.ringHead * 2 > this.ring.length) {
-      this.ring = this.ring.slice(this.ringHead);
-      this.ringHead = 0;
-    }
-  }
-
-  private clearRing(nextSeq: number): void {
-    this.ring = [];
-    this.ringHead = 0;
-    this.ringBytes = 0;
-    this.ringStartSeq = nextSeq;
   }
 
   // ---- VERIFY: compare the tree with a page snapshot now and then ----
@@ -1043,27 +1009,21 @@ export class TabHub implements BudgetMember {
     } catch {
       return [];
     }
-    const mismatches = tree.compare(pending.meta, pending.full, pending.checkout);
-    const kept = this.countVerify(mismatches);
-    if (kept.length === 0) {
-      forgetSynthesized(tree);
-      this.tree = page;
-      this.lastSynthVersion = -1;
-      this.anomaliesCounted = {};
-      return [];
-    }
+    const kept = this.countVerify(tree.compare(pending.meta, pending.full, pending.checkout));
+    // Either way the tree starts again from the page's, whose sheet text holds the sheet edits.
+    forgetSynthesized(tree);
+    this.tree = page;
+    this.lastSynthVersion = -1;
+    this.anomaliesCounted = {};
+    if (kept.length === 0) return [];
     logTree(
       `${this.tabId} verify mismatch: ${kept
         .slice(0, 5)
         .map((mismatch) => `${mismatch.id}:${mismatch.kind}`)
         .join(" ")}`,
     );
-    forgetSynthesized(tree);
-    this.tree = page;
-    this.lastSynthVersion = -1;
-    this.anomaliesCounted = {};
     this.epoch = this.nextEpoch();
-    this.clearRing(this.seq + 1);
+    this.ring.clear(this.seq + 1);
     const snapshot = this.synthesizedSnapshot();
     return snapshot === null ? [] : [snapshot];
   }
