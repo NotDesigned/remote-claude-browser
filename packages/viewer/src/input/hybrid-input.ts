@@ -40,7 +40,7 @@ import {
   type TabId,
   type Up,
 } from "@mirror/protocol";
-import { eventMods, keyMessage, sendKeyPress } from "./encode";
+import { eventMods, keyEventMessage, keyMessage, sendKeyPress } from "./encode";
 import {
   CARET_KEYS,
   collectSubtreeNodeIds,
@@ -279,6 +279,17 @@ const MODIFIER_KEYS = new Set([
   "Fn",
   "OS",
 ]);
+
+/** `at` with its selection replaced by `text`, the caret after it. */
+function replaceSelection(at: FieldState, text: string): FieldState {
+  const from = Math.min(at.anchor, at.head);
+  const caret = from + text.length;
+  return {
+    text: at.text.slice(0, from) + text + at.text.slice(Math.max(at.anchor, at.head)),
+    anchor: caret,
+    head: caret,
+  };
+}
 
 /** The text field hybrid input edits at `target`: a text input, a textarea or an editing host. */
 export function hybridFieldElement(target: EventTarget | null): HTMLElement | null {
@@ -913,6 +924,22 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     }, ms);
   };
 
+  /**
+   * Sends a key the page handles (Tab, Escape, a page menu's keys, the page's own shortcuts) after
+   * every edit and selection move before it; its keyup follows when it comes. `keepsCaret`: the
+   * page leaves its caret where it was. False when there is no tab to send it to.
+   */
+  const forwardKey = (session: Session, event: KeyboardEvent, keepsCaret: boolean): boolean => {
+    commit(session, true);
+    syncSelection(session);
+    const tab = options.tab();
+    if (tab === null) return false;
+    options.send(keyEventMessage(tab, "down", event));
+    forwarded.set(event.code || event.key, event);
+    if (!keepsCaret) session.selKnown = false;
+    return true;
+  };
+
   /** Enter (or Ctrl/Cmd+Enter): after every edit before it, with what the field shows. */
   const sendEnter = (session: Session, mods: number, event: KeyboardEvent | null) => {
     const menu = menuOpen(session);
@@ -968,14 +995,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (mark !== null && mark.session === session) {
       // As an edit after Enter: committed like one.
       const at = session.field.read();
-      const from = Math.min(at.anchor, at.head);
-      const to = Math.max(at.anchor, at.head);
       session.before = at;
       session.dirty = true;
-      session.field.write(at.text.slice(0, from) + "\n" + at.text.slice(to), {
-        anchor: from + 1,
-        head: from + 1,
-      });
+      const next = replaceSelection(at, "\n");
+      session.field.write(next.text, { anchor: next.anchor, head: next.head });
       session.lastKey = { key: { key: "Enter", shift: true }, event: null as never };
       commit(session);
       return;
@@ -983,13 +1006,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     syncSelection(session);
     const at = session.field.read();
     if (at.text !== session.model.text) return;
-    const from = Math.min(at.anchor, at.head);
-    const to = Math.max(at.anchor, at.head);
     const sent = sendOps([{ t: "newline" }], null);
-    const next = at.text.slice(0, from) + "\n" + at.text.slice(to);
-    session.field.write(next, { anchor: from + 1, head: from + 1 });
-    session.model = { text: next, anchor: from + 1, head: from + 1 };
-    session.localSel = { anchor: from + 1, head: from + 1 };
+    const next = replaceSelection(at, "\n");
+    session.field.write(next.text, { anchor: next.anchor, head: next.head });
+    session.model = next;
+    session.localSel = { anchor: next.anchor, head: next.head };
     session.selKnown = sent;
     if (lab) lab.edits += 1;
     session.native = true;
@@ -1060,15 +1081,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         sendEnter(session, eventMods(event), event);
         return;
       }
-      commit(session, true);
-      syncSelection(session);
-      const tab = options.tab();
-      if (tab === null) return;
-      options.send(keyMessage(tab, "down", event.key, event.code, eventMods(event)));
-      forwarded.set(event.code || event.key, event);
       // Tab picks an item (the page rewrites the field); Up, Down and Escape leave the caret.
-      if (event.key === "Tab") session.selKnown = false;
-      if (lab) lab.menuKeys += 1;
+      if (forwardKey(session, event, event.key !== "Tab") && lab) lab.menuKeys += 1;
       return;
     }
     if (event.key === "Enter") {
@@ -1105,15 +1119,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     // Tab, Escape, function keys and the page's own shortcuts: the page's to handle, after every
     // edit and selection move before them.
     event.preventDefault();
-    commit(session, true);
-    syncSelection(session);
-    const tab = options.tab();
-    if (tab === null) return;
-    options.send(keyMessage(tab, "down", event.key, event.code, eventMods(event)));
-    forwarded.set(event.code || event.key, event);
-    // The page may move its caret.
-    if (event.key !== "Escape") session.selKnown = false;
-    if (lab) lab.forwarded += 1;
+    // The page may move its caret, except for Escape.
+    if (forwardKey(session, event, event.key === "Escape") && lab) lab.forwarded += 1;
   };
   const onKeyUp = (event: KeyboardEvent) => {
     if (!event.isTrusted) return;
