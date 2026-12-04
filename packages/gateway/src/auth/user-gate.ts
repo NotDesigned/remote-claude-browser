@@ -1,8 +1,8 @@
 /** Persisted service logins; a remembered device alone never grants another user's browser. */
 import type { FastifyInstance, FastifyReply, preHandlerAsyncHookHandler } from "fastify";
 import type { IncomingMessage } from "node:http";
-import { createAttemptLimiter, MAX_PENDING_LOGINS } from "./attempt-limiter";
-import { readCookie } from "./cookies";
+import { createAttemptLimiter } from "./attempt-limiter";
+import { clearCookie, readCookie, secureCookie } from "./cookies";
 import { renderGatePage } from "./gate-page";
 import { isOwnOrigin } from "./origin";
 import { SESSION_COOKIE } from "./middleware";
@@ -11,7 +11,6 @@ import { USER_SESSION_TTL_MS, UserStoreError, type FrontendUser, type UserStore 
 
 export const USER_COOKIE = "__Host-mirror-user";
 const FORM_TYPE = "application/x-www-form-urlencoded";
-export { MAX_PENDING_LOGINS };
 
 export function userSessionToken(request: IncomingMessage): string | undefined {
   return readCookie(request, USER_COOKIE);
@@ -101,14 +100,12 @@ export function createUserGate(options: {
     const pending = remoteCcCode(request);
     const back = returnPath(request);
     reply.header("set-cookie", [
-      `${USER_COOKIE}=${session.token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Math.floor(ttlMs / 1000)}`,
+      secureCookie(USER_COOKIE, session.token, { maxAge: Math.floor(ttlMs / 1000) }),
       ...(options.cookiesOnSuccess?.(request) ?? []),
       ...extraCookies,
-      ...(pending
-        ? [`${REMOTE_CC_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`]
-        : []),
+      ...(pending ? [clearCookie(REMOTE_CC_COOKIE)] : []),
       ...(readCookie(request, RETURN_COOKIE) !== undefined
-        ? [`${RETURN_COOKIE}=; Path=/gate; HttpOnly; Secure; SameSite=Lax; Max-Age=0`]
+        ? [clearCookie(RETURN_COOKIE, "/gate")]
         : []),
     ]);
     return reply
@@ -139,10 +136,7 @@ export function createUserGate(options: {
       // A remote-cc approval link survives the login (?remote-cc=CODE).
       const code = url.searchParams.get("remote-cc");
       if (code && REMOTE_CC_CODE.test(code))
-        reply.header(
-          "set-cookie",
-          `${REMOTE_CC_COOKIE}=${code}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600`,
-        );
+        reply.header("set-cookie", secureCookie(REMOTE_CC_COOKIE, code, { maxAge: 600 }));
       return reply.code(302).header("location", "/gate").send();
     }
     return reply
@@ -150,13 +144,15 @@ export function createUserGate(options: {
       .header("cache-control", "no-store")
       .send({ error: "请登录工作台", gate: "/gate" });
   };
+  /** Whether the request carries a live service login. */
+  const isSignedIn = (request: IncomingMessage) => currentUser(request) !== null;
   return {
     currentUser,
     preHandler,
     attempts,
-    /** Whether the request carries a live service login. */
-    isSignedIn: (request: IncomingMessage) => currentUser(request) !== null,
-    authorizeUpgrade: (request: IncomingMessage) => currentUser(request) !== null,
+    isSignedIn,
+    /** A viewer's WebSocket upgrade needs the same live login. */
+    authorizeUpgrade: isSignedIn,
     registerRoutes(app: FastifyInstance) {
       if (!app.hasContentTypeParser(FORM_TYPE))
         app.addContentTypeParser(FORM_TYPE, { parseAs: "string" }, (_request, body, done) => {
@@ -176,7 +172,7 @@ export function createUserGate(options: {
         if (back)
           reply.header(
             "set-cookie",
-            `${RETURN_COOKIE}=${encodeURIComponent(back)}; Path=/gate; HttpOnly; Secure; SameSite=Lax; Max-Age=600`,
+            secureCookie(RETURN_COOKIE, encodeURIComponent(back), { path: "/gate", maxAge: 600 }),
           );
         return page(reply);
       });
@@ -208,7 +204,7 @@ export function createUserGate(options: {
       if (oidc) {
         // The state cookie binds a callback to the browser that started the sign-in.
         const stateCookie = (state: string, maxAge: number) =>
-          `${OIDC_STATE_COOKIE}=${state}; Path=/gate/oidc; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+          secureCookie(OIDC_STATE_COOKIE, state, { path: "/gate/oidc", maxAge });
         const begin = async (reply: FastifyReply, purpose: "login" | "link", userId?: string) => {
           try {
             const started = await oidc.start(purpose, userId);
@@ -277,9 +273,7 @@ export function createUserGate(options: {
         } finally {
           reply.header(
             "set-cookie",
-            [USER_COOKIE, SESSION_COOKIE].map(
-              (name) => `${name}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`,
-            ),
+            [USER_COOKIE, SESSION_COOKIE].map((name) => clearCookie(name)),
           );
         }
         return reply.code(204).header("cache-control", "no-store").send();

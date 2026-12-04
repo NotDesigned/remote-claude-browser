@@ -2,7 +2,8 @@
  * Signed, expiring invite tokens for driver and viewer roles.
  *
  * HMAC-signed invite tokens {sid, role, exp} (node:crypto, no JWT library). The gateway mints
- * one per signed-in device as its HttpOnly device cookie (auth/middleware.ts).
+ * one per signed-in device as its HttpOnly device cookie (auth/session-access.ts) and checks it
+ * on every request (auth/middleware.ts).
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
 

@@ -4,13 +4,8 @@ import type { IncomingMessage } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderGatePage } from "./gate-page";
 import { SESSION_COOKIE } from "./middleware";
-import {
-  createUserGate,
-  gateReturnPath,
-  MAX_PENDING_LOGINS,
-  USER_COOKIE,
-  userSessionToken,
-} from "./user-gate";
+import { MAX_PENDING_LOGINS } from "./attempt-limiter";
+import { createUserGate, gateReturnPath, USER_COOKIE, userSessionToken } from "./user-gate";
 import { createUserStore, USER_SESSION_TTL_MS, type FrontendUser, type UserStore } from "./users";
 import { registerSecurityHeaders } from "../security-headers";
 

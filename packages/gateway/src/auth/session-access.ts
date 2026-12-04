@@ -8,6 +8,7 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { ClientSessionError, type createClientSessions } from "../session/clients";
+import { secureCookie } from "./cookies";
 import { mintInvite, type Invite } from "./invite";
 import { SESSION_COOKIE } from "./middleware";
 import { USER_SESSION_TTL_MS, UserStoreError, type FrontendUser } from "./users";
@@ -118,7 +119,8 @@ export function createSessionAccess<R>(deps: SessionAccessDeps<R>) {
           : `device-${randomUUID()}`;
       const maxAge = USER_SESSION_TTL_MS / 1000;
       const exp = Math.floor(Date.now() / 1000) + maxAge;
-      return `${SESSION_COOKIE}=${mintInvite({ sid: device, role: "driver", exp }, deps.key)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+      const token = mintInvite({ sid: device, role: "driver", exp }, deps.key);
+      return secureCookie(SESSION_COOKIE, token, { maxAge });
     },
   };
 }
