@@ -96,7 +96,6 @@ const DRIVER_ONLY_TAGS: ReadonlySet<Up["t"]> = new Set([
   "nav",
   "mode",
   "vid-key",
-  "clip",
 ]);
 
 export function createRoleManager(options: RoleManagerOptions = {}): RoleManager {

@@ -124,9 +124,16 @@ describe("wire envelope", () => {
     expect(() => decodeUp(JSON.stringify({ t: "evil" }))).toThrow(/unknown tag/);
     expect(() => decodeUp("not json")).toThrow(/not JSON/);
     expect(() => decodeUp("42")).toThrow(/missing tag/);
-    // "mode", "rtc-sig", "clip" legitimately exist in both directions
+    // "mode" and "rtc-sig" legitimately exist in both directions
     expect(decodeUp(encodeMsg({ t: "mode", tab: "T1", mode: "dom" }))).toBeTruthy();
     expect(decodeDown(encodeMsg({ t: "mode", tab: "T1", mode: "dom" }))).toBeTruthy();
+    expect(decodeUp(encodeMsg({ t: "rtc-sig", tab: "T1", lane: "L", payload: {} }))).toBeTruthy();
+    expect(
+      decodeDown(encodeMsg({ t: "rtc-sig", tab: "T1", lane: "L", from: "agent", payload: {} })),
+    ).toBeTruthy();
+    // The clipboard only travels down: a viewer's `clip` is ignored, as any unknown type is.
+    expect(decodeDown(encodeMsg({ t: "clip", text: "x" }))).toEqual({ t: "clip", text: "x" });
+    expect(tryDecodeUp('{"t":"clip","text":"x"}')).toBeNull();
   });
 
   it("lets a peer of another build ignore message types it does not know", () => {

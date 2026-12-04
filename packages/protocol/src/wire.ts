@@ -525,7 +525,6 @@ export type Up =
   | { t: "mic-pcm"; tab: TabId; pcm: string }
   /** Whether this device could open its microphone when the remote page asked. */
   | { t: "mic-state"; tab: TabId; ok: boolean }
-  | { t: "clip"; text: string }
   /**
    * This device's notification settings for the session's profile (NotifyPolicy). Sent on the
    * notification feed's POST route, like the two below, never on the WebSocket.
@@ -598,7 +597,6 @@ const UP_TAGS: ReadonlySet<string> = new Set([
   "rtc-sig",
   "mic-pcm",
   "mic-state",
-  "clip",
   "notify-permission",
   "notify-event",
   "notify-answer",
