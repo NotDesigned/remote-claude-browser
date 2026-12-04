@@ -1226,12 +1226,19 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         return node !== null && (node === host || host.contains(node));
       });
       if (!touched) return;
-      mutationTimer = setTimer(() => {
+      let tries = 0;
+      const check = () => {
         mutationTimer = null;
-        if (current !== session || !idle()) return;
+        if (current !== session) return;
+        // Asked for once every input is acknowledged and the person is not mid-edit.
+        if (!idle()) {
+          if (++tries < 20) mutationTimer = setTimer(check, MUTATION_CHECK_MS);
+          return;
+        }
         const asked = verify(session);
         lab?.changes.push(`page mutation: reconcile ${asked}`);
-      }, MUTATION_CHECK_MS);
+      };
+      mutationTimer = setTimer(check, MUTATION_CHECK_MS);
     },
     pageValue(id, text) {
       const session = current;
