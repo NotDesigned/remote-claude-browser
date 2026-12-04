@@ -19,6 +19,7 @@ import {
   type AccountList,
   type BrowserPlatform,
 } from "./accounts";
+import { writeLocalClipboard } from "./chrome/clipboard";
 import { ExitHealthDetails } from "./exit-health";
 import { proxyApi, type ExitHealth } from "./network-api";
 import { dismissOnOutsideOrEscape } from "./outside-press";
@@ -184,8 +185,7 @@ function ProfileCard(props: {
             <button
               type="button"
               onClick={() =>
-                void navigator.clipboard
-                  .writeText(`remote-cc rcb use ${account.id}`)
+                void writeLocalClipboard(`remote-cc rcb use ${account.id}`)
                   .then(() => setRemoteCcCopied(true))
                   .catch(() => {})
               }
