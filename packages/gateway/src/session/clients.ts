@@ -1,5 +1,5 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { readFile } from "node:fs/promises";
+import { jsonFileWriter } from "./json-file";
 
 export type ClientSlot = `client-${number}`;
 
@@ -49,19 +49,8 @@ export async function createClientSessions(options: { file?: string; now?: () =>
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
-  let tail = Promise.resolve();
-  const persist = () => {
-    tail = tail
-      .catch(() => undefined)
-      .then(async () => {
-        if (!options.file) return;
-        await mkdir(dirname(options.file), { recursive: true, mode: 0o700 });
-        const temporary = options.file + ".next";
-        await writeFile(temporary, JSON.stringify([...records.values()]), { mode: 0o600 });
-        await rename(temporary, options.file);
-      });
-    return tail;
-  };
+  const write = jsonFileWriter(options.file);
+  const persist = () => write(() => [...records.values()]);
   // At startup there are no running windows. Keep any sleep time the previous gateway recorded.
   const untracked = [...records.values()].filter((record) => record.sleepingSince === undefined);
   if (untracked.length > 0) {
