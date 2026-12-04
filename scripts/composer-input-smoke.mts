@@ -49,7 +49,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { readFile, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import {
   chromium,
   devices,
@@ -59,14 +58,10 @@ import {
   type Page,
 } from "playwright";
 import { proxyGate } from "./lib/proxy-gate.mts";
-import { createAgentBundle } from "../packages/agent/dist/index.js";
 import {
   CAP_LIVE_TREE,
-  ChunkReassembler,
   LOCAL_RESYNC_REASON,
   type AgentMsg,
-  type AgentCmdInput,
-  type CmdRes,
   type Down,
   type Up,
 } from "../packages/protocol/src/index";
@@ -78,6 +73,14 @@ import { CATCH_UP_INTERVAL_MS, ViewerConn } from "../packages/gateway/src/ws/vie
 import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 import { smokeLiveTree } from "./lib/live-tree.mts";
+import {
+  INPUT_TYPES,
+  WebSocketServer,
+  answerPing,
+  applyView,
+  greetViewer,
+  recordPage,
+} from "./lib/fixture-mirror.mts";
 import { describeLink, slowLinkConfig, slowSocket, type SlowSocket } from "./lib/slow-link.mts";
 import {
   coverageProblems,
@@ -88,8 +91,6 @@ import {
   type AckHarness,
 } from "./lib/ack-harness.mts";
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use limited-run.sh");
-const require = createRequire(new URL("../packages/gateway/package.json", import.meta.url));
-const { WebSocketServer } = require("ws");
 const root = viewerDist();
 const composerScript = await readFile(
   new URL("./fixtures/prosemirror-composer.js", import.meta.url),
@@ -424,10 +425,7 @@ console.log(
 /** Per run with the live tree: subtree answers and their size against the whole snapshot. */
 const treeRuns: Array<Record<string, unknown>> = [];
 const sockets = new Set<{ raw: any; slow: SlowSocket; conn: ViewerConn }>();
-const chunks = new ChunkReassembler();
-const pending = new Map<number, (reply: CmdRes) => void>();
 const failures: string[] = [];
-let reqId = 0;
 const watchdog = setTimeout(() => process.exit(124), 480_000);
 // As the gateway's fan-out: through each viewer's connection, which holds a tab's deltas back
 // while that viewer's own catch-up of the tab waits to go (packages/gateway/src/ws/viewerconn.ts).
@@ -480,55 +478,22 @@ async function run(
   const hub = new TabHub({ sessionId: "client-1", tabId: "composer", liveTree });
   const tree = { subtrees: 0, subtreeBytes: [] as number[], fullBytes: 0, catchUps: 0, gone: 0 };
   const remote = await browser.newPage({ viewport: { width: 390, height: 700 } });
-  await remote.exposeFunction("__mirror_emit", (payload: string) => {
-    const message = chunks.add(payload);
-    if (!message) return;
-    if (message.kind === "cmdres") {
-      pending.get(message.reqId)?.(message);
-      return;
-    }
-    const downs = hub.ingest(message as AgentMsg);
-    acks.observe(downs);
-    for (const down of downs) broadcast(down);
-  });
   // A Mac persona (AliasMode's default): the page's editor binds its shortcuts to Meta.
   const remoteMac = MAC_REMOTE.has(body);
-  await remote.addInitScript({ content: createAgentBundle({ canvas: { enabled: false } }) });
-  await remote.route(remoteUrl, (route) =>
-    route.fulfill({
-      contentType: "text/html",
-      body: remoteMac
-        ? remoteHtml.replace(
-            "<script>",
-            `<script>Object.defineProperty(navigator, "platform", { get: () => "MacIntel" });</script><script>`,
-          )
-        : remoteHtml,
-    }),
-  );
-  await remote.goto(remoteUrl);
-  await remote.waitForFunction(() => typeof (window as any).__mirror_cmd === "function");
-  const remoteCdp = await remote.context().newCDPSession(remote);
-  const sendCmd = async (_tab: string, command: AgentCmdInput): Promise<CmdRes> => {
-    const id = ++reqId;
-    let timer: ReturnType<typeof setTimeout>;
-    const response = new Promise<CmdRes>((resolve, reject) => {
-      pending.set(id, resolve);
-      timer = setTimeout(() => reject(new Error("fixture command timed out")), 5_000);
-    });
-    try {
-      const [result] = await Promise.all([
-        response,
-        remote.evaluate(
-          ({ command, id }) => (window as any).__mirror_cmd({ ...command, reqId: id }),
-          { command, id },
-        ),
-      ]);
-      return result;
-    } finally {
-      clearTimeout(timer!);
-      pending.delete(id);
-    }
-  };
+  const { sendCmd, cdp: remoteCdp } = await recordPage(remote, {
+    url: remoteUrl,
+    html: remoteMac
+      ? remoteHtml.replace(
+          "<script>",
+          `<script>Object.defineProperty(navigator, "platform", { get: () => "MacIntel" });</script><script>`,
+        )
+      : remoteHtml,
+    onMessage: (message: AgentMsg) => {
+      const downs = hub.ingest(message);
+      acks.observe(downs);
+      for (const down of downs) broadcast(down);
+    },
+  });
   hub.onNeedSnapshot(() => sendCmd("composer", { cmd: "snapshot" }));
   const acks = createAckHarness({
     mode: ackMode,
@@ -608,43 +573,27 @@ async function run(
       sockets.delete(entry);
       socket.close();
     });
-    socket.send(
-      JSON.stringify({
-        t: "hello",
-        viewerId: "viewer",
-        role: "driver",
-        sessionId: "client-1",
-        serverTs: Date.now(),
-        ...(helloCaps.length > 0 ? { caps: helloCaps } : {}),
-      }),
-    );
-    socket.send(
-      JSON.stringify({
-        t: "tabs",
-        tabs: [{ id: "composer", title: "Composer", url: remoteUrl, active: true }],
-      }),
-    );
+    const send = (text: string) => socket.send(text);
+    // The tab's state goes through the viewer's connection, as on the gateway.
+    greetViewer(send, {
+      viewerId: "viewer",
+      caps: helloCaps,
+      tab: "composer",
+      title: "Composer",
+      url: remoteUrl,
+    });
     conn.sendCatchUp(hub.joinPayload());
     socket.onMessage((text) => {
       counters.bytesUp += Buffer.byteLength(text);
       const message = JSON.parse(text) as Up;
-      if (message.t === "ping")
-        socket.send(
-          JSON.stringify({
-            t: "pong",
-            id: message.id,
-            sentTs: message.sentTs,
-            serverTs: Date.now(),
-          }),
-        );
-      if (message.t === "view") counters.views += 1;
-      if (message.t === "view")
+      answerPing(send, message);
+      if (message.t === "view") {
+        counters.views += 1;
         queue = queue.then(async () => {
           viewport = { w: message.w, h: message.h };
-          hub.viewport = { ...viewport, dpr: 1 };
-          await remote.setViewportSize({ width: message.w, height: message.h });
-          hub.requestSnapshot("viewport");
+          await applyView(message, hub, remote);
         });
+      }
       // As the gateway does: an editor's catch-up is this viewer's alone, from the cached state,
       // built when the viewer's connection sends it (one asked for within a second of the last
       // waits). With the live tree every resync-req is, and one naming a node gets the deltas the
@@ -674,7 +623,7 @@ async function run(
           conn.requestCatchUp(message.tab, () => hub.joinPayload(), true);
         } else hub.requestSnapshot("resync");
       }
-      if (["ptr", "key", "text", "value", "scroll", "ime"].includes(message.t)) {
+      if (INPUT_TYPES.includes(message.t)) {
         sentInput.push(message);
         if (held !== null) held.push(message as InputMsg);
         else void relay("viewer", message as InputMsg);

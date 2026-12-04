@@ -118,9 +118,7 @@ export function greetViewer(
 /** Answers a ping with its pong; whether it was one. */
 export function answerPing(send: (text: string) => void, message: Up): boolean {
   if (message.t !== "ping") return false;
-  send(
-    JSON.stringify({ t: "pong", id: message.id, sentTs: message.sentTs, serverTs: Date.now() }),
-  );
+  send(JSON.stringify({ t: "pong", id: message.id, sentTs: message.sentTs, serverTs: Date.now() }));
   return true;
 }
 
