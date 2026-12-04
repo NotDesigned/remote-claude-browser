@@ -1,8 +1,8 @@
 /**
  * One memory budget for every tab's live tree in the process. Past it, the least recently viewed
  * background tab goes dormant: its tree and tail are dropped, and the next viewer that needs it
- * gets a page snapshot, as after a buffer overflow today, for a tab nobody is watching. A dormant
- * tab builds a tree again only when that fits with room to spare (20 %).
+ * gets a page snapshot, as after a legacy-store buffer overflow, for a tab nobody is watching. A
+ * dormant tab builds a tree again only when that fits with room to spare (20 %).
  */
 export interface BudgetMember {
   /** What its tree, sheet edits and tail take now (estimated). */

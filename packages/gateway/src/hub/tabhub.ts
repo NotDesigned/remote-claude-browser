@@ -7,13 +7,16 @@
  * one viewer's recovery is answered from the current state: the tail when the viewer's cursor is
  * still in the ring, otherwise a FullSnapshot synthesized from the tree, an ordinary rrweb
  * snapshot at `seq` in the current epoch. The page is asked for a snapshot only for a new
- * document, a viewport change, a lost stream, or when the tree is known to be broken (or, with
- * MIRROR_LIVE_TREE_VERIFY, to check it); never because a buffer filled up.
+ * document, a viewport change, a lost stream, when the tree is known to be broken, when its sheet
+ * edits pile up past maxSidecar, when a dormant tab is needed again (or, with
+ * MIRROR_LIVE_TREE_VERIFY, to check the tree); never because the ring filled up.
  *
  * Without it (the legacy store): latest [Meta, FullSnapshot] + ordered delta buffer since it.
- * Reset triggers: deltas.length > 5000 || deltaBytes > 4MB || new docId || viewport change
- * -> fire needSnapshot -> on arrival: new epoch, clear buffer, broadcast fresh snapshot. A
- * document whose tree cannot be kept (too large, too slow, broken twice) uses it too.
+ * A new docId, a viewport change or a lost stream fires needSnapshot at once -> on arrival: new
+ * epoch, clear buffer, broadcast fresh snapshot. A buffer overflow (maxDeltaEvents or
+ * maxDeltaBytes) only drops the history: connected viewers keep streaming, and the next join
+ * asks the page. A document whose tree cannot be kept (too large, too slow, broken twice) uses
+ * it too.
  *
  * Epochs come from one process-wide allocator that starts at a random point. A tab whose CDP
  * session is replaced gets a new hub; its epochs must never repeat an old hub's, or a viewer's
@@ -71,11 +74,11 @@ const FENCE_MEMORY = 32;
 const FENCE_TEXT_MEMORY = 4;
 
 /**
- * P2-REWRITE hook (assets domain). The assets domain implements this in ../assets/rewrite.ts
- * and integration wires it in main.ts — the hub calls it on every buffered event and NEVER
- * needs editing for it. Identity until then.
+ * Rewrites every ingested event before the hub keeps or sends it. session/tabs.ts installs the
+ * asset rewrite (../assets/rewrite.ts) for every tab, which binds each asset URL to its session
+ * and tab. The identity default (and the `rewrite`/`createHub` overrides in tabs.ts) exist only
+ * for tests and accept files that build a TabHub directly; production never uses them.
  */
-
 export type RewriteStage = (
   e: eventWithTime,
   ctx: { sessionId: string; tabId: TabId },
