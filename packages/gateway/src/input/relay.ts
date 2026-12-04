@@ -23,6 +23,7 @@ import {
   Mod,
   NODE_IN_FRAME_ERROR,
   type Down,
+  type InputUp,
   type RectResult,
   type Up,
   type WheelPointResult,
@@ -97,10 +98,8 @@ export interface InputRelayDeps {
   remotePlatform?(tabId: string): "mac" | "other";
 }
 
-export type InputMsg = Extract<
-  Up,
-  { t: "ptr" } | { t: "key" } | { t: "text" } | { t: "value" } | { t: "ime" } | { t: "scroll" }
->;
+/** The viewer messages this relay dispatches: the protocol's input messages. */
+export type InputMsg = InputUp;
 
 /** Resolves true only when an authorized message reached its authoritative dispatch path. */
 export type InputRelay = ((viewerId: string, msg: InputMsg) => Promise<boolean>) & {

@@ -7,6 +7,7 @@ import {
   CAP_LIVE_TREE,
   decodeCursorTriples,
   encodeMsg,
+  isInputUp,
   LOCAL_RESYNC_REASON,
   resyncNode,
   type Down,
@@ -22,7 +23,6 @@ import type { SessionAccess } from "../auth/session-access";
 import { sendVoice, type VoiceTarget } from "../browser/account-pool";
 import type { VoiceAgentMsg } from "../browser/agentlink";
 import { ackCaps, inputAckConfig, proxyInputConfig } from "../input/acks";
-import type { InputMsg } from "../input/relay";
 import type { PixelCapacity } from "../px-capacity";
 import type { ClientRuntime } from "../session/client-runtime";
 import type { ClientSessions, SessionRuntimeRegistry } from "../session/runtime-registry";
@@ -157,11 +157,11 @@ export function createViewerHub(deps: ViewerHubDeps) {
     // Input that never reaches the relay is still answered, as refused, in the tab's queue: an
     // ack must not cover input still queued before it.
     if ("tab" in message && message.tab && !runtime.browser.ownsTarget(message.tab)) {
-      if (isInput(message)) runtime.acks?.refuse(id, message);
+      if (isInputUp(message)) runtime.acks?.refuse(id, message);
       return;
     }
-    if ((isInput(message) || message.t === "mode") && runtime.recovery.isBlocked(message.tab)) {
-      if (isInput(message)) runtime.acks?.refuse(id, message);
+    if ((isInputUp(message) || message.t === "mode") && runtime.recovery.isBlocked(message.tab)) {
+      if (isInputUp(message)) runtime.acks?.refuse(id, message);
       return;
     }
     if (message.t === "view" || message.t === "view-ack") {
@@ -230,7 +230,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
       }
       return;
     }
-    if (isInput(message)) await runtime.input(id, message);
+    if (isInputUp(message)) await runtime.input(id, message);
   }
 
   const ws = createWsServer({
@@ -331,14 +331,14 @@ export function createViewerHub(deps: ViewerHubDeps) {
       if (!runtime) return;
       // A valid driver is still forbidden from naming another client's CDP target.
       if ("tab" in message && message.tab !== "" && !runtime.browser.ownsTarget(message.tab)) {
-        if (isInput(message)) runtime.acks?.refuse(id, message);
+        if (isInputUp(message)) runtime.acks?.refuse(id, message);
         return;
       }
       const routed = await roles.routeUp(id, message, (forwarded) =>
         handle(runtime, id, forwarded),
       );
       // Input of a viewer that no longer drives (it was on its way when the role moved).
-      if (routed === "dropped" && isInput(message)) runtime.acks?.refuse(id, message);
+      if (routed === "dropped" && isInputUp(message)) runtime.acks?.refuse(id, message);
     },
   });
   // Full snapshots are the heavy part of page sync: how often, why, how big and how slow.
@@ -463,8 +463,4 @@ export function createViewerHub(deps: ViewerHubDeps) {
     },
     close: () => ws.close(),
   };
-}
-
-function isInput(message: Up): message is InputMsg {
-  return ["ptr", "key", "text", "value", "ime", "scroll"].includes(message.t);
 }
