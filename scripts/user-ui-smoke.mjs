@@ -1,10 +1,8 @@
 // Local mock service only: exercises user management without touching any live account.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
-import { extname, resolve } from "node:path";
 import { chromium, webkit } from "playwright";
-import { viewerDist } from "./viewer-dist.mjs";
+import { readJson, sendJson, serveViewerFile, viewerDist } from "./viewer-dist.mjs";
 import { artifactPath, writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 import { confirmDialogs } from "./confirm-dialog.mjs";
@@ -42,18 +40,6 @@ const pageErrors = [];
 let lastPasswordChanged = false;
 let lastChangeKeys = [];
 let userSerial = 0;
-const json = (response, status, body) =>
-  response
-    .writeHead(status, {
-      "content-type": "application/json",
-      "cache-control": "no-store",
-    })
-    .end(JSON.stringify(body));
-const bodyJson = async (request) => {
-  const chunks = [];
-  for await (const chunk of request) chunks.push(chunk);
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-};
 let browserAdmissions = 0;
 let adminSessionEnded = false;
 let accountPasswordChanged = false;
@@ -81,9 +67,9 @@ const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url, "http://fixture.test");
     const current = request.headers.cookie?.includes("fixture-role=user") ? regular : admin;
-    if (url.pathname === "/api/me") return json(response, 200, { user: current });
+    if (url.pathname === "/api/me") return sendJson(response, { user: current });
     if (url.pathname === "/api/me/sessions")
-      return json(response, 200, { sessions: browserSessions });
+      return sendJson(response, { sessions: browserSessions });
     if (url.pathname.startsWith("/api/me/sessions/") && request.method === "DELETE") {
       const sid = url.pathname.split("/").at(-1);
       browserSessions.splice(
@@ -93,9 +79,9 @@ const server = createServer(async (request, response) => {
       return response.writeHead(204).end();
     }
     if (url.pathname === "/api/me/password") {
-      const value = await bodyJson(request);
+      const value = await readJson(request);
       if (value.currentPassword !== "fixture-current-password")
-        return json(response, 400, { error: "当前密码不正确" });
+        return sendJson(response, { error: "当前密码不正确" }, 400);
       accountPasswordChanged = value.password === "fixture-personal-password";
       return response.writeHead(204).end();
     }
@@ -103,11 +89,11 @@ const server = createServer(async (request, response) => {
     if (mailboxesMatch) {
       const [, userId] = mailboxesMatch;
       if (userId && current.role !== "admin")
-        return json(response, 403, { error: "需要管理员权限" });
+        return sendJson(response, { error: "需要管理员权限" }, 403);
       const owner = userId ?? current.id;
       const addresses = mailboxes.get(owner) ?? [];
       if (request.method === "GET")
-        return json(response, 200, {
+        return sendJson(response, {
           enabled: true,
           addresses,
           domain: mailDomain,
@@ -115,7 +101,7 @@ const server = createServer(async (request, response) => {
           canClaim: true,
           pendingClaim: pendingMailbox,
         });
-      const body = await bodyJson(request);
+      const body = await readJson(request);
       const domain = body.domain ?? mailDomain;
       const address = {
         id: `address-${addresses.length}`,
@@ -126,16 +112,16 @@ const server = createServer(async (request, response) => {
         createdAt: 1,
       };
       mailboxes.set(owner, [...addresses, address]);
-      return json(response, 201, { address });
+      return sendJson(response, { address }, 201);
     }
     if (url.pathname === "/api/me/mailboxes/claims") {
-      pendingMailbox = (await bodyJson(request)).address;
-      return json(response, 200, { address: pendingMailbox });
+      pendingMailbox = (await readJson(request)).address;
+      return sendJson(response, { address: pendingMailbox });
     }
     if (url.pathname === "/api/me/mailboxes/claims/confirm") {
-      const body = await bodyJson(request);
+      const body = await readJson(request);
       if (body.address !== pendingMailbox || body.code !== "12345678")
-        return json(response, 400, { error: "验证码不正确" });
+        return sendJson(response, { error: "验证码不正确" }, 400);
       const addresses = mailboxes.get(current.id) ?? [];
       const address = {
         id: `address-${addresses.length}`,
@@ -145,16 +131,16 @@ const server = createServer(async (request, response) => {
       };
       pendingMailbox = undefined;
       mailboxes.set(current.id, [...addresses, address]);
-      return json(response, 201, { address });
+      return sendJson(response, { address }, 201);
     }
     if (/^\/api\/me\/mailboxes\/[^/]+\/messages$/.test(url.pathname))
-      return json(response, 200, { messages: [] });
+      return sendJson(response, { messages: [] });
     if (url.pathname === "/logout") return response.writeHead(204).end();
     if (url.pathname === "/gate")
       return response.writeHead(200, { "content-type": "text/html" }).end("<h1>登录</h1>");
     if (url.pathname === "/api/admin/overview") {
-      if (current.role !== "admin") return json(response, 403, { error: "需要管理员权限" });
-      return json(response, 200, {
+      if (current.role !== "admin") return sendJson(response, { error: "需要管理员权限" }, 403);
+      return sendJson(response, {
         keepOfflineDefault: 3,
         users: [...users.values()].map((user) => ({
           ...user,
@@ -197,7 +183,7 @@ const server = createServer(async (request, response) => {
       });
     }
     if (url.pathname.startsWith("/api/admin/sessions/") && request.method === "DELETE") {
-      if (current.role !== "admin") return json(response, 403, { error: "需要管理员权限" });
+      if (current.role !== "admin") return sendJson(response, { error: "需要管理员权限" }, 403);
       if (url.pathname.endsWith("/client-admin-test")) {
         adminSessionEnded = true;
         return response.writeHead(204).end();
@@ -205,21 +191,21 @@ const server = createServer(async (request, response) => {
       const index = browserSessions.findIndex(
         (session) => session.sid === url.pathname.split("/").at(-1),
       );
-      if (index < 0) return json(response, 404, { error: "会话已结束" });
+      if (index < 0) return sendJson(response, { error: "会话已结束" }, 404);
       browserSessions.splice(index, 1);
       return response.writeHead(204).end();
     }
     if (url.pathname === "/api/users" || url.pathname.startsWith("/api/users/")) {
-      if (current.role !== "admin") return json(response, 403, { error: "没有管理用户的权限" });
-      if (request.method === "GET") return json(response, 200, { users: [...users.values()] });
+      if (current.role !== "admin") return sendJson(response, { error: "没有管理用户的权限" }, 403);
+      if (request.method === "GET") return sendJson(response, { users: [...users.values()] });
       const id = decodeURIComponent(url.pathname.slice("/api/users/".length));
       if (request.method === "DELETE") {
         users.delete(id);
         return response.writeHead(204).end();
       }
-      const body = await bodyJson(request);
+      const body = await readJson(request);
       if ([...users.values()].some((user) => user.username === body.username && user.id !== id))
-        return json(response, 409, { error: "用户名已存在" });
+        return sendJson(response, { error: "用户名已存在" }, 409);
       lastPasswordChanged = typeof body.password === "string" && body.password.length > 0;
       lastChangeKeys = Object.keys(body).sort();
       const { password: discardedPassword, ...changes } = body;
@@ -236,18 +222,18 @@ const server = createServer(async (request, response) => {
             }
           : { ...users.get(id), ...changes };
       users.set(saved.id, saved);
-      return json(response, 200, saved);
+      return sendJson(response, saved);
     }
     if (url.pathname === "/api/client/session") {
       browserAdmissions++;
-      return json(response, 200, {
+      return sendJson(response, {
         sid: "client-1",
         label: "Fixture",
         sharedAccount: true,
       });
     }
     if (url.pathname === "/api/accounts")
-      return json(response, 200, {
+      return sendJson(response, {
         current: "default",
         default: "default",
         platforms: ["windows", "macos", "linux"],
@@ -265,28 +251,16 @@ const server = createServer(async (request, response) => {
         ],
       });
     if (url.pathname.endsWith("/theme"))
-      return json(response, 200, { theme: "auto", applied: true });
-    if (url.pathname.endsWith("/downloads")) return json(response, 200, []);
+      return sendJson(response, { theme: "auto", applied: true });
+    if (url.pathname.endsWith("/downloads")) return sendJson(response, []);
     if (url.pathname.startsWith("/api/"))
-      return json(response, 404, { error: "Fixture endpoint missing" });
-    const file = resolve(root, url.pathname === "/" ? "index.html" : `.${url.pathname}`);
-    if (!file.startsWith(root + "/")) return response.writeHead(403).end();
-    const bytes = await readFile(file);
-    response
-      .writeHead(200, {
-        "content-type":
-          {
-            ".html": "text/html",
-            ".js": "text/javascript",
-            ".css": "text/css",
-          }[extname(file)] ?? "application/octet-stream",
-      })
-      .end(bytes);
+      return sendJson(response, { error: "Fixture endpoint missing" }, 404);
+    await serveViewerFile(root, url.pathname, response);
   } catch (error) {
     if (error.code === "ENOENT") response.writeHead(404).end();
     else {
       pageErrors.push(String(error));
-      json(response, 500, { error: "Fixture failure" });
+      sendJson(response, { error: "Fixture failure" }, 500);
     }
   }
 });
