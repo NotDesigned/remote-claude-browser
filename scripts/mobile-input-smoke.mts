@@ -89,7 +89,9 @@ const link = slowLinkConfig();
 const ackMode = smokeAckMode();
 console.log(`mobile-input: ${describeLink(link)}, MIRROR_INPUT_ACKS=${ackMode}`);
 const sockets = new Set<{ raw: any; slow: SlowSocket }>();
-// As the gateway runs it: with the live tree unless MIRROR_LIVE_TREE=0.
+// The hub keeps the live tree unless MIRROR_LIVE_TREE=0, as the gateway does. Unlike the
+// gateway's, this hello offers only the ack caps, not tree1: the viewer asks for whole resyncs,
+// which are answered from the hub's state.
 const liveTree = smokeLiveTree();
 const hub = new TabHub({ sessionId: "client-1", tabId: "mobile", liveTree });
 const chunks = new ChunkReassembler();

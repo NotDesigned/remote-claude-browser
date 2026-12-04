@@ -62,6 +62,7 @@ import {
 import { proxyGate } from "./lib/proxy-gate.mts";
 import { createAgentBundle } from "../packages/agent/dist/index.js";
 import {
+  CAP_LIVE_TREE,
   ChunkReassembler,
   LOCAL_RESYNC_REASON,
   type AgentMsg,
@@ -73,6 +74,7 @@ import {
 import { encodeDownOnce, TabHub } from "../packages/gateway/src/hub/tabhub";
 import { pageSyncMetrics } from "../packages/gateway/src/hub/live-tree/metrics";
 import { createInputRelay, type InputMsg } from "../packages/gateway/src/input/relay";
+import { ackCaps } from "../packages/gateway/src/input/acks";
 import { CATCH_UP_INTERVAL_MS, ViewerConn } from "../packages/gateway/src/ws/viewerconn";
 import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
 import { chromePath } from "./lib/chrome.mjs";
@@ -413,6 +415,13 @@ const contextFor = (softKeyboard: boolean): BrowserContextOptions => {
     : { viewport: { width: 1100, height: 800 } };
 };
 const liveTree = smokeLiveTree();
+// The caps the gateway's hello carries in this configuration (ws/viewer-hub.ts): MIRROR_INPUT_ACKS
+// and MIRROR_PROXY_INPUT through ackCaps, then tree1 with the live tree.
+const PROXY_INPUT = { legacy: "off", proxy: "on", hybrid: "hybrid" } as const;
+const helloCaps = [
+  ...ackCaps(ackMode, PROXY_INPUT[inputMode as keyof typeof PROXY_INPUT]),
+  ...(liveTree ? [CAP_LIVE_TREE] : []),
+];
 console.log(
   `composer-input: ${describeLink(link)}, MIRROR_INPUT_ACKS=${ackMode}, MIRROR_LIVE_TREE=${liveTree ? 1 : 0}`,
 );
@@ -610,15 +619,7 @@ async function run(
         role: "driver",
         sessionId: "client-1",
         serverTs: Date.now(),
-        ...(acks.caps.length > 0 || liveTree
-          ? {
-              caps: [
-                ...acks.caps,
-                ...(proxyInput ? ["proxyin1"] : hybridInput ? ["proxyin1", "hybridin1"] : []),
-                ...(liveTree ? ["tree1"] : []),
-              ],
-            }
-          : {}),
+        ...(helloCaps.length > 0 ? { caps: helloCaps } : {}),
       }),
     );
     socket.send(
