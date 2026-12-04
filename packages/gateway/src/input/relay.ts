@@ -57,17 +57,24 @@ export interface InputRelayDeps {
   sessionFor(targetId: string): string | undefined;
   /** Role state is injected by the WS/roles composition; non-drivers are always rejected. */
   isDriver(viewerId: string): boolean;
-  /** H3/D7's viewport-only epoch gate. */
+  /**
+   * The viewport epoch gate: false for a viewer whose last view-ack is not of the tab's current
+   * viewport epoch, whose input is then dropped.
+   */
   allowsInput(viewerId: string, tabId: string): boolean;
   /** Accepted activity delays routine trim snapshots without coupling the relay to TabHub. */
   noteInput(tabId: string): void;
-  /** Current negotiated CSS-pixel viewport, used to clamp live rect coordinates. */
   /** Browser zoom divides scroll distances, unlike pointer coordinates. */
   wheelScale?(tabId: string): number;
+  /**
+   * Pixel-mode pointer input through the browser's own window (the pixel window), scaled by its
+   * zoom. False, or no such dependency, sends it through CDP instead.
+   */
   nativePointer?(
     message: Extract<Up, { t: "ptr" }>,
     point: { x: number; y: number },
   ): Promise<boolean>;
+  /** Current negotiated CSS-pixel viewport, used to clamp live rect coordinates. */
   viewportFor(tabId: string): { w: number; h: number } | undefined;
   rectTimeoutMs?: number;
   /** `reason` is short Chinese text for the person, never anything from the page. */

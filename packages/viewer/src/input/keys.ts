@@ -172,7 +172,9 @@ export function shouldPreventEchoFieldDefault(
   if (event.key === "Escape" || FUNCTION_KEY.test(event.key)) return true;
   if (NATIVE_EDITING_KEYS.has(event.key)) return false;
   if (event.key === "Enter") {
-    // LOAD-BEARING: F1's capture-phase submit containment kills input implicit form submission.
+    // LOAD-BEARING: Enter's keydown default is left alone. What keeps an input's implicit form
+    // submission from happening here is default-actions.ts, which contains submission in the
+    // capture phase.
     return false;
   }
   if (event.key === "Tab") return event.altKey || event.ctrlKey || event.metaKey;
@@ -311,7 +313,8 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
       composingKeyUps.delete(keyId);
     }
     if (event.key === "Enter") enterDown = kind === "down";
-    // The paste event carries this client's clipboard. Never send an OS paste shortcut to B.
+    // The paste event carries this device's clipboard. Never send an OS paste shortcut to the
+    // remote page, which would paste the remote browser's clipboard.
     if (isPasteShortcut(event)) return;
     if (kind === "down") options.onKeyDown?.(event, focused);
     const target = isElement(event.target) ? event.target : focused?.element;
