@@ -1,6 +1,7 @@
 // Builds the in-page agent: src/index.ts -> dist/agent.iife.js (browser IIFE), then wraps it
 // as an importable string constant in dist/index.js (see index.d.ts).
 import { build } from "esbuild";
+import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 
 await build({
@@ -73,4 +74,29 @@ export function createAgentBundle(config = DEFAULT_AGENT_CONFIG) {
 export const AGENT_BUNDLE = createAgentBundle();
 `,
 );
+
+// dist's DEFAULT_AGENT_CONFIG above is written out by hand (as is index.d.ts): it must be what the
+// agent itself falls back to (src/config.ts), less the canvas sites, which callers pass themselves.
+const configModule = await build({
+  entryPoints: ["src/config.ts"],
+  bundle: true,
+  format: "esm",
+  platform: "node",
+  write: false,
+  logLevel: "warning",
+});
+const { readAgentConfig } = await import(
+  `data:text/javascript;base64,${Buffer.from(configModule.outputFiles[0].text).toString("base64")}`
+);
+const { DEFAULT_AGENT_CONFIG } = await import(
+  `${new URL("dist/index.js", import.meta.url).href}?built=${Date.now()}`
+);
+const fallback = readAgentConfig(undefined);
+const { sites: _sites, ...fallbackCanvas } = fallback.canvas;
+assert.deepStrictEqual(
+  DEFAULT_AGENT_CONFIG,
+  { ...fallback, canvas: fallbackCanvas },
+  "dist DEFAULT_AGENT_CONFIG differs from src/config.ts",
+);
+
 console.log(`@mirror/agent: bundled ${(code.length / 1024).toFixed(1)}KB agent`);

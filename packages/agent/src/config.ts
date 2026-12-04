@@ -4,6 +4,9 @@ import { BINDING_NAME, DEFAULT_CANVAS_SITES } from "@mirror/protocol";
 
 export const AGENT_CONFIG_KEY = Symbol.for("@mirror/agent/config");
 
+/** The canvas WebRTC signal binding of the standalone (legacy-bridge) agent. */
+export const RTC_SIGNAL_BINDING_NAME = "__mirror_rtc_emit";
+
 export interface CanvasSnapshotConfig {
   enabled: boolean;
   fps: number;
@@ -53,7 +56,7 @@ export const DEFAULT_AGENT_CONFIG: AgentConfig = {
   },
   bridge: {
     bindingName: BINDING_NAME,
-    rtcBindingName: "__mirror_rtc_emit",
+    rtcBindingName: RTC_SIGNAL_BINDING_NAME,
     bridgeKey: "__mirror_bridge",
     outboundEventName: "__mirror_outbound",
     inboundEventName: "__mirror_inbound",

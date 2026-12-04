@@ -1,7 +1,7 @@
 /** Agent-side adapter for rrweb's canvas WebRTC record plugin. */
 import { RRWebPluginCanvasWebRTCRecord } from "@rrweb/rrweb-plugin-canvas-webrtc-record";
+import { RTC_SIGNAL_BINDING_NAME } from "./config";
 
-export const RTC_SIGNAL_BINDING_NAME = "__mirror_rtc_emit";
 export const RTC_SIGNAL_RECEIVER_KEY = Symbol.for("@mirror/agent/rtc-signal");
 
 export interface CapturedRtcConstructors {
