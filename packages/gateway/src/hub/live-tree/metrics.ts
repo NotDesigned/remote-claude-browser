@@ -127,7 +127,10 @@ export function pageSyncDiagnostics(tabs: readonly TabTreeGauge[]) {
   };
 }
 
-/** One line per state change, for the operator's log (ids and counts only). */
+/**
+ * One line per state change, for the operator's log: tab and node ids, epochs, counts, bytes and
+ * kinds, never page content. MIRROR_LIVE_TREE_LOG=0 silences it.
+ */
 export function logTree(message: string): void {
   if (process.env.MIRROR_LIVE_TREE_LOG === "0") return;
   console.debug(`live-tree: ${message}`);
