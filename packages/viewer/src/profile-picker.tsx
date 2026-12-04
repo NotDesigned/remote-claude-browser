@@ -27,9 +27,11 @@ import { useConfirm } from "./panel";
 import { failureMessage, usePolling } from "./polling";
 import type { ThemePreference } from "./app/use-theme";
 import { ThemeMenuSection } from "./shell-bar";
+import { localArea, readItem, writeItem } from "./storage";
 import { WorkspaceMenu, type WorkspaceMenuProps } from "./workspace-menu";
 import "./profile-picker.css";
 
+/** The configuration this device opened last, highlighted on the next picker. */
 const LAST_ACCOUNT_KEY = "mirror.last-account";
 const PLATFORM_LABELS: Record<BrowserPlatform, string> = {
   windows: "Windows",
@@ -45,22 +47,6 @@ type Editor =
   | { kind: "rename"; id: string }
   | { kind: "proxy"; account: AccountInfo; choices: ProxyChoice[]; value: string }
   | { kind: "platform"; account: AccountInfo; value: BrowserPlatform };
-
-export function rememberedAccount(): string | null {
-  try {
-    return window.localStorage.getItem(LAST_ACCOUNT_KEY);
-  } catch {
-    return null;
-  }
-}
-
-function remember(id: string) {
-  try {
-    window.localStorage.setItem(LAST_ACCOUNT_KEY, id);
-  } catch {
-    // Only a convenience: the next tab simply highlights nothing.
-  }
-}
 
 function ProfileCard(props: {
   account: AccountInfo;
@@ -335,7 +321,7 @@ export function ProfilePicker(props: {
   const input = useRef<HTMLInputElement>(null);
   const proxySelect = useRef<HTMLSelectElement>(null);
   const platformSelect = useRef<HTMLSelectElement>(null);
-  const last = rememberedAccount();
+  const last = readItem(localArea(), LAST_ACCOUNT_KEY);
 
   useEffect(() => {
     if (!creating || props.proxyManagerOpen) return;
@@ -497,7 +483,8 @@ export function ProfilePicker(props: {
 
   const open = async (id: string) => {
     await props.onPick(id);
-    remember(id);
+    // Only a convenience: without storage the next tab simply highlights nothing.
+    writeItem(localArea(), LAST_ACCOUNT_KEY, id);
   };
 
   const pick = (id: string) => run(() => open(id));

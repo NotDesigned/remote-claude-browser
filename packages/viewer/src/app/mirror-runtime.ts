@@ -70,6 +70,7 @@ import { createPresentation, editingIn } from "../presentation";
 import { createRebuildRestoreHooks } from "../rebuild-restore";
 import { createResyncController } from "../resync";
 import type { LinkTarget } from "../shell-bar";
+import { sessionArea } from "../storage";
 import { createFileUploadRelay, type FileUploadRelay } from "../uploads";
 import { connectGateway, type GatewaySocket } from "../ws";
 import type { RuntimeAction } from "./runtime-state";
@@ -153,15 +154,6 @@ async function replayFixture(path: string, mirror: Mirror, signal?: AbortSignal)
       seq: snapshotEnd + 2,
       data: tail,
     });
-  }
-}
-
-/** This tab's own memory; sessionStorage itself throws when site data is blocked. */
-function sessionStorageOrNull(): Pick<Storage, "getItem" | "setItem" | "removeItem"> | null {
-  try {
-    return window.sessionStorage;
-  } catch {
-    return null;
   }
 }
 
@@ -250,7 +242,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     onStale: (stale) => {
       if (!disposed) dispatch({ type: "build-stale", stale });
     },
-    storage: sessionStorageOrNull(),
+    storage: sessionArea(),
   });
   /** Text typed this recently may not have reached the page yet. */
   const EDITABLE_TYPING_MS = 400;
@@ -262,7 +254,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   const activeTab = () => mirror.getActiveTab();
   // Single-writer or hybrid input, as the gateway offers them and this tab asked (input-mode.ts),
   // while this viewer drives.
-  const inputOverride = inputModeOverride(window.location.search, sessionStorageOrNull());
+  const inputOverride = inputModeOverride(window.location.search, sessionArea());
   const inputMode = (): InputMode =>
     resolveInputMode(inputOverride, {
       proxy: sequencer.enabled() && sequencer.proxyEnabled(),
