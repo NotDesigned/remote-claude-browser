@@ -410,10 +410,12 @@ export function installNotificationShim(
     });
   }
 
-  // navigator.permissions.query({ name: "notifications" }) answers with the same state.
+  // navigator.permissions.query({ name: "notifications" }) answers with the same state, under the
+  // Permissions API's name for not asked yet: "prompt" where Notification.permission says "default".
   const statuses = new Set<PermissionStatus>();
   let statusProtoHooked = false;
-  const stateGetter = asNative(() => permission, "get state", 0);
+  const permissionState = (): PermissionState => (permission === "default" ? "prompt" : permission);
+  const stateGetter = asNative(() => permissionState(), "get state", 0);
   const permissions = target.Permissions?.prototype;
   if (permissions !== undefined && typeof permissions.query === "function") {
     const nativeQuery = permissions.query;
@@ -434,7 +436,7 @@ export function installNotificationShim(
                 statusProtoHooked = true;
                 const prevGet = protoDesc.get;
                 const getProtoState = function (this: PermissionStatus) {
-                  if (statuses.has(this)) return permission;
+                  if (statuses.has(this)) return permissionState();
                   return prevGet.call(this);
                 };
                 if (mask !== undefined) {
