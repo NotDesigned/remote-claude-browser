@@ -60,7 +60,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..677ebc71cf01471b8f1ec3c5eb50bfc3
 +// every path is the one rrweb ships.
 +const hardening = { enabled: false, mask: null, messageKey: null };
 +const originals = /* @__PURE__ */ new WeakMap();
-+const reflectApply = Reflect.apply;
++const reflectApply = Reflect.apply, nativeHasOwn = Object.prototype.hasOwnProperty;
 +const hardenedQueueMicrotask = typeof queueMicrotask === "function" ? queueMicrotask : null;
 +const HardenedMessageChannel = typeof MessageChannel === "function" ? MessageChannel : null;
 +const portPostMessage = typeof MessagePort === "function" ? MessagePort.prototype.postMessage : null;
@@ -342,7 +342,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..677ebc71cf01471b8f1ec3c5eb50bfc3
 +/** Hardening: a child's message carries its payload under the session's key, and nothing else. */
 +function keyedIframeMessage(message) {
 +  const data = message.data;
-+  const payload = data !== null && typeof data === "object" && Object.prototype.hasOwnProperty.call(data, hardening.messageKey) ? data[hardening.messageKey] : void 0;
++  const payload = data !== null && typeof data === "object" && reflectApply(nativeHasOwn, data, [hardening.messageKey]) ? data[hardening.messageKey] : void 0;
 +  if (payload === null || typeof payload !== "object") return null;
 +  return {
 +    origin: message.origin,
