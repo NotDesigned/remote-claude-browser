@@ -2,16 +2,14 @@
 // Also times the input-ack fence: from the command to its answer in the page's ordered stream.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { resolve, extname } from "node:path";
 import { chromium } from "playwright";
 import { createInputRelay } from "../packages/gateway/src/input/relay";
 import { createAgentBundle } from "../packages/agent/dist/index.js";
 import { ChunkReassembler } from "../packages/protocol/src/index";
 import { editableText } from "../packages/protocol/src/index";
 import type { Up, Down, eventWithTime } from "../packages/protocol/src/index";
-import { viewerDist } from "./viewer-dist.mjs";
+import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
 import { writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 
@@ -39,23 +37,8 @@ const server = createServer(async (request, response) => {
     response.writeHead(200, { "content-type": "text/html" }).end(remoteHtml);
     return;
   }
-  const file = resolve(root, path === "/" ? "index.html" : "." + path);
-  if (!file.startsWith(root + "/")) {
-    response.writeHead(403).end();
-    return;
-  }
-  try {
-    const body = await readFile(file);
-    response
-      .writeHead(200, {
-        "content-type":
-          { ".js": "text/javascript", ".css": "text/css", ".html": "text/html" }[extname(file)] ||
-          "application/octet-stream",
-      })
-      .end(body);
-  } catch {
-    response.writeHead(404).end();
-  }
+  // Any failure to read a file is a 404 here.
+  await serveViewerFile(root, path, response).catch(() => response.writeHead(404).end());
 });
 await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
 const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
