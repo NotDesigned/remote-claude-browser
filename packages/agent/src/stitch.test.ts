@@ -18,6 +18,7 @@ import {
   setStitchKey,
 } from "./stitch";
 import { createRecordReadiness, type RecordReadiness } from "./commands";
+import { captureDocumentContext } from "./document-context";
 import { EventType, IncrementalSource, type eventWithTime } from "@mirror/protocol";
 
 afterEach(() => {
@@ -371,6 +372,31 @@ describe("stitch messages under the session's key (hardening)", () => {
     child.dispatch({ [KEY]: 1 });
     expect(takeFullSnapshot).toHaveBeenCalledOnce();
   });
+
+  it("keeps keyed messages from the page's own listeners, and only those", () => {
+    setStitchKey(KEY);
+    const child = windowHarness();
+    const registered: { capture: unknown; listener: (event: MessageEvent) => void }[] = [];
+    child.window.addEventListener = ((
+      _type: string,
+      listener: EventListenerOrEventListenerObject,
+      capture?: boolean,
+    ) => {
+      registered.push({ capture, listener: listener as (event: MessageEvent) => void });
+    }) as typeof child.window.addEventListener;
+    const readiness = createRecordReadiness();
+    readiness.markStarted();
+    installStitchSyncListener(child.window, stitchDependencies(readiness, vi.fn()));
+    // In the capture phase, ahead of the page's own listeners.
+    expect(registered.map(({ capture }) => capture)).toEqual([true]);
+    const keyed = { data: { [KEY]: 3 }, stopImmediatePropagation: vi.fn() };
+    const unrelated = { data: { hello: "world" }, stopImmediatePropagation: vi.fn() };
+    registered[0]!.listener(keyed as unknown as MessageEvent);
+    registered[0]!.listener(unrelated as unknown as MessageEvent);
+    expect(keyed.stopImmediatePropagation).toHaveBeenCalledOnce();
+    expect(unrelated.stopImmediatePropagation).not.toHaveBeenCalled();
+    // The file's afterEach puts the fixed names back (setStitchKey("")) for the tests after it.
+  });
 });
 
 describe("installStitchSyncForwarder", () => {
@@ -428,6 +454,15 @@ describe("isHiddenBlankFrame", () => {
 });
 
 describe("createReturnedDocumentCheck", () => {
+  /** As index.ts calls it: with the frames captureDocumentContext found, which here changes nothing. */
+  const createCheck = () => {
+    const check = createReturnedDocumentCheck();
+    return (event: eventWithTime) =>
+      check(
+        event,
+        captureDocumentContext(event, () => null),
+      );
+  };
   const attach = (id: number): eventWithTime =>
     ({
       type: EventType.IncrementalSnapshot,
@@ -467,7 +502,7 @@ describe("createReturnedDocumentCheck", () => {
   });
 
   it("recognises a frame added again, even inside a new wrapper", () => {
-    const isReturned = createReturnedDocumentCheck();
+    const isReturned = createCheck();
     expect(isReturned(added(frame(20)))).toBe(false);
     expect(isReturned(added(wrapper(30, frame(21))))).toBe(false);
     expect(isReturned(added(wrapper(31, frame(20))))).toBe(true);
@@ -480,7 +515,7 @@ describe("createReturnedDocumentCheck", () => {
       timestamp: 1,
       data: { node: wrapper(1, frame(40)), initialOffset: { top: 0, left: 0 } },
     } as unknown as eventWithTime;
-    const isReturned = createReturnedDocumentCheck();
+    const isReturned = createCheck();
     expect(isReturned(withFrame)).toBe(false);
     expect(isReturned(added(frame(40)))).toBe(true);
     expect(isReturned(snapshot)).toBe(false);
@@ -489,68 +524,22 @@ describe("createReturnedDocumentCheck", () => {
 
   it("does not ask again when a report brings back a document's frames", () => {
     const report = (id: number) => ({ type: 0, id, childNodes: [frame(50)] });
-    const isReturned = createReturnedDocumentCheck();
+    const isReturned = createCheck();
     expect(isReturned(added(report(60)))).toBe(false);
     expect(isReturned(added(report(61)))).toBe(false);
   });
 
   it("recognises a document attached a second time", () => {
-    const isReturned = createReturnedDocumentCheck();
+    const isReturned = createCheck();
     expect(isReturned(attach(7))).toBe(false);
     expect(isReturned(attach(8))).toBe(false);
     expect(isReturned(attach(7))).toBe(true);
   });
 
   it("leaves documents attached after a snapshot to the snapshot's own request", () => {
-    const isReturned = createReturnedDocumentCheck();
+    const isReturned = createCheck();
     isReturned(attach(7));
     isReturned(snapshot);
     expect(isReturned(attach(7))).toBe(false);
-  });
-
-  it("stops immediate propagation of keyed stitch messages so page listeners never observe them", () => {
-    setStitchKey("k9x2m7p4q1w8");
-    const child = windowHarness();
-    const stopImmediatePropagation = vi.fn();
-    let registeredCapture: unknown;
-    const origAdd = child.window.addEventListener;
-    child.window.addEventListener = ((
-      type: string,
-      listener: EventListenerOrEventListenerObject,
-      capture?: boolean,
-    ) => {
-      registeredCapture = capture;
-      origAdd(type, listener);
-    }) as typeof child.window.addEventListener;
-    const readiness = createRecordReadiness();
-    readiness.markStarted();
-    installStitchSyncListener(child.window, stitchDependencies(readiness, vi.fn()));
-    expect(registeredCapture).toBe(true);
-
-    const listeners = child.window as unknown as Record<string, unknown>;
-    void listeners;
-    // Dispatch a keyed stitch-ack message and verify stopImmediatePropagation is called,
-    // while unrelated page messages are left untouched.
-    const keyedAck = {
-      data: { k9x2m7p4q1w8: 3 },
-      stopImmediatePropagation,
-    } as unknown as MessageEvent;
-    const unrelated = {
-      data: { hello: "world" },
-      stopImmediatePropagation: vi.fn(),
-    } as unknown as MessageEvent;
-    // Trigger via a custom harness listener invoke
-    const capturedListeners: Array<(e: MessageEvent) => void> = [];
-    const h2 = windowHarness();
-    const origAdd2 = h2.window.addEventListener;
-    h2.window.addEventListener = ((t: string, l: EventListenerOrEventListenerObject) => {
-      capturedListeners.push(l as (e: MessageEvent) => void);
-      origAdd2(t, l);
-    }) as typeof h2.window.addEventListener;
-    installStitchSyncListener(h2.window, stitchDependencies(readiness, vi.fn()));
-    capturedListeners[0]!(keyedAck);
-    capturedListeners[0]!(unrelated);
-    expect(stopImmediatePropagation).toHaveBeenCalledOnce();
-    expect(unrelated.stopImmediatePropagation).not.toHaveBeenCalled();
   });
 });

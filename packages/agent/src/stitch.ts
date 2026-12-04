@@ -7,9 +7,7 @@
  */
 
 import { EventType, IncrementalSource, type eventWithTime } from "@mirror/protocol";
-
-/** rrweb-snapshot's NodeType.Document. */
-const DOCUMENT_NODE = 0;
+import { SERIALIZED_DOCUMENT_NODE } from "./document-context";
 
 export const STITCH_SYNC_MESSAGE_TYPE = "@mirror/stitch-sync";
 export const STITCH_READY_MESSAGE_TYPE = "@mirror/stitch-ready";
@@ -149,19 +147,6 @@ export function installStitchReadyListener(target: Window = window): () => void 
   return addStitchListener(target, onMessage);
 }
 
-interface SerializedTree {
-  id: number;
-  type?: number;
-  tagName?: string;
-  childNodes?: SerializedTree[];
-}
-
-function framesIn(node: SerializedTree, found: number[] = []): number[] {
-  if (node.tagName === "iframe") found.push(node.id);
-  for (const child of node.childNodes ?? []) framesIn(child, found);
-  return found;
-}
-
 /**
  * A page can move a frame without reloading it, as Claude does when an artifact panel reopens, and
  * with moveBefore as its documents open. The frames inside never restart, so nothing else tells them
@@ -171,8 +156,8 @@ function framesIn(node: SerializedTree, found: number[] = []): number[] {
  */
 export function createReturnedDocumentCheck(): (
   event: eventWithTime,
-  /** The frames in the snapshot, or in each added tree, when the caller has already walked them. */
-  framesFound?: readonly (readonly number[])[],
+  /** The frames in the snapshot, or in each added tree: what captureDocumentContext returned. */
+  framesFound: readonly (readonly number[])[] | undefined,
 ) => boolean {
   const attached = new Set<number>();
   const frames = new Set<number>();
@@ -180,16 +165,15 @@ export function createReturnedDocumentCheck(): (
     if (event.type === EventType.FullSnapshot) {
       attached.clear();
       frames.clear();
-      const found = framesFound?.[0] ?? framesIn(event.data.node as unknown as SerializedTree);
-      for (const id of found) frames.add(id);
+      for (const id of framesFound?.[0] ?? []) frames.add(id);
       return false;
     }
     if (event.type !== EventType.IncrementalSnapshot) return false;
     if (event.data.source !== IncrementalSource.Mutation) return false;
     let returned = false;
     for (const [index, { node }] of event.data.adds.entries()) {
-      const found = framesFound?.[index] ?? framesIn(node as unknown as SerializedTree);
-      if (node.type === DOCUMENT_NODE) {
+      const found = framesFound?.[index] ?? [];
+      if (node.type === SERIALIZED_DOCUMENT_NODE) {
         if (attached.has(node.id)) returned = true;
         attached.add(node.id);
       } else if (found.some((id) => frames.has(id))) {
@@ -216,7 +200,7 @@ export function acknowledgeAttachedDocument(
   )
     return;
   for (const { parentId, node } of event.data.adds) {
-    if (node.type !== DOCUMENT_NODE) continue;
+    if (node.type !== SERIALIZED_DOCUMENT_NODE) continue;
     const frame = nodeFor(parentId) as HTMLIFrameElement | null;
     try {
       frame?.contentWindow?.postMessage(stitchMessage("ack"), "*");
