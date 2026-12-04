@@ -4,7 +4,7 @@
 # Set CHROME_PATH to also run the login with a local browser.
 #
 # `up --build` builds the server as SERVER_IMAGE, by default remote-claude-browser-server:local:
-# that overwrites the local tag a deployment on this host built (CI uses the result afterwards).
+# that overwrites the local tag a deployment on this host built.
 # Set SERVER_IMAGE to another name to keep it. The CPA images get the project's name by default.
 set -euo pipefail
 

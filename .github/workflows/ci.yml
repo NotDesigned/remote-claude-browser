@@ -208,8 +208,9 @@ jobs:
     timeout-minutes: 60
     env:
       CHROME_PATH: /usr/bin/google-chrome
-      # The CPA images the Compose smoke builds. Named here, it keeps them for the CPA smokes
-      # below; its own project-scoped default tags are removed when it ends.
+      # The CPA images the Compose smoke builds. Named here, they outlive each run (only its own
+      # project-scoped default tags are removed when it ends), so the host-network run below
+      # reuses the same tags.
       CPA_BROKER_IMAGE: remote-claude-browser-cpa-broker:ci
       CPA_BROKER_ENGINE_IMAGE: remote-claude-browser-cpa:ci
     steps:
@@ -253,9 +254,7 @@ jobs:
     timeout-minutes: 60
     env:
       CHROME_PATH: /usr/bin/google-chrome
-      # The CPA images the Compose smoke builds. Named here, it keeps them for the CPA smokes
-      # below; its own project-scoped default tags are removed when it ends.
-      CPA_BROKER_IMAGE: remote-claude-browser-cpa-broker:ci
+      # The CPA engine image built below, for the CPA and profile-egress smokes.
       CPA_BROKER_ENGINE_IMAGE: remote-claude-browser-cpa:ci
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -274,11 +273,10 @@ jobs:
           # The host keeps Ubuntu's restriction on unprivileged user namespaces.
           test "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1
           sudo bash scripts/check-host.sh
-      - name: Build the server and CPA images
+      - name: Build the server and CPA engine images
         run: |
           docker build -q -t remote-claude-browser-server:local -f deploy/Dockerfile.server .
           docker build -q -t "$CPA_BROKER_ENGINE_IMAGE" -f deploy/Dockerfile.cpa --target cpa .
-          docker build -q -t "$CPA_BROKER_IMAGE" -f deploy/Dockerfile.cpa-broker .
       - name: Test proxy, CPA and user management on desktop and phone
         run: |
           pnpm --filter @mirror/viewer... run build
