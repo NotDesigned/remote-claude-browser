@@ -52,13 +52,20 @@ export function captureCanvasSamplerNatives(
   };
 }
 
+/**
+ * The pause between two passes over the canvases: at most 4 a second, as each pass starts only after
+ * the last one has read and encoded every canvas. A challenge's pictures change when the person
+ * acts, not every frame, and each pass copies and encodes every canvas in the page's own process.
+ * The agent config's canvas `fps` does not apply here: only rrweb's own canvas recording uses it.
+ */
+const SAMPLE_INTERVAL_MS = 250;
+
 export interface CanvasSamplerOptions {
   document: Document;
   natives: CanvasSamplerNatives;
   /** The recorder's id for a node, or -1. */
   getId(node: Node): number;
   emit(event: eventWithTime): void;
-  fps?: number;
   quality?: number;
   /** A canvas that has not changed is sent again this often, for viewers that missed it. */
   refreshMs?: number;
@@ -136,7 +143,6 @@ export function snapshotEvent(
 }
 
 export function startCanvasSampler(options: CanvasSamplerOptions): CanvasSampler {
-  const interval = 1000 / (options.fps ?? 4);
   const quality = options.quality ?? 0.7;
   const refreshMs = options.refreshMs ?? 10_000;
   const now = options.now ?? Date.now;
@@ -188,10 +194,10 @@ export function startCanvasSampler(options: CanvasSamplerOptions): CanvasSampler
         await sample(canvas);
       }
     } finally {
-      if (!stopped) timer = setTimer(() => void tick(), interval);
+      if (!stopped) timer = setTimer(() => void tick(), SAMPLE_INTERVAL_MS);
     }
   };
-  timer = setTimer(() => void tick(), interval);
+  timer = setTimer(() => void tick(), SAMPLE_INTERVAL_MS);
 
   return {
     reset() {

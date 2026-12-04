@@ -1,4 +1,4 @@
-/** P2-CANVAS acceptance: the configured agent emits sampled bitmap events for animated canvas. */
+/** P2-CANVAS acceptance: the agent's canvas sampler emits bitmap events for an animated canvas. */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
@@ -23,7 +23,8 @@ try {
     window.__mirror_chunks = [];
     window.__mirror_emit = (payload) => window.__mirror_chunks.push(payload);
   });
-  await page.evaluateOnNewDocument(createAgentBundle({ canvas: { fps: 6, quality: 0.42 } }));
+  // Hardened (the default), canvases are sampled only on the sites listed for it: every site here.
+  await page.evaluateOnNewDocument(createAgentBundle({ canvas: { sites: ["*"], quality: 0.42 } }));
   await page.goto(
     `data:text/html,${encodeURIComponent(`<!doctype html>
       <canvas id="chart" width="320" height="180"></canvas>
@@ -71,9 +72,10 @@ try {
 
   const durationSeconds = (canvasEvents.at(-1).timestamp - canvasEvents[0].timestamp) / 1_000;
   const observedFps = (canvasEvents.length - 1) / durationSeconds;
+  // At most 4 a second: each pass waits 250 ms after the last one has finished.
   assert(
-    observedFps >= 3.5 && observedFps <= 8,
-    `configured 6fps sampler emitted at ${observedFps.toFixed(1)}fps`,
+    observedFps >= 2.5 && observedFps <= 4.5,
+    `the canvas sampler (4fps at most) emitted at ${observedFps.toFixed(1)}fps`,
   );
 
   console.log(
