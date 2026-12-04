@@ -3,12 +3,13 @@
  *
  * Listeners attach DIRECTLY inside the replayer iframe's document (same origin, we control it)
  * — never a transparent overlay (kills native selection). On pointer events resolve the target's
- * rrweb id via replayer.getMirror().getId(el) + its rect; send node-relative rx/ry in [0,1] plus
- * vx/vy viewport-px fallback. getId returns -1 for nodes rrweb didn't serialize — walk up to the
+ * rrweb id via replayer.getMirror().getId(el) + its rect; send node-relative rx/ry in [0,1], the
+ * replay's vx/vy (used by the gateway only for a wheel) and, with a press, its small ancestors
+ * (pointerAnchors). getId returns -1 for nodes rrweb didn't serialize — walk up to the
  * nearest serialized ancestor. mousemove throttled 30Hz leading+trailing (hover menus need it).
  * Re-attach after every resync rebuild (the iframe is new). Selection/copy/Ctrl-F stay local.
  */
-import type { TabId, Up } from "@mirror/protocol";
+import type { PointerAnchor, TabId, Up } from "@mirror/protocol";
 import { pointerMessage } from "./encode";
 
 export type SendInput = (message: Up) => void;
@@ -124,6 +125,43 @@ export function pointerPosition(
   };
 }
 
+/** How many ancestors a press names, and how much taller than its node one may be. */
+const MAX_ANCHORS = 3;
+const ANCHOR_EXTRA_HEIGHT_PX = 32;
+
+/**
+ * The small ancestors of a press's node, innermost first, with the press's position in each: the
+ * gateway presses there when the page has replaced the node itself, as claude.ai does with a
+ * message's toolbar buttons. The page's layout is not the replay's, so a position within a large
+ * container (a whole message) could be another control there: an ancestor much taller than the
+ * node ends the list. Viewport coordinates are never used for a node's press.
+ */
+export function pointerAnchors(
+  point: Pick<MouseEvent, "clientX" | "clientY">,
+  target: ResolvedPointerTarget | null,
+  getNodeId: (node: Node) => number,
+): PointerAnchor[] {
+  if (target === null || !(target.rect.height > 0)) return [];
+  const tallest = target.rect.height * 2 + ANCHOR_EXTRA_HEIGHT_PX;
+  const anchors: PointerAnchor[] = [];
+  for (
+    let element = target.element.parentElement;
+    element !== null && anchors.length < MAX_ANCHORS;
+    element = element.parentElement
+  ) {
+    const rect = element.getBoundingClientRect();
+    if (rect.height > tallest) break;
+    const nodeId = getNodeId(element);
+    if (nodeId < 0 || !(rect.width > 0) || !(rect.height > 0)) continue;
+    anchors.push({
+      nodeId,
+      rx: clamp01((point.clientX - rect.left) / rect.width),
+      ry: clamp01((point.clientY - rect.top) / rect.height),
+    });
+  }
+  return anchors;
+}
+
 /** Compose coordinates from a same-origin child viewport into the replay root viewport. */
 export function toRootViewport(
   clientX: number,
@@ -166,15 +204,15 @@ export function attachPointerCapture(options: PointerCaptureOptions): () => void
 
   const sendPointer = (event: MouseEvent, kind: "move" | "down" | "up") => {
     const target = resolveClickTarget(event.target, options.getNodeId);
-    options.send(
-      pointerMessage(
-        options.tab,
-        kind,
-        pointerPosition(event, target, options.doc, options.rootDoc),
-        event,
-        2,
-      ),
+    const message = pointerMessage(
+      options.tab,
+      kind,
+      pointerPosition(event, target, options.doc, options.rootDoc),
+      event,
+      2,
     );
+    const anchors = kind === "down" ? pointerAnchors(event, target, options.getNodeId) : [];
+    options.send(anchors.length > 0 ? { ...message, anchors } : message);
   };
 
   const flushMove = () => {

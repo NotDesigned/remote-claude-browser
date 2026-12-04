@@ -360,6 +360,13 @@ export type Down =
   /** The request was answered elsewhere or gave up: its prompt goes away. */
   | { t: "notify-ask-end"; id: string };
 
+/** A node a press may fall back to, with the press's position within it ([0,1]). */
+export interface PointerAnchor {
+  nodeId: number;
+  rx: number;
+  ry: number;
+}
+
 /** Viewer -> gateway. */
 export type Up =
   /** Application-level RTT probe echoed immediately by the gateway. */
@@ -378,9 +385,19 @@ export type Up =
       /** Position within the node, [0,1]. */
       rx: number;
       ry: number;
-      /** Viewport px fallback (and the primary coords in px mode). */
+      /**
+       * Viewport px: the coordinates of node-less (px mode) input. For a node, only a wheel may
+       * use them when the node cannot be found; a press, release or hover is dropped instead,
+       * since the replay's layout and scroll are not the page's.
+       */
       vx: number;
       vy: number;
+      /**
+       * A press's nearest small ancestors, innermost first, each with the press's position
+       * within it: where the press goes when the page has replaced the node itself (a toolbar
+       * rendered anew while the replay is a moment behind).
+       */
+      anchors?: PointerAnchor[];
       button?: 0 | 1 | 2;
       buttons: number;
       mods: Mods;

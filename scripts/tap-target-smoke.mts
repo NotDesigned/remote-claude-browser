@@ -62,8 +62,10 @@ const actions=document.getElementById('actions');
 // As React does: the toolbar's buttons are new elements every time the pointer comes to it.
 window.render=()=>{window.renders++;actions.innerHTML='<button id="copy">Copy</button><button id="edit">Edit</button><button id="retry">Retry</button>'};
 window.render();
-document.getElementById('last').addEventListener('pointerenter',()=>window.render());
+const last=document.getElementById('last');last.addEventListener('pointerenter',e=>{if(e.relatedTarget&&e.relatedTarget.isConnected&&!last.contains(e.relatedTarget))window.render()});
 document.addEventListener('click',e=>{const el=e.target.closest('[id]');window.clicks.push({id:el?el.id:null,x:Math.round(e.clientX),y:Math.round(e.clientY),trusted:e.isTrusted})},true);
+// What the page saw, for the log.
+for(const t of ['mousedown','mouseup','pointerenter'])document.addEventListener(t,e=>{if(t==='pointerenter'&&e.target.id!=='last')return;const el=e.target.closest&&e.target.closest('[id]');(window.events||(window.events=[])).push(t+':'+(el?el.id:null)+':'+Math.round(e.clientY)+':r'+window.renders)},true);
 const pane=document.getElementById('pane');pane.scrollTop=pane.scrollHeight;
 </script></body></html>`;
 const remoteUrl = "https://claude.ai/code/tap-target-fixture";
@@ -305,26 +307,36 @@ async function scenario(device: Device, keyboard: boolean): Promise<void> {
     const states = ["as shown", "re-rendered", "busy page"] as const;
     for (const [index, state] of states.entries()) {
       const attempt = `${index + 1} (${state})`;
+      if (keyboard) {
+        // Typing in the composer, with the keyboard up: the replay is moved up over it.
+        await local.locator("#prompt").tap();
+        await settle();
+      }
       const at = (await page.evaluate(`(${EDIT_IN_VIEWER})()`)) as {
         x: number;
         y: number;
         shift: string | null;
       } | null;
       assert.ok(at, `${label}: the replay shows no Edit button`);
+      if (keyboard) assert.ok(Number(at.shift) > 0, `${label}: the keyboard moved nothing`);
       const before = await remote.evaluate(() => (window as any).clicks.length);
-      if (state === "re-rendered") {
-        // The page renders the toolbar anew (as while a reply streams in) and the replay has not
-        // caught up yet: the Edit the person taps is one the page no longer has.
+      // The page renders the toolbar anew (as while a reply streams in) and the replay has not
+      // caught up yet: the Edit the person presses is one the page no longer has.
+      const rerender = async () => {
         held = [];
         await remote.evaluate(() => (window as any).render());
-      }
-      if (state === "busy page") slowRects = 1;
-      if (device.phone) await page.touchscreen.tap(at.x, at.y);
-      else {
-        // The mouse is already over Edit: the hover re-render has reached the replay.
+      };
+      if (device.phone) {
+        if (state === "re-rendered") await rerender();
+        if (state === "busy page") slowRects = 1;
+        await page.touchscreen.tap(at.x, at.y);
+      } else {
+        // The mouse comes to Edit first: the page renders the toolbar for the hover, and the
+        // replay shows that.
         await page.mouse.move(at.x, at.y, { steps: 4 });
         await settle();
-        if (state === "re-rendered") await remote.evaluate(() => (window as any).render());
+        if (state === "re-rendered") await rerender();
+        if (state === "busy page") slowRects = 1;
         await page.mouse.down();
         await page.mouse.up();
       }
@@ -346,10 +358,15 @@ async function scenario(device: Device, keyboard: boolean): Promise<void> {
         at,
         clicks,
         editRect,
-        pointers: pointers.splice(0).map((m: any) => [m.kind, m.nodeId, m.rx, m.ry, m.vx, m.vy]),
+        pointers: pointers
+          .splice(0)
+          .map((m: any) => [m.kind, m.nodeId, m.rx, m.ry, m.vx, m.vy, m.anchors]),
         fallbacks: relay.rectFallbacksFor("tap"),
       });
-      console.log(`${label} tap ${attempt}: ${where}`);
+      console.log(
+        `${label} tap ${attempt}: ${where}`,
+        await remote.evaluate(() => (window as any).events?.splice(0).join(" ")),
+      );
       if (clicks.some((click) => click.id === "mode-toggle"))
         failures.push(`${label} tap ${attempt}: the tap clicked the toggle below Edit (${where})`);
       else if (clicks.filter((click) => click.id === "edit").length !== 1)

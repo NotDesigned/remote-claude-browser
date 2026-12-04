@@ -1,5 +1,6 @@
 import type { TabId } from "@mirror/protocol";
 import {
+  pointerAnchors,
   pointerPosition,
   resolveClickTarget,
   type SendInput,
@@ -86,6 +87,7 @@ export function attachTouchCapture(options: TouchCaptureOptions): () => void {
     options.beforePointerDown?.();
     const target = resolveClickTarget(current.target, options.getNodeId);
     const position = pointerPosition(touch, target, options.doc, options.rootDoc);
+    const anchors = pointerAnchors(touch, target, options.getNodeId);
     options.send({
       t: "ptr",
       tab: options.tab,
@@ -101,6 +103,7 @@ export function attachTouchCapture(options: TouchCaptureOptions): () => void {
       kind: "down",
       pointerType: "touch",
       ...position,
+      ...(anchors.length > 0 ? { anchors } : {}),
       button: 0,
       buttons: 1,
       mods: eventMods(event),
@@ -131,12 +134,14 @@ export function attachTouchCapture(options: TouchCaptureOptions): () => void {
     buttons: number,
   ) => {
     const target = resolveClickTarget(current.target, options.getNodeId);
+    const anchors = kind === "down" ? pointerAnchors(point, target, options.getNodeId) : [];
     options.send({
       t: "ptr",
       tab: options.tab,
       kind,
       pointerType: "touch",
       ...pointerPosition(point, target, options.doc, options.rootDoc),
+      ...(anchors.length > 0 ? { anchors } : {}),
       ...(kind === "move" ? {} : { button: 0, clicks: 1 }),
       buttons,
       mods: eventMods(event),

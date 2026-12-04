@@ -9,6 +9,14 @@
  * moved since: what was pressed may move with the pointer, as a slider's thumb does, and the mirror
  * shows it there a moment late. Pixel pointers carry the node-less sentinel and use their
  * negotiated viewport coordinates directly.
+ *
+ * A node's viewport coordinates from the viewer are where it is drawn in the replay, whose layout
+ * and scroll are not the page's: in the page the same point is often another element (the
+ * composer's permission toggle right below a message's Edit button). So a press, release or hover
+ * whose node cannot be placed is never sent there. A press asks again, with more time, when the
+ * page was too busy to answer, then tries the small ancestors the viewer named (the toolbar of a
+ * button the page has just rendered anew); when none of them is in the page it is dropped, with
+ * its release and drag, and logged. Only a wheel still uses the viewer's coordinates.
  */
 import {
   MAX_KEY_TEXT,
@@ -25,6 +33,10 @@ import { describeKey } from "./keymap";
 import { createScrollAnnouncer, insideViewport, isWheelPoint } from "./scroll-announce";
 
 const DEFAULT_RECT_TIMEOUT_MS = 100;
+/** A press's second ask for its node's rect, after the first timed out on a busy page. */
+const PRESS_RECT_TIMEOUT_MS = 1_000;
+/** How many of a press's anchors are tried (each is a rect round trip). */
+const MAX_POINTER_ANCHORS = 3;
 /** How long the page may take to note or put back its caret around a multi-line insert. */
 const CARET_TAIL_TIMEOUT_MS = 1_000;
 /**
@@ -98,7 +110,10 @@ export type InputRelay = ((viewerId: string, msg: InputMsg) => Promise<boolean>)
   forgetTab(tabId: string): void;
   /** Tabs with any state kept (tests). */
   trackedTabs(): number;
-  /** Test-mode instrumentation; production callers need not expose it. */
+  /**
+   * Test-mode instrumentation; production callers need not expose it. Pointer input whose node
+   * could not be placed: wheels sent to the viewer's coordinates, anything else dropped.
+   */
   rectFallbacksFor(tabId: string): number;
   /**
    * Every tab whose last field sync failed, as the `input-status` a newly connected viewer needs:
@@ -173,6 +188,8 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
   const rectCache = new Map<string, { at: number; value: ResolvedRect }>();
   /** Where the held button was pressed, in the page and in the viewer. */
   const presses = new Map<string, { x: number; y: number; vx: number; vy: number }>();
+  /** Tabs whose last press was dropped: its drag and release are dropped with it. */
+  const droppedPresses = new Set<string>();
   const touchPositions = new Map<string, Point>();
   /** A mouse button this relay pressed in Chromium and has not released yet. */
   const heldButtons = new Map<
@@ -289,6 +306,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     tabTails.delete(tabId);
     for (const key of rectCache.keys()) if (key.startsWith(`${tabId}:`)) rectCache.delete(key);
     presses.delete(tabId);
+    droppedPresses.delete(tabId);
     touchPositions.delete(tabId);
     deps.onReset?.(tabId);
   };
@@ -485,8 +503,9 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
   ): Promise<boolean> {
     // A finger has no hover; the viewer's pre-press move only positions a mouse.
     if (msg.pointerType === "touch" && msg.kind === "move" && msg.buttons === 0) return true;
-    const { x, y } = await resolvePoint(msg);
-    if (!valid()) return false;
+    const point = await resolvePoint(msg);
+    if (point === null || !valid()) return false;
+    const { x, y } = point;
     if (msg.nodeId === -1 && (await deps.nativePointer?.(msg, { x, y }))) return true;
     if (!valid()) return false;
     if (msg.pointerType === "touch" && msg.kind !== "wheel") {
@@ -556,48 +575,118 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     }
   }
 
-  async function resolvePoint(msg: Extract<InputMsg, { t: "ptr" }>): Promise<Point> {
+  /** Where the pointer goes in the page, or null when it is dropped. */
+  async function resolvePoint(msg: Extract<InputMsg, { t: "ptr" }>): Promise<Point | null> {
     const fallback = clampToViewport(msg.tab, finiteOr(msg.vx, 0), finiteOr(msg.vy, 0));
     // Pixel input has no recorder node. Avoid a doomed resolve/rect bridge round-trip while
     // retaining the same coordinate sanitation and dispatch authorization as DOM input.
     if (msg.nodeId === -1) return fallback;
     const press = presses.get(msg.tab);
     if (msg.kind === "down" || msg.kind === "up") presses.delete(msg.tab);
+    const pressed = msg.kind === "up" || (msg.kind === "move" && msg.buttons !== 0);
+    if (msg.kind === "down") droppedPresses.delete(msg.tab);
+    else if (pressed && droppedPresses.has(msg.tab)) {
+      // What was pressed was never pressed in the page: no drag and no release there either.
+      if (msg.kind === "up") droppedPresses.delete(msg.tab);
+      return null;
+    }
     const vx = finiteOr(msg.vx, 0);
     const vy = finiteOr(msg.vy, 0);
-    if (press !== undefined && (msg.kind === "up" || (msg.kind === "move" && msg.buttons !== 0)))
+    if (press !== undefined && pressed)
       return clampToViewport(msg.tab, press.x + vx - press.vx, press.y + vy - press.vy);
     const point = await nodePoint(msg, fallback);
-    if (msg.kind === "down") presses.set(msg.tab, { ...point, vx, vy });
+    if (msg.kind === "down") {
+      if (point === null) droppedPresses.add(msg.tab);
+      else presses.set(msg.tab, { ...point, vx, vy });
+    }
     return point;
   }
 
-  async function nodePoint(msg: Extract<InputMsg, { t: "ptr" }>, fallback: Point): Promise<Point> {
-    let resolvedRect: ResolvedRect;
-    try {
-      resolvedRect = await resolveRect(msg.tab, msg.nodeId, msg.kind === "move");
-    } catch (error) {
-      rectFallbacks.set(msg.tab, (rectFallbacks.get(msg.tab) ?? 0) + 1);
-      reportFailure("pointer fell back to viewport coordinates", error);
+  /** The node's point, else the first of its anchors' in the page; null drops the input. */
+  async function nodePoint(
+    msg: Extract<InputMsg, { t: "ptr" }>,
+    fallback: Point,
+  ): Promise<Point | null> {
+    const targets = [
+      { nodeId: msg.nodeId, rx: msg.rx, ry: msg.ry },
+      ...(msg.kind === "down" && Array.isArray(msg.anchors)
+        ? msg.anchors.slice(0, MAX_POINTER_ANCHORS)
+        : []),
+    ];
+    let failure: unknown;
+    for (const target of targets) {
+      if (typeof target !== "object" || target === null) continue;
+      if (!Number.isSafeInteger(target.nodeId) || target.nodeId < 0) continue;
+      let resolvedRect: ResolvedRect;
+      try {
+        resolvedRect = await placeRect(msg, target.nodeId);
+      } catch (error) {
+        failure = error;
+        continue;
+      }
+      const point = pointWithin(msg.tab, resolvedRect, target.rx, target.ry);
+      if (point !== null) return point;
+      failure = new Error("node is not shown in the page's viewport");
+    }
+    rectFallbacks.set(msg.tab, (rectFallbacks.get(msg.tab) ?? 0) + 1);
+    if (msg.kind === "wheel") {
+      reportFailure("wheel fell back to viewport coordinates", failure);
       return fallback;
     }
+    reportFailure(`pointer ${msg.kind} dropped, its node is not in the page`, failure);
+    return null;
+  }
 
-    // Clamp relative fractions as hostile/garbled wire values must not project beyond the node.
-    const rx = clamp(finiteOr(msg.rx, 0), 0, 1);
-    const ry = clamp(finiteOr(msg.ry, 0), 0, 1);
-    let x = resolvedRect.rect.x + rx * resolvedRect.rect.w;
-    let y = resolvedRect.rect.y + ry * resolvedRect.rect.h;
-    if (resolvedRect.iframeClip !== undefined) {
-      x = clampInto(x, resolvedRect.iframeClip.left, resolvedRect.iframeClip.right);
-      y = clampInto(y, resolvedRect.iframeClip.top, resolvedRect.iframeClip.bottom);
+  /** A node's rect for a pointer; a press or release asks once more when the page was busy. */
+  async function placeRect(
+    msg: Extract<InputMsg, { t: "ptr" }>,
+    nodeId: number,
+  ): Promise<ResolvedRect> {
+    try {
+      return await resolveRect(msg.tab, nodeId, msg.kind === "move");
+    } catch (error) {
+      if ((msg.kind !== "down" && msg.kind !== "up") || !/timed out/.test(String(error)))
+        throw error;
+      return resolveRect(msg.tab, nodeId, false, Math.max(rectTimeoutMs, PRESS_RECT_TIMEOUT_MS));
     }
-    return clampToViewport(msg.tab, x, y);
+  }
+
+  /**
+   * The point at rx/ry in a node's rect, kept inside the node's part of the viewport; null when no
+   * part of the node is there (an empty or hidden node, or one scrolled out of the viewport).
+   */
+  function pointWithin(
+    tabId: string,
+    resolvedRect: ResolvedRect,
+    rxValue: number,
+    ryValue: number,
+  ): Point | null {
+    const { rect, iframeClip } = resolvedRect;
+    // Clamp relative fractions as hostile/garbled wire values must not project beyond the node.
+    const rx = clamp(finiteOr(rxValue, 0), 0, 1);
+    const ry = clamp(finiteOr(ryValue, 0), 0, 1);
+    let bounds = boundsForRect(rect);
+    if (iframeClip !== undefined) bounds = intersectBounds(bounds, iframeClip);
+    const viewport = deps.viewportFor(tabId);
+    if (viewport !== undefined)
+      bounds = intersectBounds(bounds, { left: 0, top: 0, right: viewport.w, bottom: viewport.h });
+    if (bounds === undefined) return null;
+    let x = rect.x + rx * rect.w;
+    let y = rect.y + ry * rect.h;
+    if (iframeClip !== undefined) {
+      x = clampInto(x, iframeClip.left, iframeClip.right);
+      y = clampInto(y, iframeClip.top, iframeClip.bottom);
+    }
+    if (x < bounds.left || x >= bounds.right) x = clampInto(x, bounds.left, bounds.right);
+    if (y < bounds.top || y >= bounds.bottom) y = clampInto(y, bounds.top, bounds.bottom);
+    return clampToViewport(tabId, x, y);
   }
 
   async function resolveRect(
     tabId: string,
     nodeId: number,
     cacheable = false,
+    timeoutMs = rectTimeoutMs,
   ): Promise<ResolvedRect> {
     const cacheKey = `${tabId}:${nodeId}`;
     const cached = rectCache.get(cacheKey);
@@ -609,7 +698,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
         if (Date.now() - entry.at >= RECT_CACHE_MS) rectCache.delete(key);
     const direct = await withTimeout(
       deps.agentLink.sendCmd(tabId, { cmd: "rect", nodeId }),
-      rectTimeoutMs,
+      timeoutMs,
     );
     if (direct.ok && isRectResult(direct.data)) {
       const value = { rect: direct.data };
@@ -628,7 +717,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
         },
         resolved.frameId,
       ),
-      rectTimeoutMs,
+      timeoutMs,
     );
     if (!response.ok || !isRectResult(response.data)) {
       throw new Error(response.err ?? "rect command failed");

@@ -776,27 +776,164 @@ describe("InputRelay", () => {
     ]);
   });
 
-  it("falls back to raw viewport coordinates only when rect resolution fails", async () => {
+  it("drops a press whose node is gone, and its drag and release, instead of guessing", async () => {
     const h = harness({
-      rect: async (call) => ({ reqId: call, ok: false, err: "node gone" }),
+      rect: async (call) => ({ reqId: call, ok: false, err: "node not found" }),
     });
-    await expect(h.relay("driver", pointer("down"))).resolves.toBe(true);
-    expect(h.cdp[0]?.params).toMatchObject({ x: 640 - Number.EPSILON, y: 480 - Number.EPSILON });
+    // The replay's viewport point is where another control may be in the page.
+    await expect(h.relay("driver", pointer("down"))).resolves.toBe(false);
+    await expect(h.relay("driver", { ...pointer("move"), buttons: 1 })).resolves.toBe(false);
+    await expect(h.relay("driver", pointer("up"))).resolves.toBe(false);
+    expect(h.cdp).toEqual([]);
     expect(h.relay.rectFallbacksFor("tab-1")).toBe(1);
+    // The next press is placed afresh.
+    const placed = harness();
+    await expect(placed.relay("driver", pointer("down"))).resolves.toBe(true);
   });
 
-  it("falls back promptly when rect resolution times out", async () => {
+  it("drops a hover and a release whose node is gone; only a wheel uses the viewer's point", async () => {
+    const h = harness({
+      rect: async (call) => ({ reqId: call, ok: false, err: "node not found" }),
+    });
+    await expect(h.relay("driver", { ...pointer("move"), buttons: 0 })).resolves.toBe(false);
+    await expect(h.relay("driver", pointer("up"))).resolves.toBe(false);
+    expect(h.cdp).toEqual([]);
+    await expect(h.relay("driver", pointer("wheel"))).resolves.toBe(true);
+    expect(h.cdp).toEqual([
+      expect.objectContaining({
+        method: "Input.dispatchMouseEvent",
+        params: expect.objectContaining({ type: "mouseWheel", x: 640 - Number.EPSILON }),
+      }),
+    ]);
+    expect(h.relay.rectFallbacksFor("tab-1")).toBe(3);
+  });
+
+  it("presses the node's small ancestor when the page has rendered the node anew", async () => {
+    const h = harness({
+      rect: async (call) =>
+        call === 1
+          ? { reqId: call, ok: false, err: "node not found" }
+          : { reqId: call, ok: true, data: { x: 100, y: 300, w: 200, h: 32, visible: true } },
+    });
+    const down = { ...pointer("down"), anchors: [{ nodeId: 7, rx: 0.75, ry: 0.5 }] };
+    await expect(h.relay("driver", down)).resolves.toBe(true);
+    expect(h.commands).toEqual([
+      { cmd: "rect", nodeId: 42 },
+      { cmd: "rect", nodeId: 7 },
+    ]);
+    expect(h.cdp[0]?.params).toMatchObject({ type: "mousePressed", x: 250, y: 316 });
+    // The release lands where the press did.
+    await h.relay("driver", pointer("up"));
+    expect(h.cdp[1]?.params).toMatchObject({ type: "mouseReleased", x: 250, y: 316 });
+  });
+
+  it("tries at most three anchors, skips garbled ones, and drops the press when none is there", async () => {
+    const h = harness({
+      rect: async (call) => ({ reqId: call, ok: false, err: "node not found" }),
+    });
+    const anchors = [
+      { nodeId: -3, rx: 0, ry: 0 },
+      null,
+      { nodeId: 1.5, rx: 0, ry: 0 },
+      { nodeId: 5, rx: 0, ry: 0 },
+      { nodeId: 6, rx: 0, ry: 0 },
+    ] as unknown as Extract<Up, { t: "ptr" }>["anchors"];
+    await expect(h.relay("driver", { ...pointer("down"), anchors })).resolves.toBe(false);
+    expect(h.commands).toEqual([{ cmd: "rect", nodeId: 42 }]);
+    const many = [8, 9, 10, 11].map((nodeId) => ({ nodeId, rx: 0, ry: 0 }));
+    await expect(h.relay("driver", { ...pointer("down"), anchors: many })).resolves.toBe(false);
+    expect(h.commands.slice(1)).toEqual([
+      { cmd: "rect", nodeId: 42 },
+      { cmd: "rect", nodeId: 8 },
+      { cmd: "rect", nodeId: 9 },
+      { cmd: "rect", nodeId: 10 },
+    ]);
+    expect(h.cdp).toEqual([]);
+  });
+
+  it("asks a busy page again, with more time, before pressing", async () => {
+    vi.useFakeTimers();
+    try {
+      const h = harness({
+        rect: (call) =>
+          call === 1
+            ? new Promise<CmdRes>(() => undefined)
+            : new Promise<CmdRes>((resolve) =>
+                setTimeout(
+                  () =>
+                    resolve({
+                      reqId: call,
+                      ok: true,
+                      data: { x: 10, y: 20, w: 100, h: 80, visible: true },
+                    }),
+                  300,
+                ),
+              ),
+      });
+      const dispatched = h.relay("driver", pointer("down"));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(h.cdp).toEqual([]);
+      await vi.advanceTimersByTimeAsync(300);
+      await expect(dispatched).resolves.toBe(true);
+      expect(h.cdp[0]?.params).toMatchObject({ type: "mousePressed", x: 60, y: 40 });
+      expect(h.relay.rectFallbacksFor("tab-1")).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops a press when the page never answers, never using the viewer's point", async () => {
     vi.useFakeTimers();
     try {
       const h = harness({ rect: () => new Promise<CmdRes>(() => undefined) });
       const dispatched = h.relay("driver", pointer("down"));
-      await vi.advanceTimersByTimeAsync(10);
-      await expect(dispatched).resolves.toBe(true);
-      expect(h.cdp[0]?.params).toMatchObject({ x: 640 - Number.EPSILON, y: 480 - Number.EPSILON });
+      await vi.advanceTimersByTimeAsync(1_010);
+      await expect(dispatched).resolves.toBe(false);
+      expect(h.cdp).toEqual([]);
       expect(h.relay.rectFallbacksFor("tab-1")).toBe(1);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([
+    ["empty (display: none)", { x: 0, y: 0, w: 0, h: 0, visible: false }],
+    ["scrolled out of the viewport", { x: 10, y: 600, w: 100, h: 40, visible: false }],
+  ])("drops a press on a node that is %s in the page", async (_what, data) => {
+    const h = harness({ rect: async (call) => ({ reqId: call, ok: true, data }) });
+    await expect(h.relay("driver", pointer("down"))).resolves.toBe(false);
+    expect(h.cdp).toEqual([]);
+  });
+
+  it("presses the part of a node that is in the viewport", async () => {
+    // Half of the node is below the viewport: the press stays on the half that is shown, not on
+    // whatever is at the viewport's edge.
+    const h = harness({
+      rect: async (call) => ({
+        reqId: call,
+        ok: true,
+        data: { x: 100, y: 440, w: 100, h: 80, visible: true },
+      }),
+    });
+    await expect(h.relay("driver", { ...pointer("down"), ry: 0.9 })).resolves.toBe(true);
+    const params = h.cdp[0]?.params as { x: number; y: number };
+    expect(params.x).toBe(150);
+    expect(params.y).toBeGreaterThan(440);
+    expect(params.y).toBeLessThan(480);
+  });
+
+  it("drops a finger's press whose node is gone, and lifts nothing", async () => {
+    const h = harness({
+      rect: async (call) => ({ reqId: call, ok: false, err: "node not found" }),
+    });
+    const touch = (kind: "move" | "down" | "up") => ({
+      ...pointer(kind),
+      pointerType: "touch" as const,
+    });
+    await h.relay("driver", { ...touch("move"), buttons: 0 });
+    await expect(h.relay("driver", touch("down"))).resolves.toBe(false);
+    await expect(h.relay("driver", touch("up"))).resolves.toBe(false);
+    expect(h.cdp).toEqual([]);
   });
 
   it.each([
