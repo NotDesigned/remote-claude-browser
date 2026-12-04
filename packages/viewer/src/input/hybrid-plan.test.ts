@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
+  compact,
+  holds,
   mapOffset,
   planHybridEdit,
   restoreOps,
@@ -225,6 +227,9 @@ describe("page changes and Enter", () => {
     // The page holds all of it, or something else: nothing is typed.
     expect(restoreOps("world", null, "world", 5)).toBeNull();
     expect(restoreOps("other", null, "world", 5)).toBeNull();
+    // Whitespace, a no-break space too, does not count: editors spread it as they like.
+    expect(compact(" a\u00a0b\n\tc ")).toBe("abc");
+    expect(holds("hello\u00a0world", "hello world")).toBe(true);
     // A line break typed after Enter is put back as text, never as Shift+Enter.
     expect(restoreOps("", null, "\n", 1)).toEqual([{ t: "insert", text: "\n" }]);
   });

@@ -188,7 +188,7 @@ export function mapSel(before: string, after: string, sel: Sel): Sel {
 
 /** Text without its whitespace, which editors spread over blocks and spaces as they like. */
 export function compact(text: string): string {
-  return text.replace(/[\s ]+/g, "");
+  return text.replace(/[\s\u00a0]+/g, "");
 }
 
 /** Whether `text` holds `part`, whitespace aside. */

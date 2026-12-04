@@ -303,7 +303,7 @@ export function hybridFieldElement(target: EventTarget | null): HTMLElement | nu
 
 /** An editing host's text as the page measures it, a no-break space read as a space. */
 export function editableFieldText(host: Node): string {
-  return editableText(host as never).replace(/ /g, " ");
+  return editableText(host as never).replace(/\u00a0/g, " ");
 }
 
 /** The replay element's field, as hybrid input reads and writes it. */
