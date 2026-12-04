@@ -2,9 +2,10 @@
  * Per-viewer connection and backpressure handling.
  *
  * Backpressure rule (unit-test with a mock socket): if ws.bufferedAmount > STALL_BYTES, mark
- * the viewer stalled (stop deltas/px); when it drains below RESUME_BYTES, send `resync` +
- * current snapshot. Check bufferedAmount BEFORE send, not after. Slow viewers cost O(1) memory
- * and never affect other viewers. The rule applies to px frames too (P2-PX): drop, never queue.
+ * the viewer stalled (stop deltas/px); when it drains below RESUME_BYTES, send what it lacks:
+ * the deltas it missed when its hubs still have them (live tree), otherwise `resync` + current
+ * snapshot. Check bufferedAmount BEFORE send, not after. Slow viewers cost O(1) memory and never
+ * affect other viewers. The rule applies to pixel frames too: drop, never queue.
  *
  * Sound is only worth hearing now: it is dropped as soon as the socket has a backlog, long before
  * the stall threshold. A viewer's own catch-up snapshots (typing echo recovery) are rate-limited

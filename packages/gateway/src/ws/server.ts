@@ -1,10 +1,12 @@
 /**
  * WebSocket fan-out server.
  *
- * `ws` with perMessageDeflate; fastify handles the HTTP upgrade path; delta batching at 30ms
- * flush; viewer join wired to TabHub.joinPayload(). NEVER JSON.stringify per viewer — serialize
- * once per broadcast (encodeMsg) and fan out the string. Auth middleware slot: SEC-2's cookie
- * guard runs at upgrade time (see ../auth/middleware.ts), not on first message.
+ * `ws` with perMessageDeflate, on the upgrade event of Fastify's HTTP server; a viewer joins
+ * through TabHub.joinPayload(). A burst's deltas are batched for up to DEFAULT_BATCH_MS; one after
+ * a quiet moment goes at once. NEVER JSON.stringify per viewer: serialize once per broadcast
+ * (serializeDown) and fan out the result. Authorization runs at upgrade time, never on a first
+ * message: `authorizeUpgrade` (viewer-hub.ts checks the login and device cookies, the Origin and
+ * the session grant), then `sessionForRequest`, which binds the connection to one session for good.
  */
 import {
   decodeResumeCursors,
@@ -449,7 +451,7 @@ export function createWsServer(opts: WsServerOpts): WsServer {
     const sessionHubs = (): TabHub[] => [...opts.hubsForSession(sessionId)];
     // A reconnecting viewer may continue from its resume cursors, but only on its first join:
     // drain recovery after a stall continues from this connection's own cursors (live tree) or
-    // rebuilds from a fresh snapshot. Whether it resumes is
+    // rebuilds from a fresh snapshot (always, without the live tree). Whether it resumes is
     // decided once, here and in onConnection, and nothing between that and the join can change it.
     let resumeCursors: readonly ResumeCursor[] = resumeCursorsFor(request).filter((cursor) =>
       sessionHubs().some(
