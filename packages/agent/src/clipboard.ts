@@ -40,30 +40,29 @@ interface WindowLike {
   readonly document?: Pick<Document, "execCommand">;
 }
 
-export interface CapturedClipboardWrite {
-  readonly clipboard: ClipboardLike;
-  readonly writeText: ClipboardLike["writeText"];
-}
-
 export interface ClipboardHookOptions {
-  readonly capturedWrite: CapturedClipboardWrite | null;
+  /** navigator.clipboard as it was at agent start (captureClipboard), or null for none. */
+  readonly clipboard: ClipboardLike | null;
   readonly emitter: Pick<Emitter, "emitClipboard">;
   readonly window?: WindowLike;
   /** Hardening: the replacements go on the prototype and look like the browser's own. */
   readonly mask?: NativeMask;
 }
 
-/** Capture both the receiver and method before page code can replace either reference. */
-export function captureClipboardWrite(navigatorLike: NavigatorLike): CapturedClipboardWrite | null {
+/**
+ * The Clipboard object at agent start, before page code can replace navigator.clipboard, if it has
+ * the methods the hooks replace. The hooks check every call's receiver against it.
+ */
+export function captureClipboard(navigatorLike: NavigatorLike): ClipboardLike | null {
   const clipboard = navigatorLike.clipboard;
   if (clipboard === undefined || typeof clipboard.writeText !== "function") return null;
-  return { clipboard, writeText: clipboard.writeText };
+  return clipboard;
 }
 
 /** Installs the observation hooks and returns a test/dev cleanup function. */
 export function installClipboardHooks(options: ClipboardHookOptions): () => void {
   const view = options.window ?? (window as unknown as WindowLike);
-  const clipboard = options.capturedWrite?.clipboard;
+  const clipboard = options.clipboard ?? undefined;
   const descriptors = new Map<string, PropertyDescriptor | undefined>();
   const prototypeDescriptors = new Map<string, { owner: object; descriptor: PropertyDescriptor }>();
   let text = "";

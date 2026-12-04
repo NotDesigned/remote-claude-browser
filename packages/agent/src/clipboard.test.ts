@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { BINDING_NAME, ChunkReassembler } from "@mirror/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { captureClipboardWrite, installClipboardHooks } from "./clipboard";
+import { captureClipboard, installClipboardHooks } from "./clipboard";
 import { createEmitter } from "./emit";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -37,18 +37,27 @@ interface CopyEventLike {
 }
 
 describe("clipboard hooks", () => {
+  it("captures navigator.clipboard only when it can write text", () => {
+    const clipboard = { writeText: async (_text: string) => undefined };
+    expect(captureClipboard({ clipboard })).toBe(clipboard);
+    expect(captureClipboard({})).toBeNull();
+    expect(
+      captureClipboard({ clipboard: {} as unknown as { writeText(text: string): Promise<void> } }),
+    ).toBeNull();
+  });
+
   it("virtualizes page clipboard writes and emits a private clip AgentMsg", async () => {
     const nativeWrite = vi.fn(async (_text: string) => undefined);
     const pageReplacement = vi.fn(async (_text: string) => undefined);
     const clipboard = { writeText: nativeWrite };
-    const capturedWrite = captureClipboardWrite({ clipboard });
+    const captured = captureClipboard({ clipboard });
 
     // A page can replace the live method after the agent's first synchronous capture.
     clipboard.writeText = pageReplacement;
     const chunks: string[] = [];
     vi.stubGlobal("window", { [BINDING_NAME]: (payload: string) => chunks.push(payload) });
     const cleanup = installClipboardHooks({
-      capturedWrite,
+      clipboard: captured,
       emitter: createEmitter(77),
       window: new FakeWindow(),
     });
@@ -83,7 +92,7 @@ describe("clipboard hooks", () => {
     const before = Object.getOwnPropertyDescriptor(Clipboard.prototype, "writeText")!;
     const clips: string[] = [];
     const cleanup = installClipboardHooks({
-      capturedWrite: captureClipboardWrite({ clipboard }),
+      clipboard: captureClipboard({ clipboard }),
       emitter: { emitClipboard: (text) => clips.push(text) },
       window: new FakeWindow(),
       mask,
@@ -115,7 +124,7 @@ describe("clipboard hooks", () => {
       preventDefault: vi.fn(),
     };
     const cleanup = installClipboardHooks({
-      capturedWrite: null,
+      clipboard: null,
       emitter: { emitClipboard: (text) => clips.push(text) },
       window: view,
     });
@@ -139,7 +148,7 @@ describe("clipboard hooks", () => {
     const nativeRead = b.readText;
     const cleanups = [a, b].map((clipboard) =>
       installClipboardHooks({
-        capturedWrite: captureClipboardWrite({ clipboard }),
+        clipboard: captureClipboard({ clipboard }),
         emitter: { emitClipboard: () => {} },
         window: new FakeWindow(),
       }),

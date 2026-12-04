@@ -30,7 +30,7 @@ import { captureRtcConstructors, installCanvasRtcRecord } from "./canvas-rtc";
 import { installVoiceBridge } from "./voice";
 import { installNotificationShim } from "./notifications";
 import { installVideoDrmMonitor } from "./video";
-import { captureClipboardWrite, installClipboardHooks } from "./clipboard";
+import { captureClipboard, installClipboardHooks } from "./clipboard";
 import { canStartCanvasSnapshotWorker } from "./canvas-snapshot";
 import {
   captureCanvasSamplerNatives,
@@ -151,7 +151,7 @@ function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridge {
   // Capture at the very start of agent initialization. The adapter uses these references for
   // every simple-peer setup even if page code later replaces the Window properties.
   const rtcConstructors = captureRtcConstructors(globalThis);
-  const clipboardWrite = captureClipboardWrite(navigator);
+  const clipboard = captureClipboard(navigator);
   const canvasNatives = captureCanvasSamplerNatives(globalThis);
   const config = readAgentConfig(w[AGENT_CONFIG_KEY]);
   delete w[AGENT_CONFIG_KEY];
@@ -200,7 +200,7 @@ function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridge {
   const isTop = window === window.top;
   const emitter = createEmitter(docId, emitBinding, config.bridge.bindingName);
   installClipboardHooks({
-    capturedWrite: clipboardWrite,
+    clipboard,
     emitter,
     ...(mask === undefined ? {} : { mask }),
   });
