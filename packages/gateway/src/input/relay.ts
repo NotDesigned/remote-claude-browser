@@ -1,6 +1,6 @@
 /**
- * Gateway input dispatch.
- * The same relay handles IME composition and clipboard paste through CDP.
+ * Gateway input dispatch: the driving viewer's pointer, key, text, value and scroll input, sent to
+ * the page through CDP or its agent, one tab's input at a time in the order it came.
  *
  * DOM pointer coordinates are resolved against the live recorder mirror. Each lookup waits for the
  * page's main thread, so a node of the top document is asked for its rect at once and only a node
@@ -390,13 +390,6 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
           if (lines) await caretTail(msg.tab, "restore");
           return true;
         }
-        case "ime":
-          await deps.send(sessionId, "Input.imeSetComposition", {
-            text: msg.text,
-            selectionStart: msg.selStart,
-            selectionEnd: msg.selEnd,
-          });
-          return true;
         case "value": {
           let resolved: Awaited<ReturnType<typeof resolveNode>>;
           try {

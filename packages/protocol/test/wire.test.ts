@@ -99,7 +99,6 @@ describe("wire envelope", () => {
       },
       { t: "value", tab: "T1", nodeId: 43, value: "on", checked: true },
       { t: "value", tab: "T1", nodeId: 44, value: "beta", values: ["beta", "gamma"] },
-      { t: "ime", tab: "T1", text: "こん", selStart: 2, selEnd: 2 },
       { t: "scroll", tab: "T1", nodeId: 0, x: 0, y: 500 },
       { t: "nav", tab: "T1", action: "go", url: "https://x/" },
       { t: "nav", tab: "T1", action: "newtab", url: "https://x/login", temp: true },
@@ -133,6 +132,10 @@ describe("wire envelope", () => {
     // A newer gateway or viewer during a deploy: a well-formed message of a new type.
     expect(tryDecodeDown(JSON.stringify({ t: "from-the-future", tab: "T1" }))).toBeNull();
     expect(tryDecodeUp(JSON.stringify({ t: "from-the-future" }))).toBeNull();
+    // No viewer ever sent the removed `ime`: a gateway ignores it like any type it does not know.
+    expect(
+      tryDecodeUp(JSON.stringify({ t: "ime", tab: "T1", text: "x", selStart: 1, selEnd: 1 })),
+    ).toBeNull();
     expect(tryDecodeDown(encodeMsg({ t: "resync", tab: "T1" }))).toEqual({
       t: "resync",
       tab: "T1",

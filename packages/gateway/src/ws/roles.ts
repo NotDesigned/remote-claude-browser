@@ -87,7 +87,6 @@ const DRIVER_ONLY_TAGS: ReadonlySet<Up["t"]> = new Set([
   "key",
   "text",
   "value",
-  "ime",
   "scroll",
   "nav",
   "mode",

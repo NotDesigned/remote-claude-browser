@@ -461,8 +461,6 @@ export type Up =
       base?: string;
       iseq?: number;
     }
-  /** Composition in flight -> Input.imeSetComposition. */
-  | { t: "ime"; tab: TabId; text: string; selStart: number; selEnd: number; iseq?: number }
   /** <=10Hz per node; nodeId 0 = window scroll. */
   | { t: "scroll"; tab: TabId; nodeId: number; x: number; y: number; iseq?: number }
   | {
@@ -566,7 +564,6 @@ const UP_TAGS: ReadonlySet<string> = new Set([
   "key",
   "text",
   "value",
-  "ime",
   "scroll",
   "nav",
   "mode",
@@ -587,10 +584,10 @@ const UP_TAGS: ReadonlySet<string> = new Set([
 /** The viewer messages that are input: they carry `iseq` and are acknowledged. */
 export type InputUp = Extract<
   Up,
-  { t: "ptr" } | { t: "key" } | { t: "text" } | { t: "value" } | { t: "ime" } | { t: "scroll" }
+  { t: "ptr" } | { t: "key" } | { t: "text" } | { t: "value" } | { t: "scroll" }
 >;
 
-const INPUT_TAGS: ReadonlySet<string> = new Set(["ptr", "key", "text", "value", "ime", "scroll"]);
+const INPUT_TAGS: ReadonlySet<string> = new Set(["ptr", "key", "text", "value", "scroll"]);
 
 export function isInputUp(msg: Up): msg is InputUp {
   return INPUT_TAGS.has(msg.t);
@@ -598,13 +595,13 @@ export function isInputUp(msg: Up): msg is InputUp {
 
 /**
  * The input a viewer stamps with `iseq` and the gateway acknowledges with a fence: what can change
- * a field's text, selection or focus (keys, text, values, IME, and pointer presses and releases).
+ * a field's text, selection or focus (keys, text, values, and pointer presses and releases).
  * Hover moves, drags, wheel and scroll are not: they come many times a second, and a fence for
  * each would hold the tab's input queue and keep a burst's final ack from ever coming.
  */
 export function isAckedInput(msg: Up): msg is InputUp {
   if (msg.t === "ptr") return msg.kind === "down" || msg.kind === "up";
-  return msg.t === "key" || msg.t === "text" || msg.t === "value" || msg.t === "ime";
+  return msg.t === "key" || msg.t === "text" || msg.t === "value";
 }
 
 /** A well-formed input sequence number: a positive safe integer. */

@@ -252,7 +252,7 @@ async function scenario(device: Device, keyboard: boolean): Promise<void> {
           });
         if (message.t === "resync-req") hub.requestSnapshot("resync");
         if (message.t === "ptr" && message.kind !== "move") pointers.push(message);
-        if (["ptr", "key", "text", "value", "scroll", "ime"].includes(message.t))
+        if (["ptr", "key", "text", "value", "scroll"].includes(message.t))
           dispatches.push(relay(viewerId, message as InputMsg));
       });
     });

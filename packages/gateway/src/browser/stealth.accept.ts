@@ -488,7 +488,6 @@ async function driveTyping(
   await key("Backspace", "Backspace");
   await key("Enter", "Enter");
   await send({ t: "text", tab, insert: "xy" });
-  await send({ t: "ime", tab, text: "zhongwen", selStart: 8, selEnd: 8 });
   await send({ t: "text", tab, insert: "中文" });
   await send({ t: "value", tab, nodeId: ids.get("ce")!, value: "fx" });
   await send({ t: "value", tab, nodeId: ids.get("inp")!, value: "typed" });

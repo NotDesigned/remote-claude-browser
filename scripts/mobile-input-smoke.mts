@@ -295,7 +295,7 @@ try {
         });
       // Reproduce the old mouse-only relay without interacting with a real verification service.
       if (baseline && message.t === "ptr") delete message.pointerType;
-      if (["ptr", "key", "text", "value", "scroll", "ime"].includes(message.t))
+      if (["ptr", "key", "text", "value", "scroll"].includes(message.t))
         dispatches.push(relay(viewerId, message as InputMsg));
     });
   });

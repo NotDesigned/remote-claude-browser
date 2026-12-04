@@ -657,7 +657,7 @@ async function run(
           for (const down of hub.joinPayload()) socket.send(JSON.stringify(down));
         } else hub.requestSnapshot("resync");
       }
-      if (["ptr", "key", "text", "value", "scroll", "ime"].includes(message.t)) {
+      if (["ptr", "key", "text", "value", "scroll"].includes(message.t)) {
         sentInput.push(message);
         if (held !== null) held.push(message as InputMsg);
         else void relay("viewer", message as InputMsg);

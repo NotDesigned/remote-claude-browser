@@ -1223,30 +1223,7 @@ describe("InputRelay", () => {
     });
   });
 
-  it("dispatches in-flight IME composition with the viewer selection", async () => {
-    const h = harness();
-
-    await expect(
-      h.relay("driver", {
-        t: "ime",
-        tab: "tab-1",
-        text: "にほ",
-        selStart: 1,
-        selEnd: 2,
-      }),
-    ).resolves.toBe(true);
-
-    expect(h.cdp).toEqual([
-      {
-        sessionId: "session-1",
-        method: "Input.imeSetComposition",
-        params: { text: "にほ", selectionStart: 1, selectionEnd: 2 },
-      },
-    ]);
-    expect(h.notes).toEqual(["tab-1"]);
-  });
-
-  it("drops follower, stale-viewport, and unknown-tab input including IME", async () => {
+  it("drops follower, stale-viewport, and unknown-tab pointer, text and key input", async () => {
     const follower = harness();
     const stale = harness({ allowed: false });
     const detached = harness({ session: "" });
@@ -1269,24 +1246,13 @@ describe("InputRelay", () => {
     await expect(follower.relay("viewer", pointer("down"))).resolves.toBe(false);
     await expect(stale.relay("driver", pointer("down"))).resolves.toBe(false);
     await expect(noSession("driver", pointer("down"))).resolves.toBe(false);
-    await expect(
-      follower.relay("viewer", {
-        t: "ime",
-        tab: "tab-1",
-        text: "x",
-        selStart: 0,
-        selEnd: 1,
-      }),
-    ).resolves.toBe(false);
-    await expect(
-      stale.relay("driver", {
-        t: "ime",
-        tab: "tab-1",
-        text: "x",
-        selStart: 0,
-        selEnd: 1,
-      }),
-    ).resolves.toBe(false);
+    const text = { t: "text", tab: "tab-1", insert: "x" } as const;
+    const key = { t: "key", tab: "tab-1", kind: "down", key: "x", code: "KeyX", mods: 0 } as const;
+    for (const message of [text, key]) {
+      await expect(follower.relay("viewer", message)).resolves.toBe(false);
+      await expect(stale.relay("driver", message)).resolves.toBe(false);
+      await expect(noSession("driver", message)).resolves.toBe(false);
+    }
     expect(follower.cdp).toEqual([]);
     expect(stale.cdp).toEqual([]);
     expect(detached.notes).toEqual([]);
