@@ -5,6 +5,7 @@ import { messageAnswer, type ErrorStyle } from "../http-errors";
 import type { ExitHealth } from "./timezone";
 import { SubscriptionFormatError } from "./subscription";
 import {
+  MAX_SUBSCRIPTION_BYTES,
   ProxyCatalogError,
   type ProxyCatalog,
   type ProxySourceInput,
@@ -36,7 +37,7 @@ export function registerProxyRoutes(
     return user;
   };
   const config = { errors: proxyErrors };
-  const sourceBody = { bodyLimit: 2 * 1024 * 1024, config };
+  const sourceBody = { bodyLimit: MAX_SUBSCRIPTION_BYTES, config };
   app.get("/api/proxy-sources", { config }, async (request, reply) =>
     reply
       .header("cache-control", "no-store")

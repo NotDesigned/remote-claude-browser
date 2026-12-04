@@ -68,7 +68,6 @@ const fields: Record<MihomoProxyType, readonly string[]> = {
 };
 const common = new Set(["name", "type", "server", "port", "ip-version"]);
 
-/** Subscription globals are never imported: no remote rules, listeners, scripts or providers. */
 /** A subscription or share link the person supplied is not usable; the message says why. */
 export class SubscriptionFormatError extends Error {}
 
@@ -82,6 +81,7 @@ function asFormatError<T>(parse: () => T): T {
   }
 }
 
+/** Subscription globals are never imported: no remote rules, listeners, scripts or providers. */
 export function parseSubscription(content: string): MihomoProxy[] {
   return asFormatError(() => parseSubscriptionText(content));
 }
@@ -108,10 +108,6 @@ function parseSubscriptionText(content: string): MihomoProxy[] {
   if (!Array.isArray(nodes) || nodes.length === 0)
     throw new SubscriptionFormatError("订阅需要包含 proxies 节点列表");
   return nodes.map(validateProxy);
-}
-
-export function parseProxyShareLink(text: string): MihomoProxy {
-  return asFormatError(() => validateProxy(parseShareLink(text.trim())));
 }
 
 export function validateProxy(value: unknown): MihomoProxy {

@@ -64,8 +64,6 @@ export function createRuntimeClient(options: { socketPath?: string } = {}) {
       call<ExitHealth>("GET", `/egress/${encodeURIComponent(id)}/status`),
     checkEgress: (id: string) =>
       call<ExitHealth>("POST", `/egress/${encodeURIComponent(id)}/check`),
-    browserStatus: (id: string) =>
-      call<ExitHealth>("GET", `/browsers/${encodeURIComponent(id)}/status`),
     checkBrowser: (id: string) =>
       call<ExitHealth>("POST", `/browsers/${encodeURIComponent(id)}/check`),
     resolveBrowser: (id: string, hostname: string) =>

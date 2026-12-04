@@ -115,7 +115,3 @@ async function lookupExitMetadata({
     throw new ExitTimeZoneError();
   }
 }
-
-export async function detectExitTimeZone(options: ExitLookupOptions = {}): Promise<string> {
-  return (await detectExitMetadata(options)).timeZone;
-}
