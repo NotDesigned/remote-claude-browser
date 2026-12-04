@@ -1,0 +1,100 @@
+/**
+ * The agent's side of the private bridge between the page's main world and the gateway's isolated
+ * world (gateway browser/bridge.ts), carried by DOM events on the document under the session's own
+ * names. Outbound: `lane` newline `payload` on the outbound event, once the isolated side has sent
+ * the ready event. Inbound: a JSON `{method, args}` envelope on the inbound event; a node request is
+ * answered with the node-response event dispatched on the node itself.
+ *
+ * The browser's own functions are taken when the bridge is made, at agent start, before any page
+ * script can replace them.
+ */
+import type { AgentBridgeConfig } from "./config";
+import type { BindingFn, RuntimeBindingHandle } from "./emit";
+
+export interface MainWorldBridge {
+  emitBinding: RuntimeBindingHandle;
+  notifyVideoBlocked(id?: number): void;
+  install(handlers: {
+    command(value: unknown): void;
+    node(nodeId: number): Node | null;
+    voice(value: unknown): void;
+    notify(value: unknown): void;
+  }): void;
+}
+
+export function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridge {
+  const nativeAddEventListener = EventTarget.prototype.addEventListener;
+  const nativeDispatchEvent = EventTarget.prototype.dispatchEvent;
+  const NativeCustomEvent = CustomEvent;
+  const nativeCustomEventDetail = Object.getOwnPropertyDescriptor(
+    CustomEvent.prototype,
+    "detail",
+  )?.get;
+  const apply = Reflect.apply;
+  const parse = JSON.parse;
+  const stringify = JSON.stringify;
+  let ready = false;
+
+  nativeAddEventListener.call(document, config.readyEventName, () => {
+    ready = true;
+  });
+
+  // `lane` newline `payload`, read by the isolated bridge (gateway browser/bridge.ts). A payload is
+  // already a JSON chunk of up to 256K characters: wrapping it in another JSON envelope cost a
+  // stringify and a parse of all of it, with every quote escaped, for each chunk.
+  const eventBinding =
+    (lane: "agent" | "rtc-blocked"): BindingFn =>
+    (payload) => {
+      nativeDispatchEvent.call(
+        document,
+        new NativeCustomEvent(config.outboundEventName, { detail: `${lane}\n${payload}` }),
+      );
+    };
+  const emit = eventBinding("agent");
+  const blocked = eventBinding("rtc-blocked");
+  const bindingHandle = (binding: BindingFn): RuntimeBindingHandle => ({
+    get: () => (ready ? binding : undefined),
+  });
+
+  return {
+    emitBinding: bindingHandle(emit),
+    notifyVideoBlocked: (id) => blocked(stringify({ id })),
+    install(handlers) {
+      nativeAddEventListener.call(document, config.inboundEventName, (event) => {
+        const detail =
+          nativeCustomEventDetail !== undefined
+            ? apply(nativeCustomEventDetail, event, [])
+            : (event as CustomEvent<unknown>).detail;
+        if (typeof detail !== "string") return;
+        let envelope: unknown;
+        try {
+          envelope = parse(detail);
+        } catch {
+          return;
+        }
+        if (typeof envelope !== "object" || envelope === null) return;
+        const method = (envelope as { method?: unknown }).method;
+        const args = (envelope as { args?: unknown }).args;
+        if (!Array.isArray(args)) return;
+        switch (method) {
+          case "command":
+            handlers.command(args[0]);
+            return;
+          case "voice":
+            handlers.voice(args[0]);
+            return;
+          case "notify":
+            handlers.notify(args[0]);
+            return;
+          case "node": {
+            if (typeof args[0] !== "number") return;
+            const node = handlers.node(args[0]);
+            if (node !== null)
+              nativeDispatchEvent.call(node, new NativeCustomEvent(config.nodeResponseEventName));
+            return;
+          }
+        }
+      });
+    },
+  };
+}

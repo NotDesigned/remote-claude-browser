@@ -15,14 +15,10 @@ import {
   MIRROR_NODE_FN_NAME,
   MIRROR_RECORD_CLASSES,
 } from "@mirror/protocol";
-import { createEmitter, type BindingFn, type RuntimeBindingHandle } from "./emit";
+import { createEmitter } from "./emit";
+import { createMainWorldBridge } from "./main-world-bridge";
 import { installClosedShadowShim } from "./shadow";
-import {
-  DEFAULT_AGENT_CONFIG,
-  readAgentConfig,
-  setHardened,
-  type AgentBridgeConfig,
-} from "./config";
+import { DEFAULT_AGENT_CONFIG, readAgentConfig, setHardened } from "./config";
 import { installNativeMask } from "./native-mask";
 import { captureUntainted } from "./untainted";
 import { captureRtcConstructors, installCanvasRtcRecord } from "./canvas-rtc";
@@ -64,92 +60,6 @@ declare const __mirrorAgentConfig: unknown;
 /** The standalone agent's guard against running twice in one document (legacy bridge only). */
 const LEGACY_GUARD_NAME = "@mirror/agent/installed";
 const VOICE_HOSTNAME = "claude.ai";
-
-interface MainWorldBridge {
-  emitBinding: RuntimeBindingHandle;
-  notifyVideoBlocked(id?: number): void;
-  install(handlers: {
-    command(value: unknown): void;
-    node(nodeId: number): Node | null;
-    voice(value: unknown): void;
-    notify(value: unknown): void;
-  }): void;
-}
-
-function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridge {
-  const nativeAddEventListener = EventTarget.prototype.addEventListener;
-  const nativeDispatchEvent = EventTarget.prototype.dispatchEvent;
-  const NativeCustomEvent = CustomEvent;
-  const nativeCustomEventDetail = Object.getOwnPropertyDescriptor(
-    CustomEvent.prototype,
-    "detail",
-  )?.get;
-  const apply = Reflect.apply;
-  const parse = JSON.parse;
-  const stringify = JSON.stringify;
-  let ready = false;
-
-  nativeAddEventListener.call(document, config.readyEventName, () => {
-    ready = true;
-  });
-
-  // `lane` newline `payload`, read by the isolated bridge (gateway browser/bridge.ts). A payload is
-  // already a JSON chunk of up to 256K characters: wrapping it in another JSON envelope cost a
-  // stringify and a parse of all of it, with every quote escaped, for each chunk.
-  const eventBinding =
-    (lane: "agent" | "rtc-blocked"): BindingFn =>
-    (payload) => {
-      nativeDispatchEvent.call(
-        document,
-        new NativeCustomEvent(config.outboundEventName, { detail: `${lane}\n${payload}` }),
-      );
-    };
-  const emit = eventBinding("agent");
-  const blocked = eventBinding("rtc-blocked");
-  const bindingHandle = (binding: BindingFn): RuntimeBindingHandle => ({
-    get: () => (ready ? binding : undefined),
-  });
-
-  return {
-    emitBinding: bindingHandle(emit),
-    notifyVideoBlocked: (id) => blocked(stringify({ id })),
-    install(handlers) {
-      nativeAddEventListener.call(document, config.inboundEventName, (event) => {
-        const detail =
-          nativeCustomEventDetail !== undefined
-            ? apply(nativeCustomEventDetail, event, [])
-            : (event as CustomEvent<unknown>).detail;
-        if (typeof detail !== "string") return;
-        let envelope: unknown;
-        try {
-          envelope = parse(detail);
-        } catch {
-          return;
-        }
-        if (typeof envelope !== "object" || envelope === null) return;
-        const method = (envelope as { method?: unknown }).method;
-        const args = (envelope as { args?: unknown }).args;
-        if (!Array.isArray(args)) return;
-        if (method === "command") {
-          handlers.command(args[0]);
-          return;
-        }
-        if (method === "voice") {
-          handlers.voice(args[0]);
-          return;
-        }
-        if (method === "notify") {
-          handlers.notify(args[0]);
-          return;
-        }
-        if (method !== "node" || typeof args[0] !== "number") return;
-        const node = handlers.node(args[0]);
-        if (node === null) return;
-        nativeDispatchEvent.call(node, new NativeCustomEvent(config.nodeResponseEventName));
-      });
-    },
-  };
-}
 
 (() => {
   const w = window as unknown as Record<PropertyKey, unknown>;
