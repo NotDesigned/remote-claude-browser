@@ -6,10 +6,17 @@ import { BINDING_NAME, DEFAULT_CANVAS_SITES } from "@mirror/protocol";
 export const RTC_SIGNAL_BINDING_NAME = "__mirror_rtc_emit";
 
 export interface CanvasSnapshotConfig {
+  /**
+   * Unhardened only: rrweb records every canvas with its Worker, which it can start only in a
+   * document already loaded when the agent arrives (canStartCanvasSnapshotWorker). Otherwise, and
+   * always when hardened, the site sampler runs instead.
+   */
   enabled: boolean;
+  /** rrweb's own canvas recording rate (unhardened only). */
   fps: number;
+  /** WebP quality, for rrweb's recording and the site sampler alike. */
   quality: number;
-  /** Sites whose canvases are sampled for the page view, as challenges draw on them. */
+  /** Sites whose canvases the sampler reads (at a fixed 4 FPS), as challenges draw on them. */
   sites: string[];
 }
 

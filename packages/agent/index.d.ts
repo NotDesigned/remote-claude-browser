@@ -4,13 +4,17 @@
  */
 
 export interface CanvasSnapshotConfig {
-  /** Enable optional bitmap-worker snapshots. Defaults to true; independent of RTC/pixel mode. */
+  /**
+   * Unhardened only: let rrweb record every canvas with its Worker (MIRROR_CANVAS_SNAPSHOTS). It can
+   * start one only in a document that was already loaded when the agent arrived; elsewhere, and
+   * when hardened, the site sampler runs instead. Defaults to true; independent of RTC/pixel mode.
+   */
   enabled?: boolean;
-  /** Snapshot sampling rate. Values are bounded to the supported 4–15 FPS range in-page. */
+  /** rrweb's own canvas recording rate (unhardened), bounded in-page to 4–15 FPS. */
   fps?: number;
-  /** WebP encoding quality from 0.1 through 1. Values outside that range are bounded in-page. */
+  /** WebP quality from 0.1 through 1, for both rrweb's recording and the site sampler. */
   quality?: number;
-  /** Sites whose canvases are sampled for the page view. Defaults to the verification challenges. */
+  /** Sites whose canvases the sampler reads, at a fixed 4 FPS. Defaults to the challenges. */
   sites?: string[];
 }
 
