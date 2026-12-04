@@ -5,7 +5,6 @@ import {
   planHybridEdit,
   restoreOps,
   simulate,
-  typedAfter,
   walkOps,
   type FieldState,
   type HybridOp,
@@ -168,12 +167,6 @@ describe("page changes and Enter", () => {
     expect(mapOffset("ab cd", "ab cde", 1)).toBe(1);
     // A change around the caret puts it after the new text.
     expect(mapOffset("# title", "title", 1)).toBe(0);
-  });
-
-  it("knows what was typed after Enter", () => {
-    expect(typedAfter("hello", "helloworld")).toBe("world");
-    expect(typedAfter("hello", "hello")).toBe("");
-    expect(typedAfter("hello", "xhello")).toBe("x");
   });
 
   it("types back only what the page lost of the text typed after Enter", () => {

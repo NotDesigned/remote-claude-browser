@@ -111,6 +111,7 @@ export interface InputLabHandle {
     active(): boolean;
     lab: HybridLab;
     model(): ReturnType<HybridInput["model"]>;
+    local(): ReturnType<HybridInput["local"]>;
     idle(): boolean;
   };
   /** Single-writer input (predict-overlay.ts, proxy-input.ts). */
@@ -771,6 +772,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       active: hybridActive,
       lab: hybridLab,
       model: hybridInput.model,
+      local: hybridInput.local,
       idle: hybridInput.idle,
     },
     windows: [],

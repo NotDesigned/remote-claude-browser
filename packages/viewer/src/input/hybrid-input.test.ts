@@ -1,7 +1,13 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { editHash, type Up } from "@mirror/protocol";
-import { createHybridInput, createHybridLab, ENGAGED_MS, type HybridField } from "./hybrid-input";
+import {
+  createHybridInput,
+  createHybridLab,
+  ENGAGED_MS,
+  RELEASE_MS,
+  type HybridField,
+} from "./hybrid-input";
 import type { FieldState, Sel } from "./hybrid-plan";
 import type { SettledAck } from "./input-seq";
 import { FakeDocument, FakeElement, fakeEvent } from "./proxy-test-dom";
@@ -456,6 +462,79 @@ describe("hybrid input: the page's changes", () => {
     t.settle("hello\nx");
     expect(t.read().text).toBe("hello\nx");
     expect(t.log()).toEqual([]);
+  });
+
+  it("holds an edit of the sent text after Enter, and drops it when the page cleared", () => {
+    const t = setup();
+    t.focus();
+    t.type("meet teh");
+    t.settle("meet teh");
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    t.emit("keyup", { key: "Enter", code: "Enter" });
+    t.clear();
+    // A keyboard's late autocorrect of the message just sent.
+    t.edit("insertReplacementText", "meet the", 8);
+    expect(t.log()).toEqual([]);
+    t.hybrid.pageValue(7, "");
+    t.settle("");
+    expect(t.read().text).toBe("");
+    expect(t.log()).toEqual([]);
+  });
+
+  it("sends a held edit of the sent text once the page kept it, and drops it at an early Enter", () => {
+    const t = setup();
+    t.focus();
+    t.type("line");
+    t.settle("line");
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    t.emit("keyup", { key: "Enter", code: "Enter" });
+    t.edit("deleteContentBackward", "lin");
+    t.settle("line");
+    t.clear();
+    t.advance(RELEASE_MS + 1);
+    expect(t.log()).toEqual(["Backspace"]);
+    // Again, and Enter comes before the page has answered: the held edit is not sent into a
+    // field that may hold something else by now; the field shows what the page was sent.
+    t.settle("lin");
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    t.emit("keyup", { key: "Enter", code: "Enter" });
+    t.edit("deleteContentBackward", "li");
+    t.clear();
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    expect(t.log()).toEqual(["Enter"]);
+    expect(t.read().text).toBe("lin");
+  });
+
+  it("never sends a held edit into a field the page cleared unseen", () => {
+    const t = setup();
+    t.focus();
+    t.type("see teh");
+    t.settle("see teh");
+    t.doc.emit(fakeEvent("mousedown", { target: t.doc.createElement("button") }));
+    // An autocorrect of the sent text waits; the page's clear has not shown here yet.
+    t.edit("insertReplacementText", "see the", 7);
+    t.type("meet teh");
+    t.clear();
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    expect(t.log()).toEqual(["Enter"]);
+    expect(t.read().text).toBe("see tehmeet teh");
+  });
+
+  it("keeps what was typed after a send button the page cleared late", () => {
+    const t = setup();
+    t.focus();
+    t.type("hi");
+    t.settle("hi");
+    const button = t.doc.createElement("button");
+    t.doc.emit(fakeEvent("mousedown", { target: button }));
+    t.type("next");
+    t.hybrid.pageValue(7, "hinext");
+    t.settle("hinext");
+    t.clear();
+    t.hybrid.pageValue(7, "");
+    t.advance(1);
+    expect(t.read().text).toBe("next");
+    expect(t.log()).toEqual(["text:next"]);
   });
 
   it("takes the page's caret where the person is not at the field", () => {

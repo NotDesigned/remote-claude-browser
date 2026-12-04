@@ -184,17 +184,6 @@ export function holds(text: string, part: string): boolean {
 }
 
 /**
- * What the person typed after Enter: `now` is the field as they have it, `sent` the field as it was
- * when Enter went out. Text typed around the sent text, without what was sent.
- */
-export function typedAfter(sent: string, now: string): string {
-  if (now.startsWith(sent)) return now.slice(sent.length);
-  if (now.endsWith(sent)) return now.slice(0, now.length - sent.length);
-  const { prefix, suffix } = commonEnds(sent, now);
-  return now.slice(prefix, now.length - suffix);
-}
-
-/**
  * The ops that put back into the page's field (holding `page`, its selection `pageSel` or not
  * known) what the person typed after Enter (`wanted`), when the page cleared its field after that
  * text had reached it. Only `wanted`'s own text is typed: the page must hold nothing but a part of
