@@ -26,7 +26,6 @@ import type { ConnectionStatus } from "./connection-status";
 import { NotificationMenuSection } from "./notifications/notify-ui";
 import type { NotificationsControl } from "./notifications/use-notifications";
 
-export type { StatusTone } from "./connection-status";
 export type ThemePreference = "auto" | "light" | "dark";
 export type LinkTarget = "inside" | "device";
 

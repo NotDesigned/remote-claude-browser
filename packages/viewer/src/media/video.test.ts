@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
-import { createVideoCompositor, DRM_VIDEO_NOTICE, videoTier } from "./video";
+import { createVideoCompositor, MEDIA_UNAVAILABLE_NOTICE, videoTier } from "./video";
 
 function fakeTrack(kind: "audio" | "video") {
   return {
@@ -146,9 +146,9 @@ describe("viewer video tiers", () => {
     compositor.showBlocked(12, new DOMException("tainted", "SecurityError"), "drm");
 
     expect(onNotice).toHaveBeenCalledWith(
-      expect.objectContaining({ notice: "drm", id: 12, message: DRM_VIDEO_NOTICE }),
+      expect.objectContaining({ notice: "drm", id: 12, message: MEDIA_UNAVAILABLE_NOTICE }),
     );
-    expect(DRM_VIDEO_NOTICE).toBe("Media unavailable in DOM view — use pixel view");
+    expect(MEDIA_UNAVAILABLE_NOTICE).toBe("Media unavailable in DOM view — use pixel view");
   });
 
   it("shows no notice merely for discovering a direct or not-yet-loaded video", () => {
@@ -168,7 +168,7 @@ describe("viewer video tiers", () => {
     compositor.onBuild(target.video, 1);
     compositor.showBlocked(1, undefined, "drm");
     expect(target.video.pause).not.toHaveBeenCalled();
-    expect(f.hud.children[0]?.textContent).toBe(DRM_VIDEO_NOTICE);
+    expect(f.hud.children[0]?.textContent).toBe(MEDIA_UNAVAILABLE_NOTICE);
     expect(f.overlays()).toHaveLength(1);
     target.playing();
     expect(f.hud.children).toHaveLength(0);

@@ -47,8 +47,6 @@ import {
   type CatchUp,
 } from "./mirror-sync";
 
-export type { MirrorRtcOptions } from "./mirror-replayer";
-
 /** How long the page in view waits for the snapshot of the tab that is replacing it. */
 const TAB_SWITCH_WAIT_MS = 1_500;
 /**
@@ -118,7 +116,6 @@ export interface Mirror {
 export interface MirrorOpts {
   container: HTMLElement;
   pipeline: EventPipeline;
-  bufferMs?: number;
   requestResync(tab: TabId, reason: string): void;
   now?: () => number;
   clock?: ServerClock;
@@ -162,12 +159,7 @@ export interface MirrorOpts {
 
 export function createMirror(opts: MirrorOpts): Mirror {
   const now = opts.now ?? Date.now;
-  const clock =
-    opts.clock ??
-    createServerClock({
-      now,
-      bufferMs: opts.bufferMs,
-    });
+  const clock = opts.clock ?? createServerClock({ now });
   const restoreHooks = opts.restoreHooks ?? createRebuildRestoreHooks();
   /** The stream state (see mirror-sync.ts) and the page in view. */
   const sync: { activeTab: TabId | null; snapshotPending: boolean; catchUp: CatchUp } = {

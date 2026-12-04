@@ -1,8 +1,6 @@
 /** Viewer video tiers for P3-VIDEO. */
 
 export const MEDIA_UNAVAILABLE_NOTICE = "Media unavailable in DOM view — use pixel view";
-/** Backward-compatible export for callers that used the earlier DRM-only notice name. */
-export const DRM_VIDEO_NOTICE = MEDIA_UNAVAILABLE_NOTICE;
 
 export interface VideoNotice {
   notice: "drm" | "unavailable";
