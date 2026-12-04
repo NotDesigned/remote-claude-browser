@@ -70,6 +70,14 @@ jobs:
           pnpm run test:pixel-ui
           pnpm run test:mobile-input
           pnpm run test:tap-target
+      # Against local mock APIs: no Docker, the viewer built above.
+      - name: Test proxy, CPA, user management and the profile picker on desktop and phone
+        run: |
+          pnpm test:network-ui
+          pnpm test:users-ui
+          pnpm test:profiles-ui
+      - name: Test two clients on one gateway (ownership and isolation)
+        run: pnpm run test:two-client
       - name: Test video and sound over WebRTC
         run: |
           sudo apt-get update -qq
@@ -218,11 +226,6 @@ jobs:
         run: |
           docker build -q -t remote-claude-browser-server:local -f deploy/Dockerfile.server .
           docker build -q -t "$CPA_BROKER_ENGINE_IMAGE" -f deploy/Dockerfile.cpa --target cpa .
-      - name: Test proxy, CPA and user management on desktop and phone
-        run: |
-          pnpm --filter @mirror/viewer... run build
-          pnpm test:network-ui
-          pnpm test:users-ui
       - name: Test the browser filesystem boundary
         run: pnpm smoke:browser-filesystem
         env:
