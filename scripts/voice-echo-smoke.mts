@@ -191,13 +191,15 @@ async function viewerSide(browser: Browser, engine: string) {
     const sent: { t: string; pcm?: string; ok?: boolean }[] = [];
     link.setSender((message: any) => sent.push(message));
     link.unlock();
-    for (let waited = 0; waited < 6000 && link.route() === "pending"; waited += 50) await sleep(50);
-    const route = link.route();
+    const elementsBeforeVoice = document.querySelectorAll("audio").length;
+    // Voice mode opens the microphone; that also readies the WebRTC path for Claude's answer.
     link.setMic("t1", true);
     for (let waited = 0; waited < 5000; waited += 50) {
       if (sent.some((message) => message.t === "mic-state")) break;
       await sleep(50);
     }
+    for (let waited = 0; waited < 6000 && link.route() === "pending"; waited += 50) await sleep(50);
+    const route = link.route();
     const micOk = sent.find((message) => message.t === "mic-state")?.ok === true;
     const settings = granted[0]?.getAudioTracks()[0]?.getSettings() ?? {};
 
@@ -274,6 +276,7 @@ async function viewerSide(browser: Browser, engine: string) {
     void probe?.close();
     return {
       route,
+      elementsBeforeVoice,
       micOk,
       constraints,
       settings: {
@@ -294,6 +297,7 @@ async function viewerSide(browser: Browser, engine: string) {
   });
   await context.close();
   console.log(`viewer (${engine}):`, JSON.stringify(result));
+  assert.equal(result.elementsBeforeVoice, 0, "nothing is set up before voice is used");
   assert.equal(result.route, "webrtc", "the sound plays through the WebRTC path");
   assert.ok(result.micOk, "the microphone opens");
   assert.deepEqual(result.constraints, [

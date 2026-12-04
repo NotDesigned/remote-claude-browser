@@ -200,15 +200,28 @@ export function createVoiceLink(env: VoiceEnv = browserEnv()): VoiceLink {
     loopbackTimer = null;
   };
 
-  const goDirect = () => {
+  /** Whether `output` also goes straight to the speaker. */
+  let speakerDirect = false;
+  const toSpeaker = (on: boolean) => {
+    if (context === null || output === null || speakerDirect === on) return;
+    speakerDirect = on;
+    if (on) output.connect(context.destination);
+    else output.disconnect(context.destination);
+  };
+
+  const closeLoopback = () => {
     clearTimer();
     loopback?.close();
     loopback = null;
     element?.remove();
     element = null;
-    if (routeNow === "direct" || context === null || output === null) return;
+  };
+
+  const goDirect = () => {
+    closeLoopback();
+    if (context === null) return;
     routeNow = "direct";
-    output.connect(context.destination);
+    toSpeaker(true);
   };
 
   const goWebRtc = (received: MediaStreamTrack) => {
@@ -221,12 +234,16 @@ export function createVoiceLink(env: VoiceEnv = browserEnv()): VoiceLink {
     audio.srcObject = env.createStream([received]);
     env.document.body.append(audio);
     element = audio;
-    if (routeNow === "direct") output.disconnect(context.destination);
     routeNow = "webrtc";
+    toSpeaker(false);
     playElement();
   };
 
-  /** Safari may only offer the candidates this needs once the microphone is allowed: it retries then. */
+  /**
+   * Made when there is sound to play or the microphone opens, not before: most visits never use
+   * voice. Safari may only offer the candidates it needs once the microphone is allowed, so opening
+   * the microphone tries again after a failure.
+   */
   const tryLoopback = () => {
     if (routeNow === "webrtc" || loopback !== null || outbound === null) return;
     const createPeer = env.createPeer;
@@ -244,15 +261,19 @@ export function createVoiceLink(env: VoiceEnv = browserEnv()): VoiceLink {
     if (routeNow === "pending") loopbackTimer = setTimeout(goDirect, LOOPBACK_TIMEOUT_MS);
   };
 
-  /** One context for playing and recording, so a phone has a single audio session to settle. */
+  /**
+   * One context for playing and recording, so a phone has a single audio session to settle. Until
+   * the WebRTC path is up, sound plays straight to the speaker and the microphone is held meanwhile.
+   */
   const getContext = (): AudioContext => {
     if (context === null) {
       context = env.createContext();
       output = context.createGain();
       outbound = context.createMediaStreamDestination();
       output.connect(outbound);
+      speakerDirect = false;
       routeNow = "pending";
-      tryLoopback();
+      toSpeaker(true);
     }
     if (context.state !== "running") void context.resume();
     return context;
@@ -296,7 +317,7 @@ export function createVoiceLink(env: VoiceEnv = browserEnv()): VoiceLink {
     // Safari: a voice call's session, whose processing cancels what this device plays.
     setSession("play-and-record");
     const capture = getContext();
-    if (routeNow === "direct") tryLoopback();
+    tryLoopback();
     const source = capture.createMediaStreamSource(stream);
     const processor = capture.createScriptProcessor(CAPTURE_FRAME_SAMPLES, 1, 1);
     const downsample = createDownsampler(capture.sampleRate, VOICE_SAMPLE_RATE);
@@ -327,11 +348,19 @@ export function createVoiceLink(env: VoiceEnv = browserEnv()): VoiceLink {
   return {
     setSender(next) {
       send = next;
-      // Without the connection nothing can leave this device, so the microphone goes off too.
-      if (next === null) endCapture();
+      // Without the connection nothing can leave this device, so the microphone goes off too, and
+      // the WebRTC path until there is sound again.
+      if (next !== null) return;
+      endCapture();
+      closeLoopback();
+      if (context !== null) {
+        routeNow = "pending";
+        toSpeaker(true);
+      }
     },
     play(encoded) {
       const player = getContext();
+      if (routeNow === "pending") tryLoopback();
       const samples = decodeVoiceSamples(encoded);
       const buffer = player.createBuffer(1, samples.length, VOICE_SAMPLE_RATE);
       buffer.copyToChannel(samples, 0);
@@ -363,11 +392,7 @@ export function createVoiceLink(env: VoiceEnv = browserEnv()): VoiceLink {
     route: () => routeNow,
     dispose() {
       endCapture();
-      clearTimer();
-      loopback?.close();
-      loopback = null;
-      element?.remove();
-      element = null;
+      closeLoopback();
       void context?.close();
       context = null;
       output = null;

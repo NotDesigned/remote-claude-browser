@@ -235,10 +235,20 @@ describe("voice link echo path", () => {
     link.dispose();
   });
 
+  const tone = (samples: number) => encodeVoiceSamples(new Float32Array(samples).fill(0.5));
+  const lastSound = (context: FakeContext) =>
+    context.nodes.filter((node) => node.kind === "sound").at(-1)!;
+
   it("plays Claude through a WebRTC track on an <audio> element in this document, never straight to the speaker", async () => {
     const h = harness();
     const link = createVoiceLink(h.env);
     link.unlock();
+    // Nothing to play yet, so no connection either: most visits never use voice.
+    expect(FakePeer.all).toHaveLength(0);
+    link.play(tone(480));
+    const context = h.context();
+    // Until the WebRTC path is up, the first sound goes straight out.
+    expect(reaches(lastSound(context), context.destination)).toBe(true);
     const received = await connectLoopback();
     expect(link.route()).toBe("webrtc");
     const [element] = [...h.body.children];
@@ -248,11 +258,9 @@ describe("voice link echo path", () => {
     expect(element!.attributes.has("playsinline")).toBe(true);
     expect(element!.plays).toBeGreaterThan(0);
 
-    link.play(encodeVoiceSamples(new Float32Array(480).fill(0.5)));
-    const context = h.context();
-    const sound = context.nodes.filter((node) => node.kind === "sound").at(-1)!;
-    expect(reaches(sound, context.outbound!)).toBe(true);
-    expect(reaches(sound, context.destination)).toBe(false);
+    link.play(tone(480));
+    expect(reaches(lastSound(context), context.outbound!)).toBe(true);
+    expect(reaches(lastSound(context), context.destination)).toBe(false);
     link.dispose();
     expect(h.body.children.size).toBe(0);
     expect(FakePeer.all.every((peer) => peer.closed)).toBe(true);
@@ -263,16 +271,31 @@ describe("voice link echo path", () => {
     const link = createVoiceLink(h.env);
     const sent: { t: string }[] = [];
     link.setSender((message) => sent.push(message));
-    link.unlock();
-    await connectLoopback();
     link.setMic("t1", true);
     await vi.waitFor(() => expect(sent.some((message) => message.t === "mic-state")).toBe(true));
+    // Opening the microphone makes the WebRTC path ready before Claude speaks.
+    await connectLoopback();
     const context = h.context();
     expect(context.processor!.context).toBe(context);
-    link.play(encodeVoiceSamples(new Float32Array(24_000).fill(0.5)));
+    link.play(tone(24_000));
     micFrames(context, 0.1);
     // Barge-in keeps working: the echo canceller knows this sound, so the person can talk over it.
     expect(sent.filter((message) => message.t === "mic-pcm")).toHaveLength(1);
+    link.dispose();
+  });
+
+  it("holds the microphone while sound plays before the WebRTC path is up", async () => {
+    const h = harness();
+    const link = createVoiceLink(h.env);
+    const sent: { t: string }[] = [];
+    link.setSender((message) => sent.push(message));
+    link.setMic("t1", true);
+    await vi.waitFor(() => expect(sent.some((message) => message.t === "mic-state")).toBe(true));
+    expect(link.route()).toBe("pending");
+    const context = h.context();
+    link.play(tone(24_000));
+    micFrames(context, 0.1);
+    expect(sent.filter((message) => message.t === "mic-pcm")).toHaveLength(0);
     link.dispose();
   });
 
@@ -285,9 +308,8 @@ describe("voice link echo path", () => {
     await vi.waitFor(() => expect(sent.some((message) => message.t === "mic-state")).toBe(true));
     expect(link.route()).toBe("direct");
     const context = h.context();
-    link.play(encodeVoiceSamples(new Float32Array(24_000).fill(0.5)));
-    const sound = context.nodes.filter((node) => node.kind === "sound").at(-1)!;
-    expect(reaches(sound, context.destination)).toBe(true);
+    link.play(tone(24_000));
+    expect(reaches(lastSound(context), context.destination)).toBe(true);
     micFrames(context, 0.1);
     expect(sent.filter((message) => message.t === "mic-pcm")).toHaveLength(0);
     context.currentTime = 2;
@@ -301,7 +323,7 @@ describe("voice link echo path", () => {
     const link = createVoiceLink(h.env);
     const sent: { t: string }[] = [];
     link.setSender((message) => sent.push(message));
-    link.unlock();
+    link.play(tone(480));
     await flush();
     expect(link.route()).toBe("pending");
     vi.advanceTimersByTime(5_000);
@@ -310,6 +332,9 @@ describe("voice link echo path", () => {
     const context = h.context();
     const output = context.nodes.find((node) => node.kind === "gain")!;
     expect(output.targets.has(context.destination)).toBe(true);
+    // More sound does not try again on every frame.
+    link.play(tone(480));
+    expect(FakePeer.all).toHaveLength(2);
 
     link.setMic("t1", true);
     await vi.waitFor(() => expect(sent.some((message) => message.t === "mic-state")).toBe(true));
@@ -324,11 +349,32 @@ describe("voice link echo path", () => {
   it("goes back to Web Audio when an established loopback fails", async () => {
     const h = harness();
     const link = createVoiceLink(h.env);
-    link.unlock();
+    link.play(tone(480));
     await connectLoopback();
     FakePeer.all[1]!.ice("failed");
     expect(link.route()).toBe("direct");
     expect(h.body.children.size).toBe(0);
+    const context = h.context();
+    link.play(tone(480));
+    expect(reaches(lastSound(context), context.destination)).toBe(true);
+    link.dispose();
+  });
+
+  it("closes the WebRTC path with the connection and makes it again for the next sound", async () => {
+    const h = harness();
+    const link = createVoiceLink(h.env);
+    link.setSender(() => undefined);
+    link.play(tone(480));
+    await connectLoopback();
+    link.setSender(null);
+    expect(FakePeer.all.every((peer) => peer.closed)).toBe(true);
+    expect(h.body.children.size).toBe(0);
+    expect(link.route()).toBe("pending");
+    link.setSender(() => undefined);
+    link.play(tone(480));
+    await connectLoopback();
+    expect(FakePeer.all).toHaveLength(4);
+    expect(link.route()).toBe("webrtc");
     link.dispose();
   });
 });
