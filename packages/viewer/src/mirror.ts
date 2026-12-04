@@ -44,7 +44,7 @@ import {
   planDelta,
   resyncDecision,
   snapshotDecision,
-  type CatchUp,
+  type SyncState,
 } from "./mirror-sync";
 
 /** How long the page in view waits for the snapshot of the tab that is replacing it. */
@@ -78,13 +78,11 @@ export interface Mirror {
   recover(reason: string): void;
   /**
    * The focused editor of the replay went apart from the page's: bring just that editor back in
-   * step (editable-patch.ts), keeping focus, caret and keyboard. Without a focused editor, or when
+   * step (editable-patch.ts), keeping focus, caret and keyboard. Without such an editor, or when
    * that cannot be done, the page is recovered as `recover` does (with hybrid input, once the
    * person pauses typing).
-   */
-  /**
-   * `nodeId`: that editing host's catch-up, focused here or not (default: the focused one). One
-   * that is gone from the page in view, with no editor focused instead, needs nothing.
+   * @param nodeId The editing host to catch up, focused here or not (default: the focused one).
+   *   One that is gone from the page in view, with no editor focused instead, needs nothing.
    */
   reconcileEditable(reason: string, nodeId?: number): void;
   connectionLost(): void;
@@ -119,9 +117,9 @@ export interface MirrorOpts {
   requestResync(tab: TabId, reason: string): void;
   now?: () => number;
   clock?: ServerClock;
-  /** Shared with Phase-1 echo so predicted edit state can join the rebuild restore point. */
+  /** Shared with the typing echo (pipeline/echo.ts), so its pending edits survive a rebuild. */
   restoreHooks?: RebuildRestoreHooks;
-  /** Phase-1 listeners live inside this Replayer's iframe and must be renewed on rebuild. */
+  /** The input listeners live inside this Replayer's iframe: attached again to each new one. */
   attachInteraction?(tab: TabId, replayer: Replayer): () => void;
   /** Sees each Replayer from before its snapshot is cast until it is destroyed. */
   watchReplayer?(tab: TabId, replayer: Replayer): () => void;
@@ -162,7 +160,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
   const clock = opts.clock ?? createServerClock({ now });
   const restoreHooks = opts.restoreHooks ?? createRebuildRestoreHooks();
   /** The stream state (see mirror-sync.ts) and the page in view. */
-  const sync: { activeTab: TabId | null; snapshotPending: boolean; catchUp: CatchUp } = {
+  const sync: SyncState = {
     activeTab: null,
     snapshotPending: false,
     catchUp: null,
@@ -596,6 +594,19 @@ export function createMirror(opts: MirrorOpts): Mirror {
   };
 
   /**
+   * A snapshot or subtree is the waiting editor's catch-up when it is for that tab and the page in
+   * view, in the same epoch, and no other catch-up or snapshot is under way.
+   */
+  const editablePatchFits = (message: Snapshot | Subtree): boolean =>
+    editablePatch !== null &&
+    editablePatch.tab === message.tab &&
+    state?.tab === message.tab &&
+    state.epoch === message.epoch &&
+    !state.needsSnapshot &&
+    !sync.snapshotPending &&
+    sync.catchUp === null;
+
+  /**
    * The catch-up for an editor: once the live replay has applied every event the catch-up covers,
    * the editor's content is taken from it. The rest of the page is the same in both.
    */
@@ -738,13 +749,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
           break;
         case "snapshot":
           if (editablePatch !== null && editablePatch.tab === msg.tab) {
-            if (
-              state?.tab === msg.tab &&
-              state.epoch === msg.epoch &&
-              !state.needsSnapshot &&
-              !sync.snapshotPending &&
-              sync.catchUp === null
-            ) {
+            if (editablePatchFits(msg)) {
               applyEditablePatch(msg);
               break;
             }
@@ -773,16 +778,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
           break;
         case "subtree":
           // The editor's catch-up from the gateway's live tree: patched in place, as from a snapshot.
-          if (
-            editablePatch !== null &&
-            editablePatch.tab === msg.tab &&
-            state?.tab === msg.tab &&
-            state.epoch === msg.epoch &&
-            !state.needsSnapshot &&
-            !sync.snapshotPending &&
-            sync.catchUp === null
-          )
-            applyEditablePatch(msg);
+          if (editablePatchFits(msg)) applyEditablePatch(msg);
           break;
         case "resync":
           // An editor's catch-up opens with this: the page in view stays as it is, usable.
