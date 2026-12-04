@@ -2734,10 +2734,13 @@ async function phoneSelect(mirror: Mirror): Promise<void> {
   };
   const long =
     "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango";
-  const cases: Array<{ selector: string; text: string; words: string[] }> = [
+  const cases: Array<{ selector: string; text: string; words: string[]; keyboard?: true }> = [
     {
       selector: "#composer",
       text: long,
+      // The composer at the bottom of the page, under a soft keyboard (the visual viewport
+      // shrinks, as on iOS and Android Chrome): the bar must stay above it.
+      keyboard: true,
       words: ["bravo", "charlie", "echo", "golf", "delta", "hotel", "india", "kilo"],
     },
     {
@@ -2751,7 +2754,21 @@ async function phoneSelect(mirror: Mirror): Promise<void> {
       words: ["bravo", "charlie", "echo", "golf", "delta", "alpha", "echo", "bravo"],
     },
   ];
-  for (const { selector, text, words } of cases) {
+  const keyboardOpen = (height: number | null) =>
+    page.evaluate(
+      String.raw`((height) => {
+        const visual = window.visualViewport;
+        if (height === null) {
+          delete visual.height;
+          delete visual.offsetTop;
+        } else {
+          Object.defineProperty(visual, "height", { configurable: true, get: () => height });
+          Object.defineProperty(visual, "offsetTop", { configurable: true, get: () => 0 });
+        }
+        visual.dispatchEvent(new Event("resize"));
+      })(${JSON.stringify(height)})`,
+    );
+  for (const { selector, text, words, keyboard } of cases) {
     const [first, word, last, other, cutWord, pasteWord, doubleWord, tapWord] = words as [
       string,
       string,
@@ -2767,6 +2784,10 @@ async function phoneSelect(mirror: Mirror): Promise<void> {
     const seen: Record<string, unknown> = {};
     await setText(selector, text);
     await settle();
+    if (keyboard) {
+      await keyboardOpen(Math.round(page.viewportSize()!.height * 0.55));
+      await page.waitForTimeout(400);
+    }
 
     // A long press selects the word under the finger, on the page.
     let from = sentInput.length;
@@ -2786,6 +2807,7 @@ async function phoneSelect(mirror: Mirror): Promise<void> {
       `${step("long press")}: sent ${JSON.stringify(sent)}`,
     );
     let shown = await ui();
+    seen.bar = shown.bar;
     expect(
       shown.start !== null && shown.end !== null,
       `${step("long press")}: no handles (${JSON.stringify(shown)})`,
@@ -2950,6 +2972,11 @@ async function phoneSelect(mirror: Mirror): Promise<void> {
       shown.start === null && shown.end === null && shown.bar === null,
       `${step("tap")}: the selection UI is still shown (${JSON.stringify(shown)})`,
     );
+    if (keyboard) {
+      seen.keyboard = (await ui()).visible;
+      await keyboardOpen(null);
+      await page.waitForTimeout(400);
+    }
     console.log(`${label} phone-select ${selector}: ${JSON.stringify(seen)}`);
     await setText(selector, "");
     await settle();
