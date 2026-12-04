@@ -4,7 +4,7 @@
  * overlay). The page decides for itself: its acknowledgement brings where the selection really
  * is, which replaces the prediction. Pure: no DOM (lines on screen come from `vertical`).
  */
-import { nextGrapheme, previousGrapheme } from "./proxy-plan";
+import { nextGrapheme, previousGrapheme, segmenter } from "./proxy-plan";
 
 /** A selection as offsets into a field's text: the anchor stays, the head moves. */
 export interface Sel {
@@ -31,20 +31,9 @@ export function platformOf(
   return "other";
 }
 
-type WordSegmenter = {
-  segment(text: string): Iterable<{ segment: string; index: number; isWordLike?: boolean }>;
-};
-let wordSegmenter: WordSegmenter | null | undefined;
+/** The words of `text`, and the runs of spaces or punctuation between them. */
 function words(text: string): Array<{ start: number; end: number; word: boolean }> {
-  if (wordSegmenter === undefined) {
-    const Intl_ = (
-      globalThis as { Intl?: { Segmenter?: new (...args: unknown[]) => WordSegmenter } }
-    ).Intl;
-    wordSegmenter =
-      Intl_?.Segmenter === undefined
-        ? null
-        : new Intl_.Segmenter(undefined, { granularity: "word" });
-  }
+  const wordSegmenter = segmenter("word");
   const out: Array<{ start: number; end: number; word: boolean }> = [];
   if (wordSegmenter !== null) {
     for (const part of wordSegmenter.segment(text))

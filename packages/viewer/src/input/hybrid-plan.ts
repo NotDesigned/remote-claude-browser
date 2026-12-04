@@ -9,16 +9,14 @@
  * planned by proxy-plan.ts (Backspaces, Deletes, the text); any other edit selects the range it
  * replaced and types the new text over it.
  */
+import type { Sel } from "./caret-moves";
 import { arrowWalk, commonEnds, planEdit } from "./proxy-plan";
+
+export type { Sel } from "./caret-moves";
 
 /** A field's text and selection: `anchor` stays, `head` is where the caret is drawn. */
 export interface FieldState {
   text: string;
-  anchor: number;
-  head: number;
-}
-
-export interface Sel {
   anchor: number;
   head: number;
 }

@@ -37,23 +37,33 @@ export type PlanOp =
 /** More presses than this for one edit and the edit is not replayed (the caller falls back). */
 export const MAX_PLAN_PRESSES = 48;
 
-type Segmenter = { segment(text: string): Iterable<unknown> };
-let segmenter: Segmenter | null | undefined;
+export interface Segmenter {
+  segment(text: string): Iterable<{ segment: string; index: number; isWordLike?: boolean }>;
+}
+const segmenters = new Map<"grapheme" | "word", Segmenter | null>();
+
+/**
+ * The Intl.Segmenter for `granularity`, made once; null in a browser without one, where each
+ * caller falls back on its own rule.
+ */
+export function segmenter(granularity: "grapheme" | "word"): Segmenter | null {
+  let found = segmenters.get(granularity);
+  if (found === undefined) {
+    const Intl_ = (globalThis as { Intl?: { Segmenter?: new (...args: unknown[]) => Segmenter } })
+      .Intl;
+    found = Intl_?.Segmenter === undefined ? null : new Intl_.Segmenter(undefined, { granularity });
+    segmenters.set(granularity, found);
+  }
+  return found;
+}
 
 /** Grapheme clusters in `text`, by Intl.Segmenter where there is one, else code points. */
 export function graphemeCount(text: string): number {
   if (text === "") return 0;
-  if (segmenter === undefined) {
-    const Intl_ = (globalThis as { Intl?: { Segmenter?: new (...args: unknown[]) => Segmenter } })
-      .Intl;
-    segmenter =
-      Intl_?.Segmenter === undefined
-        ? null
-        : new Intl_.Segmenter(undefined, { granularity: "grapheme" });
-  }
-  if (segmenter === null) return [...text].length;
+  const graphemes = segmenter("grapheme");
+  if (graphemes === null) return [...text].length;
   let count = 0;
-  for (const _ of segmenter.segment(text)) count++;
+  for (const _ of graphemes.segment(text)) count++;
   return count;
 }
 
@@ -236,36 +246,20 @@ export function opText(op: PlanOp): string {
 /** Code units of the grapheme before `at` (0 at the start). */
 export function previousGrapheme(text: string, at: number): number {
   if (at <= 0) return 0;
-  const before = text.slice(Math.max(0, at - 64), at);
-  const last = lastSegment(before);
-  return last === 0 ? 0 : last;
+  return graphemes(text.slice(Math.max(0, at - 64), at)).at(-1)?.length ?? 0;
 }
 
 /** Code units of the grapheme after `at` (0 at the end). */
 export function nextGrapheme(text: string, at: number): number {
   if (at >= text.length) return 0;
-  return firstSegment(text.slice(at, at + 64));
+  return graphemes(text.slice(at, at + 64))[0]?.length ?? 0;
 }
 
-function segments(text: string): string[] {
-  graphemeCount("x");
-  if (segmenter) {
-    const out: string[] = [];
-    for (const part of segmenter.segment(text) as Iterable<{ segment: string }>)
-      out.push(part.segment);
-    return out;
-  }
-  return [...text];
-}
-
-function lastSegment(text: string): number {
-  const parts = segments(text);
-  return parts.length === 0 ? 0 : parts[parts.length - 1]!.length;
-}
-
-function firstSegment(text: string): number {
-  const parts = segments(text);
-  return parts.length === 0 ? 0 : parts[0]!.length;
+/** The grapheme clusters of `text`, or its code points without Intl.Segmenter. */
+function graphemes(text: string): string[] {
+  const segments = segmenter("grapheme");
+  if (segments === null) return [...text];
+  return Array.from(segments.segment(text), (part) => part.segment);
 }
 
 /** One arrow press of a selection walk: Shift held extends the selection. */

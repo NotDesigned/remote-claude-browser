@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   MAX_PLAN_PRESSES,
   applyOps,
@@ -7,6 +7,7 @@ import {
   commonEnds,
   graphemeCount,
   planEdit,
+  segmenter,
   selectionPresses,
   type PlanOp,
   type ProxyState,
@@ -279,5 +280,36 @@ describe("selection presses", () => {
       "ArrowLeft",
       "Shift+ArrowRight",
     ]);
+  });
+});
+
+describe("without Intl.Segmenter", () => {
+  it("falls back on code points for graphemes and on the regex for words", async () => {
+    const intl = Intl as { Segmenter?: unknown };
+    const original = intl.Segmenter;
+    vi.resetModules();
+    intl.Segmenter = undefined;
+    try {
+      const plan = await import("./proxy-plan");
+      const moves = await import("./caret-moves");
+      expect(plan.segmenter("grapheme")).toBeNull();
+      expect(plan.segmenter("word")).toBeNull();
+      // A flag is one grapheme but two code points.
+      expect(plan.graphemeCount("a🇯🇵b")).toBe(4);
+      expect(plan.previousGrapheme("a😀", 3)).toBe(2);
+      expect(plan.nextGrapheme("😀a", 0)).toBe(2);
+      expect(moves.wordAt("hello, world", 8)).toEqual({ anchor: 7, head: 12 });
+      expect(moves.wordAt("hello, world", 5)).toEqual({ anchor: 0, head: 5 });
+      expect(moves.wordStep("hello, world", 12, false, "other")).toBe(7);
+    } finally {
+      intl.Segmenter = original;
+      vi.resetModules();
+    }
+  });
+
+  it("makes one segmenter per granularity", () => {
+    expect(segmenter("grapheme")).toBe(segmenter("grapheme"));
+    expect(segmenter("word")).not.toBe(segmenter("grapheme"));
+    expect(graphemeCount("a🇯🇵b")).toBe(3);
   });
 });
