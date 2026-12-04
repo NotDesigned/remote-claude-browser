@@ -227,12 +227,15 @@ export async function startClientGateway(
         legacySharedKeyOwnerId: userStore.bootstrapAdmin.id,
       })
     : undefined;
+  /** A shared CPA instance's credentials go out through the bootstrap admin's exits. */
+  const exitOwner = (user: FrontendUser, instance: { scope: string }) =>
+    instance.scope === "shared" ? userStore.bootstrapAdmin : user;
   const cpaRuntime = cpaStore
     ? createCpaRuntime({
         store: cpaStore,
         driver: createCpaBrokerDriver(process.env.CPA_BROKER_SOCKET!),
         resolveProxyForUser: async (user, proxyId, instance) => {
-          if (instance.scope === "shared") user = userStore.bootstrapAdmin;
+          user = exitOwner(user, instance);
           if (!proxyId) throw new CpaError(409, "CPA_PROXY_REQUIRED", "请为授权选择出口节点");
           const proxy = await proxyCatalog.resolveProxyForUser(user, proxyId);
           const scope = egressScope(user.id, proxyId);
@@ -244,7 +247,7 @@ export async function startClientGateway(
           };
         },
         checkProxyForUser: async (user, proxyId, instance) => {
-          if (instance.scope === "shared") user = userStore.bootstrapAdmin;
+          user = exitOwner(user, instance);
           const proxy = await proxyCatalog.resolveProxyForUser(user, proxyId);
           const health = await networkRuntime.checkEgress(egressScope(user.id, proxyId));
           if (health.status !== "healthy" || !health.timeZone)
@@ -288,6 +291,12 @@ export async function startClientGateway(
     );
   const resourceSampler = options.resourceSampler ?? createResourceSampler();
   const resources = createResourceMonitor(resourceSampler, await resourceSampler.sample());
+  /** Memory admission for a workspace or a browser; a refusal sleeps the longest idle offline one. */
+  const memoryShort = async (extraBytes?: number) => {
+    const short = await resources.memoryShort(extraBytes);
+    if (short) idleReaper.pressure();
+    return short;
+  };
   let stopping = false;
   const isStopping = () => stopping;
   const report = (message: string, error: unknown) => {
@@ -363,12 +372,7 @@ export async function startClientGateway(
         {
           e2e,
           sessions: clientSessions,
-          memoryShort: async () => {
-            const short = await resources.memoryShort();
-            // Refused for memory: make room by sleeping the longest idle offline session.
-            if (short) idleReaper.pressure();
-            return short;
-          },
+          memoryShort,
           openAccount: (id) => accounts.open(id),
           publish: (sid, message) => hub.publish(sid, message),
           isDriver: (viewerId, sid) => hub.isDriver(viewerId, sid),
@@ -413,11 +417,7 @@ export async function startClientGateway(
     profileUser,
     proxyCatalog,
     checkedExitZone: (userId, proxyId) => checkedZones.get(`${userId}/${proxyId}`),
-    memoryShort: async (extraBytes) => {
-      const short = await resources.memoryShort(extraBytes);
-      if (short) idleReaper.pressure();
-      return short;
-    },
+    memoryShort,
     isPhoneSession: (sid) => clientSessions.get(sid)?.phone === true,
     isClosing: (sid) => registry.isClosing(sid),
     workspacesOn: (accountId) =>
@@ -638,7 +638,6 @@ export async function startClientGateway(
   });
   const ctx: GatewayContext = {
     assetLanes: () => assetFetcher.lanes(),
-    e2e,
     lock,
     userStore,
     accountStore,
@@ -683,7 +682,7 @@ export async function startClientGateway(
     currentUser,
     currentOwner,
     userIdForOwner: access.userIdForOwner,
-    profileName: (id) => accountStore.all().find((record) => record.id === id)?.name ?? id,
+    profileName: (id) => accountStore.get(id)?.name ?? id,
     onlineSessions: () => hub.onlineSessions(),
     stopSession: registry.releaseLocked,
     oidc: oidc ? { label: oidc.settings.label, issuer: oidc.settings.issuer } : undefined,
