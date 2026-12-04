@@ -46,6 +46,8 @@
     "test:composer-input": "bash scripts/limited-run.sh tsx scripts/composer-input-smoke.mts",
     "test:tap-target": "bash scripts/limited-run.sh tsx scripts/tap-target-smoke.mts",
     "test:two-client": "bash scripts/limited-run.sh tsx scripts/two-client-smoke.mts",
+    "test:renderer-recovery": "bash scripts/limited-run.sh tsx scripts/renderer-recovery-smoke.mts",
+    "test:client-ui": "bash scripts/limited-run.sh node scripts/client-ui-smoke.mjs",
     "bench:live-tree": "bash scripts/limited-run.sh tsx scripts/live-tree-bench.mts",
     "test:live-tree-accept": "bash scripts/limited-run.sh pnpm -F @mirror/gateway exec tsx src/hub/live-tree.accept.ts",
     "probe:oopif": "bash scripts/limited-run.sh tsx scripts/probe-oopif.ts",
