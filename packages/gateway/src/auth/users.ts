@@ -2,9 +2,7 @@
  * Front-end identities and profile ownership.
  */
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
-import { chmod, mkdir, open } from "node:fs/promises";
-import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { openPrivateDatabase } from "../storage/sqlite";
 
 export type UserRole = "admin" | "user";
 
@@ -139,21 +137,10 @@ export interface UserStore {
 
 export async function createUserStore(options: UserStoreOptions): Promise<UserStore> {
   const now = options.now ?? Date.now;
-  const persistent = options.file !== ":memory:";
-  if (persistent) {
-    await mkdir(dirname(options.file), { recursive: true, mode: 0o700 });
-    const file = await open(options.file, "a", 0o600);
-    await file.close();
-    await chmod(options.file, 0o600);
-  }
-  const db = new DatabaseSync(options.file);
+  const { db, finish } = await openPrivateDatabase(options.file);
   let closed = false;
   try {
     db.exec(`
-      PRAGMA foreign_keys = ON;
-      PRAGMA busy_timeout = 5000;
-      PRAGMA trusted_schema = OFF;
-      PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY,
         username TEXT NOT NULL,
@@ -591,11 +578,7 @@ export async function createUserStore(options: UserStoreOptions): Promise<UserSt
     // Existing databases are never re-seeded from an environment variable after a password change.
     void store.bootstrapAdmin;
     pruneSessions();
-    if (persistent)
-      for (const file of [`${options.file}-wal`, `${options.file}-shm`])
-        await chmod(file, 0o600).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT") throw error;
-        });
+    await finish();
     return store;
   } catch (error) {
     db.close();

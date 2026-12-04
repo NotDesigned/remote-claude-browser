@@ -1,8 +1,6 @@
 /** CPA tenancy is an instance boundary: each owner has different config and OAuth storage. */
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, mkdir, open } from "node:fs/promises";
-import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { openPrivateDatabase } from "../storage/sqlite";
 import type { FrontendUser } from "../auth/users";
 
 export class CpaError extends Error {
@@ -78,13 +76,8 @@ export async function createCpaStore(options: {
   now?: () => number;
   legacySharedKeyOwnerId?: string;
 }) {
-  if (options.file !== ":memory:") {
-    await mkdir(dirname(options.file), { recursive: true, mode: 0o700 });
-    await (await open(options.file, "a", 0o600)).close();
-    await chmod(options.file, 0o600);
-  }
-  const db = new DatabaseSync(options.file);
-  db.exec(`PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;
+  const { db, finish } = await openPrivateDatabase(options.file);
+  db.exec(`
     CREATE TABLE IF NOT EXISTS cpa_instances (
       id TEXT PRIMARY KEY, owner_id TEXT UNIQUE, scope_key TEXT UNIQUE NOT NULL,
       desired_state TEXT NOT NULL CHECK (desired_state IN ('running','stopped')),
@@ -130,10 +123,7 @@ export async function createCpaStore(options: {
     db.exec("ALTER TABLE cpa_oauth_sessions ADD COLUMN url TEXT");
   if (!oauthColumns.some((column) => column.name === "completed"))
     db.exec("ALTER TABLE cpa_oauth_sessions ADD COLUMN completed INTEGER NOT NULL DEFAULT 0");
-  if (options.file !== ":memory:") {
-    await chmod(options.file + "-wal", 0o600);
-    await chmod(options.file + "-shm", 0o600);
-  }
+  await finish();
   const now = options.now ?? Date.now;
   const get = (id: string): CpaInstance | undefined => {
     const row = db.prepare("SELECT * FROM cpa_instances WHERE id=?").get(id) as unknown as
