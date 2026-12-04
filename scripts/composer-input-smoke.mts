@@ -283,6 +283,64 @@ mute.textContent = "Mute";
 mute.addEventListener("mousedown", (event) => event.preventDefault());
 mute.addEventListener("click", () => (window.voice.muted = !window.voice.muted));
 document.getElementById("bar").append(mute);
+// A slash-command menu, as claude.ai's: "/" at the start of a line opens a listbox above the
+// composer; Up and Down move the active option, Enter or Tab puts it in place of what was typed
+// after "/", Escape closes it. The page's own keys only: the viewer must send them.
+const slash = document.createElement("div");
+slash.id = "slash";
+slash.setAttribute("role", "listbox");
+slash.style.cssText = "display:none;background:#fff;border:1px solid #888;padding:2px";
+document.getElementById("bar").prepend(slash);
+const commands = ["alpha", "beta", "gamma"];
+window.slashMenu = { open: false, active: 0, closedAt: null, keys: [] };
+const slashQuery = () => {
+  const $from = view.state.selection.$from;
+  const before = $from.parent.textBetween(0, $from.parentOffset, "\\n");
+  return /^\\/\\w*$/.test(before) ? before : null;
+};
+const renderSlash = () => {
+  const menu = window.slashMenu;
+  slash.style.display = menu.open ? "block" : "none";
+  slash.replaceChildren(
+    ...commands.map((command, index) => {
+      const option = document.createElement("div");
+      option.id = "slash-" + command;
+      option.setAttribute("role", "option");
+      option.setAttribute("aria-selected", String(index === menu.active));
+      option.style.background = index === menu.active ? "#cce" : "";
+      option.textContent = "/" + command;
+      return option;
+    }),
+  );
+};
+const updateSlash = () => {
+  const query = slashQuery();
+  const menu = window.slashMenu;
+  const open = query !== null && menu.closedAt !== query;
+  if (open && !menu.open) menu.active = 0;
+  if (query === null) menu.closedAt = null;
+  menu.open = open;
+  renderSlash();
+};
+document.getElementById("bar").addEventListener("input", () => setTimeout(updateSlash, 0), true);
+document.getElementById("bar").addEventListener("keydown", (event) => {
+  const menu = window.slashMenu;
+  if (!menu.open) return;
+  const handled = ["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"];
+  if (!handled.includes(event.key)) return;
+  menu.keys.push(event.key + (event.isTrusted ? "" : ":untrusted"));
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.key === "ArrowDown") menu.active = (menu.active + 1) % commands.length;
+  else if (event.key === "ArrowUp") menu.active = (menu.active + commands.length - 1) % commands.length;
+  else if (event.key === "Escape") menu.closedAt = slashQuery();
+  else {
+    const $from = view.state.selection.$from;
+    const start = $from.pos - $from.parentOffset;
+    view.dispatch(view.state.tr.insertText(commands[menu.active] + " ", start, $from.pos));
+  }
+  updateSlash();
+}, true);
 document.getElementById("composer").focus();
 </script>`;
 const remoteUrl = "https://claude.ai/composer-input-fixture";
@@ -1348,6 +1406,79 @@ async function checkTrusted(label: string, name: string, remote: Page, sentInput
     [],
     `${label} ${name}: untrusted input events reached the page's fields`,
   );
+}
+
+/**
+ * A page menu attached to the composer (claude.ai's slash commands, mentions, autocomplete):
+ * Up, Down and Enter typed while it is open go to the page's menu, not the caret here. "/" opens
+ * it; Down, Down, Up make "beta" active; Enter puts "beta " in the composer and sends nothing.
+ */
+async function slashMenu({ label, page, remote, mirrored, type }: Mirror): Promise<void> {
+  const settle = async () => {
+    await page.waitForTimeout(400);
+    await page
+      .waitForFunction(
+        () => (window as any).__mirrorInputLab?.outstanding("composer") === 0,
+        undefined,
+        { timeout: 10_000 },
+      )
+      .catch(() => undefined);
+    await page.waitForTimeout(300 + link.rttMs * 2);
+  };
+  await mirrored.locator("#composer").click();
+  await remote.evaluate(() => {
+    const view = (window as any).composerView;
+    view.dispatch(view.state.tr.delete(0, view.state.doc.content.size));
+  });
+  await settle();
+  const before = await remote.evaluate(() => (window as any).sentMessages.length as number);
+  await type("/");
+  // The menu shows here as on the page before the person picks from it.
+  await mirrored.locator("#slash").waitFor({ state: "visible", timeout: 10_000 });
+  for (const key of ["ArrowDown", "ArrowDown", "ArrowUp"]) {
+    await page.keyboard.press(key);
+    await page.waitForTimeout(80);
+  }
+  await settle();
+  const active = await remote.evaluate(() => (window as any).slashMenu.active as number);
+  await page.keyboard.press("Enter");
+  await settle();
+  const picked = await remote.evaluate(
+    () => (window as any).composerView.state.doc.textContent as string,
+  );
+  await type("x");
+  await settle();
+  const result = {
+    label,
+    mode: inputMode,
+    active,
+    keys: await remote.evaluate(() => (window as any).slashMenu.keys as string[]),
+    picked,
+    pageText: await remote.evaluate(
+      () => (window as any).composerView.state.doc.textContent as string,
+    ),
+    here: (await mirrored.locator("#composer").textContent()) ?? "",
+    sent: await remote.evaluate(
+      (from) => ((window as any).sentMessages as string[]).slice(from),
+      before,
+    ),
+  };
+  console.log(`slash-menu ${JSON.stringify(result)}`);
+  assert.equal(result.active, 1, `${label} slash-menu: Up and Down did not reach the page's menu`);
+  assert.deepEqual(
+    result.keys,
+    ["ArrowDown", "ArrowDown", "ArrowUp", "Enter"],
+    `${label} slash-menu: the page's menu got other keys`,
+  );
+  assert.equal(result.picked, "beta ", `${label} slash-menu: Enter did not pick the option`);
+  assert.equal(result.pageText, "beta x", `${label} slash-menu: the page's composer`);
+  assert.equal(result.here, "beta x", `${label} slash-menu: the composer here`);
+  assert.deepEqual(result.sent, [], `${label} slash-menu: Enter sent a message`);
+  await remote.evaluate(() => {
+    const view = (window as any).composerView;
+    view.dispatch(view.state.tr.delete(0, view.state.doc.content.size));
+  });
+  console.log(`${label}: the page's slash menu takes Up, Down and Enter.`);
 }
 
 async function textarea({ label, page, remote, mirrored, type }: Mirror): Promise<void> {
@@ -3308,9 +3439,16 @@ async function phoneSelect(mirror: Mirror): Promise<void> {
 
 // COMPOSER_SMOKE_ONLY=Desktop,rounds (any of Desktop, Phone, rounds, sends, slow-page, textarea,
 // paste, keyboard, voice, caret, after-enter, fields, select-all, select-all-mac, midedit,
-// phone-select) runs part of it; COMPOSER_SMOKE_ONLY=gate runs only the gate. fields, the
+// phone-select, slash-menu) runs part of it; COMPOSER_SMOKE_ONLY=gate runs only the gate. fields, the
 // select-all runs, midedit and phone-select are long: they run only when named.
-const NAMED_ONLY = new Set(["fields", "select-all", "select-all-mac", "midedit", "phone-select"]);
+const NAMED_ONLY = new Set([
+  "fields",
+  "select-all",
+  "select-all-mac",
+  "midedit",
+  "phone-select",
+  "slash-menu",
+]);
 
 const only = (process.env.COMPOSER_SMOKE_ONLY ?? "").split(",").filter(Boolean);
 const phone = device === "iphone" || device === "pixel";
@@ -3342,6 +3480,8 @@ const runs: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> 
       ] as const)
     : []),
   ["Desktop", false, afterEnter, "after-enter"],
+  ["Desktop", false, slashMenu, "slash-menu"],
+  ["Phone", true, slashMenu, "slash-menu"],
   ["Phone", true, afterEnter, "after-enter"],
   ["Desktop", false, fields, "fields"],
   ["Phone", true, fields, "fields"],

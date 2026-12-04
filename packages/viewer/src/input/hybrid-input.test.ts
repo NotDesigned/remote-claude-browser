@@ -356,6 +356,32 @@ describe("hybrid input: delivery", () => {
     expect(t.log()).toEqual([]);
   });
 
+  it("sends Up, Down, Tab, Escape and Enter to a page menu open for the field", () => {
+    const t = setup();
+    t.focus();
+    t.type("/b");
+    t.clear();
+    t.field.setAttribute("aria-expanded", "true");
+    for (const key of ["ArrowDown", "ArrowUp", "Escape"]) {
+      const event = t.emit("keydown", { key, code: key });
+      expect(event.defaultPrevented).toBe(true);
+      t.emit("keyup", { key, code: key });
+    }
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    t.emit("keyup", { key: "Enter", code: "Enter" });
+    expect(t.log()).toEqual(["ArrowDown", "ArrowUp", "Escape", "Enter"]);
+    expect(t.lab.menuKeys).toBe(4);
+    // Enter picked from the menu: the page's rewrite shows, nothing is typed back.
+    t.field.setAttribute("aria-expanded", "false");
+    t.clear();
+    t.hybrid.pageValue(7, "beta ");
+    t.settle("beta ");
+    expect(t.read().text).toBe("beta ");
+    expect(t.log()).toEqual([]);
+    // Without the menu, the arrows are the caret's again.
+    expect(t.emit("keydown", { key: "ArrowDown", code: "ArrowDown" }).defaultPrevented).toBe(false);
+  });
+
   it("sends a press the page has not focused yet, and then starts from an end", () => {
     const t = setup();
     t.hybrid.remoteFocus({ id: 3, editable: true });

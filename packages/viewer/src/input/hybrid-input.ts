@@ -74,6 +74,8 @@ export const DISPATCH_WAIT_MS = 500;
 export const RELEASE_MS = 5_000;
 /** A page change of the editing host while the person is not editing it: its copy this soon after. */
 export const MUTATION_CHECK_MS = 300;
+/** While text may have been sent, the page's copy of the editor is checked this often. */
+export const POLL_MS = 1_000;
 /** Shift+Enter's line break comes this soon after its key. */
 const SHIFT_ENTER_MS = 1_000;
 
@@ -102,6 +104,8 @@ export interface HybridLab {
   restores: number;
   adopted: number;
   undelivered: number;
+  /** Keys sent to a page menu instead of moving the caret here. */
+  menuKeys: number;
   /** What each page change did (inputlab: lengths and decisions, never the text). */
   changes: string[];
 }
@@ -120,6 +124,7 @@ export function createHybridLab(): HybridLab {
     restores: 0,
     adopted: 0,
     undelivered: 0,
+    menuKeys: 0,
     changes: [],
   };
 }
@@ -141,7 +146,7 @@ export interface HybridInputOptions {
     keyDown(event: KeyboardEvent, focus: EditableFocus | null): void;
   };
   /** Asks for the page's copy of the focused editing host (the mirror's editable patch). */
-  reconcile?(): boolean;
+  reconcile?(nodeId?: number): boolean;
   onPasteFiles?(files: File[]): void;
   /** The field of a replay element (tests replace it). */
   fieldFor?(element: Element): HybridField | null;
@@ -238,6 +243,33 @@ const CARET_KEYS = new Set([
   "PageUp",
   "PageDown",
 ]);
+/** Keys a page menu attached to the field takes while it is open. */
+const MENU_KEYS = new Set(["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"]);
+/** How far from the field a visible listbox or menu still belongs to it, in CSS pixels. */
+const MENU_REACH_PX = 400;
+
+/**
+ * A page menu is open for the field: the field says so (aria-expanded, aria-activedescendant),
+ * or a visible listbox or menu with options is shown next to it (claude.ai's slash commands and
+ * mentions, a search box's suggestions).
+ */
+export function menuOpenFor(field: HTMLElement): boolean {
+  if (field.getAttribute("aria-expanded") === "true") return true;
+  if ((field.getAttribute("aria-activedescendant") ?? "") !== "") return true;
+  const doc = field.ownerDocument;
+  if (typeof doc.querySelectorAll !== "function") return false;
+  const box = field.getBoundingClientRect();
+  for (const list of doc.querySelectorAll('[role="listbox"],[role="menu"]')) {
+    if (field.contains(list)) continue;
+    if (list.querySelector('[role="option"],[role="menuitem"]') === null) continue;
+    const rect = list.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) continue;
+    if (rect.bottom < box.top - MENU_REACH_PX || rect.top > box.bottom + MENU_REACH_PX) continue;
+    return true;
+  }
+  return false;
+}
+
 /** What a press on may send the field being edited. */
 const SEND_CONTROLS = "button,[role=button],input[type=submit],input[type=button]";
 const NATIVE_SHORTCUTS = new Set(["a", "c", "x", "v", "z", "y"]);
@@ -420,6 +452,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   let mark: EnterMark | null = null;
   let releaseTimer: unknown = null;
   let mutationTimer: unknown = null;
+  /** A page change of the editor came while its check was waiting: check once more after. */
+  let mutationAgain = false;
+  let pollTimer: unknown = null;
+  /** Recorder ids seen inside the editing host being edited (its page changes name them). */
+  let hostIds = new Set<number>();
   /** A patch was asked for to see whether edits of the sent text that waited can go. */
   let releaseCheck = false;
   /** When the person last pressed or typed in the field being edited. */
@@ -549,6 +586,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     }
     session.before = null;
     current = session;
+    if (session.field.kind === "editable") rememberIds(session);
     return session;
   };
 
@@ -558,6 +596,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (element === null) return null;
     if (current?.field.element === element) return current;
     return begin(element);
+  };
+
+  const rememberIds = (session: Session) => {
+    hostIds = new Set(collectSubtreeNodeIds(session.field.element, options.getNodeId));
   };
 
   /** The person is in the middle of an edit: their text has not all been planned. */
@@ -712,8 +754,32 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   const verify = (session: Session) => {
     const doc = session.field.element.ownerDocument;
     const focused = doc.activeElement;
-    if (focused === null || !inField(session, focused)) return false;
-    return options.reconcile?.() === true;
+    if (focused !== null && inField(session, focused)) return options.reconcile?.() === true;
+    // Not focused here (a press on the send button took focus): that editor's copy by its id.
+    const id = nodeId(session);
+    if (session.field.kind !== "editable" || id < 0 || !session.field.element.isConnected)
+      return false;
+    return options.reconcile?.(id) === true;
+  };
+  /** The editing host whose convergence is watched: the one being edited, else the one sent. */
+  const watched = (): Session | null =>
+    current ?? (mark !== null && mark.session.field.element.isConnected ? mark.session : null);
+  /**
+   * While text may have been sent (a mark), the page's copy of the editor is checked every
+   * POLL_MS once nothing is outstanding: its clear may not show here by itself.
+   */
+  const schedulePoll = () => {
+    if (pollTimer !== null) return;
+    pollTimer = setTimer(() => {
+      pollTimer = null;
+      const session = watched();
+      if (mark === null || session === null || session.field.kind !== "editable") return;
+      if (idle()) {
+        const asked = verify(session);
+        lab?.changes.push(`poll: reconcile ${asked}`);
+      }
+      schedulePoll();
+    }, POLL_MS);
   };
   /** The page's text of the field as this replay last showed it. */
   const pageText = (session: Session) =>
@@ -818,7 +884,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
 
   /** With nothing outstanding, the page's field is the truth: its changes show, its caret is known. */
   const syncPage = () => {
-    const session = current;
+    const session = watched();
     if (session === null || !active() || !idle()) return;
     if (now() < dispatchUntil) {
       scheduleSync(dispatchUntil - now());
@@ -827,7 +893,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (session.field.element.isConnected === false) return;
     const page = pageText(session);
     if (page !== session.model.text) {
-      pageChanged(session, page, true);
+      // Typing back what the page lost goes only where the person is (the page's focus).
+      pageChanged(session, page, session === current);
       if (page !== session.model.text) return;
     }
     if (mark !== null && mark.session === session) return;
@@ -867,6 +934,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
 
   /** Enter (or Ctrl/Cmd+Enter): after every edit before it, with what the field shows. */
   const sendEnter = (session: Session, mods: number, event: KeyboardEvent | null) => {
+    const menu = menuOpen(session);
     // What the person sees is what Enter sends: edits that waited go first.
     if (mark !== null) {
       const m = mark;
@@ -899,6 +967,12 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (event !== null) forwarded.set(event.code || event.key, event);
     else options.send(keyMessage(tab, "up", "Enter", "Enter", mods));
     if (lab) lab.enters += 1;
+    // Enter in a page menu picks from it: nothing is sent.
+    if (menu) {
+      if (lab) lab.menuKeys += 1;
+      session.selKnown = false;
+      return;
+    }
     if ((mods & Mod.Shift) === 0) markSent(session);
     if (session.field.kind === "editable")
       options.echo?.keyDown(
@@ -951,7 +1025,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (text.trim() === "" || session.field.text() !== text) return;
     mark = { session, sent: text, localEnd: text.length, local: text, deferred: false };
     scheduleRelease();
+    schedulePoll();
   };
+
+  const menuOpen = (session: Session) => menuOpenFor(session.field.element);
 
   const inField = (session: Session, target: EventTarget | null) =>
     isElement(target) &&
@@ -1001,6 +1078,25 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     }
     const altGraph = event.getModifierState?.("AltGraph") === true;
     const shortcut = (event.ctrlKey || event.metaKey) && !altGraph;
+    if (MENU_KEYS.has(event.key) && !shortcut && !event.altKey && menuOpen(session)) {
+      // A page menu attached to the field (slash commands, mentions, autocomplete) is driven
+      // by these keys on the page, not by the caret here.
+      event.preventDefault();
+      if (event.key === "Enter") {
+        sendEnter(session, eventMods(event), event);
+        return;
+      }
+      commit(session, true);
+      syncSelection(session);
+      const tab = options.tab();
+      if (tab === null) return;
+      options.send(keyMessage(tab, "down", event.key, event.code, eventMods(event)));
+      forwarded.set(event.code || event.key, event);
+      // Tab picks an item (the page rewrites the field); Up, Down and Escape leave the caret.
+      if (event.key === "Tab") session.selKnown = false;
+      if (lab) lab.menuKeys += 1;
+      return;
+    }
     if (event.key === "Enter") {
       if (event.shiftKey && !shortcut && !event.altKey && session.field.kind === "editable") {
         // An editing host's own line break is no text the page's editor would make (a browser adds a
@@ -1222,14 +1318,24 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     },
     pageMutation(ids) {
       const session = current;
-      if (!active() || session === null || session.field.kind !== "editable") return;
-      if (options.nodeFor === undefined || mutationTimer !== null) return;
+      if (!active()) return;
+      if (session === null || session.field.kind !== "editable") {
+        lab?.changes.push(`page mutation: no session`);
+        return;
+      }
+      if (options.nodeFor === undefined) return;
       const host = session.field.element;
+      // Nodes this replay never got (or lost) are known by the ids once seen inside it.
       const touched = ids.some((id) => {
+        if (hostIds.has(id)) return true;
         const node = options.nodeFor!(id);
         return node !== null && (node === host || host.contains(node));
       });
       if (!touched) return;
+      if (mutationTimer !== null) {
+        mutationAgain = true;
+        return;
+      }
       let tries = 0;
       const check = () => {
         mutationTimer = null;
@@ -1237,10 +1343,16 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         // Asked for once every input is acknowledged and the person is not mid-edit.
         if (!idle()) {
           if (++tries < 20) mutationTimer = setTimer(check, MUTATION_CHECK_MS);
+          else lab?.changes.push(`page mutation: never idle`);
           return;
         }
         const asked = verify(session);
         lab?.changes.push(`page mutation: reconcile ${asked}`);
+        if (mutationAgain) {
+          mutationAgain = false;
+          tries = 0;
+          mutationTimer = setTimer(check, MUTATION_CHECK_MS);
+        }
       };
       mutationTimer = setTimer(check, MUTATION_CHECK_MS);
     },
@@ -1292,8 +1404,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     },
     patched() {
       if (!active()) return;
-      lab?.changes.push(`patched ${current?.field.text().length ?? -1}`);
-      const session = current;
+      const session = watched();
+      lab?.changes.push(`patched ${session?.field.text().length ?? -1}`);
+      if (session !== null && session.field.kind === "editable") rememberIds(session);
       const check = releaseCheck;
       releaseCheck = false;
       if (
@@ -1313,7 +1426,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (session !== null && session.field.kind === "editable") {
         session.native = false;
         // The patch puts the caret back by its distance from the end: the person's goes back.
-        if (!session.composing && session.field.text() === localText(session))
+        if (
+          session === current &&
+          !session.composing &&
+          session.field.text() === localText(session)
+        )
           session.field.write(session.field.text(), session.localSel);
       }
       syncPage();
@@ -1339,6 +1456,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       disposed = true;
       if (selectionTimer !== null) clearTimer(selectionTimer);
       if (syncTimer !== null) clearTimer(syncTimer);
+      if (pollTimer !== null) clearTimer(pollTimer);
       if (mutationTimer !== null) clearTimer(mutationTimer);
       current = null;
     },

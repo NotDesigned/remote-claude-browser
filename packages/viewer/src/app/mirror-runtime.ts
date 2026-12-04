@@ -361,11 +361,11 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       input: (focus) => echo.input(focus),
       keyDown: (event, focus) => echo.keyDown(event, focus),
     },
-    reconcile: () => {
+    reconcile: (nodeId) => {
       const tab = presentation.activeTab();
       if (tab === null || !presentation.canInput(tab, "dom") || mirror.getActiveTab() !== tab)
         return false;
-      mirror.reconcileEditable(LOCAL_RESYNC_REASON);
+      mirror.reconcileEditable(LOCAL_RESYNC_REASON, nodeId);
       return true;
     },
     onPasteFiles: (files) => {

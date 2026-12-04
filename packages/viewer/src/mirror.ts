@@ -83,7 +83,8 @@ export interface Mirror {
    * step (editable-patch.ts), keeping focus, caret and keyboard. Without a focused editor, or when
    * that cannot be done, the page is recovered as `recover` does.
    */
-  reconcileEditable(reason: string): void;
+  /** `nodeId`: that editing host's catch-up, focused here or not (default: the focused one). */
+  reconcileEditable(reason: string, nodeId?: number): void;
   connectionLost(): void;
   /** `resumed`: the gateway continued this replay from its cursor, so no snapshot is needed. */
   connectionRestored(resumed?: boolean): void;
@@ -184,6 +185,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
     reason: string;
     timer: ReturnType<typeof setTimeout>;
     retries: number;
+    /** Asked for again while this one was on its way: the page changed since it was taken. */
+    again?: boolean;
   } | null = null;
   let editablePatchMarks = 0;
   let viewerId: string | null = null;
@@ -495,7 +498,23 @@ export function createMirror(opts: MirrorOpts): Mirror {
     return nodeId < 0 ? null : { host, nodeId };
   };
 
-  const reconcileEditable = (reason: string, retries = 0) => {
+  /** The editing host by its recorder id, if it is one in the live replay. */
+  const editorById = (
+    live: LiveState,
+    nodeId: number,
+  ): { host: HTMLElement; nodeId: number } | null => {
+    const node = live.replayer.getMirror().getNode(nodeId) as HTMLElement | null;
+    if (
+      node === null ||
+      node.nodeType !== 1 ||
+      node.isContentEditable !== true ||
+      !node.isConnected
+    )
+      return null;
+    return { host: node, nodeId };
+  };
+
+  const reconcileEditable = (reason: string, retries = 0, target?: number) => {
     const live = state;
     const tab = sync.activeTab;
     const editor =
@@ -506,13 +525,19 @@ export function createMirror(opts: MirrorOpts): Mirror {
       sync.snapshotPending ||
       sync.catchUp !== null
         ? null
-        : focusedEditor(live);
+        : target === undefined
+          ? focusedEditor(live)
+          : (editorById(live, target) ?? focusedEditor(live));
     if (editor === null || tab === null) {
       cancelEditablePatch();
       if (sync.activeTab !== null) requestFreshSnapshot(sync.activeTab, reason);
       return;
     }
-    if (editablePatch !== null) return;
+    if (editablePatch !== null) {
+      // The one on its way may predate what made this one necessary: another follows it.
+      editablePatch.again = true;
+      return;
+    }
     // Answered for this page alone: with the live tree, the editor's own subtree, otherwise the
     // cached snapshot and the deltas since.
     if (opts.requestCatchUp?.(tab, reason, editor.nodeId) === false) {
@@ -565,7 +590,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
           return;
         }
         setTimeout(() => {
-          if (state === live) reconcileEditable(pending.reason, pending.retries + 1);
+          if (state === live)
+            reconcileEditable(pending.reason, pending.retries + 1, pending.nodeId);
         }, EDITABLE_PATCH_RETRY_MS);
         return;
       }
@@ -577,6 +603,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
       });
       if (patched) opts.onEditablePatched?.();
       else requestFreshSnapshot(pending.tab, `${pending.reason}: editor not patched`);
+      if (patched && pending.again === true && state === live)
+        reconcileEditable(pending.reason, 0, pending.nodeId);
     };
     replayer.on("custom-event", onMark as never);
     replayer.addEvent(marker);
@@ -758,7 +786,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
       cancelEditablePatch();
       if (sync.activeTab !== null) requestFreshSnapshot(sync.activeTab, reason);
     },
-    reconcileEditable: (reason) => reconcileEditable(reason),
+    reconcileEditable: (reason, nodeId) => reconcileEditable(reason, 0, nodeId),
     connectionLost() {
       cancelEditablePatch();
       clearReconnectTimer();
