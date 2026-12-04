@@ -1,9 +1,9 @@
 /**
  * Reusable state capture/restore around rrweb full-snapshot rebuilds.
  *
- * Phase-1 echo can register another hook in this collection. The built-in hook deliberately
- * captures only interaction state: focused editable, caret/selection, and non-zero scroll
- * positions. It does not copy page content across the trusted rrweb mirror boundary.
+ * The typing echo (pipeline/echo.ts) registers another hook in this collection. The built-in hook
+ * deliberately captures only interaction state: focused editable, caret/selection, and non-zero
+ * scroll positions. It does not copy page content across the trusted rrweb mirror boundary.
  *
  * The rebuilt document is the page as it is now, which need not be the page the capture saw: a
  * catch-up snapshot carries the deltas since, and an editor the page mounted anew (as a chat

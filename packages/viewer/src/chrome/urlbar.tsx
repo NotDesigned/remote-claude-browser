@@ -1,7 +1,7 @@
 /**
  * URL bar with back, forward, and reload controls.
- * (Gateway half P1-NAV-G = gateway/src/browser/nav.ts, browser domain. Split at the wire:
- * this component only sends `nav` Up msgs and renders `chrome` Down msgs.)
+ * (The gateway half is gateway/src/browser/nav.ts. Split at the wire: this component only sends
+ * `nav` Up msgs and renders `chrome` Down msgs.)
  */
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Down, TabId, Up } from "@mirror/protocol";

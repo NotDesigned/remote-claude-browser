@@ -342,8 +342,8 @@ export function buildLive(options: BuildLiveOptions): BuildResult {
     ) {
       throw new Error(`unexpected replay sandbox: ${sandboxTokens.join(" ")}`);
     }
-    // rrweb's replay-only default disables iframe scrolling and hit testing. Phase-1 installs
-    // input listeners inside that document, so the live mirror must accept native interaction.
+    // rrweb's replay-only default disables iframe scrolling and hit testing. The input listeners
+    // live inside that document, so the live mirror must accept native interaction.
     replayer.enableInteract();
     enforceReplayCursorPassthrough(replayer.iframe);
 
