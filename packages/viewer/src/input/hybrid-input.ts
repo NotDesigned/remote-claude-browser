@@ -183,6 +183,12 @@ interface Session {
   /** The field before the edit under way. */
   before: FieldState | null;
   composing: boolean;
+  /**
+   * The person edited the field since the last commit (an input event of theirs came): only then
+   * does a difference from the model become an edit sent to the page. Any other difference in an
+   * editing host is the page's, applied by the replay (dictation, a late clear).
+   */
+  dirty: boolean;
   lastKey: { key: LastKey; event: KeyboardEvent } | null;
   /** Value fields: the page's latest value from the stream, held back while typing. */
   pageValue: string | undefined;
@@ -479,6 +485,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         selKnown: false,
         before: null,
         composing: false,
+        dirty: false,
         lastKey: null,
         pageValue: undefined,
         localSel: { anchor: read.anchor, head: read.head },
@@ -552,6 +559,14 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   /** Plans and sends the person's edit of the field since the model. */
   const commit = (session: Session, flush = false) => {
     if (session.composing && !flush) return;
+    if (!session.dirty && !session.composing && session.field.kind === "editable") {
+      // Nothing of the person's: what differs is the page's.
+      session.before = null;
+      session.lastKey = null;
+      adoptDrift(session);
+      return;
+    }
+    session.dirty = false;
     const next = session.field.read();
     const m = mark !== null && mark.session === session ? mark : null;
     const previous = m === null ? session.model.text : m.local;
@@ -613,6 +628,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     mark = null;
     if (m === null || !m.deferred || session !== m.session) return;
     session.before = null;
+    session.dirty = true;
     commit(session, true);
   };
   const scheduleRelease = () => {
@@ -806,6 +822,39 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       );
   };
 
+  /** Shift+Enter in an editing host: sent as the key, a line break written here as text. */
+  const lineBreak = (session: Session) => {
+    commit(session, true);
+    if (mark !== null && mark.session === session) {
+      // As an edit after Enter: committed like one.
+      const at = session.field.read();
+      const from = Math.min(at.anchor, at.head);
+      const to = Math.max(at.anchor, at.head);
+      session.before = at;
+      session.dirty = true;
+      session.field.write(at.text.slice(0, from) + "\n" + at.text.slice(to), {
+        anchor: from + 1,
+        head: from + 1,
+      });
+      session.lastKey = { key: { key: "Enter", shift: true }, event: null as never };
+      commit(session);
+      return;
+    }
+    syncSelection(session);
+    const at = session.field.read();
+    if (at.text !== session.model.text) return;
+    const from = Math.min(at.anchor, at.head);
+    const to = Math.max(at.anchor, at.head);
+    const sent = sendOps([{ t: "newline" }], null);
+    const next = at.text.slice(0, from) + "\n" + at.text.slice(to);
+    session.field.write(next, { anchor: from + 1, head: from + 1 });
+    session.model = { text: next, anchor: from + 1, head: from + 1 };
+    session.localSel = { anchor: from + 1, head: from + 1 };
+    session.selKnown = sent;
+    if (lab) lab.edits += 1;
+    holdEcho(session);
+  };
+
   /** The field may have been sent: its text is kept apart until the page shows what it did. */
   const markSent = (session: Session) => {
     mark = null;
@@ -866,6 +915,13 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const altGraph = event.getModifierState?.("AltGraph") === true;
     const shortcut = (event.ctrlKey || event.metaKey) && !altGraph;
     if (event.key === "Enter") {
+      if (event.shiftKey && !shortcut && !event.altKey && session.field.kind === "editable") {
+        // An editing host's own line break is no text the page's editor would make (a browser adds a
+        // placeholder break): the page makes it from Shift+Enter, and the field here shows one too.
+        event.preventDefault();
+        lineBreak(session);
+        return;
+      }
       if (event.shiftKey && !shortcut && !event.altKey && !session.field.singleLine) {
         // A line break, made here natively and sent as Shift+Enter.
         session.lastKey = { key: { key: "Enter", shift: true }, event };
@@ -935,6 +991,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       return;
     }
     if (!event.isComposing && !session.composing) captureBefore(session);
+    session.dirty = true;
     holdTyping(session);
   };
   const onInput = (event: Event) => {
@@ -942,6 +999,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (!edit.isTrusted || !active()) return;
     const session = sessionAt(edit.target);
     if (session === null) return;
+    session.dirty = true;
     holdTyping(session);
     if (edit.isComposing) {
       session.composing = true;
@@ -958,6 +1016,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     personAt = now();
     captureBefore(session);
     session.composing = true;
+    session.dirty = true;
     session.lastKey = null;
   };
   const onCompositionEnd = (event: CompositionEvent) => {
@@ -988,6 +1047,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       anchor: caret,
       head: caret,
     });
+    session.dirty = true;
     commit(session);
   };
   const onPress = (event: Event) => {

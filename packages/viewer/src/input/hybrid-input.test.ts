@@ -607,6 +607,33 @@ describe("hybrid input: editing hosts", () => {
     expect(t.lab.adopted).toBe(1);
   });
 
+  it("makes Shift+Enter's line break here as text and sends the key", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("one");
+    t.clear();
+    const event = t.emit("keydown", { key: "Enter", code: "Enter", shiftKey: true });
+    expect(event.defaultPrevented).toBe(true);
+    expect(t.read()).toEqual({ text: "one\n", anchor: 4, head: 4 });
+    t.type("two");
+    expect(t.log()).toEqual(["Shift+Enter", "char:t", "char:w", "char:o"]);
+    expect(t.hybrid.model()?.text).toBe("one\ntwo");
+  });
+
+  it("never sends the page's own text in the field (dictation) when the person did not type", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("note");
+    t.settle("note");
+    t.clear();
+    // The page types what it hears; the replay shows it; a press elsewhere flushes, focus leaves.
+    t.set("note heard0 heard1", 18);
+    t.hybrid.flush();
+    t.emit("focusout");
+    expect(t.log()).toEqual([]);
+    expect(t.hybrid.model()?.text ?? "note heard0 heard1").toBe("note heard0 heard1");
+  });
+
   it("types back what was typed after Enter into a composer the page cleared late", () => {
     const t = setup({ editable: true });
     t.focus();

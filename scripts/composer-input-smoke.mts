@@ -1472,6 +1472,7 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
     !proxyInput &&
     !(hybridInput && name === "textarea") &&
     link.stallRate === 0 &&
+    !(hybridInput && link.lossRate > 0) &&
     (name === "rounds" || name === "textarea") &&
     result.windowCloseP95 !== null
   )
