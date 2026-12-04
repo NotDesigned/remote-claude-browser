@@ -2,8 +2,6 @@
 
 import { BINDING_NAME, DEFAULT_CANVAS_SITES } from "@mirror/protocol";
 
-export const AGENT_CONFIG_KEY = Symbol.for("@mirror/agent/config");
-
 /** The canvas WebRTC signal binding of the standalone (legacy-bridge) agent. */
 export const RTC_SIGNAL_BINDING_NAME = "__mirror_rtc_emit";
 

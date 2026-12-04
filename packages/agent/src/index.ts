@@ -18,7 +18,6 @@ import {
 import { createEmitter, type BindingFn, type RuntimeBindingHandle } from "./emit";
 import { installClosedShadowShim } from "./shadow";
 import {
-  AGENT_CONFIG_KEY,
   DEFAULT_AGENT_CONFIG,
   readAgentConfig,
   setHardened,
@@ -57,7 +56,13 @@ import {
   setStitchKey,
 } from "./stitch";
 
-const LEGACY_GUARD = Symbol.for("@mirror/agent/installed");
+/**
+ * The session's config: a const of the closure createAgentBundle (build.mjs) puts around this
+ * bundle, so no page global carries it. dist/agent.iife.js never runs without that closure.
+ */
+declare const __mirrorAgentConfig: unknown;
+/** The standalone agent's guard against running twice in one document (legacy bridge only). */
+const LEGACY_GUARD_NAME = "@mirror/agent/installed";
 const VOICE_HOSTNAME = "claude.ai";
 
 interface MainWorldBridge {
@@ -153,14 +158,18 @@ function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridge {
   const rtcConstructors = captureRtcConstructors(globalThis);
   const clipboard = captureClipboard(navigator);
   const canvasNatives = captureCanvasSamplerNatives(globalThis);
-  const config = readAgentConfig(w[AGENT_CONFIG_KEY]);
-  delete w[AGENT_CONFIG_KEY];
+  const config = readAgentConfig(
+    typeof __mirrorAgentConfig === "undefined" ? undefined : __mirrorAgentConfig,
+  );
   if (isHiddenBlankFrame()) return;
   // The checked-in default bundle remains usable by standalone agent fixtures. Production always
   // embeds fresh bridge names and never installs this named guard or the legacy command globals.
   const legacyBridge = config.bridge.bridgeKey === DEFAULT_AGENT_CONFIG.bridge.bridgeKey;
-  if (legacyBridge && w[LEGACY_GUARD] === true) return;
-  if (legacyBridge) w[LEGACY_GUARD] = true;
+  if (legacyBridge) {
+    const guard = Symbol.for(LEGACY_GUARD_NAME);
+    if (w[guard] === true) return;
+    w[guard] = true;
+  }
   const mainWorldBridge = legacyBridge ? undefined : createMainWorldBridge(config.bridge);
   const emitBinding = mainWorldBridge?.emitBinding;
 
