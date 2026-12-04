@@ -29,14 +29,16 @@ export function clickCount(detail: number, max: 2 | 3): 1 | 2 | 3 {
   return detail >= 2 ? 2 : 1;
 }
 
+/** A key message; `text`, on a keyDown only, is the text the key typed here. */
 export function keyMessage(
   tab: TabId,
   kind: KeyMessage["kind"],
   key: string,
   code: string,
   mods: number,
+  text?: string,
 ): KeyMessage {
-  return { t: "key", tab, kind, key, code, mods };
+  return { t: "key", tab, kind, key, code, mods, ...(text === undefined ? {} : { text }) };
 }
 
 /** The key message for a keyboard event as pressed. */

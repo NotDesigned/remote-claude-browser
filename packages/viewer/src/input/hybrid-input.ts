@@ -40,7 +40,7 @@ import {
   type TabId,
   type Up,
 } from "@mirror/protocol";
-import { eventMods } from "./encode";
+import { eventMods, keyMessage, sendKeyPress } from "./encode";
 import {
   collectSubtreeNodeIds,
   editExpect,
@@ -512,15 +512,6 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     holdEcho(session);
   };
 
-  const keyMessage = (
-    tab: TabId,
-    kind: "down" | "up",
-    key: string,
-    code: string,
-    mods: number,
-    text?: string,
-  ): Up => ({ t: "key", tab, kind, key, code, mods, ...(text === undefined ? {} : { text }) });
-
   /** Sends the ops; false when any of them was not sent. */
   const sendOps = (ops: readonly HybridOp[], keyEvent: KeyboardEvent | null, walk = false) => {
     const tab = options.tab();
@@ -531,19 +522,15 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     };
     for (const op of ops) {
       if (op.t === "key") {
-        const mods = op.shift === true ? Mod.Shift : 0;
-        send(keyMessage(tab, "down", op.key, op.key, mods));
-        send(keyMessage(tab, "up", op.key, op.key, mods));
+        sendKeyPress(send, tab, op.key, op.key, op.shift === true ? Mod.Shift : 0);
         if (lab) {
           lab.presses += 1;
           if (walk) lab.walkPresses += 1;
         }
       } else if (op.t === "selectAll") {
-        send(keyMessage(tab, "down", "a", "KeyA", Mod.Ctrl));
-        send(keyMessage(tab, "up", "a", "KeyA", Mod.Ctrl));
+        sendKeyPress(send, tab, "a", "KeyA", Mod.Ctrl);
       } else if (op.t === "newline") {
-        send(keyMessage(tab, "down", "Enter", "Enter", Mod.Shift));
-        send(keyMessage(tab, "up", "Enter", "Enter", Mod.Shift));
+        sendKeyPress(send, tab, "Enter", "Enter", Mod.Shift);
       } else if (op.t === "char" && keyEvent !== null) {
         const mods = eventMods(keyEvent);
         send(keyMessage(tab, "down", keyEvent.key, keyEvent.code, mods, op.text));
@@ -967,7 +954,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (tab === null) return;
     const expect = editExpect(session.field.element, options.getNodeId);
     const down = keyMessage(tab, "down", "Enter", "Enter", mods);
-    options.send(expect === null ? down : ({ ...down, expect } as Up));
+    options.send(expect === null ? down : { ...down, expect });
     if (event !== null) forwarded.set(event.code || event.key, event);
     else options.send(keyMessage(tab, "up", "Enter", "Enter", mods));
     if (lab) lab.enters += 1;
