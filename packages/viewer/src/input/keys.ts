@@ -3,8 +3,9 @@
  *
  * keydown/keyup -> `key` msgs with CDP mods encoding (protocol Mod). Native text controls keep
  * editing and caret defaults; browser/page shortcuts that escape the field are contained.
- * Value-control paste is synchronized by change capture. Contenteditable paste and
- * composition commits are forwarded as text.
+ * Editing hosts and password fields edit natively, and change capture (change.ts) sends what
+ * they hold as `value`, as it does for a value field's paste or IME commit. `text` is only the
+ * fallback for a paste with files that an editing host refused, and for a paste outside any field.
  */
 import {
   expectHead,
@@ -37,8 +38,6 @@ export interface KeyCaptureOptions {
   forwardedClock?: ForwardedInputClock;
   now?: () => number;
   flushComposing?(target: Element, complete?: boolean): void;
-  /** Native contenteditable input is sent as complete text by change capture. */
-  committedContenteditable?: boolean;
   /**
    * Files pasted without accompanying text (screenshots, copied images). They must reach the
    * remote page as attachments; a native paste would only insert them into the local mirror.
@@ -121,7 +120,6 @@ const NATIVE_EDITING_KEYS = new Set([
 ]);
 const NATIVE_EDITING_SHORTCUTS = new Set(["a", "x", "z", "y", "v"]);
 const FUNCTION_KEY = /^F(?:[1-9]|1\d|2[0-4])$/;
-const NATIVE_TEXT_DUPLICATE_WINDOW_MS = 150;
 
 /** True only when a key default could leave the mirrored field or invoke viewer-browser UI. */
 export function shouldPreventEchoFieldDefault(
@@ -158,23 +156,11 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
     options.send(expect === null ? message : { ...message, expect });
   };
   let enterDown = false;
-  interface CompositionState {
-    target: HTMLElement;
-    active: boolean;
-    committedText: string | null;
-    awaitingFinalInput: boolean;
-    trustedSession: boolean;
-    trustedPreedit: string | null;
-  }
-  let composition: CompositionState | null = null;
-  const newComposition = (target: HTMLElement, trustedSession: boolean): CompositionState => ({
-    target,
-    active: trustedSession,
-    committedText: null,
-    awaitingFinalInput: false,
-    trustedSession,
-    trustedPreedit: null,
-  });
+  /**
+   * The IME composition a trusted compositionstart opened in an editing host, with the preedit
+   * its last trusted compositionupdate showed. Change capture sends the host's text once it ends.
+   */
+  let composition: { target: HTMLElement; preedit: string | null } | null = null;
   const composingKeyUps = new Set<string>();
   /**
    * Some Android keyboards (Sogou, Baidu) send Enter's keydown as the IME placeholder (229) and
@@ -194,16 +180,6 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
       host = host.parentElement;
     }
     return host;
-  };
-  const commitComposition = (target: HTMLElement, insert: string, fromInput = false) => {
-    if (composition?.target !== target) {
-      composition = newComposition(target, false);
-    }
-    if (composition.committedText !== null || insert.length === 0) return;
-    composition.committedText = insert;
-    composition.awaitingFinalInput = !fromInput;
-    send({ t: "text", tab: options.tab, insert });
-    forwardedClock.mark(nearestNodeId(target, options.getNodeId), now());
   };
   const notifyFocus = () => {
     const active = deepActiveElement(options.focusRoot ?? options.doc);
@@ -264,12 +240,11 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
       event.key === "Process" ||
       event.keyCode === 229 ||
       event.which === 229 ||
-      (composition?.active && composition.target === host)
+      (composition !== null && composition.target === host)
     ) {
       if (kind === "down") {
         composingKeyUps.add(keyId);
-        placeholderDown =
-          event.isComposing || composition?.active ? { composed: true } : { composed: false };
+        placeholderDown = { composed: event.isComposing || composition !== null };
       }
       // IME placeholders do not type remotely. Do not let an earlier raw key suppress the
       // eventual native commit when a browser omits compositionstart/compositionend.
@@ -279,9 +254,9 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
       return;
     }
     if (isLocalShortcut(event)) return;
+    // An editing host and a password field edit natively: change capture sends what they hold.
     if (
-      ((host !== null && options.committedContenteditable) ||
-        (isElement(event.target) && isPasswordField(event.target))) &&
+      (host !== null || (isElement(event.target) && isPasswordField(event.target))) &&
       ((event.key.length === 1 &&
         ((!event.ctrlKey && !event.metaKey) ||
           event.altKey ||
@@ -298,7 +273,6 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
     if (kind === "down") {
       placeholderDown = null;
       composingKeyUps.delete(keyId);
-      if (composition !== null && !composition.active) composition = null;
     }
     if (event.key === "Enter") enterDown = kind === "down";
     // The paste event carries this client's clipboard. Never send an OS paste shortcut to B.
@@ -330,16 +304,12 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
   const onKeyUp = (event: KeyboardEvent) => onKey(event, "up");
   const onBeforeInput = (event: InputEvent) => {
     if (owned(event)) return;
-    if (
-      options.committedContenteditable &&
-      editingHost(event.target) !== null &&
-      event.inputType === "insertLineBreak"
-    )
-      return;
+    // Shift+Enter in an editing host is a native line break (onKey left it alone).
+    if (editingHost(event.target) !== null && event.inputType === "insertLineBreak") return;
     if (
       !event.isTrusted ||
       event.isComposing ||
-      (composition?.active && composition.target === editingHost(event.target)) ||
+      (composition !== null && composition.target === editingHost(event.target)) ||
       (event.inputType !== "insertLineBreak" && event.inputType !== "insertParagraph") ||
       !isElement(event.target) ||
       !isEchoField(event.target)
@@ -363,10 +333,10 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
     if (files.length > 0) {
       options.onPasteFiles?.(files);
       const text = event.clipboardData?.getData("text/plain") ?? "";
-      const host = options.committedContenteditable ? editingHost(event.target) : null;
+      const host = editingHost(event.target);
       if (text === "" || host !== null) {
-        // A native paste would put the image into the local mirror only. Keep the text part on
-        // the committed-text path by inserting it as plain text, which change capture forwards.
+        // A native paste would put the image into the local mirror only. Insert the text part as
+        // plain text instead, which change capture forwards.
         event.preventDefault();
         event.stopImmediatePropagation();
         if (
@@ -379,7 +349,8 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
       }
       // Value fields and non-editable targets take only the text below.
     }
-    if (options.committedContenteditable && editingHost(event.target) !== null) return;
+    // A native paste into an editing host reaches the page through change capture.
+    if (editingHost(event.target) !== null) return;
     const target = isElement(event.target) ? event.target : focused?.element;
     if (target !== undefined && isValueEchoField(target)) {
       // The native input event carries the complete post-paste value, including
@@ -402,99 +373,39 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
     if (!event.isTrusted) return;
     const target = editingHost(event.target);
     if (target === null) return;
-    composition = newComposition(target, true);
+    composition = { target, preedit: null };
     forwardedClock.forget(nearestNodeId(target, options.getNodeId));
   };
   const onCompositionUpdate = (event: CompositionEvent) => {
     if (!event.isTrusted || owned(event)) return;
     const target = editingHost(event.target);
-    if (composition?.target !== target || !composition.trustedSession || !composition.active)
-      return;
-    composition.trustedPreedit = event.data;
+    if (composition === null || composition.target !== target) return;
+    composition.preedit = event.data;
   };
   const onCompositionEnd = (event: CompositionEvent) => {
     if (owned(event)) return;
     if (placeholderDown !== null) placeholderDown.composed = true;
     const target = editingHost(event.target);
     if (target === null) return;
-    let insert = event.data;
     if (!event.isTrusted) {
-      // Chromium can expose an untrusted compositionend after trusted native IME input.
-      // Only the same session's exact trusted preedit may authorize this compatibility path.
-      if (composition?.target !== target || !composition.trustedSession) return;
-      if (
-        insert !== "" &&
-        (composition.trustedPreedit === null || insert !== composition.trustedPreedit)
-      ) {
-        return;
-      }
-      insert = composition.trustedPreedit ?? "";
-      if (event.data === "") insert = "";
+      // Chromium can expose an untrusted compositionend after trusted native IME input. Only the
+      // exact preedit a trusted compositionupdate showed in this host may stand for its commit.
+      if (composition === null || composition.target !== target) return;
+      if (event.data !== "" && event.data !== composition.preedit) return;
     }
-    if (insert === "") {
+    if (event.data === "") {
+      // A cancelled composition commits nothing.
       if (composition?.target === target) composition = null;
       return;
     }
-    if (options.committedContenteditable) {
-      if (!event.isTrusted) options.flushComposing?.(target, true);
-      composition = null;
-      return;
-    }
-    if (composition?.target === target) composition.active = false;
-    commitComposition(target, insert);
+    // Change capture sends the host's text on a trusted end but ignores an untrusted one.
+    if (!event.isTrusted) options.flushComposing?.(target, true);
+    composition = null;
   };
   const onInput = (event: Event) => {
     const input = event as InputEvent;
     if (!input.isTrusted || owned(event)) return;
-    if (options.committedContenteditable && editingHost(input.target) !== null) {
-      if (!input.isComposing) composition = null;
-      return;
-    }
-    const target = editingHost(input.target);
-    if (target === null) return;
-    if (input.isComposing && input.inputType !== "insertFromComposition") {
-      if (
-        composition?.target !== target ||
-        (composition.committedText !== null &&
-          (!composition.awaitingFinalInput || input.data !== composition.committedText))
-      ) {
-        composition = newComposition(target, true);
-      }
-      if (composition.committedText === null) {
-        composition.active = true;
-        composition.trustedSession = true;
-        if (typeof input.data === "string") composition.trustedPreedit = input.data;
-      }
-      return;
-    }
-    if (input.inputType !== "insertFromComposition" && input.inputType !== "insertText") return;
-    if (typeof input.data !== "string" || input.data.length === 0) return;
-    const sameComposition = composition?.target === target;
-    if (composition?.target === target && composition.committedText !== null) {
-      if (composition.awaitingFinalInput && input.data === composition.committedText) {
-        composition.awaitingFinalInput = false;
-        return;
-      }
-      // A later native insertion has no raw key to clear the previous composition state.
-      // Its different text is a new edit, even within the raw-key duplicate window.
-      composition = null;
-      forwardedClock.forget(nearestNodeId(target, options.getNodeId));
-      send({ t: "text", tab: options.tab, insert: input.data });
-      return;
-    }
-    if (!sameComposition && input.inputType !== "insertFromComposition") {
-      const forwardedAt = forwardedClock.get(nearestNodeId(target, options.getNodeId));
-      if (forwardedAt !== undefined && now() - forwardedAt < NATIVE_TEXT_DUPLICATE_WINDOW_MS)
-        return;
-      // Soft keyboards can insert native text without any composition or usable raw key.
-      // This is a complete input event, so it must not suppress the next native text event.
-      send({ t: "text", tab: options.tab, insert: input.data });
-      return;
-    }
-    // Some IMEs expose the final input before compositionend, or omit compositionend entirely.
-    // Share its commit latch with compositionend so either ordering sends the text exactly once.
-    commitComposition(target, input.data, true);
-    if (composition !== null) composition.active = false;
+    if (editingHost(input.target) !== null && !input.isComposing) composition = null;
   };
 
   options.doc.addEventListener("focusin", onFocusIn, true);

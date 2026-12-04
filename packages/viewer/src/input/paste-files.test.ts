@@ -64,7 +64,6 @@ function setup(kind: "editor" | "textarea") {
     tab: "T1",
     getNodeId: () => 7,
     send: (message) => sent.push(message),
-    committedContenteditable: true,
     onPasteFiles: (files) => pasted.push(files),
   });
   const paste = (data: DataTransfer) => {

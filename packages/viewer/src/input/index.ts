@@ -206,7 +206,6 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
       getNodeId,
       send: options.send,
       forwardedClock,
-      committedContenteditable: true,
       onEditableInput: options.onEditableInput,
       ...(owns === undefined ? {} : { owns }),
     });
@@ -267,7 +266,6 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
         send: options.send,
         forwardedClock,
         flushComposing: change.flush,
-        committedContenteditable: true,
         onEditableFocus: options.onEditableFocus,
         onKeyDown: options.onKeyDown,
         routeTyping: follower.routeTyping,

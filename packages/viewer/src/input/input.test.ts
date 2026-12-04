@@ -541,7 +541,7 @@ describe("P1 input capture", () => {
     ]);
   });
 
-  it("keeps contenteditable paste shortcuts local and forwards only local clipboard text", () => {
+  it("keeps contenteditable paste shortcuts local and leaves the paste to native editing", () => {
     const doc = new FakeDocument();
     const editor = new FakeElement(49);
     editor.isContentEditable = true;
@@ -562,13 +562,16 @@ describe("P1 input capture", () => {
       doc.fire("keyup", keyboard(editor, key, mods));
     }
     expect(sent).toEqual([]);
-    doc.fire("paste", {
+    const paste = {
       target: editor,
       isTrusted: true,
       clipboardData: { getData: () => "本客户端剪贴板" },
       preventDefault: vi.fn(),
-    });
-    expect(sent).toEqual([{ t: "text", tab: "T1", insert: "本客户端剪贴板" }]);
+    };
+    doc.fire("paste", paste);
+    // The host takes the paste natively, and change capture sends its text as a value.
+    expect(paste.preventDefault).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
   });
 
   it("forwards an orphan native input through the existing value message once", () => {
@@ -652,13 +655,11 @@ describe("P1 input capture", () => {
     expect(sent.slice(before).some((m) => (m as { t: string }).t === "value")).toBe(false);
   });
 
-  it("forwards native input and contenteditable composition commits without value duplicates", () => {
+  it("sends a value-field composition commit once, without a value or text duplicate", () => {
     const doc = new FakeDocument();
     const input = new FakeElement(42);
     input.tagName = "INPUT";
     doc.activeElement = input;
-    const contenteditable = new FakeElement(43);
-    contenteditable.isContentEditable = true;
     const sent: Up[] = [];
     const inputs: number[] = [];
     const clock = createForwardedInputClock();
@@ -684,137 +685,25 @@ describe("P1 input capture", () => {
     input.value = "漢字";
     doc.fire("compositionend", { target: input, isTrusted: true, data: "漢字" });
     doc.fire("input", { target: input, isTrusted: true, isComposing: false });
-    doc.fire("input", { target: contenteditable, isTrusted: true, isComposing: true });
-    doc.fire("compositionend", { target: contenteditable, isTrusted: true, data: "編集" });
 
-    expect(inputs).toEqual([42, 42, 43]);
-    expect(sent).toEqual([
-      { t: "value", commit: false, tab: "T1", nodeId: 42, value: "漢字" },
-      { t: "text", tab: "T1", insert: "編集" },
-    ]);
+    expect(inputs).toEqual([42, 42]);
+    expect(sent).toEqual([{ t: "value", commit: false, tab: "T1", nodeId: 42, value: "漢字" }]);
   });
 
-  it.each(["input-first", "compositionend-first"] as const)(
-    "forwards mixed Chinese and ASCII once when the IME commits %s",
-    (order) => {
-      const doc = new FakeDocument();
-      const editor = new FakeElement(51);
-      editor.isContentEditable = true;
-      doc.activeElement = editor;
-      const sent: Up[] = [];
-      const detach = attachKeyCapture({
-        doc: doc as unknown as Document,
-        tab: "T1",
-        getNodeId: (node) => (node as unknown as FakeElement).nodeId,
-        send: (message) => sent.push(message),
-        now: () => 100,
-      });
-      const compose = (pinyin: string, text: string) => {
-        doc.fire("keydown", keyboard(editor, "Process", { code: "KeyF", keyCode: 229 }));
-        doc.fire("compositionstart", { target: editor, isTrusted: true, data: "" });
-        // Some IMEs omit isComposing on physical keys and on the candidate-selection Enter.
-        doc.fire("keydown", keyboard(editor, pinyin[0]!, { code: "KeyF" }));
-        doc.fire("keydown", keyboard(editor, "Enter", { code: "Enter" }));
-        doc.fire("input", {
-          target: editor,
-          isTrusted: true,
-          isComposing: true,
-          inputType: "insertCompositionText",
-          data: pinyin,
-        });
-        const finalInput = () =>
-          doc.fire("input", {
-            target: editor,
-            isTrusted: true,
-            isComposing: false,
-            inputType: "insertText",
-            data: text,
-          });
-        const end = () =>
-          doc.fire("compositionend", { target: editor, isTrusted: true, data: text });
-        if (order === "input-first") {
-          finalInput();
-          end();
-        } else {
-          end();
-          doc.fire("input", {
-            target: editor,
-            isTrusted: true,
-            isComposing: true,
-            inputType: "insertCompositionText",
-            data: text,
-          });
-          finalInput();
-        }
-        doc.fire("keyup", keyboard(editor, pinyin[0]!, { code: "KeyF" }));
-        doc.fire("keyup", keyboard(editor, "Enter", { code: "Enter" }));
-      };
-
-      compose("fenxi", "分析");
-      for (const key of ["A", "I"]) {
-        doc.fire("keydown", keyboard(editor, key));
-        doc.fire("input", {
-          target: editor,
-          isTrusted: true,
-          isComposing: false,
-          inputType: "insertText",
-          data: key,
-        });
-        doc.fire("keyup", keyboard(editor, key));
-      }
-      compose("wenti", "问题");
-
-      expect(sent).toEqual([
-        { t: "text", tab: "T1", insert: "分析" },
-        { t: "key", tab: "T1", kind: "down", key: "A", code: "KeyA", mods: 0 },
-        { t: "key", tab: "T1", kind: "up", key: "A", code: "KeyA", mods: 0 },
-        { t: "key", tab: "T1", kind: "down", key: "I", code: "KeyI", mods: 0 },
-        { t: "key", tab: "T1", kind: "up", key: "I", code: "KeyI", mods: 0 },
-        { t: "text", tab: "T1", insert: "问题" },
-      ]);
-      detach();
-    },
-  );
-
-  it("recovers a contenteditable final input without compositionend and does not duplicate a late end", () => {
-    const doc = new FakeDocument();
-    const editor = new FakeElement(52);
-    editor.isContentEditable = true;
-    const sent: Up[] = [];
-    const detach = attachKeyCapture({
-      doc: doc as unknown as Document,
-      tab: "T1",
-      getNodeId: (node) => (node as unknown as FakeElement).nodeId,
-      send: (message) => sent.push(message),
-    });
-
-    doc.fire("compositionstart", { target: editor, isTrusted: true, data: "" });
-    doc.fire("input", {
-      target: editor,
-      isTrusted: true,
-      isComposing: false,
-      inputType: "insertFromComposition",
-      data: "中文",
-    });
-    expect(sent).toEqual([{ t: "text", tab: "T1", insert: "中文" }]);
-    doc.fire("compositionend", { target: editor, isTrusted: true, data: "中文" });
-    expect(sent).toHaveLength(1);
-    detach();
-  });
-
-  it("accepts a Chromium untrusted end only for the exact trusted preedit and keeps later native text", () => {
+  it("accepts a Chromium untrusted end only for the exact trusted preedit, by flushing the host", () => {
     const doc = new FakeDocument();
     const editor = new FakeElement(54);
     editor.isContentEditable = true;
     const otherEditor = new FakeElement(55);
     otherEditor.isContentEditable = true;
     const sent: Up[] = [];
+    const flushed: Array<[Element, boolean | undefined]> = [];
     const detach = attachKeyCapture({
       doc: doc as unknown as Document,
       tab: "T1",
       getNodeId: (node) => (node as unknown as FakeElement).nodeId,
       send: (message) => sent.push(message),
-      now: () => 100,
+      flushComposing: (target, complete) => flushed.push([target, complete]),
     });
     const compose = (pinyin: string, text: string) => {
       doc.fire("compositionstart", { target: editor, isTrusted: true, data: "" });
@@ -828,13 +717,15 @@ describe("P1 input capture", () => {
           data,
         });
       }
-      const beforeEnd = sent.length;
+      // Other text, an earlier preedit, or another host's end does not stand for this commit.
       doc.fire("compositionend", { target: editor, isTrusted: false, data: "不匹配" });
+      doc.fire("compositionend", { target: editor, isTrusted: false, data: pinyin });
       doc.fire("compositionend", { target: otherEditor, isTrusted: false, data: text });
-      expect(sent).toHaveLength(beforeEnd);
+      expect(flushed).toEqual([]);
       doc.fire("compositionend", { target: editor, isTrusted: false, data: text });
-      expect(sent.at(-1)).toEqual({ t: "text", tab: "T1", insert: text });
-      // A matching final input is the same commit, not a second insertion.
+      expect(flushed).toEqual([[editor, true]]);
+      // That ended the composition: the same end again, or its input, commits nothing more.
+      doc.fire("compositionend", { target: editor, isTrusted: false, data: text });
       doc.fire("input", {
         target: editor,
         isTrusted: true,
@@ -842,60 +733,44 @@ describe("P1 input capture", () => {
         inputType: "insertText",
         data: text,
       });
-      expect(sent).toHaveLength(beforeEnd + 1);
+      expect(flushed).toEqual([[editor, true]]);
+      flushed.length = 0;
     };
 
     compose("fenxi", "分析");
-    for (const key of ["A", "I"]) {
-      doc.fire("keydown", keyboard(editor, key));
-      doc.fire("input", {
-        target: editor,
-        isTrusted: true,
-        isComposing: false,
-        inputType: "insertText",
-        data: key,
-      });
-      doc.fire("keyup", keyboard(editor, key));
-    }
     compose("wenti", "问题");
-    for (const data of ["，粘贴中文", "继续"]) {
-      doc.fire("input", {
-        target: editor,
-        isTrusted: true,
-        isComposing: false,
-        inputType: "insertText",
-        data,
-      });
-    }
-
-    expect(sent).toEqual([
-      { t: "text", tab: "T1", insert: "分析" },
-      { t: "key", tab: "T1", kind: "down", key: "A", code: "KeyA", mods: 0 },
-      { t: "key", tab: "T1", kind: "up", key: "A", code: "KeyA", mods: 0 },
-      { t: "key", tab: "T1", kind: "down", key: "I", code: "KeyI", mods: 0 },
-      { t: "key", tab: "T1", kind: "up", key: "I", code: "KeyI", mods: 0 },
-      { t: "text", tab: "T1", insert: "问题" },
-      { t: "text", tab: "T1", insert: "，粘贴中文" },
-      { t: "text", tab: "T1", insert: "继续" },
-    ]);
+    // Change capture sends the host's text; key capture sends none of it.
+    expect(sent).toEqual([]);
     detach();
   });
 
-  it("rejects untrusted preedit proof and clears an empty IME cancellation without committing preedit", () => {
+  it("ignores untrusted preedit proof and untrusted input, and clears an empty IME cancellation", () => {
     const doc = new FakeDocument();
     const editor = new FakeElement(56);
     editor.isContentEditable = true;
     const sent: Up[] = [];
+    const flushed: Element[] = [];
     const detach = attachKeyCapture({
       doc: doc as unknown as Document,
       tab: "T1",
       getNodeId: (node) => (node as unknown as FakeElement).nodeId,
       send: (message) => sent.push(message),
+      flushComposing: (target) => flushed.push(target),
     });
+    const arrow = () => doc.fire("keydown", keyboard(editor, "ArrowLeft", { code: "ArrowLeft" }));
 
     doc.fire("compositionstart", { target: editor, isTrusted: true, data: "" });
     doc.fire("compositionupdate", { target: editor, isTrusted: false, data: "伪造" });
     doc.fire("compositionend", { target: editor, isTrusted: false, data: "伪造" });
+    doc.fire("input", {
+      target: editor,
+      isTrusted: false,
+      isComposing: false,
+      inputType: "insertFromComposition",
+      data: "恶意",
+    });
+    // None of that ended the composition: a key still belongs to the IME.
+    arrow();
     expect(sent).toEqual([]);
     doc.fire("input", {
       target: editor,
@@ -905,46 +780,12 @@ describe("P1 input capture", () => {
       data: "未提交",
     });
     doc.fire("compositionend", { target: editor, isTrusted: false, data: "" });
+    expect(flushed).toEqual([]);
     expect(sent).toEqual([]);
-    doc.fire("keydown", keyboard(editor, "A"));
-    expect(sent).toEqual([{ t: "key", tab: "T1", kind: "down", key: "A", code: "KeyA", mods: 0 }]);
-    detach();
-  });
-
-  it("keeps repeated orphan native contenteditable text and rejects untrusted commits", () => {
-    const doc = new FakeDocument();
-    const editor = new FakeElement(53);
-    editor.isContentEditable = true;
-    const sent: Up[] = [];
-    const detach = attachKeyCapture({
-      doc: doc as unknown as Document,
-      tab: "T1",
-      getNodeId: (node) => (node as unknown as FakeElement).nodeId,
-      send: (message) => sent.push(message),
-      now: () => 100,
-    });
-
-    for (const data of ["分", "析"]) {
-      doc.fire("input", {
-        target: editor,
-        isTrusted: true,
-        isComposing: false,
-        inputType: "insertText",
-        data,
-      });
-    }
-    doc.fire("compositionend", { target: editor, isTrusted: false, data: "恶意" });
-    doc.fire("input", {
-      target: editor,
-      isTrusted: false,
-      isComposing: false,
-      inputType: "insertFromComposition",
-      data: "恶意",
-    });
-
+    // The cancellation did: the next key goes to the page again.
+    arrow();
     expect(sent).toEqual([
-      { t: "text", tab: "T1", insert: "分" },
-      { t: "text", tab: "T1", insert: "析" },
+      { t: "key", tab: "T1", kind: "down", key: "ArrowLeft", code: "ArrowLeft", mods: 0 },
     ]);
     detach();
   });

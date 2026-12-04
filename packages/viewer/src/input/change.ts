@@ -40,7 +40,6 @@ export interface ChangeCaptureOptions {
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
   onEditableInput?(focus: EditableFocus): void;
-  committedContenteditable?: boolean;
   /** Text fields someone else edits (hybrid input): never sent from here. */
   owns?(target: EventTarget | null): boolean;
 }
@@ -77,11 +76,7 @@ export function attachChangeCapture(options: ChangeCaptureOptions): {
   const onBeforeInput = (event: InputEvent) => {
     if (!event.isTrusted || owned(event.target)) return;
     capturePassword(event.target);
-    if (
-      options.committedContenteditable &&
-      isElement(event.target) &&
-      isContenteditableEchoField(event.target)
-    ) {
+    if (isElement(event.target) && isContenteditableEchoField(event.target)) {
       const host = contenteditableHost(event.target);
       if (!editBases.has(host)) {
         editBases.set(host, sendableText(host));
@@ -204,14 +199,12 @@ export function attachChangeCapture(options: ChangeCaptureOptions): {
           subtreeNodeIds: collectSubtreeNodeIds(host, options.getNodeId),
         });
       }
-      if (options.committedContenteditable) {
-        editedContenteditables.add(host);
-        if (
-          !(event as InputEvent).isComposing ||
-          (event as InputEvent).inputType === "insertFromComposition"
-        )
-          sendEditable(host);
-      }
+      editedContenteditables.add(host);
+      if (
+        !(event as InputEvent).isComposing ||
+        (event as InputEvent).inputType === "insertFromComposition"
+      )
+        sendEditable(host);
       return;
     }
     const resolved = resolveControl(event.target);
@@ -299,11 +292,7 @@ export function attachChangeCapture(options: ChangeCaptureOptions): {
 
   const onCompositionEnd = (event: CompositionEvent) => {
     if (!event.isTrusted || owned(event.target)) return;
-    if (
-      options.committedContenteditable &&
-      isElement(event.target) &&
-      isContenteditableEchoField(event.target)
-    ) {
+    if (isElement(event.target) && isContenteditableEchoField(event.target)) {
       const host = contenteditableHost(event.target);
       editedContenteditables.add(host);
       sendEditable(host);
@@ -319,7 +308,7 @@ export function attachChangeCapture(options: ChangeCaptureOptions): {
 
   const flush = (target: Element, complete = false) => {
     if (owned(target)) return;
-    if (options.committedContenteditable && isContenteditableEchoField(target)) {
+    if (isContenteditableEchoField(target)) {
       const host = contenteditableHost(target);
       if (complete && editedContenteditables.has(host)) sendEditable(host);
       return;
