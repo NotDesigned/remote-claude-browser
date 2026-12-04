@@ -44,7 +44,8 @@ export const NodeKind = {
 
 export const PARENT: unique symbol = Symbol("parent");
 export const SHADOW: unique symbol = Symbol("shadow");
-const IN_SHADOW: unique symbol = Symbol("inShadow");
+/** True on a node in its parent's shadow root, rather than among the parent's own children. */
+export const IN_SHADOW: unique symbol = Symbol("inShadow");
 export const SHEET_CACHE: unique symbol = Symbol("sheetCache");
 
 export type AttributeValue = string | number | boolean;

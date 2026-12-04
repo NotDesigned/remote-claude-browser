@@ -8,10 +8,24 @@
  * tree, which keeps changing. Large stylesheets of the top document travel by hash, as in a page
  * snapshot (snapshot-sheets.ts); frame documents keep theirs inline, as attach events always did.
  */
-import { EventType, IncrementalSource, type eventWithTime } from "@mirror/protocol";
+import {
+  EventType,
+  IncrementalSource,
+  SHEET_REF_ATTRIBUTE,
+  SHEET_REF_TEXT,
+  SHEET_TEXT_ATTRIBUTE,
+  type eventWithTime,
+} from "@mirror/protocol";
 import { MIN_EXTERNAL_SHEET_LENGTH, registerSheets, sheetHash } from "../snapshot-sheets";
-import { SHEET_REF_ATTRIBUTE, SHEET_REF_TEXT, SHEET_TEXT_ATTRIBUTE } from "@mirror/protocol";
-import { LiveTree, NodeKind, PARENT, SHADOW, SHEET_CACHE, type TNode } from "./live-tree";
+import {
+  IN_SHADOW,
+  LiveTree,
+  NodeKind,
+  PARENT,
+  SHADOW,
+  SHEET_CACHE,
+  type TNode,
+} from "./live-tree";
 
 export interface Synthesized {
   events: eventWithTime[];
@@ -122,14 +136,23 @@ interface WriteContext {
 
 type Out = Record<string, unknown>;
 
-/** A fresh copy of `node` and everything under it (not frame documents). */
-function writeNode(node: TNode, context: WriteContext): Out {
+/**
+ * A fresh copy of a node's own fields: not its children or attributes, and not the tree's links,
+ * which live on symbol keys that `for…in` never visits.
+ */
+function copyOwnFields(node: TNode): Out {
   const out: Out = {};
   for (const key in node) {
     if (key === "childNodes" || key === "attributes") continue;
     const value = node[key];
     out[key] = value !== null && typeof value === "object" ? structuredClone(value) : value;
   }
+  return out;
+}
+
+/** A fresh copy of `node` and everything under it (not frame documents). */
+function writeNode(node: TNode, context: WriteContext): Out {
+  const out = copyOwnFields(node);
   if (node.attributes !== undefined) {
     const attributes: Out = { ...node.attributes };
     const css = attributes[SHEET_TEXT_ATTRIBUTE];
@@ -226,12 +249,7 @@ export function subtreeEvents(tree: LiveTree, id: number): eventWithTime[] | nul
     let out: Out;
     if (isTarget) out = writeNode(node, { frames: [] });
     else {
-      out = {};
-      for (const key in node) {
-        if (key === "childNodes" || key === "attributes") continue;
-        const value = node[key];
-        out[key] = value !== null && typeof value === "object" ? structuredClone(value) : value;
-      }
+      out = copyOwnFields(node);
       if (node.attributes !== undefined) out.attributes = { ...node.attributes };
       if (node.childNodes !== undefined || node[SHADOW] !== undefined) out.childNodes = [];
       if ((node[SHADOW]?.length ?? 0) > 0) out.isShadowHost = true;
@@ -242,7 +260,7 @@ export function subtreeEvents(tree: LiveTree, id: number): eventWithTime[] | nul
       current = { frameId: frame ? frame.id : null, node: out };
       documents.push(current);
     } else if (parentOut !== null) {
-      if (isInShadow(node)) out.isShadow = true;
+      if (node[IN_SHADOW] === true) out.isShadow = true;
       (parentOut.childNodes as Out[]).push(out);
     }
     // An iframe's document is not its child: it travels in an attach event.
@@ -270,9 +288,4 @@ export function subtreeEvents(tree: LiveTree, id: number): eventWithTime[] | nul
   }
   if (JSON.stringify(events).length > MAX_SUBTREE_BYTES) return null;
   return events;
-}
-
-function isInShadow(node: TNode): boolean {
-  const parent = node[PARENT];
-  return parent !== null && parent !== undefined && (parent[SHADOW]?.includes(node) ?? false);
 }
