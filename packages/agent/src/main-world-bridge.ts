@@ -31,6 +31,7 @@ export function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridg
     "detail",
   )?.get;
   const apply = Reflect.apply;
+  const isArray = Array.isArray;
   const parse = JSON.parse;
   const stringify = JSON.stringify;
   let ready = false;
@@ -38,21 +39,25 @@ export function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridg
 
   // The isolated side repeats this until the first message arrives. Listeners run once the binding
   // is there, each time; an index loop, as an iterator's methods are the page's to replace.
-  nativeAddEventListener.call(document, config.readyEventName, () => {
-    ready = true;
-    for (let index = 0; index < readyListeners.length; index++) readyListeners[index]!();
-  });
+  apply(nativeAddEventListener, document, [
+    config.readyEventName,
+    () => {
+      ready = true;
+      for (let index = 0; index < readyListeners.length; index++) readyListeners[index]!();
+    },
+  ]);
 
   // `lane` newline `payload`, read by the isolated bridge (gateway browser/bridge.ts). A payload is
   // already a JSON chunk of up to 256K characters: wrapping it in another JSON envelope cost a
-  // stringify and a parse of all of it, with every quote escaped, for each chunk.
+  // stringify and a parse of all of it, with every quote escaped, for each chunk. The event's init
+  // has no prototype: the browser looks up the members it lacks (bubbles, cancelable, composed),
+  // and on a plain object that reached getters the page may put on Object.prototype, with the
+  // message as their `this`.
   const eventBinding =
     (lane: "agent" | "rtc-blocked"): BindingFn =>
     (payload) => {
-      nativeDispatchEvent.call(
-        document,
-        new NativeCustomEvent(config.outboundEventName, { detail: `${lane}\n${payload}` }),
-      );
+      const init = { __proto__: null, detail: `${lane}\n${payload}` } as CustomEventInit<string>;
+      apply(nativeDispatchEvent, document, [new NativeCustomEvent(config.outboundEventName, init)]);
     };
   const emit = eventBinding("agent");
   const blocked = eventBinding("rtc-blocked");
@@ -67,7 +72,7 @@ export function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridg
     emitBinding: bindingHandle(emit),
     notifyVideoBlocked: (id) => blocked(stringify({ id })),
     install(handlers) {
-      nativeAddEventListener.call(document, config.inboundEventName, (event) => {
+      const onInbound = (event: Event): void => {
         const detail =
           nativeCustomEventDetail !== undefined
             ? apply(nativeCustomEventDetail, event, [])
@@ -82,7 +87,7 @@ export function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridg
         if (typeof envelope !== "object" || envelope === null) return;
         const method = (envelope as { method?: unknown }).method;
         const args = (envelope as { args?: unknown }).args;
-        if (!Array.isArray(args)) return;
+        if (!isArray(args)) return;
         switch (method) {
           case "command":
             handlers.command(args[0]);
@@ -97,11 +102,14 @@ export function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridg
             if (typeof args[0] !== "number") return;
             const node = handlers.node(args[0]);
             if (node !== null)
-              nativeDispatchEvent.call(node, new NativeCustomEvent(config.nodeResponseEventName));
+              apply(nativeDispatchEvent, node, [
+                new NativeCustomEvent(config.nodeResponseEventName),
+              ]);
             return;
           }
         }
-      });
+      };
+      apply(nativeAddEventListener, document, [config.inboundEventName, onInbound]);
     },
   };
 }

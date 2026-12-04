@@ -26,6 +26,7 @@ import type {
   NotifyEventType,
   NotifyPermission,
 } from "@mirror/protocol";
+import { apply, setAdd, setHas, weakMapGet } from "./captured";
 import type { NativeMask } from "./native-mask";
 
 /** Chromium's limit, which pages may read. */
@@ -100,13 +101,16 @@ export function installNotificationShim(
   const requests = new Map<number, (permission: NotifyPermission) => void>();
 
   const stateOf = (value: unknown): NotificationState => {
-    const state = typeof value === "object" && value !== null ? states.get(value) : undefined;
+    const state =
+      typeof value === "object" && value !== null ? weakMapGet(states, value) : undefined;
     if (state === undefined) throw new NativeTypeError("Illegal invocation");
     return state;
   };
   const fire = (notification: object, type: NotifyEventType) => {
-    const event = new NativeEvent(type, { cancelable: type === "click" });
-    nativeDispatchEvent.call(notification as EventTarget, event);
+    // No prototype: the browser would look up the init's missing members on the page's own.
+    const init = { __proto__: null, cancelable: type === "click" } as EventInit;
+    const event = new NativeEvent(type, init);
+    apply(nativeDispatchEvent, notification, [event]);
   };
 
   const resolveIcon = (value: unknown): string => {
@@ -181,10 +185,13 @@ export function installNotificationShim(
     };
     states.set(notification, state);
     for (const type of ["show", "click", "close", "error"] as const)
-      nativeAddEventListener.call(notification, type, (event) => {
-        const handler = state.handlers[type];
-        if (typeof handler === "function") handler.call(notification, event);
-      });
+      apply(nativeAddEventListener, notification, [
+        type,
+        (event: Event) => {
+          const handler = state.handlers[type];
+          if (typeof handler === "function") apply(handler, notification, [event]);
+        },
+      ]);
     return notification;
   }
 
@@ -423,7 +430,7 @@ export function installNotificationShim(
       value: asNative(
         function query(this: Permissions, descriptor: PermissionDescriptor) {
           // eslint-disable-next-line prefer-rest-params
-          const result = nativeQuery.apply(this, arguments as unknown as [PermissionDescriptor]);
+          const result = apply(nativeQuery, this, arguments) as Promise<PermissionStatus>;
           const name = (descriptor as { name?: unknown } | null | undefined)?.name;
           if (name !== "notifications") return result;
           return result.then((status) => {
@@ -436,8 +443,8 @@ export function installNotificationShim(
                 statusProtoHooked = true;
                 const prevGet = protoDesc.get;
                 const getProtoState = function (this: PermissionStatus) {
-                  if (statuses.has(this)) return permissionState();
-                  return prevGet.call(this);
+                  if (setHas(statuses, this)) return permissionState();
+                  return apply(prevGet, this, []);
                 };
                 if (mask !== undefined) {
                   mask.accessor(statusProto, "state", {
@@ -453,7 +460,7 @@ export function installNotificationShim(
             } else {
               defineProperty(status, "state", { get: stateGetter, configurable: true });
             }
-            statuses.add(status);
+            setAdd(statuses, status);
             return status;
           });
         },
@@ -514,7 +521,8 @@ export function installNotificationShim(
         resolve?.(next);
       }
       if (changed)
-        for (const status of statuses) nativeDispatchEvent.call(status, new NativeEvent("change"));
+        for (const status of statuses)
+          apply(nativeDispatchEvent, status, [new NativeEvent("change")]);
       if (visibility.awayNow() !== before) visibility.changed();
     },
   };
@@ -574,7 +582,7 @@ function installAwayVisibility(
     ...hiddenDescriptor,
     get: asNative(
       function (this: Document) {
-        return awayHere(this) || nativeHidden.call(this);
+        return awayHere(this) || apply(nativeHidden, this, []);
       },
       "get hidden",
       0,
@@ -584,7 +592,7 @@ function installAwayVisibility(
     ...stateDescriptor,
     get: asNative(
       function (this: Document) {
-        return awayHere(this) ? "hidden" : nativeState.call(this);
+        return awayHere(this) ? "hidden" : apply(nativeState, this, []);
       },
       "get visibilityState",
       0,
@@ -593,7 +601,7 @@ function installAwayVisibility(
   Object.defineProperty(documentPrototype, "hasFocus", {
     value: asNative(
       function hasFocus(this: Document) {
-        return awayHere(this) ? false : nativeHasFocus.call(this);
+        return awayHere(this) ? false : apply(nativeHasFocus, this, []);
       },
       "hasFocus",
       0,
@@ -607,7 +615,7 @@ function installAwayVisibility(
   const NativeFocusEvent = target.FocusEvent ?? target.Event;
   const toWindow = (event: Event) => {
     try {
-      nativeDispatchEvent.call(target, event);
+      apply(nativeDispatchEvent, target, [event]);
     } catch {
       // Not an event target (tests): the document still hears it.
     }
@@ -616,10 +624,11 @@ function installAwayVisibility(
     awayNow: () => away(),
     changed() {
       // Already hidden for real: the page heard that from the browser itself.
-      if (nativeState.call(document) === "hidden") return;
+      if (apply(nativeState, document, []) === "hidden") return;
       const nowAway = away();
       if (nowAway) toWindow(new NativeFocusEvent("blur"));
-      nativeDispatchEvent.call(document, new NativeEvent("visibilitychange", { bubbles: true }));
+      const init = { __proto__: null, bubbles: true } as EventInit;
+      apply(nativeDispatchEvent, document, [new NativeEvent("visibilitychange", init)]);
       if (!nowAway) toWindow(new NativeFocusEvent("focus"));
     },
   };

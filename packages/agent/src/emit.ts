@@ -12,6 +12,9 @@
  */
 import { BINDING_NAME, encodeChunks, type AgentMsg } from "@mirror/protocol";
 
+/** Taken when the bundle starts: every outgoing message passes through it. */
+const stringify = JSON.stringify;
+
 export interface Emitter {
   /** The document epoch every message of this emitter belongs to. */
   readonly docId: number;
@@ -87,7 +90,7 @@ export function createEmitter(
   };
 
   const send = (msg: unknown): void => {
-    const chunks = encodeChunks(docId, msgId++, JSON.stringify(msg));
+    const chunks = encodeChunks(docId, msgId++, stringify(msg));
     const fn = binding();
     if (fn !== null && queue === null) {
       for (const chunk of chunks) fn(chunk);
