@@ -10,24 +10,22 @@
 // and never the toggle.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { createRequire } from "node:module";
 import { chromium, type BrowserContext } from "playwright";
-import { createAgentBundle } from "../packages/agent/dist/index.js";
-import {
-  ChunkReassembler,
-  type AgentMsg,
-  type AgentCmdInput,
-  type CmdRes,
-  type Up,
-} from "../packages/protocol/src/index";
+import { type AgentMsg, type Up } from "../packages/protocol/src/index";
 import { TabHub } from "../packages/gateway/src/hub/tabhub";
 import { createInputRelay, type InputMsg } from "../packages/gateway/src/input/relay";
 import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
 import { chromePath } from "./lib/chrome.mjs";
+import {
+  INPUT_TYPES,
+  WebSocketServer,
+  answerPing,
+  applyView,
+  greetViewer,
+  recordPage,
+} from "./lib/fixture-mirror.mts";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use limited-run.sh");
-const require = createRequire(new URL("../packages/gateway/package.json", import.meta.url));
-const { WebSocketServer } = require("ws");
 const root = viewerDist();
 
 const lorem =
@@ -126,14 +124,11 @@ const EDIT_IN_VIEWER = String.raw`() => {
 
 async function scenario(device: Device, keyboard: boolean): Promise<void> {
   const label = `${device.label}${keyboard ? " keyboard" : ""}`;
-  const chunks = new ChunkReassembler();
   const hub = new TabHub({ sessionId: "client-1", tabId: "tap", liveTree: false });
-  const pending = new Map<number, (reply: CmdRes) => void>();
   const sockets = new Set<{ send(text: string): void }>();
   const dispatches: Promise<unknown>[] = [];
   const pointers: Up[] = [];
   let viewport = { w: device.width, h: device.height };
-  let reqId = 0;
   /** What the replay has not been sent yet, while it is a moment behind the page. */
   let held: string[] | null = null;
   /** Rect answers still to come late, as from a page busy rendering. */
@@ -149,49 +144,25 @@ async function scenario(device: Device, keyboard: boolean): Promise<void> {
   server.on("upgrade", upgrade);
   let context: BrowserContext | undefined;
   try {
-    await remote.exposeFunction("__mirror_emit", (payload: string) => {
-      const message = chunks.add(payload);
-      if (!message) return;
-      if (message.kind === "cmdres") return void pending.get(message.reqId)?.(message);
-      for (const down of hub.ingest(message as AgentMsg)) {
-        if (held !== null) held.push(JSON.stringify(down));
-        else for (const socket of sockets) socket.send(JSON.stringify(down));
-      }
+    const { sendCmd, cdp } = await recordPage(remote, {
+      url: remoteUrl,
+      html: fixture,
+      onMessage: (message: AgentMsg) => {
+        for (const down of hub.ingest(message)) {
+          if (held !== null) held.push(JSON.stringify(down));
+          else for (const socket of sockets) socket.send(JSON.stringify(down));
+        }
+      },
+      // A page busy rendering answers a rect late.
+      beforeCommand: async (command) => {
+        if (command.cmd === "rect" && slowRects > 0) {
+          slowRects--;
+          await new Promise((done) => setTimeout(done, 250));
+        }
+      },
     });
-    await remote.addInitScript({ content: createAgentBundle({ canvas: { enabled: false } }) });
-    await remote.route(remoteUrl, (route) =>
-      route.fulfill({ contentType: "text/html", body: fixture }),
-    );
-    await remote.goto(remoteUrl);
-    await remote.waitForFunction(() => typeof (window as any).__mirror_cmd === "function");
-    const cdp = await remote.context().newCDPSession(remote);
     if (device.phone)
       await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
-    const sendCmd = async (_tab: string, command: AgentCmdInput): Promise<CmdRes> => {
-      const id = ++reqId;
-      if (command.cmd === "rect" && slowRects > 0) {
-        slowRects--;
-        await new Promise((done) => setTimeout(done, 250));
-      }
-      let timer: ReturnType<typeof setTimeout>;
-      const response = new Promise<CmdRes>((done, fail) => {
-        pending.set(id, done);
-        timer = setTimeout(() => fail(new Error("fixture command timed out")), 5000);
-      });
-      try {
-        const [result] = await Promise.all([
-          response,
-          remote.evaluate(
-            ({ command, id }) => (window as any).__mirror_cmd({ ...command, reqId: id }),
-            { command, id },
-          ),
-        ]);
-        return result;
-      } finally {
-        clearTimeout(timer!);
-        pending.delete(id);
-      }
-    };
     hub.onNeedSnapshot(() => sendCmd("tap", { cmd: "snapshot" }));
     const relay = createInputRelay({
       agentLink: { async *msgs() {}, sendCmd },
@@ -207,44 +178,19 @@ async function scenario(device: Device, keyboard: boolean): Promise<void> {
       sockets.add(socket);
       socket.on("close", () => sockets.delete(socket));
       const viewerId = "tap-viewer";
-      socket.send(
-        JSON.stringify({
-          t: "hello",
-          viewerId,
-          role: "driver",
-          sessionId: "client-1",
-          serverTs: Date.now(),
-        }),
-      );
-      socket.send(
-        JSON.stringify({
-          t: "tabs",
-          tabs: [{ id: "tap", title: "Tap fixture", url: remoteUrl, active: true }],
-        }),
-      );
-      for (const down of hub.joinPayload()) socket.send(JSON.stringify(down));
+      const send = (text: string) => socket.send(text);
+      greetViewer(send, { viewerId, tab: "tap", title: "Tap fixture", url: remoteUrl, hub });
       socket.on("message", (data: Buffer) => {
         const message = JSON.parse(String(data)) as Up;
-        if (message.t === "ping")
-          socket.send(
-            JSON.stringify({
-              t: "pong",
-              id: message.id,
-              sentTs: message.sentTs,
-              serverTs: Date.now(),
-            }),
-          );
+        answerPing(send, message);
         if (message.t === "view")
           controlWork = controlWork.then(async () => {
             viewport = { w: message.w, h: message.h };
-            hub.viewport = { ...viewport, dpr: 1 };
-            await remote.setViewportSize({ width: message.w, height: message.h });
-            hub.requestSnapshot("viewport");
+            await applyView(message, hub, remote);
           });
         if (message.t === "resync-req") hub.requestSnapshot("resync");
         if (message.t === "ptr" && message.kind !== "move") pointers.push(message);
-        if (["ptr", "key", "text", "value", "scroll", "ime"].includes(message.t))
-          dispatches.push(relay(viewerId, message as InputMsg));
+        if (INPUT_TYPES.includes(message.t)) dispatches.push(relay(viewerId, message as InputMsg));
       });
     });
     context = await browser.newContext({
