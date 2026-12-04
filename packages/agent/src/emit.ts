@@ -1,10 +1,10 @@
 /**
  * Chunked emission to the gateway.
  *
- * In production the agent hands this the private bridge's handle (index.ts): messages wait in the
- * queue until the gateway's isolated bridge signals ready, and then go out through it. Without a
- * handle (the standalone bundle that fixtures and smokes run), the binding is a function on window,
- * possibly a late one, and the queue polls for it.
+ * In production the agent hands this the private bridge's handle (main-world-bridge.ts): messages
+ * wait in the queue until the gateway's isolated bridge signals ready, and go out the moment it
+ * does. Without a handle (the standalone bundle that fixtures and smokes run), the binding is a
+ * function on window, possibly a late one, and the queue polls for it.
  *
  * A binding that never comes must not keep every event of a busy page. The queue keeps its first
  * message and drops the oldest after it: the numbers missing between them tell the gateway that
@@ -32,6 +32,8 @@ export type BindingFn = (payload: string) => void;
 
 export interface RuntimeBindingHandle {
   get(): BindingFn | undefined;
+  /** Calls `listener` each time the binding becomes ready, after get() starts returning it. */
+  onReady?(listener: () => void): void;
 }
 
 export function createEmitter(
@@ -62,16 +64,26 @@ export function createEmitter(
     return fn as BindingFn;
   };
 
-  const flushLater = () => {
-    const timer = setInterval(() => {
-      const fn = binding();
-      if (fn === null) return;
-      clearInterval(timer);
-      const pending = queue ?? [];
-      queue = null;
-      queuedChars = 0;
-      for (const chunks of pending) for (const chunk of chunks) fn(chunk);
-    }, 200);
+  let timer: ReturnType<typeof setInterval> | undefined;
+  /** Sends what waited, oldest first, and stops polling. Doing it again sends nothing more. */
+  const flush = (fn: BindingFn): void => {
+    if (timer !== undefined) clearInterval(timer);
+    timer = undefined;
+    if (queue === null) return;
+    const pending = queue;
+    queue = null;
+    queuedChars = 0;
+    for (const chunks of pending) for (const chunk of chunks) fn(chunk);
+  };
+  const flushIfBound = (): void => {
+    const fn = binding();
+    if (fn !== null) flush(fn);
+  };
+  // The bridge says when the binding is there, which may be many times: what waited goes out then.
+  bindingHandle?.onReady?.(flushIfBound);
+  /** Nothing tells a binding on window (or a handle without onReady) is there: look now and then. */
+  const pollUntilBound = () => {
+    timer = setInterval(flushIfBound, 200);
   };
 
   const send = (msg: unknown): void => {
@@ -83,7 +95,7 @@ export function createEmitter(
     }
     if (queue === null) {
       queue = [];
-      flushLater();
+      if (bindingHandle?.onReady === undefined) pollUntilBound();
     }
     queue.push(chunks);
     queuedChars += size(chunks);

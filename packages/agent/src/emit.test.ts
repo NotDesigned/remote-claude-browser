@@ -96,3 +96,56 @@ it("without a handle, waits for a binding on window and makes it non-enumerable"
   emitter.emit({ kind: "hello", docId: 7, url: "", isTop: true, ts: 1 });
   expect(ids(payloads)).toEqual([0, 1]);
 });
+
+/** The private bridge's handle: ready when the isolated side says so. */
+function bridgeHandle() {
+  vi.useFakeTimers();
+  const payloads: string[] = [];
+  let ready = false;
+  const listeners: (() => void)[] = [];
+  const handle = {
+    get: (): BindingFn | undefined =>
+      ready ? (payload: string) => void payloads.push(payload) : undefined,
+    onReady: (listener: () => void) => void listeners.push(listener),
+  };
+  return {
+    handle,
+    payloads,
+    ready() {
+      ready = true;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+it("sends what waited the moment the bridge is ready, without polling for it", async () => {
+  const bridge = bridgeHandle();
+  const emitter = createEmitter(7, bridge.handle);
+  for (let i = 0; i < 3; i++)
+    emitter.emit({ kind: "hello", docId: 7, url: `u${i}`, isTop: true, ts: i });
+  expect(vi.getTimerCount()).toBe(0);
+  expect(bridge.payloads).toEqual([]);
+  bridge.ready();
+  expect(ids(bridge.payloads)).toEqual([0, 1, 2]);
+  // The isolated side repeats its ready signal: nothing is sent twice.
+  bridge.ready();
+  emitter.emit({ kind: "hello", docId: 7, url: "u3", isTop: true, ts: 3 });
+  bridge.ready();
+  expect(ids(bridge.payloads)).toEqual([0, 1, 2, 3]);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(ids(bridge.payloads)).toEqual([0, 1, 2, 3]);
+});
+
+it("keeps its drop policy for what waits for the bridge", () => {
+  const bridge = bridgeHandle();
+  const emitter = createEmitter(7, bridge.handle);
+  const total = MAX_QUEUED_MESSAGES + 5;
+  for (let i = 0; i < total; i++)
+    emitter.emit({ kind: "hello", docId: 7, url: "", isTop: true, ts: i });
+  bridge.ready();
+  const sent = ids(bridge.payloads);
+  expect(sent).toHaveLength(MAX_QUEUED_MESSAGES);
+  expect(sent[0]).toBe(0);
+  expect(sent[1]).toBe(total - MAX_QUEUED_MESSAGES + 1);
+  expect(sent.at(-1)).toBe(total - 1);
+});

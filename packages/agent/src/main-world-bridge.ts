@@ -34,9 +34,13 @@ export function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridg
   const parse = JSON.parse;
   const stringify = JSON.stringify;
   let ready = false;
+  const readyListeners: (() => void)[] = [];
 
+  // The isolated side repeats this until the first message arrives. Listeners run once the binding
+  // is there, each time; an index loop, as an iterator's methods are the page's to replace.
   nativeAddEventListener.call(document, config.readyEventName, () => {
     ready = true;
+    for (let index = 0; index < readyListeners.length; index++) readyListeners[index]!();
   });
 
   // `lane` newline `payload`, read by the isolated bridge (gateway browser/bridge.ts). A payload is
@@ -54,6 +58,9 @@ export function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridg
   const blocked = eventBinding("rtc-blocked");
   const bindingHandle = (binding: BindingFn): RuntimeBindingHandle => ({
     get: () => (ready ? binding : undefined),
+    onReady: (listener) => {
+      readyListeners[readyListeners.length] = listener;
+    },
   });
 
   return {

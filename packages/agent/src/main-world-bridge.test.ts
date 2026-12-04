@@ -53,6 +53,16 @@ it("has no binding until the isolated side says it is ready", () => {
   expect(bridge.emitBinding.get()).toEqual(expect.any(Function));
 });
 
+it("tells its ready listeners each time, once the binding is there", () => {
+  const bridge = createMainWorldBridge(names);
+  const seen: boolean[] = [];
+  bridge.emitBinding.onReady!(() => seen.push(bridge.emitBinding.get() !== undefined));
+  expect(seen).toEqual([]);
+  ready();
+  ready();
+  expect(seen).toEqual([true, true]);
+});
+
 it("sends each payload as its lane, a newline and the payload itself", () => {
   const seen = outbound();
   const bridge = createMainWorldBridge(names);
