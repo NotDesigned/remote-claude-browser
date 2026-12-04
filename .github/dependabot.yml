@@ -17,9 +17,15 @@ updates:
     ignore:
       - dependency-name: "@rrweb/*"
       - dependency-name: "rrweb*"
-  # Base images in the Dockerfiles, pinned by tag and digest.
+  # Base images in the Dockerfiles, pinned by tag and digest. /deploy daily: CPA
+  # (eceasy/cli-proxy-api in Dockerfile.cpa) releases almost every day, and
+  # .github/workflows/cpa-auto-merge.yml lets an update of it alone merge once CI passes.
   - package-ecosystem: docker
-    directories: [/deploy, /client]
+    directory: /deploy
+    schedule:
+      interval: daily
+  - package-ecosystem: docker
+    directory: /client
     schedule:
       interval: weekly
   # Images named in the Compose files (Caddy).

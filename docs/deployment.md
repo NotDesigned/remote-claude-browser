@@ -10,7 +10,7 @@
 
 | 项目     | 要求                                                                                                                                                                  |
 | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 系统     | Linux，Docker Engine 27.3 或更新版本（`cpa-broker` 使用 Docker API 1.47，`browser` 网络需要 Docker 分配 IPv6 子网），Compose v2 插件                                  |
+| 系统     | Linux，Docker Engine 27.3 或更新版本（`cpa-broker` 使用 Docker API 1.47，`browser` 网络需要 Docker 分配 IPv6 子网），Compose 插件 2.17 或更新版本 |
 | 用户命名空间 | Chromium 的沙箱需要它：`user.max_user_namespaces` 大于 0；内核有 `kernel.unprivileged_userns_clone` 时它要是 1                                                        |
 | AppArmor | Docker 使用 AppArmor 的宿主机（Ubuntu、Debian 默认如此）先加载服务端的配置文件，见[安装](#安装)。它允许 Chromium 创建用户命名空间，所以 Ubuntu 的 `kernel.apparmor_restrict_unprivileged_userns` 不用改 |
 | 配置     | 建议至少 2 核 4 GB 内存，会话越多需要越多；在服务器上构建镜像时另需约 2 GB 可用内存                                                                                   |
@@ -18,7 +18,7 @@
 | 网络     | 能访问各个节点的服务器；节点用 IPv6 上游时，宿主机要有可用的 IPv6 出站路由                                                                                            |
 | 公网     | 从公网访问时，另备域名、TLS 证书和反向代理                                                                                                                            |
 
-`pnpm check:host` 只读地检查以上各项：Docker 和 Compose v2、Docker API 版本、用户命名空间，以及 AppArmor 配置文件是否已加载（读取 AppArmor 的状态需要 root）。
+`pnpm check:host` 只读地检查以上各项：Docker、Compose 插件版本、Docker API 版本、用户命名空间，以及 AppArmor 配置文件是否已加载（读取 AppArmor 的状态需要 root）。
 
 ## 安装
 
@@ -171,8 +171,8 @@ EGRESS_PROXY='vless://uuid@proxy.example.com:443?security=reality&sni=...&pbk=..
 - 每个实例有自己的 Docker 内部网络 `remote-browser-<实例 ID>-net`，网络里只有这个实例和 `cpa-broker`，实例之间互相访问不到。子网从 `CPA_INSTANCE_SUBNETS`（默认 `10.254.0.0/16`）里分 `/28`，和宿主机已有的网络冲突时修改它。
 - 实例不对外发布端口，唯一的出口是 `runtime-egress:8781`：`cpa-broker` 把它转给服务端经认证的代理，再经各个凭据绑定的节点出网。服务端和 `cpa-broker` 之间是 `CPA_RUNTIME_NETWORK` 这个内部网络。
 - 实例容器不属于 Compose 项目，`docker compose down`、`--remove-orphans` 不会删除它们，`docker compose ps` 也看不到它们。每个实例的容器、网络和卷都带标签 `dev.remote-browser.cpa-deployment=<CPA_RUNTIME_NETWORK 的值>`，用 `docker ps -a --filter label=dev.remote-browser.cpa-deployment=remote-browser-cpa-runtime` 列出本部署的实例（改过 `CPA_RUNTIME_NETWORK` 时换成它的值）；同一台 Docker 主机上别的部署的实例不在其中。
-- `cpa-broker` 启动时，以及每次启动实例前，核对实例容器的镜像和模板；有变化就保留三个数据卷，重建容器，原来在运行的继续运行。所以升级后实例自动换上新的 CPA 镜像，不用手动处理。
-- CPA 镜像固定为 CLIProxyAPI 8.0.68，镜像摘要写在 `deploy/Dockerfile.cpa`；原生管理面板的 HTML 版本写在 `deploy/fetch-cpa-panel.mjs`，构建镜像时核对 SHA-256，打开页面时不下载。
+- `cpa-broker` 启动时，以及每次启动实例前，核对实例容器的镜像和模板；有变化就保留三个数据卷和实例的网络，重建容器，原来在运行的继续运行。CPA 镜像换了（重新构建，或拉取到同一标签的新镜像）时，`docker compose up -d` 会重启 `cpa-broker`（`compose.runtime.yml` 里它对 `cpa-engine-image` 的 `restart: true`），由它把实例换到新镜像上。所以升级后实例自动换上新的 CPA 镜像，配置、授权和出口（`runtime-egress` 和各凭据绑定的节点）不变，不用手动处理。
+- CPA 镜像里的 CLIProxyAPI 按版本标签和摘要固定在 `deploy/Dockerfile.cpa`，随上游的新版本更新（见[参与开发 · 依赖更新](../CONTRIBUTING.md#依赖更新)）；原生管理面板的 HTML 版本写在 `deploy/fetch-cpa-panel.mjs`，构建镜像时核对 SHA-256，打开页面时不下载。
 - 每个实例有三个数据卷：`remote-browser-<实例 ID>-config`、`-auth`、`-static`。停止实例保留这些卷；删除用户会删除他的私有实例和卷。较早创建的卷没有部署标签（Docker 不能给已有的卷加标签），`cpa-broker` 按实例 ID 认领它们：实例 ID 由网关随机生成、记在自己的数据库里，别的部署只有拿到这份数据库的副本才会用到同一个 ID。
 - 入口只需转发整个站点（见[公网入口](#公网入口)），不必对外发布 CPA 的端口或 Docker socket。
 
@@ -235,7 +235,7 @@ docker compose up -d --build
 使用预构建镜像时，先把 `.env` 里三个镜像的标签改成同一个版本，再执行 `docker compose pull && docker compose up -d --no-build`。
 
 - 升级服务端会重启浏览器，打开的远程页面和未发送的草稿会中断；用户和网站登录资料保存在 `data` 卷里，不受影响。
-- `cpa-broker` 重启后把各个 CPA 实例换成新镜像（见 [CPA](#cpa)），正在进行的 CPA 调用会中断一次。
+- CPA 镜像有变化时，`cpa-broker` 随之重启，把各个 CPA 实例换成新镜像（见 [CPA](#cpa)），正在进行的 CPA 调用会中断一次。
 - 确认新版本正常后，用 `docker image prune` 删除不再有标签的旧镜像。`docker image prune -a` 会删掉所有没有容器使用的镜像，包括回退时要用的上一个版本，回退前不要执行它。
 
 在国内构建时，Debian 官方源可能很慢，可以换镜像源：

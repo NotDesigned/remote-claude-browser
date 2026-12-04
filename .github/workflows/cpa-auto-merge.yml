@@ -1,0 +1,68 @@
+name: CPA auto-merge
+
+# A Dependabot pull request that only moves the CPA image (eceasy/cli-proxy-api in
+# deploy/Dockerfile.cpa) to a new release of the same major version gets auto-merge: GitHub
+# squash-merges it once the checks main requires have passed. Anything else waits for a person.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cpa-auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  enable:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Enable auto-merge for a CPA-only update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          # Anything but a CPA-only update by Dependabot: auto-merge stays off, also when an
+          # earlier push to this pull request had it on.
+          refuse() {
+            echo "Not auto-merging: $1."
+            gh pr merge --disable-auto "$PR" >/dev/null 2>&1 || true
+            exit 0
+          }
+          [[ $ACTOR == "dependabot[bot]" ]] || refuse "the last push is by $ACTOR"
+          [[ $BASE == main ]] || refuse "it targets $BASE"
+          files=$(gh api "repos/$GH_REPO/pulls/$PR/files" --jq '.[].filename')
+          [[ $files == deploy/Dockerfile.cpa ]] || refuse "it changes ${files//$'\n'/ }"
+          # Exactly one line out and one in: the pinned upstream image, by tag and digest.
+          mapfile -t changed < <(gh api "repos/$GH_REPO/pulls/$PR/files" --jq '.[0].patch' | grep -E '^[-+]')
+          pin='FROM eceasy/cli-proxy-api:v([0-9]+)\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64} AS upstream$'
+          [[ ${#changed[@]} == 2 && ${changed[0]} =~ ^-$pin ]] || refuse "it changes more than the CPA image"
+          from=${BASH_REMATCH[1]}
+          [[ ${changed[1]} =~ ^\+$pin ]] || refuse "it changes more than the CPA image"
+          to=${BASH_REMATCH[1]}
+          [[ $from == "$to" ]] || refuse "it moves CPA from v$from to v$to, a new major version"
+          # gh merges at once, without waiting for CI, when main requires no checks.
+          classic=$(gh api "repos/$GH_REPO/branches/main" --jq '.protection.required_status_checks.contexts | length')
+          rules=$(gh api "repos/$GH_REPO/rules/branches/main" --jq '[.[] | select(.type == "required_status_checks")] | length')
+          if ((classic + rules == 0)); then
+            echo "::warning::main requires no status checks, so auto-merge would not wait for CI. Require the CI checks on main to enable it."
+            exit 0
+          fi
+          query="{ repository(owner: \"${GH_REPO%/*}\", name: \"${GH_REPO#*/}\") { autoMergeAllowed } }"
+          allowed=$(gh api graphql -f query="$query" --jq .data.repository.autoMergeAllowed)
+          if [[ $allowed != true ]]; then
+            echo "::warning::Auto-merge is off for this repository: turn on Settings > General > Pull Requests > Allow auto-merge."
+            exit 0
+          fi
+          gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR"

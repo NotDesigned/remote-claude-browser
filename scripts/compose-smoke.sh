@@ -45,6 +45,9 @@ export SERVER_IMAGE=${SERVER_IMAGE:-remote-claude-browser-server:local}
 export CPA_BROKER_IMAGE=${CPA_BROKER_IMAGE:-$project-cpa-broker:local}
 export CPA_BROKER_ENGINE_IMAGE=${CPA_BROKER_ENGINE_IMAGE:-$project-cpa:local}
 cpa_ids=()
+# The CPA step's image update: the engine image it replaces, which gets its name back at the end.
+engine_image=
+updated_image=
 export MIRROR_ACCESS_PASSWORD=compose-smoke-password
 export MIRROR_ADMIN_USERNAME=${MIRROR_ADMIN_USERNAME:-compose-admin}
 export MIRROR_AUTH_SECRET=compose-smoke-auth-key
@@ -75,6 +78,10 @@ cleanup() {
     docker volume rm "remote-browser-$id-config" "remote-browser-$id-auth" "remote-browser-$id-static" \
       >/dev/null 2>&1 || true
   done
+  if [[ -n $engine_image ]]; then
+    docker tag "$engine_image" "$CPA_BROKER_ENGINE_IMAGE" >/dev/null 2>&1 || true
+    [[ -z $updated_image ]] || docker image rm "$updated_image" >/dev/null 2>&1 || true
+  fi
   # Images named after this project were built for it alone.
   for image in "$CPA_BROKER_IMAGE" "$CPA_BROKER_ENGINE_IMAGE"; do
     if [[ $image == "$project"-* ]]; then docker image rm "$image" >/dev/null 2>&1 || true; fi
@@ -224,12 +231,15 @@ if [[ ${SMOKE_HOSTNET:-} != 1 && ${SMOKE_SKIP_CPA:-} != 1 ]]; then
     false
   }
   # The broker relays runtime-egress:8781 to the server's proxy, which asks for credentials.
-  relay=$(docker exec "$first" node -e '
-    const s = require("node:net").connect(8781, "runtime-egress", () =>
-      s.write("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"));
-    s.setTimeout(5000, () => { console.log("timeout"); process.exit(); });
-    s.once("data", (d) => { console.log(String(d).split("\r\n")[0]); process.exit(); });
-    s.once("error", (e) => { console.log(e.code); process.exit(); });')
+  egress_answer() {
+    docker exec "$1" node -e '
+      const s = require("node:net").connect(8781, "runtime-egress", () =>
+        s.write("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"));
+      s.setTimeout(5000, () => { console.log("timeout"); process.exit(); });
+      s.once("data", (d) => { console.log(String(d).split("\r\n")[0]); process.exit(); });
+      s.once("error", (e) => { console.log(e.code); process.exit(); });'
+  }
+  relay=$(egress_answer "$first")
   [[ $relay == *' 407'* ]] || { echo "runtime-egress from a CPA instance gave: $relay" >&2; false; }
   # One instance cannot reach another.
   first_ip=$(docker inspect --format "{{(index .NetworkSettings.Networks \"$first-net\").IPAddress}}" "$first")
@@ -250,6 +260,27 @@ if [[ ${SMOKE_HOSTNET:-} != 1 && ${SMOKE_SKIP_CPA:-} != 1 ]]; then
   done
   [[ $(docker inspect --format '{{.Id}}' "$first") == "$before" ]]
   as_cpa_client ensure "${cpa_ids[0]}"
+  # An upgrade: a new engine image under the same name, as a rebuild or a pull gives it. Compose
+  # restarts cpa-broker, which re-creates each instance on that image with the same volumes,
+  # configuration and egress.
+  docker exec "$first" node -e 'require("node:fs").writeFileSync("/auth/.smoke-kept", "kept")'
+  engine_image=$(docker image inspect --format '{{.Id}}' "$CPA_BROKER_ENGINE_IMAGE")
+  printf 'FROM %s\nLABEL dev.remote-browser.smoke-update=1\n' "$CPA_BROKER_ENGINE_IMAGE" |
+    docker build --quiet --tag "$CPA_BROKER_ENGINE_IMAGE" - >/dev/null
+  updated_image=$(docker image inspect --format '{{.Id}}' "$CPA_BROKER_ENGINE_IMAGE")
+  "${compose[@]}" --project-name "$project" up --detach --no-build
+  deadline=$((SECONDS + 90))
+  until [[ $(docker inspect --format '{{.Image}} {{.State.Running}}' "$first" 2>/dev/null) == "$updated_image true" ]]; do
+    ((SECONDS < deadline)) || { echo "$first was not re-created on the new CPA image" >&2; false; }
+    sleep 1
+  done
+  [[ $(docker inspect --format '{{.Id}}' "$first") != "$before" ]]
+  [[ $(docker inspect --format '{{.HostConfig.NetworkMode}}' "$first") == "$first-net" ]]
+  [[ $(docker exec "$first" cat /auth/.smoke-kept) == kept ]]
+  docker exec "$first" grep --quiet 'compose-smoke:x@runtime-egress:8781' /config/config.yaml
+  as_cpa_client ensure "${cpa_ids[0]}"
+  relay=$(egress_answer "$first")
+  [[ $relay == *' 407'* ]] || { echo "runtime-egress after the image update gave: $relay" >&2; false; }
   for id in "${cpa_ids[@]}"; do
     as_cpa_client delete "$id"
     if docker inspect "remote-browser-$id" >/dev/null 2>&1 ||
@@ -259,7 +290,7 @@ if [[ ${SMOKE_HOSTNET:-} != 1 && ${SMOKE_SKIP_CPA:-} != 1 ]]; then
       false
     fi
   done
-  echo "CPA instances are isolated, reach only the authenticated egress, and survive Compose."
+  echo "CPA instances are isolated, reach only the authenticated egress, survive Compose and move to a new image."
 fi
 
 # A login and a mirrored page, from a browser outside the container.

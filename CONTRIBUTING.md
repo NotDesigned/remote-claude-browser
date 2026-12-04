@@ -62,7 +62,7 @@ docker compose -f compose.yml -f compose.runtime.yml up -d --build
 | `pnpm test:tap-target`                          | 点按消息工具栏里的按钮（claude.ai 的「编辑」）落在这个按钮上，不落到下方的权限切换上：手机（键盘开合）和电脑，回放与页面排版不同、按钮刚被重新渲染、页面忙，本地模拟服务           | 先构建，`CHROME_PATH`                                                                                       |
 | `pnpm probe:oopif`                              | 跨站子框架的目标生命周期和 rrweb 映射，确认 Chrome 的行为仍符合实现的假设                                                                                                          | 先构建，`CHROME_PATH`                                                                                       |
 | `pnpm check:compose`                            | 对部署文档列出的每个 compose 组合执行 `docker compose config`                                                                                                                      | Docker Compose                                                                                              |
-| `pnpm smoke:compose`                            | 用 `compose.yml` 和 `compose.runtime.yml` 构建全部镜像并做端到端检查（沙箱、防火墙、CPA 实例的隔离、经真实登录的页面镜像）；`SMOKE_HOSTNET=1` 改测 `compose.hostnet.yml`           | Docker；Docker 使用 AppArmor 时先 `sudo scripts/install-apparmor.sh`；设置 `CHROME_PATH` 时还会真实登录一次 |
+| `pnpm smoke:compose`                            | 用 `compose.yml` 和 `compose.runtime.yml` 构建全部镜像并做端到端检查（沙箱、防火墙、CPA 实例隔离与换新镜像、经真实登录的页面镜像）；`SMOKE_HOSTNET=1` 改测 `compose.hostnet.yml`   | Docker；Docker 使用 AppArmor 时先 `sudo scripts/install-apparmor.sh`；设置 `CHROME_PATH` 时还会真实登录一次 |
 | `pnpm smoke:browser-filesystem`                 | 浏览器的文件系统边界：私有 `/proc` 和显示、只读挂载、拒绝符号链接和别人的目录                                                                                                      | Docker，`SERVER_IMAGE` 选择镜像                                                                             |
 | `pnpm smoke:profile-egress`                     | 按配置的 Mihomo 出口：HTTP/UDP/DNS、断流阻断、私有 CDP；`PROFILE_EGRESS_STOCK_CPA=1` 时加一次 CPA 推理请求；`PROFILE_EGRESS_SMOKE_CPUS=1` 限制测试容器的 CPU，模拟 CI 这样的小机器 | Docker，`PROFILE_EGRESS_MIHOMO` 指向固定版本的 Mihomo，`PROFILE_EGRESS_SMOKE_IMAGE` 选择镜像                |
 | `node scripts/perf-load.mjs`                    | 对一个运行中的部署测加载速度：登录到配置选择页、打开配置的各阶段（`Server-Timing`）、首个页面、刷新；`PERF_NETWORK` 选网络（默认手机 4G），`PERF_CPU=4` 模拟手机处理器             | `PERF_ORIGIN`、`PERF_PASSWORD`、`PERF_FIXTURE_ORIGIN` 等，见脚本开头                                        |
@@ -70,7 +70,7 @@ docker compose -f compose.yml -f compose.runtime.yml up -d --build
 | `bash scripts/proxy-smoke.sh`                   | `compose.proxy.yml` 的 Xray TUN、UDP、断流阻断和重启；`PROXY_SMOKE_HOSTNET=1` 改测主机网络                                                                                         | Docker                                                                                                      |
 | `node --test examples/caddy/ingress.test.mjs`   | 用固定版本的 Caddy 解析两个入口示例                                                                                                                                                | Docker                                                                                                      |
 | `pnpm check:fingerprint [镜像] [配置数]`        | 用临时容器新开几个浏览器配置，查看指纹网站的判定                                                                                                                                   | Docker，正在运行的服务端                                                                                    |
-| `pnpm check:host`                               | 检查 Docker、Compose v2、Docker API 版本、用户命名空间和 AppArmor 配置文件                                                                                                         | —                                                                                                           |
+| `pnpm check:host`                               | 检查 Docker、Compose 插件版本、Docker API 版本、用户命名空间和 AppArmor 配置文件                                                                                                   | —                                                                                                           |
 | `pnpm audit:prod`                               | 生产依赖的高危漏洞                                                                                                                                                                 | —                                                                                                           |
 | `pnpm test:remote`                              | 控制一个已部署的远程会话并打开测试页面；只在没有人使用正式会话时运行                                                                                                               | 正在运行的服务端                                                                                            |
 | `scripts/*-smoke.mts`（`pnpm exec tsx <脚本>`） | 渲染进程崩溃恢复、输入延迟和中文输入、两个客户端并发等，用临时浏览器，不连接正式会话                                                                                               | `CHROME_PATH`                                                                                               |
@@ -102,6 +102,12 @@ CI 的完整步骤见 `.github/workflows/ci.yml`。
 说明要解决的问题、选择的边界、验证用的命令，以及安全或兼容性上的取舍。无关的重构分开提交。PR 模板里的「影响的文档」必填。
 
 提交贡献即表示你同意按 Apache License 2.0 授权。
+
+## 依赖更新
+
+Dependabot（`.github/dependabot.yml`）每周检查 npm 依赖、Compose 文件和 `client/` 里的镜像以及 Actions，每天检查 `deploy/` 下各 Dockerfile 的基础镜像：CPA（`deploy/Dockerfile.cpa` 里的 `eceasy/cli-proxy-api`）几乎每天发布新版本。
+
+只把 CPA 换成同一主版本里新版本的 PR（只改这一行），由 `.github/workflows/cpa-auto-merge.yml` 开启自动合并，main 要求的检查通过后 squash 合并；其他更新和换主版本的 CPA 由人审阅后合并。自动合并需要仓库开启「Allow auto-merge」，并且 main 要求 CI 的检查通过（至少运行 CPA 冒烟测试的 `containers` 和 `runtime`）。main 不要求任何检查时，工作流不开启自动合并，否则 PR 会在 CI 完成前合并。用工作流的 `GITHUB_TOKEN` 完成的合并不会在 main 上触发 CI 和 `Images` 工作流，这样的更新随下一次推送到 main 或版本发布进入预构建镜像。
 
 ## 发布
 

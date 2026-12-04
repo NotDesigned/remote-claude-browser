@@ -71,6 +71,10 @@ services:
     depends_on:
       cpa-engine-image:
         condition: service_completed_successfully
+        # A new engine image under the same name (a rebuild, or a pull of a moved tag) re-creates
+        # cpa-engine-image, and Compose then restarts the broker: reconcile moves every instance
+        # onto the new image. Without this the broker keeps running and so do the old instances.
+        restart: true
     mem_limit: 96m
     cpus: 0.5
     pids_limit: 32

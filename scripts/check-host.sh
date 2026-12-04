@@ -19,7 +19,14 @@ check "Docker CLI" docker --version
 check "Docker daemon" docker info
 
 if docker compose version >/dev/null 2>&1; then
-  ok "Docker Compose plugin"
+  # compose.runtime.yml restarts cpa-broker on a new CPA image: depends_on restart, Compose 2.17.
+  compose=$(docker compose version --short 2>/dev/null || true)
+  compose=${compose#v}
+  if [[ $(printf '%s\n%s\n' 2.17 "$compose" | sort -V | head -n 1) == 2.17 ]]; then
+    ok "Docker Compose plugin $compose (2.17 or newer)"
+  else
+    fail "Docker Compose plugin $compose is older than 2.17"
+  fi
 elif docker-compose version >/dev/null 2>&1; then
   fail "only legacy docker-compose found; Compose v2 is required"
 else

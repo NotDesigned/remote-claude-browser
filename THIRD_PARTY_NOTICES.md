@@ -46,7 +46,7 @@ license texts. Re-run `pnpm licenses list --prod` and inspect Debian package cop
 when dependencies or base images change.
 
 The optional CPA image carries the unmodified [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)
-8.0.68 executable, copied from the upstream image pinned by digest in `deploy/Dockerfile.cpa`.
+8.1.15 executable, copied from the upstream image pinned by tag and digest in `deploy/Dockerfile.cpa`.
 It is MIT-licensed; its license is retained in `deploy/cpa.LICENSE` and in the image at
 `/usr/share/doc/cliproxyapi/LICENSE`. The instance's static assets remain in a separate volume; the workbench
 serves the pinned management panel described below.
