@@ -1,11 +1,9 @@
 // Controlled UI fixture only: never connects to the user's browser or a CAPTCHA service.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { resolve, extname } from "node:path";
 import { chromium } from "playwright";
-import { viewerDist } from "./viewer-dist.mjs";
+import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
 import { artifactPath, writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 
@@ -29,21 +27,8 @@ const server = createServer(async (request, response) => {
     );
     return;
   }
-  const file = resolve(root, path === "/" ? "index.html" : `.${path}`);
-  if (!file.startsWith(root + "/")) {
-    response.writeHead(403).end();
-    return;
-  }
-  try {
-    const type =
-      { ".js": "text/javascript", ".css": "text/css", ".html": "text/html" }[extname(file)] ||
-      "application/octet-stream";
-    const body = await readFile(file);
-    response.writeHead(200, { "content-type": type });
-    response.end(body);
-  } catch {
-    response.writeHead(404).end();
-  }
+  // Any failure to read a file is a 404 here.
+  await serveViewerFile(root, path, response).catch(() => response.writeHead(404).end());
 });
 const wss = new WebSocketServer({ server, path: "/ws" });
 const inputs = [];
