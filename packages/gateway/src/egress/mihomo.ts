@@ -1,7 +1,7 @@
-/** Fixed Mihomo configuration: only node settings come from a subscription. */
-export const MIHOMO_VERSION = "v1.19.34";
-export const MIHOMO_AMD64_SHA256 =
-  "0c07340a01408d033dda4088ea2a4c1e4d82aeed7b2f84f7c046e93b6ff3290c";
+/**
+ * Fixed Mihomo configuration: only node settings come from a subscription. The binary is pinned in
+ * deploy/fetch-mihomo.mjs.
+ */
 
 export type MihomoProxyType = "socks5" | "http" | "ss" | "vmess" | "vless" | "trojan" | "hysteria2";
 export interface MihomoProxy extends Record<string, unknown> {
