@@ -349,9 +349,13 @@ export function createWsServer(opts: WsServerOpts): WsServer {
   const activeKeys = new Map<string, string>();
   const retiredKeys = new Map<string, Set<string>>();
   let nextUpgrade = 0;
-  function* liveViewerSessions(): Iterable<string | undefined> {
-    for (const viewer of viewerSockets.keys()) yield viewerSessions.get(viewer);
-  }
+  /** Revokes a viewer's subscription and input; its socket is the caller's to close. */
+  const untrack = (viewer: ViewerConn) => {
+    viewerSockets.delete(viewer);
+    viewerSessions.delete(viewer);
+    fanout.removeViewer(viewer);
+    viewer.dispose();
+  };
   const retireKey = (sid: string, key: string | undefined) => {
     if (!key) return;
     const keys = retiredKeys.get(sid) ?? new Set<string>();
@@ -388,10 +392,7 @@ export function createWsServer(opts: WsServerOpts): WsServer {
     )
       throw new RangeError("Invalid viewer close code or reason");
     const sid = viewerSessions.get(viewer)!;
-    viewerSockets.delete(viewer);
-    viewerSessions.delete(viewer);
-    fanout.removeViewer(viewer);
-    viewer.dispose();
+    untrack(viewer);
     if (retire && code === VIEWER_REPLACED_CODE) retireKey(sid, viewerKeys.get(viewer));
     // Roles/input ownership must be gone before the replacement's onConnection runs.
     notifyDisconnection(viewer, sid);
@@ -425,7 +426,8 @@ export function createWsServer(opts: WsServerOpts): WsServer {
       socket.close(1008, "session required");
       return;
     }
-    const connectionKey = connectionKeyFor(request);
+    const params = new URL(request.url ?? "/", "http://gateway.invalid").searchParams;
+    const connectionKey = connectionKeyFor(params);
     if (opts.replaceSessionOnConnect) {
       if (opts.requireConnectionKey && connectionKey === undefined) {
         // Old bundles retry even after 4009. They must never advance ownership or join a SID.
@@ -453,7 +455,7 @@ export function createWsServer(opts: WsServerOpts): WsServer {
     // drain recovery after a stall continues from this connection's own cursors (live tree) or
     // rebuilds from a fresh snapshot (always, without the live tree). Whether it resumes is
     // decided once, here and in onConnection, and nothing between that and the join can change it.
-    let resumeCursors: readonly ResumeCursor[] = resumeCursorsFor(request).filter((cursor) =>
+    let resumeCursors: readonly ResumeCursor[] = resumeCursorsFor(params).filter((cursor) =>
       sessionHubs().some(
         (hub) => hub.tabId === cursor.tab && hub.canResume(cursor.epoch, cursor.nextSeq),
       ),
@@ -474,7 +476,7 @@ export function createWsServer(opts: WsServerOpts): WsServer {
       oneWayDelayMs === 0 ? socket : new DelayedViewerSocket(socket, oneWayDelayMs);
     const viewer = new ViewerConn(viewerSocket, joinPayload, {
       ...opts.viewerConn,
-      knownSheets: knownSheetsFor(request),
+      knownSheets: knownSheetsFor(params),
     });
     viewerSessions.set(viewer, sessionId);
     viewerSockets.set(viewer, socket);
@@ -539,9 +541,7 @@ export function createWsServer(opts: WsServerOpts): WsServer {
       try {
         notifyDisconnection(viewer, sessionId);
       } finally {
-        viewerSockets.delete(viewer);
-        viewerSessions.delete(viewer);
-        fanout.removeViewer(viewer);
+        untrack(viewer);
       }
     });
     if (opts.replaceSessionOnConnect) replaceSession(sessionId, viewer);
@@ -616,9 +616,7 @@ export function createWsServer(opts: WsServerOpts): WsServer {
       // Remove every old subscription before terminating any transport. Socket close events are
       // asynchronous; the slot may already be reused when those callbacks finally run.
       for (const [viewer] of closing) {
-        viewerSockets.delete(viewer);
-        viewerSessions.delete(viewer);
-        fanout.removeViewer(viewer);
+        untrack(viewer);
         notifyDisconnection(viewer, sessionId);
       }
       // No subscriber remains in this SID, so old pending deltas can be discarded immediately.
@@ -629,9 +627,8 @@ export function createWsServer(opts: WsServerOpts): WsServer {
       }
     },
     forgetSession(sessionId) {
-      for (const viewerSessionId of liveViewerSessions()) {
-        if (viewerSessionId === sessionId) return false;
-      }
+      if ([...viewerSockets.keys()].some((viewer) => viewerSessions.get(viewer) === sessionId))
+        return false;
       latestUpgrade.delete(sessionId);
       activeKeys.delete(sessionId);
       retiredKeys.delete(sessionId);
@@ -661,19 +658,17 @@ export function serializeDown(msg: Down): string | Uint8Array {
 }
 
 /** Resume cursors a reconnecting viewer reported in its WebSocket URL. */
-export function resumeCursorsFor(request: IncomingMessage): ResumeCursor[] {
+function resumeCursorsFor(params: URLSearchParams): ResumeCursor[] {
   try {
-    return decodeResumeCursors(
-      new URL(request.url ?? "/", "http://gateway.invalid").searchParams.get("resume"),
-    );
+    return decodeResumeCursors(params.get("resume"));
   } catch {
     return [];
   }
 }
 
 /** Hashes a client holds; a client that omits the parameter gets stylesheets inline. */
-function knownSheetsFor(request: IncomingMessage): string[] | undefined {
-  const value = new URL(request.url ?? "/", "http://gateway.invalid").searchParams.get("sheets");
+function knownSheetsFor(params: URLSearchParams): string[] | undefined {
+  const value = params.get("sheets");
   if (value === null) return undefined;
   return value
     .split(",")
@@ -681,10 +676,8 @@ function knownSheetsFor(request: IncomingMessage): string[] | undefined {
     .slice(0, MAX_KNOWN_SHEETS);
 }
 
-function connectionKeyFor(request: IncomingMessage): string | undefined {
-  const key = new URL(request.url ?? "/", "http://gateway.invalid").searchParams.get(
-    "connectionKey",
-  );
+function connectionKeyFor(params: URLSearchParams): string | undefined {
+  const key = params.get("connectionKey");
   return key !== null && /^[A-Za-z0-9_-]{1,128}$/.test(key) ? key : undefined;
 }
 
