@@ -315,13 +315,6 @@ try {
     hasTouch: true,
     deviceScaleFactor: 2,
   });
-  // These checks exercise the DOM view, whatever the page remembers.
-  await context.addInitScript(() => {
-    // The first about:blank document has an opaque origin and no storage.
-    try {
-      localStorage.setItem("mirror.view-mode", "dom");
-    } catch {}
-  });
   const page = await context.newPage();
   page.on("pageerror", (error) => console.error("mobile fixture viewer error", error.message));
   await page.goto(origin + "/?sid=client-1&inputlab=1");

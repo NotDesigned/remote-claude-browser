@@ -261,11 +261,6 @@ async function scenario(device: Device, keyboard: boolean): Promise<void> {
       hasTouch: device.phone,
       deviceScaleFactor: device.dpr,
     });
-    await context.addInitScript(() => {
-      try {
-        localStorage.setItem("mirror.view-mode", "dom");
-      } catch {}
-    });
     const page = await context.newPage();
     page.on("pageerror", (error) => console.error(`${label} viewer error`, error.message));
     await page.goto(origin + "/?sid=client-1&inputlab=1");

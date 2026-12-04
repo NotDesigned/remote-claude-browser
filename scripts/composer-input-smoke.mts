@@ -716,11 +716,6 @@ async function run(
     ...contextFor(softKeyboard),
     permissions: ["clipboard-read", "clipboard-write"],
   });
-  await context.addInitScript(() => {
-    try {
-      localStorage.setItem("mirror.view-mode", "dom");
-    } catch {}
-  });
   const page: Page = await context.newPage();
   page.on("pageerror", (error) => console.error(`${label} viewer error`, error.message));
   try {

@@ -272,13 +272,6 @@ try {
     socket.on("close", () => clearInterval(frameTimer));
   });
   const page = await browser.newPage({ viewport: { width: 1100, height: 850 } });
-  // These checks exercise the DOM view, whatever the page remembers.
-  await page.addInitScript(() => {
-    // The first about:blank document has an opaque origin and no storage.
-    try {
-      localStorage.setItem("mirror.view-mode", "dom");
-    } catch {}
-  });
   pixel = await page.evaluate(() => {
     const c = document.createElement("canvas");
     c.width = c.height = 2;
