@@ -68,7 +68,7 @@ import {
 } from "../pipeline/scroll";
 import { createPresentation, editingIn } from "../presentation";
 import { createRebuildRestoreHooks } from "../rebuild-restore";
-import { createResyncController, RESYNC_WINDOW_MS } from "../resync";
+import { createResyncController } from "../resync";
 import type { LinkTarget } from "../shell-bar";
 import { createFileUploadRelay, type FileUploadRelay } from "../uploads";
 import { connectGateway, type GatewaySocket } from "../ws";
@@ -124,14 +124,6 @@ export interface InputLabHandle {
     model(): ReturnType<ProxyInput["model"]>;
     element(): HTMLElement;
   };
-}
-
-function configuredResyncWindowMs(): number {
-  const raw = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env
-    ?.VITE_P2_RESYNC_WINDOW_MS;
-  if (raw === undefined || raw === "") return RESYNC_WINDOW_MS;
-  const value = Number(raw);
-  return Number.isSafeInteger(value) && value > 0 ? value : RESYNC_WINDOW_MS;
 }
 
 async function replayFixture(path: string, mirror: Mirror, signal?: AbortSignal): Promise<void> {
@@ -545,7 +537,6 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   const restoreHooks = createRebuildRestoreHooks().use(echo.restoreHook);
   const clock = createServerClock({ bufferMs: DEFAULT_LIVE_BUFFER_MS });
   const resync = createResyncController({
-    windowMs: configuredResyncWindowMs(),
     send: (message) => socket?.send(message) ?? false,
     onStateChange(state) {
       if (disposed) return;
