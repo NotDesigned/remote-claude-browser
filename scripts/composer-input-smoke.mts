@@ -1244,7 +1244,11 @@ async function afterEnter({ label, page, remote, mirrored, type }: Mirror): Prom
       () => (window as any).composerView.state.doc.textContent as string,
     );
     const here = (await mirrored.locator("#composer").textContent()) ?? "";
-    const result = { label, mode: inputMode, case: scenario.name, sent, pageText, here };
+    const lab = await page.evaluate(() => {
+      const lab = (window as any).__mirrorInputLab;
+      return lab.hybrid?.active() ? { ...lab.hybrid.lab } : null;
+    });
+    const result = { label, mode: inputMode, case: scenario.name, sent, pageText, here, lab };
     results.push(result);
     console.log(`after-enter ${JSON.stringify(result)}`);
     const wrong = [
@@ -1435,7 +1439,14 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
   // input rules: the replay still holds those back when the ack settles, and the mismatch is what
   // asks for the page's editor (logged only). A stall can split a burst: its first final ack then
   // covers less than this field already shows, so it is checked on links without stalls.
-  if (name === "textarea" && link.stallRate === 0 && compared.length > 0)
+  // Hybrid input's field is the person's, ahead of the page's: over a lossy link a burst splits
+  // as over a stalled one.
+  if (
+    name === "textarea" &&
+    link.stallRate === 0 &&
+    !(hybridInput && link.lossRate > 0) &&
+    compared.length > 0
+  )
     assert.ok(
       matched === compared.length,
       `${label} ${name}: the replay's field matched the page's hash ${result.replayHash}`,
@@ -2214,6 +2225,8 @@ async function midEdit(mirror: Mirror): Promise<void> {
         const style = node.ownerDocument.createElement("style");
         style.textContent = "*{caret-color:transparent!important}";
         node.ownerDocument.head.append(style);
+        // Nor is the spell checker's underline, which the device draws when it gets to it.
+        node.setAttribute("spellcheck", "false");
       });
     await type("ABCD", 30);
     await settle();
@@ -2278,6 +2291,11 @@ async function midEdit(mirror: Mirror): Promise<void> {
       }
       await settle();
       const final = await page.screenshot({ clip });
+      if (process.env.SMOKE_SHOTS) {
+        const base = `${process.env.SMOKE_SHOTS}/${label}-${where.replace(/[^a-z0-9]+/gi, "_")}`;
+        await writeFile(`${base}-early.png`, early);
+        await writeFile(`${base}-final.png`, final);
+      }
       const answered = await lab();
       const text = await pageText(remote, selector);
       const record: Record<string, unknown> = { label, where, text };

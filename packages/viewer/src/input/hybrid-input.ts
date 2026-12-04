@@ -100,6 +100,8 @@ export interface HybridLab {
   restores: number;
   adopted: number;
   undelivered: number;
+  /** What each page change did (inputlab: lengths and decisions, never the text). */
+  changes: string[];
 }
 
 export function createHybridLab(): HybridLab {
@@ -116,6 +118,7 @@ export function createHybridLab(): HybridLab {
     restores: 0,
     adopted: 0,
     undelivered: 0,
+    changes: [],
   };
 }
 
@@ -189,6 +192,8 @@ interface Session {
    * editing host is the page's, applied by the replay (dictation, a late clear).
    */
   dirty: boolean;
+  /** An editing host holds nodes this browser made (native edits) since its last patch. */
+  native: boolean;
   lastKey: { key: LastKey; event: KeyboardEvent } | null;
   /** Value fields: the page's latest value from the stream, held back while typing. */
   pageValue: string | undefined;
@@ -436,11 +441,20 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
    * The person is editing: the page's changes to the field are held back, but not for an edit of
    * text Enter may have sent, which is not sent yet (the page clearing it must show).
    */
-  const holdTyping = (session: Session) => {
+  const holdTyping = (session: Session, inputType?: string) => {
     if (mark !== null && mark.session === session) {
-      // Where the edit began: an autocorrect ends after the text it changed.
+      // Where the edit began: an autocorrect ends after the text it changed, a Backspace at the
+      // end of the sent text deletes into it.
       const at = session.before ?? session.field.read();
-      if (Math.min(at.anchor, at.head) < mark.localEnd) return;
+      const from = Math.min(at.anchor, at.head);
+      if (from < mark.localEnd) return;
+      if (
+        from === mark.localEnd &&
+        at.anchor === at.head &&
+        inputType !== undefined &&
+        /^delete.*Backward$/.test(inputType)
+      )
+        return;
     }
     holdEcho(session);
   };
@@ -506,6 +520,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         before: null,
         composing: false,
         dirty: false,
+        native: false,
         lastKey: null,
         pageValue: undefined,
         localSel: { anchor: read.anchor, head: read.head },
@@ -632,6 +647,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const sent = sendOps(ops, lastKey?.event ?? null);
     session.model = target;
     session.selKnown = sent;
+    session.native = true;
     if (session.field.kind === "value") session.pageValue = undefined;
     if (lab) lab.edits += 1;
     holdEcho(session);
@@ -729,6 +745,12 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       mark = null;
       if (releaseTimer !== null) clearTimer(releaseTimer);
       releaseTimer = null;
+    }
+    if (lab) {
+      lab.changes.push(
+        `${old.length}->${page.length} mark=${m === null ? "none" : m.session === session ? "own" : "orphan"} restore=${restore} wanted=${wanted?.length ?? "-"}`,
+      );
+      if (lab.changes.length > 200) lab.changes.shift();
     }
     session.field.write(page, sel);
     session.model = { text: page, anchor: sel.anchor, head: sel.head };
@@ -881,6 +903,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (releaseTimer !== null) clearTimer(releaseTimer);
     releaseTimer = null;
     const text = session.model.text;
+    if (lab) lab.changes.push(`mark ${text.length} here=${session.field.text().length}`);
     if (text.trim() === "" || session.field.text() !== text) return;
     mark = { session, sent: text, localEnd: text.length, local: text, deferred: false };
     scheduleRelease();
@@ -1012,7 +1035,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     }
     if (!event.isComposing && !session.composing) captureBefore(session);
     session.dirty = true;
-    holdTyping(session);
+    holdTyping(session, type);
   };
   const onInput = (event: Event) => {
     const edit = event as InputEvent;
@@ -1020,7 +1043,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const session = sessionAt(edit.target);
     if (session === null) return;
     session.dirty = true;
-    holdTyping(session);
+    holdTyping(session, edit.inputType);
     if (edit.isComposing) {
       session.composing = true;
       return;
@@ -1187,8 +1210,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         edit.node === nodeId(session) &&
         edit.hash !== "" &&
         idle() &&
-        editHash(session.field.text()) !== edit.hash
+        (editHash(session.field.text()) !== edit.hash || session.native)
       )
+        // The same text, edited here natively, is in nodes of this browser's making: the page's
+        // own nodes are taken, so that its later changes (a clear after sending) apply here.
         options.reconcile?.();
     },
     replayApplied() {
@@ -1197,6 +1222,13 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     },
     patched() {
       if (!active()) return;
+      const session = current;
+      if (session !== null && session.field.kind === "editable") {
+        session.native = false;
+        // The patch puts the caret back by its distance from the end: the person's goes back.
+        if (!session.composing && session.field.text() === localText(session))
+          session.field.write(session.field.text(), session.localSel);
+      }
       syncPage();
     },
     idle,
