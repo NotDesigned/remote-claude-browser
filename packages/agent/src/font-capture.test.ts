@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { addFontsToSnapshot, encodeBase64, fontFaceRule, installFontCapture } from "./font-capture";
+import { encodeBase64 } from "./base64";
+import { addFontsToSnapshot, fontFaceRule, installFontCapture } from "./font-capture";
 
 class FakeFontFace {
   constructor(

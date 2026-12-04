@@ -15,6 +15,7 @@ import {
   IncrementalSource,
   type eventWithTime,
 } from "@mirror/protocol";
+import { encodeBase64 } from "./base64";
 
 export { DEFAULT_CANVAS_SITES };
 
@@ -100,15 +101,6 @@ function canvasesIn(root: Document, found: HTMLCanvasElement[] = []): HTMLCanvas
   return found;
 }
 
-function toBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  let binary = "";
-  for (let index = 0; index < bytes.length; index += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  }
-  return btoa(binary);
-}
-
 export function snapshotEvent(
   id: number,
   width: number,
@@ -171,7 +163,7 @@ export function startCanvasSampler(options: CanvasSamplerOptions): CanvasSampler
         const copy = new options.natives.OffscreenCanvas(width, height);
         copy.getContext("2d")?.drawImage(bitmap, 0, 0);
         const blob = await copy.convertToBlob({ type: "image/webp", quality });
-        base64 = toBase64(await blob.arrayBuffer());
+        base64 = encodeBase64(new Uint8Array(await blob.arrayBuffer()));
         type = blob.type;
       } finally {
         bitmap.close();

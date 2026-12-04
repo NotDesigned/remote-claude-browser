@@ -6,12 +6,12 @@
  * its own from the start, and its snapshots carry them as an ordinary stylesheet.
  */
 
+import { encodeBase64 } from "./base64";
 import type { NativeMask } from "./native-mask";
 
 const SYNTHETIC_STYLE_ID = 1_000_000_000;
 /** Lets several fonts arriving together cost one more snapshot. */
 const LATE_FONT_SNAPSHOT_DELAY_MS = 500;
-const ENCODE_CHUNK_BYTES = 0x8000;
 
 const DESCRIPTORS: Record<string, string> = {
   style: "font-style",
@@ -27,13 +27,6 @@ export interface CapturedFontSource {
   family: string;
   source: string | Uint8Array;
   descriptors?: Record<string, unknown> | undefined;
-}
-
-export function encodeBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let at = 0; at < bytes.length; at += ENCODE_CHUNK_BYTES)
-    binary += String.fromCharCode(...bytes.subarray(at, at + ENCODE_CHUNK_BYTES));
-  return btoa(binary);
 }
 
 /** The stylesheet rule equivalent to a `new FontFace(family, source, descriptors)`. */
