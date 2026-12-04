@@ -406,6 +406,19 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       options.echo?.input(editableFocus(session));
   };
 
+  /**
+   * The person is editing: the page's changes to the field are held back, but not for an edit of
+   * text Enter may have sent, which is not sent yet (the page clearing it must show).
+   */
+  const holdTyping = (session: Session) => {
+    if (mark !== null && mark.session === session) {
+      // Where the edit began: an autocorrect ends after the text it changed.
+      const at = session.before ?? session.field.read();
+      if (Math.min(at.anchor, at.head) < mark.localEnd) return;
+    }
+    holdEcho(session);
+  };
+
   const keyMessage = (
     tab: TabId,
     kind: "down" | "up",
@@ -913,7 +926,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (now() - shiftEnterAt < SHIFT_ENTER_MS && !session.field.singleLine) {
         shiftEnterAt = Number.NEGATIVE_INFINITY;
         captureBefore(session);
-        holdEcho(session);
+        holdTyping(session);
         return;
       }
       // A soft keyboard's Return without a key event: the page gets Enter.
@@ -922,14 +935,14 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       return;
     }
     if (!event.isComposing && !session.composing) captureBefore(session);
-    holdEcho(session);
+    holdTyping(session);
   };
   const onInput = (event: Event) => {
     const edit = event as InputEvent;
     if (!edit.isTrusted || !active()) return;
     const session = sessionAt(edit.target);
     if (session === null) return;
-    holdEcho(session);
+    holdTyping(session);
     if (edit.isComposing) {
       session.composing = true;
       return;
