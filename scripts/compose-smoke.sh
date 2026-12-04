@@ -261,14 +261,16 @@ if [[ ${SMOKE_HOSTNET:-} != 1 && ${SMOKE_SKIP_CPA:-} != 1 ]]; then
   [[ $(docker inspect --format '{{.Id}}' "$first") == "$before" ]]
   as_cpa_client ensure "${cpa_ids[0]}"
   # An upgrade: a new engine image under the same name, as a rebuild or a pull gives it. Compose
-  # restarts cpa-broker, which re-creates each instance on that image with the same volumes,
-  # configuration and egress.
+  # re-creates cpa-engine-image and restarts cpa-broker, which re-creates each instance on that
+  # image with the same volumes, configuration and egress. Only those two services: after the
+  # broker's re-creation above, Compose 2.38 would also re-create the server, and with it the
+  # fixture the login below uses.
   docker exec "$first" node -e 'require("node:fs").writeFileSync("/auth/.smoke-kept", "kept")'
   engine_image=$(docker image inspect --format '{{.Id}}' "$CPA_BROKER_ENGINE_IMAGE")
   printf 'FROM %s\nLABEL dev.remote-browser.smoke-update=1\n' "$CPA_BROKER_ENGINE_IMAGE" |
     docker build --quiet --tag "$CPA_BROKER_ENGINE_IMAGE" - >/dev/null
   updated_image=$(docker image inspect --format '{{.Id}}' "$CPA_BROKER_ENGINE_IMAGE")
-  "${compose[@]}" --project-name "$project" up --detach --no-build
+  "${compose[@]}" --project-name "$project" up --detach --no-build cpa-broker
   deadline=$((SECONDS + 90))
   until [[ $(docker inspect --format '{{.Image}} {{.State.Running}}' "$first" 2>/dev/null) == "$updated_image true" ]]; do
     ((SECONDS < deadline)) || { echo "$first was not re-created on the new CPA image" >&2; false; }
