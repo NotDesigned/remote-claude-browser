@@ -39,3 +39,23 @@ export function onOutsidePress(
     view?.removeEventListener("blur", onBlur);
   };
 }
+
+/**
+ * How a menu or popover goes away: a press outside it calls `close`, and Escape calls `onEscape`,
+ * which also gives focus back to whatever opened it. Returns the cleanup.
+ */
+export function dismissOnOutsideOrEscape(
+  isInside: (target: EventTarget | null) => boolean,
+  close: () => void,
+  onEscape: (event: KeyboardEvent) => void,
+): () => void {
+  const stopOutside = onOutsidePress(isInside, close);
+  const onKey = (event: KeyboardEvent) => {
+    if (event.key === "Escape") onEscape(event);
+  };
+  document.addEventListener("keydown", onKey);
+  return () => {
+    stopOutside();
+    document.removeEventListener("keydown", onKey);
+  };
+}

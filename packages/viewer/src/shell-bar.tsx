@@ -12,7 +12,7 @@ import {
 import type { PxQuality } from "@mirror/protocol";
 import { Diagnostics, formatSpeed, resyncStormTabs, type DiagnosticsProps } from "./hud";
 import type { ComponentChildren } from "preact";
-import { onOutsidePress } from "./outside-press";
+import { dismissOnOutsideOrEscape } from "./outside-press";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { SERVER_STATUS_STALE_MS, type ReceivedServerStatus } from "./server-status";
 import {
@@ -115,23 +115,16 @@ export function ShellBar(props: ShellBarProps) {
     if (open === null) return;
     const panel = open === "menu" ? menuRef : connectionRef;
     const trigger = open === "menu" ? toggleRef : statusRef;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpen(null);
-        trigger.current?.focus();
-      }
-    };
-    const stopOutside = onOutsidePress(
+    return dismissOnOutsideOrEscape(
       (target) =>
         target instanceof Node &&
         (!!panel.current?.contains(target) || !!trigger.current?.contains(target)),
       () => setOpen(null),
+      () => {
+        setOpen(null);
+        trigger.current?.focus();
+      },
     );
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      stopOutside();
-    };
   }, [open]);
 
   // A sample older than ~10 s is stale: say nothing rather than warn on an old reading.

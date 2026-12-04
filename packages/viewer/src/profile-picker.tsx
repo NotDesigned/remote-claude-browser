@@ -21,7 +21,7 @@ import {
 } from "./accounts";
 import { ExitHealthDetails } from "./exit-health";
 import { proxyApi, type ExitHealth } from "./network-api";
-import { onOutsidePress } from "./outside-press";
+import { dismissOnOutsideOrEscape } from "./outside-press";
 import { useAsyncAction } from "./async-action";
 import { useConfirm } from "./panel";
 import { failureMessage, usePolling } from "./polling";
@@ -122,21 +122,14 @@ function ProfileCard(props: {
   const toggle = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (!menuOpen) return;
-    const stopOutside = onOutsidePress(
+    return dismissOnOutsideOrEscape(
       (target) => target instanceof Node && !!entry.current?.contains(target),
       () => setMenuOpen(false),
-    );
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      () => {
         setMenuOpen(false);
         toggle.current?.focus();
-      }
-    };
-    document.addEventListener("keydown", escape);
-    return () => {
-      stopOutside();
-      document.removeEventListener("keydown", escape);
-    };
+      },
+    );
   }, [menuOpen]);
   const action = (run: () => void) => {
     setMenuOpen(false);
