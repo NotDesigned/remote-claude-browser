@@ -350,7 +350,7 @@ export class LiveTree {
       const parent = this.nodes.get(mutation.parentId);
       if (parent === undefined) {
         if (mutation.node.type === NodeKind.Document) {
-          this.pendingDocs.set(mutation.parentId, cloneAdded(mutation));
+          this.pendingDocs.set(mutation.parentId, structuredClone(mutation));
           return;
         }
         queue.push(mutation);
@@ -404,11 +404,7 @@ export class LiveTree {
       // ~12328: special cases for text under textarea and style, and doctype/html in documents.
       if (parent.type === NodeKind.Element && target.type === NodeKind.Text) {
         if (parent.tagName === "textarea") {
-          for (const child of [...list])
-            if (child.type === NodeKind.Text) {
-              this.detach(child);
-              this.drop(child, removedNow);
-            }
+          this.removeChildren(list, removedNow, (child) => child.type === NodeKind.Text);
         } else if (parent.tagName === "style") {
           this.materializeStyle(parent, target);
         }
@@ -498,14 +494,8 @@ export class LiveTree {
         continue;
       }
       if (isContainer(target)) throw new TreeBroken("text-on-container");
-      const parent = target[PARENT];
-      if (parent?.type === NodeKind.Element && parent.tagName === "style") {
-        this.materializeStyle(parent);
-        this.prune(parent.id);
-      }
-      this.estBytes -= nodeSize(target);
-      target.textContent = mutation.value ?? "";
-      this.estBytes += nodeSize(target);
+      this.contentChanged(target[PARENT] ?? undefined);
+      this.setText(target, mutation.value ?? "");
     }
 
     // ~12440: attributes.
@@ -517,40 +507,34 @@ export class LiveTree {
         continue;
       }
       if (target.type !== NodeKind.Element) throw new TreeBroken("attribute-on-non-element");
-      this.estBytes -= nodeSize(target);
-      const attributes = (target.attributes ??= {});
-      for (const name in mutation.attributes) {
-        const value = mutation.attributes[name];
-        if (value === null) {
-          delete attributes[name];
-        } else if (typeof value === "string") {
-          if (name === "_cssText" && (target.tagName === "link" || target.tagName === "style")) {
-            // ~12462: the Replayer builds the element again from its new text: its children go.
-            for (const child of [...(target.childNodes ?? [])]) {
-              this.detach(child);
-              this.drop(child, removedNow);
+      this.resized(target, () => {
+        const attributes = (target.attributes ??= {});
+        for (const name in mutation.attributes) {
+          const value = mutation.attributes[name];
+          if (value === null) {
+            delete attributes[name];
+          } else if (typeof value === "string") {
+            if (name === "_cssText" && (target.tagName === "link" || target.tagName === "style")) {
+              // ~12462: the Replayer builds the element again from its new text: its children go.
+              this.removeChildren(target.childNodes ?? [], removedNow);
+              this.prune(target.id);
+              attributes[name] = value;
+            } else if (name === "value" && target.tagName === "textarea") {
+              // ~12497: the text becomes the textarea's only (unmapped) child.
+              this.removeChildren(target.childNodes ?? [], removedNow);
+              attributes[name] = value;
+            } else {
+              attributes[name] = value;
             }
-            this.prune(target.id);
-            attributes[name] = value;
-          } else if (name === "value" && target.tagName === "textarea") {
-            // ~12497: the text becomes the textarea's only (unmapped) child.
-            for (const child of [...(target.childNodes ?? [])]) {
-              this.detach(child);
-              this.drop(child, removedNow);
-            }
-            attributes[name] = value;
-          } else {
-            attributes[name] = value;
+          } else if (name === "style" && typeof value === "object") {
+            const current = typeof attributes.style === "string" ? attributes.style : "";
+            const result = applyStyleDiff(current, value as Record<string, unknown>);
+            if (result.uncertain) this.anomalies.styleUncertain += 1;
+            if (result.value === "") delete attributes.style;
+            else attributes.style = result.value;
           }
-        } else if (name === "style" && typeof value === "object") {
-          const current = typeof attributes.style === "string" ? attributes.style : "";
-          const result = applyStyleDiff(current, value as Record<string, unknown>);
-          if (result.uncertain) this.anomalies.styleUncertain += 1;
-          if (result.value === "") delete attributes.style;
-          else attributes.style = result.value;
         }
-      }
-      this.estBytes += nodeSize(target);
+      });
     }
     if (this.checkInvariants) this.assertInvariants();
   }
@@ -595,9 +579,9 @@ export class LiveTree {
     const css = style.attributes?._cssText;
     if (typeof css !== "string") return;
     const texts = (style.childNodes ?? []).filter((child) => child.type === NodeKind.Text);
-    this.estBytes -= nodeSize(style);
-    delete style.attributes!._cssText;
-    this.estBytes += nodeSize(style);
+    this.resized(style, () => {
+      delete style.attributes!._cssText;
+    });
     if (texts.length === 0) {
       if (adding !== undefined) this.setText(adding, css);
       return;
@@ -609,9 +593,9 @@ export class LiveTree {
   }
 
   private setText(node: TNode, text: string): void {
-    this.estBytes -= nodeSize(node);
-    node.textContent = text;
-    this.estBytes += nodeSize(node);
+    this.resized(node, () => {
+      node.textContent = text;
+    });
   }
 
   /** Adds the page meant but no parent or next sibling ever arrived for. */
@@ -687,6 +671,22 @@ export class LiveTree {
     node[PARENT] = null;
   }
 
+  /**
+   * Detaches and forgets each child in `list` (or each that `only` accepts), as a remove would.
+   * Iterates a copy: detaching changes the list.
+   */
+  private removeChildren(
+    list: readonly TNode[],
+    removed: Set<number>,
+    only?: (child: TNode) => boolean,
+  ): void {
+    for (const child of [...list]) {
+      if (only !== undefined && !only(child)) continue;
+      this.detach(child);
+      this.drop(child, removed);
+    }
+  }
+
   /** Forgets a detached subtree: its ids, its frames' documents and what refers to them. */
   private drop(node: TNode, removed?: Set<number>): void {
     const stack = [node];
@@ -753,20 +753,20 @@ export class LiveTree {
     const node = this.nodes.get(data.id);
     if (node === undefined || node.type !== NodeKind.Element) return "ignored";
     const attributes = (node.attributes ??= {});
-    this.estBytes -= nodeSize(node);
-    const type = attributes.type;
-    const text = typeof data.text === "string" ? data.text : "";
-    if (type === "radio" || type === "checkbox" || type === "submit" || type === "button") {
-      if (data.isChecked) attributes.checked = true;
-      else delete attributes.checked;
-    } else {
-      if (text) attributes.value = text;
-      else delete attributes.value;
-      // A textarea's children stay: they are its default text, which the page keeps too (and a
-      // rebuild with a value ignores them).
-      if (node.tagName === "select") this.selectOption(node, text);
-    }
-    this.estBytes += nodeSize(node);
+    this.resized(node, () => {
+      const type = attributes.type;
+      const text = typeof data.text === "string" ? data.text : "";
+      if (type === "radio" || type === "checkbox" || type === "submit" || type === "button") {
+        if (data.isChecked) attributes.checked = true;
+        else delete attributes.checked;
+      } else {
+        if (text) attributes.value = text;
+        else delete attributes.value;
+        // A textarea's children stay: they are its default text, which the page keeps too (and a
+        // rebuild with a value ignores them).
+        if (node.tagName === "select") this.selectOption(node, text);
+      }
+    });
     return "ok";
   }
 
@@ -798,16 +798,17 @@ export class LiveTree {
   private applyMedia(data: Record<string, unknown>): "ok" | "ignored" {
     const node = this.nodes.get(Number(data.id));
     if (node === undefined || node.type !== NodeKind.Element) return "ignored";
-    this.estBytes -= nodeSize(node);
-    const attributes = (node.attributes ??= {});
-    if (data.type === 0) attributes.rr_mediaState = "played";
-    if (data.type === 1) attributes.rr_mediaState = "paused";
-    if (typeof data.currentTime === "number") attributes.rr_mediaCurrentTime = data.currentTime;
-    if (typeof data.playbackRate === "number") attributes.rr_mediaPlaybackRate = data.playbackRate;
-    if (typeof data.muted === "boolean") attributes.rr_mediaMuted = data.muted;
-    if (typeof data.loop === "boolean") attributes.rr_mediaLoop = data.loop;
-    if (typeof data.volume === "number") attributes.rr_mediaVolume = data.volume;
-    this.estBytes += nodeSize(node);
+    this.resized(node, () => {
+      const attributes = (node.attributes ??= {});
+      if (data.type === 0) attributes.rr_mediaState = "played";
+      if (data.type === 1) attributes.rr_mediaState = "paused";
+      if (typeof data.currentTime === "number") attributes.rr_mediaCurrentTime = data.currentTime;
+      if (typeof data.playbackRate === "number")
+        attributes.rr_mediaPlaybackRate = data.playbackRate;
+      if (typeof data.muted === "boolean") attributes.rr_mediaMuted = data.muted;
+      if (typeof data.loop === "boolean") attributes.rr_mediaLoop = data.loop;
+      if (typeof data.volume === "number") attributes.rr_mediaVolume = data.volume;
+    });
     return "ok";
   }
 
@@ -1070,10 +1071,6 @@ function refreshFields(target: TNode, source: TNode): void {
     const value = source[key];
     target[key] = value !== null && typeof value === "object" ? structuredClone(value) : value;
   }
-}
-
-function cloneAdded(mutation: AddedNode): AddedNode {
-  return structuredClone(mutation);
 }
 
 interface ResolveTree {
