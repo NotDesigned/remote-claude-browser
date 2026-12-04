@@ -63,6 +63,11 @@ export interface OidcUserInput {
 
 export interface UserStoreOptions {
   file: string;
+  /**
+   * The first admin of a new database (username "admin" if unset). The gateway passes them from
+   * MIRROR_ADMIN_USERNAME and MIRROR_ACCESS_PASSWORD (clients-main.ts); an existing database is
+   * never re-seeded from them.
+   */
   bootstrapUsername?: string;
   bootstrapPassword?: string;
   now?: () => number;
@@ -103,7 +108,6 @@ export interface UserStore {
   issueSession(userId: string, ttlMs?: number): UserSession;
   session(token: unknown): FrontendUser | null;
   revokeSession(token: unknown): void;
-  revokeUserSessions(userId: string): void;
   /**
    * Called synchronously after logins of userId were revoked: logout, password, role or
    * enabled change, or deletion. Returns an unsubscribe function.
@@ -337,10 +341,6 @@ export async function createUserStore(options: UserStoreOptions): Promise<UserSt
         db.prepare("DELETE FROM auth_sessions WHERE token_hash = ?").run(digest);
         if (typeof row?.user_id === "string") loginsRevoked(row.user_id);
       },
-      revokeUserSessions(userId) {
-        db.prepare("DELETE FROM auth_sessions WHERE user_id = ?").run(userId);
-        loginsRevoked(userId);
-      },
       onLoginsRevoked(listener) {
         revocationListeners.add(listener);
         return () => revocationListeners.delete(listener);
@@ -567,8 +567,8 @@ export async function createUserStore(options: UserStoreOptions): Promise<UserSt
 
     if (store.listUsers().length === 0) {
       const admin = await store.createUser({
-        username: options.bootstrapUsername ?? process.env.MIRROR_ADMIN_USERNAME ?? "admin",
-        password: options.bootstrapPassword ?? process.env.MIRROR_ACCESS_PASSWORD,
+        username: options.bootstrapUsername ?? "admin",
+        password: options.bootstrapPassword,
         role: "admin",
       });
       db.prepare(
@@ -669,23 +669,19 @@ function cleanRole(role: unknown): UserRole {
   return role;
 }
 
-function cleanSessionLimit(value: unknown): number | null {
+/** A whole number of zero or more, or null for none; anything else is refused with code. */
+function cleanNonNegative(value: unknown, code: string, message: string): number | null {
   if (value === null) return null;
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
-    throw new UserStoreError(400, "USER_SESSION_LIMIT", "会话上限需要填写非负整数，或留空表示不限");
+    throw new UserStoreError(400, code, message);
   return value;
 }
 
-function cleanKeepOffline(value: unknown): number | null {
-  if (value === null) return null;
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
-    throw new UserStoreError(
-      400,
-      "USER_KEEP_OFFLINE",
-      "离线保留数需要填写非负整数，或留空使用默认值",
-    );
-  return value;
-}
+const cleanSessionLimit = (value: unknown) =>
+  cleanNonNegative(value, "USER_SESSION_LIMIT", "会话上限需要填写非负整数，或留空表示不限");
+
+const cleanKeepOffline = (value: unknown) =>
+  cleanNonNegative(value, "USER_KEEP_OFFLINE", "离线保留数需要填写非负整数，或留空使用默认值");
 
 function validPassword(value: unknown): value is string {
   return typeof value === "string" && value.length >= 8 && Buffer.byteLength(value, "utf8") <= 1024;
