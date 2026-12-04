@@ -5,9 +5,12 @@
  * blank, so they could only be solved in picture mode. rrweb's own canvas recording is not used: it
  * starts a Worker from a Blob URL, which made Chromium's origin checks kill renderers, it wraps
  * getContext where a challenge's checks can see it, and it clears WebGL canvases before reading
- * them. This reads each canvas a few times a second instead, touching nothing the page can see,
- * and sends a picture only when it changed. Its events take the shape of rrweb's sampled canvas
- * snapshots, which the viewer paints with a compositor that accepts nothing else.
+ * them. This reads each canvas a few times a second instead and sends a picture only when it
+ * changed. It changes nothing on the page, but it finds and measures canvases with the page's own
+ * DOM methods (querySelectorAll, the canvas size getters, getBoundingClientRect, contentDocument),
+ * so a page that replaces those sees the calls; only createImageBitmap and OffscreenCanvas are
+ * taken at agent start. Its events take the shape of rrweb's sampled canvas snapshots, which the
+ * viewer paints with a compositor that accepts nothing else.
  */
 import { EventType, IncrementalSource, type eventWithTime } from "@mirror/protocol";
 import { encodeBase64 } from "./base64";
