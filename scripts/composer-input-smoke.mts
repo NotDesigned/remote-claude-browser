@@ -31,13 +31,18 @@
 // keys and text only, which every run then checks); "legacy" (the default) does neither.
 // "after-enter" types on straight after Enter while the page clears its composer late: the text
 // typed after Enter must end up in both composers, and the sent text never again (asserted for
-// hybrid input, measured for the others).
+// hybrid input, measured for the others). "remount" (hybrid input) has the page mount a new
+// composer in place of the one Enter sent from, as scripts/compose-e2e.mjs does: typing on after
+// each send, the keys keep going to the composer and the mirror is not rebuilt. With hybrid input,
+// no run that only types and sends may rebuild the mirror (performance "mirror-rebuild").
 // SMOKE_DEVICE=desktop|iphone|pixel picks the viewer device (Playwright's descriptors, on
 // Chromium); COMPOSER_SMOKE_ONLY=gate runs the P1 gate (scripts/lib/proxy-gate.mts) on it and
 // writes its measurements to SMOKE_GATE_OUT when set.
 // Unless MIRROR_LIVE_TREE=0, the hub keeps the page's live tree, as the gateway does: hello says
-// tree1, an editor's catch-up names its node and is answered with that node's subtree, any other
-// resync-req with the tab's state for this viewer alone. Each subtree must be at most 5 % of the
+// tree1, an editor's catch-up names its node and is answered with that node's subtree (or, once
+// the page removed the node, the deltas the viewer lacks and caught-up), any other resync-req with
+// the tab's state for this viewer alone; as on the gateway, each goes through the viewer's
+// connection (viewerconn.ts), which holds one within a second of the last back. Each subtree must be at most 5 % of the
 // whole snapshot's bytes; the runs report how many subtrees, catch-ups and rebuilds there were.
 // MIRROR_LIVE_TREE_VERIFY=1 also checks the tree against the page after every run.
 import assert from "node:assert/strict";
@@ -65,10 +70,11 @@ import {
   type Down,
   type Up,
 } from "../packages/protocol/src/index";
-import { TabHub, type LiveTreeOptions } from "../packages/gateway/src/hub/tabhub";
+import { encodeDownOnce, TabHub, type LiveTreeOptions } from "../packages/gateway/src/hub/tabhub";
 import { TreeBudget } from "../packages/gateway/src/hub/live-tree/budget";
 import { pageSyncMetrics } from "../packages/gateway/src/hub/live-tree/metrics";
 import { createInputRelay, type InputMsg } from "../packages/gateway/src/input/relay";
+import { ViewerConn } from "../packages/gateway/src/ws/viewerconn";
 import { viewerDist } from "./viewer-dist.mjs";
 import { describeLink, slowLinkConfig, slowSocket, type SlowSocket } from "./lib/slow-link.mts";
 import {
@@ -171,6 +177,21 @@ const sendLater = () => {
   send(text);
   setTimeout(() => view.dispatch(view.state.tr.delete(0, view.state.doc.content.size)), window.clearDelay ?? 0);
 };
+// A page that mounts a new composer in place of the one Enter sent from, and focuses it (as a chat
+// does when its first message starts a conversation): with window.remountOnSend set.
+window.remountOnSend = false;
+document.getElementById("bar").addEventListener("keydown", (event) => {
+  if (!window.remountOnSend || event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const text = view.state.doc.textBetween(0, view.state.doc.content.size, "\\n");
+  if (text.trim() === "") return;
+  send(text);
+  view.destroy();
+  view = PMComposer.mount(document.getElementById("scroller"), { onSend: send });
+  window.composerView = view;
+  view.focus();
+}, true);
 document.getElementById("bar").addEventListener("keydown", (event) => {
   if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
   if (window.clearDelay === null && !event.ctrlKey && !event.metaKey) return;
@@ -423,14 +444,16 @@ console.log(
 );
 /** Per run with the live tree: subtree answers and their size against the whole snapshot. */
 const treeRuns: Array<Record<string, unknown>> = [];
-const sockets = new Set<{ raw: any; slow: SlowSocket }>();
+const sockets = new Set<{ raw: any; slow: SlowSocket; conn: ViewerConn }>();
 const chunks = new ChunkReassembler();
 const pending = new Map<number, (reply: CmdRes) => void>();
 const failures: string[] = [];
 let reqId = 0;
 const watchdog = setTimeout(() => process.exit(124), 480_000);
+// As the gateway's fan-out: through each viewer's connection, which holds a tab's deltas back
+// while that viewer's own catch-up of the tab waits to go (packages/gateway/src/ws/viewerconn.ts).
 const broadcast = (message: Down) => {
-  for (const socket of sockets) socket.slow.send(JSON.stringify(message));
+  for (const socket of sockets) socket.conn.send(message, encodeDownOnce(message));
 };
 
 interface Mirror {
@@ -476,7 +499,7 @@ async function run(
   body: (mirror: Mirror) => Promise<void>,
 ): Promise<void> {
   const hub = new TabHub({ sessionId: "client-1", tabId: "composer", liveTree });
-  const tree = { subtrees: 0, subtreeBytes: [] as number[], fullBytes: 0, catchUps: 0 };
+  const tree = { subtrees: 0, subtreeBytes: [] as number[], fullBytes: 0, catchUps: 0, gone: 0 };
   const remote = await browser.newPage({ viewport: { width: 390, height: 700 } });
   await remote.exposeFunction("__mirror_emit", (payload: string) => {
     const message = chunks.add(payload);
@@ -582,10 +605,23 @@ async function run(
         slow.send(data);
       },
     };
-    const entry = { raw, slow: socket };
+    let open = true;
+    const conn = new ViewerConn(
+      {
+        get readyState() {
+          return open ? 1 : 3;
+        },
+        bufferedAmount: 0,
+        send: (data) => socket.send(typeof data === "string" ? data : Buffer.from(data).toString()),
+      },
+      () => hub.joinPayload(),
+    );
+    const entry = { raw, slow: socket, conn };
     sockets.add(entry);
     acks.route("viewer", (down) => socket.send(JSON.stringify(down)));
     raw.on("close", () => {
+      open = false;
+      conn.dispose();
       sockets.delete(entry);
       socket.close();
     });
@@ -613,7 +649,7 @@ async function run(
         tabs: [{ id: "composer", title: "Composer", url: remoteUrl, active: true }],
       }),
     );
-    for (const down of hub.joinPayload()) socket.send(JSON.stringify(down));
+    conn.sendCatchUp(hub.joinPayload());
     socket.onMessage((text) => {
       counters.bytesUp += Buffer.byteLength(text);
       const message = JSON.parse(text) as Up;
@@ -634,27 +670,33 @@ async function run(
           await remote.setViewportSize({ width: message.w, height: message.h });
           hub.requestSnapshot("viewport");
         });
-      // As the gateway does: an editor's catch-up is this viewer's alone, from the cached state.
-      // With the live tree every resync-req is, and one naming a node gets just its subtree
-      // (this viewer has every delta the hub produced: they are sent as produced).
+      // As the gateway does: an editor's catch-up is this viewer's alone, from the cached state,
+      // built when the viewer's connection sends it (one asked for within a second of the last
+      // waits). With the live tree every resync-req is, and one naming a node gets the deltas the
+      // viewer lacks and that node's subtree (hub.editorCatchUp).
       if (message.t === "resync-req" && liveTree) {
         if (message.reason === LOCAL_RESYNC_REASON) counters.editableResyncs += 1;
-        const subtree = message.node === undefined ? null : hub.subtreeDown(message.node);
-        const whole = hub.joinPayload();
-        tree.fullBytes = Math.max(tree.fullBytes, JSON.stringify(whole).length);
-        if (subtree !== null) {
-          const text = JSON.stringify(subtree);
-          tree.subtrees += 1;
-          tree.subtreeBytes.push(text.length);
-          socket.send(text);
-        } else {
-          tree.catchUps += 1;
-          for (const down of whole) socket.send(JSON.stringify(down));
-        }
+        const { tab, node } = message;
+        conn.requestCatchUp(
+          tab,
+          () => {
+            const whole = hub.joinPayload();
+            tree.fullBytes = Math.max(tree.fullBytes, JSON.stringify(whole).length);
+            const own = hub.editorCatchUp(conn.cursorFor(tab), node);
+            const subtree = own?.find((down) => down.t === "subtree");
+            if (subtree !== undefined) {
+              tree.subtrees += 1;
+              tree.subtreeBytes.push(JSON.stringify(subtree).length);
+            } else if (own !== null) tree.gone += 1;
+            else tree.catchUps += 1;
+            return own ?? whole;
+          },
+          node !== undefined,
+        );
       } else if (message.t === "resync-req") {
         if (message.reason === LOCAL_RESYNC_REASON) {
           counters.editableResyncs += 1;
-          for (const down of hub.joinPayload()) socket.send(JSON.stringify(down));
+          conn.requestCatchUp(message.tab, () => hub.joinPayload(), true);
         } else hub.requestSnapshot("resync");
       }
       if (["ptr", "key", "text", "value", "scroll", "ime"].includes(message.t)) {
@@ -709,6 +751,7 @@ async function run(
       }
       await cdp.send("Input.insertText", { text });
     };
+    const rebuildsBefore = await rebuildCount(page);
     await body({
       label,
       softKeyboard,
@@ -727,9 +770,14 @@ async function run(
     // The gate records the ack checks with its measurements instead of stopping on them.
     if (body !== gate) await checkAcks(label, body.name, page, acks);
     if (body !== gate) await checkTrusted(label, body.name, remote, sentInput);
-    const rebuilds = await page.evaluate(
-      () => performance.getEntriesByName("mirror-rebuild").length,
-    );
+    const rebuilds = await rebuildCount(page);
+    // Typing never rebuilds the mirror (focus, caret, composition and keyboard would go with it).
+    if (hybridInput && TYPING_RUNS.has(body))
+      assert.equal(
+        rebuilds - rebuildsBefore,
+        0,
+        `${label} ${body.name}: the mirror was rebuilt while typing`,
+      );
     if (liveTree) {
       if (liveTree.verify) {
         // The page's own snapshot of its document, against the tree.
@@ -748,7 +796,9 @@ async function run(
         label,
         run: body.name,
         rebuilds,
+        whileTyping: rebuilds - rebuildsBefore,
         subtrees: tree.subtrees,
+        gone: tree.gone,
         catchUps: tree.catchUps,
         largestSubtree: largest,
         fullSnapshot: tree.fullBytes,
@@ -761,7 +811,10 @@ async function run(
         body === paste || tree.subtreeBytes.every((bytes) => bytes <= tree.fullBytes * 0.05),
         `${label} ${body.name}: a subtree was more than 5 % of the whole snapshot`,
       );
-    } else console.log(`rebuilds ${JSON.stringify({ label, run: body.name, rebuilds })}`);
+    } else
+      console.log(
+        `rebuilds ${JSON.stringify({ label, run: body.name, rebuilds, whileTyping: rebuilds - rebuildsBefore })}`,
+      );
   } finally {
     wss.off("connection", onConnection);
     for (const socket of sockets) {
@@ -1350,6 +1403,78 @@ async function afterEnter({ label, page, remote, mirrored, type }: Mirror): Prom
     textCheck.deepEqual(problems, [], `${label}: text typed after Enter was not kept`);
   else console.log(`${label} after-enter (${inputMode}, measured): ${JSON.stringify(problems)}`);
 }
+
+/**
+ * A page that mounts a new composer in place of the one Enter sent from and focuses it, while a
+ * reply streams in (scripts/compose-e2e.mjs has the same page through the deployed stack). Typing
+ * on straight after each send, every message must reach the page as typed, the keys must keep
+ * going to the composer (in the replay's frame too), and the mirror must never be rebuilt.
+ */
+async function remount({ label, page, remote, mirrored, type }: Mirror): Promise<void> {
+  await remote.evaluate(() => ((window as any).remountOnSend = true));
+  await mirrored.locator("#composer").click();
+  await page.waitForTimeout(500);
+  const before = await remote.evaluate(() => (window as any).sentMessages.length as number);
+  const rebuildsBefore = await rebuildCount(page);
+  // Each animation frame: where the keys would go, and whether the replay's frame was replaced.
+  await page.evaluate(FOCUS_TRAIL);
+  const expected: string[] = [];
+  try {
+    for (let round = 0; round < 4; round++) {
+      const text = `message ${round} goes out whole ${"x".repeat(round + 1)}`;
+      await type(text);
+      await page.waitForTimeout(round % 2 ? 60 : 700);
+      await page.keyboard.press("Enter");
+      expected.push(text);
+      // Straight on, as someone does who has more to say while the reply streams.
+      await page.waitForTimeout(round % 2 ? 30 : 250);
+    }
+    await page.waitForTimeout(4_000 + link.rttMs * 4);
+  } finally {
+    await remote.evaluate(() => ((window as any).remountOnSend = false));
+  }
+  const sent = await remote.evaluate(
+    (from) => ((window as any).sentMessages as string[]).slice(from),
+    before,
+  );
+  const { lost, frames } = await page.evaluate(() => {
+    const trail = (window as any).__remountFocus;
+    (window as any).__remountFocus = null;
+    return { lost: trail.lost.slice(0, 5) as string[], frames: trail.frames.size as number };
+  });
+  const rebuilds = (await rebuildCount(page)) - rebuildsBefore;
+  console.log(
+    `remount ${JSON.stringify({ label, mode: inputMode, sent, lost, frames, rebuilds })}`,
+  );
+  textCheck.deepEqual(sent, expected, `${label} remount: messages did not reach the page as typed`);
+  assert.deepEqual(lost, [], `${label} remount: focus left the composer while typing`);
+  assert.equal(rebuilds, 0, `${label} remount: the mirror was rebuilt while typing`);
+  assert.equal(frames, 1, `${label} remount: the replay's frame was replaced while typing`);
+  console.log(`${label}: focus stays in a composer the page mounts anew, with no rebuild.`);
+}
+
+/** Samples, each frame until cleared, where keys would go and which replay frame is shown. */
+const FOCUS_TRAIL = `(() => {
+  const trail = (window.__remountFocus = { lost: [], frames: new Set() });
+  const sample = () => {
+    if (window.__remountFocus !== trail) return;
+    const frame = document.querySelector("#mirror-host .mirror-stage:not([data-parked]) iframe");
+    if (frame) trail.frames.add(frame);
+    const inner = frame?.contentDocument?.activeElement;
+    const proxyActive = document.activeElement?.getAttribute("data-proxy-input") === "true";
+    const ok = proxyActive || (document.activeElement === frame && inner?.id === "composer");
+    if (!ok)
+      trail.lost.push(
+        (document.activeElement?.tagName) + "/" + (inner?.tagName ?? "-") + "#" + (inner?.id ?? ""),
+      );
+    requestAnimationFrame(sample);
+  };
+  requestAnimationFrame(sample);
+})()`;
+
+/** How many times this viewer has built its mirror from a snapshot (mirror.ts's measure). */
+const rebuildCount = (page: Page) =>
+  page.evaluate(() => performance.getEntriesByName("mirror-rebuild").length);
 
 /**
  * Hybrid input's promise (as the P1 gate's G6): every character reaches the page's fields as
@@ -2517,6 +2642,14 @@ async function midEdit(mirror: Mirror): Promise<void> {
 }
 /** Runs whose page is a Mac persona's. */
 const MAC_REMOTE = new Set<(mirror: Mirror) => Promise<void>>([selectAllMac]);
+/** Runs that only type, send and wait: with hybrid input, the mirror is never rebuilt in them. */
+const TYPING_RUNS = new Set<(mirror: Mirror) => Promise<void>>([
+  rounds,
+  sends,
+  afterEnter,
+  remount,
+  slashMenu,
+]);
 
 /** The P1 gate on SMOKE_DEVICE (desktop unless set): measured, judged by p1-gate.sh. */
 async function gate(mirror: Mirror): Promise<void> {
@@ -3438,7 +3571,7 @@ async function phoneSelect(mirror: Mirror): Promise<void> {
 }
 
 // COMPOSER_SMOKE_ONLY=Desktop,rounds (any of Desktop, Phone, rounds, sends, slow-page, textarea,
-// paste, keyboard, voice, caret, after-enter, fields, select-all, select-all-mac, midedit,
+// paste, keyboard, voice, caret, after-enter, remount, fields, select-all, select-all-mac, midedit,
 // phone-select, slash-menu) runs part of it; COMPOSER_SMOKE_ONLY=gate runs only the gate. fields, the
 // select-all runs, midedit and phone-select are long: they run only when named.
 const NAMED_ONLY = new Set([
@@ -3480,6 +3613,12 @@ const runs: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> 
       ] as const)
     : []),
   ["Desktop", false, afterEnter, "after-enter"],
+  ...(hybridInput
+    ? ([
+        ["Desktop", false, remount, "remount"],
+        ["Phone", true, remount, "remount"],
+      ] as const)
+    : []),
   ["Desktop", false, slashMenu, "slash-menu"],
   ["Phone", true, slashMenu, "slash-menu"],
   ["Phone", true, afterEnter, "after-enter"],

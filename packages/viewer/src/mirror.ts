@@ -81,9 +81,13 @@ export interface Mirror {
   /**
    * The focused editor of the replay went apart from the page's: bring just that editor back in
    * step (editable-patch.ts), keeping focus, caret and keyboard. Without a focused editor, or when
-   * that cannot be done, the page is recovered as `recover` does.
+   * that cannot be done, the page is recovered as `recover` does (with hybrid input, once the
+   * person pauses typing).
    */
-  /** `nodeId`: that editing host's catch-up, focused here or not (default: the focused one). */
+  /**
+   * `nodeId`: that editing host's catch-up, focused here or not (default: the focused one). One
+   * that is gone from the page in view, with no editor focused instead, needs nothing.
+   */
   reconcileEditable(reason: string, nodeId?: number): void;
   connectionLost(): void;
   /** `resumed`: the gateway continued this replay from its cursor, so no snapshot is needed. */
@@ -189,6 +193,10 @@ export function createMirror(opts: MirrorOpts): Mirror {
     again?: boolean;
   } | null = null;
   let editablePatchMarks = 0;
+  /** The editor of the page in view last caught up (reconcileEditable). */
+  let lastEditor: { live: LiveState; nodeId: number } | null = null;
+  /** A rebuild for an editor, waiting for the person to pause (rebuildForEditor). */
+  let editorRebuild: ReturnType<typeof setTimeout> | null = null;
   let viewerId: string | null = null;
   let isDriver = true;
   let viewportLimit: Extract<Down, { t: "hello" }>["viewportLimit"];
@@ -403,6 +411,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
     // scripts/perf-load.mjs reads these from the page's performance timeline.
     const rebuildStart = performance.now();
     cancelEditablePatch();
+    cancelEditorRebuild();
+    lastEditor = null;
     endTabSwitch();
     if (message.reason === "nav" || (state !== null && state.tab !== message.tab)) {
       pendingRestore = null;
@@ -487,6 +497,29 @@ export function createMirror(opts: MirrorOpts): Mirror {
     editablePatch = null;
   };
 
+  const cancelEditorRebuild = () => {
+    if (editorRebuild !== null) clearTimeout(editorRebuild);
+    editorRebuild = null;
+  };
+
+  /**
+   * The page in view is rebuilt for an editor that could not be brought back in step in place,
+   * but not while the person is typing with hybrid input: the field, its caret and the keyboard
+   * would go from under them. It waits until they pause (their input acknowledged).
+   */
+  const rebuildForEditor = (tab: TabId, reason: string) => {
+    if (editorRebuild !== null) return;
+    if (opts.editablePatchPatient?.() !== true || opts.editableBusy?.() !== true) {
+      requestFreshSnapshot(tab, reason);
+      return;
+    }
+    const live = state;
+    editorRebuild = setTimeout(() => {
+      editorRebuild = null;
+      if (state === live && sync.activeTab === tab) rebuildForEditor(tab, reason);
+    }, EDITABLE_PATCH_RETRY_MS);
+  };
+
   /** The editing host around the replay's focused element, with its rrweb id. */
   const focusedEditor = (live: LiveState): { host: HTMLElement; nodeId: number } | null => {
     const document = live.replayer.iframe.contentDocument;
@@ -515,24 +548,37 @@ export function createMirror(opts: MirrorOpts): Mirror {
   };
 
   const reconcileEditable = (reason: string, retries = 0, target?: number) => {
-    const live = state;
     const tab = sync.activeTab;
+    const live =
+      state !== null &&
+      tab !== null &&
+      state.tab === tab &&
+      !state.needsSnapshot &&
+      !sync.snapshotPending &&
+      sync.catchUp === null
+        ? state
+        : null;
+    // With hybrid input, the editor last caught up stands in for a focused one: a press on the
+    // page's send button takes the replay's focus off it, and its catch-up is still that editor's.
+    const last =
+      target === undefined && opts.editablePatchPatient?.() === true && lastEditor?.live === live
+        ? lastEditor.nodeId
+        : undefined;
     const editor =
-      live === null ||
-      tab === null ||
-      live.tab !== tab ||
-      live.needsSnapshot ||
-      sync.snapshotPending ||
-      sync.catchUp !== null
+      live === null
         ? null
-        : target === undefined
-          ? focusedEditor(live)
-          : (editorById(live, target) ?? focusedEditor(live));
-    if (editor === null || tab === null) {
+        : target !== undefined
+          ? (editorById(live, target) ?? focusedEditor(live))
+          : (focusedEditor(live) ?? (last === undefined ? null : editorById(live, last)));
+    if (editor === null || tab === null || live === null) {
+      // The editor is no longer in the page in view, and none has focus: the page removed it (a
+      // composer mounted anew on sending), and nothing is left to bring back in step.
+      if (live !== null && (target !== undefined || last !== undefined)) return;
       cancelEditablePatch();
       if (sync.activeTab !== null) requestFreshSnapshot(sync.activeTab, reason);
       return;
     }
+    lastEditor = { live, nodeId: editor.nodeId };
     if (editablePatch !== null) {
       // The one on its way may predate what made this one necessary: another follows it.
       editablePatch.again = true;
@@ -552,7 +598,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
       retries,
       timer: setTimeout(() => {
         editablePatch = null;
-        requestFreshSnapshot(tab, `${reason}: no catch-up`);
+        rebuildForEditor(tab, `${reason}: no catch-up`);
       }, EDITABLE_PATCH_WAIT_MS),
     };
   };
@@ -602,7 +648,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
         host: opts.container,
       });
       if (patched) opts.onEditablePatched?.();
-      else requestFreshSnapshot(pending.tab, `${pending.reason}: editor not patched`);
+      else rebuildForEditor(pending.tab, `${pending.reason}: editor not patched`);
       if (patched && pending.again === true && state === live)
         reconcileEditable(pending.reason, 0, pending.nodeId);
     };
@@ -727,6 +773,10 @@ export function createMirror(opts: MirrorOpts): Mirror {
           applyDelta(msg);
           break;
         case "caught-up":
+          // An editor's catch-up answered without its subtree: the page has removed that editor
+          // (a composer mounted anew on sending), and the deltas just before this remove it here
+          // too. Nothing is left to bring back in step.
+          if (editablePatch !== null && editablePatch.tab === msg.tab) cancelEditablePatch();
           handleCaughtUp(msg);
           break;
         case "subtree":
@@ -878,6 +928,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
     },
     teardown() {
       cancelEditablePatch();
+      cancelEditorRebuild();
+      lastEditor = null;
       clearReconnectTimer();
       clearOverdueTimer();
       endTabSwitch();

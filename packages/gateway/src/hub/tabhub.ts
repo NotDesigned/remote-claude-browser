@@ -499,6 +499,41 @@ export class TabHub implements BudgetMember {
     return { t: "subtree", tab: this.tabId, epoch: this.epoch, seq: this.seq, node: id, data };
   }
 
+  /**
+   * One viewer's catch-up of an editor (`node`) from the live tree, for a viewer at `cursor`: the
+   * deltas it lacks and then the node's subtree. A node the page has removed since the viewer
+   * asked (a composer mounted anew on sending) needs nothing more: those deltas remove it there
+   * too, and `caught-up` says so. Null when only the tab's whole state will do.
+   */
+  editorCatchUp(
+    cursor: { epoch: number; nextSeq: number } | undefined,
+    node: number | undefined,
+  ): Down[] | null {
+    if (node === undefined) return null;
+    if (cursor !== undefined && this.canResume(cursor.epoch, cursor.nextSeq)) {
+      const subtree = this.subtreeDown(node);
+      if (subtree !== null) {
+        pageSyncMetrics.subtree.served += 1;
+        return [...this.joinPayload(cursor), subtree];
+      }
+      if (this.lacksNode(node)) {
+        pageSyncMetrics.subtree.gone += 1;
+        return [
+          ...this.joinPayload(cursor),
+          { t: "caught-up", tab: this.tabId, epoch: this.epoch, seq: this.seq },
+        ];
+      }
+    }
+    pageSyncMetrics.subtree.fallback += 1;
+    return null;
+  }
+
+  /** Whether the live tree is current and has no node `id`: the page has removed it. */
+  lacksNode(id: number): boolean {
+    if (this.treeState !== "live" || this.tree === null || !this.streaming) return false;
+    return !this.tree.nodes.has(id);
+  }
+
   /** Whether this hub can bring a viewer up to date right now (a snapshot is not awaited). */
   hasState(): boolean {
     if (this.usesTree) return this.treeState === "live" && this.streaming;
