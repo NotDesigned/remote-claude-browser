@@ -363,7 +363,27 @@ export function domField(element: Element): HybridField | null {
           range.setEnd(to.container, to.offset);
           range.deleteContents();
           const inserted = next.slice(prefix, next.length - suffix);
-          if (inserted !== "") range.insertNode(doc.createTextNode(inserted));
+          if (inserted !== "") {
+            // Line breaks as <br>, as a browser makes them; one that ends its block gets the
+            // placeholder a browser adds (editableText does not count it), or no line shows.
+            const fragment = doc.createDocumentFragment();
+            inserted.split("\n").forEach((part, index) => {
+              if (index > 0) fragment.append(doc.createElement("br"));
+              if (part !== "") fragment.append(doc.createTextNode(part));
+            });
+            const last = fragment.lastChild;
+            range.insertNode(fragment);
+            if (inserted.endsWith("\n") && last !== null) {
+              let after = last.nextSibling;
+              while (after !== null && after.nodeType === 3 && after.textContent === "")
+                after = after.nextSibling;
+              if (after === null) {
+                const placeholder = doc.createElement("br");
+                placeholder.className = "ProseMirror-trailingBreak";
+                (last as ChildNode).after(placeholder);
+              }
+            }
+          }
         }
       }
       select(sel);
@@ -822,7 +842,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       );
   };
 
-  /** Shift+Enter in an editing host: sent as the key, a line break written here as text. */
+  /** Shift+Enter in an editing host: sent as the key, a line break written here. */
   const lineBreak = (session: Session) => {
     commit(session, true);
     if (mark !== null && mark.session === session) {

@@ -155,9 +155,10 @@ jobs:
               SMOKE_INPUT=hybrid SMOKE_RTT_MS=300 SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone pnpm run test:composer-input
               SMOKE_INPUT=hybrid SMOKE_RTT_MS=300 SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=Phone,sends pnpm run test:composer-input
               SMOKE_INPUT=hybrid SMOKE_RTT_MS=300 SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=Phone,after-enter pnpm run test:composer-input
-          - name: "hybrid, select all and edits in the middle"
+          - name: "hybrid, selection and edits in the middle"
             run: |
               SMOKE_INPUT=hybrid COMPOSER_SMOKE_ONLY=select-all pnpm run test:composer-input
+              SMOKE_INPUT=hybrid SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone,phone-select pnpm run test:composer-input
               SMOKE_INPUT=hybrid SMOKE_RTT_MS=300 COMPOSER_SMOKE_ONLY=Desktop,midedit pnpm run test:composer-input
               SMOKE_INPUT=hybrid SMOKE_RTT_MS=300 SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone,midedit pnpm run test:composer-input
     env:

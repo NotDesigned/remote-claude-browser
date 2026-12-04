@@ -1514,11 +1514,22 @@ const VIEWER_CARET = String.raw`(offsets) => {
     y: frameRect.top + frame.clientTop * scale + y * scale,
   });
   const pointOf = (at) => {
-    const walker = doc.createTreeWalker(field, NodeFilter.SHOW_TEXT);
+    const walker = doc.createTreeWalker(field, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
     let left = at;
     let point = null;
     let lastText = null;
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      if (node.nodeType === 1) {
+        // A line break inside a paragraph is one offset (a placeholder break is none).
+        if (node.nodeName === "BR" && !node.classList.contains("ProseMirror-trailingBreak") && lastText !== null) {
+          if (left === 0) {
+            point = { node: lastText, offset: lastText.data.length };
+            break;
+          }
+          left -= 1;
+        }
+        continue;
+      }
       // A new paragraph: the line break between them is one offset.
       if (lastText !== null && lastText.parentElement.closest("p") !== node.parentElement.closest("p")) {
         if (left === 0) {
@@ -2847,8 +2858,7 @@ async function phoneSelect(mirror: Mirror): Promise<void> {
     // handles and menu on a real phone); the page's selection must follow before anything else.
     const misses: string[] = [];
     for (const selector of ["#composer", "#f-pad", "#f-search"]) {
-      const start = await pointOf(selector, 0);
-      await tap(start);
+      await mirrored.locator(selector).tap();
       await settle();
       await setText(selector, "");
       await settle();
@@ -2856,6 +2866,22 @@ async function phoneSelect(mirror: Mirror): Promise<void> {
       await settle();
       const word = await pointOf(selector, 8);
       await longPress(word);
+      await page.waitForTimeout(400);
+      // Headless Chromium's touch emulation does not select a word on a long press, as a phone's
+      // browser does: the selection the browser would make is made here, right after the press.
+      await mirrored.locator(selector).evaluate((field) => {
+        const doc = field.ownerDocument;
+        if (!(field as HTMLElement).isContentEditable) {
+          const control = field as HTMLInputElement;
+          if (control.selectionStart === control.selectionEnd) control.setSelectionRange(6, 11);
+          return;
+        }
+        const selection = doc.getSelection()!;
+        if (!selection.isCollapsed) return;
+        const walker = doc.createTreeWalker(field, NodeFilter.SHOW_TEXT);
+        const text = walker.nextNode() as Text;
+        selection.setBaseAndExtent(text, 6, text, 11);
+      });
       await page.waitForTimeout(400);
       const local = (await page.evaluate(() =>
         (window as any).__mirrorInputLab.hybrid.local(),
