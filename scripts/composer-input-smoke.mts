@@ -48,9 +48,8 @@
 // MIRROR_LIVE_TREE_VERIFY=1 also checks the tree against the page after every run.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { writeFile } from "node:fs/promises";
 import {
   chromium,
   devices,
@@ -398,11 +397,6 @@ if (inputMode !== "legacy" && ackMode === "off")
 const device = process.env.SMOKE_DEVICE ?? "";
 if (!["", "desktop", "iphone", "pixel"].includes(device))
   throw new Error("SMOKE_DEVICE must be desktop, iphone or pixel");
-console.log(
-  `composer-input: ${describeLink(link)}, MIRROR_INPUT_ACKS=${ackMode}, input ${inputMode}${
-    device ? `, ${device}` : ""
-  }`,
-);
 /** The viewer's browser context for a run. */
 const contextFor = (softKeyboard: boolean): BrowserContextOptions => {
   const named = device === "iphone" ? "iPhone 15" : device === "pixel" ? "Pixel 7" : null;
@@ -423,7 +417,9 @@ const helloCaps = [
   ...(liveTree ? [CAP_LIVE_TREE] : []),
 ];
 console.log(
-  `composer-input: ${describeLink(link)}, MIRROR_INPUT_ACKS=${ackMode}, MIRROR_LIVE_TREE=${liveTree ? 1 : 0}`,
+  `composer-input: ${describeLink(link)}, MIRROR_INPUT_ACKS=${ackMode}, input ${inputMode}${
+    device ? `, ${device}` : ""
+  }, MIRROR_LIVE_TREE=${liveTree ? 1 : 0}`,
 );
 /** Per run with the live tree: subtree answers and their size against the whole snapshot. */
 const treeRuns: Array<Record<string, unknown>> = [];
@@ -3546,8 +3542,9 @@ async function phoneSelect(mirror: Mirror): Promise<void> {
 
 // COMPOSER_SMOKE_ONLY=Desktop,rounds (any of Desktop, Phone, rounds, sends, slow-page, textarea,
 // paste, keyboard, voice, caret, after-enter, remount, fields, select-all, select-all-mac, midedit,
-// phone-select, slash-menu) runs part of it; COMPOSER_SMOKE_ONLY=gate runs only the gate. fields, the
-// select-all runs, midedit and phone-select are long: they run only when named.
+// phone-select, slash-menu) runs part of it; COMPOSER_SMOKE_ONLY=gate runs only the gate. The runs
+// in NAMED_ONLY are long: they run only when named. A filter that names no run, names a run this
+// configuration leaves out (see leftOut), or selects nothing fails before anything runs.
 const NAMED_ONLY = new Set([
   "fields",
   "select-all",
@@ -3559,7 +3556,20 @@ const NAMED_ONLY = new Set([
 
 const only = (process.env.COMPOSER_SMOKE_ONLY ?? "").split(",").filter(Boolean);
 const phone = device === "iphone" || device === "pixel";
-const runs: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> = [
+/** Runs that exist only in some configurations, and why this one leaves them out. */
+const leftOut: Record<string, string | false> = {
+  // The page's own typing into a focused composer is answered with whole snapshots without the
+  // live tree, which the ack checks count against a run: dictation runs with it, as deployed.
+  voice: !liveTree && "voice runs only with the live tree, and MIRROR_LIVE_TREE=0 here",
+  // On the legacy path the replay's own field holds the selection, and the page's changes patched
+  // into it over a slow link can collapse it (typing then lands beside it): only single-writer
+  // input promises the caret scenario there.
+  caret:
+    !(proxyInput || hybridInput || link.rttMs === 0) &&
+    "caret runs only with proxy or hybrid input, or legacy input over a direct link",
+  remount: !hybridInput && "remount runs only with hybrid input (SMOKE_INPUT=hybrid)",
+};
+const allRuns: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> = [
   ["Desktop", false, rounds, "rounds"],
   ["Phone", true, rounds, "rounds"],
   ["Desktop", false, sends, "sends"],
@@ -3569,30 +3579,13 @@ const runs: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> 
   ["Desktop", false, paste, "paste"],
   ["Phone", true, paste, "paste"],
   ["Phone", true, keyboard, "keyboard"],
-  // The page's own typing into a focused composer is answered with whole snapshots without the
-  // live tree, which the ack checks count against a run: dictation runs with it, as deployed.
-  ...(liveTree
-    ? ([
-        ["Desktop", false, voice, "voice"],
-        ["Phone", true, voice, "voice"],
-      ] as const)
-    : []),
-  // On the legacy path the replay's own field holds the selection, and the page's changes patched
-  // into it over a slow link can collapse it (typing then lands beside it): only single-writer
-  // input promises the caret scenario there.
-  ...(proxyInput || hybridInput || link.rttMs === 0
-    ? ([
-        ["Desktop", false, caret, "caret"],
-        ["Phone", true, caret, "caret"],
-      ] as const)
-    : []),
+  ["Desktop", false, voice, "voice"],
+  ["Phone", true, voice, "voice"],
+  ["Desktop", false, caret, "caret"],
+  ["Phone", true, caret, "caret"],
   ["Desktop", false, afterEnter, "after-enter"],
-  ...(hybridInput
-    ? ([
-        ["Desktop", false, remount, "remount"],
-        ["Phone", true, remount, "remount"],
-      ] as const)
-    : []),
+  ["Desktop", false, remount, "remount"],
+  ["Phone", true, remount, "remount"],
   ["Desktop", false, slashMenu, "slash-menu"],
   ["Phone", true, slashMenu, "slash-menu"],
   ["Phone", true, afterEnter, "after-enter"],
@@ -3606,15 +3599,28 @@ const runs: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> 
   ["Phone", true, midEdit, "midedit"],
   ["Phone", true, phoneSelect, "phone-select"],
 ];
-try {
-  if (only.includes("gate")) await run(phone ? "Phone" : "Desktop", phone, gate);
-  else
-    for (const [label, soft, body, name] of runs)
-      if (
+const known = new Set(["gate", ...allRuns.flatMap(([label, , , name]) => [label, name])]);
+const runs = only.includes("gate")
+  ? []
+  : allRuns.filter(
+      ([label, , , name]) =>
+        !leftOut[name] &&
         only.every((part) => part === label || part === name) &&
-        (!NAMED_ONLY.has(name) || only.includes(name))
-      )
-        await run(label, soft, body);
+        (!NAMED_ONLY.has(name) || only.includes(name)),
+    );
+try {
+  // Checked before anything runs; the browser still closes below.
+  for (const part of only) {
+    assert.ok(known.has(part), `COMPOSER_SMOKE_ONLY: no run is called ${JSON.stringify(part)}`);
+    assert.ok(!leftOut[part], `COMPOSER_SMOKE_ONLY=${only.join(",")}: ${leftOut[part]}`);
+  }
+  // The gate counts as a run.
+  assert.ok(
+    only.includes("gate") || runs.length > 0,
+    `COMPOSER_SMOKE_ONLY=${only.join(",")} selects no run in this configuration`,
+  );
+  if (only.includes("gate")) await run(phone ? "Phone" : "Desktop", phone, gate);
+  else for (const [label, soft, body] of runs) await run(label, soft, body);
   console.log(`composer-input acks: ${JSON.stringify(measured)}`);
   if (liveTree) {
     console.log(`composer-input live tree: ${JSON.stringify(treeRuns)}`);

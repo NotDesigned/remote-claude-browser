@@ -99,7 +99,13 @@ const devices: Device[] = [
   { label: "pixel", phone: true, width: 412, height: 915, dpr: 2.625 },
   { label: "desktop", phone: false, width: 1280, height: 800, dpr: 2 },
 ];
+// TAP_DEVICES=iphone,desktop runs some of them; a name that is not a device fails at once.
 const only = process.env.TAP_DEVICES?.split(",");
+for (const name of only ?? [])
+  assert.ok(
+    devices.some((device) => device.label === name),
+    `TAP_DEVICES: no device is called ${JSON.stringify(name)} (${devices.map((device) => device.label).join(", ")})`,
+  );
 const failures: string[] = [];
 
 /** Where the Edit button is drawn in the viewer's window, from the replay. */
