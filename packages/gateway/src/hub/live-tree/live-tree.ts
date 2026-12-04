@@ -391,8 +391,10 @@ export class LiveTree {
         this.anomalies.move += 1;
         for (let up: TNode | null | undefined = parent; up; up = up[PARENT])
           if (up === target) throw new TreeBroken("cycle");
+        // As for a remove: the style it leaves gives each text its part first.
+        const from = target[PARENT] ?? undefined;
+        this.contentChanged(from);
         this.detach(target);
-        this.contentChanged(target[PARENT] ?? undefined);
         refreshFields(target, mutation.node);
       } else {
         target = this.adopt(mutation.node, null, shadow);

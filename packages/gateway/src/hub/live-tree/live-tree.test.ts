@@ -326,6 +326,39 @@ describe("LiveTree mutations", () => {
     roundTrip(tree);
   });
 
+  it("gives a style built from its sheet text its parts before one of them moves", () => {
+    const page = basicPage();
+    const styled = () =>
+      el(30, "style", { _cssText: "a{}/* rr_split */b{}/* rr_split */c{}" }, [
+        text(31, "", { isStyle: true }),
+        text(32, "", { isStyle: true }),
+        text(33, "", { isStyle: true }),
+      ]);
+    ((page.childNodes as N[])[1]!.childNodes as N[])[0]!.childNodes = [styled()];
+    const tree = seeded(page);
+    // Moved out: the style keeps the other parts, and its sheet text no longer holds the moved one.
+    tree.apply(mutation({ adds: [add(7, text(32, "b{}", { isStyle: true }))] }));
+    const style = find(shown(tree), 30)!;
+    expect(style.attributes).toEqual({});
+    expect((style.childNodes as N[]).map((child) => child.textContent)).toEqual(["a{}", "c{}"]);
+    expect(find(shown(tree), 7)!.childNodes).toEqual([text(32, "b{}", { isStyle: true })]);
+    roundTrip(tree);
+
+    // Moved within the same style: each part once, in the new order.
+    const again = basicPage();
+    ((again.childNodes as N[])[1]!.childNodes as N[])[0]!.childNodes = [styled()];
+    const reordered = seeded(again);
+    reordered.apply(mutation({ adds: [add(30, text(33, "c{}", { isStyle: true }), 31)] }));
+    const same = find(shown(reordered), 30)!;
+    expect(same.attributes).toEqual({});
+    expect((same.childNodes as N[]).map((child) => [child.id, child.textContent])).toEqual([
+      [33, "c{}"],
+      [31, "a{}"],
+      [32, "b{}"],
+    ]);
+    roundTrip(reordered);
+  });
+
   it("replaces a document's doctype and <html>", () => {
     const tree = seeded();
     tree.apply(mutation({ adds: [add(1, doctype(40), 3), add(1, el(41, "html"))] }));
