@@ -281,6 +281,23 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   const hybridActive = () => inputMode() === "hybrid" && presentation.isDriver();
   const proxyLab = createProxyLab();
   const replayNode = (id: number) => mirror.getReplayer()?.getMirror().getNode(id) ?? null;
+  const replayNodeId = (node: Node) => mirror.getReplayer()?.getMirror().getId(node) ?? -1;
+  /** Input reaches the page only from the driver, in a tab it can type in (presentation.canInput). */
+  const sendDomInput = (message: Up): boolean =>
+    "tab" in message && presentation.canInput(message.tab, "dom")
+      ? (socket?.send(message) ?? false)
+      : false;
+  /**
+   * Asks for the page's copy of the focused editor (mirror.reconcileEditable). False when this
+   * viewer cannot type in the active tab, so there is nothing to reconcile.
+   */
+  const reconcileEditor = (nodeId?: number): boolean => {
+    const tab = presentation.activeTab();
+    if (tab === null || !presentation.canInput(tab, "dom") || mirror.getActiveTab() !== tab)
+      return false;
+    mirror.reconcileEditable(LOCAL_RESYNC_REASON, nodeId);
+    return true;
+  };
   const predictOverlay = createPredictOverlay({
     doc: document,
     node: replayNode,
@@ -288,32 +305,24 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     ...(inputLabOn ? { lab: proxyLab } : {}),
     resend: (text) => {
       const tab = activeTab();
-      if (tab !== null && presentation.canInput(tab, "dom"))
-        socket?.send({ t: "text", tab, insert: text });
+      if (tab !== null) sendDomInput({ t: "text", tab, insert: text });
     },
     putBack: (text) => proxyInput.putBack(text),
   });
   const proxyInput = createProxyInput({
     doc: document,
     tab: activeTab,
-    send: (message) =>
-      "tab" in message && presentation.canInput(message.tab, "dom")
-        ? (socket?.send(message) ?? false)
-        : false,
+    send: sendDomInput,
     lastStamped: sequencer.lastStamped,
     outstanding: sequencer.outstanding,
     overlay: predictOverlay,
     node: replayNode,
-    idOf: (node) => mirror.getReplayer()?.getMirror().getId(node) ?? -1,
+    idOf: replayNodeId,
     replaySelection: () => {
       const root = mirror.getReplayer()?.iframe.contentDocument;
       return root?.getSelection()?.toString() ?? "";
     },
-    onPasteFiles: (files) => {
-      const tab = activeTab();
-      if (tab !== null && presentation.canInput(tab, "dom") && sessionId !== null)
-        void uploadPastedFiles(tab, files, sessionId);
-    },
+    onPasteFiles: (files) => void uploadPastedFiles(activeTab(), files),
     ...(inputLabOn ? { lab: proxyLab } : {}),
   });
   // Selecting with a finger in a replay field: handles and the 剪切 / 复制 / 粘贴 / 全选 bar.
@@ -328,7 +337,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     shiftPressAt: (field, point) => {
       const tab = activeTab();
       const replayer = mirror.getReplayer();
-      const nodeId = replayer?.getMirror().getId(field) ?? -1;
+      const nodeId = replayNodeId(field);
       if (tab === null || replayer === null || replayer === undefined || nodeId < 0) return false;
       if (!presentation.canInput(tab, "dom") || socket === null) return false;
       const root = replayer.iframe.contentDocument ?? undefined;
@@ -349,30 +358,17 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   const hybridInput: HybridInput = createHybridInput({
     active: hybridActive,
     tab: activeTab,
-    send: (message) =>
-      "tab" in message && presentation.canInput(message.tab, "dom")
-        ? (socket?.send(message) ?? false)
-        : false,
+    send: sendDomInput,
     lastStamped: sequencer.lastStamped,
     outstanding: sequencer.outstanding,
-    getNodeId: (node) => mirror.getReplayer()?.getMirror().getId(node) ?? -1,
+    getNodeId: replayNodeId,
     nodeFor: replayNode,
     echo: {
       input: (focus) => echo.input(focus),
       keyDown: (event, focus) => echo.keyDown(event, focus),
     },
-    reconcile: (nodeId) => {
-      const tab = presentation.activeTab();
-      if (tab === null || !presentation.canInput(tab, "dom") || mirror.getActiveTab() !== tab)
-        return false;
-      mirror.reconcileEditable(LOCAL_RESYNC_REASON, nodeId);
-      return true;
-    },
-    onPasteFiles: (files) => {
-      const tab = activeTab();
-      if (tab !== null && presentation.canInput(tab, "dom") && sessionId !== null)
-        void uploadPastedFiles(tab, files, sessionId);
-    },
+    reconcile: reconcileEditor,
+    onPasteFiles: (files) => void uploadPastedFiles(activeTab(), files),
     ...(inputLabOn ? { lab: hybridLab } : {}),
   });
   // A phone's soft keyboard over the field being typed in: move the replay up above it.
@@ -449,13 +445,9 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     onContenteditableReconcile: () => {
       // Hybrid input: the page's copy is taken only once every input is acknowledged.
       if (hybridActive() && !hybridInput.idle()) return false;
-      const tab = presentation.activeTab();
-      if (tab === null || !presentation.canInput(tab, "dom") || mirror.getActiveTab() !== tab)
-        return false;
-      mirror.reconcileEditable(LOCAL_RESYNC_REASON);
-      return true;
+      return reconcileEditor();
     },
-    nodeFor: (id) => mirror.getReplayer()?.getMirror().getNode(id) ?? null,
+    nodeFor: replayNode,
     ownsValue: (id, text) => hybridInput.pageValue(id, text),
     onMutation: (ids) => hybridInput.pageMutation(ids),
   });
@@ -482,14 +474,15 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     },
   });
   const scroll = createScrollFilter({
-    send(message) {
-      if (presentation.canInput(message.tab, "dom")) socket?.send(message);
-    },
+    send: sendDomInput,
     position: (nodeId) => replayScrollPosition(mirror.getReplayer(), nodeId),
   });
   // Pasted images become attachments of the remote page: stage the files, then open the
   // remote attachment input. Its `filepick` (also published over the socket) pairs with them.
-  const uploadPastedFiles = async (tab: TabId, files: File[], sid: string): Promise<void> => {
+  // Like typing, only the driver of a tab it can type in pastes, and only once the session is known.
+  const uploadPastedFiles = async (tab: TabId | null, files: File[]): Promise<void> => {
+    const sid = sessionId;
+    if (tab === null || !presentation.canInput(tab, "dom") || sid === null) return;
     uploadRequest?.abort();
     const request = new AbortController();
     uploadRequest = request;
@@ -705,10 +698,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
           mirrorPickerOpenedAt = Date.now();
         },
         onFilePickerCanceled: (tab) => uploads.cancelPick(tab),
-        onPasteFiles: (tab, files) => {
-          if (presentation.canInput(tab, "dom") && sessionId !== null)
-            void uploadPastedFiles(tab, files, sessionId);
-        },
+        onPasteFiles: (tab, files) => void uploadPastedFiles(tab, files),
         scrollFilter: scroll,
       });
       return () => {
@@ -752,9 +742,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       if (hybridActive()) return lastValues.get(tab) ?? null;
       return focused ?? (proxyActive() ? (lastValues.get(tab) ?? null) : null);
     },
-    send: (message) => {
-      if (presentation.canInput(message.tab, "dom")) socket?.send(message);
-    },
+    send: sendDomInput,
     ackMode: sequencer.echoEnabled,
   });
   const inputLab: InputLabHandle = {
@@ -795,7 +783,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     let localHash: string | undefined;
     const edit = settled.edit;
     if (settled.final && edit && edit.node >= 0 && edit.hash !== "") {
-      const node = mirror.getReplayer()?.getMirror().getNode(edit.node) ?? null;
+      const node = replayNode(edit.node);
       if (node !== null && mirror.getActiveTab() === settled.tab) {
         localHash = editHash(localFieldText(node as HTMLElement));
         sequencer.count(localHash === edit.hash ? "hashMatchAtFinal" : "hashMismatchAtFinal");
@@ -935,9 +923,9 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       inputLab.settled.length = 0;
     }
     presentation.handle(message);
-    // What this page still holds, for a connection that has just begun.
-    if (message.t === "hello") sendHeld(mirror.heldCursors());
     if (message.t === "hello") {
+      // What this page still holds, for a connection that has just begun.
+      sendHeld(mirror.heldCursors());
       buildSkew.observe(message.build);
       sessionId = message.sessionId;
       dispatch({ type: "hello", viewerId: message.viewerId, driver: message.role === "driver" });
