@@ -10,12 +10,12 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { access, mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type BrowserContext, type Page } from "playwright";
-import { viewerDist } from "./viewer-dist.mjs";
 import { chromePath } from "./lib/chrome.mjs";
+import { freePort, startE2EGateway } from "./lib/e2e-gateway.mts";
+import { waitFor as waitForValue } from "./lib/wait.mts";
 
 const CHROME_PATH = chromePath();
 const START_TIMEOUT_MS = 60_000;
@@ -70,39 +70,12 @@ function errorText(error: unknown): string {
   return error instanceof Error ? (error.stack ?? error.message) : String(error);
 }
 
-async function waitFor<T>(
+function waitFor<T>(
   description: string,
   read: () => T | undefined | Promise<T | undefined>,
   timeoutMs = STEP_TIMEOUT_MS,
 ): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  let lastError: unknown;
-  while (Date.now() < deadline) {
-    try {
-      const value = await read();
-      if (value !== undefined) return value;
-    } catch (error) {
-      lastError = error;
-    }
-    await delay(POLL_MS);
-  }
-  throw new Error(
-    `Timed out waiting for ${description}${lastError === undefined ? "" : `: ${errorText(lastError)}`}`,
-  );
-}
-
-async function freePort(): Promise<number> {
-  const server = createNetServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const address = server.address();
-  assert(address && typeof address !== "string");
-  await new Promise<void>((resolve, reject) =>
-    server.close((error) => (error === undefined ? resolve() : reject(error))),
-  );
-  return address.port;
+  return waitForValue(description, read, { timeoutMs, pollMs: POLL_MS });
 }
 
 async function startXvfb(): Promise<ChildProcess | undefined> {
@@ -258,58 +231,6 @@ async function startFixture(videoPath: string): Promise<{ server: Server; baseUr
 
 async function closeServer(server: Server): Promise<void> {
   await new Promise<void>((resolve) => server.close(() => resolve()));
-}
-
-function startGateway(port: number, temp: string): { child: ChildProcess; logs: () => string } {
-  const child = spawn("pnpm", ["-F", "@mirror/gateway", "dev"], {
-    cwd: process.cwd(),
-    detached: true,
-    env: {
-      ...process.env,
-      NODE_ENV: "test",
-      CHROME_PATH,
-      CHROME_HEADFUL: "1",
-      CHROME_USER_DATA_DIR: join(temp, "profile"),
-      MIRROR_ACCOUNTS_DIR: join(temp, "accounts"),
-      MIRROR_USERS_DB: join(temp, "users.sqlite"),
-      BROWSER_CDP_URL: "",
-      CPA_BROKER_SOCKET: "",
-      MIRROR_RUNTIME_SOCKET: "",
-      GATEWAY_HOST: "127.0.0.1",
-      GATEWAY_PORT: String(port),
-      MIRROR_E2E: "1",
-      MIRROR_START_URL: "about:blank",
-      MIRROR_DISABLE_RTC: "0",
-      MIRROR_PUBLIC_ORIGIN: `http://127.0.0.1:${port}`,
-      MIRROR_ACCESS_PASSWORD: "rtc-media-fixture-only",
-      VIEWER_DIST_ROOT: viewerDist(),
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let output = "";
-  const collect = (chunk: Buffer) => {
-    output = (output + chunk.toString()).slice(-200_000);
-  };
-  child.stdout?.on("data", collect);
-  child.stderr?.on("data", collect);
-  return { child, logs: () => output };
-}
-
-async function stopProcess(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || child.pid === undefined) return;
-  try {
-    process.kill(-child.pid, "SIGTERM");
-  } catch {
-    child.kill("SIGTERM");
-  }
-  await Promise.race([
-    new Promise<void>((resolve) => child.once("exit", () => resolve())),
-    delay(5_000).then(() => {
-      try {
-        process.kill(-child.pid!, "SIGKILL");
-      } catch {}
-    }),
-  ]);
 }
 
 async function getState(session: GatewaySession): Promise<GatewayState> {
@@ -555,25 +476,26 @@ async function main(): Promise<void> {
   console.log("rtc-media: generating moving VP8 fixture");
   await makeVideo(clip);
   const fixture = await startFixture(clip);
-  const gatewayPort = await freePort();
-  const gatewayUrl = `http://127.0.0.1:${gatewayPort}`;
-  const gateway = startGateway(gatewayPort, temp);
+  // The gateway's dev command, headful with WebRTC on; its data goes in temp.
+  const gateway = await startE2EGateway({
+    temp,
+    password: "rtc-media-fixture-only",
+    command: ["-F", "@mirror/gateway", "dev"],
+    env: {
+      CHROME_PATH,
+      CHROME_HEADFUL: "1",
+      MIRROR_START_URL: "about:blank",
+      MIRROR_DISABLE_RTC: "0",
+    },
+    logLimit: 200_000,
+  });
+  const gatewayUrl = gateway.origin;
   console.log(`rtc-media: starting production gateway on ${gatewayUrl}`);
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   let wireDebug: Record<string, unknown>[] = [];
 
   try {
-    await waitFor(
-      "gateway health",
-      async () => {
-        try {
-          return (await fetch(`${gatewayUrl}/healthz`)).ok ? true : undefined;
-        } catch {
-          return undefined;
-        }
-      },
-      START_TIMEOUT_MS,
-    );
+    await gateway.ready(START_TIMEOUT_MS, POLL_MS);
     browser = await chromium.launch({ executablePath: CHROME_PATH, headless: false });
     const context = await browser.newContext({
       viewport: { width: 1280, height: 900 },
@@ -867,7 +789,7 @@ async function main(): Promise<void> {
     );
   } finally {
     await browser?.close().catch(() => undefined);
-    await stopProcess(gateway.child);
+    await gateway.stop();
     await closeServer(fixture.server);
     xvfb?.kill("SIGTERM");
     await rm(temp, { force: true, recursive: true });
