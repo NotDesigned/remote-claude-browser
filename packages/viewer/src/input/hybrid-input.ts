@@ -777,11 +777,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       // The page changed its field otherwise (a rewrite, or text this replay showed stale): its
       // text wins, and stays apart from what follows it. Edits that waited are dropped (they
       // were planned against text the page does not hold).
-      const sent = page.startsWith(m.sent)
-        ? m.sent
-        : typed !== "" && page.endsWith(typed)
-          ? page.slice(0, page.length - typed.length)
-          : page;
+      // Only what the person typed after Enter is theirs; the rest is the page's (its late
+      // text included), and never typed again.
+      const sent = typed !== "" && page.endsWith(typed) ? page.slice(0, -typed.length) : page;
       rebased = { session, sent, localEnd: sent.length, local: page, deferred: false };
       mark = sent.trim() === "" ? null : rebased;
     } else if (m !== null) mark = null;

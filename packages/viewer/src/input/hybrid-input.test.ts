@@ -450,6 +450,24 @@ describe("hybrid input: the page's changes", () => {
     expect(t.log().filter((entry) => entry.startsWith("text"))).toEqual(["text:wor"]);
   });
 
+  it("never types back text the page added late itself, after Enter", () => {
+    const t = setup();
+    t.focus();
+    t.type("late ab");
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    t.emit("keyup", { key: "Enter", code: "Enter" });
+    t.clear();
+    // A slow page: its field lacked "ab" when it answered, applied it later, then cleared.
+    t.hybrid.pageValue(7, "late ");
+    t.settle("late ");
+    t.hybrid.pageValue(7, "late ab");
+    t.advance(1);
+    t.hybrid.pageValue(7, "");
+    t.advance(1);
+    expect(t.read().text).toBe("");
+    expect(t.log()).toEqual([]);
+  });
+
   it("lets the page's change win when Enter did not send (a line break)", () => {
     const t = setup();
     t.focus();

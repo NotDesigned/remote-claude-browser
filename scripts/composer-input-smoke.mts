@@ -1020,7 +1020,11 @@ async function slowPage({ label, page, remote, mirrored, type, compose }: Mirror
     () => (window as any).composerView.state.doc.textContent as string,
   );
   const here = (await mirrored.locator("#composer").textContent()) ?? "";
-  console.log(JSON.stringify({ label, case: "slow-page", sent, pageText, here }));
+  const changes = await page.evaluate(() => {
+    const lab = (window as any).__mirrorInputLab;
+    return lab.hybrid?.active() ? (lab.hybrid.lab.changes as string[]) : undefined;
+  });
+  console.log(JSON.stringify({ label, case: "slow-page", sent, pageText, here, changes }));
   textCheck.deepEqual(
     sent,
     expected,
