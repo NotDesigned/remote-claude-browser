@@ -610,9 +610,7 @@ export async function startClientGateway(
   const requireSession = () => sessionRouteGuard(access);
   const assetLimits = assetLimitsFromEnv();
   registerAssetRoutes(app, {
-    serverKey: randomBytes(32),
-    serverKeyForSession: (sid) =>
-      registry.isClosing(sid) ? undefined : registry.get(sid)?.assetKey,
+    keyForSession: (sid) => (registry.isClosing(sid) ? undefined : registry.get(sid)?.assetKey),
     cache: createAssetCache(join(profile, "asset-cache"), undefined, {
       maxEntryBytes: assetLimits.maxBytes,
     }),

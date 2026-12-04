@@ -42,7 +42,7 @@ describe("asset route policy boundary", () => {
         lane: "cdp",
       }));
       registerAssetRoutes(app, {
-        serverKey: key,
+        keyForSession: () => key,
         lookup,
         cache: createAssetCache(dir),
         fetcher: { fetch: fetchAsset },
@@ -76,9 +76,7 @@ describe("asset route policy boundary", () => {
       lane: "cdp",
     }));
     registerAssetRoutes(app, {
-      // An absent hook result must never fall back to this otherwise valid static key.
-      serverKey: keyA,
-      serverKeyForSession: (sid) => (sid === ref.sessionId ? currentKey : undefined),
+      keyForSession: (sid) => (sid === ref.sessionId ? currentKey : undefined),
       cache: createAssetCache(dir),
       fetcher: { fetch: fetchAsset },
       lookup: async () => [{ address: "203.0.113.8", family: 4 }],
@@ -148,8 +146,7 @@ describe("asset route policy boundary", () => {
         return { statusCode: 200, headers: { "content-type": "image/png" }, body, lane: "cdp" };
       });
       registerAssetRoutes(app, {
-        serverKey: keyA,
-        serverKeyForSession: () => currentKey,
+        keyForSession: () => currentKey,
         cache: createAssetCache(dir),
         fetcher: { fetch: fetchAsset },
         lookup: async () => {
@@ -193,7 +190,7 @@ describe("asset route policy boundary", () => {
         lane: "cdp",
       }));
       registerAssetRoutes(app, {
-        serverKey,
+        keyForSession: () => serverKey,
         cache: createAssetCache(dir),
         fetcher: { fetch: fetchAsset },
         lookup: async () => [{ address: "203.0.113.8", family: 4 }],
@@ -235,7 +232,7 @@ describe("asset route policy boundary", () => {
     const dir = await mkdtemp(join(tmpdir(), "mirror-asset-route-test-"));
     dirs.push(dir);
     registerAssetRoutes(app, {
-      serverKey,
+      keyForSession: () => serverKey,
       cache: createAssetCache(dir),
       fetcher: { fetch },
       preHandler,
@@ -265,7 +262,7 @@ describe("asset route policy boundary", () => {
     const dir = await mkdtemp(join(tmpdir(), "mirror-asset-route-test-"));
     dirs.push(dir);
     registerAssetRoutes(app, {
-      serverKey,
+      keyForSession: () => serverKey,
       cache: createAssetCache(dir),
       fetcher: { fetch },
       lookup: async () => [
@@ -297,7 +294,7 @@ describe("asset route policy boundary", () => {
     const dir = await mkdtemp(join(tmpdir(), "mirror-asset-route-test-"));
     dirs.push(dir);
     registerAssetRoutes(app, {
-      serverKey,
+      keyForSession: () => serverKey,
       cache: createAssetCache(dir),
       fetcher: { fetch },
       lookup: async () => [{ address: "203.0.113.8", family: 4 }],
@@ -339,7 +336,7 @@ describe("asset route policy boundary", () => {
       const dir = await mkdtemp(join(tmpdir(), "mirror-asset-route-test-"));
       dirs.push(dir);
       registerAssetRoutes(app, {
-        serverKey,
+        keyForSession: () => serverKey,
         cache: createAssetCache(dir),
         fetcher: { fetch },
         lookup: async () => [{ address: "203.0.113.8", family: 4 }],
@@ -378,7 +375,7 @@ describe("asset route policy boundary", () => {
     const dir = await mkdtemp(join(tmpdir(), "mirror-asset-route-test-"));
     dirs.push(dir);
     registerAssetRoutes(app, {
-      serverKey,
+      keyForSession: () => serverKey,
       cache: createAssetCache(dir),
       fetcher: { fetch },
       lookup: async () => [{ address: "203.0.113.8", family: 4 }],
@@ -407,7 +404,7 @@ describe("asset response header policy", () => {
     const dir = await mkdtemp(join(tmpdir(), "mirror-asset-headers-"));
     dirs.push(dir);
     registerAssetRoutes(app, {
-      serverKey,
+      keyForSession: () => serverKey,
       cache: createAssetCache(dir),
       fetcher: {
         fetch: async () => ({
@@ -550,10 +547,7 @@ describe("asset body bounds", () => {
       ...respond(),
     }));
     registerAssetRoutes(app, {
-      serverKey: key,
-      ...(options.current
-        ? { serverKeyForSession: () => (options.current!() ? key : undefined) }
-        : {}),
+      keyForSession: () => (options.current === undefined || options.current() ? key : undefined),
       cache,
       fetcher: { fetch: fetchAsset },
       lookup: async () => [{ address: "203.0.113.8", family: 4 }],

@@ -1,12 +1,16 @@
 /**
  * Asset-proxy route GET /s/:sid/a/:token.
  *
- * SEC-2 supplies the optional preHandler. The default deliberately does nothing.
+ * The caller's preHandler decides who may use the session; without one (tests) the route lets
+ * any request through. The token opens only with that session's current key and must name the
+ * same session.
  *
- * ============================ TARGET POLICY CHECK (§7.2) ============================
- * After token decryption, reject private/loopback/carrier-NAT/link-local/reserved targets,
- * including 169.254.169.254 cloud metadata (see ../net/public-target.ts).
- * ======================================================================================
+ * Target check: after the token is decrypted, its host is resolved and the request is refused if
+ * any address is private, loopback, carrier-NAT, link-local or reserved, the 169.254.169.254 cloud
+ * metadata address included (see ../net/public-target.ts).
+ *
+ * The session's key is read again after every wait, so a session that ends or gets a new runtime
+ * while a request is under way gets a 404, and nothing fetched for it is cached.
  *
  * Responses are served on the gateway origin, so upstream headers pass an allow-list and
  * document/script content types are neutralized (see applyResponse and assetContentType).
@@ -50,9 +54,8 @@ export type AssetTargetLookup = TargetLookup;
 export type AssetPreHandler = preHandlerHookHandler | preHandlerAsyncHookHandler;
 
 export interface AssetRouteDeps {
-  serverKey: Buffer;
-  /** Overrides the static key; an inactive session must return undefined and fail closed. */
-  serverKeyForSession?: (sid: string) => Buffer | undefined;
+  /** The session's asset token key; undefined once it is closing or gone, which fails closed. */
+  keyForSession(sid: string): Buffer | undefined;
   cache: AssetCache;
   fetcher: AssetFetcher;
   preHandler?: AssetPreHandler;
@@ -86,27 +89,26 @@ export function registerAssetRoutes(app: FastifyInstance, deps: AssetRouteDeps):
       config: { errors: () => ({ status: 502, body: { error: "Asset fetch failed" } }) },
     },
     async (request, reply) => {
-      const serverKey = deps.serverKeyForSession
-        ? deps.serverKeyForSession(request.params.sid)
-        : deps.serverKey;
-      if (serverKey === undefined) {
+      const { sid } = request.params;
+      /** A session that is gone, one whose key changed, and a token for another all look alike. */
+      const gone = (body?: Readable) => {
+        body?.destroy();
         return reply.code(404).send({ error: "Asset session not found" });
-      }
+      };
+      const key = deps.keyForSession(sid);
+      if (key === undefined) return gone();
       const stillCurrent = () => {
-        if (!deps.serverKeyForSession) return true;
-        const current = deps.serverKeyForSession(request.params.sid);
-        return current !== undefined && serverKey.equals(current);
+        const current = deps.keyForSession(sid);
+        return current !== undefined && key.equals(current);
       };
       const token = request.params["*"];
       let ref: AssetRef;
       try {
-        ref = openAssetToken(token, serverKey);
+        ref = openAssetToken(token, key);
       } catch {
         return reply.code(400).send({ error: "Invalid asset token" });
       }
-      if (ref.sessionId !== request.params.sid) {
-        return reply.code(404).send({ error: "Asset session not found" });
-      }
+      if (ref.sessionId !== sid) return gone();
 
       try {
         await rejectPrivateAssetTarget(ref.url, (hostname) =>
@@ -125,18 +127,15 @@ export function registerAssetRoutes(app: FastifyInstance, deps: AssetRouteDeps):
       const cacheKey = token;
       if (range === undefined) {
         const cached = await deps.cache.get(cacheKey);
-        if (!stillCurrent()) return reply.code(404).send({ error: "Asset session not found" });
+        if (!stillCurrent()) return gone();
         if (cached !== undefined) return sendCached(reply, cached);
       }
-      if (!stillCurrent()) return reply.code(404).send({ error: "Asset session not found" });
+      if (!stillCurrent()) return gone();
 
       let response: AssetFetchResponse;
       try {
         response = await deps.fetcher.fetch({ ref, ...(range === undefined ? {} : { range }) });
-        if (!stillCurrent()) {
-          response.body.destroy();
-          return reply.code(404).send({ error: "Asset session not found" });
-        }
+        if (!stillCurrent()) return gone(response.body);
         const declared = declaredLength(response.headers);
         if (range === undefined && declared !== undefined && declared > limits.maxBytes) {
           response.body.destroy();
@@ -150,12 +149,8 @@ export function registerAssetRoutes(app: FastifyInstance, deps: AssetRouteDeps):
           ignoreStreamEnd,
         );
         response = { ...response, body: bounded };
-        if (range === undefined)
-          response = await rewriteFetchedStylesheet(response, ref, serverKey);
-        if (!stillCurrent()) {
-          response.body.destroy();
-          return reply.code(404).send({ error: "Asset session not found" });
-        }
+        if (range === undefined) response = await rewriteFetchedStylesheet(response, ref, key);
+        if (!stillCurrent()) return gone(response.body);
       } catch {
         return reply.code(502).send({ error: "Asset fetch failed" });
       }
