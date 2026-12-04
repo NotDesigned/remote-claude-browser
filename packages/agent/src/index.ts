@@ -59,12 +59,15 @@ import {
 declare const __mirrorAgentConfig: unknown;
 /** The standalone agent's guard against running twice in one document (legacy bridge only). */
 const LEGACY_GUARD_NAME = "@mirror/agent/installed";
-const VOICE_HOSTNAME = "claude.ai";
+/** Voice and the working mark are for Claude's own page only. */
+const CLAUDE_HOSTNAME = "claude.ai";
 
 (() => {
   const w = window as unknown as Record<PropertyKey, unknown>;
   // Capture at the very start of agent initialization. The adapter uses these references for
-  // every simple-peer setup even if page code later replaces the Window properties.
+  // every simple-peer setup even if page code later replaces the Window properties. Only the
+  // standalone agent's in-page RTC (legacy bridge, below) uses them: with the gateway, media peers
+  // live in its isolated world (isolated-rtc.ts).
   const rtcConstructors = captureRtcConstructors(globalThis);
   const clipboard = captureClipboard(navigator);
   const canvasNatives = captureCanvasSamplerNatives(globalThis);
@@ -96,18 +99,21 @@ const VOICE_HOSTNAME = "claude.ai";
       enabled: true,
       mask: mask.mask,
       untainted: captureUntainted(window),
-      ...(config.bridge.stitchKey === "" ? {} : { messageKey: config.bridge.stitchKey }),
+      // Empty in the standalone bundle: rrweb then keeps its fixed `type: "rrweb"` messages.
+      messageKey: config.bridge.stitchKey,
     });
   }
 
   // Must precede record() so rrweb's shadow observer and initial snapshot use the retained roots.
   installClosedShadowShim(mask);
+  const recordReadiness = createRecordReadiness();
   // A cross-origin child's snapshot is the only way its fonts reach the replay.
   const isReturnedDocument = createReturnedDocumentCheck();
   const fontCapture = installFontCapture(window, {
     ...(mask === undefined ? {} : { mask }),
+    // Only after a snapshot, so long after crossOriginChild (below) is set.
     onLateFont: () => {
-      if (!isCrossOriginChild() || !recordReadiness.isStarted()) return;
+      if (!crossOriginChild || !recordReadiness.isStarted()) return;
       // That replaces the nodes of the frames below, which have to report again: the snapshot's
       // own processing (below) asks them, once.
       record.takeFullSnapshot(true);
@@ -117,6 +123,7 @@ const VOICE_HOSTNAME = "claude.ai";
   // Per-document epoch (D1): random uint32, minted once per document.
   const docId = crypto.getRandomValues(new Uint32Array(1))[0]!;
   const isTop = window === window.top;
+  const onClaude = isTop && location.hostname === CLAUDE_HOSTNAME;
   const emitter = createEmitter(docId, emitBinding, config.bridge.bindingName);
   installClipboardHooks({
     clipboard,
@@ -124,10 +131,9 @@ const VOICE_HOSTNAME = "claude.ai";
     ...(mask === undefined ? {} : { mask }),
   });
   // Only Claude's own page: its voice features are the purpose, and other sites keep their browser.
-  const voice =
-    isTop && location.hostname === VOICE_HOSTNAME
-      ? installVoiceBridge(window, (message) => emitter.emitVoice(message), mask)
-      : null;
+  const voice = onClaude
+    ? installVoiceBridge(window, (message) => emitter.emitVoice(message), mask)
+    : null;
   // Website notifications go to the person's device. Top documents only, and only with the
   // gateway's bridge: the standalone fixtures have nothing to answer them.
   const notifications =
@@ -135,19 +141,20 @@ const VOICE_HOSTNAME = "claude.ai";
       ? installNotificationShim(window, (message) => emitter.emitNotify(message), mask)
       : null;
   let crossOriginIframeMirror: CrossOriginIframeMirror | null = null;
-  const recordReadiness = createRecordReadiness();
-  const resetWorkingMark =
-    isTop && location.hostname === "claude.ai"
-      ? startWorkingMarkCapture(
-          (node) => record.mirror.getId(node),
-          (tag, payload) => {
-            if (recordReadiness.isStarted()) record.addCustomEvent(tag, payload);
-          },
-        )
-      : undefined;
-  // A same-origin child is recorded, and its focus reported, by the document above it.
+  const resetWorkingMark = onClaude
+    ? startWorkingMarkCapture(
+        (node) => record.mirror.getId(node),
+        (tag, payload) => {
+          if (recordReadiness.isStarted()) record.addCustomEvent(tag, payload);
+        },
+      )
+    : undefined;
+  // Fixed for this document's life, and the same test rrweb makes once for passEmitsToParent: a
+  // cross-origin child records itself and passes its events up; a same-origin child is recorded,
+  // and its focus reported, by the document above it.
+  const crossOriginChild = isCrossOriginChild();
   const focusReport =
-    isTop || isCrossOriginChild()
+    isTop || crossOriginChild
       ? startFocusReport({
           window,
           isTop,
@@ -180,7 +187,7 @@ const VOICE_HOSTNAME = "claude.ai";
   installStitchReadyListener(window);
   /** Set while a snapshot is taken whose request the frames below already have. */
   let framesAsked = false;
-  if (isCrossOriginChild()) {
+  if (crossOriginChild) {
     installStitchSyncListener(window, {
       isRecorderStarted: recordReadiness.isStarted,
       onRecorderStarted: recordReadiness.onStarted,
@@ -236,8 +243,8 @@ const VOICE_HOSTNAME = "claude.ai";
       inlineImages: false,
       maskAllInputs: false,
       maskInputOptions: { password: true },
-      // rrweb 2.1.1 calls this option slimDOMOptions; an empty object explicitly disables every
-      // slimming rule and is the pinned-version equivalent of the plan's `slimDOM: false`.
+      // No slimming: the snapshot keeps every node. rrweb 2.1.1 calls the option slimDOMOptions
+      // (not slimDOM), and an empty object turns each of its rules off.
       slimDOMOptions: {},
       plugins: [
         ...(canvasRtc ? [canvasRtc.plugin] : []),
@@ -288,7 +295,7 @@ const VOICE_HOSTNAME = "claude.ai";
   if (
     !recordCanvas &&
     canvasNatives !== null &&
-    (isTop || isCrossOriginChild()) &&
+    (isTop || crossOriginChild) &&
     matchesCanvasSite(location, config.canvas.sites)
   ) {
     canvasSampler = startCanvasSampler({
