@@ -610,14 +610,7 @@ export type InputUp = Extract<
   { t: "ptr" } | { t: "key" } | { t: "text" } | { t: "value" } | { t: "ime" } | { t: "scroll" }
 >;
 
-export const INPUT_TAGS: ReadonlySet<string> = new Set([
-  "ptr",
-  "key",
-  "text",
-  "value",
-  "ime",
-  "scroll",
-]);
+const INPUT_TAGS: ReadonlySet<string> = new Set(["ptr", "key", "text", "value", "ime", "scroll"]);
 
 export function isInputUp(msg: Up): msg is InputUp {
   return INPUT_TAGS.has(msg.t);
