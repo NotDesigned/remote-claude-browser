@@ -197,7 +197,6 @@ export class LiveTree {
   private readonly pendingDocs = new Map<number, AddedNode>();
   sidecar: SideEntry[] = [];
   private sidecarOwners = new Map<number, number>();
-  sidecarBytes = 0;
   /** Latest scroll of each frame document. */
   readonly frameScrolls = new Map<number, eventWithTime>();
   /** Per canvas: the latest full sampled frame and the commands after it. */
@@ -851,7 +850,6 @@ export class LiveTree {
     const copy = structuredClone(event);
     const bytes = eventBytes(copy);
     this.sidecar.push({ event: copy, owner, styleId, bytes });
-    this.sidecarBytes += bytes;
     this.estBytes += bytes;
     if (owner !== undefined)
       this.sidecarOwners.set(owner, (this.sidecarOwners.get(owner) ?? 0) + 1);
@@ -870,7 +868,6 @@ export class LiveTree {
         kept.push(entry);
         continue;
       }
-      this.sidecarBytes -= entry.bytes;
       this.estBytes -= entry.bytes;
       if (entry.owner !== undefined) {
         const count = (this.sidecarOwners.get(entry.owner) ?? 1) - 1;
@@ -879,13 +876,6 @@ export class LiveTree {
       }
     }
     this.sidecar = kept;
-  }
-
-  /** Bytes of everything kept beside the nodes, for the memory estimate. */
-  residualBytes(): number {
-    let bytes = this.sidecarBytes;
-    for (const list of this.canvas.values()) for (const event of list) bytes += eventBytes(event);
-    return bytes;
   }
 
   // ---- invariants ----

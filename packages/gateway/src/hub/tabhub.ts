@@ -81,7 +81,7 @@ export type RewriteStage = (
   ctx: { sessionId: string; tabId: TabId },
 ) => eventWithTime;
 
-export const identityRewrite: RewriteStage = (e) => e;
+const identityRewrite: RewriteStage = (e) => e;
 
 /** The live tree's limits for one hub (live-tree/config.ts has the process's). */
 export interface LiveTreeOptions {
@@ -91,14 +91,11 @@ export interface LiveTreeOptions {
   maxBytes: number;
   maxSidecar: number;
   verify: boolean;
-  /** The process-wide budget; one of totalMaxBytes is made when absent. */
+  /**
+   * The process-wide budget (clients-main.ts passes the configured one). Tests and accept files
+   * that leave it out share one of 256 MiB.
+   */
   budget?: TreeBudget;
-  totalMaxBytes?: number;
-  /** VERIFY: how long a tab must be quiet, and how long between two checks. */
-  verifyIdleMs?: number;
-  verifyIntervalMs?: number;
-  /** VERIFY: changes since the last check before another is worth it. */
-  verifyAfterMutations?: number;
 }
 
 export interface TabHubOpts {
@@ -161,6 +158,11 @@ const CPU_HOT_SECONDS = 5;
 const BUDGET_EVERY = 256;
 /** How long a verify snapshot waits for its frame documents before it is compared. */
 const VERIFY_SETTLE_MS = 600;
+/** VERIFY: changes since the last check before another is worth it. */
+const VERIFY_AFTER_MUTATIONS = 500;
+/** VERIFY: how long a tab must be quiet, and how long between two checks. */
+const VERIFY_IDLE_MS = 2_000;
+const VERIFY_INTERVAL_MS = 30_000;
 
 export class TabHub implements BudgetMember {
   readonly tabId: TabId;
@@ -279,7 +281,7 @@ export class TabHub implements BudgetMember {
       for (const name of ["ringEvents", "ringBytes", "maxNodes", "maxBytes", "maxSidecar"] as const)
         assertPositiveLimit(name, tree[name]);
       this.treeOpts = tree;
-      this.budget = tree.budget ?? sharedTreeBudget(tree.totalMaxBytes ?? 256 * 1024 * 1024);
+      this.budget = tree.budget ?? sharedTreeBudget(256 * 1024 * 1024);
       this.budget.register(this);
       this.treeState = "none";
     } else {
@@ -501,7 +503,7 @@ export class TabHub implements BudgetMember {
   }
 
   /** Whether this hub can bring a viewer up to date right now (a snapshot is not awaited). */
-  hasState(): boolean {
+  private hasState(): boolean {
     if (this.usesTree) return this.treeState === "live" && this.streaming;
     return this.meta !== null && this.snapshot !== null;
   }
@@ -804,9 +806,6 @@ export class TabHub implements BudgetMember {
 
   private seedTree(meta: eventWithTime, full: eventWithTime): void {
     this.dropTree("none");
-    if (this.treeState === "dormant" || this.budget?.fits(0) === false) {
-      // Dormant (or the budget is full): build again only with room to spare.
-    }
     try {
       this.tree = LiveTree.seed(meta, full, { checkInvariants: this.treeOpts?.verify === true });
     } catch (error) {
@@ -981,24 +980,25 @@ export class TabHub implements BudgetMember {
   private scheduleVerify(): void {
     const opts = this.treeOpts;
     if (opts === null || !opts.verify || this.verifyTimer !== undefined) return;
-    if (this.mutationsSinceVerify < (opts.verifyAfterMutations ?? 500)) return;
-    const idleMs = opts.verifyIdleMs ?? 2_000;
-    const intervalMs = opts.verifyIntervalMs ?? 30_000;
+    if (this.mutationsSinceVerify < VERIFY_AFTER_MUTATIONS) return;
     const check = () => {
       this.verifyTimer = undefined;
       if (this.disposed || this.treeState !== "live") return;
       const now = this.now();
-      if (now - this.lastActivity >= idleMs && now - this.lastVerifyAt >= intervalMs) {
+      if (
+        now - this.lastActivity >= VERIFY_IDLE_MS &&
+        now - this.lastVerifyAt >= VERIFY_INTERVAL_MS
+      ) {
         if (this.snapshotRequested || this.pendingVerify !== null) return;
         this.lastVerifyAt = now;
         this.mutationsSinceVerify = 0;
         this.requestSnapshot("resync", "verify");
         return;
       }
-      this.verifyTimer = setTimeout(check, Math.max(idleMs, 250));
+      this.verifyTimer = setTimeout(check, Math.max(VERIFY_IDLE_MS, 250));
       this.verifyTimer.unref?.();
     };
-    this.verifyTimer = setTimeout(check, Math.max(idleMs, 250));
+    this.verifyTimer = setTimeout(check, Math.max(VERIFY_IDLE_MS, 250));
     this.verifyTimer.unref?.();
   }
 
