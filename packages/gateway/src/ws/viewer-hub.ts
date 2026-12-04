@@ -92,20 +92,26 @@ export function createViewerHub(deps: ViewerHubDeps) {
     ...ackCaps(inputAckConfig().acks, proxyInputConfig()),
     ...(deps.liveTree ? [CAP_LIVE_TREE] : []),
   ];
-  /** Whole catch-ups each viewer asked for, per tab and epoch, for the storm breaker. */
-  const catchUpTimes = new WeakMap<ViewerConn, Map<string, number[]>>();
+  /**
+   * Whole catch-ups each viewer asked for, per tab, in the epoch they were counted in, for the
+   * storm breaker. Only the latest epoch is kept: epochs only move forward.
+   */
+  const catchUpTimes = new WeakMap<ViewerConn, Map<TabId, { epoch: number; times: number[] }>>();
   const noteWholeCatchUp = (viewer: ViewerConn, hub: TabHub) => {
     pageSyncMetrics.catchUp.synth += 1;
     let byTab = catchUpTimes.get(viewer);
     if (byTab === undefined) catchUpTimes.set(viewer, (byTab = new Map()));
-    const key = `${hub.tabId}:${hub.epoch}`;
     const now = Date.now();
-    const times = (byTab.get(key) ?? []).filter((at) => now - at < CATCH_UP_STORM_MS);
+    const counted = byTab.get(hub.tabId);
+    // A new epoch is a new document: its count starts from nothing.
+    const times = (counted?.epoch === hub.epoch ? counted.times : []).filter(
+      (at) => now - at < CATCH_UP_STORM_MS,
+    );
     times.push(now);
-    byTab.set(key, times);
+    byTab.set(hub.tabId, { epoch: hub.epoch, times });
     // One viewer keeps going apart from the tree it is served: check the tree against the page.
     if (times.length >= CATCH_UP_STORM_COUNT) {
-      byTab.set(key, []);
+      byTab.set(hub.tabId, { epoch: hub.epoch, times: [] });
       hub.suspect();
     }
   };

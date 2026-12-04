@@ -34,6 +34,12 @@ function readyHub(tab: string, liveTree: LiveTreeOptions | false = TREE): TabHub
   let epoch = 100;
   const hub = new TabHub({ sessionId: "s1", tabId: tab, liveTree, nextEpoch: () => ++epoch });
   hub.ingest({ kind: "hello", docId: 1, url: "https://x/", isTop: true, ts: 0 });
+  pageSnapshot(hub);
+  return hub;
+}
+
+/** The page's snapshot of that document, which opens a new epoch. */
+function pageSnapshot(hub: TabHub): void {
   hub.ingest(
     rrweb({
       type: EventType.Meta,
@@ -79,7 +85,6 @@ function readyHub(tab: string, liveTree: LiveTreeOptions | false = TREE): TabHub
       },
     } as unknown as eventWithTime),
   );
-  return hub;
 }
 
 function text(hub: TabHub, value: string): Down[] {
@@ -240,6 +245,23 @@ describe("viewer hub with the live tree", () => {
     await until(() => open!.needs.length > 0, 3_000);
     expect(open.needs).toEqual(["T1:resync"]);
     expect(pageSyncMetrics.pageSnapshots.verify).toBe(0);
+  });
+
+  it("counts a viewer's catch-ups again from nothing in a new epoch", async () => {
+    open = await harness();
+    const viewer = await open.connect();
+    const ask = async () => {
+      viewer.send({ t: "resync-req", tab: "T1", reason: "replay failed" });
+      await new Promise((resolve) => setTimeout(resolve, 1_050));
+    };
+    await ask();
+    await ask();
+    const epoch = open.hubs[0]!.epoch;
+    pageSnapshot(open.hubs[0]!);
+    expect(open.hubs[0]!.epoch).not.toBe(epoch);
+    await ask();
+    await ask();
+    expect(open.needs).toEqual([]);
   });
 
   it("sends a tab a viewer holds only its tail and caught-up on a switch", async () => {
