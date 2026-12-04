@@ -17,7 +17,7 @@ import {
   weakSetAdd,
   weakSetHas,
 } from "./captured";
-import type { NativeMask } from "./native-mask";
+import { replaceAccessor, replaceMethod, type NativeMask } from "./native-mask";
 
 /** About 85 ms at the voice rate: a low enough message rate for the binding. */
 const FRAME_SAMPLES = 2048;
@@ -42,9 +42,7 @@ export function installVoiceBridge(
   mask?: NativeMask,
 ): VoiceBridge {
   const masked = <T extends object>(name: string, fake: T, original: object): T =>
-    mask === undefined
-      ? fake
-      : (mask.method(name, fake as unknown as () => unknown, original) as unknown as T);
+    replaceMethod(name, fake, original, mask);
   const NativeAudioContext = target.AudioContext;
   const NativeOffline = target.OfflineAudioContext;
   const NativeDestination = target.AudioDestinationNode;
@@ -204,16 +202,12 @@ export function installVoiceBridge(
         }
       }
     };
-    if (mask !== undefined) {
-      mask.accessor(target.HTMLMediaElement.prototype, "srcObject", {
-        set: setSrcObject as unknown as (this: never, value: never) => void,
-      });
-    } else {
-      Object.defineProperty(target.HTMLMediaElement.prototype, "srcObject", {
-        ...srcObjectDescriptor,
-        set: setSrcObject,
-      });
-    }
+    replaceAccessor(
+      target.HTMLMediaElement.prototype,
+      "srcObject",
+      { set: setSrcObject as unknown as (this: never, value: never) => void },
+      mask,
+    );
   }
 
   // The microphone.
@@ -252,11 +246,7 @@ export function installVoiceBridge(
         if (weakSetHas(maskedDevices, this)) return value;
         return apply(nativeGet, this, []) as string;
       };
-      if (mask !== undefined) {
-        mask.accessor(proto, key, { get: getter as unknown as (this: never) => unknown });
-      } else {
-        Object.defineProperty(proto, key, { ...desc, get: getter });
-      }
+      replaceAccessor(proto, key, { get: getter as unknown as (this: never) => unknown }, mask);
     };
     hookGetter("deviceId", micDeviceId);
     hookGetter("groupId", micGroupId);
@@ -343,13 +333,12 @@ export function installVoiceBridge(
         if (weakMapHas(issuedTracks, this)) return MIC_LABEL;
         return apply(nativeGetLabel, this, []) as string;
       };
-      if (mask !== undefined) {
-        mask.accessor(prototype, "label", {
-          get: getLabel as unknown as (this: never) => unknown,
-        });
-      } else {
-        Object.defineProperty(prototype, "label", { ...labelDescriptor, get: getLabel });
-      }
+      replaceAccessor(
+        prototype,
+        "label",
+        { get: getLabel as unknown as (this: never) => unknown },
+        mask,
+      );
     }
     const nativeGetSettings = prototype.getSettings;
     if (typeof nativeGetSettings === "function") {

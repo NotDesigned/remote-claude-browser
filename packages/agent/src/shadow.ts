@@ -1,5 +1,5 @@
 import { apply, weakMapHas, weakMapSet, weakSetAdd, weakSetHas } from "./captured";
-import type { NativeMask } from "./native-mask";
+import { replaceAccessor, type NativeMask } from "./native-mask";
 
 /** Closed shadow roots are otherwise deliberately hidden by Element#shadowRoot. */
 const closedRoots = new WeakMap<Element, ShadowRoot>();
@@ -70,23 +70,14 @@ export function installClosedShadowShim(mask?: NativeMask): void {
       : (apply(getNativeMode, this, []) as ShadowRootMode);
   }
 
-  if (mask !== undefined) {
+  if (mask !== undefined)
     prototype.attachShadow = mask.method("attachShadow", attachShadow, nativeAttachShadow);
-    mask.accessor(prototype, "shadowRoot", { get: shadowRoot });
-    mask.accessor(ShadowRoot.prototype, "mode", { get: mode });
-    return;
-  }
-  Object.defineProperty(prototype, "attachShadow", {
-    configurable: true,
-    writable: true,
-    value: attachShadow,
-  });
-  Object.defineProperty(prototype, "shadowRoot", {
-    ...shadowRootDescriptor,
-    get: shadowRoot,
-  });
-  Object.defineProperty(ShadowRoot.prototype, "mode", {
-    ...modeDescriptor,
-    get: mode,
-  });
+  else
+    Object.defineProperty(prototype, "attachShadow", {
+      configurable: true,
+      writable: true,
+      value: attachShadow,
+    });
+  replaceAccessor(prototype, "shadowRoot", { get: shadowRoot }, mask);
+  replaceAccessor(ShadowRoot.prototype, "mode", { get: mode }, mask);
 }

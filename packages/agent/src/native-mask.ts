@@ -102,6 +102,41 @@ function makeForeignProxy<T extends AnyFunction>(
   );
 }
 
+/**
+ * `impl` as the replacement for the method `original`: made the way the browser makes its own
+ * through the mask (hardening), `impl` itself without one. The caller puts it in place.
+ */
+export function replaceMethod<T extends object>(
+  name: string,
+  impl: T,
+  original: object,
+  mask: NativeMask | undefined,
+): T {
+  if (mask === undefined) return impl;
+  return mask.method(
+    name,
+    impl as unknown as (this: never, ...args: never[]) => unknown,
+    original,
+  ) as unknown as T;
+}
+
+/**
+ * Replaces the getter and/or setter of `proto[key]`: through the mask (hardening), or without one
+ * as the agent always has, as the native descriptor with `parts` in place of those halves.
+ */
+export function replaceAccessor(
+  proto: object,
+  key: string,
+  parts: { get?: (this: never) => unknown; set?: (this: never, value: never) => void },
+  mask: NativeMask | undefined,
+): void {
+  if (mask !== undefined) {
+    mask.accessor(proto, key, parts);
+    return;
+  }
+  defineProperty(proto, key, { ...getOwnPropertyDescriptor(proto, key), ...parts });
+}
+
 const CHILD_FRAME_ACCESSORS = [
   ["HTMLIFrameElement", "contentWindow"],
   ["HTMLIFrameElement", "contentDocument"],

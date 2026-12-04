@@ -1,7 +1,12 @@
 // @vitest-environment node
 import { createContext, runInContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { cycleCheckedProxy, installNativeMask } from "./native-mask";
+import {
+  cycleCheckedProxy,
+  installNativeMask,
+  replaceAccessor,
+  replaceMethod,
+} from "./native-mask";
 
 /** A realm of its own, so replacing its Function.prototype.toString leaves the tests' alone. */
 function realm() {
@@ -277,5 +282,24 @@ describe("cycleCheckedProxy", () => {
       delete (Object.prototype as { get?: unknown }).get;
     }
     expect(name).toBe("builtIn");
+  });
+});
+
+describe("replaceAccessor and replaceMethod without a mask", () => {
+  it("swap only the halves given, keeping the native descriptor's flags", () => {
+    class Owner {
+      get value() {
+        return "native";
+      }
+      set value(_v: string) {}
+    }
+    const before = Object.getOwnPropertyDescriptor(Owner.prototype, "value")!;
+    const get = function () {
+      return "replaced";
+    };
+    replaceAccessor(Owner.prototype, "value", { get }, undefined);
+    expect(Object.getOwnPropertyDescriptor(Owner.prototype, "value")).toEqual({ ...before, get });
+    const impl = () => 1;
+    expect(replaceMethod("impl", impl, () => 0, undefined)).toBe(impl);
   });
 });

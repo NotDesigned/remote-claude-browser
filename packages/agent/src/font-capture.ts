@@ -7,7 +7,7 @@
  */
 
 import { encodeBase64 } from "./base64";
-import { cycleCheckedProxy, type NativeMask } from "./native-mask";
+import { cycleCheckedProxy, replaceMethod, type NativeMask } from "./native-mask";
 
 const SYNTHETIC_STYLE_ID = 1_000_000_000;
 /** Lets several fonts arriving together cost one more snapshot. */
@@ -138,7 +138,7 @@ export function installFontCapture(target: Window, options: FontCaptureOptions =
       }
       return result;
     };
-    prototype.add = mask === undefined ? replacement : mask.method("add", replacement, add);
+    prototype.add = replaceMethod("add", replacement, add, mask);
   }
 
   return {
