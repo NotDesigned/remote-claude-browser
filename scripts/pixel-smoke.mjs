@@ -1,11 +1,12 @@
 // Controlled UI fixture only: never connects to the user's browser or a CAPTCHA service.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { resolve, extname } from "node:path";
 import { chromium } from "playwright";
 import { viewerDist } from "./viewer-dist.mjs";
+import { artifactPath, writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use scripts/limited-run.sh");
@@ -328,9 +329,9 @@ try {
   );
   assert.equal(await page.locator("#mirror-host canvas").count(), 0);
   checks.returnToDomRenegotiates = true;
-  await page.locator("#shell-status").screenshot({ path: "artifacts/toolbar-fixture.png" });
-  await writeFile(
-    "artifacts/pixel-smoke.json",
+  await page.locator("#shell-status").screenshot({ path: artifactPath("toolbar-fixture.png") });
+  await writeArtifact(
+    "pixel-smoke.json",
     JSON.stringify({ fixtureOnly: true, checks }, null, 2) + "\n",
   );
   console.log(JSON.stringify({ fixtureOnly: true, checks }, null, 2));

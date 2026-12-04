@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createTcpServer } from "node:net";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import type { Down, Up } from "../packages/protocol/src/index";
 import { decodePxBinary, encodeResumeCursors } from "../packages/protocol/src/index";
 import { viewerDist } from "./viewer-dist.mjs";
+import { writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 
 /** Binary pixel frames carry raw JPEG; keep only the metadata the checks use. */
@@ -1072,15 +1073,13 @@ try {
     finalStatus: freshViewer.status,
     downloadSkipped: process.env.TWO_CLIENT_SKIP_DOWNLOAD === "1",
   };
-  await mkdir("artifacts", { recursive: true });
-  await writeFile("artifacts/two-client-smoke.json", JSON.stringify(result, null, 2));
+  await writeArtifact("two-client-smoke.json", JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result, null, 2));
 } catch (error) {
   console.error("Two-client fixture failed:", error);
   console.error(gatewayLog.slice(-12000));
-  await mkdir("artifacts", { recursive: true });
-  await writeFile(
-    "artifacts/two-client-smoke-failure.json",
+  await writeArtifact(
+    "two-client-smoke-failure.json",
     JSON.stringify({ error: String(error), checks, gatewayLog: gatewayLog.slice(-16000) }, null, 2),
     { mode: 0o600 },
   );

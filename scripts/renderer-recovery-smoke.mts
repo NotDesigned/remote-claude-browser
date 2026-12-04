@@ -1,6 +1,6 @@
 // Destructive crash exercise on an isolated local fixture only, never the authenticated browser.
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -10,6 +10,7 @@ import { createTabLifecycle } from "../packages/gateway/src/session/tabs";
 import { createRendererRecovery } from "../packages/gateway/src/browser/recovery";
 import { createScreencast } from "../packages/gateway/src/px";
 import type { Down } from "../packages/protocol/src/index";
+import { writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use limited-run.sh");
@@ -118,7 +119,7 @@ try {
     ],
     profile: "isolated temporary fixture",
   };
-  await writeFile("artifacts/renderer-recovery-smoke.json", JSON.stringify(result, null, 2));
+  await writeArtifact("renderer-recovery-smoke.json", JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result, null, 2));
 } catch (error) {
   console.error(error);

@@ -1,10 +1,11 @@
 // Local fixture only: checks the assembled viewer without using a website account.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdir, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { extname, resolve } from "node:path";
 import { chromium, webkit } from "playwright";
 import { viewerDist } from "./viewer-dist.mjs";
+import { artifactPath } from "./lib/artifacts.mjs";
 import { confirmDialogs } from "./confirm-dialog.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use scripts/limited-run.sh");
@@ -651,14 +652,13 @@ try {
   accounts[1].signedIn = true;
   accounts[1].email = "work@example.com";
   await page.getByText("work@example.com", { exact: true }).waitFor({ timeout: 10_000 });
-  await mkdir("artifacts", { recursive: true });
-  await page.screenshot({ path: "artifacts/profile-picker-light.png" });
+  await page.screenshot({ path: artifactPath("profile-picker-light.png") });
   await page.getByRole("button", { name: "菜单", exact: true }).click();
   await page.getByRole("button", { name: "深色", exact: true }).click();
   await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
-  await page.screenshot({ path: "artifacts/profile-picker-menu-dark.png" });
+  await page.screenshot({ path: artifactPath("profile-picker-menu-dark.png") });
   await page.keyboard.press("Escape");
-  await page.screenshot({ path: "artifacts/profile-picker-dark.png" });
+  await page.screenshot({ path: artifactPath("profile-picker-dark.png") });
   await page.getByRole("button", { name: "新建浏览器配置" }).click();
   await page.getByLabel("浏览器配置名称").fill("临时配置");
   await page.getByRole("button", { name: "取消", exact: true }).click();
@@ -891,7 +891,7 @@ try {
     width: node.clientWidth,
   }));
   assert.ok(layout.scroll <= layout.width + 1, JSON.stringify(layout));
-  await phone.screenshot({ path: "artifacts/profile-picker-phone.png" });
+  await phone.screenshot({ path: artifactPath("profile-picker-phone.png") });
   const targets = await phone
     .locator(".profile-tools button")
     .evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height));
@@ -1047,7 +1047,7 @@ try {
     createLayout.selectFont >= 16 && createLayout.controls.every((height) => height >= 44),
     JSON.stringify(createLayout),
   );
-  await phone.screenshot({ path: `artifacts/profile-create-${engine}-phone.png` });
+  await phone.screenshot({ path: artifactPath(`profile-create-${engine}-phone.png`) });
   await phone.getByRole("button", { name: "取消", exact: true }).tap();
   const phoneSession = phone.waitForResponse(
     (response) => new URL(response.url()).pathname === "/api/client/session",
@@ -1080,7 +1080,7 @@ try {
     true,
   );
   await phone.screenshot({
-    path: `artifacts/exit-required-profile-picker-${engine}-phone-switch.png`,
+    path: artifactPath(`exit-required-profile-picker-${engine}-phone-switch.png`),
   });
   await phone.getByRole("button", { name: "菜单", exact: true }).tap();
   await phone.getByRole("button", { name: "退出登录", exact: true }).tap();

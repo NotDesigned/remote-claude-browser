@@ -1,10 +1,11 @@
 // Local mock service only: exercises user management without touching any live account.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { extname, resolve } from "node:path";
 import { chromium, webkit } from "playwright";
 import { viewerDist } from "./viewer-dist.mjs";
+import { artifactPath, writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 import { confirmDialogs } from "./confirm-dialog.mjs";
 const engine = process.env.USER_UI_BROWSER ?? "chromium";
@@ -315,7 +316,7 @@ try {
   await page.goto(origin);
   await page.getByRole("button", { name: "菜单", exact: true }).click();
   await page.getByRole("button", { name: "管理后台", exact: true }).waitFor();
-  await page.screenshot({ path: "artifacts/menu-desktop.png" });
+  await page.screenshot({ path: artifactPath("menu-desktop.png") });
   await page.getByRole("button", { name: "管理后台", exact: true }).click();
   const panel = page.getByRole("dialog", { name: "管理后台", exact: true });
   await panel.getByLabel("用户名", { exact: true }).fill("fixture-reader");
@@ -438,7 +439,7 @@ try {
   await phone.goto(origin);
   await phone.getByRole("button", { name: "菜单", exact: true }).tap();
   await phone.getByRole("button", { name: "管理后台", exact: true }).waitFor();
-  await phone.screenshot({ path: "artifacts/menu-phone.png" });
+  await phone.screenshot({ path: artifactPath("menu-phone.png") });
   await phone.getByRole("button", { name: "管理后台", exact: true }).tap();
   const phonePanel = phone.getByRole("dialog", { name: "管理后台", exact: true });
   await phonePanel.getByLabel("用户名", { exact: true }).tap();
@@ -459,8 +460,7 @@ try {
   await phonePanel.getByRole("button", { name: "资源", exact: true }).tap();
   await phonePanel.getByText("2.0 GB / 12.0 GB", { exact: true }).waitFor();
   assert.ok(await phonePanel.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
-  await mkdir("artifacts", { recursive: true });
-  await phone.screenshot({ path: `artifacts/admin-resources-${engine}-phone.png` });
+  await phone.screenshot({ path: artifactPath(`admin-resources-${engine}-phone.png`) });
   await phonePanel.getByRole("button", { name: "会话", exact: true }).tap();
   await phonePanel.getByLabel("所属用户", { exact: true }).selectOption(admin.id);
   assert.ok(await phonePanel.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
@@ -587,9 +587,8 @@ try {
   checks.endedSessionStaysClosed = true;
   await recoveryContext.close();
   assert.deepEqual(pageErrors, []);
-  await mkdir("artifacts", { recursive: true });
   const result = { localMockOnly: true, checks, phoneLayout: layout };
-  await writeFile("artifacts/user-ui-smoke.json", JSON.stringify(result, null, 2) + "\n", {
+  await writeArtifact("user-ui-smoke.json", JSON.stringify(result, null, 2) + "\n", {
     mode: 0o600,
   });
   console.log(JSON.stringify(result, null, 2));

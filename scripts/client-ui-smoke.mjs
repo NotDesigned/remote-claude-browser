@@ -1,11 +1,12 @@
 // Isolated, local-only bootstrap fixture. Never attaches to B or the authenticated browser.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { extname, resolve } from "node:path";
 import { chromium } from "playwright";
 import { viewerDist } from "./viewer-dist.mjs";
+import { artifactPath, writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use scripts/limited-run.sh");
@@ -16,7 +17,6 @@ const watchdog = setTimeout(() => {
 const require = createRequire(new URL("../packages/gateway/package.json", import.meta.url));
 const { WebSocketServer } = require("ws");
 const root = viewerDist();
-const artifacts = resolve("artifacts");
 const events = [];
 const creates = [];
 const connections = [];
@@ -516,11 +516,10 @@ async function captureHeader(page, name, viewport) {
     );
     assert(control.hit, `${name}: ${control.id} is covered by another control`);
   }
-  await page.screenshot({ path: resolve(artifacts, `client-ui-${name}.png`) });
+  await page.screenshot({ path: artifactPath(`client-ui-${name}.png`) });
 }
 
 try {
-  await mkdir(artifacts, { recursive: true });
   await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
   statusTimer = setInterval(broadcastStatus, 3_000);
   const origin = `http://127.0.0.1:${server.address().port}`;
@@ -951,9 +950,7 @@ try {
 } catch (error) {
   failure = error;
   if (firstPage && !firstPage.isClosed()) {
-    await firstPage
-      .screenshot({ path: resolve(artifacts, "client-ui-failure.png") })
-      .catch(() => {});
+    await firstPage.screenshot({ path: artifactPath("client-ui-failure.png") }).catch(() => {});
   }
 } finally {
   if (statusTimer) clearInterval(statusTimer);
@@ -974,11 +971,7 @@ try {
     events,
     failure: failure ? String(failure.stack ?? failure) : null,
   };
-  await mkdir(artifacts, { recursive: true });
-  await writeFile(
-    resolve(artifacts, "client-ui-smoke.json"),
-    JSON.stringify(report, null, 2) + "\n",
-  );
+  await writeArtifact("client-ui-smoke.json", JSON.stringify(report, null, 2) + "\n");
   console.log(
     JSON.stringify({
       fixtureOnly: true,

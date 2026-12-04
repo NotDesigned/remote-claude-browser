@@ -4,7 +4,7 @@
 // acknowledged once, in order, none refused.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { resolve, extname } from "node:path";
 import { createRequire } from "node:module";
 import { chromium, webkit } from "playwright";
@@ -23,6 +23,7 @@ import { TabHub } from "../packages/gateway/src/hub/tabhub";
 import { TreeBudget } from "../packages/gateway/src/hub/live-tree/budget";
 import { createInputRelay, type InputMsg } from "../packages/gateway/src/input/relay";
 import { viewerDist } from "./viewer-dist.mjs";
+import { writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 import { describeLink, slowLinkConfig, slowSocket, type SlowSocket } from "./lib/slow-link.mts";
 import {
@@ -771,12 +772,12 @@ try {
       return counts;
     }, {}),
   };
-  await writeFile(
+  await writeArtifact(
     baseline
-      ? "artifacts/mobile-input-baseline.json"
+      ? "mobile-input-baseline.json"
       : webkitViewer
-        ? "artifacts/mobile-input-webkit.json"
-        : "artifacts/mobile-input-smoke.json",
+        ? "mobile-input-webkit.json"
+        : "mobile-input-smoke.json",
     JSON.stringify(result, null, 2),
   );
   console.log(JSON.stringify(result, null, 2));

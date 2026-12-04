@@ -2,7 +2,7 @@
 // Also times the input-ack fence: from the command to its answer in the page's ordered stream.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { resolve, extname } from "node:path";
 import { chromium } from "playwright";
@@ -12,6 +12,7 @@ import { ChunkReassembler } from "../packages/protocol/src/index";
 import { editableText } from "../packages/protocol/src/index";
 import type { Up, Down, eventWithTime } from "../packages/protocol/src/index";
 import { viewerDist } from "./viewer-dist.mjs";
+import { writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use limited-run.sh");
@@ -501,7 +502,7 @@ try {
     domTextMessages,
     pixelTextMessages,
   };
-  await writeFile("artifacts/input-latency-smoke.json", JSON.stringify(result, null, 2));
+  await writeArtifact("input-latency-smoke.json", JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result, null, 2));
 } catch (error) {
   if (failureDetails)

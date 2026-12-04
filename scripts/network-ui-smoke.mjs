@@ -1,10 +1,11 @@
 // Local fixture only: exercises proxy and CPA management without importing real secrets.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { extname, resolve } from "node:path";
 import { chromium, webkit } from "playwright";
 import { viewerDist } from "./viewer-dist.mjs";
+import { artifactPath, writeArtifact } from "./lib/artifacts.mjs";
 import { confirmDialogs } from "./confirm-dialog.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use scripts/limited-run.sh");
@@ -417,9 +418,8 @@ try {
     const profileCard = page.getByRole("button", { name: /默认配置.*未登录/ });
     await profileCard.waitFor();
     assert.equal(await profileCard.isDisabled(), true);
-    await mkdir("artifacts", { recursive: true });
     await page.screenshot({
-      path: `artifacts/exit-required-picker-${engine}-${mobile ? "phone" : "desktop"}.png`,
+      path: artifactPath(`exit-required-picker-${engine}-${mobile ? "phone" : "desktop"}.png`),
     });
     for (const proxyId of ["proxy-shared", "proxy-private", ""]) {
       await click(page.getByRole("button", { name: "管理「默认配置」", exact: true }));
@@ -434,7 +434,7 @@ try {
       );
       if (proxyId === "proxy-shared")
         await page.screenshot({
-          path: `artifacts/exit-required-editor-${engine}-${mobile ? "phone" : "desktop"}.png`,
+          path: artifactPath(`exit-required-editor-${engine}-${mobile ? "phone" : "desktop"}.png`),
         });
       const choices = await select
         .locator("option")
@@ -640,7 +640,7 @@ try {
     assert.equal(credentials.get(ownInstance.id)[0].proxyId, null);
     await oauthProxy.scrollIntoViewIfNeeded();
     await page.screenshot({
-      path: `artifacts/cpa-explicit-proxy-${engine}-${mobile ? "phone" : "desktop"}.png`,
+      path: artifactPath(`cpa-explicit-proxy-${engine}-${mobile ? "phone" : "desktop"}.png`),
     });
     await legacyProxy.selectOption("proxy-shared");
     await panel.getByText("凭据出口和时区已更新。", { exact: true }).waitFor();
@@ -765,9 +765,8 @@ try {
     assert.ok(
       !storage.includes("fixture-secret") && !storage.includes("rcpa_fixture-once-only-token"),
     );
-    await mkdir("artifacts", { recursive: true });
     await page.screenshot({
-      path: `artifacts/network-panel-${engine}-${mobile ? "phone" : "desktop"}.png`,
+      path: artifactPath(`network-panel-${engine}-${mobile ? "phone" : "desktop"}.png`),
     });
     await click(panel.getByRole("button", { name: "关闭网络与接入", exact: true }));
     await panel.waitFor({ state: "hidden" });
@@ -820,7 +819,7 @@ try {
     await panel.getByRole("button", { name: "停止实例", exact: true }).waitFor();
     await inheritedOAuthProxy.scrollIntoViewIfNeeded();
     await page.screenshot({
-      path: `artifacts/cpa-inherited-proxy-${engine}-${mobile ? "phone" : "desktop"}.png`,
+      path: artifactPath(`cpa-inherited-proxy-${engine}-${mobile ? "phone" : "desktop"}.png`),
     });
     await inheritedOAuthProxy.selectOption("proxy-shared");
     const refreshed = page.waitForResponse(
@@ -944,8 +943,8 @@ try {
     await context.close();
   }
   assert.deepEqual(errors, []);
-  await writeFile(
-    `artifacts/network-ui-smoke-${engine}.json`,
+  await writeArtifact(
+    `network-ui-smoke-${engine}.json`,
     JSON.stringify({ engine, localFixtureOnly: true, checks }, null, 2),
   );
   console.log(JSON.stringify({ engine, localFixtureOnly: true, checks }));
