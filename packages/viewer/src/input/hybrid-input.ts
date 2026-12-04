@@ -186,6 +186,13 @@ export interface HybridInput {
   idle(): boolean;
   /** Sends what is edited and not sent yet, an open composition's text too (a press elsewhere). */
   flush(): void;
+  /**
+   * Text the page holds already, put at the end of the field here as the page's: what was typed
+   * after sending, carried into the field the page mounted in place of the one it sent from
+   * (focus-follow.ts). Shown with the caret after it, and not sent. False when this is not a
+   * field hybrid input edits.
+   */
+  carry(target: Element, text: string): boolean;
   /** The field being edited, as the page holds it as far as this viewer knows (inputlab). */
   model(): (FieldState & { selKnown: boolean; nodeId: number }) | null;
   /** The field being edited as it is here (inputlab). */
@@ -1446,6 +1453,25 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     flush() {
       if (!active() || current === null) return;
       commit(current, true);
+    },
+    carry(target, text) {
+      if (!active()) return false;
+      const session = sessionAt(target);
+      if (session === null || session.composing) return false;
+      const next = session.field.text() + text;
+      const end = { anchor: next.length, head: next.length };
+      session.field.write(next, end);
+      session.model = { text: next, ...end };
+      session.localSel = end;
+      // The page typed these keys into its field as they came: its caret is after them.
+      session.selKnown = true;
+      session.native = true;
+      session.dirty = false;
+      session.before = null;
+      // The page's own nodes for this text are on their way: held back like an echo of typing.
+      holdEcho(session);
+      lab?.changes.push(`carried ${text.length}`);
+      return true;
     },
     model() {
       const session = current;

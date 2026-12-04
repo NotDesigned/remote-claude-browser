@@ -1451,9 +1451,10 @@ async function remount({ label, page, remote, mirrored, type }: Mirror): Promise
   console.log(
     `remount ${JSON.stringify({ label, mode: inputMode, sent, lost, frames, rebuilds })}`,
   );
-  // Over a slow link, what is typed on before the replay shows the page's new composer goes into
-  // the old one here, and the page gets some of it twice: the text is checked on a direct link, as
-  // scripts/compose-e2e.mjs checks it, and measured otherwise.
+  // Over a slow link, much is typed on before the replay shows the page's new composer; carried
+  // into it here, it can meet the page's own echo of it, and what is typed next can land amiss:
+  // the text is checked on a direct link, as scripts/compose-e2e.mjs checks it, and measured
+  // otherwise.
   if (link.rttMs === 0 && link.lossRate === 0 && link.stallRate === 0)
     textCheck.deepEqual(
       sent,

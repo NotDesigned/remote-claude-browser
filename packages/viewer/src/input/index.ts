@@ -109,6 +109,7 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
     },
     focusMirror: () => replayFrame.focus?.({ preventScroll: true }),
     proxyMode: () => options.proxy?.active() === true,
+    carry: (field, text) => options.hybrid?.carry(field, text) === true,
   });
   const stopFollowing = onRemoteFocus(options.replayer, (reported) => {
     // The page counts a date, time or number input as a text field; here it is a control whose

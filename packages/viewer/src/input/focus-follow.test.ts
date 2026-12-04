@@ -72,7 +72,11 @@ class FakeDocument {
 beforeEach(() => vi.stubGlobal("Element", FakeElement));
 afterEach(() => vi.unstubAllGlobals());
 
-function setup(followsByItself = true, proxyMode = false) {
+function setup(
+  followsByItself = true,
+  proxyMode = false,
+  carry?: (field: Element, text: string) => boolean,
+) {
   const doc = new FakeDocument();
   const body = new FakeElement("BODY", doc);
   const field = new FakeElement("INPUT", doc);
@@ -94,6 +98,7 @@ function setup(followsByItself = true, proxyMode = false) {
     followsByItself,
     focusMirror,
     proxyMode: () => proxyMode,
+    ...(carry === undefined ? {} : { carry }),
   });
   follower.watch(doc as unknown as Document);
   return { doc, body, field, follower, hidden, focusMirror };
@@ -286,6 +291,36 @@ describe("focus following", () => {
       await Promise.resolve();
       expect(ctx.doc.activeElement).toBe(next);
       expect(execCommand).toHaveBeenCalledWith("insertText", false, "ab");
+    });
+
+    it("with hybrid input, carries the keys as the page's text, not as typing", async () => {
+      const carried: Array<[unknown, string]> = [];
+      const ctx = setup(true, false, (field, text) => {
+        carried.push([field, text]);
+        return true;
+      });
+      const make = () => {
+        const editor = new FakeElement("TEXTAREA", ctx.doc);
+        editor.attributes.set("id", "composer");
+        return editor;
+      };
+      const old = make();
+      const next = make();
+      ctx.doc.fields = [old, next];
+      old.focus();
+      old.value = "sent text";
+      ctx.doc.fire("keydown", { type: "keydown", key: "Enter", target: old });
+      old.value = "sent textab";
+      old.isConnected = false;
+      ctx.doc.activeElement = ctx.body;
+      const execCommand = vi.fn();
+      (ctx.doc as unknown as { execCommand: unknown }).execCommand = execCommand;
+      ctx.doc.fire("focusout", { target: old, relatedTarget: null });
+      await Promise.resolve();
+      expect(ctx.doc.activeElement).toBe(next);
+      // "ab" reached the page's new field already: typed in here, it would go there again.
+      expect(carried).toEqual([[next, "ab"]]);
+      expect(execCommand).not.toHaveBeenCalled();
     });
 
     it("leaves a field that does not look the same alone", async () => {

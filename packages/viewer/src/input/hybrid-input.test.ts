@@ -186,6 +186,20 @@ describe("hybrid input: delivery", () => {
     expect(t.hybrid.model()).toMatchObject({ text: "hi", anchor: 2, head: 2, selKnown: true });
   });
 
+  it("takes text carried into a composer the page mounted anew as the page's, not as typing", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    // What was typed after sending reached the page's new composer already (focus-follow.ts).
+    expect(t.hybrid.carry(t.field as never, "ab")).toBe(true);
+    expect(t.read()).toEqual({ text: "ab", anchor: 2, head: 2 });
+    expect(t.log()).toEqual([]);
+    expect(t.echoed).toEqual([7]);
+    // Typing goes on after it, and only what is typed now reaches the page.
+    t.type("c");
+    expect(t.log()).toEqual(["char:c"]);
+    expect(t.hybrid.carry(t.other as never, "x")).toBe(false);
+  });
+
   it("leaves the field's own events alone for the legacy capture (owns)", () => {
     const t = setup();
     expect(t.hybrid.owns(t.field as never)).toBe(true);
