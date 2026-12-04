@@ -584,7 +584,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (session.field.kind !== "editable" || session.composing) return;
     const text = session.field.text();
     if (text === localText(session)) return;
-    pageChanged(session, text, idle());
+    pageChanged(session, text, idle(), true);
     if (lab) lab.adopted += 1;
   };
 
@@ -744,7 +744,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
    * person's caret mapped through it; with Enter's text taken away, what was typed after Enter is
    * put back if the page lost it (`restore`: only once every input is acknowledged).
    */
-  const pageChanged = (session: Session, page: string, restore: boolean) => {
+  const pageChanged = (session: Session, page: string, restore: boolean, keepCaret = false) => {
     const old = session.model.text;
     const m =
       mark !== null &&
@@ -759,7 +759,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
             anchor: Math.max(m.sent.length, session.localSel.anchor - m.localEnd + m.sent.length),
             head: Math.max(m.sent.length, session.localSel.head - m.localEnd + m.sent.length),
           };
-    const sel = mapSel(old, page, personSel);
+    // About to edit: the caret is where the person put it in what the field shows now.
+    const sel = keepCaret ? session.field.read() : mapSel(old, page, personSel);
     let wanted: string | null = null;
     let caret = 0;
     let rebased: EnterMark | null = null;
@@ -790,9 +791,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       );
       if (lab.changes.length > 200) lab.changes.shift();
     }
-    session.field.write(page, sel);
+    if (!keepCaret) session.field.write(page, sel);
     session.model = { text: page, anchor: sel.anchor, head: sel.head };
-    session.localSel = sel;
+    session.localSel = { anchor: sel.anchor, head: sel.head };
+    // Where the page's caret went with its own change is not known (an acknowledgement says).
+    session.selKnown = false;
     session.pageValue = session.field.kind === "value" ? page : undefined;
     if (lab) lab.pageApplied += 1;
     if (wanted === null) return;
@@ -821,7 +824,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const page = pageText(session);
     if (page !== session.model.text) {
       pageChanged(session, page, true);
-      return;
+      if (page !== session.model.text) return;
     }
     if (mark !== null && mark.session === session) return;
     // The page's caret, from its acknowledgement, where it reports this field and this text.

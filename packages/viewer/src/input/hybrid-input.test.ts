@@ -604,7 +604,7 @@ describe("hybrid input: editing hosts", () => {
     // Dictation on the page added words; the replay shows them.
     t.set("one two", 7);
     t.type("!");
-    expect(t.log()).toEqual(["char:!"]);
+    expect(t.log()).toEqual(["Ctrl+a", "ArrowRight", "char:!"]);
     expect(t.lab.adopted).toBe(1);
   });
 
