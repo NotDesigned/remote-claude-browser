@@ -26,12 +26,12 @@ import { synthesize, synthesizeFresh } from "../packages/gateway/src/hub/live-tr
 import { externalizeSheets } from "../packages/gateway/src/hub/snapshot-sheets";
 import { TabHub, type LiveTreeOptions } from "../packages/gateway/src/hub/tabhub";
 import { percentile as percentileOrNull } from "./lib/ack-harness.mts";
+import { chromePath } from "./lib/chrome.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through scripts/limited-run.sh");
 setFlagsFromString("--expose-gc");
 const gc = runInNewContext("gc") as () => void;
-const chrome =
-  process.env.CHROME_PATH ?? process.env.CLAUDE_TEST_CHROME ?? "/usr/bin/google-chrome";
+const chrome = chromePath();
 const STREAM_MS = Number(process.env.BENCH_STREAM_MS ?? 60_000);
 const FAST_TOKENS = Number(process.env.BENCH_FAST_TOKENS ?? 20_000);
 

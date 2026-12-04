@@ -15,8 +15,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type BrowserContext, type Page } from "playwright";
 import { viewerDist } from "./viewer-dist.mjs";
+import { chromePath } from "./lib/chrome.mjs";
 
-const CHROME_PATH = process.env.CHROME_PATH ?? "/usr/bin/google-chrome";
+const CHROME_PATH = chromePath();
 const START_TIMEOUT_MS = 60_000;
 const STEP_TIMEOUT_MS = 30_000;
 const POLL_MS = 100;

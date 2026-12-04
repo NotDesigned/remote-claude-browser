@@ -5,6 +5,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { extname, resolve } from "node:path";
 import { chromium, webkit } from "playwright";
 import { viewerDist } from "./viewer-dist.mjs";
+import { chromePath } from "./lib/chrome.mjs";
 import { confirmDialogs } from "./confirm-dialog.mjs";
 const engine = process.env.USER_UI_BROWSER ?? "chromium";
 
@@ -297,7 +298,7 @@ try {
     headless: true,
     ...(engine === "chromium"
       ? {
-          executablePath: process.env.CHROME_PATH ?? "/opt/claude-test-chrome/chrome",
+          executablePath: chromePath(),
           args: [
             "--no-sandbox",
             "--disable-dev-shm-usage",

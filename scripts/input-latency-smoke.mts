@@ -12,6 +12,7 @@ import { ChunkReassembler } from "../packages/protocol/src/index";
 import { editableText } from "../packages/protocol/src/index";
 import type { Up, Down, eventWithTime } from "../packages/protocol/src/index";
 import { viewerDist } from "./viewer-dist.mjs";
+import { chromePath } from "./lib/chrome.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use limited-run.sh");
 const watchdog = setTimeout(() => process.exit(124), 90000);
@@ -58,7 +59,7 @@ const server = createServer(async (request, response) => {
 await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
 const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 const browser = await chromium.launch({
-  executablePath: process.env.CHROME_PATH ?? "/opt/claude-test-chrome/chrome",
+  executablePath: chromePath(),
   headless: true,
 });
 const wss = new WebSocketServer({ server, path: "/ws" });

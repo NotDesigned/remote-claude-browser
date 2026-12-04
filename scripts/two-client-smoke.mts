@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import type { Down, Up } from "../packages/protocol/src/index";
 import { decodePxBinary, encodeResumeCursors } from "../packages/protocol/src/index";
 import { viewerDist } from "./viewer-dist.mjs";
+import { chromePath } from "./lib/chrome.mjs";
 
 /** Binary pixel frames carry raw JPEG; keep only the metadata the checks use. */
 function pixelDown(raw: Buffer): Down {
@@ -368,7 +369,7 @@ try {
       MIRROR_E2E: "1",
       MIRROR_IDLE_GRACE_MS: "60000",
       CHROME_HEADFUL: "0",
-      CHROME_PATH: process.env.CHROME_PATH ?? "/opt/claude-test-chrome/chrome",
+      CHROME_PATH: chromePath(),
       MIRROR_CANVAS_SNAPSHOTS: "0",
       MIRROR_DISABLE_RTC: "1",
       MIRROR_START_URL: fixtureOrigin + "/initial",

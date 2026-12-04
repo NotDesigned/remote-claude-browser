@@ -77,6 +77,7 @@ import { pageSyncMetrics } from "../packages/gateway/src/hub/live-tree/metrics";
 import { createInputRelay, type InputMsg } from "../packages/gateway/src/input/relay";
 import { CATCH_UP_INTERVAL_MS, ViewerConn } from "../packages/gateway/src/ws/viewerconn";
 import { viewerDist } from "./viewer-dist.mjs";
+import { chromePath } from "./lib/chrome.mjs";
 import { describeLink, slowLinkConfig, slowSocket, type SlowSocket } from "./lib/slow-link.mts";
 import {
   coverageProblems,
@@ -396,7 +397,7 @@ const server = createServer(async (request, response) => {
 await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 const browser = await chromium.launch({
-  executablePath: process.env.CHROME_PATH ?? chromium.executablePath(),
+  executablePath: chromePath(),
   headless: true,
 });
 const wss = new WebSocketServer({ server, path: "/ws" });

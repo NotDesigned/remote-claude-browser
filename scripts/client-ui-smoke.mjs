@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { extname, resolve } from "node:path";
 import { chromium } from "playwright";
 import { viewerDist } from "./viewer-dist.mjs";
+import { chromePath } from "./lib/chrome.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use scripts/limited-run.sh");
 const watchdog = setTimeout(() => {
@@ -524,7 +525,7 @@ try {
   statusTimer = setInterval(broadcastStatus, 3_000);
   const origin = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({
-    executablePath: process.env.CLAUDE_TEST_CHROME ?? "/opt/claude-test-chrome/chrome",
+    executablePath: chromePath(),
     headless: true,
   });
   context = await browser.newContext({ viewport: { width: 1360, height: 900 } });

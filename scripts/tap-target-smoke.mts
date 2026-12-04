@@ -25,6 +25,7 @@ import {
 import { TabHub } from "../packages/gateway/src/hub/tabhub";
 import { createInputRelay, type InputMsg } from "../packages/gateway/src/input/relay";
 import { viewerDist } from "./viewer-dist.mjs";
+import { chromePath } from "./lib/chrome.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use limited-run.sh");
 const require = createRequire(new URL("../packages/gateway/package.json", import.meta.url));
@@ -96,7 +97,7 @@ const server = createServer(async (request, response) => {
 await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 const browser = await chromium.launch({
-  executablePath: process.env.CHROME_PATH ?? chromium.executablePath(),
+  executablePath: chromePath(),
   headless: true,
 });
 const watchdog = setTimeout(() => process.exit(124), 270_000);

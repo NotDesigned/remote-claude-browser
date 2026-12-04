@@ -12,6 +12,7 @@ import { createAgentLink } from "../packages/gateway/src/browser/agentlink";
 import { launchBrowser } from "../packages/gateway/src/browser/launch";
 import { createTabLifecycle } from "../packages/gateway/src/session/tabs";
 import type { TargetRef } from "../packages/gateway/src/types";
+import { chromePath } from "./lib/chrome.mjs";
 
 const TIMEOUT_MS = 20_000;
 
@@ -63,14 +64,14 @@ test(
   "history back/forward across origins publishes fresh document snapshots",
   { timeout: 30_000 },
   async () => {
-    const chromePath = process.env.CHROME_PATH ?? "/usr/bin/google-chrome";
-    await access(chromePath);
+    const chrome = chromePath();
+    await access(chrome);
     const profile = await mkdtemp(join(tmpdir(), "mirror-nav-bfcache-"));
     const server = fixtureServer();
     const port = await listen(server);
     const browser = await launchBrowser({
       args: ["--disable-dev-shm-usage", "--no-proxy-server"],
-      executablePath: chromePath,
+      executablePath: chrome,
       headful: false,
       userDataDir: profile,
     });

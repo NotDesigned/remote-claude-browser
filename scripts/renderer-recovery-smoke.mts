@@ -10,12 +10,13 @@ import { createTabLifecycle } from "../packages/gateway/src/session/tabs";
 import { createRendererRecovery } from "../packages/gateway/src/browser/recovery";
 import { createScreencast } from "../packages/gateway/src/px";
 import type { Down } from "../packages/protocol/src/index";
+import { chromePath } from "./lib/chrome.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use limited-run.sh");
 const watchdog = setTimeout(() => process.exit(124), 120000);
 const profile = await mkdtemp(join(tmpdir(), "renderer-recovery-fixture-"));
 const browser = await launchBrowser({
-  executablePath: "/opt/claude-test-chrome/chrome",
+  executablePath: chromePath(),
   userDataDir: profile,
   headful: false,
   args: ["--disable-dev-shm-usage", "--enable-logging=stderr"],

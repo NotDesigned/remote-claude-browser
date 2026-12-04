@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { writeFile, mkdir } from "node:fs/promises";
 import { chromium } from "playwright";
+import { chromePath } from "./lib/chrome.mjs";
 import { readProbeCredentials } from "./probe-session.mjs";
 
 const origin = process.env.SMOKE_ORIGIN || (process.env.MIRROR_ORIGIN ?? "http://127.0.0.1:3010");
@@ -9,7 +10,7 @@ if (process.env.CLAUDE_LIMITED_TASK !== "1")
   throw new Error("Run through pnpm test:remote to enforce A's resource budget");
 const { username, password } = await readProbeCredentials();
 const browser = await chromium.launch({
-  executablePath: process.env.CHROME_PATH || "/opt/claude-test-chrome/chrome",
+  executablePath: chromePath(),
   headless: true,
 });
 const context = await browser.newContext({ viewport: { width: 1360, height: 1000 } });
