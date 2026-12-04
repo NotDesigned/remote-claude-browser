@@ -4,16 +4,11 @@
 // acknowledged once, in order, none refused.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { createRequire } from "node:module";
 import { chromium, webkit } from "playwright";
-import { createAgentBundle } from "../packages/agent/dist/index.js";
 import {
-  ChunkReassembler,
   EventType,
   IncrementalSource,
   type AgentMsg,
-  type AgentCmdInput,
-  type CmdRes,
   type Down,
   type Up,
 } from "../packages/protocol/src/index";
@@ -23,6 +18,14 @@ import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
 import { writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 import { smokeLiveTree } from "./lib/live-tree.mts";
+import {
+  INPUT_TYPES,
+  WebSocketServer,
+  answerPing,
+  applyView,
+  greetViewer,
+  recordPage,
+} from "./lib/fixture-mirror.mts";
 import { describeLink, slowLinkConfig, slowSocket, type SlowSocket } from "./lib/slow-link.mts";
 import {
   coverageProblems,
@@ -33,8 +36,6 @@ import {
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use limited-run.sh");
 const baseline = process.env.MOBILE_TOUCH_BASELINE === "1";
 const webkitViewer = process.env.MOBILE_TOUCH_ENGINE === "webkit";
-const require = createRequire(new URL("../packages/gateway/package.json", import.meta.url));
-const { WebSocketServer } = require("ws");
 const root = viewerDist();
 const remoteHtml = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>
 body{margin:0;height:1800px;background:linear-gradient(#fff,#ddd);font:16px sans-serif}#editor{position:absolute;left:20px;top:20px;width:280px;height:80px;border:1px solid #555}#tap{position:absolute;left:20px;top:125px;width:160px;height:36px}.hover-row{position:absolute;left:20px;top:180px;width:280px;height:40px;background:#eee}.hover-button{position:absolute;right:4px;top:0;width:0;height:40px;opacity:0;pointer-events:none}.hover-row:hover .hover-button{width:40px;opacity:1;pointer-events:auto}@media(pointer:coarse){.hover-button{width:40px;opacity:1;pointer-events:auto}}#nested{position:absolute;left:20px;top:270px;width:280px;height:150px;overflow:auto;border:1px solid #333}#nested-content{height:1000px;background:linear-gradient(#cde,#7ad)}#bottom{position:absolute;top:1500px}#slider{position:absolute;left:20px;top:450px;width:280px;height:44px;background:#ddd}#thumb{position:absolute;width:44px;height:44px;background:#777;touch-action:none}
@@ -94,8 +95,6 @@ const sockets = new Set<{ raw: any; slow: SlowSocket }>();
 // which are answered from the hub's state.
 const liveTree = smokeLiveTree();
 const hub = new TabHub({ sessionId: "client-1", tabId: "mobile", liveTree });
-const chunks = new ChunkReassembler();
-const pending = new Map<number, (reply: CmdRes) => void>();
 const received: Up[] = [];
 const dispatches: Promise<unknown>[] = [];
 const checks: Record<string, boolean> = {};
@@ -109,7 +108,6 @@ const inspectPasswords = (node: any) => {
   }
   for (const child of node.childNodes ?? []) inspectPasswords(child);
 };
-let reqId = 0;
 let connectionCount = 0;
 let silentConnection = false;
 let mode: "dom" | "px" = "dom";
@@ -122,60 +120,29 @@ const broadcast = (message: Down) => {
 };
 try {
   const remote = await browser.newPage({ viewport: { width: 375, height: 640 } });
-  await remote.exposeFunction("__mirror_emit", (payload: string) => {
-    const message = chunks.add(payload);
-    if (!message) return;
-    if (message.kind === "rrweb") {
-      const event = message.e as any;
-      if (
-        event.type === EventType.IncrementalSnapshot &&
-        event.data.source === IncrementalSource.Selection
-      )
-        remoteSelectionEvents++;
-      if (event.type === 2) inspectPasswords(event.data.node);
-      if (event.type === 3 && event.data.source === 5 && passwordNodeIds.has(event.data.id))
-        passwordsMasked &&= !event.data.text || /^\*+$/.test(event.data.text);
-    }
-    if (message.kind === "cmdres") {
-      pending.get(message.reqId)?.(message);
-      return;
-    }
-    const downs = hub.ingest(message as AgentMsg);
-    acks.observe(downs);
-    for (const down of downs) if (mode === "dom" || down.t === "snapshot") broadcast(down);
+  const { sendCmd, cdp: remoteCdp } = await recordPage(remote, {
+    url: remoteUrl,
+    html: fixture,
+    onMessage: (message: AgentMsg) => {
+      if (message.kind === "rrweb") {
+        const event = message.e as any;
+        if (
+          event.type === EventType.IncrementalSnapshot &&
+          event.data.source === IncrementalSource.Selection
+        )
+          remoteSelectionEvents++;
+        if (event.type === 2) inspectPasswords(event.data.node);
+        if (event.type === 3 && event.data.source === 5 && passwordNodeIds.has(event.data.id))
+          passwordsMasked &&= !event.data.text || /^\*+$/.test(event.data.text);
+      }
+      const downs = hub.ingest(message);
+      acks!.observe(downs);
+      for (const down of downs) if (mode === "dom" || down.t === "snapshot") broadcast(down);
+    },
+    // The WebKit viewer is slower to drive.
+    commandTimeoutMs: webkitViewer ? 30000 : 5000,
   });
-  await remote.addInitScript({ content: createAgentBundle({ canvas: { enabled: false } }) });
-  await remote.route(remoteUrl, (route) =>
-    route.fulfill({ contentType: "text/html", body: fixture }),
-  );
-  await remote.goto(remoteUrl);
-  await remote.waitForFunction(() => typeof (window as any).__mirror_cmd === "function");
-  const remoteCdp = await remote.context().newCDPSession(remote);
   await remoteCdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-  const sendCmd = async (_tab: string, command: AgentCmdInput): Promise<CmdRes> => {
-    const id = ++reqId;
-    let timer: ReturnType<typeof setTimeout>;
-    const response = new Promise<CmdRes>((resolve, reject) => {
-      pending.set(id, resolve);
-      timer = setTimeout(
-        () => reject(new Error("fixture command timed out")),
-        webkitViewer ? 30000 : 5000,
-      );
-    });
-    try {
-      const [result] = await Promise.all([
-        response,
-        remote.evaluate(
-          ({ command, id }) => (window as any).__mirror_cmd({ ...command, reqId: id }),
-          { command, id },
-        ),
-      ]);
-      return result;
-    } finally {
-      clearTimeout(timer!);
-      pending.delete(id);
-    }
-  };
   hub.onNeedSnapshot(() => sendCmd("mobile", { cmd: "snapshot" }));
   acks = createAckHarness({ mode: ackMode, hub: () => hub, sendCmd });
   const relay = createInputRelay({
@@ -212,42 +179,24 @@ try {
       socket.close();
       acks!.route(viewerId, null);
     });
-    socket.send(
-      JSON.stringify({
-        t: "hello",
-        viewerId,
-        role: "driver",
-        sessionId: "client-1",
-        serverTs: Date.now(),
-        ...(acks!.caps.length > 0 ? { caps: acks!.caps } : {}),
-      }),
-    );
-    socket.send(
-      JSON.stringify({
-        t: "tabs",
-        tabs: [{ id: "mobile", title: "Mobile fixture", url: remoteUrl, active: true }],
-      }),
-    );
-    for (const down of hub.joinPayload()) socket.send(JSON.stringify(down));
+    const send = (text: string) => socket.send(text);
+    greetViewer(send, {
+      viewerId,
+      caps: acks!.caps,
+      tab: "mobile",
+      title: "Mobile fixture",
+      url: remoteUrl,
+      hub,
+    });
     socket.onMessage((text) => {
       if (silentConnection) return;
       const message = JSON.parse(text) as Up;
       received.push(message);
-      if (message.t === "ping")
-        socket.send(
-          JSON.stringify({
-            t: "pong",
-            id: message.id,
-            sentTs: message.sentTs,
-            serverTs: Date.now(),
-          }),
-        );
+      answerPing(send, message);
       if (message.t === "view")
         controlWork = controlWork.then(async () => {
           viewport = { w: message.w, h: message.h };
-          hub.viewport = { ...viewport, dpr: 1 };
-          await remote.setViewportSize({ width: message.w, height: message.h });
-          hub.requestSnapshot("viewport");
+          await applyView(message, hub, remote);
         });
       // With the live tree a resync is this viewer's alone, from the hub's state.
       if (message.t === "resync-req") {
@@ -264,8 +213,7 @@ try {
         });
       // Reproduce the old mouse-only relay without interacting with a real verification service.
       if (baseline && message.t === "ptr") delete message.pointerType;
-      if (["ptr", "key", "text", "value", "scroll", "ime"].includes(message.t))
-        dispatches.push(relay(viewerId, message as InputMsg));
+      if (INPUT_TYPES.includes(message.t)) dispatches.push(relay(viewerId, message as InputMsg));
     });
   });
   if (webkitViewer)
