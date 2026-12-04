@@ -430,7 +430,7 @@ describe("createScreencast", () => {
       await controller.handle({ t: "mode", tab: "tab-1", mode: "px", quality: requested });
       const frames = () => published.filter((message) => message.t === "px");
       const shots = () => browser.calls.filter(({ method }) => method === "Page.captureScreenshot");
-      return { browser, frames, shots, controller };
+      return { browser, frames, shots, controller, hub };
     };
 
     it("sends one sharp frame once the page has been still", async () => {
@@ -473,6 +473,29 @@ describe("createScreencast", () => {
         await vi.advanceTimersByTimeAsync(530);
       }
       expect(shots().length).toBeLessThanOrEqual(3);
+      controller.dispose();
+    });
+
+    it("turns sharp again soon after a single input, however far it had backed off", async () => {
+      const { browser, shots, controller, hub } = await setup();
+      // The hub clock is the faked wall clock, well above the 0 a tab starts from.
+      expect(Date.now()).toBeGreaterThan(0);
+      // Lone changes, each made sharp: every sharp frame doubles the wait before the next.
+      browser.frame("cdp-1", frame(1, "caret-a"));
+      await vi.advanceTimersByTimeAsync(1_000);
+      browser.frame("cdp-1", frame(2, "caret-b"));
+      await vi.advanceTimersByTimeAsync(1_500);
+      browser.frame("cdp-1", frame(3, "caret-a"));
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(shots()).toHaveLength(3);
+
+      // Without the input this frame would wait for the backoff, about six seconds.
+      hub.noteInput();
+      browser.frame("cdp-1", frame(4, "typed"));
+      await vi.advanceTimersByTimeAsync(349);
+      expect(shots()).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(shots()).toHaveLength(4);
       controller.dispose();
     });
   });

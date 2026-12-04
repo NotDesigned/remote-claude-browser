@@ -179,6 +179,7 @@ export class TabHub implements BudgetMember {
   lastSnapshotMs: number | null = null;
   private snapshotRequestedAt: number | null = null;
   deltaBytes = 0;
+  /** The last relayed input; the picture view resets its sharp backoff on it. */
   lastInputAt = Number.NEGATIVE_INFINITY;
   mode: "dom" | "px" = "dom";
   viewport: { w: number; h: number; dpr: number } | null = null;
@@ -616,6 +617,7 @@ export class TabHub implements BudgetMember {
   noteInput(at = this.now()): void {
     if (!Number.isFinite(at)) throw new RangeError("input timestamp must be finite");
     this.lastActivity = at;
+    this.lastInputAt = at;
   }
 
   /** The page's stream lost an event: what the hub holds of it can no longer be trusted. */

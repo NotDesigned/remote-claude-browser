@@ -36,6 +36,7 @@
 - CPA 升级到 CLIProxyAPI 8.1.15（原为 8.0.68）。上游这期间的改动对 RCB 只有增量：v8 管理接口新增 `server/server-id`、释放会话亲和等路由和 `X-CPA-SERVER-ID` 响应头，配置新增可选项，新版本启动时在实例的 `config.yaml` 里补上 `server.server-id`；启动参数、端口、配置格式（`config-version: 8`）、RCB 用到的管理接口和许可证都没有变化。
 - CPA 镜像有变化时（重新构建，或拉取到同一标签的新镜像），`docker compose up -d` 会重启 `cpa-broker`，由它把每个 CPA 实例换到新镜像上，保留实例的数据卷、网络和出口：以前从源码构建时，只有 CPA 镜像变了而 `cpa-broker` 和服务端都没有重建的话，实例一直运行旧镜像，直到下次启动。`compose.runtime.yml` 为此用了 `depends_on` 的 `restart`，对 Compose 的要求见升级步骤。
 - Dependabot 改为每天检查 `deploy/` 下的基础镜像；只把 CPA 换成同一主版本新版本的 Dependabot PR 由新增的 `.github/workflows/cpa-auto-merge.yml` 开启自动合并，main 要求的检查通过后合并。见[参与开发 · 依赖更新](CONTRIBUTING.md#依赖更新)。
+- 修复画面模式下一次输入后画面迟迟不变清晰：光标闪烁这类零星变化会让两次清晰画面的间隔越拉越长，以前只有连续的画面变化能把间隔缩回来，单次点按或按键不行。现在一次输入后的下一帧画面就会让清晰画面在页面静止后很快送到。
 
 ### 移除
 
