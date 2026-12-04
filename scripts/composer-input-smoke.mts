@@ -2746,8 +2746,8 @@ const SELECT_UI = String.raw`() => {
  */
 async function phoneSelect(mirror: Mirror): Promise<void> {
   const { label, page, remote, mirrored, cdp, sentInput } = mirror;
-  if (!proxyInput) {
-    console.log(`${label}: the phone-select scenario is single-writer input's.`);
+  if (!proxyInput && !hybridInput) {
+    console.log(`${label}: the phone-select scenario is not the legacy path's.`);
     return;
   }
   // Text selected in the page outside a field (a reply), by long press, before the fields go.
@@ -2767,7 +2767,7 @@ async function phoneSelect(mirror: Mirror): Promise<void> {
     await page.waitForTimeout(40);
     await touch("touchEnd");
   };
-  if (earlier !== null) {
+  if (earlier !== null && proxyInput) {
     const before = sentInput.length;
     await longPress({ x: earlier.x + 40, y: earlier.y + earlier.height / 2 });
     await page.waitForTimeout(500);
@@ -2797,7 +2797,10 @@ async function phoneSelect(mirror: Mirror): Promise<void> {
       .waitForFunction(
         () => {
           const lab = (window as any).__mirrorInputLab;
-          return lab.outstanding("composer") === 0 && lab.proxy.state().pending === 0;
+          return (
+            lab.outstanding("composer") === 0 &&
+            (!lab.proxy.active() || lab.proxy.state().pending === 0)
+          );
         },
         undefined,
         { timeout: 5_000 },
@@ -2839,6 +2842,53 @@ async function phoneSelect(mirror: Mirror): Promise<void> {
       },
       { selector, text },
     );
+  if (hybridInput) {
+    // Hybrid input: the replay's own field selects natively (a long press here, the device's own
+    // handles and menu on a real phone); the page's selection must follow before anything else.
+    const misses: string[] = [];
+    for (const selector of ["#composer", "#f-pad", "#f-search"]) {
+      const start = await pointOf(selector, 0);
+      await tap(start);
+      await settle();
+      await setText(selector, "");
+      await settle();
+      await mirror.type("hello world again", 20);
+      await settle();
+      const word = await pointOf(selector, 8);
+      await longPress(word);
+      await page.waitForTimeout(400);
+      const local = (await page.evaluate(() =>
+        (window as any).__mirrorInputLab.hybrid.local(),
+      )) as { text: string; anchor: number; head: number } | null;
+      await settle();
+      const shown = await pageSelection(selector);
+      const sel =
+        local === null
+          ? null
+          : [Math.min(local.anchor, local.head), Math.max(local.anchor, local.head)];
+      console.log(
+        `${label} phone-select ${selector}: here ${JSON.stringify(local)}, page ${JSON.stringify(shown)}`,
+      );
+      if (sel === null || sel[0] === sel[1]) {
+        // Headless emulation may not select on a long press: a double tap then.
+        misses.push(`${selector}: a long press selected nothing here`);
+        continue;
+      }
+      if (JSON.stringify(shown.sel) !== JSON.stringify(sel))
+        misses.push(
+          `${selector}: the page selected ${JSON.stringify(shown.sel)}, here ${JSON.stringify(sel)}`,
+        );
+      await mirror.type("X", 20);
+      await settle();
+      const after = await pageSelection(selector);
+      const expected = local!.text.slice(0, sel[0]) + "X" + local!.text.slice(sel[1]);
+      if (after.text !== expected)
+        misses.push(`${selector}: typing over the selection gave ${JSON.stringify(after.text)}`);
+    }
+    assert.deepEqual(misses, [], `${label} phone-select (hybrid)`);
+    console.log(`${label}: a long press selects natively, and the page's selection follows.`);
+    return;
+  }
   type Box = { x: number; y: number; w: number; h: number };
   type Ui = {
     start: Box | null;
