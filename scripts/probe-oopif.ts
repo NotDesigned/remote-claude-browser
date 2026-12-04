@@ -149,18 +149,14 @@ async function inspectRrwebDist(): Promise<RrwebFinding> {
 }
 
 function startFixture(port: number): Promise<Server> {
-  const server = createServer((request, response) => handleFixtureRequest(port, request, response));
+  const server = createServer((request, response) => handleFixtureRequest(request, response));
   return new Promise((resolveListen, reject) => {
     server.once("error", reject);
     server.listen(port, "127.0.0.1", () => resolveListen(server));
   });
 }
 
-function handleFixtureRequest(
-  port: number,
-  request: IncomingMessage,
-  response: ServerResponse,
-): void {
+function handleFixtureRequest(request: IncomingMessage, response: ServerResponse): void {
   const host = (request.headers.host ?? "").split(":", 1)[0];
   const requestUrl = new URL(request.url ?? "/", `http://${request.headers.host ?? "a.test"}`);
   response.setHeader("cache-control", "no-store");

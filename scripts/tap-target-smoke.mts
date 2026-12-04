@@ -13,14 +13,13 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { resolve, extname } from "node:path";
 import { createRequire } from "node:module";
-import { chromium, type BrowserContext, type Page } from "playwright";
+import { chromium, type BrowserContext } from "playwright";
 import { createAgentBundle } from "../packages/agent/dist/index.js";
 import {
   ChunkReassembler,
   type AgentMsg,
   type AgentCmdInput,
   type CmdRes,
-  type Down,
   type Up,
 } from "../packages/protocol/src/index";
 import { TabHub } from "../packages/gateway/src/hub/tabhub";

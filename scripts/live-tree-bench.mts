@@ -25,6 +25,7 @@ import {
 import { synthesize, synthesizeFresh } from "../packages/gateway/src/hub/live-tree/synthesize";
 import { externalizeSheets } from "../packages/gateway/src/hub/snapshot-sheets";
 import { TabHub, type LiveTreeOptions } from "../packages/gateway/src/hub/tabhub";
+import { percentile as percentileOrNull } from "./lib/ack-harness.mts";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through scripts/limited-run.sh");
 setFlagsFromString("--expose-gc");
@@ -46,12 +47,7 @@ const TREE: LiveTreeOptions = {
 
 const mb = (bytes: number) => Number((bytes / 1048576).toFixed(2));
 const round = (value: number, digits = 1) => Number(value.toFixed(digits));
-function percentile(values: number[], q: number): number {
-  const sorted = [...values].sort((a, b) => a - b);
-  return sorted.length === 0
-    ? 0
-    : sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))]!;
-}
+const percentile = (values: number[], q: number) => percentileOrNull(values, q) ?? 0;
 function heap(): number {
   for (let index = 0; index < 4; index++) gc();
   return process.memoryUsage().heapUsed;
