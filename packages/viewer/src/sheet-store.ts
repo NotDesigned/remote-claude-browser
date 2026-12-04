@@ -7,31 +7,75 @@ const DATABASE = "mirror-sheets";
 const STORE = "sheets";
 const READ_TIMEOUT_MS = 300;
 
-function openDatabase(): Promise<IDBDatabase> {
+/**
+ * The page's one connection, opened on first use and shared by every read and write. Null when
+ * there is none yet, or the last one failed or closed: the next use opens a new one.
+ */
+let connection: Promise<IDBDatabase> | null = null;
+
+const drop = (opening: Promise<IDBDatabase>) => {
+  if (connection === opening) connection = null;
+};
+
+function openDatabase(onGone: () => void): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DATABASE, 1);
     request.onupgradeneeded = () => request.result.createObjectStore(STORE);
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const db = request.result;
+      // Another tab wants a newer version, or the browser closed the connection (site data
+      // cleared): let go of it, and reopen on the next use.
+      db.onversionchange = () => {
+        onGone();
+        db.close();
+      };
+      db.onclose = onGone;
+      resolve(db);
+    };
     request.onerror = () => reject(request.error);
   });
 }
 
+/** Null when this environment has no IndexedDB. */
 const database = (): Promise<IDBDatabase> | null => {
+  if (connection !== null) return connection;
   try {
-    return typeof indexedDB === "undefined" ? null : openDatabase();
+    if (typeof indexedDB === "undefined") return null;
+    const opening: Promise<IDBDatabase> = openDatabase(() => drop(opening));
+    connection = opening;
+    opening.catch(() => drop(opening));
+    return opening;
   } catch {
     return null;
   }
 };
 
-/** Null when this environment has no storage, so that callers need not wait for anything. */
-export function loadStoredSheets(): Promise<[hash: string, text: string][]> | null {
+function withStore<T>(
+  mode: IDBTransactionMode,
+  use: (store: IDBObjectStore) => T | PromiseLike<T>,
+): Promise<T> | null {
   const opening = database();
   if (opening === null) return null;
-  const reading = opening.then(
-    (db) =>
+  return opening.then((db) => {
+    let store: IDBObjectStore;
+    try {
+      store = db.transaction(STORE, mode).objectStore(STORE);
+    } catch (error) {
+      // A connection closed without a close event (Safari after the page was in the background)
+      // throws here: reopen next time rather than never storing again.
+      drop(opening);
+      throw error;
+    }
+    return use(store);
+  });
+}
+
+/** Null when this environment has no storage, so that callers need not wait for anything. */
+export function loadStoredSheets(): Promise<[hash: string, text: string][]> | null {
+  const reading = withStore(
+    "readonly",
+    (store) =>
       new Promise<[string, string][]>((resolve, reject) => {
-        const store = db.transaction(STORE).objectStore(STORE);
         const keys = store.getAllKeys();
         const values = store.getAll();
         values.onsuccess = () =>
@@ -39,6 +83,7 @@ export function loadStoredSheets(): Promise<[hash: string, text: string][]> | nu
         values.onerror = () => reject(values.error);
       }),
   );
+  if (reading === null) return null;
   // A slow disk must not hold up the page: the gateway simply sends what was not offered.
   const timeout = new Promise<[string, string][]>((resolve) =>
     setTimeout(() => resolve([]), READ_TIMEOUT_MS),
@@ -47,9 +92,7 @@ export function loadStoredSheets(): Promise<[hash: string, text: string][]> | nu
 }
 
 const write = (change: (store: IDBObjectStore) => void): void => {
-  void database()
-    ?.then((db) => change(db.transaction(STORE, "readwrite").objectStore(STORE)))
-    .catch(() => undefined);
+  void withStore("readwrite", change)?.catch(() => undefined);
 };
 
 export function storeSheet(hash: string, text: string): void {
