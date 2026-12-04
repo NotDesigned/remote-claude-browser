@@ -29,7 +29,7 @@ import { captureUntainted } from "./untainted";
 import { captureRtcConstructors, installCanvasRtcRecord } from "./canvas-rtc";
 import { installVoiceBridge } from "./voice";
 import { installNotificationShim } from "./notifications";
-import { captureMediaKeySystemAccess, installVideoDrmMonitor } from "./video";
+import { installVideoDrmMonitor } from "./video";
 import { captureClipboardWrite, installClipboardHooks } from "./clipboard";
 import { canStartCanvasSnapshotWorker } from "./canvas-snapshot";
 import {
@@ -151,7 +151,6 @@ function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridge {
   // Capture at the very start of agent initialization. The adapter uses these references for
   // every simple-peer setup even if page code later replaces the Window properties.
   const rtcConstructors = captureRtcConstructors(globalThis);
-  const requestMediaKeySystemAccess = captureMediaKeySystemAccess(navigator);
   const clipboardWrite = captureClipboardWrite(navigator);
   const canvasNatives = captureCanvasSamplerNatives(globalThis);
   const config = readAgentConfig(w[AGENT_CONFIG_KEY]);
@@ -248,12 +247,10 @@ function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridge {
       })
     : null;
   const videoDrm = installVideoDrmMonitor({
-    requestMediaKeySystemAccess,
     onBlocked: (id) => {
       if (canvasRtc) canvasRtc.notifyVideoBlocked(id);
       else mainWorldBridge?.notifyVideoBlocked(id);
     },
-    onError: (error) => console.warn("mirror EME detection unavailable", error),
   });
   // Hardening: rrweb's canvas recording replaces every 2D and WebGL method, marks canvases with
   // __context and forces preserveDrawingBuffer; the sampler below reads pixels through natives
