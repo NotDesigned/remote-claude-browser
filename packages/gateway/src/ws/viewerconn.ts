@@ -168,7 +168,7 @@ export class ViewerConn {
   sendCatchUp(payload: readonly Down[]): void {
     if (!this.isOpen()) return;
     for (const msg of payload) {
-      this.socket.send(
+      this.write(
         msg.t === "snapshot"
           ? this.snapshotFrame(msg, serializedDown(msg))
           : (serializedDown(msg) ?? encodeMsg(msg)),
@@ -403,15 +403,10 @@ export class ViewerConn {
   }
 
   private advanceCursor(msg: Down): void {
-    if (msg.t === "snapshot") {
+    if (msg.t === "snapshot" || msg.t === "caught-up") {
       this.cursors.set(msg.tab, { epoch: msg.epoch, nextSeq: msg.seq + 1 });
     } else if (msg.t === "delta") {
-      this.cursors.set(msg.tab, {
-        epoch: msg.epoch,
-        nextSeq: msg.seq + msg.data.length,
-      });
-    } else if (msg.t === "caught-up") {
-      this.cursors.set(msg.tab, { epoch: msg.epoch, nextSeq: msg.seq + 1 });
+      this.cursors.set(msg.tab, { epoch: msg.epoch, nextSeq: msg.seq + msg.data.length });
     } else if (msg.t === "resync") {
       this.cursors.delete(msg.tab);
     }
