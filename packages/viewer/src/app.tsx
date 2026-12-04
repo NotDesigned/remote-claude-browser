@@ -115,11 +115,12 @@ export function App() {
   const currentProfile = accountList?.accounts.find(
     (account) => account.id === accountList.current,
   );
+  const inputFailureReason = inputFailureReasonOf(runtime.state);
   const shellStatus = describeConnection({
     clientPhase,
     connection,
-    inputUnsynced: activeTab !== null && !!runtime.state.inputFailures[activeTab],
-    inputFailureReason: inputFailureReasonOf(runtime.state),
+    inputUnsynced: inputFailureReason !== undefined,
+    inputFailureReason,
     inputReady: runtime.state.inputReady,
   });
 

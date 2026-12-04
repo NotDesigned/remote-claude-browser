@@ -34,8 +34,7 @@ describe("mirror runtime state", () => {
 
   it("tracks input failures with their reasons", () => {
     const failed = run(start(), { type: "input-status", tab: "t1", failed: true });
-    expect(failed.inputFailures).toEqual({ t1: true });
-    expect(failed.inputFailureReasons).toEqual({ t1: "远端页面未接受这次输入" });
+    expect(failed.inputFailures).toEqual({ t1: "远端页面未接受这次输入" });
     const reasoned = run(failed, {
       type: "input-status",
       tab: "t2",
@@ -44,10 +43,12 @@ describe("mirror runtime state", () => {
     });
     expect(inputFailureReasonOf({ ...reasoned, activeTab: "t2" })).toBe("字段已变");
     const healed = run(reasoned, { type: "input-status", tab: "t1", failed: false });
-    expect(healed.inputFailures).toEqual({ t1: false, t2: true });
-    expect(healed.inputFailureReasons).toEqual({ t2: "字段已变" });
+    expect(healed.inputFailures).toEqual({ t2: "字段已变" });
     expect(inputFailureReasonOf({ ...healed, activeTab: "t1" })).toBeUndefined();
     expect(inputFailureReasonOf(healed)).toBeUndefined();
+    // An empty reason from the gateway is still a failure.
+    const blank = run(healed, { type: "input-status", tab: "t3", failed: true, reason: "" });
+    expect(inputFailureReasonOf({ ...blank, activeTab: "t3" })).toBe("");
   });
 
   it("starts each connection's per-tab state over on hello", () => {
@@ -61,7 +62,6 @@ describe("mirror runtime state", () => {
     const follower = run(busy, { type: "hello", viewerId: "v2", driver: false });
     expect(follower).toMatchObject({
       inputFailures: {},
-      inputFailureReasons: {},
       oauthCallbacks: {},
       pageStates: {},
       viewerId: "v2",
@@ -157,7 +157,6 @@ describe("mirror runtime state", () => {
         modeByTab: {},
         pageStates: {},
         inputFailures: {},
-        inputFailureReasons: {},
       });
     }
   });
