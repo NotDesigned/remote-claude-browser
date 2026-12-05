@@ -168,6 +168,8 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
     build: () => undefined,
     isStopping: () => false,
     liveTree: liveTree !== false,
+    // Catch-ups go at once rather than one a second: ViewerConn's own tests cover coalescing.
+    viewerConn: { catchUpIntervalMs: 0 },
     report: () => undefined,
   });
   const port = (server.address() as AddressInfo).port;
@@ -209,6 +211,13 @@ async function until(predicate: () => boolean, ms = 2_000): Promise<void> {
   }
 }
 
+/** Asks for a whole catch-up of T1 and waits until it arrives. */
+async function askWhole(viewer: Awaited<ReturnType<Harness["connect"]>>): Promise<void> {
+  const before = viewer.received.length;
+  viewer.send({ t: "resync-req", tab: "T1", reason: "replay failed" });
+  await until(() => viewer.received.slice(before).some((down) => down.t === "snapshot"));
+}
+
 let open: Harness | undefined;
 afterEach(async () => {
   await open?.close();
@@ -237,12 +246,10 @@ describe("viewer hub with the live tree", () => {
   it("checks its tree with the page when one viewer keeps asking (storm breaker)", async () => {
     open = await harness();
     const viewer = await open.connect();
-    for (let index = 0; index < 3; index++) {
-      viewer.send({ t: "resync-req", tab: "T1", reason: "replay failed" });
-      // Catch-ups closer than a second are coalesced: wait each one out.
-      await new Promise((resolve) => setTimeout(resolve, 1_050));
-    }
-    await until(() => open!.needs.length > 0, 3_000);
+    await askWhole(viewer);
+    await askWhole(viewer);
+    expect(open.needs).toEqual([]);
+    await askWhole(viewer);
     expect(open.needs).toEqual(["T1:resync"]);
     expect(pageSyncMetrics.pageSnapshots.verify).toBe(0);
   });
@@ -250,17 +257,13 @@ describe("viewer hub with the live tree", () => {
   it("counts a viewer's catch-ups again from nothing in a new epoch", async () => {
     open = await harness();
     const viewer = await open.connect();
-    const ask = async () => {
-      viewer.send({ t: "resync-req", tab: "T1", reason: "replay failed" });
-      await new Promise((resolve) => setTimeout(resolve, 1_050));
-    };
-    await ask();
-    await ask();
+    await askWhole(viewer);
+    await askWhole(viewer);
     const epoch = open.hubs[0]!.epoch;
     pageSnapshot(open.hubs[0]!);
     expect(open.hubs[0]!.epoch).not.toBe(epoch);
-    await ask();
-    await ask();
+    await askWhole(viewer);
+    await askWhole(viewer);
     expect(open.needs).toEqual([]);
   });
 
@@ -303,7 +306,6 @@ describe("viewer hub with the live tree", () => {
     expect(pageSyncMetrics.subtree).toEqual({ served: 1, fallback: 0 });
     // An unknown node: the tab's state instead.
     const again = viewer.received.length;
-    await new Promise((resolve) => setTimeout(resolve, 1_050));
     viewer.send({ t: "resync-req", tab: "T1", reason: "editable", node: 999 });
     await until(() => viewer.received.length >= again + 2);
     expect(viewer.received.slice(again).map((down) => down.t)).toEqual(["resync", "snapshot"]);

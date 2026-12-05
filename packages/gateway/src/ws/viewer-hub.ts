@@ -28,7 +28,7 @@ import type { ClientRuntime } from "../session/client-runtime";
 import type { ClientSessions, SessionRuntimeRegistry } from "../session/runtime-registry";
 import { createRoleManager } from "./roles";
 import { createWsServer } from "./server";
-import type { ViewerConn } from "./viewerconn";
+import type { ViewerConn, ViewerConnOpts } from "./viewerconn";
 
 /** Frames wait before encoding beyond this, since a viewer cannot skip one once it is encoded. */
 const VIDEO_BACKLOG_BYTES = 512 * 1024;
@@ -62,6 +62,8 @@ export interface ViewerHubDeps {
   onPresence?(sid: string): void;
   /** The hubs keep live trees (MIRROR_LIVE_TREE): `hello.caps` says so, and catch-ups use them. */
   liveTree?: boolean;
+  /** Each viewer connection's options; only tests set them (to shorten the catch-up interval). */
+  viewerConn?: ViewerConnOpts;
   report(message: string, error: unknown): void;
 }
 
@@ -249,6 +251,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
     requireConnectionKey: true,
     hubsForSession: (sid) => registry.get(sid)?.tabs.hubs() ?? [],
     liveTree: deps.liveTree === true,
+    viewerConn: deps.viewerConn,
     sessionForRequest: (request) => {
       const sid = sidFromRequest(request);
       return sid && access.sessionGrant(request, sid)?.runtime ? sid : undefined;
