@@ -1070,7 +1070,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     }
     if ((mods & Mod.Shift) === 0) markSent(session);
     // What the page's field holds after this Enter starts here (a pending field shows none of it).
-    if (session.pending && (mods & Mod.Shift) === 0) session.pendingFrom = session.model.text.length;
+    if (session.pending && (mods & Mod.Shift) === 0)
+      session.pendingFrom = session.model.text.length;
     if (session.field.kind === "editable")
       options.echo?.keyDown(
         { key: "Enter", shiftKey: (mods & Mod.Shift) !== 0, isComposing: false } as KeyboardEvent,

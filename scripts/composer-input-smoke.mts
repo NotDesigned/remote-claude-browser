@@ -128,8 +128,6 @@ for (const type of ["keydown", "keypress", "beforeinput", "input", "compositions
       key: event.key,
       keyCode: event.keyCode,
       target: field ? field.id : "other",
-      at: Date.now(),
-      text: window.composerView ? window.composerView.state.doc.textBetween(0, window.composerView.state.doc.content.size, "\\n") : null,
     });
     if (window.inputLog.length > 20000) window.inputLog.shift();
   }, true);
@@ -192,7 +190,6 @@ document.getElementById("bar").addEventListener("keydown", (event) => {
   const text = view.state.doc.textBetween(0, view.state.doc.content.size, "\\n");
   if (text.trim() === "") return;
   send(text);
-  window.inputLog.push({ type: "REMOUNT", at: Date.now(), text });
   view.destroy();
   view = PMComposer.mount(document.getElementById("scroller"), { onSend: send });
   window.composerView = view;
@@ -391,8 +388,6 @@ const browser = await chromium.launch({
 const wss = new WebSocketServer({ server, path: "/ws" });
 const link = slowLinkConfig();
 const ackMode = smokeAckMode();
-/** When each input reached the gateway (SMOKE_TRACE). */
-const sentAt = new WeakMap<object, number>();
 const inputMode = process.env.SMOKE_INPUT ?? "legacy";
 if (!["proxy", "legacy", "hybrid"].includes(inputMode))
   throw new Error("SMOKE_INPUT must be proxy, hybrid or legacy");
@@ -536,8 +531,6 @@ async function run(
   const counters = { editableResyncs: 0, bytesUp: 0, bytesDown: 0, views: 0 };
   let held: InputMsg[] | null = null;
   const sentInput: Up[] = [];
-  const ackLog: any[] = [];
-  (globalThis as any).__ackLog = ackLog;
   const hold = (on: boolean) => {
     if (on) {
       held ??= [];
@@ -573,11 +566,7 @@ async function run(
     );
     const entry = { raw, slow: socket, conn };
     sockets.add(entry);
-    acks.route("viewer", (down) => {
-      if (process.env.SMOKE_TRACE)
-        ackLog.push([Date.now(), (down as any).iseq, (down as any).final]);
-      socket.send(JSON.stringify(down));
-    });
+    acks.route("viewer", (down) => socket.send(JSON.stringify(down)));
     raw.on("close", () => {
       open = false;
       conn.dispose();
@@ -635,7 +624,6 @@ async function run(
         } else hub.requestSnapshot("resync");
       }
       if (INPUT_TYPES.includes(message.t)) {
-        if (process.env.SMOKE_TRACE) sentAt.set(message, Date.now());
         sentInput.push(message);
         if (held !== null) held.push(message as InputMsg);
         else void relay("viewer", message as InputMsg);
@@ -649,10 +637,6 @@ async function run(
   });
   const page: Page = await context.newPage();
   page.on("pageerror", (error) => console.error(`${label} viewer error`, error.message));
-  if (process.env.SMOKE_TRACE)
-    page.on("console", (m) => {
-      if (m.text().startsWith("DBG")) console.log(Date.now(), label, m.text());
-    });
   try {
     await page.goto(origin + `/?sid=client-1&inputlab=1${hybridInput ? "&input=hybrid" : ""}`);
     await page.waitForFunction(
@@ -1345,7 +1329,7 @@ async function afterEnter({ label, page, remote, mirrored, type }: Mirror): Prom
  * on straight after each send, every message must reach the page as typed, the keys must keep
  * going to the composer (in the replay's frame too), and the mirror must never be rebuilt.
  */
-async function remount({ label, page, remote, mirrored, type, sentInput }: Mirror): Promise<void> {
+async function remount({ label, page, remote, mirrored, type }: Mirror): Promise<void> {
   await remote.evaluate(() => ((window as any).remountOnSend = true));
   await mirrored.locator("#composer").click();
   await page.waitForTimeout(500);
@@ -1354,34 +1338,11 @@ async function remount({ label, page, remote, mirrored, type, sentInput }: Mirro
   // Each animation frame: where the keys would go, and whether the replay's frame was replaced.
   await page.evaluate(FOCUS_TRAIL);
   const expected: string[] = [];
-  const traceFrom = sentInput.length;
-  const logFrom = await remote.evaluate(() => (window as any).inputLog.length as number);
-  if (process.env.SMOKE_TRACE)
-    await page.evaluate(`(() => {
-      const w = window;
-      const out = (w.__viewTrace = []);
-      let last = "";
-      const tick = () => {
-        const lab = w.__mirrorInputLab;
-        const m = lab?.hybrid.model();
-        const l = lab?.hybrid.local();
-        const key = JSON.stringify([m?.text, m?.anchor, m?.head, m?.selKnown, l?.text, l?.anchor, lab?.outstanding("composer"), lab?.hybrid.lab.changes.length]);
-        if (key !== last) {
-          last = key;
-          out.push({ at: Date.now(), model: m && [m.text, m.anchor, m.head, m.selKnown, m.nodeId], local: l && [l.text, l.anchor, l.head], out: lab?.outstanding("composer"), ch: lab?.hybrid.lab.changes.slice(-3) });
-        }
-        setTimeout(tick, 5);
-      };
-      tick();
-    })()`);
-  const typedAt: any[] = [];
   try {
     for (let round = 0; round < 4; round++) {
       const text = `message ${round} goes out whole ${"x".repeat(round + 1)}`;
-      typedAt.push(["type", round, Date.now()]);
       await type(text);
       await page.waitForTimeout(round % 2 ? 60 : 700);
-      typedAt.push(["enter", round, Date.now()]);
       await page.keyboard.press("Enter");
       expected.push(text);
       // Straight on, as someone does who has more to say while the reply streams.
@@ -1404,44 +1365,6 @@ async function remount({ label, page, remote, mirrored, type, sentInput }: Mirro
   console.log(
     `remount ${JSON.stringify({ label, mode: inputMode, sent, lost, frames, rebuilds })}`,
   );
-  if (process.env.SMOKE_TRACE) {
-    const ups = sentInput
-      .slice(traceFrom)
-      .map((m: any) => [
-        sentAt.get(m),
-        m.t,
-        m.kind ?? "",
-        m.key ?? "",
-        m.text ?? m.insert ?? "",
-        m.iseq ?? m.seq ?? "",
-      ]);
-    const pageLog = await remote.evaluate(
-      (from) =>
-        (window as any).inputLog
-          .slice(from)
-          .filter(
-            (e: any) =>
-              e.type === "beforeinput" ||
-              e.type === "REMOUNT" ||
-              (e.type === "keydown" && e.key === "Enter"),
-          )
-          .map((e: any) => [e.at, e.type, e.inputType ?? "", e.data ?? e.key ?? "", e.text]),
-      logFrom,
-    );
-    const viewTrace = await page.evaluate(() => (window as any).__viewTrace);
-    const { writeFileSync } = await import("node:fs");
-    writeFileSync(
-      process.env.SMOKE_TRACE + "." + label,
-      JSON.stringify({
-        label,
-        typedAt,
-        ups,
-        pageLog,
-        viewTrace,
-        acks: (globalThis as any).__ackLog,
-      }),
-    );
-  }
   textCheck.deepEqual(sent, expected, `${label} remount: messages did not reach the page as typed`);
   assert.deepEqual(lost, [], `${label} remount: focus left the composer while typing`);
   assert.equal(rebuilds, 0, `${label} remount: the mirror was rebuilt while typing`);
@@ -2912,9 +2835,6 @@ async function voice(mirror: Mirror): Promise<void> {
     }
     await page.waitForTimeout(typed === "" ? 1_500 : 300);
     const words = typed === "" ? "draft before dictation" : ` more ${mode}`;
-    const traceFrom = sentInput.length;
-    const traceLog = await remote.evaluate(() => (window as any).inputLog.length as number);
-    const traceAt = Date.now();
     await type(words, 20);
     typed += words;
     await remote
@@ -2930,28 +2850,6 @@ async function voice(mirror: Mirror): Promise<void> {
     await acknowledged();
     await quiet();
     const before = await composerText();
-    if (process.env.SMOKE_TRACE && !before.includes(words.trim()))
-      console.log(
-        `voice trace ${JSON.stringify({
-          label,
-          name,
-          traceAt,
-          now: Date.now(),
-          before,
-          ups: sentInput
-            .slice(traceFrom)
-            .map((m: any) => [
-              sentAt.get(m),
-              m.t,
-              m.kind ?? "",
-              m.key ?? "",
-              m.text ?? m.insert ?? m.value ?? "",
-              m.iseq ?? m.seq ?? "",
-              m.t === "key" || m.t === "ptr" ? "" : JSON.stringify(m).slice(0, 200),
-            ]),
-          page: await remote.evaluate((from) => (window as any).inputLog.slice(from), traceLog),
-        })}`,
-      );
     assert.ok(before.includes(words.trim()), `${label} ${name}: typing did not arrive`);
     await remote.evaluate((on) => ((window as any).voice.mode = on), mode);
     const log = await remote.evaluate(() => (window as any).inputLog.length as number);
