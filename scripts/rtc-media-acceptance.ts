@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { chromium, type BrowserContext, type Page } from "playwright";
 import { chromePath } from "./lib/chrome.mjs";
 import { freePort, startE2EGateway } from "./lib/e2e-gateway.mts";
-import { waitFor as waitForValue } from "./lib/wait.mts";
+import { delay, waitFor as waitForValue } from "./lib/wait.mts";
 
 const CHROME_PATH = chromePath();
 const START_TIMEOUT_MS = 60_000;
@@ -60,10 +60,6 @@ interface FrameSample {
   hash: number;
   mean: number;
   variance: number;
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function errorText(error: unknown): string {

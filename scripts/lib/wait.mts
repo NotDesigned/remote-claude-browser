@@ -1,5 +1,7 @@
 // Polling for the smokes that wait on a value rather than on a page (pages have waitForFunction).
 
+export const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 /**
  * Calls read() every pollMs until it returns something other than undefined, and returns that.
  * A read that throws is tried again; after timeoutMs the error names what was awaited and the
@@ -19,7 +21,7 @@ export async function waitFor<T>(
     } catch (error) {
       lastError = error;
     }
-    await new Promise((resolve) => setTimeout(resolve, pollMs));
+    await delay(pollMs);
   }
   const detail =
     lastError === undefined

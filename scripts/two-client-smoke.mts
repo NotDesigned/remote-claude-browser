@@ -10,6 +10,7 @@ import type { Down, Up } from "../packages/protocol/src/index";
 import { decodePxBinary, encodeResumeCursors } from "../packages/protocol/src/index";
 import { writeArtifact } from "./lib/artifacts.mjs";
 import { freePort, startE2EGateway, type E2EGateway } from "./lib/e2e-gateway.mts";
+import { delay } from "./lib/wait.mts";
 
 /** Binary pixel frames carry raw JPEG; keep only the metadata the checks use. */
 function pixelDown(raw: Buffer): Down {
@@ -21,7 +22,6 @@ function pixelDown(raw: Buffer): Down {
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through scripts/limited-run.sh");
 const require = createRequire(new URL("../packages/gateway/package.json", import.meta.url));
 const WebSocket = require("ws") as typeof import("ws").WebSocket;
-const delay = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 const watchdog = setTimeout(() => process.exit(124), 300000);
 const temp = await mkdtemp(join(tmpdir(), "two-client-fixture-"));
 const clients: Viewer[] = [];
@@ -198,6 +198,10 @@ class Viewer {
     await waitFor(() => this.closed, `viewer ${this.owner} close`, 4000);
   }
 }
+/**
+ * Not lib/wait.mts's waitFor: that one retries a read that throws, and this one must fail at once
+ * when the gateway exits.
+ */
 async function waitFor(
   predicate: () => boolean | Promise<boolean>,
   label: string,
@@ -796,7 +800,7 @@ try {
     "(() => { document.body.dataset.resume = 'live'; return true; })()",
   );
   await waitFor(() => (a.cursors.get(aTab)?.nextSeq ?? 0) > 0, "A has a replay cursor");
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  await delay(500);
   const cursor = { ...a.cursors.get(aTab)! };
   const pageKey = a.connectionKey;
   await a.close();
@@ -806,7 +810,7 @@ try {
     aTab,
     "(() => { document.body.dataset.resume = 'missed'; return true; })()",
   );
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  await delay(500);
   a = await new Viewer(
     "a",
     first.sid,
@@ -818,7 +822,7 @@ try {
     () => a.messages.some((m) => m.t === "delta" && m.tab === aTab && m.seq === cursor.nextSeq),
     "missed deltas continue from the cursor",
   );
-  await new Promise((resolve) => setTimeout(resolve, 1000));
+  await delay(1000);
   assert.ok(
     !a.messages.some((m) => (m.t === "snapshot" || m.t === "resync") && m.tab === aTab),
     "a resumed tab receives no snapshot",

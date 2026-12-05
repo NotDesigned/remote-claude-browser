@@ -12,8 +12,7 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { viewerDist } from "../viewer-dist.mjs";
 import { chromePath } from "./chrome.mjs";
-
-const delay = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+import { delay } from "./wait.mts";
 
 /** A port on 127.0.0.1 that nothing listened on a moment ago. */
 export async function freePort(): Promise<number> {

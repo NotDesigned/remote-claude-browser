@@ -12,6 +12,7 @@ import { createScreencast } from "../packages/gateway/src/px";
 import type { Down } from "../packages/protocol/src/index";
 import { writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
+import { waitFor as waitUntil } from "./lib/wait.mts";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use limited-run.sh");
 const watchdog = setTimeout(() => process.exit(124), 120000);
@@ -45,11 +46,10 @@ try {
     onSnapshot: (snapshot) => recovery?.noteSnapshot(snapshot.tab),
   });
   const waitFor = async (condition: () => boolean, label: string) => {
-    const deadline = Date.now() + 30000;
-    while (!condition()) {
-      if (Date.now() > deadline) throw new Error("Timed out: " + label);
-      await new Promise((r) => setTimeout(r, 50));
-    }
+    await waitUntil(label, () => (condition() ? true : undefined), {
+      timeoutMs: 30000,
+      pollMs: 50,
+    });
     console.log("Verified:", label);
   };
   await waitFor(
