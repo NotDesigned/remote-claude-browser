@@ -76,6 +76,7 @@ function setup(
   followsByItself = true,
   proxyMode = false,
   carry?: (field: Element, text: string) => boolean,
+  handOver?: (gone: Element, field: Element) => boolean,
 ) {
   const doc = new FakeDocument();
   const body = new FakeElement("BODY", doc);
@@ -99,9 +100,10 @@ function setup(
     focusMirror,
     proxyMode: () => proxyMode,
     ...(carry === undefined ? {} : { carry }),
+    ...(handOver === undefined ? {} : { handOver }),
   });
   follower.watch(doc as unknown as Document);
-  return { doc, body, field, follower, hidden, focusMirror };
+  return { doc, body, field, follower, hidden, focusMirror, nodes };
 }
 
 const key = (target: FakeElement, k: string, extra: Record<string, unknown> = {}) =>
@@ -321,6 +323,73 @@ describe("focus following", () => {
       // "ab" reached the page's new field already: typed in here, it would go there again.
       expect(carried).toEqual([[next, "ab"]]);
       expect(execCommand).not.toHaveBeenCalled();
+    });
+
+    /** Hybrid input's view of carrying: a composer typed on in after Enter, then removed. */
+    function carrying(handOver?: (gone: Element, field: Element) => boolean) {
+      const carried: Array<[unknown, string]> = [];
+      const ctx = setup(
+        true,
+        false,
+        (field, text) => {
+          carried.push([field, text]);
+          return true;
+        },
+        handOver,
+      );
+      const make = () => {
+        const editor = new FakeElement("TEXTAREA", ctx.doc);
+        editor.attributes.set("id", "composer");
+        return editor;
+      };
+      const old = make();
+      const next = make();
+      old.focus();
+      old.value = "sent text";
+      ctx.doc.fire("keydown", { type: "keydown", key: "Enter", target: old });
+      old.value = "sent textab";
+      ctx.doc.fire("keydown", { type: "keydown", key: "b", target: old });
+      old.isConnected = false;
+      ctx.doc.activeElement = ctx.body;
+      return { ...ctx, carried, old, next };
+    }
+
+    it("with hybrid input, carries all the keys when the new field shows the page's echo of some", async () => {
+      const { doc, old, next, carried } = carrying();
+      doc.fields = [old, next];
+      // The page's echo of "a" came with its new field; "b" is still on its way.
+      next.value = "a";
+      doc.fire("focusout", { target: old, relatedTarget: null });
+      await Promise.resolve();
+      expect(doc.activeElement).toBe(next);
+      expect(carried).toEqual([[next, "ab"]]);
+    });
+
+    it("with hybrid input, carries the keys into the field the page focuses in a later change", async () => {
+      const { doc, old, next, carried, follower, nodes } = carrying();
+      doc.fields = [old];
+      doc.fire("focusout", { target: old, relatedTarget: null });
+      await Promise.resolve();
+      expect(carried).toEqual([]);
+      // The page's new field and its focus report come after the removal.
+      doc.fields = [next];
+      nodes.set(9, next);
+      follower.remoteFocus({ id: 9, editable: true });
+      expect(doc.activeElement).toBe(next);
+      expect(carried).toEqual([[next, "ab"]]);
+      // Once only.
+      follower.remoteFocus({ id: 9, editable: true });
+      expect(carried).toHaveLength(1);
+    });
+
+    it("lets hybrid input hand over a field that still waited for the page's text", async () => {
+      const handOver = vi.fn(() => true);
+      const { doc, old, next, carried } = carrying(handOver);
+      doc.fields = [old, next];
+      doc.fire("focusout", { target: old, relatedTarget: null });
+      await Promise.resolve();
+      expect(handOver).toHaveBeenCalledWith(old, next);
+      expect(carried).toEqual([]);
     });
 
     it("leaves a field that does not look the same alone", async () => {

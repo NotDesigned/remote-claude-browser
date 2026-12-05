@@ -42,6 +42,11 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
   const other = doc.createElement("button");
   doc.body.append(other);
   const editable = options.editable ? fakeEditable(field) : null;
+  // A second editing host, for a composer the page mounts in place of the first.
+  const next = doc.createElement("div");
+  next.isContentEditable = true;
+  next.setAttribute("contenteditable", "true");
+  const nextEditable = fakeEditable(next);
   const sent: Up[] = [];
   let stamped = 0;
   let settledTo = 0;
@@ -70,7 +75,12 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
       reconciles.push(stamped);
       return true;
     },
-    ...(editable === null ? {} : { fieldFor: () => editable.field }),
+    ...(editable === null
+      ? {}
+      : {
+          fieldFor: (element: Element) =>
+            element === (next as never) ? nextEditable.field : editable.field,
+        }),
     lab,
     now: () => clock,
     setTimer: (callback, ms) => {
@@ -157,6 +167,8 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
   return {
     doc,
     field,
+    next,
+    nextState: nextEditable.state,
     other,
     hybrid,
     sent,
@@ -212,13 +224,106 @@ describe("hybrid input: delivery", () => {
     expect(typed.defaultPrevented).toBe(true);
     expect(t.log()).toEqual(["char:c"]);
     expect(t.hybrid.model()).toMatchObject({ text: "abc", anchor: 3, selKnown: true });
-    // The page's text shows: the caret goes after it, and typing is made here again.
+    // The page's text shows, but "c" is not acknowledged yet: the replay may be further behind.
     t.set("abc", 0);
     t.hybrid.replayApplied();
+    expect(t.read()).toEqual({ text: "abc", anchor: 0, head: 0 });
+    // Once it is, the caret goes after the page's text, and typing is made here again.
+    t.settle("abc");
     expect(t.read()).toEqual({ text: "abc", anchor: 3, head: 3 });
     t.type("d");
     expect(t.log()).toEqual(["char:c", "char:d"]);
     expect(t.hybrid.carry(t.other as never, "x")).toBe(false);
+  });
+
+  /** The person types `character` into a pending field: the event, prevented or not. */
+  const typePending = (t: ReturnType<typeof setup>, character: string) => {
+    t.emit("keydown", { key: character, code: `Key${character.toUpperCase()}` });
+    const typed = fakeEvent("beforeinput", {
+      target: t.field,
+      inputType: "insertText",
+      data: character,
+      isComposing: false,
+    });
+    t.doc.emit(typed);
+    return typed;
+  };
+
+  it("keeps a carried composer waiting while its replay shows only part of the page's text", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("x");
+    // The page's echo of "a" came with its new composer; "b" is on its way.
+    t.set("a", 0);
+    expect(t.hybrid.carry(t.field as never, "ab")).toBe(true);
+    expect(typePending(t, "c").defaultPrevented).toBe(true);
+    // The replay plays "b" with the caret where its change left it: typing still goes on at the end.
+    t.set("ab", 0);
+    t.hybrid.replayApplied();
+    expect(typePending(t, "d").defaultPrevented).toBe(true);
+    expect(t.log()).toEqual(["char:x", "char:c", "char:d"]);
+    expect(t.hybrid.model()).toMatchObject({ text: "abcd", anchor: 4, head: 4 });
+  });
+
+  it("never takes a sent message's text, shown late in a carried composer, for the page's", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("x");
+    // Enter twice before the replay showed the page's first new composer: it holds nothing the
+    // page still has, and the replay fills it with the second message, which the page sent.
+    expect(t.hybrid.carry(t.field as never, "")).toBe(true);
+    t.set("second", 2);
+    t.hybrid.replayApplied();
+    typePending(t, "t");
+    typePending(t, "h");
+    // Typed after the second Enter: nothing else, and no arrow to the replay's caret.
+    expect(t.log()).toEqual(["char:x", "char:t", "char:h"]);
+    expect(t.hybrid.model()).toMatchObject({ text: "th", anchor: 2 });
+    t.set("th", 0);
+    t.settle("th");
+    expect(t.read()).toEqual({ text: "th", anchor: 2, head: 2 });
+  });
+
+  it("hands what waits over to the composer the page mounts after the one shown", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("x");
+    // The replay shows the page's first new composer late; meanwhile "one" went out with Enter
+    // and "tw" was typed after it, all into the page's second new composer.
+    expect(t.hybrid.carry(t.field as never, "")).toBe(true);
+    typePending(t, "o");
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    typePending(t, "t");
+    typePending(t, "w");
+    // Now the replay shows that composer, with the page's echo of "t" only.
+    t.doc.body.append(t.next);
+    t.next.focus();
+    t.nextState.text = "t";
+    expect(t.hybrid.handOver(t.field as never, t.next as never)).toBe(true);
+    expect(t.hybrid.model()).toMatchObject({ text: "tw", anchor: 2, head: 2, selKnown: true });
+    const typed = fakeEvent("beforeinput", {
+      target: t.next,
+      inputType: "insertText",
+      data: "o",
+      isComposing: false,
+    });
+    t.emit("keydown", { target: t.next, key: "o", code: "KeyO" });
+    t.doc.emit(typed);
+    expect(typed.defaultPrevented).toBe(true);
+    expect(t.log()).toEqual(["char:x", "char:o", "Enter", "char:t", "char:w", "char:o"]);
+    // Nothing waits in a composer handed over already, nor in one that never waited.
+    expect(t.hybrid.handOver(t.field as never, t.next as never)).toBe(false);
+  });
+
+  it("leaves a composer alone that nothing was carried into, once everything is acknowledged", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.set("draft");
+    expect(t.hybrid.carry(t.field as never, "")).toBe(true);
+    // Typed here, as in any field (the page's caret is found first: nothing told where it is).
+    t.type("s");
+    expect(t.log()).toEqual(["Ctrl+a", "ArrowRight", "char:s"]);
+    expect(t.read().text).toBe("drafts");
   });
 
   it("leaves the field's own events alone for the legacy capture (owns)", () => {

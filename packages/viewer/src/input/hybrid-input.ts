@@ -191,13 +191,19 @@ export interface HybridInput {
   /** Sends what is edited and not sent yet, an open composition's text too (a press elsewhere). */
   flush(): void;
   /**
-   * Text the page holds already at the end of the field here, as the page's: what was typed after
-   * sending, carried into the field the page mounted in place of the one it sent from
-   * (focus-follow.ts). Never sent; an editing host shows it once its replay does, the caret after
-   * it, and what is typed meanwhile goes to the page only. False when this is not a field hybrid
-   * input edits.
+   * The text the page's field holds, as the page's: what was typed after sending (maybe nothing),
+   * carried into the field the page mounted in place of the one it sent from (focus-follow.ts).
+   * Never sent. An editing host waits for its replay to show it (pending), however much of it
+   * shows yet, and what is typed meanwhile goes to the page only. False when this is not a field
+   * hybrid input edits.
    */
   carry(target: Element, text: string): boolean;
+  /**
+   * The page put `target` in place of `gone` while `gone` still waited for the page's text (carry):
+   * what was typed into the page's field since the last Enter is the page's text of `target` now,
+   * and `target` waits in turn. False when `gone` was not waiting.
+   */
+  handOver(gone: Element, target: Element): boolean;
   /** The field being edited, as the page holds it as far as this viewer knows (inputlab). */
   model(): (FieldState & { selKnown: boolean; nodeId: number }) | null;
   /** The field being edited as it is here (inputlab). */
@@ -228,9 +234,13 @@ interface Session {
   localSel: Sel;
   /**
    * Text the page holds is still on its way to this field's replay (carry): the person's typing
-   * goes to the page without being written here, until the field shows the page's text.
+   * goes to the page without being written here, until every input is acknowledged and the
+   * field shows the page's text. The replay can be further behind than one field: it may show a
+   * field the page has sent from and removed since, and fill it with that message's text.
    */
   pending: boolean;
+  /** Where the model's text after the last Enter in a pending field begins (handOver). */
+  pendingFrom: number;
 }
 
 /**
@@ -579,6 +589,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         pageValue: undefined,
         localSel: { anchor: read.anchor, head: read.head },
         pending: false,
+        pendingFrom: 0,
       };
       sessions.set(element, session);
     } else if (!session.composing && session.field.text() !== session.model.text) {
@@ -623,9 +634,14 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     return current === null || !personDirty(current);
   };
 
-  /** A pending field shows the page's text now: the person's caret goes back where it was. */
+  /**
+   * A pending field shows the page's text now: the person's caret goes back where it was. Only
+   * once every input is acknowledged: until then the replay may show the text of a message the
+   * page has sent already, in a field it has removed since.
+   */
   const settlePending = (session: Session) => {
-    if (!session.pending || session.field.text() !== session.model.text) return;
+    if (!session.pending || !idle() || now() < dispatchUntil) return;
+    if (session.field.text() !== session.model.text) return;
     session.pending = false;
     session.field.write(session.model.text, session.model);
     session.localSel = { anchor: session.model.anchor, head: session.model.head };
@@ -657,6 +673,21 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     session.localSel = { anchor: target.anchor, head: target.head };
     if (lab) lab.edits += 1;
     return true;
+  };
+
+  /** The page's field holds `text`, typed into it as the keys came: its caret is after them. */
+  const pageHolds = (session: Session, text: string) => {
+    const end = { anchor: text.length, head: text.length };
+    session.model = { text, ...end };
+    session.localSel = end;
+    session.selKnown = true;
+    session.dirty = false;
+    session.before = null;
+    session.pendingFrom = 0;
+    if (session.field.kind === "value") session.field.write(text, end);
+    // An editing host's replay gets them from the page, in nodes of its own, maybe in deltas
+    // played already: written here as well, they would show twice and take the caret along.
+    else session.pending = true;
   };
 
   /**
@@ -929,14 +960,14 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   const syncPage = () => {
     const session = watched();
     if (session === null || !active() || !idle()) return;
+    if (now() < dispatchUntil) {
+      scheduleSync(dispatchUntil - now());
+      return;
+    }
     if (session.pending) {
       settlePending(session);
       // Everything sent is acknowledged, so the replay shows the page: what differs is its own.
       session.pending = false;
-    }
-    if (now() < dispatchUntil) {
-      scheduleSync(dispatchUntil - now());
-      return;
     }
     if (session.field.element.isConnected === false) return;
     const page = pageText(session);
@@ -1038,6 +1069,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       return;
     }
     if ((mods & Mod.Shift) === 0) markSent(session);
+    // What the page's field holds after this Enter starts here (a pending field shows none of it).
+    if (session.pending && (mods & Mod.Shift) === 0) session.pendingFrom = session.model.text.length;
     if (session.field.kind === "editable")
       options.echo?.keyDown(
         { key: "Enter", shiftKey: (mods & Mod.Shift) !== 0, isComposing: false } as KeyboardEvent,
@@ -1496,19 +1529,22 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (!active()) return false;
       const session = sessionAt(target);
       if (session === null || session.composing) return false;
-      const next = session.field.text() + text;
-      const end = { anchor: next.length, head: next.length };
-      // The page typed these keys into its field as they came: its caret is after them.
-      session.model = { text: next, ...end };
-      session.localSel = end;
-      session.selKnown = true;
-      session.dirty = false;
-      session.before = null;
-      if (session.field.kind === "value") session.field.write(next, end);
-      // An editing host's replay gets them from the page, in nodes of its own, maybe in deltas
-      // played already: written here as well, they would show twice and take the caret along.
-      else session.pending = true;
+      // Nothing typed since, every input acknowledged: the replay shows the page's field already.
+      if (text === "" && idle()) return true;
+      pageHolds(session, text);
       lab?.changes.push(`carried ${text.length}`);
+      return true;
+    },
+    handOver(gone, target) {
+      if (!active()) return false;
+      const from = sessions.get(gone as HTMLElement);
+      if (from === undefined || !from.pending) return false;
+      from.pending = false;
+      const session = sessionAt(target);
+      if (session === null || session.composing) return false;
+      const text = from.model.text.slice(from.pendingFrom);
+      pageHolds(session, text);
+      lab?.changes.push(`handed over ${text.length}`);
       return true;
     },
     model() {
