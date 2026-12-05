@@ -8,6 +8,8 @@ function fakeIndexedDb() {
   const rows = new Map<string, string>();
   const connections: FakeDb[] = [];
   let failNextOpen = false;
+  let hangNextOpen = false;
+  let answerHungOpen: (() => FakeDb) | null = null;
   const later = (run: () => void) => setTimeout(run, 0);
   const request = <T>(result: () => T) => {
     const req = { result: undefined as T, error: null, onsuccess: null as null | (() => void) };
@@ -49,15 +51,25 @@ function fakeIndexedDb() {
     };
     const fail = failNextOpen;
     failNextOpen = false;
+    const succeed = () => {
+      req.result = new FakeDb();
+      connections.push(req.result);
+      req.onsuccess?.();
+      return req.result;
+    };
+    if (hangNextOpen) {
+      // WebKit's stuck open: no event until the test answers it.
+      hangNextOpen = false;
+      answerHungOpen = succeed;
+      return req;
+    }
     later(() => {
       if (fail) {
         req.error = new Error("blocked");
         req.onerror?.();
         return;
       }
-      req.result = new FakeDb();
-      connections.push(req.result);
-      req.onsuccess?.();
+      succeed();
     });
     return req;
   });
@@ -67,6 +79,11 @@ function fakeIndexedDb() {
     rows,
     connections,
     failNextOpen: () => (failNextOpen = true),
+    /** The next open answers only when the returned function is called. */
+    hangNextOpen: () => {
+      hangNextOpen = true;
+      return () => answerHungOpen!();
+    },
   };
 }
 
@@ -82,6 +99,7 @@ describe("sheet-store", () => {
     store = await import("./sheet-store");
   });
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -141,6 +159,33 @@ describe("sheet-store", () => {
     await settle();
     expect(fake.open).toHaveBeenCalledTimes(2);
     expect(fake.rows.get("a")).toBe("A");
+  });
+
+  it("gives up on an open that never answers, and opens again", async () => {
+    vi.useFakeTimers();
+    const answerLate = fake.hangNextOpen();
+    const reading = store.loadStoredSheets();
+    store.storeSheet("lost", "L");
+    await vi.advanceTimersByTimeAsync(300);
+    await expect(reading).resolves.toEqual([]);
+    // Merely slow so far: writes keep waiting on the one open.
+    store.storeSheet("waiting", "W");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fake.open).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    store.storeSheet("a", "A");
+    await vi.advanceTimersByTimeAsync(5);
+    expect(fake.open).toHaveBeenCalledTimes(2);
+    expect([...fake.rows]).toEqual([["a", "A"]]);
+
+    // The stuck open answers at last: closed unused, the new connection carries on.
+    const late = answerLate();
+    expect(late.closed).toBe(true);
+    store.storeSheet("b", "B");
+    await vi.advanceTimersByTimeAsync(5);
+    expect(fake.open).toHaveBeenCalledTimes(2);
+    expect(fake.rows.get("b")).toBe("B");
   });
 
   it("offers nothing to wait for without IndexedDB", async () => {

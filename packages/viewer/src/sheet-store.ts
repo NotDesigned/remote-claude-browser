@@ -6,10 +6,15 @@
 const DATABASE = "mirror-sheets";
 const STORE = "sheets";
 const READ_TIMEOUT_MS = 300;
+/**
+ * WebKit sometimes never answers an open (the first after launch or resume). Every write waits on
+ * the one shared open, so past this it counts as failed and the next use asks again.
+ */
+const OPEN_TIMEOUT_MS = 3_000;
 
 /**
  * The page's one connection, opened on first use and shared by every read and write. Null when
- * there is none yet, or the last one failed or closed: the next use opens a new one.
+ * there is none yet, or the last one failed, closed or never answered: the next use opens a new one.
  */
 let connection: Promise<IDBDatabase> | null = null;
 
@@ -20,9 +25,20 @@ const drop = (opening: Promise<IDBDatabase>) => {
 function openDatabase(onGone: () => void): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DATABASE, 1);
+    let abandoned = false;
+    const timer = setTimeout(() => {
+      abandoned = true;
+      reject(new Error("IndexedDB did not answer the open"));
+    }, OPEN_TIMEOUT_MS);
     request.onupgradeneeded = () => request.result.createObjectStore(STORE);
     request.onsuccess = () => {
+      clearTimeout(timer);
       const db = request.result;
+      // Answered only after it was given up on: later uses open a connection of their own.
+      if (abandoned) {
+        db.close();
+        return;
+      }
       // Another tab wants a newer version, or the browser closed the connection (site data
       // cleared): let go of it, and reopen on the next use.
       db.onversionchange = () => {
@@ -32,7 +48,10 @@ function openDatabase(onGone: () => void): Promise<IDBDatabase> {
       db.onclose = onGone;
       resolve(db);
     };
-    request.onerror = () => reject(request.error);
+    request.onerror = () => {
+      clearTimeout(timer);
+      reject(request.error);
+    };
   });
 }
 
