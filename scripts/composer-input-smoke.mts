@@ -2798,13 +2798,13 @@ async function voice(mirror: Mirror): Promise<void> {
       await page.waitForTimeout(300);
     }
   };
-  /** Until the replay's composer shows the page's text. */
+  /** Until the replay's composer shows the page's text, and can be edited when the page's can. */
   const caughtUp = async () => {
+    const shown = (composer: HTMLElement) =>
+      JSON.stringify([composer.textContent, composer.isContentEditable]);
     for (let waited = 0; waited < 10_000; waited += 100) {
-      const there = await remote.evaluate(
-        () => (window as any).composerView.state.doc.textContent as string,
-      );
-      if ((await mirrored.locator("#composer").textContent()) === there) return;
+      const there = await remote.locator("#composer").evaluate(shown);
+      if ((await mirrored.locator("#composer").evaluate(shown)) === there) return;
       await page.waitForTimeout(100);
     }
   };
@@ -2826,9 +2826,11 @@ async function voice(mirror: Mirror): Promise<void> {
   for (const mode of modes) {
     const name = `${mode} dictation`;
     // The run has put the caret in the composer already; each later round puts it back there,
-    // once the replay shows all the page dictated, as the person sees it before typing on: over
-    // a slow link the last words can come later, and the legacy path's caret goes where the
-    // page's changes put it (see leftOut.caret), not where the person's keys left it.
+    // once the replay shows the composer as the page has it, as the person sees it before typing
+    // on: over a slow link the last words dictated can come later, and so can the end of the
+    // "readonly" round. A press on a composer the replay still shows read-only puts the page's
+    // caret there but not this one, which follows the typing in at the end; and the legacy path's
+    // caret goes where the page's changes put it (see leftOut.caret), not where the keys left it.
     if (typed !== "") {
       await caughtUp();
       await mirrored.locator("#composer").click();
