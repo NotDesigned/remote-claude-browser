@@ -1,10 +1,9 @@
-/** P2-CANVAS acceptance: the configured agent emits sampled bitmap events for animated canvas. */
+/** P2-CANVAS acceptance: the agent's canvas sampler emits bitmap events for an animated canvas. */
 import assert from "node:assert/strict";
-import { access } from "node:fs/promises";
-import { constants } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { chromePath, decodeChunks } from "./harness.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const workspace = resolve(here, "../../..");
@@ -12,49 +11,8 @@ const gatewayRequire = createRequire(resolve(workspace, "packages/gateway/packag
 const { default: puppeteer } = gatewayRequire("puppeteer-core");
 const { createAgentBundle } = await import(resolve(workspace, "packages/agent/dist/index.js"));
 
-async function executablePath() {
-  const candidates = [
-    process.env.CHROME_PATH,
-    "/usr/bin/google-chrome",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-  ].filter(Boolean);
-  for (const candidate of candidates) {
-    try {
-      await access(candidate, constants.X_OK);
-      return candidate;
-    } catch {
-      // Try the next well-known executable.
-    }
-  }
-  throw new Error("Chrome not found; set CHROME_PATH to run P2-CANVAS acceptance");
-}
-
-function decodeChunks(chunks) {
-  const partials = new Map();
-  const messages = [];
-  for (const chunk of chunks) {
-    const match = /^M2\|(\d+)\|(\d+)\|(\d+)\|(\d+)\|/.exec(chunk);
-    assert(match, `invalid binding frame: ${chunk.slice(0, 40)}`);
-    const [, docId, msgId, idxText, totalText] = match;
-    const idx = Number(idxText);
-    const total = Number(totalText);
-    const key = `${docId}:${msgId}`;
-    const slices = partials.get(key) ?? new Array(total);
-    assert.equal(slices.length, total, "chunk total changed within one message");
-    slices[idx] = chunk.slice(match[0].length);
-    partials.set(key, slices);
-    if (slices.every((slice) => slice !== undefined)) {
-      messages.push(JSON.parse(slices.join("")));
-      partials.delete(key);
-    }
-  }
-  assert.equal(partials.size, 0, "acceptance read ended with incomplete chunks");
-  return messages;
-}
-
 const browser = await puppeteer.launch({
-  executablePath: await executablePath(),
+  executablePath: await chromePath(),
   headless: true,
   args: ["--no-sandbox", "--disable-dev-shm-usage"],
 });
@@ -65,7 +23,8 @@ try {
     window.__mirror_chunks = [];
     window.__mirror_emit = (payload) => window.__mirror_chunks.push(payload);
   });
-  await page.evaluateOnNewDocument(createAgentBundle({ canvas: { fps: 6, quality: 0.42 } }));
+  // Hardened (the default), canvases are sampled only on the sites listed for it: every site here.
+  await page.evaluateOnNewDocument(createAgentBundle({ canvas: { sites: ["*"], quality: 0.42 } }));
   await page.goto(
     `data:text/html,${encodeURIComponent(`<!doctype html>
       <canvas id="chart" width="320" height="180"></canvas>
@@ -113,9 +72,10 @@ try {
 
   const durationSeconds = (canvasEvents.at(-1).timestamp - canvasEvents[0].timestamp) / 1_000;
   const observedFps = (canvasEvents.length - 1) / durationSeconds;
+  // At most 4 a second: each pass waits 250 ms after the last one has finished.
   assert(
-    observedFps >= 3.5 && observedFps <= 8,
-    `configured 6fps sampler emitted at ${observedFps.toFixed(1)}fps`,
+    observedFps >= 2.5 && observedFps <= 4.5,
+    `the canvas sampler (4fps at most) emitted at ${observedFps.toFixed(1)}fps`,
   );
 
   console.log(

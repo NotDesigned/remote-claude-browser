@@ -59,26 +59,82 @@ const remember = (value: object, text: string): void => {
   apply(weakSet, texts, [value, text]);
 };
 
+/**
+ * A Proxy of a built-in that does not give itself away as one. A bare Proxy lets
+ * Object.setPrototypeOf(fn, fn) or Object.setPrototypeOf(fn, Object.create(fn)) through, where V8
+ * throws for the function itself: this throws the same, as `realmTypeError` (the TypeError of the
+ * realm the Proxy lives in). The handler has no prototype: the engine looks up every trap on it, and
+ * on a plain object a trap the page put on Object.prototype (`get`, `apply`...) would run.
+ *
+ * Known limits: the cycle check calls getPrototypeOf on the new chain, so a page's own Proxy in it
+ * sees that (V8 stops at a Proxy instead); and on a target that is not extensible the trap returns
+ * false, which V8 reports as a trap returning falsish rather than as not extensible.
+ */
+export function cycleCheckedProxy<T extends object>(
+  target: T,
+  handler: ProxyHandler<T>,
+  realmTypeError: ErrorConstructor,
+): T {
+  const proxy: T = new Proxy(target, {
+    __proto__: null,
+    ...handler,
+    setPrototypeOf(object: T, nextProto: object | null): boolean {
+      for (let cursor = nextProto; cursor !== null; cursor = getPrototypeOf(cursor)) {
+        if (cursor === proxy || cursor === object) {
+          throw new realmTypeError("Cyclic __proto__ value");
+        }
+      }
+      return reflectSetPrototypeOf(object, nextProto);
+    },
+  } as ProxyHandler<T>);
+  return proxy;
+}
+
 function makeForeignProxy<T extends AnyFunction>(
   target: T,
   onApply: (fn: T, thisArg: unknown, args: unknown[]) => unknown,
   realmTypeError: ErrorConstructor,
 ): T {
-  const proxy: T = new Proxy(target, {
-    apply: (fn, thisArg: unknown, args: unknown[]) => onApply(fn, thisArg, args),
-    setPrototypeOf(fn, nextProto: object | null): boolean {
-      // Match V8's native cyclic prototype check so Object.setPrototypeOf(fn, fn) or
-      // Object.setPrototypeOf(fn, Object.create(fn)) throws the realm's TypeError instead of
-      // exposing a Proxy.
-      for (let cursor = nextProto; cursor !== null; cursor = getPrototypeOf(cursor)) {
-        if (cursor === proxy || cursor === fn) {
-          throw new realmTypeError("Cyclic __proto__ value");
-        }
-      }
-      return reflectSetPrototypeOf(fn, nextProto);
-    },
-  });
-  return proxy;
+  return cycleCheckedProxy(
+    target,
+    { apply: (fn, thisArg: unknown, args: unknown[]) => onApply(fn, thisArg, args) },
+    realmTypeError,
+  );
+}
+
+/**
+ * `impl` as the replacement for the method `original`: made the way the browser makes its own
+ * through the mask (hardening), `impl` itself without one. The caller puts it in place.
+ */
+export function replaceMethod<T extends object>(
+  name: string,
+  impl: T,
+  original: object,
+  mask: NativeMask | undefined,
+): T {
+  if (mask === undefined) return impl;
+  return mask.method(
+    name,
+    impl as unknown as (this: never, ...args: never[]) => unknown,
+    original,
+  ) as unknown as T;
+}
+
+/**
+ * Replaces the getter and/or setter of `proto[key]`: through the mask (hardening), or without one
+ * as the agent always has, as the native descriptor with `parts` in place of those halves.
+ */
+export function replaceAccessor(
+  proto: object,
+  key: string,
+  parts: { get?: (this: never) => unknown; set?: (this: never, value: never) => void },
+  mask: NativeMask | undefined,
+): void {
+  if (mask !== undefined) {
+    mask.accessor(proto, key, parts);
+    return;
+  }
+  defineProperty(proto, key, { ...getOwnPropertyDescriptor(proto, key), ...parts });
 }
 
 const CHILD_FRAME_ACCESSORS = [

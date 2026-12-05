@@ -15,22 +15,17 @@ import {
   MIRROR_NODE_FN_NAME,
   MIRROR_RECORD_CLASSES,
 } from "@mirror/protocol";
-import { createEmitter, type BindingFn, type RuntimeBindingHandle } from "./emit";
+import { createEmitter } from "./emit";
+import { createMainWorldBridge } from "./main-world-bridge";
 import { installClosedShadowShim } from "./shadow";
-import {
-  AGENT_CONFIG_KEY,
-  DEFAULT_AGENT_CONFIG,
-  readAgentConfig,
-  setHardened,
-  type AgentBridgeConfig,
-} from "./config";
+import { DEFAULT_AGENT_CONFIG, readAgentConfig, setHardened } from "./config";
 import { installNativeMask } from "./native-mask";
 import { captureUntainted } from "./untainted";
 import { captureRtcConstructors, installCanvasRtcRecord } from "./canvas-rtc";
 import { installVoiceBridge } from "./voice";
 import { installNotificationShim } from "./notifications";
-import { captureMediaKeySystemAccess, installVideoDrmMonitor } from "./video";
-import { captureClipboardWrite, installClipboardHooks } from "./clipboard";
+import { installVideoDrmMonitor } from "./video";
+import { captureClipboard, installClipboardHooks } from "./clipboard";
 import { canStartCanvasSnapshotWorker } from "./canvas-snapshot";
 import {
   captureCanvasSamplerNatives,
@@ -57,111 +52,37 @@ import {
   setStitchKey,
 } from "./stitch";
 
-const LEGACY_GUARD = Symbol.for("@mirror/agent/installed");
-const VOICE_HOSTNAME = "claude.ai";
-
-interface MainWorldBridge {
-  emitBinding: RuntimeBindingHandle;
-  notifyVideoBlocked(id?: number): void;
-  install(handlers: {
-    command(value: unknown): void;
-    node(nodeId: number): Node | null;
-    voice(value: unknown): void;
-    notify(value: unknown): void;
-  }): void;
-}
-
-function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridge {
-  const nativeAddEventListener = EventTarget.prototype.addEventListener;
-  const nativeDispatchEvent = EventTarget.prototype.dispatchEvent;
-  const NativeCustomEvent = CustomEvent;
-  const nativeCustomEventDetail = Object.getOwnPropertyDescriptor(
-    CustomEvent.prototype,
-    "detail",
-  )?.get;
-  const apply = Reflect.apply;
-  const parse = JSON.parse;
-  const stringify = JSON.stringify;
-  let ready = false;
-
-  nativeAddEventListener.call(document, config.readyEventName, () => {
-    ready = true;
-  });
-
-  // `lane` newline `payload`, read by the isolated bridge (gateway browser/bridge.ts). A payload is
-  // already a JSON chunk of up to 256K characters: wrapping it in another JSON envelope cost a
-  // stringify and a parse of all of it, with every quote escaped, for each chunk.
-  const eventBinding =
-    (lane: "agent" | "rtc-blocked"): BindingFn =>
-    (payload) => {
-      nativeDispatchEvent.call(
-        document,
-        new NativeCustomEvent(config.outboundEventName, { detail: `${lane}\n${payload}` }),
-      );
-    };
-  const emit = eventBinding("agent");
-  const blocked = eventBinding("rtc-blocked");
-  const bindingHandle = (binding: BindingFn): RuntimeBindingHandle => ({
-    get: () => (ready ? binding : undefined),
-  });
-
-  return {
-    emitBinding: bindingHandle(emit),
-    notifyVideoBlocked: (id) => blocked(stringify({ id })),
-    install(handlers) {
-      nativeAddEventListener.call(document, config.inboundEventName, (event) => {
-        const detail =
-          nativeCustomEventDetail !== undefined
-            ? apply(nativeCustomEventDetail, event, [])
-            : (event as CustomEvent<unknown>).detail;
-        if (typeof detail !== "string") return;
-        let envelope: unknown;
-        try {
-          envelope = parse(detail);
-        } catch {
-          return;
-        }
-        if (typeof envelope !== "object" || envelope === null) return;
-        const method = (envelope as { method?: unknown }).method;
-        const args = (envelope as { args?: unknown }).args;
-        if (!Array.isArray(args)) return;
-        if (method === "command") {
-          handlers.command(args[0]);
-          return;
-        }
-        if (method === "voice") {
-          handlers.voice(args[0]);
-          return;
-        }
-        if (method === "notify") {
-          handlers.notify(args[0]);
-          return;
-        }
-        if (method !== "node" || typeof args[0] !== "number") return;
-        const node = handlers.node(args[0]);
-        if (node === null) return;
-        nativeDispatchEvent.call(node, new NativeCustomEvent(config.nodeResponseEventName));
-      });
-    },
-  };
-}
+/**
+ * The session's config: a const of the closure createAgentBundle (build.mjs) puts around this
+ * bundle, so no page global carries it. dist/agent.iife.js never runs without that closure.
+ */
+declare const __mirrorAgentConfig: unknown;
+/** The standalone agent's guard against running twice in one document (legacy bridge only). */
+const LEGACY_GUARD_NAME = "@mirror/agent/installed";
+/** Voice and the working mark are for Claude's own page only. */
+const CLAUDE_HOSTNAME = "claude.ai";
 
 (() => {
   const w = window as unknown as Record<PropertyKey, unknown>;
   // Capture at the very start of agent initialization. The adapter uses these references for
-  // every simple-peer setup even if page code later replaces the Window properties.
+  // every simple-peer setup even if page code later replaces the Window properties. Only the
+  // standalone agent's in-page RTC (legacy bridge, below) uses them: with the gateway, media peers
+  // live in its isolated world (isolated-rtc.ts).
   const rtcConstructors = captureRtcConstructors(globalThis);
-  const requestMediaKeySystemAccess = captureMediaKeySystemAccess(navigator);
-  const clipboardWrite = captureClipboardWrite(navigator);
+  const clipboard = captureClipboard(navigator);
   const canvasNatives = captureCanvasSamplerNatives(globalThis);
-  const config = readAgentConfig(w[AGENT_CONFIG_KEY]);
-  delete w[AGENT_CONFIG_KEY];
+  const config = readAgentConfig(
+    typeof __mirrorAgentConfig === "undefined" ? undefined : __mirrorAgentConfig,
+  );
   if (isHiddenBlankFrame()) return;
   // The checked-in default bundle remains usable by standalone agent fixtures. Production always
   // embeds fresh bridge names and never installs this named guard or the legacy command globals.
   const legacyBridge = config.bridge.bridgeKey === DEFAULT_AGENT_CONFIG.bridge.bridgeKey;
-  if (legacyBridge && w[LEGACY_GUARD] === true) return;
-  if (legacyBridge) w[LEGACY_GUARD] = true;
+  if (legacyBridge) {
+    const guard = Symbol.for(LEGACY_GUARD_NAME);
+    if (w[guard] === true) return;
+    w[guard] = true;
+  }
   const mainWorldBridge = legacyBridge ? undefined : createMainWorldBridge(config.bridge);
   const emitBinding = mainWorldBridge?.emitBinding;
 
@@ -178,18 +99,21 @@ function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridge {
       enabled: true,
       mask: mask.mask,
       untainted: captureUntainted(window),
-      ...(config.bridge.stitchKey === "" ? {} : { messageKey: config.bridge.stitchKey }),
+      // Empty in the standalone bundle: rrweb then keeps its fixed `type: "rrweb"` messages.
+      messageKey: config.bridge.stitchKey,
     });
   }
 
   // Must precede record() so rrweb's shadow observer and initial snapshot use the retained roots.
   installClosedShadowShim(mask);
+  const recordReadiness = createRecordReadiness();
   // A cross-origin child's snapshot is the only way its fonts reach the replay.
   const isReturnedDocument = createReturnedDocumentCheck();
   const fontCapture = installFontCapture(window, {
     ...(mask === undefined ? {} : { mask }),
+    // Only after a snapshot, so long after crossOriginChild (below) is set.
     onLateFont: () => {
-      if (!isCrossOriginChild() || !recordReadiness.isStarted()) return;
+      if (!crossOriginChild || !recordReadiness.isStarted()) return;
       // That replaces the nodes of the frames below, which have to report again: the snapshot's
       // own processing (below) asks them, once.
       record.takeFullSnapshot(true);
@@ -199,17 +123,17 @@ function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridge {
   // Per-document epoch (D1): random uint32, minted once per document.
   const docId = crypto.getRandomValues(new Uint32Array(1))[0]!;
   const isTop = window === window.top;
+  const onClaude = isTop && location.hostname === CLAUDE_HOSTNAME;
   const emitter = createEmitter(docId, emitBinding, config.bridge.bindingName);
   installClipboardHooks({
-    capturedWrite: clipboardWrite,
+    clipboard,
     emitter,
     ...(mask === undefined ? {} : { mask }),
   });
   // Only Claude's own page: its voice features are the purpose, and other sites keep their browser.
-  const voice =
-    isTop && location.hostname === VOICE_HOSTNAME
-      ? installVoiceBridge(window, (message) => emitter.emitVoice(message), mask)
-      : null;
+  const voice = onClaude
+    ? installVoiceBridge(window, (message) => emitter.emitVoice(message), mask)
+    : null;
   // Website notifications go to the person's device. Top documents only, and only with the
   // gateway's bridge: the standalone fixtures have nothing to answer them.
   const notifications =
@@ -217,19 +141,20 @@ function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridge {
       ? installNotificationShim(window, (message) => emitter.emitNotify(message), mask)
       : null;
   let crossOriginIframeMirror: CrossOriginIframeMirror | null = null;
-  const recordReadiness = createRecordReadiness();
-  const resetWorkingMark =
-    isTop && location.hostname === "claude.ai"
-      ? startWorkingMarkCapture(
-          (node) => record.mirror.getId(node),
-          (tag, payload) => {
-            if (recordReadiness.isStarted()) record.addCustomEvent(tag, payload);
-          },
-        )
-      : undefined;
-  // A same-origin child is recorded, and its focus reported, by the document above it.
+  const resetWorkingMark = onClaude
+    ? startWorkingMarkCapture(
+        (node) => record.mirror.getId(node),
+        (tag, payload) => {
+          if (recordReadiness.isStarted()) record.addCustomEvent(tag, payload);
+        },
+      )
+    : undefined;
+  // Fixed for this document's life, and the same test rrweb makes once for passEmitsToParent: a
+  // cross-origin child records itself and passes its events up; a same-origin child is recorded,
+  // and its focus reported, by the document above it.
+  const crossOriginChild = isCrossOriginChild();
   const focusReport =
-    isTop || isCrossOriginChild()
+    isTop || crossOriginChild
       ? startFocusReport({
           window,
           isTop,
@@ -248,12 +173,10 @@ function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridge {
       })
     : null;
   const videoDrm = installVideoDrmMonitor({
-    requestMediaKeySystemAccess,
     onBlocked: (id) => {
       if (canvasRtc) canvasRtc.notifyVideoBlocked(id);
       else mainWorldBridge?.notifyVideoBlocked(id);
     },
-    onError: (error) => console.warn("mirror EME detection unavailable", error),
   });
   // Hardening: rrweb's canvas recording replaces every 2D and WebGL method, marks canvases with
   // __context and forces preserveDrawingBuffer; the sampler below reads pixels through natives
@@ -264,7 +187,7 @@ function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridge {
   installStitchReadyListener(window);
   /** Set while a snapshot is taken whose request the frames below already have. */
   let framesAsked = false;
-  if (isCrossOriginChild()) {
+  if (crossOriginChild) {
     installStitchSyncListener(window, {
       isRecorderStarted: recordReadiness.isStarted,
       onRecorderStarted: recordReadiness.onStarted,
@@ -320,8 +243,8 @@ function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridge {
       inlineImages: false,
       maskAllInputs: false,
       maskInputOptions: { password: true },
-      // rrweb 2.1.1 calls this option slimDOMOptions; an empty object explicitly disables every
-      // slimming rule and is the pinned-version equivalent of the plan's `slimDOM: false`.
+      // No slimming: the snapshot keeps every node. rrweb 2.1.1 calls the option slimDOMOptions
+      // (not slimDOM), and an empty object turns each of its rules off.
       slimDOMOptions: {},
       plugins: [
         ...(canvasRtc ? [canvasRtc.plugin] : []),
@@ -372,7 +295,7 @@ function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridge {
   if (
     !recordCanvas &&
     canvasNatives !== null &&
-    (isTop || isCrossOriginChild()) &&
+    (isTop || crossOriginChild) &&
     matchesCanvasSite(location, config.canvas.sites)
   ) {
     canvasSampler = startCanvasSampler({

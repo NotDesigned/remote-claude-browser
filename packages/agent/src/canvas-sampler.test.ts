@@ -1,12 +1,12 @@
 // @vitest-environment node
-import { EventType, IncrementalSource, type eventWithTime } from "@mirror/protocol";
-import { describe, expect, it } from "vitest";
 import {
   DEFAULT_CANVAS_SITES,
-  matchesCanvasSite,
-  startCanvasSampler,
-  type CanvasSamplerNatives,
-} from "./canvas-sampler";
+  EventType,
+  IncrementalSource,
+  type eventWithTime,
+} from "@mirror/protocol";
+import { describe, expect, it } from "vitest";
+import { matchesCanvasSite, startCanvasSampler, type CanvasSamplerNatives } from "./canvas-sampler";
 
 const at = (hostname: string, pathname = "/") => ({ hostname, pathname });
 
@@ -117,6 +117,16 @@ describe("sampling canvases", () => {
     pictures.set(shown, "second");
     await tick();
     expect(events.map(picture)).toEqual(["first", "second"]);
+  });
+
+  it("encodes a picture of more than one encoding chunk exactly", async () => {
+    const big = Array.from({ length: 0x8000 * 2 + 3 }, (_, i) =>
+      String.fromCharCode(32 + (i % 90)),
+    ).join("");
+    const { events, tick } = harness(new Map<object, string>([[canvas(), big]]));
+    await tick();
+    expect(events).toHaveLength(1);
+    expect(picture(events[0]!)).toBe(big);
   });
 
   it("sends an unchanged picture again after a while, and at once after a reset", async () => {

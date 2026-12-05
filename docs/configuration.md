@@ -145,7 +145,7 @@
 | `MIRROR_USERS_DB`                         | `<数据目录>/profile/users.sqlite` | 用户数据库的路径；收件箱数据库放在它旁边。放在持久、受保护的存储上，并纳入[备份](deployment.md#备份)                                                               |
 | `MIRROR_ACCOUNTS_DIR`                     | `<数据目录>/profile-accounts`     | 默认配置以外的浏览器配置存放 Chrome 资料的目录                                                                                                                     |
 | `MIRROR_PROXY_SUBSCRIPTION_ALLOW_PRIVATE` | 不设置                            | `1` 允许订阅地址指向私有、回环、链路本地和其他保留地址。不设置时，导入和刷新订阅只连接公网地址（`net/public-target.ts`），任何登录的用户都不能借订阅让网关访问内网 |
-| `MIRROR_CANVAS_SNAPSHOTS` | `0`（`compose.yml`）             | 页面模式是否采样 canvas。`0` 不采样；不设置时按 `MIRROR_CANVAS_SITES` 采样 |
+| `MIRROR_CANVAS_SNAPSHOTS` | `0`（`compose.yml`）             | 诊断用，只在 `MIRROR_AGENT_HARDENING=0` 时起作用。不为 `0` 时，首次接入时已经加载完的页面由 rrweb 自己用 Worker 采集它的全部 canvas，这样的页面不再按 `MIRROR_CANVAS_SITES` 采样；页面还在加载时不会启动这个 Worker，所以其他页面照常按 `MIRROR_CANVAS_SITES` 采样。`0` 时和开启加固时一样，canvas 只按 `MIRROR_CANVAS_SITES` 采样 |
 | `MIRROR_SUBMIT_GUARD`    | `shadow`                          | 按回车前核对远程输入框的文字和工作台显示的是否一致。`off` 不核对；`shadow` 只统计结果（日志 `submit guard:`）；`on` 不一致时不发送回车（尚未默认开启）。其他值时网关拒绝启动 |
 | `MIRROR_LIVE_TREE_RING_EVENTS` | `2000`                      | 每个标签页留多少个最近的增量，用来只补发查看端缺的部分；更早的查看端改发合成的快照 |
 | `MIRROR_LIVE_TREE_RING_BYTES` | `2097152`（2 MiB）           | 同上，按字节计的上限 |
@@ -159,7 +159,7 @@
 | `MIRROR_DIAGNOSTIC_STDERR` | 不设置                          | `1` 把 Chromium 的标准错误输出写进服务端日志，排查浏览器启动失败时用；日志会变多 |
 | `MIRROR_EXIT_LOOKUP_URL` | `https://ipwho.is/`               | 检查出口时，经节点查询出口地址和时区的服务。测试用来指向本地的替身，一般不用改 |
 | `MIRROR_ASSET_MAX_BYTES` | `67108864`（64 MB）               | 经代理的单个网页资源的字节上限，超过即中断且不写入磁盘缓存。见[部署 · 资源与超时](deployment.md#资源与超时) |
-| `MIRROR_AGENT_HARDENING` | 开启                              | `0` 退回旧的采集脚本：替换的内置函数带 `__rrweb_original__` 标记、采集时临时插入隐藏 iframe、跨域 frame 的消息用固定名字、向上滚动时派发非可信的滚轮事件，rrweb 自己采集字体和 canvas。只在排查新行为引起的问题时使用。见[威胁模型 · 页面能否察觉](security.md#页面能否察觉) |
+| `MIRROR_AGENT_HARDENING` | 开启                              | `0` 退回旧的采集脚本：替换的内置函数带 `__rrweb_original__` 标记、采集时临时插入隐藏 iframe、跨域 frame 的消息用固定名字、向上滚动时派发非可信的滚轮事件，rrweb 自己采集字体（canvas 见 `MIRROR_CANVAS_SNAPSHOTS`）。只在排查新行为引起的问题时使用。见[威胁模型 · 页面能否察觉](security.md#页面能否察觉) |
 | `MIRROR_ASSET_DIRECT_FALLBACK` | `range`                     | 浏览器取不到网页资源时，网关能否改用自己的网络下载（网站能从 TLS 特征看出不是浏览器）。`range` 只有分段请求（音视频拖动）由网关下载，其他返回 502；`off` 分段请求也不下载；`all` 旧行为，取不到就由网关下载。其他值网关拒绝启动。各种情况的次数见管理页概览接口的 `assetLanes` |
 
 `cpa-broker` 服务的 `environment` 里还有这些，一般不用改：

@@ -4,11 +4,10 @@
  * check against another build of the agent.
  */
 import assert from "node:assert/strict";
-import { access } from "node:fs/promises";
-import { constants } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { chromePath, decodeChunks } from "./harness.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const workspace = resolve(here, "../../..");
@@ -17,43 +16,6 @@ const { default: puppeteer } = gatewayRequire("puppeteer-core");
 const { AGENT_BUNDLE } = await import(
   process.env.AGENT_BUNDLE_PATH ?? resolve(workspace, "packages/agent/dist/index.js")
 );
-
-async function executablePath() {
-  const candidates = [
-    process.env.CHROME_PATH,
-    "/usr/bin/google-chrome",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-  ].filter(Boolean);
-  for (const candidate of candidates) {
-    try {
-      await access(candidate, constants.X_OK);
-      return candidate;
-    } catch {
-      // Try the next well-known executable.
-    }
-  }
-  throw new Error("Chrome not found; set CHROME_PATH to run the frames acceptance");
-}
-
-function decodeChunks(chunks) {
-  const partials = new Map();
-  const messages = [];
-  for (const chunk of chunks) {
-    const match = /^M2\|(\d+)\|(\d+)\|(\d+)\|(\d+)\|/.exec(chunk);
-    assert(match, `invalid binding frame: ${chunk.slice(0, 40)}`);
-    const [, docId, msgId, idx, total] = match;
-    const key = `${docId}:${msgId}`;
-    const slices = partials.get(key) ?? new Array(Number(total));
-    slices[Number(idx)] = chunk.slice(match[0].length);
-    partials.set(key, slices);
-    if (slices.every((slice) => slice !== undefined)) {
-      messages.push(JSON.parse(slices.join("")));
-      partials.delete(key);
-    }
-  }
-  return messages;
-}
 
 const quoted = (html) => html.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 const sandboxed = (html) =>
@@ -64,7 +26,7 @@ const PAGE = `<!doctype html><title>Frames</title>${sandboxed(
 )}${sandboxed(leaf("single"))}`;
 
 const browser = await puppeteer.launch({
-  executablePath: await executablePath(),
+  executablePath: await chromePath(),
   headless: true,
   // Sandboxed frames stay in the page's process, where the agent is added to every document.
   args: [

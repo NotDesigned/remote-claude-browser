@@ -7,7 +7,17 @@
  * was the alternative, but Chromium shows a sharing bar with it, which changes the page's height.
  */
 import { VOICE_SAMPLE_RATE, decodeVoiceSamples, encodeVoiceSamples } from "@mirror/protocol";
-import type { NativeMask } from "./native-mask";
+import {
+  apply,
+  setAdd,
+  setHas,
+  weakMapGet,
+  weakMapHas,
+  weakMapSet,
+  weakSetAdd,
+  weakSetHas,
+} from "./captured";
+import { replaceAccessor, replaceMethod, type NativeMask } from "./native-mask";
 
 /** About 85 ms at the voice rate: a low enough message rate for the binding. */
 const FRAME_SAMPLES = 2048;
@@ -20,7 +30,6 @@ const MIC_LEAD_S = 0.06;
 const MIC_MAX_LAG_S = 0.4;
 
 export type VoiceOut = { audio: string } | { mic: boolean };
-export type VoiceIn = { state: boolean } | { pcm: string };
 
 export interface VoiceBridge {
   receive(value: unknown): void;
@@ -33,9 +42,7 @@ export function installVoiceBridge(
   mask?: NativeMask,
 ): VoiceBridge {
   const masked = <T extends object>(name: string, fake: T, original: object): T =>
-    mask === undefined
-      ? fake
-      : (mask.method(name, fake as unknown as () => unknown, original) as unknown as T);
+    replaceMethod(name, fake, original, mask);
   const NativeAudioContext = target.AudioContext;
   const NativeOffline = target.OfflineAudioContext;
   const NativeDestination = target.AudioDestinationNode;
@@ -48,6 +55,11 @@ export function installVoiceBridge(
     this: AudioNode,
     destination: AudioNode,
   ) => void;
+  const nativeDispatchEvent = target.EventTarget.prototype.dispatchEvent;
+  const NativeEvent = target.Event;
+  const connectNode = (node: AudioNode, destination: AudioNode): void => {
+    apply(nativeConnect, node, [destination]);
+  };
 
   let hub: AudioContext | null = null;
   let mixer: GainNode;
@@ -64,9 +76,9 @@ export function installVoiceBridge(
     frameNode = hub.createScriptProcessor(FRAME_SAMPLES, 1, 1);
     const sink = hub.createGain();
     sink.gain.value = 0;
-    nativeConnect.call(mixer, frameNode);
-    nativeConnect.call(frameNode, sink);
-    nativeConnect.call(sink, hub.destination);
+    connectNode(mixer, frameNode);
+    connectNode(frameNode, sink);
+    connectNode(sink, hub.destination);
     frameNode.onaudioprocess = (event) => {
       const samples = event.inputBuffer.getChannelData(0);
       let peak = 0;
@@ -83,19 +95,19 @@ export function installVoiceBridge(
   const contextTaps = new WeakMap<BaseAudioContext, MediaStreamAudioDestinationNode>();
   const tapOf = (context: BaseAudioContext): MediaStreamAudioDestinationNode | null => {
     if (context instanceof NativeOffline || context === hub) return null;
-    let tap = contextTaps.get(context);
+    let tap = weakMapGet(contextTaps, context);
     if (tap === undefined) {
       tap = (context as AudioContext).createMediaStreamDestination();
-      contextTaps.set(context, tap);
-      nativeConnect.call(getHub().createMediaStreamSource(tap.stream), mixer);
+      weakMapSet(contextTaps, context, tap);
+      connectNode(getHub().createMediaStreamSource(tap.stream), mixer);
     }
     return tap;
   };
   const connect = function (this: AudioNode, ...args: unknown[]): unknown {
-    const result = (nativeConnect as (...a: unknown[]) => unknown).apply(this, args);
+    const result = apply(nativeConnect, this, args);
     if (args[0] instanceof NativeDestination) {
       const tap = tapOf(this.context);
-      if (tap !== null) nativeConnect.call(this, tap);
+      if (tap !== null) connectNode(this, tap);
     }
     return result;
   };
@@ -106,14 +118,14 @@ export function installVoiceBridge(
   ) as typeof AudioNode.prototype.connect;
   const disconnect = function (this: AudioNode, ...args: unknown[]): unknown {
     if (args[0] instanceof NativeDestination) {
-      const tap = contextTaps.get(this.context);
+      const tap = weakMapGet(contextTaps, this.context);
       try {
-        if (tap !== undefined) nativeDisconnect.call(this, tap);
+        if (tap !== undefined) apply(nativeDisconnect, this, [tap]);
       } catch {
         // It was not connected to the tap, which leaves nothing to undo.
       }
     }
-    return (nativeDisconnect as (...a: unknown[]) => unknown).apply(this, args);
+    return apply(nativeDisconnect, this, args);
   };
   target.AudioNode.prototype.disconnect = masked(
     "disconnect",
@@ -128,31 +140,31 @@ export function installVoiceBridge(
   target.AudioContext.prototype.createMediaElementSource = masked(
     "createMediaElementSource",
     function (this: AudioContext, element: HTMLMediaElement) {
-      routedElements.add(element);
-      const gain = elementGains.get(element);
+      weakSetAdd(routedElements, element);
+      const gain = weakMapGet(elementGains, element);
       if (gain) gain.gain.value = 0;
-      return nativeElementSource.call(this, element);
+      return apply(nativeElementSource, this, [element]) as MediaElementAudioSourceNode;
     },
     nativeElementSource,
   );
   const tapElement = (element: HTMLMediaElement): void => {
-    if (elementGains.has(element) || routedElements.has(element)) return;
+    if (weakMapHas(elementGains, element) || weakSetHas(routedElements, element)) return;
     const capture = (element as HTMLMediaElement & { captureStream?(): MediaStream }).captureStream;
     if (capture === undefined) return;
     const gain = getHub().createGain();
-    nativeConnect.call(gain, mixer);
-    elementGains.set(element, gain);
+    connectNode(gain, mixer);
+    weakMapSet(elementGains, element, gain);
     const level = () => {
-      if (routedElements.has(element)) return;
+      if (weakSetHas(routedElements, element)) return;
       gain.gain.value = element.muted ? 0 : element.volume;
     };
     level();
     element.addEventListener("volumechange", level);
-    const stream = capture.call(element);
+    const stream = apply(capture, element, []) as MediaStream;
     const attach = () => {
       if (stream.getAudioTracks().length === 0) return;
       stream.removeEventListener("addtrack", attach);
-      nativeConnect.call(
+      connectNode(
         hub!.createMediaStreamSource(new NativeMediaStream(stream.getAudioTracks())),
         gain,
       );
@@ -169,7 +181,7 @@ export function installVoiceBridge(
       } catch {
         // Playback matters more than hearing it here; the page must never see this fail.
       }
-      return nativePlay.call(this);
+      return apply(nativePlay, this, []) as Promise<void>;
     },
     nativePlay,
   );
@@ -181,7 +193,7 @@ export function installVoiceBridge(
   if (srcObjectDescriptor?.set !== undefined) {
     const nativeSetSrcObject = srcObjectDescriptor.set;
     const setSrcObject = function (this: HTMLMediaElement, value: MediaProvider | null) {
-      nativeSetSrcObject.call(this, value);
+      apply(nativeSetSrcObject, this, [value]);
       if (value !== null) {
         try {
           tapElement(this);
@@ -190,16 +202,12 @@ export function installVoiceBridge(
         }
       }
     };
-    if (mask !== undefined) {
-      mask.accessor(target.HTMLMediaElement.prototype, "srcObject", {
-        set: setSrcObject as unknown as (this: never, value: never) => void,
-      });
-    } else {
-      Object.defineProperty(target.HTMLMediaElement.prototype, "srcObject", {
-        ...srcObjectDescriptor,
-        set: setSrcObject,
-      });
-    }
+    replaceAccessor(
+      target.HTMLMediaElement.prototype,
+      "srcObject",
+      { set: setSrcObject as unknown as (this: never, value: never) => void },
+      mask,
+    );
   }
 
   // The microphone.
@@ -235,14 +243,10 @@ export function installVoiceBridge(
       if (!desc?.get) return;
       const nativeGet = desc.get;
       const getter = function (this: MediaDeviceInfo): string {
-        if (maskedDevices.has(this)) return value;
-        return nativeGet.call(this);
+        if (weakSetHas(maskedDevices, this)) return value;
+        return apply(nativeGet, this, []) as string;
       };
-      if (mask !== undefined) {
-        mask.accessor(proto, key, { get: getter as unknown as (this: never) => unknown });
-      } else {
-        Object.defineProperty(proto, key, { ...desc, get: getter });
-      }
+      replaceAccessor(proto, key, { get: getter as unknown as (this: never) => unknown }, mask);
     };
     hookGetter("deviceId", micDeviceId);
     hookGetter("groupId", micGroupId);
@@ -253,7 +257,7 @@ export function installVoiceBridge(
       proto.toJSON = masked(
         "toJSON",
         function (this: MediaDeviceInfo) {
-          if (maskedDevices.has(this)) {
+          if (weakSetHas(maskedDevices, this)) {
             return {
               deviceId: micDeviceId,
               kind: "audioinput",
@@ -261,7 +265,7 @@ export function installVoiceBridge(
               groupId: micGroupId,
             };
           }
-          return nativeToJson.call(this);
+          return apply(nativeToJson, this, []);
         },
         nativeToJson,
       );
@@ -298,8 +302,8 @@ export function installVoiceBridge(
     prototype.stop = masked(
       "stop",
       function (this: MediaStreamTrack) {
-        nativeStop.call(this);
-        const issued = issuedTracks.get(this);
+        apply(nativeStop, this, []);
+        const issued = weakMapGet(issuedTracks, this);
         if (issued === undefined || issued.stopped) return;
         issued.stopped = true;
         trackStopped();
@@ -311,11 +315,11 @@ export function installVoiceBridge(
       prototype.clone = masked(
         "clone",
         function (this: MediaStreamTrack) {
-          const cloned = nativeClone.call(this);
-          const issued = issuedTracks.get(this);
+          const cloned = apply(nativeClone, this, []) as MediaStreamTrack;
+          const issued = weakMapGet(issuedTracks, this);
           if (issued !== undefined) {
             if (!issued.stopped) micTracks += 1;
-            issuedTracks.set(cloned, { stopped: issued.stopped });
+            weakMapSet(issuedTracks, cloned, { stopped: issued.stopped });
           }
           return cloned;
         },
@@ -326,24 +330,23 @@ export function installVoiceBridge(
     if (labelDescriptor?.get !== undefined) {
       const nativeGetLabel = labelDescriptor.get;
       const getLabel = function (this: MediaStreamTrack): string {
-        if (issuedTracks.has(this)) return MIC_LABEL;
-        return nativeGetLabel.call(this);
+        if (weakMapHas(issuedTracks, this)) return MIC_LABEL;
+        return apply(nativeGetLabel, this, []) as string;
       };
-      if (mask !== undefined) {
-        mask.accessor(prototype, "label", {
-          get: getLabel as unknown as (this: never) => unknown,
-        });
-      } else {
-        Object.defineProperty(prototype, "label", { ...labelDescriptor, get: getLabel });
-      }
+      replaceAccessor(
+        prototype,
+        "label",
+        { get: getLabel as unknown as (this: never) => unknown },
+        mask,
+      );
     }
     const nativeGetSettings = prototype.getSettings;
     if (typeof nativeGetSettings === "function") {
       prototype.getSettings = masked(
         "getSettings",
         function (this: MediaStreamTrack): MediaTrackSettings {
-          const settings = nativeGetSettings.call(this);
-          if (!issuedTracks.has(this)) return settings;
+          const settings = apply(nativeGetSettings, this, []) as MediaTrackSettings;
+          if (!weakMapHas(issuedTracks, this)) return settings;
           return {
             ...settings,
             autoGainControl: true,
@@ -366,8 +369,8 @@ export function installVoiceBridge(
       prototype.getCapabilities = masked(
         "getCapabilities",
         function (this: MediaStreamTrack): MediaTrackCapabilities {
-          const capabilities = nativeGetCapabilities.call(this);
-          if (!issuedTracks.has(this)) return capabilities;
+          const capabilities = apply(nativeGetCapabilities, this, []) as MediaTrackCapabilities;
+          if (!weakMapHas(issuedTracks, this)) return capabilities;
           return {
             ...capabilities,
             autoGainControl: [true, false],
@@ -390,7 +393,7 @@ export function installVoiceBridge(
     hookTrackPrototype(raw);
     const track = raw.clone();
     micTracks += 1;
-    issuedTracks.set(track, { stopped: false });
+    weakMapSet(issuedTracks, track, { stopped: false });
     return track;
   };
   const devices = target.navigator.mediaDevices as MediaDevices | undefined;
@@ -407,12 +410,14 @@ export function installVoiceBridge(
           : this === devices;
       if (!validReceiver || !constraints?.audio) {
         // eslint-disable-next-line prefer-rest-params
-        return rawGetUserMedia.apply(this, arguments as unknown as [MediaStreamConstraints]);
+        return apply(rawGetUserMedia, this, arguments) as Promise<MediaStream>;
       }
       if (!(await openMic()))
         throw new target.DOMException("The microphone was not allowed", "NotAllowedError");
       const stream = constraints.video
-        ? await rawGetUserMedia.call(this, { video: constraints.video })
+        ? await (apply(rawGetUserMedia, this, [
+            { video: constraints.video },
+          ]) as Promise<MediaStream>)
         : new NativeMediaStream();
       stream.addTrack(issueTrack());
       return stream;
@@ -427,12 +432,12 @@ export function installVoiceBridge(
       const rawEnumerate = devices.enumerateDevices;
       const enumerateDevices = async function (this: MediaDevices): Promise<MediaDeviceInfo[]> {
         // eslint-disable-next-line prefer-rest-params
-        const list = await rawEnumerate.apply(this, arguments as unknown as []);
+        const list = await (apply(rawEnumerate, this, arguments) as Promise<MediaDeviceInfo[]>);
         if (!micGrantedOnce) return list;
         hookDeviceInfoPrototype();
         const existingAudio = list.find((item) => item.kind === "audioinput");
         if (existingAudio) {
-          maskedDevices.add(existingAudio);
+          weakSetAdd(maskedDevices, existingAudio);
           return list;
         }
         const proto =
@@ -446,7 +451,7 @@ export function installVoiceBridge(
             ?.prototype ??
           Object.prototype;
         const synthetic = Object.create(proto) as MediaDeviceInfo;
-        maskedDevices.add(synthetic);
+        weakSetAdd(maskedDevices, synthetic);
         return [synthetic, ...list];
       };
       if (owner !== null && typeof owner.enumerateDevices === "function")
@@ -469,7 +474,7 @@ export function installVoiceBridge(
     const nativeQuery = permissionsProto.query;
     const query = function (this: Permissions, descriptor: PermissionDescriptor) {
       // eslint-disable-next-line prefer-rest-params
-      const result = nativeQuery.apply(this, arguments as unknown as [PermissionDescriptor]);
+      const result = apply(nativeQuery, this, arguments) as Promise<PermissionStatus>;
       const name = (descriptor as { name?: unknown } | null | undefined)?.name;
       if (name !== "microphone") return result;
       return result.then((status) => {
@@ -483,13 +488,13 @@ export function installVoiceBridge(
             const prevGet = protoDesc.get;
             mask.accessor(statusProto, "state", {
               get: function (this: PermissionStatus) {
-                if (micStatuses.has(this) && micGrantedOnce) return "granted";
-                return prevGet.call(this);
+                if (setHas(micStatuses, this) && micGrantedOnce) return "granted";
+                return apply(prevGet, this, []);
               } as unknown as (this: never) => unknown,
             });
           }
         }
-        micStatuses.add(status);
+        setAdd(micStatuses, status);
         return status;
       });
     };
@@ -501,7 +506,7 @@ export function installVoiceBridge(
 
   return {
     receive(value) {
-      const message = value as Partial<VoiceIn & { state: boolean; pcm: string }>;
+      const message = value as Partial<{ state: boolean; pcm: string }>;
       if (typeof message.state === "boolean") {
         micOpen = message.state;
         if (message.state && !micGrantedOnce) {
@@ -509,7 +514,7 @@ export function installVoiceBridge(
           hookDeviceInfoPrototype();
           for (const status of micStatuses) {
             try {
-              target.EventTarget.prototype.dispatchEvent.call(status, new target.Event("change"));
+              apply(nativeDispatchEvent, status, [new NativeEvent("change")]);
             } catch {
               // Ignore detached status listeners.
             }
@@ -525,7 +530,7 @@ export function installVoiceBridge(
       buffer.copyToChannel(samples, 0);
       const source = context.createBufferSource();
       source.buffer = buffer;
-      nativeConnect.call(source, micOut);
+      connectNode(source, micOut);
       const now = context.currentTime;
       if (nextMicAt < now || nextMicAt > now + MIC_MAX_LAG_S) nextMicAt = now + MIC_LEAD_S;
       source.start(nextMicAt);

@@ -124,7 +124,7 @@ describe("injectAgent", () => {
 
   it("gives the frames of each tab their own random stitch key, and hardens by default", async () => {
     const embedded = (source: unknown) =>
-      JSON.parse(/globalThis\[[^\]]+\]=(\{.*?\});\n/.exec(String(source))![1]!) as {
+      JSON.parse(/const __mirrorAgentConfig=(\{.*?\});\n/.exec(String(source))![1]!) as {
         bridge: { stitchKey: string; bridgeKey: string };
         hardening: boolean;
       };

@@ -1,15 +1,20 @@
 /** Per-session recorder controls embedded into the injected agent bundle. */
 
-import { BINDING_NAME } from "@mirror/protocol";
-import { DEFAULT_CANVAS_SITES } from "./canvas-sampler";
-
-export const AGENT_CONFIG_KEY = Symbol.for("@mirror/agent/config");
+import { BINDING_NAME, DEFAULT_CANVAS_SITES } from "@mirror/protocol";
+import { RTC_SIGNAL_BINDING_NAME } from "./rtc-binding";
 
 export interface CanvasSnapshotConfig {
+  /**
+   * Unhardened only: rrweb records every canvas with its Worker, which it can start only in a
+   * document already loaded when the agent arrives (canStartCanvasSnapshotWorker). Otherwise, and
+   * always when hardened, the site sampler runs instead.
+   */
   enabled: boolean;
+  /** rrweb's own canvas recording rate (unhardened only). */
   fps: number;
+  /** WebP quality, for rrweb's recording and the site sampler alike. */
   quality: number;
-  /** Sites whose canvases are sampled for the page view, as challenges draw on them. */
+  /** Sites whose canvases the sampler reads (at a fixed 4 FPS), as challenges draw on them. */
   sites: string[];
 }
 
@@ -40,10 +45,10 @@ export interface AgentBridgeConfig {
   stitchKey: string;
 }
 
-export const MIN_CANVAS_FPS = 4;
-export const MAX_CANVAS_FPS = 15;
-export const MIN_CANVAS_QUALITY = 0.1;
-export const MAX_CANVAS_QUALITY = 1;
+const MIN_CANVAS_FPS = 4;
+const MAX_CANVAS_FPS = 15;
+const MIN_CANVAS_QUALITY = 0.1;
+const MAX_CANVAS_QUALITY = 1;
 
 export const DEFAULT_AGENT_CONFIG: AgentConfig = {
   canvas: {
@@ -54,7 +59,7 @@ export const DEFAULT_AGENT_CONFIG: AgentConfig = {
   },
   bridge: {
     bindingName: BINDING_NAME,
-    rtcBindingName: "__mirror_rtc_emit",
+    rtcBindingName: RTC_SIGNAL_BINDING_NAME,
     bridgeKey: "__mirror_bridge",
     outboundEventName: "__mirror_outbound",
     inboundEventName: "__mirror_inbound",

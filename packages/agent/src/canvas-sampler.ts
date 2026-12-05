@@ -5,18 +5,15 @@
  * blank, so they could only be solved in picture mode. rrweb's own canvas recording is not used: it
  * starts a Worker from a Blob URL, which made Chromium's origin checks kill renderers, it wraps
  * getContext where a challenge's checks can see it, and it clears WebGL canvases before reading
- * them. This reads each canvas a few times a second instead, touching nothing the page can see,
- * and sends a picture only when it changed. Its events take the shape of rrweb's sampled canvas
- * snapshots, which the viewer paints with a compositor that accepts nothing else.
+ * them. This reads each canvas a few times a second instead and sends a picture only when it
+ * changed. It changes nothing on the page, but it finds and measures canvases with the page's own
+ * DOM methods (querySelectorAll, the canvas size getters, getBoundingClientRect, contentDocument),
+ * so a page that replaces those sees the calls; only createImageBitmap and OffscreenCanvas are
+ * taken at agent start. Its events take the shape of rrweb's sampled canvas snapshots, which the
+ * viewer paints with a compositor that accepts nothing else.
  */
-import {
-  DEFAULT_CANVAS_SITES,
-  EventType,
-  IncrementalSource,
-  type eventWithTime,
-} from "@mirror/protocol";
-
-export { DEFAULT_CANVAS_SITES };
+import { EventType, IncrementalSource, type eventWithTime } from "@mirror/protocol";
+import { encodeBase64 } from "./base64";
 
 export function matchesCanvasSite(
   location: Pick<Location, "hostname" | "pathname">,
@@ -52,13 +49,20 @@ export function captureCanvasSamplerNatives(
   };
 }
 
+/**
+ * The pause between two passes over the canvases: at most 4 a second, as each pass starts only after
+ * the last one has read and encoded every canvas. A challenge's pictures change when the person
+ * acts, not every frame, and each pass copies and encodes every canvas in the page's own process.
+ * The agent config's canvas `fps` does not apply here: only rrweb's own canvas recording uses it.
+ */
+const SAMPLE_INTERVAL_MS = 250;
+
 export interface CanvasSamplerOptions {
   document: Document;
   natives: CanvasSamplerNatives;
   /** The recorder's id for a node, or -1. */
   getId(node: Node): number;
   emit(event: eventWithTime): void;
-  fps?: number;
   quality?: number;
   /** A canvas that has not changed is sent again this often, for viewers that missed it. */
   refreshMs?: number;
@@ -93,16 +97,7 @@ function canvasesIn(root: Document, found: HTMLCanvasElement[] = []): HTMLCanvas
   return found;
 }
 
-function toBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  let binary = "";
-  for (let index = 0; index < bytes.length; index += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  }
-  return btoa(binary);
-}
-
-export function snapshotEvent(
+function snapshotEvent(
   id: number,
   width: number,
   height: number,
@@ -136,7 +131,6 @@ export function snapshotEvent(
 }
 
 export function startCanvasSampler(options: CanvasSamplerOptions): CanvasSampler {
-  const interval = 1000 / (options.fps ?? 4);
   const quality = options.quality ?? 0.7;
   const refreshMs = options.refreshMs ?? 10_000;
   const now = options.now ?? Date.now;
@@ -165,7 +159,7 @@ export function startCanvasSampler(options: CanvasSamplerOptions): CanvasSampler
         const copy = new options.natives.OffscreenCanvas(width, height);
         copy.getContext("2d")?.drawImage(bitmap, 0, 0);
         const blob = await copy.convertToBlob({ type: "image/webp", quality });
-        base64 = toBase64(await blob.arrayBuffer());
+        base64 = encodeBase64(new Uint8Array(await blob.arrayBuffer()));
         type = blob.type;
       } finally {
         bitmap.close();
@@ -188,10 +182,10 @@ export function startCanvasSampler(options: CanvasSamplerOptions): CanvasSampler
         await sample(canvas);
       }
     } finally {
-      if (!stopped) timer = setTimer(() => void tick(), interval);
+      if (!stopped) timer = setTimer(() => void tick(), SAMPLE_INTERVAL_MS);
     }
   };
-  timer = setTimer(() => void tick(), interval);
+  timer = setTimer(() => void tick(), SAMPLE_INTERVAL_MS);
 
   return {
     reset() {

@@ -1,8 +1,9 @@
 /** Agent-side adapter for rrweb's canvas WebRTC record plugin. */
 import { RRWebPluginCanvasWebRTCRecord } from "@rrweb/rrweb-plugin-canvas-webrtc-record";
+import { RTC_SIGNAL_BINDING_NAME } from "./rtc-binding";
 
-export const RTC_SIGNAL_BINDING_NAME = "__mirror_rtc_emit";
-export const RTC_SIGNAL_RECEIVER_KEY = Symbol.for("@mirror/agent/rtc-signal");
+/** Where the standalone agent exposes its signal receiver (gateway rtcsig.ts calls it there). */
+export const rtcSignalReceiverKey = (): symbol => Symbol.for("@mirror/agent/rtc-signal");
 
 export interface CapturedRtcConstructors {
   RTCPeerConnection: typeof RTCPeerConnection | undefined;
@@ -432,7 +433,7 @@ export function installCanvasRtcRecord(options: CanvasRtcRecordOptions): CanvasR
     }
   };
   if (options.exposeReceiver !== false) {
-    (scope as unknown as Record<PropertyKey, unknown>)[RTC_SIGNAL_RECEIVER_KEY] = receiveSignal;
+    (scope as unknown as Record<PropertyKey, unknown>)[rtcSignalReceiverKey()] = receiveSignal;
   }
 
   const plugin: InitializedRecordPlugin = {

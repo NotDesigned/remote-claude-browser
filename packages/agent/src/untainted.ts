@@ -24,7 +24,7 @@ const NAMES = {
   Element: ["shadowRoot", "querySelector", "querySelectorAll"],
 } as const;
 
-export type UntaintedKey = keyof typeof NAMES | "MutationObserver";
+type UntaintedKey = keyof typeof NAMES | "MutationObserver";
 export type UntaintedPrototypes = Partial<Record<UntaintedKey, object>>;
 
 interface RealmLike {

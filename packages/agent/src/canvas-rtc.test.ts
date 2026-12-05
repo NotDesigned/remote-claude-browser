@@ -1,11 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
-import {
-  captureRtcConstructors,
-  installCanvasRtcRecord,
-  RTC_SIGNAL_BINDING_NAME,
-  RTC_SIGNAL_RECEIVER_KEY,
-} from "./canvas-rtc";
+import { captureRtcConstructors, installCanvasRtcRecord, rtcSignalReceiverKey } from "./canvas-rtc";
+import { RTC_SIGNAL_BINDING_NAME } from "./rtc-binding";
 
 describe("agent canvas WebRTC adapter", () => {
   it("uses the RTCPeerConnection constructor captured at agent initialization", () => {
@@ -49,7 +45,7 @@ describe("agent canvas WebRTC adapter", () => {
         }),
       },
     } as never);
-    const receive = (scope as unknown as Record<PropertyKey, unknown>)[RTC_SIGNAL_RECEIVER_KEY] as (
+    const receive = (scope as unknown as Record<PropertyKey, unknown>)[rtcSignalReceiverKey()] as (
       payload: unknown,
     ) => boolean;
 
@@ -93,7 +89,7 @@ describe("agent canvas WebRTC adapter", () => {
         }),
       },
     } as never);
-    const receive = (scope as unknown as Record<PropertyKey, unknown>)[RTC_SIGNAL_RECEIVER_KEY] as (
+    const receive = (scope as unknown as Record<PropertyKey, unknown>)[rtcSignalReceiverKey()] as (
       payload: unknown,
     ) => boolean;
 
@@ -283,7 +279,7 @@ describe("agent canvas WebRTC adapter", () => {
         }),
       },
     } as never);
-    const receive = (scope as unknown as Record<PropertyKey, unknown>)[RTC_SIGNAL_RECEIVER_KEY] as (
+    const receive = (scope as unknown as Record<PropertyKey, unknown>)[rtcSignalReceiverKey()] as (
       payload: unknown,
     ) => boolean;
 
@@ -322,7 +318,7 @@ describe("agent canvas WebRTC adapter", () => {
         getNode: () => ({ nodeType: 1, nodeName: "VIDEO", captureStream: undefined }),
       },
     } as never);
-    const receive = (scope as unknown as Record<PropertyKey, unknown>)[RTC_SIGNAL_RECEIVER_KEY] as (
+    const receive = (scope as unknown as Record<PropertyKey, unknown>)[rtcSignalReceiverKey()] as (
       payload: unknown,
     ) => boolean;
 
@@ -368,7 +364,7 @@ describe("agent canvas WebRTC adapter", () => {
         getNode: () => ({ nodeType: 1, nodeName: "VIDEO", captureStream: vi.fn() }),
       },
     } as never);
-    const receive = (scope as unknown as Record<PropertyKey, unknown>)[RTC_SIGNAL_RECEIVER_KEY] as (
+    const receive = (scope as unknown as Record<PropertyKey, unknown>)[rtcSignalReceiverKey()] as (
       payload: unknown,
     ) => boolean;
 
@@ -426,7 +422,7 @@ describe("agent canvas WebRTC adapter", () => {
         getNode: () => ({ nodeType: 1, nodeName: "VIDEO", captureStream: vi.fn() }),
       },
     } as never);
-    const receive = (scope as unknown as Record<PropertyKey, unknown>)[RTC_SIGNAL_RECEIVER_KEY] as (
+    const receive = (scope as unknown as Record<PropertyKey, unknown>)[rtcSignalReceiverKey()] as (
       payload: unknown,
     ) => boolean;
 

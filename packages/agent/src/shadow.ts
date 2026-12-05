@@ -1,4 +1,5 @@
-import type { NativeMask } from "./native-mask";
+import { apply, weakMapHas, weakMapSet, weakSetAdd, weakSetHas } from "./captured";
+import { replaceAccessor, type NativeMask } from "./native-mask";
 
 /** Closed shadow roots are otherwise deliberately hidden by Element#shadowRoot. */
 const closedRoots = new WeakMap<Element, ShadowRoot>();
@@ -35,7 +36,6 @@ export function installClosedShadowShim(mask?: NativeMask): void {
   const getNativeShadowRoot = nativeShadowRootGetter;
   const getNativeMode = nativeModeGetter;
   const ElementCtor = Element;
-  const apply = Reflect.apply;
 
   function attachShadow(this: Element, init: ShadowRootInit): ShadowRoot {
     if (
@@ -53,38 +53,31 @@ export function installClosedShadowShim(mask?: NativeMask): void {
       requestedClosed ? { ...init, mode: "open" } : init,
     ]) as ShadowRoot;
     if (requestedClosed) {
-      closedRoots.set(this, root);
-      coercedRoots.add(root);
+      weakMapSet(closedRoots, this, root);
+      weakSetAdd(coercedRoots, root);
     }
     return root;
   }
 
   function shadowRoot(this: Element): ShadowRoot | null {
-    if (closedRoots.has(this)) return null;
-    return getNativeShadowRoot.call(this);
+    if (weakMapHas(closedRoots, this)) return null;
+    return apply(getNativeShadowRoot, this, []) as ShadowRoot | null;
   }
 
   function mode(this: ShadowRoot): ShadowRootMode {
-    return coercedRoots.has(this) ? "closed" : getNativeMode.call(this);
+    return weakSetHas(coercedRoots, this)
+      ? "closed"
+      : (apply(getNativeMode, this, []) as ShadowRootMode);
   }
 
-  if (mask !== undefined) {
+  if (mask !== undefined)
     prototype.attachShadow = mask.method("attachShadow", attachShadow, nativeAttachShadow);
-    mask.accessor(prototype, "shadowRoot", { get: shadowRoot });
-    mask.accessor(ShadowRoot.prototype, "mode", { get: mode });
-    return;
-  }
-  Object.defineProperty(prototype, "attachShadow", {
-    configurable: true,
-    writable: true,
-    value: attachShadow,
-  });
-  Object.defineProperty(prototype, "shadowRoot", {
-    ...shadowRootDescriptor,
-    get: shadowRoot,
-  });
-  Object.defineProperty(ShadowRoot.prototype, "mode", {
-    ...modeDescriptor,
-    get: mode,
-  });
+  else
+    Object.defineProperty(prototype, "attachShadow", {
+      configurable: true,
+      writable: true,
+      value: attachShadow,
+    });
+  replaceAccessor(prototype, "shadowRoot", { get: shadowRoot }, mask);
+  replaceAccessor(ShadowRoot.prototype, "mode", { get: mode }, mask);
 }

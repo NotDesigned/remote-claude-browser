@@ -1,7 +1,12 @@
 // @vitest-environment node
 import { createContext, runInContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { installNativeMask } from "./native-mask";
+import {
+  cycleCheckedProxy,
+  installNativeMask,
+  replaceAccessor,
+  replaceMethod,
+} from "./native-mask";
 
 /** A realm of its own, so replacing its Function.prototype.toString leaves the tests' alone. */
 function realm() {
@@ -236,5 +241,65 @@ describe("native mask", () => {
     expect(doc.defaultView.Function.prototype.toString.call(parentQuery)).toBe(
       "function query() { [native code] }",
     );
+  });
+});
+
+describe("cycleCheckedProxy", () => {
+  it("throws for a cyclic prototype, keeps every other trap, and lets the rest through", () => {
+    const target = function builtIn(this: unknown, a: unknown) {
+      return a;
+    };
+    const calls: unknown[] = [];
+    const proxy = cycleCheckedProxy(
+      target,
+      {
+        apply: (fn, thisArg, args) => {
+          calls.push(args[0]);
+          return Reflect.apply(fn, thisArg, args);
+        },
+      },
+      RangeError,
+    );
+    expect(proxy(7)).toBe(7);
+    expect(calls).toEqual([7]);
+    expect(() => Object.setPrototypeOf(proxy, proxy)).toThrow(RangeError);
+    expect(() => Object.setPrototypeOf(proxy, Object.create(proxy))).toThrow(
+      "Cyclic __proto__ value",
+    );
+    const other = function () {};
+    Object.setPrototypeOf(proxy, other);
+    expect(Object.getPrototypeOf(target)).toBe(other);
+    // Traps are looked up on the handler; one the page puts on Object.prototype never runs.
+    Object.defineProperty(Object.prototype, "get", {
+      configurable: true,
+      writable: true,
+      value: () => "page",
+    });
+    let name: unknown;
+    try {
+      name = proxy.name;
+    } finally {
+      delete (Object.prototype as { get?: unknown }).get;
+    }
+    expect(name).toBe("builtIn");
+  });
+});
+
+describe("replaceAccessor and replaceMethod without a mask", () => {
+  it("swap only the halves given, keeping the native descriptor's flags", () => {
+    class Owner {
+      get value() {
+        return "native";
+      }
+      set value(_v: string) {}
+    }
+    const before = Object.getOwnPropertyDescriptor(Owner.prototype, "value")!;
+    const get = function () {
+      return "replaced";
+    };
+    replaceAccessor(Owner.prototype, "value", { get }, undefined);
+    expect(Object.getOwnPropertyDescriptor(Owner.prototype, "value")).toEqual({ ...before, get });
+    const impl = () => 1;
+    expect(replaceMethod("impl", impl, () => 0, undefined)).toBe(impl);
   });
 });

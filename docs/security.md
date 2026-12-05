@@ -94,10 +94,8 @@ remote-cc 的令牌只能通过工作台里的一次批准取得，属于批准�
 
 | 检测项 | 页面能看到什么 | 计划 |
 | --- | --- | --- |
-| `msg.any` | 跨域子 frame 把记录经 `postMessage` 交给上层 frame（消息不再带固定名字，但消息本身还在） | P2：子 frame 的记录直接交给网关 |
 | `trust.value` | 复选框、下拉框等取值控件由脚本设值，`input`/`change`/`click` 不是可信事件 | P1：可信输入 |
 | `trust.editable` | 只在原来的输入方式下（见[配置](configuration.md#页面模式)）：contenteditable 输入框的文字同步用 `execCommand`，没有 `keydown`/`beforeinput` | 单写者输入和混合输入已不这样做，只发可信的按键和文字 |
-| `xrealm.tostring` | 页面自己创建的 iframe 里的 `Function.prototype.toString` 能看出被替换的函数 | P3：在隔离环境采集 |
 | `stack.shape` | 被替换的函数在异常调用栈里多出一层 | P3 |
 | `shadow.composed` | 为了记录 closed shadow root，它其实是以 open 模式创建的，`composedPath()` 能看出来 | P3 |
 
@@ -108,6 +106,10 @@ remote-cc 的令牌只能通过工作台里的一次批准取得，属于批准�
 - rrweb 在页面加载完（`load`）才开始记录，那时才替换输入框取值、样式表方法等内置函数。页面如果在 `<head>` 里先存下这些函数，之后再比较，会发现换了一个。只有 `adoptedStyleSheets` 的两个 setter 已改为在页面脚本运行前就装好（`nat.swap` 检测项）。
 - 同源子 frame 由上层 frame 记录。上层开始记录它时，会在子 frame 里换上自己的 `Function.prototype.toString`（为了让装进子 frame 的包装函数也显示为原生函数），子 frame 先存下的 `toString` 和之后的不是同一个。
 - 跨 frame 同步消息的名字每个标签页一个，同一标签页里的所有 frame（包括第三方 frame）都能看到；同一个第三方 frame 在这个标签页里先后出现在两个网站上，看到的是同一个名字。关掉标签页后就不再使用。
+- 首次接入一个已经加载完的页面时，采集脚本在页面自己的脚本之后才运行：页面先替换过的内置函数，采集脚本取到的就是替换后的，页面先在 `window` 上注册的捕获阶段监听器也会先于采集脚本收到跨 frame 消息。页面之后每次导航都从文档开头注入，不受影响。
+- rrweb 自己替换的样式表和样式声明方法（`CSSStyleSheet` 的 `insertRule`、`deleteRule`、`replace`、`replaceSync`，分组规则的 `insertRule`、`deleteRule`，`CSSStyleDeclaration` 的 `setProperty`、`removeProperty`）仍是页面里的裸 `Proxy`：`Object.setPrototypeOf(fn, fn)` 不会像原生函数那样抛出循环原型错误，页面放在 `Object.prototype` 上的 `get` 等同名函数也会被当作它们的陷阱调用。`FontFace` 已不受这两点影响。
+- 采集脚本工作时仍会调用一些页面可以事后替换的内置函数，页面替换后能看到这些调用：rrweb 记录变化时自己调用的 `Function.prototype.call` 等；快照为网页用脚本添加的字体写样式规则时用的字符串、正则和 `URL`；每条发出的消息分块时调用的字符串和数组方法（`String.prototype.slice` 等，`this` 是整条消息）；canvas 采样时找 canvas、量尺寸用的 DOM 方法（`querySelectorAll`、`getBoundingClientRect` 等）；替换函数里的 `instanceof` 和 `Promise.prototype.then`；剪贴板的替换函数（`navigator.clipboard` 的读写）和复制、剪切时取剪贴板数据和选区用的 DOM、数组和字符串方法；只在 claude.ai 上安装的语音部分，其替换函数接上音频上下文、媒体元素和麦克风时调用的 Web Audio、媒体和数组方法（例如读取 `AudioNode` 的 `context`）。和网关之间的私有事件、`JSON.stringify`，`FontFace`、`document.fonts.add`、网页通知和 closed shadow root 的替换函数，以及常被读取的 getter（shadow root、权限状态、媒体设备和轨道），调用的内置函数和集合的方法都用页面脚本运行前取好的原生函数；这些事件的初始化参数没有原型。
+- `JSON.stringify` 序列化每条发出的消息时，会沿消息里每个对象的原型链读取 `toJSON`：页面在 `Object.prototype` 或 `Array.prototype` 上放的 `toJSON`（函数或 getter）能看到每条发出的消息，`this` 就是消息里的对象。和上一条的分块方法一样，看到的包括跨源子 frame 交给顶层文档的 rrweb 事件，也就是这些 frame 里记录下的内容（密码框的值除外）。不用 `JSON.stringify` 和字符串方法发送消息是另一项设计改动，目前没有做。
 - 向上滚动时网关在滚动容器上发一次真实的滚轮（手机身份是一次触摸滑动），容器里找不到不落在其他可滚动元素、iframe 或固定定位元素上的点时就不发；这时跟随到底部的页面可能把滚动拉回去。
 
 ## 已知限制

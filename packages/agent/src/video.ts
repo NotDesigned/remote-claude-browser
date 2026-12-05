@@ -1,18 +1,12 @@
 /** Agent-side EME detection for P3-VIDEO. Media tracks still use the canvas RTC adapter. */
 
-type RequestMediaKeySystemAccess = Navigator["requestMediaKeySystemAccess"];
-
 interface NodeMirror {
   getId(node: Node): number;
 }
 
 export interface VideoDrmMonitorOptions {
-  scope?: typeof globalThis;
   document?: Document;
-  navigator?: Navigator;
-  requestMediaKeySystemAccess?: RequestMediaKeySystemAccess;
   onBlocked(id?: number): void;
-  onError?: (error: unknown) => void;
 }
 
 export interface VideoDrmMonitor {
@@ -24,22 +18,13 @@ export interface VideoDrmMonitor {
   };
 }
 
-/** Capture this before page code gets an opportunity to replace the EME entry point. */
-export function captureMediaKeySystemAccess(
-  navigator: Navigator,
-): RequestMediaKeySystemAccess | undefined {
-  const request = navigator.requestMediaKeySystemAccess;
-  return typeof request === "function" ? request : undefined;
-}
-
 function isVideoElement(value: EventTarget | null): value is HTMLVideoElement {
   const node = value as Node | null;
   return node?.nodeType === 1 && node.nodeName.toLowerCase() === "video";
 }
 
 export function installVideoDrmMonitor(options: VideoDrmMonitorOptions): VideoDrmMonitor {
-  const scope = options.scope ?? globalThis;
-  const document = options.document ?? scope.document;
+  const document = options.document ?? globalThis.document;
   let mirror: NodeMirror | null = null;
 
   const encrypted = (event: Event) => {

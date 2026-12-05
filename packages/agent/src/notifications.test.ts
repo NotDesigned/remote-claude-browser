@@ -2,10 +2,18 @@
 import type { NotifyAgentOut } from "@mirror/protocol";
 import { createContext, runInContext } from "node:vm";
 import { describe, expect, it } from "vitest";
+import { installNativeMask } from "./native-mask";
 import { installNotificationShim } from "./notifications";
 
 /** A page's window in its own realm, so the shim's Function.prototype patch stays inside it. */
-async function fakePage() {
+async function fakePage(
+  options: {
+    /** PermissionStatus#state is a getter on its prototype, as in the browser. */
+    statusStateOnPrototype?: boolean;
+    /** Hardening: the agent's native mask. */
+    masked?: boolean;
+  } = {},
+) {
   const context = createContext({
     EventTarget,
     Event,
@@ -14,8 +22,12 @@ async function fakePage() {
   });
   const target = runInContext("globalThis", context) as Record<string, unknown>;
   let nativeHidden = false;
-  class FakeDocument extends EventTarget {
-    baseURI = "https://claude.ai/chat/1";
+  class FakeNode extends EventTarget {
+    get baseURI() {
+      return "https://claude.ai/chat/1";
+    }
+  }
+  class FakeDocument extends FakeNode {
     get hidden() {
       return nativeHidden;
     }
@@ -39,16 +51,23 @@ async function fakePage() {
     state = "denied";
     onchange: ((event: Event) => void) | null = null;
   }
+  class FakeProtoStatus extends EventTarget {
+    onchange: ((event: Event) => void) | null = null;
+    get state() {
+      return "denied";
+    }
+  }
   class FakePermissions {
     async query(descriptor: { name: string }) {
       void descriptor;
-      const status = new FakeStatus();
+      const status = options.statusStateOnPrototype ? new FakeProtoStatus() : new FakeStatus();
       status.addEventListener("change", (event) => status.onchange?.(event));
       return status;
     }
   }
   const document = new FakeDocument();
   Object.assign(target, {
+    Node: FakeNode,
     Document: FakeDocument,
     document,
     location: { origin: "https://claude.ai" },
@@ -60,6 +79,7 @@ async function fakePage() {
   const shim = installNotificationShim(
     target as unknown as Window & typeof globalThis,
     (message) => void sent.push(message),
+    options.masked ? installNativeMask(target as unknown as Window) : undefined,
   );
   const run = <T>(code: string): T => runInContext(code, context) as T;
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -215,7 +235,8 @@ describe("the page's Notification", () => {
   it("answers permissions.query with the viewer's state, and reports changes", async () => {
     const page = await fakePage();
     const status = await page.permissions.query({ name: "notifications" });
-    expect(status.state).toBe("default");
+    // The Permissions API has no "default": not asked yet is "prompt" there.
+    expect(status.state).toBe("prompt");
     let changes = 0;
     status.onchange = () => changes++;
     page.shim.receive({ permission: "granted", away: false });
@@ -224,6 +245,28 @@ describe("the page's Notification", () => {
     const other = await page.permissions.query({ name: "geolocation" as PermissionName });
     expect(other.state).toBe("denied");
   });
+
+  for (const masked of [false, true])
+    it(`maps not asked yet to "prompt" on PermissionStatus.prototype too (${masked ? "hardened" : "legacy"})`, async () => {
+      const page = await fakePage({ statusStateOnPrototype: true, masked });
+      const status = await page.permissions.query({ name: "notifications" });
+      expect(Object.getOwnPropertyDescriptor(status, "state")).toBeUndefined();
+      expect(status.state).toBe("prompt");
+      // Notification.permission keeps its own name for it until there is an answer.
+      expect(page.run("Notification.permission")).toBe("default");
+      page.shim.receive({ permission: "denied", away: false });
+      expect(status.state).toBe("denied");
+      expect(page.run("Notification.permission")).toBe("denied");
+      page.shim.receive({ permission: "granted", away: false });
+      expect(status.state).toBe("granted");
+      expect(page.run("Notification.permission")).toBe("granted");
+      page.shim.receive({ permission: "default", away: false });
+      expect(status.state).toBe("prompt");
+      expect(page.run("Notification.permission")).toBe("default");
+      // Another permission's status reads the browser's own state.
+      const other = await page.permissions.query({ name: "geolocation" as PermissionName });
+      expect(other.state).toBe("denied");
+    });
 
   it("hides the page while nobody looks, only once it may notify", async () => {
     const page = await fakePage();

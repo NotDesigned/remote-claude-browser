@@ -1,10 +1,9 @@
 /** P3-PASSWORDS verification: the real agent wire stream never exposes a typed password. */
 import assert from "node:assert/strict";
-import { access } from "node:fs/promises";
-import { constants } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { chromePath, decodeChunks } from "./harness.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const workspace = resolve(here, "../../..");
@@ -12,50 +11,9 @@ const gatewayRequire = createRequire(resolve(workspace, "packages/gateway/packag
 const { default: puppeteer } = gatewayRequire("puppeteer-core");
 const { AGENT_BUNDLE } = await import(resolve(workspace, "packages/agent/dist/index.js"));
 
-async function executablePath() {
-  const candidates = [
-    process.env.CHROME_PATH,
-    "/usr/bin/google-chrome",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-  ].filter(Boolean);
-  for (const candidate of candidates) {
-    try {
-      await access(candidate, constants.X_OK);
-      return candidate;
-    } catch {
-      // Try the next well-known executable.
-    }
-  }
-  throw new Error("Chrome not found; set CHROME_PATH to run P3-PASSWORDS verification");
-}
-
-function decodeChunks(chunks) {
-  const partials = new Map();
-  const messages = [];
-  for (const chunk of chunks) {
-    const match = /^M2\|(\d+)\|(\d+)\|(\d+)\|(\d+)\|/.exec(chunk);
-    assert(match, `invalid binding frame: ${chunk.slice(0, 40)}`);
-    const [, docId, msgId, idxText, totalText] = match;
-    const idx = Number(idxText);
-    const total = Number(totalText);
-    const key = `${docId}:${msgId}`;
-    const slices = partials.get(key) ?? new Array(total);
-    assert.equal(slices.length, total, "chunk total changed within one message");
-    slices[idx] = chunk.slice(match[0].length);
-    partials.set(key, slices);
-    if (slices.every((slice) => slice !== undefined)) {
-      messages.push(JSON.parse(slices.join("")));
-      partials.delete(key);
-    }
-  }
-  assert.equal(partials.size, 0, "password verification ended with incomplete chunks");
-  return messages;
-}
-
 const plaintext = "P3-secret-CorrectHorse-7842";
 const browser = await puppeteer.launch({
-  executablePath: await executablePath(),
+  executablePath: await chromePath(),
   headless: true,
   args: ["--no-sandbox", "--disable-dev-shm-usage"],
 });

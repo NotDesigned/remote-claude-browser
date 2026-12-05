@@ -1,15 +1,19 @@
 /**
- * Chunked emission through the CDP binding.
+ * Chunked emission to the gateway.
  *
- * The binding is installed via Runtime.addBinding BEFORE this script runs (D1 attach order),
- * so in production the queue never fills. The retry queue exists so the bundle can also run in
- * a plain browser page with a stubbed/late `__mirror_emit` (the P0-AGENT acceptance test).
+ * In production the agent hands this the private bridge's handle (main-world-bridge.ts): messages
+ * wait in the queue until the gateway's isolated bridge signals ready, and go out the moment it
+ * does. Without a handle (the standalone bundle that fixtures and smokes run), the binding is a
+ * function on window, possibly a late one, and the queue polls for it.
  *
  * A binding that never comes must not keep every event of a busy page. The queue keeps its first
  * message and drops the oldest after it: the numbers missing between them tell the gateway that
  * messages were lost (AgentLink), and it asks the page for a new snapshot.
  */
 import { BINDING_NAME, encodeChunks, type AgentMsg } from "@mirror/protocol";
+
+/** Taken when the bundle starts: every outgoing message passes through it. */
+const stringify = JSON.stringify;
 
 export interface Emitter {
   /** The document epoch every message of this emitter belongs to. */
@@ -31,6 +35,8 @@ export type BindingFn = (payload: string) => void;
 
 export interface RuntimeBindingHandle {
   get(): BindingFn | undefined;
+  /** Calls `listener` each time the binding becomes ready, after get() starts returning it. */
+  onReady?(listener: () => void): void;
 }
 
 export function createEmitter(
@@ -46,8 +52,7 @@ export function createEmitter(
     chunks.reduce((total, chunk) => total + chunk.length, 0);
 
   const binding = (): BindingFn | null => {
-    const retained = bindingHandle?.get();
-    if (retained !== undefined) return retained;
+    if (bindingHandle !== undefined) return bindingHandle.get() ?? null;
     const scope = window as unknown as Record<string, unknown>;
     const fn = scope[bindingName];
     if (typeof fn !== "function") return null;
@@ -62,20 +67,30 @@ export function createEmitter(
     return fn as BindingFn;
   };
 
-  const flushLater = () => {
-    const timer = setInterval(() => {
-      const fn = binding();
-      if (fn === null) return;
-      clearInterval(timer);
-      const pending = queue ?? [];
-      queue = null;
-      queuedChars = 0;
-      for (const chunks of pending) for (const chunk of chunks) fn(chunk);
-    }, 200);
+  let timer: ReturnType<typeof setInterval> | undefined;
+  /** Sends what waited, oldest first, and stops polling. Doing it again sends nothing more. */
+  const flush = (fn: BindingFn): void => {
+    if (timer !== undefined) clearInterval(timer);
+    timer = undefined;
+    if (queue === null) return;
+    const pending = queue;
+    queue = null;
+    queuedChars = 0;
+    for (const chunks of pending) for (const chunk of chunks) fn(chunk);
+  };
+  const flushIfBound = (): void => {
+    const fn = binding();
+    if (fn !== null) flush(fn);
+  };
+  // The bridge says when the binding is there, which may be many times: what waited goes out then.
+  bindingHandle?.onReady?.(flushIfBound);
+  /** Nothing tells a binding on window (or a handle without onReady) is there: look now and then. */
+  const pollUntilBound = () => {
+    timer = setInterval(flushIfBound, 200);
   };
 
   const send = (msg: unknown): void => {
-    const chunks = encodeChunks(docId, msgId++, JSON.stringify(msg));
+    const chunks = encodeChunks(docId, msgId++, stringify(msg));
     const fn = binding();
     if (fn !== null && queue === null) {
       for (const chunk of chunks) fn(chunk);
@@ -83,7 +98,7 @@ export function createEmitter(
     }
     if (queue === null) {
       queue = [];
-      flushLater();
+      if (bindingHandle?.onReady === undefined) pollUntilBound();
     }
     queue.push(chunks);
     queuedChars += size(chunks);

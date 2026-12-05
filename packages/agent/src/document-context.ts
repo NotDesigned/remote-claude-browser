@@ -1,5 +1,8 @@
 import { EventType, IncrementalSource, type eventWithTime } from "@mirror/protocol";
 
+/** rrweb-snapshot's NodeType.Document, a serialized node's `type`. */
+export const SERIALIZED_DOCUMENT_NODE = 0;
+
 interface SerializedNode {
   type: number;
   id: number;
@@ -19,7 +22,7 @@ export function captureDocumentContext(
   nodeFor: (id: number) => Node | null,
 ): number[][] | undefined {
   const visit = (node: SerializedNode, frames: number[]): number[] => {
-    if (node.type === 0) {
+    if (node.type === SERIALIZED_DOCUMENT_NODE) {
       const document = nodeFor(node.id);
       if (document?.nodeType === 9) {
         node.documentUrl = (document as Document).URL;
