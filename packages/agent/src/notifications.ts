@@ -26,11 +26,33 @@ import type {
   NotifyEventType,
   NotifyPermission,
 } from "@mirror/protocol";
-import { apply, setAdd, setHas, weakMapGet } from "./captured";
+import {
+  apply,
+  construct,
+  isArray,
+  mapDelete,
+  mapForEach,
+  mapGet,
+  mapSet,
+  NativeString,
+  setAdd,
+  setForEach,
+  setHas,
+  weakMapGet,
+  weakMapSet,
+} from "./captured";
 import type { NativeMask } from "./native-mask";
 
 /** Chromium's limit, which pages may read. */
 const MAX_ACTIONS = 2;
+const EVENT_TYPES = ["show", "click", "close", "error"] as const;
+// Taken at start, like the shim's other natives: making a notification runs inside the page's own
+// call, which must not reach what the page may have replaced since.
+const NativeURL = URL;
+const urlHref = Object.getOwnPropertyDescriptor(URL.prototype, "href")!.get!;
+const NativeNumber = Number;
+const now = Date.now;
+const freeze = Object.freeze;
 
 export interface NotificationShim {
   receive(value: unknown): void;
@@ -77,8 +99,21 @@ export function installNotificationShim(
   const nativeDispatchEvent = NativeEventTarget.prototype.dispatchEvent;
   const NativeTypeError = target.TypeError;
   const NativePromise = target.Promise;
+  const promiseResolve = NativePromise.resolve;
+  const promiseReject = NativePromise.reject;
+  const resolved = <T>(value: T): Promise<T> =>
+    apply(promiseResolve, NativePromise, [value]) as Promise<T>;
+  const rejected = (reason: unknown): Promise<never> =>
+    apply(promiseReject, NativePromise, [reason]) as Promise<never>;
   const defineProperty = Object.defineProperty;
-  const schedule = (callback: () => void) => target.setTimeout(callback, 0);
+  const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+  const getPrototypeOf = Object.getPrototypeOf;
+  const nativeStructuredClone = target.structuredClone;
+  const nativeBaseURI = getOwnPropertyDescriptor(target.Node.prototype, "baseURI")!.get!;
+  const nativeSetTimeout = target.setTimeout;
+  const schedule = (callback: () => void) => {
+    apply(nativeSetTimeout, target, [callback, 0]);
+  };
   const origin = target.location.origin;
 
   // Functions defined here print like the browser's own, so a page's quick look at
@@ -116,7 +151,8 @@ export function installNotificationShim(
   const resolveIcon = (value: unknown): string => {
     if (value === undefined || value === null || value === "") return "";
     try {
-      return new URL(String(value), target.document.baseURI).href;
+      const base = apply(nativeBaseURI, target.document, []) as string;
+      return apply(urlHref, new NativeURL(NativeString(value), base), []) as string;
     } catch {
       return "";
     }
@@ -141,29 +177,37 @@ export function installNotificationShim(
       throw new NativeTypeError(
         `${context}: The provided value is not of type 'NotificationOptions'.`,
       );
-    const tag = init.tag === undefined ? "" : String(init.tag);
+    const tag = init.tag === undefined ? "" : NativeString(init.tag);
     const renotify = !!init.renotify;
     if (renotify && tag === "")
       throw new NativeTypeError(
         `${context}: Notifications which set the renotify flag must specify a non-empty tag.`,
       );
-    const actions = Array.isArray(init.actions) ? init.actions : [];
+    const actions = isArray(init.actions) ? init.actions : [];
     if (!persistent && actions.length > 0)
       throw new NativeTypeError(
         `${context}: Actions are only supported for persistent notifications shown using ServiceWorkerRegistration.showNotification().`,
       );
     let data: unknown = init.data ?? null;
-    if (data !== null && typeof target.structuredClone === "function")
-      data = target.structuredClone(data);
-    const notification = Reflect.construct(NativeEventTarget, [], newTarget as () => void);
+    if (data !== null && typeof nativeStructuredClone === "function")
+      data = apply(nativeStructuredClone, target, [data]);
+    const notification = construct(NativeEventTarget, [], newTarget as () => void) as object;
+    // Index loops, not array methods or iterators, which the page may have replaced.
+    const kept: NotificationAction[] = [];
+    for (let i = 0; i < actions.length && i < MAX_ACTIONS; i++) kept[i] = { ...actions[i]! };
+    const pattern = init.vibrate;
+    const vibrate: number[] = [];
+    if (isArray(pattern))
+      for (let i = 0; i < pattern.length; i++) vibrate[i] = NativeNumber(pattern[i]);
+    else if (pattern) vibrate[0] = +pattern;
     const state: NotificationState = {
       id: 0,
       persistent,
       open: false,
-      title: String(title),
-      body: init.body === undefined ? "" : String(init.body),
+      title: NativeString(title),
+      body: init.body === undefined ? "" : NativeString(init.body),
       dir: init.dir === "ltr" || init.dir === "rtl" ? init.dir : "auto",
-      lang: init.lang === undefined ? "" : String(init.lang),
+      lang: init.lang === undefined ? "" : NativeString(init.lang),
       tag,
       icon: resolveIcon(init.icon),
       badge: resolveIcon(init.badge),
@@ -172,19 +216,14 @@ export function installNotificationShim(
       silent: init.silent === undefined || init.silent === null ? null : !!init.silent,
       requireInteraction: !!init.requireInteraction,
       renotify,
-      timestamp: typeof init.timestamp === "number" ? init.timestamp : Date.now(),
-      actions: Object.freeze(actions.slice(0, MAX_ACTIONS).map((action) => ({ ...action }))),
-      vibrate: Object.freeze(
-        Array.isArray(init.vibrate)
-          ? init.vibrate.map(Number)
-          : init.vibrate
-            ? [+init.vibrate]
-            : [],
-      ),
+      timestamp: typeof init.timestamp === "number" ? init.timestamp : now(),
+      actions: freeze(kept),
+      vibrate: freeze(vibrate),
       handlers: {},
     };
-    states.set(notification, state);
-    for (const type of ["show", "click", "close", "error"] as const)
+    weakMapSet(states, notification, state);
+    for (let i = 0; i < EVENT_TYPES.length; i++) {
+      const type = EVENT_TYPES[i]!;
       apply(nativeAddEventListener, notification, [
         type,
         (event: Event) => {
@@ -192,23 +231,24 @@ export function installNotificationShim(
           if (typeof handler === "function") apply(handler, notification, [event]);
         },
       ]);
+    }
     return notification;
   }
 
   /** Sends a notification on its way; a notification with the same tag replaces the older one. */
   function show(notification: object): void {
-    const state = states.get(notification)!;
+    const state = weakMapGet(states, notification)!;
     if (state.tag !== "")
-      for (const [id, other] of shown) {
-        const previous = states.get(other)!;
-        if (previous.tag !== state.tag) continue;
+      mapForEach(shown, (other, id) => {
+        const previous = weakMapGet(states, other)!;
+        if (previous.tag !== state.tag) return;
         // Replaced, as Chromium does it: quietly, the device replaces it by its tag too.
         previous.open = false;
-        shown.delete(id);
-      }
+        mapDelete(shown, id);
+      });
     state.id = ++nextId;
     state.open = true;
-    shown.set(state.id, notification);
+    mapSet(shown, state.id, notification);
     const content: NotifyContent = { title: state.title, body: state.body };
     if (state.icon !== "") content.icon = state.icon;
     if (state.tag !== "") content.tag = state.tag;
@@ -307,7 +347,7 @@ export function installNotificationShim(
         const state = stateOf(this);
         if (!state.open) return;
         state.open = false;
-        shown.delete(state.id);
+        mapDelete(shown, state.id);
         send({ op: "close", id: state.id });
         const notification = this as object;
         schedule(() => fire(notification, "close"));
@@ -340,7 +380,7 @@ export function installNotificationShim(
             return;
           }
           const req = ++nextRequest;
-          requests.set(req, resolve);
+          mapSet(requests, req, resolve);
           send({ op: "ask", req, origin });
         });
         if (typeof callback === "function")
@@ -379,9 +419,9 @@ export function installNotificationShim(
                 `${context}: No notification permission has been granted for this origin.`,
               );
             show(create(Notification, title, options, true, context));
-            return NativePromise.resolve(undefined);
+            return resolved(undefined);
           } catch (error) {
-            return NativePromise.reject(error);
+            return rejected(error);
           }
         },
         "showNotification",
@@ -395,18 +435,20 @@ export function installNotificationShim(
       value: asNative(
         function getNotifications(this: unknown, filter?: { tag?: unknown }) {
           if (typeof NativeRegistration === "function" && !(this instanceof NativeRegistration)) {
-            return NativePromise.reject(
+            return rejected(
               new NativeTypeError(
                 "Failed to execute 'getNotifications' on 'ServiceWorkerRegistration': Illegal invocation",
               ),
             );
           }
-          const tag = filter?.tag === undefined ? "" : String(filter.tag);
-          const open = [...shown.values()].filter((notification) => {
-            const state = states.get(notification)!;
-            return state.persistent && (tag === "" || state.tag === tag);
+          const tag = filter?.tag === undefined ? "" : NativeString(filter.tag);
+          const open: object[] = [];
+          mapForEach(shown, (notification) => {
+            const state = weakMapGet(states, notification)!;
+            if (state.persistent && (tag === "" || state.tag === tag))
+              open[open.length] = notification;
           });
-          return NativePromise.resolve(open);
+          return resolved(open);
         },
         "getNotifications",
         0,
@@ -434,9 +476,9 @@ export function installNotificationShim(
           const name = (descriptor as { name?: unknown } | null | undefined)?.name;
           if (name !== "notifications") return result;
           return result.then((status) => {
-            const statusProto = Object.getPrototypeOf(status) as object | null;
+            const statusProto = getPrototypeOf(status) as object | null;
             const protoDesc = statusProto
-              ? Object.getOwnPropertyDescriptor(statusProto, "state")
+              ? getOwnPropertyDescriptor(statusProto, "state")
               : undefined;
             if (statusProto !== null && typeof protoDesc?.get === "function") {
               if (!statusProtoHooked) {
@@ -495,16 +537,16 @@ export function installNotificationShim(
         }
       >;
       if (typeof message.event === "number") {
-        const notification = shown.get(message.event);
+        const notification = mapGet(shown, message.event);
         if (notification === undefined) return;
         const type = message.type;
         if (type === "close" || type === "error") {
-          states.get(notification)!.open = false;
-          shown.delete(message.event);
+          weakMapGet(states, notification)!.open = false;
+          mapDelete(shown, message.event);
         }
         if (type === "show" || type === "click" || type === "close" || type === "error") {
           // A persistent notification's click belongs to its service worker, which is not here.
-          if (type === "click" && states.get(notification)!.persistent) return;
+          if (type === "click" && weakMapGet(states, notification)!.persistent) return;
           fire(notification, type);
         }
         return;
@@ -516,13 +558,14 @@ export function installNotificationShim(
       permission = next;
       if (typeof message.away === "boolean") away = message.away;
       if (typeof message.answer === "number") {
-        const resolve = requests.get(message.answer);
-        requests.delete(message.answer);
+        const resolve = mapGet(requests, message.answer);
+        mapDelete(requests, message.answer);
         resolve?.(next);
       }
       if (changed)
-        for (const status of statuses)
+        setForEach(statuses, (status) => {
           apply(nativeDispatchEvent, status, [new NativeEvent("change")]);
+        });
       if (visibility.awayNow() !== before) visibility.changed();
     },
   };

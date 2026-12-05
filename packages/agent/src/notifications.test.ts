@@ -22,8 +22,12 @@ async function fakePage(
   });
   const target = runInContext("globalThis", context) as Record<string, unknown>;
   let nativeHidden = false;
-  class FakeDocument extends EventTarget {
-    baseURI = "https://claude.ai/chat/1";
+  class FakeNode extends EventTarget {
+    get baseURI() {
+      return "https://claude.ai/chat/1";
+    }
+  }
+  class FakeDocument extends FakeNode {
     get hidden() {
       return nativeHidden;
     }
@@ -63,6 +67,7 @@ async function fakePage(
   }
   const document = new FakeDocument();
   Object.assign(target, {
+    Node: FakeNode,
     Document: FakeDocument,
     document,
     location: { origin: "https://claude.ai" },

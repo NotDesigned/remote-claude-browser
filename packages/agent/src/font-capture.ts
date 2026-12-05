@@ -7,6 +7,7 @@
  */
 
 import { encodeBase64 } from "./base64";
+import { apply, construct, mapHas, mapSet, NativeString, weakMapGet, weakMapSet } from "./captured";
 import { cycleCheckedProxy, replaceMethod, type NativeMask } from "./native-mask";
 
 const SYNTHETIC_STYLE_ID = 1_000_000_000;
@@ -53,13 +54,69 @@ const absoluteUrls = (source: string, base: string): string =>
     }
   });
 
-function capturedSource(source: unknown, base: string): string | Uint8Array | null {
-  if (typeof source === "string") return absoluteUrls(source, base);
-  // Copied now: the page may transfer or reuse its buffer afterwards.
-  if (source instanceof ArrayBuffer) return new Uint8Array(source.slice(0));
-  if (ArrayBuffer.isView(source))
-    return new Uint8Array(source.buffer, source.byteOffset, source.byteLength).slice();
-  return null;
+// The FontFace and FontFaceSet.add replacements run inside the page's own calls: what they use is
+// taken when the bundle starts, so a page that replaces it afterwards sees nothing of them. Writing
+// the rule (regular expressions, URL, base64) waits for a snapshot, outside those calls.
+const NativeUint8Array = Uint8Array;
+const isView = ArrayBuffer.isView;
+const typedArrayProto = Object.getPrototypeOf(Uint8Array.prototype) as object;
+const getterOf = (proto: object, key: PropertyKey) =>
+  Object.getOwnPropertyDescriptor(proto, key)!.get!;
+const typedArrayName = getterOf(typedArrayProto, Symbol.toStringTag);
+const typedArraySet = (typedArrayProto as Uint8Array).set;
+const bufferByteLength = getterOf(ArrayBuffer.prototype, "byteLength");
+const viewParts = (proto: object) =>
+  [
+    getterOf(proto, "buffer"),
+    getterOf(proto, "byteOffset"),
+    getterOf(proto, "byteLength"),
+  ] as const;
+const typedArrayParts = viewParts(typedArrayProto);
+const dataViewParts = viewParts(DataView.prototype);
+
+/**
+ * A copy of the font's bytes, made as the FontFace is: the page may transfer or reuse its buffer
+ * afterwards. Only internal slots are read, never a getter, method or constructor the page could
+ * have replaced since.
+ */
+function copyBytes(source: unknown): Uint8Array | null {
+  try {
+    let bytes: Uint8Array;
+    if (isView(source)) {
+      // Indexed, not destructured: array destructuring goes through the page's array iterator.
+      const parts =
+        apply(typedArrayName, source, []) === undefined ? dataViewParts : typedArrayParts;
+      bytes = new NativeUint8Array(
+        apply(parts[0], source, []) as ArrayBuffer,
+        apply(parts[1], source, []) as number,
+        apply(parts[2], source, []) as number,
+      );
+    } else {
+      // Throws for anything but an ArrayBuffer.
+      apply(bufferByteLength, source, []);
+      bytes = new NativeUint8Array(source as ArrayBuffer);
+    }
+    const copy = new NativeUint8Array(apply(typedArrayParts[2], bytes, []) as number);
+    apply(typedArraySet, copy, [bytes]);
+    return copy;
+  } catch {
+    // Not binary (the browser made the source a string), or detached: no bytes to keep.
+    return null;
+  }
+}
+
+const DESCRIPTOR_NAMES = Object.keys(DESCRIPTORS);
+
+/** The descriptors the rule may use, read as the FontFace is made, when the browser reads them. */
+function copyDescriptors(given: unknown): Record<string, unknown> | undefined {
+  if (typeof given !== "object" || given === null) return undefined;
+  // No prototype: storing a name never reaches a setter the page put on Object.prototype.
+  const copy = { __proto__: null } as unknown as Record<string, unknown>;
+  for (let i = 0; i < DESCRIPTOR_NAMES.length; i++) {
+    const name = DESCRIPTOR_NAMES[i]!;
+    copy[name] = (given as Record<string, unknown>)[name];
+  }
+  return copy;
 }
 
 export interface FontCapture {
@@ -79,27 +136,40 @@ export interface FontCaptureOptions {
   mask?: NativeMask;
 }
 
+/** A font as its FontFace was made, and its rule once a snapshot has asked for it. */
+interface PendingFont extends CapturedFontSource {
+  /** The document's URL then, which a string source's relative URLs resolve against. */
+  base: string;
+  rule: string | null;
+}
+
 /** Must run before the page's own scripts. */
 export function installFontCapture(target: Window, options: FontCaptureOptions = {}): FontCapture {
   const win = target as Window & typeof globalThis;
-  const sources = new WeakMap<object, CapturedFontSource>();
-  const added = new Map<object, string>();
+  const sources = new WeakMap<object, PendingFont>();
+  const added = new Map<object, PendingFont>();
   let lateTimer: unknown = null;
   let snapshotTaken = false;
-  const schedule = options.setTimer ?? ((callback, ms) => setTimeout(callback, ms));
+  const nativeSetTimeout = win.setTimeout;
+  const schedule =
+    options.setTimer ??
+    ((callback: () => void, ms: number) => apply(nativeSetTimeout, win, [callback, ms]));
 
   const mask = options.mask;
   if (typeof win.FontFace === "function") {
     const original = win.FontFace;
     const handler: ProxyHandler<typeof FontFace> = {
       construct(constructor, args: unknown[], newTarget) {
-        const face = Reflect.construct(constructor, args, newTarget) as object;
-        const source = capturedSource(args[1], target.location.href);
+        const face = construct(constructor, args, newTarget) as object;
+        const given = args[1];
+        const source = typeof given === "string" ? given : copyBytes(given);
         if (source !== null)
-          sources.set(face, {
-            family: String(args[0]),
+          weakMapSet(sources, face, {
+            family: NativeString(args[0]),
             source,
-            descriptors: args[2] as Record<string, unknown> | undefined,
+            descriptors: copyDescriptors(args[2]),
+            base: target.location.href,
+            rule: null,
           });
         return face;
       },
@@ -126,10 +196,10 @@ export function installFontCapture(target: Window, options: FontCaptureOptions =
   if (prototype) {
     const add = prototype.add;
     const replacement = function (this: FontFaceSet, face: FontFace) {
-      const result = add.call(this, face);
-      const source = sources.get(face);
-      if (source && !added.has(face)) {
-        added.set(face, fontFaceRule(source));
+      const result = apply(add, this, [face]) as FontFaceSet;
+      const font = weakMapGet(sources, face);
+      if (font !== undefined && !mapHas(added, face)) {
+        mapSet(added, face, font);
         if (snapshotTaken && options.onLateFont && lateTimer === null)
           lateTimer = schedule(() => {
             lateTimer = null;
@@ -144,7 +214,16 @@ export function installFontCapture(target: Window, options: FontCaptureOptions =
   return {
     css() {
       snapshotTaken = true;
-      return [...added.values()].join("\n");
+      const rules: string[] = [];
+      for (const font of added.values()) {
+        font.rule ??= fontFaceRule(
+          typeof font.source === "string"
+            ? { ...font, source: absoluteUrls(font.source, font.base) }
+            : font,
+        );
+        rules.push(font.rule);
+      }
+      return rules.join("\n");
     },
   };
 }
