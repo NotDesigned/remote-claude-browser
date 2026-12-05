@@ -6,7 +6,7 @@
  * in every same-origin frame too; a press in a frame we cannot reach still moves focus out of
  * this window, which `blur` reports.
  */
-export function onOutsidePress(
+function onOutsidePress(
   isInside: (target: EventTarget | null) => boolean,
   close: () => void,
   root: Document = document,

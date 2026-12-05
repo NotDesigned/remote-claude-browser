@@ -15,7 +15,7 @@ type Listener = (focus: RemoteFocus) => void;
 const listeners = new WeakMap<Replayer, Listener>();
 const latest = new WeakMap<Replayer, RemoteFocus>();
 
-export function remoteFocusOf(event: eventWithTime): RemoteFocus | null {
+function remoteFocusOf(event: eventWithTime): RemoteFocus | null {
   if (event.type !== EventType.Custom || event.data.tag !== REMOTE_FOCUS_EVENT) return null;
   return isRemoteFocus(event.data.payload) ? event.data.payload : null;
 }

@@ -328,7 +328,7 @@ interface PxInputOptions {
 type PxPointerEvent = Pick<MouseEvent, "clientX" | "clientY"> & PointerFields;
 
 /** Attach input directly to the canvas; nodeId=-1 is the frozen wire's node-less sentinel. */
-export function attachPxInput(options: PxInputOptions): () => void {
+function attachPxInput(options: PxInputOptions): () => void {
   const now = options.now ?? Date.now;
   const schedule = options.setTimer ?? setTimeout;
   const cancel = options.clearTimer ?? clearTimeout;

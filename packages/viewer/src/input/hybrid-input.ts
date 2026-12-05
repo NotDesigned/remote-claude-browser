@@ -260,7 +260,7 @@ const MENU_REACH_PX = 400;
  * or a visible listbox or menu with options is shown next to it (claude.ai's slash commands and
  * mentions, a search box's suggestions).
  */
-export function menuOpenFor(field: HTMLElement): boolean {
+function menuOpenFor(field: HTMLElement): boolean {
   if (field.getAttribute("aria-expanded") === "true") return true;
   if ((field.getAttribute("aria-activedescendant") ?? "") !== "") return true;
   const doc = field.ownerDocument;
@@ -305,7 +305,7 @@ function replaceSelection(at: FieldState, text: string): FieldState {
 }
 
 /** The text field hybrid input edits at `target`: a text input, a textarea or an editing host. */
-export function hybridFieldElement(target: EventTarget | null): HTMLElement | null {
+function hybridFieldElement(target: EventTarget | null): HTMLElement | null {
   const host = editingHostOf(target);
   if (host !== null) return host;
   if (!isElement(target)) return null;

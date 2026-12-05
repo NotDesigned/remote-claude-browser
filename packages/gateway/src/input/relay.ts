@@ -1001,13 +1001,13 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, what = "re
 }
 
 /** The text `value` adds at the end of `base`, or null when it changes anything else. */
-export function appendedText(base: string, value: string): string | null {
+function appendedText(base: string, value: string): string | null {
   if (value.length <= base.length || !value.startsWith(base)) return null;
   return value.slice(base.length);
 }
 
 /** Ctrl+A or Cmd+A alone (no Alt or Shift): select all, whichever the viewer's platform. */
-export function isSelectAll(msg: Extract<InputMsg, { t: "key" }>): boolean {
+function isSelectAll(msg: Extract<InputMsg, { t: "key" }>): boolean {
   return (
     (msg.mods & (Mod.Ctrl | Mod.Meta)) !== 0 &&
     (msg.mods & (Mod.Alt | Mod.Shift)) === 0 &&
