@@ -13,6 +13,7 @@ import { join } from "node:path";
 import type { Down } from "@mirror/protocol";
 
 import { createAgentLink } from "../browser/agentlink";
+import { injectAgent } from "../browser/inject";
 import { launchBrowser } from "../browser/launch";
 import { createInputRelay } from "../input/relay";
 import type { CdpSend, TargetRef } from "../types";
@@ -76,7 +77,8 @@ async function evaluate<T>(send: CdpSend, target: TargetRef, expression: string)
   return response.result?.value as T;
 }
 
-function nodeId(snapshot: Extract<Down, { t: "snapshot" }>, domId: string): number {
+/** The recorder id of the element with DOM id `domId` in `data`, if it is there. */
+function findNodeId(data: unknown, domId: string): number | undefined {
   let found: number | undefined;
   const visit = (value: unknown, seen = new Set<object>()): void => {
     if (found !== undefined || typeof value !== "object" || value === null || seen.has(value))
@@ -94,7 +96,12 @@ function nodeId(snapshot: Extract<Down, { t: "snapshot" }>, domId: string): numb
     }
     for (const child of Object.values(record)) visit(child, seen);
   };
-  visit(snapshot.data);
+  visit(data);
+  return found;
+}
+
+function nodeId(snapshot: Extract<Down, { t: "snapshot" }>, domId: string): number {
+  const found = findNodeId(snapshot.data, domId);
   if (found === undefined) throw new Error(`${domId} missing from viewport snapshot`);
   return found;
 }
@@ -128,11 +135,13 @@ async function main(): Promise<void> {
       debounceMs: 30,
     });
     const snapshots: Extract<Down, { t: "snapshot" }>[] = [];
+    const downs: Down[] = [];
     hub.onNeedSnapshot(() => link.sendCmd(page.targetId, { cmd: "snapshot" }));
     void (async () => {
       try {
         for await (const msg of link.msgs(page.targetId)) {
           for (const down of hub.ingest(msg)) {
+            downs.push(down);
             if (down.t !== "snapshot") continue;
             const reason = agreement.noteSnapshot(down);
             if (reason !== undefined) down.reason = reason;
@@ -144,6 +153,12 @@ async function main(): Promise<void> {
       }
     })();
 
+    // The initial tab is already running, not paused at attach. Navigating it while the agent link
+    // is still injecting lets Chrome run the run-immediately recorder scripts a second time in the
+    // new document: two agents announce themselves and the second finds no bridge left to
+    // acquire, so no command (a snapshot included) ever reaches the page. A gateway tab is
+    // navigated long after its injection, so wait for it here too (the link's own promise).
+    await injectAgent(browser, page);
     await browser.send(page.sessionId, "Page.navigate", { url: `http://127.0.0.1:${port}/` });
     await waitFor("fixture and navigation snapshot", async () => {
       const ready = await evaluate<boolean>(
@@ -153,7 +168,19 @@ async function main(): Promise<void> {
       );
       return ready && snapshots.some((snapshot) => snapshot.reason === "nav");
     });
-    let currentNodeId = nodeId(snapshots.at(-1)!, "target");
+    // The navigation snapshot can be taken before the parser reaches the button, which then
+    // arrives as a delta of the same epoch.
+    let initialNodeId: number | undefined;
+    await waitFor("target in the navigation epoch", () => {
+      let start = downs.length - 1;
+      while (start > 0 && downs[start]!.t !== "snapshot") start--;
+      initialNodeId = downs
+        .slice(start)
+        .map((down) => findNodeId("data" in down ? down.data : undefined, "target"))
+        .find((id) => id !== undefined);
+      return initialNodeId !== undefined;
+    });
+    let currentNodeId = initialNodeId!;
     const relay = createInputRelay({
       agentLink: link,
       send: browser.send,
