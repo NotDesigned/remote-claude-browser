@@ -70,27 +70,28 @@ echo 'COMPOSE_FILE=compose.yml:compose.runtime.yml' >> .env
 
 ## 文档
 
-| 读者         | 文档                                                                                               | 内容                                                      |
-| ------------ | -------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| 使用者       | [docs/usage.md](docs/usage.md)                                                                     | 工作台、浏览器配置、出口、CPA、收件箱、remote-cc          |
-| 工作台管理员 | [docs/admin.md](docs/admin.md)                                                                     | 「管理后台」、共享资源、停用和删除用户、批准出口主机      |
-| 部署者       | [docs/deployment.md](docs/deployment.md)                                                           | 安装、compose 组合、公网入口、CPA、升级、备份、资源与超时 |
-| 部署者       | [docs/configuration.md](docs/configuration.md)                                                     | 环境变量和构建参数                                        |
-| 部署者       | [docs/troubleshooting.md](docs/troubleshooting.md)                                                 | 按症状排查                                                |
-| 部署者       | [examples/caddy/README.md](examples/caddy/README.md)                                               | 同机和独立 VPS 的 Caddy 入口                              |
-| 升级的部署者 | [CHANGELOG.md](CHANGELOG.md)                                                                       | 版本历史和升级步骤                                        |
-| 接入方       | [docs/remote-cc.md](docs/remote-cc.md)                                                             | remote-cc 接口契约、令牌、会话授权                        |
-| 安全审查     | [docs/security.md](docs/security.md)                                                               | 威胁模型和信任边界；漏洞报告见 [SECURITY.md](SECURITY.md) |
-| 开发者       | [docs/architecture.md](docs/architecture.md)                                                       | 组件、数据流、不变量、决策                                |
-| 开发者       | [CONTRIBUTING.md](CONTRIBUTING.md)                                                                 | 开发、测试、发布                                          |
-| 编程助手     | [AGENTS.md](AGENTS.md)                                                                             | 对手模型、指纹与反检测验证要求、提交纪律                  |
-| 写文档的人   | [docs/documentation.md](docs/documentation.md)                                                     | 文档规则、归属表、术语                                    |
-| 维护者       | [docs/records/2026-11-03-resource-plane.md](docs/records/2026-11-03-resource-plane.md)             | 资源平面事故复盘                                          |
-| 维护者       | [docs/records/2026-11-06-systemd-operations.md](docs/records/2026-11-06-systemd-operations.md)     | 双机 systemd 部署运维记录                                 |
-| 维护者       | [docs/records/2026-11-16-aliasmode-evaluation.md](docs/records/2026-11-16-aliasmode-evaluation.md) | AliasMode 评测                                            |
-| 维护者       | [docs/records/2026-11-16-windows-runtime.md](docs/records/2026-11-16-windows-runtime.md)           | Windows 浏览器运行端计划                                  |
-| 维护者       | [docs/records/2026-11-27-page-mode-p1-gate.md](docs/records/2026-11-27-page-mode-p1-gate.md)       | 页面模式单写者输入门槛                                    |
-| 维护者       | [docs/records/2026-12-04-hybrid-input.md](docs/records/2026-12-04-hybrid-input.md)                 | 页面模式混合输入评测                                      |
+| 读者         | 文档                                                                                                                   | 内容                                                      |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| 使用者       | [docs/usage.md](docs/usage.md)                                                                                         | 工作台、浏览器配置、出口、CPA、收件箱、remote-cc          |
+| 工作台管理员 | [docs/admin.md](docs/admin.md)                                                                                         | 「管理后台」、共享资源、停用和删除用户、批准出口主机      |
+| 部署者       | [docs/deployment.md](docs/deployment.md)                                                                               | 安装、compose 组合、公网入口、CPA、升级、备份、资源与超时 |
+| 部署者       | [docs/configuration.md](docs/configuration.md)                                                                         | 环境变量和构建参数                                        |
+| 部署者       | [docs/troubleshooting.md](docs/troubleshooting.md)                                                                     | 按症状排查                                                |
+| 部署者       | [examples/caddy/README.md](examples/caddy/README.md)                                                                   | 同机和独立 VPS 的 Caddy 入口                              |
+| 升级的部署者 | [CHANGELOG.md](CHANGELOG.md)                                                                                           | 版本历史和升级步骤                                        |
+| 接入方       | [docs/remote-cc.md](docs/remote-cc.md)                                                                                 | remote-cc 接口契约、令牌、会话授权                        |
+| 安全审查     | [docs/security.md](docs/security.md)                                                                                   | 威胁模型和信任边界；漏洞报告见 [SECURITY.md](SECURITY.md) |
+| 开发者       | [docs/architecture.md](docs/architecture.md)                                                                           | 组件、数据流、不变量、决策                                |
+| 开发者       | [CONTRIBUTING.md](CONTRIBUTING.md)                                                                                     | 开发、测试、发布                                          |
+| 编程助手     | [AGENTS.md](AGENTS.md)                                                                                                 | 对手模型、指纹与反检测验证要求、提交纪律                  |
+| 写文档的人   | [docs/documentation.md](docs/documentation.md)                                                                         | 文档规则、归属表、术语                                    |
+| 维护者       | [docs/records/2026-11-03-resource-plane.md](docs/records/2026-11-03-resource-plane.md)                                 | 资源平面事故复盘                                          |
+| 维护者       | [docs/records/2026-11-06-systemd-operations.md](docs/records/2026-11-06-systemd-operations.md)                         | 双机 systemd 部署运维记录                                 |
+| 维护者       | [docs/records/2026-11-16-aliasmode-evaluation.md](docs/records/2026-11-16-aliasmode-evaluation.md)                     | AliasMode 评测                                            |
+| 维护者       | [docs/records/2026-11-16-windows-runtime.md](docs/records/2026-11-16-windows-runtime.md)                               | Windows 浏览器运行端计划                                  |
+| 维护者       | [docs/records/2026-11-27-page-mode-p1-gate.md](docs/records/2026-11-27-page-mode-p1-gate.md)                           | 页面模式单写者输入门槛                                    |
+| 维护者       | [docs/records/2026-12-04-hybrid-input.md](docs/records/2026-12-04-hybrid-input.md)                                     | 页面模式混合输入评测                                      |
+| 维护者       | [docs/records/2026-12-05-agent-refactor-detection-sites.md](docs/records/2026-12-05-agent-refactor-detection-sites.md) | 采集脚本整理后的检测站点核验                              |
 
 ## 许可
 
