@@ -107,7 +107,10 @@ function copyBytes(source: unknown): Uint8Array | null {
 
 const DESCRIPTOR_NAMES = Object.keys(DESCRIPTORS);
 
-/** The descriptors the rule may use, read as the FontFace is made, when the browser reads them. */
+/**
+ * The descriptors the rule may use, read when the page adds the font, as before: a FontFace that is
+ * never added has its descriptors read only by the browser, once, as stock Chrome does.
+ */
 function copyDescriptors(given: unknown): Record<string, unknown> | undefined {
   if (typeof given !== "object" || given === null) return undefined;
   // No prototype: storing a name never reaches a setter the page put on Object.prototype.
@@ -167,7 +170,7 @@ export function installFontCapture(target: Window, options: FontCaptureOptions =
           weakMapSet(sources, face, {
             family: NativeString(args[0]),
             source,
-            descriptors: copyDescriptors(args[2]),
+            descriptors: args[2] as Record<string, unknown> | undefined,
             base: target.location.href,
             rule: null,
           });
@@ -199,6 +202,7 @@ export function installFontCapture(target: Window, options: FontCaptureOptions =
       const result = apply(add, this, [face]) as FontFaceSet;
       const font = weakMapGet(sources, face);
       if (font !== undefined && !mapHas(added, face)) {
+        font.descriptors = copyDescriptors(font.descriptors);
         mapSet(added, face, font);
         if (snapshotTaken && options.onLateFont && lateTimer === null)
           lateTimer = schedule(() => {

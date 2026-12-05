@@ -69,6 +69,34 @@ describe("installFontCapture", () => {
     );
   });
 
+  it("reads the descriptors only when the font is added, as the browser alone would", () => {
+    const win = fakeWindow();
+    const capture = installFontCapture(win as unknown as Window);
+    const reads: PropertyKey[] = [];
+    const descriptors = new Proxy(
+      { weight: "700" },
+      {
+        get(target, key, receiver) {
+          reads.push(key);
+          return Reflect.get(target, key, receiver) as unknown;
+        },
+      },
+    );
+    const make = () =>
+      new (win.FontFace as unknown as new (...args: unknown[]) => object)(
+        "Bold",
+        "url(a.woff2)",
+        descriptors,
+      );
+    make();
+    expect(reads).toEqual([]);
+    const face = make();
+    expect(reads).toEqual([]);
+    win.fonts.add(face);
+    expect(reads.length).toBeGreaterThan(0);
+    expect(capture.css()).toContain("font-weight: 700");
+  });
+
   it("resolves a relative source against the document", () => {
     const win = fakeWindow();
     const capture = installFontCapture(win as unknown as Window);
