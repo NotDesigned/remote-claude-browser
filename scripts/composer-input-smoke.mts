@@ -391,6 +391,8 @@ const browser = await chromium.launch({
 const wss = new WebSocketServer({ server, path: "/ws" });
 const link = slowLinkConfig();
 const ackMode = smokeAckMode();
+/** When each input reached the gateway (SMOKE_TRACE). */
+const sentAt = new WeakMap<object, number>();
 const inputMode = process.env.SMOKE_INPUT ?? "legacy";
 if (!["proxy", "legacy", "hybrid"].includes(inputMode))
   throw new Error("SMOKE_INPUT must be proxy, hybrid or legacy");
@@ -572,7 +574,8 @@ async function run(
     const entry = { raw, slow: socket, conn };
     sockets.add(entry);
     acks.route("viewer", (down) => {
-      if (process.env.SMOKE_TRACE) ackLog.push([Date.now(), (down as any).iseq, (down as any).final]);
+      if (process.env.SMOKE_TRACE)
+        ackLog.push([Date.now(), (down as any).iseq, (down as any).final]);
       socket.send(JSON.stringify(down));
     });
     raw.on("close", () => {
@@ -632,7 +635,7 @@ async function run(
         } else hub.requestSnapshot("resync");
       }
       if (INPUT_TYPES.includes(message.t)) {
-        if (process.env.SMOKE_TRACE) (message as any).__at = Date.now();
+        if (process.env.SMOKE_TRACE) sentAt.set(message, Date.now());
         sentInput.push(message);
         if (held !== null) held.push(message as InputMsg);
         else void relay("viewer", message as InputMsg);
@@ -646,7 +649,10 @@ async function run(
   });
   const page: Page = await context.newPage();
   page.on("pageerror", (error) => console.error(`${label} viewer error`, error.message));
-  if (process.env.SMOKE_TRACE) page.on("console", (m) => { if (m.text().startsWith("DBG")) console.log(Date.now(), label, m.text()); });
+  if (process.env.SMOKE_TRACE)
+    page.on("console", (m) => {
+      if (m.text().startsWith("DBG")) console.log(Date.now(), label, m.text());
+    });
   try {
     await page.goto(origin + `/?sid=client-1&inputlab=1${hybridInput ? "&input=hybrid" : ""}`);
     await page.waitForFunction(
@@ -1399,11 +1405,42 @@ async function remount({ label, page, remote, mirrored, type, sentInput }: Mirro
     `remount ${JSON.stringify({ label, mode: inputMode, sent, lost, frames, rebuilds })}`,
   );
   if (process.env.SMOKE_TRACE) {
-    const ups = sentInput.slice(traceFrom).map((m: any) => [m.__at, m.t, m.kind ?? "", m.key ?? "", m.text ?? m.insert ?? "", m.iseq ?? m.seq ?? ""]);
-    const pageLog = await remote.evaluate((from) => (window as any).inputLog.slice(from).filter((e: any) => e.type === "beforeinput" || e.type === "REMOUNT" || (e.type === "keydown" && e.key === "Enter")).map((e: any) => [e.at, e.type, e.inputType ?? "", e.data ?? e.key ?? "", e.text]), logFrom);
+    const ups = sentInput
+      .slice(traceFrom)
+      .map((m: any) => [
+        sentAt.get(m),
+        m.t,
+        m.kind ?? "",
+        m.key ?? "",
+        m.text ?? m.insert ?? "",
+        m.iseq ?? m.seq ?? "",
+      ]);
+    const pageLog = await remote.evaluate(
+      (from) =>
+        (window as any).inputLog
+          .slice(from)
+          .filter(
+            (e: any) =>
+              e.type === "beforeinput" ||
+              e.type === "REMOUNT" ||
+              (e.type === "keydown" && e.key === "Enter"),
+          )
+          .map((e: any) => [e.at, e.type, e.inputType ?? "", e.data ?? e.key ?? "", e.text]),
+      logFrom,
+    );
     const viewTrace = await page.evaluate(() => (window as any).__viewTrace);
     const { writeFileSync } = await import("node:fs");
-    writeFileSync(process.env.SMOKE_TRACE + "." + label, JSON.stringify({ label, typedAt, ups, pageLog, viewTrace, acks: (globalThis as any).__ackLog }));
+    writeFileSync(
+      process.env.SMOKE_TRACE + "." + label,
+      JSON.stringify({
+        label,
+        typedAt,
+        ups,
+        pageLog,
+        viewTrace,
+        acks: (globalThis as any).__ackLog,
+      }),
+    );
   }
   textCheck.deepEqual(sent, expected, `${label} remount: messages did not reach the page as typed`);
   assert.deepEqual(lost, [], `${label} remount: focus left the composer while typing`);
@@ -2838,6 +2875,16 @@ async function voice(mirror: Mirror): Promise<void> {
       await page.waitForTimeout(300);
     }
   };
+  /** Until the replay's composer shows the page's text. */
+  const caughtUp = async () => {
+    for (let waited = 0; waited < 10_000; waited += 100) {
+      const there = await remote.evaluate(
+        () => (window as any).composerView.state.doc.textContent as string,
+      );
+      if ((await mirrored.locator("#composer").textContent()) === there) return;
+      await page.waitForTimeout(100);
+    }
+  };
   /** Until the viewer's input is all acknowledged (nothing to wait for without acks). */
   const acknowledged = () =>
     page
@@ -2855,10 +2902,19 @@ async function voice(mirror: Mirror): Promise<void> {
   let typed = "";
   for (const mode of modes) {
     const name = `${mode} dictation`;
-    // The run has put the caret in the composer already; each later round puts it back there.
-    if (typed !== "") await mirrored.locator("#composer").click();
+    // The run has put the caret in the composer already; each later round puts it back there,
+    // once the replay shows all the page dictated, as the person sees it before typing on: over
+    // a slow link the last words can come later, and the legacy path's caret goes where the
+    // page's changes put it (see leftOut.caret), not where the person's keys left it.
+    if (typed !== "") {
+      await caughtUp();
+      await mirrored.locator("#composer").click();
+    }
     await page.waitForTimeout(typed === "" ? 1_500 : 300);
     const words = typed === "" ? "draft before dictation" : ` more ${mode}`;
+    const traceFrom = sentInput.length;
+    const traceLog = await remote.evaluate(() => (window as any).inputLog.length as number);
+    const traceAt = Date.now();
     await type(words, 20);
     typed += words;
     await remote
@@ -2874,6 +2930,28 @@ async function voice(mirror: Mirror): Promise<void> {
     await acknowledged();
     await quiet();
     const before = await composerText();
+    if (process.env.SMOKE_TRACE && !before.includes(words.trim()))
+      console.log(
+        `voice trace ${JSON.stringify({
+          label,
+          name,
+          traceAt,
+          now: Date.now(),
+          before,
+          ups: sentInput
+            .slice(traceFrom)
+            .map((m: any) => [
+              sentAt.get(m),
+              m.t,
+              m.kind ?? "",
+              m.key ?? "",
+              m.text ?? m.insert ?? m.value ?? "",
+              m.iseq ?? m.seq ?? "",
+              m.t === "key" || m.t === "ptr" ? "" : JSON.stringify(m).slice(0, 200),
+            ]),
+          page: await remote.evaluate((from) => (window as any).inputLog.slice(from), traceLog),
+        })}`,
+      );
     assert.ok(before.includes(words.trim()), `${label} ${name}: typing did not arrive`);
     await remote.evaluate((on) => ((window as any).voice.mode = on), mode);
     const log = await remote.evaluate(() => (window as any).inputLog.length as number);
