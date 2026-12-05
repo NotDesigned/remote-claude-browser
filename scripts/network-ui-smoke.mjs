@@ -1,10 +1,9 @@
 // Local fixture only: exercises proxy and CPA management without importing real secrets.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { extname, resolve } from "node:path";
 import { chromium, webkit } from "playwright";
-import { viewerDist } from "./viewer-dist.mjs";
+import { readJson, sendJson, serveViewerFile, viewerDist } from "./viewer-dist.mjs";
+import { artifactPath, writeArtifact } from "./lib/artifacts.mjs";
 import { confirmDialogs } from "./confirm-dialog.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use scripts/limited-run.sh");
@@ -85,13 +84,6 @@ const operations = [];
 const errors = [];
 let profileProxyId = null;
 const sessions = [];
-const json = (response, body, status = 200) =>
-  response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
-const body = async (request) => {
-  const chunks = [];
-  for await (const chunk of request) chunks.push(chunk);
-  return JSON.parse(Buffer.concat(chunks).toString() || "{}");
-};
 let serial = 0;
 const server = createServer(async (request, response) => {
   try {
@@ -105,9 +97,9 @@ const server = createServer(async (request, response) => {
     const visibleProxy = (id) =>
       typeof id === "string" &&
       proxies.some((item) => item.id === id && (item.visibility === "shared" || manage(item)));
-    if (url.pathname === "/api/me") return json(response, { user });
+    if (url.pathname === "/api/me") return sendJson(response, { user });
     if (url.pathname === "/api/accounts")
-      return json(response, {
+      return sendJson(response, {
         accounts: [
           {
             id: "default",
@@ -128,32 +120,33 @@ const server = createServer(async (request, response) => {
         defaultPlatform: "windows",
       });
     if (url.pathname === "/api/accounts/default/proxy" && request.method === "PATCH") {
-      const input = await body(request);
+      const input = await readJson(request, { allowEmpty: true });
       profileProxyId = input.proxyId;
       operations.push({ type: "profile-proxy", input });
-      return json(response, { id: "default", proxyId: profileProxyId });
+      return sendJson(response, { id: "default", proxyId: profileProxyId });
     }
     if (url.pathname === "/api/client/session" && request.method === "POST") {
-      sessions.push(await body(request));
-      return json(response, {
+      sessions.push(await readJson(request, { allowEmpty: true }));
+      return sendJson(response, {
         sid: "client-1",
         label: "Fixture",
         sharedAccount: true,
       });
     }
     if (/^\/api\/client\/session\/[^/]+\/cpa\/oauth$/.test(url.pathname)) {
-      const input = await body(request);
+      const input = await readJson(request, { allowEmpty: true });
       operations.push({ type: "oauth-open-remote", input });
-      return json(response, { ok: true });
+      return sendJson(response, { ok: true });
     }
-    if (url.pathname.endsWith("/theme")) return json(response, { theme: "auto", applied: true });
-    if (url.pathname.endsWith("/downloads")) return json(response, []);
+    if (url.pathname.endsWith("/theme"))
+      return sendJson(response, { theme: "auto", applied: true });
+    if (url.pathname.endsWith("/downloads")) return sendJson(response, []);
     if (url.pathname === "/api/proxies")
-      return json(response, {
+      return sendJson(response, {
         proxies: proxies.filter((item) => item.visibility === "shared" || manage(item)),
       });
     if (/^\/api\/proxies\/[^/]+\/check$/.test(url.pathname) && request.method === "POST")
-      return json(response, {
+      return sendJson(response, {
         health: {
           status: "healthy",
           exitIp: "203.0.113.30",
@@ -163,12 +156,12 @@ const server = createServer(async (request, response) => {
       });
     if (url.pathname === "/api/proxy-sources") {
       if (request.method === "GET")
-        return json(response, {
+        return sendJson(response, {
           sources: sources
             .filter((item) => item.visibility === "shared" || manage(item))
             .map((item) => ({ ...item, canManage: manage(item) })),
         });
-      const input = await body(request);
+      const input = await readJson(request, { allowEmpty: true });
       operations.push({ type: "source-create", input });
       const source = {
         id: `source-${++serial}`,
@@ -181,14 +174,14 @@ const server = createServer(async (request, response) => {
         updatedAt: Date.now(),
       };
       sources.push(source);
-      return json(response, { source: { ...source, canManage: true } });
+      return sendJson(response, { source: { ...source, canManage: true } });
     }
     if (url.pathname.startsWith("/api/proxy-sources/")) {
       const id = url.pathname.split("/")[3];
       const source = sources.find((item) => item.id === id);
-      if (!manage(source)) return json(response, { error: "没有管理来源的权限" }, 403);
+      if (!manage(source)) return sendJson(response, { error: "没有管理来源的权限" }, 403);
       if (url.pathname.endsWith("/usage"))
-        return json(response, { usage: { profiles: 2, credentials: 1 } });
+        return sendJson(response, { usage: { profiles: 2, credentials: 1 } });
       operations.push({
         type:
           request.method === "DELETE"
@@ -203,22 +196,22 @@ const server = createServer(async (request, response) => {
         return response.writeHead(204).end();
       }
       if (request.method === "PATCH") {
-        const input = await body(request);
+        const input = await readJson(request, { allowEmpty: true });
         operations.at(-1).input = input;
         const { url: subscriptionUrl, content: _content, ...metadata } = input;
         Object.assign(source, metadata);
         if (subscriptionUrl) source.subscription = true;
       }
-      return json(response, { source: { ...source, canManage: true } });
+      return sendJson(response, { source: { ...source, canManage: true } });
     }
     if (url.pathname === "/api/cpa/instances") {
       if (request.method === "GET")
-        return json(response, {
+        return sendJson(response, {
           instances: instances
             .filter((item) => item.scope === "shared" || item.ownerId === user.id)
             .map((item) => ({ ...item, canManage: manageCpa(item) })),
         });
-      const input = await body(request);
+      const input = await readJson(request, { allowEmpty: true });
       const instance = {
         id: `cpa-${++serial}`,
         ownerId: user.id,
@@ -243,20 +236,22 @@ const server = createServer(async (request, response) => {
         },
       ]);
       keys.set(instance.id, []);
-      return json(response, { instance: { ...instance, canManage: true } });
+      return sendJson(response, { instance: { ...instance, canManage: true } });
     }
     if (url.pathname.startsWith("/api/cpa/instances/")) {
       const [, , , , id, action, detail] = url.pathname.split("/");
       const instance = instances.find((item) => item.id === id);
       if (!(manageCpa(instance) || (action === "keys" && instance.scope === "shared")))
-        return json(response, { error: "CPA_FORBIDDEN", message: "没有管理此实例的权限" }, 403);
+        return sendJson(response, { error: "CPA_FORBIDDEN", message: "没有管理此实例的权限" }, 403);
       const input =
-        request.method === "GET" || request.method === "DELETE" ? {} : await body(request);
+        request.method === "GET" || request.method === "DELETE"
+          ? {}
+          : await readJson(request, { allowEmpty: true });
       operations.push({ type: `cpa-${action}${detail ? "-" + detail : ""}`, id, input });
       if (action === "start" || action === "stop") {
         instance.status = action === "start" ? "running" : "stopped";
         instance.desiredState = instance.status;
-        return json(response, { instance: { ...instance, canManage: true } });
+        return sendJson(response, { instance: { ...instance, canManage: true } });
       }
       if (action === "check") {
         const health = {
@@ -269,31 +264,31 @@ const server = createServer(async (request, response) => {
           if (credential.proxyId)
             Object.assign(credential, { timeZone: health.timeZone, exitHealth: health });
         instance.egress = "healthy";
-        return json(response, { instance: { ...instance, canManage: true } });
+        return sendJson(response, { instance: { ...instance, canManage: true } });
       }
       if (action === "credentials") {
         const saved = credentials.get(id) ?? [];
-        if (request.method === "GET") return json(response, { credentials: saved });
+        if (request.method === "GET") return sendJson(response, { credentials: saved });
         if (request.method === "DELETE") {
           credentials.set(
             id,
             saved.filter((item) => item.name !== url.searchParams.get("name")),
           );
-          return json(response, { ok: true });
+          return sendJson(response, { ok: true });
         }
         if (detail === "proxy" && !visibleProxy(input.proxyId))
-          return json(response, { error: "CPA_EXIT_REQUIRED", message: "请选择代理节点" }, 400);
+          return sendJson(response, { error: "CPA_EXIT_REQUIRED", message: "请选择代理节点" }, 400);
         Object.assign(
           saved.find((item) => item.name === input.name),
           detail === "status"
             ? { disabled: input.disabled }
             : { proxyId: input.proxyId, needsBinding: false, timeZone: "Asia/Tokyo" },
         );
-        return json(response, { ok: true });
+        return sendJson(response, { ok: true });
       }
       if (action === "oauth") {
         if (!detail && request.method === "GET")
-          return json(response, {
+          return sendJson(response, {
             sessions: instance.authorizing
               ? [
                   {
@@ -306,7 +301,7 @@ const server = createServer(async (request, response) => {
           });
         if (detail === "cancel") {
           instance.authorizing = false;
-          return json(response, { instance: { ...instance, canManage: true } });
+          return sendJson(response, { instance: { ...instance, canManage: true } });
         }
         if (detail === "callback") {
           credentials.set(id, [
@@ -321,18 +316,18 @@ const server = createServer(async (request, response) => {
               timeZone: "Asia/Tokyo",
             },
           ]);
-          return json(response, { ok: true });
+          return sendJson(response, { ok: true });
         }
         if (detail === "status") {
           instance.authorizing = false;
           instance.authorization = "ready";
-          return json(response, { status: "ok" });
+          return sendJson(response, { status: "ok" });
         }
         if (!visibleProxy(input.proxyId))
-          return json(response, { error: "CPA_EXIT_REQUIRED", message: "请选择代理节点" }, 400);
+          return sendJson(response, { error: "CPA_EXIT_REQUIRED", message: "请选择代理节点" }, 400);
         oauthProxies.set(id, input.proxyId);
         instance.authorizing = true;
-        return json(response, {
+        return sendJson(response, {
           url: "https://example.com/fixture-oauth",
           state: "fixture-state",
           status: "ok",
@@ -341,7 +336,7 @@ const server = createServer(async (request, response) => {
       if (action === "keys") {
         const saved = keys.get(id) ?? [];
         if (request.method === "GET")
-          return json(response, {
+          return sendJson(response, {
             keys: saved.filter((item) => user.role === "admin" || item.userId === user.id),
           });
         if (request.method === "DELETE") {
@@ -349,7 +344,7 @@ const server = createServer(async (request, response) => {
             id,
             saved.filter((item) => item.id !== detail),
           );
-          return json(response, { ok: true });
+          return sendJson(response, { ok: true });
         }
         const key = {
           id: `key-${++serial}`,
@@ -362,25 +357,16 @@ const server = createServer(async (request, response) => {
         };
         saved.push(key);
         keys.set(id, saved);
-        return json(response, { key: { ...key, token: "rcpa_fixture-once-only-token" } });
+        return sendJson(response, { key: { ...key, token: "rcpa_fixture-once-only-token" } });
       }
     }
-    if (url.pathname.startsWith("/api/")) return json(response, {}, 404);
-    const file = resolve(root, url.pathname === "/" ? "index.html" : `.${url.pathname}`);
-    if (!file.startsWith(root + "/")) return response.writeHead(403).end();
-    const bytes = await readFile(file);
-    response
-      .writeHead(200, {
-        "content-type":
-          { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" }[extname(file)] ??
-          "application/octet-stream",
-      })
-      .end(bytes);
+    if (url.pathname.startsWith("/api/")) return sendJson(response, {}, 404);
+    await serveViewerFile(root, url.pathname, response);
   } catch (error) {
     if (error.code === "ENOENT") response.writeHead(404).end();
     else {
       errors.push(String(error));
-      json(response, { error: "Fixture failure" }, 500);
+      sendJson(response, { error: "Fixture failure" }, 500);
     }
   }
 });
@@ -417,9 +403,8 @@ try {
     const profileCard = page.getByRole("button", { name: /默认配置.*未登录/ });
     await profileCard.waitFor();
     assert.equal(await profileCard.isDisabled(), true);
-    await mkdir("artifacts", { recursive: true });
     await page.screenshot({
-      path: `artifacts/exit-required-picker-${engine}-${mobile ? "phone" : "desktop"}.png`,
+      path: artifactPath(`exit-required-picker-${engine}-${mobile ? "phone" : "desktop"}.png`),
     });
     for (const proxyId of ["proxy-shared", "proxy-private", ""]) {
       await click(page.getByRole("button", { name: "管理「默认配置」", exact: true }));
@@ -434,7 +419,7 @@ try {
       );
       if (proxyId === "proxy-shared")
         await page.screenshot({
-          path: `artifacts/exit-required-editor-${engine}-${mobile ? "phone" : "desktop"}.png`,
+          path: artifactPath(`exit-required-editor-${engine}-${mobile ? "phone" : "desktop"}.png`),
         });
       const choices = await select
         .locator("option")
@@ -640,7 +625,7 @@ try {
     assert.equal(credentials.get(ownInstance.id)[0].proxyId, null);
     await oauthProxy.scrollIntoViewIfNeeded();
     await page.screenshot({
-      path: `artifacts/cpa-explicit-proxy-${engine}-${mobile ? "phone" : "desktop"}.png`,
+      path: artifactPath(`cpa-explicit-proxy-${engine}-${mobile ? "phone" : "desktop"}.png`),
     });
     await legacyProxy.selectOption("proxy-shared");
     await panel.getByText("凭据出口和时区已更新。", { exact: true }).waitFor();
@@ -765,9 +750,8 @@ try {
     assert.ok(
       !storage.includes("fixture-secret") && !storage.includes("rcpa_fixture-once-only-token"),
     );
-    await mkdir("artifacts", { recursive: true });
     await page.screenshot({
-      path: `artifacts/network-panel-${engine}-${mobile ? "phone" : "desktop"}.png`,
+      path: artifactPath(`network-panel-${engine}-${mobile ? "phone" : "desktop"}.png`),
     });
     await click(panel.getByRole("button", { name: "关闭网络与接入", exact: true }));
     await panel.waitFor({ state: "hidden" });
@@ -820,7 +804,7 @@ try {
     await panel.getByRole("button", { name: "停止实例", exact: true }).waitFor();
     await inheritedOAuthProxy.scrollIntoViewIfNeeded();
     await page.screenshot({
-      path: `artifacts/cpa-inherited-proxy-${engine}-${mobile ? "phone" : "desktop"}.png`,
+      path: artifactPath(`cpa-inherited-proxy-${engine}-${mobile ? "phone" : "desktop"}.png`),
     });
     await inheritedOAuthProxy.selectOption("proxy-shared");
     const refreshed = page.waitForResponse(
@@ -944,8 +928,8 @@ try {
     await context.close();
   }
   assert.deepEqual(errors, []);
-  await writeFile(
-    `artifacts/network-ui-smoke-${engine}.json`,
+  await writeArtifact(
+    `network-ui-smoke-${engine}.json`,
     JSON.stringify({ engine, localFixtureOnly: true, checks }, null, 2),
   );
   console.log(JSON.stringify({ engine, localFixtureOnly: true, checks }));

@@ -1,10 +1,9 @@
 // Local fixture only: checks the assembled viewer without using a website account.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdir, readFile } from "node:fs/promises";
-import { extname, resolve } from "node:path";
 import { chromium, webkit } from "playwright";
-import { viewerDist } from "./viewer-dist.mjs";
+import { readJson, sendJson, serveViewerFile, viewerDist } from "./viewer-dist.mjs";
+import { artifactPath } from "./lib/artifacts.mjs";
 import { confirmDialogs } from "./confirm-dialog.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use scripts/limited-run.sh");
@@ -62,21 +61,17 @@ let currentClientKey;
 let defaultAccount = "default";
 const engine = process.env.PROFILE_PICKER_BROWSER ?? "chromium";
 const errors = [];
-const json = (res, value, status = 200) =>
-  res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://fixture.test");
     if (url.pathname === "/api/me")
-      return json(res, {
+      return sendJson(res, {
         user: { id: "fixture", username: "reader", role: "user", enabled: true, createdAt: 1 },
       });
     if (url.pathname === "/api/accounts" && req.method === "POST") {
-      const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
-      const { name, proxyId, platform } = JSON.parse(Buffer.concat(chunks).toString());
+      const { name, proxyId, platform } = await readJson(req);
       const proxy = proxies.find((item) => item.id === proxyId);
-      if (!proxy) return json(res, { error: "请选择出口节点" }, 400);
+      if (!proxy) return sendJson(res, { error: "请选择出口节点" }, 400);
       creations.push({ name, proxyId, platform });
       const account = {
         id: "p-9876543210",
@@ -92,13 +87,13 @@ const server = createServer(async (req, res) => {
         proxyName: proxy.name,
       };
       accounts.push(account);
-      return json(res, account);
+      return sendJson(res, account);
     }
-    if (url.pathname === "/api/proxies") return json(res, { proxies });
-    if (url.pathname === "/api/proxy-sources") return json(res, { sources: [] });
+    if (url.pathname === "/api/proxies") return sendJson(res, { proxies });
+    if (url.pathname === "/api/proxy-sources") return sendJson(res, { sources: [] });
     if (/^\/api\/proxies\/[^/]+\/check$/.test(url.pathname) && req.method === "POST") {
       proxyChecks.push(url.pathname.split("/")[3]);
-      return json(res, {
+      return sendJson(res, {
         health: createExitFailure
           ? { status: "error", checkedAt: Date.now(), error: "代理连接失败，请检查节点" }
           : {
@@ -111,7 +106,7 @@ const server = createServer(async (req, res) => {
     }
     if (/^\/api\/accounts\/[^/]+\/exit\/check$/.test(url.pathname) && req.method === "POST") {
       const account = accounts.find((item) => item.id === url.pathname.split("/")[3]);
-      return json(res, {
+      return sendJson(res, {
         scope: account.running ? "browser" : "node",
         health: exitCheckFailure
           ? { status: "error", checkedAt: Date.now(), error: "代理连接失败，请检查节点" }
@@ -125,44 +120,38 @@ const server = createServer(async (req, res) => {
       });
     }
     if (/^\/api\/accounts\/[^/]+\/proxy$/.test(url.pathname) && req.method === "PATCH") {
-      const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
-      const { proxyId } = JSON.parse(Buffer.concat(chunks).toString());
+      const { proxyId } = await readJson(req);
       const account = accounts.find((item) => item.id === url.pathname.split("/")[3]);
       account.proxyId = proxyId;
       account.proxyName = proxies.find((item) => item.id === proxyId)?.name ?? null;
       proxyChanges.push({ id: account.id, proxyId });
-      return json(res, account);
+      return sendJson(res, account);
     }
     if (/^\/api\/accounts\/[^/]+\/platform$/.test(url.pathname) && req.method === "PATCH") {
-      const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
-      const { platform } = JSON.parse(Buffer.concat(chunks).toString());
+      const { platform } = await readJson(req);
       const account = accounts.find((item) => item.id === url.pathname.split("/")[3]);
       account.platform = platform;
       account.browserEngine = "aliasmode";
       platformChanges.push({ id: account.id, platform });
-      return json(res, { platform });
+      return sendJson(res, { platform });
     }
     if (url.pathname.startsWith("/api/accounts/") && req.method === "PATCH") {
-      const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
-      const { name } = JSON.parse(Buffer.concat(chunks).toString());
+      const { name } = await readJson(req);
       const account = accounts.find(
         (item) => item.id === url.pathname.slice("/api/accounts/".length),
       );
       account.name = name.trim().replace(/\s+/g, " ");
       renames.push({ id: account.id, name: account.name });
-      return json(res, account);
+      return sendJson(res, account);
     }
     if (/^\/api\/accounts\/[^/]+\/default$/.test(url.pathname) && req.method === "POST") {
       defaultAccount = url.pathname.split("/")[3];
       defaultChanges.push(defaultAccount);
-      return json(res, { account: defaultAccount });
+      return sendJson(res, { account: defaultAccount });
     }
     if (url.pathname.startsWith("/api/accounts/") && req.method === "DELETE") {
       const id = url.pathname.slice("/api/accounts/".length);
-      if (id === defaultAccount) return json(res, { error: "默认配置不能删除" }, 409);
+      if (id === defaultAccount) return sendJson(res, { error: "默认配置不能删除" }, 409);
       accounts.splice(
         accounts.findIndex((account) => account.id === id),
         1,
@@ -171,7 +160,7 @@ const server = createServer(async (req, res) => {
       return res.writeHead(204).end();
     }
     if (url.pathname === "/api/accounts")
-      return json(res, {
+      return sendJson(res, {
         ...platformCapabilities,
         accounts: [...accounts].sort(
           (a, b) => Number(b.id === defaultAccount) - Number(a.id === defaultAccount),
@@ -180,44 +169,31 @@ const server = createServer(async (req, res) => {
         default: defaultAccount,
       });
     if (url.pathname === "/api/client/session/client-1/account") {
-      const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
-      const body = JSON.parse(Buffer.concat(chunks).toString());
+      const body = await readJson(req);
       current = body.account;
       sessionAccounts.set(currentClientKey, current);
       switches.push(body);
-      return json(res, { account: current });
+      return sendJson(res, { account: current });
     }
     if (url.pathname === "/api/client/session") {
-      const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
-      admissions.push(JSON.parse(Buffer.concat(chunks).toString()));
+      admissions.push(await readJson(req));
       const request = admissions.at(-1);
       currentClientKey = request.clientKey;
       current = sessionAccounts.get(currentClientKey) ?? request.account ?? defaultAccount;
       sessionAccounts.set(currentClientKey, current);
-      return json(res, {
+      return sendJson(res, {
         sid: "client-1",
         label: "Fixture",
         sharedAccount: true,
       });
     }
-    if (url.pathname.endsWith("/theme")) return json(res, { theme: "auto", applied: true });
-    if (url.pathname.endsWith("/downloads")) return json(res, []);
+    if (url.pathname.endsWith("/theme")) return sendJson(res, { theme: "auto", applied: true });
+    if (url.pathname.endsWith("/downloads")) return sendJson(res, []);
     if (url.pathname === "/logout") return res.writeHead(204).end();
     if (url.pathname === "/gate")
       return res.writeHead(200, { "content-type": "text/html" }).end("<h1>登录</h1>");
-    if (url.pathname.startsWith("/api/")) return json(res, {}, 404);
-    const file = resolve(root, url.pathname === "/" ? "index.html" : `.${url.pathname}`);
-    if (!file.startsWith(root + "/")) return res.writeHead(403).end();
-    const bytes = await readFile(file);
-    res
-      .writeHead(200, {
-        "content-type":
-          { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" }[extname(file)] ??
-          "application/octet-stream",
-      })
-      .end(bytes);
+    if (url.pathname.startsWith("/api/")) return sendJson(res, {}, 404);
+    await serveViewerFile(root, url.pathname, res);
   } catch (error) {
     if (error.code === "ENOENT") res.writeHead(404).end();
     else {
@@ -651,14 +627,13 @@ try {
   accounts[1].signedIn = true;
   accounts[1].email = "work@example.com";
   await page.getByText("work@example.com", { exact: true }).waitFor({ timeout: 10_000 });
-  await mkdir("artifacts", { recursive: true });
-  await page.screenshot({ path: "artifacts/profile-picker-light.png" });
+  await page.screenshot({ path: artifactPath("profile-picker-light.png") });
   await page.getByRole("button", { name: "菜单", exact: true }).click();
   await page.getByRole("button", { name: "深色", exact: true }).click();
   await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
-  await page.screenshot({ path: "artifacts/profile-picker-menu-dark.png" });
+  await page.screenshot({ path: artifactPath("profile-picker-menu-dark.png") });
   await page.keyboard.press("Escape");
-  await page.screenshot({ path: "artifacts/profile-picker-dark.png" });
+  await page.screenshot({ path: artifactPath("profile-picker-dark.png") });
   await page.getByRole("button", { name: "新建浏览器配置" }).click();
   await page.getByLabel("浏览器配置名称").fill("临时配置");
   await page.getByRole("button", { name: "取消", exact: true }).click();
@@ -891,7 +866,7 @@ try {
     width: node.clientWidth,
   }));
   assert.ok(layout.scroll <= layout.width + 1, JSON.stringify(layout));
-  await phone.screenshot({ path: "artifacts/profile-picker-phone.png" });
+  await phone.screenshot({ path: artifactPath("profile-picker-phone.png") });
   const targets = await phone
     .locator(".profile-tools button")
     .evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height));
@@ -1047,7 +1022,7 @@ try {
     createLayout.selectFont >= 16 && createLayout.controls.every((height) => height >= 44),
     JSON.stringify(createLayout),
   );
-  await phone.screenshot({ path: `artifacts/profile-create-${engine}-phone.png` });
+  await phone.screenshot({ path: artifactPath(`profile-create-${engine}-phone.png`) });
   await phone.getByRole("button", { name: "取消", exact: true }).tap();
   const phoneSession = phone.waitForResponse(
     (response) => new URL(response.url()).pathname === "/api/client/session",
@@ -1080,7 +1055,7 @@ try {
     true,
   );
   await phone.screenshot({
-    path: `artifacts/exit-required-profile-picker-${engine}-phone-switch.png`,
+    path: artifactPath(`exit-required-profile-picker-${engine}-phone-switch.png`),
   });
   await phone.getByRole("button", { name: "菜单", exact: true }).tap();
   await phone.getByRole("button", { name: "退出登录", exact: true }).tap();

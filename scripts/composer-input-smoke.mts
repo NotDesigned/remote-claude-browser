@@ -48,10 +48,7 @@
 // MIRROR_LIVE_TREE_VERIFY=1 also checks the tree against the page after every run.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
-import { resolve, extname } from "node:path";
-import { createRequire } from "node:module";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import {
   chromium,
   devices,
@@ -61,22 +58,29 @@ import {
   type Page,
 } from "playwright";
 import { proxyGate } from "./lib/proxy-gate.mts";
-import { createAgentBundle } from "../packages/agent/dist/index.js";
 import {
-  ChunkReassembler,
+  CAP_LIVE_TREE,
   LOCAL_RESYNC_REASON,
   type AgentMsg,
-  type AgentCmdInput,
-  type CmdRes,
   type Down,
   type Up,
 } from "../packages/protocol/src/index";
-import { encodeDownOnce, TabHub, type LiveTreeOptions } from "../packages/gateway/src/hub/tabhub";
-import { TreeBudget } from "../packages/gateway/src/hub/live-tree/budget";
+import { encodeDownOnce, TabHub } from "../packages/gateway/src/hub/tabhub";
 import { pageSyncMetrics } from "../packages/gateway/src/hub/live-tree/metrics";
 import { createInputRelay, type InputMsg } from "../packages/gateway/src/input/relay";
+import { ackCaps } from "../packages/gateway/src/input/acks";
 import { CATCH_UP_INTERVAL_MS, ViewerConn } from "../packages/gateway/src/ws/viewerconn";
-import { viewerDist } from "./viewer-dist.mjs";
+import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
+import { chromePath } from "./lib/chrome.mjs";
+import { smokeLiveTree } from "./lib/live-tree.mts";
+import {
+  INPUT_TYPES,
+  WebSocketServer,
+  answerPing,
+  applyView,
+  greetViewer,
+  recordPage,
+} from "./lib/fixture-mirror.mts";
 import { describeLink, slowLinkConfig, slowSocket, type SlowSocket } from "./lib/slow-link.mts";
 import {
   coverageProblems,
@@ -87,8 +91,6 @@ import {
   type AckHarness,
 } from "./lib/ack-harness.mts";
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use limited-run.sh");
-const require = createRequire(new URL("../packages/gateway/package.json", import.meta.url));
-const { WebSocketServer } = require("ws");
 const root = viewerDist();
 const composerScript = await readFile(
   new URL("./fixtures/prosemirror-composer.js", import.meta.url),
@@ -374,29 +376,13 @@ const server = createServer(async (request, response) => {
       .end(JSON.stringify({ sid: "client-1", label: "Composer QA", sharedAccount: true }));
     return;
   }
-  const file = resolve(root, path === "/" ? "index.html" : "." + path);
-  if (!file.startsWith(root + "/")) {
-    response.writeHead(403).end();
-    return;
-  }
-  try {
-    const body = await readFile(file);
-    const types: Record<string, string> = {
-      ".js": "text/javascript",
-      ".css": "text/css",
-      ".html": "text/html",
-    };
-    response
-      .writeHead(200, { "content-type": types[extname(file)] ?? "application/octet-stream" })
-      .end(body);
-  } catch {
-    response.writeHead(404).end();
-  }
+  // Any failure to read a file is a 404 here.
+  await serveViewerFile(root, path, response).catch(() => response.writeHead(404).end());
 });
 await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 const browser = await chromium.launch({
-  executablePath: process.env.CHROME_PATH ?? chromium.executablePath(),
+  executablePath: chromePath(),
   headless: true,
 });
 const wss = new WebSocketServer({ server, path: "/ws" });
@@ -412,11 +398,6 @@ if (inputMode !== "legacy" && ackMode === "off")
 const device = process.env.SMOKE_DEVICE ?? "";
 if (!["", "desktop", "iphone", "pixel"].includes(device))
   throw new Error("SMOKE_DEVICE must be desktop, iphone or pixel");
-console.log(
-  `composer-input: ${describeLink(link)}, MIRROR_INPUT_ACKS=${ackMode}, input ${inputMode}${
-    device ? `, ${device}` : ""
-  }`,
-);
 /** The viewer's browser context for a run. */
 const contextFor = (softKeyboard: boolean): BrowserContextOptions => {
   const named = device === "iphone" ? "iPhone 15" : device === "pixel" ? "Pixel 7" : null;
@@ -428,28 +409,23 @@ const contextFor = (softKeyboard: boolean): BrowserContextOptions => {
     ? { viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true }
     : { viewport: { width: 1100, height: 800 } };
 };
-const liveTree: LiveTreeOptions | false =
-  process.env.MIRROR_LIVE_TREE !== "0"
-    ? {
-        ringEvents: 2_000,
-        ringBytes: 2 * 1024 * 1024,
-        maxNodes: 400_000,
-        maxBytes: 48 * 1024 * 1024,
-        maxSidecar: 20_000,
-        verify: process.env.MIRROR_LIVE_TREE_VERIFY === "1",
-        budget: new TreeBudget(256 * 1024 * 1024),
-      }
-    : false;
+const liveTree = smokeLiveTree();
+// The caps the gateway's hello carries in this configuration (ws/viewer-hub.ts): MIRROR_INPUT_ACKS
+// and MIRROR_PROXY_INPUT through ackCaps, then tree1 with the live tree.
+const PROXY_INPUT = { legacy: "off", proxy: "on", hybrid: "hybrid" } as const;
+const helloCaps = [
+  ...ackCaps(ackMode, PROXY_INPUT[inputMode as keyof typeof PROXY_INPUT]),
+  ...(liveTree ? [CAP_LIVE_TREE] : []),
+];
 console.log(
-  `composer-input: ${describeLink(link)}, MIRROR_INPUT_ACKS=${ackMode}, MIRROR_LIVE_TREE=${liveTree ? 1 : 0}`,
+  `composer-input: ${describeLink(link)}, MIRROR_INPUT_ACKS=${ackMode}, input ${inputMode}${
+    device ? `, ${device}` : ""
+  }, MIRROR_LIVE_TREE=${liveTree ? 1 : 0}`,
 );
 /** Per run with the live tree: subtree answers and their size against the whole snapshot. */
 const treeRuns: Array<Record<string, unknown>> = [];
 const sockets = new Set<{ raw: any; slow: SlowSocket; conn: ViewerConn }>();
-const chunks = new ChunkReassembler();
-const pending = new Map<number, (reply: CmdRes) => void>();
 const failures: string[] = [];
-let reqId = 0;
 const watchdog = setTimeout(() => process.exit(124), 480_000);
 // As the gateway's fan-out: through each viewer's connection, which holds a tab's deltas back
 // while that viewer's own catch-up of the tab waits to go (packages/gateway/src/ws/viewerconn.ts).
@@ -502,55 +478,22 @@ async function run(
   const hub = new TabHub({ sessionId: "client-1", tabId: "composer", liveTree });
   const tree = { subtrees: 0, subtreeBytes: [] as number[], fullBytes: 0, catchUps: 0, gone: 0 };
   const remote = await browser.newPage({ viewport: { width: 390, height: 700 } });
-  await remote.exposeFunction("__mirror_emit", (payload: string) => {
-    const message = chunks.add(payload);
-    if (!message) return;
-    if (message.kind === "cmdres") {
-      pending.get(message.reqId)?.(message);
-      return;
-    }
-    const downs = hub.ingest(message as AgentMsg);
-    acks.observe(downs);
-    for (const down of downs) broadcast(down);
-  });
   // A Mac persona (AliasMode's default): the page's editor binds its shortcuts to Meta.
   const remoteMac = MAC_REMOTE.has(body);
-  await remote.addInitScript({ content: createAgentBundle({ canvas: { enabled: false } }) });
-  await remote.route(remoteUrl, (route) =>
-    route.fulfill({
-      contentType: "text/html",
-      body: remoteMac
-        ? remoteHtml.replace(
-            "<script>",
-            `<script>Object.defineProperty(navigator, "platform", { get: () => "MacIntel" });</script><script>`,
-          )
-        : remoteHtml,
-    }),
-  );
-  await remote.goto(remoteUrl);
-  await remote.waitForFunction(() => typeof (window as any).__mirror_cmd === "function");
-  const remoteCdp = await remote.context().newCDPSession(remote);
-  const sendCmd = async (_tab: string, command: AgentCmdInput): Promise<CmdRes> => {
-    const id = ++reqId;
-    let timer: ReturnType<typeof setTimeout>;
-    const response = new Promise<CmdRes>((resolve, reject) => {
-      pending.set(id, resolve);
-      timer = setTimeout(() => reject(new Error("fixture command timed out")), 5_000);
-    });
-    try {
-      const [result] = await Promise.all([
-        response,
-        remote.evaluate(
-          ({ command, id }) => (window as any).__mirror_cmd({ ...command, reqId: id }),
-          { command, id },
-        ),
-      ]);
-      return result;
-    } finally {
-      clearTimeout(timer!);
-      pending.delete(id);
-    }
-  };
+  const { sendCmd, cdp: remoteCdp } = await recordPage(remote, {
+    url: remoteUrl,
+    html: remoteMac
+      ? remoteHtml.replace(
+          "<script>",
+          `<script>Object.defineProperty(navigator, "platform", { get: () => "MacIntel" });</script><script>`,
+        )
+      : remoteHtml,
+    onMessage: (message: AgentMsg) => {
+      const downs = hub.ingest(message);
+      acks.observe(downs);
+      for (const down of downs) broadcast(down);
+    },
+  });
   hub.onNeedSnapshot(() => sendCmd("composer", { cmd: "snapshot" }));
   const acks = createAckHarness({
     mode: ackMode,
@@ -630,51 +573,27 @@ async function run(
       sockets.delete(entry);
       socket.close();
     });
-    socket.send(
-      JSON.stringify({
-        t: "hello",
-        viewerId: "viewer",
-        role: "driver",
-        sessionId: "client-1",
-        serverTs: Date.now(),
-        ...(acks.caps.length > 0 || liveTree
-          ? {
-              caps: [
-                ...acks.caps,
-                ...(proxyInput ? ["proxyin1"] : hybridInput ? ["proxyin1", "hybridin1"] : []),
-                ...(liveTree ? ["tree1"] : []),
-              ],
-            }
-          : {}),
-      }),
-    );
-    socket.send(
-      JSON.stringify({
-        t: "tabs",
-        tabs: [{ id: "composer", title: "Composer", url: remoteUrl, active: true }],
-      }),
-    );
+    const send = (text: string) => socket.send(text);
+    // The tab's state goes through the viewer's connection, as on the gateway.
+    greetViewer(send, {
+      viewerId: "viewer",
+      caps: helloCaps,
+      tab: "composer",
+      title: "Composer",
+      url: remoteUrl,
+    });
     conn.sendCatchUp(hub.joinPayload());
     socket.onMessage((text) => {
       counters.bytesUp += Buffer.byteLength(text);
       const message = JSON.parse(text) as Up;
-      if (message.t === "ping")
-        socket.send(
-          JSON.stringify({
-            t: "pong",
-            id: message.id,
-            sentTs: message.sentTs,
-            serverTs: Date.now(),
-          }),
-        );
-      if (message.t === "view") counters.views += 1;
-      if (message.t === "view")
+      answerPing(send, message);
+      if (message.t === "view") {
+        counters.views += 1;
         queue = queue.then(async () => {
           viewport = { w: message.w, h: message.h };
-          hub.viewport = { ...viewport, dpr: 1 };
-          await remote.setViewportSize({ width: message.w, height: message.h });
-          hub.requestSnapshot("viewport");
+          await applyView(message, hub, remote);
         });
+      }
       // As the gateway does: an editor's catch-up is this viewer's alone, from the cached state,
       // built when the viewer's connection sends it (one asked for within a second of the last
       // waits). With the live tree every resync-req is, and one naming a node gets the deltas the
@@ -704,7 +623,7 @@ async function run(
           conn.requestCatchUp(message.tab, () => hub.joinPayload(), true);
         } else hub.requestSnapshot("resync");
       }
-      if (["ptr", "key", "text", "value", "scroll"].includes(message.t)) {
+      if (INPUT_TYPES.includes(message.t)) {
         sentInput.push(message);
         if (held !== null) held.push(message as InputMsg);
         else void relay("viewer", message as InputMsg);
@@ -715,11 +634,6 @@ async function run(
   const context = await browser.newContext({
     ...contextFor(softKeyboard),
     permissions: ["clipboard-read", "clipboard-write"],
-  });
-  await context.addInitScript(() => {
-    try {
-      localStorage.setItem("mirror.view-mode", "dom");
-    } catch {}
   });
   const page: Page = await context.newPage();
   page.on("pageerror", (error) => console.error(`${label} viewer error`, error.message));
@@ -1922,23 +1836,42 @@ const near = (a: Point, b: Point) => Math.abs(a.x - b.x) <= 3 && Math.abs(a.y - 
  * and Shift+arrows move and extend it at once, a press places it, a double-click selects a word,
  * Ctrl+A selects all, and typing after moving the caret lands in the middle of the text.
  */
+/**
+ * In the viewer: every input acknowledged and, with single-writer input, nothing the proxy still
+ * holds. Without the inputlab (never the case here: inputlab=1) there is nothing to wait for.
+ */
+const LAB_SETTLED = () => {
+  const lab = (window as any).__mirrorInputLab;
+  if (lab === undefined) return true;
+  const proxy = lab.proxy?.active() === true;
+  return lab.outstanding("composer") === 0 && (!proxy || lab.proxy.state().pending === 0);
+};
+
+/**
+ * Waits `before` ms, then until LAB_SETTLED holds (a slow link takes longer), then 300 ms for the
+ * replay to show it. Whether it held within `timeoutMs`; `strict` throws instead.
+ */
+async function settled(
+  page: Page,
+  timeoutMs: number,
+  { before = 300, strict = false } = {},
+): Promise<boolean> {
+  await page.waitForTimeout(before);
+  let held = true;
+  try {
+    await page.waitForFunction(LAB_SETTLED, undefined, { timeout: timeoutMs });
+  } catch (error) {
+    if (strict) throw error;
+    held = false;
+  }
+  await page.waitForTimeout(300);
+  return held;
+}
+
 async function caret(mirror: Mirror): Promise<void> {
   const { label, softKeyboard, page, remote, type } = mirror;
-  /** Until every input was acknowledged and the replay shows it (a slow link takes longer). */
-  const settle = async () => {
-    await page.waitForTimeout(400);
-    await page.waitForFunction(
-      () => {
-        const lab = (window as any).__mirrorInputLab;
-        if (lab === undefined) return true;
-        const proxy = lab.proxy?.active() === true;
-        return lab.outstanding("composer") === 0 && (!proxy || lab.proxy.state().pending === 0);
-      },
-      undefined,
-      { timeout: 15_000 },
-    );
-    await page.waitForTimeout(300);
-  };
+  /** Until every input was acknowledged and the replay shows it. */
+  const settle = () => settled(page, 15_000, { before: 400, strict: true });
   /**
    * The viewer shows a caret at `at`, or with `selected`, that text highlighted from offset `at`
    * to `to`. Right away (the prediction) when `soon`, else once the page has answered.
@@ -2291,21 +2224,7 @@ async function selectAll(mirror: Mirror): Promise<void> {
    */
   let unsettled = 0;
   const settle = async () => {
-    await page.waitForTimeout(300);
-    await page
-      .waitForFunction(
-        () => {
-          const lab = (window as any).__mirrorInputLab;
-          const proxy = lab.proxy?.active() === true;
-          return lab.outstanding("composer") === 0 && (!proxy || lab.proxy.state().pending === 0);
-        },
-        undefined,
-        { timeout: 5_000 },
-      )
-      .catch(() => {
-        unsettled += 1;
-      });
-    await page.waitForTimeout(300);
+    if (!(await settled(page, 5_000))) unsettled += 1;
   };
   const long =
     "A message much longer than the window the proxy holds around its caret, " +
@@ -2726,20 +2645,7 @@ type KeyboardView = {
  */
 async function keyboard(mirror: Mirror): Promise<void> {
   const { label, page, remote, type, counters } = mirror;
-  const settle = async () => {
-    await page.waitForTimeout(300);
-    await page.waitForFunction(
-      () => {
-        const lab = (window as any).__mirrorInputLab;
-        if (lab === undefined) return true;
-        const proxy = lab.proxy?.active() === true;
-        return lab.outstanding("composer") === 0 && (!proxy || lab.proxy.state().pending === 0);
-      },
-      undefined,
-      { timeout: 15_000 },
-    );
-    await page.waitForTimeout(300);
-  };
+  const settle = () => settled(page, 15_000, { strict: true });
   const view = (): Promise<KeyboardView> => page.evaluate(`(${KEYBOARD_VIEW})()`);
   // Any moment the mirror goes inert or not ready while the keyboard is up.
   await page.evaluate(String.raw`(() => {
@@ -3132,23 +3038,7 @@ async function phoneSelect(mirror: Mirror): Promise<void> {
 
   let unsettled = 0;
   const settle = async () => {
-    await page.waitForTimeout(300);
-    await page
-      .waitForFunction(
-        () => {
-          const lab = (window as any).__mirrorInputLab;
-          return (
-            lab.outstanding("composer") === 0 &&
-            (!lab.proxy.active() || lab.proxy.state().pending === 0)
-          );
-        },
-        undefined,
-        { timeout: 5_000 },
-      )
-      .catch(() => {
-        unsettled += 1;
-      });
-    await page.waitForTimeout(300);
+    if (!(await settled(page, 5_000))) unsettled += 1;
   };
   const pointOf = (selector: string, offset: number): Promise<Point & { height: number }> =>
     page.evaluate(`(${FIELD_POINT})(${JSON.stringify({ selector, offset })})`);
@@ -3577,8 +3467,9 @@ async function phoneSelect(mirror: Mirror): Promise<void> {
 
 // COMPOSER_SMOKE_ONLY=Desktop,rounds (any of Desktop, Phone, rounds, sends, slow-page, textarea,
 // paste, keyboard, voice, caret, after-enter, remount, fields, select-all, select-all-mac, midedit,
-// phone-select, slash-menu) runs part of it; COMPOSER_SMOKE_ONLY=gate runs only the gate. fields, the
-// select-all runs, midedit and phone-select are long: they run only when named.
+// phone-select, slash-menu) runs part of it; COMPOSER_SMOKE_ONLY=gate runs only the gate. The runs
+// in NAMED_ONLY are long: they run only when named. A filter that names no run, names a run this
+// configuration leaves out (see leftOut), or selects nothing fails before anything runs.
 const NAMED_ONLY = new Set([
   "fields",
   "select-all",
@@ -3590,7 +3481,20 @@ const NAMED_ONLY = new Set([
 
 const only = (process.env.COMPOSER_SMOKE_ONLY ?? "").split(",").filter(Boolean);
 const phone = device === "iphone" || device === "pixel";
-const runs: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> = [
+/** Runs that exist only in some configurations, and why this one leaves them out. */
+const leftOut: Record<string, string | false> = {
+  // The page's own typing into a focused composer is answered with whole snapshots without the
+  // live tree, which the ack checks count against a run: dictation runs with it, as deployed.
+  voice: !liveTree && "voice runs only with the live tree, and MIRROR_LIVE_TREE=0 here",
+  // On the legacy path the replay's own field holds the selection, and the page's changes patched
+  // into it over a slow link can collapse it (typing then lands beside it): only single-writer
+  // input promises the caret scenario there.
+  caret:
+    !(proxyInput || hybridInput || link.rttMs === 0) &&
+    "caret runs only with proxy or hybrid input, or legacy input over a direct link",
+  remount: !hybridInput && "remount runs only with hybrid input (SMOKE_INPUT=hybrid)",
+};
+const allRuns: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> = [
   ["Desktop", false, rounds, "rounds"],
   ["Phone", true, rounds, "rounds"],
   ["Desktop", false, sends, "sends"],
@@ -3600,30 +3504,13 @@ const runs: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> 
   ["Desktop", false, paste, "paste"],
   ["Phone", true, paste, "paste"],
   ["Phone", true, keyboard, "keyboard"],
-  // The page's own typing into a focused composer is answered with whole snapshots without the
-  // live tree, which the ack checks count against a run: dictation runs with it, as deployed.
-  ...(liveTree
-    ? ([
-        ["Desktop", false, voice, "voice"],
-        ["Phone", true, voice, "voice"],
-      ] as const)
-    : []),
-  // On the legacy path the replay's own field holds the selection, and the page's changes patched
-  // into it over a slow link can collapse it (typing then lands beside it): only single-writer
-  // input promises the caret scenario there.
-  ...(proxyInput || hybridInput || link.rttMs === 0
-    ? ([
-        ["Desktop", false, caret, "caret"],
-        ["Phone", true, caret, "caret"],
-      ] as const)
-    : []),
+  ["Desktop", false, voice, "voice"],
+  ["Phone", true, voice, "voice"],
+  ["Desktop", false, caret, "caret"],
+  ["Phone", true, caret, "caret"],
   ["Desktop", false, afterEnter, "after-enter"],
-  ...(hybridInput
-    ? ([
-        ["Desktop", false, remount, "remount"],
-        ["Phone", true, remount, "remount"],
-      ] as const)
-    : []),
+  ["Desktop", false, remount, "remount"],
+  ["Phone", true, remount, "remount"],
   ["Desktop", false, slashMenu, "slash-menu"],
   ["Phone", true, slashMenu, "slash-menu"],
   ["Phone", true, afterEnter, "after-enter"],
@@ -3637,15 +3524,28 @@ const runs: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> 
   ["Phone", true, midEdit, "midedit"],
   ["Phone", true, phoneSelect, "phone-select"],
 ];
-try {
-  if (only.includes("gate")) await run(phone ? "Phone" : "Desktop", phone, gate);
-  else
-    for (const [label, soft, body, name] of runs)
-      if (
+const known = new Set(["gate", ...allRuns.flatMap(([label, , , name]) => [label, name])]);
+const runs = only.includes("gate")
+  ? []
+  : allRuns.filter(
+      ([label, , , name]) =>
+        !leftOut[name] &&
         only.every((part) => part === label || part === name) &&
-        (!NAMED_ONLY.has(name) || only.includes(name))
-      )
-        await run(label, soft, body);
+        (!NAMED_ONLY.has(name) || only.includes(name)),
+    );
+try {
+  // Checked before anything runs; the browser still closes below.
+  for (const part of only) {
+    assert.ok(known.has(part), `COMPOSER_SMOKE_ONLY: no run is called ${JSON.stringify(part)}`);
+    assert.ok(!leftOut[part], `COMPOSER_SMOKE_ONLY=${only.join(",")}: ${leftOut[part]}`);
+  }
+  // The gate counts as a run.
+  assert.ok(
+    only.includes("gate") || runs.length > 0,
+    `COMPOSER_SMOKE_ONLY=${only.join(",")} selects no run in this configuration`,
+  );
+  if (only.includes("gate")) await run(phone ? "Phone" : "Desktop", phone, gate);
+  else for (const [label, soft, body] of runs) await run(label, soft, body);
   console.log(`composer-input acks: ${JSON.stringify(measured)}`);
   if (liveTree) {
     console.log(`composer-input live tree: ${JSON.stringify(treeRuns)}`);

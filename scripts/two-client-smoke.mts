@@ -1,16 +1,15 @@
 // Two raw viewers and one gateway-owned temporary Chrome. Never touches the production browser.
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
 import { createServer as createHttpServer } from "node:http";
-import { createServer as createTcpServer } from "node:net";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import type { Down, Up } from "../packages/protocol/src/index";
 import { decodePxBinary, encodeResumeCursors } from "../packages/protocol/src/index";
-import { viewerDist } from "./viewer-dist.mjs";
+import { writeArtifact } from "./lib/artifacts.mjs";
+import { freePort, startE2EGateway, type E2EGateway } from "./lib/e2e-gateway.mts";
 
 /** Binary pixel frames carry raw JPEG; keep only the metadata the checks use. */
 function pixelDown(raw: Buffer): Down {
@@ -24,10 +23,9 @@ const require = createRequire(new URL("../packages/gateway/package.json", import
 const WebSocket = require("ws") as typeof import("ws").WebSocket;
 const delay = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 const watchdog = setTimeout(() => process.exit(124), 300000);
-const profile = await mkdtemp(join(tmpdir(), "two-client-fixture-"));
+const temp = await mkdtemp(join(tmpdir(), "two-client-fixture-"));
 const clients: Viewer[] = [];
-let gateway: ChildProcess | undefined;
-let gatewayLog = "";
+let gateway: E2EGateway | undefined;
 const checks: Record<string, boolean> = {};
 const fixture = createHttpServer((request, response) => {
   const path = new URL(request.url ?? "/", "http://fixture.test").pathname;
@@ -69,10 +67,7 @@ stop.onclick=()=>{clearInterval(streamTimer);stop.hidden=true};
 });
 await new Promise<void>((done) => fixture.listen(0, "127.0.0.1", done));
 const fixtureOrigin = `http://127.0.0.1:${(fixture.address() as { port: number }).port}`;
-const portReservation = createTcpServer();
-await new Promise<void>((done) => portReservation.listen(0, "127.0.0.1", done));
-const gatewayPort = (portReservation.address() as { port: number }).port;
-await new Promise<void>((done) => portReservation.close(() => done()));
+const gatewayPort = await freePort();
 const origin = `http://127.0.0.1:${gatewayPort}`;
 
 interface State {
@@ -211,7 +206,7 @@ async function waitFor(
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     if (await predicate()) return;
-    if (gateway && gateway.exitCode !== null)
+    if (gateway && gateway.child.exitCode !== null)
       throw new Error(`Gateway exited while waiting for ${label}`);
     await delay(50);
   }
@@ -359,42 +354,19 @@ function assertPrivatePresence(viewer: Viewer, forbidden: ReadonlySet<string>) {
 }
 
 try {
-  gateway = spawn("pnpm", ["exec", "tsx", "packages/gateway/src/main.ts"], {
-    cwd: process.cwd(),
-    detached: true,
-    stdio: ["ignore", "pipe", "pipe"],
+  gateway = await startE2EGateway({
+    temp,
+    port: gatewayPort,
+    password: "two-client-fixture-only",
     env: {
-      ...process.env,
-      MIRROR_E2E: "1",
       MIRROR_IDLE_GRACE_MS: "60000",
       CHROME_HEADFUL: "0",
-      CHROME_PATH: process.env.CHROME_PATH ?? "/opt/claude-test-chrome/chrome",
       MIRROR_CANVAS_SNAPSHOTS: "0",
       MIRROR_DISABLE_RTC: "1",
       MIRROR_START_URL: fixtureOrigin + "/initial",
-      MIRROR_PUBLIC_ORIGIN: origin,
-      GATEWAY_HOST: "127.0.0.1",
-      GATEWAY_PORT: String(gatewayPort),
-      CHROME_USER_DATA_DIR: profile,
-      VIEWER_DIST_ROOT: viewerDist(),
-      MIRROR_ACCESS_PASSWORD: "two-client-fixture-only",
     },
   });
-  for (const stream of [gateway.stdout, gateway.stderr])
-    stream?.on("data", (chunk) => {
-      gatewayLog = (gatewayLog + String(chunk)).slice(-32768);
-    });
-  await waitFor(
-    async () => {
-      try {
-        return (await fetch(origin + "/healthz", { signal: AbortSignal.timeout(1000) })).ok;
-      } catch {
-        return false;
-      }
-    },
-    "gateway startup",
-    45000,
-  );
+  await gateway.ready(45000, 50);
   const first = await lease("a", "a-test"),
     second = await lease("b", "b-test");
   assert.notEqual(first.sid, second.sid);
@@ -1071,15 +1043,14 @@ try {
     finalStatus: freshViewer.status,
     downloadSkipped: process.env.TWO_CLIENT_SKIP_DOWNLOAD === "1",
   };
-  await mkdir("artifacts", { recursive: true });
-  await writeFile("artifacts/two-client-smoke.json", JSON.stringify(result, null, 2));
+  await writeArtifact("two-client-smoke.json", JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result, null, 2));
 } catch (error) {
   console.error("Two-client fixture failed:", error);
+  const gatewayLog = gateway?.logs() ?? "";
   console.error(gatewayLog.slice(-12000));
-  await mkdir("artifacts", { recursive: true });
-  await writeFile(
-    "artifacts/two-client-smoke-failure.json",
+  await writeArtifact(
+    "two-client-smoke-failure.json",
     JSON.stringify({ error: String(error), checks, gatewayLog: gatewayLog.slice(-16000) }, null, 2),
     { mode: 0o600 },
   );
@@ -1087,18 +1058,7 @@ try {
 } finally {
   clearTimeout(watchdog);
   for (const client of clients) client.socket.terminate();
-  if (gateway?.pid) {
-    try {
-      process.kill(-gateway.pid, "SIGTERM");
-    } catch {}
-    await Promise.race([
-      new Promise<void>((done) => gateway!.once("exit", () => done())),
-      delay(5000),
-    ]);
-    try {
-      process.kill(-gateway.pid, "SIGKILL");
-    } catch {}
-  }
+  await gateway?.stop();
   await new Promise<void>((done) => fixture.close(() => done()));
-  await rm(profile, { recursive: true, force: true });
+  await rm(temp, { recursive: true, force: true });
 }

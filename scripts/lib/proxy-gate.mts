@@ -40,7 +40,7 @@ interface LoggedEvent {
 type Part = string | [string, string];
 
 /** Five messages, 40–120 characters each, ASCII and Chinese. */
-export const GATE_MESSAGES: Array<{ parts: Part[]; expected: string }> = [
+const GATE_MESSAGES: Array<{ parts: Part[]; expected: string }> = [
   {
     parts: [
       "Hello from the proxy, the first message says ",
@@ -234,19 +234,6 @@ export async function proxyGate(m: GateMirror): Promise<Record<string, unknown>>
 
   // tsx names inner functions with a helper the page does not have.
   await page.evaluate("window.__name = window.__name || ((fn) => fn)");
-  const caretToEnd = async () => {
-    if (m.proxy)
-      await page.evaluate(() => {
-        const field = document.querySelector("[data-proxy-input]") as HTMLTextAreaElement;
-        field.setSelectionRange(field.value.length, field.value.length);
-      });
-    else
-      await mirrored.locator("#composer").evaluate((editor) => {
-        const selection = editor.ownerDocument.getSelection()!;
-        selection.selectAllChildren(editor);
-        selection.collapseToEnd();
-      });
-  };
   await page.evaluate(installProbe, !m.proxy);
   await remote.evaluate(() => {
     (window as any).inputLog.length = 0;

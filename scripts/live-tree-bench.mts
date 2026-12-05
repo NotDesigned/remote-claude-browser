@@ -17,7 +17,7 @@ import {
   openRecordedTab,
   startFixtureServer,
 } from "../packages/gateway/src/hub/live-tree/chromium-harness";
-import { TreeBudget } from "../packages/gateway/src/hub/live-tree/budget";
+import { DEFAULT_LIVE_TREE } from "../packages/gateway/src/hub/live-tree/config";
 import {
   pageSyncMetrics,
   resetPageSyncMetrics,
@@ -25,33 +25,23 @@ import {
 import { synthesize, synthesizeFresh } from "../packages/gateway/src/hub/live-tree/synthesize";
 import { externalizeSheets } from "../packages/gateway/src/hub/snapshot-sheets";
 import { TabHub, type LiveTreeOptions } from "../packages/gateway/src/hub/tabhub";
+import { percentile as percentileOrNull } from "./lib/ack-harness.mts";
+import { chromePath } from "./lib/chrome.mjs";
+import { treeOptions } from "./lib/live-tree.mts";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through scripts/limited-run.sh");
 setFlagsFromString("--expose-gc");
 const gc = runInNewContext("gc") as () => void;
-const chrome =
-  process.env.CHROME_PATH ?? process.env.CLAUDE_TEST_CHROME ?? "/usr/bin/google-chrome";
+const chrome = chromePath();
 const STREAM_MS = Number(process.env.BENCH_STREAM_MS ?? 60_000);
 const FAST_TOKENS = Number(process.env.BENCH_FAST_TOKENS ?? 20_000);
 
-const TREE: LiveTreeOptions = {
-  ringEvents: 2_000,
-  ringBytes: 2 * 1024 * 1024,
-  maxNodes: 400_000,
-  maxBytes: 48 * 1024 * 1024,
-  maxSidecar: 20_000,
-  verify: false,
-  budget: new TreeBudget(1024 * 1024 * 1024),
-};
+// The gateway's default limits whatever the environment, unverified, with a 1 GiB budget.
+const TREE = treeOptions({ ...DEFAULT_LIVE_TREE, verify: false }, 1024 * 1024 * 1024);
 
 const mb = (bytes: number) => Number((bytes / 1048576).toFixed(2));
 const round = (value: number, digits = 1) => Number(value.toFixed(digits));
-function percentile(values: number[], q: number): number {
-  const sorted = [...values].sort((a, b) => a - b);
-  return sorted.length === 0
-    ? 0
-    : sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))]!;
-}
+const percentile = (values: number[], q: number) => percentileOrNull(values, q) ?? 0;
 function heap(): number {
   for (let index = 0; index < 4; index++) gc();
   return process.memoryUsage().heapUsed;

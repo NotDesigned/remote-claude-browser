@@ -987,11 +987,6 @@ async function checkPhoneComposer(browser) {
     userAgent:
       "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
   });
-  await context.addInitScript(() => {
-    try {
-      localStorage.setItem("mirror.view-mode", "dom");
-    } catch {}
-  });
   const phone = await context.newPage();
   await openDefaultBrowser(phone);
   await phone
@@ -1046,12 +1041,6 @@ try {
     { origin },
   );
   await context.addInitScript(NOTIFICATION_RECORDER);
-  await context.addInitScript(() => {
-    // The first about:blank document has an opaque origin and no storage.
-    try {
-      localStorage.setItem("mirror.view-mode", "dom");
-    } catch {}
-  });
   const page = await context.newPage();
 
   const refused = await context.request.get(`${origin}/api/client/session`, { maxRedirects: 0 });

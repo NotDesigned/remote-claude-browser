@@ -111,9 +111,6 @@ async function newPage(context) {
 async function newContext() {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   await context.addInitScript(() => {
-    try {
-      localStorage.setItem("mirror.view-mode", "dom");
-    } catch {}
     // When the picker first shows a profile, in the page's own time: from the start of its
     // navigation, which for the page after logging in includes the login's POST and redirect.
     const watch = new MutationObserver(() => {

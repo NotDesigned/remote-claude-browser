@@ -1,0 +1,15 @@
+name: Set up pnpm and Node
+description: >-
+  pnpm at package.json's packageManager version, Node at .nvmrc's, and the locked dependencies.
+runs:
+  using: composite
+  steps:
+    # Without a version, pnpm/action-setup reads packageManager from package.json. It runs before
+    # setup-node, whose pnpm cache needs pnpm.
+    - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+    - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+      with:
+        node-version-file: .nvmrc
+        cache: pnpm
+    - run: pnpm install --frozen-lockfile
+      shell: bash

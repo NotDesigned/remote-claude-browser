@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Documentation check (docs/documentation.md, principle 8): links and anchors, orphan files, the
 // reader line, forbidden terms, the principle 3/4/6 greps, the environment variable table against
-// the Compose files, interface labels against the viewer source, and file lengths.
+// the Compose files, documented pnpm scripts against package.json, interface labels against the
+// viewer source, and file lengths.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, normalize, relative, resolve } from "node:path";
@@ -32,6 +33,17 @@ const docs = execFileSync(
   .filter((file) => file && existsSync(join(root, file)))
   .sort();
 const checked = docs.filter((file) => !isException(file));
+
+/** Files under dir (relative to root) whose name accept() takes; skips node_modules and dist. */
+function walk(dir, accept, found = []) {
+  for (const name of readdirSync(join(root, dir))) {
+    if (name === "node_modules" || name === "dist") continue;
+    const path = join(dir, name);
+    if (statSync(join(root, path)).isDirectory()) walk(path, accept, found);
+    else if (accept(name)) found.push(path);
+  }
+  return found;
+}
 
 /** Text with fenced code blocks blanked out (line numbers kept). */
 function withoutFences(text) {
@@ -261,16 +273,9 @@ for (const file of checked) {
       fail(config, `${name} is in the table but not in Compose or .env.example`);
 
   // Variables outside the .env sections must still exist somewhere in the code.
-  const sources = [];
-  const walk = (dir) => {
-    for (const name of readdirSync(join(root, dir))) {
-      if (name === "node_modules" || name === "dist") continue;
-      const path = join(dir, name);
-      if (statSync(join(root, path)).isDirectory()) walk(path);
-      else if (/\.(m?[jt]sx?|mts|sh|ya?ml)$|^Dockerfile/.test(name)) sources.push(read(path));
-    }
-  };
-  for (const dir of ["packages", "deploy", "client"]) walk(dir);
+  const sources = ["packages", "deploy", "client"].flatMap((dir) =>
+    walk(dir, (name) => /\.(m?[jt]sx?|mts|sh|ya?ml)$|^Dockerfile/.test(name)).map(read),
+  );
   sources.push(...composeFiles.map(read));
   const code = sources.join("\n");
   for (const name of other)
@@ -278,17 +283,35 @@ for (const file of checked) {
       fail(config, `${name} is not used anywhere in the code`);
 }
 
+// ------------------------------------------------------------------ pnpm scripts
+// Principle 3: every `pnpm <script>` or `pnpm run <script>` in a code span or fenced block is a
+// script in package.json. History (CHANGELOG.md, docs/records/) may name scripts renamed since.
+// pnpm's own commands (unless a script has the same name) and flagged or filtered forms such as
+// `pnpm -F <package> …` are not root scripts.
+{
+  const scripts = new Set(Object.keys(JSON.parse(read("package.json")).scripts));
+  const BUILTIN =
+    /^(?:add|audit|bin|config|create|dlx|exec|fetch|help|i|import|init|install|licenses|link|list|ls|outdated|pack|patch|prune|publish|rebuild|remove|rm|root|store|unlink|up|update|why)$/;
+  for (const file of checked) {
+    if (file === "CHANGELOG.md" || isRecord(file)) continue;
+    const code = [];
+    let fenced = false;
+    for (const line of read(file).split("\n")) {
+      if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+      else if (fenced) code.push(line);
+      else for (const match of line.matchAll(/`([^`\n]*)`/g)) code.push(match[1]);
+    }
+    for (const snippet of code)
+      for (const [, run, name] of snippet.matchAll(/(?<![\w./@-])pnpm\s+(run\s+)?([^\s;&|]+)/g)) {
+        if (name.startsWith("-") || (!run && BUILTIN.test(name) && !scripts.has(name))) continue;
+        if (!scripts.has(name)) fail(file, `pnpm ${name}: no such script in package.json`);
+      }
+  }
+}
+
 // ------------------------------------------------------------------ interface labels
 {
-  const corpus = [];
-  const walk = (dir) => {
-    for (const name of readdirSync(join(root, dir))) {
-      const path = join(dir, name);
-      if (statSync(join(root, path)).isDirectory()) walk(path);
-      else if (/\.(tsx?|css)$/.test(name)) corpus.push(read(path));
-    }
-  };
-  walk("packages/viewer/src");
+  const corpus = walk("packages/viewer/src", (name) => /\.(tsx?|css)$/.test(name)).map(read);
   // The sign-in page and its single sign-on button come from the gateway.
   corpus.push(read("packages/gateway/src/auth/gate-page.ts"));
   corpus.push(read("packages/gateway/src/auth/oidc.ts"));

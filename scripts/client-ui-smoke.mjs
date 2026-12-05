@@ -1,11 +1,11 @@
 // Isolated, local-only bootstrap fixture. Never attaches to B or the authenticated browser.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { extname, resolve } from "node:path";
 import { chromium } from "playwright";
-import { viewerDist } from "./viewer-dist.mjs";
+import { readJson, sendJson, serveViewerFile, viewerDist } from "./viewer-dist.mjs";
+import { artifactPath, writeArtifact } from "./lib/artifacts.mjs";
+import { chromePath } from "./lib/chrome.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use scripts/limited-run.sh");
 const watchdog = setTimeout(() => {
@@ -15,7 +15,6 @@ const watchdog = setTimeout(() => {
 const require = createRequire(new URL("../packages/gateway/package.json", import.meta.url));
 const { WebSocketServer } = require("ws");
 const root = viewerDist();
-const artifacts = resolve("artifacts");
 const events = [];
 const creates = [];
 const connections = [];
@@ -63,13 +62,6 @@ const note = (kind, data = {}) => {
   events.push(entry);
   return entry;
 };
-const json = (response, status, data) =>
-  response
-    .writeHead(status, {
-      "content-type": "application/json",
-      "cache-control": "no-store",
-    })
-    .end(JSON.stringify(data));
 
 function statusSample() {
   return {
@@ -96,22 +88,11 @@ function broadcastStatus() {
   for (const socket of wss.clients) if (socket.readyState === 1) socket.send(message);
 }
 
-async function bodyJson(request) {
-  const chunks = [];
-  let bytes = 0;
-  for await (const chunk of request) {
-    bytes += chunk.length;
-    if (bytes > 16384) throw new Error("Fixture request body too large");
-    chunks.push(chunk);
-  }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-}
-
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url, "http://fixture.test");
     if (url.pathname === "/api/accounts" && request.method === "GET") {
-      json(response, 200, {
+      sendJson(response, {
         default: "default",
         platforms: ["windows", "macos", "linux"],
         defaultPlatform: "windows",
@@ -133,11 +114,11 @@ const server = createServer(async (request, response) => {
     }
     if (url.pathname === "/api/status" && request.method === "GET") {
       note("status-request");
-      json(response, 200, statusSample());
+      sendJson(response, statusSample());
       return;
     }
     if (url.pathname === "/api/client/session" && request.method === "POST") {
-      const body = await bodyJson(request);
+      const body = await readJson(request, { maxBytes: 16384 });
       assert.match(body.clientKey, /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i);
       assert.match(request.headers.cookie ?? "", /fixture-device=one-context/);
       const record = note("create-request", { clientKey: body.clientKey, sid: body.sid ?? null });
@@ -152,10 +133,14 @@ const server = createServer(async (request, response) => {
       if (!session) {
         if (memoryPressure) {
           note("memory-response", { clientKey: body.clientKey });
-          json(response, 503, {
-            code: "CLIENT_RESOURCES",
-            ownedSessions: [...slots.values()].map(({ sid, label }) => ({ sid, label })),
-          });
+          sendJson(
+            response,
+            {
+              code: "CLIENT_RESOURCES",
+              ownedSessions: [...slots.values()].map(({ sid, label }) => ({ sid, label })),
+            },
+            503,
+          );
           return;
         }
         let slot = 1;
@@ -165,7 +150,7 @@ const server = createServer(async (request, response) => {
         slots.set(sid, session);
       }
       note("create-response", { sid: session.sid, clientKey: body.clientKey });
-      json(response, 200, {
+      sendJson(response, {
         sid: session.sid,
         label: session.label,
         sharedAccount: true,
@@ -193,7 +178,7 @@ const server = createServer(async (request, response) => {
         path = scoped[2],
         tab = `fixture-${sid}`;
       if (path === "uploads/prepare" && request.method === "POST") {
-        const body = await bodyJson(request);
+        const body = await readJson(request, { maxBytes: 16384 });
         assert.equal(body.tab, tab);
         const pick = {
           t: "filepick",
@@ -207,7 +192,7 @@ const server = createServer(async (request, response) => {
         for (const connection of connections)
           if (connection.sid === sid && !connection.closed && connection.socket.readyState === 1)
             connection.socket.send(JSON.stringify(pick));
-        json(response, 200, pick);
+        sendJson(response, pick);
         return;
       }
       if (path.startsWith("u/")) {
@@ -232,9 +217,8 @@ const server = createServer(async (request, response) => {
         return;
       }
       if (path === "downloads") {
-        json(
+        sendJson(
           response,
-          200,
           completedFixtureDownload
             ? [
                 {
@@ -261,31 +245,20 @@ const server = createServer(async (request, response) => {
         return;
       }
     }
-    const file = resolve(
+    // Decoded before serveViewerFile resolves it, so its guard sees the decoded path.
+    await serveViewerFile(
       root,
-      url.pathname === "/" ? "index.html" : `.${decodeURIComponent(url.pathname)}`,
+      decodeURIComponent(url.pathname),
+      response,
+      url.pathname === "/"
+        ? { "set-cookie": "fixture-device=one-context; Path=/; HttpOnly; SameSite=Lax" }
+        : {},
     );
-    if (!file.startsWith(root + "/")) {
-      response.writeHead(403).end();
-      return;
-    }
-    const type =
-      { ".js": "text/javascript", ".css": "text/css", ".html": "text/html" }[extname(file)] ??
-      "application/octet-stream";
-    const body = await readFile(file);
-    response
-      .writeHead(200, {
-        "content-type": type,
-        ...(url.pathname === "/"
-          ? { "set-cookie": "fixture-device=one-context; Path=/; HttpOnly; SameSite=Lax" }
-          : {}),
-      })
-      .end(body);
   } catch (error) {
     if (error?.code === "ENOENT") response.writeHead(404).end();
     else {
       note("fixture-error", { message: String(error) });
-      if (!response.headersSent) json(response, 500, { code: "FIXTURE_ERROR" });
+      if (!response.headersSent) sendJson(response, { code: "FIXTURE_ERROR" }, 500);
       else response.end();
     }
   }
@@ -515,16 +488,15 @@ async function captureHeader(page, name, viewport) {
     );
     assert(control.hit, `${name}: ${control.id} is covered by another control`);
   }
-  await page.screenshot({ path: resolve(artifacts, `client-ui-${name}.png`) });
+  await page.screenshot({ path: artifactPath(`client-ui-${name}.png`) });
 }
 
 try {
-  await mkdir(artifacts, { recursive: true });
   await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
   statusTimer = setInterval(broadcastStatus, 3_000);
   const origin = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({
-    executablePath: process.env.CLAUDE_TEST_CHROME ?? "/opt/claude-test-chrome/chrome",
+    executablePath: chromePath(),
     headless: true,
   });
   context = await browser.newContext({ viewport: { width: 1360, height: 900 } });
@@ -950,9 +922,7 @@ try {
 } catch (error) {
   failure = error;
   if (firstPage && !firstPage.isClosed()) {
-    await firstPage
-      .screenshot({ path: resolve(artifacts, "client-ui-failure.png") })
-      .catch(() => {});
+    await firstPage.screenshot({ path: artifactPath("client-ui-failure.png") }).catch(() => {});
   }
 } finally {
   if (statusTimer) clearInterval(statusTimer);
@@ -973,11 +943,7 @@ try {
     events,
     failure: failure ? String(failure.stack ?? failure) : null,
   };
-  await mkdir(artifacts, { recursive: true });
-  await writeFile(
-    resolve(artifacts, "client-ui-smoke.json"),
-    JSON.stringify(report, null, 2) + "\n",
-  );
+  await writeArtifact("client-ui-smoke.json", JSON.stringify(report, null, 2) + "\n");
   console.log(
     JSON.stringify({
       fixtureOnly: true,

@@ -1,11 +1,11 @@
 // Controlled UI fixture only: never connects to the user's browser or a CAPTCHA service.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { resolve, extname } from "node:path";
 import { chromium } from "playwright";
-import { viewerDist } from "./viewer-dist.mjs";
+import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
+import { artifactPath, writeArtifact } from "./lib/artifacts.mjs";
+import { chromePath } from "./lib/chrome.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use scripts/limited-run.sh");
 const watchdog = setTimeout(() => {
@@ -27,21 +27,8 @@ const server = createServer(async (request, response) => {
     );
     return;
   }
-  const file = resolve(root, path === "/" ? "index.html" : `.${path}`);
-  if (!file.startsWith(root + "/")) {
-    response.writeHead(403).end();
-    return;
-  }
-  try {
-    const type =
-      { ".js": "text/javascript", ".css": "text/css", ".html": "text/html" }[extname(file)] ||
-      "application/octet-stream";
-    const body = await readFile(file);
-    response.writeHead(200, { "content-type": type });
-    response.end(body);
-  } catch {
-    response.writeHead(404).end();
-  }
+  // Any failure to read a file is a 404 here.
+  await serveViewerFile(root, path, response).catch(() => response.writeHead(404).end());
 });
 const wss = new WebSocketServer({ server, path: "/ws" });
 const inputs = [];
@@ -142,17 +129,10 @@ wss.on("connection", (socket) => {
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
 const browser = await chromium.launch({
-  executablePath: process.env.CHROME_PATH ?? "/opt/claude-test-chrome/chrome",
+  executablePath: chromePath(),
   headless: true,
 });
 const page = await browser.newPage({ viewport: { width: 1360, height: 1000 } });
-// These checks exercise the DOM view, whatever the page remembers.
-await page.addInitScript(() => {
-  // The first about:blank document has an opaque origin and no storage.
-  try {
-    localStorage.setItem("mirror.view-mode", "dom");
-  } catch {}
-});
 pixel = await page.evaluate(() => {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 2;
@@ -334,9 +314,9 @@ try {
   );
   assert.equal(await page.locator("#mirror-host canvas").count(), 0);
   checks.returnToDomRenegotiates = true;
-  await page.locator("#shell-status").screenshot({ path: "artifacts/toolbar-fixture.png" });
-  await writeFile(
-    "artifacts/pixel-smoke.json",
+  await page.locator("#shell-status").screenshot({ path: artifactPath("toolbar-fixture.png") });
+  await writeArtifact(
+    "pixel-smoke.json",
     JSON.stringify({ fixtureOnly: true, checks }, null, 2) + "\n",
   );
   console.log(JSON.stringify({ fixtureOnly: true, checks }, null, 2));
