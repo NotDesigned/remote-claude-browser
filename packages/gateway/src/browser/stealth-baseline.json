@@ -1,7 +1,7 @@
 {
   "perf.longtask:ms": "metric",
-  "shadow.composed": "P3: the closed-root shim really opens closed roots",
-  "stack.shape": "P3: wrappers add stack frames",
-  "trust.editable": "P1: contenteditable text sync still uses execCommand",
-  "trust.value": "P1: value controls are still set from inside the page"
+  "shadow.composed": "the closed-root shim really opens closed roots",
+  "stack.shape": "wrappers add stack frames; out of scope (AGENTS.md)",
+  "trust.editable": "legacy input only: contenteditable text sync uses execCommand",
+  "trust.value": "value controls are still set from inside the page"
 }

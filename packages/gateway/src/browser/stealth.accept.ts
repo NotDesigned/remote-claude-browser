@@ -52,17 +52,15 @@ const METRICS = new Set(["perf.longtask:ms"]);
 
 /** Owner and reason for a key, used when (re)writing a baseline. */
 function reasonFor(key: string): string {
-  if (key.startsWith("msg.any"))
-    return "P2-E: a child frame still reports to its parent by message";
-  if (key.startsWith("trust.value")) return "P1: value controls are still set from inside the page";
+  if (key.startsWith("msg.any")) return "a child frame still reports to its parent by message";
+  if (key.startsWith("trust.value")) return "value controls are still set from inside the page";
   if (key.startsWith("trust.editable"))
-    return "P1: contenteditable text sync still uses execCommand";
-  if (key.startsWith("xrealm.tostring")) return "P3: another realm's toString sees the wrappers";
-  if (key.startsWith("stack.shape")) return "P3: wrappers add stack frames";
-  if (key.startsWith("shadow.composed"))
-    return "P3: the closed-root shim really opens closed roots";
+    return "legacy input only: contenteditable text sync uses execCommand";
+  if (key.startsWith("xrealm.tostring")) return "another realm's toString sees the wrappers";
+  if (key.startsWith("stack.shape")) return "wrappers add stack frames; out of scope (AGENTS.md)";
+  if (key.startsWith("shadow.composed")) return "the closed-root shim really opens closed roots";
   if (METRICS.has(key.split("@")[0]!)) return "metric";
-  return "P0-A: today's leak, removed by workstream A";
+  return "hardening off: removed when the agent hardening is on";
 }
 
 type Fingerprint = Record<string, string | number | boolean>;

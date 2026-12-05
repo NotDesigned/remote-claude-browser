@@ -94,10 +94,10 @@ remote-cc 的令牌只能通过工作台里的一次批准取得，属于批准�
 
 | 检测项 | 页面能看到什么 | 计划 |
 | --- | --- | --- |
-| `trust.value` | 复选框、下拉框等取值控件由脚本设值，`input`/`change`/`click` 不是可信事件 | P1：可信输入 |
+| `trust.value` | 复选框、下拉框等取值控件由脚本设值，`input`/`change`/`click` 不是可信事件 | 打算改为可信输入：用真实的点按和按键设值 |
 | `trust.editable` | 只在原来的输入方式下（见[配置](configuration.md#页面模式)）：contenteditable 输入框的文字同步用 `execCommand`，没有 `keydown`/`beforeinput` | 单写者输入和混合输入已不这样做，只发可信的按键和文字 |
-| `stack.shape` | 被替换的函数在异常调用栈里多出一层 | P3 |
-| `shadow.composed` | 为了记录 closed shadow root，它其实是以 open 模式创建的，`composedPath()` 能看出来 | P3 |
+| `stack.shape` | 被替换的函数在异常调用栈里多出一层 | 不处理：只有修改浏览器内核才能消除，不在防护范围内（见 [AGENTS.md](../AGENTS.md)） |
+| `shadow.composed` | 为了记录 closed shadow root，它其实是以 open 模式创建的，`composedPath()` 能看出来 | 未计划 |
 
 `perf.longtask`（序列化大页面时最长的主线程任务）只记录，不比较。
 
