@@ -63,8 +63,9 @@ jobs:
           STEALTH_TEMPORARY_CONTEXT=1 pnpm run test:stealth
       - name: Test cross-site frame assumptions
         run: pnpm run probe:oopif
-      - name: Test that nested frames send their documents once
-        run: node packages/agent/test/frames.acceptance.mjs
+      # Recording in a real page: nested frames, canvas, masked passwords, shadow roots, Trusted Types, voice.
+      - name: Test the recorder's browser acceptances
+        run: for test in packages/agent/test/*acceptance.mjs; do echo "== $test"; node "$test"; done
       - name: Test injection, launch, the recorder's transport footprint and viewport changes
         run: pnpm run test:accept
       - name: Test picture mode and touch input
