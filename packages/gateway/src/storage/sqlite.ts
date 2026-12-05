@@ -6,9 +6,11 @@ export interface PrivateDatabase {
   db: DatabaseSync;
   /**
    * Makes the write-ahead log files owner-only as well. They appear with the first write, so each
-   * store calls this once its schema and migrations ran.
+   * store calls this once its schema and migrations ran. A missing file is fine; any other chmod
+   * failure rejects, unless `bestEffort` is set: the mailbox and remote-cc stores never failed to
+   * start over these files' mode, and still do not (for example on a mount that refuses chmod).
    */
-  finish(): Promise<void>;
+  finish(options?: { bestEffort?: boolean }): Promise<void>;
 }
 
 /**
@@ -39,11 +41,11 @@ export async function openPrivateDatabase(file: string): Promise<PrivateDatabase
   }
   return {
     db,
-    async finish() {
+    async finish({ bestEffort = false } = {}) {
       if (!persistent) return;
       for (const sidecar of [`${file}-wal`, `${file}-shm`])
         await chmod(sidecar, 0o600).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT") throw error;
+          if (error.code !== "ENOENT" && !bestEffort) throw error;
         });
     },
   };

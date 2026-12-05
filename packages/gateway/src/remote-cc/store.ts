@@ -65,7 +65,7 @@ export async function createRemoteCcStore(options: { file: string; now?: () => n
       node_id TEXT NOT NULL, user_id TEXT NOT NULL, granted_at INTEGER NOT NULL,
       PRIMARY KEY (host_id, node_id, user_id)
     );`);
-  await finish();
+  await finish({ bestEffort: true });
   const now = options.now ?? Date.now;
   return {
     list(userId: string): RemoteCcToken[] {

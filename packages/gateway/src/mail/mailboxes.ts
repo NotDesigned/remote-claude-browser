@@ -144,7 +144,7 @@ export async function createMailboxService(options: {
       sent_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0
     );
   `);
-  await finish();
+  await finish({ bestEffort: true });
 
   const listAddresses = db.prepare(`
     SELECT id, address, label, created_at AS createdAt
