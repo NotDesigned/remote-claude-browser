@@ -15,3 +15,21 @@ export function readCookie(
   }
   return undefined;
 }
+
+/**
+ * The Set-Cookie value for one of the gateway's cookies, which are all HttpOnly, Secure and
+ * SameSite=Lax and never name a Domain (so the __Host- ones stay valid at Path=/). The value is
+ * written as given: a caller whose value needs encoding encodes it.
+ */
+export function secureCookie(
+  name: string,
+  value: string,
+  { path = "/", maxAge }: { path?: string; maxAge: number },
+): string {
+  return `${name}=${value}; Path=${path}; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+}
+
+/** Removes a cookie that secureCookie set at the same path. */
+export function clearCookie(name: string, path = "/"): string {
+  return secureCookie(name, "", { path, maxAge: 0 });
+}

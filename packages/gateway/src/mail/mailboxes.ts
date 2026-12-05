@@ -1,11 +1,9 @@
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
-import { chmod, mkdir, open } from "node:fs/promises";
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
-import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { STATUS_CODES } from "node:http";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ErrorStyle } from "../http-errors";
+import { openPrivateDatabase } from "../storage/sqlite";
 import { createResendReceiving, MailboxError } from "./resend";
 
 export const RESEND_WEBHOOK_PATH = "/api/webhooks/resend";
@@ -123,16 +121,8 @@ export async function createMailboxService(options: {
       ? { sender: verificationFrom, key: webhookSecret, send: receiving.send }
       : undefined;
 
-  if (file !== ":memory:") {
-    await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-    await (await open(file, "a", 0o600)).close();
-    await chmod(file, 0o600);
-  }
-  const db = new DatabaseSync(file);
+  const { db, finish } = await openPrivateDatabase(file);
   db.exec(`
-    PRAGMA foreign_keys = ON;
-    PRAGMA busy_timeout = 5000;
-    PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS mailbox_addresses (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL, address TEXT NOT NULL UNIQUE,
       label TEXT NOT NULL, created_at INTEGER NOT NULL
@@ -154,6 +144,7 @@ export async function createMailboxService(options: {
       sent_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0
     );
   `);
+  await finish();
 
   const listAddresses = db.prepare(`
     SELECT id, address, label, created_at AS createdAt

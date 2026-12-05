@@ -10,9 +10,7 @@
  * Only SHA-256 digests of tokens are stored; a token is handed out once.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, mkdir, open } from "node:fs/promises";
-import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { openPrivateDatabase } from "../storage/sqlite";
 
 export type RemoteCcTokenKind = "client" | "host";
 export interface RemoteCcToken {
@@ -53,13 +51,8 @@ const TOUCH_INTERVAL_MS = 60_000;
 export type RemoteCcStore = Awaited<ReturnType<typeof createRemoteCcStore>>;
 
 export async function createRemoteCcStore(options: { file: string; now?: () => number }) {
-  if (options.file !== ":memory:") {
-    await mkdir(dirname(options.file), { recursive: true, mode: 0o700 });
-    await (await open(options.file, "a", 0o600)).close();
-    await chmod(options.file, 0o600);
-  }
-  const db = new DatabaseSync(options.file);
-  db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+  const { db, finish } = await openPrivateDatabase(options.file);
+  db.exec(`
     CREATE TABLE IF NOT EXISTS remote_cc_tokens (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL,
       kind TEXT NOT NULL CHECK (kind IN ('client','host')),
@@ -72,10 +65,7 @@ export async function createRemoteCcStore(options: { file: string; now?: () => n
       node_id TEXT NOT NULL, user_id TEXT NOT NULL, granted_at INTEGER NOT NULL,
       PRIMARY KEY (host_id, node_id, user_id)
     );`);
-  if (options.file !== ":memory:") {
-    await chmod(options.file + "-wal", 0o600).catch(() => {});
-    await chmod(options.file + "-shm", 0o600).catch(() => {});
-  }
+  await finish();
   const now = options.now ?? Date.now;
   return {
     list(userId: string): RemoteCcToken[] {

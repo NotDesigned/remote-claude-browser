@@ -25,11 +25,9 @@ export interface ClientBrowserScope extends BrowserHandle {
 }
 
 export interface ClientBrowserPool {
+  /** A session's facade. Pages become its own only by creating them or by being opened from them. */
   scope(sid: string): ClientBrowserScope;
-  /** Reserve/claim a root page. This also adopts its popups and attached iframe descendants. */
-  adopt(sid: string, targetId: string): void;
   ownerOf(targetId: string): string | undefined;
-  unownedPages(): TargetRef[];
   /** Whether a target lives in a temporary context one of the scopes created. */
   isTemporary(targetId: string): boolean;
   /** Whether a browser context is one of the scopes' temporary contexts. */
@@ -162,7 +160,7 @@ export function createClientBrowserPool(
     owners.set(targetId, sid);
     const target = targets.get(targetId);
     if (target) emitAttached(sid, target);
-    // A child can attach before the new root's createTarget acknowledgement or adoption.
+    // A child can attach before the new root's createTarget acknowledgement.
     for (const child of targets.values()) {
       if (!owners.has(child.targetId) && inheritedOwner(child) === sid) claim(sid, child.targetId);
     }
@@ -294,10 +292,6 @@ export function createClientBrowserPool(
       state.unsubscribe.add(unsubscribe);
       return unsubscribe;
     };
-    const rootSend = (method: string, params?: Record<string, unknown>) => {
-      if (!browser.sendBrowser) return Promise.reject(new Error("Browser/root CDP is unavailable"));
-      return browser.sendBrowser(method, params);
-    };
     const awaitCreatedPage = (targetId: string): Promise<void> => {
       if (targets.get(targetId)?.type === "page") return Promise.resolve();
       return new Promise((resolve, reject) => {
@@ -324,7 +318,7 @@ export function createClientBrowserPool(
     const cleanupCreatedPage = async (targetId: string): Promise<void> => {
       retiredTargets.add(targetId);
       try {
-        const result = (await rootSend("Target.closeTarget", { targetId })) as
+        const result = (await poolSend("Target.closeTarget", { targetId })) as
           { success?: boolean } | undefined;
         // If attachment never happened, there is no flat detach callback to clear the claim.
         if (result?.success !== false && !targets.has(targetId)) {
@@ -332,13 +326,13 @@ export function createClientBrowserPool(
           createdRoots.delete(targetId);
         }
       } catch {
-        // Keep ownership on cleanup failure so no other client can adopt a surviving page.
+        // Keep ownership on cleanup failure so a surviving page never passes to another client.
       }
     };
     const createPage = async (url: string, browserContextId?: string): Promise<unknown> => {
       // Force an independent window rather than another background tab in a client's window.
       const offset = (openedWindows++ % WINDOW_OFFSETS) * WINDOW_OFFSET_STEP;
-      const result = (await rootSend("Target.createTarget", {
+      const result = (await poolSend("Target.createTarget", {
         url,
         ...(browserContextId === undefined ? {} : { browserContextId }),
         newWindow: true,
@@ -375,7 +369,7 @@ export function createClientBrowserPool(
       }
     };
     const createTemporaryContext = async (): Promise<string> => {
-      const { browserContextId } = (await rootSend("Target.createBrowserContext", {
+      const { browserContextId } = (await poolSend("Target.createBrowserContext", {
         // Should the gateway's connection end (a restart), Chromium disposes of it by itself.
         disposeOnDetach: true,
       })) as { browserContextId?: unknown };
@@ -385,7 +379,7 @@ export function createClientBrowserPool(
       try {
         // Downloads reach the shared spool only from the profile's own context, whose behaviour
         // the download manager sets. A new context would otherwise save them where Chromium likes.
-        await rootSend("Browser.setDownloadBehavior", { behavior: "deny", browserContextId });
+        await poolSend("Browser.setDownloadBehavior", { behavior: "deny", browserContextId });
         ensureActive();
       } catch (error) {
         await disposeContext(browserContextId);
@@ -440,7 +434,7 @@ export function createClientBrowserPool(
             if (owners.get(targetId) === sid) pages.add(targetId);
           const results = await Promise.allSettled(
             [...pages].map(async (targetId) => {
-              const result = (await rootSend("Target.closeTarget", { targetId })) as
+              const result = (await poolSend("Target.closeTarget", { targetId })) as
                 { success?: boolean } | undefined;
               if (result?.success === false) throw new Error("Created page did not close");
               if (!targets.has(targetId)) {
@@ -506,13 +500,13 @@ export function createClientBrowserPool(
           const id = params.targetId;
           if (typeof id !== "string" || !ownsTarget(id) || targets.get(id)?.type !== "page")
             throw new Error("Page does not belong to this client");
-          return rootSend(method, { targetId: id });
+          return poolSend(method, { targetId: id });
         }
         if (method === "Browser.getWindowForTarget") {
           const id = params.targetId;
           if (typeof id !== "string" || !ownsTarget(id))
             throw new Error("Page does not belong to this client");
-          const found = (await rootSend(method, { targetId: id })) as { windowId: number };
+          const found = (await poolSend(method, { targetId: id })) as { windowId: number };
           ownWindows.add(found.windowId);
           return found;
         }
@@ -523,7 +517,7 @@ export function createClientBrowserPool(
         ) {
           if (!ownWindows.has(params.windowId as number))
             throw new Error("Window does not belong to this client");
-          return rootSend(method, params);
+          return poolSend(method, params);
         }
         throw new Error(`Browser command is not available in a client scope: ${method}`);
       },
@@ -601,24 +595,7 @@ export function createClientBrowserPool(
 
   return {
     scope,
-    adopt(sid, targetId) {
-      const state = liveScope(sid);
-      if (disposed || !state || state.closing)
-        throw new Error("Create an active client scope before adoption");
-      if (targets.get(targetId)?.type !== "page" || retiredTargets.has(targetId))
-        throw new Error("Only an attached root page can be adopted");
-      if (isTemporary(targetId)) throw new Error("A temporary page cannot change hands");
-      claim(sid, targetId);
-    },
     ownerOf: (targetId) => (retiredTargets.has(targetId) ? undefined : owners.get(targetId)),
-    unownedPages: () =>
-      [...targets.values()].filter(
-        (target) =>
-          target.type === "page" &&
-          !owners.has(target.targetId) &&
-          !retiredTargets.has(target.targetId) &&
-          !isTemporary(target.targetId),
-      ),
     isTemporary,
     isTemporaryContext,
     dispose() {

@@ -2,9 +2,7 @@
  * Front-end identities and profile ownership.
  */
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
-import { chmod, mkdir, open } from "node:fs/promises";
-import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { openPrivateDatabase } from "../storage/sqlite";
 
 export type UserRole = "admin" | "user";
 
@@ -65,6 +63,11 @@ export interface OidcUserInput {
 
 export interface UserStoreOptions {
   file: string;
+  /**
+   * The first admin of a new database (username "admin" if unset). The gateway passes them from
+   * MIRROR_ADMIN_USERNAME and MIRROR_ACCESS_PASSWORD (clients-main.ts); an existing database is
+   * never re-seeded from them.
+   */
   bootstrapUsername?: string;
   bootstrapPassword?: string;
   now?: () => number;
@@ -105,7 +108,6 @@ export interface UserStore {
   issueSession(userId: string, ttlMs?: number): UserSession;
   session(token: unknown): FrontendUser | null;
   revokeSession(token: unknown): void;
-  revokeUserSessions(userId: string): void;
   /**
    * Called synchronously after logins of userId were revoked: logout, password, role or
    * enabled change, or deletion. Returns an unsubscribe function.
@@ -139,21 +141,10 @@ export interface UserStore {
 
 export async function createUserStore(options: UserStoreOptions): Promise<UserStore> {
   const now = options.now ?? Date.now;
-  const persistent = options.file !== ":memory:";
-  if (persistent) {
-    await mkdir(dirname(options.file), { recursive: true, mode: 0o700 });
-    const file = await open(options.file, "a", 0o600);
-    await file.close();
-    await chmod(options.file, 0o600);
-  }
-  const db = new DatabaseSync(options.file);
+  const { db, finish } = await openPrivateDatabase(options.file);
   let closed = false;
   try {
     db.exec(`
-      PRAGMA foreign_keys = ON;
-      PRAGMA busy_timeout = 5000;
-      PRAGMA trusted_schema = OFF;
-      PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY,
         username TEXT NOT NULL,
@@ -349,10 +340,6 @@ export async function createUserStore(options: UserStoreOptions): Promise<UserSt
           .get(digest);
         db.prepare("DELETE FROM auth_sessions WHERE token_hash = ?").run(digest);
         if (typeof row?.user_id === "string") loginsRevoked(row.user_id);
-      },
-      revokeUserSessions(userId) {
-        db.prepare("DELETE FROM auth_sessions WHERE user_id = ?").run(userId);
-        loginsRevoked(userId);
       },
       onLoginsRevoked(listener) {
         revocationListeners.add(listener);
@@ -580,8 +567,8 @@ export async function createUserStore(options: UserStoreOptions): Promise<UserSt
 
     if (store.listUsers().length === 0) {
       const admin = await store.createUser({
-        username: options.bootstrapUsername ?? process.env.MIRROR_ADMIN_USERNAME ?? "admin",
-        password: options.bootstrapPassword ?? process.env.MIRROR_ACCESS_PASSWORD,
+        username: options.bootstrapUsername ?? "admin",
+        password: options.bootstrapPassword,
         role: "admin",
       });
       db.prepare(
@@ -591,11 +578,7 @@ export async function createUserStore(options: UserStoreOptions): Promise<UserSt
     // Existing databases are never re-seeded from an environment variable after a password change.
     void store.bootstrapAdmin;
     pruneSessions();
-    if (persistent)
-      for (const file of [`${options.file}-wal`, `${options.file}-shm`])
-        await chmod(file, 0o600).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT") throw error;
-        });
+    await finish();
     return store;
   } catch (error) {
     db.close();
@@ -686,23 +669,19 @@ function cleanRole(role: unknown): UserRole {
   return role;
 }
 
-function cleanSessionLimit(value: unknown): number | null {
+/** A whole number of zero or more, or null for none; anything else is refused with code. */
+function cleanNonNegative(value: unknown, code: string, message: string): number | null {
   if (value === null) return null;
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
-    throw new UserStoreError(400, "USER_SESSION_LIMIT", "会话上限需要填写非负整数，或留空表示不限");
+    throw new UserStoreError(400, code, message);
   return value;
 }
 
-function cleanKeepOffline(value: unknown): number | null {
-  if (value === null) return null;
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
-    throw new UserStoreError(
-      400,
-      "USER_KEEP_OFFLINE",
-      "离线保留数需要填写非负整数，或留空使用默认值",
-    );
-  return value;
-}
+const cleanSessionLimit = (value: unknown) =>
+  cleanNonNegative(value, "USER_SESSION_LIMIT", "会话上限需要填写非负整数，或留空表示不限");
+
+const cleanKeepOffline = (value: unknown) =>
+  cleanNonNegative(value, "USER_KEEP_OFFLINE", "离线保留数需要填写非负整数，或留空使用默认值");
 
 function validPassword(value: unknown): value is string {
   return typeof value === "string" && value.length >= 8 && Buffer.byteLength(value, "utf8") <= 1024;

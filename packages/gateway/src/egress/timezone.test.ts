@@ -2,7 +2,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as undici from "undici";
-import { detectExitMetadata, detectExitTimeZone, ExitTimeZoneError } from "./timezone";
+import { detectExitMetadata, ExitTimeZoneError } from "./timezone";
 
 vi.mock("undici", async (load) => {
   const actual = await load<typeof import("undici")>();
@@ -93,7 +93,7 @@ describe("exit time zone", () => {
     await withProxy(
       { success: true, timezone: { id: "Asia/Tokyo" } },
       async (proxyUrl, url, requests) => {
-        expect(await detectExitTimeZone({ proxyUrl, url })).toBe("Asia/Tokyo");
+        expect((await detectExitMetadata({ proxyUrl, url })).timeZone).toBe("Asia/Tokyo");
         expect(requests()).toBe(0);
       },
     );
@@ -108,7 +108,7 @@ describe("exit time zone", () => {
     { ip: undefined, timezone: { id: "Asia/Tokyo" } },
   ])("fails for an invalid provider result instead of using the host zone: %j", async (value) => {
     await withProxy(value, async (proxyUrl, url, requests) => {
-      await expect(detectExitTimeZone({ proxyUrl, url })).rejects.toBeInstanceOf(ExitTimeZoneError);
+      await expect(detectExitMetadata({ proxyUrl, url })).rejects.toBeInstanceOf(ExitTimeZoneError);
       expect(requests()).toBe(0);
     });
   });
@@ -117,7 +117,7 @@ describe("exit time zone", () => {
     await withProxy(
       { timezone: { id: "Asia/Tokyo" } },
       async (proxyUrl, url, requests) => {
-        await expect(detectExitTimeZone({ proxyUrl, url })).rejects.toMatchObject({
+        await expect(detectExitMetadata({ proxyUrl, url })).rejects.toMatchObject({
           code: "EXIT_LOOKUP",
           message: "出口地区查询服务返回 HTTP 429，请稍后重试",
         });
@@ -198,7 +198,7 @@ describe("exit time zone", () => {
 
   it("keeps proxy URL credentials out of lookup errors", async () => {
     await expect(
-      detectExitTimeZone({ proxyUrl: "invalid://private-user:private-secret@proxy.invalid" }),
+      detectExitMetadata({ proxyUrl: "invalid://private-user:private-secret@proxy.invalid" }),
     ).rejects.toMatchObject({
       name: "ExitTimeZoneError",
       code: "EXIT_CONNECT",
@@ -231,7 +231,7 @@ describe("exit time zone", () => {
     });
     const url = await listen(origin);
     try {
-      expect(await detectExitTimeZone({ url })).toBe("Europe/Berlin");
+      expect((await detectExitMetadata({ url })).timeZone).toBe("Europe/Berlin");
     } finally {
       await new Promise<void>((resolve) => origin.close(() => resolve()));
     }

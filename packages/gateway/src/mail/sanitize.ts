@@ -9,6 +9,8 @@
  *    turn <a href="https://..."> into <button type="button" class="mail-remote-link" data-mail-url="...">
  *    with no href attribute so links can only open in the remote proxied browser.
  */
+import { isIP } from "node:net";
+import { isPrivateAddress } from "../net/public-target";
 
 const MAX_RAW_HTML_CHARS = 512_000;
 
@@ -353,56 +355,21 @@ function parseAttributes(raw: string): Map<string, string> {
   return attrs;
 }
 
-function isPrivateIpv4(a: number, b: number): boolean {
-  return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 198 && (b === 18 || b === 19)) ||
-    a >= 224
-  );
-}
-
+/**
+ * Whether a link points at this machine, a private network or a reserved range. Names are judged
+ * by their spelling only (localhost); IP literals by the asset proxy's own address rules.
+ */
 function isPrivateOrLocalHostname(hostname: string): boolean {
+  // URL.hostname keeps the brackets around an IPv6 literal.
   const host = hostname
     .toLowerCase()
     .replace(/^\[|\]$/g, "")
     .replace(/\.+$/, "");
-  if (
-    host === "" ||
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host === "0.0.0.0" ||
-    host === "::" ||
-    host === "::1" ||
-    /^(?:0+:){0,7}0*1$/i.test(host) ||
-    /^(?:0+:){1,7}0*$/i.test(host) ||
-    /^(?:fe[89ab][0-9a-f]|fc[0-9a-f]{2}|fd[0-9a-f]{2}|64:ff9b):/i.test(host)
-  ) {
-    return true;
-  }
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (ipv4) {
-    return isPrivateIpv4(Number(ipv4[1]), Number(ipv4[2]));
-  }
-  const mappedHex =
-    /^(?:::(?:ffff:)?|(?:0+:){5}(?:ffff:|0+:))([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(host);
-  if (mappedHex) {
-    const hi = Number.parseInt(mappedHex[1]!, 16);
-    return isPrivateIpv4((hi >> 8) & 0xff, hi & 0xff);
-  }
-  const mappedDot =
-    /^(?:::(?:ffff:)?|(?:0+:){5}(?:ffff:|0+:))(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i.exec(
-      host,
-    );
-  if (mappedDot) {
-    return isPrivateIpv4(Number(mappedDot[1]), Number(mappedDot[2]));
-  }
-  return false;
+  if (host === "" || host === "localhost" || host.endsWith(".localhost")) return true;
+  // Every NAT64 address, not just those whose embedded IPv4 is private.
+  if (host.startsWith("64:ff9b:")) return true;
+  // isPrivateAddress takes anything that is not an IP literal for private.
+  return isIP(host) !== 0 && isPrivateAddress(host);
 }
 
 function safeHttpUrl(raw: string): string | null {

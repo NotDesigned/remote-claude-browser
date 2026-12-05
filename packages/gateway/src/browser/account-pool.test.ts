@@ -1,7 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import type { FrontendUser } from "../auth/users";
 import type { ProfileRecord } from "../session/profiles";
-import { leaveSignInPages, likelyExitZone, type AccountPoolDeps } from "./account-pool";
+import {
+  leaveSignInPages,
+  likelyExitZone,
+  sendNotify,
+  sendVoice,
+  type AccountPoolDeps,
+  type VoiceTarget,
+} from "./account-pool";
+import { ensureAgentBridgeChannel } from "./bridge";
 
 describe("pages left on the sign-in screen when the profile signs in", () => {
   it("move on, except a temporary tab, which has none of the profile's cookies", () => {
@@ -86,5 +94,31 @@ describe("the zone a profile's browser starts on before the exit lookup answers"
       { id: "other-user", owner: "u2", proxyId: "n3", timeZone: "Europe/Berlin", checkedAt: 60 },
     ]);
     expect(likelyExitZone(pool, "new", "u1", "n3")).toBeUndefined();
+  });
+});
+
+describe("voice and notifications for a tab", () => {
+  it("reach only the page that still shows the tab, through its own bridge", () => {
+    const send = vi.fn(
+      async (_session: string, _method: string, _params?: Record<string, unknown>) => ({}),
+    );
+    const browser = { send, onDetached: () => {} } as unknown as VoiceTarget["browser"];
+    // A process swap leaves the old session mapped to another target; the tab's page is s-new.
+    const account: VoiceTarget = {
+      browser,
+      sessionTargets: new Map([
+        ["s-other", "other-tab"],
+        ["s-new", "tab"],
+      ]),
+    };
+    ensureAgentBridgeChannel(browser, "s-new").objectId = "bridge-new";
+    ensureAgentBridgeChannel(browser, "s-other").objectId = "bridge-other";
+    sendVoice(account, "tab", { state: true });
+    sendNotify(account, "tab", { kind: "permission" });
+    sendVoice(account, "closed-tab", { state: false });
+    expect(send.mock.calls.map(([session, , params]) => [session, params?.objectId])).toEqual([
+      ["s-new", "bridge-new"],
+      ["s-new", "bridge-new"],
+    ]);
   });
 });

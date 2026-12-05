@@ -6,7 +6,7 @@ import type {
   BrowserTargetInfo,
   FlatSessionEventMap,
 } from "./launch";
-import { afterSignInUrl, createClientBrowserPool } from "./client-scope";
+import { afterSignInUrl, createClientBrowserPool, type ClientBrowserScope } from "./client-scope";
 
 class FakeBrowser implements BrowserHandle {
   readonly refs = new Map<string, TargetRef>();
@@ -96,18 +96,34 @@ const frame = (id: string, parentTargetId: string, sessionId = `cdp-${id}`): Tar
   type: "iframe",
   parentTargetId,
 });
+/**
+ * A page becomes a session's own the one way a session gets one: it asks for a new window, and
+ * Chromium attaches the page (with any frames given) before acknowledging it.
+ */
+async function openPage(
+  browser: FakeBrowser,
+  scope: ClientBrowserScope,
+  created: TargetRef,
+  ...children: TargetRef[]
+): Promise<void> {
+  const create = browser.create;
+  browser.create = async () => {
+    browser.attach(created);
+    for (const child of children) browser.attach(child);
+    return { targetId: created.targetId };
+  };
+  try {
+    await scope.sendBrowser!("Target.createTarget", { url: "about:blank" });
+  } finally {
+    browser.create = create;
+  }
+}
 
 describe("shared-browser client scopes", () => {
-  it("adopts only the selected page and replays its target and metadata to subscribers", () => {
+  it("gives a created page only to its session and replays its target and metadata", async () => {
     const browser = new FakeBrowser();
-    browser.attach(page("first"));
+    // A page no session opened, such as the window Chromium starts with.
     browser.attach(page("second"));
-    browser.info({
-      targetId: "first",
-      type: "page",
-      url: "https://fixture.test/one",
-      title: "First",
-    });
     const pool = createClientBrowserPool(browser),
       a = pool.scope("a"),
       b = pool.scope("b");
@@ -115,28 +131,42 @@ describe("shared-browser client scopes", () => {
       metadata = vi.fn();
     a.onAttached(attach);
     a.onTargetInfoChanged(metadata);
-    pool.adopt("a", "first");
+    browser.create = async () => {
+      browser.attach(page("first"));
+      browser.info({
+        targetId: "first",
+        type: "page",
+        url: "https://fixture.test/one",
+        title: "First",
+      });
+      return { targetId: "first" };
+    };
+    await a.sendBrowser!("Target.createTarget", { url: "https://fixture.test/one" });
     expect(attach).toHaveBeenCalledExactlyOnceWith(page("first"));
     expect(metadata).toHaveBeenCalledExactlyOnceWith(browser.infos.get("first"));
     expect(a.targets()).toEqual([page("first")]);
     expect(b.targets()).toEqual([]);
-    expect(pool.unownedPages()).toEqual([page("second")]);
+    expect(pool.ownerOf("first")).toBe("a");
+    expect(pool.ownerOf("second")).toBeUndefined();
+    expect(a.ownsTarget("second")).toBe(false);
     const late = vi.fn();
     a.onAttached(late);
     expect(late).toHaveBeenCalledExactlyOnceWith(page("first"));
-    expect(() => pool.adopt("b", "first")).toThrow("another client");
+    expect(b.ownsTarget("first")).toBe(false);
+    await expect(b.sendBrowser!("Target.activateTarget", { targetId: "first" })).rejects.toThrow(
+      "does not belong",
+    );
+    await expect(b.send("cdp-first", "Page.reload")).rejects.toThrow("does not belong");
     pool.dispose();
   });
 
   it("rejects cross-client sessions and global browser commands before raw CDP dispatch", async () => {
     const browser = new FakeBrowser();
-    browser.attach(page("one"));
-    browser.attach(page("two"));
     const pool = createClientBrowserPool(browser),
       a = pool.scope("a");
-    pool.scope("b");
-    pool.adopt("a", "one");
-    pool.adopt("b", "two");
+    await openPage(browser, a, page("one"));
+    await openPage(browser, pool.scope("b"), page("two"));
+    browser.sendBrowser.mockClear();
     await expect(a.send("cdp-two", "Input.insertText", { text: "other client" })).rejects.toThrow(
       "does not belong",
     );
@@ -170,8 +200,7 @@ describe("shared-browser client scopes", () => {
     const browser = new FakeBrowser(),
       pool = createClientBrowserPool(browser),
       a = pool.scope("a");
-    browser.attach(page("opener"));
-    pool.adopt("a", "opener");
+    await openPage(browser, a, page("opener"));
     const order: string[] = [];
     browser.onAttached((target) => order.push(`later listener ${target.targetId}`));
     a.onAttached((target) => order.push(`session ${target.targetId}`));
@@ -303,16 +332,13 @@ describe("shared-browser client scopes", () => {
     pool.dispose();
   });
 
-  it("filters session and crash events and leaves download events for the shared router", () => {
+  it("filters session and crash events and leaves download events for the shared router", async () => {
     const browser = new FakeBrowser();
-    browser.attach(page("one"));
-    browser.attach(page("two"));
-    browser.attach(frame("iframe-one", "one"));
     const pool = createClientBrowserPool(browser),
       a = pool.scope("a"),
       b = pool.scope("b");
-    pool.adopt("a", "one");
-    pool.adopt("b", "two");
+    await openPage(browser, a, page("one"), frame("iframe-one", "one"));
+    await openPage(browser, b, page("two"));
     const ae = vi.fn(),
       be = vi.fn(),
       ac = vi.fn(),
@@ -342,10 +368,9 @@ describe("shared-browser client scopes", () => {
 
   it("keeps ownership on process swap and ignores the old session's delayed detach", async () => {
     const browser = new FakeBrowser();
-    browser.attach(page("one"));
     const pool = createClientBrowserPool(browser),
       a = pool.scope("a");
-    pool.adopt("a", "one");
+    await openPage(browser, a, page("one"));
     const old = frame("child", "one", "old"),
       next = frame("child", "one", "new");
     browser.attach(old);
@@ -359,13 +384,12 @@ describe("shared-browser client scopes", () => {
 
   it("closes only its own windows and cannot recreate pages during shutdown", async () => {
     const browser = new FakeBrowser();
-    browser.attach(page("one"));
-    browser.attach(page("two"));
     const pool = createClientBrowserPool(browser),
       a = pool.scope("a"),
       b = pool.scope("b");
-    pool.adopt("a", "one");
-    pool.adopt("b", "two");
+    await openPage(browser, a, page("one"));
+    await openPage(browser, b, page("two"));
+    browser.sendBrowser.mockClear();
     const recreation: Promise<unknown>[] = [];
     a.onDetached(() => {
       const pending = a.sendBrowser!("Target.createTarget", { url: "about:blank" });
@@ -449,7 +473,7 @@ describe("shared-browser client scopes", () => {
     browser.attach(page("late"));
     expect(attached).not.toHaveBeenCalled();
     expect(replacement.targets()).toEqual([]);
-    expect(pool.unownedPages()).toEqual([]);
+    expect(pool.ownerOf("late")).toBeUndefined();
     pool.dispose();
   });
 
@@ -704,18 +728,50 @@ describe("temporary contexts", () => {
   it("never hands a temporary page to another session", async () => {
     const { browser } = contextBrowser();
     const pool = createClientBrowserPool(browser as never);
-    const a = pool.scope("a");
-    pool.scope("b");
+    const a = pool.scope("a"),
+      b = pool.scope("b");
     const context = await a.temporaryContext();
-    // A page in the context that is not (yet) claimed, as after its opener's owner closed.
-    browser.attach({
-      targetId: "stray",
-      sessionId: "session-stray",
+    const { targetId: mine } = (await a.sendBrowser!("Target.createTarget", {
+      url: "about:blank",
+      browserContextId: context,
+    })) as { targetId: string };
+    const { targetId: theirs } = (await b.sendBrowser!("Target.createTarget", {
+      url: "about:blank",
+    })) as { targetId: string };
+    const inContext = (targetId: string, openerTabId?: string): TargetRef => ({
+      targetId,
+      sessionId: `session-${targetId}`,
       type: "page",
       browserContextId: context,
+      ...(openerTabId === undefined ? {} : { openerTabId }),
     });
-    expect(pool.unownedPages().map((target) => target.targetId)).not.toContain("stray");
-    expect(() => pool.adopt("b", "stray")).toThrow("temporary page");
+    // A page in the context that is not (yet) claimed, as after its opener's owner closed; a
+    // popup of that page; and a popup of the session's own temporary page.
+    browser.attach(inContext("stray"));
+    browser.attach(inContext("stray-popup", "stray"));
+    browser.attach(inContext("popup", mine));
+    await Promise.resolve();
+    // Late metadata naming no owned opener does not hand the stray page to anyone either.
+    browser.info({
+      targetId: "stray",
+      type: "page",
+      url: "about:blank",
+      title: "",
+      browserContextId: context,
+    });
+    expect(pool.ownerOf("stray")).toBeUndefined();
+    expect(pool.ownerOf("stray-popup")).toBeUndefined();
+    expect(pool.ownerOf("popup")).toBe("a");
+    expect(pool.isTemporary("stray")).toBe(true);
+    expect(b.targets().map((target) => target.targetId)).toEqual([theirs]);
+    for (const id of [mine, "stray", "stray-popup", "popup"]) {
+      expect(b.ownsTarget(id)).toBe(false);
+      expect(b.isTemporary(id)).toBe(false);
+      await expect(b.sendBrowser!("Target.activateTarget", { targetId: id })).rejects.toThrow(
+        "does not belong",
+      );
+    }
+    expect(a.targets().map((target) => target.targetId)).toEqual([mine, "popup"]);
     pool.dispose();
   });
 

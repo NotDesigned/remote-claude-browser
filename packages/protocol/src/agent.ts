@@ -15,8 +15,8 @@
  * a FullSnapshot to open the new one. Any `rrweb` msg with a stale docId arriving after a newer
  * `hello` MUST be dropped. This kills "events straddle a navigation" bugs by construction.
  *
- * Attach sequence (D1 — order matters): on `Target.attachedToTarget` ->
- *   `Page.enable` -> webdriver safeguard + isolated relay + MAIN agent new-document scripts ->
+ * Attach sequence (order matters): on `Target.attachedToTarget` ->
+ *   `Page.enable` -> isolated relay + MAIN agent new-document scripts ->
  *   `Runtime.runIfWaitingForDebugger` -> isolated world + context-scoped bindings.
  * Filter auto-attach to page/iframe target types; resume workers immediately without injecting.
  */

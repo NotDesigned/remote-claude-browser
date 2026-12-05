@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { openAssetToken, sealAssetToken, type AssetRef } from "./token";
+import { assetPath, openAssetToken, sealAssetToken, type AssetRef } from "./token";
 
 describe("asset tokens", () => {
   const ref: AssetRef = {
@@ -29,6 +29,18 @@ describe("asset tokens", () => {
     expect(sealAssetToken({ ...ref, url: `${ref.url}?v=2` }, key)).not.toBe(first);
     expect(() => openAssetToken(tampered, key)).toThrow("Invalid asset token");
     expect(() => openAssetToken(first, randomBytes(32))).toThrow("Invalid asset token");
+  });
+
+  it("serves a token under its own session's path, as every asset address is written", () => {
+    const key = randomBytes(32);
+    const inSession = { ...ref, sessionId: "session a/1", documentUrl: "https://site.example/" };
+    expect(assetPath(inSession, key)).toBe(
+      `/s/${encodeURIComponent("session a/1")}/a/${sealAssetToken(inSession, key)}`,
+    );
+    expect(assetPath(inSession, key)).toBe(
+      `/s/session%20a%2F1/a/${sealAssetToken(inSession, key)}`,
+    );
+    expect(openAssetToken(assetPath(inSession, key).split("/a/")[1]!, key)).toEqual(inSession);
   });
 
   it("requires AES-256 keys and absolute URLs", () => {

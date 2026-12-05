@@ -2,7 +2,7 @@ import { Readable } from "node:stream";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import type { AssetFetchResponse } from "./fetch";
 import { rewriteCssText } from "./rewrite";
-import { sealAssetToken, type AssetRef } from "./token";
+import { assetPath, type AssetRef } from "./token";
 
 /** A fetched stylesheet is another resource graph, not opaque terminal bytes.
  * Resolve its references against its own URL, then serve a UTF-8 representation.
@@ -48,13 +48,7 @@ export async function rewriteFetchedStylesheet(
   }
   const charset = /charset\s*=\s*["']?([^;\s"']+)/i.exec(contentType)?.[1] ?? "utf-8";
   const css = new TextDecoder(charset).decode(Buffer.concat(chunks));
-  const body = Buffer.from(
-    rewriteCssText(
-      css,
-      (url) => `/s/${encodeURIComponent(ref.sessionId)}/a/${sealAssetToken({ ...ref, url }, key)}`,
-      ref.url,
-    ),
-  );
+  const body = Buffer.from(rewriteCssText(css, (url) => assetPath({ ...ref, url }, key), ref.url));
   const headers: AssetFetchResponse["headers"] = {
     ...response.headers,
     "content-type": "text/css; charset=utf-8",

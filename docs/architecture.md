@@ -46,7 +46,7 @@ Mihomo 可以用 IPv4 或 IPv6 连接节点。浏览器流量、DNS、WebRTC 和
 
 **时区**：打开配置时，经这个配置的 Mihomo 查询一个 GeoIP 服务，从同一个响应里取出口 IP、城市、国家和 IANA 时区，并记进配置记录。Chrome 以这个时区启动；工作台的时钟用服务器的 UTC 样本校准。CPA 的每个凭据同样按所选节点记下时区，CPA 用它生成请求里的当地日期。
 
-**系统身份**：每个配置保存独立的指纹种子、屏幕尺寸、字体子集和字体渲染，不加 canvas 或音频噪声。可选的 AliasMode 内核在 Linux 上提供 Windows、macOS 和 Linux 身份，它不是 Windows 或 macOS 虚拟机。重命名、休眠重启、改出口、轮换 `MIRROR_AUTH_SECRET` 都不会重新生成种子。
+**系统身份**：每个配置保存独立的指纹种子、屏幕尺寸、字体子集和字体渲染，不加 canvas 或音频噪声。可选的 AliasMode 内核在 Linux 上提供 Windows 和 macOS 身份（见[系统身份](usage.md#系统身份)），它不是 Windows 或 macOS 虚拟机。重命名、休眠重启、改出口、轮换 `MIRROR_AUTH_SECRET` 都不会重新生成种子。
 
 ## 页面模式和资源
 

@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import type { AgentLink } from "../types";
 import type { Down, Up } from "@mirror/protocol";
 
-import { sealAssetToken } from "../assets/token";
+import { assetPath } from "../assets/token";
 import { createRewriteStage } from "../assets/rewrite";
 import { TabHub, type LiveTreeOptions, type RewriteStage } from "../hub/tabhub";
 import type { TargetRef } from "../types";
@@ -235,11 +235,7 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
       }
     }
     if (faviconUrl === undefined || !/^https?:/i.test(faviconUrl)) return undefined;
-    const token = sealAssetToken(
-      { url: faviconUrl, sessionId: opts.sessionId, tabId },
-      assetTokenKey,
-    );
-    return `/s/${encodeURIComponent(opts.sessionId)}/a/${token}`;
+    return assetPath({ url: faviconUrl, sessionId: opts.sessionId, tabId }, assetTokenKey);
   };
 
   const tabEntry = (tabId: string, state: TabState, favicon: string | undefined) => {

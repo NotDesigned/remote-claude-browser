@@ -125,7 +125,8 @@ export function createViewerHub(deps: ViewerHubDeps) {
     return hub.joinPayload();
   };
   const roles = createRoleManager({
-    // Read for each connection: deploy-viewer.sh publishes a viewer without restarting this.
+    // Read for each connection, so a viewer build replaced on disk is picked up without
+    // restarting the gateway.
     build: deps.build,
     caps: () => caps,
     onDriverChange(change) {

@@ -144,7 +144,6 @@ export async function startProfileBroker({
   secret,
   proxyPort = 8781,
   proxyHost = "runtime-egress",
-  defaultNode = { name: "Deployment default", type: "direct" },
   validateNode = (value) => value,
   geoUrl,
 } = {}) {
@@ -187,7 +186,7 @@ export async function startProfileBroker({
     networks.delete(id);
     tokens.delete(item.token);
     await stopProcess(item.child);
-    if (!item.local) await network("stop", item.info);
+    await network("stop", item.info);
     reservations.delete(item.info.subnet);
     await rm(item.dir, { recursive: true, force: true });
   };
@@ -249,8 +248,7 @@ export async function startProfileBroker({
   };
   const ensureNetwork = (id, node) => {
     if (stopping) throw new Error("Runtime is stopping");
-    const local = id === "node-deployment-default";
-    node = local ? defaultNode : validateNode(node);
+    node = validateNode(node);
     const configHash = createHash("sha256").update(JSON.stringify(node)).digest("hex");
     let target = desired.get(id);
     if (!target || target.configHash !== configHash) {
@@ -268,7 +266,6 @@ export async function startProfileBroker({
   };
   const startNetwork = async (id, target) => {
     if (stopping || desired.get(id) !== target) throw new Error("Egress start cancelled");
-    const local = id === "node-deployment-default";
     const { node, configHash } = target;
     const existing = networks.get(id);
     if (
@@ -279,16 +276,14 @@ export async function startProfileBroker({
     )
       return existing;
     if (existing) await destroyNetwork(id);
-    let info = local ? { ...networkIdentity(id), peerIp: "127.0.0.1" } : networkIdentity(id);
-    const port = local ? 8782 : 8780;
-    if (!local) {
-      let offset = 0;
-      while (reservations.has(info.subnet)) {
-        if (++offset >= 16382) throw new Error("Profile network capacity reached");
-        info = networkIdentity(id, offset);
-      }
-      reservations.set(info.subnet, id);
+    let info = networkIdentity(id);
+    const port = 8780;
+    let offset = 0;
+    while (reservations.has(info.subnet)) {
+      if (++offset >= 16382) throw new Error("Profile network capacity reached");
+      info = networkIdentity(id, offset);
     }
+    reservations.set(info.subnet, id);
     const dir = join(runtimeRoot, info.name);
     await mkdir(dir, { recursive: true, mode: 0o700 });
     let child;
@@ -300,13 +295,13 @@ export async function startProfileBroker({
       phaseStart = now;
     };
     try {
-      if (!local) await network("start", info);
+      await network("start", info);
       phase("netns");
       const config = createConfig(node, {
-        tun: !local,
+        tun: true,
         listenAddress: info.peerIp,
         port,
-        dnsPort: local ? 1054 : 1053,
+        dnsPort: 1053,
         device: "profile0",
         bootstrapDns: process.env.EGRESS_BOOTSTRAP_DNS || undefined,
         block: (process.env.EGRESS_BLOCK ?? "")
@@ -316,39 +311,14 @@ export async function startProfileBroker({
       });
       await writeFile(join(dir, "config.json"), JSON.stringify(config), { mode: 0o600 });
       // Mihomo owns the TUN. Only browser UID10001 is policy-routed into it.
-      let command = "ip";
-      let args = [
-        "netns",
-        "exec",
-        info.name,
-        mihomoPath,
-        "-d",
-        dir,
-        "-f",
-        join(dir, "config.json"),
-      ];
-      if (local) {
-        // Preserve the deployment's existing UID10001 egress, including legacy Xray options.
-        await chown(join(dir, "config.json"), UID, UID);
-        await chown(dir, 0, UID);
-        await chmod(dir, 0o770);
-        command = "setpriv";
-        args = [
-          "--reuid=10001",
-          "--regid=10001",
-          "--clear-groups",
-          "--inh-caps=-all",
-          mihomoPath,
-          "-d",
-          dir,
-          "-f",
-          join(dir, "config.json"),
-        ];
-      }
-      child = spawn(command, args, { detached: true, stdio: "ignore" });
+      child = spawn(
+        "ip",
+        ["netns", "exec", info.name, mihomoPath, "-d", dir, "-f", join(dir, "config.json")],
+        { detached: true, stdio: "ignore" },
+      );
       await waitPort(info.peerIp, port, child);
       phase("mihomo");
-      if (!local) await network("route", info);
+      await network("route", info);
       phase("route");
       if (stopping || desired.get(id) !== target) throw new Error("Egress start cancelled");
       if (child.exitCode !== null || child.signalCode !== null)
@@ -361,7 +331,6 @@ export async function startProfileBroker({
         child,
         configHash,
         token,
-        local,
         port,
         target,
         dohTemplate: config.dns.nameserver
@@ -397,7 +366,7 @@ export async function startProfileBroker({
       return result;
     } catch (error) {
       await stopProcess(child);
-      if (!local) await network("stop", info);
+      await network("stop", info);
       reservations.delete(info.subnet);
       await rm(dir, { recursive: true, force: true });
       throw error;
@@ -746,10 +715,7 @@ export async function startProfileBroker({
         }
         result = await lookup.pending;
       } else if (request.method === "POST" && type === "egress" && action === "/timezone") {
-        const item =
-          id === "deployment-default"
-            ? await ensureNetwork(`node-${id}`)
-            : networks.get(`node-${id}`);
+        const item = networks.get(`node-${id}`);
         if (!item) throw new Error("Egress network is not running");
         result = await metadataForNetwork(item);
       } else if (

@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { createMihomoConfig } from "./mihomo";
-import { parseProxyShareLink, parseSubscription } from "./subscription";
+import { parseSubscription } from "./subscription";
 
 const uuid = "11111111-1111-4111-8111-111111111111";
+/** A share link imports as a one-node subscription. */
+const shareLink = (link: string) => parseSubscription(link)[0];
 describe("Mihomo subscription import", () => {
   it("imports only nodes from YAML and never imports a source's routes or listeners", () => {
     const [node] = parseSubscription(
@@ -24,23 +26,23 @@ describe("Mihomo subscription import", () => {
     );
   });
   it("parses SOCKS/HTTP, Shadowsocks, VMess and VLESS/Trojan/Hysteria2 links", () => {
-    expect(parseProxyShareLink("https://user:password@proxy.example:443#TLS")).toMatchObject({
+    expect(shareLink("https://user:password@proxy.example:443#TLS")).toMatchObject({
       type: "http",
       tls: true,
       username: "user",
       password: "password",
     });
-    expect(parseProxyShareLink("socks5://user:password@proxy.example:1080#SOCKS")).toMatchObject({
+    expect(shareLink("socks5://user:password@proxy.example:1080#SOCKS")).toMatchObject({
       type: "socks5",
       udp: true,
     });
     expect(
-      parseProxyShareLink(
+      shareLink(
         `ss://${Buffer.from("aes-128-gcm:password").toString("base64url")}@proxy.example:443#SS`,
       ),
     ).toMatchObject({ type: "ss", cipher: "aes-128-gcm", password: "password" });
     expect(
-      parseProxyShareLink(
+      shareLink(
         `vmess://${Buffer.from(JSON.stringify({ ps: "VMess", add: "proxy.example", port: 443, id: uuid, aid: 0, net: "ws", path: "/websocket", host: "cdn.example", tls: "tls" })).toString("base64url")}`,
       ),
     ).toMatchObject({
@@ -50,7 +52,7 @@ describe("Mihomo subscription import", () => {
       "ws-opts": { path: "/websocket", headers: { Host: "cdn.example" } },
     });
     expect(
-      parseProxyShareLink(
+      shareLink(
         `vless://${uuid}@proxy.example:443?security=reality&sni=example.com&pbk=key&sid=aa&type=xhttp&path=%2Fgate&encryption=none#VLESS`,
       ),
     ).toMatchObject({
@@ -60,13 +62,12 @@ describe("Mihomo subscription import", () => {
       "xhttp-opts": { path: "/gate" },
       "reality-opts": { "public-key": "key", "short-id": "aa" },
     });
+    expect(shareLink("trojan://password@proxy.example:443?sni=example.com#TLS")).toMatchObject({
+      type: "trojan",
+      password: "password",
+    });
     expect(
-      parseProxyShareLink("trojan://password@proxy.example:443?sni=example.com#TLS"),
-    ).toMatchObject({ type: "trojan", password: "password" });
-    expect(
-      parseProxyShareLink(
-        "hy2://password@proxy.example:443?obfs=salamander&obfs-password=hidden#QUIC",
-      ),
+      shareLink("hy2://password@proxy.example:443?obfs=salamander&obfs-password=hidden#QUIC"),
     ).toMatchObject({ type: "hysteria2", password: "password", obfs: "salamander" });
     expect(
       parseSubscription(
@@ -77,11 +78,9 @@ describe("Mihomo subscription import", () => {
     ).toHaveLength(2);
   });
   it("rejects unsupported behavior instead of silently discarding its settings", () => {
+    expect(() => shareLink(`vless://${uuid}@proxy.example:443?spx=%2Fcamouflage`)).toThrow("spx");
     expect(() =>
-      parseProxyShareLink(`vless://${uuid}@proxy.example:443?spx=%2Fcamouflage`),
-    ).toThrow("spx");
-    expect(() =>
-      parseProxyShareLink("ss://YWVzLTEyOC1nY206cGFzc3dvcmQ@proxy.example:443?plugin=obfs-local"),
+      shareLink("ss://YWVzLTEyOC1nY206cGFzc3dvcmQ@proxy.example:443?plugin=obfs-local"),
     ).toThrow("插件");
     expect(() =>
       parseSubscription(JSON.stringify({ proxies: [{ name: "direct", type: "direct" }] })),
@@ -101,12 +100,5 @@ describe("Mihomo subscription import", () => {
         }),
       ),
     ).toThrow("private-key");
-    const config = createMihomoConfig(
-      { name: "deployment", type: "direct" },
-      { tun: false, listenAddress: "127.0.0.1", port: 8782 },
-    );
-    expect(config.proxies).toEqual([]);
-    expect(config.rules.at(-1)).toBe("MATCH,DIRECT");
-    expect(config.dns.nameserver).toEqual(["https://1.1.1.1/dns-query#DIRECT"]);
   });
 });

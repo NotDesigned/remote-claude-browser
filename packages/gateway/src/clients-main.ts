@@ -27,7 +27,7 @@ import { createAssetCache } from "./assets/cache";
 import { createAssetFetcher } from "./assets/fetch";
 import { assetLimitsFromEnv } from "./assets/limits";
 import { registerAssetRoutes } from "./assets/route";
-import { ANY_SESSION_TAB, sealAssetToken } from "./assets/token";
+import { ANY_SESSION_TAB, assetPath } from "./assets/token";
 import { createAccountPool, sendNotify } from "./browser/account-pool";
 import { configuredBrowserEngine } from "./browser/engine";
 import { evaluateInPage } from "./browser/evaluate";
@@ -43,7 +43,7 @@ import { registerDownloadRoutes } from "./downloads";
 import { createProxyCatalog, ProxyCatalogError } from "./egress/catalog";
 import { registerProxyRoutes } from "./egress/routes";
 import { createRuntimeClient } from "./egress/runtime-client";
-import { createExitCheckLimiter } from "./egress/probe-limit";
+import { createExitChecker, createExitCheckLimiter } from "./egress/probe-limit";
 import { createScopedExits, egressScope } from "./egress/scoped-exits";
 import { registerErrorHandler } from "./http-errors";
 import { createMailboxService, registerMailboxRoutes, RESEND_WEBHOOK_PATH } from "./mail/mailboxes";
@@ -189,50 +189,25 @@ export async function startClientGateway(
   });
   /** Each check of a node starts its own probe egress; these are bounded per user and in all. */
   const exitChecks = createExitCheckLimiter();
-  /** The zone each user's latest check of a node found: a profile created on it starts sooner. */
-  const checkedZones = new Map<string, { timeZone: string; checkedAt: number }>();
-  const checkProxy = async (user: FrontendUser, id: string) => {
-    const node = proxyCatalog.getNodeConfig(user, id);
-    return exitChecks.run(user.id, async () => {
-      const probeId = `probe-${randomBytes(16).toString("hex")}`;
-      try {
-        try {
-          await networkRuntime.startEgress(probeId, node);
-          const health = await networkRuntime.checkEgress(probeId);
-          if (health.status === "healthy" && health.timeZone) {
-            const key = `${user.id}/${id}`;
-            checkedZones.delete(key);
-            checkedZones.set(key, {
-              timeZone: health.timeZone,
-              checkedAt: health.checkedAt ?? Date.now(),
-            });
-            if (checkedZones.size > 1000) checkedZones.delete(checkedZones.keys().next().value!);
-          }
-          return health;
-        } finally {
-          await networkRuntime.stopEgress(probeId);
-        }
-      } catch {
-        return {
-          status: "error" as const,
-          checkedAt: Date.now(),
-          error: "出口检测失败，请检查节点后重试",
-        };
-      }
-    });
-  };
+  const exitChecker = createExitChecker({ runtime: networkRuntime, limiter: exitChecks });
+  // The node lookup refuses one the user may not use, unchanged, before any probe starts.
+  const checkProxy = async (user: FrontendUser, id: string) =>
+    exitChecker.check(user.id, id, proxyCatalog.getNodeConfig(user, id));
   const cpaStore = process.env.CPA_BROKER_SOCKET
     ? await createCpaStore({
         file: join(profile, "cpa.sqlite"),
         legacySharedKeyOwnerId: userStore.bootstrapAdmin.id,
       })
     : undefined;
+  /** A shared CPA instance's credentials go out through the bootstrap admin's exits. */
+  const exitOwner = (user: FrontendUser, instance: { scope: string }) =>
+    instance.scope === "shared" ? userStore.bootstrapAdmin : user;
   const cpaRuntime = cpaStore
     ? createCpaRuntime({
         store: cpaStore,
         driver: createCpaBrokerDriver(process.env.CPA_BROKER_SOCKET!),
         resolveProxyForUser: async (user, proxyId, instance) => {
-          if (instance.scope === "shared") user = userStore.bootstrapAdmin;
+          user = exitOwner(user, instance);
           if (!proxyId) throw new CpaError(409, "CPA_PROXY_REQUIRED", "请为授权选择出口节点");
           const proxy = await proxyCatalog.resolveProxyForUser(user, proxyId);
           const scope = egressScope(user.id, proxyId);
@@ -244,7 +219,7 @@ export async function startClientGateway(
           };
         },
         checkProxyForUser: async (user, proxyId, instance) => {
-          if (instance.scope === "shared") user = userStore.bootstrapAdmin;
+          user = exitOwner(user, instance);
           const proxy = await proxyCatalog.resolveProxyForUser(user, proxyId);
           const health = await networkRuntime.checkEgress(egressScope(user.id, proxyId));
           if (health.status !== "healthy" || !health.timeZone)
@@ -288,6 +263,12 @@ export async function startClientGateway(
     );
   const resourceSampler = options.resourceSampler ?? createResourceSampler();
   const resources = createResourceMonitor(resourceSampler, await resourceSampler.sample());
+  /** Memory admission for a workspace or a browser; a refusal sleeps the longest idle offline one. */
+  const memoryShort = async (extraBytes?: number) => {
+    const short = await resources.memoryShort(extraBytes);
+    if (short) idleReaper.pressure();
+    return short;
+  };
   let stopping = false;
   const isStopping = () => stopping;
   const report = (message: string, error: unknown) => {
@@ -363,12 +344,7 @@ export async function startClientGateway(
         {
           e2e,
           sessions: clientSessions,
-          memoryShort: async () => {
-            const short = await resources.memoryShort();
-            // Refused for memory: make room by sleeping the longest idle offline session.
-            if (short) idleReaper.pressure();
-            return short;
-          },
+          memoryShort,
           openAccount: (id) => accounts.open(id),
           publish: (sid, message) => hub.publish(sid, message),
           isDriver: (viewerId, sid) => hub.isDriver(viewerId, sid),
@@ -412,12 +388,8 @@ export async function startClientGateway(
     profiles: accountStore,
     profileUser,
     proxyCatalog,
-    checkedExitZone: (userId, proxyId) => checkedZones.get(`${userId}/${proxyId}`),
-    memoryShort: async (extraBytes) => {
-      const short = await resources.memoryShort(extraBytes);
-      if (short) idleReaper.pressure();
-      return short;
-    },
+    checkedExitZone: exitChecker.checkedZone,
+    memoryShort,
     isPhoneSession: (sid) => clientSessions.get(sid)?.phone === true,
     isClosing: (sid) => registry.isClosing(sid),
     workspacesOn: (accountId) =>
@@ -439,11 +411,10 @@ export async function startClientGateway(
     iconUrl(sid, url, documentOrigin) {
       const key = registry.isClosing(sid) ? undefined : registry.get(sid)?.assetKey;
       if (key === undefined) return undefined;
-      const token = sealAssetToken(
+      return assetPath(
         { url, sessionId: sid, tabId: ANY_SESSION_TAB, documentUrl: `${documentOrigin}/` },
         key,
       );
-      return `/s/${encodeURIComponent(sid)}/a/${token}`;
     },
     activate: (sid, tab) =>
       void hub.activateTab(sid, tab).catch((error) => report("notification tab activation", error)),
@@ -494,7 +465,8 @@ export async function startClientGateway(
     pixelCapacity,
     status,
     touch: (sid) => idleReaper.touch(sid),
-    // Read for each connection: deploy-viewer.sh publishes a viewer without restarting this.
+    // Read for each connection, so a viewer build replaced on disk is picked up without
+    // restarting the gateway.
     build: () => viewerBuildId(),
     isStopping,
     onPresence: (sid) => notifications.presenceChanged(sid),
@@ -611,9 +583,7 @@ export async function startClientGateway(
   const requireSession = () => sessionRouteGuard(access);
   const assetLimits = assetLimitsFromEnv();
   registerAssetRoutes(app, {
-    serverKey: randomBytes(32),
-    serverKeyForSession: (sid) =>
-      registry.isClosing(sid) ? undefined : registry.get(sid)?.assetKey,
+    keyForSession: (sid) => (registry.isClosing(sid) ? undefined : registry.get(sid)?.assetKey),
     cache: createAssetCache(join(profile, "asset-cache"), undefined, {
       maxEntryBytes: assetLimits.maxBytes,
     }),
@@ -641,7 +611,6 @@ export async function startClientGateway(
   });
   const ctx: GatewayContext = {
     assetLanes: () => assetFetcher.lanes(),
-    e2e,
     lock,
     userStore,
     accountStore,
@@ -686,7 +655,7 @@ export async function startClientGateway(
     currentUser,
     currentOwner,
     userIdForOwner: access.userIdForOwner,
-    profileName: (id) => accountStore.all().find((record) => record.id === id)?.name ?? id,
+    profileName: (id) => accountStore.get(id)?.name ?? id,
     onlineSessions: () => hub.onlineSessions(),
     stopSession: registry.releaseLocked,
     oidc: oidc ? { label: oidc.settings.label, issuer: oidc.settings.issuer } : undefined,

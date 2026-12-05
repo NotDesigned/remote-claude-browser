@@ -407,11 +407,14 @@ it("announces every revocation of a user's logins, once committed", async () => 
   store.revokeSession(token);
   store.revokeSession("not-a-token");
   token = store.issueSession(user.id).token;
-  store.revokeUserSessions(user.id);
+  await store.updateUser(user.id, { password: "third-long-password" });
   token = store.issueSession(user.id).token;
   store.deleteUser(user.id);
   expect(revoked).toEqual(Array(6).fill(user.id));
   stop();
-  store.revokeUserSessions(store.bootstrapAdmin.id);
+  // A revocation after unsubscribing is not delivered.
+  token = store.issueSession(store.bootstrapAdmin.id).token;
+  await store.updateUser(store.bootstrapAdmin.id, { password: "replaced-admin-password" });
+  expect(store.session(token)).toBeNull();
   expect(revoked).toHaveLength(6);
 });

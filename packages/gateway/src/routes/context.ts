@@ -27,8 +27,6 @@ import type { ViewerHub } from "../ws/viewer-hub";
 import type { WorkspaceErrors } from "./workspace-errors";
 
 export interface GatewayContext {
-  /** Local replay fixtures: no exit node required, owners named by the request. */
-  e2e: boolean;
   /** Orders account assignment, opening and deletion; input never waits here. */
   lock: ReturnType<typeof createLifecycleLock>;
   userStore: UserStore;

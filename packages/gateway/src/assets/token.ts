@@ -40,6 +40,15 @@ export function sealAssetToken(ref: AssetRef, key: Buffer): string {
   return Buffer.concat([Buffer.from([VERSION]), nonce, tag, ciphertext]).toString("base64url");
 }
 
+/**
+ * The gateway path that serves an asset: `/s/<sid>/a/<token>`. The session in the path comes from
+ * the sealed reference itself, so the two can never disagree. The token's bytes, and so the
+ * viewer's cache key, depend on the reference's key order: callers keep theirs fixed.
+ */
+export function assetPath(ref: AssetRef, key: Buffer): string {
+  return `/s/${encodeURIComponent(ref.sessionId)}/a/${sealAssetToken(ref, key)}`;
+}
+
 export function openAssetToken(token: string, key: Buffer): AssetRef {
   assertKey(key);
 

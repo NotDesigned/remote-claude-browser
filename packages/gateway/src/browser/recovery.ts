@@ -12,21 +12,20 @@ interface RecoveryOptions {
   recoveryMs?: number;
 }
 
+/** A crashed tab being reloaded, or given up on; its timer gives up on a reload that hangs. */
+interface RecoveryState {
+  state: "recovering" | "failed";
+  timer?: ReturnType<typeof setTimeout>;
+}
+
 /** Reload only a crashed page, without restarting Chrome or touching its persistent profile. */
 export function createRendererRecovery(options: RecoveryOptions) {
-  const states = new Map<
-    string,
-    { state: "recovering" | "failed"; timer?: ReturnType<typeof setTimeout> }
-  >();
+  const states = new Map<string, RecoveryState>();
   const attempts = new Map<string, number[]>();
   let disposed = false;
   const emit = (tab: string, state: "recovering" | "ready" | "failed") =>
     options.publish({ t: "tab-state", tab, state });
-  const fail = (
-    tab: string,
-    state: { state: "recovering" | "failed"; timer?: ReturnType<typeof setTimeout> },
-    error: unknown,
-  ) => {
+  const fail = (tab: string, state: RecoveryState, error: unknown) => {
     if (disposed || states.get(tab) !== state || state.state === "failed") return;
     clearTimeout(state.timer);
     state.state = "failed";
@@ -46,7 +45,7 @@ export function createRendererRecovery(options: RecoveryOptions) {
     const recent = (attempts.get(tab) || []).filter((at) => Date.now() - at < 60000);
     recent.push(Date.now());
     attempts.set(tab, recent);
-    const state: { state: "recovering" | "failed"; timer?: ReturnType<typeof setTimeout> } = {
+    const state: RecoveryState = {
       state: "recovering",
     };
     states.set(tab, state);

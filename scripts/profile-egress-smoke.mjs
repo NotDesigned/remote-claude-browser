@@ -829,18 +829,9 @@ exec sh /acceptance/profile-network.sh "$@"
       networkScript: "/tmp/profile-network-smoke.sh",
       filesystemScript: "/acceptance/browser-filesystem.sh",
       geoUrl: "http://203.0.113.10/geo",
-      defaultNode: {
-        name: "Default exit fixture",
-        type: "socks5",
-        server: "127.0.0.1",
-        port: 11080,
-        udp: true,
-      },
       createConfig(node, options) {
         const config = createMihomoConfig(node, options);
-        config.dns.nameserver = [
-          `udp://203.0.113.53:53#${node.type === "direct" ? "DIRECT" : "EXIT"}`,
-        ];
+        config.dns.nameserver = ["udp://203.0.113.53:53#EXIT"];
         if (process.env.PROFILE_EGRESS_DEBUG === "1") config["log-level"] = "debug";
         return config;
       },
@@ -878,36 +869,44 @@ exec sh /acceptance/profile-network.sh "$@"
       .digest("hex");
     assert.equal(await proxyStatus(revokedToken), 407);
     assert.deepEqual(await api("/egress/fixture-race/status", "GET"), { status: "unchecked" });
-    stage = "default-egress-lifecycle";
-    await api("/egress/deployment-default/start", "POST", {});
-    const initialDefaultGeo = counts.A.geo;
-    const defaultZones = await Promise.all([
-      api("/egress/deployment-default/timezone", "POST"),
-      api("/egress/deployment-default/timezone", "POST"),
-    ]);
-    defaultZones.forEach((value) => metadataMatches(value, exitMetadata["exit-A"]));
-    assert.equal(
-      counts.A.geo,
-      initialDefaultGeo + 1,
-      "the live default namespace shares one Geo request",
+    stage = "timezone-needs-running-exit";
+    // No exit exists without a node: a lookup never starts one, nor answers from the host.
+    assert.deepEqual(await api("/egress/deployment-default/timezone", "POST", undefined, 500), {
+      error: "Browser network runtime failed",
+    });
+    assert.ok(
+      !(await command("ip", ["netns", "list"])).includes(
+        networkIdentity("node-deployment-default").name,
+      ),
     );
-    await api("/egress/deployment-default", "DELETE");
-    await assert.rejects(
-      stat(`/run/remote-browser/${networkIdentity("node-deployment-default").name}`),
-      { code: "ENOENT" },
-    );
-    metadataMatches(
-      await api("/egress/deployment-default/timezone", "POST"),
-      exitMetadata["exit-A"],
-    );
-    assert.equal(
-      counts.A.geo,
-      initialDefaultGeo + 2,
-      "recreated default namespace probes its exit again",
-    );
-    await api("/egress/deployment-default", "DELETE");
+    stage = "deleted-exit-lifecycle";
+    // Deleting an exit removes its namespace and runtime directory (config.json holds the node's
+    // credentials) along with its exit metadata, so the same id started again asks Geo afresh.
+    const recreateNetwork = networkIdentity("node-fixture-recreate");
+    const recreateNode = { ...nodes.A, server: recreateNetwork.hostIp };
+    await api("/egress/fixture-recreate/start", "POST", { node: recreateNode });
+    metadataMatches(await api("/egress/fixture-recreate/timezone", "POST"), exitMetadata["exit-A"]);
+    const recreateGeo = counts.A.geo;
+    await api("/egress/fixture-recreate", "DELETE");
+    assert.ok(!(await command("ip", ["netns", "list"])).includes(recreateNetwork.name));
+    await assert.rejects(stat(`/run/remote-browser/${recreateNetwork.name}`), { code: "ENOENT" });
+    assert.deepEqual(await api("/egress/fixture-recreate/timezone", "POST", undefined, 500), {
+      error: "Browser network runtime failed",
+    });
+    await api("/egress/fixture-recreate/start", "POST", { node: recreateNode });
+    metadataMatches(await api("/egress/fixture-recreate/timezone", "POST"), exitMetadata["exit-A"]);
+    assert.equal(counts.A.geo, recreateGeo + 1, "a recreated exit probes its exit again");
+    await api("/egress/fixture-recreate", "DELETE");
+    await assert.rejects(stat(`/run/remote-browser/${recreateNetwork.name}`), { code: "ENOENT" });
     stage = "independent-exits";
     const startedA = await api("/egress/fixture-a/start", "POST", { node: nodes.A });
+    const initialGeo = counts.A.geo;
+    const zones = await Promise.all([
+      api("/egress/fixture-a/timezone", "POST"),
+      api("/egress/fixture-a/timezone", "POST"),
+    ]);
+    zones.forEach((value) => metadataMatches(value, exitMetadata["exit-A"]));
+    assert.equal(counts.A.geo, initialGeo + 1, "concurrent timezone lookups share one Geo request");
     const startedB = await api("/egress/fixture-b/start", "POST", { node: nodes.B });
     const nsA = networkIdentity("node-fixture-a"),
       nsB = networkIdentity("node-fixture-b");
@@ -1110,7 +1109,7 @@ exec sh /acceptance/profile-network.sh "$@"
       assert.equal(
         counts.A.geo,
         beforeFailure.A,
-        "failed B lookup must not fall back to A or deployment default",
+        "failed B lookup must not fall back to another exit",
       );
       assert.equal(
         counts.B.geo,
@@ -1298,7 +1297,7 @@ exec sh /acceptance/profile-network.sh "$@"
         browserTimeZoneMismatchVisible: true,
         browserClosedAfterExitDeath: true,
         pendingEgressRevoked: true,
-        defaultEgressLifecycle: true,
+        deletedExitLifecycle: true,
         headfulPrivateX11: true,
         privateReadOnlyExtensionMounts: true,
         assetDnsUsesSelectedExit: true,

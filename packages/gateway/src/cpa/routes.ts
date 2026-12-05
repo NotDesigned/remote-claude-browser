@@ -3,14 +3,14 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { FrontendUser } from "../auth/users";
 import { codeAnswer, type ErrorStyle } from "../http-errors";
 import { CpaError } from "./store";
-import type { CpaRuntime } from "./runtime";
+import { PROXY_NODE_PATTERN, type CpaRuntime } from "./runtime";
 
 interface RouteOptions {
   runtime: CpaRuntime;
   currentUser(request: IncomingMessage): FrontendUser | null | undefined;
 }
 const textField = { type: "string", minLength: 1, maxLength: 2048 };
-const proxyNodeField = { ...textField, pattern: "^(?!deployment-default$)\\S+$" };
+const proxyNodeField = { ...textField, pattern: PROXY_NODE_PATTERN };
 const bodySchema = (properties: Record<string, unknown>, required: string[]) => ({
   type: "object",
   properties,

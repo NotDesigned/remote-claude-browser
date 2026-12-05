@@ -1,7 +1,7 @@
-/** Fixed Mihomo configuration: only node settings come from a subscription. */
-export const MIHOMO_VERSION = "v1.19.34";
-export const MIHOMO_AMD64_SHA256 =
-  "0c07340a01408d033dda4088ea2a4c1e4d82aeed7b2f84f7c046e93b6ff3290c";
+/**
+ * Fixed Mihomo configuration: only node settings come from a subscription. The binary is pinned in
+ * deploy/fetch-mihomo.mjs.
+ */
 
 export type MihomoProxyType = "socks5" | "http" | "ss" | "vmess" | "vless" | "trojan" | "hysteria2";
 export interface MihomoProxy extends Record<string, unknown> {
@@ -10,7 +10,6 @@ export interface MihomoProxy extends Record<string, unknown> {
   server: string;
   port: number;
 }
-export type MihomoExit = MihomoProxy | { name: string; type: "direct" };
 
 export interface MihomoConfigOptions {
   tun: boolean;
@@ -23,9 +22,8 @@ export interface MihomoConfigOptions {
   block?: string[];
 }
 
-export function createMihomoConfig(node: MihomoExit, options: MihomoConfigOptions) {
+export function createMihomoConfig(node: MihomoProxy, options: MihomoConfigOptions) {
   const bootstrap = options.bootstrapDns ?? "1.1.1.1";
-  const exit = node.type === "direct" ? "DIRECT" : "EXIT";
   return {
     "mixed-port": options.port,
     "bind-address": options.listenAddress,
@@ -49,7 +47,7 @@ export function createMihomoConfig(node: MihomoExit, options: MihomoConfigOption
       "default-nameserver": [bootstrap],
       "proxy-server-nameserver": [bootstrap],
       // Proxy hostnames bootstrap directly; website DNS always crosses the selected exit.
-      nameserver: [`https://1.1.1.1/dns-query#${exit}`],
+      nameserver: ["https://1.1.1.1/dns-query#EXIT"],
       "respect-rules": true,
     },
     tun: {
@@ -62,7 +60,7 @@ export function createMihomoConfig(node: MihomoExit, options: MihomoConfigOption
       "inet4-address": [options.tunAddress ?? "198.18.0.1/30"],
       "dns-hijack": ["any:53", "tcp://any:53"],
     },
-    proxies: node.type === "direct" ? [] : [{ ...node, name: "EXIT" }],
+    proxies: [{ ...node, name: "EXIT" }],
     rules: [
       ...[
         "0.0.0.0/8",
@@ -91,7 +89,7 @@ export function createMihomoConfig(node: MihomoExit, options: MihomoConfigOption
         const range = address.includes("/") ? address : `${address}/${ipv6 ? 128 : 32}`;
         return `${ipv6 ? "IP-CIDR6" : "IP-CIDR"},${range},REJECT,no-resolve`;
       }),
-      `MATCH,${exit}`,
+      "MATCH,EXIT",
     ],
   };
 }

@@ -95,4 +95,47 @@ describe("sanitizeEmailHtml", () => {
     expect(clean).not.toContain("localhost.");
     expect(clean).toContain('data-mail-url="https://claude.ai/login"');
   });
+
+  it("shows links to reserved and tunnelled addresses as plain text", () => {
+    const blocked = [
+      "http://192.0.0.8/",
+      "http://[2002:7f00:1::]/",
+      "http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/",
+      "http://[fec0::1]/",
+      "http://[ff02::1]/",
+      "http://[100::1]/",
+      "http://[::1:0:0:1]/",
+      "http://[::ffff:0:10.0.0.1]/",
+      "http://[2001:2::1]/",
+      "http://[64:ff9b::808:808]/",
+      "http://[64:ff9b:1::1]/",
+      "http://[fe80::1]/",
+      "http://[fd00::1]/",
+      "http://[::]/",
+      "http://0.0.0.0/",
+      "http://10.1.2.3/",
+      "http://100.64.0.1/",
+      "http://169.254.169.254/",
+      "http://172.16.0.1/",
+      "http://192.168.1.1/",
+      "http://198.18.0.1/",
+      "http://224.0.0.1/",
+      "http://0x7f.1/",
+      "http://app.localhost/",
+      "http://[::ffff:a9fe:a9fe]/",
+    ];
+    for (const href of blocked) {
+      const clean = sanitizeEmailHtml(`<a href="${href}">link</a>`)!;
+      expect(clean, href).not.toContain("data-mail-url");
+      expect(clean, href).toContain("link");
+    }
+    for (const href of [
+      "https://[2606:4700:4700::1111]/",
+      "https://1.1.1.1/",
+      "https://claude.ai/",
+    ]) {
+      const clean = sanitizeEmailHtml(`<a href="${href}">link</a>`)!;
+      expect(clean, href).toContain(`data-mail-url="${href}"`);
+    }
+  });
 });
