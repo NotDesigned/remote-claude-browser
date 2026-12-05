@@ -7,7 +7,7 @@
  */
 import type { AgentCmdInput, AgentMsg, CmdRes } from "@mirror/protocol";
 
-/** One attached CDP target (page or OOPIF). Produced by the browser domain (P0-LAUNCH). */
+/** One attached CDP target (page or OOPIF). Produced by browser/launch.ts. */
 export interface TargetRef {
   targetId: string;
   /** CDP flat-session id — all commands for this target go through it. */

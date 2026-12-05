@@ -1,4 +1,4 @@
-/** P2-SHADOW acceptance: closed roots and constructed styles flow through the built IIFE. */
+/** Shadow root acceptance: closed roots and constructed styles flow through the built IIFE. */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
@@ -96,7 +96,7 @@ try {
   );
 
   console.log(
-    "P2-SHADOW acceptance: FullSnapshot contains closed content and its adopted constructable stylesheet was serialized",
+    "Shadow root acceptance: FullSnapshot contains closed content and its adopted constructable stylesheet was serialized",
   );
 } finally {
   await browser.close();

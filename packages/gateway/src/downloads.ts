@@ -1,6 +1,6 @@
 /**
  * Gateway side of the download flow.
- * (Viewer half P3-DOWNLOADS-V = viewer/src/chrome/downloads.tsx, viewer domain.)
+ * (The viewer side is viewer/src/chrome/downloads.tsx.)
  *
  * Browser.setDownloadBehavior({behavior:"allowAndName", downloadPath, eventsEnabled:true});
  * map GUID -> suggestedFilename from downloadWillBegin (downloads from OOPIF subframes emit on

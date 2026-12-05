@@ -50,7 +50,7 @@ const active: Download = {
   state: "active",
 };
 
-describe("P3-DOWNLOADS-V", () => {
+describe("downloads panel", () => {
   it("renders live filename and progress from download messages outside the mirror iframe", () => {
     const downloads = updateDownloads([], active);
     const tree = DownloadTray({ downloads, onDismiss: vi.fn() });

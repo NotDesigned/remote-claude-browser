@@ -1,5 +1,5 @@
 /**
- * Live acceptance for P1-NAV-G.
+ * Live acceptance for navigation.
  *
  * Run from the repository root:
  *   pnpm -F @mirror/gateway exec tsx src/browser/nav.accept.ts
@@ -213,7 +213,7 @@ async function main(): Promise<void> {
     );
 
     console.log(
-      "P1-NAV-G accept: redirect + SPA URL chrome green; back/fwd boundaries green; reload green",
+      "Navigation accept: redirect + SPA URL chrome green; back/fwd boundaries green; reload green",
     );
   } finally {
     navigation.dispose();

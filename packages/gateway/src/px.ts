@@ -1,6 +1,6 @@
 /**
  * Gateway side of the pixel fallback.
- * (Viewer half P2-PX-V = viewer/src/pxview.tsx, viewer domain.)
+ * (The viewer side is viewer/src/pxview.tsx.)
  *
  * Per-tab mode toggle. H.264 and JPEG viewers both read the X display, including native browser
  * menus. Each active picture has its own window slot. When a window cannot be placed, use

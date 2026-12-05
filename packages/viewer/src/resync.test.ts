@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createResyncController, RESYNC_WINDOW_MS } from "./resync";
 
-describe("P2-RESYNC controller", () => {
+describe("resync controller", () => {
   afterEach(() => vi.useRealTimers());
 
   it("keeps rate and exponential backoff independently per tab", () => {

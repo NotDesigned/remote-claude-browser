@@ -82,7 +82,7 @@ function publishEvent(hub: TabHub, fanout: Fanout, index: number): void {
   }
 }
 
-describe("P0-FANOUT", () => {
+describe("fan-out to viewers", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 

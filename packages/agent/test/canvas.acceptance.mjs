@@ -1,4 +1,4 @@
-/** P2-CANVAS acceptance: the agent's canvas sampler emits bitmap events for an animated canvas. */
+/** Canvas acceptance: the agent's canvas sampler emits bitmap events for an animated canvas. */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
@@ -79,7 +79,7 @@ try {
   );
 
   console.log(
-    `P2-CANVAS acceptance: animated 2D canvas emitted ${canvasEvents.length} WebP bitmap snapshots at ${observedFps.toFixed(1)}fps`,
+    `Canvas acceptance: animated 2D canvas emitted ${canvasEvents.length} WebP bitmap snapshots at ${observedFps.toFixed(1)}fps`,
   );
 } finally {
   await browser.close();

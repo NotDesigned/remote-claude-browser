@@ -173,7 +173,7 @@ function rewriteEvent(event: eventWithTime, key: Buffer, ctx: RewriteContext): e
   if (data.source === IncrementalSource.StyleDeclaration) {
     return rewriteStyleDeclarationEvent(event, key, contextFor(ctx, data.id));
   }
-  // GOTCHA (P2-FONTS): CSS @font-face reaches the stylesheet paths above, but rrweb
+  // Fonts: CSS @font-face reaches the stylesheet paths above, but rrweb
   // collectFonts records a string-backed JS FontFace constructor through this separate event.
   // Binary FontFace sources contain the bytes themselves and deliberately have no URL to rewrite.
   if (data.source === IncrementalSource.Font && typeof data.fontSource === "string") {

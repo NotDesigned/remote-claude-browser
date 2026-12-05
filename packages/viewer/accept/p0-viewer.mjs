@@ -302,7 +302,7 @@ try {
   );
 
   process.stdout.write(
-    `P0-VIEWER acceptance passed: initial=${first.state}, reconnects=${connectionCount}, rebuilt=${recovered.oldDisconnected}\n`,
+    `Viewer acceptance passed: initial=${first.state}, reconnects=${connectionCount}, rebuilt=${recovered.oldDisconnected}\n`,
   );
 } finally {
   cdp?.close();

@@ -1,5 +1,5 @@
 /**
- * Live acceptance for P1-VIEWPORT-G with Chromium, the real agent, TabHub, and InputRelay.
+ * Live acceptance for viewport changes with Chromium, the real agent, TabHub, and InputRelay.
  *
  * Run from the repository root:
  *   pnpm -F @mirror/gateway exec tsx src/hub/viewport.accept.ts
@@ -243,7 +243,7 @@ async function main(): Promise<void> {
     agreement.dispose();
 
     console.log(
-      `P1-VIEWPORT-G accept: 640x480 -> 800x600@1.5, viewport epochs ${firstEpoch}->${hub.epoch}, transition clicks dropped, post-ack clicks=2, follower view ignored`,
+      `Viewport accept: 640x480 -> 800x600@1.5, viewport epochs ${firstEpoch}->${hub.epoch}, transition clicks dropped, post-ack clicks=2, follower view ignored`,
     );
   } finally {
     stopping = true;

@@ -1,5 +1,5 @@
 /**
- * Live acceptance for P0-LAUNCH.
+ * Live acceptance for launch and target attachment.
  *
  * Run from the repository root:
  *   pnpm -F @mirror/gateway exec tsx src/browser/launch.accept.ts
@@ -242,7 +242,7 @@ async function main(): Promise<void> {
       { page: 0, iframe: 0 },
     );
     console.log(
-      `P0-LAUNCH accept: ${counts.page} page targets, ${counts.iframe} OOPIF targets; all resumed`,
+      `Launch accept: ${counts.page} page targets, ${counts.iframe} OOPIF targets; all resumed`,
     );
   } finally {
     await browser.close();

@@ -1,6 +1,6 @@
 /**
  * Gateway navigation controls.
- * (Viewer half P1-NAV-V = viewer/src/chrome/urlbar.tsx, viewer domain. Split at the wire.)
+ * (The viewer side is viewer/src/chrome/urlbar.tsx; the two meet only at the wire.)
  *
  * Map `nav` Up msgs -> Page.navigate / getNavigationHistory + navigateToHistoryEntry /
  * Page.reload; emit `chrome` Down msgs from Page.frameNavigated / navigatedWithinDocument /
@@ -125,9 +125,11 @@ export function createNavHandler(
       case "newtab":
       case "close":
       case "activate":
-        // These actions belong to P2-TABS-G. Keeping them out of Page navigation prevents this
-        // path from guessing at target-lifecycle behavior before browser bookkeeping completes.
-        throw new Error(`navigation action ${msg.action} is not implemented by P1-NAV-G`);
+        // Tab commands (session/tabs.ts) handle these. Keeping them out of Page navigation keeps
+        // this path from guessing at target lifecycle before the browser's bookkeeping completes.
+        throw new Error(
+          `navigation action ${msg.action} is handled by tab commands, not navigation`,
+        );
     }
   };
 }

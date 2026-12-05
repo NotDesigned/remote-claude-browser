@@ -1,5 +1,5 @@
 /**
- * Live acceptance for P0-INJECT.
+ * Live acceptance for injection: once per hard navigation.
  *
  * Run from the repository root:
  *   pnpm -F @mirror/gateway exec tsx src/browser/inject.accept.ts
@@ -163,7 +163,7 @@ async function main(): Promise<void> {
     assert.deepEqual(pong, { reqId: 2, ok: true, data: "pong" });
     assert(roundTripMs < 20, `ping round trip ${roundTripMs.toFixed(2)}ms exceeded 20ms`);
     console.log(
-      `P0-INJECT accept: 3 hard navigations, 3 distinct docIds, zero stale events, ping ${roundTripMs.toFixed(2)}ms`,
+      `Injection accept: 3 hard navigations, 3 distinct docIds, zero stale events, ping ${roundTripMs.toFixed(2)}ms`,
     );
   } finally {
     await browser.close();

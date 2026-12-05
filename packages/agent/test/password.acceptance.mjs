@@ -1,4 +1,4 @@
-/** P3-PASSWORDS verification: the real agent wire stream never exposes a typed password. */
+/** Password masking acceptance: the real agent wire stream never exposes a typed password. */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
@@ -59,7 +59,7 @@ try {
   assert.equal(passwordValues.at(-1).length, plaintext.length);
 
   console.log(
-    `P3-PASSWORDS verification: ${passwordValues.length} password input events contained only mask characters`,
+    `Password masking acceptance: ${passwordValues.length} password input events contained only mask characters`,
   );
 } finally {
   await browser.close();

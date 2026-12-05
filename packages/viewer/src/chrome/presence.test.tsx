@@ -30,7 +30,7 @@ function textContent(value: ComponentChildren): string {
   return String(value);
 }
 
-describe("P3-VIEWERS-V", () => {
+describe("presence", () => {
   it("renders presence and driver state and lets a follower request control", () => {
     const sent: Up[] = [];
     const tree = Presence({

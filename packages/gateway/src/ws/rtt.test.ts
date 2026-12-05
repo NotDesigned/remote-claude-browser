@@ -5,7 +5,7 @@ import WebSocket, { type RawData } from "ws";
 import { describe, expect, it, vi } from "vitest";
 import { createWsServer } from "./server";
 
-describe("P3-HUD application RTT", () => {
+describe("application round-trip time", () => {
   it("echoes ping identifiers and timestamps immediately with a gateway timestamp", async () => {
     const server = createServer();
     const onUp = vi.fn();

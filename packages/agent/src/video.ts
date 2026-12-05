@@ -1,4 +1,4 @@
-/** Agent-side EME detection for P3-VIDEO. Media tracks still use the canvas RTC adapter. */
+/** Agent-side detection of EME-protected video. Media tracks still use the canvas RTC adapter. */
 
 interface NodeMirror {
   getId(node: Node): number;

@@ -1,5 +1,5 @@
 /**
- * P0-AGENT browser acceptance: run the built IIFE in a plain page with a stub binding.
+ * Recorder browser acceptance: run the built IIFE in a plain page with a stub binding.
  * `--write-fixture` also writes this run's messages to packages/viewer/fixtures/wikipedia.agentmsgs.json,
  * which the viewer's p0-viewer acceptance and the gateway's live-tree test read.
  */
@@ -310,11 +310,11 @@ try {
     const fixturePath = resolve(workspace, "packages/viewer/fixtures/wikipedia.agentmsgs.json");
     await mkdir(dirname(fixturePath), { recursive: true });
     await writeFile(fixturePath, `${JSON.stringify(fixtureMessages, null, 2)}\n`);
-    console.log(`P0-AGENT fixture: ${fixturePath} (${fixtureMessages.length} messages)`);
+    console.log(`Recorder fixture: ${fixturePath} (${fixtureMessages.length} messages)`);
   }
 
   console.log(
-    `P0-AGENT acceptance: ${messages.length} top messages; hello, snapshot, mutation, commands, guard, child suppression, and late binding all pass`,
+    `Recorder acceptance: ${messages.length} top messages; hello, snapshot, mutation, commands, guard, child suppression, and late binding all pass`,
   );
 } finally {
   await browser.close();

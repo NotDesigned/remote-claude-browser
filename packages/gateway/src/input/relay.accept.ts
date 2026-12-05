@@ -1,5 +1,5 @@
 /**
- * Live acceptance for P1-INPUT-RELAY under real React mutation churn.
+ * Live acceptance for the input relay under real React mutation churn.
  *
  * Run from the repository root:
  *   pnpm -F @mirror/gateway exec tsx src/input/relay.accept.ts
@@ -440,7 +440,7 @@ async function main(): Promise<void> {
     assert.equal((await evaluate<PageState>(browser.send, page, "window.__state")).clicks, 1);
 
     console.log(
-      `P1-INPUT-RELAY/F2 accept: React onClick under 40px->340px mutation, ${state.value.length} typed/pasted chars, select and controlled checkbox changes observed once, keydown/keypress/input observed, hover+wheel+scroll live, follower dropped; accepted=${acceptedInputs}`,
+      `Input relay accept: React onClick under 40px->340px mutation, ${state.value.length} typed/pasted chars, select and controlled checkbox changes observed once, keydown/keypress/input observed, hover+wheel+scroll live, follower dropped; accepted=${acceptedInputs}`,
     );
   } finally {
     await browser.close();

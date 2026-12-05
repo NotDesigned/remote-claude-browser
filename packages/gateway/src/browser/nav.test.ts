@@ -119,7 +119,7 @@ describe("createNavHandler", () => {
       "unknown navigation tab",
     );
     await expect(handle({ t: "nav", tab: "known", action: "newtab" })).rejects.toThrow(
-      "not implemented by P1-NAV-G",
+      "handled by tab commands, not navigation",
     );
   });
 });

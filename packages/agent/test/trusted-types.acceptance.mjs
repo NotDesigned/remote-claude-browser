@@ -60,7 +60,7 @@ try {
     "Trusted Types document did not emit a FullSnapshot",
   );
   assert.deepEqual(pageErrors, [], "recorder startup raised an uncaught page error");
-  console.log("P0-AGENT Trusted Types acceptance: DOM FullSnapshot emitted without a Worker error");
+  console.log("Trusted Types acceptance: DOM FullSnapshot emitted without a Worker error");
 } finally {
   await browser.close();
   await new Promise((resolveClose, rejectClose) =>

@@ -113,7 +113,7 @@ interface Partial {
  * reuse by interleaved document epochs. Partials older than PARTIAL_TTL_MS are swept on every
  * add(); completed-message dedup is bounded to the most recent 1024 pairs.
  *
- * Throws SyntaxError if a fully reassembled payload is not valid JSON — callers (P0-INJECT)
+ * Throws SyntaxError if a fully reassembled payload is not valid JSON — callers (the gateway's agentlink)
  * should catch and log; a malformed message is an agent bug, not a recoverable condition.
  */
 export class ChunkReassembler {
