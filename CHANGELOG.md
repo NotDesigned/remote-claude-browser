@@ -47,6 +47,7 @@
 - 页面更难察觉采集脚本：加固模式下的 `FontFace` 能通过循环原型检测，`FontFace.prototype.constructor` 也和原生的一样；采集脚本和网关之间的私有事件，以及 `FontFace`、`document.fonts.add`、网页通知、closed shadow root 等替换函数运行时调用的原生函数，都在页面脚本运行前取好，页面事后替换 `Function.prototype.call`、`Reflect.construct`、集合的方法，或在 `Object.prototype` 上放 `bubbles` 等事件参数的 getter，不再能借此看到这些调用、发出的消息或私有事件的名字；rrweb 检查跨 frame 消息时也不再调用页面的 `hasOwnProperty`，页面不能借此得到标签页的同步名字。`Object.prototype` 上的 `toJSON` 和分块用的字符串方法仍能看到发出的消息，这些和其他仍能察觉的见[威胁模型 · 页面能否察觉](docs/security.md#页面能否察觉)。
 - 网站用 `navigator.permissions.query({ name: "notifications" })` 查询通知权限时，查看端答复前得到 `prompt`，以前是权限 API 里不存在的 `default`；`Notification.permission` 仍是 `default`。只在 `state` 为 `prompt` 时才请求权限的网站现在会请求，查看端可能因此多看到通知权限的询问。
 - 页面模式导航后，网关更快收到新页面的第一批消息（`hello` 和第一个快照）：采集脚本在网关的通道就绪时立即发出等待中的消息，不再每 200 毫秒查看一次。在本地无头 Chrome 上测得，从导航到网关收到 `hello` 的中位数从 210 毫秒降到 58 毫秒。
+- 内部整理网关、查看端、采集脚本、协议和测试脚本：删去没有用到的代码和选项，合并重复的实现。部署方式、环境变量、默认值和界面都不变，协议和已部署的查看端、采集脚本、remote-cc 保持兼容；除本节写明的修复、安全加固和提速外，行为不变。
 
 ### 移除
 
