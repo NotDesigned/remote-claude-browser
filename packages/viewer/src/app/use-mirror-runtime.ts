@@ -11,6 +11,7 @@ import { DEFAULT_LIVE_BUFFER_MS } from "../clock";
 import { createVoiceLink, type VoiceLink } from "../media/voice";
 import type { LinkTarget } from "../shell-bar";
 import type { GatewayConnectionState } from "../ws";
+import { replaceAddress } from "./address";
 import { startMirrorRuntime, type MirrorRuntime } from "./mirror-runtime";
 import { initialRuntime, pixelModeOf, runtimeReducer, type RuntimeState } from "./runtime-state";
 import { viewStorage } from "./view-storage";
@@ -101,11 +102,7 @@ export function useMirrorRuntime(options: MirrorRuntimeHookOptions): MirrorRunti
     const url = new URL(window.location.href);
     if (url.searchParams.get("mode") === state.viewMode) return;
     url.searchParams.set("mode", state.viewMode);
-    window.history.replaceState(
-      window.history.state,
-      "",
-      `${url.pathname}${url.search}${url.hash}`,
-    );
+    replaceAddress(url);
   }, [state.viewMode]);
 
   useEffect(() => {

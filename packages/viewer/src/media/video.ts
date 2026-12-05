@@ -1,8 +1,10 @@
-/** Viewer video tiers for P3-VIDEO. */
+/**
+ * A site's videos in the page view: one with a real URL plays natively, one fed through Media
+ * Source (or with no URL) comes over WebRTC from the remote page (videoTier), and where neither
+ * works, DRM for one, a notice points to the pixel view.
+ */
 
 export const MEDIA_UNAVAILABLE_NOTICE = "Media unavailable in DOM view — use pixel view";
-/** Backward-compatible export for callers that used the earlier DRM-only notice name. */
-export const DRM_VIDEO_NOTICE = MEDIA_UNAVAILABLE_NOTICE;
 
 export interface VideoNotice {
   notice: "drm" | "unavailable";

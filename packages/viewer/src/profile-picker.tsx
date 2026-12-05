@@ -1,11 +1,3 @@
-import { WorkspaceMenu, type WorkspaceMenuProps } from "./workspace-menu";
-import type { ThemePreference } from "./shell-bar";
-
-const THEMES: [ThemePreference, string][] = [
-  ["auto", "跟随系统"],
-  ["light", "浅色"],
-  ["dark", "深色"],
-];
 /**
  * The first thing a new tab shows after signing in: which browser configuration to open. Each is a
  * Chrome of its own, so the card says who it is signed in to Claude as.
@@ -24,16 +16,23 @@ import {
   checkAccountExit,
   type ProxyChoice,
   type AccountInfo,
+  type AccountList,
   type BrowserPlatform,
 } from "./accounts";
+import { writeLocalClipboard } from "./chrome/clipboard";
 import { ExitHealthDetails } from "./exit-health";
 import { proxyApi, type ExitHealth } from "./network-api";
-import { onOutsidePress } from "./outside-press";
-import { createInFlightGuard } from "./async-action";
+import { dismissOnOutsideOrEscape } from "./outside-press";
+import { useAsyncAction } from "./async-action";
 import { useConfirm } from "./panel";
-import { usePolling } from "./polling";
+import { failureMessage, usePolling } from "./polling";
+import type { ThemePreference } from "./app/use-theme";
+import { ThemeMenuSection } from "./shell-bar";
+import { localArea, readItem, writeItem } from "./storage";
+import { WorkspaceMenu, type WorkspaceMenuProps } from "./workspace-menu";
 import "./profile-picker.css";
 
+/** The configuration this device opened last, highlighted on the next picker. */
 const LAST_ACCOUNT_KEY = "mirror.last-account";
 const PLATFORM_LABELS: Record<BrowserPlatform, string> = {
   windows: "Windows",
@@ -43,21 +42,12 @@ const PLATFORM_LABELS: Record<BrowserPlatform, string> = {
 /** Exits are almost always Linux servers: their TCP fingerprint (TTL 64) matches a Mac's. */
 const RECOMMENDED_PLATFORM: BrowserPlatform = "macos";
 
-export function rememberedAccount(): string | null {
-  try {
-    return window.localStorage.getItem(LAST_ACCOUNT_KEY);
-  } catch {
-    return null;
-  }
-}
-
-function remember(id: string) {
-  try {
-    window.localStorage.setItem(LAST_ACCOUNT_KEY, id);
-  } catch {
-    // Only a convenience: the next tab simply highlights nothing.
-  }
-}
+/** The one form open above the list, if any: opening another closes it. */
+type Editor =
+  | { kind: "create" }
+  | { kind: "rename"; id: string }
+  | { kind: "proxy"; account: AccountInfo; choices: ProxyChoice[]; value: string }
+  | { kind: "platform"; account: AccountInfo; value: BrowserPlatform };
 
 function ProfileCard(props: {
   account: AccountInfo;
@@ -114,21 +104,14 @@ function ProfileCard(props: {
   const toggle = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (!menuOpen) return;
-    const stopOutside = onOutsidePress(
+    return dismissOnOutsideOrEscape(
       (target) => target instanceof Node && !!entry.current?.contains(target),
       () => setMenuOpen(false),
-    );
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      () => {
         setMenuOpen(false);
         toggle.current?.focus();
-      }
-    };
-    document.addEventListener("keydown", escape);
-    return () => {
-      stopOutside();
-      document.removeEventListener("keydown", escape);
-    };
+      },
+    );
   }, [menuOpen]);
   const action = (run: () => void) => {
     setMenuOpen(false);
@@ -202,8 +185,7 @@ function ProfileCard(props: {
             <button
               type="button"
               onClick={() =>
-                void navigator.clipboard
-                  .writeText(`remote-cc rcb use ${account.id}`)
+                void writeLocalClipboard(`remote-cc rcb use ${account.id}`)
                   .then(() => setRemoteCcCopied(true))
                   .catch(() => {})
               }
@@ -310,37 +292,36 @@ export function ProfilePicker(props: {
 
   logoutError: string | null;
 }) {
-  const [accounts, setAccounts] = useState<AccountInfo[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // Every 5 s while the tab is visible; a failed poll shows until one succeeds. Actions change the
+  // list in place until the next poll.
+  const polled = usePolling(() => listAccounts(null), 5000);
+  const loadError = polled.error;
+  /** Null until the first poll answers. */
+  const accounts = polled.data?.accounts ?? null;
+  const defaultId = polled.data?.default ?? null;
+  const platforms = polled.data?.platforms ?? [];
+  const defaultPlatform = polled.data?.defaultPlatform ?? "macos";
+  const updateList = (change: (list: AccountList) => AccountList) =>
+    polled.setData((list) => list && change(list));
+  // One action (open, create, save) at a time; each failure shows as `error`.
+  const { busy, error, setError, run } = useAsyncAction();
   const { confirm, dialog } = useConfirm();
-  // One create or open at a time: `disabled={busy}` only applies after the next render.
-  const [actions] = useState(createInFlightGuard);
   const [selection, setSelection] = useState<{ profile?: string; exit?: string }>({});
-  const [creating, setCreating] = useState(false);
-  const [editing, setEditing] = useState<string | null>(null);
-  const [defaultId, setDefaultId] = useState<string | null>(null);
+  const [editor, setEditor] = useState<Editor | null>(null);
+  const creating = editor?.kind === "create";
+  const editing = editor?.kind === "rename" ? editor.id : null;
+  const proxyEditor = editor?.kind === "proxy" ? editor : null;
+  const platformEditor = editor?.kind === "platform" ? editor : null;
   const [name, setName] = useState("");
-  const [busy, setBusy] = useState(false);
   const [creationProxies, setCreationProxies] = useState<ProxyChoice[] | null>(null);
   const [creationProxyId, setCreationProxyId] = useState("");
-  const [platforms, setPlatforms] = useState<BrowserPlatform[]>([]);
-  const [defaultPlatform, setDefaultPlatform] = useState<BrowserPlatform>("macos");
   const [creationPlatform, setCreationPlatform] = useState<BrowserPlatform>("macos");
   const [proxyRefresh, setProxyRefresh] = useState(0);
   const [creationProgress, setCreationProgress] = useState("");
-  const [proxyEditor, setProxyEditor] = useState<{
-    account: AccountInfo;
-    choices: ProxyChoice[];
-    value: string;
-  } | null>(null);
-  const [platformEditor, setPlatformEditor] = useState<{
-    account: AccountInfo;
-    value: BrowserPlatform;
-  } | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const proxySelect = useRef<HTMLSelectElement>(null);
   const platformSelect = useRef<HTMLSelectElement>(null);
-  const last = rememberedAccount();
+  const last = readItem(localArea(), LAST_ACCOUNT_KEY);
 
   useEffect(() => {
     if (!creating || props.proxyManagerOpen) return;
@@ -365,17 +346,6 @@ export function ProfilePicker(props: {
     };
   }, [creating, props.proxyManagerOpen, proxyRefresh, props.requiredProxyId]);
 
-  // Every 5 s while the tab is visible; a failed poll shows until one succeeds.
-  const polled = usePolling(() => listAccounts(null), 5000);
-  const loadError = polled.error;
-  useEffect(() => {
-    const list = polled.data;
-    if (!list) return;
-    setAccounts(list.accounts);
-    setDefaultId(list.default);
-    setPlatforms(list.platforms);
-    setDefaultPlatform(list.defaultPlatform);
-  }, [polled.data]);
   useEffect(() => {
     if (accounts !== null && (creating || editing !== null)) {
       input.current!.focus();
@@ -400,41 +370,30 @@ export function ProfilePicker(props: {
     void polled.refresh();
     props.onChanged?.();
   };
-  const rename = async (event: Event) => {
+  const rename = (event: Event) => {
     event.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
+    void run(async () => {
       const saved = await renameAccount(editing!, name.trim());
-      setAccounts((previous) =>
-        previous!.map((account) =>
+      updateList((list) => ({
+        ...list,
+        accounts: list.accounts.map((account) =>
           account.id === editing ? { ...account, name: saved.name } : account,
         ),
-      );
-      setEditing(null);
+      }));
+      setEditor(null);
       setName("");
       changed();
-    } catch (reason) {
-      setError((reason as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    });
   };
-  const makeDefault = async (id: string) => {
-    setBusy(true);
-    setError(null);
-    try {
+  const makeDefault = (id: string) =>
+    run(async () => {
       await setDefaultAccount(id);
-      setDefaultId(id);
+      updateList((list) => ({ ...list, default: id }));
       changed();
-    } catch (reason) {
-      setError((reason as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   const remove = async (account: AccountInfo) => {
     if (
+      busy ||
       !(await confirm({
         title: `删除「${account.name}」？`,
         message:
@@ -444,39 +403,27 @@ export function ProfilePicker(props: {
       }))
     )
       return;
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       await deleteAccount(account.id);
-      setAccounts((previous) => previous!.filter((entry) => entry.id !== account.id));
+      updateList((list) => ({
+        ...list,
+        accounts: list.accounts.filter((entry) => entry.id !== account.id),
+      }));
       changed();
       if (props.current === account.id) props.onDeleted!();
-    } catch (reason) {
-      setError((reason as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
-  const editProxy = async (account: AccountInfo) => {
-    setBusy(true);
-    setError(null);
-    try {
-      setProxyEditor({ account, choices: await listProxyChoices(), value: account.proxyId ?? "" });
-      setPlatformEditor(null);
-      setEditing(null);
-      setCreating(false);
-    } catch (reason) {
-      setError((reason as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const editProxy = (account: AccountInfo) =>
+    run(async () => {
+      const choices = await listProxyChoices();
+      setEditor({ kind: "proxy", account, choices, value: account.proxyId ?? "" });
+    });
   const saveProxy = async (event: Event) => {
     event.preventDefault();
     const { account, value, choices } = proxyEditor!;
     if ((account.proxyId ?? "") === value) {
-      setProxyEditor(null);
+      setEditor(null);
       return;
     }
     if (account.proxyId || account.running) {
@@ -499,25 +446,19 @@ export function ProfilePicker(props: {
       )
         return;
     }
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       await setAccountProxy(account.id, value || null);
-      setProxyEditor(null);
+      setEditor(null);
       changed();
       if (props.current === account.id) window.location.reload();
-    } catch (reason) {
-      setError((reason as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const savePlatform = async (event: Event) => {
     event.preventDefault();
     const { account, value } = platformEditor!;
     if (account.platform === value) {
-      setPlatformEditor(null);
+      setEditor(null);
       return;
     }
     if (
@@ -532,47 +473,29 @@ export function ProfilePicker(props: {
       }))
     )
       return;
-    setBusy(true);
-    setError(null);
-    try {
+    await run(async () => {
       await setAccountPlatform(account.id, value);
-      setPlatformEditor(null);
+      setEditor(null);
       changed();
       if (props.current === account.id) window.location.reload();
-    } catch (reason) {
-      setError((reason as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const open = async (id: string) => {
     await props.onPick(id);
-    remember(id);
+    // Only a convenience: without storage the next tab simply highlights nothing.
+    writeItem(localArea(), LAST_ACCOUNT_KEY, id);
   };
 
-  const pick = (id: string) =>
-    actions.run(async () => {
-      setBusy(true);
-      setError(null);
-      try {
-        await open(id);
-      } catch (reason) {
-        setError((reason as Error).message);
-      } finally {
-        setBusy(false);
-      }
-    });
+  const pick = (id: string) => run(() => open(id));
   const creationProxy = creationProxies?.find((node) => node.id === creationProxyId);
   const canCreate = !busy && name.trim() !== "" && !!creationProxy;
   const create = async (event: SubmitEvent) => {
     event.preventDefault();
     if (!canCreate || !creationProxy) return;
-    await actions.run(() => createAndOpen(creationProxy));
+    await run(() => createAndOpen(creationProxy));
   };
   const createAndOpen = async (creationProxy: ProxyChoice) => {
-    setError(null);
-    setBusy(true);
     setCreationProgress("正在检查出口…");
     let created = false;
     try {
@@ -583,15 +506,15 @@ export function ProfilePicker(props: {
       const made = await createAccount(name.trim(), creationProxyId, undefined, creationPlatform);
       made.proxyName = creationProxy.name;
       created = true;
-      setAccounts((previous) => [...previous!, made]);
+      updateList((list) => ({ ...list, accounts: [...list.accounts, made] }));
       changed();
-      setCreating(false);
+      setEditor(null);
       setName("");
       await open(made.id);
     } catch (reason) {
-      setError((created ? "配置已创建，打开失败，可从列表重试：" : "") + (reason as Error).message);
+      if (!created) throw reason;
+      throw new Error(`配置已创建，打开失败，可从列表重试：${failureMessage(reason, "")}`);
     } finally {
-      setBusy(false);
       setCreationProgress("");
     }
   };
@@ -609,10 +532,7 @@ export function ProfilePicker(props: {
   }
   const selectNode = (next: typeof selection) => {
     setSelection(next);
-    setEditing(null);
-    setCreating(false);
-    setProxyEditor(null);
-    setPlatformEditor(null);
+    setEditor(null);
     setError(null);
   };
   const selected = visible.find((account) => account.id === selection.profile);
@@ -629,21 +549,7 @@ export function ProfilePicker(props: {
           )}
           {props.workspace && (
             <WorkspaceMenu {...props.workspace}>
-              <div class="shell-menu-section" role="group" aria-label="外观">
-                <span>外观</span>
-                <div class="shell-menu-choices">
-                  {THEMES.map(([value, label]) => (
-                    <button
-                      key={value}
-                      type="button"
-                      aria-pressed={props.theme === value}
-                      onClick={() => props.onTheme(value)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              <ThemeMenuSection theme={props.theme} onTheme={props.onTheme} />
             </WorkspaceMenu>
           )}
         </div>
@@ -688,7 +594,7 @@ export function ProfilePicker(props: {
                 disabled={busy}
                 value={proxyEditor.value}
                 onChange={(event) =>
-                  setProxyEditor({ ...proxyEditor, value: event.currentTarget.value })
+                  setEditor({ ...proxyEditor, value: event.currentTarget.value })
                 }
               >
                 <option value="">未选择出口（禁止打开）</option>
@@ -706,7 +612,7 @@ export function ProfilePicker(props: {
                 <button type="submit" disabled={busy}>
                   {busy ? "保存中…" : "保存出口"}
                 </button>
-                <button type="button" disabled={busy} onClick={() => setProxyEditor(null)}>
+                <button type="button" disabled={busy} onClick={() => setEditor(null)}>
                   取消
                 </button>
               </div>
@@ -721,7 +627,7 @@ export function ProfilePicker(props: {
                 disabled={busy}
                 value={platformEditor.value}
                 onChange={(event) =>
-                  setPlatformEditor({
+                  setEditor({
                     ...platformEditor,
                     value: event.currentTarget.value as BrowserPlatform,
                   })
@@ -742,7 +648,7 @@ export function ProfilePicker(props: {
                 <button type="submit" disabled={busy}>
                   {busy ? "保存中…" : "保存系统"}
                 </button>
-                <button type="button" disabled={busy} onClick={() => setPlatformEditor(null)}>
+                <button type="button" disabled={busy} onClick={() => setEditor(null)}>
                   取消
                 </button>
               </div>
@@ -770,7 +676,7 @@ export function ProfilePicker(props: {
                     onInput={(event) => setName(event.currentTarget.value)}
                     onKeyDown={(event) => {
                       if (event.key === "Escape") {
-                        setEditing(null);
+                        setEditor(null);
                         setError(null);
                       }
                     }}
@@ -783,7 +689,7 @@ export function ProfilePicker(props: {
                     class="profile-cancel"
                     disabled={busy}
                     onClick={() => {
-                      setEditing(null);
+                      setEditor(null);
                       setError(null);
                     }}
                   >
@@ -823,21 +729,15 @@ export function ProfilePicker(props: {
                               onDetails={() => selectNode({ profile: account.id })}
                               onRename={() => {
                                 setError(null);
-                                setCreating(false);
-                                setProxyEditor(null);
-                                setPlatformEditor(null);
                                 setName(account.name);
-                                setEditing(account.id);
+                                setEditor({ kind: "rename", id: account.id });
                               }}
                               onDefault={() => void makeDefault(account.id)}
                               onDelete={() => void remove(account)}
                               onProxy={() => void editProxy(account)}
                               onPlatform={() => {
                                 setError(null);
-                                setCreating(false);
-                                setEditing(null);
-                                setProxyEditor(null);
-                                setPlatformEditor({ account, value: account.platform });
+                                setEditor({ kind: "platform", account, value: account.platform });
                               }}
                             />
                           </div>
@@ -870,7 +770,7 @@ export function ProfilePicker(props: {
                   )}
                 </div>
               )}
-              {selected && !editing && !creating && !proxyEditor && !platformEditor && (
+              {selected && editor === null && (
                 <section class="map-detail" aria-label="配置详情">
                   <div class="map-summary">
                     <strong>{selected.name}</strong>
@@ -894,7 +794,7 @@ export function ProfilePicker(props: {
                   </button>
                 </section>
               )}
-              {selectedGroup && !editing && !creating && !proxyEditor && !platformEditor && (
+              {selectedGroup && editor === null && (
                 <section class="map-detail" aria-label="出口详情">
                   <div class="map-summary">
                     <strong>{selectedGroup[0].proxyName ?? "节点已移除"}</strong>
@@ -914,7 +814,7 @@ export function ProfilePicker(props: {
                     aria-label="浏览器配置名称"
                     disabled={busy}
                     onInput={(event) => setName((event.target as HTMLInputElement).value)}
-                    onKeyDown={(event) => event.key === "Escape" && setCreating(false)}
+                    onKeyDown={(event) => event.key === "Escape" && setEditor(null)}
                   />
                   <label for="profile-create-platform">系统身份</label>
                   <select
@@ -1004,7 +904,7 @@ export function ProfilePicker(props: {
                       class="profile-cancel"
                       disabled={busy}
                       onClick={() => {
-                        setCreating(false);
+                        setEditor(null);
                         setError(null);
                       }}
                     >
@@ -1020,13 +920,10 @@ export function ProfilePicker(props: {
                     disabled={busy}
                     onClick={() => {
                       setError(null);
-                      setEditing(null);
-                      setProxyEditor(null);
-                      setPlatformEditor(null);
                       setName("");
                       setCreationProxyId(props.requiredProxyId ?? "");
                       setCreationPlatform(defaultPlatform);
-                      setCreating(true);
+                      setEditor({ kind: "create" });
                     }}
                   >
                     <span class="profile-avatar" aria-hidden="true">

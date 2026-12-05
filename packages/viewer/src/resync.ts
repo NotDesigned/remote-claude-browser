@@ -45,7 +45,6 @@ export interface ResyncController {
   /** Cancel a not-yet-sent request when another epoch repaired the mirror first. */
   recovered(tab: TabId): void;
   getState(tab: TabId): ResyncTabState;
-  states(): ResyncTabState[];
   dispose(): void;
 }
 
@@ -167,9 +166,6 @@ export function createResyncController(options: ResyncControllerOptions): Resync
     },
     getState(tab) {
       return snapshot(tab);
-    },
-    states() {
-      return [...tabs].map(([tab, state]) => snapshot(tab, state));
     },
     dispose() {
       if (disposed) return;

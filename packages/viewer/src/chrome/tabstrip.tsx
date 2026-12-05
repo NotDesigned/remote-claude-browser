@@ -1,6 +1,6 @@
 /**
  * Viewer tab strip.
- * (Gateway half P2-TABS-G = gateway/src/session/tabs.ts, browser domain.)
+ * (The gateway half is gateway/src/session/tabs.ts.)
  * Renders the tab list and forwards browser navigation actions.
  */
 import type { Down, TabId, TabMeta, Up } from "@mirror/protocol";

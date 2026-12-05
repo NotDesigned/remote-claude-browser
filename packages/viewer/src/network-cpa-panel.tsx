@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { writeLocalClipboard } from "./chrome/clipboard";
 import { ExitHealthDetails } from "./exit-health";
 import type { FrontendUser } from "./users";
 import { useAsyncAction } from "./async-action";
@@ -629,7 +630,7 @@ export function CpaPanel({
                     type="button"
                     onClick={() =>
                       void run(async () => {
-                        await navigator.clipboard.writeText(issuedKey.token);
+                        await writeLocalClipboard(issuedKey.token);
                         setNotice("API Key 已复制。");
                       })
                     }

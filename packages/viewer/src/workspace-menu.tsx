@@ -1,7 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { FrontendUser } from "./users";
-import { onOutsidePress } from "./outside-press";
+import { dismissOnOutsideOrEscape } from "./outside-press";
 import "./workspace-menu.css";
 
 export type WorkspaceDestination =
@@ -87,21 +87,14 @@ export function WorkspaceMenu(props: WorkspaceMenuProps & { children?: Component
     if (!open) return;
     // Keyboard users land inside the menu, as they would in a dialog.
     panel.current?.querySelector<HTMLElement>("button:not([disabled])")?.focus();
-    const stopOutside = onOutsidePress(
+    return dismissOnOutsideOrEscape(
       (target) => target instanceof Node && !!root.current?.contains(target),
       () => setOpen(false),
-    );
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      (event) => {
         event.preventDefault();
         close();
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => {
-      stopOutside();
-      document.removeEventListener("keydown", onKey);
-    };
+      },
+    );
   }, [open]);
   return (
     <div class="workspace-menu" ref={root}>

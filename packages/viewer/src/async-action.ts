@@ -43,7 +43,8 @@ export interface AsyncAction {
   run(action: () => Promise<void>): Promise<boolean>;
 }
 
-export function useAsyncAction(): AsyncAction {
+/** `initialNotice` shows until the first action starts, e.g. a result the page arrived with. */
+export function useAsyncAction(initialNotice: string | null = null): AsyncAction {
   const guard = useRef<InFlightGuard>(null as unknown as InFlightGuard);
   guard.current ??= createInFlightGuard();
   const mounted = useRef(true);
@@ -55,7 +56,7 @@ export function useAsyncAction(): AsyncAction {
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(initialNotice);
   const run = async (action: () => Promise<void>) => {
     let failed = false;
     const ran = await guard.current.run(async () => {

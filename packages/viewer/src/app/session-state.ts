@@ -12,8 +12,6 @@ import type { ClientSession, ClientSessionError, clientPageMode } from "../clien
 import type { ClientPhase } from "../connection-status";
 import { patch } from "./patch";
 
-export type { ClientPhase };
-
 export interface SessionState {
   phase: ClientPhase;
   session: ClientSession | null;

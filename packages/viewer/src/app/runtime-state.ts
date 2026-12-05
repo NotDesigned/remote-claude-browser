@@ -23,9 +23,11 @@ export type OAuthCallback = Extract<Down, { t: "cpa-oauth" }>["status"];
 export interface RuntimeState {
   connection: GatewayConnectionState;
   inputReady: boolean;
-  inputFailures: Record<TabId, boolean>;
-  /** Why each failed tab's field sync failed, for the UI to show beside 「输入未同步」. */
-  inputFailureReasons: Record<TabId, string>;
+  /**
+   * The tabs whose field sync failed, each with why, for the UI to show beside 「输入未同步」. A tab
+   * in step has no entry. A reason may be empty: test for undefined, not truthiness.
+   */
+  inputFailures: Record<TabId, string>;
   pageStates: Record<TabId, PageState>;
   activeTab: TabId | null;
   tabs: TabList;
@@ -93,7 +95,6 @@ export function initialRuntime(viewMode: ViewMode, bufferMs: number): RuntimeSta
     connection: "connecting",
     inputReady: false,
     inputFailures: {},
-    inputFailureReasons: {},
     pageStates: {},
     activeTab: null,
     tabs: [],
@@ -128,15 +129,10 @@ export function runtimeReducer(state: RuntimeState, action: RuntimeAction): Runt
     case "input-ready":
       return patch(state, { inputReady: action.ready });
     case "input-status": {
-      const inputFailureReasons = { ...state.inputFailureReasons };
-      if (action.failed)
-        inputFailureReasons[action.tab] = action.reason ?? "远端页面未接受这次输入";
-      else delete inputFailureReasons[action.tab];
-      return {
-        ...state,
-        inputFailures: { ...state.inputFailures, [action.tab]: action.failed },
-        inputFailureReasons,
-      };
+      const inputFailures = { ...state.inputFailures };
+      if (action.failed) inputFailures[action.tab] = action.reason ?? "远端页面未接受这次输入";
+      else delete inputFailures[action.tab];
+      return { ...state, inputFailures };
     }
     case "oauth":
       return {
@@ -155,7 +151,6 @@ export function runtimeReducer(state: RuntimeState, action: RuntimeAction): Runt
         ...state,
         oauthCallbacks: {},
         inputFailures: {},
-        inputFailureReasons: {},
         pageStates: {},
         viewerId: action.viewerId,
         driverId: action.driver ? action.viewerId : state.driverId,
@@ -223,7 +218,6 @@ export function runtimeReducer(state: RuntimeState, action: RuntimeAction): Runt
         pageStates: {},
         chromeByTab: {},
         inputFailures: {},
-        inputFailureReasons: {},
         oauthCallbacks: {},
       });
   }
@@ -234,11 +228,9 @@ export function pixelModeOf(state: Pick<RuntimeState, "activeTab" | "modeByTab">
   return state.activeTab !== null && state.modeByTab[state.activeTab] === "px";
 }
 
-/** The gateway's short reason while the active tab's input is not synced. */
+/** The gateway's short reason while the active tab's input is not synced, else undefined. */
 export function inputFailureReasonOf(
-  state: Pick<RuntimeState, "activeTab" | "inputFailures" | "inputFailureReasons">,
+  state: Pick<RuntimeState, "activeTab" | "inputFailures">,
 ): string | undefined {
-  return state.activeTab !== null && state.inputFailures[state.activeTab]
-    ? state.inputFailureReasons[state.activeTab]
-    : undefined;
+  return state.activeTab === null ? undefined : state.inputFailures[state.activeTab];
 }

@@ -1,10 +1,11 @@
 /** The light/dark choice: this page's preference, the system's, and Claude's Appearance setting. */
 import { useEffect, useRef, useState } from "preact/hooks";
 import { apiRequest } from "../api";
-import type { ThemePreference } from "../shell-bar";
 import { viewStorage } from "./view-storage";
 
 const THEME_CHECK_MS = 3_000;
+
+export type ThemePreference = "auto" | "light" | "dark";
 
 export interface Theme {
   preference: ThemePreference;

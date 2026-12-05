@@ -12,7 +12,7 @@ import {
 import type { PxQuality } from "@mirror/protocol";
 import { Diagnostics, formatSpeed, resyncStormTabs, type DiagnosticsProps } from "./hud";
 import type { ComponentChildren } from "preact";
-import { onOutsidePress } from "./outside-press";
+import { dismissOnOutsideOrEscape } from "./outside-press";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { SERVER_STATUS_STALE_MS, type ReceivedServerStatus } from "./server-status";
 import {
@@ -25,9 +25,8 @@ import type { ViewMode } from "./client-session";
 import type { ConnectionStatus } from "./connection-status";
 import { NotificationMenuSection } from "./notifications/notify-ui";
 import type { NotificationsControl } from "./notifications/use-notifications";
+import type { ThemePreference } from "./app/use-theme";
 
-export type { StatusTone } from "./connection-status";
-export type ThemePreference = "auto" | "light" | "dark";
 export type LinkTarget = "inside" | "device";
 
 export interface ShellBarProps {
@@ -116,23 +115,16 @@ export function ShellBar(props: ShellBarProps) {
     if (open === null) return;
     const panel = open === "menu" ? menuRef : connectionRef;
     const trigger = open === "menu" ? toggleRef : statusRef;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpen(null);
-        trigger.current?.focus();
-      }
-    };
-    const stopOutside = onOutsidePress(
+    return dismissOnOutsideOrEscape(
       (target) =>
         target instanceof Node &&
         (!!panel.current?.contains(target) || !!trigger.current?.contains(target)),
       () => setOpen(null),
+      () => {
+        setOpen(null);
+        trigger.current?.focus();
+      },
     );
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      stopOutside();
-    };
   }, [open]);
 
   // A sample older than ~10 s is stale: say nothing rather than warn on an old reading.
@@ -262,75 +254,81 @@ export function ShellBar(props: ShellBarProps) {
               }}
             />
           )}
-          <div class="shell-menu-section" role="group" aria-label="画面清晰度">
-            <span>画面模式：越清晰，服务器负担越重</span>
-            <div class="shell-menu-choices">
-              {(
-                [
-                  ["smooth", "流畅"],
-                  ["balanced", "均衡"],
-                  ["sharp", "清晰"],
-                ] as const
-              ).map(([value, label]) => (
-                <button
-                  key={value}
-                  type="button"
-                  data-px-quality={value}
-                  aria-pressed={props.pxQuality === value}
-                  onClick={() => props.onPxQuality(value)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div class="shell-menu-section" role="group" aria-label="外观">
-            <span>外观</span>
-            <div class="shell-menu-choices">
-              {(
-                [
-                  ["auto", "跟随系统"],
-                  ["light", "浅色"],
-                  ["dark", "深色"],
-                ] as const
-              ).map(([value, label]) => (
-                <button
-                  key={value}
-                  type="button"
-                  aria-pressed={props.theme === value}
-                  onClick={() => props.onTheme(value)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div class="shell-menu-section" role="group" aria-label="页面里的外部链接">
-            <span>页面里的外部链接</span>
-            <div class="shell-menu-choices">
-              {(
-                [
-                  ["inside", "内部标签"],
-                  ["device", "本机浏览器"],
-                ] as const
-              ).map(([value, label]) => (
-                <button
-                  key={value}
-                  type="button"
-                  aria-pressed={props.linkTarget === value}
-                  onClick={() => props.onLinkTarget(value)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
+          <MenuChoices
+            label="画面清晰度"
+            heading="画面模式：越清晰，服务器负担越重"
+            value={props.pxQuality}
+            options={PX_QUALITIES}
+            onChange={props.onPxQuality}
+            dataAttr="data-px-quality"
+          />
+          <ThemeMenuSection theme={props.theme} onTheme={props.onTheme} />
+          <MenuChoices
+            label="页面里的外部链接"
+            value={props.linkTarget}
+            options={LINK_TARGETS}
+            onChange={props.onLinkTarget}
+          />
           {props.notifications && <NotificationMenuSection control={props.notifications} />}
           {props.workspace && <WorkspaceAccount {...props.workspace} />}
         </div>
       )}
     </header>
   );
+}
+
+const PX_QUALITIES = [
+  ["smooth", "流畅"],
+  ["balanced", "均衡"],
+  ["sharp", "清晰"],
+] as const;
+const THEMES = [
+  ["auto", "跟随系统"],
+  ["light", "浅色"],
+  ["dark", "深色"],
+] as const;
+const LINK_TARGETS = [
+  ["inside", "内部标签"],
+  ["device", "本机浏览器"],
+] as const;
+
+/** One setting in a ⋯ menu: its name, then a button per choice, the current one pressed. */
+export function MenuChoices<T extends string>(props: {
+  /** The group's accessible name, also shown unless `heading` says more. */
+  label: string;
+  heading?: string;
+  value: T;
+  options: readonly (readonly [T, string])[];
+  onChange(value: T): void;
+  /** An attribute that carries each button's value. */
+  dataAttr?: string;
+}) {
+  return (
+    <div class="shell-menu-section" role="group" aria-label={props.label}>
+      <span>{props.heading ?? props.label}</span>
+      <div class="shell-menu-choices">
+        {props.options.map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            {...(props.dataAttr ? { [props.dataAttr]: value } : {})}
+            aria-pressed={props.value === value}
+            onClick={() => props.onChange(value)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** 外观, in the session's menu and the picker's alike. */
+export function ThemeMenuSection(props: {
+  theme: ThemePreference;
+  onTheme(theme: ThemePreference): void;
+}) {
+  return <MenuChoices label="外观" value={props.theme} options={THEMES} onChange={props.onTheme} />;
 }
 
 export interface ConnectionDetailsProps {

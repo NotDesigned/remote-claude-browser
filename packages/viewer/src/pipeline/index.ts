@@ -2,7 +2,7 @@
  * Viewer event pipeline shared by typing echo and scroll suppression.
  * Domain: viewer.
  *
- *     WS -> decode -> [EchoFilter] -> [ScrollFilter] -> replayer.addEvent
+ *     WS -> decode -> [drop Selection] -> [EchoFilter] -> [ScrollFilter] -> replayer.addEvent
  *
  * All echo logic lives in stages that filter/transform events BEFORE replayer.addEvent — do NOT
  * patch or fork the Replayer. Stages keep per-node state; register a reset hook so resync

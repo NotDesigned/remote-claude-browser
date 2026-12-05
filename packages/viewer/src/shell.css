@@ -66,22 +66,16 @@ body {
 
 /* Layout: a column whose middle part is the mirrored page. */
 #shell {
-  display: flex !important;
+  display: flex;
   flex-direction: column;
   height: 100dvh;
   /* The platform's blue tap flash clashes with the palette; buttons have their own pressed state. */
   -webkit-tap-highlight-color: transparent;
   background: var(--bg);
   color: var(--ink);
-  --server-status-height: 0px;
-  --toolbar-height: 0px;
 }
 #shell > * {
   flex: none;
-}
-#shell {
-  /* The tabs share the top bar. */
-  --tabstrip-height: 0px;
 }
 #shell > #mirror-host {
   flex: 1 1 auto;
@@ -90,12 +84,6 @@ body {
 #shell > #mirror-host[hidden],
 #shell > #transfer-panels[hidden] {
   display: none !important;
-}
-#shell .client-session-overlay {
-  inset: var(--shellbar-height) 0 0;
-}
-#viewer-hud-layer {
-  top: calc(var(--shellbar-height) + var(--tabstrip-height) + 7px);
 }
 
 /* Top bar */
@@ -127,12 +115,9 @@ body {
 .shell-bar-end {
   display: flex;
   align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-.shell-bar-end {
   justify-content: flex-end;
   gap: 8px;
+  min-width: 0;
 }
 .shell-bar-tabs {
   min-width: 0;
@@ -180,6 +165,7 @@ body {
 
 /* View switch */
 .shell-views {
+  position: relative;
   display: flex;
   gap: 2px;
   padding: 2px;
@@ -207,9 +193,6 @@ body {
 .shell-views button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
-}
-.shell-views {
-  position: relative;
 }
 /* Below the view button, briefly: the other view cannot be shown now. */
 .shell-view-notice {

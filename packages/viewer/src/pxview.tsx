@@ -3,8 +3,8 @@
  *
  * The mirror host is an imperative surface already (rrweb owns its iframe), so pixel mode uses
  * the same ownership model. The controller does not claim that surface until the first px frame.
- * Returning to dom removes an owned canvas; P2-PX-G immediately follows the mode message with a
- * canonical join snapshot, which rebuilds a fresh Replayer.
+ * Returning to dom removes an owned canvas; the gateway follows its switch back to page mode with
+ * the tab's join snapshot (gateway/src/px.ts), which rebuilds a fresh Replayer.
  */
 import { createVideoStream, videoOption, type VideoStream } from "./px-video";
 import { GRID_COLUMNS, changedTiles, type TileGrid } from "./px-tiles";

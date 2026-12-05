@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useAsyncAction } from "./async-action";
 import { writeLocalClipboard } from "./chrome/clipboard";
 import { TEMPORARY_WINDOW_HINT } from "./chrome/tabstrip";
 import { Panel, useConfirm } from "./panel";
@@ -138,12 +139,11 @@ export function MailboxPanel({
   const [claimAddress, setClaimAddress] = useState("");
   const [localPart, setLocalPart] = useState("");
   const [selectedDomain, setSelectedDomain] = useState("");
-  const [saving, setSaving] = useState(false);
+  const { busy, error, setError, run } = useAsyncAction();
   const [copied, setCopied] = useState(false);
   const [selectedMessage, setSelectedMessage] = useState<MailboxMessage>();
   const [contents, setContents] = useState<MailboxContents>();
   const [bodyView, setBodyView] = useState<"html" | "text">("html");
-  const [error, setError] = useState("");
   const address = mailboxes?.addresses.find((item) => item.id === addressId);
   const domains = mailboxes?.domains ?? [];
   const domain = selectedDomain || mailboxes?.domain;
@@ -182,14 +182,14 @@ export function MailboxPanel({
     }
     focusMoved.current = true;
     setSelectedMessage(message);
-    setError("");
+    setError(null);
   };
   const selectAddress = (selected: string) => {
     setAddressId(selected);
     setSelectedMessage(undefined);
     setContents(undefined);
     setCopied(false);
-    setError("");
+    setError(null);
   };
   useEffect(() => {
     let active = true;
@@ -226,18 +226,6 @@ export function MailboxPanel({
     };
   }, [addressId, selectedMessage]);
 
-  const save = async (operation: () => Promise<void>) => {
-    setSaving(true);
-    setError("");
-    try {
-      await operation();
-    } catch (failure) {
-      setError((failure as Error).message);
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const addAddress = (added: MailboxAddress) => {
     const current = mailboxes!;
     setMailboxes({
@@ -253,7 +241,7 @@ export function MailboxPanel({
     if (
       !address ||
       !mailboxes ||
-      saving ||
+      busy ||
       !(await confirm({
         title: `删除 ${address.address}？`,
         message: "工作台将移除该地址的所有邮件记录，并停止为它收件。",
@@ -262,7 +250,7 @@ export function MailboxPanel({
       }))
     )
       return;
-    await save(async () => {
+    await run(async () => {
       await mailboxApi.remove(address.id);
       const remaining = mailboxes.addresses.filter((item) => item.id !== address.id);
       setMailboxes({ ...mailboxes, addresses: remaining });
@@ -271,7 +259,7 @@ export function MailboxPanel({
   };
 
   const sendClaimCode = (target: string) =>
-    save(async () => {
+    run(async () => {
       const { address } = await mailboxApi.startClaim(target);
       setClaimAddress(address);
       setMailboxes((current) => ({ ...current!, pendingClaim: address }));
@@ -314,7 +302,7 @@ export function MailboxPanel({
                     收件地址
                     <select
                       value={addressId}
-                      disabled={saving}
+                      disabled={busy}
                       onChange={(event) => selectAddress(event.currentTarget.value)}
                     >
                       {mailboxes.addresses.map((item) => (
@@ -333,7 +321,7 @@ export function MailboxPanel({
                   onSubmit={(event) => {
                     event.preventDefault();
                     const label = String(new FormData(event.currentTarget).get("label"));
-                    void save(async () => {
+                    void run(async () => {
                       const { address } = await mailboxApi.create({
                         label,
                         domain,
@@ -348,7 +336,7 @@ export function MailboxPanel({
                       收件域名
                       <select
                         value={domain}
-                        disabled={saving}
+                        disabled={busy}
                         onChange={(event) => setSelectedDomain(event.currentTarget.value)}
                       >
                         {domains.map((item) => (
@@ -368,7 +356,7 @@ export function MailboxPanel({
                       pattern="[A-Za-z0-9](?:[A-Za-z0-9\-]{0,62}[A-Za-z0-9])?"
                       maxLength={64}
                       value={localPart}
-                      disabled={saving}
+                      disabled={busy}
                       autoCapitalize="none"
                       spellcheck={false}
                       onInput={(event) => setLocalPart(event.currentTarget.value)}
@@ -381,17 +369,13 @@ export function MailboxPanel({
                   )}
                   <label>
                     地址备注（选填）
-                    <input name="label" maxLength={80} placeholder="工作浏览器" disabled={saving} />
+                    <input name="label" maxLength={80} placeholder="工作浏览器" disabled={busy} />
                   </label>
                   <div class="user-panel-actions">
-                    <button type="submit" class="user-panel-save" disabled={saving}>
-                      {saving ? "正在创建…" : "创建地址"}
+                    <button type="submit" class="user-panel-save" disabled={busy}>
+                      {busy ? "正在创建…" : "创建地址"}
                     </button>
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => setAddressForm(undefined)}
-                    >
+                    <button type="button" disabled={busy} onClick={() => setAddressForm(undefined)}>
                       取消
                     </button>
                   </div>
@@ -406,7 +390,7 @@ export function MailboxPanel({
                       void sendClaimCode(String(fields.get("address")));
                       return;
                     }
-                    void save(async () => {
+                    void run(async () => {
                       const { address } = await mailboxApi.confirmClaim(
                         claimAddress,
                         String(fields.get("code")),
@@ -428,7 +412,7 @@ export function MailboxPanel({
                           autoComplete="one-time-code"
                           pattern="[0-9]{8}"
                           maxLength={8}
-                          disabled={saving}
+                          disabled={busy}
                           required
                         />
                       </label>
@@ -442,34 +426,30 @@ export function MailboxPanel({
                         autoComplete="email"
                         placeholder={`name@${domain}`}
                         maxLength={254}
-                        disabled={saving}
+                        disabled={busy}
                         required
                       />
                     </label>
                   )}
                   <div class="user-panel-actions">
-                    <button type="submit" class="user-panel-save" disabled={saving}>
+                    <button type="submit" class="user-panel-save" disabled={busy}>
                       {claimAddress ? "确认绑定" : "发送验证码"}
                     </button>
                     {claimAddress && (
                       <>
                         <button
                           type="button"
-                          disabled={saving}
+                          disabled={busy}
                           onClick={() => void sendClaimCode(claimAddress)}
                         >
                           重发验证码
                         </button>
-                        <button type="button" disabled={saving} onClick={() => setClaimAddress("")}>
+                        <button type="button" disabled={busy} onClick={() => setClaimAddress("")}>
                           修改地址
                         </button>
                       </>
                     )}
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => setAddressForm(undefined)}
-                    >
+                    <button type="button" disabled={busy} onClick={() => setAddressForm(undefined)}>
                       取消
                     </button>
                   </div>
@@ -480,7 +460,7 @@ export function MailboxPanel({
                     <button
                       type="button"
                       class="user-panel-save"
-                      disabled={saving}
+                      disabled={busy}
                       onClick={() => {
                         setLocalPart("");
                         setAddressForm("create");
@@ -492,9 +472,9 @@ export function MailboxPanel({
                   {mailboxes.canClaim && (
                     <button
                       type="button"
-                      disabled={saving}
+                      disabled={busy}
                       onClick={() => {
-                        setError("");
+                        setError(null);
                         setClaimAddress(mailboxes.pendingClaim ?? "");
                         setAddressForm("claim");
                       }}
@@ -503,7 +483,7 @@ export function MailboxPanel({
                     </button>
                   )}
                   {address && (
-                    <button type="button" disabled={saving} onClick={() => void deleteAddress()}>
+                    <button type="button" disabled={busy} onClick={() => void deleteAddress()}>
                       删除地址
                     </button>
                   )}

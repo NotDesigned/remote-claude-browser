@@ -254,6 +254,7 @@
   color: var(--muted);
   gap: 8px 18px;
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 .admin-section {
   display: flex;
@@ -322,9 +323,6 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
-}
-.admin-summary {
-  font-variant-numeric: tabular-nums;
 }
 @media (max-width: 600px) {
   .user-panel-backdrop {

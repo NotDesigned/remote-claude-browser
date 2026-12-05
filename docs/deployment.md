@@ -235,6 +235,7 @@ docker compose up -d --build
 使用预构建镜像时，先把 `.env` 里三个镜像的标签改成同一个版本，再执行 `docker compose pull && docker compose up -d --no-build`。
 
 - 升级服务端会重启浏览器，打开的远程页面和未发送的草稿会中断；用户和网站登录资料保存在 `data` 卷里，不受影响。
+- 用户已打开的工作台页面重新连接后，会在空闲时自己刷新到新版本，不用通知他们手动刷新（见[使用 · 页面模式和画面模式](usage.md#页面模式和画面模式)）。
 - CPA 镜像有变化时，`cpa-broker` 随之重启，把各个 CPA 实例换成新镜像（见 [CPA](#cpa)），正在进行的 CPA 调用会中断一次。
 - 确认新版本正常后，用 `docker image prune` 删除不再有标签的旧镜像。`docker image prune -a` 会删掉所有没有容器使用的镜像，包括回退时要用的上一个版本，回退前不要执行它。
 
