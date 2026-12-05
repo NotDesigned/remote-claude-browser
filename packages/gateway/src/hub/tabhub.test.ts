@@ -287,6 +287,12 @@ describe("TabHub", () => {
     vi.advanceTimersByTime(500);
     hub.noteInput();
     expect(hub.lastActivityAt).toBe(1_500);
+    expect(hub.lastInputAt).toBe(1_500);
+    // A hover is activity, but not input the picture view turns sharp for.
+    vi.advanceTimersByTime(500);
+    hub.noteInput({ hover: true });
+    expect(hub.lastActivityAt).toBe(2_000);
+    expect(hub.lastInputAt).toBe(1_500);
   });
 
   it("retries a timed-out navigation snapshot without waiting for a delta breach", async () => {
@@ -537,7 +543,7 @@ describe("TabHub", () => {
     ).toThrow(RangeError);
 
     const hub = new TabHub({ sessionId: "s", tabId: "t" });
-    expect(() => hub.noteInput(Number.NaN)).toThrow(RangeError);
+    expect(() => hub.noteInput({}, Number.NaN)).toThrow(RangeError);
     expect(hub.ingest({ kind: "cmdres", reqId: 1, ok: true })).toEqual([]);
   });
 });

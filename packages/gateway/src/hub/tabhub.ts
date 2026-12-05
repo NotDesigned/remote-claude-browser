@@ -180,7 +180,7 @@ export class TabHub implements BudgetMember {
   lastSnapshotMs: number | null = null;
   private snapshotRequestedAt: number | null = null;
   deltaBytes = 0;
-  /** The last relayed input; the picture view resets its sharp backoff on it. */
+  /** The last relayed input other than a hover; the picture view resets its sharp backoff on it. */
   lastInputAt = Number.NEGATIVE_INFINITY;
   mode: "dom" | "px" = "dom";
   viewport: { w: number; h: number; dpr: number } | null = null;
@@ -612,11 +612,14 @@ export class TabHub implements BudgetMember {
     return this.disposed;
   }
 
-  /** Someone is using the page, even if it has nothing to report yet. */
-  noteInput(at = this.now()): void {
+  /**
+   * Someone is using the page, even if it has nothing to report yet. A hover is activity but not
+   * input: a mouse moving over a blinking caret would cost a lossless picture every blink.
+   */
+  noteInput({ hover = false }: { hover?: boolean } = {}, at = this.now()): void {
     if (!Number.isFinite(at)) throw new RangeError("input timestamp must be finite");
     this.lastActivity = at;
-    this.lastInputAt = at;
+    if (!hover) this.lastInputAt = at;
   }
 
   /** The page's stream lost an event: what the hub holds of it can no longer be trusted. */

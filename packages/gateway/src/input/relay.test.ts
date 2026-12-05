@@ -87,7 +87,7 @@ function harness(
     sessionFor: () => options.session ?? "session-1",
     isDriver: (viewerId) => viewerId === (options.driver ?? "driver"),
     allowsInput: () => options.allowed ?? true,
-    noteInput: (tabId) => notes.push(tabId),
+    noteInput: (tabId, hover) => notes.push(hover ? `${tabId}:hover` : tabId),
     viewportFor: () => ({ w: 640, h: 480 }),
     rectTimeoutMs: options.rectTimeoutMs ?? 10,
     nativePointer: options.nativePointer,
@@ -1244,6 +1244,16 @@ describe("InputRelay", () => {
       },
     ]);
     expect(h.notes).toEqual(["tab-1"]);
+  });
+
+  it("notes a hover apart from input that can change the page", async () => {
+    const h = harness();
+    await expect(h.relay("driver", { ...pointer("move"), buttons: 0 })).resolves.toBe(true);
+    // A drag, a press and a wheel are input, as the picture view must turn sharp after them.
+    await expect(h.relay("driver", pointer("move"))).resolves.toBe(true);
+    await expect(h.relay("driver", pointer("down"))).resolves.toBe(true);
+    await expect(h.relay("driver", pointer("wheel"))).resolves.toBe(true);
+    expect(h.notes).toEqual(["tab-1:hover", "tab-1", "tab-1", "tab-1"]);
   });
 
   it("drops follower, stale-viewport, and unknown-tab input including IME", async () => {

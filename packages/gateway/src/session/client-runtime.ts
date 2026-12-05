@@ -193,7 +193,7 @@ export async function createClientRuntime(
     sessionFor: (tab) => targets.get(tab)?.sessionId,
     isDriver,
     allowsInput: (id, tab) => viewport.gate.allowsInput(id, tab),
-    noteInput: (tab) => tabs.hubFor(tab)?.noteInput(),
+    noteInput: (tab, hover) => tabs.hubFor(tab)?.noteInput({ hover }),
     wheelScale: (tab) => tabs.hubFor(tab)?.pixelZoom ?? 1,
     nativePointer: async (message, { x, y }) => {
       const zoom = tabs.hubFor(message.tab)?.pixelZoom ?? 1;

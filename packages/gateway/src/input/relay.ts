@@ -59,8 +59,11 @@ export interface InputRelayDeps {
   isDriver(viewerId: string): boolean;
   /** H3/D7's viewport-only epoch gate. */
   allowsInput(viewerId: string, tabId: string): boolean;
-  /** Accepted activity delays routine trim snapshots without coupling the relay to TabHub. */
-  noteInput(tabId: string): void;
+  /**
+   * Accepted activity delays routine trim snapshots without coupling the relay to TabHub. A hover
+   * (a move with no button held) is activity, but not input the picture view turns sharp for.
+   */
+  noteInput(tabId: string, hover: boolean): void;
   /** Current negotiated CSS-pixel viewport, used to clamp live rect coordinates. */
   /** Browser zoom divides scroll distances, unlike pointer coordinates. */
   wheelScale?(tabId: string): number;
@@ -372,7 +375,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
 
     const sessionId = deps.sessionFor(msg.tab);
     if (sessionId === undefined) return false;
-    deps.noteInput(msg.tab);
+    deps.noteInput(msg.tab, msg.t === "ptr" && msg.kind === "move" && msg.buttons === 0);
 
     try {
       switch (msg.t) {
