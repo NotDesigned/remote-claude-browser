@@ -9,6 +9,7 @@
  * leaves the caret short of the end of what it inserted, about a character for each line, so what
  * is typed next lands some lines up. `keepCaretThroughMultilineInserts` puts it back.
  */
+import { editingHostOf } from "./keys";
 
 /**
  * How many characters of the editor's text (as Range.toString counts them) follow the caret, or
@@ -74,16 +75,6 @@ export function placeCaretFromEnd(editor: HTMLElement, fromEnd: number): void {
   selection.setBaseAndExtent(first, 0, first, 0);
 }
 
-/** The outermost editing host around an event's target, or null outside one. */
-function hostOf(target: EventTarget | null): HTMLElement | null {
-  const element = target as HTMLElement | null;
-  if (element === null || element.nodeType !== Node.ELEMENT_NODE || !element.isContentEditable)
-    return null;
-  let host = element;
-  while (host.parentElement?.isContentEditable) host = host.parentElement;
-  return host;
-}
-
 const MULTILINE_INSERTS = new Set(["insertText", "insertReplacementText", "insertFromPaste"]);
 
 function insertedText(event: InputEvent): string {
@@ -109,14 +100,14 @@ export function keepCaretThroughMultilineInserts(doc: Document): () => void {
     pending = null;
     if (!event.isTrusted || !MULTILINE_INSERTS.has(input.inputType)) return;
     if (!/[\r\n]/.test(insertedText(input))) return;
-    const host = hostOf(event.target);
+    const host = editingHostOf(event.target);
     if (host === null) return;
     const fromEnd = caretFromEnd(host, true);
     if (fromEnd !== null) pending = { host, fromEnd };
   };
   const onInput = (event: Event) => {
     if (pending === null || !event.isTrusted) return;
-    if (hostOf(event.target) !== pending.host) return;
+    if (editingHostOf(event.target) !== pending.host) return;
     placeCaretFromEnd(pending.host, pending.fromEnd);
   };
   const onOther = () => {

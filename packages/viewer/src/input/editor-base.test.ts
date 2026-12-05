@@ -54,7 +54,6 @@ function capture() {
     tab: "T1",
     getNodeId: (node) => (node as unknown as { nodeId: number }).nodeId,
     send: (message) => sent.push(message),
-    committedContenteditable: true,
   });
   return { doc, sent, change };
 }

@@ -40,16 +40,20 @@ import {
   type TabId,
   type Up,
 } from "@mirror/protocol";
-import { eventMods } from "./encode";
+import { eventMods, keyEventMessage, keyMessage, sendKeyPress } from "./encode";
 import {
+  CARET_KEYS,
   collectSubtreeNodeIds,
   editExpect,
+  editingHostOf,
+  isImePlaceholderKey,
   isContenteditableEchoField,
   isTextEditable,
   pastedFiles,
   type EditableFocus,
 } from "./keys";
 import { isPasswordField } from "./password";
+import { isElement } from "./pointer";
 import type { SettledAck } from "./input-seq";
 import { commonEnds } from "./proxy-plan";
 import {
@@ -246,16 +250,6 @@ interface EnterMark {
   deferred: boolean;
 }
 
-const CARET_KEYS = new Set([
-  "ArrowLeft",
-  "ArrowRight",
-  "ArrowUp",
-  "ArrowDown",
-  "Home",
-  "End",
-  "PageUp",
-  "PageDown",
-]);
 /** Keys a page menu attached to the field takes while it is open. */
 const MENU_KEYS = new Set(["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"]);
 /** How far from the field a visible listbox or menu still belongs to it, in CSS pixels. */
@@ -299,18 +293,22 @@ const MODIFIER_KEYS = new Set([
   "OS",
 ]);
 
-const isElement = (target: EventTarget | null): target is Element =>
-  target !== null && typeof target === "object" && (target as Node).nodeType === 1;
+/** `at` with its selection replaced by `text`, the caret after it. */
+function replaceSelection(at: FieldState, text: string): FieldState {
+  const from = Math.min(at.anchor, at.head);
+  const caret = from + text.length;
+  return {
+    text: at.text.slice(0, from) + text + at.text.slice(Math.max(at.anchor, at.head)),
+    anchor: caret,
+    head: caret,
+  };
+}
 
 /** The text field hybrid input edits at `target`: a text input, a textarea or an editing host. */
 export function hybridFieldElement(target: EventTarget | null): HTMLElement | null {
+  const host = editingHostOf(target);
+  if (host !== null) return host;
   if (!isElement(target)) return null;
-  if (isContenteditableEchoField(target)) {
-    let host = target as HTMLElement;
-    while (host.parentElement !== null && isContenteditableEchoField(host.parentElement))
-      host = host.parentElement;
-    return host;
-  }
   const tag = target.tagName.toLowerCase();
   if ((tag === "input" || tag === "textarea") && isTextEditable(target))
     return target as HTMLElement;
@@ -319,7 +317,7 @@ export function hybridFieldElement(target: EventTarget | null): HTMLElement | nu
 
 /** An editing host's text as the page measures it, a no-break space read as a space. */
 export function editableFieldText(host: Node): string {
-  return editableText(host as never).replace(/ /g, " ");
+  return editableText(host as never).replace(/\u00a0/g, " ");
 }
 
 /** The replay element's field, as hybrid input reads and writes it. */
@@ -528,15 +526,6 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     holdEcho(session);
   };
 
-  const keyMessage = (
-    tab: TabId,
-    kind: "down" | "up",
-    key: string,
-    code: string,
-    mods: number,
-    text?: string,
-  ): Up => ({ t: "key", tab, kind, key, code, mods, ...(text === undefined ? {} : { text }) });
-
   /** Sends the ops; false when any of them was not sent. */
   const sendOps = (ops: readonly HybridOp[], keyEvent: KeyboardEvent | null, walk = false) => {
     const tab = options.tab();
@@ -547,19 +536,15 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     };
     for (const op of ops) {
       if (op.t === "key") {
-        const mods = op.shift === true ? Mod.Shift : 0;
-        send(keyMessage(tab, "down", op.key, op.key, mods));
-        send(keyMessage(tab, "up", op.key, op.key, mods));
+        sendKeyPress(send, tab, op.key, op.key, op.shift === true ? Mod.Shift : 0);
         if (lab) {
           lab.presses += 1;
           if (walk) lab.walkPresses += 1;
         }
       } else if (op.t === "selectAll") {
-        send(keyMessage(tab, "down", "a", "KeyA", Mod.Ctrl));
-        send(keyMessage(tab, "up", "a", "KeyA", Mod.Ctrl));
+        sendKeyPress(send, tab, "a", "KeyA", Mod.Ctrl);
       } else if (op.t === "newline") {
-        send(keyMessage(tab, "down", "Enter", "Enter", Mod.Shift));
-        send(keyMessage(tab, "up", "Enter", "Enter", Mod.Shift));
+        sendKeyPress(send, tab, "Enter", "Enter", Mod.Shift);
       } else if (op.t === "char" && keyEvent !== null) {
         const mods = eventMods(keyEvent);
         send(keyMessage(tab, "down", keyEvent.key, keyEvent.code, mods, op.text));
@@ -995,6 +980,22 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     }, ms);
   };
 
+  /**
+   * Sends a key the page handles (Tab, Escape, a page menu's keys, the page's own shortcuts) after
+   * every edit and selection move before it; its keyup follows when it comes. `keepsCaret`: the
+   * page leaves its caret where it was. False when there is no tab to send it to.
+   */
+  const forwardKey = (session: Session, event: KeyboardEvent, keepsCaret: boolean): boolean => {
+    commit(session, true);
+    syncSelection(session);
+    const tab = options.tab();
+    if (tab === null) return false;
+    options.send(keyEventMessage(tab, "down", event));
+    forwarded.set(event.code || event.key, event);
+    if (!keepsCaret) session.selKnown = false;
+    return true;
+  };
+
   /** Enter (or Ctrl/Cmd+Enter): after every edit before it, with what the field shows. */
   const sendEnter = (session: Session, mods: number, event: KeyboardEvent | null) => {
     const menu = menuOpen(session);
@@ -1026,7 +1027,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (tab === null) return;
     const expect = editExpect(session.field.element, options.getNodeId);
     const down = keyMessage(tab, "down", "Enter", "Enter", mods);
-    options.send(expect === null ? down : ({ ...down, expect } as Up));
+    options.send(expect === null ? down : { ...down, expect });
     if (event !== null) forwarded.set(event.code || event.key, event);
     else options.send(keyMessage(tab, "up", "Enter", "Enter", mods));
     if (lab) lab.enters += 1;
@@ -1050,14 +1051,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (mark !== null && mark.session === session) {
       // As an edit after Enter: committed like one.
       const at = session.field.read();
-      const from = Math.min(at.anchor, at.head);
-      const to = Math.max(at.anchor, at.head);
       session.before = at;
       session.dirty = true;
-      session.field.write(at.text.slice(0, from) + "\n" + at.text.slice(to), {
-        anchor: from + 1,
-        head: from + 1,
-      });
+      const next = replaceSelection(at, "\n");
+      session.field.write(next.text, { anchor: next.anchor, head: next.head });
       session.lastKey = { key: { key: "Enter", shift: true }, event: null as never };
       commit(session);
       return;
@@ -1065,13 +1062,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     syncSelection(session);
     const at = session.field.read();
     if (at.text !== session.model.text) return;
-    const from = Math.min(at.anchor, at.head);
-    const to = Math.max(at.anchor, at.head);
     const sent = sendOps([{ t: "newline" }], null);
-    const next = at.text.slice(0, from) + "\n" + at.text.slice(to);
-    session.field.write(next, { anchor: from + 1, head: from + 1 });
-    session.model = { text: next, anchor: from + 1, head: from + 1 };
-    session.localSel = { anchor: from + 1, head: from + 1 };
+    const next = replaceSelection(at, "\n");
+    session.field.write(next.text, { anchor: next.anchor, head: next.head });
+    session.model = next;
+    session.localSel = { anchor: next.anchor, head: next.head };
     session.selKnown = sent;
     if (lab) lab.edits += 1;
     session.native = true;
@@ -1128,14 +1123,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const session = sessionAt(event.target);
     if (session === null) return;
     personAt = now();
-    if (
-      event.isComposing ||
-      session.composing ||
-      event.keyCode === 229 ||
-      event.key === "Process" ||
-      event.key === "Dead" ||
-      event.key === "Unidentified"
-    ) {
+    if (session.composing || isImePlaceholderKey(event)) {
       session.lastKey = null;
       return;
     }
@@ -1149,15 +1137,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         sendEnter(session, eventMods(event), event);
         return;
       }
-      commit(session, true);
-      syncSelection(session);
-      const tab = options.tab();
-      if (tab === null) return;
-      options.send(keyMessage(tab, "down", event.key, event.code, eventMods(event)));
-      forwarded.set(event.code || event.key, event);
       // Tab picks an item (the page rewrites the field); Up, Down and Escape leave the caret.
-      if (event.key === "Tab") session.selKnown = false;
-      if (lab) lab.menuKeys += 1;
+      if (forwardKey(session, event, event.key !== "Tab") && lab) lab.menuKeys += 1;
       return;
     }
     if (event.key === "Enter") {
@@ -1194,15 +1175,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     // Tab, Escape, function keys and the page's own shortcuts: the page's to handle, after every
     // edit and selection move before them.
     event.preventDefault();
-    commit(session, true);
-    syncSelection(session);
-    const tab = options.tab();
-    if (tab === null) return;
-    options.send(keyMessage(tab, "down", event.key, event.code, eventMods(event)));
-    forwarded.set(event.code || event.key, event);
-    // The page may move its caret.
-    if (event.key !== "Escape") session.selKnown = false;
-    if (lab) lab.forwarded += 1;
+    // The page may move its caret, except for Escape.
+    if (forwardKey(session, event, event.key === "Escape") && lab) lab.forwarded += 1;
   };
   const onKeyUp = (event: KeyboardEvent) => {
     if (!event.isTrusted) return;

@@ -18,13 +18,15 @@
 import type { RemoteFocus, TabId, Up } from "@mirror/protocol";
 import { editHash, Mod } from "@mirror/protocol";
 import { createCompositionGuard } from "./composition-guard";
-import { eventMods, isPasteShortcut } from "./encode";
+import { eventMods, isPasteShortcut, keyEventMessage, keyMessage, sendKeyPress } from "./encode";
 import type { HiddenKeyboard } from "./focus-follow";
-import { pastedFiles } from "./keys";
+import { CARET_KEYS, isImePlaceholderKey, pastedFiles } from "./keys";
 import { isPasswordField } from "./password";
 import type { SettledAck } from "./input-seq";
 import {
-  graphemeCount,
+  arrowWalk,
+  commonEnds,
+  isLow,
   MAX_PLAN_PRESSES,
   opText,
   planEdit,
@@ -32,6 +34,7 @@ import {
   selectionPresses,
   type PlanOp,
   type ProxyState,
+  type SelectPress,
 } from "./proxy-plan";
 import { replayFieldText, type PredictOverlay, type ProxyLab } from "./predict-overlay";
 import { lineAt, moveSelection, platformOf, wordAt, type Sel } from "./caret-moves";
@@ -167,8 +170,6 @@ export function proxyWindow(
   return { value: text.slice(start, end), start, selStart: lo - start, selEnd: hi - start };
 }
 
-const isLow = (code: number) => code >= 0xdc00 && code <= 0xdfff;
-
 /** Keys forwarded as keys: they move the caret, leave the field or are shortcuts. */
 const FORWARDED_KEYS = new Set([
   "ArrowLeft",
@@ -184,17 +185,6 @@ const FORWARDED_KEYS = new Set([
   "Enter",
   "Insert",
 ]);
-const CARET_KEYS = new Set([
-  "ArrowLeft",
-  "ArrowRight",
-  "ArrowUp",
-  "ArrowDown",
-  "Home",
-  "End",
-  "PageUp",
-  "PageDown",
-]);
-
 export function createProxyInput(options: ProxyInputOptions): ProxyInput {
   const doc = options.doc;
   const now = options.now ?? (() => performance.now());
@@ -308,25 +298,6 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
     selEnd: element.selectionEnd ?? element.value.length,
   });
 
-  const keyMessage = (
-    kind: "down" | "up",
-    key: string,
-    code: string,
-    mods: number,
-    text?: string,
-  ): Up => {
-    const id = tab()!;
-    return {
-      t: "key",
-      tab: id,
-      kind,
-      key,
-      code,
-      mods,
-      ...(text === undefined ? {} : { text }),
-    };
-  };
-
   /** Sends the ops; the iseqs they got, or null when nothing went out. */
   const sendOps = (ops: readonly PlanOp[], keyEvent: KeyboardEvent | null) => {
     const id = tab();
@@ -340,20 +311,20 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
     const effect = () => iseqs.push(options.lastStamped(id));
     for (const op of ops) {
       if (op.t === "press") {
-        send(keyMessage("down", op.key, op.key, 0));
+        send(keyMessage(id, "down", op.key, op.key, 0));
         effect();
-        send(keyMessage("up", op.key, op.key, 0));
+        send(keyMessage(id, "up", op.key, op.key, 0));
       } else if (op.t === "select") {
         continue;
       } else if (op.t === "selectAll") {
-        send(keyMessage("down", "a", "KeyA", Mod.Ctrl));
+        send(keyMessage(id, "down", "a", "KeyA", Mod.Ctrl));
         effect();
-        send(keyMessage("up", "a", "KeyA", Mod.Ctrl));
+        send(keyMessage(id, "up", "a", "KeyA", Mod.Ctrl));
       } else if (op.t === "char" && keyEvent !== null) {
         const mods = eventMods(keyEvent);
-        send(keyMessage("down", keyEvent.key, keyEvent.code, mods, op.text));
+        send(keyMessage(id, "down", keyEvent.key, keyEvent.code, mods, op.text));
         effect();
-        send(keyMessage("up", keyEvent.key, keyEvent.code, mods));
+        send(keyMessage(id, "up", keyEvent.key, keyEvent.code, mods));
       } else {
         send({ t: "text", tab: id, insert: op.text });
         effect();
@@ -551,8 +522,8 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
   const sendKey = (event: KeyboardEvent, kind: "down" | "up") => {
     const id = tab();
     if (id === null) return;
-    const message = keyMessage(kind, event.key, event.code, eventMods(event));
-    if (kind === "down" && event.key === "Enter" && message.t === "key") {
+    const message = keyEventMessage(id, kind, event);
+    if (kind === "down" && event.key === "Enter") {
       const expect = overlay.expectFor();
       options.send(expect === null ? message : { ...message, expect });
       if (!event.shiftKey && !event.altKey) forgetAfterSend();
@@ -574,14 +545,7 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
   const onKeyDown = (event: KeyboardEvent) => {
     if (disposed || !event.isTrusted) return;
     engaged = true;
-    if (
-      guard.composing ||
-      event.isComposing ||
-      event.keyCode === 229 ||
-      event.key === "Process" ||
-      event.key === "Dead" ||
-      event.key === "Unidentified"
-    ) {
+    if (guard.composing || isImePlaceholderKey(event)) {
       lastKey = null;
       return;
     }
@@ -651,9 +615,9 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
       const id = tab();
       if (id === null) return;
       const expect = overlay.expectFor();
-      const down = keyMessage("down", "Enter", "Enter", 0);
-      options.send(expect === null ? down : ({ ...down, expect } as Up));
-      options.send(keyMessage("up", "Enter", "Enter", 0));
+      const down = keyMessage(id, "down", "Enter", "Enter", 0);
+      options.send(expect === null ? down : { ...down, expect });
+      options.send(keyMessage(id, "up", "Enter", "Enter", 0));
       forgetAfterSend();
     }
   };
@@ -672,17 +636,7 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
   /** The text of the open composition: what the proxy holds beyond the model. */
   const composedText = () => {
     const next = current().value;
-    const before = model.value;
-    let prefix = 0;
-    while (prefix < before.length && prefix < next.length && before[prefix] === next[prefix])
-      prefix++;
-    let suffix = 0;
-    while (
-      suffix < before.length - prefix &&
-      suffix < next.length - prefix &&
-      before[before.length - 1 - suffix] === next[next.length - 1 - suffix]
-    )
-      suffix++;
+    const { prefix, suffix } = commonEnds(model.value, next);
     return next.slice(prefix, next.length - suffix);
   };
   const onCompositionStart = (event: CompositionEvent) => {
@@ -761,9 +715,9 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
   /** Selects all of the page's field (Ctrl+A, made the page's own by the gateway), predicted. */
   const selectAll = (id: TabId) => {
     const before = options.lastStamped(id);
-    options.send(keyMessage("down", "a", "KeyA", Mod.Ctrl));
+    options.send(keyMessage(id, "down", "a", "KeyA", Mod.Ctrl));
     const iseq = options.lastStamped(id);
-    options.send(keyMessage("up", "a", "KeyA", Mod.Ctrl));
+    options.send(keyMessage(id, "up", "a", "KeyA", Mod.Ctrl));
     const state = overlay.predicted();
     if (iseq > before && state !== null)
       predictSelection({ anchor: 0, head: state.text.length }, state.text, iseq);
@@ -771,6 +725,12 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
       model = { ...model, selStart: 0, selEnd: model.value.length };
       caretUnknown = true;
     }
+  };
+  /** Arrow presses to the page, Shift held for those that extend the selection. */
+  const sendPresses = (id: TabId, presses: readonly SelectPress[]) => {
+    const send = (message: Up) => options.send(message);
+    for (const press of presses)
+      sendKeyPress(send, id, press.key, press.key, press.shift ? Mod.Shift : 0);
   };
   const followProxySelection = () => {
     if (disposed || password || !hasFocus() || guard.composing) return;
@@ -795,10 +755,9 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
     const anchor = backward ? state.selEnd : state.selStart;
     const head = backward ? state.selStart : state.selEnd;
     const from = model.selStart === model.selEnd ? model.selStart : null;
-    const presses: Array<{ key: "ArrowLeft" | "ArrowRight"; shift: boolean }> = [];
+    const presses: SelectPress[] = [];
     const walk = (at: number, to: number, shift: boolean) => {
-      const key = to < at ? "ArrowLeft" : "ArrowRight";
-      const count = graphemeCount(value.slice(Math.min(at, to), Math.max(at, to)));
+      const { key, count } = arrowWalk(value, at, to);
       for (let index = 0; index < count; index++) presses.push({ key, shift });
     };
     let at = from;
@@ -815,11 +774,7 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
       caretUnknown = true;
       return;
     }
-    for (const press of presses) {
-      const mods = press.shift ? 8 : 0;
-      options.send(keyMessage("down", press.key, press.key, mods));
-      options.send(keyMessage("up", press.key, press.key, mods));
-    }
+    sendPresses(id, presses);
     overlay.select(model.start + anchor, model.start + head, options.lastStamped(id));
   };
 
@@ -1067,11 +1022,7 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
       const presses = selectionPresses(state.text, { anchor: state.anchor, head: state.caret }, to);
       if (presses === null) return false;
       const before = options.lastStamped(id);
-      for (const press of presses) {
-        const mods = press.shift ? Mod.Shift : 0;
-        options.send(keyMessage("down", press.key, press.key, mods));
-        options.send(keyMessage("up", press.key, press.key, mods));
-      }
+      sendPresses(id, presses);
       const last = options.lastStamped(id);
       if (last > before) predictSelection(to, state.text, last);
       else caretUnknown = true;

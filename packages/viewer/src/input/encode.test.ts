@@ -6,6 +6,7 @@ import {
   eventMods,
   isPasteShortcut,
   keyEventMessage,
+  keyMessage,
   mouseButton,
   pointerMessage,
   sendKeyPress,
@@ -48,6 +49,13 @@ describe("shared input encoders", () => {
       { t: "key", tab: "t1", kind: "down", key: "Enter", code: "Enter", mods: Mod.Shift },
       { t: "key", tab: "t1", kind: "up", key: "Enter", code: "Enter", mods: Mod.Shift },
     ]);
+  });
+
+  it("carries a key's typed text only when there is some, after the other fields", () => {
+    expect(JSON.stringify(keyMessage("t1", "down", "é", "KeyE", 0, "é"))).toBe(
+      '{"t":"key","tab":"t1","kind":"down","key":"é","code":"KeyE","mods":0,"text":"é"}',
+    );
+    expect("text" in keyMessage("t1", "up", "é", "KeyE", 0)).toBe(false);
   });
 
   it("recognizes OS paste shortcuts but not AltGraph or other letters", () => {

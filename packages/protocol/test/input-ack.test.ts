@@ -94,8 +94,7 @@ describe("input acknowledgements on the wire", () => {
       },
       { t: "text", tab: "T", insert: "x", iseq: 3 },
       { t: "value", tab: "T", nodeId: 4, value: "x", iseq: 4 },
-      { t: "ime", tab: "T", text: "n", selStart: 1, selEnd: 1, iseq: 5 },
-      { t: "scroll", tab: "T", nodeId: 0, x: 0, y: 10, iseq: 6 },
+      { t: "scroll", tab: "T", nodeId: 0, x: 0, y: 10, iseq: 5 },
     ];
     for (const message of messages) {
       expect(decodeUp(encodeMsg(message))).toEqual(message);
@@ -127,7 +126,6 @@ describe("input acknowledgements on the wire", () => {
     expect(isAckedInput({ t: "scroll", tab: "T", nodeId: 0, x: 0, y: 1 })).toBe(false);
     expect(isAckedInput({ t: "text", tab: "T", insert: "x" })).toBe(true);
     expect(isAckedInput({ t: "value", tab: "T", nodeId: 1, value: "x" })).toBe(true);
-    expect(isAckedInput({ t: "ime", tab: "T", text: "n", selStart: 1, selEnd: 1 })).toBe(true);
     expect(isAckedInput({ t: "ping", id: 1, sentTs: 0 })).toBe(false);
   });
 

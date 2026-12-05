@@ -1,14 +1,62 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
+  compact,
+  holds,
   mapOffset,
   planHybridEdit,
   restoreOps,
-  simulate,
   walkOps,
   type FieldState,
   type HybridOp,
 } from "./hybrid-plan";
+import { nextGrapheme, previousGrapheme } from "./proxy-plan";
+
+const clamp = (at: number, text: string) => Math.max(0, Math.min(at, text.length));
+
+/**
+ * Applies ops to a field as a browser does: arrows move by a grapheme and collapse a selection to
+ * the side they point to, Shift+arrows move only the head, Backspace and Delete remove a selection
+ * or a grapheme, text replaces the selection.
+ */
+function simulate(state: FieldState, ops: readonly HybridOp[]): FieldState {
+  let { text } = state;
+  let anchor = clamp(state.anchor, text);
+  let head = clamp(state.head, text);
+  const replace = (insert: string) => {
+    const from = Math.min(anchor, head);
+    const to = Math.max(anchor, head);
+    text = text.slice(0, from) + insert + text.slice(to);
+    anchor = head = from + insert.length;
+  };
+  for (const op of ops) {
+    if (op.t === "selectAll") {
+      anchor = 0;
+      head = text.length;
+    } else if (op.t === "char" || op.t === "insert") replace(op.text);
+    else if (op.t === "newline") replace("\n");
+    else if (op.key === "Backspace" || op.key === "Delete") {
+      if (anchor !== head) replace("");
+      else if (op.key === "Backspace") {
+        const step = previousGrapheme(text, head);
+        anchor = head - step;
+        replace("");
+      } else {
+        const step = nextGrapheme(text, head);
+        head += step;
+        replace("");
+      }
+    } else if (op.shift === true) {
+      head += op.key === "ArrowLeft" ? -previousGrapheme(text, head) : nextGrapheme(text, head);
+    } else if (anchor !== head) {
+      anchor = head = op.key === "ArrowLeft" ? Math.min(anchor, head) : Math.max(anchor, head);
+    } else {
+      head += op.key === "ArrowLeft" ? -previousGrapheme(text, head) : nextGrapheme(text, head);
+      anchor = head;
+    }
+  }
+  return { text, anchor, head };
+}
 
 const at = (text: string, anchor: number, head = anchor): FieldState => ({ text, anchor, head });
 /** The edit's ops, checked to make the page's field what the person's field holds. */
@@ -179,5 +227,10 @@ describe("page changes and Enter", () => {
     // The page holds all of it, or something else: nothing is typed.
     expect(restoreOps("world", null, "world", 5)).toBeNull();
     expect(restoreOps("other", null, "world", 5)).toBeNull();
+    // Whitespace, a no-break space too, does not count: editors spread it as they like.
+    expect(compact(" a\u00a0b\n\tc ")).toBe("abc");
+    expect(holds("hello\u00a0world", "hello world")).toBe(true);
+    // A line break typed after Enter is put back as text, never as Shift+Enter.
+    expect(restoreOps("", null, "\n", 1)).toEqual([{ t: "insert", text: "\n" }]);
   });
 });

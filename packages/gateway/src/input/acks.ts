@@ -25,11 +25,6 @@
  * or blocked) is refused in the relay's queue (refuse), so an ack never covers input still queued.
  * A viewer that does not hold the tab's acks, or input to a tab that has closed, gets its own
  * final dispatch ack listing what was refused, and no fence.
- *
- * No fence goes to the page while an IME composition is open there (an `ime` with text, until the
- * commit or a key): running the fence's command in the page then can end the
- * composition early, and the page loses its uncommitted text. The inputs are acknowledged once
- * the composition ends.
  */
 import {
   MAX_ACK_FAILED,
@@ -155,8 +150,6 @@ interface TabState {
   firstUnfencedAt: number | null;
   /** Fences queued or awaited. */
   fencing: number;
-  /** An IME composition is open on the page: fences wait until it ends. */
-  composing: boolean;
   quietTimer: unknown;
   agent: "unknown" | "fence" | "legacy";
   /** The page document `agent` was learned from. */
@@ -346,7 +339,7 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
     if (state.quietTimer !== null) clearTimer(state.quietTimer);
     state.quietTimer = setTimer(() => {
       state.quietTimer = null;
-      if (tabs.get(tab) !== state || state.composing) return;
+      if (tabs.get(tab) !== state) return;
       enqueueFence(tab, state, true);
     }, QUIET_FENCE_MS);
   };
@@ -366,7 +359,6 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
       unfenced: 0,
       firstUnfencedAt: null,
       fencing: 0,
-      composing: false,
       quietTimer: null,
       agent: existing?.agent ?? "unknown",
       agentDoc: existing?.agentDoc,
@@ -441,14 +433,7 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
       if (iseq > state.maxEdit) state.maxEdit = iseq;
       state.unfenced += 1;
       state.firstUnfencedAt ??= now();
-      if (msg.t === "ime") state.composing = msg.text !== "";
-      // A whole-field sync (`value`) may come while the page still composes: only a commit or a
-      // key ends it.
-      else if (msg.t === "text" || msg.t === "key") state.composing = false;
-      if (
-        !state.composing &&
-        (state.unfenced >= FENCE_AFTER_INPUTS || now() - state.firstUnfencedAt >= FENCE_AFTER_MS)
-      )
+      if (state.unfenced >= FENCE_AFTER_INPUTS || now() - state.firstUnfencedAt >= FENCE_AFTER_MS)
         enqueueFence(msg.tab, state, false);
       armQuiet(msg.tab, state);
     },
@@ -517,7 +502,6 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
       state.generation += 1;
       state.unfenced = 0;
       state.firstUnfencedAt = null;
-      state.composing = false;
       send(tab, state, state.maxIseq, null, true);
     },
 

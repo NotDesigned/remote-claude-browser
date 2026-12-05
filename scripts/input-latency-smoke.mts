@@ -264,7 +264,7 @@ try {
           frameTimer = setInterval(frame, 100);
         } else snapshot("resync");
       }
-      if (["ptr", "key", "text", "ime", "value"].includes(message.t)) {
+      if (["ptr", "key", "text", "value"].includes(message.t)) {
         received.push(message);
         dispatches.push(relay("driver", message as Parameters<typeof relay>[1]));
       }

@@ -20,15 +20,6 @@ export function remoteFocusOf(event: eventWithTime): RemoteFocus | null {
   return isRemoteFocus(event.data.payload) ? event.data.payload : null;
 }
 
-/** The newest report among raw events, as pixel mode reads them without a replay. */
-export function lastRemoteFocus(events: readonly eventWithTime[]): RemoteFocus | null {
-  for (let index = events.length - 1; index >= 0; index--) {
-    const focus = remoteFocusOf(events[index]!);
-    if (focus !== null) return focus;
-  }
-  return null;
-}
-
 export function remoteFocusReplay() {
   return {
     handler(event: eventWithTime, _isSync: boolean, { replayer }: { replayer: Replayer }) {

@@ -32,10 +32,11 @@
  * as it is. A click therefore always lands on a layout of the size the viewer showed.
  *
  * ## key-event rule
- * Everything keyboard goes as raw `key` down/up pairs, translated server-side through a vendored
- * US layout table into Input.dispatchKeyEvent. `text` (-> Input.insertText) is reserved for
- * exactly two producers: IME commit and paste. Local echo is a viewer-side prediction layer, not
- * a different server path.
+ * Keys go as `key` down/up pairs, translated server-side through a vendored US layout table into
+ * Input.dispatchKeyEvent; a keyDown may carry the text it typed here (`text`, which older gateways
+ * ignore). The `text` message (-> Input.insertText) carries text inserted in one piece: IME
+ * commits, pastes, a soft keyboard's words, and the inserts of single-writer and hybrid input.
+ * Local echo is a viewer-side prediction layer, not a different server path.
  *
  * ## backpressure
  * Per viewer (the gateway's ws/viewerconn.ts): past STALL_BYTES (8 MiB) of socket backlog the
@@ -454,7 +455,7 @@ export type Up =
        */
       text?: string;
     }
-  /** IME commit + paste ONLY (see the key-event rule above) -> Input.insertText. */
+  /** Text inserted in one piece (an IME commit, a paste, a keyboard's word) -> Input.insertText. */
   | { t: "text"; tab: TabId; insert: string; iseq?: number }
   /** Committed text or value-control state, including contenteditable text. */
   | {
@@ -481,8 +482,6 @@ export type Up =
       base?: string;
       iseq?: number;
     }
-  /** Composition in flight -> Input.imeSetComposition. */
-  | { t: "ime"; tab: TabId; text: string; selStart: number; selEnd: number; iseq?: number }
   /** <=10Hz per node; nodeId 0 = window scroll. */
   | { t: "scroll"; tab: TabId; nodeId: number; x: number; y: number; iseq?: number }
   | {
@@ -585,7 +584,6 @@ const UP_TAGS: ReadonlySet<string> = new Set([
   "key",
   "text",
   "value",
-  "ime",
   "scroll",
   "nav",
   "mode",
@@ -605,10 +603,10 @@ const UP_TAGS: ReadonlySet<string> = new Set([
 /** The viewer messages that are input: they carry `iseq` and are acknowledged. */
 export type InputUp = Extract<
   Up,
-  { t: "ptr" } | { t: "key" } | { t: "text" } | { t: "value" } | { t: "ime" } | { t: "scroll" }
+  { t: "ptr" } | { t: "key" } | { t: "text" } | { t: "value" } | { t: "scroll" }
 >;
 
-const INPUT_TAGS: ReadonlySet<string> = new Set(["ptr", "key", "text", "value", "ime", "scroll"]);
+const INPUT_TAGS: ReadonlySet<string> = new Set(["ptr", "key", "text", "value", "scroll"]);
 
 export function isInputUp(msg: Up): msg is InputUp {
   return INPUT_TAGS.has(msg.t);
@@ -616,13 +614,13 @@ export function isInputUp(msg: Up): msg is InputUp {
 
 /**
  * The input a viewer stamps with `iseq` and the gateway acknowledges with a fence: what can change
- * a field's text, selection or focus (keys, text, values, IME, and pointer presses and releases).
+ * a field's text, selection or focus (keys, text, values, and pointer presses and releases).
  * Hover moves, drags, wheel and scroll are not: they come many times a second, and a fence for
  * each would hold the tab's input queue and keep a burst's final ack from ever coming.
  */
 export function isAckedInput(msg: Up): msg is InputUp {
   if (msg.t === "ptr") return msg.kind === "down" || msg.kind === "up";
-  return msg.t === "key" || msg.t === "text" || msg.t === "value" || msg.t === "ime";
+  return msg.t === "key" || msg.t === "text" || msg.t === "value";
 }
 
 /** A well-formed input sequence number: a positive safe integer. */

@@ -36,6 +36,7 @@ import {
   normalizeEditableText,
   type eventWithTime,
 } from "@mirror/protocol";
+import { compact } from "../input/hybrid-plan";
 import type { InputLabCounter, SettledAck } from "../input/input-seq";
 import {
   deepActiveElement,
@@ -875,11 +876,6 @@ function clearsSentText(
   return compact(removed).includes(wanted) && !compact(added).includes(wanted);
 }
 
-/** Text without its whitespace, which editors spread over blocks and spaces as they like. */
-function compact(text: string): string {
-  return text.replace(/[\s\u00a0]+/g, "");
-}
-
 /** A removed node takes the text of everything the page had added below it along. */
 function forgetSubtree(edits: SuppressedEdits, id: number): void {
   const inside = (node: number): boolean => {
@@ -892,7 +888,7 @@ function forgetSubtree(edits: SuppressedEdits, id: number): void {
 }
 
 function normalizedText(text: string): string {
-  return text.replace(/ /g, " ").trim();
+  return text.replace(/\u00a0/g, " ").trim();
 }
 
 /**

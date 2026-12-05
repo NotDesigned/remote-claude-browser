@@ -1,6 +1,6 @@
 /**
- * Gateway input dispatch.
- * The same relay handles IME composition and clipboard paste through CDP.
+ * Gateway input dispatch: the driving viewer's pointer, key, text, value and scroll input, sent to
+ * the page through CDP or its agent, one tab's input at a time in the order it came.
  *
  * DOM pointer coordinates are resolved against the live recorder mirror. Each lookup waits for the
  * page's main thread, so a node of the top document is asked for its rect at once and only a node
@@ -57,20 +57,27 @@ export interface InputRelayDeps {
   sessionFor(targetId: string): string | undefined;
   /** Role state is injected by the WS/roles composition; non-drivers are always rejected. */
   isDriver(viewerId: string): boolean;
-  /** H3/D7's viewport-only epoch gate. */
+  /**
+   * The viewport epoch gate: false for a viewer whose last view-ack is not of the tab's current
+   * viewport epoch, whose input is then dropped.
+   */
   allowsInput(viewerId: string, tabId: string): boolean;
   /**
    * Accepted activity delays routine trim snapshots without coupling the relay to TabHub. A hover
    * (a move with no button held) is activity, but not input the picture view turns sharp for.
    */
   noteInput(tabId: string, hover: boolean): void;
-  /** Current negotiated CSS-pixel viewport, used to clamp live rect coordinates. */
   /** Browser zoom divides scroll distances, unlike pointer coordinates. */
   wheelScale?(tabId: string): number;
+  /**
+   * Pixel-mode pointer input through the browser's own window (the pixel window), scaled by its
+   * zoom. False, or no such dependency, sends it through CDP instead.
+   */
   nativePointer?(
     message: Extract<Up, { t: "ptr" }>,
     point: { x: number; y: number },
   ): Promise<boolean>;
+  /** Current negotiated CSS-pixel viewport, used to clamp live rect coordinates. */
   viewportFor(tabId: string): { w: number; h: number } | undefined;
   rectTimeoutMs?: number;
   /** `reason` is short Chinese text for the person, never anything from the page. */
@@ -101,7 +108,7 @@ export interface InputRelayDeps {
   remotePlatform?(tabId: string): "mac" | "other";
 }
 
-/** The viewer messages the relay dispatches: the protocol's input (isInputUp). */
+/** The viewer messages this relay dispatches: the protocol's input messages. */
 export type InputMsg = InputUp;
 
 /** Resolves true only when an authorized message reached its authoritative dispatch path. */
@@ -393,13 +400,6 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
           if (lines) await caretTail(msg.tab, "restore");
           return true;
         }
-        case "ime":
-          await deps.send(sessionId, "Input.imeSetComposition", {
-            text: msg.text,
-            selectionStart: msg.selStart,
-            selectionEnd: msg.selEnd,
-          });
-          return true;
         case "value": {
           let resolved: Awaited<ReturnType<typeof resolveNode>>;
           try {

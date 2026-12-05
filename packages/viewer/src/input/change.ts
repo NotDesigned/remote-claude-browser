@@ -6,12 +6,13 @@
  * keeps ordinary typing out of this value lane while an orphan native edit (autofill, context
  * menu, spellcheck, or drop) falls back to it.
  */
-import { editableText, type TabId } from "@mirror/protocol";
+import type { TabId } from "@mirror/protocol";
 import { createForwardedInputClock, type ForwardedInputClock } from "./forwarded";
 import {
   collectSubtreeNodeIds,
-  isContenteditableEchoField,
+  editingHostOf,
   isEchoField,
+  sendableText,
   type EditableFocus,
 } from "./keys";
 import { isElement, resolvePointerTarget, type SendInput } from "./pointer";
@@ -40,7 +41,6 @@ export interface ChangeCaptureOptions {
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
   onEditableInput?(focus: EditableFocus): void;
-  committedContenteditable?: boolean;
   /** Text fields someone else edits (hybrid input): never sent from here. */
   owns?(target: EventTarget | null): boolean;
 }
@@ -77,16 +77,10 @@ export function attachChangeCapture(options: ChangeCaptureOptions): {
   const onBeforeInput = (event: InputEvent) => {
     if (!event.isTrusted || owned(event.target)) return;
     capturePassword(event.target);
-    if (
-      options.committedContenteditable &&
-      isElement(event.target) &&
-      isContenteditableEchoField(event.target)
-    ) {
-      const host = contenteditableHost(event.target);
-      if (!editBases.has(host)) {
-        editBases.set(host, sendableText(host));
-        baseTakenBy = { event, host };
-      }
+    const host = editingHostOf(event.target);
+    if (host !== null && !editBases.has(host)) {
+      editBases.set(host, sendableText(host));
+      baseTakenBy = { event, host };
     }
   };
   /** The edit that took a base and was then cancelled (Enter, sent as a key) never happens. */
@@ -194,8 +188,8 @@ export function attachChangeCapture(options: ChangeCaptureOptions): {
 
   const onInput = (event: Event) => {
     if (!event.isTrusted || owned(event.target)) return;
-    if (isElement(event.target) && isContenteditableEchoField(event.target)) {
-      const host = contenteditableHost(event.target);
+    const host = editingHostOf(event.target);
+    if (host !== null) {
       const resolved = resolvePointerTarget(host, options.getNodeId);
       if (resolved !== null) {
         options.onEditableInput?.({
@@ -204,14 +198,12 @@ export function attachChangeCapture(options: ChangeCaptureOptions): {
           subtreeNodeIds: collectSubtreeNodeIds(host, options.getNodeId),
         });
       }
-      if (options.committedContenteditable) {
-        editedContenteditables.add(host);
-        if (
-          !(event as InputEvent).isComposing ||
-          (event as InputEvent).inputType === "insertFromComposition"
-        )
-          sendEditable(host);
-      }
+      editedContenteditables.add(host);
+      if (
+        !(event as InputEvent).isComposing ||
+        (event as InputEvent).inputType === "insertFromComposition"
+      )
+        sendEditable(host);
       return;
     }
     const resolved = resolveControl(event.target);
@@ -299,12 +291,8 @@ export function attachChangeCapture(options: ChangeCaptureOptions): {
 
   const onCompositionEnd = (event: CompositionEvent) => {
     if (!event.isTrusted || owned(event.target)) return;
-    if (
-      options.committedContenteditable &&
-      isElement(event.target) &&
-      isContenteditableEchoField(event.target)
-    ) {
-      const host = contenteditableHost(event.target);
+    const host = editingHostOf(event.target);
+    if (host !== null) {
       editedContenteditables.add(host);
       sendEditable(host);
       return;
@@ -319,8 +307,8 @@ export function attachChangeCapture(options: ChangeCaptureOptions): {
 
   const flush = (target: Element, complete = false) => {
     if (owned(target)) return;
-    if (options.committedContenteditable && isContenteditableEchoField(target)) {
-      const host = contenteditableHost(target);
+    const host = editingHostOf(target);
+    if (host !== null) {
       if (complete && editedContenteditables.has(host)) sendEditable(host);
       return;
     }
@@ -356,20 +344,6 @@ export function attachChangeCapture(options: ChangeCaptureOptions): {
     composeFlushTimers.clear();
   };
   return { dispose, flush };
-}
-
-/** An editing host's text as sent: an editor holding only blank lines holds nothing. */
-function sendableText(host: HTMLElement): string {
-  const text = editableText(host);
-  return text.trim() ? text : "";
-}
-
-function contenteditableHost(element: HTMLElement): HTMLElement {
-  let host = element;
-  while (host.parentElement !== null && isContenteditableEchoField(host.parentElement)) {
-    host = host.parentElement;
-  }
-  return host;
 }
 
 function valueControl(target: EventTarget | null): ValueControl | null {

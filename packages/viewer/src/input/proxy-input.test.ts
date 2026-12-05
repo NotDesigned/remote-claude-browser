@@ -135,6 +135,19 @@ describe("proxy input", () => {
     expect(sent).toHaveLength(1);
   });
 
+  it("draws a preedit next to an emoji whole, never half a surrogate pair", () => {
+    const { field, settle, replayText, overlay } = setup();
+    typeInto(field(), "😀");
+    replayText.value = "😀";
+    settle("😀");
+    field().emit(fakeEvent("compositionstart", { data: "" }));
+    // 😁 before 😀: both start with the same high surrogate.
+    field().value = "😁😀";
+    field().emit(fakeEvent("compositionupdate", { data: "😁" }));
+    field().emit(fakeEvent("input", { isComposing: true, data: "😁" }));
+    expect(overlay.state().chip).toBe("😁");
+  });
+
   it("ignores an untrusted compositionend that is not the trusted preedit", () => {
     const { field, sent } = setup();
     field().emit(fakeEvent("compositionstart", { data: "" }));

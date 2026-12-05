@@ -4,6 +4,7 @@ import { editHash, type Up } from "@mirror/protocol";
 import {
   createHybridInput,
   createHybridLab,
+  editableFieldText,
   ENGAGED_MS,
   RELEASE_MS,
   type HybridField,
@@ -177,6 +178,11 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
 }
 
 describe("hybrid input: delivery", () => {
+  it("reads an editing host's no-break spaces as spaces, as the page measures them", () => {
+    const text = { nodeType: 3, nodeName: "#text", textContent: "a\u00a0b\u00a0\u00a0c" };
+    expect(editableFieldText(text as unknown as Node)).toBe("a b  c");
+  });
+
   it("sends typed keys as keys, and never the field's whole text", () => {
     const t = setup();
     t.focus();
