@@ -36,6 +36,9 @@
 - CPA 升级到 CLIProxyAPI 8.1.15（原为 8.0.68）。上游这期间的改动对 RCB 只有增量：v8 管理接口新增 `server/server-id`、释放会话亲和等路由和 `X-CPA-SERVER-ID` 响应头，配置新增可选项，新版本启动时在实例的 `config.yaml` 里补上 `server.server-id`；启动参数、端口、配置格式（`config-version: 8`）、RCB 用到的管理接口和许可证都没有变化。
 - CPA 镜像有变化时（重新构建，或拉取到同一标签的新镜像），`docker compose up -d` 会重启 `cpa-broker`，由它把每个 CPA 实例换到新镜像上，保留实例的数据卷、网络和出口：以前从源码构建时，只有 CPA 镜像变了而 `cpa-broker` 和服务端都没有重建的话，实例一直运行旧镜像，直到下次启动。`compose.runtime.yml` 为此用了 `depends_on` 的 `restart`，对 Compose 的要求见升级步骤。
 - Dependabot 改为每天检查 `deploy/` 下的基础镜像；只把 CPA 换成同一主版本新版本的 Dependabot PR 由新增的 `.github/workflows/cpa-auto-merge.yml` 开启自动合并，main 要求的检查通过后合并。见[参与开发 · 依赖更新](CONTRIBUTING.md#依赖更新)。
+- 收件箱里指向保留地址或隧道地址的链接改为显示成普通文字，不再能点开到远程浏览器：邮件链接里的 IP 地址现在按资源代理的同一套地址规则判断。新拦下的有 `192.0.0.0/24`、内嵌私有 IPv4 的 6to4 地址（`2002::/16`）和 IPv4 转换地址（`::ffff:0:a.b.c.d`）、Teredo（`2001::/32`）、基准测试（`2001:2::/48`）、站点本地（`fec0::/10`）、组播（`ff00::/8`）、只丢弃前缀（`100::/64`），以及 `::/64` 里其他的保留地址（例如 `::1:0:0:1`）；以前拦下的地址照旧拦下，域名链接不受影响。
+- 浏览器运行时（runtime broker）不再有一个隐藏的按需出口：以前经它的内部接口查询出口 ID `deployment-default` 的时区时，它会自己启动一个不在任何网络命名空间里、不经任何节点、以浏览器用户身份从服务端直接连出的 Mihomo，违背了出口不回退到服务端直连的原则。网关从不使用这个出口；现在时区查询只对已在运行的出口作答，对这个 ID 返回错误。CPA 对已保存的 `deployment-default` 绑定仍按未绑定处理。
+- `cpa.sqlite`、`mailboxes.sqlite` 和 `remote-cc.sqlite` 改为和 `users.sqlite` 一样以 `trusted_schema=OFF` 打开：数据库文件里的视图、触发器等结构定义只能调用 SQLite 认定无害的函数。`mailboxes.sqlite` 的 `-wal`、`-shm` 文件改为 0600（以前沿用进程的 umask），和其他数据库一致。
 
 ### 移除
 
