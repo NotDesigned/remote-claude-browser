@@ -1,9 +1,7 @@
 /** Per-session recorder controls embedded into the injected agent bundle. */
 
 import { BINDING_NAME, DEFAULT_CANVAS_SITES } from "@mirror/protocol";
-
-/** The canvas WebRTC signal binding of the standalone (legacy-bridge) agent. */
-export const RTC_SIGNAL_BINDING_NAME = "__mirror_rtc_emit";
+import { RTC_SIGNAL_BINDING_NAME } from "./rtc-binding";
 
 export interface CanvasSnapshotConfig {
   /**

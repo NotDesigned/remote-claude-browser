@@ -27,7 +27,18 @@ const isolatedRtc = await build({
   target: "es2020",
   write: false,
   logLevel: "warning",
+  metafile: true,
 });
+// Every document's isolated world parses and runs this bundle on each navigation: it carries the
+// WebRTC plugin and its adapter, not the agent's config or the protocol package.
+const isolatedRtcSources = Object.keys(isolatedRtc.metafile.inputs).filter(
+  (input) => !input.includes("/node_modules/"),
+);
+assert.deepStrictEqual(
+  isolatedRtcSources.sort(),
+  ["src/canvas-rtc.ts", "src/isolated-rtc.ts", "src/rtc-binding.ts"],
+  "the isolated RTC bundle pulls in more of the agent than its own modules",
+);
 await mkdir("dist", { recursive: true });
 await writeFile(
   "dist/index.js",

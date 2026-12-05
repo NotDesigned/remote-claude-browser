@@ -1,6 +1,6 @@
 /** Agent-side adapter for rrweb's canvas WebRTC record plugin. */
 import { RRWebPluginCanvasWebRTCRecord } from "@rrweb/rrweb-plugin-canvas-webrtc-record";
-import { RTC_SIGNAL_BINDING_NAME } from "./config";
+import { RTC_SIGNAL_BINDING_NAME } from "./rtc-binding";
 
 /** Where the standalone agent exposes its signal receiver (gateway rtcsig.ts calls it there). */
 export const rtcSignalReceiverKey = (): symbol => Symbol.for("@mirror/agent/rtc-signal");

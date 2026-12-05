@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { captureRtcConstructors, installCanvasRtcRecord, rtcSignalReceiverKey } from "./canvas-rtc";
-import { RTC_SIGNAL_BINDING_NAME } from "./config";
+import { RTC_SIGNAL_BINDING_NAME } from "./rtc-binding";
 
 describe("agent canvas WebRTC adapter", () => {
   it("uses the RTCPeerConnection constructor captured at agent initialization", () => {
