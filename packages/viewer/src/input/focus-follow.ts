@@ -45,11 +45,16 @@ export interface FocusFollowOptions {
    */
   proxyMode?(): boolean;
   /**
-   * Puts text the page holds already into `field` as the page's: true when hybrid input edits the
-   * field (hybrid-input.ts), which would otherwise take the inserted text for the person's edit
-   * and send it to the page a second time.
+   * The page's `field` holds `text` already (typed after sending, maybe nothing): true when hybrid
+   * input edits the field (hybrid-input.ts), which takes it as the page's text; inserted here, it
+   * would be taken for the person's edit and sent to the page a second time.
    */
   carry?(field: Element, text: string): boolean;
+  /**
+   * `field` takes the place of `gone`, which still waited for the page's text (hybrid-input.ts):
+   * true when hybrid input carried over what the page's field holds.
+   */
+  handOver?(gone: Element, field: Element): boolean;
   now?(): number;
 }
 
@@ -150,6 +155,27 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
     (field as HTMLElement).isContentEditable
       ? replayEditableText(field)
       : ((field as HTMLInputElement).value ?? "");
+  /** The field (an editing host itself) last typed in: once the page removes it, see carryInto. */
+  let typedIn: Element | null = null;
+  /**
+   * Keys typed after sending, before the page's new field reached this replay, went into the old
+   * one, and the gateway typed them into the page's new field. They go on in `field` too, or its
+   * next edit would send its text without them and take them off the page again.
+   */
+  const carryInto = (field: Element, gone: Element, doc: Document) => {
+    typedIn = null;
+    // The replay was further behind: `gone` showed a field the page had removed already.
+    if (options.handOver?.(gone, field) === true) return;
+    const sent = textAtEnter.get(gone);
+    if (sent === undefined) return;
+    const typedSince = textOf(gone);
+    if (!typedSince.startsWith(sent)) return;
+    const carried = typedSince.slice(sent.length);
+    // Hybrid input takes them as the page's text, which its replay may show only in part yet.
+    if (options.carry?.(field, carried) === true) return;
+    if (carried !== "" && textOf(field).trim() === "")
+      doc.execCommand?.("insertText", false, carried);
+  };
   /** The focused field was just removed while someone typed in it: take the one put in its place. */
   const replaceRemoved = (gone: Element, doc: Document) => {
     if (gone.isConnected || now() - typedAt > STRANDED_TYPING_MS || pointerHeld) return;
@@ -157,6 +183,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
     const active = deepActiveElement(options.rootDoc);
     if (active !== null && isTextEditable(active)) return;
     const field = replacementOf(gone, doc);
+    // Its replacement may come in a later change: focus follows the page there (moveTo).
     if (field === null) return;
     field.focus({ preventScroll: true });
     if (field.isContentEditable) {
@@ -164,16 +191,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
       selection?.selectAllChildren(field);
       selection?.collapseToEnd();
     }
-    // Keys typed after sending, before the page's new field reached this replay, went into the
-    // old one, and the gateway typed them into the page's new field. They go on in this one too,
-    // or its next edit would send its text without them and take them off the page again.
-    const sent = textAtEnter.get(gone);
-    if (sent === undefined || textOf(field).trim() !== "") return;
-    const typedSince = textOf(gone);
-    if (!typedSince.startsWith(sent)) return;
-    const carried = typedSince.slice(sent.length);
-    if (carried === "" || options.carry?.(field, carried) === true) return;
-    doc.execCommand?.("insertText", false, carried);
+    carryInto(field, gone, doc);
   };
 
   const moveTo = (focus: RemoteFocus): boolean => {
@@ -188,6 +206,15 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
           selection?.collapseToEnd();
         }
       }
+      // Focus follows the page into the field it put in place of the one being typed in.
+      const gone = typedIn;
+      if (
+        gone !== null &&
+        !gone.isConnected &&
+        now() - typedAt <= STRANDED_TYPING_MS &&
+        replacementOf(gone, field.ownerDocument) === field
+      )
+        carryInto(field, gone, field.ownerDocument);
       return true;
     }
     const hidden = options.hiddenKeyboard();
@@ -242,12 +269,13 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
         const target = event.target;
         if (!isElement(target) || !isTextEditable(target)) return;
         typedAt = now();
-        const key = event as KeyboardEvent;
-        if (key.type !== "keydown" || key.key !== "Enter" || key.shiftKey || key.isComposing)
-          return;
         let host: Element = target;
         while ((host.parentElement as HTMLElement | null)?.isContentEditable === true)
           host = host.parentElement!;
+        typedIn = host;
+        const key = event as KeyboardEvent;
+        if (key.type !== "keydown" || key.key !== "Enter" || key.shiftKey || key.isComposing)
+          return;
         textAtEnter.set(host, textOf(host));
       };
       // A removed field blurs while the replay applies the page's change; what the change adds

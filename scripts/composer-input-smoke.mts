@@ -1646,11 +1646,14 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
       `${label} ${name}: the replay's field matched the page's hash ${result.replayHash}`,
     );
   // A phone types with insertText alone in "caret": no composition ends there to close a window.
-  // Hybrid input holds a textarea's value back itself, without echo windows.
+  // Hybrid input holds a textarea's value back itself, without echo windows. In "remount" it
+  // sends what is typed into a composer the page mounted anew without writing it here, until
+  // everything is acknowledged: nothing is held back there, and the window of the first composer
+  // ends with its removal when a late ack had not closed it yet.
   if (
     !proxyInput &&
     !(name === "caret" && label === "Phone") &&
-    !(hybridInput && name === "textarea")
+    !(hybridInput && (name === "textarea" || name === "remount"))
   )
     assert.ok(windowMs.length > 0, `${label} ${name}: no echo window closed`);
   // At the end of each burst the page reports its own field's text: all of it for the textarea,
@@ -2795,6 +2798,16 @@ async function voice(mirror: Mirror): Promise<void> {
       await page.waitForTimeout(300);
     }
   };
+  /** Until the replay's composer shows the page's text, and can be edited when the page's can. */
+  const caughtUp = async () => {
+    const shown = (composer: HTMLElement) =>
+      JSON.stringify([composer.textContent, composer.isContentEditable]);
+    for (let waited = 0; waited < 10_000; waited += 100) {
+      const there = await remote.locator("#composer").evaluate(shown);
+      if ((await mirrored.locator("#composer").evaluate(shown)) === there) return;
+      await page.waitForTimeout(100);
+    }
+  };
   /** Until the viewer's input is all acknowledged (nothing to wait for without acks). */
   const acknowledged = () =>
     page
@@ -2812,8 +2825,16 @@ async function voice(mirror: Mirror): Promise<void> {
   let typed = "";
   for (const mode of modes) {
     const name = `${mode} dictation`;
-    // The run has put the caret in the composer already; each later round puts it back there.
-    if (typed !== "") await mirrored.locator("#composer").click();
+    // The run has put the caret in the composer already; each later round puts it back there,
+    // once the replay shows the composer as the page has it, as the person sees it before typing
+    // on: over a slow link the last words dictated can come later, and so can the end of the
+    // "readonly" round. A press on a composer the replay still shows read-only puts the page's
+    // caret there but not this one, which follows the typing in at the end; and the legacy path's
+    // caret goes where the page's changes put it (see leftOut.caret), not where the keys left it.
+    if (typed !== "") {
+      await caughtUp();
+      await mirrored.locator("#composer").click();
+    }
     await page.waitForTimeout(typed === "" ? 1_500 : 300);
     const words = typed === "" ? "draft before dictation" : ` more ${mode}`;
     await type(words, 20);
