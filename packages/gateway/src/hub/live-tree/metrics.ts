@@ -62,7 +62,8 @@ function freshMetrics() {
     pageSnapshots: counters(PAGE_CAUSES),
     synthSnapshots: 0,
     catchUp: { tail: 0, synth: 0 },
-    subtree: { served: 0, fallback: 0 },
+    /** Editor catch-ups: answered with the subtree, with the node gone from the page, or whole. */
+    subtree: { served: 0, gone: 0, fallback: 0 },
     treeBroken: {} as Record<string, number>,
     verify: { match: 0, mismatch: 0, styleOrForm: 0 },
     anomalies: {} as Record<string, number>,

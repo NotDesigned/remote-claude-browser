@@ -89,7 +89,7 @@ export class ViewerConn {
   private readonly lastCatchUpAt = new Map<TabId, number>();
   private readonly pendingCatchUps = new Map<
     TabId,
-    { payload: () => readonly Down[]; timer: NodeJS.Timeout }
+    { payload: () => readonly Down[]; timer: NodeJS.Timeout; holds: boolean }
   >();
 
   constructor(
@@ -123,8 +123,9 @@ export class ViewerConn {
     if (!this.isOpen()) return false;
     if (msg.t === "delta" && this.wasAlreadyReplayed(msg)) return false;
     // The catch-up waiting for this tab is built when it is sent and covers these; sent now, they
-    // would reach the viewer before it, and the catch-up would then go back in time.
-    if (msg.t === "delta" && this.pendingCatchUps.has(msg.tab)) return false;
+    // would reach the viewer before it, and the catch-up would then go back in time. An editor's
+    // catch-up is built from what was sent, and the viewer keeps applying them meanwhile.
+    if (msg.t === "delta" && this.pendingCatchUps.get(msg.tab)?.holds === true) return false;
     if (this.overHardCap()) return false;
     if (msg.t === "audio" && (this.stalled || this.socket.bufferedAmount > AUDIO_DROP_BYTES))
       return false;
@@ -218,8 +219,11 @@ export class ViewerConn {
    * This viewer's own catch-up for one tab, built when it is sent. Catch-ups closer together than
    * the interval, or asked for while the socket still has a backlog, are coalesced into one that
    * goes once both allow; a stalled viewer gets its whole join payload when it drains instead.
+   * While one waits, the tab's deltas wait with it, unless it is an editor's (`editor`: built
+   * from what this connection has sent, for a viewer that keeps applying the stream; the person
+   * is typing, and the page in view must not stand still for the interval).
    */
-  requestCatchUp(tab: TabId, payload: () => readonly Down[]): void {
+  requestCatchUp(tab: TabId, payload: () => readonly Down[], editor = false): void {
     if (!this.isOpen() || this.stalled) return;
     if (this.socket.bufferedAmount > STALL_BYTES) {
       this.markStalled();
@@ -228,6 +232,7 @@ export class ViewerConn {
     const pending = this.pendingCatchUps.get(tab);
     if (pending !== undefined) {
       pending.payload = payload;
+      pending.holds ||= !editor;
       return;
     }
     const wait = (this.lastCatchUpAt.get(tab) ?? Number.NEGATIVE_INFINITY) + this.catchUpIntervalMs;
@@ -243,19 +248,26 @@ export class ViewerConn {
     const timer = setTimeout(() => {
       const current = this.pendingCatchUps.get(tab);
       if (current?.timer !== timer) return;
-      this.pendingCatchUps.delete(tab);
-      if (!this.isOpen() || this.stalled) return;
-      if (this.socket.bufferedAmount >= RESUME_BYTES || this.now() < wait) {
-        this.requestCatchUp(tab, current.payload);
+      if (!this.isOpen() || this.stalled) {
+        this.pendingCatchUps.delete(tab);
         return;
       }
-      // As for a join: the fan-out's pending batch goes first, so it is not sent twice.
+      if (this.socket.bufferedAmount >= RESUME_BYTES || this.now() < wait) {
+        this.pendingCatchUps.delete(tab);
+        this.requestCatchUp(tab, current.payload, !current.holds);
+        return;
+      }
+      // As for a join: the fan-out's pending batch goes first, so it is not sent twice. The tab's
+      // deltas in it are still held back when the catch-up covers them: sent now, they would reach
+      // the viewer ahead of it, past the ones held back before (a gap it can only rebuild from).
       this.beforeResync?.();
+      if (this.pendingCatchUps.get(tab)?.timer !== timer) return;
+      this.pendingCatchUps.delete(tab);
       this.lastCatchUpAt.set(tab, this.now());
       this.sendCatchUp(current.payload());
     }, delay);
     timer.unref?.();
-    this.pendingCatchUps.set(tab, { payload, timer });
+    this.pendingCatchUps.set(tab, { payload, timer, holds: !editor });
   }
 
   /** The viewer received a pixel frame for `tab`; release one slot and send the newest waiting. */

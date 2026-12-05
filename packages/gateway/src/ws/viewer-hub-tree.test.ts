@@ -303,13 +303,46 @@ describe("viewer hub with the live tree", () => {
     await until(() => viewer.received.length > before);
     const subtree = viewer.received.at(-1)!;
     expect(subtree).toMatchObject({ t: "subtree", tab: "T1", node: 4, seq: hub.seq });
-    expect(pageSyncMetrics.subtree).toEqual({ served: 1, fallback: 0 });
-    // An unknown node: the tab's state instead.
+    expect(pageSyncMetrics.subtree).toEqual({ served: 1, gone: 0, fallback: 0 });
+    // A node the tree has but cannot give on its own (the document element): the tab's state.
     const again = viewer.received.length;
-    viewer.send({ t: "resync-req", tab: "T1", reason: "editable", node: 999 });
+    viewer.send({ t: "resync-req", tab: "T1", reason: "editable", node: 2 });
     await until(() => viewer.received.length >= again + 2);
     expect(viewer.received.slice(again).map((down) => down.t)).toEqual(["resync", "snapshot"]);
-    expect(pageSyncMetrics.subtree).toEqual({ served: 1, fallback: 1 });
+    expect(pageSyncMetrics.subtree).toEqual({ served: 1, gone: 0, fallback: 1 });
+  });
+
+  it("answers a catch-up for a node the page removed with the tail and caught-up", async () => {
+    open = await harness();
+    const viewer = await open.connect();
+    const hub = open.hubs[0]!;
+    const epoch = hub.epoch;
+    // The page takes the editor away (a composer mounted anew on sending) before the catch-up
+    // the viewer asked for it goes: the viewer still lacks that delta.
+    hub.ingest(
+      rrweb({
+        type: EventType.IncrementalSnapshot,
+        timestamp: ++clock,
+        data: {
+          source: IncrementalSource.Mutation,
+          texts: [],
+          attributes: [],
+          removes: [{ parentId: 3, id: 4 }],
+          adds: [],
+        },
+      } as unknown as eventWithTime),
+    );
+    const before = viewer.received.length;
+    viewer.send({ t: "resync-req", tab: "T1", reason: "editable", node: 4 });
+    await until(() => viewer.received.length >= before + 2);
+    const sent = viewer.received.slice(before);
+    expect(sent.map((down) => down.t)).toEqual(["delta", "caught-up"]);
+    expect(sent[0]).toMatchObject({ t: "delta", tab: "T1", epoch, seq: hub.seq });
+    expect(sent[1]).toEqual({ t: "caught-up", tab: "T1", epoch, seq: hub.seq });
+    expect(pageSyncMetrics.subtree).toEqual({ served: 0, gone: 1, fallback: 0 });
+    // No page snapshot, no new epoch, and nothing whole for the viewer to rebuild from.
+    expect(open.needs).toEqual([]);
+    expect(hub.epoch).toBe(epoch);
   });
 
   it("without the tree, a resync-req still asks the page", async () => {

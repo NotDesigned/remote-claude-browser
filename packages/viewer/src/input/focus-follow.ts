@@ -44,6 +44,12 @@ export interface FocusFollowOptions {
    * then the proxy, and never to a replay field; the proxy blurs itself after a grace period.
    */
   proxyMode?(): boolean;
+  /**
+   * Puts text the page holds already into `field` as the page's: true when hybrid input edits the
+   * field (hybrid-input.ts), which would otherwise take the inserted text for the person's edit
+   * and send it to the page a second time.
+   */
+  carry?(field: Element, text: string): boolean;
   now?(): number;
 }
 
@@ -166,7 +172,8 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
     const typedSince = textOf(gone);
     if (!typedSince.startsWith(sent)) return;
     const carried = typedSince.slice(sent.length);
-    if (carried !== "") doc.execCommand?.("insertText", false, carried);
+    if (carried === "" || options.carry?.(field, carried) === true) return;
+    doc.execCommand?.("insertText", false, carried);
   };
 
   const moveTo = (focus: RemoteFocus): boolean => {
