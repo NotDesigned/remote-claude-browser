@@ -172,7 +172,8 @@ async function resumeIgnoredTarget(parentSession: CDPSession, sessionId: string)
   }
 }
 
-async function browserHandle(browser: Browser): Promise<BrowserHandle> {
+/** Exported for tests, which drive it with a fake root session. */
+export async function browserHandle(browser: Browser): Promise<BrowserHandle> {
   try {
     const rootSession = await browser.target().createCDPSession();
     /** targetId -> ref of every attached page and iframe target. */

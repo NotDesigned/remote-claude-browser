@@ -1,6 +1,8 @@
+import type { Browser, CDPSession } from "puppeteer-core";
 import { describe, expect, it } from "vitest";
 
-import { browserEnvironment, chromiumLaunchArgs } from "./launch";
+import type { TargetRef } from "../types";
+import { browserEnvironment, browserHandle, chromiumLaunchArgs } from "./launch";
 
 describe("Chromium launch arguments", () => {
   it("merges caller features into one switch and leaves real Chrome features on", () => {
@@ -53,5 +55,70 @@ describe("local Chromium environment", () => {
       TZ: "Asia/Tokyo",
       XDG_CONFIG_HOME: "/data/xdg",
     });
+  });
+});
+
+describe("attached targets", () => {
+  /** A root CDP session whose events the test emits; child sessions are not watched. */
+  async function fakeBrowser() {
+    const listeners = new Map<string, ((event: unknown) => void)[]>();
+    const root = {
+      id: () => "root",
+      on(method: string, callback: (event: unknown) => void) {
+        listeners.set(method, [...(listeners.get(method) ?? []), callback]);
+      },
+      send: async () => ({}),
+      connection: () => ({ session: () => undefined }),
+    };
+    const browser = {
+      target: () => ({ createCDPSession: async () => root as unknown as CDPSession }),
+    } as unknown as Browser;
+    const handle = await browserHandle(browser);
+    const emit = (method: string, event: unknown) => {
+      for (const callback of listeners.get(method) ?? []) callback(event);
+    };
+    const attach = (targetId: string, sessionId: string) =>
+      emit("Target.attachedToTarget", {
+        sessionId,
+        targetInfo: { targetId, type: "iframe", url: "", title: "", attached: true },
+        waitingForDebugger: true,
+      });
+    const detach = (targetId: string, sessionId: string) =>
+      emit("Target.detachedFromTarget", { sessionId, targetId });
+    const attached: TargetRef[] = [];
+    const detached: TargetRef[] = [];
+    handle.onAttached((target) => attached.push(target));
+    handle.onDetached((target) => detached.push(target));
+    /** The targets the handle currently knows, as a new onAttached subscriber is told them. */
+    const current = () => {
+      const known: TargetRef[] = [];
+      handle.onAttached((target) => known.push(target));
+      return known;
+    };
+    return { attach, detach, attached, detached, current };
+  }
+
+  it("replaces a process-swapped target and ignores its old session's late detach", async () => {
+    const { attach, detach, attached, detached, current } = await fakeBrowser();
+    attach("frame-1", "old-session");
+    attach("frame-1", "new-session");
+    expect(attached.map((target) => target.sessionId)).toEqual(["old-session", "new-session"]);
+
+    detach("frame-1", "old-session");
+    expect(detached).toEqual([]);
+    expect(current()).toEqual([
+      expect.objectContaining({ targetId: "frame-1", sessionId: "new-session" }),
+    ]);
+
+    detach("frame-1", "new-session");
+    expect(detached).toEqual([expect.objectContaining({ sessionId: "new-session" })]);
+    expect(current()).toEqual([]);
+  });
+
+  it("does not report a repeated attach of the same session twice", async () => {
+    const { attach, attached } = await fakeBrowser();
+    attach("frame-1", "s");
+    attach("frame-1", "s");
+    expect(attached).toHaveLength(1);
   });
 });
