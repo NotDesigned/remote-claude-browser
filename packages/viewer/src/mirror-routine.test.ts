@@ -63,6 +63,8 @@ const fakeRrweb = vi.hoisted(() => {
     readonly iframeAttributes = new Map<string, string>();
     /** Ordered trace of the sync-cast-to-live bridge so a "fix" cannot silently drop pause(). */
     readonly calls: string[] = [];
+    /** The replay's nodes by recorder id (getMirror), for the editor catch-up. */
+    readonly nodes = new Map<number, object>();
     destroyed = false;
 
     constructor(events: eventWithTime[], config: FakeReplayer["config"]) {
@@ -77,6 +79,7 @@ const fakeRrweb = vi.hoisted(() => {
           close: vi.fn(),
           querySelectorAll: () => this.mediaElements,
           querySelector: () => null,
+          activeElement: null,
         },
         setAttribute: vi.fn((name: string, value: string) => {
           this.iframeAttributes.set(name, value);
@@ -87,6 +90,13 @@ const fakeRrweb = vi.hoisted(() => {
         },
       } as unknown as HTMLIFrameElement;
       FakeReplayer.instances.push(this);
+    }
+
+    getMirror() {
+      return {
+        getNode: (id: number) => this.nodes.get(id) ?? null,
+        getId: (node: object) => [...this.nodes].find(([, known]) => known === node)?.[0] ?? -1,
+      };
     }
 
     on(event: string, handler: () => void) {
@@ -150,7 +160,13 @@ const fakeRrweb = vi.hoisted(() => {
 
 vi.mock("@rrweb/replay", () => ({ Replayer: fakeRrweb.FakeReplayer }));
 
-import { createMirror, RECONNECT_SNAPSHOT_WAIT_MS, SNAPSHOT_OVERDUE_MS } from "./mirror";
+import {
+  createMirror,
+  EDITABLE_PATCH_RETRY_MS,
+  EDITABLE_PATCH_WAIT_MS,
+  RECONNECT_SNAPSHOT_WAIT_MS,
+  SNAPSHOT_OVERDUE_MS,
+} from "./mirror";
 import { EventPipeline } from "./pipeline";
 import { RebuildRestoreHooks } from "./rebuild-restore";
 import { REPLAY_CURSOR_PASSTHROUGH_RULE } from "./replay-cursor";
@@ -1337,5 +1353,108 @@ describe("D10 recovery triggers", () => {
       height: "900px",
       transform: "scale(1.5)",
     });
+  });
+});
+
+describe("an editor's catch-up", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    fakeRrweb.FakeReplayer.instances.length = 0;
+  });
+
+  /** A page in view whose replay has an editing host, id 7. */
+  function editing(options: { busy?: () => boolean } = {}) {
+    vi.useFakeTimers();
+    fakeRrweb.FakeReplayer.instances.length = 0;
+    const requestResync = vi.fn();
+    const requestCatchUp = vi.fn(() => true);
+    const mirror = createMirror({
+      container: new FakeElement(new FakeDocument()) as unknown as HTMLElement,
+      pipeline: new EventPipeline(),
+      requestResync,
+      requestCatchUp,
+      ...(options.busy === undefined
+        ? {}
+        : { editableBusy: options.busy, editablePatchPatient: () => true }),
+    });
+    mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [full(1000)] });
+    const replayer = fakeRrweb.FakeReplayer.instances[0]!;
+    const editor = {
+      nodeType: 1,
+      tagName: "DIV",
+      isContentEditable: true,
+      isConnected: true,
+      parentElement: null,
+    };
+    replayer.nodes.set(7, editor);
+    const focus = (element: object | null) => {
+      (replayer.iframe.contentDocument as unknown as { activeElement: unknown }).activeElement =
+        element;
+    };
+    return { mirror, replayer, editor, focus, requestResync, requestCatchUp };
+  }
+
+  it("lets go of one the gateway answers with caught-up: the page removed the editor", () => {
+    const { mirror, requestResync, requestCatchUp } = editing();
+    mirror.reconcileEditable("editable", 7);
+    expect(requestCatchUp).toHaveBeenCalledExactlyOnceWith("T1", "editable", 7);
+    // A composer mounted anew on sending: the deltas the viewer lacked (which remove the editor
+    // here too), then caught-up instead of the editor's subtree.
+    mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq: 2, data: [delta(1001)] });
+    mirror.handle({ t: "caught-up", tab: "T1", epoch: 1, seq: 2 });
+    vi.advanceTimersByTime(EDITABLE_PATCH_WAIT_MS * 2);
+    expect(requestResync).not.toHaveBeenCalled();
+    expect(fakeRrweb.FakeReplayer.instances).toHaveLength(1);
+    expect(mirror.resumeCursor()).toEqual({ tab: "T1", epoch: 1, nextSeq: 3 });
+    mirror.teardown();
+  });
+
+  it("needs nothing for a named editor that is gone from the page in view", () => {
+    const { mirror, replayer, requestResync, requestCatchUp } = editing();
+    replayer.nodes.delete(7);
+    mirror.reconcileEditable("editable", 7);
+    expect(requestCatchUp).not.toHaveBeenCalled();
+    expect(requestResync).not.toHaveBeenCalled();
+    // Asked for the focused editor, with none focused: the page is recovered, as before.
+    mirror.reconcileEditable("editable");
+    expect(requestResync).toHaveBeenCalledExactlyOnceWith("T1", "editable");
+    mirror.teardown();
+  });
+
+  it("with hybrid input, catches up the editor last caught up once a press took focus off it", () => {
+    const { mirror, replayer, editor, focus, requestResync, requestCatchUp } = editing({
+      busy: () => false,
+    });
+    focus(editor);
+    mirror.reconcileEditable("editable");
+    expect(requestCatchUp).toHaveBeenLastCalledWith("T1", "editable", 7);
+    mirror.handle({ t: "caught-up", tab: "T1", epoch: 1, seq: 1 });
+    // A press on the page's send button: the replay's focus is on the button now.
+    focus({ tagName: "BUTTON", isContentEditable: false });
+    mirror.reconcileEditable("editable");
+    expect(requestCatchUp).toHaveBeenCalledTimes(2);
+    expect(requestCatchUp).toHaveBeenLastCalledWith("T1", "editable", 7);
+    mirror.handle({ t: "caught-up", tab: "T1", epoch: 1, seq: 1 });
+    // Once the page has removed it as well, nothing is left to bring back in step.
+    replayer.nodes.delete(7);
+    mirror.reconcileEditable("editable");
+    expect(requestCatchUp).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(EDITABLE_PATCH_WAIT_MS * 2);
+    expect(requestResync).not.toHaveBeenCalled();
+    expect(fakeRrweb.FakeReplayer.instances).toHaveLength(1);
+    mirror.teardown();
+  });
+
+  it("rebuilds for an editor it could not bring back in step only once typing pauses", () => {
+    let busy = true;
+    const { mirror, requestResync } = editing({ busy: () => busy });
+    mirror.reconcileEditable("editable", 7);
+    // No answer: the page has to be rebuilt, but not under the person's fingers.
+    vi.advanceTimersByTime(EDITABLE_PATCH_WAIT_MS + EDITABLE_PATCH_RETRY_MS * 3);
+    expect(requestResync).not.toHaveBeenCalled();
+    busy = false;
+    vi.advanceTimersByTime(EDITABLE_PATCH_RETRY_MS);
+    expect(requestResync).toHaveBeenCalledExactlyOnceWith("T1", "editable: no catch-up");
+    mirror.teardown();
   });
 });
