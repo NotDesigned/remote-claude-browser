@@ -1,6 +1,5 @@
 /**
- * Gateway multi-tab lifecycle.
- * (Viewer half P2-TABS-V = viewer/src/chrome/tabstrip.tsx, viewer domain.)
+ * Gateway multi-tab lifecycle. The viewer's half is its tab strip (viewer/src/chrome/tabstrip.tsx).
  *
  * A tab is a top-level `page` target. Every attached page owns a TabHub and continuously
  * ingests its agent stream, including while it is in the background. Only the activated tab's
@@ -506,7 +505,7 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
         case "back":
         case "fwd":
         case "reload":
-          throw new Error(`navigation action ${msg.action} belongs to P1-NAV-G`);
+          throw new Error(`navigation action ${msg.action} is handled by browser/nav.ts`);
       }
     },
     dispose() {

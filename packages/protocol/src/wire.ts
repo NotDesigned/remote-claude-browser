@@ -5,33 +5,45 @@
  * encodeMsg/decodeUp/decodeDown are the ONLY encode/decode choke points — if profiling ever
  * demands CBOR/msgpack, this module is the only place that changes. Don't pre-pay.
  *
- * ## seq semantics (D4, D10)
+ * ## seq semantics
  * `seq` is per-tab and monotonic across `snapshot` and `delta` messages. The gateway assigns it;
  * the viewer treats any gap as divergence and MUST send `resync-req`, then discard all state for
  * that tab and rebuild from the next snapshot (tear down the Replayer + iframe entirely — never
  * reuse a Replayer instance across resyncs).
  *
- * ## epoch semantics (D4, D7)
- * `epoch` is gateway-assigned per tab: an epoch is a document as the page last gave it whole. A
- * new one opens on: agent docId change (navigation), a page snapshot that replaces what the
- * gateway held (a lost agent message, a broken live tree, or, without the live tree, a join the
- * delta buffer can no longer serve), and viewport change. Epochs are unique across the gateway's
- * tab hubs, so a different one means a different document and never "older" or "newer". Every
- * epoch opens with a fresh `snapshot` message. A gateway with the live tree (`tree1`) also sends
- * one viewer a `snapshot` it synthesized from its copy of the page, in the current epoch: its
- * `seq` is the last event it reflects. Input gating (D7): the gateway DROPS input from any
- * viewer whose last `view-ack` epoch != the tab's current epoch — this single rule prevents
- * every "clicked on stale layout" bug.
+ * ## epoch semantics
+ * `epoch` is gateway-assigned per tab: an epoch is a document as the page last gave it whole.
+ * Each page snapshot opens a new one: after a navigation (agent docId change), a viewport change,
+ * or whenever the gateway asks the page because its own copy cannot serve (a lost agent message,
+ * a broken or dormant live tree, too many sheet edits, or, without the live tree, a join after
+ * its delta buffer overflowed). The gateway's own check of its live tree (VERIFY) opens one only
+ * when the tree turned out wrong, with a snapshot of what the page showed. Epochs are unique
+ * across the gateway's tab hubs, so a different one means a different document and never "older"
+ * or "newer". Every epoch opens with a `snapshot` message.
  *
- * ## key-event rule (D3)
+ * A `snapshot` carries the events it already includes, and its `seq` is the last event it
+ * reflects: [Meta, FullSnapshot], followed, from a gateway without the live tree, by the deltas
+ * buffered since. A gateway with the live tree (`tree1`) also sends one viewer a `snapshot` it
+ * synthesized from its copy of the page; that one continues the current epoch.
+ *
+ * Input gating: the gateway drops a viewer's input for a tab while a viewport change is pending
+ * there, and until that viewer has acknowledged (`view-ack`) the tab's latest viewport epoch, the
+ * epoch whose snapshot has the agreed geometry. Epochs opened for any other reason leave the gate
+ * as it is. A click therefore always lands on a layout of the size the viewer showed.
+ *
+ * ## key-event rule
  * Everything keyboard goes as raw `key` down/up pairs, translated server-side through a vendored
  * US layout table into Input.dispatchKeyEvent. `text` (-> Input.insertText) is reserved for
  * exactly two producers: IME commit and paste. Local echo is a viewer-side prediction layer, not
  * a different server path.
  *
- * ## backpressure (D4)
- * If a viewer's ws.bufferedAmount > 8MB the gateway marks it stalled: stop deltas/px; when
- * drained below 1MB, send `resync` + current snapshot. Slow viewers cost O(1) memory.
+ * ## backpressure
+ * Per viewer (the gateway's ws/viewerconn.ts): past STALL_BYTES (8 MiB) of socket backlog the
+ * viewer is stalled and its deltas and pixel frames are dropped. Once the backlog is below
+ * RESUME_BYTES (1 MiB) it gets what it lacks: only the missed deltas when the live tree's tail
+ * still holds them, otherwise `resync` and a current snapshot (always, without the live tree). A
+ * viewer stalled for STALL_CLOSE_MS (30 s), or whose backlog passes HARD_CAP_BYTES (64 MiB), is
+ * closed and reconnects. Slow viewers cost O(1) memory and never hold back the others.
  */
 import type { NotifyEventType, NotifyPermission } from "./notify";
 import type { eventWithTime } from "./rrweb";
@@ -72,11 +84,11 @@ export type SnapshotReason = "nav" | "viewport" | "resync";
 /**
  * `resync-req` reason for a divergence of this viewer's own making (local typing echo), not of
  * the stream's: the gateway answers that viewer alone from its cached snapshot and deltas,
- * without asking the page for a new snapshot that every viewer would have to rebuild from.
+ * without asking the page for a new snapshot that every viewer would have to rebuild from. Only a
+ * gateway without the live tree tells the reasons apart: with `tree1`, every `resync-req` is
+ * answered for the asking viewer alone.
  */
 export const LOCAL_RESYNC_REASON = "editable";
-// Kept for gateways without the live tree; with `tree1`, every resync-req is answered for the
-// asking viewer alone.
 
 /**
  * What the page's focused editable holds, never its text: its recorder id (-1 inside a
@@ -228,8 +240,10 @@ export type Down =
       /** What this gateway does beyond the base protocol (CAP_* above); older gateways omit it. */
       caps?: string[];
     }
-  /** Application-level RTT echo; browser JS cannot observe WebSocket control-frame pong timing. */
-  /** `sent` counts every byte the gateway wrote to this connection, after compression. */
+  /**
+   * Application-level RTT echo (browser JS cannot observe WebSocket control-frame pong timing).
+   * `sent` counts every byte the gateway wrote to this connection, after compression.
+   */
   | { t: "pong"; id: number; sentTs: number; serverTs: number; sent?: number }
   | { t: "tabs"; tabs: TabMeta[] }
   | {
@@ -243,17 +257,23 @@ export type Down =
     }
   /** Renderer recovery is separate from gateway/WebSocket connectivity. */
   | { t: "tab-state"; tab: TabId; state: "recovering" | "ready" | "failed" }
-  /** data = [Meta, FullSnapshot]; seq = the snapshot's seq; opens `epoch`. */
+  /**
+   * data = [Meta, FullSnapshot, ...deltas it already includes]; seq = the last event it reflects.
+   * A page snapshot opens `epoch`; one synthesized from the live tree continues it.
+   */
   | {
       t: "snapshot";
       tab: TabId;
       epoch: number;
       seq: number;
       data: eventWithTime[];
-      /** Why this epoch was opened; optional during the additive H2 rollout. */
+      /** Why it was sent (for a page snapshot, why its epoch opened); older gateways omitted it. */
       reason?: SnapshotReason;
     }
-  /** Batched <=30ms on the gateway. */
+  /**
+   * A burst's deltas travel together, batched for up to 16 ms on the gateway (DEFAULT_BATCH_MS);
+   * one after a quiet moment goes at once.
+   */
   | { t: "delta"; tab: TabId; epoch: number; seq: number; data: eventWithTime[] }
   /** Gateway-initiated: discard all state for the tab; a fresh snapshot follows. */
   | { t: "resync"; tab: TabId }
@@ -381,9 +401,9 @@ export interface PointerAnchor {
 export type Up =
   /** Application-level RTT probe echoed immediately by the gateway. */
   | { t: "ping"; id: number; sentTs: number }
-  /** Driver viewport in CSS px + DPR -> Emulation.setDeviceMetricsOverride (D7). */
+  /** Driver viewport in CSS px + DPR -> Emulation.setDeviceMetricsOverride (viewport agreement). */
   | { t: "view"; tab: TabId; w: number; h: number; dpr: number }
-  /** Ack of the snapshot epoch produced by a viewport change; unlocks input per D7. */
+  /** Ack of the snapshot epoch produced by a viewport change; unlocks this viewer's input. */
   | { t: "view-ack"; tab: TabId; epoch: number }
   | {
       t: "ptr";
@@ -434,7 +454,7 @@ export type Up =
        */
       text?: string;
     }
-  /** IME commit + paste ONLY (D3/D5) -> Input.insertText. */
+  /** IME commit + paste ONLY (see the key-event rule above) -> Input.insertText. */
   | { t: "text"; tab: TabId; insert: string; iseq?: number }
   /** Committed text or value-control state, including contenteditable text. */
   | {
@@ -505,7 +525,6 @@ export type Up =
   | { t: "mic-pcm"; tab: TabId; pcm: string }
   /** Whether this device could open its microphone when the remote page asked. */
   | { t: "mic-state"; tab: TabId; ok: boolean }
-  | { t: "clip"; text: string }
   /**
    * This device's notification settings for the session's profile (NotifyPolicy). Sent on the
    * notification feed's POST route, like the two below, never on the WebSocket.
@@ -578,7 +597,6 @@ const UP_TAGS: ReadonlySet<string> = new Set([
   "rtc-sig",
   "mic-pcm",
   "mic-state",
-  "clip",
   "notify-permission",
   "notify-event",
   "notify-answer",
@@ -590,14 +608,7 @@ export type InputUp = Extract<
   { t: "ptr" } | { t: "key" } | { t: "text" } | { t: "value" } | { t: "ime" } | { t: "scroll" }
 >;
 
-export const INPUT_TAGS: ReadonlySet<string> = new Set([
-  "ptr",
-  "key",
-  "text",
-  "value",
-  "ime",
-  "scroll",
-]);
+const INPUT_TAGS: ReadonlySet<string> = new Set(["ptr", "key", "text", "value", "ime", "scroll"]);
 
 export function isInputUp(msg: Up): msg is InputUp {
   return INPUT_TAGS.has(msg.t);

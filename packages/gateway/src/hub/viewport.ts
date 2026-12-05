@@ -3,7 +3,8 @@
  *
  * Driver `view` messages lock input immediately, debounce bursts for 300ms, apply Chromium device
  * metrics, and force a viewport snapshot. Only an acknowledgement of the final viewport epoch
- * unlocks that viewer. Nav and resync epochs never perturb the geometry gate (H3).
+ * unlocks that viewer. Epochs opened for anything else (navigation, resync) never touch the
+ * geometry gate.
  */
 import { EventType, type Down, type SnapshotReason, type TabId, type Up } from "@mirror/protocol";
 import type { CdpSend } from "../types";
@@ -70,9 +71,10 @@ export interface ViewportAgreement {
 }
 
 /**
- * Input is gated only by geometry-changing viewport snapshots. General hub epochs also advance
- * for navigation and buffer trims; comparing an ack to the hub's current epoch would therefore
- * drop valid input after every routine trim.
+ * Input is gated only by geometry-changing viewport snapshots. A hub's epoch also advances for a
+ * navigation, a lost stream, a broken live tree, a legacy-store join after its buffer overflowed,
+ * and a live-tree check that found a mismatch; comparing an ack to the hub's current epoch would
+ * drop valid input after each of those.
  */
 export class ViewportInputGate {
   private readonly requiredEpochs = new Map<TabId, number>();
@@ -120,7 +122,7 @@ export class ViewportInputGate {
   allowsInput(viewerId: string, tabId: TabId): boolean {
     if (this.pendingTabs.has(tabId)) return false;
     const requiredEpoch = this.requiredEpochs.get(tabId);
-    // Unknown tabs have never completed D7 negotiation, so there is no geometry agreement to
+    // Unknown tabs have never completed the viewport agreement, so there is no geometry to
     // trust yet. The first viewport snapshot + matching ack is the only initial unlock path.
     return (
       requiredEpoch !== undefined &&

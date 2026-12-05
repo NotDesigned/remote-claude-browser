@@ -1,9 +1,10 @@
 /**
  * Driver/viewer roles, single-driver enforcement, driver transfer, and presence broadcasts.
  *
- * Roles are deliberately limited to driver and viewer. A viewer-role connection's
- * input msgs are dropped server-side; `driver-transfer` moves input rights and re-runs viewport
- * negotiation (D7).
+ * Roles are deliberately limited to driver and viewer. A viewer-role connection's input and
+ * other driver-only messages (DRIVER_ONLY_TAGS) are dropped server-side; `driver-transfer` moves
+ * input rights and runs the viewport agreement (hub/viewport.ts) again with the new driver's
+ * saved `view`.
  */
 import { encodeMsg, type Down, type Up } from "@mirror/protocol";
 import { randomUUID } from "node:crypto";
@@ -35,7 +36,10 @@ export interface DriverChange {
 export interface RoleManagerOptions {
   createViewerId?: () => string;
   now?: () => number;
-  /** Integration feeds the saved `view` back into ViewportAgreement to lock and rerun D7. */
+  /**
+   * Integration feeds the saved `view` back into ViewportAgreement, which locks input and agrees
+   * on the viewport again.
+   */
   onDriverChange?: (change: DriverChange) => void;
   /**
    * The viewer build served alongside, sent in every `hello` (see viewerBuildId). Asked for each
@@ -92,7 +96,6 @@ const DRIVER_ONLY_TAGS: ReadonlySet<Up["t"]> = new Set([
   "nav",
   "mode",
   "vid-key",
-  "clip",
 ]);
 
 export function createRoleManager(options: RoleManagerOptions = {}): RoleManager {

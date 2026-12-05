@@ -13,8 +13,8 @@
  * Rewritten form: /s/<sid>/a/<token>, token = AES-256-GCM of {url, sessionId, tabId}.
  * `postcss-value-parser` is allowed for url() extraction (it's parsing, not sanitizing).
  *
- * Implements the RewriteStage hook from ../hub/tabhub.ts — integration wires it in main.ts;
- * this domain never edits hub files.
+ * Implements the RewriteStage hook from ../hub/tabhub.ts; session/tabs.ts installs it for every
+ * tab it creates.
  */
 import { EventType, IncrementalSource, type eventWithTime } from "@mirror/protocol";
 import type { RewriteStage } from "../hub/tabhub";

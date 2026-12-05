@@ -4,19 +4,7 @@
  * The admin overview shows them (pageSync), and each state change logs one debug line.
  */
 
-/** Why a page snapshot was taken (asked for by the gateway, or the page's own). */
-export type PageSnapshotCause =
-  | "nav"
-  | "viewport"
-  | "stream-loss"
-  | "broken"
-  | "verify"
-  | "recompact"
-  | "dormant"
-  | "page-initiated"
-  | "resync-legacy";
-
-const PAGE_CAUSES: readonly PageSnapshotCause[] = [
+const PAGE_CAUSES = [
   "nav",
   "viewport",
   "stream-loss",
@@ -26,7 +14,10 @@ const PAGE_CAUSES: readonly PageSnapshotCause[] = [
   "dormant",
   "page-initiated",
   "resync-legacy",
-];
+] as const;
+
+/** Why a page snapshot was taken (asked for by the gateway, or the page's own). */
+export type PageSnapshotCause = (typeof PAGE_CAUSES)[number];
 
 /** A bounded sample of recent timings, for percentiles. */
 class Reservoir {
@@ -65,22 +56,27 @@ function counters<K extends string>(keys: readonly K[]): Record<K, number> {
   return Object.fromEntries(keys.map((key) => [key, 0])) as Record<K, number>;
 }
 
-export const pageSyncMetrics = {
-  pageSnapshots: counters(PAGE_CAUSES),
-  synthSnapshots: 0,
-  catchUp: { tail: 0, synth: 0 },
-  /** Editor catch-ups: answered with the subtree, with the node gone from the page, or whole. */
-  subtree: { served: 0, gone: 0, fallback: 0 },
-  treeBroken: {} as Record<string, number>,
-  verify: { match: 0, mismatch: 0, styleOrForm: 0 },
-  anomalies: {} as Record<string, number>,
-  dormant: 0,
-  fallback: {} as Record<string, number>,
-  /** Microseconds per applied event. */
-  apply: new Reservoir(),
-  /** Milliseconds per synthesized snapshot (not the memoized repeats). */
-  synth: new Reservoir(512),
-};
+/** Every metric at zero. */
+function freshMetrics() {
+  return {
+    pageSnapshots: counters(PAGE_CAUSES),
+    synthSnapshots: 0,
+    catchUp: { tail: 0, synth: 0 },
+    /** Editor catch-ups: answered with the subtree, with the node gone from the page, or whole. */
+    subtree: { served: 0, gone: 0, fallback: 0 },
+    treeBroken: {} as Record<string, number>,
+    verify: { match: 0, mismatch: 0, styleOrForm: 0 },
+    anomalies: {} as Record<string, number>,
+    dormant: 0,
+    fallback: {} as Record<string, number>,
+    /** Microseconds per applied event. */
+    apply: new Reservoir(),
+    /** Milliseconds per synthesized snapshot (not the memoized repeats). */
+    synth: new Reservoir(512),
+  };
+}
+
+export const pageSyncMetrics = freshMetrics();
 
 export function notePageSnapshot(cause: PageSnapshotCause): void {
   pageSyncMetrics.pageSnapshots[cause] += 1;
@@ -101,17 +97,7 @@ export function noteAnomalies(delta: Record<string, number>): void {
 
 /** For tests: back to zero. */
 export function resetPageSyncMetrics(): void {
-  pageSyncMetrics.pageSnapshots = counters(PAGE_CAUSES);
-  pageSyncMetrics.synthSnapshots = 0;
-  pageSyncMetrics.catchUp = { tail: 0, synth: 0 };
-  pageSyncMetrics.subtree = { served: 0, gone: 0, fallback: 0 };
-  pageSyncMetrics.treeBroken = {};
-  pageSyncMetrics.verify = { match: 0, mismatch: 0, styleOrForm: 0 };
-  pageSyncMetrics.anomalies = {};
-  pageSyncMetrics.dormant = 0;
-  pageSyncMetrics.fallback = {};
-  pageSyncMetrics.apply = new Reservoir();
-  pageSyncMetrics.synth = new Reservoir(512);
+  Object.assign(pageSyncMetrics, freshMetrics());
 }
 
 export interface TabTreeGauge {
@@ -142,7 +128,10 @@ export function pageSyncDiagnostics(tabs: readonly TabTreeGauge[]) {
   };
 }
 
-/** One line per state change, for the operator's log (ids and counts only). */
+/**
+ * One line per state change, for the operator's log: tab and node ids, epochs, counts, bytes and
+ * kinds, never page content. MIRROR_LIVE_TREE_LOG=0 silences it.
+ */
 export function logTree(message: string): void {
   if (process.env.MIRROR_LIVE_TREE_LOG === "0") return;
   console.debug(`live-tree: ${message}`);

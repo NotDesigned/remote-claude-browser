@@ -118,9 +118,7 @@ export async function createClientRuntime(
   const ownAgent: AgentLink = {
     msgs: async function* (target) {
       if (!scoped.ownsTarget(target)) throw new Error("Foreign recorder target");
-      for await (const message of agent.msgs(target)) {
-        yield message;
-      }
+      yield* agent.msgs(target);
     },
     sendCmd: (target, command, frameId) => {
       if (!scoped.ownsTarget(target)) return Promise.reject(new Error("Foreign recorder target"));
@@ -195,7 +193,7 @@ export async function createClientRuntime(
     sessionFor: (tab) => targets.get(tab)?.sessionId,
     isDriver,
     allowsInput: (id, tab) => viewport.gate.allowsInput(id, tab),
-    noteInput: (tab) => tabs.hubFor(tab)?.noteInput(),
+    noteInput: (tab, hover) => tabs.hubFor(tab)?.noteInput({ hover }),
     wheelScale: (tab) => tabs.hubFor(tab)?.pixelZoom ?? 1,
     nativePointer: async (message, { x, y }) => {
       const zoom = tabs.hubFor(message.tab)?.pixelZoom ?? 1;
@@ -288,7 +286,7 @@ export async function createClientRuntime(
       : {}),
     onError: (error) => report("client picture failed", error),
   });
-  recovery = createRendererRecovery({
+  const rendererRecovery = createRendererRecovery({
     browser: scoped,
     sessionFor: (tab) => targets.get(tab)?.sessionId,
     hubFor: (tab) => tabs.hubFor(tab),
@@ -301,6 +299,15 @@ export async function createClientRuntime(
     },
     onError: (error) => report("client recovery", error),
   });
+  recovery = rendererRecovery;
+  /** Stops the runtime's own parts, in this order, on every way it ends. */
+  const disposeParts = () => {
+    rendererRecovery.dispose();
+    pixels.dispose();
+    navigation.dispose();
+    viewport.dispose();
+    tabs.dispose();
+  };
   const uploadDir = join(account.dir, "uploads", sid);
   let uploads: ClientRuntime["uploads"];
   try {
@@ -313,11 +320,7 @@ export async function createClientRuntime(
       onError: (error) => report("client upload failed", error),
     });
   } catch (error) {
-    recovery.dispose();
-    pixels.dispose();
-    navigation.dispose();
-    viewport.dispose();
-    tabs.dispose();
+    disposeParts();
     await scoped.close().catch((closeError) => report("failed client cleanup", closeError));
     throw error;
   }
@@ -335,16 +338,12 @@ export async function createClientRuntime(
     ...(acks === undefined ? {} : { acks }),
     pixels,
     navigation,
-    recovery,
+    recovery: rendererRecovery,
     uploads,
     async stop() {
       uploads.close();
       runtime.rtc?.dispose();
-      recovery!.dispose();
-      pixels.dispose();
-      navigation.dispose();
-      viewport.dispose();
-      tabs.dispose();
+      disposeParts();
       try {
         await scoped.close();
       } finally {
@@ -398,11 +397,7 @@ export async function createClientRuntime(
     detach();
     uploads.close();
     runtime.rtc?.dispose();
-    recovery.dispose();
-    pixels.dispose();
-    navigation.dispose();
-    viewport.dispose();
-    tabs.dispose();
+    disposeParts();
     await scoped.close().catch((closeError) => report("failed client cleanup", closeError));
     throw error;
   }

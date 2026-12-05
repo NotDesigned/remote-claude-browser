@@ -2,9 +2,10 @@
  * Per-viewer connection and backpressure handling.
  *
  * Backpressure rule (unit-test with a mock socket): if ws.bufferedAmount > STALL_BYTES, mark
- * the viewer stalled (stop deltas/px); when it drains below RESUME_BYTES, send `resync` +
- * current snapshot. Check bufferedAmount BEFORE send, not after. Slow viewers cost O(1) memory
- * and never affect other viewers. The rule applies to px frames too (P2-PX): drop, never queue.
+ * the viewer stalled (stop deltas/px); when it drains below RESUME_BYTES, send what it lacks:
+ * the deltas it missed when its hubs still have them (live tree), otherwise `resync` + current
+ * snapshot. Check bufferedAmount BEFORE send, not after. Slow viewers cost O(1) memory and never
+ * affect other viewers. The rule applies to pixel frames too: drop, never queue.
  *
  * Sound is only worth hearing now: it is dropped as soon as the socket has a backlog, long before
  * the stall threshold. A viewer's own catch-up snapshots (typing echo recovery) are rate-limited
@@ -168,7 +169,7 @@ export class ViewerConn {
   sendCatchUp(payload: readonly Down[]): void {
     if (!this.isOpen()) return;
     for (const msg of payload) {
-      this.socket.send(
+      this.write(
         msg.t === "snapshot"
           ? this.snapshotFrame(msg, serializedDown(msg))
           : (serializedDown(msg) ?? encodeMsg(msg)),
@@ -414,15 +415,10 @@ export class ViewerConn {
   }
 
   private advanceCursor(msg: Down): void {
-    if (msg.t === "snapshot") {
+    if (msg.t === "snapshot" || msg.t === "caught-up") {
       this.cursors.set(msg.tab, { epoch: msg.epoch, nextSeq: msg.seq + 1 });
     } else if (msg.t === "delta") {
-      this.cursors.set(msg.tab, {
-        epoch: msg.epoch,
-        nextSeq: msg.seq + msg.data.length,
-      });
-    } else if (msg.t === "caught-up") {
-      this.cursors.set(msg.tab, { epoch: msg.epoch, nextSeq: msg.seq + 1 });
+      this.cursors.set(msg.tab, { epoch: msg.epoch, nextSeq: msg.seq + msg.data.length });
     } else if (msg.t === "resync") {
       this.cursors.delete(msg.tab);
     }

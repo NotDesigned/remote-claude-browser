@@ -4,9 +4,9 @@
  * account is the profile the gateway has always used.
  */
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { readFile } from "node:fs/promises";
 import { ClientSessionError } from "./clients";
+import { jsonFileWriter } from "./json-file";
 import type { ExitMetadata } from "../egress/timezone";
 import {
   browserIdentity,
@@ -37,6 +37,15 @@ export interface ProfileRecord {
   exitCountry?: string;
   exitIp?: string;
   checkedAt?: number;
+}
+
+/** What a profile knows about its exit; all of it is forgotten when the exit changes. */
+const EXIT_FIELDS = ["timeZone", "exitCity", "exitCountry", "exitIp", "checkedAt"] as const;
+type ExitFields = Pick<ProfileRecord, (typeof EXIT_FIELDS)[number]>;
+
+/** Every exit field of `source`, each present even when undefined (for assigning back). */
+function exitFields(source: Partial<ExitFields> | undefined): ExitFields {
+  return Object.fromEntries(EXIT_FIELDS.map((key) => [key, source?.[key]])) as ExitFields;
 }
 
 export function isProfileId(value: unknown): value is string {
@@ -112,28 +121,11 @@ export async function createProfileStore(
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
-  let tail = Promise.resolve();
-  const persist = () => {
-    tail = tail
-      .catch(() => undefined)
-      .then(async () => {
-        if (!options.file) return;
-        await mkdir(dirname(options.file), { recursive: true, mode: 0o700 });
-        const temporary = options.file + ".next";
-        await writeFile(
-          temporary,
-          JSON.stringify(
-            [...records.values()].map((record) => ({
-              ...record,
-              identity: identities.get(record.id),
-            })),
-          ),
-          { mode: 0o600 },
-        );
-        await rename(temporary, options.file);
-      });
-    return tail;
-  };
+  const write = jsonFileWriter(options.file);
+  const persist = () =>
+    write(() =>
+      [...records.values()].map((record) => ({ ...record, identity: identities.get(record.id) })),
+    );
   // Save every legacy identity before accepting requests, including profiles that stay closed.
   if (migrateIdentities) await persist();
   const known = (id: unknown): ProfileRecord => {
@@ -143,26 +135,9 @@ export async function createProfileStore(
   };
   const setExitMetadata = async (id: string, metadata: ExitMetadata | undefined): Promise<void> => {
     const record = known(id);
-    if (
-      record.timeZone === metadata?.timeZone &&
-      record.exitCity === metadata?.exitCity &&
-      record.exitCountry === metadata?.exitCountry &&
-      record.exitIp === metadata?.exitIp &&
-      record.checkedAt === metadata?.checkedAt
-    )
-      return;
-    const previous = {
-      timeZone: record.timeZone,
-      exitCity: record.exitCity,
-      exitCountry: record.exitCountry,
-      exitIp: record.exitIp,
-      checkedAt: record.checkedAt,
-    };
-    record.timeZone = metadata?.timeZone;
-    record.exitCity = metadata?.exitCity;
-    record.exitCountry = metadata?.exitCountry;
-    record.exitIp = metadata?.exitIp;
-    record.checkedAt = metadata?.checkedAt;
+    if (EXIT_FIELDS.every((key) => record[key] === metadata?.[key])) return;
+    const previous = exitFields(record);
+    Object.assign(record, exitFields(metadata));
     try {
       await persist();
     } catch (error) {
@@ -247,19 +222,9 @@ export async function createProfileStore(
     async setProxy(id: string, proxyId: string | null): Promise<void> {
       const record = known(id);
       const previous = record.proxyId;
-      const previousMetadata = {
-        timeZone: record.timeZone,
-        exitCity: record.exitCity,
-        exitCountry: record.exitCountry,
-        exitIp: record.exitIp,
-        checkedAt: record.checkedAt,
-      };
+      const previousMetadata = exitFields(record);
       record.proxyId = proxyId;
-      delete record.timeZone;
-      delete record.exitCity;
-      delete record.exitCountry;
-      delete record.exitIp;
-      delete record.checkedAt;
+      for (const key of EXIT_FIELDS) delete record[key];
       try {
         await persist();
       } catch (error) {
