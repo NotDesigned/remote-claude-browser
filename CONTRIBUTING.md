@@ -88,6 +88,8 @@ docker compose -f compose.yml -f compose.runtime.yml up -d --build
 | `pnpm audit:prod`                                                                           | 生产依赖的高危漏洞                                                                                                                                                                                                               | —                                                                                                           |
 | `pnpm test:remote`                                                                          | 控制一个已部署的远程会话并打开测试页面；只在没有人使用正式会话时运行                                                                                                                                                             | 正在运行的服务端                                                                                            |
 
+表中「需要」一栏的 `CHROME_PATH` 指测试用哪个 Chrome。各冒烟测试和采集脚本验收按同一顺序找：`CHROME_PATH`，其次 `CLAUDE_TEST_CHROME`，再次本机已有的 Chrome（冒烟测试找 `/opt/claude-test-chrome/chrome`、`/usr/bin/google-chrome`，采集脚本验收还找 `/usr/bin/chromium`），最后冒烟测试用 Playwright 自带的 Chromium。空变量视为未设置。
+
 查看器的构建命令是 `pnpm --filter @mirror/viewer... run build`。CPA 引擎镜像：
 
 ```bash

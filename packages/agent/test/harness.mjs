@@ -10,9 +10,16 @@ const CHROME_CANDIDATES = [
   "/opt/claude-test-chrome/chrome",
 ];
 
-/** CHROME_PATH first, then the usual places. */
+/**
+ * CHROME_PATH, then CLAUDE_TEST_CHROME, as the smokes take them (scripts/lib/chrome.mjs), then the
+ * usual places.
+ */
 export async function chromePath() {
-  for (const candidate of [process.env.CHROME_PATH, ...CHROME_CANDIDATES]) {
+  for (const candidate of [
+    process.env.CHROME_PATH,
+    process.env.CLAUDE_TEST_CHROME,
+    ...CHROME_CANDIDATES,
+  ]) {
     if (!candidate) continue;
     try {
       await access(candidate, constants.X_OK);
