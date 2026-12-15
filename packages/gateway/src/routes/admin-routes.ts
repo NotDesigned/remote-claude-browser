@@ -218,8 +218,7 @@ export function registerAdminRoutes(
         previous?.enabled !== user.enabled
       )
         hub.closeUserSessions(user.id);
-      if (accountChangeRevokesRemoteCc(previous, user, request.body?.password !== undefined))
-        remoteCcStore.removeUser(user.id);
+      if (accountChangeRevokesRemoteCc(previous, user)) remoteCcStore.removeUser(user.id);
       if (!user.enabled)
         await closeUserWorkspacesLocked(user.id, userStore.listOwnedProfiles(user.id));
       return user;
