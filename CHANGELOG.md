@@ -12,7 +12,7 @@
 
 ### 变更
 
-- 修改或重置工作台密码后，已批准的 remote-cc 电脑和出口主机继续使用原令牌。要撤销连接，请在「网络与接入」→「remote-cc」里单独点「断开」。已撤销的令牌仍需重新批准。
+无
 
 ### 移除
 
@@ -21,6 +21,25 @@
 ### 升级步骤
 
 无
+
+## [0.6.1] - 2026-12-16
+
+### 新增
+
+无
+
+### 变更
+
+- 修改或重置工作台密码后，已批准的 remote-cc 电脑和出口主机继续使用原令牌。要撤销连接，请在「网络与接入」→「remote-cc」里单独点「断开」。此前已撤销的连接需要重新批准。
+- CPA 镜像内的 CLIProxyAPI 从 8.1.15 升级到 8.1.23。
+
+### 移除
+
+无
+
+### 升级步骤
+
+- 按[部署 · 升级](docs/deployment.md#升级)更新到 `v0.6.1`。无需升级 remote-cc。服务端重启会中断远程页面，CPA 实例切换镜像时会中断正在进行的调用。
 
 ## [0.6.0] - 2026-12-05
 
@@ -471,7 +490,10 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.5.4...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.0...v0.6.1
+[0.6.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.5.5...v0.6.0
+[0.5.5]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.5.1...v0.5.2
