@@ -1271,6 +1271,81 @@ describe("multi-user management routes", () => {
     expect(hooks.launch).not.toHaveBeenCalled();
   });
 
+  it.each(["self-service", "admin reset"])(
+    "keeps remote-cc connections and node access across a password change (%s)",
+    async (method) => {
+      vi.stubEnv("MIRROR_RUNTIME_SOCKET", "/fixture-runtime.sock");
+      const { app } = await fixture();
+      const admin = await login(app);
+      await bindExit(app, admin, "default");
+      const base = "/api/remote-cc";
+      const connect = async (kind: "client" | "host") => {
+        const { userCode, deviceCode } = (
+          await api(app, "", "POST", `${base}/v1/devices`, { kind, name: kind })
+        ).json();
+        const approval = await api(app, admin, "POST", `${base}/devices/${userCode}/approve`);
+        expect(approval.statusCode).toBe(200);
+        const result = await api(app, "", "POST", `${base}/v1/devices/token`, { deviceCode });
+        return { authorization: `Bearer ${result.json().token}` };
+      };
+      const client = await connect("client");
+      const host = await connect("host");
+      const grant = () =>
+        app.inject({
+          method: "POST",
+          url: `${base}/v1/profiles/default/grant`,
+          headers: client,
+        });
+      const first = (await grant()).json();
+      const redeem = (grant: string) =>
+        app.inject({
+          method: "POST",
+          url: `${base}/v1/egress/redeem`,
+          headers: host,
+          payload: { grant },
+        });
+      expect((await redeem(first.grant)).statusCode).toBe(200);
+      const refresh = () =>
+        app.inject({
+          method: "GET",
+          url: `${base}/v1/egress/nodes/${first.node.id}`,
+          headers: host,
+        });
+
+      const password = "new-workbench-password";
+      if (method === "self-service") {
+        const change = await api(app, admin, "POST", "/api/me/password", {
+          currentPassword: PASSWORD,
+          password,
+        });
+        expect(change.statusCode).toBe(204);
+      } else {
+        const { user } = (await api(app, admin, "GET", "/api/me")).json();
+        await createBob(app, admin, "admin");
+        const other = await login(app, "bob", BOB_PASSWORD);
+        const reset = await api(app, other, "PATCH", `/api/users/${user.id}`, { password });
+        expect(reset.statusCode).toBe(200);
+      }
+      expect((await api(app, admin, "GET", "/api/me")).statusCode).toBe(401);
+      expect((await refresh()).statusCode).toBe(200);
+      const next = await grant();
+      expect(next.statusCode).toBe(200);
+      expect((await redeem(next.json().grant)).statusCode).toBe(200);
+
+      const cookie = await login(app, "admin", password);
+      const { tokens } = (await api(app, cookie, "GET", `${base}/tokens`)).json();
+      const disconnect = async (kind: string) => {
+        const { id } = tokens.find((token: { kind: string }) => token.kind === kind);
+        expect((await api(app, cookie, "DELETE", `${base}/tokens/${id}`)).statusCode).toBe(204);
+      };
+      await disconnect("client");
+      expect((await grant()).statusCode).toBe(401);
+      expect((await refresh()).statusCode).toBe(200);
+      await disconnect("host");
+      expect((await refresh()).statusCode).toBe(401);
+    },
+  );
+
   it("preserves an enabled administrator and revokes existing logins on password and role changes", async () => {
     const { app } = await fixture();
     const admin = await login(app);

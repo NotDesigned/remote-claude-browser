@@ -659,11 +659,7 @@ export async function startClientGateway(
     onlineSessions: () => hub.onlineSessions(),
     stopSession: registry.releaseLocked,
     oidc: oidc ? { label: oidc.settings.label, issuer: oidc.settings.issuer } : undefined,
-    onPasswordChanged: (userId) => {
-      hub.closeUserSessions(userId);
-      // A new password also cuts off every computer and egress host connected as this user.
-      remoteCcStore.removeUser(userId);
-    },
+    onPasswordChanged: (userId) => hub.closeUserSessions(userId),
   });
 
   // ---------------------------------------------------------------- maintenance

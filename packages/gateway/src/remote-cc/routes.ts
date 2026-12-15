@@ -82,16 +82,12 @@ export function clientProfile(record: ProfileRecord, nodeName: (id: string) => s
   };
 }
 
-/**
- * Whether an account change ends all the user's remote-cc tokens: a new password or
- * role, or disabling, must not leave a machine connected on the old terms.
- */
+/** Password changes end workbench logins. Only access changes revoke device tokens here. */
 export function accountChangeRevokesRemoteCc(
   before: Pick<FrontendUser, "role" | "enabled"> | undefined,
   after: Pick<FrontendUser, "role" | "enabled">,
-  passwordChanged: boolean,
 ): boolean {
-  return passwordChanged || before?.role !== after.role || !after.enabled;
+  return before?.role !== after.role || !after.enabled;
 }
 
 /** remote-cc routes answer `{ error: code, message }`; anything else is logged as a failure. */

@@ -383,7 +383,9 @@ export function AdminPanel({
                 />
               </label>
               {fields.id !== null && (
-                <p class="user-panel-muted">设置新密码后，该用户需要重新登录。</p>
+                <p class="user-panel-muted">
+                  仅重置密码时，该用户需要重新登录工作台，已批准的 remote-cc 连接继续有效。
+                </p>
               )}
               <label>
                 权限

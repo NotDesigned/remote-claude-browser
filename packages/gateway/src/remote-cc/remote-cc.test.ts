@@ -164,14 +164,13 @@ describe("remote-cc flows", () => {
     expect(() => logins.take("alice", login.id)).toThrow();
   });
 
-  it("revokes remote-cc tokens on a new password or role, or when disabled", () => {
+  it("revokes remote-cc tokens on a role change, or when disabled", () => {
     const user = { role: "user", enabled: true } as const;
-    expect(accountChangeRevokesRemoteCc(user, user, false)).toBe(false);
-    expect(accountChangeRevokesRemoteCc(user, user, true)).toBe(true);
-    expect(accountChangeRevokesRemoteCc(user, { ...user, role: "admin" }, false)).toBe(true);
-    expect(accountChangeRevokesRemoteCc({ ...user, role: "admin" }, user, false)).toBe(true);
-    expect(accountChangeRevokesRemoteCc(user, { ...user, enabled: false }, false)).toBe(true);
-    expect(accountChangeRevokesRemoteCc({ ...user, enabled: false }, user, false)).toBe(false);
+    expect(accountChangeRevokesRemoteCc(user, user)).toBe(false);
+    expect(accountChangeRevokesRemoteCc(user, { ...user, role: "admin" })).toBe(true);
+    expect(accountChangeRevokesRemoteCc({ ...user, role: "admin" }, user)).toBe(true);
+    expect(accountChangeRevokesRemoteCc(user, { ...user, enabled: false })).toBe(true);
+    expect(accountChangeRevokesRemoteCc({ ...user, enabled: false }, user)).toBe(false);
   });
 
   it("signs grants that cannot be altered and expire", () => {

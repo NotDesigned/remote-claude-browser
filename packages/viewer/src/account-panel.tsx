@@ -214,7 +214,10 @@ export function AccountPanel({
           }}
         >
           <h3>修改密码</h3>
-          <p class="user-panel-muted">修改后所有设备需要重新登录工作台，浏览器内的网站登录不变。</p>
+          <p class="user-panel-muted">
+            修改后所有设备需要重新登录工作台，浏览器内的网站登录和 remote-cc
+            连接不变。要撤销连接，请在「网络与接入」→「remote-cc」中点「断开」。
+          </p>
           <label>
             当前密码
             <input
