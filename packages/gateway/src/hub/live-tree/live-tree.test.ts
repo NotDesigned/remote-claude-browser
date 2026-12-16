@@ -460,6 +460,35 @@ describe("LiveTree shadow roots and frames", () => {
     roundTrip(tree);
   });
 
+  it("re-attaches a shared adopted sheet's rules after its first adopter is dropped", () => {
+    const tree = seeded();
+    // Two shadow hosts adopt one constructed sheet (styleId 1). The recorder sends its rules once,
+    // with the first adopter; the second only references the id.
+    tree.apply(mutation({ adds: [add(4, el(40, "div"), null), add(4, el(41, "div"), null)] }));
+    tree.apply(
+      incremental(IncrementalSource.AdoptedStyleSheet, {
+        id: 40,
+        styleIds: [1],
+        styles: [{ styleId: 1, rules: [{ rule: "[data-code]{display:grid}" }] }],
+      }),
+    );
+    tree.apply(incremental(IncrementalSource.AdoptedStyleSheet, { id: 41, styleIds: [1] }));
+    // The first adopter scrolls out of the virtualized page and is dropped.
+    tree.apply(mutation({ removes: [{ parentId: 4, id: 40 }] }));
+
+    const adopts = synthesizeFresh(tree)
+      .events.slice(2)
+      .filter((event) => (event.data as N).source === IncrementalSource.AdoptedStyleSheet);
+    // Only the surviving adopter's event remains, and it now carries the sheet's rules so a
+    // Replayer can build styleId 1 before adopting it — without them the shadow root is left bare.
+    expect(adopts).toHaveLength(1);
+    expect((adopts[0]!.data as N).id).toBe(41);
+    expect((adopts[0]!.data as N).styles).toEqual([
+      { styleId: 1, rules: [{ rule: "[data-code]{display:grid}" }] },
+    ]);
+    roundTrip(tree);
+  });
+
   it("attaches frame documents, outer first, and replaces them on reattach", () => {
     const tree = seeded();
     tree.apply(mutation({ adds: [add(4, el(50, "iframe", { src: "about:blank" }))] }));

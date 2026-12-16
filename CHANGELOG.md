@@ -22,6 +22,24 @@
 
 无
 
+## [0.6.2] - 2026-12-16
+
+### 新增
+
+无
+
+### 变更
+
+- 修正长对话里代码块行号错位的问题。页面用一张共享的构造样式表（`adoptedStyleSheets`）给所有代码块排版，这张表的规则只随第一个使用它的代码块下发一次；当那个代码块滚出虚拟列表被回收后，网关从实时树合成快照时丢掉了这张表，后面的代码块便失去网格布局，行号挤到一侧。现在网关会把构造样式表的定义留存到整棵树的生命周期，合成快照时重新附到仍在使用它的事件上。
+
+### 移除
+
+无
+
+### 升级步骤
+
+- 按[部署 · 升级](docs/deployment.md#升级)更新到 `v0.6.2`。无需升级 remote-cc。服务端重启会中断远程页面，CPA 实例切换镜像时会中断正在进行的调用。
+
 ## [0.6.1] - 2026-12-16
 
 ### 新增
@@ -490,7 +508,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.1...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.5.5...v0.6.0
 [0.5.5]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.5.4...v0.5.5
