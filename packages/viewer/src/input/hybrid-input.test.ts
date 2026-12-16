@@ -819,41 +819,81 @@ describe("hybrid input: editing hosts", () => {
     expect(t.hybrid.model()?.text ?? "note heard0 heard1").toBe("note heard0 heard1");
   });
 
-  it("sends a held edit of the sent text only once the page's copy shows it kept the text", () => {
+  it("empties an editing host at Enter, and shows the text again when the page kept it", () => {
     const t = setup({ editable: true });
     t.focus();
     t.type("line");
     t.settle("line");
     t.emit("keydown", { key: "Enter", code: "Enter" });
     t.emit("keyup", { key: "Enter", code: "Enter" });
-    t.edit("deleteContentBackward", "lin");
-    t.settle("line");
-    t.clear();
+    // Shown as the page will show it once it has sent.
+    expect(t.read().text).toBe("");
+    // The page still holds it at first: no copy is asked for, nothing is put back yet.
     t.reconciles.length = 0;
+    t.settle("line");
+    expect(t.reconciles).toEqual([]);
+    expect(t.read().text).toBe("");
+    t.clear();
     t.advance(RELEASE_MS + 1);
     expect(t.reconciles.length).toBeGreaterThan(0);
     expect(t.log()).toEqual([]);
-    // The page's copy, patched in: it still holds the sent text.
+    // The page's copy, patched in: it kept the text (Enter did not send). It is the person's again.
     t.set("line", 4);
     t.hybrid.patched();
+    expect(t.read().text).toBe("line");
+    expect(t.log()).toEqual([]);
+    t.advance(RELEASE_MS + 1);
+    t.edit("deleteContentBackward", "lin");
     expect(t.log()).toEqual(["Backspace"]);
-    expect(t.read().text).toBe("lin");
   });
 
-  it("drops a held edit when the page's copy shows the field cleared", () => {
+  it("lets the text go when the page's copy shows the field cleared", () => {
     const t = setup({ editable: true });
     t.focus();
     t.type("line");
     t.settle("line");
     t.emit("keydown", { key: "Enter", code: "Enter" });
     t.emit("keyup", { key: "Enter", code: "Enter" });
-    t.edit("deleteContentBackward", "lin");
     t.settle("line");
     t.clear();
     t.advance(RELEASE_MS + 1);
     t.set("", 0);
     t.hybrid.patched();
     expect(t.log()).toEqual([]);
+    expect(t.read().text).toBe("");
+    // The next message starts at the page's empty field.
+    t.type("x");
+    expect(t.log()).toEqual(["char:x"]);
+  });
+
+  it("follows the page's clear by its acknowledgement, never writing under a composition", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("line");
+    t.settle("line");
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    t.emit("keyup", { key: "Enter", code: "Enter" });
+    expect(t.read().text).toBe("");
+    // Straight into the next sentence's pinyin.
+    t.emit("compositionstart");
+    t.set("xia", 3);
+    t.emit("input", { inputType: "insertCompositionText", data: "xia", isComposing: true });
+    // The page sent and cleared: its acknowledgement shows an empty field. Nothing is written
+    // here (the composition stays as it is) and nothing is sent.
+    t.clear();
+    t.settle("");
+    expect(t.read()).toEqual({ text: "xia", anchor: 3, head: 3 });
+    expect(t.log()).toEqual([]);
+    // The phrase is committed: it goes to the page's empty field, not after the sent text.
+    t.set("下", 1);
+    t.emit("input", { inputType: "insertFromComposition", data: "下", isComposing: false });
+    t.emit("compositionend", { data: "下" });
+    expect(t.log()).toEqual(["text:下"]);
+    expect(t.read().text).toBe("下");
+    t.settle("下");
+    // The next Enter's check is against what the field here shows, the page's text.
+    t.clear();
+    t.emit("keydown", { key: "Enter", code: "Enter" });
     expect(t.read().text).toBe("");
   });
 

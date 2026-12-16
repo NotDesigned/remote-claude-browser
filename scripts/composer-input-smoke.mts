@@ -852,6 +852,105 @@ async function buffered({
   );
 }
 
+/**
+ * Continuous pinyin selection, as a person uses a desktop IME: the whole sentence's pinyin is typed
+ * as one composition, then each candidate is picked after a pause, committing one phrase while the
+ * rest of the pinyin keeps composing (TSF's partial commit reaches Blink as a commit followed by a
+ * new composition of what is left). Acks and echoes of each phrase arrive while the next composes.
+ * Each sentence is sent with Enter and the next typed straight after.
+ */
+async function continuous({ label, page, remote, mirrored, cdp }: Mirror): Promise<void> {
+  const setComposition = (text: string) =>
+    cdp.send("Input.imeSetComposition", {
+      text,
+      selectionStart: text.length,
+      selectionEnd: text.length,
+    });
+  const sentences: Array<Array<[string, string]>> = [
+    [
+      ["jintian", "今天"],
+      ["tianqi", "天气"],
+      ["henhao", "很好"],
+      ["women", "我们"],
+      ["qu", "去"],
+      ["gongyuan", "公园"],
+      ["sanbu", "散步"],
+      ["ba", "吧"],
+    ],
+    [
+      ["zheyang", "这样"],
+      ["kongpa", "恐怕"],
+      ["buxing", "不行"],
+      ["yinwei", "因为"],
+      ["xiawu", "下午"],
+      ["hui", "会"],
+      ["xiayu", "下雨"],
+    ],
+    [
+      ["na", "那"],
+      ["women", "我们"],
+      ["zai", "在"],
+      ["jiali", "家里"],
+      ["kan", "看"],
+      ["dianying", "电影"],
+      ["hao", "好"],
+      ["le", "了"],
+    ],
+  ];
+  // A fixed sequence of pauses, so a failing run can be run again as it was.
+  const pauses = [320, 610, 250, 740, 410, 280, 560, 690, 300, 470];
+  let pause = 0;
+  const expected: string[] = [];
+  for (const parts of sentences) {
+    let rest = parts.map(([pinyin]) => pinyin).join("");
+    for (let length = 1; length <= rest.length; length++) {
+      await setComposition(rest.slice(0, length));
+      await page.waitForTimeout(45);
+    }
+    for (const [pinyin, phrase] of parts) {
+      await page.waitForTimeout(pauses[pause++ % pauses.length]!);
+      await cdp.send("Input.insertText", { text: phrase });
+      rest = rest.slice(pinyin.length);
+      if (rest) await setComposition(rest);
+    }
+    expected.push(parts.map(([, phrase]) => phrase).join(""));
+    await page.waitForTimeout(200);
+    if (process.env.CONTINUOUS_TRACE)
+      console.log(
+        "continuous-trace",
+        JSON.stringify({
+          label,
+          here: await mirrored.locator("#composer").evaluate((el) => ({
+            html: el.innerHTML,
+            text: el.textContent,
+          })),
+          page: await remote.evaluate(() => ({
+            html: document.querySelector("#composer")!.innerHTML,
+            text: (window as any).composerView.state.doc.textContent,
+          })),
+        }),
+      );
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(150);
+  }
+  await page.waitForTimeout(3_000);
+  const sent = await remote.evaluate(() => (window as any).sentMessages as string[]);
+  const composer = await mirrored.locator("#composer").textContent();
+  const pageText = await remote.evaluate(
+    () => (window as any).composerView.state.doc.textContent as string,
+  );
+  console.log(JSON.stringify({ label, run: "continuous", sent, composer, pageText, failures }));
+  textCheck.deepEqual(
+    sent,
+    expected,
+    `${label}: continuous pinyin did not reach the page as committed`,
+  );
+  assert.deepEqual(failures, [], `${label}: the field sync failed`);
+  textCheck.equal(pageText, "", `${label}: the page's composer still holds text`);
+  textCheck.equal(composer, "", `${label}: the composer here still shows text`);
+  console.log(`${label}: continuous pinyin selection reaches the page phrase by phrase, intact.`);
+}
+
 /** Several messages in a row, typing on straight after each send. */
 async function rounds({ label, page, remote, mirrored, type, compose }: Mirror): Promise<void> {
   const rounds: Array<{ parts: Array<string | [string, string]>; expected: string }> = [
@@ -3629,6 +3728,8 @@ const allRuns: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string
   ["Phone", true, buffered, "buffered"],
   ["Desktop", false, rounds, "rounds"],
   ["Phone", true, rounds, "rounds"],
+  ["Desktop", false, continuous, "continuous"],
+  ["Phone", true, continuous, "continuous"],
   ["Desktop", false, sends, "sends"],
   ["Phone", true, sends, "sends"],
   ["Desktop", false, slowPage, "slow-page"],
