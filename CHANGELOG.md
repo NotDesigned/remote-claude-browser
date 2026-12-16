@@ -8,7 +8,7 @@
 
 ### 新增
 
-- 页面模式可用 `?input=buffered` 在本地写 Claude 聊天草稿。中文选词和光标移动不经过网络，发送时才同步全文；远程聊天框已有文字时自动改用混合输入。见[使用](docs/usage.md)。
+无
 
 ### 变更
 
@@ -21,6 +21,24 @@
 ### 升级步骤
 
 无
+
+## [0.6.3] - 2026-12-16
+
+### 新增
+
+- 页面模式可用 `?input=buffered` 在本地写 Claude 聊天草稿。中文选词和光标移动不经过网络，发送时才同步全文；远程聊天框已有文字时自动改用混合输入。见[使用](docs/usage.md)。
+
+### 变更
+
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+- 按[部署 · 升级](docs/deployment.md#升级)更新到 `v0.6.3`。无需升级 remote-cc。服务端重启会中断远程页面，CPA 实例切换镜像时会中断正在进行的调用。
 
 ## [0.6.2] - 2026-12-16
 
@@ -508,7 +526,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.2...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.5.5...v0.6.0
