@@ -1,17 +1,17 @@
-/** Which way a tab types in page mode: single-writer, hybrid or the legacy way. */
+/** Which way a tab types in page mode: single-writer, hybrid, buffered or the legacy way. */
 const INPUT_MODE_KEY = "mirror.input-mode";
 
-export type InputMode = "legacy" | "proxy" | "hybrid";
+export type InputMode = "legacy" | "proxy" | "hybrid" | "buffered";
 
 const isMode = (value: string | null): value is InputMode =>
-  value === "legacy" || value === "proxy" || value === "hybrid";
+  value === "legacy" || value === "proxy" || value === "hybrid" || value === "buffered";
 
 /**
  * The tab's own choice, kept for the tab's session: `?input=legacy` types the legacy way even where
  * the gateway offers more, `?input=hybrid` asks for hybrid input and `?input=proxy` for
- * single-writer input. A choice only opts out or picks among what the gateway offers
- * (resolveInputMode): none turns on a mode the gateway does not offer, so a tab that once asked for
- * one does not stay in it after the gateway turned it off. `?input=auto` forgets the choice.
+ * single-writer input. Buffered input uses hybrid outside the chat composer.
+ * A choice only picks among what the gateway offers (resolveInputMode); it cannot enable a
+ * mode the gateway turned off. `?input=auto` forgets the choice.
  */
 export function inputModeOverride(
   search: string,
@@ -37,8 +37,9 @@ export function inputModeOverride(
  */
 export function resolveInputMode(
   override: InputMode | null,
-  offered: { proxy: boolean; hybrid: boolean; hybridDefault: boolean },
+  offered: { proxy: boolean; hybrid: boolean; hybridDefault: boolean; buffered?: boolean },
 ): InputMode {
+  if (override === "buffered" && offered.hybrid && offered.buffered) return "buffered";
   if (override === "legacy") return "legacy";
   if (override === "hybrid" && offered.hybrid) return "hybrid";
   if (override === "proxy" && offered.proxy) return "proxy";

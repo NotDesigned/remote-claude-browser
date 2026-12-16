@@ -638,7 +638,10 @@ async function run(
   const page: Page = await context.newPage();
   page.on("pageerror", (error) => console.error(`${label} viewer error`, error.message));
   try {
-    await page.goto(origin + `/?sid=client-1&inputlab=1${hybridInput ? "&input=hybrid" : ""}`);
+    await page.goto(
+      origin +
+        `/?sid=client-1&inputlab=1${body === buffered ? "&input=buffered" : hybridInput ? "&input=hybrid" : ""}`,
+    );
     await page.waitForFunction(
       () => document.querySelector("#mirror-host")?.getAttribute("data-input-ready") === "true",
     );
@@ -745,6 +748,44 @@ async function run(
     hub.invalidateDocument();
     await remote.close();
   }
+}
+
+/** COMPOSER_SMOKE_ONLY=buffered SMOKE_INPUT=hybrid: local IME, then one guarded submission. */
+async function buffered({ page, remote, compose, sentInput }: Mirror): Promise<void> {
+  const draft = page.getByRole("textbox", { name: "本地草稿" });
+  await draft.waitFor({ timeout: 3000 });
+  assert.equal(await draft.evaluate((el) => document.activeElement === el), true);
+  await compose("jintian", "今天");
+  await compose("tianqi", "天气");
+  await page.keyboard.press("Shift+Enter");
+  await compose("haoa", "好啊");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.insertText("极了");
+  await page.waitForTimeout(400);
+  const text = "今天天气\n好极了啊";
+  assert.equal(await draft.inputValue(), text);
+  const edits = () => sentInput.filter((m) => m.t === "key" || m.t === "text" || m.t === "value");
+  assert.deepEqual(edits(), []);
+  await page.keyboard.press("Enter");
+  await compose("xiaju", "下句");
+  await remote.waitForFunction(() => (window as any).sentMessages.length === 1, undefined, {
+    timeout: 5000,
+  });
+  const ready = page.locator(".buffered-input [role=status]").filter({ hasText: "本地草稿" });
+  await ready.waitFor({ timeout: 5000 });
+  assert.equal(await draft.inputValue(), "下句");
+  assert.deepEqual(
+    edits().map((m) => m.t),
+    ["text", "key", "key"],
+  );
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await remote.waitForFunction(() => (window as any).sentMessages.length === 2, undefined, {
+    timeout: 5000,
+  });
+  await ready.waitFor({ timeout: 5000 });
+  assert.deepEqual(await remote.evaluate(() => (window as any).sentMessages), [text, "下句"]);
+  assert.equal(await draft.inputValue(), "");
+  assert.equal(await page.getByRole("status").filter({ hasText: "未确认" }).count(), 0);
 }
 
 /** Several messages in a row, typing on straight after each send. */
@@ -1645,6 +1686,8 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
       matched === compared.length,
       `${label} ${name}: the replay's field matched the page's hash ${result.replayHash}`,
     );
+  // Buffered drafts never edit the replay, so no typing echo window should open.
+  if (name === "buffered") assert.equal(windowMs.length, 0);
   // A phone types with insertText alone in "caret": no composition ends there to close a window.
   // Hybrid input holds a textarea's value back itself, without echo windows. In "remount" it
   // sends what is typed into a composer the page mounted anew without writing it here, until
@@ -1652,6 +1695,7 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
   // ends with its removal when a late ack had not closed it yet.
   if (
     !proxyInput &&
+    name !== "buffered" &&
     !(name === "caret" && label === "Phone") &&
     !(hybridInput && (name === "textarea" || name === "remount"))
   )
@@ -3513,9 +3557,12 @@ const leftOut: Record<string, string | false> = {
   caret:
     !(proxyInput || hybridInput || link.rttMs === 0) &&
     "caret runs only with proxy or hybrid input, or legacy input over a direct link",
+  buffered: !hybridInput && "buffered needs SMOKE_INPUT=hybrid",
   remount: !hybridInput && "remount runs only with hybrid input (SMOKE_INPUT=hybrid)",
 };
 const allRuns: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> = [
+  ["Desktop", false, buffered, "buffered"],
+  ["Phone", true, buffered, "buffered"],
   ["Desktop", false, rounds, "rounds"],
   ["Phone", true, rounds, "rounds"],
   ["Desktop", false, sends, "sends"],

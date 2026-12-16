@@ -1,0 +1,49 @@
+.buffered-input {
+  position: fixed;
+  z-index: 30;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(42rem, calc(100% - 24px));
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid GrayText;
+  border-radius: 16px;
+  background: Canvas;
+  color: CanvasText;
+  box-shadow: 0 4px 24px #0002;
+  font-size: 13px;
+}
+.buffered-input textarea {
+  grid-column: 1 / -1;
+  resize: vertical;
+  max-height: 35dvh;
+  font:
+    16px/1.5 system-ui,
+    sans-serif;
+  color: inherit;
+  background: inherit;
+  border: none;
+  padding: 4px;
+}
+.buffered-input button {
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 14px;
+  cursor: pointer;
+}
+.buffered-input button:first-of-type {
+  grid-column: 1 / -1;
+}
+.buffered-input button:last-child {
+  color: white;
+  background: #aa4b2e;
+}
+.buffered-input button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}

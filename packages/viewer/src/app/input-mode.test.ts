@@ -65,6 +65,16 @@ describe("input mode", () => {
     expect(resolveInputMode("legacy", { ...offered, hybridDefault: true })).toBe("legacy");
   });
 
+  it("only offers buffered input with both hybrid and strict field checks", () => {
+    const storage = memory();
+    expect(inputModeOverride("?input=buffered", storage)).toBe("buffered");
+    expect(resolveInputMode(inputModeOverride("", storage), { ...offered, buffered: true })).toBe(
+      "buffered",
+    );
+    expect(resolveInputMode("buffered", offered)).toBe("proxy");
+    expect(resolveInputMode("buffered", { ...none, buffered: true })).toBe("legacy");
+  });
+
   it("never turns on a mode the gateway does not offer", () => {
     expect(resolveInputMode("hybrid", none)).toBe("legacy");
     expect(resolveInputMode("proxy", none)).toBe("legacy");

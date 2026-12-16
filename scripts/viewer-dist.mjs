@@ -3,7 +3,7 @@
 // pieces of their fixture servers that are the same in every smoke; each keeps its own /api stubs.
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { extname, join, resolve } from "node:path";
+import { extname, join, resolve, sep } from "node:path";
 
 const BUILD = "pnpm --filter @mirror/viewer... run build";
 const SOURCES = ["packages/viewer/src", "packages/viewer/index.html", "packages/protocol/src"];
@@ -42,7 +42,7 @@ const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/cs
  */
 export async function serveViewerFile(root, pathname, response, headers = {}) {
   const file = resolve(root, pathname === "/" ? "index.html" : `.${pathname}`);
-  if (!file.startsWith(root + "/")) {
+  if (!file.startsWith(root + sep)) {
     response.writeHead(403).end();
     return;
   }
