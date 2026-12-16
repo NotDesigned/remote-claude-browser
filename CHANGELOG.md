@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.6.6] - 2026-12-17
+
+### 新增
+
+无
+
+### 变更
+
 - 浏览器配置的网络隔离启动时，等 Mihomo 的虚拟网卡真正开始收发再启动浏览器（最多 5 秒，超时记入日志并照常启动）。以前只等代理端口，机器繁忙时虚拟网卡晚约 1 秒，浏览器最初的连接会失败。
 - 录制器漏记节点移动时，排在该节点前面的新节点不再从页面模式的画面里消失。
 - 浏览器刚启动就打开画面模式时，画面不再一直停在低清：负责高清缩放的扩展还没开始监听时会漏掉请求，以前漏一次整个会话就停用高清，现在没生效会重发。
@@ -564,7 +582,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.5...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.6...HEAD
+[0.6.6]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.4...v0.6.6
 [0.6.5]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.2...v0.6.3
