@@ -316,6 +316,8 @@ async function cdpProbe(input) {
       ))`,
       );
       if (zooms.find((tab) => tab.url.endsWith("/page"))?.zoom === 2) break;
+      // As the gateway does: the extension misses what is asked before its worker first runs.
+      if (n % 5 === 4) await zoom.set({ sessionId }, 2);
       await delay(100);
     }
     assert.deepEqual(

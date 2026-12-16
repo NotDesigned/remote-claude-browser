@@ -38,8 +38,13 @@ const SHARP_MIN_INTERVAL_MS = 1_500;
 const SHARP_MAX_INTERVAL_MS = 30_000;
 /** Frames closer than this are real activity, unlike a lone blinking caret. */
 const BURST_GAP_MS = 150;
-const ZOOM_SETTLE_MS = 1_500;
+const ZOOM_SETTLE_MS = 5_000;
 const ZOOM_POLL_MS = 50;
+/**
+ * A zoom not seen by then is asked for again: the extension misses what is asked before its worker
+ * first runs, which just after the browser starts takes a moment.
+ */
+const ZOOM_RETRY_MS = 500;
 const STATS_INTERVAL_MS = 1_000;
 /** Beyond this the held frame is pushed out; at full frame rate the next frame does it for free. */
 const VIDEO_FLUSH_MS = 50;
@@ -270,10 +275,18 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     })) as { result?: { value?: unknown } };
     return Number(result.result?.value);
   };
-  /** A page at the wanted zoom reports it as its density, as the window has a density of 1. */
-  const zoomTookEffect = async (state: TabState, zoom: number): Promise<boolean> => {
-    for (let waited = 0; waited < ZOOM_SETTLE_MS; waited += ZOOM_POLL_MS) {
+  /**
+   * Waits for a zoom already asked for, asking again while it has not applied. A page at the wanted
+   * zoom reports it as its density, as the window has a density of 1.
+   */
+  const zoomTookEffect = async (
+    state: TabState,
+    browserZoom: BrowserZoom,
+    zoom: number,
+  ): Promise<boolean> => {
+    for (let waited = 0; waited < ZOOM_SETTLE_MS && current(state); waited += ZOOM_POLL_MS) {
       if (Math.abs((await pageDensity(state)) - zoom) < 0.01) return true;
+      if (waited > 0 && waited % ZOOM_RETRY_MS === 0) await browserZoom.set(state.target, zoom);
       await new Promise((resolve) => setTimeout(resolve, ZOOM_POLL_MS));
     }
     return false;
@@ -288,13 +301,14 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       if (zoomingOut) await opts.browserZoom.set(state.target, zoom);
       await applyMetrics(state, zoom);
       if (!zoomingOut) await opts.browserZoom.set(state.target, zoom);
-      if (zoom > 1 && !(await zoomTookEffect(state, zoom)))
+      if (zoom > 1 && !(await zoomTookEffect(state, opts.browserZoom, zoom)) && current(state))
         throw new Error(`Browser zoom ${zoom} did not take effect`);
       zoomBubbleShown(state);
     } catch (error) {
       if (zoom > 1) {
         // Without the zoom the larger window would show a tiny page, so undo all of it.
-        zoomBroken = true;
+        // A tab that closed meanwhile says nothing about the zoom of the others.
+        if (current(state)) zoomBroken = true;
         state.hub.pixelZoom = 1;
         await applyMetrics(state, 1).catch(report);
         await opts.browserZoom.set(state.target, 1).catch(() => {});
@@ -313,7 +327,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       if (!opts.browserZoom || zoom <= 1 || !current(state)) return;
       if (Math.abs((await pageDensity(state)) - zoom) < 0.01) return;
       await opts.browserZoom.set(state.target, zoom);
-      await zoomTookEffect(state, zoom);
+      await zoomTookEffect(state, opts.browserZoom, zoom);
       zoomBubbleShown(state);
     } finally {
       if (
