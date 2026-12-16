@@ -98,7 +98,44 @@ export function synthesizeFresh(tree: LiveTree): Synthesized {
     for (const inner of nested) attach(inner);
   };
   for (const iframe of frames) attach(iframe);
-  for (const entry of tree.sidecar) events.push(restamp(entry.event, timestamp));
+  // Constructed (adopted) stylesheets are shared by styleId. The adopter that first carried a
+  // sheet's rules may since have been dropped, leaving later adopters referencing an id whose
+  // definition is gone; the Replayer's styleMirror would then have nothing for it and give the
+  // shadow root an empty adoptedStyleSheets. Re-attach each still-referenced definition to the
+  // first adopt event so every adoption that follows resolves. (Its `id` is a live host, which
+  // applyAdoptedStyleSheet needs to construct the sheet.)
+  let firstAdopt: eventWithTime | undefined;
+  const definedStyleIds = new Set<number>();
+  const referencedStyleIds = new Set<number>();
+  for (const entry of tree.sidecar) {
+    const data = entry.event.data as {
+      source?: number;
+      styleIds?: number[];
+      styles?: { styleId?: number }[];
+    };
+    if (
+      entry.event.type !== EventType.IncrementalSnapshot ||
+      data.source !== IncrementalSource.AdoptedStyleSheet
+    )
+      continue;
+    if (firstAdopt === undefined) firstAdopt = entry.event;
+    for (const style of data.styles ?? [])
+      if (typeof style?.styleId === "number") definedStyleIds.add(style.styleId);
+    for (const id of data.styleIds ?? []) referencedStyleIds.add(id);
+  }
+  const missingDefs = [...referencedStyleIds].filter(
+    (id) => !definedStyleIds.has(id) && tree.constructedSheets.has(id),
+  );
+  for (const entry of tree.sidecar) {
+    let event = restamp(entry.event, timestamp);
+    if (missingDefs.length > 0 && entry.event === firstAdopt) {
+      const data = event.data as Record<string, unknown> & { styles?: unknown[] };
+      const existing = Array.isArray(data.styles) ? data.styles : [];
+      const injected = missingDefs.map((id) => structuredClone(tree.constructedSheets.get(id)!));
+      event = { ...event, data: { ...data, styles: [...injected, ...existing] } } as eventWithTime;
+    }
+    events.push(event);
+  }
   for (const event of tree.frameScrolls.values()) events.push(restamp(event, timestamp));
   for (const list of tree.canvas.values())
     for (const event of list) events.push(restamp(event, timestamp));

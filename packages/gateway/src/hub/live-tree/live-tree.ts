@@ -128,6 +128,12 @@ interface SideEntry {
   bytes: number;
 }
 
+/** One entry of an adoptedStyleSheet event's `styles`: a constructed sheet's id and its rules. */
+export interface ConstructedSheet {
+  styleId: number;
+  rules: unknown;
+}
+
 interface AddedNode {
   parentId: number;
   previousId?: number | null;
@@ -198,6 +204,11 @@ export class LiveTree {
   private readonly pendingDocs = new Map<number, AddedNode>();
   sidecar: SideEntry[] = [];
   private sidecarOwners = new Map<number, number>();
+  /**
+   * Constructed (adopted) stylesheet definitions by styleId, kept for the tree's whole life (a
+   * shared sheet outlives any one adopter). Bounded by the page's distinct constructed sheets.
+   */
+  readonly constructedSheets = new Map<number, ConstructedSheet>();
   /** Latest scroll of each frame document. */
   readonly frameScrolls = new Map<number, eventWithTime>();
   /** Per canvas: the latest full sampled frame and the commands after it. */
@@ -838,6 +849,15 @@ export class LiveTree {
   private addSidecar(event: eventWithTime, data: Record<string, unknown>): void {
     const owner = typeof data.id === "number" ? data.id : undefined;
     const styleId = typeof data.styleId === "number" ? data.styleId : undefined;
+    // A constructed (adopted) sheet is shared by id: the recorder sends its rules once, with the
+    // first adopter, then later adopters reference the id with no rules. Keep each definition so a
+    // synthesized snapshot can re-attach it even after that first adopter has been dropped.
+    if (data.source === IncrementalSource.AdoptedStyleSheet && Array.isArray(data.styles)) {
+      for (const style of data.styles as { styleId?: unknown }[]) {
+        if (style !== null && typeof style === "object" && typeof style.styleId === "number")
+          this.constructedSheets.set(style.styleId, structuredClone(style) as ConstructedSheet);
+      }
+    }
     // A constructed sheet's replace() gives it all its rules: what came before is moot.
     if (
       data.source === IncrementalSource.StyleSheetRule &&
