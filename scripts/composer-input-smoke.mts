@@ -752,7 +752,14 @@ async function run(
 }
 
 /** COMPOSER_SMOKE_ONLY=buffered SMOKE_INPUT=hybrid: local IME, then one guarded submission. */
-async function buffered({ page, remote, mirrored, compose, sentInput }: Mirror): Promise<void> {
+async function buffered({
+  page,
+  remote,
+  mirrored,
+  compose,
+  sentInput,
+  softKeyboard,
+}: Mirror): Promise<void> {
   const draft = mirrored.locator("#composer");
   assert.equal(await page.locator("textarea:focus").count(), 0);
   await draft.waitFor({ timeout: 3000 });
@@ -788,13 +795,54 @@ async function buffered({ page, remote, mirrored, compose, sentInput }: Mirror):
     edits().map((m) => m.t),
     ["text", "key", "key"],
   );
-  await mirrored.locator("#send").click();
+  const sendButton = mirrored.locator("#send");
+  if (softKeyboard) await sendButton.tap();
+  else await sendButton.click();
   await remote.waitForFunction(() => (window as any).sentMessages.length === 2, undefined, {
     timeout: 5000,
   });
   await ready();
   assert.deepEqual(await remote.evaluate(() => (window as any).sentMessages), [text, "下一句"]);
   assert.equal(await draft.textContent(), "");
+  const expected = [text, "下一句"];
+  // The remote sees an empty composer until submission, so its button may be unavailable.
+  for (const state of ["disabled", "hidden", "missing"] as const) {
+    await remote.evaluate((state) => {
+      const button = document.querySelector<HTMLButtonElement>("#send")!;
+      if (state === "disabled") button.disabled = true;
+      if (state === "hidden") button.hidden = true;
+      if (state === "missing") button.remove();
+    }, state);
+    if (state === "disabled") {
+      await mirrored.locator("#send:disabled").waitFor({ timeout: 3000 });
+    } else
+      await sendButton.waitFor({
+        state: state === "missing" ? "detached" : "hidden",
+        timeout: 3000,
+      });
+    const message = "按钮" + state;
+    await page.keyboard.insertText(message);
+    if (state === "disabled") {
+      assert.equal(await sendButton.isEnabled(), true);
+      assert.equal(await remote.locator("#send").isDisabled(), true);
+    }
+    const control =
+      state === "disabled"
+        ? sendButton
+        : mirrored.getByRole("button", { name: "发送", exact: true });
+    if (softKeyboard) await control.tap({ timeout: 3000 });
+    else await control.click({ timeout: 3000 });
+    expected.push(message);
+    await remote.waitForFunction((n) => (window as any).sentMessages.length >= n, expected.length, {
+      timeout: 5000,
+    });
+    await ready();
+    assert.deepEqual(await remote.evaluate(() => (window as any).sentMessages), expected);
+    assert.equal(await draft.textContent(), "");
+    if (state === "disabled") assert.equal(await sendButton.isDisabled(), true);
+    assert.equal(await mirrored.getByRole("button", { name: "发送", exact: true }).count(), 0);
+  }
+  assert.equal(edits().filter((msg) => msg.t === "text").length, expected.length);
   assert.equal(
     await page
       .getByRole("button")

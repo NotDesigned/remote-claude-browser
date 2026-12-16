@@ -35,7 +35,11 @@ function setup() {
   const open = (tab = "a") => {
     const frame = new FakeEventTarget();
     const input = new FakeDocument().createElement("div");
-    input.closest = () => input;
+    input.closest = (selector) => (selector === "form" ? null : input);
+    Object.assign(input.ownerDocument, {
+      querySelector: () => null,
+      documentElement: { clientWidth: 390 },
+    });
     input.focus();
     buffer.attach(tab, frame as unknown as Window);
     const emit = (type: string, init = {}) =>

@@ -622,6 +622,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
           replayAppliedFrame = null;
           if (proxyActive()) proxyInput.replayApplied();
           else hybridInput.replayApplied();
+          buffered?.refreshButton();
         });
     },
     onEditablePatched: () => {

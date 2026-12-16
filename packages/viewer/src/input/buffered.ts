@@ -20,7 +20,7 @@ interface Draft {
 
 const composer = '.ProseMirror[contenteditable="true"][role="textbox"]';
 const sendControl =
-  'button[data-testid="send-button"],button[aria-label="Send message"],button[aria-label="发送消息"]';
+  'button[data-testid="send-button"],button[aria-label="Send message" i],button[aria-label="发送消息"]';
 
 /** The existing replay host stays the native editor. Only a submission crosses the wire. */
 export function createBufferedInput(options: Options) {
@@ -39,12 +39,84 @@ export function createBufferedInput(options: Options) {
     timer: ReturnType<typeof setTimeout>;
   } | null = null;
   let composing = false;
+  let releaseButton: (() => void) | undefined;
+  let button: HTMLButtonElement | null = null;
+  let fallback: HTMLButtonElement | null = null;
+  function clearButton() {
+    releaseButton?.();
+    releaseButton = undefined;
+    button = null;
+    fallback?.remove();
+    fallback = null;
+  }
+
+  // The remote composer stays empty until submit. Its button may be disabled, hidden or
+  // replaced by a voice control. Only change the local replay, never the remote button.
+  function refreshButton() {
+    const host = current?.field.element;
+    if (!host || !host.isConnected || pending || composing || !host.textContent?.trim()) {
+      clearButton();
+      return;
+    }
+    const doc = host.ownerDocument;
+    const root = host.closest("form") ?? doc;
+    const candidate = root.querySelector<HTMLButtonElement>(sendControl);
+    const visible = (el: HTMLElement | null) =>
+      el &&
+      el.getClientRects().length > 0 &&
+      doc.defaultView?.getComputedStyle(el).visibility !== "hidden";
+    if (
+      visible(
+        root.querySelector(
+          'button[data-testid="stop-button"],button[aria-label="Stop generating" i],button[aria-label="停止生成"]',
+        ),
+      )
+    ) {
+      clearButton();
+      return;
+    }
+    if (button !== candidate) {
+      clearButton();
+      button = candidate;
+    }
+    if (candidate && visible(candidate)) {
+      if (!releaseButton) {
+        const disabled = candidate.disabled;
+        const aria = candidate.getAttribute("aria-disabled");
+        releaseButton = () => {
+          if (disabled) candidate.disabled = true;
+          if (aria === "true") candidate.setAttribute("aria-disabled", aria);
+        };
+      }
+      if (candidate.disabled) candidate.disabled = false;
+      if (candidate.getAttribute("aria-disabled") === "true")
+        candidate.removeAttribute("aria-disabled");
+      if (doc.defaultView?.getComputedStyle(candidate).pointerEvents !== "none") {
+        fallback?.remove();
+        fallback = null;
+        return;
+      }
+    }
+    if (!fallback) {
+      fallback = doc.createElement("button");
+      fallback.type = "button";
+      fallback.textContent = "发送";
+      fallback.style.cssText =
+        "position:fixed;z-index:2147483647;border:0;border-radius:12px;background:#a94628;color:white;padding:10px 16px;font:15px system-ui;cursor:pointer;transform:translate(-100%,-100%)";
+      doc.body.append(fallback);
+    }
+    const box = host.getBoundingClientRect();
+    fallback.style.left =
+      Math.min(doc.documentElement.clientWidth - 4, Math.max(76, box.right)) + "px";
+    fallback.style.top = Math.max(48, box.top - 4) + "px";
+  }
   const notice = document.createElement("button");
   notice.onpointerdown = (event) => event.preventDefault();
   notice.type = "button";
   notice.style.cssText =
     "position:fixed;top:12%;left:50%;transform:translateX(-50%);z-index:30;padding:8px 16px;border-radius:10px;background:Canvas;color:CanvasText";
   function render() {
+    refreshButton();
     if (!current || (!current.draft.warning && !current.draft.previous.length)) {
       notice.remove();
       return;
@@ -94,6 +166,7 @@ export function createBufferedInput(options: Options) {
     if (!current) return;
     finish(false);
     current.draft.text = current.field.text();
+    clearButton();
     current = null;
     composing = false;
     notice.remove();
@@ -175,10 +248,16 @@ export function createBufferedInput(options: Options) {
     const inside = (event: Event) =>
       current?.tab === tab && current.field.element.contains(event.target as Node);
     const start = (event: Event) => {
-      if (inside(event)) composing = true;
+      if (inside(event)) {
+        composing = true;
+        refreshButton();
+      }
     };
     const end = (event: Event) => {
-      if (inside(event)) composing = false;
+      if (inside(event)) {
+        composing = false;
+        refreshButton();
+      }
     };
     const key = (event: KeyboardEvent) => {
       if (
@@ -205,6 +284,7 @@ export function createBufferedInput(options: Options) {
     };
     const input = (event: Event) => {
       if (!inside(event)) return;
+      refreshButton();
       const element = current!.field.element;
       if (element.textContent)
         for (const p of element.querySelectorAll("[data-placeholder]")) {
@@ -222,7 +302,11 @@ export function createBufferedInput(options: Options) {
       if (text) frame.document.execCommand("insertText", false, text);
     };
     const press = (event: Event) => {
-      if (!current || current.tab !== tab || !(event.target as Element)?.closest?.(sendControl))
+      if (
+        !current ||
+        current.tab !== tab ||
+        (event.target !== fallback && !(event.target as Element)?.closest?.(sendControl))
+      )
         return;
       if (!current.field.text().trim() && !pending) return;
       event.stopPropagation();
@@ -253,8 +337,15 @@ export function createBufferedInput(options: Options) {
         "click",
       ].map((type) => [type, press] as [string, typeof press]),
     ];
+    const reposition = () => {
+      if (fallback && current?.tab === tab) refreshButton();
+    };
+    frame.addEventListener("resize", reposition);
+    frame.addEventListener("scroll", reposition, true);
     for (const [type, fn] of listeners) frame.addEventListener(type, fn as EventListener, true);
     return () => {
+      frame.removeEventListener("resize", reposition);
+      frame.removeEventListener("scroll", reposition, true);
       for (const [type, fn] of listeners)
         frame.removeEventListener(type, fn as EventListener, true);
       if (current?.tab === tab) hide();
@@ -262,6 +353,7 @@ export function createBufferedInput(options: Options) {
   }
   return {
     attach,
+    refreshButton,
     settled,
     hide,
     owns: (element: Element) => current?.field.element === element,
