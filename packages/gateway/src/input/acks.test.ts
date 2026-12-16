@@ -567,7 +567,7 @@ describe("submit guard", () => {
     );
     // The page rewrote a word near the start: the same length, the beginning differs.
     const typed = "don't say teh word anywhere in this message please";
-    expect(guardDetail(expectFor(typed), fence(typed.replace("'", "\u2019")))).toBe(
+    expect(guardDetail(expectFor(typed), fence(typed.replaceAll("'", "\u2019")))).toBe(
       `here ${typed.length} page ${typed.length} head differs`,
     );
     // A rewrite near the end keeps the beginning.

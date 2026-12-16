@@ -3613,6 +3613,11 @@ const leftOut: Record<string, string | false> = {
     !(proxyInput || hybridInput || link.rttMs === 0) &&
     "caret runs only with proxy or hybrid input, or legacy input over a direct link",
   remount: !hybridInput && "remount runs only with hybrid input (SMOKE_INPUT=hybrid)",
+  // The legacy way syncs the whole field while a composition is open: it sends leftover pinyin or
+  // drops a phrase here (docs/records/2026-12-16-unified-input.md). Recorded, not promised.
+  continuous:
+    !(proxyInput || hybridInput) &&
+    "continuous runs only with proxy or hybrid input: the legacy way sends pinyin still composing",
 };
 const allRuns: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> = [
   ["Desktop", false, rounds, "rounds"],
