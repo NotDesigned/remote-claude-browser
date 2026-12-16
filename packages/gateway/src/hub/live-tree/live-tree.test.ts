@@ -179,6 +179,31 @@ describe("LiveTree seed and synthesize", () => {
 });
 
 describe("LiveTree mutations", () => {
+  it("places a node before one the batch moved away without its add, at its parent's end", () => {
+    const tree = seeded();
+    // The page moved p#7 into a new <i>#20 and typed text#21 before it; the recorder sent the
+    // remove of p#7 and the adds of #20 and #21, but lost p#7's add into #20.
+    tree.apply(
+      mutation({
+        removes: [{ parentId: 4, id: 7 }],
+        adds: [add(5, el(20, "i"), null), add(20, text(21, "typed"), 7)],
+      }),
+    );
+    // The Replayer drops #21 (its next sibling is gone); the page has it in #20.
+    expect(childIds(find(shown(tree), 20))).toEqual([21]);
+    expect(tree.stats().anomalies.lostNext).toBe(1);
+    expect(tree.stats().anomalies.orphanAdd).toBe(0);
+    roundTrip(tree);
+  });
+
+  it("still drops an add whose next sibling never existed", () => {
+    const tree = seeded();
+    tree.apply(mutation({ adds: [add(5, el(20, "i"), 999)] }));
+    expect(tree.has(20)).toBe(false);
+    expect(tree.stats().anomalies.orphanAdd).toBe(1);
+    expect(tree.stats().anomalies.lostNext).toBe(0);
+  });
+
   it("places adds by next sibling, waiting for siblings and parents that come later", () => {
     const tree = seeded();
     // Recorded order: a child before its parent, a node before the next sibling it names.

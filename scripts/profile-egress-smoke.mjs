@@ -388,21 +388,7 @@ async function probe(mode, input) {
       (entry) => entry.family === "IPv4" && !entry.internal && !entry.address.startsWith("198.18."),
     )?.address;
   assert.ok(address, "namespace eth0 address missing");
-  // The profile broker waits for Mihomo's proxy port, which is up before its TUN carries traffic:
-  // the first request into a namespace started a moment ago can be closed unanswered (CI's
-  // independent-exits stage probes exit B straight after starting it). Only a request that got no
-  // answer is tried again, for a few seconds; any answer is checked below as before.
-  const deadline = Date.now() + 5000;
-  let response;
-  for (;;) {
-    try {
-      response = await fetch("http://203.0.113.10/", { signal: AbortSignal.timeout(5000) });
-      break;
-    } catch (error) {
-      if (Date.now() > deadline) throw error;
-      await new Promise((done) => setTimeout(done, 200));
-    }
-  }
+  const response = await fetch("http://203.0.113.10/", { signal: AbortSignal.timeout(5000) });
   assert.equal(await response.text(), fixtureBody(input.exit));
   const udp = await udpRequest(Buffer.from("interface-bound"), "203.0.113.10", 12345, address);
   assert.equal(udp.toString(), `${input.exit}:interface-bound`);

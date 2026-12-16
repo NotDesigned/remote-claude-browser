@@ -108,6 +108,62 @@ async function listen(server, target) {
   });
 }
 
+/** How long a start waits for Mihomo's TUN to carry the browser's traffic. */
+const TUN_READY_MS = 5000;
+/**
+ * Mihomo listens on its proxy port before its TUN carries traffic: on a busy host about a second
+ * before. A connection the browser opened in between was lost (accepted, then closed unanswered).
+ * Run as the browser's user, so policy routing takes it into the TUN, this connects to an address
+ * Mihomo's rules reject (10.0.0.0/8): the connection completes only once the TUN's stack handles
+ * connections, and goes no further than Mihomo, so nothing leaves by the exit. Exits 0 once a
+ * connection completed, 1 when the deadline (argv[1], ms) passes.
+ */
+const TUN_READY_PROBE = [
+  'const net = require("node:net");',
+  "const end = Date.now() + Number(process.argv[1]);",
+  "const attempt = () => {",
+  '  const socket = net.connect({ host: "10.255.255.254", port: 9 });',
+  "  const timer = setTimeout(() => retry(socket), 250);",
+  '  socket.once("connect", () => { clearTimeout(timer); socket.destroy(); process.exit(0); });',
+  '  socket.once("error", () => { clearTimeout(timer); retry(socket); });',
+  "};",
+  "const retry = (socket) => {",
+  "  socket.destroy();",
+  "  if (Date.now() > end) process.exit(1);",
+  "  setTimeout(attempt, 20);",
+  "};",
+  "attempt();",
+].join("\n");
+
+/**
+ * Waits until the namespace's TUN carries the browser's traffic. Best effort: false when it was
+ * not seen within TUN_READY_MS, and the start goes on, as it did before this check.
+ */
+async function waitTun(namespace) {
+  try {
+    await exec(
+      "ip",
+      [
+        "netns",
+        "exec",
+        namespace,
+        "setpriv",
+        `--reuid=${UID}`,
+        `--regid=${UID}`,
+        "--clear-groups",
+        process.execPath,
+        "-e",
+        TUN_READY_PROBE,
+        String(TUN_READY_MS),
+      ],
+      { timeout: TUN_READY_MS + 3000, env: { PATH: process.env.PATH, LANG: "C.UTF-8" } },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function waitPort(host, port, child) {
   const deadline = Date.now() + 12000;
   while (Date.now() < deadline) {
@@ -320,6 +376,10 @@ export async function startProfileBroker({
       phase("mihomo");
       await network("route", info);
       phase("route");
+      // Only once routed: the browser's user reaches the TUN by the policy route just added.
+      if (!(await waitTun(info.name)))
+        console.error(`Mihomo's TUN in ${info.name} was not seen ready in ${TUN_READY_MS} ms`);
+      phase("tun");
       if (stopping || desired.get(id) !== target) throw new Error("Egress start cancelled");
       if (child.exitCode !== null || child.signalCode !== null)
         throw new Error("Mihomo exited during startup");
