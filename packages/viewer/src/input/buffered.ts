@@ -229,6 +229,11 @@ export function createBufferedInput(options: Options) {
       const node = options.nodeId(element);
       if (!field || node < 0) return;
       hide();
+      // Text that is not this tab's own draft came from the remote composer. A submission there
+      // must start from an empty field, so the strict check would refuse every send: leave this
+      // field to hybrid input. Once it is empty again, the next focus or key takes it back.
+      const shown = field.text();
+      if (normalizeEditableText(shown) !== "" && shown !== drafts.get(tab)?.text) return;
       const draft = drafts.get(tab) ?? { text: "", previous: [], warning: "" };
       drafts.set(tab, draft);
       current = {

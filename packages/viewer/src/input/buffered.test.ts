@@ -32,7 +32,7 @@ function setup() {
     send: (m) => !!sent.push(m),
     lastStamped: () => sent.length,
   });
-  const open = (tab = "a") => {
+  const open = (tab = "a", shown = "") => {
     const frame = new FakeEventTarget();
     const input = new FakeDocument().createElement("div");
     input.closest = (selector) => (selector === "form" ? null : input);
@@ -40,6 +40,7 @@ function setup() {
       querySelector: () => null,
       documentElement: { clientWidth: 390 },
     });
+    input.textContent = shown;
     input.focus();
     buffer.attach(tab, frame as unknown as Window);
     const emit = (type: string, init = {}) =>
@@ -111,6 +112,32 @@ it("does not submit a changed remote value or overwrite the next composition", (
   recover();
   expect(input.textContent).toBe("发送");
   expect(sent).toHaveLength(1);
+});
+
+it("leaves a composer holding remote text to hybrid input until it is empty", () => {
+  const { buffer, open, sent } = setup();
+  const { input, enter, emit } = open("a", "远端已有");
+  const owned = () => buffer.owns(input as unknown as Element);
+  expect(owned()).toBe(false);
+  enter();
+  expect(sent).toEqual([]);
+  input.textContent = "";
+  emit("keydown", { key: "a" });
+  expect(owned()).toBe(true);
+  input.textContent = "本地";
+  enter();
+  expect(sent).toMatchObject([{ t: "text", insert: "本地", buffered: true }]);
+});
+
+it("takes back a composer that still shows this tab's own draft", () => {
+  const { buffer, open, sent } = setup();
+  const { input, enter, emit } = open();
+  input.textContent = "未发完";
+  buffer.hide();
+  emit("focusin");
+  expect(buffer.owns(input as unknown as Element)).toBe(true);
+  enter();
+  expect(sent).toMatchObject([{ t: "text", insert: "未发完" }]);
 });
 
 it("retains an unconfirmed submission without retrying on timeout", () => {
