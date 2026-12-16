@@ -92,6 +92,7 @@ echo 'COMPOSE_FILE=compose.yml:compose.runtime.yml' >> .env
 | 维护者       | [docs/records/2026-11-27-page-mode-p1-gate.md](docs/records/2026-11-27-page-mode-p1-gate.md)                           | 页面模式单写者输入门槛                                    |
 | 维护者       | [docs/records/2026-12-04-hybrid-input.md](docs/records/2026-12-04-hybrid-input.md)                                     | 页面模式混合输入评测                                      |
 | 维护者       | [docs/records/2026-12-05-agent-refactor-detection-sites.md](docs/records/2026-12-05-agent-refactor-detection-sites.md) | 采集脚本整理后的检测站点核验                              |
+| 维护者       | [docs/records/2026-12-16-unified-input.md](docs/records/2026-12-16-unified-input.md)                                   | 页面模式输入统一为混合输入                                |
 
 ## 许可
 

@@ -270,9 +270,10 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       const current = move?.msg ?? msg;
       let ok = false;
       try {
-        const strict = (current.t === "text" || current.t === "key") && current.buffered === true;
-        const allowed = await deps.beforeDispatch?.(viewerId, current).catch(() => !strict);
-        if (strict && allowed !== true) return false;
+        const allowed =
+          deps.beforeDispatch === undefined
+            ? true
+            : await deps.beforeDispatch(viewerId, current).catch(() => true);
         ok = allowed === false ? false : await dispatch(viewerId, current, generation);
         return ok;
       } finally {

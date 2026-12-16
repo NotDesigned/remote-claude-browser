@@ -13,7 +13,6 @@ import type {
   Up,
 } from "@mirror/protocol";
 import {
-  CAP_BUFFERED_INPUT,
   CAP_LIVE_TREE,
   EventType,
   IncrementalSource,
@@ -22,7 +21,6 @@ import {
   Mod,
   editHash,
 } from "@mirror/protocol";
-import { createBufferedInput } from "../input/buffered";
 import { apiRequest } from "../api";
 import { DOWNLOAD_NOTICE_MS, startClientDownload } from "../auto-download";
 import { createBuildSkew } from "../build-skew";
@@ -51,7 +49,6 @@ import { createProxyInput, type ProxyInput } from "../input/proxy-input";
 import {
   createHybridInput,
   createHybridLab,
-  domField,
   type HybridInput,
   type HybridLab,
 } from "../input/hybrid-input";
@@ -258,19 +255,14 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   // Single-writer or hybrid input, as the gateway offers them and this tab asked (input-mode.ts),
   // while this viewer drives.
   const inputOverride = inputModeOverride(window.location.search, sessionArea());
-  let bufferedOffered = false;
   const inputMode = (): InputMode =>
     resolveInputMode(inputOverride, {
       proxy: sequencer.enabled() && sequencer.proxyEnabled(),
       hybrid: sequencer.enabled() && sequencer.hybridEnabled(),
       hybridDefault: sequencer.hybridDefault(),
-      buffered: bufferedOffered,
     });
   const proxyActive = () => inputMode() === "proxy" && presentation.isDriver();
-  const hybridActive = () => {
-    const mode = inputMode();
-    return (mode === "hybrid" || mode === "buffered") && presentation.isDriver();
-  };
+  const hybridActive = () => inputMode() === "hybrid" && presentation.isDriver();
   const proxyLab = createProxyLab();
   const replayNode = (id: number) => mirror.getReplayer()?.getMirror().getNode(id) ?? null;
   const replayNodeId = (node: Node) => mirror.getReplayer()?.getMirror().getId(node) ?? -1;
@@ -279,20 +271,6 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     "tab" in message && presentation.canInput(message.tab, "dom")
       ? (socket?.send(message) ?? false)
       : false;
-  const buffered =
-    inputOverride === "buffered"
-      ? createBufferedInput({
-          enabled: (tab) =>
-            inputMode() === "buffered" &&
-            activeTab() === tab &&
-            presentation.canInput(tab, "dom") &&
-            pageUrls.get(tab)?.startsWith("https://claude.ai/") === true,
-          files: (tab, files) => void uploadPastedFiles(tab, files),
-          nodeId: replayNodeId,
-          send: sendDomInput,
-          lastStamped: sequencer.lastStamped,
-        })
-      : null;
   /**
    * Asks for the page's copy of the focused editor (mirror.reconcileEditable). False when this
    * viewer cannot type in the active tab, so there is nothing to reconcile.
@@ -363,7 +341,6 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   const hybridLab = createHybridLab();
   const hybridInput: HybridInput = createHybridInput({
     active: hybridActive,
-    fieldFor: (element) => (buffered?.owns(element) ? null : domField(element)),
     tab: activeTab,
     send: sendDomInput,
     lastStamped: sequencer.lastStamped,
@@ -424,7 +401,6 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   /** An IME composition is open in the replay (see attachInteraction). */
   let composing = false;
   const echo = createEchoFilter({
-    bufferedIds: (tab) => buffered?.ids(tab),
     composing: () => composing,
     onWindowClosed: (closed) => {
       if (!inputLabOn) return;
@@ -622,7 +598,6 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
           replayAppliedFrame = null;
           if (proxyActive()) proxyInput.replayApplied();
           else hybridInput.replayApplied();
-          buffered?.refreshButton();
         });
     },
     onEditablePatched: () => {
@@ -634,7 +609,6 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     attachInteraction(tab, replayer) {
       // A press inside the mirror happens in its frame, out of the page's listeners' sight.
       const frame = replayer.iframe.contentWindow;
-      const detachBuffered = frame ? buffered?.attach(tab, frame) : undefined;
       const unlock = () => options.voice()?.unlock();
       frame?.addEventListener("pointerdown", unlock, true);
       frame?.addEventListener("keydown", unlock, true);
@@ -712,7 +686,6 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       });
       return () => {
         replayer.off("event-cast", replayed);
-        detachBuffered?.();
         unlockCleanup();
         detachInput();
       };
@@ -728,15 +701,11 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     entryMode: options.entryMode,
     preferredQuality: () => preferredPxQuality(viewStorage()),
     onTab: (tab) => {
-      buffered?.hide();
       proxyInput.flush();
       hybridInput.flush();
       dispatch({ type: "active-tab", tab });
     },
-    onViewMode: (mode) => {
-      buffered?.hide();
-      dispatch({ type: "view-mode", mode });
-    },
+    onViewMode: (mode) => dispatch({ type: "view-mode", mode }),
     onTabMode: (tab, mode) => dispatch({ type: "tab-mode", tab, mode }),
     onInputReady: (ready) => {
       if (options.isMounted()) dispatch({ type: "input-ready", ready });
@@ -790,7 +759,6 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     },
   };
   sequencer.subscribe((settled) => {
-    buffered?.settled(settled);
     if (settled.tab === activeTab() && proxyActive()) proxyInput.settled(settled);
     if (settled.tab === activeTab() && hybridActive()) hybridInput.settled(settled);
     inputResync.settled(settled.tab, settled.failedValue);
@@ -845,7 +813,6 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       clearInterval(frameRateTimer);
       controller.abort();
       for (const timer of downloadTimers) clearTimeout(timer);
-      buffered?.hide();
       socket?.close();
       resizeObserver.disconnect();
       keyboardReveal.dispose();
@@ -932,7 +899,6 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     }
     // A new connection numbers its input from 1 again, and says whether acks are on.
     if (message.t === "hello") {
-      bufferedOffered = message.caps?.includes(CAP_BUFFERED_INPUT) ?? false;
       sequencer.hello(message.caps);
       liveTree = message.caps?.includes(CAP_LIVE_TREE) ?? false;
       // The inputlab keeps one connection's acks: their numbers start again with it.
@@ -970,7 +936,6 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     if (message.t === "driver") {
       dispatch({ type: "driver", viewerId: message.viewerId });
       if (!presentation.isDriver()) {
-        buffered?.hide();
         // Another viewer drives now: this one types nothing and predicts nothing.
         proxyInput.flush();
         proxyInput.blur();
@@ -990,18 +955,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     }
     if (message.t === "tab-state")
       dispatch({ type: "page-state", tab: message.tab, state: message.state });
-    if (message.t === "tabs") {
-      if (buffered) {
-        for (const tab of pageUrls.keys()) {
-          if (!message.tabs.some((item) => item.id === tab)) {
-            buffered.forget(tab);
-            pageUrls.delete(tab);
-          }
-        }
-        for (const tab of message.tabs) pageUrls.set(tab.id, tab.url);
-      }
-      dispatch({ type: "tabs", tabs: message.tabs });
-    }
+    if (message.t === "tabs") dispatch({ type: "tabs", tabs: message.tabs });
     if (message.t === "download" && !dismissedDownloads.has(message.id)) {
       dispatch({ type: "download", message });
       // The link works from the start: the browser saves the file as it arrives, and shows that.
@@ -1040,7 +994,6 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       if (disposed) return;
       if (state !== "open") {
         // What was not acknowledged may not have arrived: offered again, never resent by itself.
-        buffered?.hide();
         predictOverlay.connectionLost();
         sequencer.connectionLost();
       }

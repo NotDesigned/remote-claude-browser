@@ -258,6 +258,13 @@ interface EnterMark {
   /** The field here at the last edit. */
   local: string;
   deferred: boolean;
+  /**
+   * An editing host is emptied here at once (clearSent): the field shows only what was typed
+   * after Enter (`localEnd` 0), as the page will once it has sent. Typing on in a composition
+   * then never needs the page's clear written under it: the page's acknowledgement says when it
+   * cleared, and only the model changes. If the page kept the text, it is shown again.
+   */
+  cleared: boolean;
 }
 
 /** Keys a page menu attached to the field takes while it is open. */
@@ -287,8 +294,56 @@ function menuOpenFor(field: HTMLElement): boolean {
   return false;
 }
 
+/** Blocks an editing host holds its lines in; an emptied field keeps its first one. */
+const BLOCK_TAGS = new Set([
+  "P",
+  "DIV",
+  "H1",
+  "H2",
+  "H3",
+  "H4",
+  "H5",
+  "H6",
+  "LI",
+  "PRE",
+  "BLOCKQUOTE",
+]);
+
 /** What a press on may send the field being edited. */
 const SEND_CONTROLS = "button,[role=button],input[type=submit],input[type=button]";
+/** A control that says it sends (claude.ai: `chat-input-send`, "Send message"). */
+const SEND_BUTTON =
+  'button[type=submit],input[type=submit],[data-testid*="send" i],[aria-label*="send" i],[aria-label*="发送"]';
+/** A control that stops a reply being written (claude.ai/code: `code-prompt-stop`, "Stop"). */
+const STOP_BUTTON =
+  '[data-testid*="stop" i],[aria-label="Stop" i],[aria-label*="stop generating" i],[aria-label*="stop response" i],[aria-label*="停止"]';
+/** How many ancestors of the field are searched for its own send and stop controls. */
+const CONTROL_REACH = 8;
+
+const isShown = (element: Element) =>
+  typeof element.getClientRects !== "function" || element.getClientRects().length > 0;
+
+/**
+ * Whether Enter in this field is known not to send: next to it the page shows a stop control and
+ * no usable send control (a reply being written that a message cannot join). The field's own
+ * controls are the ones in its nearest ancestor that holds any.
+ */
+function sendBlockedFor(field: HTMLElement): boolean {
+  let box: Element | null = field.parentElement;
+  for (let depth = 0; box !== null && depth < CONTROL_REACH; depth++, box = box.parentElement) {
+    if (typeof box.querySelectorAll !== "function") return false;
+    const stops = [...box.querySelectorAll(STOP_BUTTON)].filter(isShown);
+    const sends = [...box.querySelectorAll(SEND_BUTTON)].filter(
+      (button) =>
+        isShown(button) &&
+        !(button as HTMLButtonElement).disabled &&
+        button.getAttribute("aria-disabled") !== "true",
+    );
+    if (stops.length === 0 && sends.length === 0) continue;
+    return stops.length > 0 && sends.length === 0;
+  }
+  return false;
+}
 const NATIVE_SHORTCUTS = new Set(["a", "c", "x", "v", "z", "y"]);
 const MODIFIER_KEYS = new Set([
   "Shift",
@@ -414,6 +469,25 @@ export function domField(element: Element): HybridField | null {
     text,
     write(next, sel) {
       const current = text();
+      if (next === "" && current !== "") {
+        // Emptied as an editor leaves an empty field: one block holding the placeholder break,
+        // the caret inside it. Deleting the text alone leaves a bare block the caret falls out
+        // of, and what is typed next lands beside it, outside any paragraph.
+        const first = host.firstElementChild;
+        const block =
+          first !== null && BLOCK_TAGS.has(first.tagName) ? first : doc.createElement("p");
+        for (const child of [...host.childNodes]) if (child !== block) child.remove();
+        if (block.parentNode !== host) host.append(block);
+        const placeholder = doc.createElement("br");
+        placeholder.className = "ProseMirror-trailingBreak";
+        block.replaceChildren(placeholder);
+        try {
+          doc.getSelection()?.setBaseAndExtent(block, 0, block, 0);
+        } catch {
+          // A point the selection refuses: it stays where it is.
+        }
+        return;
+      }
       if (current !== next) {
         // Only the part that differs: the rest keeps its nodes and their replay ids.
         const { prefix, suffix } = commonEnds(current, next);
@@ -806,6 +880,17 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         return;
       }
       if (session.field.kind === "editable") {
+        if (mark.cleared) {
+          // Not known to have been sent by now (no acknowledgement showed the page cleared): the
+          // page's copy is asked for and decides (patched); without one, the text is shown again
+          // rather than let go, so it is never taken for the person deleting it.
+          if (verify(session, true)) scheduleRelease();
+          else {
+            restoreCleared(session);
+            mark = null;
+          }
+          return;
+        }
         if (!mark.deferred) {
           // Long enough for the page to have cleared: what follows is the field as it is, and
           // nothing is typed back into a field that may have moved on to the next message.
@@ -823,8 +908,13 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       else scheduleRelease();
     }, RELEASE_MS);
   };
-  /** Asks for the page's copy of the editing host being edited, if it has focus here. */
-  const verify = (session: Session) => {
+  /**
+   * Asks for the page's copy of the editing host being edited, if it has focus here. While Enter's
+   * text is cleared here, only the release decides (`decisive`): a page that clears late still
+   * holds the text at first, and its copy would put it back here.
+   */
+  const verify = (session: Session, decisive = false) => {
+    if (!decisive && mark !== null && mark.cleared && mark.session === session) return false;
     const doc = session.field.element.ownerDocument;
     const focused = doc.activeElement;
     if (focused !== null && inField(session, focused)) return options.reconcile?.() === true;
@@ -925,7 +1015,14 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       // Only what the person typed after Enter is theirs; the rest is the page's (its late
       // text included), and never typed again.
       const sent = typed !== "" && page.endsWith(typed) ? page.slice(0, -typed.length) : page;
-      rebased = { session, sent, localEnd: sent.length, local: page, deferred: false };
+      rebased = {
+        session,
+        sent,
+        localEnd: sent.length,
+        local: page,
+        deferred: false,
+        cleared: false,
+      };
       mark = sent.trim() === "" ? null : rebased;
     } else if (m !== null) mark = null;
     if (lab) {
@@ -1033,7 +1130,16 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     // What the person sees is what Enter sends: edits that waited go first.
     if (mark !== null) {
       const m = mark;
-      if (m.session === session && m.deferred && idle() && pageText(session) === session.model.text)
+      // Cleared here: what was typed since is committed through it, behind the earlier text, and
+      // the mark this Enter makes takes over (markSent).
+      if (m.cleared && m.session === session) {
+        // Kept.
+      } else if (
+        m.session === session &&
+        m.deferred &&
+        idle() &&
+        pageText(session) === session.model.text
+      )
         release(session);
       else {
         // Not known to be the page's text still: edits of it are dropped, never sent to a field
@@ -1077,6 +1183,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         { key: "Enter", shiftKey: (mods & Mod.Shift) !== 0, isComposing: false } as KeyboardEvent,
         editableFocus(session),
       );
+    // After the echo filter noted what Enter may have sent: it knows the page's clear by it.
+    if ((mods & Mod.Shift) === 0) clearSent(session);
   };
 
   /** Shift+Enter in an editing host: sent as the key, a line break written here. */
@@ -1109,15 +1217,95 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
 
   /** The field may have been sent: its text is kept apart until the page shows what it did. */
   const markSent = (session: Session) => {
+    const previous = mark;
     mark = null;
     if (releaseTimer !== null) clearTimer(releaseTimer);
     releaseTimer = null;
     const text = session.model.text;
+    // After a cleared Enter, the field here shows only what was typed since (commit sent it
+    // behind the earlier text): this Enter sends all the page holds, as far as is known.
+    const shown =
+      previous !== null && previous.cleared && previous.session === session ? previous.local : text;
     if (lab) lab.changes.push(`mark ${text.length} here=${session.field.text().length}`);
-    if (text.trim() === "" || session.field.text() !== text) return;
-    mark = { session, sent: text, localEnd: text.length, local: text, deferred: false };
+    if (text.trim() === "" || session.field.text() !== shown) return;
+    mark = {
+      session,
+      sent: text,
+      localEnd: shown.length,
+      local: shown,
+      deferred: false,
+      cleared: false,
+    };
     scheduleRelease();
     schedulePoll();
+  };
+
+  /**
+   * Empties an editing host here as soon as Enter (or the send button) went: the person typing
+   * on, often straight into a composition, does so in the field as the page will show it.
+   * Waiting for the page's clear instead leaves the sent text here, the next message typed after
+   * it, until the person pauses: a composition cannot be written under, and a continuous IME is
+   * composing nearly all the time.
+   */
+  const clearSent = (session: Session) => {
+    const m = mark;
+    if (m === null || m.session !== session || session.field.kind !== "editable") return;
+    if (m.cleared) return;
+    // A reply is being written and nothing can join it: Enter sends nothing, the text stays.
+    if (sendBlockedFor(session.field.element)) return;
+    if (m.localEnd === 0) {
+      // Already empty here (a second press after a cleared one): only the mark says so.
+      m.cleared = true;
+      return;
+    }
+    const typed = m.local.slice(m.localEnd);
+    const sel = session.field.read();
+    const shift = (offset: number) => Math.max(0, offset - m.localEnd);
+    const caret = { anchor: shift(sel.anchor), head: shift(sel.head) };
+    session.field.write(typed, caret);
+    session.localSel = caret;
+    m.local = typed;
+    m.localEnd = 0;
+    m.cleared = true;
+    if (lab) lab.changes.push(`cleared ${m.sent.length} typed=${typed.length}`);
+  };
+
+  /**
+   * The field here shows Enter's text again: the page kept it (did not send), or is not known to
+   * have sent it. From then on it is an ordinary mark.
+   */
+  const restoreCleared = (session: Session) => {
+    const m = mark;
+    if (m === null || !m.cleared || m.session !== session) return;
+    const shift = (offset: number) => offset + m.sent.length;
+    const caret = { anchor: shift(session.localSel.anchor), head: shift(session.localSel.head) };
+    session.field.write(m.sent + m.local, caret);
+    session.localSel = caret;
+    m.local = m.sent + m.local;
+    m.localEnd = m.sent.length;
+    m.cleared = false;
+    if (lab) lab.changes.push(`restored ${m.sent.length}`);
+  };
+
+  /**
+   * An acknowledgement with every input settled reports what the page's field holds. With Enter's
+   * text cleared here: when the page holds just what was typed after it, it sent and cleared, and
+   * the field here already shows that, so only the model follows (safe mid-composition).
+   */
+  const settleCleared = (edit: SettledAck["edit"]) => {
+    const m = mark;
+    if (m === null || !m.cleared || edit === undefined || edit === null || edit.hash === "") return;
+    const session = m.session;
+    if (edit.node !== nodeId(session)) return;
+    const typed = m.local;
+    if (normalizeEditableText(typed).length !== typed.length) return;
+    if (edit.hash !== editHash(typed)) return;
+    mark = null;
+    if (releaseTimer !== null) clearTimer(releaseTimer);
+    releaseTimer = null;
+    session.model = { text: typed, anchor: edit.sel[0], head: edit.sel[1] };
+    session.selKnown = true;
+    if (lab) lab.changes.push(`sent and cleared ${typed.length}`);
   };
 
   const menuOpen = (session: Session) => menuOpenFor(session.field.element);
@@ -1339,7 +1527,12 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     // What the person typed before the press is part of what it sends.
     commit(session, true);
     if (session.composing) return;
+    // Only a control that says it sends empties the field here; any other press may send it.
+    const sends = event.target.closest(SEND_BUTTON) !== null;
+    // After a cleared Enter, another control is not taken to send: the cleared mark stays.
+    if (!sends && mark !== null && mark.cleared && mark.session === session) return;
     markSent(session);
+    if (sends) clearSent(session);
   };
   const onTap = (event: TouchEvent) => {
     if (!event.isTrusted || !active() || current === null) return;
@@ -1460,9 +1653,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (!active()) return;
       if (ack.final && !ack.fenced) dispatchUntil = now() + DISPATCH_WAIT_MS;
       if (ack.mode === "page") lastAck = ack;
+      const tab = options.tab();
+      if (ack.mode === "page" && tab !== null && options.outstanding(tab) === 0)
+        settleCleared(ack.edit);
       const session = current;
       if (session === null) return;
-      const tab = options.tab();
       if (tab === null || options.outstanding(tab) > 0) return;
       syncPage();
       // An editing host whose replay text differs from the page's: its copy is asked for.
@@ -1475,6 +1670,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         edit.node === nodeId(session) &&
         edit.hash !== "" &&
         idle() &&
+        !(mark !== null && mark.cleared && mark.session === session) &&
         (editHash(session.field.text()) !== edit.hash || session.native)
       ) {
         // The same text, edited here natively, is in nodes of this browser's making: the page's
@@ -1493,6 +1689,34 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       const session = watched();
       lab?.changes.push(`patched ${session?.field.text().length ?? -1}`);
       if (session !== null && session.field.kind === "editable") rememberIds(session);
+      if (session !== null && mark !== null && mark.cleared && mark.session === session) {
+        // The page's copy is here now: it decides whether Enter's text was sent.
+        const shown = session.field.text();
+        const m = mark;
+        if (shown === m.local) {
+          mark = null;
+          if (releaseTimer !== null) clearTimer(releaseTimer);
+          releaseTimer = null;
+          session.model = {
+            text: shown,
+            anchor: Math.min(shown.length, session.localSel.anchor),
+            head: Math.min(shown.length, session.localSel.head),
+          };
+          session.selKnown = false;
+          lab?.changes.push(`patched: sent and cleared ${shown.length}`);
+        } else if (shown === m.sent + m.local) {
+          // Kept: it is shown again, an ordinary mark from here.
+          const shift = (offset: number) => offset + m.sent.length;
+          session.localSel = {
+            anchor: shift(session.localSel.anchor),
+            head: shift(session.localSel.head),
+          };
+          m.local = shown;
+          m.localEnd = m.sent.length;
+          m.cleared = false;
+          lab?.changes.push(`patched: kept ${m.sent.length}`);
+        }
+      }
       const check = releaseCheck;
       releaseCheck = false;
       if (

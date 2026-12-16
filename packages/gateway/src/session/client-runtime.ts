@@ -213,8 +213,10 @@ export async function createClientRuntime(
       },
       enqueue: input.enqueue,
       guard: ackConfig.guard,
-      onGuard: (tab, kind, refused) =>
-        console.log(`submit guard: ${sid} ${tab} ${kind}${refused ? " refused" : ""}`),
+      onGuard: (tab, kind, refused, detail) =>
+        console.log(
+          `submit guard: ${sid} ${tab} ${kind}${refused ? " refused" : ""}${detail ? ` (${detail})` : ""}`,
+        ),
     });
   // What the input relay keeps per tab goes with the tab.
   scoped.onDetached((target) => {

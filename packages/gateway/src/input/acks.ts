@@ -27,7 +27,6 @@
  * final dispatch ack listing what was refused, and no fence.
  */
 import {
-  CAP_BUFFERED_INPUT,
   MAX_ACK_FAILED,
   UNKNOWN_FENCE_ERROR,
   expectHead,
@@ -108,7 +107,6 @@ export function proxyInputConfig(
 export function ackCaps(mode: InputAcksMode, proxy: ProxyInputMode = "off"): string[] {
   const caps = mode === "off" ? [] : mode === "shadow" ? ["ack1"] : ["ack1", "ackecho1"];
   if (mode === "off" || proxy === "off") return caps;
-  caps.push(CAP_BUFFERED_INPUT);
   return proxy === "hybrid"
     ? [...caps, "proxyin1", "hybridin1", "hybriddef1"]
     : [...caps, "proxyin1", "hybridin1"];
@@ -135,7 +133,8 @@ export interface AckSchedulerDeps {
   /** How long each fence took, from sending it to its place in the stream (diagnostics). */
   onFenceTime?(ms: number): void;
   /** Each submit-guard decision, as its class only. */
-  onGuard?(tab: string, kind: GuardClass, refused: boolean): void;
+  /** `detail`: for a verdict other than match, what the check saw, in numbers (guardDetail). */
+  onGuard?(tab: string, kind: GuardClass, refused: boolean, detail?: string): void;
 }
 
 interface TabState {
@@ -201,6 +200,26 @@ export function classifySubmit(expect: EditExpect, fence: FenceResult | "timeout
   )
     return "rewrite";
   return "stale";
+}
+
+/**
+ * What a submit check other than a match saw, in numbers only, never the text: the field's
+ * length here and on the page, and whether the page's text begins as the field here did. Tells a
+ * field here still holding sent text (longer here, beginning differs) from a page that rewrote
+ * some of it (same length; the beginning differs only for a rewrite near the start).
+ */
+export function guardDetail(
+  expect: EditExpect,
+  fence: FenceResult | "timeout",
+): string | undefined {
+  if (fence === "timeout" || fence.edit === null) return undefined;
+  const head =
+    fence.text === undefined
+      ? "unknown"
+      : expectHead(fence.text, expect.len) === expect.head
+        ? "same"
+        : "differs";
+  return `here ${expect.len} page ${fence.edit.len} head ${head}`;
 }
 
 export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
@@ -446,25 +465,21 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
     },
 
     async beforeDispatch(_viewerId, msg) {
-      if (msg.t !== "text" && msg.t !== "key") return true;
-      const strict = msg.buffered === true;
-      if (
-        !strict &&
-        (guardMode === "off" || msg.t !== "key" || msg.kind !== "down" || msg.key !== "Enter")
-      )
+      if (guardMode === "off" || msg.t !== "key" || msg.kind !== "down" || msg.key !== "Enter")
         return true;
       const expect = msg.expect;
-      if (expect === undefined || typeof expect !== "object" || expect === null) return !strict;
+      if (expect === undefined || typeof expect !== "object") return true;
       // A password reports no hash: nothing to compare.
-      if (expect.hash === "") return !strict;
+      if (expect.hash === "") return true;
       const state = tabs.get(msg.tab);
-      if (state !== undefined && agentFor(msg.tab, state) === "legacy") return !strict;
+      if (state !== undefined && agentFor(msg.tab, state) === "legacy") return true;
       const n = fenceNumber(msg.tab);
       fences += 1;
       // One deadline for the page's answer and its place in the stream together.
       const deadline = now() + FENCE_TIMEOUT_MS;
       // Sent now, before Enter: the page reads its field when the command runs.
-      const asked = deps.fence(msg.tab, n, !strict);
+      const asked = deps.fence(msg.tab, n, true);
+      let seen: FenceResult | "timeout" = "timeout";
       const judged = (async (): Promise<GuardClass | null> => {
         let fence: FenceResult | "timeout" = "timeout";
         try {
@@ -481,23 +496,26 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
         }
         // Its own password-like report: the page's field has no hash to compare either.
         if (fence !== "timeout" && fence.edit !== null && fence.edit.hash === "") return null;
-        if (strict && fence !== "timeout" && fence.edit?.len !== expect.len) return "stale";
+        seen = fence;
         return classifySubmit(expect, fence);
       })();
       const record = (kind: GuardClass | null, refused: boolean) => {
         if (kind === null) return;
         guardCounts[kind] += 1;
-        deps.onGuard?.(msg.tab, kind, refused);
+        deps.onGuard?.(
+          msg.tab,
+          kind,
+          refused,
+          kind === "match" ? undefined : guardDetail(expect, seen),
+        );
       };
       // Shadow only counts: Enter goes at once, and the verdict is counted when it comes.
-      if (!strict && guardMode === "shadow") {
+      if (guardMode === "shadow") {
         void judged.then((kind) => record(kind, false)).catch(() => undefined);
         return true;
       }
       const kind = await judged;
-      const refused = strict
-        ? kind !== "match"
-        : kind !== null && kind !== "match" && kind !== "rewrite";
+      const refused = kind !== null && kind !== "match" && kind !== "rewrite";
       record(kind, refused);
       return !refused;
     },

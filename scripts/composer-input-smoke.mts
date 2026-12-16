@@ -204,7 +204,6 @@ document.getElementById("bar").addEventListener("keydown", (event) => {
 }, true);
 const button = document.createElement("button");
 button.id = "send";
-button.setAttribute("aria-label","Send message");
 button.type = "button";
 button.textContent = "Send";
 button.addEventListener("mousedown", (event) => event.preventDefault());
@@ -639,10 +638,7 @@ async function run(
   const page: Page = await context.newPage();
   page.on("pageerror", (error) => console.error(`${label} viewer error`, error.message));
   try {
-    await page.goto(
-      origin +
-        `/?sid=client-1&inputlab=1${body === buffered ? "&input=buffered" : hybridInput ? "&input=hybrid" : ""}`,
-    );
+    await page.goto(origin + `/?sid=client-1&inputlab=1${hybridInput ? "&input=hybrid" : ""}`);
     await page.waitForFunction(
       () => document.querySelector("#mirror-host")?.getAttribute("data-input-ready") === "true",
     );
@@ -751,105 +747,103 @@ async function run(
   }
 }
 
-/** COMPOSER_SMOKE_ONLY=buffered SMOKE_INPUT=hybrid: local IME, then one guarded submission. */
-async function buffered({
-  page,
-  remote,
-  mirrored,
-  compose,
-  sentInput,
-  softKeyboard,
-}: Mirror): Promise<void> {
-  const draft = mirrored.locator("#composer");
-  assert.equal(await page.locator("textarea:focus").count(), 0);
-  await draft.waitFor({ timeout: 3000 });
-  assert.equal(await draft.evaluate((el) => document.activeElement === el), true);
-  await compose("jintian", "今天");
-  await compose("tianqi", "天气");
-  await page.keyboard.press("Shift+Enter");
-  await compose("haoa", "好啊");
-  await page.keyboard.press("ArrowLeft");
-  await page.keyboard.insertText("极了");
-  await page.waitForTimeout(400);
-  const text = "今天天气\n好极了啊";
-  assert.equal(await draft.innerText(), text);
-  const edits = () => sentInput.filter((m) => m.t === "key" || m.t === "text" || m.t === "value");
-  assert.deepEqual(edits(), []);
-  await page.keyboard.press("Enter");
-  await compose("xiaju", "下句");
-  await page.keyboard.press("ArrowLeft");
-  await remote.waitForFunction(() => (window as any).sentMessages.length === 1, undefined, {
-    timeout: 5000,
-  });
-  const ready = () =>
-    page.waitForFunction(
-      () => (window as any).__mirrorInputLab.outstanding("composer") === 0,
-      undefined,
-      { timeout: 5000 },
-    );
-  await ready();
-  assert.equal(await draft.textContent(), "下句");
-  assert.equal(await draft.evaluate((el) => el.ownerDocument.getSelection()?.focusOffset), 1);
-  await page.keyboard.insertText("一");
-  assert.deepEqual(
-    edits().map((m) => m.t),
-    ["text", "key", "key"],
-  );
-  const sendButton = mirrored.locator("#send");
-  if (softKeyboard) await sendButton.tap();
-  else await sendButton.click();
-  await remote.waitForFunction(() => (window as any).sentMessages.length === 2, undefined, {
-    timeout: 5000,
-  });
-  await ready();
-  assert.deepEqual(await remote.evaluate(() => (window as any).sentMessages), [text, "下一句"]);
-  assert.equal(await draft.textContent(), "");
-  const expected = [text, "下一句"];
-  // The remote sees an empty composer until submission, so its button may be unavailable.
-  for (const state of ["disabled", "hidden", "missing"] as const) {
-    await remote.evaluate((state) => {
-      const button = document.querySelector<HTMLButtonElement>("#send")!;
-      if (state === "disabled") button.disabled = true;
-      if (state === "hidden") button.hidden = true;
-      if (state === "missing") button.remove();
-    }, state);
-    if (state === "disabled") {
-      await mirrored.locator("#send:disabled").waitFor({ timeout: 3000 });
-    } else
-      await sendButton.waitFor({
-        state: state === "missing" ? "detached" : "hidden",
-        timeout: 3000,
-      });
-    const message = "按钮" + state;
-    await page.keyboard.insertText(message);
-    if (state === "disabled") {
-      assert.equal(await sendButton.isEnabled(), true);
-      assert.equal(await remote.locator("#send").isDisabled(), true);
-    }
-    const control =
-      state === "disabled"
-        ? sendButton
-        : mirrored.getByRole("button", { name: "发送", exact: true });
-    if (softKeyboard) await control.tap({ timeout: 3000 });
-    else await control.click({ timeout: 3000 });
-    expected.push(message);
-    await remote.waitForFunction((n) => (window as any).sentMessages.length >= n, expected.length, {
-      timeout: 5000,
+/**
+ * Continuous pinyin selection, as a person uses a desktop IME: the whole sentence's pinyin is typed
+ * as one composition, then each candidate is picked after a pause, committing one phrase while the
+ * rest of the pinyin keeps composing (TSF's partial commit reaches Blink as a commit followed by a
+ * new composition of what is left). Acks and echoes of each phrase arrive while the next composes.
+ * Each sentence is sent with Enter and the next typed straight after.
+ */
+async function continuous({ label, page, remote, mirrored, cdp }: Mirror): Promise<void> {
+  const setComposition = (text: string) =>
+    cdp.send("Input.imeSetComposition", {
+      text,
+      selectionStart: text.length,
+      selectionEnd: text.length,
     });
-    await ready();
-    assert.deepEqual(await remote.evaluate(() => (window as any).sentMessages), expected);
-    assert.equal(await draft.textContent(), "");
-    if (state === "disabled") assert.equal(await sendButton.isDisabled(), true);
-    assert.equal(await mirrored.getByRole("button", { name: "发送", exact: true }).count(), 0);
+  const sentences: Array<Array<[string, string]>> = [
+    [
+      ["jintian", "今天"],
+      ["tianqi", "天气"],
+      ["henhao", "很好"],
+      ["women", "我们"],
+      ["qu", "去"],
+      ["gongyuan", "公园"],
+      ["sanbu", "散步"],
+      ["ba", "吧"],
+    ],
+    [
+      ["zheyang", "这样"],
+      ["kongpa", "恐怕"],
+      ["buxing", "不行"],
+      ["yinwei", "因为"],
+      ["xiawu", "下午"],
+      ["hui", "会"],
+      ["xiayu", "下雨"],
+    ],
+    [
+      ["na", "那"],
+      ["women", "我们"],
+      ["zai", "在"],
+      ["jiali", "家里"],
+      ["kan", "看"],
+      ["dianying", "电影"],
+      ["hao", "好"],
+      ["le", "了"],
+    ],
+  ];
+  // A fixed sequence of pauses, so a failing run can be run again as it was.
+  const pauses = [320, 610, 250, 740, 410, 280, 560, 690, 300, 470];
+  let pause = 0;
+  const expected: string[] = [];
+  for (const parts of sentences) {
+    let rest = parts.map(([pinyin]) => pinyin).join("");
+    for (let length = 1; length <= rest.length; length++) {
+      await setComposition(rest.slice(0, length));
+      await page.waitForTimeout(45);
+    }
+    for (const [pinyin, phrase] of parts) {
+      await page.waitForTimeout(pauses[pause++ % pauses.length]!);
+      await cdp.send("Input.insertText", { text: phrase });
+      rest = rest.slice(pinyin.length);
+      if (rest) await setComposition(rest);
+    }
+    expected.push(parts.map(([, phrase]) => phrase).join(""));
+    await page.waitForTimeout(200);
+    if (process.env.CONTINUOUS_TRACE)
+      console.log(
+        "continuous-trace",
+        JSON.stringify({
+          label,
+          here: await mirrored.locator("#composer").evaluate((el) => ({
+            html: el.innerHTML,
+            text: el.textContent,
+          })),
+          page: await remote.evaluate(() => ({
+            html: document.querySelector("#composer")!.innerHTML,
+            text: (window as any).composerView.state.doc.textContent,
+          })),
+        }),
+      );
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(150);
   }
-  assert.equal(edits().filter((msg) => msg.t === "text").length, expected.length);
-  assert.equal(
-    await page
-      .getByRole("button")
-      .filter({ hasText: /未确认|保留的草稿/ })
-      .count(),
-    0,
+  await page.waitForTimeout(3_000);
+  const sent = await remote.evaluate(() => (window as any).sentMessages as string[]);
+  const composer = await mirrored.locator("#composer").textContent();
+  const pageText = await remote.evaluate(
+    () => (window as any).composerView.state.doc.textContent as string,
   );
+  console.log(JSON.stringify({ label, run: "continuous", sent, composer, pageText, failures }));
+  textCheck.deepEqual(
+    sent,
+    expected,
+    `${label}: continuous pinyin did not reach the page as committed`,
+  );
+  assert.deepEqual(failures, [], `${label}: the field sync failed`);
+  textCheck.equal(pageText, "", `${label}: the page's composer still holds text`);
+  textCheck.equal(composer, "", `${label}: the composer here still shows text`);
+  console.log(`${label}: continuous pinyin selection reaches the page phrase by phrase, intact.`);
 }
 
 /** Several messages in a row, typing on straight after each send. */
@@ -1750,8 +1744,6 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
       matched === compared.length,
       `${label} ${name}: the replay's field matched the page's hash ${result.replayHash}`,
     );
-  // Buffered drafts never edit the replay, so no typing echo window should open.
-  if (name === "buffered") assert.equal(windowMs.length, 0);
   // A phone types with insertText alone in "caret": no composition ends there to close a window.
   // Hybrid input holds a textarea's value back itself, without echo windows. In "remount" it
   // sends what is typed into a composer the page mounted anew without writing it here, until
@@ -1759,7 +1751,6 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
   // ends with its removal when a late ack had not closed it yet.
   if (
     !proxyInput &&
-    name !== "buffered" &&
     !(name === "caret" && label === "Phone") &&
     !(hybridInput && (name === "textarea" || name === "remount"))
   )
@@ -3621,14 +3612,18 @@ const leftOut: Record<string, string | false> = {
   caret:
     !(proxyInput || hybridInput || link.rttMs === 0) &&
     "caret runs only with proxy or hybrid input, or legacy input over a direct link",
-  buffered: !hybridInput && "buffered needs SMOKE_INPUT=hybrid",
   remount: !hybridInput && "remount runs only with hybrid input (SMOKE_INPUT=hybrid)",
+  // The legacy way syncs the whole field while a composition is open: it sends leftover pinyin or
+  // drops a phrase here (docs/records/2026-12-16-unified-input.md). Recorded, not promised.
+  continuous:
+    !(proxyInput || hybridInput) &&
+    "continuous runs only with proxy or hybrid input: the legacy way sends pinyin still composing",
 };
 const allRuns: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> = [
-  ["Desktop", false, buffered, "buffered"],
-  ["Phone", true, buffered, "buffered"],
   ["Desktop", false, rounds, "rounds"],
   ["Phone", true, rounds, "rounds"],
+  ["Desktop", false, continuous, "continuous"],
+  ["Phone", true, continuous, "continuous"],
   ["Desktop", false, sends, "sends"],
   ["Phone", true, sends, "sends"],
   ["Desktop", false, slowPage, "slow-page"],
