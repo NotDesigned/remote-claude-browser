@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.6.4] - 2026-12-16
+
+### 新增
+
+无
+
+### 变更
+
 - 页面模式的混合输入修正中文连续选词：发送后紧接着打下一句时，工作台的聊天框不再留着上一条消息、新的一句也不再接在它后面，光标不再跳动，回车前的核对也不再误判。富文本输入框在回车或点发送按钮时就在本地清空；回复正在生成、只有停止按钮时不清空，这次回车没有发出去时文字会重新显示。
 
 ### 移除
@@ -20,7 +38,7 @@
 
 ### 升级步骤
 
-无
+- 按[部署 · 升级](docs/deployment.md#升级)更新到 `v0.6.4`。无需升级 remote-cc。服务端重启会中断远程页面，CPA 实例切换镜像时会中断正在进行的调用。
 
 ## [0.6.3] - 2026-12-16
 
@@ -526,7 +544,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.3...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.4...HEAD
+[0.6.4]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.0...v0.6.1
