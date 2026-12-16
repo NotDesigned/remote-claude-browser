@@ -12,7 +12,7 @@
 
 ### 变更
 
-- 页面模式里点进 Claude 的输入框后，总能看到闪烁的竖线。Claude 把浏览器自己的光标设为透明、改用脚本画一个光标，回放不运行网页脚本，只显示远程页面那个光标的副本（位置晚一个往返，远程没有聚焦或闪烁熄灭时看不见）；现在回放里显示本机浏览器自己的光标，隐藏远程的副本。
+无
 
 ### 移除
 
@@ -21,6 +21,24 @@
 ### 升级步骤
 
 无
+
+## [0.6.5] - 2026-12-16
+
+### 新增
+
+无
+
+### 变更
+
+- 页面模式里点进 Claude 的输入框后，总能看到闪烁的竖线。Claude 把浏览器自己的光标设为透明、改用脚本画一个光标，回放不运行网页脚本，只显示远程页面那个光标的副本（位置晚一个往返，远程没有聚焦或闪烁熄灭时看不见）；现在回放里显示本机浏览器自己的光标，隐藏远程的副本。
+
+### 移除
+
+无
+
+### 升级步骤
+
+- 按[部署 · 升级](docs/deployment.md#升级)更新到 `v0.6.5`。无需升级 remote-cc。服务端重启会中断远程页面，CPA 实例切换镜像时会中断正在进行的调用。
 
 ## [0.6.4] - 2026-12-16
 
@@ -544,7 +562,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.4...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.5...HEAD
+[0.6.5]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.1...v0.6.2
