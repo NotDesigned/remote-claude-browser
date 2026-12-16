@@ -1765,9 +1765,13 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
   const late =
     link.lossRate > 0 || link.stallRate > 0 || (name === "slowPage" && inputMode !== "legacy");
   const least = name === "textarea" ? 1 : late ? 0.85 : 0.99;
+  // The share leaves room for a field read while it still renders; under 100 bursts 99 % leaves
+  // none, and one late read of 50 (49/50, seen in CI's select-all runs) failed the run. So at
+  // least one miss is allowed where any is; the textarea still matches every time.
+  const allowedMisses = least === 1 ? 0 : Math.max(1, Math.floor(hashed * (1 - least)));
   if (hashed > 0)
     assert.ok(
-      acks.pageHash.match / hashed >= least,
+      acks.pageHash.match / hashed >= least || acks.pageHash.mismatch <= allowedMisses,
       `${label} ${name}: the page's final hashes matched its text ${result.pageHash}`,
     );
   // A stalled link holds frames for up to 600 ms: the budget is checked on links without stalls

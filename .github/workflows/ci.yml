@@ -228,6 +228,17 @@ jobs:
       - run: pnpm run build
       - name: Test the live tree against Chromium (20 seeds of 2000 operations)
         run: pnpm run test:live-tree-accept
+        env:
+          # The recorded stream of a seed whose tree went apart, to replay it offline.
+          LIVE_TREE_DUMP: ${{ runner.temp }}/live-tree-dump.json
+      - name: Keep the stream of a failed live-tree run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-tree-dump
+          path: ${{ runner.temp }}/live-tree-dump.json
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Measure the live tree (informational)
         continue-on-error: true
         run: BENCH_STREAM_MS=20000 BENCH_FAST_TOKENS=5000 pnpm run bench:live-tree
