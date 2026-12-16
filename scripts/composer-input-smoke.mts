@@ -3586,10 +3586,11 @@ async function phoneSelect(mirror: Mirror): Promise<void> {
 }
 
 // COMPOSER_SMOKE_ONLY=Desktop,rounds (any of Desktop, Phone, rounds, sends, slow-page, textarea,
-// paste, keyboard, voice, caret, after-enter, remount, fields, select-all, select-all-mac, midedit,
+// paste, keyboard, voice, caret, after-enter, continuous, remount, fields, select-all, select-all-mac, midedit,
 // phone-select, slash-menu) runs part of it; COMPOSER_SMOKE_ONLY=gate runs only the gate. The runs
 // in NAMED_ONLY are long: they run only when named. A filter that names no run, names a run this
 // configuration leaves out (see leftOut), or selects nothing fails before anything runs.
+// COMPOSER_SMOKE_SHARD=k/n then runs every n-th of what is selected (see `shard` below).
 const NAMED_ONLY = new Set([
   "fields",
   "select-all",
@@ -3652,7 +3653,7 @@ const allRuns: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string
   ["Phone", true, phoneSelect, "phone-select"],
 ];
 const known = new Set(["gate", ...allRuns.flatMap(([label, , , name]) => [label, name])]);
-const runs = only.includes("gate")
+const selected = only.includes("gate")
   ? []
   : allRuns.filter(
       ([label, , , name]) =>
@@ -3660,6 +3661,19 @@ const runs = only.includes("gate")
         only.every((part) => part === label || part === name) &&
         (!NAMED_ONLY.has(name) || only.includes(name)),
     );
+/**
+ * COMPOSER_SMOKE_SHARD=k/n runs every n-th of the selected runs, starting at the k-th, so one
+ * configuration's runs split across n CI jobs. A shard left with none (one named run, n of 2) has
+ * nothing to do. The gate is not sharded.
+ */
+const shardMatch = /^([1-9]\d*)\/([1-9]\d*)$/.exec(process.env.COMPOSER_SMOKE_SHARD ?? "");
+if ((process.env.COMPOSER_SMOKE_SHARD ?? "") !== "" && shardMatch === null)
+  throw new Error("COMPOSER_SMOKE_SHARD must be k/n, with 1 <= k <= n");
+const shard = shardMatch === null ? null : { k: Number(shardMatch[1]), n: Number(shardMatch[2]) };
+if (shard !== null && shard.k > shard.n)
+  throw new Error("COMPOSER_SMOKE_SHARD must be k/n, with 1 <= k <= n");
+const runs =
+  shard === null ? selected : selected.filter((_, index) => index % shard.n === shard.k - 1);
 try {
   // Checked before anything runs; the browser still closes below.
   for (const part of only) {
@@ -3668,9 +3682,13 @@ try {
   }
   // The gate counts as a run.
   assert.ok(
-    only.includes("gate") || runs.length > 0,
+    only.includes("gate") || selected.length > 0,
     `COMPOSER_SMOKE_ONLY=${only.join(",")} selects no run in this configuration`,
   );
+  if (shard !== null)
+    console.log(
+      `composer-input shard ${shard.k}/${shard.n}: ${runs.map(([label, , , name]) => `${label} ${name}`).join(", ") || "nothing in this shard"}`,
+    );
   if (only.includes("gate")) await run(phone ? "Phone" : "Desktop", phone, gate);
   else for (const [label, soft, body] of runs) await run(label, soft, body);
   console.log(`composer-input acks: ${JSON.stringify(measured)}`);

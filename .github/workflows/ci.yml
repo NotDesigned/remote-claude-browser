@@ -68,6 +68,18 @@ jobs:
         run: for test in packages/agent/test/*acceptance.mjs; do echo "== $test"; node "$test"; done
       - name: Test injection, launch, the recorder's transport footprint and viewport changes
         run: pnpm run test:accept
+
+  # The workbench in a browser: picture mode, the management pages, two clients and media. Apart
+  # from the recorder's acceptances above, so the two run side by side.
+  browser-ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CHROME_PATH: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: ./.github/actions/setup
+      - run: pnpm run build
       - name: Test picture mode and touch input
         run: |
           pnpm run test:pixel-ui
@@ -89,9 +101,11 @@ jobs:
       - name: Test that Claude's voice does not come back as the microphone
         run: pnpm run test:voice-echo
 
-  # The composer-input smoke in each input mode and link condition, one runner each.
+  # The composer-input smoke in each input mode and link condition. The configurations that run the
+  # whole smoke are split in two shards (COMPOSER_SMOKE_SHARD), each on its own runner: the smoke
+  # runs its runs one after another, so a shard takes about half the time.
   composer:
-    name: composer (${{ matrix.name }})
+    name: composer (${{ matrix.name }}${{ matrix.shard && format(', {0}', matrix.shard) || '' }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -99,19 +113,45 @@ jobs:
       matrix:
         include:
           - name: "legacy, live tree verified"
+            shard: "1/2"
+            run: |
+              MIRROR_LIVE_TREE_VERIFY=1 pnpm run test:composer-input
+          - name: "legacy, live tree verified"
+            shard: "2/2"
             run: |
               MIRROR_LIVE_TREE_VERIFY=1 pnpm run test:composer-input
           - name: "legacy, 300 ms with stalls"
+            shard: "1/2"
+            run: |
+              SMOKE_RTT_MS=300 SMOKE_JITTER_MS=50 SMOKE_STALL_RATE=0.02 pnpm run test:composer-input
+              SMOKE_RTT_MS=300 SMOKE_JITTER_MS=50 COMPOSER_SMOKE_ONLY=rounds pnpm run test:composer-input
+          - name: "legacy, 300 ms with stalls"
+            shard: "2/2"
             run: |
               SMOKE_RTT_MS=300 SMOKE_JITTER_MS=50 SMOKE_STALL_RATE=0.02 pnpm run test:composer-input
               SMOKE_RTT_MS=300 SMOKE_JITTER_MS=50 COMPOSER_SMOKE_ONLY=rounds pnpm run test:composer-input
           - name: "legacy, acks off"
+            shard: "1/2"
+            run: |
+              MIRROR_INPUT_ACKS=off pnpm run test:composer-input
+          - name: "legacy, acks off"
+            shard: "2/2"
             run: |
               MIRROR_INPUT_ACKS=off pnpm run test:composer-input
           - name: "legacy, live tree off"
+            shard: "1/2"
+            run: |
+              MIRROR_LIVE_TREE=0 pnpm run test:composer-input
+          - name: "legacy, live tree off"
+            shard: "2/2"
             run: |
               MIRROR_LIVE_TREE=0 pnpm run test:composer-input
           - name: "proxy, lossy link"
+            shard: "1/2"
+            run: |
+              SMOKE_INPUT=proxy SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 pnpm run test:composer-input
+          - name: "proxy, lossy link"
+            shard: "2/2"
             run: |
               SMOKE_INPUT=proxy SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 pnpm run test:composer-input
           - name: "proxy, gate"
@@ -138,9 +178,21 @@ jobs:
               SMOKE_INPUT=proxy SMOKE_RTT_MS=300 COMPOSER_SMOKE_ONLY=midedit pnpm run test:composer-input
               SMOKE_INPUT=proxy SMOKE_RTT_MS=300 SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone,midedit pnpm run test:composer-input
           - name: "hybrid, lossy link"
+            shard: "1/2"
+            run: |
+              SMOKE_INPUT=hybrid SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 pnpm run test:composer-input
+          - name: "hybrid, lossy link"
+            shard: "2/2"
             run: |
               SMOKE_INPUT=hybrid SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 pnpm run test:composer-input
           - name: "hybrid, phones at 300 ms"
+            shard: "1/2"
+            run: |
+              SMOKE_INPUT=hybrid SMOKE_RTT_MS=300 SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone pnpm run test:composer-input
+              SMOKE_INPUT=hybrid SMOKE_RTT_MS=300 SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=Phone,sends pnpm run test:composer-input
+              SMOKE_INPUT=hybrid SMOKE_RTT_MS=300 SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=Phone,after-enter pnpm run test:composer-input
+          - name: "hybrid, phones at 300 ms"
+            shard: "2/2"
             run: |
               SMOKE_INPUT=hybrid SMOKE_RTT_MS=300 SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone pnpm run test:composer-input
               SMOKE_INPUT=hybrid SMOKE_RTT_MS=300 SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=Phone,sends pnpm run test:composer-input
@@ -154,6 +206,7 @@ jobs:
               SMOKE_INPUT=hybrid SMOKE_RTT_MS=300 SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone,midedit pnpm run test:composer-input
     env:
       CHROME_PATH: /usr/bin/google-chrome
+      COMPOSER_SMOKE_SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: ./.github/actions/setup
