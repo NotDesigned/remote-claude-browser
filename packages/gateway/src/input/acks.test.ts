@@ -16,6 +16,7 @@ import {
   proxyInputConfig,
   classifySubmit,
   createAckScheduler,
+  guardDetail,
   FENCE_TIMEOUT_MS,
   parseAckMode,
   QUIET_FENCE_MS,
@@ -554,6 +555,29 @@ describe("submit guard", () => {
     expect(classifySubmit(expectFor(shown), fence(null))).toBe("focus");
     expect(classifySubmit(expectFor(shown), fence(shown, 10))).toBe("focus");
     expect(classifySubmit(expectFor(shown), "timeout")).toBe("timeout");
+  });
+
+  it("describes a check that did not match in numbers, never the text", () => {
+    const sent = "the message sent before this one";
+    const shown = sent + " and the next one";
+    const next = " and the next one";
+    // The field here still held the sent message: longer here, and it began otherwise.
+    expect(guardDetail(expectFor(shown), fence(next))).toBe(
+      `here ${shown.length} page ${next.length} head differs`,
+    );
+    // The page rewrote a word near the start: the same length, the beginning differs.
+    const typed = "don't say teh word anywhere in this message please";
+    expect(guardDetail(expectFor(typed), fence(typed.replace("'", "\u2019")))).toBe(
+      `here ${typed.length} page ${typed.length} head differs`,
+    );
+    // A rewrite near the end keeps the beginning.
+    expect(guardDetail(expectFor(typed), fence(typed.replace("please", "pleasE")))).toBe(
+      `here ${typed.length} page ${typed.length} head same`,
+    );
+    expect(guardDetail(expectFor(typed), fence(null))).toBeUndefined();
+    expect(guardDetail(expectFor(typed), "timeout")).toBeUndefined();
+    for (const detail of [guardDetail(expectFor(shown), fence(next))])
+      expect(detail).not.toMatch(/message|next/);
   });
 
   it("only counts in shadow mode, and Enter goes out either way", async () => {
