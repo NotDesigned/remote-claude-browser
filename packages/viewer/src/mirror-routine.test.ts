@@ -1,4 +1,8 @@
-import { REPLAY_CURSOR_PASSTHROUGH_RULE, REPLAY_THUMBNAIL_RULES } from "./replay-styles";
+import {
+  REPLAY_CARET_RULES,
+  REPLAY_CURSOR_PASSTHROUGH_RULE,
+  REPLAY_THUMBNAIL_RULES,
+} from "./replay-styles";
 import type { eventWithTime } from "@mirror/protocol";
 import { EventType, IncrementalSource } from "@mirror/protocol";
 import { afterEach, vi, describe, expect, it } from "vitest";
@@ -732,6 +736,8 @@ describe("D10 recovery triggers", () => {
     expect(original.config.insertStyleRules).toEqual(
       expect.arrayContaining(REPLAY_THUMBNAIL_RULES),
     );
+    // The replay's editor shows the browser's caret, not the page's drawn copy of its own.
+    expect(original.config.insertStyleRules).toEqual(expect.arrayContaining(REPLAY_CARET_RULES));
     expect(original.cursorStyle).toMatchObject({ pointerEvents: "none", priority: "important" });
 
     mirror.handle({

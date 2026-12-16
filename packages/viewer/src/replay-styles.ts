@@ -57,10 +57,25 @@ const REPLAY_ANCHOR_RULES = [
   ".ProseMirror:focus, .ProseMirror-focused { anchor-name: --slash-command-menu; }",
 ];
 
+/**
+ * claude.ai hides the browser's caret in its editors (`[data-text-editor] { caret-color:
+ * transparent }`) and draws its own, a `[data-caret]` element its scripts move and blink. The
+ * replay runs no page script: its copy of that element is the page's caret, where the page's caret
+ * is, a round trip late, and all but invisible (opacity 0.001) whenever the page's editor is not
+ * focused or the blink is off. So a click into the replay's editor showed no caret at all, or one
+ * somewhere else. The replay's editor is edited here: the browser's own caret is shown, and the
+ * page's copy is hidden.
+ */
+export const REPLAY_CARET_RULES = [
+  "[data-text-editor], [data-text-editor] * { caret-color: auto !important; }",
+  "[data-caret] { display: none !important; }",
+];
+
 /** Every rule, in the order the replay document gets them. */
 export const REPLAY_STYLE_RULES: readonly string[] = [
   REPLAY_CURSOR_PASSTHROUGH_RULE,
   REPLAY_TEXT_FOCUS_RULE,
   ...REPLAY_THUMBNAIL_RULES,
   ...REPLAY_ANCHOR_RULES,
+  ...REPLAY_CARET_RULES,
 ];
