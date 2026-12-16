@@ -29,7 +29,13 @@ import {
   type ReplayedNode,
   type ReplayHarness,
 } from "./live-tree/chromium-harness";
-import { LiveTree, SHADOW, TreeBroken, significantMismatches } from "./live-tree/live-tree";
+import {
+  LiveTree,
+  SHADOW,
+  TreeBroken,
+  significantMismatches,
+  type TNode,
+} from "./live-tree/live-tree";
 import { synthesizeFresh } from "./live-tree/synthesize";
 
 const chrome = process.env.CHROME_PATH ?? "/usr/bin/google-chrome";
@@ -149,6 +155,16 @@ class Follower {
           const value = JSON.stringify(aspect.of(mine));
           if (value === JSON.stringify(aspect.of(stream_[Number(id)] ?? null))) continue;
           if (value === JSON.stringify(aspect.of(page_[Number(id)] ?? null))) continue;
+          if (
+            aspect.name === "children" &&
+            between(
+              tree,
+              stream_[Number(id)]?.children ?? [],
+              mine?.children ?? [],
+              page_[Number(id)]?.children ?? [],
+            )
+          )
+            continue;
           unexplained.push(
             `${id} ${aspect.name}: tree ${value?.slice(0, 200)} stream ${JSON.stringify(aspect.of(stream_[Number(id)] ?? null))?.slice(0, 200)} page ${JSON.stringify(aspect.of(page_[Number(id)] ?? null))?.slice(0, 200)}`,
           );
@@ -193,6 +209,15 @@ class Follower {
       const unexplained = mismatches.filter(
         (mismatch) =>
           !agrees(tree, mismatch.id, mismatch.kind, replayer[mismatch.id] ?? null) &&
+          !(
+            (mismatch.kind === "children" || mismatch.kind === "shadow-children") &&
+            between(
+              tree,
+              replayer[mismatch.id]?.children.filter((child) => child >= 0) ?? [],
+              childIds(tree.nodes.get(mismatch.id)),
+              childIds(page.nodes.get(mismatch.id)),
+            )
+          ) &&
           carried(stream, page, mismatch.id, mismatch.kind),
       );
       if (unexplained.length > 0) this.dump(events);
@@ -288,13 +313,43 @@ function agrees(tree: LiveTree, id: number, kind: string, replayed: ReplayedNode
   }
   if (kind === "text") return (node.textContent ?? "") === (replayed.text ?? "");
   if (kind === "children" || kind === "shadow-children") {
-    const mine = [
-      ...(node.childNodes ?? []),
-      ...((node as unknown as Record<symbol, TNodeLike[]>)[SHADOW] ?? []),
-    ].map((child) => child.id);
-    return JSON.stringify(mine) === JSON.stringify(replayed.children.filter((child) => child >= 0));
+    return (
+      JSON.stringify(childIds(node)) ===
+      JSON.stringify(replayed.children.filter((child) => child >= 0))
+    );
   }
   return false;
+}
+
+/** A node's children and shadow children, by id. */
+function childIds(node: TNode | undefined): number[] {
+  if (node === undefined) return [];
+  return [
+    ...(node.childNodes ?? []),
+    ...((node as unknown as Record<symbol, TNodeLike[]>)[SHADOW] ?? []),
+  ].map((child) => child.id);
+}
+
+/**
+ * Whether the tree's children lie between the stream's replay and the page: where the recorder
+ * lost a node's move, the tree keeps the add placed before that node (`lostNext`), which the
+ * Replayer drops, yet cannot have the node itself, which the stream never added again. So: more
+ * than the replay has, all of it the page's and in its order, and what the page has besides is
+ * nowhere in the tree.
+ */
+function between(tree: LiveTree, stream: number[], mine: number[], page: number[]): boolean {
+  if (tree.anomalies.lostNext === 0 || mine.length <= stream.length) return false;
+  return (
+    isSubsequence(stream, mine) &&
+    isSubsequence(mine, page) &&
+    page.every((id) => mine.includes(id) || !tree.nodes.has(id))
+  );
+}
+
+function isSubsequence(part: number[], whole: number[]): boolean {
+  let at = 0;
+  for (const id of whole) if (id === part[at]) at += 1;
+  return at === part.length;
 }
 
 /**

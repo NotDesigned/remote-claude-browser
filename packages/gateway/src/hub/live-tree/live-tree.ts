@@ -104,6 +104,11 @@ export interface Anomalies {
   legacy: number;
   /** A remove from a parent the node had already left (a move across a shadow boundary). */
   staleRemove: number;
+  /**
+   * An add placed before a node this batch removed and never added back (the recorder lost the
+   * node's move): placed at its parent's end, where the Replayer drops it and the page has it.
+   */
+  lostNext: number;
 }
 
 export interface TreeStats {
@@ -192,6 +197,7 @@ export class LiveTree {
     styleUncertain: 0,
     legacy: 0,
     staleRemove: 0,
+    lostNext: 0,
   };
 
   readonly nodes = new Map<number, TNode>();
@@ -480,6 +486,24 @@ export class LiveTree {
         iterateResolveTree(tree, appendNode);
       }
       if (placed === before && queue.length > 0) {
+        // Placed before a node this batch removed and did not add back: the recorder lost that
+        // node's move (it went into the new parent, its add missing), so the Replayer drops the
+        // add, yet the page has the node in its parent. The parent is here: the node goes at its
+        // end rather than nowhere, and what waited on it may place now.
+        const lostNext = queue.filter(
+          (mutation) =>
+            this.nodes.has(mutation.parentId) &&
+            typeof mutation.nextId === "number" &&
+            mutation.nextId > 0 &&
+            !this.nodes.has(mutation.nextId) &&
+            (removedNow.has(mutation.nextId) || this.graveyard.has(mutation.nextId)),
+        );
+        if (lostNext.length > 0) {
+          this.anomalies.lostNext += lostNext.length;
+          queue = queue.filter((mutation) => !lostNext.includes(mutation));
+          for (const mutation of lostNext) appendNode({ ...mutation, nextId: null });
+          continue;
+        }
         // Nothing placed this round: what is left never will be.
         const underRemoved = queue.filter(
           (mutation) =>
