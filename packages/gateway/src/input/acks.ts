@@ -27,7 +27,6 @@
  * final dispatch ack listing what was refused, and no fence.
  */
 import {
-  CAP_BUFFERED_INPUT,
   MAX_ACK_FAILED,
   UNKNOWN_FENCE_ERROR,
   expectHead,
@@ -108,7 +107,6 @@ export function proxyInputConfig(
 export function ackCaps(mode: InputAcksMode, proxy: ProxyInputMode = "off"): string[] {
   const caps = mode === "off" ? [] : mode === "shadow" ? ["ack1"] : ["ack1", "ackecho1"];
   if (mode === "off" || proxy === "off") return caps;
-  caps.push(CAP_BUFFERED_INPUT);
   return proxy === "hybrid"
     ? [...caps, "proxyin1", "hybridin1", "hybriddef1"]
     : [...caps, "proxyin1", "hybridin1"];
@@ -446,25 +444,20 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
     },
 
     async beforeDispatch(_viewerId, msg) {
-      if (msg.t !== "text" && msg.t !== "key") return true;
-      const strict = msg.buffered === true;
-      if (
-        !strict &&
-        (guardMode === "off" || msg.t !== "key" || msg.kind !== "down" || msg.key !== "Enter")
-      )
+      if (guardMode === "off" || msg.t !== "key" || msg.kind !== "down" || msg.key !== "Enter")
         return true;
       const expect = msg.expect;
-      if (expect === undefined || typeof expect !== "object" || expect === null) return !strict;
+      if (expect === undefined || typeof expect !== "object") return true;
       // A password reports no hash: nothing to compare.
-      if (expect.hash === "") return !strict;
+      if (expect.hash === "") return true;
       const state = tabs.get(msg.tab);
-      if (state !== undefined && agentFor(msg.tab, state) === "legacy") return !strict;
+      if (state !== undefined && agentFor(msg.tab, state) === "legacy") return true;
       const n = fenceNumber(msg.tab);
       fences += 1;
       // One deadline for the page's answer and its place in the stream together.
       const deadline = now() + FENCE_TIMEOUT_MS;
       // Sent now, before Enter: the page reads its field when the command runs.
-      const asked = deps.fence(msg.tab, n, !strict);
+      const asked = deps.fence(msg.tab, n, true);
       const judged = (async (): Promise<GuardClass | null> => {
         let fence: FenceResult | "timeout" = "timeout";
         try {
@@ -481,7 +474,6 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
         }
         // Its own password-like report: the page's field has no hash to compare either.
         if (fence !== "timeout" && fence.edit !== null && fence.edit.hash === "") return null;
-        if (strict && fence !== "timeout" && fence.edit?.len !== expect.len) return "stale";
         return classifySubmit(expect, fence);
       })();
       const record = (kind: GuardClass | null, refused: boolean) => {
@@ -490,14 +482,12 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
         deps.onGuard?.(msg.tab, kind, refused);
       };
       // Shadow only counts: Enter goes at once, and the verdict is counted when it comes.
-      if (!strict && guardMode === "shadow") {
+      if (guardMode === "shadow") {
         void judged.then((kind) => record(kind, false)).catch(() => undefined);
         return true;
       }
       const kind = await judged;
-      const refused = strict
-        ? kind !== "match"
-        : kind !== null && kind !== "match" && kind !== "rewrite";
+      const refused = kind !== null && kind !== "match" && kind !== "rewrite";
       record(kind, refused);
       return !refused;
     },

@@ -556,45 +556,6 @@ describe("submit guard", () => {
     expect(classifySubmit(expectFor(shown), "timeout")).toBe("timeout");
   });
 
-  it.each(["off", "shadow", "on"] as const)(
-    "checks both buffered steps even with guard %s",
-    async (guard) => {
-      const { relay, state } = page({ guard });
-      const insert = (node = 9) =>
-        relay("driver", {
-          t: "text",
-          tab: TAB,
-          insert: "今天",
-          buffered: true,
-          expect: expectFor("", node),
-        });
-      const submit = (text: string) =>
-        relay("driver", {
-          t: "key",
-          tab: TAB,
-          kind: "down",
-          key: "Enter",
-          code: "Enter",
-          mods: 0,
-          buffered: true,
-          expect: expectFor(text),
-        });
-      const check = async (action: Promise<boolean>, ok: boolean) => {
-        await settle();
-        expect(await action).toBe(ok);
-      };
-      await check(insert(10), false);
-      await check(insert(), true);
-      await check(insert(), false);
-      await check(submit("今夜"), false);
-      expect(state.text).toBe("今天");
-      await check(submit("今天"), true);
-      expect(state.text).toBe("");
-      state.behaviour = "legacy";
-      await check(insert(), false);
-    },
-  );
-
   it("only counts in shadow mode, and Enter goes out either way", async () => {
     const { guards, state, text, enter, hub } = page({ guard: "shadow" });
     const fenced: unknown[] = [];
@@ -703,14 +664,8 @@ describe("ack configuration", () => {
   });
 
   it("advertises single-writer input only with acks, and refuses it without them", () => {
-    expect(ackCaps("shadow", "on")).toEqual(["ack1", "bufferedin1", "proxyin1", "hybridin1"]);
-    expect(ackCaps("on", "on")).toEqual([
-      "ack1",
-      "ackecho1",
-      "bufferedin1",
-      "proxyin1",
-      "hybridin1",
-    ]);
+    expect(ackCaps("shadow", "on")).toEqual(["ack1", "proxyin1", "hybridin1"]);
+    expect(ackCaps("on", "on")).toEqual(["ack1", "ackecho1", "proxyin1", "hybridin1"]);
     expect(ackCaps("off", "on")).toEqual([]);
     expect(ackCaps("on", "off")).toEqual(["ack1", "ackecho1"]);
     expect(proxyInputConfig({})).toBe("off");
@@ -727,13 +682,7 @@ describe("ack configuration", () => {
 
   it("offers hybrid input as the default with MIRROR_PROXY_INPUT=hybrid, only with acks", () => {
     expect(proxyInputConfig({ MIRROR_PROXY_INPUT: "hybrid" })).toBe("hybrid");
-    expect(ackCaps("shadow", "hybrid")).toEqual([
-      "ack1",
-      "bufferedin1",
-      "proxyin1",
-      "hybridin1",
-      "hybriddef1",
-    ]);
+    expect(ackCaps("shadow", "hybrid")).toEqual(["ack1", "proxyin1", "hybridin1", "hybriddef1"]);
     expect(ackCaps("off", "hybrid")).toEqual([]);
     expect(() =>
       proxyInputConfig({ MIRROR_PROXY_INPUT: "hybrid", MIRROR_INPUT_ACKS: "off" }),

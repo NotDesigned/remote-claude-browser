@@ -153,8 +153,6 @@ export const CAP_HYBRID_DEFAULT = "hybriddef1";
 
 /** The most code units a `key` message's `text` may carry (one grapheme, as a key types it). */
 export const MAX_KEY_TEXT = 8;
-/** Require an exact focused-field check before buffered insertion and submission. */
-export const CAP_BUFFERED_INPUT = "bufferedin1";
 
 /**
  * The gateway keeps each tab's current DOM (its live tree) and serves joins, catch-ups and one
@@ -458,7 +456,6 @@ export type Up =
       iseq?: number;
       /** What the field showed here when Enter went down (submit guard). */
       expect?: EditExpect;
-      buffered?: true;
       /**
        * keyDown only: the text this key typed here (at most MAX_KEY_TEXT code units), typed as
        * is instead of through the US layout. Older gateways ignore it.
@@ -466,7 +463,7 @@ export type Up =
       text?: string;
     }
   /** Text inserted in one piece (an IME commit, a paste, a keyboard's word) -> Input.insertText. */
-  | { t: "text"; tab: TabId; insert: string; iseq?: number; buffered?: true; expect?: EditExpect }
+  | { t: "text"; tab: TabId; insert: string; iseq?: number }
   /** Committed text or value-control state, including contenteditable text. */
   | {
       t: "value";
