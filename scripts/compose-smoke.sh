@@ -16,8 +16,9 @@ services:
   server:
     environment:
       MIRROR_DIAGNOSTIC_STDERR: "1"
-      # A hidden session's pages are released after a minute, not 15 (compose-e2e waits 80 s).
-      MIRROR_IDLE_GRACE_MS: "60000"
+      # A hidden session's pages are released after 15 s, not the deployed hour: compose-e2e waits
+      # for it (at most 80 s), and the release is what it checks, not the length of the grace.
+      MIRROR_IDLE_GRACE_MS: "15000"
       MIRROR_EXIT_LOOKUP_URL: ${SMOKE_FIXTURE_ORIGIN}/geo
 YAML
 compose=(docker compose --env-file /dev/null --file compose.yml --file compose.runtime.yml --file "$overlay")
