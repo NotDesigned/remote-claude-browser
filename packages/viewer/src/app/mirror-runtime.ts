@@ -51,6 +51,7 @@ import { createProxyInput, type ProxyInput } from "../input/proxy-input";
 import {
   createHybridInput,
   createHybridLab,
+  domField,
   type HybridInput,
   type HybridLab,
 } from "../input/hybrid-input";
@@ -286,6 +287,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
             activeTab() === tab &&
             presentation.canInput(tab, "dom") &&
             pageUrls.get(tab)?.startsWith("https://claude.ai/") === true,
+          files: (tab, files) => void uploadPastedFiles(tab, files),
           nodeId: replayNodeId,
           send: sendDomInput,
           lastStamped: sequencer.lastStamped,
@@ -361,6 +363,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   const hybridLab = createHybridLab();
   const hybridInput: HybridInput = createHybridInput({
     active: hybridActive,
+    fieldFor: (element) => (buffered?.owns(element) ? null : domField(element)),
     tab: activeTab,
     send: sendDomInput,
     lastStamped: sequencer.lastStamped,
@@ -421,6 +424,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   /** An IME composition is open in the replay (see attachInteraction). */
   let composing = false;
   const echo = createEchoFilter({
+    bufferedIds: (tab) => buffered?.ids(tab),
     composing: () => composing,
     onWindowClosed: (closed) => {
       if (!inputLabOn) return;

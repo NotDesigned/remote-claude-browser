@@ -1,135 +1,118 @@
 import { editHash, expectHead, normalizeEditableText, type TabId, type Up } from "@mirror/protocol";
 import { keyMessage } from "./encode";
+import { domField, type HybridField } from "./hybrid-input";
 import type { SettledAck } from "./input-seq";
-import { isImePlaceholderKey } from "./keys";
-import "./buffered.css";
+import { collectSubtreeNodeIds, isImePlaceholderKey, pastedFiles } from "./keys";
 
 interface Options {
   enabled(tab: TabId): boolean;
-  nodeId(element: Element): number;
+  nodeId(node: Node): number;
   send(message: Up): boolean;
   lastStamped(tab: TabId): number;
+  files(tab: TabId, files: File[]): void;
 }
 
 interface Draft {
   text: string;
+  previous: string[];
   warning: string;
-  previous: string;
 }
 
-/** Outside the replay: neither a subtree replacement nor an input ack can edit a composition. */
+const composer = '.ProseMirror[contenteditable="true"][role="textbox"]';
+const sendControl =
+  'button[data-testid="send-button"],button[aria-label="Send message"],button[aria-label="发送消息"]';
+
+/** The existing replay host stays the native editor. Only a submission crosses the wire. */
 export function createBufferedInput(options: Options) {
   const drafts = new Map<TabId, Draft>();
-  const panel = document.createElement("section");
-  panel.className = "buffered-input";
-  const input = document.createElement("textarea");
-  input.setAttribute("aria-label", "本地草稿");
-  input.placeholder = "本地草稿 · Enter 发送，Shift+Enter 换行";
-  input.rows = 3;
-  const status = document.createElement("span");
-  status.setAttribute("role", "status");
-  const button = (label: string, click: () => void) => {
-    const el = document.createElement("button");
-    el.type = "button";
-    el.textContent = label;
-    el.onclick = click;
-    return el;
-  };
-  const send = button("发送", () => submit());
-  const close = button("收起", () => hide());
-  const recovery = document.createElement("textarea");
-  recovery.readOnly = true;
-  recovery.setAttribute("aria-label", "未确认的上一条草稿");
-  const dismiss = button("移除上一条副本", () => {
-    if (!target) return;
-    target.draft.previous = "";
-    target.draft.warning = "";
-    render();
-  });
-  panel.append(recovery, dismiss, input, status, close, send);
-  let target: { tab: TabId; field: Element; node: number; draft: Draft } | null = null;
-  let composing = false;
+  let current: {
+    tab: TabId;
+    field: HybridField;
+    node: number;
+    ids: Set<number>;
+    draft: Draft;
+  } | null = null;
   let pending: {
     text: string;
     seq: number;
     entering: boolean;
     timer: ReturnType<typeof setTimeout>;
   } | null = null;
-
+  let composing = false;
+  const notice = document.createElement("button");
+  notice.onpointerdown = (event) => event.preventDefault();
+  notice.type = "button";
+  notice.style.cssText =
+    "position:fixed;top:12%;left:50%;transform:translateX(-50%);z-index:30;padding:8px 16px;border-radius:10px;background:Canvas;color:CanvasText";
   function render() {
-    status.textContent = pending ? "正在同步…" : target?.draft.warning || "本地草稿";
-    const previous = target?.draft.previous ?? "";
-    if (recovery.value !== previous) recovery.value = previous;
-    recovery.hidden = dismiss.hidden = !previous;
-    send.disabled = !!pending || !!previous || !input.value.trim();
+    if (!current || (!current.draft.warning && !current.draft.previous.length)) {
+      notice.remove();
+      return;
+    }
+    notice.textContent = current.draft.previous.length
+      ? "有保留的草稿，点此切换"
+      : current.draft.warning;
+    if (!notice.isConnected) document.body.append(notice);
+  }
+  notice.onclick = () => {
+    if (!current || pending || composing) return;
+    const { draft, field } = current;
+    const previous = draft.previous.shift();
+    if (previous !== undefined) {
+      if (field.text()) draft.previous.push(field.text());
+      field.element.focus({ preventScroll: true });
+      write(field, previous);
+    }
+    draft.warning = "";
+    render();
+  };
+
+  function write(field: HybridField, text: string) {
+    // Start each message with a clean paragraph, including after native multiline edits.
+    const host = field.element;
+    const doc = host.ownerDocument;
+    const p = doc.createElement("p");
+    p.append(doc.createElement("br"));
+    host.replaceChildren(p);
+    field.write(text, { anchor: text.length, head: text.length });
   }
 
   function finish(ok: boolean) {
-    if (!pending || !target) return;
+    if (!current || !pending) return;
+    const { draft, field } = current;
     clearTimeout(pending.timer);
     if (!ok) {
-      target.draft.warning = "未确认发送，请先核对远端内容";
-      // Never write into an active IME. Keep the submitted copy separate until recovery.
-      if (input.value || composing) {
-        target.draft.previous = pending.text;
-      } else input.value = pending.text;
+      draft.warning = "未确认发送，请核对对话后再试";
+      if (composing || field.text()) draft.previous.push(pending.text);
+      else write(field, pending.text);
     }
     pending = null;
     render();
   }
 
   function hide() {
-    if (!target) return;
+    if (!current) return;
     finish(false);
-    target.draft.text = input.value;
-    window.visualViewport?.removeEventListener("resize", reposition);
-    window.visualViewport?.removeEventListener("scroll", reposition);
-    recovery.value = "";
-    target = null;
-    panel.remove();
-    input.value = "";
+    current.draft.text = current.field.text();
+    current = null;
     composing = false;
-  }
-
-  function reposition() {
-    const viewport = window.visualViewport;
-    const inset = viewport
-      ? Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop)
-      : 0;
-    panel.style.bottom = "max(" + (inset + 12) + "px, env(safe-area-inset-bottom))";
-  }
-
-  function show(tab: TabId, field: Element) {
-    const node = options.nodeId(field);
-    if (node < 0 || !options.enabled(tab)) return;
-    if (target?.field !== field) {
-      hide();
-      const draft = drafts.get(tab) ?? { text: "", warning: "", previous: "" };
-      drafts.set(tab, draft);
-      target = { tab, field, node, draft };
-      input.value = draft.text;
-      document.body.append(panel);
-      window.visualViewport?.addEventListener("resize", reposition);
-      window.visualViewport?.addEventListener("scroll", reposition);
-      reposition();
-      render();
-    }
-    input.focus({ preventScroll: true });
+    notice.remove();
   }
 
   function valid() {
     return (
-      target &&
-      options.enabled(target.tab) &&
-      target.field.isConnected &&
-      options.nodeId(target.field) === target.node
+      current &&
+      options.enabled(current.tab) &&
+      current.field.element.isConnected &&
+      options.nodeId(current.field.element) === current.node
     );
   }
 
   function submit() {
-    if (!target || composing || pending || target.draft.previous || !input.value.trim()) return;
-    const { node, tab, draft } = target;
-    const text = input.value;
+    if (!current || pending || composing) return;
+    const { draft, field, node, tab } = current;
+    const text = field.text();
+    if (!text.trim()) return;
     const expect = { node, len: 0, hash: editHash(""), head: expectHead("") };
     if (!valid() || !options.send({ t: "text", tab, insert: text, buffered: true, expect })) {
       draft.warning = "未发送，请重新聚焦聊天框";
@@ -143,14 +126,13 @@ export function createBufferedInput(options: Options) {
       timer: setTimeout(() => finish(false), 10000),
     };
     draft.warning = "";
-    input.value = "";
-    input.focus();
+    write(field, "");
     render();
   }
 
   function settled(ack: SettledAck) {
-    if (!pending || !target || ack.tab !== target.tab || ack.iseq < pending.seq) return;
-    const { node, tab } = target;
+    if (!pending || !current || ack.tab !== current.tab || ack.iseq < pending.seq) return;
+    const { node, tab } = current;
     const edit = ack.edit;
     if (ack.failed.includes(pending.seq) || ack.mode !== "page" || edit?.node !== node)
       return finish(false);
@@ -164,56 +146,129 @@ export function createBufferedInput(options: Options) {
     pending.seq = options.lastStamped(tab);
     options.send(keyMessage(tab, "up", "Enter", "Enter", 0));
   }
-
-  input.addEventListener("compositionstart", () => {
-    composing = true;
-  });
-  input.addEventListener("compositionend", () => {
-    composing = false;
-  });
-  input.oninput = render;
-  // Avoid blurring the textarea to commit a candidate on a press of the send button.
-  send.onpointerdown = (event) => event.preventDefault();
-  input.onkeydown = (event) => {
-    if (composing || isImePlaceholderKey(event)) return;
-    if (event.key === "Escape") {
-      event.preventDefault();
-      hide();
-      return;
-    }
-    if (event.key !== "Enter" || event.shiftKey) return;
-    event.preventDefault();
-    if (!event.repeat) submit();
-  };
-
   function attach(tab: TabId, frame: Window) {
-    const focus = (event: Event) => {
+    function focus(event: Event) {
+      if (current?.tab === tab && current.field.element === event.target) return;
       if (!options.enabled(tab)) return;
-      const field = (event.target as Element | null)?.closest?.(
-        '.ProseMirror[contenteditable="true"][role="textbox"]',
-      );
-      if (!field) {
-        if (target?.tab === tab) hide();
-        return;
+      const element = (event.target as Element)?.closest?.(composer);
+      if (!element || current?.field.element === element) return;
+      const field = domField(element);
+      const node = options.nodeId(element);
+      if (!field || node < 0) return;
+      hide();
+      const draft = drafts.get(tab) ?? { text: "", previous: [], warning: "" };
+      drafts.set(tab, draft);
+      current = {
+        tab,
+        field,
+        node,
+        draft,
+        ids: new Set(collectSubtreeNodeIds(element, options.nodeId)),
+      };
+      if (draft.text && draft.text !== field.text()) {
+        if (!field.text()) write(field, draft.text);
+        else draft.previous.push(draft.text);
       }
-      queueMicrotask(() => {
-        if (field.isConnected && field.ownerDocument.activeElement === field) show(tab, field);
-      });
+      draft.text = "";
+      render();
+    }
+    const inside = (event: Event) =>
+      current?.tab === tab && current.field.element.contains(event.target as Node);
+    const start = (event: Event) => {
+      if (inside(event)) composing = true;
     };
-    frame.addEventListener("focusin", focus, true);
-    frame.addEventListener("click", focus, true);
+    const end = (event: Event) => {
+      if (inside(event)) composing = false;
+    };
+    const key = (event: KeyboardEvent) => {
+      if (
+        !inside(event) ||
+        composing ||
+        isImePlaceholderKey(event) ||
+        event.key !== "Enter" ||
+        event.shiftKey
+      )
+        return;
+      event.preventDefault();
+      if (!event.repeat) submit();
+    };
+    const before = (event: InputEvent) => {
+      if (
+        inside(event) &&
+        !composing &&
+        !event.isComposing &&
+        event.inputType === "insertParagraph"
+      ) {
+        event.preventDefault();
+        submit();
+      }
+    };
+    const input = (event: Event) => {
+      if (!inside(event)) return;
+      const element = current!.field.element;
+      if (element.textContent)
+        for (const p of element.querySelectorAll("[data-placeholder]")) {
+          p.removeAttribute("data-placeholder");
+          p.classList.remove("is-empty", "is-editor-empty");
+        }
+    };
+    const paste = (event: ClipboardEvent) => {
+      if (!inside(event)) return;
+      const files = pastedFiles(event.clipboardData);
+      if (files.length) options.files(tab, files);
+      // Do not import rich HTML or remote resources into the local draft.
+      event.preventDefault();
+      const text = event.clipboardData?.getData("text/plain");
+      if (text) frame.document.execCommand("insertText", false, text);
+    };
+    const press = (event: Event) => {
+      if (!current || current.tab !== tab || !(event.target as Element)?.closest?.(sendControl))
+        return;
+      if (!current.field.text().trim() && !pending) return;
+      event.stopPropagation();
+      if (event.type === "mousedown") event.preventDefault();
+      if (event.type === "click") {
+        event.preventDefault();
+        submit();
+      }
+    };
+    const listeners: Array<[string, (event: never) => void]> = [
+      ["focusin", focus],
+      ["keydown", focus],
+      ["beforeinput", focus],
+      ["compositionstart", focus],
+      ["compositionstart", start],
+      ["compositionend", end],
+      ["keydown", key],
+      ["beforeinput", before],
+      ["input", input],
+      ["paste", paste],
+      ...[
+        "pointerdown",
+        "pointerup",
+        "mousedown",
+        "mouseup",
+        "touchstart",
+        "touchend",
+        "click",
+      ].map((type) => [type, press] as [string, typeof press]),
+    ];
+    for (const [type, fn] of listeners) frame.addEventListener(type, fn as EventListener, true);
     return () => {
-      frame.removeEventListener("focusin", focus, true);
-      frame.removeEventListener("click", focus, true);
-      if (target?.tab === tab) hide();
+      for (const [type, fn] of listeners)
+        frame.removeEventListener(type, fn as EventListener, true);
+      if (current?.tab === tab) hide();
     };
   }
   return {
     attach,
     settled,
     hide,
+    owns: (element: Element) => current?.field.element === element,
+    ids: (tab: TabId) =>
+      current?.tab === tab && current.field.element.isConnected ? current.ids : undefined,
     forget(tab: TabId) {
-      if (target?.tab === tab) hide();
+      if (current?.tab === tab) hide();
       drafts.delete(tab);
     },
   };

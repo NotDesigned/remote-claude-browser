@@ -4,6 +4,16 @@ import { editHash, type Up } from "@mirror/protocol";
 import { createBufferedInput } from "./buffered";
 import { FakeDocument, FakeEventTarget, fakeEvent } from "./proxy-test-dom";
 
+vi.mock("./hybrid-input", () => ({
+  domField: (element: HTMLElement) => ({
+    element,
+    text: () => element.textContent ?? "",
+    write: (text: string) => {
+      element.textContent = text;
+    },
+  }),
+}));
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -17,21 +27,28 @@ function setup() {
   const sent: Up[] = [];
   const buffer = createBufferedInput({
     enabled: () => true,
+    files: () => {},
     nodeId: () => 9,
     send: (m) => !!sent.push(m),
     lastStamped: () => sent.length,
   });
-  const open = async (tab = "a") => {
+  const open = (tab = "a") => {
     const frame = new FakeEventTarget();
-    const field = new FakeDocument().createElement("div");
-    field.closest = () => field;
-    field.focus();
+    const input = new FakeDocument().createElement("div");
+    input.closest = () => input;
+    input.focus();
     buffer.attach(tab, frame as unknown as Window);
-    frame.emit(fakeEvent("focusin", { target: field }));
-    await Promise.resolve();
-    const fields = doc.body.children[0]!.children.filter((el) => el.tagName === "TEXTAREA");
-    return { input: fields[1]! as unknown as HTMLTextAreaElement, previous: fields[0]! };
+    const emit = (type: string, init = {}) =>
+      frame.emit(fakeEvent(type, { target: input, ...init }));
+    emit("focusin");
+    const enter = (keyCode = 13) => emit("keydown", { key: "Enter", keyCode });
+    return { input, enter, emit };
   };
+  const recover = () =>
+    (doc.body.children[0] as unknown as HTMLButtonElement).onclick!.call(
+      doc.body.children[0] as unknown as HTMLButtonElement,
+      {} as PointerEvent,
+    );
   const ack = (text: string) =>
     buffer.settled({
       tab: "a",
@@ -43,63 +60,62 @@ function setup() {
       failedValue: false,
       edit: { node: 9, len: text.length, hash: editHash(text), sel: [0, 0] },
     });
-  return { buffer, sent, open, ack };
-}
-function enter(input: HTMLTextAreaElement, keyCode = 13) {
-  input.onkeydown!(fakeEvent("keydown", { key: "Enter", keyCode }) as unknown as KeyboardEvent);
+  return { buffer, sent, open, ack, recover };
 }
 
-it("keeps candidate confirmation local, including keyCode 229 after compositionend", async () => {
+it("keeps candidate confirmation local, including keyCode 229 after compositionend", () => {
   const { open, sent } = setup();
-  const { input } = await open();
-  const field = input as unknown as FakeEventTarget;
-  input.value = "你好";
-  field.emit(fakeEvent("compositionstart"));
-  enter(input);
-  field.emit(fakeEvent("compositionend"));
-  enter(input, 229);
+  const { input, enter, emit } = open();
+  input.textContent = "你好";
+  emit("compositionstart");
+  enter();
+  emit("compositionend");
+  enter(229);
   expect(sent).toEqual([]);
-  enter(input);
+  enter();
   expect(sent).toMatchObject([{ t: "text", insert: "你好" }]);
 });
 
-it("keeps interrupted drafts per tab, ignores late acks and forgets closed tabs", async () => {
-  const { buffer, open, sent, ack } = setup();
-  const { input } = await open();
-  input.value = "第一条";
-  enter(input);
-  input.value = "第二条";
+it("keeps interrupted drafts per tab, ignores late acks and forgets closed tabs", () => {
+  const { buffer, open, sent, ack, recover } = setup();
+  const { input, enter } = open();
+  input.textContent = "第一条";
+  enter();
+  input.textContent = "第二条";
   buffer.hide();
   ack("第一条");
   expect(sent).toHaveLength(1);
-  expect((await open("b")).input.value).toBe("");
-  const restored = await open();
-  expect(restored.previous.value).toBe("第一条");
-  expect(restored.input.value).toBe("第二条");
+  expect(open("b").input.textContent).toBe("");
+  const restored = open();
+  expect(restored.input.textContent).toBe("第二条");
+  recover();
+  expect(restored.input.textContent).toBe("第一条");
   buffer.forget("a");
-  expect((await open()).input.value).toBe("");
+  expect(open().input.textContent).toBe("");
 });
 
-it("does not submit a changed remote value or overwrite the next composition", async () => {
-  const { open, ack, sent } = setup();
-  const { input, previous } = await open();
-  input.value = "发送";
-  enter(input);
-  (input as unknown as FakeEventTarget).emit(fakeEvent("compositionstart"));
-  input.value = "zhong";
+it("does not submit a changed remote value or overwrite the next composition", () => {
+  const { open, ack, sent, recover } = setup();
+  const { input, enter, emit } = open();
+  input.textContent = "发送";
+  enter();
+  emit("compositionstart");
+  input.textContent = "zhong";
   ack("发错");
-  expect(input.value).toBe("zhong");
-  expect(previous.value).toBe("发送");
+  expect(input.textContent).toBe("zhong");
+  emit("compositionend");
+  recover();
+  expect(input.textContent).toBe("发送");
   expect(sent).toHaveLength(1);
 });
 
-it("retains an unconfirmed submission without retrying on timeout", async () => {
+it("retains an unconfirmed submission without retrying on timeout", () => {
   const { open, sent, ack } = setup();
-  const { input } = await open();
-  input.value = "草稿";
-  enter(input);
+  const { input, enter } = open();
+  input.textContent = "草稿";
+  enter();
   vi.advanceTimersByTime(11000);
   ack("草稿");
-  expect(input.value).toBe("草稿");
+  expect(input.textContent).toBe("草稿");
   expect(sent).toHaveLength(1);
 });

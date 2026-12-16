@@ -161,6 +161,8 @@ export interface EchoFilterOptions {
   ownsValue?(nodeId: number, text: string): boolean;
   /** Every page change of the document's nodes (the ids it removes, adds under, changes), as it comes. */
   onMutation?(ids: readonly number[]): void;
+  /** Recorder ids belonging to the native draft, independent of the typing echo timeout. */
+  bufferedIds?(tab: string): Set<number> | undefined;
 }
 
 /** A field's text as the page's editHash sees it. */
@@ -402,7 +404,12 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
         entry.added += added;
         changed.set(state, entry);
       };
+      const draft = options.bufferedIds?.(ctx.tab);
       const adds = data.adds.filter((mutation) => {
+        if (draft?.has(mutation.parentId)) {
+          collectSerializedNodeIds(mutation.node, draft);
+          return false;
+        }
         const state = owner(mutation.parentId) ?? owner(mutation.node.id);
         if (state === undefined) return true;
         collectSerializedNodeIds(mutation.node, state.subtreeNodeIds!);
@@ -413,6 +420,7 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
       });
       // Adds can introduce ids referenced by another record in the same rrweb mutation batch.
       const texts = data.texts.filter((mutation) => {
+        if (draft?.has(mutation.id)) return false;
         const state = owner(mutation.id);
         if (state === undefined) return true;
         const edits = record(state);
@@ -426,6 +434,11 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
       });
       const attributes = data.attributes.filter((mutation) => owner(mutation.id) === undefined);
       const removes = data.removes.filter((mutation) => {
+        // Removing the host itself (navigation, remount) must still reach the replay.
+        if (draft?.has(mutation.parentId)) {
+          draft.delete(mutation.id);
+          return false;
+        }
         const state = owner(mutation.id) ?? owner(mutation.parentId);
         if (state === undefined) return true;
         const edits = record(state);
