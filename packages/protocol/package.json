@@ -1,6 +1,6 @@
 {
   "name": "@mirror/protocol",
-  "version": "0.6.7",
+  "version": "0.6.8",
   "description": "Wire contracts shared by Remote Browser components",
   "private": true,
   "license": "Apache-2.0",
