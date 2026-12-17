@@ -1,5 +1,5 @@
 # CPA remains a separate, unmodified program. The broker in Dockerfile.cpa-broker initializes it.
-FROM eceasy/cli-proxy-api:v8.1.23@sha256:e62a131cd2921c90d8fee43d75a7100ae3256446fe1ab38b54e0591159fe0cff AS upstream
+FROM eceasy/cli-proxy-api:v8.1.25@sha256:986a2179688b868a63b9d064fa8c97aa65805fc4ae1aaa5dec3d9ee92b447e50 AS upstream
 
 FROM node:22.23.1-bookworm-slim@sha256:6c74791e557ce11fc957704f6d4fe134a7bc8d6f5ca4403205b2966bd488f6b3 AS base
 ENV NODE_ENV=production
