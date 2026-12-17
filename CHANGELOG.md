@@ -8,6 +8,24 @@
 
 ### 新增
 
+无
+
+### 变更
+
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.6.7] - 2026-12-17
+
+### 新增
+
 - 手机视图（试用，默认关闭）：手机上在页面模式打开 claude.ai 的 Code 会话时，右上角的「手机视图」把会话换成为手机排版的界面，消息、代码块和工具调用逐条排列，底部是手机自己的输入框，可以发送和停止，往上翻自动加载更早的消息；远程页面打开菜单或对话框时让开，「原页面」切回。远程页面和它的屏幕尺寸不变。
 
 ### 变更
@@ -582,7 +600,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.6...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.7...HEAD
+[0.6.7]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.6...v0.6.7
 [0.6.6]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.5...v0.6.6
 [0.6.5]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.3...v0.6.4
