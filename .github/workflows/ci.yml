@@ -19,7 +19,47 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # A push to main whose code a pull request's CI already passed skips the rest. That holds when
+  # the merged pull request's head already contained the previous main commit and has the same
+  # tree: its CI then tested exactly this code. Otherwise, or if this check fails, everything runs.
+  # The host-network variants that pull requests skip still run nightly.
+  duplicate:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      tested: ${{ steps.find.outputs.tested }}
+    steps:
+      - id: find
+        name: Look for a passing pull request run on the same code
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo=$GITHUB_REPOSITORY
+          commit=$(gh api "repos/$repo/commits/$GITHUB_SHA" --jq '[.commit.tree.sha, (.parents | length), .parents[0].sha] | @tsv')
+          read -r tree parents parent <<<"$commit"
+          tested=false
+          if [[ $parents == 1 ]]; then
+            for pr in $(gh api "repos/$repo/commits/$GITHUB_SHA/pulls" --jq '.[] | select(.merged_at) | .number'); do
+              head=$(gh api "repos/$repo/pulls/$pr" --jq .head.sha)
+              head_tree=$(gh api "repos/$repo/git/commits/$head" --jq .tree.sha)
+              behind=$(gh api "repos/$repo/compare/$parent...$head" --jq .behind_by)
+              passed=$(gh api "repos/$repo/actions/workflows/ci.yml/runs?head_sha=$head&event=pull_request&status=success&per_page=1" --jq .total_count)
+              echo "#$pr head $head: tree $([[ $head_tree == "$tree" ]] && echo same || echo differs), $behind behind main, $passed passing runs"
+              if [[ $head_tree == "$tree" && $behind == 0 && $passed -gt 0 ]]; then
+                tested=true
+                echo "::notice::Pull request #$pr's CI already passed on this code ($head); skipping the rest."
+              fi
+            done
+          fi
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
   quality:
+    needs: duplicate
+    if: ${{ !cancelled() && needs.duplicate.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -37,6 +77,8 @@ jobs:
   # High-severity advisories in production dependencies. A separate job, so a newly published
   # advisory shows on its own instead of hiding the other results.
   audit:
+    needs: duplicate
+    if: ${{ !cancelled() && needs.duplicate.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -45,6 +87,8 @@ jobs:
       - run: pnpm run audit:prod
 
   browser:
+    needs: duplicate
+    if: ${{ !cancelled() && needs.duplicate.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -72,6 +116,8 @@ jobs:
   # The workbench in a browser: picture mode, the management pages, two clients and media. Apart
   # from the recorder's acceptances above, so the two run side by side.
   browser-ui:
+    needs: duplicate
+    if: ${{ !cancelled() && needs.duplicate.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -107,6 +153,8 @@ jobs:
   # runs its runs one after another, so a shard takes about half the time.
   composer:
     name: composer (${{ matrix.name }}${{ matrix.shard && format(', {0}', matrix.shard) || '' }})
+    needs: duplicate
+    if: ${{ !cancelled() && needs.duplicate.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -219,6 +267,8 @@ jobs:
   # seeded fuzz, each checkpoint compared with the page's own snapshot and with a replay of the
   # stream. Then the bench, for its numbers only.
   live-tree:
+    needs: duplicate
+    if: ${{ !cancelled() && needs.duplicate.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     env:
@@ -245,6 +295,8 @@ jobs:
         run: BENCH_STREAM_MS=20000 BENCH_FAST_TOKENS=5000 pnpm run bench:live-tree
 
   containers:
+    needs: duplicate
+    if: ${{ !cancelled() && needs.duplicate.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -279,6 +331,8 @@ jobs:
 
   # The server image's runtime pieces, beside the Compose smoke: same images, built here.
   runtime:
+    needs: duplicate
+    if: ${{ !cancelled() && needs.duplicate.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:

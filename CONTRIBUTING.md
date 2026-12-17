@@ -161,6 +161,6 @@ Dependabot（`.github/dependabot.yml`）每周检查 npm 依赖、Compose 文件
 
 ### 打 tag
 
-- [ ] 发布提交上的 CI 全部通过。
+- [ ] 发布提交上的 CI 全部通过。合并的 PR 已包含上一个 main 提交、文件树与之相同且 PR 的 CI 已通过时，main 上的 CI 只运行 `duplicate` 检查，其余任务跳过，结果算通过；PR 跳过的主机网络变体由每晚的运行覆盖。
 - [ ] 推送 tag 后，`Images` 工作流发布了 `remote-claude-browser-server` 和 `remote-claude-browser-tunnel` 两个镜像；记下镜像对应的源码提交。
 - [ ] 发布说明里包含已知限制和升级步骤（链接到 CHANGELOG）。
