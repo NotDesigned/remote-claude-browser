@@ -43,6 +43,7 @@
     "test:voice-echo": "bash scripts/limited-run.sh tsx scripts/voice-echo-smoke.mts",
     "test:pixel-ui": "bash scripts/limited-run.sh node scripts/pixel-smoke.mjs",
     "test:mobile-input": "bash scripts/limited-run.sh tsx scripts/mobile-input-smoke.mts",
+    "test:phone-view": "bash scripts/limited-run.sh tsx scripts/phone-view-smoke.mts",
     "test:composer-input": "bash scripts/limited-run.sh tsx scripts/composer-input-smoke.mts",
     "test:tap-target": "bash scripts/limited-run.sh tsx scripts/tap-target-smoke.mts",
     "test:two-client": "bash scripts/limited-run.sh tsx scripts/two-client-smoke.mts",

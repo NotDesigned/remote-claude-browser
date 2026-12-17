@@ -27,6 +27,7 @@ import { WorkspacePanels } from "./app/workspace-panels";
 import { NotificationPrompts } from "./notifications/notify-ui";
 import { useNotifications } from "./notifications/use-notifications";
 import "@rrweb/replay/dist/style.css";
+import { PhoneView } from "./native/phone-view";
 import "./app.css";
 import "./shell.css";
 
@@ -270,6 +271,13 @@ export function App() {
         id="mirror-host"
         data-input-ready={runtime.state.inputReady ? "true" : "false"}
         ref={hostRef}
+      />
+      <PhoneView
+        bridge={runtime.native()}
+        url={activeChrome?.url}
+        title={runtime.state.tabs.find((tab) => tab.id === activeTab)?.title ?? ""}
+        pixelMode={pixelMode}
+        hostRef={hostRef}
       />
       <PageLoadFailed
         hostRef={hostRef}

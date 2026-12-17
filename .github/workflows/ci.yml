@@ -80,11 +80,12 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: ./.github/actions/setup
       - run: pnpm run build
-      - name: Test picture mode and touch input
+      - name: Test picture mode, touch input and the phone view
         run: |
           pnpm run test:pixel-ui
           pnpm run test:mobile-input
           pnpm run test:tap-target
+          pnpm run test:phone-view
       # Against local mock APIs: no Docker, the viewer built above.
       - name: Test proxy, CPA, user management and the profile picker on desktop and phone
         run: |

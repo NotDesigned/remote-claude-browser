@@ -3,6 +3,7 @@
  * downloads, clipboard, voice and build-skew reloads. It reports everything the shell shows as
  * RuntimeActions; useMirrorRuntime keeps those in a reducer and starts one of these per session.
  */
+import { createNativeBridge, type NativeBridge } from "../native/bridge";
 import type {
   AgentMsg,
   Down,
@@ -192,6 +193,8 @@ export interface MirrorRuntime {
   presentation: ReturnType<typeof createPresentation>;
   inputResync: InputResync;
   uploads: FileUploadRelay;
+  /** What the phone view reads from the replay and sends to the page (native/bridge.ts). */
+  native: NativeBridge;
   /** Stops staging a pasted file, if one is on its way. */
   abortUploadRequest(): void;
   /** Stops everything; safe to call more than once. */
@@ -271,6 +274,14 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     "tab" in message && presentation.canInput(message.tab, "dom")
       ? (socket?.send(message) ?? false)
       : false;
+  const native = createNativeBridge({
+    tab: () => mirror.getActiveTab(),
+    iframe: () => mirror.getIframe(),
+    nodeId: replayNodeId,
+    node: replayNode,
+    send: sendDomInput,
+    rootDoc: document,
+  });
   /**
    * Asks for the page's copy of the focused editor (mirror.reconcileEditable). False when this
    * viewer cannot type in the active tab, so there is nothing to reconcile.
@@ -590,6 +601,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     editablePatchPatient: hybridActive,
     onApplied: (tab, epoch, nextSeq) => {
       sequencer.applied(tab, epoch, nextSeq);
+      native.applied();
       // The field may have grown a line, or the page moved it.
       keyboardReveal.update();
       // The page may have changed the field by itself (a late clear): reseed once per frame.
@@ -638,8 +650,13 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       // A new replay of the page: the overlay measures again once an ack settles on it.
       predictOverlay.replayChanged();
       // An editing host's prediction is drawn in the replay's own nodes: whatever the replay
-      // changes there is drawn over again in the same task, before a frame can show it.
-      const replayed = () => predictOverlay.replayed();
+      // changes there is drawn over again in the same task, before a frame can show it. The
+      // phone view reads the replay once a frame after it changed: a batch is applied after the
+      // live buffer's delay, later than onApplied hands it over.
+      const replayed = () => {
+        predictOverlay.replayed();
+        native.applied();
+      };
       replayer.on("event-cast", replayed);
       const detachInput = attachMirrorInput({
         replayer,
@@ -805,6 +822,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     presentation,
     inputResync,
     uploads,
+    native,
     abortUploadRequest: () => uploadRequest?.abort(),
     dispose() {
       if (disposed) return;
@@ -826,6 +844,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       proxyInput.dispose();
       hybridInput.dispose();
       predictOverlay.dispose();
+      native.dispose();
       if (replayAppliedFrame !== null) cancelAnimationFrame(replayAppliedFrame);
       inputResync.dispose();
       resync.dispose();
