@@ -12,7 +12,6 @@ import { createVoiceLink, type VoiceLink } from "../media/voice";
 import type { LinkTarget } from "../shell-bar";
 import type { GatewayConnectionState } from "../ws";
 import { replaceAddress } from "./address";
-import type { NativeBridge } from "../native/bridge";
 import { startMirrorRuntime, type MirrorRuntime } from "./mirror-runtime";
 import { initialRuntime, pixelModeOf, runtimeReducer, type RuntimeState } from "./runtime-state";
 import { viewStorage } from "./view-storage";
@@ -44,8 +43,6 @@ export interface MirrorRuntimeControl {
   selectFiles(tab: TabId, input: HTMLInputElement): void;
   cancelFilePick(tab: TabId): void;
   cancelUpload(): void;
-  /** The running mirror's bridge for the phone view, or null while none runs. */
-  native(): NativeBridge | null;
   /** Stops the mirror without changing what is shown. */
   stop(): void;
   /** Stops the mirror and clears what it showed. */
@@ -166,7 +163,6 @@ export function useMirrorRuntime(options: MirrorRuntimeHookOptions): MirrorRunti
   return {
     state,
     send: (message) => live()?.socket?.send(message),
-    native: () => live()?.native ?? null,
     activate: (tab) => live()?.presentation.activate(tab),
     reconnect: () => live()?.socket?.reconnect(),
     resyncInput: () =>
