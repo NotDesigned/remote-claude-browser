@@ -356,7 +356,13 @@ jobs:
           fixture=$(docker create remote-claude-browser-server:local)
           docker cp "$fixture:/usr/local/bin/mihomo" "$RUNNER_TEMP/mihomo"
           docker rm -v "$fixture"
+          # Strict reverse-path filtering, as some cloud images (GCE) set it: the profile network
+          # namespaces copy it from the host, and the exits must still work under it.
+          rp_all=$(sysctl -n net.ipv4.conf.all.rp_filter)
+          rp_default=$(sysctl -n net.ipv4.conf.default.rp_filter)
+          sudo sysctl -w net.ipv4.conf.all.rp_filter=1 net.ipv4.conf.default.rp_filter=1
           PROFILE_EGRESS_MIHOMO="$RUNNER_TEMP/mihomo" pnpm smoke:profile-egress
+          sudo sysctl -w net.ipv4.conf.all.rp_filter="$rp_all" net.ipv4.conf.default.rp_filter="$rp_default"
           pnpm smoke:cpa-tenancy
         env:
           PROFILE_EGRESS_SMOKE_IMAGE: remote-claude-browser-server:local

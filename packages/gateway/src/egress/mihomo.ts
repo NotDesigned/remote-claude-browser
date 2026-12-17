@@ -11,6 +11,13 @@ export interface MihomoProxy extends Record<string, unknown> {
   port: number;
 }
 
+/**
+ * SO_MARK on Mihomo's own outbound sockets in a profile namespace. deploy/profile-network.sh routes
+ * marked traffic by the main table, so the rules that steer reverse-path lookups into the TUN
+ * cannot catch Mihomo's own connections. Keep the two in step.
+ */
+export const MIHOMO_ROUTING_MARK = 0x5242;
+
 export interface MihomoConfigOptions {
   tun: boolean;
   listenAddress: string;
@@ -36,6 +43,7 @@ export function createMihomoConfig(node: MihomoProxy, options: MihomoConfigOptio
     "find-process-mode": "off",
     "geodata-mode": false,
     "geo-auto-update": false,
+    ...(options.tun ? { "routing-mark": MIHOMO_ROUTING_MARK } : {}),
     profile: { "store-selected": false, "store-fake-ip": false },
     dns: {
       enable: true,
