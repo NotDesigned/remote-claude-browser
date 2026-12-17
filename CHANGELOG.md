@@ -12,6 +12,25 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.6.8] - 2026-12-18
+
+### 新增
+
+无
+
+### 变更
+
+- CPA 镜像内的 CLIProxyAPI 从 8.1.23 升级到 8.1.25。
 - 宿主机开启严格反向路径过滤（`rp_filter=1`，部分云主机镜像如 GCE 的默认值）时，浏览器配置和 CPA 的出口不再全部超时。浏览器用户的流量按 uid 走进 Mihomo 的虚拟网卡，内核核对回包来源时不带 uid，查到 eth0，把回包当作伪造包丢弃；现在发往虚拟网卡地址和 eth0 地址（浏览器绑定网卡的 UDP，如 WebRTC）的回包都按虚拟网卡的路由表核对，Mihomo 自己的连接带上路由标记，仍走主路由表。容器内 `/proc/sys` 只读，所以没有改 `rp_filter` 本身。
 
 ### 移除
@@ -600,7 +619,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.7...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.8...HEAD
+[0.6.8]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.6...v0.6.7
 [0.6.6]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.5...v0.6.6
 [0.6.5]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.4...v0.6.5
