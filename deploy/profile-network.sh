@@ -134,13 +134,18 @@ case "$action" in
     ip -n "$name" rule add priority 100 uidrange "$browser_uid-$browser_uid" lookup 201
     # Strict reverse-path filtering (rp_filter=1, the default on some cloud images) checks each
     # reply Mihomo writes into the TUN by looking up the route back to its source. That lookup
-    # carries no uid, so without this rule it finds the main table's default via eth0 and drops
-    # every reply. The lookup's source is the TUN's own address: point it at the TUN's table.
-    # (The namespace's /proc/sys is read-only here, so rp_filter itself cannot be relaxed.)
+    # carries no uid, so it found the main table's default via eth0 and every reply was dropped.
+    # Its source is the reply's destination: the TUN's address, or eth0's for sockets the
+    # browser binds to that interface (WebRTC). Send lookups from either into the TUN's table,
+    # except for Mihomo's own connections (marked, see MIHOMO_ROUTING_MARK in
+    # packages/gateway/src/egress/mihomo.ts) and traffic to the peer on the eth0 link.
+    # The namespace's /proc/sys is read-only here, so rp_filter itself cannot be relaxed.
+    ip -n "$name" rule add priority 99 fwmark 0x5242 lookup main
+    ip -n "$name" rule add priority 101 to "$subnet" lookup main
     tun_address=$(ip -n "$name" -4 -o addr show dev profile0 | awk '{ split($4, a, "/"); print a[1]; exit }')
-    if [ -n "$tun_address" ]; then
-      ip -n "$name" rule add priority 101 from "$tun_address/32" lookup 201
-    fi
+    for address in $tun_address "$peer_ip"; do
+      ip -n "$name" rule add priority 102 from "$address/32" lookup 201
+    done
     ;;
   stop)
     ip6tables -D FORWARD -i "$host_if" -s "$peer_ip6" -j ACCEPT 2>/dev/null || true
