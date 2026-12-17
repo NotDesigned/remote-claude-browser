@@ -135,17 +135,20 @@ case "$action" in
     # Strict reverse-path filtering (rp_filter=1, the default on some cloud images) checks each
     # reply Mihomo writes into the TUN by looking up the route back to its source. That lookup
     # carries no uid, so it found the main table's default via eth0 and every reply was dropped.
-    # Its source is the reply's destination: the TUN's address, or eth0's for sockets the
+    # Its source is the reply's destination: the TUN's address, or eth0's for UDP sockets the
     # browser binds to that interface (WebRTC). Send lookups from either into the TUN's table,
     # except for Mihomo's own connections (marked, see MIHOMO_ROUTING_MARK in
-    # packages/gateway/src/egress/mihomo.ts) and traffic to the peer on the eth0 link.
+    # packages/gateway/src/egress/mihomo.ts) and traffic to the peer on the eth0 link. eth0's
+    # rule is UDP only: a TCP connect looks its route up again from the source it chose, so a
+    # TCP rule would also pull other root connections from eth0 into the TUN.
     # The namespace's /proc/sys is read-only here, so rp_filter itself cannot be relaxed.
     ip -n "$name" rule add priority 99 fwmark 0x5242 lookup main
     ip -n "$name" rule add priority 101 to "$subnet" lookup main
     tun_address=$(ip -n "$name" -4 -o addr show dev profile0 | awk '{ split($4, a, "/"); print a[1]; exit }')
-    for address in $tun_address "$peer_ip"; do
-      ip -n "$name" rule add priority 102 from "$address/32" lookup 201
-    done
+    if [ -n "$tun_address" ]; then
+      ip -n "$name" rule add priority 102 from "$tun_address/32" lookup 201
+    fi
+    ip -n "$name" rule add priority 102 from "$peer_ip/32" ipproto udp lookup 201
     ;;
   stop)
     ip6tables -D FORWARD -i "$host_if" -s "$peer_ip6" -j ACCEPT 2>/dev/null || true
