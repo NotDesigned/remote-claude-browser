@@ -132,6 +132,15 @@ case "$action" in
     done
     ip -n "$name" route add table 201 default dev profile0
     ip -n "$name" rule add priority 100 uidrange "$browser_uid-$browser_uid" lookup 201
+    # Strict reverse-path filtering (rp_filter=1, the default on some cloud images) checks each
+    # reply Mihomo writes into the TUN by looking up the route back to its source. That lookup
+    # carries no uid, so without this rule it finds the main table's default via eth0 and drops
+    # every reply. The lookup's source is the TUN's own address: point it at the TUN's table.
+    # (The namespace's /proc/sys is read-only here, so rp_filter itself cannot be relaxed.)
+    tun_address=$(ip -n "$name" -4 -o addr show dev profile0 | awk '{ split($4, a, "/"); print a[1]; exit }')
+    if [ -n "$tun_address" ]; then
+      ip -n "$name" rule add priority 101 from "$tun_address/32" lookup 201
+    fi
     ;;
   stop)
     ip6tables -D FORWARD -i "$host_if" -s "$peer_ip6" -j ACCEPT 2>/dev/null || true
