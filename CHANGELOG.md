@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.6.10] - 2026-12-18
+
+### 新增
+
+无
+
+### 变更
+
 - 页面在约定好尺寸之后，如果远端浏览器里有别的原因把它改成了另一个尺寸，查看页现在会发现并重新请求原来的尺寸。以前查看页只在自己的窗口大小变化时才重新协商，页面会停在错误的大小（右边被裁掉或留出空白），要手动缩放一下窗口才恢复。
 
 ### 移除
@@ -637,7 +655,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.9...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.10...HEAD
+[0.6.10]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.9...v0.6.10
 [0.6.9]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.8...v0.6.9
 [0.6.8]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.6...v0.6.7
