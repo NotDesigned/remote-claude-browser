@@ -13,6 +13,9 @@ import type { GatewayConnectionState } from "./ws";
 import { deepActiveElement, isTextEditable } from "./input/keys";
 import { followsFocusByItself } from "./input/focus-follow";
 
+/** How often a driver asks again for a size the remote page drifted from. */
+export const VIEWPORT_DRIFT_INTERVAL_MS = 2_000;
+
 /**
  * Whether a measured size change must wait. Android WebViews (WeChat, QQ, UC, Samsung) shrink
  * the page for the soft keyboard. Reporting that as a new viewport made the stage inert while the
@@ -203,6 +206,22 @@ export function createPresentation(options: PresentationOptions) {
   const matchesViewport = (target: TabId, w: number, h: number) =>
     driver && tab === target && viewport?.tab === target && viewport.w === w && viewport.h === h;
 
+  /**
+   * The page in view is no longer the size this driver agreed (something in the remote browser
+   * resized it). Ask for the size again: the gateway applies it once more when the page differs.
+   * Without this the page stayed at the wrong size, cut off or with a gap, until the viewer's own
+   * size changed. Spaced out, in case the page keeps changing size by itself.
+   */
+  let lastDriftAt = -Infinity;
+  const viewportDrifted = (target: TabId, size: { w: number; h: number }) => {
+    if (!driver || !ready || tab !== target || viewport?.tab !== target) return;
+    if (viewport.w === size.w && viewport.h === size.h) return;
+    const wait = Math.max(0, lastDriftAt + VIEWPORT_DRIFT_INTERVAL_MS - Date.now());
+    lastDriftAt = Date.now() + wait;
+    viewport = undefined;
+    scheduleViewport(wait);
+  };
+
   const snapshotApplied = (snapshot: Snapshot) => {
     if (!driver || snapshot.tab !== tab) return;
     if (snapshot.reason === "viewport") {
@@ -211,6 +230,10 @@ export function createPresentation(options: PresentationOptions) {
       send({ t: "view-ack", tab: snapshot.tab, epoch: snapshot.epoch });
       inputReady(true);
     } else if (!ready) scheduleViewport();
+    else {
+      const size = extractSnapshotViewport(snapshot);
+      if (size) viewportDrifted(snapshot.tab, size);
+    }
   };
 
   return {
@@ -218,6 +241,7 @@ export function createPresentation(options: PresentationOptions) {
     isDriver: () => driver,
     activeTab: () => tab,
     snapshotApplied,
+    remoteViewport: viewportDrifted,
     activate,
     requestMode(mode: ViewMode, quality: PxQuality) {
       if (tab === null) entryMode = mode;

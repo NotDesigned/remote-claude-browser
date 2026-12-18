@@ -13,6 +13,7 @@
 import type { Replayer } from "@rrweb/replay";
 import {
   EventType,
+  IncrementalSource,
   type Down,
   type eventWithTime,
   type ResumeCursor,
@@ -124,6 +125,8 @@ export interface MirrorOpts {
   /** Sees each Replayer from before its snapshot is cast until it is destroyed. */
   watchReplayer?(tab: TabId, replayer: Replayer): () => void;
   onSnapshotApplied?(snapshot: Snapshot): void;
+  /** The page in view reported a new viewport size between snapshots. */
+  onViewportResized?(tab: TabId, size: { w: number; h: number }): void;
   /**
    * Asks the gateway for this page alone to be caught up (an editor's catch-up); false when it
    * could not be sent. Without it, requestResync is used. `node` is the editor: a gateway with
@@ -475,6 +478,13 @@ export function createMirror(opts: MirrorOpts): Mirror {
         const live = state!;
         for (const event of plan.data) {
           if (!addEvent(live, event)) return;
+          const size = viewportResize(event);
+          if (size !== null && state === live) {
+            // The replay resizes its frame; the fit and the size agreement follow it.
+            live.viewport = size;
+            applyViewportLayout();
+            opts.onViewportResized?.(live.tab, size);
+          }
         }
         live.nextSeq = plan.seq + plan.data.length;
         opts.onApplied?.(live.tab, live.epoch, live.nextSeq);
@@ -941,6 +951,16 @@ export function fitViewportScale(
     return 1;
   }
   return Math.min(availableWidth / viewportWidth, availableHeight / viewportHeight);
+}
+
+/** The new size an incremental ViewportResize event reports, if it is one. */
+export function viewportResize(event: eventWithTime): { w: number; h: number } | null {
+  if (event.type !== EventType.IncrementalSnapshot) return null;
+  const data = event.data as { source: number; width?: number; height?: number };
+  if (data.source !== IncrementalSource.ViewportResize) return null;
+  const w = Number(data.width);
+  const h = Number(data.height);
+  return w > 0 && h > 0 ? { w, h } : null;
 }
 
 export function extractSnapshotViewport(
