@@ -1,4 +1,5 @@
 /** Connection diagnostics, folded into the 「连接」 popover under 「诊断」. */
+import type { LatencyBreakdown } from "./latency-probe";
 import type { Down, TabId } from "@mirror/protocol";
 import type { GatewayConnectionState } from "./ws";
 import type { ResyncTabState } from "./resync";
@@ -19,6 +20,8 @@ export interface DiagnosticsProps {
   frames?: FrameRates | null;
   /** Input-ack measurements; shown only with ?inputlab=1 in the address. */
   inputLab?: InputLabStats | null;
+  /** Input to screen and its parts (latency-probe.ts); null before an input was answered. */
+  latency?: LatencyBreakdown | null;
 }
 
 /** Pictures per second reaching each stage of the pixel view. */
@@ -58,6 +61,7 @@ export function Diagnostics({
   peakSpeedBps,
   frames,
   inputLab,
+  latency = null,
 }: DiagnosticsProps) {
   const states = Object.values(resyncByTab).filter(
     (state): state is ResyncTabState => state !== undefined,
@@ -116,6 +120,30 @@ export function Diagnostics({
           <dt>网络往返 RTT</dt>
           <dd>{roundedRtt === null ? "测量中…" : `${roundedRtt} ms`}</dd>
         </div>
+        <div title="从输入到远程页面的反应在这里显示出来，最近几次输入的中位数">
+          <dt>全链路</dt>
+          <dd>{latency === null ? "输入后显示" : `${latency.total} ms（${latency.count} 次）`}</dd>
+        </div>
+        {latency && (
+          <>
+            <div title="网关把输入交给 Chrome，到页面发生变化">
+              <dt>· 服务端执行 + 页面反应</dt>
+              <dd>{latency.page === null ? "—" : `${latency.page} ms`}</dd>
+            </div>
+            <div title="页面变化被录制、经网关处理到发出">
+              <dt>· 录制 + 网关</dt>
+              <dd>{latency.record === null ? "—" : `${latency.record} ms`}</dd>
+            </div>
+            <div title="网络往返：上行和下行各约一半">
+              <dt>· 网络往返</dt>
+              <dd>{latency.network === null ? "—" : `${latency.network} ms`}</dd>
+            </div>
+            <div title="收到变化到本地回放把它显示出来">
+              <dt>· 本地回放</dt>
+              <dd>{`${latency.replay} ms`}</dd>
+            </div>
+          </>
+        )}
         <div>
           <dt>DOM 回放缓冲</dt>
           <dd>{pixelMode ? "图像模式不使用" : `${Math.round(bufferMs)} ms`}</dd>

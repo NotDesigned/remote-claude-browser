@@ -1692,6 +1692,7 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
     dispatchOnly: report.stats.dispatchOnlyAcks,
     decayWhileOutstanding: report.stats.decayWhileOutstanding,
     ackRtt: [report.stats.ackRttP50, report.stats.ackRttP95],
+    latency: report.latency,
   };
   measured.push(result);
   console.log(`acks ${JSON.stringify(result)}`);

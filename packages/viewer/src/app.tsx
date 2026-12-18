@@ -170,6 +170,7 @@ export function App() {
         }}
         serverStatus={runtime.state.serverStatus}
         rttMs={runtime.state.rttMs}
+        chainMs={runtime.state.latency?.total ?? null}
         speedBps={runtime.state.speedBps}
         frameRate={pixelMode ? (frameRates?.display ?? null) : null}
         profileName={currentProfile?.name}
@@ -189,6 +190,7 @@ export function App() {
                 peakSpeedBps: runtime.state.peakSpeedBps,
                 frames: frameRates,
                 inputLab: runtime.state.inputLab,
+                latency: runtime.state.latency,
               }
             : null
         }

@@ -261,6 +261,15 @@ export interface LabReport {
     ackRttP50: number | null;
     ackRttP95: number | null;
   };
+  /** The viewer's latency breakdown (packages/viewer/src/latency-probe.ts). */
+  latency: {
+    count: number;
+    total: number;
+    page: number | null;
+    record: number | null;
+    network: number | null;
+    replay: number;
+  } | null;
 }
 
 /** Reads a viewer page's inputlab for a tab. */
@@ -274,6 +283,7 @@ export const readLabScript = (tab: string): LabReport => {
     settled: lab.settled.filter((settled: { tab: string }) => settled.tab === tab),
     windows: lab.windows.filter((closed: { tab: string | null }) => closed.tab === tab),
     stats: lab.stats(),
+    latency: lab.latency?.() ?? null,
   };
 };
 

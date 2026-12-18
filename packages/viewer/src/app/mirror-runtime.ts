@@ -67,6 +67,7 @@ import {
   watchReplayScrollRestores,
 } from "../pipeline/scroll";
 import { createPresentation, editingIn } from "../presentation";
+import { createLatencyProbe, type LatencyBreakdown } from "../latency-probe";
 import { createRebuildRestoreHooks } from "../rebuild-restore";
 import { createResyncController } from "../resync";
 import type { LinkTarget } from "../shell-bar";
@@ -86,6 +87,8 @@ const INPUT_LAB_LOG = 4_000;
 /** What `window.__mirrorInputLab` offers with ?inputlab=1 (smokes and the HUD read it). */
 export interface InputLabHandle {
   stats(): InputLabStats;
+  /** Input to screen and its parts (latency-probe.ts), or null before an input was answered. */
+  latency(): LatencyBreakdown | null;
   /** Every input-ack received, as received. */
   acks: InputAckMsg[];
   /** Every ack as it settled, after the replay applied it. */
@@ -528,6 +531,13 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     .onReset(scroll.reset);
   const restoreHooks = createRebuildRestoreHooks().use(echo.restoreHook);
   const clock = createServerClock({ bufferMs: DEFAULT_LIVE_BUFFER_MS });
+  let lastRtt: number | null = null;
+  const latency = createLatencyProbe({
+    now: () => performance.now(),
+    serverNow: clock.estimatedServerNow,
+    rtt: () => lastRtt,
+    mark: (tab, played) => mirror.mark(tab, played),
+  });
   const resync = createResyncController({
     send: (message) => socket?.send(message) ?? false,
     onStateChange(state) {
@@ -733,6 +743,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   });
   const inputLab: InputLabHandle = {
     stats: sequencer.stats,
+    latency: () => latency.breakdown(),
     acks: [],
     settled: [],
     lastStamped: sequencer.lastStamped,
@@ -797,6 +808,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     paintedFrames = 0;
     if (inputLabOn && sequencer.enabled())
       dispatch({ type: "input-lab", stats: sequencer.stats() });
+    const breakdown = latency.breakdown();
+    if (breakdown !== null) dispatch({ type: "latency", breakdown });
   }, 1_000);
   const resizeObserver = new ResizeObserver(presentation.resized);
   resizeObserver.observe(host);
@@ -909,6 +922,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       inputLab.settled.length = 0;
     }
     presentation.handle(message);
+    if (message.t === "delta") latency.received(message);
     if (message.t === "hello") {
       // What this page still holds, for a connection that has just begun.
       sendHeld(mirror.heldCursors());
@@ -985,6 +999,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     onRttSample(sample) {
       if (disposed) return;
       mirror.observeRtt(sample);
+      lastRtt = sample;
       dispatch({ type: "rtt", ms: sample });
     },
     onSpeedSample(sample) {
@@ -992,7 +1007,11 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       dispatch({ type: "speed", bps: sample });
     },
     resumeParam: presentation.resumeParam,
-    stamp: sequencer.stamp,
+    stamp: (message) => {
+      const stamped = sequencer.stamp(message);
+      latency.sent(stamped);
+      return stamped;
+    },
     onStateChange(state, reconnected) {
       if (disposed) return;
       if (state !== "open") {

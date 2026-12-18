@@ -66,6 +66,15 @@ describe("idle workspace reaper", () => {
     expect(h.release).toHaveBeenCalledWith("client-1", h.token);
   });
 
+  it("says why and after how long offline it put a session to sleep", async () => {
+    const onReleased = vi.fn();
+    const h = setup({ onReleased });
+    await h.reaper.sweep();
+    h.time(60_000);
+    await h.reaper.sweep();
+    expect(onReleased).toHaveBeenCalledExactlyOnceWith("client-1", "grace", 60_000);
+  });
+
   it("restarts the grace window after an observed online interval", async () => {
     const h = setup();
     await h.reaper.sweep();

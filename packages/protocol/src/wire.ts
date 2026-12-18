@@ -282,7 +282,15 @@ export type Down =
    * A burst's deltas travel together, batched for up to 16 ms on the gateway (DEFAULT_BATCH_MS);
    * one after a quiet moment goes at once.
    */
-  | { t: "delta"; tab: TabId; epoch: number; seq: number; data: eventWithTime[] }
+  | {
+      t: "delta";
+      tab: TabId;
+      epoch: number;
+      seq: number;
+      data: eventWithTime[];
+      /** Gateway wall clock when this went out, for the viewer's latency breakdown. */
+      sentAt?: number;
+    }
   /** Gateway-initiated: discard all state for the tab; a fresh snapshot follows. */
   | { t: "resync"; tab: TabId }
   /**

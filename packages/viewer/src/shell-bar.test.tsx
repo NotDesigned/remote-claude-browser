@@ -106,10 +106,15 @@ describe("the 「连接」 popover", () => {
     const { text, nodes } = details();
     expect(text).toContain("已连接");
     expect(text).toContain("页面已同步");
-    expect(text).toContain("延迟42 ms");
+    expect(text).toContain("网络往返42 ms");
+    expect(text).toContain("全链路输入后显示");
     expect(text).toContain("速度2 KB/s");
     expect(text).not.toContain("帧率");
     expect(buttons(nodes)).toEqual([]);
+  });
+
+  it("shows the full-chain latency once an input was answered", () => {
+    expect(details({ chainMs: 180 }).text).toContain("全链路180 ms");
   });
 
   it("shows the frame rate when there is one", () => {

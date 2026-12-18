@@ -236,6 +236,8 @@ export class Fanout {
   }
 
   private broadcastNow(sessionId: string, msg: Down): void {
+    // When a live change left here: the viewer splits its latency at this point.
+    if (msg.t === "delta") msg = { ...msg, sentAt: Date.now() };
     const serialized = serializeDown(msg);
     if (msg.t === "snapshot" && this.onSnapshot !== undefined) {
       try {

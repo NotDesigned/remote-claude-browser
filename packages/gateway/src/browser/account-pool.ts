@@ -477,16 +477,29 @@ export function createAccountPool(deps: AccountPoolDeps) {
       return () => clearInterval(timer);
     },
     /** Closes accounts nobody has used for `idleMs`. */
-    async closeUnused(inUse: (id: string) => boolean, idleMs: number, now = Date.now()) {
+    /** Closes the browsers of profiles unused this long; returns the ids it closed. */
+    async closeUnused(
+      inUse: (id: string) => boolean,
+      idleMs: number,
+      now = Date.now(),
+    ): Promise<string[]> {
+      const closed: string[] = [];
       for (const account of [...accounts.values()]) {
         if (inUse(account.id)) {
           account.unusedSince = null;
           continue;
         }
         account.unusedSince ??= now;
-        if (now - account.unusedSince >= idleMs)
-          await close(account).catch((error) => report("account close failed", error));
+        if (now - account.unusedSince >= idleMs) {
+          try {
+            await close(account);
+            closed.push(account.id);
+          } catch (error) {
+            report("account close failed", error);
+          }
+        }
       }
+      return closed;
     },
     /** Shutdown. */
     async closeAll(): Promise<void> {

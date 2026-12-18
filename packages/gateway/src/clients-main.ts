@@ -521,6 +521,8 @@ export async function startClientGateway(
     graceMs: sessionIdleGraceMs(process.env.MIRROR_IDLE_GRACE_MS, e2e),
     now: sessionNow,
     onError: (error) => report("idle client cleanup", error),
+    onReleased: (sid, reason, offlineMs) =>
+      console.log(`idle: ${sid} asleep (${reason}, offline ${Math.round(offlineMs / 60_000)} min)`),
   });
   const assetFetcher = createAssetFetcher({
     proxyFor: (ref) => registry.get(ref.sessionId)?.account.proxyUrl,
@@ -676,7 +678,13 @@ export async function startClientGateway(
           report("sleeping client cleanup", error);
         }
       }
-      await accounts.closeUnused((id) => registry.profileInUse(id), ACCOUNT_IDLE_CLOSE_MS);
+      for (const id of await accounts.closeUnused(
+        (id) => registry.profileInUse(id),
+        ACCOUNT_IDLE_CLOSE_MS,
+      ))
+        console.log(
+          `idle: profile ${id} browser closed (unused ${Math.round(ACCOUNT_IDLE_CLOSE_MS / 60_000)} min)`,
+        );
     });
   if (e2e)
     registerE2eRoutes(app, ctx, {
