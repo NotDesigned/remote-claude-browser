@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.6.9] - 2026-12-18
+
+### 新增
+
+无
+
+### 变更
+
 - 打开新标签页或新页面时，画面不再先按错误尺寸显示、缩放一下才变成正确大小，也不再偶尔卡在错误大小、要手动缩放窗口才恢复。用指纹浏览器（AliasMode）的配置先尝试调整整个窗口，在这类环境里对每个新标签页都不生效，要多等两轮页面快照才改用按标签页设置的尺寸；现在只要失败过一次，同一浏览器的后续标签页直接用后者。改用后仍显示旧尺寸时，以前只是每隔几秒重拍快照，现在每次都重新设置尺寸。
 
 ### 移除
@@ -619,7 +637,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.8...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.9...HEAD
+[0.6.9]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.8...v0.6.9
 [0.6.8]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.6...v0.6.7
 [0.6.6]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.5...v0.6.6
