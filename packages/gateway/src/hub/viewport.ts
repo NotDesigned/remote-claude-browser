@@ -152,12 +152,6 @@ interface TabNegotiation {
   geometryRetryUsed: boolean;
   usedNativeDesktop: boolean;
   nativeFallbackUsed: boolean;
-  /**
-   * The native window resize once failed to reach this tab's Blink viewport. It keeps failing for
-   * the tab (clearing its override restores a stale saved size that a same-size window resize
-   * never refreshes), so later requests go straight to the per-tab override.
-   */
-  nativeStale: boolean;
   /** A forced override still did not show the geometry: apply it again at the next retry. */
   reapplyOnRetry: boolean;
   debounceTimer?: ReturnType<typeof setTimeout>;
@@ -176,6 +170,12 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
   const resetTabs = new Set<TabId>();
   let nextRevision = 0;
   let disposed = false;
+  /**
+   * The native window resize once failed to reach a tab's Blink viewport. Where it fails it fails
+   * for every tab of the browser, each costing two mismatched viewport snapshots (the page visibly
+   * rescales) before the fallback; later requests go straight to the per-tab override.
+   */
+  let nativeUnreliable = false;
 
   return {
     gate,
@@ -210,7 +210,6 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
         geometryRetryUsed: false,
         usedNativeDesktop: false,
         nativeFallbackUsed: false,
-        nativeStale: false,
         reapplyOnRetry: false,
       };
       state.desired = desired;
@@ -260,7 +259,7 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
             // a background tab in a shared Chrome window or a window whose X11 bounds already match
             // while Blink retains stale pre-emulation dimensions). Fall back to per-tab
             // Emulation.setDeviceMetricsOverride (keeping native screen.* metrics) so input unlocks.
-            state.nativeStale = true;
+            nativeUnreliable = true;
             state.inFlight = false;
             clearSnapshotRetry(state);
             void apply(snapshot.tab, state, true);
@@ -368,7 +367,7 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
       const screenLimit = deps.screen ?? { width: 1920, height: 1080 };
       const useNativeDesktop =
         !forceDeviceMetrics &&
-        !state.nativeStale &&
+        !nativeUnreliable &&
         deps.nativeScreen === true &&
         deps.resizeWindow !== undefined &&
         deps.mobile !== true &&

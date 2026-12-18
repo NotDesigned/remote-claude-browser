@@ -555,7 +555,7 @@ describe("ViewportAgreement", () => {
       ],
     });
 
-    it("keeps a tab whose native resize failed on its per-tab override", async () => {
+    it("sends later tabs straight to the per-tab override once the native resize failed", async () => {
       vi.useFakeTimers();
       try {
         const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
@@ -572,20 +572,21 @@ describe("ViewportAgreement", () => {
         expect(agreement.noteSnapshot(metaSnapshot(3, 1200, 800))).toBe("viewport");
         expect(agreement.handle("driver", { t: "view-ack", tab: "t1", epoch: 3 })).toBe(true);
 
-        // Back on this tab at another size: no native attempt that would clear the override and
-        // restore the stale size, so one snapshot settles it.
+        // A new tab: no native attempt that would only show the old size twice first.
         calls.length = 0;
         requestSnapshot.mockClear();
-        agreement.handle("driver", { t: "view", tab: "t1", w: 1000, h: 700, dpr: 2 });
+        agreement.handle("driver", { t: "view", tab: "t2", w: 1200, h: 800, dpr: 2 });
         await vi.advanceTimersByTimeAsync(5);
         expect(calls.map(({ method }) => method)).toEqual([
-          "resizeWindow:1000x700",
+          "resizeWindow:1200x800",
           "Emulation.setDeviceMetricsOverride",
         ]);
         expect(requestSnapshot).toHaveBeenCalledTimes(1);
-        expect(agreement.noteSnapshot(metaSnapshot(4, 1000, 700))).toBe("viewport");
-        expect(agreement.handle("driver", { t: "view-ack", tab: "t1", epoch: 4 })).toBe(true);
-        expect(agreement.gate.allowsInput("driver", "t1")).toBe(true);
+        expect(agreement.noteSnapshot({ ...metaSnapshot(4, 1200, 800), tab: "t2" })).toBe(
+          "viewport",
+        );
+        expect(agreement.handle("driver", { t: "view-ack", tab: "t2", epoch: 4 })).toBe(true);
+        expect(agreement.gate.allowsInput("driver", "t2")).toBe(true);
         agreement.dispose();
       } finally {
         vi.useRealTimers();
