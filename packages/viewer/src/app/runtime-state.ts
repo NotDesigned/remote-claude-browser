@@ -3,6 +3,7 @@
  * input health, transfers and link quality. useMirrorRuntime feeds it from the gateway socket and
  * the presentation; everything here is a pure function of those events.
  */
+import type { LatencyBreakdown } from "../latency-probe";
 import type { InputLabStats } from "../input/input-seq";
 import type { Down, ServerStatusMsg, TabId } from "@mirror/protocol";
 import type { ViewMode } from "../client-session";
@@ -37,8 +38,8 @@ export interface RuntimeState {
   pixelAvailable: boolean;
   resyncByTab: Record<TabId, ResyncTabState | undefined>;
   rttMs: number | null;
-  /** Input to the page's answer on screen (InputSequencer.chainLatency). */
-  chainMs: number | null;
+  /** Input to the page's answer on screen, and where the time goes (latency-probe.ts). */
+  latency: LatencyBreakdown | null;
   speedBps: number | null;
   peakSpeedBps: number | null;
   frameRates: FrameRates | null;
@@ -81,7 +82,7 @@ export type RuntimeAction =
   | { type: "resync"; state: ResyncTabState }
   | { type: "buffer"; ms: number }
   | { type: "rtt"; ms: number }
-  | { type: "chain"; ms: number | null }
+  | { type: "latency"; breakdown: LatencyBreakdown }
   | { type: "speed"; bps: number }
   | { type: "frame-rates"; rates: FrameRates | null }
   | { type: "input-lab"; stats: InputLabStats | null }
@@ -106,7 +107,7 @@ export function initialRuntime(viewMode: ViewMode, bufferMs: number): RuntimeSta
     pixelAvailable: true,
     resyncByTab: {},
     rttMs: null,
-    chainMs: null,
+    latency: null,
     speedBps: null,
     peakSpeedBps: null,
     frameRates: null,
@@ -188,8 +189,8 @@ export function runtimeReducer(state: RuntimeState, action: RuntimeAction): Runt
       return patch(state, { bufferMs: action.ms });
     case "rtt":
       return patch(state, { rttMs: action.ms });
-    case "chain":
-      return patch(state, { chainMs: action.ms });
+    case "latency":
+      return patch(state, { latency: action.breakdown });
     case "speed":
       return patch(state, {
         speedBps: action.bps,

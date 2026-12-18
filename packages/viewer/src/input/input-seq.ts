@@ -103,11 +103,6 @@ export interface InputSequencer {
   subscribe(listener: (settled: SettledAck) => void): () => void;
   /** Smoothed time from sending an input to its ack settling, or null before any. */
   rtt(): number | null;
-  /**
-   * Median time from sending an input to seeing the page's answer to it here: the page confirmed
-   * it and this replay played up to that point. Over the last few such inputs; null before any.
-   */
-  chainLatency(): number | null;
   count(counter: InputLabCounter): void;
   stats(): InputLabStats;
 }
@@ -115,8 +110,6 @@ export interface InputSequencer {
 /** Acks held for a tab whose replay is not live are given up as dispatch only past this many. */
 const MAX_HELD = 64;
 const RTT_SAMPLES = 256;
-/** Inputs the full-chain latency is the median of: recent enough to follow a changing link. */
-const CHAIN_SAMPLES = 20;
 /**
  * `value` iseqs remembered after their ack, to know a refusal that a later ack reports (an input
  * still queued when its tab was reset is refused after inputs that came later were acknowledged).
@@ -140,7 +133,6 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
   let connection = 0;
   let smoothedRtt: number | null = null;
   const rttSamples: number[] = [];
-  const chainSamples: number[] = [];
   const counters = {
     stamped: 0,
     acks: 0,
@@ -172,11 +164,6 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
       smoothedRtt = smoothedRtt === null ? sample : smoothedRtt * 0.875 + sample * 0.125;
       rttSamples.push(sample);
       if (rttSamples.length > RTT_SAMPLES) rttSamples.shift();
-      // Only the page's own answer, played here, is the whole way; a dispatch-only ack is not.
-      if (page) {
-        chainSamples.push(sample);
-        if (chainSamples.length > CHAIN_SAMPLES) chainSamples.shift();
-      }
     }
     // The newest one stays: a final ack for the same iseq then says how long since that input.
     for (const iseq of state.sentAt.keys()) if (iseq < ack.iseq) state.sentAt.delete(iseq);
@@ -319,11 +306,6 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
       return () => listeners.delete(listener);
     },
     rtt: () => smoothedRtt,
-    chainLatency() {
-      if (chainSamples.length === 0) return null;
-      const sorted = [...chainSamples].sort((a, b) => a - b);
-      return Math.round(sorted[Math.floor(sorted.length / 2)]!);
-    },
     count(counter) {
       counters[counter] += 1;
     },

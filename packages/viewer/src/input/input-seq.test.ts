@@ -138,8 +138,6 @@ describe("acknowledgements", () => {
     ]);
     expect(sequencer.outstanding("T1")).toBe(0);
     expect(sequencer.rtt()).toBe(40);
-    // The page answered and the replay played it: the whole way, input to screen.
-    expect(sequencer.chainLatency()).toBe(40);
   });
 
   it("settles as dispatch only an ack of another epoch, or one the gateway could not fence", () => {
@@ -153,8 +151,6 @@ describe("acknowledgements", () => {
       [3, "dispatch", undefined],
     ]);
     expect(sequencer.stats().dispatchOnlyAcks).toBe(2);
-    // Neither showed the page's answer here, so neither is a full-chain sample.
-    expect(sequencer.chainLatency()).toBeNull();
   });
 
   it("keeps acks in order: a dispatch ack waits behind a page ack still held", () => {

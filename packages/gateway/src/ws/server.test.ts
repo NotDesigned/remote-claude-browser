@@ -23,13 +23,21 @@ import {
 import { STALL_BYTES, ViewerConn, type ViewerSocket } from "./viewerconn";
 import { createRoleManager } from "./roles";
 
+/** A live delta carries when it left (`sentAt`); the rest of each message is compared as is. */
+function sentAtChecked(message: Down): Down {
+  if (message.t !== "delta") return message;
+  expect(typeof message.sentAt).toBe("number");
+  const { sentAt: _sentAt, ...rest } = message;
+  return rest;
+}
+
 class MockSocket implements ViewerSocket {
   readyState = 1;
   bufferedAmount = 0;
   readonly messages: Down[] = [];
 
   send(serialized: string | Uint8Array): void {
-    this.messages.push(decodeSent(serialized));
+    this.messages.push(sentAtChecked(decodeSent(serialized)));
   }
 }
 
@@ -295,7 +303,7 @@ describe("session-scoped WebSocket upgrades", () => {
       });
       clients.push(socket);
       const messages: Down[] = [];
-      socket.on("message", (raw) => messages.push(decodeDown(raw.toString())));
+      socket.on("message", (raw) => messages.push(sentAtChecked(decodeDown(raw.toString()))));
       await new Promise<void>((resolve, reject) => {
         socket.once("open", resolve);
         socket.once("error", reject);
