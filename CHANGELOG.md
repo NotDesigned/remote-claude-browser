@@ -12,8 +12,27 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.6.11] - 2026-12-18
+
+### 新增
+
+无
+
+### 变更
+
 - 「连接」里的延迟分成两项：「网络往返」是这台设备到服务器来回一次的时间（和以前的「延迟」相同），新增的「全链路」是从输入到远程页面的变化在这里显示出来的时间：只计停顿 300 ms 后的第一次按键、点击或输入，取最近 20 次的中位数，有输入之后才显示。「诊断」里还把它拆成服务端执行和页面反应、录制和网关、网络往返、本地回放四段（网关给实时变化加了发出时间 `sentAt`）。
 - 空闲回收会写日志：会话休眠、浏览器配置的 Chrome 和显示被关闭时，服务端日志各记一行，以 `idle:` 开头，写明原因和离线了多久。以前看不出回收有没有发生。
+- CPA 镜像内的 CLIProxyAPI 从 8.1.25 升级到 8.1.27。
 
 ### 移除
 
@@ -656,7 +675,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.10...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.11...HEAD
+[0.6.11]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.10...v0.6.11
 [0.6.10]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.9...v0.6.10
 [0.6.9]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.8...v0.6.9
 [0.6.8]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.7...v0.6.8
