@@ -523,5 +523,113 @@ describe("ViewportAgreement", () => {
         vi.useRealTimers();
       }
     });
+
+    const nativeAgreement = (
+      calls: Array<{ method: string; params?: Record<string, unknown> }>,
+      hub: ViewportHub,
+    ) =>
+      createViewportAgreement({
+        send: async (_sessionId, method, params) => {
+          calls.push({ method, params });
+          return {};
+        },
+        resizeWindow: async (_tabId, width, height) => {
+          calls.push({ method: `resizeWindow:${width}x${height}` });
+        },
+        sessionFor: () => "session-1",
+        hubFor: () => hub,
+        isDriver: () => true,
+        nativeScreen: true,
+        screen: { width: 2560, height: 1440 },
+        debounceMs: 5,
+        snapshotRetryMs: 50,
+      });
+    const metaSnapshot = (epoch: number, width: number, height: number) => ({
+      ...snapshot(epoch, "viewport"),
+      data: [
+        {
+          type: EventType.Meta as const,
+          timestamp: epoch,
+          data: { href: "https://claude.ai/", width, height },
+        },
+      ],
+    });
+
+    it("keeps a tab whose native resize failed on its per-tab override", async () => {
+      vi.useFakeTimers();
+      try {
+        const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+        const requestSnapshot = vi.fn();
+        const hub: ViewportHub = { viewport: null, requestSnapshot };
+        const agreement = nativeAgreement(calls, hub);
+
+        agreement.handle("driver", { t: "view", tab: "t1", w: 1200, h: 800, dpr: 2 });
+        await vi.advanceTimersByTimeAsync(0);
+        agreement.noteSnapshot(metaSnapshot(1, 2560, 1353));
+        await vi.advanceTimersByTimeAsync(5);
+        agreement.noteSnapshot(metaSnapshot(2, 2560, 1353));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(agreement.noteSnapshot(metaSnapshot(3, 1200, 800))).toBe("viewport");
+        expect(agreement.handle("driver", { t: "view-ack", tab: "t1", epoch: 3 })).toBe(true);
+
+        // Back on this tab at another size: no native attempt that would clear the override and
+        // restore the stale size, so one snapshot settles it.
+        calls.length = 0;
+        requestSnapshot.mockClear();
+        agreement.handle("driver", { t: "view", tab: "t1", w: 1000, h: 700, dpr: 2 });
+        await vi.advanceTimersByTimeAsync(5);
+        expect(calls.map(({ method }) => method)).toEqual([
+          "resizeWindow:1000x700",
+          "Emulation.setDeviceMetricsOverride",
+        ]);
+        expect(requestSnapshot).toHaveBeenCalledTimes(1);
+        expect(agreement.noteSnapshot(metaSnapshot(4, 1000, 700))).toBe("viewport");
+        expect(agreement.handle("driver", { t: "view-ack", tab: "t1", epoch: 4 })).toBe(true);
+        expect(agreement.gate.allowsInput("driver", "t1")).toBe(true);
+        agreement.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("applies the override again when a forced override still shows the old size", async () => {
+      vi.useFakeTimers();
+      try {
+        const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+        const requestSnapshot = vi.fn();
+        const hub: ViewportHub = { viewport: null, requestSnapshot };
+        const agreement = nativeAgreement(calls, hub);
+
+        agreement.handle("driver", { t: "view", tab: "t1", w: 1200, h: 800, dpr: 2 });
+        await vi.advanceTimersByTimeAsync(0);
+        agreement.noteSnapshot(metaSnapshot(1, 2560, 1353));
+        await vi.advanceTimersByTimeAsync(5);
+        agreement.noteSnapshot(metaSnapshot(2, 2560, 1353));
+        await vi.advanceTimersByTimeAsync(0);
+        // The forced override did not show either, nor its quick retry.
+        agreement.noteSnapshot(metaSnapshot(3, 2560, 1353));
+        await vi.advanceTimersByTimeAsync(5);
+        agreement.noteSnapshot(metaSnapshot(4, 2560, 1353));
+        calls.length = 0;
+        requestSnapshot.mockClear();
+
+        // Not a tight loop: nothing until the retry interval, then a fresh override and snapshot.
+        await vi.advanceTimersByTimeAsync(40);
+        expect(calls).toEqual([]);
+        expect(requestSnapshot).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(10);
+        expect(calls.map(({ method }) => method)).toEqual([
+          "resizeWindow:1200x800",
+          "Emulation.setDeviceMetricsOverride",
+        ]);
+        expect(requestSnapshot).toHaveBeenCalledTimes(1);
+        expect(agreement.noteSnapshot(metaSnapshot(5, 1200, 800))).toBe("viewport");
+        expect(agreement.handle("driver", { t: "view-ack", tab: "t1", epoch: 5 })).toBe(true);
+        expect(agreement.gate.allowsInput("driver", "t1")).toBe(true);
+        agreement.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

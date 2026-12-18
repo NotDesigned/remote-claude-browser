@@ -152,6 +152,14 @@ interface TabNegotiation {
   geometryRetryUsed: boolean;
   usedNativeDesktop: boolean;
   nativeFallbackUsed: boolean;
+  /**
+   * The native window resize once failed to reach this tab's Blink viewport. It keeps failing for
+   * the tab (clearing its override restores a stale saved size that a same-size window resize
+   * never refreshes), so later requests go straight to the per-tab override.
+   */
+  nativeStale: boolean;
+  /** A forced override still did not show the geometry: apply it again at the next retry. */
+  reapplyOnRetry: boolean;
   debounceTimer?: ReturnType<typeof setTimeout>;
   snapshotRetryTimer?: ReturnType<typeof setTimeout>;
 }
@@ -202,6 +210,8 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
         geometryRetryUsed: false,
         usedNativeDesktop: false,
         nativeFallbackUsed: false,
+        nativeStale: false,
+        reapplyOnRetry: false,
       };
       state.desired = desired;
       state.lastViewAt = now();
@@ -250,9 +260,14 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
             // a background tab in a shared Chrome window or a window whose X11 bounds already match
             // while Blink retains stale pre-emulation dimensions). Fall back to per-tab
             // Emulation.setDeviceMetricsOverride (keeping native screen.* metrics) so input unlocks.
+            state.nativeStale = true;
             state.inFlight = false;
             clearSnapshotRetry(state);
             void apply(snapshot.tab, state, true);
+          } else {
+            // Re-requesting snapshots alone left a page at the wrong size until the viewer's own
+            // size changed. Apply the override again at the next retry instead.
+            state.reapplyOnRetry = true;
           }
         }
         return;
@@ -353,6 +368,7 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
       const screenLimit = deps.screen ?? { width: 1920, height: 1080 };
       const useNativeDesktop =
         !forceDeviceMetrics &&
+        !state.nativeStale &&
         deps.nativeScreen === true &&
         deps.resizeWindow !== undefined &&
         deps.mobile !== true &&
@@ -389,6 +405,7 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
       state.usedNativeDesktop = useNativeDesktop;
       state.nativeFallbackUsed = forceDeviceMetrics;
       state.geometryRetryUsed = false;
+      state.reapplyOnRetry = false;
       scheduleSnapshotRetry(tabId, state);
       hub.requestSnapshot("viewport");
     } catch {
@@ -415,6 +432,11 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
       if (!current(tabId, state)) return;
       state.snapshotRetryTimer = undefined;
       if (!state.inFlight) return;
+      if (state.reapplyOnRetry) {
+        state.inFlight = false;
+        void apply(tabId, state, true);
+        return;
+      }
       deps.hubFor(tabId)?.requestSnapshot("viewport");
       scheduleSnapshotRetry(tabId, state);
     }, delayMs);
