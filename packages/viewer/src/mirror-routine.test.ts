@@ -269,6 +269,36 @@ describe("D10 recovery triggers", () => {
     fakeRrweb.FakeReplayer.instances.length = 0;
   });
 
+  it("reports a resize of the page in view between snapshots", () => {
+    const document = new FakeDocument();
+    const resized = vi.fn();
+    const mirror = createMirror({
+      container: new FakeElement(document) as unknown as HTMLElement,
+      pipeline: new EventPipeline(),
+      requestResync: () => {},
+      onViewportResized: resized,
+    });
+    mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [full(1000)] });
+    mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq: 2, data: [delta(1001)] });
+    expect(resized).not.toHaveBeenCalled();
+    mirror.handle({
+      t: "delta",
+      tab: "T1",
+      epoch: 1,
+      seq: 3,
+      data: [
+        {
+          type: EventType.IncrementalSnapshot,
+          timestamp: 1002,
+          data: { source: IncrementalSource.ViewportResize, width: 1920, height: 993 },
+        } as eventWithTime,
+      ],
+    });
+    expect(resized).toHaveBeenCalledExactlyOnceWith("T1", { w: 1920, h: 993 });
+    mirror.teardown();
+    fakeRrweb.FakeReplayer.instances.length = 0;
+  });
+
   describe("switching tabs", () => {
     function switching() {
       vi.useFakeTimers();

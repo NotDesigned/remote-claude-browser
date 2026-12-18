@@ -105,6 +105,39 @@ describe("viewer presentation", () => {
     expect(controller.canInput("a", "dom")).toBe(true);
   });
 
+  it("asks for its size again when the page drifts from it after the agreement", () => {
+    const { controller, send } = fixture();
+    controller.snapshotApplied(snapshot());
+    expect(controller.canInput("a", "dom")).toBe(true);
+    send.mockClear();
+
+    // The same size, or another tab's, is no drift.
+    controller.remoteViewport("a", { w: 1280, h: 800 });
+    controller.remoteViewport("b", { w: 1920, h: 993 });
+    vi.runOnlyPendingTimers();
+    expect(send).not.toHaveBeenCalled();
+
+    // Something in the remote browser resized the page: ask for the agreed size again.
+    controller.remoteViewport("a", { w: 1920, h: 993 });
+    vi.runOnlyPendingTimers();
+    expect(send).toHaveBeenCalledExactlyOnceWith({ t: "view", tab: "a", w: 1280, h: 800, dpr: 1 });
+    expect(controller.canInput("a", "dom")).toBe(false);
+    // While that is negotiated, further resizes add nothing.
+    controller.remoteViewport("a", { w: 1600, h: 900 });
+    vi.runOnlyPendingTimers();
+    expect(send).toHaveBeenCalledTimes(1);
+    controller.snapshotApplied(snapshot());
+    expect(controller.canInput("a", "dom")).toBe(true);
+
+    // A resync at another size counts too, spaced out from the last request.
+    send.mockClear();
+    controller.snapshotApplied({ ...snapshot("a", 1920, 993), reason: "resync" });
+    vi.advanceTimersByTime(1_000);
+    expect(send).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1_000);
+    expect(send).toHaveBeenCalledExactlyOnceWith({ t: "view", tab: "a", w: 1280, h: 800, dpr: 1 });
+  });
+
   it("switches the mirror before it sends the activation, so held cursors go first", () => {
     const { controller, mirror, send } = fixture();
     controller.snapshotApplied(snapshot());
