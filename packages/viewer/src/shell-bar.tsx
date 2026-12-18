@@ -45,6 +45,8 @@ export interface ShellBarProps {
   onPxQuality(quality: PxQuality): void;
   serverStatus: ReceivedServerStatus | null;
   rttMs: number | null;
+  /** Input to the page's answer on screen; null before any input was answered. */
+  chainMs?: number | null;
   speedBps: number | null;
   /** Only in the pixel view, where it means something. */
   frameRate: number | null;
@@ -232,6 +234,7 @@ export function ShellBar(props: ShellBarProps) {
             warning={warning}
             clock={clock}
             rttMs={props.rttMs}
+            chainMs={props.chainMs ?? null}
             speedBps={props.speedBps}
             frameRate={props.frameRate}
             profileName={props.profileName}
@@ -336,6 +339,7 @@ export interface ConnectionDetailsProps {
   warning: string | null;
   clock: RemoteClockText | null;
   rttMs: number | null;
+  chainMs?: number | null;
   speedBps: number | null;
   frameRate: number | null;
   profileName?: string;
@@ -350,6 +354,7 @@ export function ConnectionDetails({
   warning,
   clock,
   rttMs,
+  chainMs = null,
   speedBps,
   frameRate,
   profileName,
@@ -388,9 +393,13 @@ export function ConnectionDetails({
       )}
       {live && (
         <dl class="status-metrics">
-          <div>
-            <dt>延迟</dt>
+          <div title="网络往返：这台设备到服务器来回一次（双向），不含页面处理和画面更新">
+            <dt>网络往返</dt>
             <dd>{rttMs === null ? "—" : `${Math.round(rttMs)} ms`}</dd>
+          </div>
+          <div title="全链路：从你输入到远程页面做出反应、并在这里显示出来；取最近 20 次有页面反应的输入的中位数">
+            <dt>全链路</dt>
+            <dd>{chainMs === null ? "输入后显示" : `${chainMs} ms`}</dd>
           </div>
           <div>
             <dt>速度</dt>

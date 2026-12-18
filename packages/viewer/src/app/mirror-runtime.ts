@@ -788,6 +788,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     (window as Window & { __mirrorInputLab?: InputLabHandle }).__mirrorInputLab = inputLab;
   // Frame rates only mean something in the pixel view: elsewhere, do not redraw the page for them.
   let sampledFrames = false;
+  let lastChain: number | null = null;
   const frameRateTimer = setInterval(() => {
     const sample = options.pixelMode();
     if (sample)
@@ -797,6 +798,9 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     paintedFrames = 0;
     if (inputLabOn && sequencer.enabled())
       dispatch({ type: "input-lab", stats: sequencer.stats() });
+    const chain = sequencer.enabled() ? sequencer.chainLatency() : null;
+    if (chain !== lastChain) dispatch({ type: "chain", ms: chain });
+    lastChain = chain;
   }, 1_000);
   const resizeObserver = new ResizeObserver(presentation.resized);
   resizeObserver.observe(host);

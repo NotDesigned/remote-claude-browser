@@ -52,7 +52,15 @@ export interface IdleReaperOptions {
   /** A busy page whose DOM fingerprint stays the same this long counts as not busy. */
   stalledMs?: number;
   onError?: (error: unknown) => void;
+  /** A session was put to sleep: why, and how long it had been offline. */
+  onReleased?(sid: string, reason: ReleaseReason, offlineMs: number): void;
 }
+
+/**
+ * Why a session was put to sleep: its grace period ran out, it stayed offline past the limit for
+ * a page that keeps looking busy, its user was over their offline limit, or memory ran short.
+ */
+export type ReleaseReason = "grace" | "max-offline" | "over-limit" | "memory";
 
 interface IdleState {
   token: unknown;
@@ -148,10 +156,16 @@ export function createIdleReaper(options: IdleReaperOptions): {
     state.idleSince = Math.max(state.idleSince!, at);
     return true;
   };
-  const release = async (entry: Entry): Promise<boolean> => {
+  const release = async (entry: Entry, reason: ReleaseReason): Promise<boolean> => {
     if (stale(entry)) return false;
     const { record, state, generation } = entry;
+    const offlineMs = now() - (state.offlineSince ?? now());
     await options.release(record.sid, record.token);
+    try {
+      options.onReleased?.(record.sid, reason, offlineMs);
+    } catch (error) {
+      report(error);
+    }
     if (states.get(record.sid) === state && state.generation === generation)
       states.delete(record.sid);
     return true;
@@ -207,13 +221,13 @@ export function createIdleReaper(options: IdleReaperOptions): {
         const at = now();
         if (at - state.offlineSince! >= maxBusyOfflineMs) {
           // A page that never stops looking busy must not hold its workspace forever.
-          if (await release(entry)) released.add(entry);
+          if (await release(entry, "max-offline")) released.add(entry);
           continue;
         }
         const due = at - state.idleSince! >= graceMs;
         if (!due && at - state.probedAt! < BUSY_PROBE_INTERVAL_MS) continue;
         if ((await probe(entry)) !== false || now() - state.idleSince! < graceMs) continue;
-        if (await release(entry)) released.add(entry);
+        if (await release(entry, "grace")) released.add(entry);
       } catch (error) {
         // Failed busy checks/releases retain the original grace window for the next sweep.
         report(error);
@@ -256,7 +270,7 @@ export function createIdleReaper(options: IdleReaperOptions): {
             // Never a page still writing a reply: the next longest idle goes instead.
             const busy = await probe(entry);
             if (busy === true) continue;
-            if (busy === false && (await release(entry))) released.add(entry);
+            if (busy === false && (await release(entry, "over-limit"))) released.add(entry);
             excess--;
           } catch (error) {
             report(error);
@@ -278,7 +292,7 @@ export function createIdleReaper(options: IdleReaperOptions): {
         if (disposed) return;
         try {
           if (stale(entry) || (await probe(entry)) !== false) continue;
-          if (await release(entry)) break;
+          if (await release(entry, "memory")) break;
         } catch (error) {
           report(error);
         }

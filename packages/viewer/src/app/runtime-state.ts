@@ -37,6 +37,8 @@ export interface RuntimeState {
   pixelAvailable: boolean;
   resyncByTab: Record<TabId, ResyncTabState | undefined>;
   rttMs: number | null;
+  /** Input to the page's answer on screen (InputSequencer.chainLatency). */
+  chainMs: number | null;
   speedBps: number | null;
   peakSpeedBps: number | null;
   frameRates: FrameRates | null;
@@ -79,6 +81,7 @@ export type RuntimeAction =
   | { type: "resync"; state: ResyncTabState }
   | { type: "buffer"; ms: number }
   | { type: "rtt"; ms: number }
+  | { type: "chain"; ms: number | null }
   | { type: "speed"; bps: number }
   | { type: "frame-rates"; rates: FrameRates | null }
   | { type: "input-lab"; stats: InputLabStats | null }
@@ -103,6 +106,7 @@ export function initialRuntime(viewMode: ViewMode, bufferMs: number): RuntimeSta
     pixelAvailable: true,
     resyncByTab: {},
     rttMs: null,
+    chainMs: null,
     speedBps: null,
     peakSpeedBps: null,
     frameRates: null,
@@ -184,6 +188,8 @@ export function runtimeReducer(state: RuntimeState, action: RuntimeAction): Runt
       return patch(state, { bufferMs: action.ms });
     case "rtt":
       return patch(state, { rttMs: action.ms });
+    case "chain":
+      return patch(state, { chainMs: action.ms });
     case "speed":
       return patch(state, {
         speedBps: action.bps,

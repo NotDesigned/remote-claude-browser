@@ -170,6 +170,7 @@ export function App() {
         }}
         serverStatus={runtime.state.serverStatus}
         rttMs={runtime.state.rttMs}
+        chainMs={runtime.state.chainMs}
         speedBps={runtime.state.speedBps}
         frameRate={pixelMode ? (frameRates?.display ?? null) : null}
         profileName={currentProfile?.name}
