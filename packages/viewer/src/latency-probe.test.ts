@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { EventType, IncrementalSource, type Down, type eventWithTime } from "@mirror/protocol";
-import { createLatencyProbe, PROBE_TIMEOUT_MS, startsProbe } from "./latency-probe";
+import {
+  createLatencyProbe,
+  createPictureLatencyProbe,
+  PROBE_TIMEOUT_MS,
+  startsProbe,
+} from "./latency-probe";
 
 function delta(
   timestamp: number,
@@ -157,5 +162,74 @@ describe("latency probe", () => {
     probe.received(delta(560 + offset));
     played[1]!(true);
     expect(probe.breakdown()).toMatchObject({ count: 1, record: null });
+  });
+});
+
+describe("picture latency probe", () => {
+  const move = { t: "ptr", tab: "a", kind: "move", x: 1, y: 1 } as const;
+  function picture() {
+    let local = 0;
+    const probe = createPictureLatencyProbe({ now: () => local, rtt: () => 80 });
+    return {
+      probe,
+      at: (value: number) => {
+        local = value;
+      },
+    };
+  }
+
+  it("times a hover from the move to its picture being painted", () => {
+    const { probe, at } = picture();
+    at(1_000);
+    probe.sent(move as never);
+    at(1_010);
+    probe.sent(move as never); // The pointer travels on: the probe keeps waiting.
+    at(1_150);
+    probe.received("a");
+    at(1_170);
+    probe.painted();
+    // 170 in all: 80 on the network, 20 decoding and painting here, 70 on the server.
+    expect(probe.breakdown()).toEqual({
+      count: 1,
+      total: 170,
+      page: 70,
+      record: null,
+      network: 80,
+      replay: 20,
+    });
+  });
+
+  it("does not take a picture sooner than the input could have been answered", () => {
+    const { probe, at } = picture();
+    at(1_000);
+    probe.sent(move as never);
+    at(1_030);
+    probe.received("a"); // Under most of a round trip: the page was changing anyway.
+    probe.painted();
+    expect(probe.breakdown()).toBeNull();
+    at(1_100);
+    probe.received("b"); // Another tab.
+    probe.painted();
+    expect(probe.breakdown()).toBeNull();
+    at(1_120);
+    probe.received("a");
+    at(1_130);
+    probe.painted();
+    expect(probe.breakdown()).toMatchObject({ total: 130, replay: 10 });
+  });
+
+  it("times only an input after a pause", () => {
+    const { probe, at } = picture();
+    at(1_000);
+    probe.sent(move as never);
+    at(1_100);
+    probe.received("a");
+    probe.painted();
+    at(1_200);
+    probe.sent(move as never); // Still moving.
+    at(1_300);
+    probe.received("a");
+    probe.painted();
+    expect(probe.breakdown()?.count).toBe(1);
   });
 });

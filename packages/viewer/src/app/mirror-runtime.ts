@@ -67,7 +67,11 @@ import {
   watchReplayScrollRestores,
 } from "../pipeline/scroll";
 import { createPresentation, editingIn } from "../presentation";
-import { createLatencyProbe, type LatencyBreakdown } from "../latency-probe";
+import {
+  createLatencyProbe,
+  createPictureLatencyProbe,
+  type LatencyBreakdown,
+} from "../latency-probe";
 import { createRebuildRestoreHooks } from "../rebuild-restore";
 import { createResyncController } from "../resync";
 import type { LinkTarget } from "../shell-bar";
@@ -253,6 +257,10 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   const sequencer = createInputSequencer({
     // Acks settle once the replay in view has played everything they cover.
     mark: (tab, played) => mirror.mark(tab, played),
+  });
+  const pictureLatency = createPictureLatencyProbe({
+    now: () => performance.now(),
+    rtt: () => lastRtt,
   });
   const activeTab = () => mirror.getActiveTab();
   // Single-writer or hybrid input, as the gateway offers them and this tab asked (input-mode.ts),
@@ -723,7 +731,10 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     onInputReady: (ready) => {
       if (options.isMounted()) dispatch({ type: "input-ready", ready });
     },
-    onPaint: () => paintedFrames++,
+    onPaint: () => {
+      paintedFrames++;
+      pictureLatency.painted();
+    },
   });
   /** The last whole value sent per tab, for 「重新同步」 in single-writer input. */
   const lastValues = new Map<TabId, Extract<Up, { t: "value" }>>();
@@ -799,6 +810,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     (window as Window & { __mirrorInputLab?: InputLabHandle }).__mirrorInputLab = inputLab;
   // Frame rates only mean something in the pixel view: elsewhere, do not redraw the page for them.
   let sampledFrames = false;
+  let lastBreakdown: LatencyBreakdown | null = null;
   const frameRateTimer = setInterval(() => {
     const sample = options.pixelMode();
     if (sample)
@@ -808,8 +820,9 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     paintedFrames = 0;
     if (inputLabOn && sequencer.enabled())
       dispatch({ type: "input-lab", stats: sequencer.stats() });
-    const breakdown = latency.breakdown();
-    if (breakdown !== null) dispatch({ type: "latency", breakdown });
+    const breakdown = sample ? pictureLatency.breakdown() : latency.breakdown();
+    if (breakdown !== lastBreakdown) dispatch({ type: "latency", breakdown });
+    lastBreakdown = breakdown;
   }, 1_000);
   const resizeObserver = new ResizeObserver(presentation.resized);
   resizeObserver.observe(host);
@@ -923,6 +936,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     }
     presentation.handle(message);
     if (message.t === "delta") latency.received(message);
+    if ((message.t === "vid" && message.repeat !== true) || message.t === "px")
+      pictureLatency.received(message.tab);
     if (message.t === "hello") {
       // What this page still holds, for a connection that has just begun.
       sendHeld(mirror.heldCursors());
@@ -1010,6 +1025,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     stamp: (message) => {
       const stamped = sequencer.stamp(message);
       latency.sent(stamped);
+      pictureLatency.sent(stamped);
       return stamped;
     },
     onStateChange(state, reconnected) {
