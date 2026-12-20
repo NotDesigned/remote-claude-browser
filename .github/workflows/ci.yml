@@ -23,8 +23,12 @@ jobs:
   # the merged pull request's head already contained the previous main commit and has the same
   # tree: its CI then tested exactly this code. Otherwise, or if this check fails, everything runs.
   # The host-network variants that pull requests skip still run nightly.
+  #
+  # A pull request that only dates a release (CHANGELOG.md, THIRD_PARTY_NOTICES.md and the
+  # "version" lines of package.json files) on top of a main commit whose CI passed skips the rest
+  # too: its code is that commit's. Its documentation and formatting are still checked (release).
   duplicate:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -33,30 +37,66 @@ jobs:
       pull-requests: read
     outputs:
       tested: ${{ steps.find.outputs.tested }}
+      release: ${{ steps.find.outputs.release }}
     steps:
       - id: find
-        name: Look for a passing pull request run on the same code
+        name: Look for a passing run on the same code
         env:
           GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           repo=$GITHUB_REPOSITORY
-          commit=$(gh api "repos/$repo/commits/$GITHUB_SHA" --jq '[.commit.tree.sha, (.parents | length), .parents[0].sha] | @tsv')
-          read -r tree parents parent <<<"$commit"
           tested=false
-          if [[ $parents == 1 ]]; then
-            for pr in $(gh api "repos/$repo/commits/$GITHUB_SHA/pulls" --jq '.[] | select(.merged_at) | .number'); do
-              head=$(gh api "repos/$repo/pulls/$pr" --jq .head.sha)
-              head_tree=$(gh api "repos/$repo/git/commits/$head" --jq .tree.sha)
-              behind=$(gh api "repos/$repo/compare/$parent...$head" --jq .behind_by)
-              passed=$(gh api "repos/$repo/actions/workflows/ci.yml/runs?head_sha=$head&event=pull_request&status=success&per_page=1" --jq .total_count)
-              echo "#$pr head $head: tree $([[ $head_tree == "$tree" ]] && echo same || echo differs), $behind behind main, $passed passing runs"
-              if [[ $head_tree == "$tree" && $behind == 0 && $passed -gt 0 ]]; then
-                tested=true
-                echo "::notice::Pull request #$pr's CI already passed on this code ($head); skipping the rest."
-              fi
-            done
+          release=false
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            compare=$(gh api "repos/$repo/compare/$BASE_SHA...$HEAD_SHA")
+            behind=$(jq .behind_by <<<"$compare")
+            # Every changed line of every file is release metadata.
+            metadata=$(jq '[.files[] |
+              if .filename == "CHANGELOG.md" or .filename == "THIRD_PARTY_NOTICES.md" then true
+              elif .status == "modified" and (.filename | test("(^|/)package\\.json$")) then
+                (.patch // "") | split("\n") | map(select(test("^[-+]")))
+                | all(test("^[-+]\\s*\"version\": \"[^\"]+\",?$"))
+              else false end] | length > 0 and all' <<<"$compare")
+            passed=$(gh api "repos/$repo/actions/workflows/ci.yml/runs?head_sha=$BASE_SHA&event=push&status=success&per_page=1" --jq .total_count)
+            echo "base $BASE_SHA: $behind behind, release metadata only: $metadata, $passed passing runs"
+            if [[ $behind == 0 && $metadata == true && $passed -gt 0 ]]; then
+              tested=true
+              release=true
+              echo "::notice::Only release metadata changed on top of $BASE_SHA, whose CI passed; checking the documentation and formatting only."
+            fi
+          else
+            commit=$(gh api "repos/$repo/commits/$GITHUB_SHA" --jq '[.commit.tree.sha, (.parents | length), .parents[0].sha] | @tsv')
+            read -r tree parents parent <<<"$commit"
+            if [[ $parents == 1 ]]; then
+              for pr in $(gh api "repos/$repo/commits/$GITHUB_SHA/pulls" --jq '.[] | select(.merged_at) | .number'); do
+                head=$(gh api "repos/$repo/pulls/$pr" --jq .head.sha)
+                head_tree=$(gh api "repos/$repo/git/commits/$head" --jq .tree.sha)
+                behind=$(gh api "repos/$repo/compare/$parent...$head" --jq .behind_by)
+                passed=$(gh api "repos/$repo/actions/workflows/ci.yml/runs?head_sha=$head&event=pull_request&status=success&per_page=1" --jq .total_count)
+                echo "#$pr head $head: tree $([[ $head_tree == "$tree" ]] && echo same || echo differs), $behind behind main, $passed passing runs"
+                if [[ $head_tree == "$tree" && $behind == 0 && $passed -gt 0 ]]; then
+                  tested=true
+                  echo "::notice::Pull request #$pr's CI already passed on this code ($head); skipping the rest."
+                fi
+              done
+            fi
           fi
           echo "tested=$tested" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+  # What a release-only pull request changes: the changelog's links and headings, the formatting.
+  release:
+    needs: duplicate
+    if: ${{ !cancelled() && needs.duplicate.outputs.release == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: ./.github/actions/setup
+      - name: Check the documentation
+        run: pnpm run docs:check
+      - run: pnpm run format:check
   quality:
     needs: duplicate
     if: ${{ !cancelled() && needs.duplicate.outputs.tested != 'true' }}

@@ -424,7 +424,16 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
         edits.texts.set(mutation.id, mutation.value ?? "");
         return false;
       });
-      const attributes = data.attributes.filter((mutation) => owner(mutation.id) === undefined);
+      // An attribute changes neither the editor's text nor its caret, so the page's own pass on
+      // nodes this replay has: a placeholder class (`is-empty`) the page takes off once there is
+      // text. Held back and then dropped with the rest, it stayed, and the placeholder showed
+      // over the typed text until something rebuilt the editor. One on a node whose addition was
+      // held back has nowhere to go here and is dropped as before.
+      const attributes = data.attributes.filter(
+        (mutation) =>
+          owner(mutation.id) === undefined ||
+          (!unmapped.has(mutation.id) && nodeFor(mutation.id) !== null),
+      );
       const removes = data.removes.filter((mutation) => {
         const state = owner(mutation.id) ?? owner(mutation.parentId);
         if (state === undefined) return true;

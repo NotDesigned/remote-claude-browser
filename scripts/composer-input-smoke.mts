@@ -859,6 +859,19 @@ async function rounds({ label, page, remote, mirrored, type, compose }: Mirror):
   for (const [index, round] of rounds.entries()) {
     for (const part of round.parts)
       await (typeof part === "string" ? type(part) : compose(part[0], part[1]));
+    if (index === 0) {
+      // The page takes its placeholder class off once there is text; the replay must follow
+      // while the field is still focused, or the placeholder shows over the typed text.
+      await settled(page, 5_000, { strict: true });
+      const classes = await mirrored
+        .locator("#composer p")
+        .first()
+        .evaluate((paragraph) => paragraph.className);
+      assert.ok(
+        !/\bis-empty\b/.test(classes),
+        `${label}: the placeholder class stayed on the typed paragraph here ("${classes}")`,
+      );
+    }
     await page.waitForTimeout(index % 2 ? 60 : 600);
     await page.keyboard.press("Enter");
     expected.push(round.expected);
