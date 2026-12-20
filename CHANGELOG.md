@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.6.12] - 2026-12-19
+
+### 新增
+
+无
+
+### 变更
+
 - 打字时，claude.ai 输入框的提示文字（如 “How can I help you today?”）不再长时间和输入的文字叠在一起。以前打字期间，页面对输入框内节点的属性改动（包括去掉表示空输入框的 class）被当作回显压下后直接丢弃，提示文字要等到输入框重建才消失；现在这类属性改动照常显示。
 - 画面模式下，鼠标悬停的移动每 16 ms 发给页面一次（以前是 50 ms），菜单的悬停高亮平均早约 17 ms、最多早约 34 ms 开始。拖动从 20 ms 改为同样的 16 ms。
 - 画面模式也测量全链路延迟：从输入（包括停下后的第一次鼠标移动）到它之后第一张变化了的画面画出来。「诊断」里拆成页面反应和截屏编码、网络往返、解码和显示三段。
@@ -678,7 +696,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.11...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.12...HEAD
+[0.6.12]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.11...v0.6.12
 [0.6.11]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.10...v0.6.11
 [0.6.10]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.9...v0.6.10
 [0.6.9]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.8...v0.6.9
