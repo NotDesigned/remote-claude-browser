@@ -310,6 +310,42 @@ describe("F5 native local typing echo", () => {
     expect(echo(authoritative, { tab: "T1", nowMs: now })).toBe(authoritative);
   });
 
+  it("lets the page's attribute changes on the editor's nodes through while typing", () => {
+    const echo = createEchoFilter({ now: () => 100 });
+    const field = new FakeContenteditable();
+    const paragraph = { textContent: "asd" };
+    field.children.set(21, paragraph);
+    const echoWithNodes = createEchoFilter({ now: () => 100, nodeFor: field.nodeFor });
+    for (const filter of [echo, echoWithNodes]) {
+      const focus = {
+        element: field as unknown as HTMLElement,
+        nodeId: 20,
+        subtreeNodeIds: new Set([20, 21, 22]),
+      };
+      filter.setFocused(focus);
+      filter.input(focus);
+    }
+    const event = {
+      type: EventType.IncrementalSnapshot,
+      timestamp: 1,
+      data: {
+        source: IncrementalSource.Mutation,
+        texts: [{ id: 21, value: "asd" }],
+        // The page took its placeholder class off the paragraph; 22 is not in this replay.
+        attributes: [
+          { id: 21, attributes: { class: "" } },
+          { id: 22, attributes: { class: "x" } },
+        ],
+        removes: [],
+        adds: [],
+      },
+    } as eventWithTime;
+    const passed = echoWithNodes(event, { tab: "T1", nowMs: 100 });
+    expect(passed?.data).toMatchObject({ texts: [], attributes: [{ id: 21 }] });
+    // Without the replay's nodes nothing is known to be there: held back as before.
+    expect(echo(event, { tab: "T1", nowMs: 100 })).toBeNull();
+  });
+
   it("tracks suppressed contenteditable additions and never applies value reconciliation", () => {
     let now = 0;
     const echo = createEchoFilter({ now: () => now });
