@@ -88,6 +88,23 @@ const median = (values: readonly number[]): number => {
   return sorted[Math.floor(sorted.length / 2)]!;
 };
 
+/** Medians over the samples, or null before any. */
+function summarize(samples: readonly LatencySample[], rtt: number | null): LatencyBreakdown | null {
+  if (samples.length === 0) return null;
+  const known = (pick: (sample: LatencySample) => number | null) => {
+    const values = samples.map(pick).filter((value): value is number => value !== null);
+    return values.length === 0 ? null : Math.round(median(values));
+  };
+  return {
+    count: samples.length,
+    total: Math.round(median(samples.map((sample) => sample.total))),
+    page: known((sample) => sample.page),
+    record: known((sample) => sample.record),
+    network: rtt === null ? null : Math.round(rtt),
+    replay: Math.round(median(samples.map((sample) => sample.replay))),
+  };
+}
+
 export function createLatencyProbe(options: LatencyProbeOptions) {
   let probe: Probe | null = null;
   let lastInputAt = -Infinity;
@@ -133,21 +150,71 @@ export function createLatencyProbe(options: LatencyProbeOptions) {
       });
     },
     /** Medians over the recent samples, or null before any. */
-    breakdown(): LatencyBreakdown | null {
-      if (samples.length === 0) return null;
-      const known = (pick: (sample: LatencySample) => number | null) => {
-        const values = samples.map(pick).filter((value): value is number => value !== null);
-        return values.length === 0 ? null : Math.round(median(values));
-      };
-      const rtt = options.rtt();
-      return {
-        count: samples.length,
-        total: Math.round(median(samples.map((sample) => sample.total))),
-        page: known((sample) => sample.page),
-        record: known((sample) => sample.record),
-        network: rtt === null ? null : Math.round(rtt),
-        replay: Math.round(median(samples.map((sample) => sample.replay))),
-      };
+    breakdown: (): LatencyBreakdown | null => summarize(samples, options.rtt()),
+  };
+}
+
+/** In the picture, only a change this long after the input can be its answer, as a share of the round trip. */
+const PICTURE_MIN_RTT_SHARE = 0.8;
+
+/**
+ * Times an input in the picture: from leaving here to the first new picture after it being
+ * painted. The picture is grabbed without the pointer and only a picture that changed is sent, so
+ * that is the page's answer (a menu item lighting up) unless the page was changing anyway. A
+ * pointer move counts too, as hovering is what this view is slowest at. Only an input after
+ * QUIET_BEFORE_MS without input is timed, and only a picture that arrived most of a round trip
+ * after it. The parts, with no clock of the server's:
+ * - page: the page reacting, the picture grabbed and encoded (the rest of the total);
+ * - network: the round trip;
+ * - replay: the picture decoded and painted here.
+ */
+export function createPictureLatencyProbe(options: Pick<LatencyProbeOptions, "now" | "rtt">) {
+  let probe: { tab: TabId; sentAt: number; receivedAt: number | null } | null = null;
+  let lastInputAt = -Infinity;
+  const samples: LatencySample[] = [];
+
+  return {
+    /** Every message on its way to the gateway. */
+    sent(message: Up) {
+      const move = message.t === "ptr" && message.kind === "move";
+      if (!move && !startsProbe(message)) return;
+      const { tab } = message as Extract<Up, { tab: TabId }>;
+      const at = options.now();
+      const quiet = at - lastInputAt >= QUIET_BEFORE_MS;
+      lastInputAt = at;
+      // Moves keep coming while the pointer travels: a probe waits for its picture regardless.
+      if (probe !== null && at - probe.sentAt < PROBE_TIMEOUT_MS) return;
+      probe = quiet ? { tab, sentAt: at, receivedAt: null } : null;
     },
+    /** A picture that changed (not a repeat) arrived for a tab. */
+    received(tab: TabId) {
+      const current = probe;
+      if (current === null || current.tab !== tab || current.receivedAt !== null) return;
+      const at = options.now();
+      if (at - current.sentAt >= PROBE_TIMEOUT_MS) {
+        probe = null;
+        return;
+      }
+      if (at - current.sentAt < (options.rtt() ?? 0) * PICTURE_MIN_RTT_SHARE) return;
+      current.receivedAt = at;
+    },
+    /** A picture was painted. */
+    painted() {
+      const current = probe;
+      if (current === null || current.receivedAt === null) return;
+      probe = null;
+      const at = options.now();
+      const total = at - current.sentAt;
+      const replay = at - current.receivedAt;
+      const rtt = options.rtt();
+      samples.push({
+        total,
+        page: rtt === null ? null : total - rtt - replay,
+        record: null,
+        replay,
+      });
+      if (samples.length > LATENCY_SAMPLES) samples.shift();
+    },
+    breakdown: (): LatencyBreakdown | null => summarize(samples, options.rtt()),
   };
 }

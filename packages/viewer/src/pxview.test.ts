@@ -1,7 +1,7 @@
 // @vitest-environment node
 import type { Up } from "@mirror/protocol";
 import { describe, expect, it, vi } from "vitest";
-import { createPxView } from "./pxview";
+import { createPxView, PX_MOVE_INTERVAL_MS } from "./pxview";
 
 type Listener = (event: never) => void;
 
@@ -245,6 +245,25 @@ describe("selecting text in the picture", () => {
         ["move", 280],
         ["move", 320],
         ["up", 320],
+      ]);
+      view.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends hover moves about once a frame, the last of a burst included", () => {
+    vi.useFakeTimers();
+    try {
+      const { container, view, sent } = pixelInputFixture();
+      container.canvas.fire("mousemove", mouse({ clientX: 110, buttons: 0 }));
+      vi.advanceTimersByTime(5);
+      container.canvas.fire("mousemove", mouse({ clientX: 150, buttons: 0 }));
+      expect(kinds(sent)).toEqual([["move", 200]]);
+      vi.advanceTimersByTime(PX_MOVE_INTERVAL_MS);
+      expect(kinds(sent)).toEqual([
+        ["move", 200],
+        ["move", 280],
       ]);
       view.destroy();
     } finally {

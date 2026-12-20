@@ -82,7 +82,7 @@ export type RuntimeAction =
   | { type: "resync"; state: ResyncTabState }
   | { type: "buffer"; ms: number }
   | { type: "rtt"; ms: number }
-  | { type: "latency"; breakdown: LatencyBreakdown }
+  | { type: "latency"; breakdown: LatencyBreakdown | null }
   | { type: "speed"; bps: number }
   | { type: "frame-rates"; rates: FrameRates | null }
   | { type: "input-lab"; stats: InputLabStats | null }

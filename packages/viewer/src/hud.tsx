@@ -126,20 +126,28 @@ export function Diagnostics({
         </div>
         {latency && (
           <>
-            <div title="网关把输入交给 Chrome，到页面发生变化">
-              <dt>· 服务端执行 + 页面反应</dt>
+            <div
+              title={
+                pixelMode
+                  ? "页面做出反应、画面被截取和编码（全链路减去网络往返和本地解码显示）"
+                  : "网关把输入交给 Chrome，到页面发生变化"
+              }
+            >
+              <dt>{pixelMode ? "· 页面反应 + 截屏 + 编码" : "· 服务端执行 + 页面反应"}</dt>
               <dd>{latency.page === null ? "—" : `${latency.page} ms`}</dd>
             </div>
-            <div title="页面变化被录制、经网关处理到发出">
-              <dt>· 录制 + 网关</dt>
-              <dd>{latency.record === null ? "—" : `${latency.record} ms`}</dd>
-            </div>
+            {!pixelMode && (
+              <div title="页面变化被录制、经网关处理到发出">
+                <dt>· 录制 + 网关</dt>
+                <dd>{latency.record === null ? "—" : `${latency.record} ms`}</dd>
+              </div>
+            )}
             <div title="网络往返：上行和下行各约一半">
               <dt>· 网络往返</dt>
               <dd>{latency.network === null ? "—" : `${latency.network} ms`}</dd>
             </div>
-            <div title="收到变化到本地回放把它显示出来">
-              <dt>· 本地回放</dt>
+            <div title={pixelMode ? "收到画面到解码并画出来" : "收到变化到本地回放把它显示出来"}>
+              <dt>{pixelMode ? "· 解码 + 显示" : "· 本地回放"}</dt>
               <dd>{`${latency.replay} ms`}</dd>
             </div>
           </>
