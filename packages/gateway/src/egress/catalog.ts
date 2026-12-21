@@ -415,9 +415,16 @@ function canonical(value: unknown): string {
 function endpoint(node: MihomoProxy) {
   return `${node.type}\0${node.server}\0${node.port}`;
 }
+/**
+ * Gives each node of a new subscription the ID it had before, so that the profiles and CPA
+ * credentials bound to it keep it. A node is the same one when it has the same address (type,
+ * server and port), preferring the same name; or, when its address changed (a server moved, a port
+ * went behind a shared listener), when it alone has that name on both sides. Anything else is a
+ * new node with an ID of its own.
+ */
 function matchNodes(sourceId: string, before: ProxyNode[], proxies: MihomoProxy[]): ProxyNode[] {
   const used = new Set<string>();
-  return proxies.map((config) => {
+  const byAddress = proxies.map((config) => {
     const candidates = before.filter(
       (node) => !used.has(node.id) && endpoint(node.config) === endpoint(config),
     );
@@ -427,19 +434,32 @@ function matchNodes(sourceId: string, before: ProxyNode[], proxies: MihomoProxy[
       proxies.filter((node) => endpoint(node) === endpoint(config)).length === 1
         ? candidates[0]
         : undefined);
+    if (old) used.add(old.id);
+    return old;
+  });
+  const ids = new Set<string>();
+  return proxies.map((config, index) => {
+    let old = byAddress[index];
+    if (!old && proxies.filter((node) => node.name === config.name).length === 1) {
+      const named = before.filter((node) => !used.has(node.id) && node.config.name === config.name);
+      if (named.length === 1) {
+        old = named[0]!;
+        used.add(old.id);
+      }
+    }
     const id =
       old?.id ??
       `proxy-${createHash("sha256")
         .update(`${sourceId}\0${endpoint(config)}\0${config.name}`)
         .digest("hex")
         .slice(0, 24)}`;
-    if (used.has(id))
+    if (ids.has(id))
       throw new ProxyCatalogError(
         400,
         "PROXY_NODE_DUPLICATE",
         "同一代理源不能包含同名且服务器相同的重复节点",
       );
-    used.add(id);
+    ids.add(id);
     return { id, config };
   });
 }
