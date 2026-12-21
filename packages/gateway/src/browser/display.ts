@@ -7,6 +7,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const STARTUP_TIMEOUT_MS = 4000;
+/**
+ * A profile's display: the 1280-pixel strip where its windows open and one 3840x2880 picture slot
+ * (pixel-window.ts). Xvfb holds the whole framebuffer from the start, 56 MiB at this size; each
+ * further slot adds 3840 to the width and 42 MiB to every running profile.
+ */
+export const DEFAULT_SCREEN = "5120x2880x24";
 
 export interface DisplayEnvironment {
   DISPLAY: string;
@@ -48,7 +54,7 @@ export async function createAccountDisplay(): Promise<AccountDisplay> {
     const xvfb = spawn(
       "Xvfb",
       [
-        ...["-displayfd", "3", "-screen", "0", process.env.XVFB_SCREEN ?? "12800x2880x24"],
+        ...["-displayfd", "3", "-screen", "0", process.env.XVFB_SCREEN || DEFAULT_SCREEN],
         ...["-br", "-extension", "GLX", "-nolisten", "tcp", "-noreset", "-auth", authority],
       ],
       { stdio: ["ignore", "ignore", "ignore", "pipe"] },

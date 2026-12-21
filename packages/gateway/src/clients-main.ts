@@ -69,6 +69,7 @@ import { createClientRuntime, type ClientRuntime } from "./session/client-runtim
 import { sharedTreeBudget } from "./hub/live-tree/budget";
 import { processLiveTreeConfig } from "./hub/live-tree/config";
 import type { LiveTreeOptions } from "./hub/tabhub";
+import type { TargetRef } from "./types";
 import { ClientSessionError, createClientSessions, isClientSlot } from "./session/clients";
 import { createIdleReaper, PAGE_GENERATING_EXPRESSION } from "./session/idle-reaper";
 import { createLifecycleLock } from "./session/lifecycle-lock";
@@ -76,6 +77,7 @@ import { createProfileStore } from "./session/profiles";
 import {
   ACCOUNT_IDLE_CLOSE_MS,
   idleKeepPerUser,
+  tabRestMs,
   sessionIdleGraceMs,
 } from "./session/resource-policy";
 import { createSessionRuntimeRegistry } from "./session/runtime-registry";
@@ -473,6 +475,29 @@ export async function startClientGateway(
     liveTree: liveTree.enabled,
     report,
   });
+  /**
+   * Whether closing a page would cut something short: a CPA authorization in it (true), or a reply
+   * being written (true, or the page's DOM fingerprint when evaluateInPage gives one).
+   */
+  const pageBusy = async (runtime: ClientRuntime, target: TargetRef): Promise<boolean | string> => {
+    const user = profileUser(runtime.account.id);
+    const address = runtime.metadata.get(target.targetId)?.url;
+    if (
+      user &&
+      address &&
+      cpaRuntime?.browserAuthorizing(user, accountStore.get(runtime.account.id)?.proxyId, address)
+    )
+      return true;
+    if (runtime.recovery.isBlocked(target.targetId)) return false;
+    // Whether the page is writing a reply, which closing or reloading it would cut short.
+    const generating = await evaluateInPage(
+      runtime.browser.send,
+      target.sessionId,
+      PAGE_GENERATING_EXPRESSION,
+      "Idle page inspection timed out",
+    );
+    return generating === true || typeof generating === "string" ? generating : false;
+  };
   const idleReaper = createIdleReaper({
     sessions: () =>
       clientSessions
@@ -492,28 +517,9 @@ export async function startClientGateway(
       const writing: string[] = [];
       for (const target of runtime.targets.values()) {
         if (target.type !== "page") continue;
-        const user = profileUser(runtime.account.id);
-        const address = runtime.metadata.get(target.targetId)?.url;
-        if (
-          user &&
-          address &&
-          cpaRuntime?.browserAuthorizing(
-            user,
-            accountStore.get(runtime.account.id)?.proxyId,
-            address,
-          )
-        )
-          return true;
-        if (runtime.recovery.isBlocked(target.targetId)) continue;
-        // Whether the page is writing a reply, which closing or reloading it would cut short.
-        const generating = await evaluateInPage(
-          runtime.browser.send,
-          target.sessionId,
-          PAGE_GENERATING_EXPRESSION,
-          "Idle page inspection timed out",
-        );
-        if (generating === true) return true;
-        if (typeof generating === "string") writing.push(generating);
+        const busy = await pageBusy(runtime, target);
+        if (busy === true) return true;
+        if (typeof busy === "string") writing.push(busy);
       }
       return writing.length > 0 && { activity: writing.join("|") };
     },
@@ -719,9 +725,43 @@ export async function startClientGateway(
       .catch((error) => report("resource sampling", error));
   }, 3000);
   statusTimer.unref?.();
+  const tabRestAfterMs = tabRestMs(process.env.MIRROR_TAB_REST_MS, e2e);
+  let restingTabs = false;
+  /** Puts background tabs nobody has looked at for a while to sleep (session/tabs.ts). */
+  const restBackgroundTabs = async (): Promise<void> => {
+    if (restingTabs || stopping || tabRestAfterMs === 0) return;
+    restingTabs = true;
+    try {
+      for (const sid of [...registry.sids()]) {
+        const runtime = registry.get(sid);
+        if (!runtime) continue;
+        for (const tab of runtime.tabs.restCandidates(tabRestAfterMs)) {
+          if (stopping || !registry.isLive(sid)) break;
+          try {
+            const target = runtime.targets.get(tab);
+            if (!target) continue;
+            const busy =
+              hub.usesMic(tab) ||
+              pixelCapacity.holder(sid)?.tab === tab ||
+              (await pageBusy(runtime, target).catch(() => true)) !== false;
+            if (busy) runtime.tabs.keepAwake(tab);
+            else if (registry.isLive(sid) && (await runtime.tabs.rest(tab)))
+              console.log(
+                `idle: ${sid} background tab asleep (unseen ${Math.round(tabRestAfterMs / 60_000)} min)`,
+              );
+          } catch (error) {
+            report("background tab sleep", error);
+          }
+        }
+      }
+    } finally {
+      restingTabs = false;
+    }
+  };
   const idleTimer = setInterval(
     () => {
       void idleReaper.sweep();
+      void restBackgroundTabs();
       void reapIdleResources().catch((error) => report("idle resource cleanup failed", error));
     },
     e2e ? 200 : 3000,

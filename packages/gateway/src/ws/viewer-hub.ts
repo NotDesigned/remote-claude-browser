@@ -158,7 +158,12 @@ export function createViewerHub(deps: ViewerHubDeps) {
   async function handle(runtime: ClientRuntime, id: string, message: Up) {
     // Input that never reaches the relay is still answered, as refused, in the tab's queue: an
     // ack must not cover input still queued before it.
-    if ("tab" in message && message.tab && !runtime.browser.ownsTarget(message.tab)) {
+    // An asleep tab has no target behind it; the tab strip can still activate or close it.
+    const asleepNav =
+      message.t === "nav" &&
+      (message.action === "activate" || message.action === "close") &&
+      runtime.tabs.isAsleep(message.tab);
+    if ("tab" in message && message.tab && !asleepNav && !runtime.browser.ownsTarget(message.tab)) {
       if (isInputUp(message)) runtime.acks?.refuse(id, message);
       return;
     }
@@ -440,6 +445,8 @@ export function createViewerHub(deps: ViewerHubDeps) {
     forgetTab(sid: string, tab: string): void {
       if (micTabs.get(tab) === sid) micTabs.delete(tab);
     },
+    /** Whether a page of the session has its microphone on. */
+    usesMic: (tab: string): boolean => micTabs.has(tab),
     /** Tabs remembered as using their microphone (tests). */
     get micTabCount(): number {
       return micTabs.size;

@@ -47,6 +47,19 @@ describe("host resource sampler", () => {
     });
   });
 
+  it("leaves the inactive page cache out of the service's memory", async () => {
+    const h = harness([stat("1 0 1 8"), stat("2 0 1 9"), stat("3 0 1 10")], {
+      "/fixture/memory.current": String(10_000 * 1048576),
+      "/fixture/memory.max": String(11_000 * 1048576),
+      "/fixture/memory.stat": `anon ${7000 * 1048576}\nfile ${3000 * 1048576}\ninactive_file ${2300 * 1048576}\nactive_file ${100 * 1048576}\n`,
+    });
+    expect((await h.sampler.sample()).browserMemoryBytes).toBe(7700 * 1048576);
+    h.files.set("/fixture/memory.stat", "anon 1\n");
+    expect((await h.sampler.sample()).browserMemoryBytes).toBe(10_000 * 1048576);
+    h.files.set("/fixture/memory.stat", `inactive_file ${20_000 * 1048576}\n`);
+    expect((await h.sampler.sample()).browserMemoryBytes).toBe(0);
+  });
+
   it("warms up CPU, normalizes all cores, excludes duplicate guest time and uses MemAvailable", async () => {
     const h = harness(
       [stat("100 10 40 800 40 0 0 10 50 5"), stat("130 10 50 850 50 0 0 10 80 5")],

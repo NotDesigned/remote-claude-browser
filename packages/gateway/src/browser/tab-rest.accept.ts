@@ -1,0 +1,184 @@
+/**
+ * Live acceptance for background tabs put to sleep: a real Chromium, the client scope, the tab
+ * lifecycle and the recorder, as a session runs them.
+ *
+ * Run from the repository root (CHROME_PATH names the browser; set DISPLAY for a headful run):
+ *   pnpm run test:tab-rest
+ *
+ * It checks that resting a background tab closes its page and frees its renderer while the tab
+ * keeps its place, address and title; that activating it opens the address again in that place,
+ * recorded and mirrored; and that a tab added asleep (a slept session coming back) opens only when
+ * activated.
+ */
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type { Down } from "@mirror/protocol";
+
+import { createTabLifecycle } from "../session/tabs";
+import { createAgentLink } from "./agentlink";
+import { createClientBrowserPool } from "./client-scope";
+import { launchBrowser } from "./launch";
+
+const TIMEOUT_MS = 20_000;
+
+async function waitFor<T>(
+  description: string,
+  check: () => T | undefined | false | Promise<T | undefined | false>,
+): Promise<T> {
+  const deadline = Date.now() + TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    const value = await check();
+    if (value !== undefined && value !== false) return value;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(`Timed out waiting for ${description}`);
+}
+
+function fixture(seen: string[]): Server {
+  return createServer((request, response) => {
+    const path = new URL(request.url ?? "/", "http://fixture.invalid").pathname;
+    if (path === "/favicon.ico") return void response.writeHead(404).end();
+    seen.push(path);
+    response.setHeader("Cache-Control", "no-store");
+    response.setHeader("Content-Type", "text/html; charset=utf-8");
+    response.end(`<!doctype html><title>Page ${path}</title><main>fixture-page ${path}</main>`);
+  });
+}
+
+async function main(): Promise<void> {
+  const profile = await mkdtemp(join(tmpdir(), "mirror-tab-rest-"));
+  const seen: string[] = [];
+  const server = fixture(seen);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const address = server.address();
+  assert(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const browser = await launchBrowser({
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}),
+    headful: Boolean(process.env.DISPLAY),
+    userDataDir: profile,
+  });
+  const agent = createAgentLink(browser);
+  const scope = createClientBrowserPool(browser).scope("session-a");
+  const published: Down[] = [];
+  let clock = Date.now();
+  const tabs = createTabLifecycle({
+    browser: scope,
+    agentLink: agent,
+    sessionId: "session-a",
+    assetTokenKey: randomBytes(32),
+    publish: (message) => published.push(message),
+    onError: (error) => console.warn("tab:", (error as Error).message),
+    now: () => clock,
+  });
+  const requests = (path: string) => seen.filter((item) => item === path).length;
+  const mirrored = (tab: string, text: string) =>
+    waitFor(`a mirrored snapshot of ${tab} showing ${text}`, () =>
+      published.some(
+        (message) =>
+          message.t === "snapshot" && message.tab === tab && JSON.stringify(message).includes(text),
+      ),
+    );
+  const open = async (path: string) => {
+    await tabs.handle({ t: "nav", tab: "", action: "newtab", url: `${base}${path}` });
+    const tab = tabs.activeTabId!;
+    await mirrored(tab, `fixture-page ${path}`);
+    return tab;
+  };
+  const pages = async () =>
+    (
+      (await browser.sendBrowser!("Target.getTargets")) as {
+        targetInfos: { targetId: string; type: string; url: string }[];
+      }
+    ).targetInfos.filter((target) => target.type === "page");
+  const renderers = async () =>
+    (
+      (await browser.sendBrowser!("SystemInfo.getProcessInfo")) as {
+        processInfo: { type: string }[];
+      }
+    ).processInfo.filter((process) => process.type === "renderer").length;
+
+  try {
+    const shown = await open("/shown");
+    const resting = await open("/resting");
+    await tabs.handle({ t: "nav", tab: shown, action: "activate" });
+    // Titles arrive with the target's metadata.
+    await waitFor("the resting tab's title", async () =>
+      (await tabs.tabsMessage()).tabs.some((tab) => tab.title === "Page /resting"),
+    );
+    assert.deepEqual(tabs.restCandidates(60_000), []);
+    clock += 60_000;
+    assert.deepEqual(tabs.restCandidates(60_000), [resting]);
+
+    const before = await renderers();
+    assert.equal(await tabs.rest(resting), true);
+    await waitFor("the resting page to close", async () =>
+      (await pages()).every((page) => page.targetId !== resting),
+    );
+    await waitFor("its renderer to exit", async () => (await renderers()) < before);
+    assert.equal(tabs.isAsleep(resting), true);
+    assert.deepEqual(
+      (await tabs.tabsMessage()).tabs.map(({ id, title, url, active, asleep }) => ({
+        id,
+        title,
+        url,
+        active,
+        asleep: asleep === true,
+      })),
+      [
+        { id: shown, title: "Page /shown", url: `${base}/shown`, active: true, asleep: false },
+        {
+          id: resting,
+          title: "Page /resting",
+          url: `${base}/resting`,
+          active: false,
+          asleep: true,
+        },
+      ],
+    );
+
+    // Activating it opens the address again, in its place, recorded and mirrored as before.
+    const loads = requests("/resting");
+    await tabs.handle({ t: "nav", tab: resting, action: "activate" });
+    const woken = tabs.activeTabId!;
+    assert.notEqual(woken, resting);
+    await mirrored(woken, "fixture-page /resting");
+    assert.equal(requests("/resting"), loads + 1);
+    assert.equal((await agent.sendCmd(woken, { cmd: "ping" })).ok, true);
+    const listed = (await tabs.tabsMessage()).tabs;
+    assert.deepEqual(
+      listed.map((tab) => [tab.id, tab.active, tab.asleep === true]),
+      [
+        [shown, false, false],
+        [woken, true, false],
+      ],
+    );
+
+    // A slept session's other tab comes back asleep and loads nothing until it is activated.
+    const later = tabs.addAsleep(`${base}/later`, "Later");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(requests("/later"), 0);
+    await tabs.handle({ t: "nav", tab: later, action: "activate" });
+    await mirrored(tabs.activeTabId!, "fixture-page /later");
+    assert.deepEqual(
+      (await tabs.tabsMessage()).tabs.map((tab) => tab.url),
+      [`${base}/shown`, `${base}/resting`, `${base}/later`],
+    );
+    console.log(JSON.stringify({ ok: true, renderersBefore: before }, null, 2));
+  } finally {
+    tabs.dispose();
+    await browser.close().catch(() => undefined);
+    server.close();
+    await rm(profile, { recursive: true, force: true });
+  }
+}
+
+void main().catch((error: unknown) => {
+  console.error(error);
+  process.exitCode = 1;
+});

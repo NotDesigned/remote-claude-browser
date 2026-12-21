@@ -965,3 +965,192 @@ describe("createTabLifecycle", () => {
     lifecycle.dispose();
   });
 });
+
+describe("background tabs put to sleep", () => {
+  function setup() {
+    const browser = new MockBrowser();
+    let clock = 1_000;
+    const published: Down[] = [];
+    const lifecycle = createTabLifecycle({
+      browser,
+      agentLink: { msgs: () => new MessageQueue(), sendCmd: async () => ({ reqId: 1, ok: true }) },
+      sessionId: "session",
+      assetTokenKey: Buffer.alloc(32, 7),
+      publish: (message) => published.push(message),
+      debounceMs: 0,
+      now: () => clock,
+    });
+    const page = (id: string, url = `https://page.test/${id}`, openerTabId?: string) => {
+      browser.attach({
+        targetId: id,
+        sessionId: `cdp-${id}`,
+        type: "page",
+        ...(openerTabId === undefined ? {} : { openerTabId }),
+      });
+      browser.info({ targetId: id, type: "page", url, title: `Title ${id}` });
+    };
+    return {
+      browser,
+      lifecycle,
+      published,
+      page,
+      advance: (ms: number) => (clock += ms),
+    };
+  }
+
+  it("closes a tab unseen long enough, keeps its place, and opens it there again when activated", async () => {
+    const { browser, lifecycle, page, advance } = setup();
+    try {
+      page("a");
+      page("b");
+      page("c");
+      expect(lifecycle.activeTabId).toBe("a");
+      advance(59_000);
+      expect(lifecycle.restCandidates(60_000)).toEqual([]);
+      advance(1_000);
+      expect(lifecycle.restCandidates(60_000)).toEqual(["b", "c"]);
+
+      expect(await lifecycle.rest("b")).toBe(true);
+      expect(browser.browserCalls.at(-1)).toEqual({
+        method: "Target.closeTarget",
+        params: { targetId: "b" },
+      });
+      expect(lifecycle.isAsleep("b")).toBe(true);
+      expect(lifecycle.size).toBe(2);
+      expect((await lifecycle.tabsMessage()).tabs).toEqual([
+        expect.objectContaining({ id: "a", active: true }),
+        { id: "b", url: "https://page.test/b", title: "Title b", active: false, asleep: true },
+        expect.objectContaining({ id: "c", active: false }),
+      ]);
+      // Its target going away afterwards does not move it.
+      browser.detach({ targetId: "b", sessionId: "cdp-b", type: "page" });
+      expect((await lifecycle.tabsMessage()).tabs.map((tab) => tab.id)).toEqual(["a", "b", "c"]);
+
+      browser.autoAttachCreatedTarget = true;
+      browser.nextCreatedTarget = "b2";
+      await lifecycle.handle({ t: "nav", tab: "b", action: "activate" });
+      expect(browser.browserCalls).toContainEqual({
+        method: "Target.createTarget",
+        params: { url: "https://page.test/b" },
+      });
+      expect(lifecycle.isAsleep("b")).toBe(false);
+      expect(lifecycle.activeTabId).toBe("b2");
+      const tabs = (await lifecycle.tabsMessage()).tabs;
+      expect(tabs.map((tab) => tab.id)).toEqual(["a", "b2", "c"]);
+      expect(tabs.some((tab) => tab.asleep)).toBe(false);
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it("keeps open the page shown, openers and the pages they opened, and non-web pages", async () => {
+    const { lifecycle, page, advance } = setup();
+    try {
+      page("shown");
+      page("opener");
+      page("popup", "https://login.test/", "opener");
+      page("settings", "chrome://settings/");
+      page("plain");
+      // The popup came to the front, as a page's new window does.
+      await lifecycle.handle({ t: "nav", tab: "shown", action: "activate" });
+      advance(120_000);
+      expect(lifecycle.restCandidates(60_000)).toEqual(["plain"]);
+      expect(await lifecycle.rest("shown")).toBe(false);
+      expect(await lifecycle.rest("opener")).toBe(false);
+      lifecycle.keepAwake("plain");
+      expect(lifecycle.restCandidates(60_000)).toEqual([]);
+      advance(60_000);
+      expect(lifecycle.restCandidates(60_000)).toEqual(["plain"]);
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it("starts a tab's time in the background when it stops being shown", async () => {
+    const { lifecycle, page, advance } = setup();
+    try {
+      page("a");
+      page("b");
+      advance(120_000);
+      await lifecycle.handle({ t: "nav", tab: "b", action: "activate" });
+      expect(lifecycle.restCandidates(60_000)).toEqual([]);
+      advance(60_000);
+      expect(lifecycle.restCandidates(60_000)).toEqual(["a"]);
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it("closes an asleep tab without a page, and wakes the next one rather than opening a new tab", async () => {
+    const { browser, lifecycle, page, advance } = setup();
+    try {
+      page("a");
+      page("b");
+      page("c");
+      advance(60_000);
+      await lifecycle.rest("b");
+      await lifecycle.rest("c");
+      const before = browser.browserCalls.length;
+      await lifecycle.handle({ t: "nav", tab: "c", action: "close" });
+      expect(browser.browserCalls.length).toBe(before);
+      expect((await lifecycle.tabsMessage()).tabs.map((tab) => tab.id)).toEqual(["a", "b"]);
+
+      browser.autoAttachCreatedTarget = true;
+      browser.nextCreatedTarget = "b2";
+      await lifecycle.handle({ t: "nav", tab: "a", action: "close" });
+      const created = browser.browserCalls.filter((call) => call.method === "Target.createTarget");
+      expect(created).toEqual([
+        { method: "Target.createTarget", params: { url: "https://page.test/b" } },
+      ]);
+      expect((await lifecycle.tabsMessage()).tabs).toEqual([
+        expect.objectContaining({ id: "b2", active: true }),
+      ]);
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it("keeps a tab whose page would not close", async () => {
+    const { browser, lifecycle, page, advance } = setup();
+    try {
+      page("a");
+      page("b");
+      advance(60_000);
+      const sendBrowser = browser.sendBrowser;
+      (browser as { sendBrowser: typeof sendBrowser }).sendBrowser = async (method, params) =>
+        method === "Target.closeTarget" ? { success: false } : sendBrowser(method, params);
+      expect(await lifecycle.rest("b")).toBe(false);
+      expect(lifecycle.isAsleep("b")).toBe(false);
+      expect(lifecycle.size).toBe(2);
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it("brings a slept session's tabs back asleep and opens only the one activated", async () => {
+    const { browser, lifecycle } = setup();
+    try {
+      const first = lifecycle.addAsleep("https://page.test/one", "One");
+      const second = lifecycle.addAsleep("https://page.test/two");
+      // Nothing opens just to answer a viewer while the tabs are all asleep.
+      expect((await lifecycle.tabsMessage()).tabs).toEqual([
+        { id: first, url: "https://page.test/one", title: "One", active: false, asleep: true },
+        { id: second, url: "https://page.test/two", title: "", active: false, asleep: true },
+      ]);
+      expect(browser.browserCalls).toEqual([]);
+      browser.autoAttachCreatedTarget = true;
+      browser.nextCreatedTarget = "two";
+      await lifecycle.handle({ t: "nav", tab: second, action: "activate" });
+      expect(browser.browserCalls.filter((call) => call.method === "Target.createTarget")).toEqual([
+        { method: "Target.createTarget", params: { url: "https://page.test/two" } },
+      ]);
+      const tabs = (await lifecycle.tabsMessage()).tabs;
+      expect(tabs.map((tab) => [tab.id, tab.active, tab.asleep === true])).toEqual([
+        [first, false, true],
+        ["two", true, false],
+      ]);
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+});

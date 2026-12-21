@@ -5,35 +5,50 @@
  * needs the page to really be on the display: the window takes the picture's size, with its tab strip
  * and address bar above the screen. One Chromium process uses one display, so the screen is one wide
  * strip: ordinary windows open at its left, and each picture has its own slot to the right of them.
+ * The screen's width (XVFB_SCREEN) sets how many slots each display has.
  */
 import { execFile } from "node:child_process";
 import type { Up } from "@mirror/protocol";
-import type { DisplayEnvironment } from "./display";
+import { DEFAULT_SCREEN, type DisplayEnvironment } from "./display";
 
 const LOCATE_TIMEOUT_MS = 1_000;
 const LOCATE_POLL_MS = 25;
-/** Keep in step with the Xvfb screen in claude-display.service: 12800x2880. */
+/** Ordinary windows open in this strip at the screen's left; the picture slots follow it. */
 const OPEN_WINDOW_AREA = 1280;
 const SLOT_SIDE = 3840;
 /** Every pixel of the screen takes four bytes whether used or not, so it is no taller than needed. */
 export const GRAB_MAX_HEIGHT = 2880;
-const SLOTS = 3;
+/** Pictures read off the displays at once, all displays together: each one runs an encoder. */
+const GRABS_AT_ONCE = 3;
 
-export interface GrabSlots {
-  /** The left edge of a free slot for this client, or null when all of them are taken. */
-  acquire(sid: string): number | null;
-  release(sid: string): void;
-  available(): boolean;
+/**
+ * Picture slots a screen of this size (Xvfb's WxHxD) has room for. Xvfb keeps its whole
+ * framebuffer resident from the start, and a slot is 3840x2880, about 42 MiB, on every display.
+ */
+export function screenSlots(screen: string = process.env.XVFB_SCREEN || DEFAULT_SCREEN): number {
+  const found = /^(\d+)x(\d+)(?:x\d+)?$/.exec(screen.trim());
+  if (!found || Number(found[2]) < GRAB_MAX_HEIGHT) return 0;
+  return Math.max(0, Math.floor((Number(found[1]) - OPEN_WINDOW_AREA) / SLOT_SIDE));
 }
 
-export function createGrabSlots(count = SLOTS): GrabSlots {
-  const taken = new Map<string, number>();
+export interface GrabSlots {
+  /** The left edge of a free slot on `display` for this client, or null when none is free. */
+  acquire(sid: string, display: string): number | null;
+  release(sid: string): void;
+  available(display: string): boolean;
+}
+
+export function createGrabSlots(perDisplay = screenSlots(), total = GRABS_AT_ONCE): GrabSlots {
+  const taken = new Map<string, { display: string; slot: number }>();
+  const usedOn = (display: string) =>
+    [...taken.values()].filter((entry) => entry.display === display).map((entry) => entry.slot);
   return {
-    acquire(sid) {
-      if (taken.has(sid)) return null;
-      for (let slot = 0; slot < count; slot++) {
-        if ([...taken.values()].includes(slot)) continue;
-        taken.set(sid, slot);
+    acquire(sid, display) {
+      if (taken.has(sid) || taken.size >= total) return null;
+      const used = usedOn(display);
+      for (let slot = 0; slot < perDisplay; slot++) {
+        if (used.includes(slot)) continue;
+        taken.set(sid, { display, slot });
         return OPEN_WINDOW_AREA + slot * SLOT_SIDE;
       }
       return null;
@@ -41,7 +56,7 @@ export function createGrabSlots(count = SLOTS): GrabSlots {
     release(sid) {
       taken.delete(sid);
     },
-    available: () => taken.size < count,
+    available: (display) => taken.size < total && usedOn(display).length < perDisplay,
   };
 }
 

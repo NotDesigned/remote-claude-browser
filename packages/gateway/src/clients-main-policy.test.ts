@@ -7,7 +7,7 @@ describe("browser account resource policy", () => {
     expect(ACCOUNT_IDLE_CLOSE_MS).toBe(15 * 60_000);
   });
 
-  it("keeps offline session pages for an hour", () => {
-    expect(SESSION_IDLE_GRACE_MS).toBe(60 * 60_000);
+  it("keeps offline session pages for half an hour", () => {
+    expect(SESSION_IDLE_GRACE_MS).toBe(30 * 60_000);
   });
 });

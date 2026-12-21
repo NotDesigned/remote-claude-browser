@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createGrabSlots, createPixelWindow, parseWindows } from "./pixel-window";
+import { createGrabSlots, createPixelWindow, parseWindows, screenSlots } from "./pixel-window";
 
 const line = (id: string, title: string | null, geometry: string): string =>
   `     ${id} ${title === null ? "(has no name)" : `"${title}"`}: ("c" "C")  ${geometry}  +0+0`;
@@ -47,15 +47,39 @@ describe("parseWindows", () => {
 });
 
 describe("createGrabSlots", () => {
-  it("gives each client its own strip of the screen until they run out", () => {
+  it("gives each client its own strip of its display until they run out", () => {
     const slots = createGrabSlots(2);
-    expect(slots.acquire("a")).toBe(1280);
-    expect(slots.acquire("a")).toBeNull();
-    expect(slots.acquire("b")).toBe(5120);
-    expect(slots.available()).toBe(false);
-    expect(slots.acquire("c")).toBeNull();
+    expect(slots.acquire("a", ":1")).toBe(1280);
+    expect(slots.acquire("a", ":1")).toBeNull();
+    expect(slots.acquire("b", ":1")).toBe(5120);
+    expect(slots.available(":1")).toBe(false);
+    expect(slots.acquire("c", ":1")).toBeNull();
     slots.release("a");
-    expect(slots.acquire("c")).toBe(1280);
+    expect(slots.acquire("c", ":1")).toBe(1280);
+  });
+
+  it("counts slots per display, and pictures across all of them", () => {
+    const slots = createGrabSlots(1, 3);
+    expect(slots.acquire("a", ":1")).toBe(1280);
+    expect(slots.available(":1")).toBe(false);
+    expect(slots.acquire("b", ":1")).toBeNull();
+    expect(slots.acquire("b", ":2")).toBe(1280);
+    expect(slots.acquire("c", ":3")).toBe(1280);
+    expect(slots.available(":4")).toBe(false);
+    expect(slots.acquire("d", ":4")).toBeNull();
+    slots.release("b");
+    expect(slots.acquire("d", ":4")).toBe(1280);
+  });
+});
+
+describe("screenSlots", () => {
+  it("fits 3840-pixel slots after the 1280-pixel window strip", () => {
+    expect(screenSlots("5120x2880x24")).toBe(1);
+    expect(screenSlots("8960x2880x24")).toBe(2);
+    expect(screenSlots("12800x2880x24")).toBe(3);
+    expect(screenSlots("5119x2880x24")).toBe(0);
+    expect(screenSlots("12800x1440x24")).toBe(0);
+    expect(screenSlots("not a size")).toBe(0);
   });
 });
 

@@ -70,6 +70,11 @@ export interface TabMeta {
    * none of its cookies or storage, all discarded when the last temporary tab closes.
    */
   temp?: boolean;
+  /**
+   * The tab was put to sleep after a while unseen in the background: its page is closed, and
+   * activating the tab opens its address again (as a new tab id, in the same place).
+   */
+  asleep?: boolean;
 }
 
 export interface PresenceEntry {
