@@ -8,6 +8,24 @@
 
 ### 新增
 
+无
+
+### 变更
+
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.6.13] - 2026-12-21
+
+### 新增
+
 - 后台标签页休眠：会话里在后台 20 分钟没被查看的标签页关闭网页，留在标签栏原位置（变淡，悬停显示「已休眠」），点开时重新载入。正在生成回复、进行 CPA 授权、使用麦克风或显示画面的标签页，临时标签页，以及弹出窗口和打开它的标签页不休眠。休眠后恢复的会话只先打开原来显示的标签页。`MIRROR_TAB_REST_MS` 调整时长，`0` 关闭。
 
 ### 变更
@@ -15,6 +33,7 @@
 - 内存准入不再把可回收的页缓存算作已用：浏览器内存改为容器的 `memory.current` 减去 `inactive_file`。此前读过的浏览器资料文件长期留在页缓存里，可多算数 GB，使内存其实充足时新建、恢复会话被拒，并因此提前休眠离线会话。
 - 每个浏览器配置的私有显示默认从 `12800x2880x24` 缩小为 `5120x2880x24`：Xvfb 启动即占满整块显示的内存，每个运行中的配置约省 85 MiB。画面模式直接截取显示的位置改为按显示计算，每个配置默认 1 个（仍是全站同时最多 3 个），用完时画面模式改用 Chromium 的截屏；`XVFB_SCREEN=8960x2880x24` 为 2 个，`12800x2880x24` 为原来的 3 个。容器里没有浏览器使用的 `:99` 显示改为 `1280x800`，约省 140 MiB。
 - 离线会话的宽限期默认从 1 小时缩短为 30 分钟（`MIRROR_IDLE_GRACE_MS`），每人离线保留默认从 3 个减为 2 个（`MIRROR_IDLE_KEEP_PER_USER`）。
+- CPA 镜像内的 CLIProxyAPI 从 8.1.27 升级到 8.1.31。
 
 ### 移除
 
@@ -698,7 +717,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.12...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.13...HEAD
+[0.6.13]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.12...v0.6.13
 [0.6.12]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.11...v0.6.12
 [0.6.11]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.10...v0.6.11
 [0.6.10]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.9...v0.6.10
