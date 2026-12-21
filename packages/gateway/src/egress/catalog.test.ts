@@ -194,6 +194,40 @@ describe("proxy directory", () => {
     );
   });
 
+  it("keeps a node's ID when its address changes under a name only it has", async () => {
+    const onRemovedNodes = vi.fn(async () => {}),
+      onChangedNodes = vi.fn(async () => {});
+    const { store } = await fixture({ onRemovedNodes, onChangedNodes });
+    const at = (name: string, port: number) => ({ ...node(name, "p", "relay.example"), port });
+    const source = await store.importSource(alice, {
+      name: "mine",
+      visibility: "private",
+      content: content(at("US-LA", 443), at("Home 1", 12481), at("Home 2", 32881)),
+    });
+    const before = new Map(store.listNodes(alice).map((item) => [item.name, item.id]));
+    // Both home nodes move behind the listener US-LA already has.
+    await store.updateSource(alice, source.id, {
+      content: content(at("US-LA", 443), at("Home 1", 443), at("Home 2", 443)),
+    });
+    expect(new Map(store.listNodes(alice).map((item) => [item.name, item.id]))).toEqual(before);
+    expect(onRemovedNodes).not.toHaveBeenCalled();
+    expect(onChangedNodes).toHaveBeenCalledExactlyOnceWith([
+      before.get("Home 1"),
+      before.get("Home 2"),
+    ]);
+
+    // A name that two new nodes share names neither of them.
+    await store.updateSource(alice, source.id, {
+      content: content(at("US-LA", 443), at("Home 1", 9001), at("Home 1", 9002)),
+    });
+    const after = store.listNodes(alice);
+    expect(after.find((item) => item.name === "US-LA")!.id).toBe(before.get("US-LA"));
+    expect(after.filter((item) => item.name === "Home 1").map((item) => item.id)).not.toContain(
+      before.get("Home 1"),
+    );
+    expect(onRemovedNodes).toHaveBeenCalledWith([before.get("Home 1"), before.get("Home 2")]);
+  });
+
   it("refreshes subscriptions explicitly and leaves the existing source intact on an invalid response", async () => {
     const fetcher = vi
       .fn<typeof fetch>()
