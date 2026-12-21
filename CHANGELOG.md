@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.6.14] - 2026-12-21
+
+### 新增
+
+无
+
+### 变更
+
 - 刷新订阅时，节点的服务器地址或端口变了、但名字在来源里仍然唯一的，沿用原来的节点：绑定它的浏览器配置和 CPA 授权跟到新地址，不再因找不到节点而失去出口（日志里的 `CPA_PROXY_RESTORE`）。同名节点有多个时仍按新节点处理。
 
 ### 移除
@@ -717,7 +735,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.13...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.14...HEAD
+[0.6.14]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.13...v0.6.14
 [0.6.13]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.12...v0.6.13
 [0.6.12]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.11...v0.6.12
 [0.6.11]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.10...v0.6.11
