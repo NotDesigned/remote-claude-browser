@@ -21,6 +21,9 @@ const NEW_TAB_URL = "https://claude.ai/";
 export const TEMPORARY_WINDOW_HINT =
   "临时窗口：使用当前浏览器配置的出口与指纹，但不带任何登录数据；关闭后连同 Cookie 一并丢弃";
 
+/** What an asleep tab is, for its tooltip. */
+export const ASLEEP_TAB_HINT = "已休眠：在后台久未查看，网页已关闭以节省内存；点开会重新载入";
+
 export function TabStrip({ tabs, chromeByTab = {}, send, onActivate }: TabStripProps) {
   const activeTab = tabs.find((tab) => tab.active) ?? tabs[0];
   return (
@@ -33,12 +36,19 @@ export function TabStrip({ tabs, chromeByTab = {}, send, onActivate }: TabStripP
             const loading = chrome?.loading ?? false;
             const label = tab.title || url || "新标签页";
             const temp = tab.temp === true;
+            const asleep = tab.asleep === true;
+            const hint = temp
+              ? `${TEMPORARY_WINDOW_HINT}\n${url}`
+              : asleep
+                ? `${ASLEEP_TAB_HINT}\n${url}`
+                : url;
             return (
               <div
                 className="browser-tab"
                 data-active={tab.active || undefined}
                 data-loading={loading || undefined}
                 data-temp={temp || undefined}
+                data-asleep={asleep || undefined}
                 key={tab.id}
               >
                 <button
@@ -47,8 +57,8 @@ export function TabStrip({ tabs, chromeByTab = {}, send, onActivate }: TabStripP
                   role="tab"
                   aria-selected={tab.active}
                   aria-controls="mirror-host"
-                  aria-label={temp ? `临时 ${label}` : undefined}
-                  title={temp ? `${TEMPORARY_WINDOW_HINT}\n${url}` : url}
+                  aria-label={temp ? `临时 ${label}` : asleep ? `已休眠 ${label}` : undefined}
+                  title={hint}
                   onClick={() => onActivate(tab.id)}
                 >
                   {tab.favicon === undefined ? (

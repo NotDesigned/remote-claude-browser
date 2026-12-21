@@ -257,6 +257,8 @@ export async function createClientRuntime(
       void theme.applyMedia(target).catch((error) => report("client theme failed", error));
   });
   const { pixelCapacity, grabSlots } = deps;
+  // Slots are counted per display: each profile's Chrome has its own (browser/display.ts).
+  const grabDisplay = account.display?.env.DISPLAY ?? process.env.DISPLAY ?? "";
   const pixels = createScreencast({
     browser: scoped,
     hubFor: (tab) => tabs.hubFor(tab),
@@ -280,9 +282,9 @@ export async function createClientRuntime(
                   createJpeg: jpegGrabForDisplay(account.display.env),
                 }
               : {}),
-            acquire: () => grabSlots.acquire(sid),
+            acquire: () => grabSlots.acquire(sid, grabDisplay),
             release: () => grabSlots.release(sid),
-            available: () => grabSlots.available(),
+            available: () => grabSlots.available(grabDisplay),
           },
         }
       : {}),
@@ -371,15 +373,22 @@ export async function createClientRuntime(
         sleeping && sleeping.token === deps.sessions.get(sid) && sleeping.profile === account.id
           ? sleeping.urls
           : [];
-      const restored: string[] = [];
-      for (const url of urls.length
-        ? urls
-        : [process.env.MIRROR_START_URL ?? "https://claude.ai/"]) {
-        await timed("tab", () => tabs.handle({ t: "nav", tab: "", action: "newtab", url }));
-        restored.push(tabs.activeTabId!);
+      if (urls.length === 0)
+        await timed("tab", () =>
+          tabs.handle({
+            t: "nav",
+            tab: "",
+            action: "newtab",
+            url: process.env.MIRROR_START_URL ?? "https://claude.ai/",
+          }),
+        );
+      else {
+        // Only the tab that was shown opens now; the others come back asleep, in their places,
+        // and open when activated.
+        const restored = urls.map((url, index) => tabs.addAsleep(url, sleeping!.titles?.[index]));
+        const shown = restored[sleeping!.active] ?? restored[0]!;
+        await timed("tab", () => tabs.handle({ t: "nav", tab: shown, action: "activate" }));
       }
-      const active = sleeping && restored[sleeping.active];
-      if (active) await tabs.handle({ t: "nav", tab: active, action: "activate" });
     }
     // Resolve same-process child frame ownership for the shared download manager too.
     for (const target of targets.values())

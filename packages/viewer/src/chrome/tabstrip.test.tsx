@@ -114,6 +114,29 @@ describe("P2 viewer tab strip", () => {
     expect(temp?.props["aria-label"]).toBe("临时 https://claude.ai/magic-link");
   });
 
+  it("dims an asleep tab and says in its tooltip that opening it reloads the page", () => {
+    const onActivate = vi.fn();
+    const tabs: Extract<Down, { t: "tabs" }>["tabs"] = [
+      { id: "shown", title: "Claude", url: "https://claude.ai/new", active: true },
+      {
+        id: "rested",
+        title: "Old chat",
+        url: "https://claude.ai/chat/1",
+        active: false,
+        asleep: true,
+      },
+    ];
+    const descendants = children(TabStrip({ tabs, send: vi.fn(), onActivate }));
+    const containers = descendants.filter((node) => node.props.className === "browser-tab");
+    expect(containers.map((node) => node.props["data-asleep"])).toEqual([undefined, true]);
+    const [, rested] = descendants.filter((node) => node.props.role === "tab");
+    expect(rested?.props.title).toContain("已休眠");
+    expect(rested?.props.title).toContain("https://claude.ai/chat/1");
+    expect(rested?.props["aria-label"]).toBe("已休眠 Old chat");
+    (rested?.props.onClick as () => void)();
+    expect(onActivate).toHaveBeenCalledWith("rested");
+  });
+
   it("opens a new temporary tab from its own small button", () => {
     const sent: Up[] = [];
     const tree = TabStrip({

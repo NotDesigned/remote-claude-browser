@@ -119,7 +119,10 @@ display_number=${DISPLAY#:}
 # Abstract sockets belong to the network namespace, which compose.hostnet.yml shares with the host.
 # Chromium draws with its own SwiftShader, so GLX would only load Mesa's LLVM (about 45 MB). A black
 # root leaves the unused screen as zero pages, which compressed swap stores for almost nothing.
-Xvfb "$DISPLAY" -screen 0 "${XVFB_SCREEN:-12800x2880x24}" -br -extension GLX \
+# Every profile's Chrome, the default one's too, draws on a display of its own that the gateway
+# starts at XVFB_SCREEN (browser/display.ts), so nothing draws here: it is kept small, since Xvfb
+# holds its whole framebuffer from the start (a 12800x2880 screen is 141 MiB).
+Xvfb "$DISPLAY" -screen 0 1280x800x24 -br -extension GLX \
   -nolisten tcp -nolisten local -noreset &
 tries=0
 until [ -S "/tmp/.X11-unix/X$display_number" ]; do

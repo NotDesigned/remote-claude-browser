@@ -325,7 +325,14 @@ export function createPresentation(options: PresentationOptions) {
           mirror.keepTabs(message.tabs.map(({ id }) => id));
           const active = message.tabs.find((candidate) => candidate.active);
           if (!active) break;
-          if (activating && active.id !== activating.tab && Date.now() < activating.until) break;
+          // A tab woken from sleep comes back under a new id: the one asked for is gone.
+          if (
+            activating &&
+            active.id !== activating.tab &&
+            message.tabs.some(({ id }) => id === activating!.tab) &&
+            Date.now() < activating.until
+          )
+            break;
           activating = undefined;
           const requestedTab = message.tabs.find(({ id }) => id === entryTab)?.id ?? active.id;
           const requestedMode = entryMode;

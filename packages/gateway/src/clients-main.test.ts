@@ -324,7 +324,7 @@ describe("multi-user management routes", () => {
       maxSessions: null,
       keepOffline: null,
     });
-    expect(initial.json().keepOfflineDefault).toBe(3);
+    expect(initial.json().keepOfflineDefault).toBe(2);
     expect(initial.json().sessions).toHaveLength(2);
     // How page assets were fetched, counts only.
     expect(initial.json().assetLanes).toEqual({

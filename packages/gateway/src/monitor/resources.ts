@@ -8,7 +8,12 @@ export interface ResourceSample {
   cpuCount: number;
   memoryUsedBytes: number | null;
   memoryTotalBytes: number | null;
-  /** This service's cgroup v2 memory.current, including its Chrome child processes. */
+  /**
+   * This service's cgroup v2 working set, including its Chrome child processes: memory.current
+   * less the inactive page cache (memory.stat inactive_file), which the kernel reclaims before it
+   * would refuse an allocation. Profile files read once stay cached for hours and would otherwise
+   * count as gigabytes in use.
+   */
   browserMemoryBytes: number | null;
   /** The service's current hard memory quota. Null when unavailable or unlimited. */
   browserMemoryLimitBytes: number | null;
@@ -67,12 +72,17 @@ export function createResourceSampler(options: ResourceSamplerOptions = {}): {
       path = `/sys/fs/cgroup${group === "/" ? "" : group}/memory.current`;
       discoveredCgroupPath = path;
     }
-    const [current, limit] = await Promise.all([
+    const [current, limit, stat] = await Promise.all([
       read(path),
       read(path.replace(/memory\.current$/, "memory.max")),
+      read(path.replace(/memory\.current$/, "memory.stat")),
     ]);
+    const currentBytes = current === null ? null : unsignedBytes(current.trim());
+    const inactiveFile = stat?.match(/^inactive_file (\d+)$/m)?.[1];
+    const reclaimable = inactiveFile === undefined ? null : unsignedBytes(inactiveFile);
     return {
-      browserMemoryBytes: current === null ? null : unsignedBytes(current.trim()),
+      browserMemoryBytes:
+        currentBytes === null ? null : Math.max(0, currentBytes - (reclaimable ?? 0)),
       browserMemoryLimitBytes: limit === null ? null : unsignedBytes(limit.trim()),
     };
   };

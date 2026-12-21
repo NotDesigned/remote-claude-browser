@@ -175,6 +175,17 @@ describe("viewer presentation", () => {
     expect(controller.canInput("a", "dom")).toBe(true);
   });
 
+  it("follows a woken tab's new id at once instead of waiting for the old one", () => {
+    const { controller } = fixture();
+    controller.snapshotApplied(snapshot());
+    controller.activate("b");
+    controller.handle({
+      t: "tabs",
+      tabs: ["a", "b2"].map((id) => ({ id, active: id === "b2", title: id, url: "" })),
+    });
+    expect(controller.activeTab()).toBe("b2");
+  });
+
   it("uses pixel snapshots only for geometry and gates delayed input to the owning mode", () => {
     const { controller, mirror, host, sent } = fixture();
     controller.handle({ t: "mode", tab: "a", mode: "px" });

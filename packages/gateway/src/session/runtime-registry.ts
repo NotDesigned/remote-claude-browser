@@ -14,7 +14,9 @@ export interface RegisteredRuntime {
   readonly account: { readonly id: string };
   readonly tabs: {
     readonly size: number;
-    tabsMessage(): Promise<{ tabs: readonly { url: string; active: boolean; temp?: boolean }[] }>;
+    tabsMessage(): Promise<{
+      tabs: readonly { url: string; title?: string; active: boolean; temp?: boolean }[];
+    }>;
   };
   stop(): Promise<void>;
 }
@@ -25,6 +27,8 @@ export interface SleepingWindows {
   token: ClientRecord;
   profile: string;
   urls: string[];
+  /** The tabs' titles, shown while all but the active one wait asleep to be opened. */
+  titles?: string[];
   active: number;
 }
 
@@ -247,6 +251,7 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
                 token: current,
                 profile: deps.sessions.profileOf(sid),
                 urls: kept.map((tab) => tab.url),
+                titles: kept.map((tab) => tab.title ?? ""),
                 active: kept.findIndex((tab) => tab.active),
               });
             await deps.sessions.setSleeping(current, true);

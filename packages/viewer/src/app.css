@@ -211,6 +211,11 @@ body,
   border-color: var(--line-strong);
 }
 
+/* An asleep tab: its page is closed until it is opened again. */
+.browser-tab[data-asleep="true"]:not([data-active="true"]) .tab-activate {
+  opacity: 0.55;
+}
+
 .tab-temp-badge {
   flex: 0 0 auto;
   padding: 0 5px;
