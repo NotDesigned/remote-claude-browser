@@ -1,5 +1,6 @@
 import { request, type IncomingHttpHeaders, type IncomingMessage } from "node:http";
 import { Readable } from "node:stream";
+import { ignoreLateSocketErrors } from "../net/late-errors";
 import { CpaError, type CpaInstance } from "./store";
 
 export interface CpaRequest {
@@ -59,6 +60,7 @@ export function createCpaBrokerDriver(
     new Promise((resolve, reject) => {
       const { method, headers, signal, body } = input;
       const req = request({ socketPath, path, method, headers, signal }, resolve);
+      ignoreLateSocketErrors(req);
       req.on("error", () => reject(new CpaError(503, "CPA_BROKER", "CPA 运行服务暂不可用")));
       if (body instanceof Readable) {
         body.once("error", (error) => req.destroy(error));

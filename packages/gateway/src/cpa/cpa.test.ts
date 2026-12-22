@@ -846,6 +846,49 @@ describe("CPA v8 contract", () => {
     expect(applied.at(-1)).toBe("node-b");
   });
 
+  it("puts a credential back on its saved exit after a change CPA may have made unheard", async () => {
+    const { store, runtime, calls, proxies, setUpstream } = await fixture();
+    const value = store.create(alice);
+    await runtime.start(alice, value.id);
+    let answers = true;
+    setUpstream((_value, input) => {
+      if (input.path.endsWith("/credentials/fields") && !answers) throw new Error("timed out");
+      return response(
+        input.path.endsWith("/credentials") ? { files: [{ name: "a.json" }] } : { status: "ok" },
+      );
+    });
+    await runtime.credentialProxy(alice, value.id, "a.json", "node-a");
+    const shown = async () => [
+      (await runtime.list(alice))[0]!.egress,
+      (await runtime.credentials(alice, value.id))[0]!.exitHealth.status,
+    ];
+    expect(await shown()).toEqual(["healthy", "healthy"]);
+
+    answers = false;
+    await expect(runtime.credentialProxy(alice, value.id, "a.json", "node-b")).rejects.toThrow(
+      "timed out",
+    );
+    // CPA may be on node-b by now, whatever the health of the node it is shown on.
+    expect(store.credentialProxy(value.id, "a.json")).toBe("node-a");
+    expect(await shown()).toEqual(["error", "error"]);
+    expect((await runtime.reconcileOAuth(() => alice)).failures).toEqual([
+      { instanceId: value.id, proxyId: "node-a", code: "CPA_PROXY_SYNC" },
+    ]);
+    expect(await shown()).toEqual(["error", "error"]);
+
+    answers = true;
+    calls.length = 0;
+    expect((await runtime.reconcileOAuth(() => alice)).failures).toEqual([]);
+    expect(proxies.at(-1)?.proxyId).toBe("node-a");
+    expect(calls.map((call) => JSON.parse(String(call.input.body)))).toEqual([
+      { name: "a.json", proxy_url: "http://alice:x@runtime-egress:8781", timezone: "Asia/Tokyo" },
+    ]);
+    expect(await shown()).toEqual(["healthy", "healthy"]);
+    calls.length = 0;
+    await runtime.reconcileOAuth(() => alice);
+    expect(calls).toEqual([]);
+  });
+
   it("logs what it could not synchronize once, not at every pass", async () => {
     vi.useFakeTimers();
     const error = vi.spyOn(console, "error").mockImplementation(() => {});

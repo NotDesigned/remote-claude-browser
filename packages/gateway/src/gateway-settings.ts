@@ -8,9 +8,10 @@ import { gatewayHost, trustedProxies, viewerRoot } from "./serving";
 import { idleKeepPerUser, sessionIdleGraceMs, tabRestMs } from "./session/resource-policy";
 
 /** An address, or undefined when the variable is unset (Compose passes an unset one as ""). */
-function address(env: NodeJS.ProcessEnv, name: string): string | undefined {
+function address(env: NodeJS.ProcessEnv, name: string, example: string): string | undefined {
   const value = env[name]?.trim();
-  if (value && !URL.canParse(value)) throw new Error(`${name} must be a complete URL`);
+  if (value && !URL.canParse(value))
+    throw new Error(`${name} must be a complete URL with its scheme, such as ${example}`);
   return value || undefined;
 }
 
@@ -30,7 +31,7 @@ export function gatewaySettings(env: NodeJS.ProcessEnv = process.env) {
     throw new Error("Invalid GATEWAY_PORT");
   const publicOrigin = env.MIRROR_PUBLIC_ORIGIN?.replace(/\/+$/, "") || undefined;
   const headful = env.CHROME_HEADFUL === "1";
-  const externalBrowserUrl = address(env, "BROWSER_CDP_URL");
+  const externalBrowserUrl = address(env, "BROWSER_CDP_URL", "http://127.0.0.1:9222");
   return {
     e2e,
     host: gatewayHost(env),
@@ -61,7 +62,7 @@ export function gatewaySettings(env: NodeJS.ProcessEnv = process.env) {
     },
     viewerRoot: viewerRoot(env),
     /** The first page of a new workspace. */
-    startUrl: address(env, "MIRROR_START_URL") ?? "https://claude.ai/",
+    startUrl: address(env, "MIRROR_START_URL", "https://claude.ai/") ?? "https://claude.ai/",
     headful,
     /** A browser started elsewhere, used as the default profile's. */
     externalBrowserUrl,

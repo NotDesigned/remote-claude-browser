@@ -1,4 +1,5 @@
 import { request } from "node:http";
+import { ignoreLateSocketErrors } from "../net/late-errors";
 import { ClientSessionError } from "../session/clients";
 import type { MihomoProxy } from "./mihomo";
 import type { ExitHealth, ExitMetadata } from "./timezone";
@@ -45,7 +46,8 @@ export function runtimeRequest<T>(
         response.on("error", reject);
       },
     );
-    req.once("error", reject);
+    ignoreLateSocketErrors(req);
+    req.on("error", reject);
     req.setTimeout(30_000, () => req.destroy(new Error("网络运行时请求超时")));
     req.end(encoded);
   });

@@ -390,7 +390,7 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
       return replaceSource(user, id, revise, proxies);
     },
     async refreshSource(user: FrontendUser, id: string): Promise<ProxySourceChange> {
-      const { url } = sourceFor(user, id, true);
+      const { url, nodes } = sourceFor(user, id, true);
       if (!url)
         throw new ProxyCatalogError(400, "PROXY_SOURCE_LOCAL", "手动导入的代理源没有订阅地址");
       const proxies = await loadSubscription(url);
@@ -398,11 +398,12 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
         user,
         id,
         (current) => {
-          if (current.url !== url)
+          // Pasted nodes keep the address, and must not be lost to what was read from it.
+          if (current.url !== url || canonical(current.nodes) !== canonical(nodes))
             throw new ProxyCatalogError(
               409,
               "PROXY_SOURCE_CHANGED",
-              "订阅地址在读取期间已变化，请重新刷新",
+              "代理源在读取订阅期间已变化，请重新刷新",
             );
           return current;
         },
