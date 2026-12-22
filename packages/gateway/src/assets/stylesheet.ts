@@ -1,7 +1,7 @@
 import { Readable } from "node:stream";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import type { AssetFetchResponse } from "./fetch";
-import { rewriteCssText } from "./rewrite";
+import { rewriteCssText } from "./css-urls";
 import { assetPath, type AssetRef } from "./token";
 
 /** A fetched stylesheet is another resource graph, not opaque terminal bytes.

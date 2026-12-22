@@ -58,15 +58,12 @@ import { SnapshotRequests, type NeedSnapshotListener } from "./snapshot-requests
 /**
  * Rewrites every ingested event before the hub keeps or sends it. session/tabs.ts installs the
  * asset rewrite (../assets/rewrite.ts) for every tab, which binds each asset URL to its session
- * and tab. The identity default (and the `rewrite`/`createHub` overrides in tabs.ts) exist only
- * for tests and accept files that build a TabHub directly; production never uses them.
+ * and tab. Only tests and accept files that build a TabHub directly go without one.
  */
 export type RewriteStage = (
   e: eventWithTime,
   ctx: { sessionId: string; tabId: TabId },
 ) => eventWithTime;
-
-const identityRewrite: RewriteStage = (e) => e;
 
 /** The live tree's limits for one hub (live-tree/config.ts has the process's). */
 export interface LiveTreeOptions {
@@ -164,11 +161,10 @@ export class TabHub implements BudgetMember {
   mode: "dom" | "px" = "dom";
   viewport: { w: number; h: number; dpr: number } | null = null;
 
-  private readonly sessionId: string;
   private readonly maxDeltaEvents: number;
   private readonly maxDeltaBytes: number;
   private readonly now: () => number;
-  private readonly rewrite: RewriteStage;
+  private readonly rewrite: (e: eventWithTime) => eventWithTime;
   private readonly nextEpoch: () => number;
   private readonly requests: SnapshotRequests;
   private readonly downListeners = new Set<(down: Down) => void>();
@@ -223,7 +219,6 @@ export class TabHub implements BudgetMember {
     assertPositiveLimit("snapshotRetryMs", opts.snapshotRetryMs);
     assertPositiveLimit("snapshotRetryMaxMs", opts.snapshotRetryMaxMs);
 
-    this.sessionId = opts.sessionId;
     this.tabId = opts.tabId;
     this.maxDeltaEvents = opts.maxDeltaEvents ?? 5_000;
     this.maxDeltaBytes = opts.maxDeltaBytes ?? 4 * 1024 * 1024;
@@ -237,7 +232,9 @@ export class TabHub implements BudgetMember {
       { timeoutMs: opts.snapshotRequestTimeoutMs ?? 5_000, retryMs, retryMaxMs },
       this.now,
     );
-    this.rewrite = opts.rewrite ?? identityRewrite;
+    const { rewrite } = opts;
+    const source = { sessionId: opts.sessionId, tabId: opts.tabId };
+    this.rewrite = rewrite === undefined ? (e) => e : (e) => rewrite(e, source);
     this.nextEpoch = opts.nextEpoch ?? allocateEpoch;
     const tree = opts.liveTree;
     if (tree) {
@@ -298,7 +295,7 @@ export class TabHub implements BudgetMember {
       return [];
     }
 
-    const event = this.rewrite(msg.e, { sessionId: this.sessionId, tabId: this.tabId });
+    const event = this.rewrite(msg.e);
 
     if (event.type === EventType.Meta) {
       this.nextMeta = event;
