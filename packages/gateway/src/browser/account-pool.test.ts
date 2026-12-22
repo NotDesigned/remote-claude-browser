@@ -184,6 +184,8 @@ describe("an account's Chrome", () => {
       e2e: true,
       defaultBrowserDirectory: directory,
       accountsDir: directory,
+      headful: false,
+      runtimeEnabled: false,
       profiles,
       profileUser: () => undefined,
       proxyCatalog: { getNodeConfig: () => ({}) as never },

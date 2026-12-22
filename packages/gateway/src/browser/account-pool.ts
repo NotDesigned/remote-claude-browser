@@ -79,6 +79,12 @@ export interface AccountPoolDeps {
   /** Where the default profile's Chrome keeps its data, and the other profiles theirs. */
   defaultBrowserDirectory: string;
   accountsDir: string;
+  /** Chrome shows its windows on a display of the account's own. */
+  headful: boolean;
+  /** A browser started elsewhere, used as the default profile's instead of starting one. */
+  externalBrowserUrl?: string;
+  /** Whether a profile broker gives profiles their own exits. */
+  runtimeEnabled: boolean;
   profiles: Awaited<ReturnType<typeof createProfileStore>>;
   /** The user a profile belongs to. */
   profileUser(profileId: string): FrontendUser | undefined;
@@ -273,14 +279,12 @@ export function createAccountPool(deps: AccountPoolDeps) {
     if (!pending) {
       pending = (async () => {
         if (!profiles.has(id)) throw new ClientSessionError(404, "PROFILE_UNKNOWN", "没有这个账号");
-        if (id !== DEFAULT_PROFILE) {
-          if (process.env.BROWSER_CDP_URL)
-            throw new ClientSessionError(
-              503,
-              "PROFILE_UNSUPPORTED",
-              "连接外部浏览器时只能用一个账号",
-            );
-        }
+        if (id !== DEFAULT_PROFILE && deps.externalBrowserUrl)
+          throw new ClientSessionError(
+            503,
+            "PROFILE_UNSUPPORTED",
+            "连接外部浏览器时只能用一个账号",
+          );
         if (!deps.e2e && (await deps.memoryShort(ACCOUNT_MEMORY_BYTES)))
           throw new ClientSessionError(
             503,
@@ -289,13 +293,13 @@ export function createAccountPool(deps: AccountPoolDeps) {
           );
         const dir = accountDir(id);
         await mkdir(dir, { recursive: true, mode: 0o700 });
-        const external = id === DEFAULT_PROFILE && !!process.env.BROWSER_CDP_URL;
+        const external = deps.externalBrowserUrl;
         const identity = profiles.identity(id);
         const proxyId = profiles.get(id)!.proxyId;
         let node: unknown;
         let zoneHint: string | undefined;
         if (proxyId) {
-          if (!process.env.MIRROR_RUNTIME_SOCKET || external)
+          if (!deps.runtimeEnabled || external)
             throw new ClientSessionError(
               503,
               "PROXY_RUNTIME_DISABLED",
@@ -318,9 +322,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
         try {
           const [, created] = await Promise.allSettled([
             preparing,
-            !external && process.env.CHROME_HEADFUL === "1"
-              ? timed("display", createAccountDisplay)
-              : undefined,
+            !external && deps.headful ? timed("display", createAccountDisplay) : undefined,
           ]);
           if (created.status === "rejected") throw created.reason;
           display = created.value;
@@ -330,7 +332,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
             userDataDir: dir,
             engine: engine.engine,
             executablePath: engine.executablePath,
-            headful: process.env.CHROME_HEADFUL === "1",
+            headful: deps.headful,
             enableExtensions: true,
             args: [
               ...CHROME_ARGS,
@@ -354,7 +356,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
             // Local replay fixtures explicitly opt into MIRROR_E2E; production requires a node.
             exit = { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
             browser = external
-              ? await connectRemoteBrowser(process.env.BROWSER_CDP_URL!)
+              ? await connectRemoteBrowser(external)
               : await launchBrowser({
                   ...launchOptions,
                   env: { ...launchOptions.env, TZ: exit.timeZone },

@@ -827,8 +827,8 @@ describe("multi-user management routes", () => {
   });
 
   it("binds only visible nodes to an owned profile, redacts secrets and preserves the exit on restart", async () => {
-    const gateway = await fixture();
     vi.stubEnv("MIRROR_RUNTIME_SOCKET", "/unused-for-management.sock");
+    const gateway = await fixture();
     const admin = await login(gateway.app);
     await createBob(gateway.app, admin);
     const bob = await login(gateway.app, "bob", BOB_PASSWORD);

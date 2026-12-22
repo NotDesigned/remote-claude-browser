@@ -135,6 +135,12 @@ export function registerProfileRoutes(
       browserEngine: fingerprint?.engine ?? "chromium",
     };
   };
+  /** Refuses to bind a node nothing could run, or that the user may not use. */
+  const requireNode = (user: FrontendUser, proxyId: string): void => {
+    if (!ctx.runtimeEnabled)
+      throw new ClientSessionError(503, "PROXY_RUNTIME_DISABLED", "请在部署中启用独立出口运行时");
+    proxyCatalog.getNodeConfig(user, proxyId);
+  };
   const describeAccounts = (user: FrontendUser) => {
     const nodes = new Map(proxyCatalog.listNodes(user).map((node) => [node.id, node]));
     return accountStore
@@ -210,13 +216,7 @@ export function registerProfileRoutes(
         if (proxyId !== undefined) {
           if (typeof proxyId !== "string" || !proxyId)
             throw new ClientSessionError(400, "PROXY_REQUIRED", "请选择出口节点");
-          if (!process.env.MIRROR_RUNTIME_SOCKET)
-            throw new ClientSessionError(
-              503,
-              "PROXY_RUNTIME_DISABLED",
-              "请在部署中启用独立出口运行时",
-            );
-          proxyCatalog.getNodeConfig(user, proxyId);
+          requireNode(user, proxyId);
         }
         const created = await accountStore.create(request.body?.name, platform);
         try {
@@ -310,15 +310,7 @@ export function registerProfileRoutes(
         const id = request.params.id;
         access.requireOwnProfile(user.id, id);
         const proxyId = request.body.proxyId;
-        if (proxyId !== null) {
-          if (!process.env.MIRROR_RUNTIME_SOCKET)
-            throw new ClientSessionError(
-              503,
-              "PROXY_RUNTIME_DISABLED",
-              "请在部署中启用独立出口运行时",
-            );
-          proxyCatalog.getNodeConfig(user, proxyId);
-        }
+        if (proxyId !== null) requireNode(user, proxyId);
         if ((accountStore.get(id)!.proxyId ?? null) !== proxyId) {
           await profiles.resetRuntimeLocked(id);
           await accountStore.setProxy(id, proxyId);

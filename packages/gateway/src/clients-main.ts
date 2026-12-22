@@ -302,6 +302,9 @@ export async function startClientGateway(
           pixelCapacity,
           grabSlots,
           displayGrabbable: settings.displayGrabbable,
+          display: settings.display,
+          rtc: settings.rtc,
+          startUrl: settings.startUrl,
           onNavigated: (account, sid, { tab, url }) =>
             void cpaOAuth?.capture(account.id, sid, tab, url),
           onTabClosed: (sid, tab) => {
@@ -329,6 +332,9 @@ export async function startClientGateway(
     e2e,
     defaultBrowserDirectory,
     accountsDir,
+    headful: settings.headful,
+    externalBrowserUrl: settings.externalBrowserUrl,
+    runtimeEnabled: !!runtimeSocket,
     profiles: accountStore,
     profileUser,
     proxyCatalog,
@@ -393,7 +399,7 @@ export async function startClientGateway(
     touch: (sid) => idleReaper.touch(sid),
     // Read for each connection, so a viewer build replaced on disk is picked up without
     // restarting the gateway.
-    build: () => viewerBuildId(),
+    build: () => viewerBuildId(settings.viewerRoot),
     isStopping,
     onPresence: (sid) => notifications.presenceChanged(sid),
     liveTree: liveTreeEnabled,
@@ -458,7 +464,7 @@ export async function startClientGateway(
     // Users who only sign in through OIDC keep remote-cc only while they keep signing in there.
     userActive: (user) => !oidc || oidc.recentlySignedIn(user.id),
     publicOrigin: (request) =>
-      publicOrigin?.replace(/\/+$/, "") ||
+      publicOrigin ??
       `${request.headers["x-forwarded-proto"] === "http" ? "http" : "https"}://${request.headers.host}`,
     checkExit: (user, nodeId) =>
       checkProxy(user, nodeId).catch((error: unknown) => {
@@ -482,7 +488,7 @@ export async function startClientGateway(
         proxy: proxyCatalog.getNodeConfig(user, node.id),
       })),
   });
-  await registerViewerStatic(app);
+  await registerViewerStatic(app, settings.viewerRoot);
   const requireSession = () => sessionRouteGuard(access);
   const { assetLimits } = settings;
   registerAssetRoutes(app, {
@@ -537,6 +543,7 @@ export async function startClientGateway(
     idleReaper,
     idleKeepDefault: settings.idleKeepPerUser,
     platforms,
+    runtimeEnabled: !!runtimeSocket,
     checkProxy,
     exitChecks,
     requireSession,
