@@ -108,6 +108,8 @@ interface Harness {
   viewerHub: ReturnType<typeof createViewerHub>;
   hubs: TabHub[];
   needs: string[];
+  /** Navigation messages that reached the session's tabs. */
+  navigated: Up[];
   connect(): Promise<{ socket: WebSocket; received: Down[]; send(up: Up): void }>;
   close(): Promise<void>;
 }
@@ -115,6 +117,7 @@ interface Harness {
 async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harness> {
   const hubs = [readyHub("T1", liveTree), readyHub("T2", liveTree)];
   const needs: string[] = [];
+  const navigated: Up[] = [];
   for (const hub of hubs) hub.onNeedSnapshot((reason) => void needs.push(`${hub.tabId}:${reason}`));
   const runtime = {
     sid: "s1",
@@ -123,7 +126,8 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
       hubFor: (tab: string) => hubs.find((hub) => hub.tabId === tab),
       activeTabId: "T1",
       tabsMessage: async () => ({ t: "tabs" as const, tabs: [] }),
-      handle: async () => undefined,
+      handle: async (message: Up) => void navigated.push(message),
+      isAsleep: (tab: string) => tab === "asleep-1",
     },
     browser: { ownsTarget: (tab: string) => hubs.some((hub) => hub.tabId === tab) },
     recovery: { isBlocked: () => false, status: () => [] },
@@ -178,6 +182,7 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
     viewerHub,
     hubs,
     needs,
+    navigated,
     async connect() {
       const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?sid=s1&connectionKey=k${++clock}`, {
         headers: { origin: `http://127.0.0.1:${port}` },
@@ -223,6 +228,25 @@ afterEach(async () => {
   await open?.close();
   open = undefined;
   resetPageSyncMetrics();
+});
+
+describe("which tabs a viewer's message reaches", () => {
+  it("opens or closes an asleep tab, which has no target, and no tab of another session", async () => {
+    open = await harness();
+    const viewer = await open.connect();
+    viewer.send({ t: "nav", tab: "another-session", action: "activate" });
+    viewer.send({ t: "nav", tab: "asleep-1", action: "reload" });
+    viewer.send({ t: "nav", tab: "asleep-1", action: "activate" });
+    viewer.send({ t: "nav", tab: "asleep-1", action: "close" });
+    viewer.send({ t: "nav", tab: "T2", action: "activate" });
+    await until(() => open!.navigated.some((up) => up.t === "nav" && up.tab === "T2"));
+    expect(open.navigated).toEqual([
+      { t: "nav", tab: "asleep-1", action: "activate" },
+      { t: "nav", tab: "asleep-1", action: "close" },
+      { t: "nav", tab: "T2", action: "activate" },
+    ]);
+    viewer.socket.close();
+  });
 });
 
 describe("viewer hub with the live tree", () => {
