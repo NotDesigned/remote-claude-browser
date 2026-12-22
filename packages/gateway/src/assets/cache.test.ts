@@ -27,6 +27,23 @@ describe("asset disk cache", () => {
     expect(await readFile(second!.path, "utf8")).toBe("same bytes");
   });
 
+  it("waits for a slow disk any number of times without piling up listeners", async () => {
+    const warnings: Error[] = [];
+    const collect = (warning: Error) => void warnings.push(warning);
+    process.on("warning", collect);
+    try {
+      const cache = createAssetCache(await tempDir());
+      // Every chunk is past the file stream's high-water mark, so every write waits for a drain.
+      const chunk = Buffer.alloc(256 * 1024, "x");
+      const stored = await cache.put("large", Readable.from(Array(40).fill(chunk)), metadata);
+      expect(stored!.size).toBe(40 * chunk.length);
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      process.off("warning", collect);
+    }
+    expect(warnings).toEqual([]);
+  });
+
   it("evicts the least-recently-used blob while retaining a touched entry", async () => {
     const cache = createAssetCache(await tempDir(), 6);
     await cache.put("a", Readable.from(["aaa"]), metadata);

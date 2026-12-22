@@ -244,7 +244,7 @@ export function createAssetCache(
         hash.update(bytes);
         const stream = await open();
         if (!stream || stream.write(bytes)) return;
-        await Promise.race([once(stream, "drain"), once(stream, "close")]);
+        await drained(stream);
       };
       const finish = async () => {
         if (done || !wanted()) return discard();
@@ -335,6 +335,22 @@ export function createAssetCache(
     totalBytes -= blob.size;
     for (const key of blob.keys) keys.delete(key);
   }
+}
+
+/**
+ * Resolves when the stream takes more bytes, or never will. Both listeners go at once: a large
+ * body waits here for almost every chunk.
+ */
+function drained(stream: WriteStream): Promise<void> {
+  return new Promise((resolve) => {
+    const settle = () => {
+      stream.off("drain", settle);
+      stream.off("close", settle);
+      resolve();
+    };
+    stream.on("drain", settle);
+    stream.on("close", settle);
+  });
 }
 
 function cloneHeaders(
