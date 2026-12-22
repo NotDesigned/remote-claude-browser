@@ -169,9 +169,10 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
     canManage: managed(user, source),
     updatedAt: source.updatedAt,
   });
-  const save = <T>(operation: () => Promise<{ next: ProxySource[]; result: T }>): Promise<T> => {
+  /** Changes the saved sources, one change at a time: `operation` must not wait for anything. */
+  const save = <T>(operation: () => { next: ProxySource[]; result: T }): Promise<T> => {
     const result = tail.then(async () => {
-      const { next, result } = await operation();
+      const { next, result } = operation();
       await mkdir(dirname(options.file), { recursive: true, mode: 0o700 });
       await writeFile(options.file + ".next", JSON.stringify({ version: 1, sources: next }), {
         mode: 0o600,
@@ -287,6 +288,25 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
     }
     return parseSubscription(text);
   };
+  /** Saves what `revise` makes of a source, with these nodes when they were read anew. */
+  const replaceSource = (
+    user: FrontendUser,
+    id: string,
+    revise: (current: ProxySource) => ProxySource,
+    proxies: MihomoProxy[] | undefined,
+  ): Promise<ProxySourceChange> =>
+    save(() => {
+      const current = sourceFor(user, id, true);
+      const source = {
+        ...revise(current),
+        ...(proxies ? { nodes: matchNodes(id, current.nodes, proxies) } : {}),
+        updatedAt: Date.now(),
+      };
+      return {
+        next: sources.map((item) => (item.id === id ? source : item)),
+        result: changeOf(user, current, source),
+      };
+    });
   const nodeFor = (user: FrontendUser, id: string) => {
     enabled(user);
     for (const source of sources) {
@@ -332,7 +352,7 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
         input.url === undefined
           ? parseSubscription(input.content!)
           : await loadSubscription(input.url);
-      return save(async () => {
+      return save(() => {
         const id = `source-${randomUUID()}`;
         const source: ProxySource = {
           id,
@@ -346,62 +366,66 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
         return { next: [...sources, source], result: info(user, source) };
       });
     },
-    updateSource(
+    async updateSource(
       user: FrontendUser,
       id: string,
       input: ProxySourceUpdate,
     ): Promise<ProxySourceChange> {
-      return save(async () => {
-        const current = sourceFor(user, id, true);
-        if (input.content !== undefined && input.url !== undefined)
-          throw new ProxyCatalogError(
-            400,
-            "PROXY_SOURCE_CONTENT",
-            "请提供订阅地址或节点内容其中一项",
-          );
+      const revise = (current: ProxySource): ProxySource => {
         const source = {
           ...current,
           name: input.name ?? current.name,
           visibility: input.visibility ?? current.visibility,
+          ...(input.url === undefined ? {} : { url: input.url }),
         };
         checkSourceInput(user, source);
-        source.name = source.name.trim();
-        if (input.url !== undefined) {
-          source.nodes = matchNodes(id, current.nodes, await loadSubscription(input.url));
-          source.url = input.url;
-        } else if (input.content !== undefined)
-          source.nodes = matchNodes(id, current.nodes, parseSubscription(input.content));
-        source.updatedAt = Date.now();
-        return {
-          next: sources.map((item) => (item.id === id ? source : item)),
-          result: changeOf(user, current, source),
-        };
-      });
+        return { ...source, name: source.name.trim() };
+      };
+      // Refused before anything is read, and checked again when the change is saved.
+      const current = sourceFor(user, id, true);
+      if (input.content !== undefined && input.url !== undefined)
+        throw new ProxyCatalogError(
+          400,
+          "PROXY_SOURCE_CONTENT",
+          "请提供订阅地址或节点内容其中一项",
+        );
+      revise(current);
+      const proxies =
+        input.url !== undefined
+          ? await loadSubscription(input.url)
+          : input.content !== undefined
+            ? parseSubscription(input.content)
+            : undefined;
+      return replaceSource(user, id, revise, proxies);
     },
-    refreshSource(user: FrontendUser, id: string): Promise<ProxySourceChange> {
-      return save(async () => {
-        const current = sourceFor(user, id, true);
-        if (!current.url)
-          throw new ProxyCatalogError(400, "PROXY_SOURCE_LOCAL", "手动导入的代理源没有订阅地址");
-        const source = {
-          ...current,
-          nodes: matchNodes(id, current.nodes, await loadSubscription(current.url)),
-          updatedAt: Date.now(),
-        };
-        return {
-          next: sources.map((item) => (item.id === id ? source : item)),
-          result: changeOf(user, current, source),
-        };
-      });
+    async refreshSource(user: FrontendUser, id: string): Promise<ProxySourceChange> {
+      const { url } = sourceFor(user, id, true);
+      if (!url)
+        throw new ProxyCatalogError(400, "PROXY_SOURCE_LOCAL", "手动导入的代理源没有订阅地址");
+      const proxies = await loadSubscription(url);
+      return replaceSource(
+        user,
+        id,
+        (current) => {
+          if (current.url !== url)
+            throw new ProxyCatalogError(
+              409,
+              "PROXY_SOURCE_CHANGED",
+              "订阅地址在读取期间已变化，请重新刷新",
+            );
+          return current;
+        },
+        proxies,
+      );
     },
     removeSource(user: FrontendUser, id: string): Promise<void> {
-      return save(async () => {
+      return save(() => {
         sourceFor(user, id, true);
         return { next: sources.filter((source) => source.id !== id), result: undefined };
       });
     },
     removePrivateSources(userId: string): Promise<void> {
-      return save(async () => ({
+      return save(() => ({
         next: sources.filter(
           (source) => source.ownerId !== userId || source.visibility === "shared",
         ),
