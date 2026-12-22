@@ -320,7 +320,8 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
   let settledPage = 0;
   let frame: number | null = null;
   let hiddenUntilSettled = false;
-  let undelivered: { text: string; maybe: boolean } | null = null;
+  /** Text offered in the failure chip. A password's is counted, never shown. */
+  let undelivered: { text: string; maybe: boolean; password: boolean } | null = null;
   let last: OverlayState = {
     shown: [],
     settledPage: 0,
@@ -1003,8 +1004,7 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
       failChip.replaceChildren();
       return;
     }
-    const { text, maybe } = undelivered;
-    const password = target?.password === true;
+    const { text, maybe, password } = undelivered;
     const label = doc.createElement("span");
     label.textContent = password
       ? `未送达 ${[...text].length} 个字符`
@@ -1031,18 +1031,24 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
     failChip.style.display = "block";
   };
 
+  const offerUndelivered = (text: string, maybe: boolean) => {
+    undelivered = { text, maybe, password: target?.password === true };
+    renderFailChip();
+  };
+
   const overlay: PredictOverlay = {
     setTarget(next) {
       if (next?.nodeId === target?.nodeId && next?.password === target?.password) return;
       target = next;
+      // Put back into another field, a password's undelivered text would be typed there.
+      if (undelivered?.password === true) {
+        undelivered = null;
+        renderFailChip();
+      }
       selection = null;
       base = null;
-      edits = edits.filter(() => next !== null);
-      if (next !== null) rebase();
-      else {
-        // Nothing focused any more: a password's undelivered text is not kept.
-        if (undelivered !== null && last.chip === null) renderFailChip();
-      }
+      if (next === null) edits = [];
+      else rebase();
       draw();
       schedule();
     },
@@ -1081,8 +1087,7 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
         if (failed.length > 0) {
           if (options.lab) options.lab.failed += failed.length;
           edits = edits.filter((edit) => !failed.includes(edit));
-          undelivered = { text: failed.map((edit) => edit.text).join(""), maybe: false };
-          renderFailChip();
+          offerUndelivered(failed.map((edit) => edit.text).join(""), false);
         }
       }
       if (ack.mode === "page") {
@@ -1140,15 +1145,12 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
     },
     connectionLost() {
       if (edits.length === 0) return;
-      undelivered = { text: edits.map((edit) => edit.text).join(""), maybe: true };
+      offerUndelivered(edits.map((edit) => edit.text).join(""), true);
       edits = [];
-      renderFailChip();
       draw();
     },
     undelivered(text, maybe) {
-      if (text === "") return;
-      undelivered = { text, maybe };
-      renderFailChip();
+      if (text !== "") offerUndelivered(text, maybe);
     },
     expectFor() {
       if (target === null || target.nodeId < 0) return null;

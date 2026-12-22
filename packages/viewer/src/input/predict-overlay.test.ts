@@ -213,6 +213,21 @@ describe("prediction overlay", () => {
     expect(chip?.children[0]?.textContent).toBe("可能未送达：c");
   });
 
+  it("never shows a password's undelivered text, nor offers it once its field is left", () => {
+    for (const next of [null, { nodeId: 8, password: false }]) {
+      const { doc, overlay } = setup({ password: true });
+      overlay.push(typed("s3cret", 3));
+      overlay.connectionLost();
+      const chip = doc.body.children[0]!.children.find(
+        (child) => child.className === "proxy-undelivered",
+      );
+      expect(chip?.children[0]?.textContent).toBe("未送达 6 个字符");
+      overlay.setTarget(next);
+      expect(chip?.style.display).toBe("none");
+      expect(chip?.children).toHaveLength(0);
+    }
+  });
+
   it("counts a page that made something else of the prediction", () => {
     const { field, overlay, lab } = setup();
     overlay.push(typed("-", 3));
