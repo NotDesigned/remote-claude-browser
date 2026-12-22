@@ -20,11 +20,10 @@ import { editHash, Mod } from "@mirror/protocol";
 import { createCompositionGuard } from "./composition-guard";
 import { eventMods, isPasteShortcut, keyEventMessage, keyMessage, sendKeyPress } from "./encode";
 import type { HiddenKeyboard } from "./focus-follow";
-import { CARET_KEYS, isImePlaceholderKey, pastedFiles } from "./keys";
+import { CARET_KEYS, editingHostOf, isImePlaceholderKey, pastedFiles } from "./keys";
 import { isPasswordField } from "./password";
 import type { SettledAck } from "./input-seq";
 import {
-  arrowWalk,
   commonEnds,
   isLow,
   MAX_PLAN_PRESSES,
@@ -754,22 +753,14 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
     const backward = element.selectionDirection === "backward";
     const anchor = backward ? state.selEnd : state.selStart;
     const head = backward ? state.selStart : state.selEnd;
-    const from = model.selStart === model.selEnd ? model.selStart : null;
-    const presses: SelectPress[] = [];
-    const walk = (at: number, to: number, shift: boolean) => {
-      const { key, count } = arrowWalk(value, at, to);
-      for (let index = 0; index < count; index++) presses.push({ key, shift });
-    };
-    let at = from;
-    if (at === null) {
-      // A selection first collapses to its start.
-      presses.push({ key: "ArrowLeft", shift: false });
-      at = model.selStart;
-    }
-    walk(at, anchor, false);
-    walk(anchor, head, true);
+    const presses = selectionPresses(
+      value,
+      { anchor: model.selStart, head: model.selEnd },
+      { anchor, head },
+      MAX_PLAN_PRESSES * 2,
+    );
     model = { ...model, selStart: state.selStart, selEnd: state.selEnd };
-    if (presses.length > MAX_PLAN_PRESSES * 2) {
+    if (presses === null) {
       // Too far to walk: where it ends up is the page's to say.
       caretUnknown = true;
       return;
@@ -778,33 +769,27 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
     overlay.select(model.start + anchor, model.start + head, options.lastStamped(id));
   };
 
+  const listeners: ReadonlyArray<[string, (event: never) => void]> = [
+    ["keydown", onKeyDown],
+    ["keyup", onKeyUp],
+    ["beforeinput", onBeforeInput],
+    ["input", onInput],
+    ["compositionstart", onCompositionStart],
+    ["compositionupdate", onCompositionUpdate],
+    ["compositionend", onCompositionEnd],
+    ["paste", onPaste],
+    ["copy", onCopy],
+    ["cut", onCut],
+    ["blur", onBlur],
+    ["focus", onFocus],
+  ];
   const listen = (field: HTMLElement) => {
-    field.addEventListener("keydown", onKeyDown);
-    field.addEventListener("keyup", onKeyUp);
-    field.addEventListener("beforeinput", onBeforeInput);
-    field.addEventListener("input", onInput);
-    field.addEventListener("compositionstart", onCompositionStart);
-    field.addEventListener("compositionupdate", onCompositionUpdate);
-    field.addEventListener("compositionend", onCompositionEnd);
-    field.addEventListener("paste", onPaste);
-    field.addEventListener("copy", onCopy);
-    field.addEventListener("cut", onCut);
-    field.addEventListener("blur", onBlur);
-    field.addEventListener("focus", onFocus);
+    for (const [type, listener] of listeners)
+      field.addEventListener(type, listener as EventListener);
   };
   const unlisten = (field: HTMLElement) => {
-    field.removeEventListener("keydown", onKeyDown);
-    field.removeEventListener("keyup", onKeyUp);
-    field.removeEventListener("beforeinput", onBeforeInput);
-    field.removeEventListener("input", onInput);
-    field.removeEventListener("compositionstart", onCompositionStart);
-    field.removeEventListener("compositionupdate", onCompositionUpdate);
-    field.removeEventListener("compositionend", onCompositionEnd);
-    field.removeEventListener("paste", onPaste);
-    field.removeEventListener("copy", onCopy);
-    field.removeEventListener("cut", onCut);
-    field.removeEventListener("blur", onBlur);
-    field.removeEventListener("focus", onFocus);
+    for (const [type, listener] of listeners)
+      field.removeEventListener(type, listener as EventListener);
   };
   listen(element);
   doc.addEventListener("selectionchange", onSelectionChange);
@@ -862,9 +847,7 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
     pressed(field) {
       if (disposed) return;
       engaged = true;
-      let host = field as HTMLElement;
-      while ((host.parentElement as HTMLElement | null)?.isContentEditable === true)
-        host = host.parentElement!;
+      const host = editingHostOf(field) ?? field;
       const id = options.idOf?.(host) ?? -1;
       if (id < 0) return;
       const isPassword = isPasswordField(host);

@@ -71,6 +71,10 @@ export function createFileUploadRelay(options: FileUploadRelayOptions = {}): Fil
   const active = new Map<AbortController, PendingPick>();
   let disposed = false;
 
+  /** Tells the remote page that no file comes for this request. */
+  const giveUp = (pick: PendingPick) =>
+    void request(uploadUrl(pick), { method: "DELETE" }).catch(() => undefined);
+
   const clearPick = (tab: TabId): PendingPick | undefined => {
     const pick = picks.get(tab);
     if (pick !== undefined) cancel(pick.timer);
@@ -130,9 +134,7 @@ export function createFileUploadRelay(options: FileUploadRelayOptions = {}): Fil
           total: 0,
           name: error instanceof Error ? error.message : "上传失败，请重试",
         });
-        void request(`/s/${encodeURIComponent(pick.sessionId)}/u/${pick.message.key}`, {
-          method: "DELETE",
-        }).catch(() => undefined);
+        giveUp(pick);
         report(error);
       })
       .finally(() => active.delete(controller));
@@ -198,20 +200,14 @@ export function createFileUploadRelay(options: FileUploadRelayOptions = {}): Fil
       const pick = clearPick(tab);
       clearSelection(tab);
       if (pick === undefined) return;
-      void request(`/s/${encodeURIComponent(pick.sessionId)}/u/${pick.message.key}`, {
-        method: "DELETE",
-      }).catch(() => undefined);
+      giveUp(pick);
       options.onState?.(null);
     },
     cancel() {
       this.clear();
     },
     clear() {
-      for (const pick of [...picks.values(), ...active.values()]) {
-        void request(`/s/${encodeURIComponent(pick.sessionId)}/u/${pick.message.key}`, {
-          method: "DELETE",
-        }).catch(() => undefined);
-      }
+      for (const pick of [...picks.values(), ...active.values()]) giveUp(pick);
       for (const controller of active.keys()) controller.abort();
       active.clear();
       for (const tab of [...picks.keys()]) clearPick(tab);
@@ -225,6 +221,10 @@ export function createFileUploadRelay(options: FileUploadRelayOptions = {}): Fil
     },
   };
 }
+
+/** The gateway's one address for a file request (validatePick checked its key). */
+const uploadUrl = ({ sessionId, message }: PendingPick) =>
+  `/s/${encodeURIComponent(sessionId)}/u/${message.key}`;
 
 async function uploadBatch(
   request: typeof fetch,
@@ -255,7 +255,7 @@ async function uploadBatch(
     }
   }
 
-  const url = `/s/${encodeURIComponent(pick.sessionId)}/u/${encodeURIComponent(message.key)}`;
+  const url = uploadUrl(pick);
   let completedBytes = 0;
   for (const [index, file] of files.entries()) {
     progress(completedBytes, totalSize, file.name);

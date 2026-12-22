@@ -34,17 +34,20 @@ export interface WheelCaptureOptions {
   afterEvent?: (callback: () => void) => void;
 }
 
+/** Runs a callback in the document's next frame, or soon after without a window. */
+export function afterFrame(doc: Document): (callback: () => void) => void {
+  return (callback) => {
+    const view = doc.defaultView;
+    if (view !== null) view.requestAnimationFrame(callback);
+    else setTimeout(callback, 16);
+  };
+}
+
 export function attachWheelCapture(options: WheelCaptureOptions): () => void {
   const now = options.now ?? (() => options.doc.defaultView?.performance?.now() ?? Date.now());
   const settleMs = options.settleMs ?? 80;
   const movementEpsilonPx = options.movementEpsilonPx ?? 0.5;
-  const afterEvent =
-    options.afterEvent ??
-    ((callback: () => void) => {
-      const view = options.doc.defaultView;
-      if (view !== null) view.requestAnimationFrame(callback);
-      else setTimeout(callback, 16);
-    });
+  const afterEvent = options.afterEvent ?? afterFrame(options.doc);
   let active = true;
   /** Wheels still being checked, and whether the document has scrolled for each since. */
   const checking = new Set<{
@@ -208,7 +211,8 @@ function axisBlocked(overflow: string): boolean {
   return overflow === "hidden" || overflow === "clip";
 }
 
-function scrollPosition(target: Element | Window, doc: Document): { x: number; y: number } {
+/** Where a scroll candidate stands now. */
+export function scrollPosition(target: Element | Window, doc: Document): { x: number; y: number } {
   if (target === doc.defaultView) {
     const view = target as Window;
     return { x: view.scrollX, y: view.scrollY };

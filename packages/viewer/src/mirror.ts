@@ -28,7 +28,7 @@ import {
 } from "./rebuild-restore";
 import { createParkedPages } from "./mirror-parking";
 import { patchEditable } from "./editable-patch";
-import { deepActiveElement } from "./input/keys";
+import { deepActiveElement, editingHostOf } from "./input/keys";
 import {
   buildLive,
   destroyLive as destroyGeneration,
@@ -577,10 +577,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
   /** The editing host around the replay's focused element, with its rrweb id. */
   const focusedEditor = (live: LiveState): { host: HTMLElement; nodeId: number } | null => {
     const document = live.replayer.iframe.contentDocument;
-    let host = document === null ? null : (deepActiveElement(document) as HTMLElement | null);
-    if (host === null || host.isContentEditable !== true) return null;
-    while ((host.parentElement as HTMLElement | null)?.isContentEditable === true)
-      host = host.parentElement!;
+    const host = document === null ? null : editingHostOf(deepActiveElement(document));
+    if (host === null) return null;
     const nodeId = live.replayer.getMirror().getId(host);
     return nodeId < 0 ? null : { host, nodeId };
   };
