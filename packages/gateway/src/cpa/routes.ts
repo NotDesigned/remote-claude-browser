@@ -211,10 +211,13 @@ export function stripClientAddressHeaders(headers: IncomingHttpHeaders) {
       delete headers[name];
   return headers;
 }
-/** Aborts once the caller is gone, so CPA does not go on with an answer nobody reads. */
+/** Aborts when the caller hangs up before its answer, so CPA does not go on with it for nobody. */
 export function callerGone(reply: FastifyReply): AbortSignal {
   const gone = new AbortController();
-  reply.raw.once("close", () => gone.abort());
+  // "close" also follows every answer that was sent whole.
+  reply.raw.once("close", () => {
+    if (!reply.raw.writableFinished) gone.abort();
+  });
   return gone.signal;
 }
 export function registerCpaInferenceRoutes(app: FastifyInstance, runtime: CpaRuntime) {
