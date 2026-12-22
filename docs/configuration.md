@@ -163,13 +163,10 @@
 | `MIRROR_AGENT_HARDENING` | 开启                              | `0` 退回旧的采集脚本：替换的内置函数带 `__rrweb_original__` 标记、采集时临时插入隐藏 iframe、跨域 frame 的消息用固定名字、向上滚动时派发非可信的滚轮事件，rrweb 自己采集字体（canvas 见 `MIRROR_CANVAS_SNAPSHOTS`）。只在排查新行为引起的问题时使用。见[威胁模型 · 页面能否察觉](security.md#页面能否察觉) |
 | `MIRROR_ASSET_DIRECT_FALLBACK` | `range`                     | 浏览器取不到网页资源时，网关能否改用自己的网络下载（网站能从 TLS 特征看出不是浏览器）。`range` 只有分段请求（音视频拖动）由网关下载，其他返回 502；`off` 分段请求也不下载；`all` 旧行为，取不到就由网关下载。其他值网关拒绝启动。各种情况的次数见管理页概览接口的 `assetLanes` |
 
-`cpa-broker` 服务的 `environment` 里还有这些，一般不用改：
+`cpa-broker` 服务的 `environment` 里还有这一项，一般不用改：
 
 | 变量                     | 默认                     | 说明 |
 | ------------------------ | ------------------------ | ---- |
-| `CPA_BROKER_EGRESS`      | `server:8781`            | CPA 实例的 `runtime-egress:8781` 转到的地址：服务端在 `CPA_RUNTIME_NETWORK` 上经认证的代理 |
-| `CPA_BROKER_SOCKET_GID`  | `10001`                  | `cpa-broker` 的 Unix socket 所属的组，也就是网关进程的组 |
-| `CPA_DOCKER_SOCKET`      | `/var/run/docker.sock`   | 容器内 Docker socket 的路径 |
 | `CPA_BROKER_CONTAINER`   | 容器的主机名             | `cpa-broker` 自己的容器，它要把这个容器接入各个实例的网络。只在给它设置了 `hostname` 时才需要 |
 
 Compose 把密码和签名密钥作为容器的环境变量传入。能查看容器或控制 Docker 守护进程的人都能读到它们，而控制 Docker 守护进程本身就等于宿主机的 root。

@@ -28,7 +28,6 @@ import { fileURLToPath } from "node:url";
  * @property {string} [self] This broker's container, which joins every instance network as runtime-egress.
  * @property {string} [egress] host:port of the server's authenticated proxy on the shared network.
  * @property {string} [subnets] The range the instance networks are taken from.
- * @property {string} [dockerSocket]
  * @property {number} [socketGid]
  * @property {DockerClient} [docker]
  * @property {typeof httpRequest} [requestUpstream]
@@ -53,6 +52,9 @@ const ID = /^cpa-[a-f0-9]{20}$/;
 export const DOCKER_API_VERSION = "1.47";
 const EGRESS_ALIAS = "runtime-egress";
 const EGRESS_PORT = 8781;
+// The gateway's group, the only one that may open the broker's socket (deploy/Dockerfile.server).
+const GATEWAY_GID = 10001;
+const INSTANCE_SUBNETS = "10.254.0.0/16";
 const STAGED_CONFIG = ".initial-config.yaml";
 // runtime-egress relay: a connection with no traffic either way for this long is closed (CPA
 // streams send a keepalive every 15 s), and at most this many are open at once.
@@ -275,7 +277,7 @@ export function singleFileTar(name, content, mode = 0o600) {
  * A /28 inside `pool` for this instance; `attempt` moves to the next one after a collision.
  * @param {string} id
  */
-export function instanceSubnet(id, attempt = 0, pool = "10.254.0.0/16") {
+export function instanceSubnet(id, attempt = 0, pool = INSTANCE_SUBNETS) {
   const match = /^(\d+)\.(\d+)\.(\d+)\.(\d+)\/(\d+)$/.exec(pool);
   const bits = Number(match?.[5]);
   if (!match || match.slice(1, 5).some((part) => Number(part) > 255) || bits < 8 || bits > 26)
@@ -385,7 +387,7 @@ function instanceInput({ apiKey, managementKey, proxyUrl }) {
 export function createCpaBroker(options) {
   // A malformed pool fails at startup, not on the first instance.
   if (options.subnets !== undefined) instanceSubnet("cpa-00000000000000000000", 0, options.subnets);
-  const docker = options.docker ?? createDockerClient(options.dockerSocket);
+  const docker = options.docker ?? createDockerClient();
   const requestUpstream = options.requestUpstream ?? httpRequest;
   const log =
     options.log ?? ((/** @type {string} */ message) => console.error(`cpa-broker: ${message}`));
@@ -480,7 +482,7 @@ export function createCpaBroker(options) {
   const ensureNetwork = async (id) => {
     const name = instanceNetwork(id);
     if (!(await network(id))) {
-      const bits = Number(String(options.subnets ?? "10.254.0.0/16").split("/")[1]);
+      const bits = Number(String(options.subnets ?? INSTANCE_SUBNETS).split("/")[1]);
       const attempts = Math.min(32, 2 ** (28 - bits));
       for (let attempt = 0; ; attempt++) {
         try {
@@ -742,14 +744,14 @@ export function createCpaBroker(options) {
         });
       await mkdir(dirname(socketPath), { recursive: true, mode: 0o750 });
       const uid = process.getuid?.() ?? 0;
-      await chown(dirname(socketPath), uid, options.socketGid ?? 10001);
+      await chown(dirname(socketPath), uid, options.socketGid ?? GATEWAY_GID);
       await chmod(dirname(socketPath), 0o750);
       await rm(socketPath, { force: true });
       await new Promise((resolve, reject) => {
         server.once("error", reject);
         server.listen(socketPath, () => resolve(undefined));
       });
-      await chown(socketPath, uid, options.socketGid ?? 10001);
+      await chown(socketPath, uid, options.socketGid ?? GATEWAY_GID);
       await chmod(socketPath, 0o660);
     },
     /** Puts each of this deployment's instances on its own network and replaces outdated ones. */
@@ -809,14 +811,17 @@ export function createCpaBroker(options) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  if (!process.env.CPA_BROKER_NETWORK) throw new Error("CPA_BROKER_NETWORK is required");
+  /** @param {string} name */
+  const required = (name) => {
+    const value = process.env[name];
+    if (!value) throw new Error(`${name} is required (compose.runtime.yml sets it)`);
+    return value;
+  };
   const broker = createCpaBroker({
-    image: process.env.CPA_BROKER_IMAGE || "remote-claude-browser-cpa:local",
-    network: process.env.CPA_BROKER_NETWORK,
-    dockerSocket: process.env.CPA_DOCKER_SOCKET || "/var/run/docker.sock",
-    socketGid: Number(process.env.CPA_BROKER_SOCKET_GID || 10001),
+    image: required("CPA_BROKER_IMAGE"),
+    network: required("CPA_BROKER_NETWORK"),
     self: process.env.CPA_BROKER_CONTAINER || hostname(),
-    egress: process.env.CPA_BROKER_EGRESS || `server:${EGRESS_PORT}`,
+    egress: `server:${EGRESS_PORT}`,
     subnets: process.env.CPA_INSTANCE_SUBNETS || undefined,
   });
   for (const signal of ["SIGINT", "SIGTERM"])
@@ -824,7 +829,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       await broker.close();
       process.exit(0);
     });
-  await broker.listen(process.env.CPA_BROKER_SOCKET || "/run/remote-browser/cpa.sock");
+  await broker.listen(required("CPA_BROKER_SOCKET"));
   const results = await broker.reconcile();
   console.error(
     `cpa-broker: ${results.current} instances current, ${results.replaced} replaced, ${results.failed} failed`,

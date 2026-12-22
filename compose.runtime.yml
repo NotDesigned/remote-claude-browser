@@ -58,8 +58,7 @@ services:
       CPA_BROKER_IMAGE: ${CPA_BROKER_ENGINE_IMAGE:-remote-claude-browser-cpa:local}
       # Each CPA instance gets its own internal network (a /28 from this range) shared only with
       # the broker, which relays its runtime-egress:8781 to the server's authenticated proxy.
-      CPA_INSTANCE_SUBNETS: ${CPA_INSTANCE_SUBNETS:-10.254.0.0/16}
-      CPA_BROKER_EGRESS: server:8781
+      CPA_INSTANCE_SUBNETS: ${CPA_INSTANCE_SUBNETS:-}
     volumes:
       # The broker is the only container with Docker access. It is root-equivalent on the host:
       # creating containers is what it is for, and a URL-filtering socket proxy cannot tell its
