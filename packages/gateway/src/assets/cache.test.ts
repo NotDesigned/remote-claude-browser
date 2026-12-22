@@ -86,6 +86,15 @@ describe("asset disk cache", () => {
     expect(await cache.get("big")).toBeUndefined();
   });
 
+  it("removes what an earlier process left, which no key leads to any more", async () => {
+    const dir = await tempDir();
+    const old = await createAssetCache(dir).put("old", Readable.from(["old bytes"]), metadata);
+    const cache = createAssetCache(dir);
+    const next = await cache.put("next", Readable.from(["next"]), metadata);
+    expect(await readdir(join(dir, "sha256"))).toEqual([next!.digest]);
+    expect(old!.digest).not.toBe(next!.digest);
+  });
+
   it("removes the temporary file when the reader goes away before the end", async () => {
     const dir = await tempDir();
     const cache = createAssetCache(dir, 1024);
