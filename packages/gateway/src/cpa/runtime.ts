@@ -526,14 +526,16 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
         },
       }));
     },
-    async credentialStatus(user: FrontendUser, id: string, name: string, disabled: boolean) {
-      const value = managed(user, id);
-      if (!disabled) {
-        const proxyId = binding(id, name);
-        if (!proxyId) throw new CpaError(409, "CPA_PROXY_REQUIRED", "先绑定出口节点，再启用凭据");
-        await applyProxy(value, name, await options.resolveProxyForUser(user, proxyId, value));
-      }
-      await management(value, "PATCH", "/credentials/status", { name, disabled });
+    credentialStatus(user: FrontendUser, id: string, name: string, disabled: boolean) {
+      return lifecycle.run(async () => {
+        const value = managed(user, id);
+        if (!disabled) {
+          const proxyId = binding(id, name);
+          if (!proxyId) throw new CpaError(409, "CPA_PROXY_REQUIRED", "先绑定出口节点，再启用凭据");
+          await applyProxy(value, name, await options.resolveProxyForUser(user, proxyId, value));
+        }
+        await management(value, "PATCH", "/credentials/status", { name, disabled });
+      });
     },
     credentialProxy(user: FrontendUser, id: string, name: string, proxyId: string) {
       return lifecycle.run(async () => {

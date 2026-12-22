@@ -819,6 +819,33 @@ describe("CPA v8 contract", () => {
     expect(proxies.length).toBe(resolved);
   });
 
+  it("leaves a credential on the exit it was last bound to when enabling it races the binding", async () => {
+    const { store, runtime, driver, proxies } = await fixture();
+    const value = store.create(alice);
+    await runtime.start(alice, value.id);
+    await runtime.credentialProxy(alice, value.id, "a.json", "node-a");
+    /** The exits CPA was told for the credential, in the order it took them; the first is slow. */
+    const applied: (string | undefined)[] = [];
+    let slow = true;
+    const request = driver.request;
+    driver.request = async (instance, input) => {
+      if (input.path.endsWith("/credentials/fields")) {
+        const { proxyId } = proxies.at(-1)!;
+        const wait = slow;
+        slow = false;
+        if (wait) await new Promise((resolve) => setTimeout(resolve, 20));
+        applied.push(proxyId);
+      }
+      return request(instance, input);
+    };
+    await Promise.all([
+      runtime.credentialStatus(alice, value.id, "a.json", false),
+      runtime.credentialProxy(alice, value.id, "a.json", "node-b"),
+    ]);
+    expect(store.credentialProxy(value.id, "a.json")).toBe("node-b");
+    expect(applied.at(-1)).toBe("node-b");
+  });
+
   it("keeps shared-pool inference available while an administrator adds another authorization", async () => {
     const { store, runtime, calls, setUpstream } = await fixture();
     const value = store.create(admin, "shared");
