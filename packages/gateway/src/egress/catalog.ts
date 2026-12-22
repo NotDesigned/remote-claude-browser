@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { readFile } from "node:fs/promises";
 import { Agent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from "undici";
 import type { FrontendUser } from "../auth/users";
 import type { MihomoProxy } from "./mihomo";
 import { parseSubscription } from "./subscription";
 import { createPublicOnlyAgent } from "../net/public-target";
+import { jsonFileWriter } from "../session/json-file";
 import { CodedError } from "../http-errors";
 
 export class ProxyCatalogError extends CodedError {}
@@ -115,11 +115,13 @@ export type ProxyCatalog = Awaited<ReturnType<typeof createProxyCatalog>>;
 export async function createProxyCatalog(options: ProxyCatalogOptions) {
   let sources: ProxySource[];
   try {
-    sources = JSON.parse(await readFile(options.file, "utf8")).sources;
+    sources = JSON.parse(await readFile(options.file, "utf8"))?.sources;
+    if (!Array.isArray(sources)) throw new Error("Invalid proxy source store");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     sources = [];
   }
+  const write = jsonFileWriter(options.file);
   let tail = Promise.resolve();
   // Any signed-in user can make the gateway fetch a subscription, so by default only public
   // addresses are reachable, pinned at connect time against DNS rebinding.
@@ -166,11 +168,7 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
   const save = <T>(operation: () => { next: ProxySource[]; result: T }): Promise<T> => {
     const result = tail.then(async () => {
       const { next, result } = operation();
-      await mkdir(dirname(options.file), { recursive: true, mode: 0o700 });
-      await writeFile(options.file + ".next", JSON.stringify({ version: 1, sources: next }), {
-        mode: 0o600,
-      });
-      await rename(options.file + ".next", options.file);
+      await write(() => ({ version: 1, sources: next }));
       const replacements = new Map(
         next.flatMap((source) => source.nodes).map((node) => [node.id, node]),
       );
