@@ -3,9 +3,9 @@
 // programs that note when they start and stop.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { randomInt } from "node:crypto";
 import { createServer as createTcpServer, connect } from "node:net";
-import { createServer, request } from "node:http";
-import { existsSync } from "node:fs";
+import { request } from "node:http";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -82,6 +82,8 @@ async function runtime(t, { node = {} } = {}) {
   await writeFile(log, "");
   const socketPath = join(directory, "runtime.sock");
   const proxyPort = await freePort();
+  // Another run on this machine must not meet these addresses.
+  const octet = randomInt(1, 255);
   const broker = await startProfileBroker({
     socketPath,
     runtimeRoot: join(directory, "run"),
@@ -102,7 +104,7 @@ async function runtime(t, { node = {} } = {}) {
     dataRoot: join(directory, "data"),
     identity: (id, offset) => {
       const value = networkIdentity(id, offset);
-      return { ...value, peerIp: value.peerIp.replace("10.253.", "127.253.") };
+      return { ...value, peerIp: value.peerIp.replace("10.253.", `127.${octet}.`) };
     },
   });
   t.after(async () => {
@@ -121,12 +123,15 @@ async function runtime(t, { node = {} } = {}) {
     return { status: response.statusCode, body: text ? JSON.parse(text) : undefined };
   };
   const events = async () => (await readFile(log, "utf8")).split("\n").filter(Boolean);
+  const steps = async (kind) =>
+    (await events()).filter((line) => line.startsWith(kind)).map((line) => line.split(" ")[0]);
   return {
     directory,
     bin,
     proxyPort,
     call,
-    events,
+    browserEvents: () => steps("chromium"),
+    networkEvents: () => steps("network"),
     /** Waits for a line in the log, which the stubs write as they go. */
     async seen(line, count = 1) {
       const deadline = Date.now() + 5000;
@@ -168,4 +173,96 @@ test("a page's hostname reaches the resolver as a name, never as an option of No
     status: 500,
     body: { error: "Browser network runtime failed" },
   });
+});
+
+test("a second start of a profile neither shares its directory nor harms the first", async (t) => {
+  const { start, stop, seen, browserEvents } = await runtime(t, { node: { lookupMs: 200 } });
+  const results = await Promise.all([start("a"), start("a")]);
+  assert.deepEqual(results.map(({ status }) => status).sort(), [200, 500]);
+  const { socketPath } = results.find(({ status }) => status === 200).body;
+  assert.ok(await answers(socketPath), "the first browser still runs");
+  await seen("chromium-start");
+  await stop("a");
+  assert.deepEqual(await browserEvents(), ["chromium-start", "chromium-stop"]);
+});
+
+test("a start waits until the browser of a cancelled one has left the profile", async (t) => {
+  const { start, stop, seen, browserEvents } = await runtime(t, { node: { lookupMs: 500 } });
+  // A remembered zone starts Chromium before the exit lookup ends.
+  const cancelled = start("a", {}, { timeZone: "Asia/Tokyo" });
+  await seen("chromium-start");
+  await stop("a");
+  const { status, body } = await start("a");
+  assert.equal(status, 200);
+  assert.notEqual((await cancelled).status, 200);
+  assert.ok(await answers(body.socketPath), "the new browser's socket is there");
+  await seen("chromium-start", 2);
+  assert.deepEqual(await browserEvents(), ["chromium-start", "chromium-stop", "chromium-start"]);
+});
+
+test("a program that cannot be started fails that request, not the broker", async (t) => {
+  const { bin, call, start } = await runtime(t);
+  const path = process.env.PATH;
+  await symlink("/bin/sh", join(bin, "sh"));
+  await symlink("/usr/bin/dirname", join(bin, "dirname"));
+  await rm(join(bin, "ip"));
+  process.env.PATH = bin;
+  assert.equal((await start("a")).status, 500);
+  process.env.PATH = path;
+  assert.equal((await call("GET", "/browsers/a/status")).status, 200);
+});
+
+test("a cleanup that fails after a browser exits is finished by the next start", async (t) => {
+  const { directory, start, seen, networkEvents } = await runtime(t);
+  const { body } = await start("a");
+  await writeFile(join(directory, "fail-stop"), "");
+  connect(body.socketPath).once("connect", function () {
+    this.destroy();
+  });
+  await seen("network-stop");
+  assert.equal((await start("a")).status, 200);
+  assert.deepEqual(await networkEvents(), [
+    "network-start",
+    "network-route",
+    "network-stop",
+    "network-stop",
+    "network-start",
+    "network-route",
+  ]);
+});
+
+test("a failed start leaves nothing behind", async (t) => {
+  const { directory, start, networkEvents } = await runtime(t);
+  await writeFile(join(directory, "fail-route"), "");
+  assert.equal((await start("a")).status, 500);
+  assert.deepEqual(await readdir(join(directory, "run")), []);
+  assert.equal((await networkEvents()).at(-1), "network-stop");
+});
+
+test("the CPA proxy ends a response its upstream cut short, and stops one nobody reads", async (t) => {
+  const { call, proxyPort, seen } = await runtime(t);
+  const { body } = await call("POST", "/egress/n/start", { node: {} });
+  const { username } = new URL(body.externalProxyUrl);
+  const get = (path) =>
+    new Promise((resolve, reject) => {
+      const sent = request(
+        {
+          port: proxyPort,
+          path: `http://site.invalid${path}`,
+          headers: { "proxy-authorization": `Basic ${btoa(`${username}:x`)}` },
+        },
+        resolve,
+      );
+      sent.once("error", reject);
+      sent.end();
+    });
+  await assert.rejects(
+    async () => {
+      for await (const _chunk of await get("/truncated"));
+    },
+    { code: "ECONNRESET" },
+    "the client learns that the response was cut short",
+  );
+  (await get("/endless")).destroy();
+  await seen("endless-closed");
 });

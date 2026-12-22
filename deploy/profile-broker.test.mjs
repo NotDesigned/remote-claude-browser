@@ -41,6 +41,13 @@ test("broker permits profile environment only and keeps disk writes under its da
   );
 });
 
+test("a display authority must be a plain absolute path, since root creates it", () => {
+  const options = (XAUTHORITY) => ({ userDataDir: "/data/p", args: [], env: { XAUTHORITY } });
+  assert.doesNotThrow(() => validateBrowserOptions(options("/tmp/display/authority")));
+  for (const path of ["/tmp/../../../etc/authority", "relative", ""])
+    assert.throws(() => validateBrowserOptions(options(path)), /Invalid display authority/, path);
+});
+
 test("broker accepts only its two installed engines, never a caller's executable path", () => {
   const options = { userDataDir: "/data/p", args: [] };
   assert.equal(validateBrowserOptions(options).engine, "chromium");
