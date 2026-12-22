@@ -3,6 +3,7 @@
  */
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import { openPrivateDatabase } from "../storage/sqlite";
+import { CodedError } from "../http-errors";
 
 export type UserRole = "admin" | "user";
 
@@ -73,16 +74,7 @@ export interface UserStoreOptions {
   now?: () => number;
 }
 
-export class UserStoreError extends Error {
-  constructor(
-    public readonly statusCode: number,
-    public readonly code: string,
-    message: string,
-  ) {
-    super(message);
-    this.name = "UserStoreError";
-  }
-}
+export class UserStoreError extends CodedError {}
 
 export const USER_SESSION_TTL_MS = 60 * 24 * 60 * 60 * 1000;
 const SCRYPT_OPTIONS = { N: 16_384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };

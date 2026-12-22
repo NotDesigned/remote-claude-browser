@@ -6,16 +6,9 @@ import type { FrontendUser } from "../auth/users";
 import type { MihomoProxy } from "./mihomo";
 import { parseSubscription } from "./subscription";
 import { createPublicOnlyAgent } from "../net/public-target";
+import { CodedError } from "../http-errors";
 
-export class ProxyCatalogError extends Error {
-  constructor(
-    readonly statusCode: number,
-    readonly code: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
+export class ProxyCatalogError extends CodedError {}
 export type ProxyVisibility = "shared" | "private";
 export interface ProxySourceInfo {
   id: string;

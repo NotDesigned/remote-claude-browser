@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { jsonFileWriter } from "./json-file";
+import { CodedError } from "../http-errors";
 
 export type ClientSlot = `client-${number}`;
 
@@ -22,15 +23,7 @@ export interface ClientRecord {
   /** The account it uses, when not the default one. */
   profile?: string;
 }
-export class ClientSessionError extends Error {
-  constructor(
-    public readonly statusCode: number,
-    public readonly code: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
+export class ClientSessionError extends CodedError {}
 
 /** Stable device ownership is separate from the workspace selected in a browser tab. */
 export async function createClientSessions(options: { file?: string; now?: () => number } = {}) {

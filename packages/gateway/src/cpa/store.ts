@@ -2,16 +2,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import { openPrivateDatabase } from "../storage/sqlite";
 import type { FrontendUser } from "../auth/users";
+import { CodedError } from "../http-errors";
 
-export class CpaError extends Error {
-  constructor(
-    public readonly statusCode: number,
-    public readonly code: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
+export class CpaError extends CodedError {}
 
 export interface CpaInstance {
   id: string;
