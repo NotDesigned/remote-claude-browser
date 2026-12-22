@@ -1,7 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useRef, useState } from "preact/hooks";
 import { useDialog } from "./dialog";
-import "./panel.css";
+import { Icon } from "./ui";
 
 /**
  * Closing on a backdrop click only when the press also started there: selecting text in a field
@@ -30,10 +30,8 @@ export interface PanelProps {
   /** Kept mounted while closed (the network panel keeps its tabs' state). Default true. */
   open?: boolean;
   onClose(): void;
-  /** `user` panels (account, admin, mailbox) or the wider `network` panel. */
-  variant: "user" | "network";
-  /** Extra classes for the dialog itself. */
-  class?: string;
+  /** Room for two columns. */
+  wide?: boolean;
   titleId: string;
   title: ComponentChildren;
   description?: ComponentChildren;
@@ -42,45 +40,45 @@ export interface PanelProps {
   children?: ComponentChildren;
 }
 
-/** A workbench panel: backdrop, dialog focus handling, heading and close button. */
+/** A workbench panel: backdrop, dialog focus handling, heading and close button. Its children are
+ *  tabs, if any, and `.dialog-body`, which scrolls. */
 export function Panel(props: PanelProps) {
   const open = props.open ?? true;
   const panel = useDialog(open, props.onClose);
   const close = useRef(props.onClose);
   close.current = props.onClose;
   const [dismiss] = useState(() => createBackdropDismiss(() => close.current()));
-  const user = props.variant === "user";
   return (
     <div
-      class={user ? "user-panel-backdrop" : "network-panel-backdrop"}
+      class="backdrop"
       style={open ? undefined : { display: "none" }}
       onPointerDown={dismiss.onPointerDown}
       onClick={dismiss.onClick}
     >
       <section
-        class={`${user ? "user-panel" : "network-panel"}${props.class ? ` ${props.class}` : ""}`}
+        class={props.wide ? "dialog wide" : "dialog"}
         ref={panel}
         role="dialog"
         aria-modal="true"
         aria-labelledby={props.titleId}
         aria-describedby={props.description ? props.descriptionId : undefined}
       >
-        <header class={user ? "user-panel-heading" : "network-panel-heading"}>
+        <header class="dialog-heading">
           <div>
             <h2 id={props.titleId}>{props.title}</h2>
             {props.description && (
-              <p id={props.descriptionId} class={user ? undefined : "network-muted"}>
+              <p id={props.descriptionId} class="hint">
                 {props.description}
               </p>
             )}
           </div>
           <button
             type="button"
-            class={`panel-close ${user ? "user-panel-close" : "network-close"}`}
+            class="icon-btn"
             aria-label={props.closeLabel}
             onClick={props.onClose}
           >
-            ×
+            <Icon name="close" />
           </button>
         </header>
         {props.children}
@@ -108,9 +106,9 @@ function ConfirmDialog({ request }: { request: PendingConfirm }) {
   const [dismiss] = useState(() => createBackdropDismiss(cancel));
   const paragraphs = Array.isArray(request.message) ? request.message : [request.message];
   return (
-    <div class="confirm-backdrop" onPointerDown={dismiss.onPointerDown} onClick={dismiss.onClick}>
+    <div class="backdrop confirm" onPointerDown={dismiss.onPointerDown} onClick={dismiss.onClick}>
       <section
-        class="confirm-dialog"
+        class="dialog confirm-dialog"
         ref={dialog}
         role="alertdialog"
         aria-modal="true"
@@ -120,17 +118,18 @@ function ConfirmDialog({ request }: { request: PendingConfirm }) {
         <h2 id="confirm-dialog-title">{request.title}</h2>
         <div id="confirm-dialog-message">
           {paragraphs.map((paragraph, index) => (
-            <p key={index}>{paragraph}</p>
+            <p key={index} class="hint">
+              {paragraph}
+            </p>
           ))}
         </div>
-        <div class="confirm-actions">
-          <button type="button" class="confirm-cancel" onClick={cancel}>
+        <div class="actions">
+          <button type="button" class="btn confirm-cancel" onClick={cancel}>
             取消
           </button>
           <button
             type="button"
-            class="confirm-accept"
-            data-danger={request.danger ? "true" : undefined}
+            class={`btn primary confirm-accept${request.danger ? " danger" : ""}`}
             onClick={() => request.resolve(true)}
           >
             {request.confirmLabel ?? "确定"}

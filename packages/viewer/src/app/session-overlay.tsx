@@ -30,34 +30,40 @@ export function ClientSessionOverlay({ session: state, onRetry }: ClientSessionO
   return (
     <section
       id="client-session-overlay"
-      class="client-session-overlay"
+      class="page-cover"
       data-phase={phase}
       aria-labelledby="client-session-title"
     >
-      <div class="client-session-card">
-        <span class="session-eyebrow">独立浏览器</span>
+      <div class="floating client-session-card">
         {/* Only what happened is announced, not the policy text and the buttons below it. */}
         <div role={phase === "error" || phase === "replaced" ? "alert" : "status"}>
-          <h1 id="client-session-title">{title(state)}</h1>
-          <p>{detail(state)}</p>
+          <h1 id="client-session-title">
+            {(phase === "starting" || phase === "ending") && (
+              <span class="spinner" aria-hidden="true" />
+            )}
+            {title(state)}
+          </h1>
+          <p class="hint">{detail(state)}</p>
         </div>
-        <p class="session-policy">
+        <p class="hint session-policy">
           不同用户的浏览器数据互相隔离。同一浏览器配置下的会话共享网站登录。离线约 60
           秒后释放远程窗口；返回时重新打开启动页，未发送草稿不保留。正在生成时暂缓释放。
         </p>
         {phase === "error" && error !== null && error.ownedSessions.length > 0 && (
-          <div class="owned-client-sessions">
-            <p>返回本设备已有的会话：</p>
-            {error.ownedSessions.map((owned) => (
-              <a key={owned.sid} href={clientReturnUrl(owned.sid)}>
-                {owned.label}
-              </a>
-            ))}
+          <div class="stack owned-client-sessions">
+            <p class="hint">返回本设备已有的会话：</p>
+            <div class="actions">
+              {error.ownedSessions.map((owned) => (
+                <a class="btn" key={owned.sid} href={clientReturnUrl(owned.sid)}>
+                  {owned.label}
+                </a>
+              ))}
+            </div>
           </div>
         )}
-        <div class="client-session-actions">
+        <div class="actions client-session-actions">
           {phase === "replaced" && (
-            <a class="session-primary-action" href="/?new=1" target="_blank" rel="noopener">
+            <a class="btn primary" href="/?new=1" target="_blank" rel="noopener">
               另开独立会话
             </a>
           )}
@@ -65,32 +71,33 @@ export function ClientSessionOverlay({ session: state, onRetry }: ClientSessionO
             <button
               id="client-session-reopen"
               type="button"
-              class="session-primary-action"
+              class="btn primary"
               onClick={() => window.location.assign("/?new=1")}
             >
               重新开启会话
             </button>
           )}
           {phase === "error" && (
-            <button
-              id="client-session-retry"
-              type="button"
-              class="session-primary-action"
-              onClick={onRetry}
-            >
+            <button id="client-session-retry" type="button" class="btn primary" onClick={onRetry}>
               {endFailure ? "重试结束" : "重试"}
             </button>
           )}
           {phase === "error" && error?.status === 401 && (
-            <a href={gateUrl(window.location)}>重新登录</a>
+            <a class="btn" href={gateUrl(window.location)}>
+              重新登录
+            </a>
           )}
           {phase === "error" &&
             !endFailure &&
             (picked !== null || error?.code === "EXIT_REQUIRED") && (
-              <a href="/?new=1">重新选择配置并设置出口</a>
+              <a class="btn" href="/?new=1">
+                重新选择配置并设置出口
+              </a>
             )}
           {phase === "error" && endFailure && session !== null && (
-            <a href={clientReturnUrl(session.sid)}>返回当前会话</a>
+            <a class="btn" href={clientReturnUrl(session.sid)}>
+              返回当前会话
+            </a>
           )}
         </div>
       </div>

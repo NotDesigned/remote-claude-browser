@@ -464,11 +464,17 @@ async function captureHeader(page, name, viewport) {
         ),
         document.querySelector("#shell-menu-toggle"),
         document.querySelector("#shell-status"),
+        ...document.querySelectorAll("#new-tab, #new-temp-tab, #urlbar button"),
       ].map((element) => {
         const rect = box(element);
         const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-        const id = element.dataset.viewMode ?? element.id;
-        return { id, ...rect, hit: hit !== null && (hit === element || element.contains(hit)) };
+        const id = element.dataset.viewMode ?? (element.id || element.ariaLabel);
+        return {
+          id,
+          ...rect,
+          inHeader: header.contains(element),
+          hit: hit !== null && (hit === element || element.contains(hit)),
+        };
       }),
     };
   });
@@ -483,8 +489,13 @@ async function captureHeader(page, name, viewport) {
       `${name}: ${control.id} clips horizontally`,
     );
     assert(
-      control.y >= layout.header.y - 1 && control.bottom <= layout.header.bottom + 1,
+      !control.inHeader ||
+        (control.y >= layout.header.y - 1 && control.bottom <= layout.header.bottom + 1),
       `${name}: ${control.id} clips vertically`,
+    );
+    assert(
+      viewport.width > 760 || (control.width >= 40 && control.height >= 40),
+      `${name}: ${control.id} is too small for a finger`,
     );
     assert(control.hit, `${name}: ${control.id} is covered by another control`);
   }

@@ -3,12 +3,7 @@
  * showing, the time where the remote browser is, the connection status pill (which opens the
  * 「连接」 popover) and the ⋯ menu: the workbench's pages, the settings, and the account.
  */
-import {
-  MenuIcon,
-  WorkspaceAccount,
-  WorkspaceNav,
-  type WorkspaceMenuProps,
-} from "./workspace-menu";
+import { WorkspaceAccount, WorkspaceNav, type WorkspaceMenuProps } from "./workspace-menu";
 import type { PxQuality } from "@mirror/protocol";
 import { Diagnostics, formatSpeed, resyncStormTabs, type DiagnosticsProps } from "./hud";
 import type { ComponentChildren } from "preact";
@@ -26,6 +21,7 @@ import type { ConnectionStatus } from "./connection-status";
 import { NotificationMenuSection } from "./notifications/notify-ui";
 import type { NotificationsControl } from "./notifications/use-notifications";
 import type { ThemePreference } from "./app/use-theme";
+import { Icon, Segmented, type SegmentedProps } from "./ui";
 
 export type LinkTarget = "inside" | "device";
 
@@ -140,7 +136,7 @@ export function ShellBar(props: ShellBarProps) {
 
   return (
     <header id="shell-bar">
-      <div class="shell-views" role="group" aria-label="视图">
+      <div class="segmented shell-views" role="group" aria-label="视图">
         {VIEWS.map((view) => {
           const current = props.viewMode === view.mode;
           const other = VIEWS.find((item) => item.mode !== view.mode)!;
@@ -173,7 +169,7 @@ export function ShellBar(props: ShellBarProps) {
           );
         })}
         {viewNotice && (
-          <span class="shell-view-notice" role="status">
+          <span class="floating shell-view-notice" role="status">
             {viewNotice}
           </span>
         )}
@@ -191,6 +187,7 @@ export function ShellBar(props: ShellBarProps) {
           ref={statusRef}
           type="button"
           id="shell-status"
+          class="icon-btn"
           data-tone={status.tone}
           data-warn={attention ? "true" : undefined}
           title={`${status.text}：${status.reason}`}
@@ -200,15 +197,15 @@ export function ShellBar(props: ShellBarProps) {
           aria-controls={open === "connection" ? "shell-connection" : undefined}
           onClick={() => toggle("connection")}
         >
-          <span class="shell-status-dot" aria-hidden="true" />
-          <span class="shell-status-text" aria-live="polite">
+          <span class="dot" aria-hidden="true" />
+          <span class="sr-only" aria-live="polite">
             {status.text}
           </span>
         </button>
         <button
           ref={toggleRef}
           type="button"
-          class="shell-icon"
+          class="icon-btn"
           id="shell-menu-toggle"
           aria-label="菜单"
           aria-haspopup="dialog"
@@ -216,18 +213,18 @@ export function ShellBar(props: ShellBarProps) {
           aria-controls={open === "menu" ? "shell-menu" : undefined}
           onClick={() => toggle("menu")}
         >
-          <MenuIcon />
+          <Icon name="more" />
         </button>
       </div>
 
       {open === "connection" && (
         <div
           id="shell-connection"
+          class="floating popover"
           ref={connectionRef}
           role="dialog"
           aria-label="连接"
           tabIndex={-1}
-          data-tone={status.tone}
         >
           <ConnectionDetails
             status={status}
@@ -246,7 +243,7 @@ export function ShellBar(props: ShellBarProps) {
       )}
 
       {open === "menu" && (
-        <div id="shell-menu" ref={menuRef} role="dialog" aria-label="菜单">
+        <div id="shell-menu" class="floating popover" ref={menuRef} role="dialog" aria-label="菜单">
           {props.workspace && (
             <WorkspaceNav
               {...props.workspace}
@@ -295,33 +292,25 @@ const LINK_TARGETS = [
   ["device", "本机浏览器"],
 ] as const;
 
-/** One setting in a ⋯ menu: its name, then a button per choice, the current one pressed. */
-export function MenuChoices<T extends string>(props: {
-  /** The group's accessible name, also shown unless `heading` says more. */
-  label: string;
+/** One setting in a ⋯ menu: its name, the choices, and what to know about them. */
+export function MenuChoices<T extends string>({
+  heading,
+  id,
+  tone,
+  children,
+  ...choices
+}: SegmentedProps<T> & {
+  /** Shown instead of the group's accessible name where it says more. */
   heading?: string;
-  value: T;
-  options: readonly (readonly [T, string])[];
-  onChange(value: T): void;
-  /** An attribute that carries each button's value. */
-  dataAttr?: string;
+  id?: string;
+  tone?: string;
+  children?: ComponentChildren;
 }) {
   return (
-    <div class="shell-menu-section" role="group" aria-label={props.label}>
-      <span>{props.heading ?? props.label}</span>
-      <div class="shell-menu-choices">
-        {props.options.map(([value, label]) => (
-          <button
-            key={value}
-            type="button"
-            {...(props.dataAttr ? { [props.dataAttr]: value } : {})}
-            aria-pressed={props.value === value}
-            onClick={() => props.onChange(value)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+    <div class="menu-section" id={id} data-notify-tone={tone}>
+      <span>{heading ?? choices.label}</span>
+      <Segmented {...choices} />
+      {children}
     </div>
   );
 }
@@ -371,21 +360,21 @@ export function ConnectionDetails({
   return (
     <>
       <section class="status-state" role="status">
-        <h2>
-          <span class="shell-status-dot" aria-hidden="true" />
+        <h2 data-tone={status.tone}>
+          <span class="dot" aria-hidden="true" />
           {status.text}
         </h2>
-        <p>{status.reason}</p>
+        <p class="hint">{status.reason}</p>
       </section>
       {(showResync || showReconnect) && (
-        <div class="status-actions">
+        <div class="actions">
           {showResync && (
-            <button type="button" class="status-primary" onClick={onResyncInput}>
+            <button type="button" class="btn primary" onClick={onResyncInput}>
               重新同步
             </button>
           )}
           {showReconnect && (
-            <button type="button" class="status-primary" onClick={onReconnect}>
+            <button type="button" class="btn primary" onClick={onReconnect}>
               重新连接
             </button>
           )}
@@ -413,19 +402,23 @@ export function ConnectionDetails({
           )}
         </dl>
       )}
-      {warning && <p class="status-warning">{warning}</p>}
+      {warning && (
+        <p class="message" data-tone="warn">
+          {warning}
+        </p>
+      )}
       {stormTabs.length > 0 && (
-        <p class="status-warning">
+        <p class="message" data-tone="warn">
           近期有 {stormTabs.length} 个页面频繁重新同步，画面可能短暂停顿。
         </p>
       )}
       {clock && (
-        <section class="status-exit" aria-label="出口">
-          <h3>
+        <section aria-label="出口">
+          <h3 class="status-heading">
             出口
-            {profileName && <span class="status-profile">{profileName}</span>}
+            {profileName && <span>{profileName}</span>}
           </h3>
-          <dl>
+          <dl class="facts">
             <div>
               <dt>位置</dt>
               <dd>{clock.place}</dd>

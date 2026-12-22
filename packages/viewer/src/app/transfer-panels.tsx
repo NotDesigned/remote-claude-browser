@@ -82,26 +82,32 @@ export function TransferPanels({
       )}
       {/* A long upload can be stopped: a small pill just above the bar, not a panel. */}
       {uploading && cancellable && (
-        <button id="upload-cancel" type="button" onClick={onCancelUpload}>
+        <button id="upload-cancel" class="btn" type="button" onClick={onCancelUpload}>
           取消上传
         </button>
       )}
       {/* Only what needs the person: a tap to open the picker, or a failure. */}
       {uploadState !== null &&
         (uploadState.phase === "picking" || uploadState.phase === "error") && (
-          <section id="upload-panel" role="status">
+          <section id="upload-panel" class="floating" role="status">
             <span>{uploadState.name}</span>
             {uploadState.phase === "picking" && (
-              <>
-                <button type="button" onClick={() => fileInputRef.current?.click()}>
+              <small class="hint">单文件 ≤100 MB，单批 ≤500 MB</small>
+            )}
+            <div class="actions">
+              {uploadState.phase === "picking" && (
+                <button
+                  type="button"
+                  class="btn primary"
+                  onClick={() => fileInputRef.current?.click()}
+                >
                   选择本机文件
                 </button>
-                <small>单文件 ≤100 MB，单批 ≤500 MB</small>
-              </>
-            )}
-            <button type="button" onClick={onCancelUpload}>
-              {uploadState.phase === "picking" ? "取消上传" : "关闭"}
-            </button>
+              )}
+              <button type="button" class="btn quiet" onClick={onCancelUpload}>
+                {uploadState.phase === "picking" ? "取消上传" : "关闭"}
+              </button>
+            </div>
           </section>
         )}
       <DownloadTray

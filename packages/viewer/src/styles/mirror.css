@@ -1,0 +1,95 @@
+/* The mirrored page: the stage it is replayed on, and the replayer's own parts. */
+#mirror-host {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  /* The stage never scrolls: the remote viewport is sized to this box, so scrolling belongs
+     inside the mirrored page. Overflow here is only ever a transient resize artifact, and
+     showing a bar for it closes a loop — a bar steals ~15px from clientWidth/clientHeight,
+     app.tsx reports the smaller box as the viewport, the remote reflows to fit, the bar goes
+     away, and the 15px comes back. scrollbar-gutter previously pinned only the vertical axis;
+     clipping pins both, so the reported viewport no longer depends on bar visibility. */
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: var(--bg);
+}
+
+.px-canvas {
+  touch-action: none;
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--bg);
+  outline: none;
+}
+
+.mirror-stage {
+  width: 100%;
+  height: 100%;
+  /* The remote-size child is transformed only in the paint coordinate space. Clip at
+     a viewport-size boundary so that unscaled child geometry cannot become host scroll extent. */
+  overflow: clip;
+}
+
+/* A tab left behind stays laid out where it was, as an iframe cannot be moved or undisplayed
+   without losing what it holds. */
+.mirror-stage[data-parked] {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* Only a switch that takes a while shows that the page in view is on its way out. */
+#mirror-host[data-switching] .mirror-stage {
+  opacity: 0.55;
+  transition: opacity var(--motion) var(--motion-delay);
+}
+
+.mirror-replayer,
+.mirror-replayer > .replayer-wrapper {
+  min-width: 100%;
+  min-height: 100%;
+}
+
+/* rrweb sizes the iframe's content box to the remote viewport. Chrome's default 2px iframe
+   border otherwise makes the stage four pixels larger and clips two remote pixels per edge. */
+.mirror-replayer > .replayer-wrapper > iframe {
+  border: 0;
+}
+
+/* rrweb positions this visible replay chrome above its iframe; it must never hit-test. */
+#mirror-host .replayer-mouse,
+#mirror-host .replayer-mouse-tail,
+#mirror-host [class^="replayer-mouse-"],
+#mirror-host [class*=" replayer-mouse-"] {
+  pointer-events: none !important;
+}
+
+/* The driver uses the local system cursor; a replayed cursor would trail each movement. */
+#mirror-host[data-viewport-role="driver"] .replayer-mouse,
+#mirror-host[data-viewport-role="driver"] .replayer-mouse-tail,
+#mirror-host[data-viewport-role="driver"] [class^="replayer-mouse-"],
+#mirror-host[data-viewport-role="driver"] [class*=" replayer-mouse-"] {
+  display: none !important;
+}
+
+/* A phone's soft keyboard covers the field being typed in: the page moves up above it
+   (input/keyboard-reveal.ts). `translate` composes with the fitted scale's `transform`. */
+#mirror-host[data-keyboard-shift] .mirror-stage:not([data-parked]) > .mirror-replayer {
+  translate: 0 calc(-1 * var(--keyboard-shift, 0px));
+}
+
+.mirror-replayer[data-fit] {
+  min-width: 0;
+  min-height: 0;
+  transform-origin: top left;
+}
+
+.mirror-status {
+  display: grid;
+  min-height: 100%;
+  margin: 0;
+  place-items: center;
+  color: var(--muted);
+}
