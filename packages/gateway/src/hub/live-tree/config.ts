@@ -27,8 +27,8 @@ export const DEFAULT_LIVE_TREE: LiveTreeConfig = {
   ringEvents: 2_000,
   ringBytes: 2 * MiB,
   maxNodes: 400_000,
-  maxBytes: 48 * MiB,
-  totalMaxBytes: Math.min(256 * MiB, Math.floor(totalmem() / 10)),
+  maxBytes: 192 * MiB,
+  totalMaxBytes: Math.min(768 * MiB, Math.floor(totalmem() / 10)),
   maxSidecar: 20_000,
   verify: false,
 };
