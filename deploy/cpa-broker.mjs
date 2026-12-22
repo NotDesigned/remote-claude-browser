@@ -8,6 +8,35 @@ import { dirname } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 
+/**
+ * @typedef {import("node:http").IncomingMessage} IncomingMessage
+ * @typedef {import("node:http").ServerResponse} ServerResponse
+ * @typedef {import("../packages/gateway/src/cpa/broker-client.ts").CpaDriver} CpaDriver
+ *
+ * @typedef {{ apiKey: string, managementKey: string, proxyUrl: string }} InstanceInput
+ * @typedef {(method: string, path: string, body?: unknown, contentType?: string) => Promise<any>} DockerClient
+ * @typedef {any} Inspected A container, volume or network as the daemon describes it.
+ * @typedef {ReturnType<typeof containerSpec>} ContainerSpec
+ *
+ * @typedef {object} TemplateOptions
+ * @property {string} image The engine image's name.
+ * @property {string} network The internal network the broker shares with the server.
+ * @property {string} [imageId]
+ * @property {Record<string, string>} [imageLabels]
+ *
+ * @typedef {object} OwnOptions
+ * @property {string} [self] This broker's container, which joins every instance network as runtime-egress.
+ * @property {string} [egress] host:port of the server's authenticated proxy on the shared network.
+ * @property {string} [subnets] The range the instance networks are taken from.
+ * @property {string} [dockerSocket]
+ * @property {number} [socketGid]
+ * @property {DockerClient} [docker]
+ * @property {typeof httpRequest} [requestUpstream]
+ * @property {(message: string) => void} [log]
+ * @property {number} [relayIdleMs]
+ * @property {number} [relayMaxConnections]
+ */
+
 const MANAGED = "dev.remote-browser.cpa-managed";
 const INSTANCE = "dev.remote-browser.cpa-instance";
 // The engine image this container was created from, and a digest of the whole template. Either
@@ -53,19 +82,23 @@ const HEADERS = new Set([
   "upgrade",
 ]);
 class BrokerError extends Error {
+  /** @param {number} status @param {string} message */
   constructor(status, message) {
     super(message);
     this.status = status;
   }
 }
+/** @param {string} id */
 const labels = (id) => ({ [MANAGED]: "true", [INSTANCE]: id });
+/** @param {string} id */
 const volumeNames = (id) =>
   Object.fromEntries(
     ["config", "auth", "static"].map((kind) => [kind, `remote-browser-${id}-${kind}`]),
   );
-/** Each instance has its own internal network, shared only with this broker. */
+/** @param {string} id Each instance has its own internal network, shared only with this broker. */
 export const instanceNetwork = (id) => `remote-browser-${id}-net`;
 
+/** @param {InstanceInput} input */
 export function instanceConfig(input) {
   return {
     "config-version": 8,
@@ -126,7 +159,13 @@ const fs=require('node:fs/promises');
   for(const p of ['/config','/auth','/static']) await fs.chown(p,10003,10003);
 })().catch((e)=>{console.error('CPA initialization: '+(e&&e.code||e&&e.message||e));process.exitCode=1});`;
 
+/**
+ * @param {string} id
+ * @param {TemplateOptions} options
+ * @returns {Record<string, string>}
+ */
 function instanceLabels(id, options) {
+  /** @type {Record<string, string>} */
   const blank = {};
   for (const key of [...COMPOSE_LABELS, ...Object.keys(options.imageLabels ?? {})])
     if (key.startsWith("com.docker.compose.")) blank[key] = "";
@@ -137,6 +176,7 @@ function instanceLabels(id, options) {
     [IMAGE]: options.imageId ?? options.image,
   };
 }
+/** @param {{ Labels: Record<string, string> }} spec */
 export function specDigest(spec) {
   const { [SPEC]: _ignored, ...rest } = spec.Labels;
   return createHash("sha256")
@@ -144,6 +184,7 @@ export function specDigest(spec) {
     .digest("hex")
     .slice(0, 32);
 }
+/** @param {string} id @param {TemplateOptions} options */
 export function containerSpec(id, options) {
   const volumes = volumeNames(id);
   const network = instanceNetwork(id);
@@ -180,27 +221,38 @@ export function containerSpec(id, options) {
   spec.Labels[SPEC] = specDigest(spec);
   return spec;
 }
+/** @param {string} id @param {TemplateOptions} options */
 export function initializerSpec(id, options) {
-  const spec = containerSpec(id, options);
-  delete spec.Labels[SPEC];
-  spec.User = "0:0";
-  spec.WorkingDir = "/tmp";
-  spec.Env = [];
-  spec.Cmd = ["node", "-e", INITIALIZE];
-  delete spec.NetworkingConfig;
-  spec.HostConfig.NetworkMode = "none";
-  spec.HostConfig.CapAdd = ["CHOWN"];
-  spec.HostConfig.RestartPolicy = { Name: "no" };
-  spec.HostConfig.Memory = 96 * 1024 * 1024;
-  spec.Labels[ROLE] = "initializer";
-  return spec;
+  const { NetworkingConfig: _none, ...spec } = containerSpec(id, options);
+  const { [SPEC]: _digest, ...inherited } = spec.Labels;
+  return {
+    ...spec,
+    User: "0:0",
+    WorkingDir: "/tmp",
+    Env: [],
+    Cmd: ["node", "-e", INITIALIZE],
+    Labels: { ...inherited, [ROLE]: "initializer" },
+    HostConfig: {
+      ...spec.HostConfig,
+      NetworkMode: "none",
+      CapAdd: ["CHOWN"],
+      RestartPolicy: { Name: "no" },
+      Memory: 96 * 1024 * 1024,
+    },
+  };
 }
 
-/** A one-file ustar archive, as PUT /containers/{id}/archive expects. */
+/**
+ * A one-file ustar archive, as PUT /containers/{id}/archive expects.
+ * @param {string} name
+ * @param {string} content
+ */
 export function singleFileTar(name, content, mode = 0o600) {
   const data = Buffer.from(content);
   const header = Buffer.alloc(512);
-  const field = (offset, length, value) => header.write(value, offset, length, "ascii");
+  /** @type {(offset: number, length: number, value: string) => void} */
+  const field = (offset, length, value) => void header.write(value, offset, length, "ascii");
+  /** @type {(offset: number, length: number, value: number) => void} */
   const octal = (offset, length, value) =>
     field(offset, length, value.toString(8).padStart(length - 1, "0") + "\0");
   field(0, 100, name);
@@ -219,7 +271,10 @@ export function singleFileTar(name, content, mode = 0o600) {
   return Buffer.concat([header, data, padding, Buffer.alloc(1024)]);
 }
 
-/** A /28 inside `pool` for this instance; `attempt` moves to the next one after a collision. */
+/**
+ * A /28 inside `pool` for this instance; `attempt` moves to the next one after a collision.
+ * @param {string} id
+ */
 export function instanceSubnet(id, attempt = 0, pool = "10.254.0.0/16") {
   const match = /^(\d+)\.(\d+)\.(\d+)\.(\d+)\/(\d+)$/.exec(pool);
   const bits = Number(match?.[5]);
@@ -232,12 +287,13 @@ export function instanceSubnet(id, attempt = 0, pool = "10.254.0.0/16") {
   return `${[24, 16, 8, 0].map((shift) => (network >>> shift) & 255).join(".")}/28`;
 }
 
+/** @returns {DockerClient} */
 export function createDockerClient(
   socketPath = "/var/run/docker.sock",
   timeoutMs = DOCKER_TIMEOUT_MS,
 ) {
   return async (method, path, body, contentType = "application/json") => {
-    const raw = Buffer.isBuffer(body);
+    /** @type {IncomingMessage} */
     const response = await new Promise((resolve, reject) => {
       const req = httpRequest(
         {
@@ -253,27 +309,30 @@ export function createDockerClient(
       req.setTimeout(timeoutMs, () =>
         req.destroy(new BrokerError(504, `Docker did not answer within ${timeoutMs} ms`)),
       );
-      req.end(body === undefined ? undefined : raw ? body : JSON.stringify(body));
+      req.end(body === undefined ? undefined : Buffer.isBuffer(body) ? body : JSON.stringify(body));
     });
     const chunks = [];
     for await (const chunk of response) chunks.push(chunk);
-    if (response.statusCode >= 400)
-      throw new BrokerError(response.statusCode, "Docker operation failed");
+    const { statusCode = 500 } = response;
+    if (statusCode >= 400) throw new BrokerError(statusCode, "Docker operation failed");
     const data = Buffer.concat(chunks).toString();
     return data ? JSON.parse(data) : null;
   };
 }
+/** @param {string} actual @param {string} wanted */
 const versionAtLeast = (actual, wanted) => {
-  const [a = 0, b = 0] = String(actual).split(".").map(Number);
-  const [c, d] = wanted.split(".").map(Number);
+  const [a = 0, b = 0] = actual.split(".").map(Number);
+  const [c = 0, d = 0] = wanted.split(".").map(Number);
   return a > c || (a === c && b >= d);
 };
+/** @param {Inspected} value @param {string} id */
 function requireManaged(value, id, what = "Container") {
   const found = value.Config?.Labels ?? value.Labels;
   if (found?.[MANAGED] !== "true" || found?.[INSTANCE] !== id)
     throw new BrokerError(409, `${what} name belongs to another service`);
   return value;
 }
+/** @param {string} method @param {string} path */
 export function allowedUpstream(method, path) {
   const url = new URL(path, "http://cpa.invalid");
   if (!path.startsWith("/") || path.startsWith("//") || url.origin !== "http://cpa.invalid")
@@ -284,6 +343,7 @@ export function allowedUpstream(method, path) {
     /^\/v(8|0)\/management\//.test(url.pathname)
   );
 }
+/** @param {IncomingMessage} request */
 async function jsonBody(request) {
   const chunks = [];
   let length = 0;
@@ -302,13 +362,15 @@ async function jsonBody(request) {
     throw new BrokerError(400, "Request body must be a JSON object");
   return value;
 }
-function validateInitialization(input) {
-  for (const name of ["apiKey", "managementKey"])
-    if (typeof input[name] !== "string" || input[name].length < 32 || input[name].length > 128)
-      throw new BrokerError(400, "Invalid instance key");
-  if (typeof input.proxyUrl !== "string" || !URL.canParse(input.proxyUrl))
+/** @param {Record<string, unknown>} input @returns {InstanceInput} */
+function instanceInput({ apiKey, managementKey, proxyUrl }) {
+  /** @type {(key: unknown) => key is string} */
+  const validKey = (key) => typeof key === "string" && key.length >= 32 && key.length <= 128;
+  if (!validKey(apiKey) || !validKey(managementKey))
+    throw new BrokerError(400, "Invalid instance key");
+  if (typeof proxyUrl !== "string" || !URL.canParse(proxyUrl))
     throw new BrokerError(400, "Invalid runtime proxy");
-  const url = new URL(input.proxyUrl);
+  const url = new URL(proxyUrl);
   if (
     url.protocol !== "http:" ||
     url.hostname !== EGRESS_ALIAS ||
@@ -317,20 +379,20 @@ function validateInitialization(input) {
     url.password !== "x"
   )
     throw new BrokerError(400, "Invalid runtime proxy");
+  return { apiKey, managementKey, proxyUrl };
 }
-/**
- * options.network: the internal network the broker shares with the server.
- * options.self: this broker's container, which joins every instance network as runtime-egress.
- * options.egress: host:port of the server's authenticated proxy on options.network.
- */
+/** @param {TemplateOptions & OwnOptions} options */
 export function createCpaBroker(options) {
   // A malformed pool fails at startup, not on the first instance.
   if (options.subnets !== undefined) instanceSubnet("cpa-00000000000000000000", 0, options.subnets);
   const docker = options.docker ?? createDockerClient(options.dockerSocket);
   const requestUpstream = options.requestUpstream ?? httpRequest;
-  const log = options.log ?? ((message) => console.error(`cpa-broker: ${message}`));
+  const log =
+    options.log ?? ((/** @type {string} */ message) => console.error(`cpa-broker: ${message}`));
   let closing = false;
+  /** @type {Map<string, Promise<unknown>>} */
   const locks = new Map();
+  /** @type {<T>(id: string, action: () => Promise<T>) => Promise<T>} */
   const serialized = async (id, action) => {
     const previous = locks.get(id) ?? Promise.resolve();
     const next = previous.catch(() => {}).then(action);
@@ -341,10 +403,11 @@ export function createCpaBroker(options) {
       if (locks.get(id) === next) locks.delete(id);
     }
   };
+  /** @type {<T>(read: () => Promise<T>) => Promise<T | null>} */
   const missing = async (read) => {
     try {
       return await read();
-    } catch (error) {
+    } catch (/** @type {any} */ error) {
       if (error.status === 404) return null;
       throw error;
     }
@@ -352,11 +415,13 @@ export function createCpaBroker(options) {
   // Another deployment, or a test beside this one, may run its own broker on the same daemon. An
   // instance is this broker's if it carries this deployment's label, or, from before that label,
   // if it is attached to this deployment's shared network.
+  /** @param {Inspected} value */
   const owned = (value) => {
     const deployment = (value.Config?.Labels ?? value.Labels)?.[DEPLOYMENT];
     if (deployment !== undefined) return deployment === options.network;
     return !!value.NetworkSettings?.Networks?.[options.network];
   };
+  /** @param {string} id */
   const inspect = async (id) => {
     const value = await missing(() => docker("GET", `/containers/remote-browser-${id}/json`));
     if (!value) return null;
@@ -367,6 +432,7 @@ export function createCpaBroker(options) {
   // Volumes carry the deployment label too. Ones created before it have only the instance labels:
   // they are accepted for their instance ID, which the gateway draws at random (80 bits) and keeps
   // in its own database, so another deployment only reaches them with a copy of that database.
+  /** @param {string} id @param {string} name */
   const volume = async (id, name) => {
     const value = await missing(() => docker("GET", `/volumes/${name}`));
     if (!value) return null;
@@ -376,6 +442,7 @@ export function createCpaBroker(options) {
       throw new BrokerError(409, "CPA volume belongs to another deployment");
     return value;
   };
+  /** @param {string} id */
   const network = async (id) => {
     const value = await missing(() => docker("GET", `/networks/${instanceNetwork(id)}`));
     if (!value) return null;
@@ -389,9 +456,12 @@ export function createCpaBroker(options) {
     const image = await docker("GET", `/images/${options.image}/json`);
     return { imageId: image.Id, imageLabels: image.Config?.Labels ?? {} };
   };
+  /** @param {string} id */
   const desiredSpec = async (id) => containerSpec(id, { ...options, ...(await engine()) });
+  /** @param {Inspected} value @param {ContainerSpec} spec */
   const current = (value, spec) =>
     value.Config.Labels?.[SPEC] === spec.Labels[SPEC] && value.Image === spec.Labels[IMAGE];
+  /** @param {string} name */
   const joinNetwork = async (name) => {
     if (!options.self) return;
     const self = await docker("GET", `/containers/${options.self}/json`);
@@ -401,11 +471,12 @@ export function createCpaBroker(options) {
         Container: self.Id,
         EndpointConfig: { Aliases: [EGRESS_ALIAS] },
       });
-    } catch (error) {
+    } catch (/** @type {any} */ error) {
       // Already connected by a concurrent request.
       if (error.status !== 403 && error.status !== 409) throw error;
     }
   };
+  /** @param {string} id */
   const ensureNetwork = async (id) => {
     const name = instanceNetwork(id);
     if (!(await network(id))) {
@@ -421,7 +492,7 @@ export function createCpaBroker(options) {
             IPAM: { Config: [{ Subnet: instanceSubnet(id, attempt, options.subnets) }] },
           });
           break;
-        } catch (error) {
+        } catch (/** @type {any} */ error) {
           // 403: the subnet overlaps another network; 409: created meanwhile.
           if (error.status === 409) break;
           if (error.status !== 403) throw error;
@@ -435,8 +506,8 @@ export function createCpaBroker(options) {
       await network(id);
     }
     await joinNetwork(name);
-    return name;
   };
+  /** @param {string} id */
   const removeNetwork = async (id) => {
     const value = await network(id);
     if (!value) return;
@@ -451,15 +522,18 @@ export function createCpaBroker(options) {
       });
     await docker("DELETE", `/networks/${value.Name}`);
   };
-  // An instance's initializer left by a broker that stopped mid-way; it holds the volumes.
+  /**
+   * An instance's initializer left by a broker that stopped mid-way; it holds the volumes.
+   * @param {string} id
+   */
   const removeInitializer = async (id) => {
     const value = await missing(() => docker("GET", `/containers/remote-browser-${id}-init/json`));
-    if (!value) return false;
+    if (!value) return;
     requireManaged(value, id);
     if (!owned(value)) throw new BrokerError(409, "CPA instance belongs to another deployment");
     await missing(() => docker("DELETE", `/containers/${value.Id}?force=1`));
-    return true;
   };
+  /** @param {string} id @param {InstanceInput} input */
   const initialize = async (id, input) => {
     for (const name of Object.values(volumeNames(id))) {
       if (!(await volume(id, name)))
@@ -488,12 +562,16 @@ export function createCpaBroker(options) {
       await docker("DELETE", `/containers/${created.Id}?force=1`);
     }
   };
+  /** @param {string} id @param {ContainerSpec} spec */
   const create = async (id, spec) => {
     await docker("POST", `/containers/create?name=remote-browser-${id}`, spec);
     return inspect(id);
   };
-  // Replaces an instance whose image or template is out of date. Only the container is replaced:
-  // its three volumes hold the configuration, credentials and panel.
+  /**
+   * Replaces an instance whose image or template is out of date. Only the container is replaced:
+   * its three volumes hold the configuration, credentials and panel.
+   * @type {(id: string, value: Inspected, spec: ContainerSpec) => Promise<Inspected>}
+   */
   const replace = async (id, value, spec) => {
     const volumes = await Promise.all(
       Object.values(volumeNames(id)).map((name) => volume(id, name)),
@@ -506,6 +584,7 @@ export function createCpaBroker(options) {
     if (running) await docker("POST", `/containers/remote-browser-${id}/start`);
     return inspect(id);
   };
+  /** @type {(id: string, value: Inspected) => string} */
   const target = (id, value) => {
     const networks = value.NetworkSettings.Networks;
     // An instance created before per-instance networks is still on the shared one until replaced.
@@ -513,6 +592,7 @@ export function createCpaBroker(options) {
     if (!host || !value.State.Running) throw new BrokerError(503, "CPA instance is stopped");
     return host;
   };
+  /** @param {string} id @param {Inspected} value */
   const waitReady = async (id, value) => {
     const host = target(id, value);
     for (let attempt = 0; attempt < 40; attempt++) {
@@ -530,7 +610,9 @@ export function createCpaBroker(options) {
     }
     throw new BrokerError(503, "CPA did not become ready");
   };
-  const proxy = async (request, response, id, value, path) => {
+  /** @type {(request: IncomingMessage, response: ServerResponse, id: string, value: Inspected, path: string) => void} */
+  const proxy = (request, response, id, value, path) => {
+    /** @type {import("node:http").OutgoingHttpHeaders} */
     const headers = { ...request.headers, host: "cpa:8317" };
     for (const name of HEADERS) delete headers[name];
     const upstream = requestUpstream({
@@ -548,7 +630,7 @@ export function createCpaBroker(options) {
     upstream.once("response", (incoming) => {
       const replyHeaders = { ...incoming.headers };
       for (const name of HEADERS) delete replyHeaders[name];
-      response.writeHead(incoming.statusCode, replyHeaders);
+      response.writeHead(incoming.statusCode ?? 502, replyHeaders);
       void pipeline(incoming, response).catch(() => response.destroy());
     });
     request.once("aborted", () => upstream.destroy());
@@ -556,20 +638,21 @@ export function createCpaBroker(options) {
     void pipeline(request, upstream).catch(() => upstream.destroy());
   };
   const server = createServer(async (request, response) => {
+    /** @param {number} status @param {unknown} body */
     const send = (status, body) => {
       response.writeHead(status, { "content-type": "application/json" });
       response.end(JSON.stringify(body));
     };
     try {
-      const url = new URL(request.url, "http://broker.invalid");
-      const match = /^\/instances\/([^/]+)(?:\/(ensure|stop|request))?$/.exec(url.pathname);
-      if (!match || !ID.test(match[1])) throw new BrokerError(404, "Unknown instance route");
-      const [, id, action] = match;
+      const url = new URL(request.url ?? "", "http://broker.invalid");
+      const [, id = "", action] =
+        /^\/instances\/([^/]+)(?:\/(ensure|stop|request))?$/.exec(url.pathname) ?? [];
+      if (!ID.test(id)) throw new BrokerError(404, "Unknown instance route");
       if (request.method === "GET" && !action) {
         const value = await inspect(id);
-        return send(200, {
-          status: value ? (value.State.Running ? "running" : "stopped") : "missing",
-        });
+        /** @type {Awaited<ReturnType<CpaDriver["status"]>>} */
+        const status = value ? (value.State.Running ? "running" : "stopped") : "missing";
+        return send(200, { status });
       }
       if (request.method === "DELETE" && !action) {
         await serialized(id, async () => {
@@ -586,8 +669,7 @@ export function createCpaBroker(options) {
         return send(200, { ok: true });
       }
       if (request.method === "POST" && action === "ensure") {
-        const input = await jsonBody(request);
-        validateInitialization(input);
+        const input = instanceInput(await jsonBody(request));
         await serialized(id, async () => {
           let value = await inspect(id);
           await ensureNetwork(id);
@@ -611,11 +693,11 @@ export function createCpaBroker(options) {
       }
       if (action === "request") {
         const path = url.searchParams.get("path");
-        if (!path || !allowedUpstream(request.method, path))
+        if (!path || !allowedUpstream(request.method ?? "", path))
           throw new BrokerError(403, "CPA route is not allowed");
         const value = await inspect(id);
         if (!value) throw new BrokerError(404, "CPA instance not created");
-        return await proxy(request, response, id, value, path);
+        return proxy(request, response, id, value, path);
       }
       throw new BrokerError(405, "Method not allowed");
     } catch (error) {
@@ -629,7 +711,7 @@ export function createCpaBroker(options) {
   // The instances' only route out: runtime-egress:8781 on each instance network, relayed to the
   // server's authenticated proxy. The proxy authenticates every request itself.
   const relay = createTcpServer((socket) => {
-    const [host, port] = options.egress.split(":");
+    const [host, port] = (options.egress ?? "").split(":");
     const upstream = connectTcp({ host, port: Number(port) });
     const idle = options.relayIdleMs ?? RELAY_IDLE_MS;
     socket.setTimeout(idle, () => socket.destroy());
@@ -644,6 +726,7 @@ export function createCpaBroker(options) {
   return {
     server,
     relay,
+    /** @param {string} socketPath */
     async listen(socketPath) {
       const version = await docker("GET", "/version").catch(() => null);
       if (version?.ApiVersion && !versionAtLeast(version.ApiVersion, DOCKER_API_VERSION))
@@ -655,17 +738,18 @@ export function createCpaBroker(options) {
       if (options.egress)
         await new Promise((resolve, reject) => {
           relay.once("error", reject);
-          relay.listen(EGRESS_PORT, "0.0.0.0", resolve);
+          relay.listen(EGRESS_PORT, "0.0.0.0", () => resolve(undefined));
         });
       await mkdir(dirname(socketPath), { recursive: true, mode: 0o750 });
-      await chown(dirname(socketPath), process.getuid(), options.socketGid ?? 10001);
+      const uid = process.getuid?.() ?? 0;
+      await chown(dirname(socketPath), uid, options.socketGid ?? 10001);
       await chmod(dirname(socketPath), 0o750);
       await rm(socketPath, { force: true });
       await new Promise((resolve, reject) => {
         server.once("error", reject);
-        server.listen(socketPath, resolve);
+        server.listen(socketPath, () => resolve(undefined));
       });
-      await chown(socketPath, process.getuid(), options.socketGid ?? 10001);
+      await chown(socketPath, uid, options.socketGid ?? 10001);
       await chmod(socketPath, 0o660);
     },
     /** Puts each of this deployment's instances on its own network and replaces outdated ones. */
@@ -706,7 +790,7 @@ export function createCpaBroker(options) {
               results.replaced++;
             }
           });
-        } catch (error) {
+        } catch (/** @type {any} */ error) {
           results.failed++;
           log(`could not bring ${id} up to date: ${error.message}`);
         }

@@ -8,5 +8,5 @@
     "checkJs": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["profile-broker.mjs"]
+  "include": ["cpa-broker.mjs", "profile-broker.mjs"]
 }
