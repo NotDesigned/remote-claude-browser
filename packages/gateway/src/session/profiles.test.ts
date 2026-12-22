@@ -190,7 +190,7 @@ describe("accounts", () => {
       createdAt: second.createdAt,
       timeZone: "Asia/Taipei",
     });
-    await reopened.setTimeZone(DEFAULT_PROFILE, undefined);
+    await reopened.setExitMetadata(DEFAULT_PROFILE, undefined);
     expect((await createProfileStore({ file })).get(DEFAULT_PROFILE)).toEqual({
       id: DEFAULT_PROFILE,
       name: "默认账号",

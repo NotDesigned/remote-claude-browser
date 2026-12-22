@@ -268,11 +268,11 @@ describe("session runtime registry", () => {
   it("releases only the owner's session, with the terminal close code", async () => {
     const { registry, acquire, events, sessions } = await fixture();
     const record = await acquire();
-    await expect(registry.release("user-2/device-1", record.sid)).rejects.toMatchObject({
+    await expect(registry.releaseLocked("user-2/device-1", record.sid)).rejects.toMatchObject({
       statusCode: 403,
       code: "CLIENT_FORBIDDEN",
     });
-    await registry.release(record.owner, record.sid);
+    await registry.releaseLocked(record.owner, record.sid);
     expect(sessions.get(record.sid)).toBeUndefined();
     expect(events).toEqual([
       `disconnect ${record.sid} ended closing=true`,
@@ -376,7 +376,7 @@ describe("session runtime registry", () => {
       },
     });
     const record = await acquire();
-    const releasing = registry.release(record.owner, record.sid);
+    const releasing = registry.releaseOwner(record.owner, () => {});
     const starting = registry.ensure(record.sid).catch((error: { code?: string }) => {
       order.push(`start ${error.code}`);
     });

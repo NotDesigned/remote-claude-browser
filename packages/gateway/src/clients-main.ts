@@ -144,16 +144,6 @@ export async function startClientGateway(
   const lock = createLifecycleLock();
   const networkRuntime = createRuntimeClient({ socketPath: runtimeSocket });
   const exits = createScopedExits(networkRuntime);
-  const invalidateNodes = async (ids: string[]) => {
-    await lock.run(async () => {
-      for (const record of accountStore.all())
-        if (record.proxyId && ids.includes(record.proxyId)) {
-          await profiles.resetRuntimeLocked(record.id);
-          await accountStore.setTimeZone(record.id, undefined);
-        }
-      for (const id of ids) await exits.stopNode(id, !!runtimeSocket);
-    });
-  };
   const ownerOfInstance = (instance: { ownerId?: string | null }) =>
     instance.ownerId ? userStore.getUser(instance.ownerId) : userStore.bootstrapAdmin;
   const nodeUsage = (ids: string[]) => ({
@@ -177,13 +167,16 @@ export async function startClientGateway(
         console.error(
           `Removed proxy nodes were in use: ${bound} profiles and ${credentials} CPA credentials need another node`,
         );
-      await invalidateNodes(ids);
+      await profiles.leaveNodes(ids);
     },
     onChangedNodes: async (ids) => {
-      await invalidateNodes(ids);
-      const moved = await cpaRuntime?.restoreBindings(ids, ownerOfInstance);
-      if (moved?.failures.length)
-        console.error("Some CPA exits did not follow their changed nodes:", moved.failures);
+      try {
+        await profiles.leaveNodes(ids);
+      } finally {
+        const moved = await cpaRuntime?.restoreBindings(ids, ownerOfInstance);
+        if (moved?.failures.length)
+          console.error("Some CPA exits did not follow their changed nodes:", moved.failures);
+      }
     },
   });
   /** Each check of a node starts its own probe egress; these are bounded per user and in all. */
@@ -297,8 +290,9 @@ export async function startClientGateway(
     async onLogout(request, user) {
       const owner = user && access.ownerForUser(request, user);
       if (owner)
-        for (const record of clientSessions.all())
-          if (record.owner === owner) await registry.release(owner, record.sid);
+        await registry.releaseOwner(owner, (error) =>
+          report("workspace of a signed-out device", error),
+        );
     },
   });
   app.addHook("preHandler", async (request, reply) => {

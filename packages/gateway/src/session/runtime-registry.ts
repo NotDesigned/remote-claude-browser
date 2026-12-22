@@ -224,8 +224,13 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
     ensure: (sid: string) => deps.lock.run(() => ensureLocked(sid)),
     ensureLocked,
     teardown,
-    release: (owner: string, sid: string) => deps.lock.run(() => releaseLocked(owner, sid)),
     releaseLocked,
+    /** Ends every session of an owner; one that cannot be ended is reported and the rest go on. */
+    releaseOwner: (owner: string, onError: (error: unknown) => void) =>
+      deps.lock.run(async () => {
+        for (const record of deps.sessions.all())
+          if (record.owner === owner) await releaseLocked(owner, record.sid).catch(onError);
+      }),
     expireSleepingLocked,
     /** Moves a session to another profile. Its windows close; its viewers reconnect to new ones. */
     async switchProfileLocked(owner: string, sid: string, profileId: string): Promise<void> {

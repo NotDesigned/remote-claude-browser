@@ -4,7 +4,6 @@
  * workspaces, Chrome processes, exits and remote-cc connections.
  */
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { rm } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import { UserStoreError } from "../auth/users";
 import { accountChangeRevokesRemoteCc } from "../remote-cc/routes";
@@ -241,11 +240,8 @@ export function registerAdminRoutes(
       remoteCcStore.removeUser(id);
       await proxyCatalog.removePrivateSources(id);
       await lock.run(async () => {
-        for (const profileId of userStore.listOwnedProfiles(id)) {
-          await rm(accounts.accountDir(profileId), { recursive: true, force: true });
-          await accountStore.remove(profileId);
-          userStore.unassignProfile(profileId);
-        }
+        for (const profileId of userStore.listOwnedProfiles(id))
+          await profiles.deleteLocked(profileId);
         mailbox.deleteUser(id);
         userStore.deleteUser(id);
       });

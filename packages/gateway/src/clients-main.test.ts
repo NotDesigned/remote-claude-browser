@@ -28,6 +28,7 @@ const hooks = vi.hoisted(() => ({
   })),
   beforeCreate: undefined as ((name: unknown) => Promise<void>) | undefined,
   beforeRemove: undefined as ((id: unknown) => Promise<void>) | undefined,
+  beforeRm: undefined as ((path: unknown) => void) | undefined,
   beforeUserUpdate: undefined as
     ((id: string, input: UpdateUserInput) => Promise<void>) | undefined,
   launch: vi.fn(async () => {
@@ -38,6 +39,16 @@ const hooks = vi.hoisted(() => ({
   }),
 }));
 
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...original,
+    rm: async (...args: Parameters<typeof original.rm>) => {
+      hooks.beforeRm?.(args[0]);
+      return original.rm(...args);
+    },
+  };
+});
 vi.mock("./cpa/broker-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./cpa/broker-client")>()),
   createCpaBrokerDriver: () => ({
@@ -200,6 +211,8 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  hooks.closeSession.mockReset();
+  hooks.beforeRm = undefined;
   hooks.beforeCreate = undefined;
   hooks.beforeRemove = undefined;
   hooks.beforeUserUpdate = undefined;
@@ -1537,6 +1550,50 @@ describe("multi-user management routes", () => {
         .json()
         .users.some((u: FrontendUser) => u.id === bob.id),
     ).toBe(false);
+  });
+
+  it("signs a device out and ends its other workspaces when one of them cannot be closed", async () => {
+    const owner = "device-legacy";
+    const { app, paths } = await fixture(async (paths) => {
+      await writeFile(
+        paths.sessions,
+        JSON.stringify(
+          [1, 2, 3].map((n) => ({
+            sid: `client-${n}`,
+            owner,
+            clientKey: `key-${n}`,
+            createdAt: n,
+          })),
+        ),
+      );
+    });
+    const admin = withDevice(await login(app), owner);
+    hooks.closeSession.mockImplementation((sid) => {
+      if (sid === "client-1") throw new Error("window stuck");
+    });
+    expect((await api(app, admin, "POST", "/logout")).statusCode).toBe(204);
+    expect((await api(app, admin, "GET", "/api/me")).statusCode).toBe(401);
+    expect(
+      JSON.parse(await readFile(paths.sessions, "utf8")).map((item: { sid: string }) => item.sid),
+    ).toEqual(["client-1"]);
+  });
+
+  it("keeps a configuration listed until its browser data is deleted, so deleting can be retried", async () => {
+    const { app, paths } = await fixture();
+    const admin = await login(app);
+    const made = (await api(app, admin, "POST", "/api/accounts", { name: "临时" })).json();
+    const data = join(paths.profile, "browsers", made.id);
+    await mkdir(data, { recursive: true });
+    await writeFile(join(data, "Cookies"), "private-browser-state");
+    hooks.beforeRm = (path) => {
+      if (path === data) throw new Error("directory busy");
+    };
+    expect((await api(app, admin, "DELETE", `/api/accounts/${made.id}`)).statusCode).toBe(503);
+    hooks.beforeRm = undefined;
+    expect((await api(app, admin, "DELETE", `/api/accounts/${made.id}`)).statusCode).toBe(204);
+    await expect(stat(data)).rejects.toMatchObject({ code: "ENOENT" });
+    const list = (await api(app, admin, "GET", "/api/accounts")).json().accounts;
+    expect(list.map((account: { id: string }) => account.id)).not.toContain(made.id);
   });
 
   it("rechecks a queued request's login after an administrator disables that user", async () => {

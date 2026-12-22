@@ -234,8 +234,6 @@ export async function createProfileStore(
       }
     },
     setExitMetadata,
-    setTimeZone: (id: string, timeZone: string | undefined): Promise<void> =>
-      setExitMetadata(id, timeZone === undefined ? undefined : { timeZone }),
     /** Remembers who it is signed in as. Unchanged values are not written again. */
     async setLogin(id: string, login: ClaudeLogin): Promise<void> {
       const record = records.get(id);

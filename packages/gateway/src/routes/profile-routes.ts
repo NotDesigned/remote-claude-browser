@@ -9,7 +9,7 @@ import type { FrontendUser } from "../auth/users";
 import { profileSignedIn } from "../claude/signed-in";
 import { HttpError } from "../http-errors";
 import { ClientSessionError } from "../session/clients";
-import { DEFAULT_PROFILE, MAX_PROFILES } from "../session/profiles";
+import { MAX_PROFILES } from "../session/profiles";
 import type { GatewayContext } from "./context";
 
 export type ProfileActions = ReturnType<typeof createProfileActions>;
@@ -18,10 +18,30 @@ export type ProfileActions = ReturnType<typeof createProfileActions>;
 export function createProfileActions(
   ctx: Pick<
     GatewayContext,
-    "userStore" | "accountStore" | "clientSessions" | "access" | "registry" | "accounts"
+    | "userStore"
+    | "accountStore"
+    | "clientSessions"
+    | "access"
+    | "registry"
+    | "accounts"
+    | "exits"
+    | "lock"
+    | "report"
   >,
 ) {
-  const { userStore, accountStore, clientSessions, access, registry, accounts } = ctx;
+  const { userStore, accountStore, clientSessions, access, registry, accounts, exits, lock } = ctx;
+  /**
+   * Closes the profile's workspaces and its Chrome, so they start again changed. Chrome takes any
+   * window that would not close with it.
+   */
+  const resetRuntimeLocked = async (id: string): Promise<void> => {
+    for (const record of clientSessions.all())
+      if (clientSessions.profileOf(record.sid) === id)
+        await registry.teardown(record.sid, {
+          onStopError: (error) => ctx.report("workspace of a changed profile", error),
+        });
+    await accounts.closeProfile(id);
+  };
   return {
     /** The user's default profile, choosing or creating one when there is none. */
     async defaultFor(user: FrontendUser): Promise<string> {
@@ -51,11 +71,33 @@ export function createProfileActions(
       accounts.requireBrowserExit(id);
       await registry.switchProfileLocked(owner, sid, id);
     },
-    /** Closes the profile's workspaces' windows and its Chrome, so they start again changed. */
-    async resetRuntimeLocked(id: string): Promise<void> {
-      for (const record of clientSessions.all())
-        if ((record.profile ?? DEFAULT_PROFILE) === id) await registry.teardown(record.sid);
-      await accounts.closeProfile(id);
+    resetRuntimeLocked,
+    /** Deletes a profile nobody uses: its data first, so that a failed deletion can be retried. */
+    async deleteLocked(id: string): Promise<void> {
+      await accounts.closeProfile(id, true);
+      await rm(accounts.accountDir(id), { recursive: true, force: true });
+      await accountStore.remove(id);
+      userStore.unassignProfile(id);
+    },
+    /**
+     * Nodes changed or went away: closes every browser that uses one and stops their exits. A
+     * failure leaves none of the others on the old exit.
+     */
+    async leaveNodes(ids: readonly string[]): Promise<void> {
+      const failures: unknown[] = [];
+      await lock.run(async () => {
+        for (const record of accountStore.all())
+          if (record.proxyId && ids.includes(record.proxyId))
+            try {
+              await resetRuntimeLocked(record.id);
+              await accountStore.setExitMetadata(record.id, undefined);
+            } catch (error) {
+              failures.push(error);
+            }
+        for (const id of ids) await exits.stopNode(id, failures);
+      });
+      if (failures.length)
+        throw new AggregateError(failures, "Some browsers or exits may still use a changed node");
     },
   };
 }
@@ -98,7 +140,7 @@ export function registerProfileRoutes(
           hasCookie && !unavailable && (live ? live.signedIn : record.signedIn !== false);
         const sessions = clientSessions
           .all()
-          .filter((session) => (session.profile ?? DEFAULT_PROFILE) === record.id);
+          .filter((session) => clientSessions.profileOf(session.sid) === record.id);
         const online = hub.onlineSessions();
         return {
           id: record.id,
@@ -309,7 +351,7 @@ export function registerProfileRoutes(
           throw new ClientSessionError(409, "PROFILE_DEFAULT", "默认账号不能删除");
         const using = clientSessions
           .all()
-          .filter((record) => (record.profile ?? DEFAULT_PROFILE) === id);
+          .filter((record) => clientSessions.profileOf(record.sid) === id);
         if (using.some((record) => record.owner !== owner))
           throw new ClientSessionError(
             409,
@@ -318,10 +360,7 @@ export function registerProfileRoutes(
           );
         const fallback = userStore.defaultProfile(user.id)!;
         for (const record of using) await profiles.switchLocked(owner, record.sid, fallback);
-        await accounts.closeProfile(id, true);
-        await accountStore.remove(id);
-        userStore.unassignProfile(id);
-        await rm(accounts.accountDir(id), { recursive: true, force: true });
+        await profiles.deleteLocked(id);
         return reply.code(204).send();
       });
     },
