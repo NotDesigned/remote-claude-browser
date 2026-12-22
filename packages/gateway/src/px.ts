@@ -12,7 +12,7 @@
 import type { Down, PxQuality, Up } from "@mirror/protocol";
 
 import type { BrowserHandle } from "./browser/launch";
-import { screenMetrics, type Screen } from "./browser/screen-metrics";
+import { pageMetrics, type Screen } from "./browser/screen-metrics";
 import type { TabHub } from "./hub/tabhub";
 import type { TargetRef } from "./types";
 import { zoomLevelFor, type BrowserZoom } from "./browser/browser-zoom";
@@ -234,38 +234,18 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   const applyMetrics = async (state: TabState, zoom: number): Promise<void> => {
     const viewport = state.hub.viewport;
     if (!viewport) return;
-    const targetWidth = Math.round(viewport.w * zoom);
-    const targetHeight = Math.round(viewport.h * zoom);
-    const screenLimit = opts.screen ?? { width: 1920, height: 1080 };
-    if (
-      opts.nativeScreen === true &&
-      opts.resizeWindow !== undefined &&
-      opts.mobile !== true &&
-      zoom <= 1 &&
-      !state.hub.pixelGrabbing &&
-      targetWidth >= 520 &&
-      targetHeight >= 240 &&
-      targetWidth <= screenLimit.width &&
-      targetHeight <= screenLimit.height
-    ) {
+    const { width, height, fitsWindow, override } = pageMetrics(
+      { ...viewport, zoom, grabbing: state.hub.pixelGrabbing },
+      opts,
+    );
+    if (fitsWindow && opts.resizeWindow !== undefined) {
       // Clear any active Emulation override BEFORE resizing the native window so Blink updates its
       // layout viewport to the new window contents size rather than snapping back to stale metrics.
       await sendBounded(state, "Emulation.clearDeviceMetricsOverride").catch(() => undefined);
-      await opts
-        .resizeWindow(state.target.targetId, targetWidth, targetHeight)
-        .catch(() => undefined);
+      await opts.resizeWindow(state.target.targetId, width, height).catch(() => undefined);
       return;
     }
-    await sendBounded(state, "Emulation.setDeviceMetricsOverride", {
-      width: targetWidth,
-      height: targetHeight,
-      deviceScaleFactor: zoom > 1 || state.hub.pixelGrabbing ? 1 : viewport.dpr,
-      // Browser zoom has no effect on a mobile viewport. The layout is the same width either way.
-      mobile: opts.mobile === true && zoom <= 1,
-      ...(opts.nativeScreen && opts.mobile !== true
-        ? {}
-        : screenMetrics(viewport.w, viewport.h, opts.mobile === true, opts.screen)),
-    });
+    await sendBounded(state, "Emulation.setDeviceMetricsOverride", override);
   };
   const pageDensity = async (state: TabState): Promise<number> => {
     const result = (await sendBounded(state, "Runtime.evaluate", {
