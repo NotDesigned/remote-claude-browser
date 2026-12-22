@@ -366,6 +366,38 @@ describe("proxy directory", () => {
     expect(store.listSources(alice)).toEqual([]);
   });
 
+  it("does not overwrite nodes pasted into a source while its subscription was read", async () => {
+    let answer!: (response: Response) => void;
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ proxies: [node("A")] }))
+      .mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    const { store } = await fixture({ fetcher });
+    const source = await store.importSource(alice, {
+      name: "source",
+      visibility: "private",
+      url: "https://subscription.example/list",
+    });
+    const refreshing = store.refreshSource(alice, source.id);
+    refreshing.catch(() => {});
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+    await store.updateSource(alice, source.id, { content: content(node("A", "pasted")) });
+    answer(Response.json({ proxies: [node("A", "subscribed")] }));
+    await expect(refreshing).rejects.toMatchObject({
+      statusCode: 409,
+      code: "PROXY_SOURCE_CHANGED",
+    });
+    expect(store.getNodeConfig(alice, store.listNodes(alice)[0]!.id).password).toBe("pasted");
+
+    // A new name is no reason to refuse what was read.
+    const again = store.refreshSource(alice, source.id);
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
+    await store.updateSource(alice, source.id, { name: "renamed" });
+    answer(Response.json({ proxies: [node("A", "subscribed")] }));
+    expect((await again).name).toBe("renamed");
+    expect(store.getNodeConfig(alice, store.listNodes(alice)[0]!.id).password).toBe("subscribed");
+  });
+
   it("replaces a subscription URL and refreshes its nodes while retaining matching bindings", async () => {
     const fetcher = vi
       .fn<typeof fetch>()
