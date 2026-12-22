@@ -9,8 +9,16 @@ import {
   editableOffset,
   editablePoint,
   editableText,
+  TRAILING_BREAK_CLASS,
   type EditableTextNode,
 } from "@mirror/protocol";
+
+/** What an editor keeps in an empty line for its height; editableText reads it as no text. */
+export function trailingBreak(doc: Document): HTMLBRElement {
+  const br = doc.createElement("br");
+  br.className = TRAILING_BREAK_CLASS;
+  return br;
+}
 
 export interface EditableView {
   /** Left out, with everything inside it. */

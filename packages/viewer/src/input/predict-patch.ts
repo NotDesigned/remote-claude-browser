@@ -17,8 +17,8 @@
  * it again from the replay as it now is. Readers of the page's text (replayEditableText) see past
  * the patch; measurements of what is on screen (caret.ts) see it (shownView).
  */
-import { EDITABLE_BLOCK, normalizeEditableText, TRAILING_BREAK_CLASS } from "@mirror/protocol";
-import { viewPoint, viewText, type EditableView } from "./editable-view";
+import { EDITABLE_BLOCK, normalizeEditableText } from "@mirror/protocol";
+import { trailingBreak, viewPoint, viewText, type EditableView } from "./editable-view";
 
 /** A placeholder shown by an empty editor's class (tiptap's is-empty, is-editor-empty). */
 const EMPTY_CLASS = /(?:^|-)(?:empty|placeholder)(?:-|$)/i;
@@ -210,11 +210,6 @@ export function createInPlacePatch(): InPlacePatch {
       span.append(text);
       return span;
     };
-    const filler = () => {
-      const br = doc.createElement("br");
-      br.className = TRAILING_BREAK_CLASS;
-      return br;
-    };
     const line0 = lines[0]!;
     const plainFirst = line0[0] !== undefined && line0[0].style === undefined;
     const first = plainFirst ? line0[0]!.text : "";
@@ -334,14 +329,14 @@ export function createInPlacePatch(): InPlacePatch {
         if (kept !== null) block.setAttribute("class", kept);
         block.append(...lines[index]!.map(make));
         if (index === lines.length - 1) block.append(...tail);
-        if (!hasText(block)) block.append(filler());
+        if (!hasText(block)) block.append(trailingBreak(doc));
         insertAfter(ref, [block]);
         ref = block;
       }
     }
     // A line left with no text keeps its height, as the editor's own trailing break does.
     if (!hasText(startBlock)) {
-      const br = filler();
+      const br = trailingBreak(doc);
       startBlock.appendChild(br);
       add(br);
     }
