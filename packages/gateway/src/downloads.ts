@@ -37,7 +37,7 @@ interface DownloadRecord {
   changed: Set<() => void>;
 }
 
-interface DownloadClaim {
+export interface DownloadClaim {
   filePath: string;
   name: string;
   state(): DownloadMsg["state"];
@@ -247,8 +247,12 @@ export async function createDownloadManager(
         // allowAndName writes the GUID. The suggested filename never participates in this path.
         filePath: join(downloadDir, record.guid),
         name: record.name,
+        // A finished file stays finished for a transfer that has it open, though another transfer's
+        // delivery has removed it.
         state: () =>
-          downloads.get(record.guid) === record ? (record.message?.state ?? "active") : "canceled",
+          downloads.get(record.guid) === record || record.message?.state === "done"
+            ? (record.message?.state ?? "active")
+            : "canceled",
         total: () => record.message?.total ?? 0,
         changed: (waitMs) =>
           new Promise((resolve) => {
@@ -333,8 +337,10 @@ export function registerDownloadRoutes(app: FastifyInstance, options: DownloadRo
       }
       const manager = options.managerFor(request.params.sid);
       // Only a response that actually reached the last byte counts as a delivery.
-      const markDeliveredOnFinish = () =>
+      const markDeliveredOnFinish = () => {
+        if (request.method === "HEAD") return;
         reply.raw.once("finish", () => manager?.delivered(request.params.key, request.params.sid));
+      };
       if (claim.state() === "active") {
         reply.header("cache-control", "private, no-store");
         reply.header("content-disposition", contentDisposition(claim.name));
@@ -393,11 +399,13 @@ const FOLLOW_POLL_MS = 100;
 async function openSpool(claim: DownloadClaim): Promise<FileHandle> {
   const deadline = Date.now() + SPOOL_OPEN_TIMEOUT_MS;
   for (;;) {
+    // Read before looking: a finished download has its file already, or no longer.
+    const state = claim.state();
     for (const path of [`${claim.filePath}.crdownload`, claim.filePath]) {
       const handle = await open(path, "r").catch(() => undefined);
       if (handle !== undefined) return handle;
     }
-    if (claim.state() === "canceled" || Date.now() >= deadline) {
+    if (state !== "active" || Date.now() >= deadline) {
       throw new Error("Download is not available");
     }
     await claim.changed(FOLLOW_POLL_MS);
@@ -405,7 +413,7 @@ async function openSpool(claim: DownloadClaim): Promise<FileHandle> {
 }
 
 /** The file so far and then whatever Chromium adds, ending when it reports the download finished. */
-async function* followDownload(claim: DownloadClaim): AsyncGenerator<Buffer> {
+export async function* followDownload(claim: DownloadClaim): AsyncGenerator<Buffer> {
   const file = await openSpool(claim);
   try {
     const buffer = Buffer.allocUnsafe(64 * 1024);
