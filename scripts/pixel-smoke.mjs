@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { chromium } from "playwright";
 import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
-import { artifactPath, writeArtifact } from "./lib/artifacts.mjs";
+import { screenshot, writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use scripts/limited-run.sh");
@@ -314,7 +314,7 @@ try {
   );
   assert.equal(await page.locator("#mirror-host canvas").count(), 0);
   checks.returnToDomRenegotiates = true;
-  await page.locator("#shell-status").screenshot({ path: artifactPath("toolbar-fixture.png") });
+  await screenshot(page.locator("#shell-status"), "toolbar-fixture.png");
   await writeArtifact(
     "pixel-smoke.json",
     JSON.stringify({ fixtureOnly: true, checks }, null, 2) + "\n",
