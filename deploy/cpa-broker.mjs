@@ -29,6 +29,8 @@ const STAGED_CONFIG = ".initial-config.yaml";
 // streams send a keepalive every 15 s), and at most this many are open at once.
 const RELAY_IDLE_MS = 10 * 60_000;
 const RELAY_MAX_CONNECTIONS = 512;
+// The longest silence is a container stopping, for which it has 10 seconds.
+const DOCKER_TIMEOUT_MS = 120_000;
 // Compose labels the images it builds. Containers inherit image labels, so without this an instance
 // would claim to be a service of the Compose project, and `docker compose down --remove-orphans`
 // or a scale change could remove it. A label set to "" matches no project or service.
@@ -230,7 +232,10 @@ export function instanceSubnet(id, attempt = 0, pool = "10.254.0.0/16") {
   return `${[24, 16, 8, 0].map((shift) => (network >>> shift) & 255).join(".")}/28`;
 }
 
-export function createDockerClient(socketPath = "/var/run/docker.sock") {
+export function createDockerClient(
+  socketPath = "/var/run/docker.sock",
+  timeoutMs = DOCKER_TIMEOUT_MS,
+) {
   return async (method, path, body, contentType = "application/json") => {
     const raw = Buffer.isBuffer(body);
     const response = await new Promise((resolve, reject) => {
@@ -244,6 +249,10 @@ export function createDockerClient(socketPath = "/var/run/docker.sock") {
         resolve,
       );
       req.once("error", reject);
+      // An instance's requests wait for each other, so one without an end would block it for good.
+      req.setTimeout(timeoutMs, () =>
+        req.destroy(new BrokerError(504, `Docker did not answer within ${timeoutMs} ms`)),
+      );
       req.end(body === undefined ? undefined : raw ? body : JSON.stringify(body));
     });
     const chunks = [];
@@ -320,6 +329,7 @@ export function createCpaBroker(options) {
   const docker = options.docker ?? createDockerClient(options.dockerSocket);
   const requestUpstream = options.requestUpstream ?? httpRequest;
   const log = options.log ?? ((message) => console.error(`cpa-broker: ${message}`));
+  let closing = false;
   const locks = new Map();
   const serialized = async (id, action) => {
     const previous = locks.get(id) ?? Promise.resolve();
@@ -568,6 +578,7 @@ export function createCpaBroker(options) {
             Object.values(volumeNames(id)).map((name) => volume(id, name)),
           );
           await network(id);
+          await removeInitializer(id);
           if (value) await docker("DELETE", `/containers/remote-browser-${id}?force=1`);
           for (const item of volumes) if (item) await docker("DELETE", `/volumes/${item.Name}`);
           await removeNetwork(id);
@@ -663,6 +674,7 @@ export function createCpaBroker(options) {
       const found = await docker("GET", `/containers/json?all=1&filters=${filters}`);
       const results = { current: 0, replaced: 0, failed: 0 };
       for (const item of found) {
+        if (closing) break;
         const id = item.Labels?.[INSTANCE];
         if (!ID.test(id ?? "") || !owned(item)) continue;
         // An initializer left by a broker that stopped mid-way: named remote-browser-<id>-init, or
@@ -701,6 +713,14 @@ export function createCpaBroker(options) {
       }
       return results;
     },
+    /** Finishes what was begun: an instance is without a container while it is replaced. */
+    async close() {
+      closing = true;
+      relay.close();
+      const served = new Promise((resolve) => server.close(resolve));
+      while (locks.size) await Promise.allSettled(locks.values());
+      await served;
+    },
   };
 }
 
@@ -715,14 +735,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     egress: process.env.CPA_BROKER_EGRESS || `server:${EGRESS_PORT}`,
     subnets: process.env.CPA_INSTANCE_SUBNETS || undefined,
   });
+  for (const signal of ["SIGINT", "SIGTERM"])
+    process.once(signal, async () => {
+      await broker.close();
+      process.exit(0);
+    });
   await broker.listen(process.env.CPA_BROKER_SOCKET || "/run/remote-browser/cpa.sock");
   const results = await broker.reconcile();
   console.error(
     `cpa-broker: ${results.current} instances current, ${results.replaced} replaced, ${results.failed} failed`,
   );
-  for (const signal of ["SIGINT", "SIGTERM"])
-    process.on(signal, () => {
-      broker.relay.close();
-      broker.server.close(() => process.exit(0));
-    });
 }

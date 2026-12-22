@@ -13,6 +13,7 @@ import {
   containerSpec,
   initializerSpec,
   createCpaBroker,
+  createDockerClient,
   INITIALIZE,
   instanceNetwork,
   instanceSubnet,
@@ -546,6 +547,8 @@ function fakeDocker(state) {
       if (!value) throw missing();
       return value;
     }
+    if (route.startsWith("/networks/") && method === "DELETE")
+      return void state.networks.delete(route.slice(10));
     if (route === "/networks/create") {
       if (state.overlaps) throw Object.assign(new Error("overlap"), { status: 403 });
       state.networks.set(body.Name, { Name: body.Name, Internal: true, Labels: body.Labels });
@@ -766,4 +769,85 @@ test("the egress relay closes idle connections and caps how many are open", asyn
   const started = Date.now();
   await once(first, "close");
   assert.ok(Date.now() - started < 2000, "an idle connection is closed");
+});
+
+test("removal also takes an initializer that still holds the volumes", async (t) => {
+  const state = deploymentState();
+  const docker = fakeDocker(state);
+  const broker = createCpaBroker({
+    ...options,
+    socketGid: process.getgid(),
+    requestUpstream: readyUpstream,
+    async docker(method, path, body) {
+      if (method === "DELETE" && path.startsWith("/volumes/") && state.containers.size)
+        throw Object.assign(new Error("volume is in use"), { status: 409 });
+      return docker(method, path, body);
+    },
+  });
+  const socketPath = await listening(t, broker);
+  const ensure = JSON.stringify(input);
+  assert.equal(
+    (await brokerRequest(socketPath, "POST", `/instances/${one}/ensure`, ensure)).status,
+    200,
+  );
+  state.containers.set(`remote-browser-${one}-init`, {
+    Id: "left",
+    Name: `/remote-browser-${one}-init`,
+    Config: { Labels: managedLabels(one, { "dev.remote-browser.cpa-role": "initializer" }) },
+  });
+  assert.equal((await brokerRequest(socketPath, "DELETE", `/instances/${one}`)).status, 200);
+  assert.equal(state.containers.size + state.volumes.size + state.networks.size, 0);
+});
+
+test("a shutdown finishes the replacement under way and starts no other", async () => {
+  const state = deploymentState();
+  for (const id of [one, two]) {
+    state.containers.set(`remote-browser-${id}`, {
+      Id: `old-${id}`,
+      Name: `/remote-browser-${id}`,
+      Image: "sha256:old",
+      Config: { Labels: managedLabels(id) },
+      State: { Running: true },
+      NetworkSettings: { Networks: {} },
+    });
+    for (const kind of ["config", "auth", "static"]) {
+      const Name = `remote-browser-${id}-${kind}`;
+      state.volumes.set(Name, { Name, Labels: managedLabels(id) });
+    }
+  }
+  const docker = fakeDocker(state);
+  let removed;
+  const removal = new Promise((resolve) => (removed = resolve));
+  const broker = createCpaBroker({
+    ...options,
+    log: () => {},
+    async docker(method, path, body) {
+      const result = await docker(method, path, body);
+      if (method === "DELETE") removed();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return result;
+    },
+  });
+  const reconciling = broker.reconcile();
+  await removal;
+  assert.equal(state.containers.size, 1, "the first instance's container is gone for a moment");
+  await broker.close();
+  const replaced = state.containers.get(`remote-browser-${one}`);
+  assert.equal(replaced.Image, "sha256:engine");
+  assert.equal(replaced.State.Running, true, "the instance runs again");
+  assert.equal(state.containers.get(`remote-browser-${two}`).Id, `old-${two}`);
+  assert.deepEqual(await reconciling, { current: 0, replaced: 1, failed: 0 });
+});
+
+test("a Docker daemon that stops answering fails the request instead of holding it forever", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "cpa-docker-"));
+  const server = createServer(() => {});
+  const socketPath = join(directory, "docker.sock");
+  await new Promise((resolve) => server.listen(socketPath, resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  });
+  await assert.rejects(createDockerClient(socketPath, 50)("GET", "/info"), /did not answer/);
 });

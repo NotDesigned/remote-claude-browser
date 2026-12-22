@@ -78,6 +78,8 @@ services:
     mem_limit: 96m
     cpus: 0.5
     pids_limit: 32
+    # Time to finish replacing an instance, which takes up to 10 seconds to stop.
+    stop_grace_period: 30s
     healthcheck:
       # Healthy only while its socket exists and the Docker daemon answers.
       test:
