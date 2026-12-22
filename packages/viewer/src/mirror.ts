@@ -7,8 +7,8 @@
  * a white/status-only interval.
  *
  * mirror-sync.ts decides what each message does to the stream state (and documents it),
- * mirror-replayer.ts builds and destroys Replayer generations, and mirror-parking.ts keeps the
- * pages of tabs left behind. This file holds the state and carries out the decisions.
+ * mirror-replayer.ts builds and destroys Replayer generations, mirror-parking.ts keeps the pages of
+ * tabs left behind, and mirror-editor.ts brings an editor that went apart back in step. This file holds the state and carries out the decisions.
  */
 import type { Replayer } from "@rrweb/replay";
 import {
@@ -27,8 +27,7 @@ import {
   type RebuildRestorePoint,
 } from "./rebuild-restore";
 import { createParkedPages } from "./mirror-parking";
-import { patchEditable } from "./editable-patch";
-import { deepActiveElement, editingHostOf } from "./input/keys";
+import { createEditorCatchUp } from "./mirror-editor";
 import {
   buildLive,
   destroyLive as destroyGeneration,
@@ -59,11 +58,6 @@ export const RECONNECT_SNAPSHOT_WAIT_MS = 5_000;
  * can be lost (a socket that was connecting), and so can the gateway's answer.
  */
 export const SNAPSHOT_OVERDUE_MS = 10_000;
-/** How long an editor's catch-up may take before the page is rebuilt instead. */
-export const EDITABLE_PATCH_WAIT_MS = 5_000;
-/** While the person is still typing, the editor is caught up this much later, this many times. */
-export const EDITABLE_PATCH_RETRY_MS = 700;
-const EDITABLE_PATCH_RETRIES = 8;
 /** The replay's own marker (markApplied): the Replayer has played everything given before it. */
 const APPLIED_MARK = "mirror:applied";
 
@@ -85,7 +79,6 @@ export type MirrorMessage = Extract<
 >;
 type Snapshot = Extract<Down, { t: "snapshot" }>;
 type Delta = Extract<Down, { t: "delta" }>;
-type Subtree = Extract<Down, { t: "subtree" }>;
 
 export interface Mirror {
   handle(msg: MirrorMessage): void;
@@ -187,20 +180,6 @@ export function createMirror(opts: MirrorOpts): Mirror {
   /** Asks again for a snapshot that is pending for too long. */
   let overdueTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingRestore: RebuildRestorePoint | null = null;
-  /** An editor waiting for its catch-up (reconcileEditable). */
-  let editablePatch: {
-    tab: TabId;
-    nodeId: number;
-    reason: string;
-    timer: ReturnType<typeof setTimeout>;
-    retries: number;
-    /** Asked for again while this one was on its way: the page changed since it was taken. */
-    again?: boolean;
-  } | null = null;
-  /** The editor of the page in view last caught up (reconcileEditable). */
-  let lastEditor: { live: LiveState; nodeId: number } | null = null;
-  /** A rebuild for an editor, waiting for the person to pause (rebuildForEditor). */
-  let editorRebuild: ReturnType<typeof setTimeout> | null = null;
   let viewerId: string | null = null;
   let isDriver = true;
   let viewportLimit: Extract<Down, { t: "hello" }>["viewportLimit"];
@@ -457,9 +436,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
   const rebuild = (message: Snapshot) => {
     // scripts/perf-load.mjs reads these from the page's performance timeline.
     const rebuildStart = performance.now();
-    cancelEditablePatch();
-    cancelEditorRebuild();
-    lastEditor = null;
+    editor.reset();
     endTabSwitch();
     if (message.reason === "nav" || (state !== null && state.tab !== message.tab)) {
       pendingRestore = null;
@@ -546,173 +523,36 @@ export function createMirror(opts: MirrorOpts): Mirror {
     }
   };
 
-  const cancelEditablePatch = () => {
-    if (editablePatch !== null) clearTimeout(editablePatch.timer);
-    editablePatch = null;
-  };
-
-  const cancelEditorRebuild = () => {
-    if (editorRebuild !== null) clearTimeout(editorRebuild);
-    editorRebuild = null;
-  };
-
-  /**
-   * The page in view is rebuilt for an editor that could not be brought back in step in place,
-   * but not while the person is typing with hybrid input: the field, its caret and the keyboard
-   * would go from under them. It waits until they pause (their input acknowledged).
-   */
-  const rebuildForEditor = (tab: TabId, reason: string) => {
-    cancelEditorRebuild();
-    if (opts.editablePatchPatient?.() !== true || opts.editableBusy?.() !== true) {
-      requestFreshSnapshot(tab, reason);
-      return;
-    }
-    const live = state;
-    editorRebuild = setTimeout(() => {
-      editorRebuild = null;
-      if (state === live && sync.activeTab === tab) rebuildForEditor(tab, reason);
-    }, EDITABLE_PATCH_RETRY_MS);
-  };
-
-  /** The editing host around the replay's focused element, with its rrweb id. */
-  const focusedEditor = (live: LiveState): { host: HTMLElement; nodeId: number } | null => {
-    const document = live.replayer.iframe.contentDocument;
-    const host = document === null ? null : editingHostOf(deepActiveElement(document));
-    if (host === null) return null;
-    const nodeId = live.replayer.getMirror().getId(host);
-    return nodeId < 0 ? null : { host, nodeId };
-  };
-
-  /** The editing host by its recorder id, if it is one in the live replay. */
-  const editorById = (
-    live: LiveState,
-    nodeId: number,
-  ): { host: HTMLElement; nodeId: number } | null => {
-    const node = live.replayer.getMirror().getNode(nodeId) as HTMLElement | null;
-    if (
-      node === null ||
-      node.nodeType !== 1 ||
-      node.isContentEditable !== true ||
-      !node.isConnected
-    )
-      return null;
-    return { host: node, nodeId };
-  };
-
-  const reconcileEditable = (reason: string, retries = 0, target?: number) => {
-    const tab = sync.activeTab;
-    const live =
+  /** An editor's catch-up is told the page in view only while its stream is whole. */
+  const editor = createEditorCatchUp({
+    container: opts.container,
+    page: () =>
       state !== null &&
-      tab !== null &&
-      state.tab === tab &&
+      state.tab === sync.activeTab &&
       !state.needsSnapshot &&
       !sync.snapshotPending &&
       sync.catchUp === null
         ? state
-        : null;
-    // With hybrid input, the editor last caught up stands in for a focused one: a press on the
-    // page's send button takes the replay's focus off it, and its catch-up is still that editor's.
-    const last =
-      target === undefined && opts.editablePatchPatient?.() === true && lastEditor?.live === live
-        ? lastEditor.nodeId
-        : undefined;
-    const editor =
-      live === null
-        ? null
-        : target !== undefined
-          ? (editorById(live, target) ?? focusedEditor(live))
-          : (focusedEditor(live) ?? (last === undefined ? null : editorById(live, last)));
-    if (editor === null || tab === null || live === null) {
-      // The editor is no longer in the page in view, and none has focus: the page removed it (a
-      // composer mounted anew on sending), and nothing is left to bring back in step.
-      if (live !== null && (target !== undefined || last !== undefined)) return;
-      cancelEditablePatch();
+        : null,
+    inView: (live) => state === live && sync.activeTab === live.tab,
+    markApplied,
+    request: (tab, reason, nodeId) => {
+      if (opts.requestCatchUp !== undefined) return opts.requestCatchUp(tab, reason, nodeId);
+      opts.requestResync(tab, reason);
+      return true;
+    },
+    rebuild: (snapshot) => rebuild(snapshot),
+    recover: (reason) => {
       if (sync.activeTab !== null) requestFreshSnapshot(sync.activeTab, reason);
-      return;
-    }
-    lastEditor = { live, nodeId: editor.nodeId };
-    if (editablePatch !== null) {
-      // The one on its way may predate what made this one necessary: another follows it.
-      editablePatch.again = true;
-      return;
-    }
-    // Answered for this page alone: with the live tree, the editor's own subtree, otherwise the
-    // cached snapshot and the deltas since.
-    if (opts.requestCatchUp?.(tab, reason, editor.nodeId) === false) {
-      requestFreshSnapshot(tab, reason);
-      return;
-    }
-    if (opts.requestCatchUp === undefined) opts.requestResync(tab, reason);
-    editablePatch = {
-      tab,
-      nodeId: editor.nodeId,
-      reason,
-      retries,
-      timer: setTimeout(() => {
-        editablePatch = null;
-        rebuildForEditor(tab, `${reason}: no catch-up`);
-      }, EDITABLE_PATCH_WAIT_MS),
-    };
-  };
-
-  /**
-   * A snapshot or subtree is the waiting editor's catch-up when it is for that tab and the page in
-   * view, in the same epoch, and no other catch-up or snapshot is under way.
-   */
-  const editablePatchFits = (message: Snapshot | Subtree): boolean =>
-    editablePatch !== null &&
-    editablePatch.tab === message.tab &&
-    state?.tab === message.tab &&
-    state.epoch === message.epoch &&
-    !state.needsSnapshot &&
-    !sync.snapshotPending &&
-    sync.catchUp === null;
-
-  /**
-   * The catch-up for an editor: once the live replay has applied every event the catch-up covers,
-   * the editor's content is taken from it. The rest of the page is the same in both.
-   */
-  const applyEditablePatch = (message: Snapshot | Subtree) => {
-    const live = state!;
-    const pending = editablePatch!;
-    cancelEditablePatch();
-    // The page in view has applied exactly what the catch-up covers, or it is not comparable.
-    if (message.seq !== live.nextSeq - 1) {
-      if (message.t === "snapshot") rebuild(message);
-      else requestFreshSnapshot(pending.tab, `${pending.reason}: subtree out of step`);
-      return;
-    }
-    const marked = markApplied(live, (played) => {
-      if (!played || state !== live || sync.activeTab !== pending.tab) return;
-      if (opts.editableBusy?.() === true) {
-        // Text typed since is not in the catch-up: taking it now would take those keys away.
-        if (pending.retries >= EDITABLE_PATCH_RETRIES && opts.editablePatchPatient?.() !== true) {
-          requestFreshSnapshot(pending.tab, pending.reason);
-          return;
-        }
-        setTimeout(() => {
-          if (state === live)
-            reconcileEditable(pending.reason, pending.retries + 1, pending.nodeId);
-        }, EDITABLE_PATCH_RETRY_MS);
-        return;
-      }
-      const patched = patchEditable({
-        replayer: live.replayer,
-        nodeId: pending.nodeId,
-        events: message.data,
-        host: opts.container,
-      });
-      if (patched) opts.onEditablePatched?.();
-      else rebuildForEditor(pending.tab, `${pending.reason}: editor not patched`);
-      if (patched && pending.again === true && state === live)
-        reconcileEditable(pending.reason, 0, pending.nodeId);
-    });
-    if (!marked) requestFreshSnapshot(pending.tab, `${pending.reason}: replay took no marker`);
-  };
+    },
+    busy: () => opts.editableBusy?.() === true,
+    patient: () => opts.editablePatchPatient?.() === true,
+    patched: () => opts.onEditablePatched?.(),
+  });
 
   const selectTab = (tab: TabId) => {
     if (tab === sync.activeTab) return;
-    cancelEditablePatch();
+    editor.cancel();
     sync.activeTab = tab;
     pendingRestore = null;
     setSnapshotPending(false);
@@ -795,12 +635,9 @@ export function createMirror(opts: MirrorOpts): Mirror {
           applyViewportLayout();
           break;
         case "snapshot":
-          if (editablePatch !== null && editablePatch.tab === msg.tab) {
-            if (editablePatchFits(msg)) {
-              applyEditablePatch(msg);
-              break;
-            }
-            cancelEditablePatch();
+          if (editor.awaiting(msg.tab)) {
+            if (editor.accept(msg)) break;
+            editor.cancel();
           }
           switch (snapshotDecision(sync, state, msg)) {
             case "confirm":
@@ -820,17 +657,16 @@ export function createMirror(opts: MirrorOpts): Mirror {
           // An editor's catch-up answered without its subtree: the page has removed that editor
           // (a composer mounted anew on sending), and the deltas just before this remove it here
           // too. Nothing is left to bring back in step.
-          if (editablePatch !== null && editablePatch.tab === msg.tab) cancelEditablePatch();
+          if (editor.awaiting(msg.tab)) editor.cancel();
           handleCaughtUp(msg);
           break;
         case "subtree":
           // The editor's catch-up from the gateway's live tree: patched in place, as from a snapshot.
-          if (editablePatchFits(msg)) applyEditablePatch(msg);
+          editor.accept(msg);
           break;
         case "resync":
           // An editor's catch-up opens with this: the page in view stays as it is, usable.
-          if (editablePatch !== null && editablePatch.tab === msg.tab && state?.tab === msg.tab)
-            break;
+          if (editor.awaiting(msg.tab) && state?.tab === msg.tab) break;
           switch (resyncDecision(sync, state, msg.tab)) {
             case "catch-up-answered": {
               sync.catchUp = catchUpAnswered(sync.catchUp);
@@ -871,9 +707,9 @@ export function createMirror(opts: MirrorOpts): Mirror {
           msg satisfies never;
       }
     },
-    reconcileEditable: (reason, nodeId) => reconcileEditable(reason, 0, nodeId),
+    reconcileEditable: editor.reconcile,
     connectionLost() {
-      cancelEditablePatch();
+      editor.cancel();
       clearReconnectTimer();
       parked.dropAll();
       endTabSwitch();
@@ -931,9 +767,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
       return markApplied(live, played);
     },
     teardown() {
-      cancelEditablePatch();
-      cancelEditorRebuild();
-      lastEditor = null;
+      editor.reset();
       clearReconnectTimer();
       clearOverdueTimer();
       endTabSwitch();

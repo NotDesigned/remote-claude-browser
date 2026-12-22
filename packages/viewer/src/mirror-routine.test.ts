@@ -164,13 +164,8 @@ const fakeRrweb = vi.hoisted(() => {
 
 vi.mock("@rrweb/replay", () => ({ Replayer: fakeRrweb.FakeReplayer }));
 
-import {
-  createMirror,
-  EDITABLE_PATCH_RETRY_MS,
-  EDITABLE_PATCH_WAIT_MS,
-  RECONNECT_SNAPSHOT_WAIT_MS,
-  SNAPSHOT_OVERDUE_MS,
-} from "./mirror";
+import { createMirror, RECONNECT_SNAPSHOT_WAIT_MS, SNAPSHOT_OVERDUE_MS } from "./mirror";
+import { EDITABLE_PATCH_RETRY_MS, EDITABLE_PATCH_WAIT_MS } from "./mirror-editor";
 import { EventPipeline } from "./pipeline";
 import { RebuildRestoreHooks } from "./rebuild-restore";
 
@@ -1553,6 +1548,23 @@ describe("an editor's catch-up", () => {
     expect(requestResync).toHaveBeenCalledExactlyOnceWith("T1", "editable: editor not patched");
     mirror.teardown();
     vi.unstubAllGlobals();
+  });
+
+  it("rebuilds from an answer that is not where the page in view stands", () => {
+    const { mirror, requestResync } = editing();
+    mirror.reconcileEditable("editable", 7);
+    mirror.handle({ t: "subtree", tab: "T1", epoch: 1, seq: 9, node: 7, data: [full(1000)] });
+    expect(requestResync).toHaveBeenCalledExactlyOnceWith("T1", "editable: subtree out of step");
+    mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 9, data: [full(1009)] });
+
+    const rebuilt = fakeRrweb.FakeReplayer.instances;
+    expect(rebuilt).toHaveLength(2);
+    rebuilt[1]!.nodes.set(7, rebuilt[0]!.nodes.get(7)!);
+    mirror.reconcileEditable("editable", 7);
+    mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 12, data: [full(1012)] });
+    expect(rebuilt).toHaveLength(3);
+    expect(mirror.resumeCursor()).toEqual({ tab: "T1", epoch: 1, nextSeq: 13 });
+    mirror.teardown();
   });
 
   it("needs nothing for a named editor that is gone from the page in view", () => {
