@@ -12,6 +12,7 @@
 import type { Down, PxQuality, Up } from "@mirror/protocol";
 
 import type { BrowserHandle } from "./browser/launch";
+import { withDeadline } from "./deadline";
 import { pageMetrics, type Screen } from "./browser/screen-metrics";
 import type { TabHub } from "./hub/tabhub";
 import type { TargetRef } from "./types";
@@ -361,7 +362,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     withDeadline(
       opts.browser.send(state.target.sessionId, method, params),
       commandTimeoutMs,
-      method,
+      `${method} timed out after ${commandTimeoutMs}ms`,
     );
   const clearFirstFrameTimer = (state: TabState): void => {
     if (state.firstFrameTimer !== undefined) clearTimeout(state.firstFrameTimer);
@@ -1120,24 +1121,4 @@ function checkedTimeout(value: number): number {
   if (!Number.isSafeInteger(value) || value <= 0)
     throw new TypeError("Pixel timeouts must be positive integers");
   return value;
-}
-
-function withDeadline<T>(operation: Promise<T>, timeoutMs: number, label: string): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error(`${label} timed out after ${timeoutMs}ms`)),
-      timeoutMs,
-    );
-    timer.unref?.();
-    operation.then(
-      (result) => {
-        clearTimeout(timer);
-        resolve(result);
-      },
-      (error) => {
-        clearTimeout(timer);
-        reject(error);
-      },
-    );
-  });
 }
