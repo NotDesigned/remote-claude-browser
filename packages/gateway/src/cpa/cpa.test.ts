@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { gzipSync, gunzipSync } from "node:zlib";
 import Fastify from "fastify";
 import { registerErrorHandler } from "../http-errors";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FrontendUser } from "../auth/users";
 import { createCpaStore, type CpaInstance, type CpaStore } from "./store";
 import { createCpaRuntime, PROXY_NODE_PATTERN } from "./runtime";
@@ -844,6 +844,29 @@ describe("CPA v8 contract", () => {
     ]);
     expect(store.credentialProxy(value.id, "a.json")).toBe("node-b");
     expect(applied.at(-1)).toBe("node-b");
+  });
+
+  it("logs what it could not synchronize once, not at every pass", async () => {
+    vi.useFakeTimers();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { store, runtime, setUpstream } = await fixture();
+      const value = store.create(alice);
+      await runtime.start(alice, value.id);
+      setUpstream((_value, input) => {
+        if (input.path.includes("/oauth/status?")) throw new Error("instance unreachable");
+        return response({ status: "ok", files: [] });
+      });
+      store.recordOAuth(value.id, "state", "claude", "node-a", "https://claude.ai/oauth");
+      const watch = runtime.watch(() => alice);
+      await vi.advanceTimersByTimeAsync(9000);
+      await watch.stop();
+      expect(error).toHaveBeenCalledOnce();
+      expect(error.mock.calls[0]![1]).toEqual([{ instanceId: value.id, code: "CPA_OAUTH_SYNC" }]);
+    } finally {
+      error.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("keeps shared-pool inference available while an administrator adds another authorization", async () => {

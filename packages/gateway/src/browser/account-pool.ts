@@ -459,55 +459,32 @@ export function createAccountPool(deps: AccountPoolDeps) {
         if (session === sid) account.frameOwners.delete(frame);
     },
     /**
-     * Watches every 2 s for a Chrome that died. Its workspaces are closed first (onDead), inside
-     * `run`, so that no other lifecycle step reuses a session or profile before the cleanup.
+     * Closes every Chrome that died. Its workspaces are closed first (onDead); in the lifecycle
+     * lock, so that no other step reuses a session or profile before the cleanup.
      */
-    watchHealth(options: {
-      run(task: () => Promise<void>): Promise<void>;
-      isStopping(): boolean;
-      onDead(account: Account): Promise<void>;
-    }): () => void {
-      let pending = false;
-      const timer = setInterval(() => {
-        if (options.isStopping() || pending) return;
-        pending = true;
-        void options
-          .run(async () => {
-            if (options.isStopping()) return;
-            for (const account of [...accounts.values()]) {
-              if (account.browser.isAlive?.() !== false) continue;
-              console.error(`Chrome for account ${account.id} died; closing its sessions`);
-              await options.onDead(account);
-              await close(account);
-            }
-          })
-          .catch((error) => report("browser health recovery", error))
-          .finally(() => {
-            pending = false;
-          });
-      }, 2000);
-      timer.unref?.();
-      return () => clearInterval(timer);
+    async closeDeadLocked(onDead: (account: Account) => Promise<void>): Promise<void> {
+      for (const account of [...accounts.values()]) {
+        if (account.browser.isAlive?.() !== false) continue;
+        console.error(`Chrome for account ${account.id} died; closing its sessions`);
+        await onDead(account);
+        await close(account);
+      }
     },
-    /** Closes the browsers of profiles unused this long; returns the ids it closed. */
-    async closeUnused(
-      inUse: (id: string) => boolean,
-      idleMs: number,
-      now = Date.now(),
-    ): Promise<string[]> {
-      const closed: string[] = [];
+    /** Closes the browsers of profiles unused this long. */
+    async closeUnusedLocked(inUse: (id: string) => boolean, idleMs: number): Promise<void> {
+      const now = Date.now();
       for (const account of [...accounts.values()]) {
         if (inUse(account.id)) {
           account.unusedSince = null;
           continue;
         }
         account.unusedSince ??= now;
-        if (now - account.unusedSince >= idleMs) {
-          await close(account);
-          closed.push(account.id);
-        }
+        if (now - account.unusedSince < idleMs) continue;
+        await close(account);
+        console.log(
+          `idle: profile ${account.id} browser closed (unused ${Math.round(idleMs / 60_000)} min)`,
+        );
       }
-      return closed;
     },
     /** Shutdown. */
     async closeAll(): Promise<void> {

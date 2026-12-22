@@ -4,6 +4,7 @@ import { codeAnswer, type ErrorStyle } from "../http-errors";
 import type { FrontendUser } from "../auth/users";
 import type { MihomoProxy } from "../egress/mihomo";
 import type { ExitHealth, ExitMetadata } from "../egress/timezone";
+import { every } from "../periodic";
 import type { ProfileRecord } from "../session/profiles";
 import {
   createDeviceFlows,
@@ -387,19 +388,10 @@ export function registerRemoteCcRoutes(app: FastifyInstance, options: RemoteCcRo
           if (logins.observeText(login.id, text)) break;
     }
   };
-  let scanning = false;
-  const timer = setInterval(() => {
-    if (scanning) return;
-    scanning = true;
-    void scan()
-      .catch(() => {})
-      .finally(() => (scanning = false));
-  }, 1000);
-  timer.unref?.();
+  // A page that went away meanwhile is asked again by the next scan.
+  const scans = every(1000, scan, () => {});
   return {
-    close() {
-      clearInterval(timer);
-    },
+    close: () => scans.stop(),
     /** For tests: run one scan now. */
     scan,
     /** Opens a user's login in a browser session they chose (the one they are looking at). */

@@ -165,6 +165,22 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
     return true;
   }
 
+  /**
+   * Starts the sleep clock of sessions without a browser (one is also without after its start
+   * failed or its Chrome died), and releases those asleep for too long.
+   */
+  async function settleSleepingLocked(onError: (error: unknown) => void): Promise<void> {
+    for (const record of deps.sessions.all()) {
+      if (pending.has(record.sid)) continue;
+      try {
+        if (record.sleepingSince === undefined) await deps.sessions.setSleeping(record, true);
+        else await expireSleepingLocked(record);
+      } catch (error) {
+        onError(error);
+      }
+    }
+  }
+
   async function ensureLocked(sid: string): Promise<R> {
     if (deps.isStopping()) throw new ClientSessionError(503, "SERVICE_STOPPING", "服务正在重启");
     if (closing.has(sid))
@@ -232,6 +248,7 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
           if (record.owner === owner) await releaseLocked(owner, record.sid).catch(onError);
       }),
     expireSleepingLocked,
+    settleSleepingLocked,
     /** Moves a session to another profile. Its windows close; its viewers reconnect to new ones. */
     async switchProfileLocked(owner: string, sid: string, profileId: string): Promise<void> {
       if (closing.has(sid)) throw new ClientSessionError(409, "CLIENT_CLOSING", "会话正在结束");

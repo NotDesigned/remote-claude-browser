@@ -31,9 +31,9 @@ const alice: FrontendUser = {
 const bob: FrontendUser = { ...alice, id: "bob", username: "bob" };
 const admin: FrontendUser = { ...alice, id: "admin", username: "admin", role: "admin" };
 const stores: RemoteCcStore[] = [];
-const closers: (() => void)[] = [];
-afterEach(() => {
-  for (const close of closers.splice(0)) close();
+const closers: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const close of closers.splice(0)) await close();
   for (const store of stores.splice(0)) store.close();
 });
 const memoryStore = async (now?: () => number) => {

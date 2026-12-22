@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { request as httpRequest } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
@@ -1595,6 +1596,32 @@ describe("multi-user management routes", () => {
     const list = (await api(app, admin, "GET", "/api/accounts")).json().accounts;
     expect(list.map((account: { id: string }) => account.id)).not.toContain(made.id);
   });
+
+  it("finishes shutting down when a part of it fails or a client keeps a request open", async () => {
+    vi.stubEnv("CHROME_USER_DATA_DIR", undefined);
+    vi.stubEnv("MIRROR_ACCOUNTS_DIR", undefined);
+    vi.stubEnv("MIRROR_USERS_DB", undefined);
+    const gateway = await startClientGateway({ listen: false, signals: false });
+    gateways.push(gateway);
+    await gateway.app.listen({ host: "127.0.0.1", port: 0 });
+    const { port } = gateway.app.server.address() as AddressInfo;
+    // Its body never ends, so neither does the request.
+    const open = httpRequest({ host: "127.0.0.1", port, method: "POST", path: "/gate" });
+    open.on("error", () => {});
+    open.setHeader("content-type", "application/x-www-form-urlencoded");
+    open.write("username=");
+    await vi.waitFor(() => expect(open.socket?.bytesWritten).toBeGreaterThan(0));
+    const removed: string[] = [];
+    hooks.beforeRm = (path) => {
+      removed.push(String(path));
+      if (removed.length === 1) throw new Error("directory busy");
+    };
+    await gateway.stop();
+    hooks.beforeRm = undefined;
+    expect(removed).toHaveLength(2);
+    expect(removed[1]).toBe(`${removed[0]}-accounts`);
+    directories.push(removed[0]!);
+  }, 15_000);
 
   it("rechecks a queued request's login after an administrator disables that user", async () => {
     const { app } = await fixture();

@@ -1,5 +1,6 @@
 import type { ExitHealth as CpaExitHealth } from "../egress/timezone";
 import type { FrontendUser } from "../auth/users";
+import { every, type Periodic } from "../periodic";
 import { createLifecycleLock } from "../session/lifecycle-lock";
 import { responseJson, type CpaDriver, type CpaRequest } from "./broker-client";
 import {
@@ -79,6 +80,9 @@ function parseCredentials({ files }: Record<string, unknown>): CpaCredential[] {
     },
   }));
 }
+
+/** How often sign-ins under way and exit states are looked at. */
+const SYNC_INTERVAL_MS = 3000;
 
 export function createCpaRuntime(options: CpaRuntimeOptions) {
   const { store, driver } = options;
@@ -336,6 +340,41 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
     }
     return failures;
   };
+  /** Saves finished sign-ins and gives credentials the time zone their exit has now. */
+  const reconcileOAuth = (resolveUser: RestoreUser) =>
+    lifecycle.run(async () => {
+      const failures: RestoreFailure[] = [];
+      for (const value of store.runningInstances()) {
+        const user = resolveUser(value);
+        if (!user?.enabled) continue;
+        for (const { state } of store.pendingOAuth(value.id)) {
+          try {
+            await syncOAuth(value, state, user);
+          } catch {
+            failures.push({ instanceId: value.id, code: "CPA_OAUTH_SYNC" });
+          }
+        }
+        await refreshHealth(value);
+        for (const { name, proxyId } of store.credentialBindings(value.id)) {
+          const health = proxyStates.get(`${value.id}:${proxyId}`)?.health;
+          const key = `${value.id}:${name}`;
+          const timeZone = health?.timeZone;
+          if (
+            health?.status !== "healthy" ||
+            !timeZone ||
+            credentialTimeZones.get(key) === timeZone
+          )
+            continue;
+          try {
+            await management(value, "PATCH", "/credentials/fields", { name, timezone: timeZone });
+            credentialTimeZones.set(key, timeZone);
+          } catch {
+            failures.push({ instanceId: value.id, proxyId, code: "CPA_TIMEZONE_SYNC" });
+          }
+        }
+      }
+      return { failures };
+    });
   return {
     managementInstance(user: FrontendUser, id: string) {
       return publicCpaInstance(running(managed(user, id)), user);
@@ -384,40 +423,21 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
       }
       return pending;
     },
-    reconcileOAuth(resolveUser: RestoreUser) {
-      return lifecycle.run(async () => {
-        const failures: RestoreFailure[] = [];
-        for (const value of store.runningInstances()) {
-          const user = resolveUser(value);
-          if (!user?.enabled) continue;
-          for (const { state } of store.pendingOAuth(value.id)) {
-            try {
-              await syncOAuth(value, state, user);
-            } catch {
-              failures.push({ instanceId: value.id, code: "CPA_OAUTH_SYNC" });
-            }
-          }
-          await refreshHealth(value);
-          for (const { name, proxyId } of store.credentialBindings(value.id)) {
-            const health = proxyStates.get(`${value.id}:${proxyId}`)?.health;
-            const key = `${value.id}:${name}`;
-            const timeZone = health?.timeZone;
-            if (
-              health?.status !== "healthy" ||
-              !timeZone ||
-              credentialTimeZones.get(key) === timeZone
-            )
-              continue;
-            try {
-              await management(value, "PATCH", "/credentials/fields", { name, timezone: timeZone });
-              credentialTimeZones.set(key, timeZone);
-            } catch {
-              failures.push({ instanceId: value.id, proxyId, code: "CPA_TIMEZONE_SYNC" });
-            }
-          }
-        }
-        return { failures };
-      });
+    reconcileOAuth,
+    /** Keeps reconciling. Failures are logged when they change, not at every pass. */
+    watch(resolveUser: RestoreUser): Periodic {
+      let known = "[]";
+      return every(
+        SYNC_INTERVAL_MS,
+        async () => {
+          const { failures } = await reconcileOAuth(resolveUser);
+          const current = JSON.stringify(failures);
+          if (failures.length && current !== known)
+            console.error("Some CPA authorizations or exits could not be synchronized:", failures);
+          known = current;
+        },
+        (error) => console.error("CPA authorization sync failed", error),
+      );
     },
     suspendUser(userId: string) {
       return lifecycle.run(async () => {

@@ -6,6 +6,7 @@
 import type { FastifyInstance } from "fastify";
 import { rm } from "node:fs/promises";
 import type { FrontendUser } from "../auth/users";
+import type { BrowserPlatform } from "../browser/identity";
 import { profileSignedIn } from "../claude/signed-in";
 import { HttpError } from "../http-errors";
 import { ClientSessionError } from "../session/clients";
@@ -119,11 +120,21 @@ export function registerProfileRoutes(
     proxyCatalog,
     userStore,
     workspace,
-    profileSystem,
-    requirePlatform,
   } = ctx;
   const { currentOwner, currentUser, requireLiveOwner } = access;
   const defaultPlatform = platforms[0]!;
+  const requirePlatform = (value: unknown): BrowserPlatform => {
+    const platform = platforms.find((item) => item === value);
+    if (!platform) throw new ClientSessionError(400, "PROFILE_PLATFORM", "请选择可用的系统身份");
+    return platform;
+  };
+  const profileSystem = (id: string) => {
+    const fingerprint = accountStore.identity(id).fingerprint;
+    return {
+      platform: fingerprint?.platform ?? "windows",
+      browserEngine: fingerprint?.engine ?? "chromium",
+    };
+  };
   const describeAccounts = (user: FrontendUser) => {
     const nodes = new Map(proxyCatalog.listNodes(user).map((node) => [node.id, node]));
     return accountStore

@@ -29,27 +29,30 @@ import { createAssetFetcher } from "./assets/fetch";
 import { registerAssetRoutes } from "./assets/route";
 import { ANY_SESSION_TAB, assetPath } from "./assets/token";
 import { createAccountPool, sendNotify } from "./browser/account-pool";
-import { evaluateInPage } from "./browser/evaluate";
 import { BROWSER_PLATFORMS, type BrowserPlatform } from "./browser/identity";
 import { createGrabSlots } from "./browser/pixel-window";
 import { separateDefaultProfile } from "./browser/profile-directory";
 import { createCpaBrokerDriver } from "./cpa/broker-client";
+import { createCpaBrowserOAuth } from "./cpa/browser-oauth";
+import { createCpaExits } from "./cpa/exits";
 import { registerCpaManagementRoutes } from "./cpa/management";
 import { registerCpaInferenceRoutes, registerCpaRoutes } from "./cpa/routes";
 import { createCpaRuntime } from "./cpa/runtime";
-import { CpaError, createCpaStore } from "./cpa/store";
+import { createCpaStore } from "./cpa/store";
 import { registerDownloadRoutes } from "./downloads";
 import { createProxyCatalog, ProxyCatalogError } from "./egress/catalog";
+import { createNodeBindings } from "./egress/node-bindings";
 import { registerProxyRoutes } from "./egress/routes";
 import { createRuntimeClient } from "./egress/runtime-client";
 import { createExitChecker, createExitCheckLimiter } from "./egress/probe-limit";
-import { createScopedExits, egressScope } from "./egress/scoped-exits";
+import { createScopedExits } from "./egress/scoped-exits";
 import { gatewaySettings } from "./gateway-settings";
 import { registerErrorHandler } from "./http-errors";
 import { createMailboxService, registerMailboxRoutes, RESEND_WEBHOOK_PATH } from "./mail/mailboxes";
 import { createResourceMonitor } from "./monitor/headroom";
 import { createResourceSampler } from "./monitor/resources";
 import { createServerStatus } from "./monitor/server-status";
+import { every } from "./periodic";
 import { createPixelCapacity } from "./px-capacity";
 import { registerRemoteCcRoutes, REMOTE_CC_TOKEN_PATH } from "./remote-cc/routes";
 import { createRemoteCcStore, RemoteCcError } from "./remote-cc/store";
@@ -68,15 +71,21 @@ import { registerViewerStatic, viewerBuildId } from "./serving";
 import { createClientRuntime, type ClientRuntime } from "./session/client-runtime";
 import { sharedTreeBudget } from "./hub/live-tree/budget";
 import type { LiveTreeOptions } from "./hub/tabhub";
-import type { TargetRef } from "./types";
-import { ClientSessionError, createClientSessions, isClientSlot } from "./session/clients";
-import { createIdleReaper, PAGE_GENERATING_EXPRESSION } from "./session/idle-reaper";
+import { createBusyPages } from "./session/busy-pages";
+import { createClientSessions, isClientSlot } from "./session/clients";
+import { createIdleReaper } from "./session/idle-reaper";
 import { createLifecycleLock } from "./session/lifecycle-lock";
 import { createProfileStore } from "./session/profiles";
 import { ACCOUNT_IDLE_CLOSE_MS } from "./session/resource-policy";
 import { createSessionRuntimeRegistry } from "./session/runtime-registry";
 import { createTabRester } from "./session/tab-rester";
 import { createViewerHub } from "./ws/viewer-hub";
+
+/**
+ * How long a request may still run once the gateway stops. A streamed reply can take minutes, and
+ * the browsers close after it, within the 25 s the service gets before it is killed.
+ */
+const REQUEST_DRAIN_MS = 5000;
 
 export async function startClientGateway(
   options: {
@@ -87,18 +96,12 @@ export async function startClientGateway(
 ) {
   // First, so that a malformed variable stops the gateway before anything is opened.
   const settings = gatewaySettings();
-  const { e2e, liveTree, publicOrigin, runtimeSocket } = settings;
-  const liveTreeOptions: LiveTreeOptions | false = liveTree.enabled
-    ? {
-        ringEvents: liveTree.ringEvents,
-        ringBytes: liveTree.ringBytes,
-        maxNodes: liveTree.maxNodes,
-        maxBytes: liveTree.maxBytes,
-        maxSidecar: liveTree.maxSidecar,
-        verify: liveTree.verify,
-        budget: sharedTreeBudget(liveTree.totalMaxBytes),
-      }
-    : false;
+  const { e2e, publicOrigin, runtimeSocket } = settings;
+  const { enabled: liveTreeEnabled, totalMaxBytes, ...treeLimits } = settings.liveTree;
+  const liveTreeOptions: LiveTreeOptions | false = liveTreeEnabled && {
+    ...treeLimits,
+    budget: sharedTreeBudget(totalMaxBytes),
+  };
   const managedProfile = !settings.dataDir;
   const profile = settings.dataDir ?? (await mkdtemp(join(tmpdir(), "mirror-clients-")));
   // Other accounts keep their profiles beside the default one.
@@ -107,11 +110,6 @@ export async function startClientGateway(
   const { browserEngine } = settings;
   const platforms: readonly BrowserPlatform[] =
     browserEngine === "aliasmode" && runtimeSocket ? BROWSER_PLATFORMS : ["windows"];
-  const requirePlatform = (value: unknown): BrowserPlatform => {
-    if (!platforms.includes(value as BrowserPlatform))
-      throw new ClientSessionError(400, "PROFILE_PLATFORM", "请选择可用的系统身份");
-    return value as BrowserPlatform;
-  };
   const accountStore = await createProfileStore({
     file: join(profile, "accounts.json"),
     maxProfiles: Infinity,
@@ -119,13 +117,6 @@ export async function startClientGateway(
     browserEngine,
     fingerprintPlatform: platforms[0]!,
   });
-  const profileSystem = (id: string) => {
-    const fingerprint = accountStore.identity(id).fingerprint;
-    return {
-      platform: fingerprint?.platform ?? "windows",
-      browserEngine: fingerprint?.engine ?? "chromium",
-    };
-  };
   const usersDb = settings.usersDb ?? join(profile, "users.sqlite");
   const userStore = await createUserStore({
     file: usersDb,
@@ -146,38 +137,28 @@ export async function startClientGateway(
   const exits = createScopedExits(networkRuntime);
   const ownerOfInstance = (instance: { ownerId?: string | null }) =>
     instance.ownerId ? userStore.getUser(instance.ownerId) : userStore.bootstrapAdmin;
-  const nodeUsage = (ids: string[]) => ({
-    profiles: accountStore.all().filter((record) => record.proxyId && ids.includes(record.proxyId))
-      .length,
-    credentials: cpaStore?.countCredentialBindings(ids) ?? 0,
-  });
+  const cpaStore = settings.cpaBrokerSocket
+    ? await createCpaStore({
+        file: join(profile, "cpa.sqlite"),
+        legacySharedKeyOwnerId: userStore.bootstrapAdmin.id,
+      })
+    : undefined;
   const proxyCatalog = await createProxyCatalog({
     file: join(profile, "proxy-sources.json"),
     allowPrivateSubscriptionTargets: settings.allowPrivateSubscriptions,
     usernameFor: (id) => userStore.getUser(id)?.username,
-    usageForNodes: nodeUsage,
     endpointForNode: async (id, node, user) => {
       if (!runtimeSocket)
         throw new ProxyCatalogError(503, "PROXY_RUNTIME_DISABLED", "请在部署中启用独立出口运行时");
       return exits.start(user.id, id, node);
     },
-    onRemovedNodes: async (ids) => {
-      const { profiles: bound, credentials } = nodeUsage(ids);
-      if (bound || credentials)
-        console.error(
-          `Removed proxy nodes were in use: ${bound} profiles and ${credentials} CPA credentials need another node`,
-        );
-      await profiles.leaveNodes(ids);
-    },
-    onChangedNodes: async (ids) => {
-      try {
-        await profiles.leaveNodes(ids);
-      } finally {
-        const moved = await cpaRuntime?.restoreBindings(ids, ownerOfInstance);
-        if (moved?.failures.length)
-          console.error("Some CPA exits did not follow their changed nodes:", moved.failures);
-      }
-    },
+    ...createNodeBindings({
+      profiles: () => accountStore.all(),
+      countCredentials: (ids) => cpaStore?.countCredentialBindings(ids) ?? 0,
+      leaveNodes: (ids) => profiles.leaveNodes(ids),
+      restoreCredentials: async (ids) =>
+        (await cpaRuntime?.restoreBindings(ids, ownerOfInstance))?.failures ?? [],
+    }),
   });
   /** Each check of a node starts its own probe egress; these are bounded per user and in all. */
   const exitChecks = createExitCheckLimiter();
@@ -185,51 +166,27 @@ export async function startClientGateway(
   // The node lookup refuses one the user may not use, unchanged, before any probe starts.
   const checkProxy = async (user: FrontendUser, id: string) =>
     exitChecker.check(user.id, id, proxyCatalog.getNodeConfig(user, id));
-  const cpaStore = settings.cpaBrokerSocket
-    ? await createCpaStore({
-        file: join(profile, "cpa.sqlite"),
-        legacySharedKeyOwnerId: userStore.bootstrapAdmin.id,
-      })
-    : undefined;
-  /** A shared CPA instance's credentials go out through the bootstrap admin's exits. */
-  const exitOwner = (user: FrontendUser, instance: { scope: string }) =>
-    instance.scope === "shared" ? userStore.bootstrapAdmin : user;
   const cpaRuntime = cpaStore
     ? createCpaRuntime({
         store: cpaStore,
         driver: createCpaBrokerDriver(settings.cpaBrokerSocket!),
-        resolveProxyForUser: async (user, proxyId, instance) => {
-          user = exitOwner(user, instance);
-          if (!proxyId) throw new CpaError(409, "CPA_PROXY_REQUIRED", "请为授权选择出口节点");
-          const proxy = await proxyCatalog.resolveProxyForUser(user, proxyId);
-          const scope = egressScope(user.id, proxyId);
-          const metadata = await networkRuntime.timeZoneForEgress(scope);
-          return {
-            ...proxy,
-            timeZone: metadata.timeZone,
-            health: await networkRuntime.egressStatus(scope),
-          };
-        },
-        checkProxyForUser: async (user, proxyId, instance) => {
-          user = exitOwner(user, instance);
-          const proxy = await proxyCatalog.resolveProxyForUser(user, proxyId);
-          const health = await networkRuntime.checkEgress(egressScope(user.id, proxyId));
-          if (health.status !== "healthy" || !health.timeZone)
-            throw new CpaError(
-              503,
-              "CPA_EXIT_UNAVAILABLE",
-              health.error ?? "出口检测失败，请检查节点后重试",
-            );
-          return { ...proxy, timeZone: health.timeZone, health };
-        },
-        proxyStatusForInstance: async (instance, proxyId) => {
-          const ownerId = instance.ownerId ?? userStore.bootstrapAdmin.id;
-          return networkRuntime.egressStatus(egressScope(ownerId, proxyId));
-        },
+        ...createCpaExits({
+          catalog: proxyCatalog,
+          network: networkRuntime,
+          bootstrapAdmin: () => userStore.bootstrapAdmin,
+        }),
         userEnabled: (id) => userStore.getUser(id)?.enabled === true,
         userName: (id) => userStore.getUser(id)?.username,
       })
     : undefined;
+  const cpaOAuth =
+    cpaRuntime &&
+    createCpaBrowserOAuth({
+      runtime: cpaRuntime,
+      profileUser,
+      profileNode: (id) => accountStore.get(id)?.proxyId,
+      publish: (sid, tab, status) => hub.publish(sid, { t: "cpa-oauth", tab, status }),
+    });
   if (cpaRuntime) {
     const restored = await cpaRuntime.restore(ownerOfInstance);
     if (restored.failures.length)
@@ -345,7 +302,8 @@ export async function startClientGateway(
           pixelCapacity,
           grabSlots,
           displayGrabbable: settings.displayGrabbable,
-          onNavigated: captureCpaCallback,
+          onNavigated: (account, sid, { tab, url }) =>
+            void cpaOAuth?.capture(account.id, sid, tab, url),
           onTabClosed: (sid, tab) => {
             hub.forgetTab(sid, tab);
             notifications.forgetTab(sid, tab);
@@ -405,24 +363,6 @@ export async function startClientGateway(
     activate: (sid, tab) =>
       void hub.activateTab(sid, tab).catch((error) => report("notification tab activation", error)),
   });
-  /** CPA picks up its OAuth callback from the workspace's address bar. */
-  function captureCpaCallback(
-    account: { id: string },
-    sid: string,
-    message: { tab: string; url: string },
-  ) {
-    const user = profileUser(account.id);
-    if (user)
-      void cpaRuntime
-        ?.captureBrowserCallback(user, accountStore.get(account.id)?.proxyId, message.url)
-        .then((captured) => {
-          if (captured) hub.publish(sid, { t: "cpa-oauth", tab: message.tab, status: "submitted" });
-        })
-        .catch(() => {
-          hub.publish(sid, { t: "cpa-oauth", tab: message.tab, status: "error" });
-          console.error("CPA automatic callback failed; manual submission remains available");
-        });
-  }
   const grabSlots = createGrabSlots();
   const pixelCapacity = createPixelCapacity({
     maxActive: Infinity,
@@ -456,32 +396,12 @@ export async function startClientGateway(
     build: () => viewerBuildId(),
     isStopping,
     onPresence: (sid) => notifications.presenceChanged(sid),
-    liveTree: liveTree.enabled,
+    liveTree: liveTreeEnabled,
     report,
   });
-  /**
-   * Whether closing a page would cut something short: a CPA authorization in it (true), or a reply
-   * being written (true, or the page's DOM fingerprint when evaluateInPage gives one).
-   */
-  const pageBusy = async (runtime: ClientRuntime, target: TargetRef): Promise<boolean | string> => {
-    const user = profileUser(runtime.account.id);
-    const address = runtime.metadata.get(target.targetId)?.url;
-    if (
-      user &&
-      address &&
-      cpaRuntime?.browserAuthorizing(user, accountStore.get(runtime.account.id)?.proxyId, address)
-    )
-      return true;
-    if (runtime.recovery.isBlocked(target.targetId)) return false;
-    // Whether the page is writing a reply, which closing or reloading it would cut short.
-    const generating = await evaluateInPage(
-      runtime.browser.send,
-      target.sessionId,
-      PAGE_GENERATING_EXPRESSION,
-      "Idle page inspection timed out",
-    );
-    return generating === true || typeof generating === "string" ? generating : false;
-  };
+  const busyPages = createBusyPages({
+    authorizing: (profileId, address) => cpaOAuth?.authorizing(profileId, address) === true,
+  });
   const idleReaper = createIdleReaper({
     sessions: () =>
       clientSessions
@@ -496,16 +416,7 @@ export async function startClientGateway(
     keepOffline: (userId) => userStore.getUser(userId)?.keepOffline ?? settings.idleKeepPerUser,
     isBusy: async (sid) => {
       const runtime = registry.get(sid);
-      if (!runtime) return false;
-      // DOM fingerprints of the pages writing a reply, which tell a stuck one apart.
-      const writing: string[] = [];
-      for (const target of runtime.targets.values()) {
-        if (target.type !== "page") continue;
-        const busy = await pageBusy(runtime, target);
-        if (busy === true) return true;
-        if (typeof busy === "string") writing.push(busy);
-      }
-      return writing.length > 0 && { activity: writing.join("|") };
+      return runtime ? busyPages.session(runtime) : false;
     },
     release: (sid, token) => registry.sleep(sid, token),
     graceMs: settings.idleGraceMs,
@@ -626,8 +537,6 @@ export async function startClientGateway(
     idleReaper,
     idleKeepDefault: settings.idleKeepPerUser,
     platforms,
-    requirePlatform,
-    profileSystem,
     checkProxy,
     exitChecks,
     requireSession,
@@ -659,56 +568,31 @@ export async function startClientGateway(
   const reapIdleResources = () =>
     lock.run(async () => {
       if (stopping) return;
-      for (const record of clientSessions.all()) {
-        if (registry.isStarted(record.sid)) continue;
-        try {
-          if (record.sleepingSince === undefined) await clientSessions.setSleeping(record, true);
-          else await registry.expireSleepingLocked(record);
-        } catch (error) {
-          report("sleeping client cleanup", error);
-        }
-      }
-      for (const id of await accounts.closeUnused(
-        (id) => registry.profileInUse(id),
-        ACCOUNT_IDLE_CLOSE_MS,
-      ))
-        console.log(
-          `idle: profile ${id} browser closed (unused ${Math.round(ACCOUNT_IDLE_CLOSE_MS / 60_000)} min)`,
-        );
+      await registry.settleSleepingLocked((error) => report("sleeping client cleanup", error));
+      await accounts.closeUnusedLocked((id) => registry.profileInUse(id), ACCOUNT_IDLE_CLOSE_MS);
     });
   if (e2e)
     registerE2eRoutes(app, ctx, {
       advance: (milliseconds) => (e2eIdleOffset += milliseconds),
       reap: reapIdleResources,
     });
-  // Wait for old cleanup before another operation can reuse a SID or profile.
-  const stopHealthWatch = accounts.watchHealth({
-    run: (task) => lock.run(task),
-    isStopping,
-    async onDead(account) {
-      for (const runtime of [...registry.values()]) {
-        if (runtime.account !== account) continue;
-        await registry.teardown(runtime.sid, {
-          onStopError: (error) => report("crashed workspace cleanup", error),
-        });
-      }
-    },
-  });
+  const closeDeadBrowsers = () =>
+    lock.run(async () => {
+      if (stopping) return;
+      await accounts.closeDeadLocked(async (account) => {
+        for (const runtime of [...registry.values()])
+          if (runtime.account === account)
+            await registry.teardown(runtime.sid, {
+              onStopError: (error) => report("crashed workspace cleanup", error),
+            });
+      });
+    });
   // Revoked logins (logout, password/role/enabled change, deletion) close the user's
   // connections now; the periodic check below still catches logins that simply expire.
   const stopRevocationWatch = userStore.onLoginsRevoked((userId) => {
     hub.closeRevoked(userId);
     notifications.closeUnauthorized();
   });
-  const statusTimer = setInterval(() => {
-    hub.closeUnauthorized();
-    notifications.closeUnauthorized();
-    void resources
-      .sample()
-      .then(() => hub.broadcastStatus())
-      .catch((error) => report("resource sampling", error));
-  }, 3000);
-  statusTimer.unref?.();
   const tabRester = createTabRester({
     afterMs: settings.tabRestMs,
     sids: () => registry.sids(),
@@ -717,15 +601,11 @@ export async function startClientGateway(
       return (
         runtime && {
           tabs: runtime.tabs,
-          async isBusy(tab) {
-            const target = runtime.targets.get(tab);
-            return (
-              !target ||
-              hub.usesMic(tab) ||
-              pixelCapacity.holder(sid)?.tab === tab ||
-              (await pageBusy(runtime, target)) !== false
-            );
-          },
+          isBusy: async (tab) =>
+            !runtime.targets.has(tab) ||
+            hub.usesMic(tab) ||
+            pixelCapacity.holder(sid)?.tab === tab ||
+            (await busyPages.page(runtime, tab)) !== false,
         }
       );
     },
@@ -736,65 +616,69 @@ export async function startClientGateway(
       ),
     onError: (error) => report("background tab sleep", error),
   });
-  const idleTimer = setInterval(
-    () => {
-      void idleReaper.sweep();
-      void tabRester.sweep();
-      void reapIdleResources().catch((error) => report("idle resource cleanup failed", error));
-    },
-    e2e ? 200 : 3000,
-  );
-  idleTimer.unref?.();
-  let oauthSync: Promise<unknown> | undefined;
-  const oauthTimer = cpaRuntime
-    ? setInterval(() => {
-        if (oauthSync) return;
-        oauthSync = cpaRuntime
-          .reconcileOAuth(ownerOfInstance)
-          .catch((error) => report("CPA authorization sync failed", error))
-          .finally(() => {
-            oauthSync = undefined;
-          });
-      }, 3000)
-    : undefined;
-  oauthTimer?.unref();
+  const reported = (message: string) => (error: unknown) => report(message, error);
+  const idleSweepMs = e2e ? 200 : 3000;
+  const cpaWatch = cpaRuntime?.watch(ownerOfInstance);
+  const periodic = [
+    every(
+      3000,
+      () => {
+        hub.closeUnauthorized();
+        notifications.closeUnauthorized();
+      },
+      reported("expired sign-in check"),
+    ),
+    every(
+      3000,
+      async () => {
+        await resources.sample();
+        hub.broadcastStatus();
+      },
+      reported("resource sampling"),
+    ),
+    every(2000, closeDeadBrowsers, reported("browser health recovery")),
+    every(idleSweepMs, idleReaper.sweep, reported("idle client cleanup")),
+    every(idleSweepMs, tabRester.sweep, reported("background tab sleep")),
+    every(idleSweepMs, reapIdleResources, reported("idle resource cleanup failed")),
+  ];
 
   // ---------------------------------------------------------------- start and stop
-  let stopPromise: Promise<void> | undefined;
   const signalHandlers = new Map<NodeJS.Signals, () => void>();
-  const stop = (): Promise<void> => {
-    if (stopPromise) return stopPromise;
+  const shutDown = async () => {
     stopping = true;
-    stopHealthWatch();
-    clearInterval(statusTimer);
+    for (const task of periodic) void task.stop();
     stopRevocationWatch();
-    clearInterval(idleTimer);
-    clearInterval(oauthTimer);
     idleReaper.dispose();
     for (const [signal, handler] of signalHandlers) process.removeListener(signal, handler);
-    stopPromise = (async () => {
-      await hub.close().catch(() => {});
-      notifications.close();
-      await assetFetcher.close().catch((error) => report("asset shutdown failed", error));
-      await app.close().catch(() => {});
-      await oauthSync;
-      await cpaRuntime?.drain();
-      await lock.run(async () => {
-        await registry.stopAll((error) => report("client shutdown failed", error));
-        await accounts.closeAll();
-        userStore.close();
-        cpaStore?.close();
-        remoteCc.close();
-        remoteCcStore.close();
-        mailbox.close();
-        if (managedProfile) {
-          await rm(profile, { recursive: true, force: true });
-          if (!settings.accountsDir) await rm(accountsDir, { recursive: true, force: true });
-        }
-      });
-    })();
-    return stopPromise;
+    /** Whatever one part does, the browsers and databases after it are still closed. */
+    const step = async (part: string, close: () => unknown) => {
+      try {
+        await close();
+      } catch (error) {
+        console.error(`shutdown of ${part} failed`, error);
+      }
+    };
+    await step("viewer connections", hub.close);
+    await step("notifications", () => notifications.close());
+    await step("asset fetches", assetFetcher.close);
+    const cutOff = setTimeout(() => app.server.closeAllConnections(), REQUEST_DRAIN_MS);
+    await step("HTTP server", () => app.close());
+    clearTimeout(cutOff);
+    await cpaWatch?.stop();
+    await cpaRuntime?.drain();
+    await lock.run(async () => {
+      await registry.stopAll((error) => console.error("shutdown of a workspace failed", error));
+      await step("browsers", accounts.closeAll);
+      await remoteCc.close();
+      for (const [part, store] of Object.entries({ userStore, cpaStore, remoteCcStore, mailbox }))
+        await step(part, () => store?.close());
+      if (managedProfile)
+        for (const directory of settings.accountsDir ? [profile] : [profile, accountsDir])
+          await step(directory, () => rm(directory, { recursive: true, force: true }));
+    });
   };
+  let stopPromise: Promise<void> | undefined;
+  const stop = (): Promise<void> => (stopPromise ??= shutDown());
   if (options.signals !== false)
     for (const signal of ["SIGINT", "SIGTERM"] as const) {
       const handler = () => void stop().finally(() => process.exit(0));
