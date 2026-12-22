@@ -35,6 +35,7 @@ services:
       # with these. The browser runs unprivileged with its sandbox on: do not use --no-sandbox.
       - SYS_ADMIN
       - SYS_CHROOT
+    # An empty default leaves the value to the program that reads it, the only place that states it.
     environment:
       TINI_KILL_PROCESS_GROUP: "1"
       MIRROR_ACCESS_PASSWORD: ${MIRROR_ACCESS_PASSWORD:?Set MIRROR_ACCESS_PASSWORD in .env}
@@ -56,8 +57,8 @@ services:
       MIRROR_OIDC_REVALIDATE_DAYS: ${MIRROR_OIDC_REVALIDATE_DAYS:-}
       MIRROR_START_URL: ${MIRROR_START_URL:-https://claude.ai/}
       MIRROR_PROXY_INPUT: ${MIRROR_PROXY_INPUT:-hybrid}
-      MIRROR_INPUT_ACKS: ${MIRROR_INPUT_ACKS:-shadow}
-      MIRROR_LIVE_TREE: ${MIRROR_LIVE_TREE:-1}
+      MIRROR_INPUT_ACKS: ${MIRROR_INPUT_ACKS:-}
+      MIRROR_LIVE_TREE: ${MIRROR_LIVE_TREE:-}
       MIRROR_IDLE_GRACE_MS: ${MIRROR_IDLE_GRACE_MS:-}
       MIRROR_IDLE_KEEP_PER_USER: ${MIRROR_IDLE_KEEP_PER_USER:-}
       MIRROR_TAB_REST_MS: ${MIRROR_TAB_REST_MS:-}
@@ -70,10 +71,10 @@ services:
       MIRROR_CANVAS_SITES: ${MIRROR_CANVAS_SITES:-}
       # Connections reach the gateway from this network's gateway address or from Caddy on it.
       MIRROR_TRUSTED_PROXIES: ${SERVER_SUBNET:-172.31.66.0/24}
-      EGRESS_POLICY: ${EGRESS_POLICY:-on}
+      EGRESS_POLICY: ${EGRESS_POLICY:-}
       EGRESS_BLOCK: ${EGRESS_BLOCK:-}
       # The entrypoint checks it, exports TZ and points /etc/localtime at it before Chrome starts.
-      MIRROR_TIMEZONE: ${TZ:-Etc/UTC}
+      MIRROR_TIMEZONE: ${TZ:-}
     ports:
       - "${SERVER_BIND:-127.0.0.1}:${SERVER_PORT:-3010}:3010"
     volumes:

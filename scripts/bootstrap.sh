@@ -32,12 +32,15 @@ if [[ ! -e .env ]]; then
   temp_env=".env.tmp.$$"
   trap 'rm -f "$temp_env"' EXIT
   {
+    # No browser profile opens without compose.runtime.yml.
+    printf 'COMPOSE_FILE=%s\n' "${COMPOSE_FILE:-compose.yml:compose.runtime.yml}"
     printf 'MIRROR_ACCESS_PASSWORD=%s\n' "$password"
     printf 'MIRROR_AUTH_SECRET=%s\n' "${MIRROR_AUTH_SECRET:-$(openssl rand -hex 32)}"
     # Production refuses to start without it; local evaluation opens the published port.
     printf 'MIRROR_PUBLIC_ORIGIN=%s\n' "${MIRROR_PUBLIC_ORIGIN:-http://127.0.0.1:${SERVER_PORT:-3010}}"
-    printf 'SERVER_BIND=%s\n' "${SERVER_BIND:-127.0.0.1}"
-    printf 'SERVER_PORT=%s\n' "${SERVER_PORT:-3010}"
+    for name in SERVER_BIND SERVER_PORT; do
+      if [[ -n ${!name:-} ]]; then printf '%s=%s\n' "$name" "${!name}"; fi
+    done
   } >"$temp_env"
   mv "$temp_env" .env
   trap - EXIT

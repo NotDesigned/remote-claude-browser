@@ -21,7 +21,6 @@ artifacts/
 
 # This deployment's own notes and settings.
 /requirement.md
-deploy/remote/local.env
 client/ssh/
 
 # This machine's private deployment overrides.

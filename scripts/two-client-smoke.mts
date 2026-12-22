@@ -10,7 +10,7 @@ import type { Down, Up } from "../packages/protocol/src/index";
 import { decodePxBinary, encodeResumeCursors } from "../packages/protocol/src/index";
 import { writeArtifact } from "./lib/artifacts.mjs";
 import { freePort, startE2EGateway, type E2EGateway } from "./lib/e2e-gateway.mts";
-import { delay } from "./lib/wait.mts";
+import { delay, watchdog } from "./lib/wait.mts";
 
 /** Binary pixel frames carry raw JPEG; keep only the metadata the checks use. */
 function pixelDown(raw: Buffer): Down {
@@ -22,7 +22,7 @@ function pixelDown(raw: Buffer): Down {
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through scripts/limited-run.sh");
 const require = createRequire(new URL("../packages/gateway/package.json", import.meta.url));
 const WebSocket = require("ws") as typeof import("ws").WebSocket;
-const watchdog = setTimeout(() => process.exit(124), 300000);
+const timer = watchdog(300_000);
 const temp = await mkdtemp(join(tmpdir(), "two-client-fixture-"));
 const clients: Viewer[] = [];
 let gateway: E2EGateway | undefined;
@@ -253,6 +253,14 @@ async function evaluate<T = unknown>(
   });
   assert.equal(response.status, 200);
   return ((await response.json()) as { value: T }).value;
+}
+/** Changes the page and waits until the gateway has recorded it; its stream position then. */
+async function changePage(owner: string, sid: string, tab: string, statement: string) {
+  const seq = async () => (await state(owner, sid)).tabs.find((item) => item.tab === tab)!.seq;
+  const before = await seq();
+  await evaluate(owner, sid, tab, `(() => { ${statement}; return true; })()`);
+  await waitFor(async () => (await seq()) > before, `the gateway to record: ${statement}`);
+  return seq();
 }
 async function focusEnd(owner: string, sid: string, tab: string) {
   await evaluate(
@@ -646,9 +654,12 @@ try {
     aTab,
     "localStorage.setItem('qa-shared-draft', 'client A draft'); true",
   );
-  assert.equal(
-    await evaluate("b", second.sid, bTab, "localStorage.getItem('qa-shared-draft')"),
-    "client A draft",
+  // The other page's process learns of the write a moment later.
+  await waitFor(
+    async () =>
+      (await evaluate("b", second.sid, bTab, "localStorage.getItem('qa-shared-draft')")) ===
+      "client A draft",
+    "A's website storage in B's page",
   );
   await evaluate("b", second.sid, bTab, "localStorage.removeItem('qa-shared-draft'); true");
   checks.websiteStorageShared = true;
@@ -793,24 +804,12 @@ try {
 
   // A dropped connection continues from its replay position: only the missed deltas arrive,
   // the geometry agreement is inherited, and input works without a new snapshot.
-  await evaluate(
-    "a",
-    first.sid,
-    aTab,
-    "(() => { document.body.dataset.resume = 'live'; return true; })()",
-  );
-  await waitFor(() => (a.cursors.get(aTab)?.nextSeq ?? 0) > 0, "A has a replay cursor");
-  await delay(500);
+  const live = await changePage("a", first.sid, aTab, "document.body.dataset.resume = 'live'");
+  await waitFor(() => (a.cursors.get(aTab)?.nextSeq ?? 0) > live, "A's replay cursor to follow");
   const cursor = { ...a.cursors.get(aTab)! };
   const pageKey = a.connectionKey;
   await a.close();
-  await evaluate(
-    "a",
-    first.sid,
-    aTab,
-    "(() => { document.body.dataset.resume = 'missed'; return true; })()",
-  );
-  await delay(500);
+  await changePage("a", first.sid, aTab, "document.body.dataset.resume = 'missed'");
   a = await new Viewer(
     "a",
     first.sid,
@@ -878,13 +877,12 @@ try {
     await waitFor(() => a.cursors.has(other), "the new tab's snapshot");
     const left = a.cursors.get(aTab)!;
     a.send({ t: "held", tabs: [[aTab, left.epoch, left.nextSeq]] });
-    await evaluate(
+    await changePage(
       "a",
       first.sid,
       aTab,
-      "document.querySelector('#native-messages').append('在后台时的变化'); true",
+      "document.querySelector('#native-messages').append('在后台时的变化')",
     );
-    await delay(500);
     from = a.messages.length;
     a.send({ t: "nav", tab: aTab, action: "activate" });
     await waitFor(
@@ -1060,7 +1058,7 @@ try {
   );
   throw error;
 } finally {
-  clearTimeout(watchdog);
+  clearTimeout(timer);
   for (const client of clients) client.socket.terminate();
   await gateway?.stop();
   await new Promise<void>((done) => fixture.close(() => done()));

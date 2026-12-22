@@ -1,7 +1,6 @@
 // One isolated Chromium, two local fixture pages. Never connects to the authenticated browser.
 // Also times the input-ack fence: from the command to its answer in the page's ordered stream.
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { chromium } from "playwright";
 import { createInputRelay } from "../packages/gateway/src/input/relay";
@@ -9,39 +8,19 @@ import { createAgentBundle } from "../packages/agent/dist/index.js";
 import { ChunkReassembler } from "../packages/protocol/src/index";
 import { editableText } from "../packages/protocol/src/index";
 import type { Up, Down, eventWithTime } from "../packages/protocol/src/index";
-import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
+import { serveViewer } from "./lib/viewer-server.mjs";
 import { writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
+import { watchdog } from "./lib/wait.mts";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use limited-run.sh");
-const watchdog = setTimeout(() => process.exit(124), 90000);
+const timer = watchdog(90_000);
 const require = createRequire(new URL("../packages/gateway/package.json", import.meta.url));
 const { WebSocketServer } = require("ws");
-const root = viewerDist();
 const editorStyle =
   "position:absolute;left:20px;top:30px;width:400px;height:120px;border:1px solid black;font-size:18px;white-space:pre-wrap";
 const remoteHtml = `<!doctype html><html><body style="margin:0"><div id="editor" contenteditable="true" role="textbox" style="${editorStyle}"><p><br></p></div></body></html>`;
-const server = createServer(async (request, response) => {
-  const path = new URL(request.url!, "http://fixture.test").pathname;
-  if (path === "/api/client/session") {
-    response.writeHead(200, { "content-type": "application/json" }).end(
-      JSON.stringify({
-        sid: "client-1",
-        label: "独立会话 1",
-        sharedAccount: true,
-      }),
-    );
-    return;
-  }
-  if (path === "/remote") {
-    response.writeHead(200, { "content-type": "text/html" }).end(remoteHtml);
-    return;
-  }
-  // Any failure to read a file is a 404 here.
-  await serveViewerFile(root, path, response).catch(() => response.writeHead(404).end());
-});
-await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+const { server, origin } = await serveViewer("独立会话 1", { "/remote": remoteHtml });
 const browser = await chromium.launch({
   executablePath: chromePath(),
   headless: true,
@@ -492,7 +471,7 @@ try {
     console.error("Fixture input diagnostics:", JSON.stringify(await failureDetails()));
   throw error;
 } finally {
-  clearTimeout(watchdog);
+  clearTimeout(timer);
   await browser.close();
   for (const socket of wss.clients) socket.terminate();
   await new Promise<void>((r) => wss.close(r));
