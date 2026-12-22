@@ -47,7 +47,6 @@
 // whole snapshot's bytes; the runs report how many subtrees, catch-ups and rebuilds there were.
 // MIRROR_LIVE_TREE_VERIFY=1 also checks the tree against the page after every run.
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
 import { readFile, writeFile } from "node:fs/promises";
 import {
   chromium,
@@ -70,7 +69,7 @@ import { pageSyncMetrics } from "../packages/gateway/src/hub/live-tree/metrics";
 import { createInputRelay, type InputMsg } from "../packages/gateway/src/input/relay";
 import { ackCaps } from "../packages/gateway/src/input/acks";
 import { CATCH_UP_INTERVAL_MS, ViewerConn } from "../packages/gateway/src/ws/viewerconn";
-import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
+import { serveViewer } from "./lib/viewer-server.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 import { waitFor, watchdog } from "./lib/wait.mts";
 import { smokeLiveTree } from "./lib/live-tree.mts";
@@ -92,7 +91,6 @@ import {
   type AckHarness,
 } from "./lib/ack-harness.mts";
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use limited-run.sh");
-const root = viewerDist();
 const fixture = (name: string) => readFile(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
 const editorBundle = (await fixture("prosemirror-composer.js")).replaceAll(
   "</script",
@@ -103,19 +101,7 @@ const remoteHtml = (await fixture("composer.html")).replace(
   () => `<script>${editorBundle}</script>`,
 );
 const remoteUrl = "https://claude.ai/composer-input-fixture";
-const server = createServer(async (request, response) => {
-  const path = new URL(request.url!, "http://fixture").pathname;
-  if (path === "/api/client/session") {
-    response
-      .writeHead(200, { "content-type": "application/json" })
-      .end(JSON.stringify({ sid: "client-1", label: "Composer QA", sharedAccount: true }));
-    return;
-  }
-  // Any failure to read a file is a 404 here.
-  await serveViewerFile(root, path, response).catch(() => response.writeHead(404).end());
-});
-await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+const { server, origin } = await serveViewer("Composer QA");
 const browser = await chromium.launch({
   executablePath: chromePath(),
   headless: true,

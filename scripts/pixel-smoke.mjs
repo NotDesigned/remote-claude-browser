@@ -1,9 +1,8 @@
 // Controlled UI fixture only: never connects to the user's browser or a CAPTCHA service.
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { chromium } from "playwright";
-import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
+import { serveViewer } from "./lib/viewer-server.mjs";
 import { artifactPath, writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 import { watchdog } from "./lib/wait.mts";
@@ -12,22 +11,7 @@ if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use scripts/limite
 const timer = watchdog(90_000);
 const require = createRequire(new URL("../packages/gateway/package.json", import.meta.url));
 const { WebSocketServer } = require("ws");
-const root = viewerDist();
-const server = createServer(async (request, response) => {
-  const path = new URL(request.url, "http://fixture.test").pathname;
-  if (path === "/api/client/session") {
-    response.writeHead(200, { "content-type": "application/json" }).end(
-      JSON.stringify({
-        sid: "client-1",
-        label: "独立会话 1",
-        sharedAccount: true,
-      }),
-    );
-    return;
-  }
-  // Any failure to read a file is a 404 here.
-  await serveViewerFile(root, path, response).catch(() => response.writeHead(404).end());
-});
+const { server, origin } = await serveViewer("独立会话 1");
 const wss = new WebSocketServer({ server, path: "/ws" });
 const inputs = [];
 const views = [];
@@ -124,8 +108,6 @@ wss.on("connection", (socket) => {
     if (message.t === "ptr") inputs.push(message);
   });
 });
-await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-const origin = `http://127.0.0.1:${server.address().port}`;
 const browser = await chromium.launch({
   executablePath: chromePath(),
   headless: true,

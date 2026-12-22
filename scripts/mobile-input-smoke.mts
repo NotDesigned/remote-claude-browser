@@ -3,7 +3,6 @@
 // slow link (scripts/lib/slow-link.mts), and the last connection's inputs must each be
 // acknowledged once, in order, none refused.
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
 import { chromium, webkit } from "playwright";
 import {
   EventType,
@@ -14,7 +13,7 @@ import {
 } from "../packages/protocol/src/index";
 import { TabHub } from "../packages/gateway/src/hub/tabhub";
 import { createInputRelay, type InputMsg } from "../packages/gateway/src/input/relay";
-import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
+import { serveViewer } from "./lib/viewer-server.mjs";
 import { writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 import { watchdog } from "./lib/wait.mts";
@@ -37,7 +36,6 @@ import {
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use limited-run.sh");
 const baseline = process.env.MOBILE_TOUCH_BASELINE === "1";
 const webkitViewer = process.env.MOBILE_TOUCH_ENGINE === "webkit";
-const root = viewerDist();
 const remoteHtml = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>
 body{margin:0;height:1800px;background:linear-gradient(#fff,#ddd);font:16px sans-serif}#editor{position:absolute;left:20px;top:20px;width:280px;height:80px;border:1px solid #555}#tap{position:absolute;left:20px;top:125px;width:160px;height:36px}.hover-row{position:absolute;left:20px;top:180px;width:280px;height:40px;background:#eee}.hover-button{position:absolute;right:4px;top:0;width:0;height:40px;opacity:0;pointer-events:none}.hover-row:hover .hover-button{width:40px;opacity:1;pointer-events:auto}@media(pointer:coarse){.hover-button{width:40px;opacity:1;pointer-events:auto}}#nested{position:absolute;left:20px;top:270px;width:280px;height:150px;overflow:auto;border:1px solid #333}#nested-content{height:1000px;background:linear-gradient(#cde,#7ad)}#bottom{position:absolute;top:1500px}#slider{position:absolute;left:20px;top:450px;width:280px;height:44px;background:#ddd}#thumb{position:absolute;width:44px;height:44px;background:#777;touch-action:none}
 #password,#existing-password{position:absolute;left:20px;top:225px;width:280px;height:30px}#existing-password{top:510px}</style></head><body><input id="password" type="password" autocomplete="current-password"><input id="existing-password" type="password" value="Existing-Ab9!"><div id="editor" contenteditable="true" role="textbox"></div><button id="tap" onclick="window.tapCount++">Tap button</button><div class="hover-row">Hover menu<button class="hover-button" id="menu" onclick="window.menuCount++">⋯</button></div><div id="nested"><div id="nested-content">Nested scrolling</div></div><div id="slider"><div id="thumb"></div></div><p id="bottom">Bottom of page</p><script>window.tapCount=0;window.menuCount=0;window.dragX=0;window.dragEvents=[];let startX=null;const thumb=document.getElementById('thumb');thumb.addEventListener('touchstart',e=>{e.preventDefault();startX=e.touches[0].clientX;window.dragEvents.push(e.type)}, {passive:false});document.addEventListener('touchmove',e=>{if(startX===null)return;e.preventDefault();window.dragX=e.touches[0].clientX-startX;thumb.style.transform='translateX('+window.dragX+'px)';window.dragEvents.push(e.type)}, {passive:false});document.addEventListener('touchend',()=>{if(startX===null)return;startX=null;window.dragEvents.push('touchend')});</script></body></html>`;
@@ -64,23 +62,7 @@ const fixture = remoteHtml.replace(
   `<div style="position:absolute;top:560px">${thinkingIndicator}${workingMark}</div>${codePane}</body>`,
 );
 const remoteUrl = "https://claude.ai/remote-mirror-fixture";
-const server = createServer(async (request, response) => {
-  const path = new URL(request.url!, "http://fixture").pathname;
-  if (path === "/api/client/session") {
-    response.writeHead(200, { "content-type": "application/json" }).end(
-      JSON.stringify({
-        sid: "client-1",
-        label: "Mobile QA",
-        sharedAccount: true,
-      }),
-    );
-    return;
-  }
-  // Any failure to read a file is a 404 here.
-  await serveViewerFile(root, path, response).catch(() => response.writeHead(404).end());
-});
-await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+const { server, origin } = await serveViewer("Mobile QA");
 const browser = await chromium.launch({
   executablePath: chromePath(),
   headless: true,
