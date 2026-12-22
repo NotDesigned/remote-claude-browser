@@ -567,8 +567,8 @@ export function createWsServer(opts: WsServerOpts): WsServer {
     // The HTTP server no longer watches an upgraded socket, and authorization below is
     // asynchronous: a client that resets meanwhile must not throw out of the process.
     socket.on("error", () => socket.destroy());
-    const requestPath = new URL(request.url ?? "/", "http://gateway.invalid").pathname;
-    if (requestPath !== path) {
+    // Null for a target that is no URL ("//"), which anyone can send.
+    if (URL.parse(request.url ?? "/", "http://gateway.invalid")?.pathname !== path) {
       rejectUpgrade(socket, "404 Not Found");
       return;
     }

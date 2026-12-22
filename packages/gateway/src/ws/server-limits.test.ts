@@ -95,6 +95,36 @@ describe("upgrade errors", () => {
   });
 });
 
+describe("upgrade targets", () => {
+  it("answers one that is no URL path, instead of failing outside any request", async () => {
+    const server = createServer();
+    const wsServer = createWsServer({
+      server,
+      sessionForRequest: () => "s",
+      hubsForSession: () => [],
+    });
+    const unhandled: unknown[] = [];
+    const collect = (error: unknown) => void unhandled.push(error);
+    process.on("unhandledRejection", collect);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const raw = connect((server.address() as AddressInfo).port, "127.0.0.1");
+      let answer = "";
+      raw.on("data", (chunk) => (answer += chunk.toString()));
+      raw.write(
+        "GET // HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+      );
+      await vi.waitFor(() => expect(answer).toMatch(/^HTTP\/1\.1 404 /));
+      raw.destroy();
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", collect);
+      await wsServer.close();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
 describe("delta batching state", () => {
   const delta = (tab: string): Extract<Down, { t: "delta" }> => ({
     t: "delta",
