@@ -202,7 +202,11 @@ const server = createServer(async (request, response) => {
         Object.assign(source, metadata);
         if (subscriptionUrl) source.subscription = true;
       }
-      return sendJson(response, { source: { ...source, canManage: true } });
+      // The refreshed subscription no longer has a node in use.
+      const lost = url.pathname.endsWith("/refresh")
+        ? { lost: { nodes: ["家宽 1"], profiles: 2, credentials: 1 } }
+        : {};
+      return sendJson(response, { source: { ...source, canManage: true, ...lost } });
     }
     if (url.pathname === "/api/cpa/instances") {
       if (request.method === "GET")
@@ -523,6 +527,10 @@ try {
     assert.match(dialogs.at(-1), /2 个浏览器配置、1 个 CPA 授权/);
     await click(panel.getByRole("button", { name: `刷新订阅「${sourceName}订阅」`, exact: true }));
     await panel.getByText("订阅已刷新。", { exact: true }).waitFor();
+    assert.match(
+      await panel.getByRole("alert").innerText(),
+      /已没有「家宽 1」。绑定它们的 2 个浏览器配置、1 个 CPA 授权失去出口/,
+    );
     assert.match(dialogs.at(-1), /2 个浏览器配置、1 个 CPA 授权/);
     await click(panel.getByRole("button", { name: `删除来源「${sourceName}订阅」`, exact: true }));
     await panel.getByText("来源已删除。", { exact: true }).waitFor();

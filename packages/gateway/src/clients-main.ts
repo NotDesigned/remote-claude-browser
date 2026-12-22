@@ -4,6 +4,7 @@
  * infrastructure is not an unlinkability guarantee.
  *
  * This file only builds the parts and wires them together:
+ * - gateway-settings.ts: the environment variables used here, checked before anything is opened
  * - auth/session-access.ts: who is asking, and which workspaces and profiles are theirs
  * - session/runtime-registry.ts: starting and ending workspace browsers, and their locking rules
  * - session/client-runtime.ts: one workspace's browser
@@ -19,17 +20,15 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { registerAccountRoutes } from "./auth/account-routes";
 import { createSessionGuard } from "./auth/middleware";
-import { createOidc, oidcSettingsFromEnv } from "./auth/oidc";
+import { createOidc } from "./auth/oidc";
 import { createSessionAccess } from "./auth/session-access";
 import { createUserGate } from "./auth/user-gate";
 import { createUserStore, type FrontendUser } from "./auth/users";
 import { createAssetCache } from "./assets/cache";
 import { createAssetFetcher } from "./assets/fetch";
-import { assetLimitsFromEnv } from "./assets/limits";
 import { registerAssetRoutes } from "./assets/route";
 import { ANY_SESSION_TAB, assetPath } from "./assets/token";
 import { createAccountPool, sendNotify } from "./browser/account-pool";
-import { configuredBrowserEngine } from "./browser/engine";
 import { evaluateInPage } from "./browser/evaluate";
 import { BROWSER_PLATFORMS, type BrowserPlatform } from "./browser/identity";
 import { createGrabSlots } from "./browser/pixel-window";
@@ -45,6 +44,7 @@ import { registerProxyRoutes } from "./egress/routes";
 import { createRuntimeClient } from "./egress/runtime-client";
 import { createExitChecker, createExitCheckLimiter } from "./egress/probe-limit";
 import { createScopedExits, egressScope } from "./egress/scoped-exits";
+import { gatewaySettings } from "./gateway-settings";
 import { registerErrorHandler } from "./http-errors";
 import { createMailboxService, registerMailboxRoutes, RESEND_WEBHOOK_PATH } from "./mail/mailboxes";
 import { createResourceMonitor } from "./monitor/headroom";
@@ -64,23 +64,18 @@ import { createNotifyRelay } from "./notify/relay";
 import { registerNotifyRoutes } from "./notify/routes";
 import { registerUploadRoutes } from "./uploads";
 import { registerSecurityHeaders } from "./security-headers";
-import { gatewayHost, registerViewerStatic, trustedProxies, viewerBuildId } from "./serving";
+import { registerViewerStatic, viewerBuildId } from "./serving";
 import { createClientRuntime, type ClientRuntime } from "./session/client-runtime";
 import { sharedTreeBudget } from "./hub/live-tree/budget";
-import { processLiveTreeConfig } from "./hub/live-tree/config";
 import type { LiveTreeOptions } from "./hub/tabhub";
 import type { TargetRef } from "./types";
 import { ClientSessionError, createClientSessions, isClientSlot } from "./session/clients";
 import { createIdleReaper, PAGE_GENERATING_EXPRESSION } from "./session/idle-reaper";
 import { createLifecycleLock } from "./session/lifecycle-lock";
 import { createProfileStore } from "./session/profiles";
-import {
-  ACCOUNT_IDLE_CLOSE_MS,
-  idleKeepPerUser,
-  tabRestMs,
-  sessionIdleGraceMs,
-} from "./session/resource-policy";
+import { ACCOUNT_IDLE_CLOSE_MS } from "./session/resource-policy";
 import { createSessionRuntimeRegistry } from "./session/runtime-registry";
+import { createTabRester } from "./session/tab-rester";
 import { createViewerHub } from "./ws/viewer-hub";
 
 export async function startClientGateway(
@@ -90,10 +85,9 @@ export async function startClientGateway(
     resourceSampler?: ReturnType<typeof createResourceSampler>;
   } = {},
 ) {
-  const e2e = process.env.MIRROR_E2E === "1";
-  const idleKeepDefault = idleKeepPerUser(process.env.MIRROR_IDLE_KEEP_PER_USER);
-  // MIRROR_LIVE_TREE and its limits: refused at startup when malformed.
-  const liveTree = processLiveTreeConfig();
+  // First, so that a malformed variable stops the gateway before anything is opened.
+  const settings = gatewaySettings();
+  const { e2e, liveTree, publicOrigin, runtimeSocket } = settings;
   const liveTreeOptions: LiveTreeOptions | false = liveTree.enabled
     ? {
         ringEvents: liveTree.ringEvents,
@@ -105,17 +99,14 @@ export async function startClientGateway(
         budget: sharedTreeBudget(liveTree.totalMaxBytes),
       }
     : false;
-  const managedProfile = !process.env.CHROME_USER_DATA_DIR;
-  const profile =
-    process.env.CHROME_USER_DATA_DIR ?? (await mkdtemp(join(tmpdir(), "mirror-clients-")));
+  const managedProfile = !settings.dataDir;
+  const profile = settings.dataDir ?? (await mkdtemp(join(tmpdir(), "mirror-clients-")));
   // Other accounts keep their profiles beside the default one.
-  const accountsDir = process.env.MIRROR_ACCOUNTS_DIR ?? `${profile}-accounts`;
+  const accountsDir = settings.accountsDir ?? `${profile}-accounts`;
   const defaultBrowserDirectory = await separateDefaultProfile(profile);
-  const browserEngine = configuredBrowserEngine(process.env.MIRROR_BROWSER_ENGINE);
+  const { browserEngine } = settings;
   const platforms: readonly BrowserPlatform[] =
-    browserEngine === "aliasmode" && process.env.MIRROR_RUNTIME_SOCKET
-      ? BROWSER_PLATFORMS
-      : ["windows"];
+    browserEngine === "aliasmode" && runtimeSocket ? BROWSER_PLATFORMS : ["windows"];
   const requirePlatform = (value: unknown): BrowserPlatform => {
     if (!platforms.includes(value as BrowserPlatform))
       throw new ClientSessionError(400, "PROFILE_PLATFORM", "请选择可用的系统身份");
@@ -124,7 +115,7 @@ export async function startClientGateway(
   const accountStore = await createProfileStore({
     file: join(profile, "accounts.json"),
     maxProfiles: Infinity,
-    legacyIdentitySecret: process.env.MIRROR_AUTH_SECRET ?? "",
+    legacyIdentitySecret: settings.authSecret ?? "",
     browserEngine,
     fingerprintPlatform: platforms[0]!,
   });
@@ -135,26 +126,23 @@ export async function startClientGateway(
       browserEngine: fingerprint?.engine ?? "chromium",
     };
   };
-  const usersDb = process.env.MIRROR_USERS_DB ?? join(profile, "users.sqlite");
+  const usersDb = settings.usersDb ?? join(profile, "users.sqlite");
   const userStore = await createUserStore({
     file: usersDb,
-    bootstrapUsername: process.env.MIRROR_ADMIN_USERNAME ?? "admin",
-    bootstrapPassword: process.env.MIRROR_ACCESS_PASSWORD ?? (e2e ? "e2e-test-only" : undefined),
+    bootstrapUsername: settings.bootstrapAdmin.username,
+    bootstrapPassword: settings.bootstrapAdmin.password,
   });
   const profileUser = (id: string) => userStore.getUser(userStore.profileOwner(id)!);
   const mailbox = await createMailboxService({
     file: usersDb === ":memory:" ? usersDb : join(dirname(usersDb), "mailboxes.sqlite"),
-    apiKey: process.env.RESEND_API_KEY,
-    webhookSecret: process.env.RESEND_WEBHOOK_SECRET,
-    domain: process.env.RESEND_RECEIVING_DOMAIN,
-    verificationFrom: process.env.RESEND_VERIFICATION_FROM,
+    ...settings.mail,
   });
   userStore.claimLegacyProfiles(
     accountStore.all().map((record) => record.id),
     userStore.bootstrapAdmin.id,
   );
   const lock = createLifecycleLock();
-  const networkRuntime = createRuntimeClient({ socketPath: process.env.MIRROR_RUNTIME_SOCKET });
+  const networkRuntime = createRuntimeClient({ socketPath: runtimeSocket });
   const exits = createScopedExits(networkRuntime);
   const invalidateNodes = async (ids: string[]) => {
     await lock.run(async () => {
@@ -163,30 +151,39 @@ export async function startClientGateway(
           await profiles.resetRuntimeLocked(record.id);
           await accountStore.setTimeZone(record.id, undefined);
         }
-      for (const id of ids) await exits.stopNode(id, !!process.env.MIRROR_RUNTIME_SOCKET);
+      for (const id of ids) await exits.stopNode(id, !!runtimeSocket);
     });
   };
   const ownerOfInstance = (instance: { ownerId?: string | null }) =>
     instance.ownerId ? userStore.getUser(instance.ownerId) : userStore.bootstrapAdmin;
+  const nodeUsage = (ids: string[]) => ({
+    profiles: accountStore.all().filter((record) => record.proxyId && ids.includes(record.proxyId))
+      .length,
+    credentials: cpaStore?.countCredentialBindings(ids) ?? 0,
+  });
   const proxyCatalog = await createProxyCatalog({
     file: join(profile, "proxy-sources.json"),
-    allowPrivateSubscriptionTargets: process.env.MIRROR_PROXY_SUBSCRIPTION_ALLOW_PRIVATE === "1",
+    allowPrivateSubscriptionTargets: settings.allowPrivateSubscriptions,
     usernameFor: (id) => userStore.getUser(id)?.username,
-    usageForNodes: (ids) => ({
-      profiles: accountStore
-        .all()
-        .filter((record) => record.proxyId && ids.includes(record.proxyId)).length,
-      credentials: cpaStore?.countCredentialBindings(ids) ?? 0,
-    }),
+    usageForNodes: nodeUsage,
     endpointForNode: async (id, node, user) => {
-      if (!process.env.MIRROR_RUNTIME_SOCKET)
+      if (!runtimeSocket)
         throw new ProxyCatalogError(503, "PROXY_RUNTIME_DISABLED", "请在部署中启用独立出口运行时");
       return exits.start(user.id, id, node);
     },
-    onRemovedNodes: invalidateNodes,
+    onRemovedNodes: async (ids) => {
+      const { profiles: bound, credentials } = nodeUsage(ids);
+      if (bound || credentials)
+        console.error(
+          `Removed proxy nodes were in use: ${bound} profiles and ${credentials} CPA credentials need another node`,
+        );
+      await invalidateNodes(ids);
+    },
     onChangedNodes: async (ids) => {
       await invalidateNodes(ids);
-      await cpaRuntime?.restoreBindings(ids, ownerOfInstance);
+      const moved = await cpaRuntime?.restoreBindings(ids, ownerOfInstance);
+      if (moved?.failures.length)
+        console.error("Some CPA exits did not follow their changed nodes:", moved.failures);
     },
   });
   /** Each check of a node starts its own probe egress; these are bounded per user and in all. */
@@ -195,7 +192,7 @@ export async function startClientGateway(
   // The node lookup refuses one the user may not use, unchanged, before any probe starts.
   const checkProxy = async (user: FrontendUser, id: string) =>
     exitChecker.check(user.id, id, proxyCatalog.getNodeConfig(user, id));
-  const cpaStore = process.env.CPA_BROKER_SOCKET
+  const cpaStore = settings.cpaBrokerSocket
     ? await createCpaStore({
         file: join(profile, "cpa.sqlite"),
         legacySharedKeyOwnerId: userStore.bootstrapAdmin.id,
@@ -207,7 +204,7 @@ export async function startClientGateway(
   const cpaRuntime = cpaStore
     ? createCpaRuntime({
         store: cpaStore,
-        driver: createCpaBrokerDriver(process.env.CPA_BROKER_SOCKET!),
+        driver: createCpaBrokerDriver(settings.cpaBrokerSocket!),
         resolveProxyForUser: async (user, proxyId, instance) => {
           user = exitOwner(user, instance);
           if (!proxyId) throw new CpaError(409, "CPA_PROXY_REQUIRED", "请为授权选择出口节点");
@@ -246,12 +243,10 @@ export async function startClientGateway(
       console.error("Some CPA exits could not be restored:", restored.failures);
   }
   const remoteCcStore = await createRemoteCcStore({ file: join(profile, "remote-cc.sqlite") });
-  const app = Fastify({ logger: false, trustProxy: trustedProxies() });
+  const app = Fastify({ logger: false, trustProxy: settings.trustedProxies });
   registerErrorHandler(app);
   registerSecurityHeaders(app);
-  const key = process.env.MIRROR_AUTH_SECRET
-    ? Buffer.from(process.env.MIRROR_AUTH_SECRET)
-    : randomBytes(32);
+  const key = settings.authSecret ? Buffer.from(settings.authSecret) : randomBytes(32);
   const sessionGuard = createSessionGuard({ key });
   let e2eIdleOffset = 0;
   const sessionNow = () => Date.now() + e2eIdleOffset;
@@ -293,11 +288,10 @@ export async function startClientGateway(
     runtimeOf: (sid): ClientRuntime | undefined => registry.get(sid),
   });
   const { currentOwner, currentUser } = access;
-  const oidcSettings = oidcSettingsFromEnv(process.env, process.env.MIRROR_PUBLIC_ORIGIN);
-  const oidc = oidcSettings && createOidc(oidcSettings, { store: userStore });
+  const oidc = settings.oidc && createOidc(settings.oidc, { store: userStore });
   const gate = createUserGate({
     store: userStore,
-    publicOrigin: process.env.MIRROR_PUBLIC_ORIGIN,
+    publicOrigin,
     oidc,
     cookiesOnSuccess: (request) => [access.deviceCookie(request)],
     async onLogout(request, user) {
@@ -356,11 +350,7 @@ export async function startClientGateway(
           catchUpViewers: (sid, tab, tabHub) => hub.catchUpViewers(sid, tab, tabHub),
           pixelCapacity,
           grabSlots,
-          displayGrabbable:
-            process.env.CHROME_HEADFUL === "1" &&
-            !!process.env.DISPLAY &&
-            !process.env.BROWSER_CDP_URL &&
-            process.env.MIRROR_SCREEN_GRAB !== "0",
+          displayGrabbable: settings.displayGrabbable,
           onNavigated: captureCpaCallback,
           onTabClosed: (sid, tab) => {
             hub.forgetTab(sid, tab);
@@ -458,7 +448,7 @@ export async function startClientGateway(
   const hub = createViewerHub({
     server: app.server,
     e2e,
-    publicOrigin: process.env.MIRROR_PUBLIC_ORIGIN,
+    publicOrigin,
     access,
     upgradeSignedIn: (request) =>
       gate.authorizeUpgrade(request) && sessionGuard.authorizeUpgrade(request),
@@ -509,7 +499,7 @@ export async function startClientGateway(
           user: access.userIdForOwner(record.owner),
         })),
     isOnline: (sid) => hub.onlineSessions().has(sid),
-    keepOffline: (userId) => userStore.getUser(userId)?.keepOffline ?? idleKeepDefault,
+    keepOffline: (userId) => userStore.getUser(userId)?.keepOffline ?? settings.idleKeepPerUser,
     isBusy: async (sid) => {
       const runtime = registry.get(sid);
       if (!runtime) return false;
@@ -524,7 +514,7 @@ export async function startClientGateway(
       return writing.length > 0 && { activity: writing.join("|") };
     },
     release: (sid, token) => registry.sleep(sid, token),
-    graceMs: sessionIdleGraceMs(process.env.MIRROR_IDLE_GRACE_MS, e2e),
+    graceMs: settings.idleGraceMs,
     now: sessionNow,
     onError: (error) => report("idle client cleanup", error),
     onReleased: (sid, reason, offlineMs) =>
@@ -563,7 +553,7 @@ export async function startClientGateway(
     // Users who only sign in through OIDC keep remote-cc only while they keep signing in there.
     userActive: (user) => !oidc || oidc.recentlySignedIn(user.id),
     publicOrigin: (request) =>
-      process.env.MIRROR_PUBLIC_ORIGIN?.replace(/\/+$/, "") ||
+      publicOrigin?.replace(/\/+$/, "") ||
       `${request.headers["x-forwarded-proto"] === "http" ? "http" : "https"}://${request.headers.host}`,
     checkExit: (user, nodeId) =>
       checkProxy(user, nodeId).catch((error: unknown) => {
@@ -589,7 +579,7 @@ export async function startClientGateway(
   });
   await registerViewerStatic(app);
   const requireSession = () => sessionRouteGuard(access);
-  const assetLimits = assetLimitsFromEnv();
+  const { assetLimits } = settings;
   registerAssetRoutes(app, {
     keyForSession: (sid) => (registry.isClosing(sid) ? undefined : registry.get(sid)?.assetKey),
     cache: createAssetCache(join(profile, "asset-cache"), undefined, {
@@ -597,7 +587,7 @@ export async function startClientGateway(
     }),
     fetcher: assetFetcher,
     limits: assetLimits,
-    lookup: process.env.MIRROR_RUNTIME_SOCKET
+    lookup: runtimeSocket
       ? (hostname, ref) =>
           networkRuntime.resolveBrowser(clientSessions.profileOf(ref.sessionId), hostname)
       : undefined,
@@ -640,7 +630,7 @@ export async function startClientGateway(
       report,
     }),
     idleReaper,
-    idleKeepDefault,
+    idleKeepDefault: settings.idleKeepPerUser,
     platforms,
     requirePlatform,
     profileSystem,
@@ -725,43 +715,37 @@ export async function startClientGateway(
       .catch((error) => report("resource sampling", error));
   }, 3000);
   statusTimer.unref?.();
-  const tabRestAfterMs = tabRestMs(process.env.MIRROR_TAB_REST_MS, e2e);
-  let restingTabs = false;
-  /** Puts background tabs nobody has looked at for a while to sleep (session/tabs.ts). */
-  const restBackgroundTabs = async (): Promise<void> => {
-    if (restingTabs || stopping || tabRestAfterMs === 0) return;
-    restingTabs = true;
-    try {
-      for (const sid of [...registry.sids()]) {
-        const runtime = registry.get(sid);
-        if (!runtime) continue;
-        for (const tab of runtime.tabs.restCandidates(tabRestAfterMs)) {
-          if (stopping || !registry.isLive(sid)) break;
-          try {
+  const tabRester = createTabRester({
+    afterMs: settings.tabRestMs,
+    sids: () => registry.sids(),
+    session: (sid) => {
+      const runtime = registry.isLive(sid) ? registry.get(sid) : undefined;
+      return (
+        runtime && {
+          tabs: runtime.tabs,
+          async isBusy(tab) {
             const target = runtime.targets.get(tab);
-            if (!target) continue;
-            const busy =
+            return (
+              !target ||
               hub.usesMic(tab) ||
               pixelCapacity.holder(sid)?.tab === tab ||
-              (await pageBusy(runtime, target).catch(() => true)) !== false;
-            if (busy) runtime.tabs.keepAwake(tab);
-            else if (registry.isLive(sid) && (await runtime.tabs.rest(tab)))
-              console.log(
-                `idle: ${sid} background tab asleep (unseen ${Math.round(tabRestAfterMs / 60_000)} min)`,
-              );
-          } catch (error) {
-            report("background tab sleep", error);
-          }
+              (await pageBusy(runtime, target)) !== false
+            );
+          },
         }
-      }
-    } finally {
-      restingTabs = false;
-    }
-  };
+      );
+    },
+    isStopping,
+    onRested: (sid) =>
+      console.log(
+        `idle: ${sid} background tab asleep (unseen ${Math.round(settings.tabRestMs / 60_000)} min)`,
+      ),
+    onError: (error) => report("background tab sleep", error),
+  });
   const idleTimer = setInterval(
     () => {
       void idleReaper.sweep();
-      void restBackgroundTabs();
+      void tabRester.sweep();
       void reapIdleResources().catch((error) => report("idle resource cleanup failed", error));
     },
     e2e ? 200 : 3000,
@@ -811,8 +795,7 @@ export async function startClientGateway(
         mailbox.close();
         if (managedProfile) {
           await rm(profile, { recursive: true, force: true });
-          if (!process.env.MIRROR_ACCOUNTS_DIR)
-            await rm(accountsDir, { recursive: true, force: true });
+          if (!settings.accountsDir) await rm(accountsDir, { recursive: true, force: true });
         }
       });
     })();
@@ -824,13 +807,11 @@ export async function startClientGateway(
       signalHandlers.set(signal, handler);
       process.once(signal, handler);
     }
-  const port = Number(process.env.GATEWAY_PORT ?? 3000);
-  if (!Number.isSafeInteger(port) || port < 1 || port > 65535)
-    throw new Error("Invalid GATEWAY_PORT");
+  const { host, port } = settings;
   try {
     if (options.listen !== false) {
-      await app.listen({ host: gatewayHost(), port });
-      console.log(`multi-client gateway listening at http://${gatewayHost()}:${port}`);
+      await app.listen({ host, port });
+      console.log(`multi-client gateway listening at http://${host}:${port}`);
     } else await app.ready();
     return { app, stop };
   } catch (error) {
