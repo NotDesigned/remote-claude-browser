@@ -3,3 +3,4 @@ node_modules/
 dist/
 docs/
 scripts/fixtures/prosemirror-composer.js
+eslint-suppressions.json

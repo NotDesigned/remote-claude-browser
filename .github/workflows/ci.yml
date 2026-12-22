@@ -26,7 +26,7 @@ jobs:
   #
   # A pull request that only dates a release (CHANGELOG.md, THIRD_PARTY_NOTICES.md and the
   # "version" lines of package.json files) on top of a main commit whose CI passed skips the rest
-  # too: its code is that commit's. Its documentation and formatting are still checked (release).
+  # too: its code is that commit's. The static checks still run (release).
   duplicate:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
@@ -64,7 +64,7 @@ jobs:
             if [[ $behind == 0 && $metadata == true && $passed -gt 0 ]]; then
               tested=true
               release=true
-              echo "::notice::Only release metadata changed on top of $BASE_SHA, whose CI passed; checking the documentation and formatting only."
+              echo "::notice::Only release metadata changed on top of $BASE_SHA, whose CI passed; running the static checks only."
             fi
           else
             commit=$(gh api "repos/$repo/commits/$GITHUB_SHA" --jq '[.commit.tree.sha, (.parents | length), .parents[0].sha] | @tsv')
@@ -85,7 +85,7 @@ jobs:
           fi
           echo "tested=$tested" >> "$GITHUB_OUTPUT"
           echo "release=$release" >> "$GITHUB_OUTPUT"
-  # What a release-only pull request changes: the changelog's links and headings, the formatting.
+  # What a release-only pull request changes: the versions, the changelog, the formatting.
   release:
     needs: duplicate
     if: ${{ !cancelled() && needs.duplicate.outputs.release == 'true' }}
@@ -94,9 +94,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: ./.github/actions/setup
-      - name: Check the documentation
-        run: pnpm run docs:check
-      - run: pnpm run format:check
+      - run: pnpm run check
   quality:
     needs: duplicate
     if: ${{ !cancelled() && needs.duplicate.outputs.tested != 'true' }}
@@ -105,10 +103,8 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: ./.github/actions/setup
-      - name: Check the documentation
-        run: pnpm run docs:check
-      - run: pnpm run format:check
-      - run: pnpm run check:rrweb
+      - name: Check formatting, documentation, versions, rrweb and the lint rules
+        run: pnpm run check
       - run: pnpm run build
       - run: pnpm run typecheck
       - name: Test packages and deployment helpers
