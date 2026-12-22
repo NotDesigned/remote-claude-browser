@@ -104,7 +104,9 @@ export function createNotifyController(options: NotifyControllerOptions) {
   let retry: unknown = null;
   let disposed = false;
 
-  const changed = () => options.onChange({ settings, device, asks });
+  const changed = () => {
+    if (!disposed) options.onChange({ settings, device, asks });
+  };
   const post = (message: Up): Promise<unknown> => env.post(path, message).catch(() => undefined);
   const report = (): Promise<unknown> => {
     const policy = devicePolicy(settings, device);
