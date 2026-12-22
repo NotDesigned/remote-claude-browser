@@ -38,7 +38,7 @@ import {
   type InputAckMsg,
 } from "@mirror/protocol";
 import { withDeadline } from "../deadline";
-import type { FenceResult } from "../hub/tabhub";
+import type { FenceResult } from "../hub/fences";
 import type { InputMsg } from "./relay";
 
 /** A fence after this long since the first input it would cover, while input keeps coming. */

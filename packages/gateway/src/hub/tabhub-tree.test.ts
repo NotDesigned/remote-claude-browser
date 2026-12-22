@@ -203,6 +203,29 @@ describe.each([
 });
 
 describe("TabHub with the live tree", () => {
+  it("gives a new document its own tree after one whose changes cost too much", () => {
+    let now = 1_000_000;
+    const { tab } = opened(TREE, { now: () => now });
+    // Every change takes 100 ms to apply, three a second.
+    let clockMs = 0;
+    const slow = vi.spyOn(performance, "now").mockImplementation(() => (clockMs += 100));
+    try {
+      for (let index = 0; tab.treeState === "live" && index < 60; index++) {
+        if (index % 3 === 2) now += 1_000;
+        tab.ingest(rrweb(streamItem(index)));
+      }
+    } finally {
+      slow.mockRestore();
+    }
+    expect(tab.treeState).toBe("legacy");
+    expect(pageSyncMetrics.fallback).toEqual({ cpu: 1 });
+    tab.ingest(hello(DOC + 1));
+    tab.ingest(rrweb(meta(), DOC + 1));
+    tab.ingest(rrweb(page(), DOC + 1));
+    tab.ingest(rrweb(streamItem(0), DOC + 1));
+    expect(tab.treeState).toBe("live");
+  });
+
   it("tails a cursor still in the ring, and synthesizes for one before it", () => {
     const { tab } = opened();
     for (let index = 0; index < 150; index++) tab.ingest(rrweb(streamItem(index)));
