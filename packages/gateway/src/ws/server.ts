@@ -26,12 +26,7 @@ import type { Duplex } from "node:stream";
 import { WebSocketServer } from "ws";
 import type WebSocket from "ws";
 import { serializedDown, type TabHub } from "../hub/tabhub";
-import {
-  ViewerConn,
-  type ReplayCursor,
-  type ViewerConnOpts,
-  type ViewerSocket,
-} from "./viewerconn";
+import { ViewerConn, type ReplayCursor, type ViewerConnOpts } from "./viewerconn";
 
 export const DEFAULT_BATCH_MS = 16;
 /** How often each viewer connection is pinged, which also keeps a tunnel from idling it out. */
@@ -48,18 +43,6 @@ export const VIEWER_MAX_PAYLOAD = 8 * 1024 * 1024;
 /** Past this many delta send times, the ones old enough to make no difference are dropped. */
 const DELTA_SEND_TIMES_SWEEP = 256;
 
-export interface DeltaChaosOptions {
-  /** Probability per (delta message, viewer). Production never supplies this option. */
-  dropRate: number;
-  random?: () => number;
-}
-
-export interface DeltaChaosStats {
-  deltaMessagesConsidered: number;
-  deltaMessagesDropped: number;
-  droppedByTab: Readonly<Record<string, number>>;
-}
-
 interface PendingDelta {
   sessionId: string;
   msg: Extract<Down, { t: "delta" }>;
@@ -70,40 +53,20 @@ export class Fanout {
   private readonly viewers = new Map<ViewerConn, string>();
   private readonly pending = new Map<string, PendingDelta>();
   private readonly lastDeltaSentAt = new Map<string, number>();
-
-  private readonly chaosRandom: () => number;
-  private readonly chaosDropRate: number;
-  private chaosConsidered = 0;
   /** Sees each snapshot broadcast with its size on the wire, for the operator's log. */
   onSnapshot?: (sessionId: string, msg: Extract<Down, { t: "snapshot" }>, bytes: number) => void;
-  private chaosDropped = 0;
-  private readonly chaosDroppedByTab = new Map<string, number>();
 
   constructor(
     private readonly batchMs = DEFAULT_BATCH_MS,
-    chaos?: DeltaChaosOptions,
     private readonly sendFirstAtOnce = true,
   ) {
     if (!Number.isSafeInteger(batchMs) || batchMs < 1) {
       throw new RangeError("batchMs must be a positive safe integer");
     }
-    this.chaosDropRate = chaos?.dropRate ?? 0;
-    if (!Number.isFinite(this.chaosDropRate) || this.chaosDropRate < 0 || this.chaosDropRate > 1) {
-      throw new RangeError("delta chaos dropRate must be between 0 and 1");
-    }
-    this.chaosRandom = chaos?.random ?? Math.random;
   }
 
   get viewerCount(): number {
     return this.viewers.size;
-  }
-
-  get chaosStats(): DeltaChaosStats {
-    return {
-      deltaMessagesConsidered: this.chaosConsidered,
-      deltaMessagesDropped: this.chaosDropped,
-      droppedByTab: Object.fromEntries(this.chaosDroppedByTab),
-    };
   }
 
   addViewer(viewer: ViewerConn, sessionId: string): void {
@@ -227,7 +190,7 @@ export class Fanout {
   forgetSession(sessionId: string): void {
     this.flushScope(sessionId);
     for (const key of this.lastDeltaSentAt.keys())
-      if ((JSON.parse(key) as [string, string])[0] === sessionId) this.lastDeltaSentAt.delete(key);
+      if (key.startsWith(deltaKey(sessionId, ""))) this.lastDeltaSentAt.delete(key);
   }
 
   /** How many tabs have a remembered delta send time (diagnostics and tests). */
@@ -236,9 +199,7 @@ export class Fanout {
   }
 
   private broadcastNow(sessionId: string, msg: Down): void {
-    // When a live change left here: the viewer splits its latency at this point.
-    if (msg.t === "delta") msg = { ...msg, sentAt: Date.now() };
-    const serialized = serializeDown(msg);
+    const serialized = msg.t === "delta" ? serializeLiveDelta(msg) : serializeDown(msg);
     if (msg.t === "snapshot" && this.onSnapshot !== undefined) {
       try {
         this.onSnapshot(
@@ -250,21 +211,13 @@ export class Fanout {
         // Logging never stops a broadcast.
       }
     }
-    for (const [viewer, viewerSessionId] of this.viewers) {
-      if (viewerSessionId !== sessionId) continue;
-      if (msg.t === "delta" && this.chaosDropRate > 0) {
-        this.chaosConsidered += 1;
-        if (this.chaosRandom() < this.chaosDropRate) {
-          this.chaosDropped += 1;
-          const key = deltaKey(sessionId, msg.tab);
-          this.chaosDroppedByTab.set(key, (this.chaosDroppedByTab.get(key) ?? 0) + 1);
-          continue;
-        }
-      }
-      viewer.send(msg, serialized);
-    }
+    for (const [viewer, viewerSessionId] of this.viewers)
+      if (viewerSessionId === sessionId) viewer.send(msg, serialized);
   }
 }
+
+/** The viewer messages a session handles: `ping` and `px-ack` are the connection's own. */
+export type ViewerUp = Exclude<Up, { t: "ping" | "px-ack" }>;
 
 export type UpgradeGuard = (request: IncomingMessage) => boolean | Promise<boolean>;
 
@@ -282,16 +235,13 @@ export interface WsServerOpts {
   viewerConn?: ViewerConnOpts;
   /** The hubs keep live trees: a drained viewer gets the tail it lacks, not a whole snapshot. */
   liveTree?: boolean;
-  /** Test-only application-frame RTT shim; half is applied in each WS direction. */
-  simulatedRttMs?: number;
-  /** Test-only per-viewer delta loss. Omitted in every production composition. */
-  deltaChaos?: DeltaChaosOptions;
   authorizeUpgrade?: UpgradeGuard;
   /** A newer authorized page replaces the prior connection in its SID; legacy defaults false. */
   replaceSessionOnConnect?: boolean;
   /** Reject old keyless viewers before they can replace a newer page; opt-in migration guard. */
   requireConnectionKey?: boolean;
-  onUp?: (viewer: ViewerConn, msg: Up, sessionId: string) => void | Promise<void>;
+  /** Each viewer message but those the connection itself answers. */
+  onUp?: (viewer: ViewerConn, msg: ViewerUp, sessionId: string) => void | Promise<void>;
   /**
    * `resumable` lists the viewer's resume cursors that its hubs can continue from. The join
    * payload resumes exactly the cursors returned here (all of `resumable` when nothing is
@@ -325,56 +275,66 @@ export interface WsServer {
   close(): Promise<void>;
 }
 
+/** One connected viewer of a session. */
+interface ViewerLink {
+  socket: WebSocket;
+  sessionId: string;
+  /** The page's own key, which it keeps across reconnects. */
+  key: string | undefined;
+}
+
+/** Which page a session belongs to when a newer one replaces the last. */
+interface SessionOrder {
+  /** The newest upgrade that owns the session; an older one that arrives later does not. */
+  latestUpgrade: number;
+  activeKey?: string | undefined;
+  /** Keys of replaced pages, oldest first: a late reconnect of one must not take the session. */
+  retiredKeys: Set<string>;
+}
+
 export function createWsServer(opts: WsServerOpts): WsServer {
   // Every viewer belongs to one session; there is no broadcast to all hubs.
   if (typeof opts.sessionForRequest !== "function" || typeof opts.hubsForSession !== "function")
     throw new TypeError("sessionForRequest and hubsForSession are required");
   const path = opts.path ?? "/ws";
-  const simulatedRttMs = opts.simulatedRttMs ?? 0;
-  if (!Number.isSafeInteger(simulatedRttMs) || simulatedRttMs < 0) {
-    throw new RangeError("simulatedRttMs must be a non-negative safe integer");
-  }
-  const oneWayDelayMs = simulatedRttMs / 2;
-  const fanout = new Fanout(opts.batchMs, opts.deltaChaos, opts.sendFirstDeltaAtOnce ?? true);
+  const fanout = new Fanout(opts.batchMs, opts.sendFirstDeltaAtOnce ?? true);
   const webSocketServer = new WebSocketServer({
     noServer: true,
     perMessageDeflate: true,
     maxPayload: VIEWER_MAX_PAYLOAD,
   });
-  const authorizedSessions = new WeakMap<IncomingMessage, string>();
-  const viewerSessions = new WeakMap<ViewerConn, string>();
-  const viewerSockets = new Map<ViewerConn, WebSocket>();
-  const viewerKeys = new WeakMap<ViewerConn, string>();
-  const disconnected = new WeakSet<ViewerConn>();
-  const upgradeOrders = new WeakMap<IncomingMessage, number>();
-  const latestUpgrade = new Map<string, number>();
-  const activeKeys = new Map<string, string>();
-  const retiredKeys = new Map<string, Set<string>>();
+  const links = new Map<ViewerConn, ViewerLink>();
+  const orders = new Map<string, SessionOrder>();
   let nextUpgrade = 0;
-  /** Revokes a viewer's subscription and input; its socket is the caller's to close. */
-  const untrack = (viewer: ViewerConn) => {
-    viewerSockets.delete(viewer);
-    viewerSessions.delete(viewer);
-    fanout.removeViewer(viewer);
-    viewer.dispose();
+  const orderOf = (sid: string): SessionOrder => {
+    let order = orders.get(sid);
+    if (order === undefined)
+      orders.set(sid, (order = { latestUpgrade: 0, retiredKeys: new Set() }));
+    return order;
   };
-  const retireKey = (sid: string, key: string | undefined) => {
-    if (!key) return;
-    const keys = retiredKeys.get(sid) ?? new Set<string>();
-    keys.delete(key);
-    keys.add(key);
+  const retireKey = ({ retiredKeys }: SessionOrder, key: string | undefined) => {
+    if (key === undefined) return;
+    retiredKeys.delete(key);
+    retiredKeys.add(key);
     // Every reload retires a key. Replaced pages stop on their terminal close code, so only
     // the most recent ones can still be racing a reconnect; the oldest are dropped first.
-    for (const oldest of keys) {
-      if (keys.size <= MAX_RETIRED_KEYS_PER_SESSION) break;
-      keys.delete(oldest);
+    for (const oldest of retiredKeys) {
+      if (retiredKeys.size <= MAX_RETIRED_KEYS_PER_SESSION) break;
+      retiredKeys.delete(oldest);
     }
-    retiredKeys.set(sid, keys);
   };
-  const notifyDisconnection = (viewer: ViewerConn, sid: string) => {
-    if (disconnected.has(viewer)) return;
-    disconnected.add(viewer);
-    opts.onDisconnection?.(viewer, sid);
+  /**
+   * Revokes a viewer's subscription and input, at once and only once; its socket is the caller's
+   * to close. Undefined when it already was.
+   */
+  const drop = (viewer: ViewerConn): ViewerLink | undefined => {
+    const link = links.get(viewer);
+    if (link === undefined) return undefined;
+    links.delete(viewer);
+    fanout.removeViewer(viewer);
+    viewer.dispose();
+    opts.onDisconnection?.(viewer, link.sessionId);
+    return link;
   };
   const closeViewer = (
     viewer: ViewerConn,
@@ -382,8 +342,7 @@ export function createWsServer(opts: WsServerOpts): WsServer {
     reason = "replaced",
     retire = true,
   ): boolean => {
-    const socket = viewerSockets.get(viewer);
-    if (!socket) return false;
+    if (!links.has(viewer)) return false;
     if (
       !Number.isInteger(code) ||
       !(
@@ -393,11 +352,9 @@ export function createWsServer(opts: WsServerOpts): WsServer {
       Buffer.byteLength(reason) > 123
     )
       throw new RangeError("Invalid viewer close code or reason");
-    const sid = viewerSessions.get(viewer)!;
-    untrack(viewer);
-    if (retire && code === VIEWER_REPLACED_CODE) retireKey(sid, viewerKeys.get(viewer));
     // Roles/input ownership must be gone before the replacement's onConnection runs.
-    notifyDisconnection(viewer, sid);
+    const { socket, sessionId, key } = drop(viewer)!;
+    if (retire && code === VIEWER_REPLACED_CODE) retireKey(orderOf(sessionId), key);
     socket.close(code, reason);
     const deadline = setTimeout(() => socket.terminate(), 1000);
     deadline.unref();
@@ -406,121 +363,109 @@ export function createWsServer(opts: WsServerOpts): WsServer {
   };
   const replaceSession = (sid: string, keepViewer: ViewerConn) => {
     assertSessionId(sid);
-    if (viewerSessions.get(keepViewer) !== sid || !viewerSockets.has(keepViewer))
+    const kept = links.get(keepViewer);
+    if (kept?.sessionId !== sid)
       throw new Error("replacement viewer does not belong to this session");
-    for (const [viewer] of [...viewerSockets]) {
-      if (viewer === keepViewer || viewerSessions.get(viewer) !== sid) continue;
-      closeViewer(
-        viewer,
-        VIEWER_REPLACED_CODE,
-        "replaced",
-        viewerKeys.get(viewer) !== viewerKeys.get(keepViewer),
-      );
-    }
+    for (const [viewer, link] of [...links])
+      if (viewer !== keepViewer && link.sessionId === sid)
+        closeViewer(viewer, VIEWER_REPLACED_CODE, "replaced", link.key !== kept.key);
   };
 
-  webSocketServer.on("connection", (socket: WebSocket, request: IncomingMessage) => {
+  /** Whether this upgrade owns the session from now on; a replaced page's late one does not. */
+  const takesSession = (sessionId: string, upgrade: number, key: string | undefined): boolean => {
+    // Old bundles retry even after 4009. They must never advance ownership or join a SID.
+    if (opts.requireConnectionKey && key === undefined) return false;
+    const order = orderOf(sessionId);
+    if (upgrade < order.latestUpgrade || (key !== undefined && order.retiredKeys.has(key))) {
+      if (key !== order.activeKey) retireKey(order, key);
+      return false;
+    }
+    order.latestUpgrade = upgrade;
+    if (order.activeKey !== key) retireKey(order, order.activeKey);
+    order.activeKey = key;
+    return true;
+  };
+
+  const connect = (
+    socket: WebSocket,
+    request: IncomingMessage,
+    sessionId: string,
+    upgrade: number,
+  ): void => {
     // A protocol error (an oversized or malformed frame) closes the socket with its own code; an
     // "error" nobody listens to would instead throw and take the whole gateway down.
     socket.on("error", () => undefined);
-    const sessionId = authorizedSessions.get(request);
-    if (sessionId === undefined) {
-      socket.close(1008, "session required");
-      return;
-    }
     const params = new URL(request.url ?? "/", "http://gateway.invalid").searchParams;
-    const connectionKey = connectionKeyFor(params);
-    if (opts.replaceSessionOnConnect) {
-      if (opts.requireConnectionKey && connectionKey === undefined) {
-        // Old bundles retry even after 4009. They must never advance ownership or join a SID.
-        socket.close(VIEWER_REPLACED_CODE, "replaced");
-        return;
-      }
-      const order = upgradeOrders.get(request)!;
-      if (
-        order < (latestUpgrade.get(sessionId) ?? 0) ||
-        (connectionKey !== undefined && retiredKeys.get(sessionId)?.has(connectionKey))
-      ) {
-        // Complete the WS handshake so the browser receives a terminal code, not retrying 1006.
-        if (connectionKey !== activeKeys.get(sessionId)) retireKey(sessionId, connectionKey);
-        socket.close(VIEWER_REPLACED_CODE, "replaced");
-        return;
-      }
-      latestUpgrade.set(sessionId, order);
-      const oldKey = activeKeys.get(sessionId);
-      if (oldKey !== connectionKey) retireKey(sessionId, oldKey);
-      if (connectionKey) activeKeys.set(sessionId, connectionKey);
-      else activeKeys.delete(sessionId);
+    const key = connectionKeyFor(params);
+    if (opts.replaceSessionOnConnect && !takesSession(sessionId, upgrade, key)) {
+      // Complete the WS handshake so the browser receives a terminal code, not retrying 1006.
+      socket.close(VIEWER_REPLACED_CODE, "replaced");
+      return;
     }
     const sessionHubs = (): TabHub[] => [...opts.hubsForSession(sessionId)];
     // A reconnecting viewer may continue from its resume cursors, but only on its first join:
     // drain recovery after a stall continues from this connection's own cursors (live tree) or
     // rebuilds from a fresh snapshot (always, without the live tree). Whether it resumes is
     // decided once, here and in onConnection, and nothing between that and the join can change it.
-    let resumeCursors: readonly ResumeCursor[] = resumeCursorsFor(params).filter((cursor) =>
-      sessionHubs().some(
-        (hub) => hub.tabId === cursor.tab && hub.canResume(cursor.epoch, cursor.nextSeq),
-      ),
+    let resumeCursors: readonly ResumeCursor[] = decodeResumeCursors(params.get("resume")).filter(
+      (cursor) =>
+        sessionHubs().some(
+          (hub) => hub.tabId === cursor.tab && hub.canResume(cursor.epoch, cursor.nextSeq),
+        ),
     );
     // Later (drain recovery) with this connection's own cursors when the live tree serves tails:
     // only what the viewer lacks. Every tab is in it, as old viewers expect.
     const joinPayload = (own?: ReadonlyMap<string, ReplayCursor>): Down[] => {
       const cursors = resumeCursors;
       resumeCursors = [];
-      return sessionHubs().flatMap((hub) => {
-        const resume =
+      return sessionHubs().flatMap((hub) =>
+        hub.joinPayload(
           cursors.find((cursor) => cursor.tab === hub.tabId) ??
-          (opts.liveTree && own?.has(hub.tabId) ? own.get(hub.tabId) : undefined);
-        return hub.joinPayload(resume);
-      });
+            (opts.liveTree ? own?.get(hub.tabId) : undefined),
+        ),
+      );
     };
-    const viewerSocket: ViewerSocket =
-      oneWayDelayMs === 0 ? socket : new DelayedViewerSocket(socket, oneWayDelayMs);
-    const viewer = new ViewerConn(viewerSocket, joinPayload, {
+    const viewer = new ViewerConn(socket, joinPayload, {
       ...opts.viewerConn,
       knownSheets: knownSheetsFor(params),
     });
-    viewerSessions.set(viewer, sessionId);
-    viewerSockets.set(viewer, socket);
-    if (connectionKey) viewerKeys.set(viewer, connectionKey);
+    links.set(viewer, { socket, sessionId, key });
 
     socket.on("message", (data, isBinary) => {
-      delay(oneWayDelayMs, () => {
-        if (!viewerSockets.has(viewer) || socket.readyState !== socket.OPEN) return;
-        if (isBinary) {
-          socket.close(1003, "text messages only");
-          return;
-        }
-        let msg: Up | null;
-        try {
-          msg = tryDecodeUp(data.toString());
-        } catch {
-          socket.close(1003, "invalid message");
-          return;
-        }
-        // A page of a newer build may send what this gateway does not know yet. Closing would
-        // only make it reconnect and send it again.
-        if (msg === null) return;
-        if (msg.t === "ping") {
-          const pong: Extract<Down, { t: "pong" }> = {
-            t: "pong",
-            id: msg.id,
-            sentTs: msg.sentTs,
-            serverTs: Date.now(),
-            sent: (socket as unknown as { _socket?: { bytesWritten?: number } })._socket
-              ?.bytesWritten,
-          };
-          viewer.send(pong, encodeMsg(pong));
-          return;
-        }
-        if (msg.t === "px-ack") {
-          if (typeof msg.tab === "string") viewer.ackPx(msg.tab);
-          return;
-        }
-        Promise.resolve(opts.onUp?.(viewer, msg, sessionId)).catch(() =>
-          socket.close(1011, "handler failed"),
-        );
-      });
+      if (!links.has(viewer) || socket.readyState !== socket.OPEN) return;
+      if (isBinary) {
+        socket.close(1003, "text messages only");
+        return;
+      }
+      let msg: Up | null;
+      try {
+        msg = tryDecodeUp(data.toString());
+      } catch {
+        socket.close(1003, "invalid message");
+        return;
+      }
+      // A page of a newer build may send what this gateway does not know yet. Closing would
+      // only make it reconnect and send it again.
+      if (msg === null) return;
+      if (msg.t === "ping") {
+        const pong: Extract<Down, { t: "pong" }> = {
+          t: "pong",
+          id: msg.id,
+          sentTs: msg.sentTs,
+          serverTs: Date.now(),
+          sent: (socket as unknown as { _socket?: { bytesWritten?: number } })._socket
+            ?.bytesWritten,
+        };
+        viewer.send(pong, encodeMsg(pong));
+        return;
+      }
+      if (msg.t === "px-ack") {
+        viewer.ackPx(msg.tab);
+        return;
+      }
+      Promise.resolve(opts.onUp?.(viewer, msg, sessionId)).catch(() =>
+        socket.close(1011, "handler failed"),
+      );
     });
     // A tunnel closes a connection that stays quiet for a few minutes, as one to a phone in the
     // background does, and the browser answers protocol pings without the page. One that leaves
@@ -537,14 +482,10 @@ export function createWsServer(opts: WsServerOpts): WsServer {
       unanswered += 1;
       if (socket.readyState === socket.OPEN) socket.ping();
     }, KEEPALIVE_MS);
-    keepalive.unref?.();
+    keepalive.unref();
     socket.once("close", () => {
       clearInterval(keepalive);
-      try {
-        notifyDisconnection(viewer, sessionId);
-      } finally {
-        untrack(viewer);
-      }
+      drop(viewer);
     });
     if (opts.replaceSessionOnConnect) replaceSession(sessionId, viewer);
     const accepted = opts.onConnection?.(viewer, request, sessionId, resumeCursors);
@@ -552,14 +493,10 @@ export function createWsServer(opts: WsServerOpts): WsServer {
       resumeCursors = resumeCursors.filter((cursor) => accepted.includes(cursor));
     }
     // Synchronously after the decision: the hubs cannot have moved on in between.
-    if (viewerSockets.has(viewer)) fanout.addViewer(viewer, sessionId);
-  });
-
-  const onUpgrade = (request: IncomingMessage, socket: Duplex, head: Buffer): void => {
-    void handleUpgrade(request, socket, head);
+    if (links.has(viewer)) fanout.addViewer(viewer, sessionId);
   };
 
-  const handleUpgrade = async (
+  const onUpgrade = async (
     request: IncomingMessage,
     socket: Duplex,
     head: Buffer,
@@ -572,29 +509,24 @@ export function createWsServer(opts: WsServerOpts): WsServer {
       rejectUpgrade(socket, "404 Not Found");
       return;
     }
-    upgradeOrders.set(request, ++nextUpgrade);
-
-    let authorized = true;
+    const upgrade = ++nextUpgrade;
     let sessionId: string | undefined;
     try {
-      authorized = (await opts.authorizeUpgrade?.(request)) ?? true;
-      if (authorized) {
+      if ((await opts.authorizeUpgrade?.(request)) ?? true) {
         sessionId = opts.sessionForRequest(request);
-        if (sessionId === undefined) authorized = false;
-        else assertSessionId(sessionId);
+        if (sessionId !== undefined) assertSessionId(sessionId);
       }
     } catch {
-      authorized = false;
+      sessionId = undefined;
     }
-    if (!authorized) {
+    if (sessionId === undefined) {
       rejectUpgrade(socket, "401 Unauthorized");
       return;
     }
-
-    authorizedSessions.set(request, sessionId!);
-    webSocketServer.handleUpgrade(request, socket, head, (ws) => {
-      webSocketServer.emit("connection", ws, request);
-    });
+    const sid = sessionId;
+    webSocketServer.handleUpgrade(request, socket, head, (ws) =>
+      connect(ws, request, sid, upgrade),
+    );
   };
 
   opts.server.on("upgrade", onUpgrade);
@@ -602,38 +534,31 @@ export function createWsServer(opts: WsServerOpts): WsServer {
   return {
     fanout,
     webSocketServer,
-    sessionForViewer: (viewer) => viewerSessions.get(viewer),
+    sessionForViewer: (viewer) => links.get(viewer)?.sessionId,
     closeViewer,
     replaceSession,
     closeSession(sessionId, code) {
       assertSessionId(sessionId);
       if (opts.replaceSessionOnConnect && code !== undefined) {
-        latestUpgrade.set(sessionId, ++nextUpgrade);
-        retireKey(sessionId, activeKeys.get(sessionId));
-        activeKeys.delete(sessionId);
+        const order = orderOf(sessionId);
+        order.latestUpgrade = ++nextUpgrade;
+        retireKey(order, order.activeKey);
+        order.activeKey = undefined;
       }
-      const closing = [...viewerSockets].filter(
-        ([viewer]) => viewerSessions.get(viewer) === sessionId,
-      );
+      const closing = [...links].filter(([, link]) => link.sessionId === sessionId);
       // Remove every old subscription before terminating any transport. Socket close events are
       // asynchronous; the slot may already be reused when those callbacks finally run.
-      for (const [viewer] of closing) {
-        untrack(viewer);
-        notifyDisconnection(viewer, sessionId);
-      }
+      for (const [viewer] of closing) drop(viewer);
       // No subscriber remains in this SID, so old pending deltas can be discarded immediately.
       fanout.flushSession(sessionId);
-      for (const [, socket] of closing) {
+      for (const [, { socket }] of closing) {
         if (code === undefined) socket.terminate();
         else socket.close(code, "session ended");
       }
     },
     forgetSession(sessionId) {
-      if ([...viewerSockets.keys()].some((viewer) => viewerSessions.get(viewer) === sessionId))
-        return false;
-      latestUpgrade.delete(sessionId);
-      activeKeys.delete(sessionId);
-      retiredKeys.delete(sessionId);
+      for (const link of links.values()) if (link.sessionId === sessionId) return false;
+      orders.delete(sessionId);
       fanout.forgetSession(sessionId);
       return true;
     },
@@ -644,9 +569,7 @@ export function createWsServer(opts: WsServerOpts): WsServer {
       await new Promise<void>((resolve, reject) => {
         webSocketServer.close((error) => (error === undefined ? resolve() : reject(error)));
       });
-      latestUpgrade.clear();
-      activeKeys.clear();
-      retiredKeys.clear();
+      orders.clear();
     },
   };
 }
@@ -659,13 +582,13 @@ export function serializeDown(msg: Down): string | Uint8Array {
   return serializedDown(msg) ?? encodeMsg(msg);
 }
 
-/** Resume cursors a reconnecting viewer reported in its WebSocket URL. */
-function resumeCursorsFor(params: URLSearchParams): ResumeCursor[] {
-  try {
-    return decodeResumeCursors(params.get("resume"));
-  } catch {
-    return [];
-  }
+/**
+ * A live delta, with when it left here: the viewer splits its latency at that point. Added to the
+ * text the hub already wrote to count its bytes, rather than writing the whole delta again.
+ */
+export function serializeLiveDelta(msg: Extract<Down, { t: "delta" }>): string {
+  const text = serializedDown(msg) ?? encodeMsg(msg);
+  return `${text.slice(0, -1)},"sentAt":${Date.now()}}`;
 }
 
 /** Hashes a client holds; a client that omits the parameter gets stylesheets inline. */
@@ -690,45 +613,8 @@ function assertSessionId(sessionId: string): void {
 }
 
 function deltaKey(sessionId: string, tabId: string): string {
-  return JSON.stringify([sessionId, tabId]);
-}
-
-class DelayedViewerSocket implements ViewerSocket {
-  constructor(
-    private readonly socket: WebSocket,
-    private readonly delayMs: number,
-  ) {}
-
-  get readyState(): number {
-    return this.socket.readyState;
-  }
-
-  get bufferedAmount(): number {
-    return this.socket.bufferedAmount;
-  }
-
-  set bufferedAmount(_value: number) {
-    // `ws` owns this counter; ViewerSocket keeps it writable only for the fan-out test double.
-  }
-
-  close(code?: number, reason?: string): void {
-    this.socket.close(code, reason);
-  }
-
-  send(data: string | Uint8Array, options?: { compress?: boolean; binary?: boolean }): void {
-    delay(this.delayMs, () => {
-      if (this.socket.readyState === this.socket.OPEN) this.socket.send(data, options ?? {});
-    });
-  }
-}
-
-function delay(delayMs: number, callback: () => void): void {
-  if (delayMs === 0) {
-    callback();
-    return;
-  }
-  const timer = setTimeout(callback, delayMs);
-  timer.unref();
+  // Neither holds a line break.
+  return `${sessionId}\n${tabId}`;
 }
 
 function rejectUpgrade(socket: Duplex, status: "401 Unauthorized" | "404 Not Found"): void {

@@ -2,15 +2,19 @@
  * Driver/viewer roles, single-driver enforcement, driver transfer, and presence broadcasts.
  *
  * Roles are deliberately limited to driver and viewer. A viewer-role connection's input and
- * other driver-only messages (DRIVER_ONLY_TAGS) are dropped server-side; `driver-transfer` moves
+ * other driver-only messages (DRIVER_ONLY) are dropped server-side; `driver-transfer` moves
  * input rights and runs the viewport agreement (hub/viewport.ts) again with the new driver's
  * saved `view`.
  */
 import { encodeMsg, type Down, type Up } from "@mirror/protocol";
 import { randomUUID } from "node:crypto";
 import type { SessionRole } from "../auth/invite";
+import type { ViewerUp } from "./server";
 
 type ViewMsg = Extract<Up, { t: "view" }>;
+
+/** What is left for the session once the roles have taken theirs. */
+export type RoutedUp = Exclude<ViewerUp, { t: "driver-transfer" }>;
 
 export type RoleSender = (msg: Down, serialized: string) => void;
 
@@ -63,8 +67,8 @@ export interface RoleManager {
    */
   routeUp(
     viewerId: string,
-    msg: Up,
-    forward: (msg: Up) => void | Promise<void>,
+    msg: ViewerUp,
+    forward: (msg: RoutedUp) => void | Promise<void>,
   ): Promise<UpDisposition>;
 }
 
@@ -82,20 +86,31 @@ interface RoleSession {
   driverId?: string;
 }
 
-const DRIVER_ONLY_TAGS: ReadonlySet<Up["t"]> = new Set([
-  "mic-pcm",
-  "mic-state",
-  "view",
-  "view-ack",
-  "ptr",
-  "key",
-  "text",
-  "value",
-  "scroll",
-  "nav",
-  "mode",
-  "vid-key",
-]);
+/** Which viewer messages only the driver may send. A new message type must say so here. */
+const DRIVER_ONLY: Record<ViewerUp["t"], boolean> = {
+  "mic-pcm": true,
+  "mic-state": true,
+  view: true,
+  "view-ack": true,
+  ptr: true,
+  key: true,
+  text: true,
+  value: true,
+  scroll: true,
+  nav: true,
+  mode: true,
+  "vid-key": true,
+  // routeUp checks this one itself.
+  "driver-transfer": true,
+  // Each viewer's own: its media lane, its catch-ups, the replays it holds.
+  "rtc-sig": false,
+  "resync-req": false,
+  held: false,
+  // Of the notification feed; on this connection they do nothing (viewer-hub.ts).
+  "notify-permission": false,
+  "notify-event": false,
+  "notify-answer": false,
+};
 
 export function createRoleManager(options: RoleManagerOptions = {}): RoleManager {
   const createViewerId = options.createViewerId ?? randomUUID;
@@ -207,7 +222,7 @@ export function createRoleManager(options: RoleManagerOptions = {}): RoleManager
         return "handled";
       }
 
-      if (DRIVER_ONLY_TAGS.has(msg.t) && session.driverId !== viewerId) return "dropped";
+      if (DRIVER_ONLY[msg.t] && session.driverId !== viewerId) return "dropped";
       await forward(msg);
       return "forwarded";
     },
