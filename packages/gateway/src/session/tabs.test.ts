@@ -1110,6 +1110,65 @@ describe("background tabs put to sleep", () => {
     }
   });
 
+  it("opens an asleep tab once however often it is activated while it opens", async () => {
+    const { browser, lifecycle, page, advance } = setup();
+    try {
+      page("a");
+      page("b");
+      advance(60_000);
+      await lifecycle.rest("b");
+      browser.autoAttachCreatedTarget = true;
+      browser.nextCreatedTarget = "b2";
+      const activate = () => lifecycle.handle({ t: "nav", tab: "b", action: "activate" });
+      await Promise.all([activate(), activate()]);
+      expect(
+        browser.browserCalls.filter((call) => call.method === "Target.createTarget"),
+      ).toHaveLength(1);
+      expect((await lifecycle.tabsMessage()).tabs.map((tab) => tab.id)).toEqual(["a", "b2"]);
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it("closes an asleep tab for good when it is closed while it opens", async () => {
+    const { browser, lifecycle, page, advance } = setup();
+    try {
+      page("a");
+      page("b");
+      advance(60_000);
+      await lifecycle.rest("b");
+      browser.autoAttachCreatedTarget = true;
+      browser.nextCreatedTarget = "b2";
+      await Promise.all([
+        lifecycle.handle({ t: "nav", tab: "b", action: "activate" }),
+        lifecycle.handle({ t: "nav", tab: "b", action: "close" }),
+      ]);
+      expect((await lifecycle.tabsMessage()).tabs.map((tab) => tab.id)).toEqual(["a"]);
+      expect(lifecycle.activeTabId).toBe("a");
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it("wakes the next tab, and opens no other, when the only open page closes itself", async () => {
+    const { browser, lifecycle, page, advance } = setup();
+    try {
+      page("a");
+      page("b");
+      advance(60_000);
+      await lifecycle.rest("b");
+      browser.autoAttachCreatedTarget = true;
+      browser.nextCreatedTarget = "b2";
+      browser.detach({ targetId: "a", sessionId: "cdp-a", type: "page" });
+      await vi.waitFor(() => expect(lifecycle.activeTabId).toBe("b2"));
+      expect(browser.browserCalls.filter((call) => call.method === "Target.createTarget")).toEqual([
+        { method: "Target.createTarget", params: { url: "https://page.test/b" } },
+      ]);
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
   it("keeps a tab whose page would not close", async () => {
     const { browser, lifecycle, page, advance } = setup();
     try {
