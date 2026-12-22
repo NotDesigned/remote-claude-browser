@@ -44,7 +44,7 @@ describe("presence", () => {
     });
     const nodes = descendants(tree);
     const request = nodes.find(
-      (node) => node.type === "button" && node.props.class === "request-driver",
+      (node) => node.type === "button" && node.props.children === "请求操作权",
     );
 
     expect(tree.type).toBe("section");

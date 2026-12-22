@@ -103,9 +103,9 @@ describe("P2 viewer tab strip", () => {
     const descendants = children(tree);
     const containers = descendants.filter((node) => node.props.className === "browser-tab");
     expect(containers.map((node) => node.props["data-temp"])).toEqual([undefined, true]);
-    const badges = descendants.filter((node) => node.props.className === "tab-temp-badge");
+    const badges = descendants.filter((node) => node.props.children === "临时");
     expect(badges).toHaveLength(1);
-    expect(badges[0]?.props.children).toBe("临时");
+    expect(badges[0]?.props.className).toContain("dashed");
     const [own, temp] = descendants.filter((node) => node.props.role === "tab");
     expect(own?.props.title).toBe("https://claude.ai/new");
     expect(temp?.props.title).toContain("不带任何登录数据");

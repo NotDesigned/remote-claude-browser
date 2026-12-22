@@ -4,6 +4,7 @@ import type { Down, TabId } from "@mirror/protocol";
 import type { GatewayConnectionState } from "./ws";
 import type { ResyncTabState } from "./resync";
 import type { InputLabStats } from "./input/input-seq";
+import { Icon } from "./ui";
 
 type Tab = Extract<Down, { t: "tabs" }>["tabs"][number];
 
@@ -98,20 +99,16 @@ export function Diagnostics({
       data-resync-total={String(totalResyncs)}
       data-rtt-ms={roundedRtt === null ? "" : String(roundedRtt)}
     >
-      <summary>
-        <span>诊断</span>
-        {stormTabs.length > 0 && <strong class="status-storm-pill">同步较多</strong>}
-        <svg
-          class="status-chevron"
-          viewBox="0 0 16 16"
-          fill="none"
-          aria-hidden="true"
-          focusable="false"
-        >
-          <path d="m4 6 4 4 4-4" />
-        </svg>
+      <summary class="status-heading">
+        诊断
+        {stormTabs.length > 0 && (
+          <span class="badge" data-tone="warn">
+            同步较多
+          </span>
+        )}
+        <Icon name="down" />
       </summary>
-      <dl class="status-diagnostics-metrics">
+      <dl class="status-metrics">
         <div>
           <dt>连接状态</dt>
           <dd>{connectionLabel}</dd>
@@ -216,30 +213,30 @@ export function Diagnostics({
         )}
       </dl>
 
-      <div class="status-diagnostics-tabs">
-        <h3>页面状态</h3>
+      <section aria-labelledby="status-tabs-title">
+        <h3 class="status-heading" id="status-tabs-title">
+          页面状态
+        </h3>
         {tabIds.size === 0 ? (
-          <p>等待网页加载…</p>
+          <p class="hint">等待网页加载…</p>
         ) : (
-          <ul>
+          <ul class="list">
             {[...tabIds].map((tabId) => {
               const tab = tabById.get(tabId);
               const resync = stateByTab.get(tabId);
               return (
                 <li key={tabId} data-active={tabId === activeTab ? "true" : "false"}>
-                  <span class="status-tab-title" title={tab?.url ?? tabId}>
+                  <span class="row" title={tab?.url ?? tabId}>
                     {tab?.title || tabId}
                   </span>
-                  <span class="status-tab-mode" data-mode={modeByTab[tabId] ?? "dom"}>
-                    {modeByTab[tabId] === "px" ? "图像" : "文字 DOM"}
-                  </span>
-                  <span class="status-tab-resyncs">{resync?.totalResyncs ?? 0} 次同步</span>
+                  <span class="badge">{modeByTab[tabId] === "px" ? "图像" : "文字 DOM"}</span>
+                  <span class="hint">{resync?.totalResyncs ?? 0} 次同步</span>
                 </li>
               );
             })}
           </ul>
         )}
-      </div>
+      </section>
     </details>
   );
 }

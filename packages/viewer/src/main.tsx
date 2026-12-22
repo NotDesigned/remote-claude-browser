@@ -1,5 +1,12 @@
 import { render } from "preact";
 import { App } from "./app";
+import "@rrweb/replay/dist/style.css";
+import "./styles/tokens.css";
+import "./styles/ui.css";
+import "./styles/mirror.css";
+import "./styles/shell.css";
+import "./styles/picker.css";
+import "./styles/panels.css";
 
 // WebKit suppresses parent-installed input listeners in script-disabled frames. All modules
 // are loaded now. Lock subsequent script execution and frame navigation before creating mirrors.

@@ -26,9 +26,6 @@ import { viewStorage } from "./app/view-storage";
 import { WorkspacePanels } from "./app/workspace-panels";
 import { NotificationPrompts } from "./notifications/notify-ui";
 import { useNotifications } from "./notifications/use-notifications";
-import "@rrweb/replay/dist/style.css";
-import "./app.css";
-import "./shell.css";
 
 export function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);

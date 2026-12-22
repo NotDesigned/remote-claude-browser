@@ -1,0 +1,742 @@
+/*
+ * The parts every surface is made of. A class here has one look; a surface arranges the parts and
+ * does not restyle them.
+ */
+
+/* Text */
+.hint,
+.empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.hint[data-tone="bad"] {
+  color: var(--bad);
+}
+.empty {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+}
+.command {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  overflow-x: auto;
+  border-radius: var(--radius-md);
+  background: var(--sunken);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  white-space: pre;
+}
+
+/* Buttons. A link that acts like one takes the same class. */
+.btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  box-sizing: border-box;
+  min-height: var(--control);
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    background-color var(--motion),
+    border-color var(--motion);
+}
+.btn:hover {
+  background: var(--hover);
+}
+.btn.danger {
+  color: var(--bad);
+}
+.btn.quiet {
+  border-color: transparent;
+  background: transparent;
+}
+.btn.quiet:not(.danger) {
+  color: var(--muted);
+}
+.btn.quiet:hover {
+  background: var(--hover);
+}
+.btn.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.btn.primary:hover {
+  border-color: var(--accent-strong);
+  background: var(--accent-strong);
+}
+.btn.primary.danger,
+.btn.primary.danger:hover {
+  border-color: var(--bad);
+  background: var(--bad);
+}
+/* A button that cannot be used yet looks inert, whatever it would do. */
+.btn.btn:disabled {
+  border-color: var(--line);
+  background: transparent;
+  color: var(--faint);
+  cursor: default;
+}
+.btn.quiet:disabled {
+  border-color: transparent;
+}
+
+/* The press itself, where nothing hovers. */
+:is(.btn, .icon-btn, .item, .segmented > button):active:not(:disabled) {
+  opacity: 0.7;
+}
+
+/* A square button that is only a mark. */
+.icon-btn {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: var(--control);
+  height: var(--control);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color var(--motion);
+}
+.icon-btn:hover:enabled,
+.icon-btn[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--ink);
+}
+.icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.icon {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.icon[data-icon="more"] {
+  stroke-width: 3;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* One of a few choices. */
+.segmented {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-md);
+  background: var(--sunken);
+}
+.segmented > button {
+  flex: 1 1 auto;
+  min-height: var(--bar-control);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--motion);
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .segmented > button {
+    min-height: var(--control);
+  }
+}
+.segmented > button:hover:enabled {
+  color: var(--ink);
+}
+.segmented > button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-raised);
+}
+.segmented > button:disabled {
+  color: var(--faint);
+  cursor: default;
+}
+
+/* The parts of a panel. */
+.tabs {
+  display: flex;
+  flex: none;
+  gap: var(--space-5);
+  padding: 0 var(--space-5);
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+  scrollbar-width: none;
+}
+.tabs > button {
+  position: relative;
+  flex: none;
+  min-height: var(--control);
+  padding: var(--space-2) 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: var(--text-md);
+  white-space: nowrap;
+  cursor: pointer;
+}
+/* Two characters are narrower than a finger: the press may start beside them. */
+.tabs > button::after {
+  content: "";
+  position: absolute;
+  inset: 0 calc(-1 * var(--space-2));
+}
+.tabs > button:hover {
+  color: var(--ink);
+}
+.tabs > button:disabled {
+  color: var(--faint);
+  cursor: default;
+}
+.tabs > :is([aria-selected="true"], [aria-pressed="true"]) {
+  border-bottom-color: var(--accent);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* A row that is a button: a page of the menu, an action, a person, a mail. */
+.item {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--control);
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: background-color var(--motion);
+}
+.item:hover:enabled {
+  background: var(--hover);
+}
+.item > .hint {
+  display: block;
+}
+.item[aria-pressed="true"] {
+  background: var(--accent-soft);
+}
+.item.danger {
+  color: var(--bad);
+}
+.item:disabled {
+  color: var(--faint);
+  cursor: default;
+}
+
+/* Rows: what it is, then what can be done with it. */
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  min-width: 0;
+  padding: var(--space-3) 0;
+}
+.list > li + li {
+  border-top: 1px solid var(--line);
+}
+.list > li:first-child {
+  padding-top: 0;
+}
+.list > li:last-child {
+  padding-bottom: 0;
+}
+.row {
+  display: grid;
+  flex: 1 1 200px;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.row-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+}
+.row-title strong {
+  font-weight: 500;
+}
+.row > .stack {
+  margin-top: var(--space-2);
+}
+/* Several actions, or a narrow column: below, the same for every row. */
+.list.stacked > li > .actions {
+  flex-basis: 100%;
+}
+
+/* Names and values. */
+.facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+  font-size: var(--text-sm);
+}
+.facts > div {
+  display: contents;
+}
+.facts dt {
+  color: var(--muted);
+}
+.facts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* Fields: a label around its control, or a box with a label and a control. */
+.field {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.field,
+.field > label {
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+.field + .hint {
+  margin-top: calc(-1 * var(--space-2));
+}
+.field :is(input, select, textarea) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control);
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background-color: var(--bg);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--text-field);
+  transition: border-color var(--motion);
+}
+.field select {
+  padding-right: var(--space-6);
+  appearance: none;
+  background-image: var(--select-arrow);
+  background-position: right var(--space-2) center;
+  background-repeat: no-repeat;
+  text-overflow: ellipsis;
+}
+.field textarea {
+  padding-block: var(--space-2);
+  line-height: 1.5;
+  resize: vertical;
+}
+.field :is(input, select, textarea):focus-visible {
+  border-color: var(--focus);
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.field :is(input, select, textarea):disabled {
+  color: var(--faint);
+}
+.field ::placeholder {
+  color: var(--faint);
+  opacity: 1;
+}
+.check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control);
+  font-size: var(--text-md);
+  font-weight: 500;
+}
+.check input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+/* A field and the button that uses it, on one line. */
+.field-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-2);
+}
+.field-row > .field {
+  flex: 1 1 160px;
+}
+
+/* Marks */
+.badge {
+  flex: none;
+  box-sizing: border-box;
+  padding: 0 var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: var(--sunken);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.badge[data-tone="warn"] {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+}
+/* Nothing is kept: a temporary tab, and the button that opens one. */
+.dashed {
+  border-style: dashed;
+}
+.badge.dashed {
+  border-color: currentColor;
+  background: transparent;
+  color: var(--accent-strong);
+}
+.dot {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--line-strong);
+}
+.hint > .dot {
+  margin-right: var(--space-2);
+}
+[data-tone="ok"] > .dot {
+  background: var(--ok);
+}
+[data-tone="busy"] > .dot {
+  background: var(--busy);
+}
+[data-tone="bad"] > .dot {
+  background: var(--bad);
+}
+.spinner {
+  box-sizing: border-box;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--line-strong);
+  border-right-color: var(--accent);
+  border-radius: var(--radius-full);
+  animation: spin var(--motion-loop) linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+/* Messages */
+.message {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--sunken);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.message[data-tone="ok"] {
+  color: var(--ok);
+}
+.message[data-tone="warn"] {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+}
+.message[data-tone="bad"] {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+.exit-health > .message {
+  margin-top: var(--space-2);
+}
+.message:has(> .btn) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+}
+/* What the last action did stays in sight while the panel under it scrolls. */
+.notices {
+  position: sticky;
+  top: var(--space-3);
+  z-index: var(--layer-raised);
+  display: grid;
+  gap: var(--space-2);
+  margin: var(--space-4) var(--space-5) 0;
+}
+
+:is(.notices, #viewer-hud-layer) > .message {
+  box-shadow: var(--shadow-raised);
+}
+
+/* Surfaces */
+.card {
+  box-sizing: border-box;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--ink);
+}
+.floating {
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-float);
+}
+.popover {
+  position: absolute;
+  z-index: var(--layer-popover);
+  max-width: calc(100vw - 2 * var(--space-3));
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-2);
+  font-size: var(--text-md);
+}
+.popover > * + *:not(.item) {
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--line);
+}
+/* On a phone a menu is a sheet at the bottom, within reach of the thumb. */
+@media (max-width: 760px) {
+  .popover {
+    position: fixed;
+    inset: auto 0 0;
+    width: auto;
+    max-width: none;
+    max-height: 80dvh;
+    padding: var(--space-3) var(--space-3) max(var(--space-5), env(safe-area-inset-bottom, 0px));
+    border-width: 1px 0 0;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    box-shadow: var(--shadow-sheet);
+  }
+}
+
+/* Dialogs */
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--layer-panel);
+  display: grid;
+  /* From the top, so a panel does not jump when its content changes height. */
+  align-items: start;
+  justify-items: center;
+  box-sizing: border-box;
+  padding: clamp(var(--space-4), 7vh, var(--space-7)) var(--space-4) var(--space-4);
+  background: var(--scrim);
+  -webkit-tap-highlight-color: transparent;
+}
+.dialog {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: min(600px, 100%);
+  max-height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-dialog);
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  line-height: 1.5;
+}
+.dialog :is(h2, h3, h4, p) {
+  margin: 0;
+}
+.dialog h2 {
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+.dialog :is(h3, h4) {
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+.dialog-heading {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-4) var(--space-3) var(--space-5);
+}
+.dialog-heading:not(:has(+ .tabs)) {
+  border-bottom: 1px solid var(--line);
+}
+.dialog-heading > div {
+  min-width: 0;
+}
+.dialog-heading .hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dialog-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: var(--line-strong) transparent;
+  scrollbar-width: thin;
+}
+.stack,
+.section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.section {
+  padding: var(--space-5);
+}
+.section + .section {
+  border-top: 1px solid var(--line);
+}
+.section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+/* A button without an edge lines up by its words. */
+.section-head > .btn.quiet {
+  margin-block: calc(-1 * var(--space-2));
+}
+.section-head > .btn.quiet:first-child {
+  margin-left: calc(-1 * var(--space-3));
+}
+:is(.section-head, .menu-account, .list > li > .actions) > .btn.quiet:last-child {
+  margin-right: calc(-1 * var(--space-3));
+}
+.confirm {
+  z-index: var(--layer-confirm);
+  align-items: center;
+  padding: var(--space-5);
+}
+.confirm-dialog {
+  gap: var(--space-2);
+  width: min(420px, 100%);
+  overflow: auto;
+  padding: var(--space-5);
+}
+.confirm-dialog p + p {
+  margin-top: var(--space-2);
+}
+.confirm-dialog .actions {
+  justify-content: flex-end;
+  margin-top: var(--space-3);
+}
+/* A panel is the whole screen of a phone; a question stays a question. */
+@media (max-width: 760px) {
+  .backdrop:not(.confirm) {
+    padding: 0;
+  }
+  .backdrop:not(.confirm) > .dialog {
+    width: 100%;
+    height: 100%;
+    border: 0;
+    border-radius: 0;
+  }
+  .dialog-heading {
+    padding: max(var(--space-3), env(safe-area-inset-top, 0px)) var(--space-2) var(--space-2)
+      var(--space-4);
+  }
+  .tabs {
+    gap: var(--space-4);
+    padding: 0 var(--space-4);
+  }
+  .section {
+    padding: var(--space-4);
+  }
+  .notices {
+    margin: var(--space-3) var(--space-4) 0;
+  }
+  .dialog-body > :last-child {
+    padding-bottom: max(var(--space-5), env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* Keyboard focus, the same everywhere; fields show theirs on their border. */
+:is(button, a, summary):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+/* They take focus as a whole; what is inside shows it. */
+.popover:focus,
+.dialog:focus {
+  outline: none;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
+}

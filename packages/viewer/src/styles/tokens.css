@@ -1,0 +1,136 @@
+/*
+ * Every visual decision of the workbench, once. The other style sheets only combine these:
+ * styles/tokens.test.ts fails on a raw colour, size, radius, shadow, layer or duration outside
+ * this file, on a token nobody uses, and on text colours that lack contrast.
+ */
+:root {
+  /* Colour: Claude's own warm paper and terracotta, so the frame does not clash with the page. */
+  --bg: #faf9f5;
+  --surface: #ffffff;
+  --sunken: #f5f4ed;
+  /* Laid over whatever is underneath, so a hover looks the same on every surface. */
+  --hover: rgb(31 30 29 / 6%);
+  --line: rgb(31 30 29 / 14%);
+  /* Borders that must read on any surface: cards, fields, secondary buttons. */
+  --line-strong: rgb(31 30 29 / 24%);
+  --ink: #141413;
+  --muted: #5e5d59;
+  /* Placeholders, and controls that cannot be used now. */
+  --faint: #6f6e68;
+  --accent: #b85636;
+  /* The accent under the pointer, and as text. */
+  --accent-strong: #a34a2c;
+  --accent-soft: #f4e7e0;
+  --on-accent: #ffffff;
+  --ok: #3b7a4c;
+  --busy: #b26b12;
+  --bad: #b3392f;
+  --bad-soft: #f9ebe8;
+  --warn-bg: #fbf0dc;
+  --warn-ink: #6e440b;
+  --focus: #a35c3f;
+  --focus-ring: 0 0 0 3px rgb(163 92 63 / 22%);
+  --scrim: rgb(20 20 19 / 40%);
+  /* The arrow of a drop-down field, in --muted. */
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%235e5d59' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+
+  /* Type */
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Noto Sans Mono", monospace;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 24px;
+  --text-field: var(--text-md);
+
+  /* Space */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 64px;
+
+  /* Heights: controls in a form or a panel, controls in the bars, and the bars themselves. */
+  --control: 36px;
+  --bar-control: 32px;
+  --shellbar-height: 44px;
+  --urlbar-height: 41px;
+
+  /* Radius: marks inside a control, controls, surfaces. */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 14px;
+  --radius-full: 999px;
+
+  /* Elevation: a raised part, something floating over the page, a dialog. */
+  --shadow-raised: 0 1px 2px rgb(20 20 19 / 10%);
+  --shadow-float: 0 8px 28px rgb(20 20 19 / 14%);
+  --shadow-dialog: 0 20px 60px rgb(20 20 19 / 24%);
+  /* A sheet along a phone's edge dims everything else. */
+  --shadow-sheet: 0 0 0 100vmax var(--scrim);
+
+  /* Layers, bottom to top. */
+  --layer-raised: 1;
+  --layer-page: 10;
+  --layer-notice: 20;
+  --layer-popover: 30;
+  --layer-picker: 40;
+  --layer-panel: 50;
+  --layer-confirm: 60;
+
+  /* Motion */
+  --motion: 140ms ease;
+  --motion-loop: 900ms;
+  /* A switch faster than this shows nothing of itself. */
+  --motion-delay: 250ms;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #262624;
+  --surface: #30302e;
+  --sunken: #1f1e1d;
+  --hover: rgb(222 220 209 / 8%);
+  --line: rgb(222 220 209 / 14%);
+  --line-strong: rgb(222 220 209 / 26%);
+  --ink: #faf9f5;
+  --muted: #c2c0b6;
+  --faint: #9c9a92;
+  --accent: #d97757;
+  --accent-strong: #e48a6c;
+  --accent-soft: #46302a;
+  --on-accent: #1f1e1d;
+  --ok: #7fbf8f;
+  --busy: #e0a55a;
+  --bad: #ef8a80;
+  --bad-soft: #452b28;
+  --warn-bg: #3a2c17;
+  --warn-ink: #f0c987;
+  --focus: #d48c6d;
+  --focus-ring: 0 0 0 3px rgb(212 140 109 / 28%);
+  --scrim: rgb(0 0 0 / 55%);
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23c2c0b6' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+  --shadow-raised: 0 1px 2px rgb(0 0 0 / 30%);
+  --shadow-float: 0 8px 28px rgb(0 0 0 / 40%);
+  --shadow-dialog: 0 20px 60px rgb(0 0 0 / 55%);
+}
+
+/* Fingers: larger targets. iOS zooms the page into any focused field below 16px, and stays there. */
+@media (max-width: 760px), (pointer: coarse) {
+  :root {
+    --text-field: 16px;
+    --control: 44px;
+    --bar-control: 40px;
+    --urlbar-height: 45px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion: 0s;
+  }
+}

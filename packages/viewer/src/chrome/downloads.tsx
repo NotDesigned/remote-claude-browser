@@ -1,6 +1,7 @@
 /** Download UI outside the mirrored document. */
 import type { Down } from "@mirror/protocol";
 import { safeDownloadHref } from "../auto-download";
+import { Icon } from "../ui";
 
 export type DownloadEntry = Extract<Down, { t: "download" }>;
 
@@ -62,24 +63,14 @@ function DownloadItem({
       ? `${percent ?? 0}% · ${formatBytes(download.recv)} / ${formatBytes(download.total)}`
       : `已接收 ${formatBytes(download.recv)}`;
 
+  const href = safeDownloadHref(download.href);
   return (
     <li class="download-entry" data-download-id={download.id} data-state={download.state}>
-      <div class="download-entry-heading">
+      <div class="row">
         <span class="download-name" title={download.name}>
           {download.name}
         </span>
-        <button
-          class="download-dismiss"
-          type="button"
-          aria-label={`Dismiss ${download.name}`}
-          onClick={() => onDismiss(download.id)}
-        >
-          ×
-        </button>
-      </div>
-
-      {download.state === "active" && (
-        <>
+        {download.state === "active" && (
           <progress
             aria-label={`Downloading ${download.name}`}
             max={download.total > 0 ? download.total : undefined}
@@ -87,35 +78,37 @@ function DownloadItem({
               download.total > 0 ? Math.min(Math.max(0, download.recv), download.total) : undefined
             }
           />
-          <span class="download-status" aria-live="polite">
-            {progressText}
-          </span>
-          {onCancel && (
-            <button type="button" onClick={() => onCancel(download.id)}>
-              取消下载
-            </button>
-          )}
-        </>
-      )}
-
-      {download.state === "done" && (
-        <div class="download-complete">
-          <span class="download-status">已完成</span>
-          {safeDownloadHref(download.href) === null ? (
-            <span class="download-preparing">准备中…</span>
-          ) : (
-            <a
-              class="download-save"
-              href={safeDownloadHref(download.href)!}
-              download={download.name}
-            >
-              保存文件
-            </a>
-          )}
-        </div>
-      )}
-
-      {download.state === "canceled" && <span class="download-status">已取消</span>}
+        )}
+        <span class="download-status" aria-live="polite">
+          {download.state === "active"
+            ? progressText
+            : download.state === "canceled"
+              ? "已取消"
+              : href === null
+                ? "已完成，准备中…"
+                : "已完成"}
+        </span>
+      </div>
+      <div class="actions">
+        {download.state === "active" && onCancel && (
+          <button type="button" class="btn quiet" onClick={() => onCancel(download.id)}>
+            取消下载
+          </button>
+        )}
+        {download.state === "done" && href !== null && (
+          <a class="btn primary" href={href} download={download.name}>
+            保存文件
+          </a>
+        )}
+        <button
+          class="icon-btn"
+          type="button"
+          aria-label={`Dismiss ${download.name}`}
+          onClick={() => onDismiss(download.id)}
+        >
+          <Icon name="close" />
+        </button>
+      </div>
     </li>
   );
 }
@@ -128,10 +121,14 @@ export function DownloadTray({ downloads, onDismiss, onCancel, error }: Download
       aria-hidden={downloads.length === 0 ? "true" : undefined}
     >
       {downloads.length > 0 && (
-        <section class="download-tray">
+        <section class="floating download-tray">
           <h2>下载文件</h2>
-          {error && <p role="alert">{error}</p>}
-          <ul>
+          {error && (
+            <p class="message" data-tone="bad" role="alert">
+              {error}
+            </p>
+          )}
+          <ul class="list">
             {downloads.map((download) => (
               <DownloadItem
                 key={download.id}

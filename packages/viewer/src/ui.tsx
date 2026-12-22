@@ -1,0 +1,110 @@
+/** The parts the surfaces share. Their looks, and those of plain buttons and fields: styles/ui.css. */
+import type { ComponentChildren } from "preact";
+
+/** What the last actions did, in sight while the panel scrolls under it; a failure shows once. */
+export function Notices({
+  errors,
+  notice,
+}: {
+  errors: readonly (string | null | undefined)[];
+  notice?: string | null;
+}) {
+  const shown = [...new Set(errors.filter((error) => !!error))];
+  if (shown.length === 0 && !notice) return null;
+  return (
+    <div class="notices">
+      {shown.map((error) => (
+        <p key={error} class="message" data-tone="bad" role="alert">
+          {error}
+        </p>
+      ))}
+      {notice && (
+        <p class="message" data-tone="ok" role="status">
+          {notice}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** In place of what is still being read. */
+export function Loading({ children }: { children: ComponentChildren }) {
+  return (
+    <p class="empty" role="status">
+      <span class="spinner" aria-hidden="true" />
+      {children}
+    </p>
+  );
+}
+
+/** One entry of a `.list`: its name and a mark beside it, what to know, and what can be done. */
+export function Row(props: {
+  title: ComponentChildren;
+  mark?: ComponentChildren;
+  children?: ComponentChildren;
+  actions?: ComponentChildren;
+}) {
+  return (
+    <li>
+      <div class="row">
+        <p class="row-title">
+          <strong>{props.title}</strong>
+          {props.mark}
+        </p>
+        {props.children}
+      </div>
+      {props.actions && <div class="actions">{props.actions}</div>}
+    </li>
+  );
+}
+
+export interface SegmentedProps<T extends string> {
+  label: string;
+  /** Null when no choice applies. */
+  value: T | null;
+  options: readonly (readonly [T, ComponentChildren])[];
+  onChange(value: T): void;
+  disabled?: boolean;
+  /** An attribute that carries each button's value. */
+  dataAttr?: string;
+}
+
+/** One of a few choices, the current one pressed. */
+export function Segmented<T extends string>(props: SegmentedProps<T>) {
+  return (
+    <div class="segmented" role="group" aria-label={props.label}>
+      {props.options.map(([value, label]) => (
+        <button
+          key={value}
+          type="button"
+          {...(props.dataAttr ? { [props.dataAttr]: value } : {})}
+          aria-pressed={props.value === value}
+          disabled={props.disabled}
+          onClick={() => props.onChange(value)}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const ICONS = {
+  close: "m7 7 10 10M17 7 7 17",
+  plus: "M12 5v14M5 12h14",
+  back: "m14 6-6 6 6 6",
+  forward: "m10 6 6 6-6 6",
+  down: "m6 9 6 6 6-6",
+  reload: "M20 10a8 8 0 1 0-2 8M20 4v6h-6",
+  globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM3 12h18M12 3c4 4 4 14 0 18-4-4-4-14 0-18Z",
+  more: "M5 12h.01M12 12h.01M19 12h.01",
+} as const;
+
+/** A line drawing in the text's colour, hidden from screen readers: its button carries the name. */
+export function Icon({ name }: { name: keyof typeof ICONS }) {
+  return (
+    <svg class="icon" data-icon={name} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <path d={ICONS[name]} />
+    </svg>
+  );
+}

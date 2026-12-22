@@ -128,16 +128,8 @@ function renderHudNotice(document: Document | undefined): HTMLElement | null {
   notice.dataset.mirrorVideoNotice = "unavailable";
   notice.setAttribute("role", "alert");
   notice.textContent = MEDIA_UNAVAILABLE_NOTICE;
-  Object.assign(notice.style, {
-    background: "#3b1217",
-    border: "1px solid #ef6b78",
-    borderRadius: "6px",
-    color: "#fff",
-    font: "600 13px/1.35 system-ui, sans-serif",
-    margin: "8px",
-    padding: "8px 10px",
-    pointerEvents: "auto",
-  });
+  notice.className = "message";
+  notice.dataset.tone = "bad";
   host.appendChild(notice);
   return notice;
 }

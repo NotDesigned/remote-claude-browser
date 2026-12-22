@@ -63,6 +63,13 @@ const browserSessions = [
     createdAt: 2,
   },
 ];
+/** Whether a panel, and the part of it that scrolls, fit their width. */
+const fitsWidth = (panel) =>
+  panel.evaluate((element) =>
+    [element, ...element.querySelectorAll(".dialog-body")].every(
+      (part) => part.scrollWidth <= part.clientWidth + 1,
+    ),
+  );
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url, "http://fixture.test");
@@ -370,7 +377,7 @@ try {
   await panel.getByRole("button", { name: "会话", exact: true }).click();
   await panel.getByLabel("所属用户", { exact: true }).selectOption(admin.id);
   await panel.getByText("admin · 手机上的会话", { exact: true }).waitFor();
-  const ending = panel.locator(".admin-session-list li").filter({ hasText: "待结束的会话" });
+  const ending = panel.getByRole("listitem").filter({ hasText: "待结束的会话" });
   await ending.getByRole("button", { name: "结束会话", exact: true }).click();
   await ending.waitFor({ state: "hidden" });
   assert.equal(adminSessionEnded, true);
@@ -424,25 +431,23 @@ try {
       left: box.left,
       right: box.right,
       viewport: innerWidth,
-      scrollWidth: element.scrollWidth,
-      clientWidth: element.clientWidth,
     };
   });
   assert.ok(layout.left >= 0 && layout.right <= layout.viewport + 1);
-  assert.ok(layout.scrollWidth <= layout.clientWidth + 1);
+  assert.ok(await fitsWidth(phonePanel));
   assert.equal(await phonePanel.getByLabel("用户名", { exact: true }).inputValue(), "手机用户");
   await phonePanel.getByRole("button", { name: "资源", exact: true }).tap();
   await phonePanel.getByText("2.0 GB / 12.0 GB", { exact: true }).waitFor();
-  assert.ok(await phonePanel.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
+  assert.ok(await fitsWidth(phonePanel));
   await phone.screenshot({ path: artifactPath(`admin-resources-${engine}-phone.png`) });
   await phonePanel.getByRole("button", { name: "会话", exact: true }).tap();
   await phonePanel.getByLabel("所属用户", { exact: true }).selectOption(admin.id);
-  assert.ok(await phonePanel.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
+  assert.ok(await fitsWidth(phonePanel));
   await phonePanel.getByRole("button", { name: "用户", exact: true }).tap();
   assert.equal(await phonePanel.getByLabel("用户名", { exact: true }).inputValue(), "手机用户");
   await phonePanel.getByRole("button", { name: /^reader.*普通用户/ }).tap();
   await phonePanel.getByText(existingAddress, { exact: true }).waitFor();
-  assert.ok(await phonePanel.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
+  assert.ok(await fitsWidth(phonePanel));
   await phonePanel.getByRole("button", { name: "关闭管理后台", exact: true }).tap();
   checks.phoneTouchAndLayout = true;
 
@@ -450,10 +455,7 @@ try {
   await phone.getByRole("button", { name: "我的账号", exact: true }).tap();
   const phoneAccount = phone.getByRole("dialog", { name: "我的账号", exact: true });
   await phoneAccount.getByText("工作配置 · 休眠 · 其他设备", { exact: true }).waitFor();
-  assert.equal(
-    await phoneAccount.evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
-    true,
-  );
+  assert.ok(await fitsWidth(phoneAccount));
   await phoneAccount.getByLabel("新密码", { exact: true }).fill("fixture-mobile-password");
   await phoneAccount.getByRole("button", { name: "关闭我的账号", exact: true }).tap();
   checks.phoneAccountLayout = true;

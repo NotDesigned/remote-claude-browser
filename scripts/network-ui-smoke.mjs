@@ -464,7 +464,7 @@ try {
     await click(page.getByRole("tab", { name: "代理来源", exact: true }));
     const panel = page.getByRole("dialog", { name: "网络与接入", exact: true });
     assert.equal(await page.locator('#shell[data-picking="true"]').count(), 1);
-    assert.equal(await page.locator(".network-panel-backdrop").isVisible(), true);
+    assert.equal(await panel.isVisible(), true);
     if (!mobile) {
       // Arrow keys move between the tabs; a text drag that ends on the backdrop keeps it open.
       const proxiesTab = page.getByRole("tab", { name: "代理来源", exact: true });
@@ -738,8 +738,9 @@ try {
       left: node.getBoundingClientRect().left,
       right: node.getBoundingClientRect().right,
       viewport: innerWidth,
-      width: node.clientWidth,
-      scroll: node.scrollWidth,
+      fits: [node, ...node.querySelectorAll(".dialog-body")].every(
+        (part) => part.scrollWidth <= part.clientWidth + 1,
+      ),
       inputs: [...node.querySelectorAll("input,textarea,select")].map((input) =>
         parseFloat(getComputedStyle(input).fontSize),
       ),
@@ -747,10 +748,9 @@ try {
         .filter((button) => button.getClientRects().length)
         .map((button) => button.getBoundingClientRect().height),
     }));
-    assert.ok(
-      layout.left >= 0 && layout.right <= layout.viewport + 1 && layout.scroll <= layout.width + 1,
-    );
-    assert.ok(layout.buttons.every((height) => height >= 44));
+    assert.ok(layout.left >= 0 && layout.right <= layout.viewport + 1 && layout.fits);
+    // A finger needs 44px; a pointer gets the compact controls (--control in tokens.css).
+    assert.ok(layout.buttons.every((height) => height >= (mobile ? 44 : 32)));
     if (mobile) assert.ok(layout.inputs.every((size) => size >= 16));
     const storage = await page.evaluate(() =>
       JSON.stringify([Object.values(localStorage), Object.values(sessionStorage)]),
