@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-// Documentation check (docs/documentation.md, principle 8): links and anchors, orphan files, the
-// reader line, forbidden terms, the principle 3/4/6 greps, the environment variable table against
-// the Compose files, documented pnpm scripts against package.json, interface labels against the
-// viewer source, and file lengths.
+// The part of docs/documentation.md a machine can check: links and anchors, orphan files, the
+// reader line, file lengths, forbidden terms, what belongs to other documents or to the changelog,
+// and names against the code: environment variables, files, pnpm scripts and interface labels.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, normalize, relative, resolve } from "node:path";
@@ -33,6 +32,7 @@ const docs = execFileSync(
   .filter((file) => file && existsSync(join(root, file)))
   .sort();
 const checked = docs.filter((file) => !isException(file));
+const isCurrent = (file) => file !== "CHANGELOG.md" && !isRecord(file);
 
 /** Files under dir (relative to root) whose name accept() takes; skips node_modules and dist. */
 function walk(dir, accept, found = []) {
@@ -142,8 +142,23 @@ for (const file of docs) {
     [...section.matchAll(/\]\(([^)#\s]+)/g)].map((match) => normalize(match[1])),
   );
   for (const file of checked)
-    if (file !== "README.md" && !listed.has(file))
+    if (file !== "README.md" && !isRecord(file) && !listed.has(file))
       fail("README.md", `${file} is not in the 「文档」 table`);
+}
+
+// ------------------------------------------------------------------ records
+// Developers reach them from the architecture; deployers and users are not sent to old notes.
+{
+  const recordsIn = (file) =>
+    [...read(file).matchAll(/\]\(([^)#\s]*records\/[^)#\s]+\.md)/g)].map((match) =>
+      normalize(join(dirname(file), match[1])),
+    );
+  const linked = recordsIn("docs/architecture.md");
+  for (const file of docs.filter(isRecord))
+    if (!linked.includes(file)) fail("docs/architecture.md", `does not link to ${file}`);
+  for (const file of checked.filter(isCurrent))
+    if (file !== "docs/architecture.md")
+      for (const record of recordsIn(file)) fail(file, `only architecture.md links to ${record}`);
 }
 
 // ------------------------------------------------------------------ reader line and length
@@ -208,8 +223,10 @@ const FORBIDDEN = [
     if (!terms.includes(word.replace(/[「」]/g, "")))
       fail("scripts/docs-check.mjs", `「${word}」 is not in the 术语 table any more`);
 }
-const P3 = [/v0\.[0-9]/, /旧版/, /兼容：/, /已移除/, /草案/, /之前的版本/];
-const P4 = [/\.ts:[0-9]/, /\.go:[0-9]/, /已实测/, /里程碑/, /待完成/, /TODO/];
+const HISTORY = [/v0\.[0-9]/, /旧版/, /兼容：/, /已移除/, /草案/, /之前的版本/];
+const NOTES = [/\.ts:[0-9]/, /\.go:[0-9]/, /已实测/, /里程碑/, /待完成/, /TODO/];
+// Users and administrators do not hold the server: its files and commands are the deployer's.
+const DEPLOYER = /compose[\w.-]*\.ya?ml|(?<![\w/])\.env\b|docker (compose|exec|run|build)/;
 const REMOTE_CC_LINK = "github.com/NotDesigned/remote-cc";
 
 for (const file of checked) {
@@ -217,26 +234,28 @@ for (const file of checked) {
   const raw = read(file);
   const text = prose(raw, { labels: false }).split("\n");
   const rawLines = raw.split("\n");
-  const history = file === "CHANGELOG.md" || isRecord(file);
+  const history = !isCurrent(file);
   text.forEach((line, index) => {
     const at = `${file}:${index + 1}`;
     if (!history && file !== "UPSTREAM.md")
       for (const [word, pattern] of FORBIDDEN)
         if (pattern.test(line)) errors.push(`${at}: forbidden term 「${word}」 (术语)`);
     if (!history) {
-      for (const pattern of P3)
+      for (const pattern of HISTORY)
         if (pattern.test(line) && !rawLines[index].includes("CHANGELOG.md"))
-          errors.push(`${at}: ${pattern.source} belongs in CHANGELOG (principle 3)`);
-      for (const pattern of P4)
+          errors.push(`${at}: ${pattern.source} belongs in CHANGELOG`);
+      for (const pattern of NOTES)
         if (pattern.test(rawLines[index].replace(/「[^」]*」/g, "")))
-          errors.push(`${at}: ${pattern.source} outside docs/records (principle 4)`);
+          errors.push(`${at}: ${pattern.source} outside docs/records`);
+      if (/^docs\/(usage|admin)\.md$/.test(file) && DEPLOYER.test(rawLines[index]))
+        errors.push(`${at}: Compose, .env and docker belong in docs/deployment.md`);
       for (const word of ["rcc-egress", "netns"])
         if (rawLines[index].includes(word) && !rawLines[index].includes(REMOTE_CC_LINK))
-          errors.push(`${at}: ${word} only in a sentence linking to remote-cc (principle 6)`);
+          errors.push(`${at}: ${word} only in a sentence linking to remote-cc`);
     }
-    // Principle 7: a run of 8 or more English words is English prose.
+    // A run of 8 or more English words is English prose.
     if (/(?:[A-Za-z][A-Za-z'’-]*[\s,;:]+){7}[A-Za-z]/.test(line.replace(/「[^」]*」/g, "")))
-      errors.push(`${at}: English sentence (principle 7)`);
+      errors.push(`${at}: English sentence`);
   });
 }
 
@@ -272,19 +291,57 @@ for (const file of checked) {
     if (!expected.has(name))
       fail(config, `${name} is in the table but not in Compose or .env.example`);
 
+  // What the gateway reads is documented, except what the images and Compose files wire up.
+  const WIRING = [
+    "CPA_BROKER_SOCKET",
+    "DISPLAY",
+    "FONTCONFIG_FILE",
+    "MIRROR_RUNTIME_SOCKET",
+    "NODE_ENV",
+    "VIEWER_DIST_ROOT",
+  ];
+  const isTest = (name) => /\.(test|accept)\.|harness/.test(name);
+  for (const file of walk("packages/gateway/src", (name) => !isTest(name)))
+    for (const match of read(file).matchAll(
+      /\benv\??\.([A-Z][A-Z0-9_]+)\b|"(MIRROR_[A-Z0-9_]+)"/g,
+    )) {
+      const name = match[1] ?? match[2];
+      if (!documented.has(name) && !other.has(name) && !WIRING.includes(name))
+        fail(config, `${name} (${file}) is not in a table`);
+    }
+
   // Variables outside the .env sections must still exist somewhere in the code.
   const sources = ["packages", "deploy", "client"].flatMap((dir) =>
-    walk(dir, (name) => /\.(m?[jt]sx?|mts|sh|ya?ml)$|^Dockerfile/.test(name)).map(read),
+    walk(
+      dir,
+      (name) => /\.(m?[jt]sx?|sh)$|^(Dockerfile|Caddyfile)/.test(name) && !isTest(name),
+    ).map(read),
   );
-  sources.push(...composeFiles.map(read));
+  const used = (name, code) => new RegExp(`\\b${name}\\b`).test(code);
   const code = sources.join("\n");
   for (const name of other)
-    if (!new RegExp(`\\b${name}\\b`).test(code))
-      fail(config, `${name} is not used anywhere in the code`);
+    if (!used(name, code)) fail(config, `${name} is not used anywhere in the code`);
+
+  // What a Compose file passes to a container is read there. (TINI_* is Docker's init's.)
+  for (const file of composeFiles)
+    for (const [, name] of read(file).matchAll(/^ {6}([A-Z][A-Z0-9_]*):/gm))
+      if (!name.startsWith("TINI_") && !used(name, code)) fail(file, `nothing reads ${name}`);
+}
+
+// ------------------------------------------------------------------ files
+// A source or configuration file named in a code span exists, by its path or the end of it.
+{
+  const files = execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8" }).split("\n");
+  for (const file of checked.filter(isCurrent))
+    for (const [, name] of read(file).matchAll(
+      /`(?:\.\/)?((?:[\w.@-]+\/)*[\w.@-]+\.(?:tsx?|m[jt]s|sh|ya?ml))`/g,
+    ))
+      if (!files.some((path) => path === name || path.endsWith(`/${name}`)))
+        fail(file, `${name} does not exist`);
 }
 
 // ------------------------------------------------------------------ pnpm scripts
-// Principle 3: every `pnpm <script>` or `pnpm run <script>` in a code span or fenced block is a
+// Every `pnpm <script>` or `pnpm run <script>` in a code span or fenced block is a
 // script in package.json. History (CHANGELOG.md, docs/records/) may name scripts renamed since.
 // pnpm's own commands (unless a script has the same name) and flagged or filtered forms such as
 // `pnpm -F <package> …` are not root scripts.
@@ -292,8 +349,7 @@ for (const file of checked) {
   const scripts = new Set(Object.keys(JSON.parse(read("package.json")).scripts));
   const BUILTIN =
     /^(?:add|audit|bin|config|create|dlx|exec|fetch|help|i|import|init|install|licenses|link|list|ls|outdated|pack|patch|prune|publish|rebuild|remove|rm|root|store|unlink|up|update|why)$/;
-  for (const file of checked) {
-    if (file === "CHANGELOG.md" || isRecord(file)) continue;
+  for (const file of checked.filter(isCurrent)) {
     const code = [];
     let fenced = false;
     for (const line of read(file).split("\n")) {

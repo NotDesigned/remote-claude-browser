@@ -1,0 +1,35 @@
+{
+  "$schema": "https://unpkg.com/knip@6.57.0/schema.json",
+  "include": [
+    "files",
+    "dependencies",
+    "unlisted",
+    "exports",
+    "types",
+    "enumMembers",
+    "namespaceMembers",
+    "duplicates",
+    "cycles"
+  ],
+  "rules": { "cycles": "error" },
+  "ignoreExportsUsedInFile": true,
+  "treatConfigHintsAsErrors": true,
+  "workspaces": {
+    ".": {
+      "entry": ["scripts/*.{mjs,mts,ts}", "scripts/fixtures/*.entry.mjs", "deploy/*.mjs"],
+      "project": ["{scripts,deploy,examples}/**/*.{mjs,mts,ts}"],
+      "ignoreDependencies": ["prettier", "tsx", "esbuild", "undici", "ws", "prosemirror-.*"]
+    },
+    "packages/agent": {
+      "entry": ["src/{index,isolated-rtc}.ts", "test/*.acceptance.mjs"],
+      "ignoreDependencies": ["puppeteer-core"]
+    },
+    "packages/gateway": {
+      "entry": ["src/**/*.accept.ts"]
+    },
+    "packages/protocol": {},
+    "packages/viewer": {
+      "entry": ["accept/*.mjs", "public/*.js"]
+    }
+  }
+}

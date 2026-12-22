@@ -12,7 +12,6 @@ The MVP dependency review found the following major direct dependency families:
 | Preact and `@preact/preset-vite`                    | MIT              |
 | rrweb record/replay/types and canvas WebRTC plugins | MIT              |
 | Puppeteer Core                                      | Apache-2.0       |
-| Dockerode                                           | Apache-2.0       |
 | Undici                                              | MIT              |
 | ws                                                  | MIT              |
 | Vite, Vitest, and tsx                               | MIT              |
@@ -46,7 +45,7 @@ license texts. Re-run `pnpm licenses list --prod` and inspect Debian package cop
 when dependencies or base images change.
 
 The optional CPA image carries the unmodified [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)
-8.1.27 executable, copied from the upstream image pinned by tag and digest in `deploy/Dockerfile.cpa`.
+executable, copied from the upstream image pinned by tag and digest in `deploy/Dockerfile.cpa`.
 It is MIT-licensed; its license is retained in `deploy/cpa.LICENSE` and in the image at
 `/usr/share/doc/cliproxyapi/LICENSE`. The instance's static assets remain in a separate volume; the workbench
 serves the pinned management panel described below.

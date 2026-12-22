@@ -2,7 +2,7 @@
 
 > 读者：在本仓库改代码的编程助手
 
-参与 Remote Claude Browser（RCB）开发与安全加固时，必须遵守本文的对手模型、验证要求与工程纪律。通用开发命令、文档规范与术语表分别见 [CONTRIBUTING.md](CONTRIBUTING.md) 和 [docs/documentation.md](docs/documentation.md)。
+机器能检查的规则都在 `pnpm check` 里，失败时会说明原因。命令和发布见 [CONTRIBUTING.md](CONTRIBUTING.md)，文档的写法见 [docs/documentation.md](docs/documentation.md)。下面是需要判断的部分。
 
 ## 对手模型与防护边界
 
@@ -18,7 +18,7 @@
 
 - **出口与 IP 隔离**：每个浏览器配置使用独立 Mihomo 网络命名空间，禁止静默直连回退，禁止跨配置复用音视频分段直连代理连接池，阻断私网/回环/保留网段与 WebRTC 本地地址泄露。
 - **身份与跨帧一致性**：内核（AliasMode）的系统身份、出口时区、`Accept-Language`、`Sec-CH-UA-*` 高熵头、Worker 与顶层页面、顶层页面与跨源验证/支付子帧（`screen`、`outerWidth`/`outerHeight`、DPR）必须一致；手机端触控模拟保持 `maxTouchPoints: 1`，避免与 `macOS` 身份组合触发 iPadOS 误判。
-- **录制代理隐蔽性**：严禁在生产路径启用 `Runtime.enable`、`Debugger.enable`、`Console.enable`、`Log.enable` 或 `Profiler.*`；主世界不留 CDP 绑定或可见全局标记；所有替换的内置函数与访问器必须保留原生品牌校验、零参数错误语义、同源空白与 `srcdoc` 子帧的跨 realm `toString` 掩码，且在主 realm 中不得暴露裸 `Proxy`（需通过 `Object.setPrototypeOf(fn, fn)` 环检测）。
+- **采集脚本隐蔽性**：严禁在生产路径启用 `Runtime`、`Debugger`、`Console`、`Log` 或 `Profiler`，页面能察觉它们；主世界不留 CDP 绑定或可见全局标记；所有替换的内置函数与访问器必须保留原生品牌校验、零参数错误语义、同源空白与 `srcdoc` 子帧的跨 realm `toString` 掩码，且在主 realm 中不得暴露裸 `Proxy`（需通过 `Object.setPrototypeOf(fn, fn)` 环检测）。
 - **「收件箱」隔离**：排版视图严禁任何外部资源加载、脚本执行与危险 CSS 函数，保留明确的外链确认与未通过 DMARC 提示。
 
 ### 明确不在防护范围内（不要浪费精力）
@@ -28,7 +28,7 @@
 
 ## 指纹与反检测验证要求
 
-凡改动 `packages/agent`、浏览器启动参数、视口/触控模拟、出口网络、代理请求头或 `claude.ai` 注入逻辑，除常规单测与 `pnpm run test:stealth`（修复基线内泄露时须同步删减 `packages/gateway/src/browser/stealth-baseline.json` 对应条目）外，**必须使用生产同款配置（headful AliasMode + 真实录制代理注入、零 `Runtime.enable`）对下列检测站点完成实测核验**（严禁自动点击或绕过任何验证码/人机挑战）：
+凡改动 `packages/agent`、浏览器启动参数、视口/触控模拟、出口网络、代理请求头或 `claude.ai` 注入逻辑，除 CI 外，**必须用生产同款配置（headful AliasMode，正式的采集脚本注入）在下列检测站点实测**。严禁自动点击或绕过任何验证码和人机挑战。
 
 | 检测站点                                   | 验收基线                                                                                                                                                                                                                    |
 | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -42,8 +42,6 @@
 | `https://tls.peet.ws/api/all`              | TLS JA4 与 HTTP/2 Akamai 特征与当前内核版本一致                                                                                                                                                                             |
 | `https://abrahamjuliot.github.io/creepjs/` | Worker / WebGL / Screen / Audio 一致，且 `hasIframeProxy: false`、`hasBadChromeRuntime: false`、`hasBadWebGL: false`（已知 `stack.shape` 引起的 `hasToStringProxy` / `webDriverIsOn` 误报不阻断）                           |
 
-## 提交与验证纪律
+## 提交
 
-- 改动后仅格式化修改过的文件：`pnpm exec prettier --write <文件>`；提交前跑通 `pnpm run docs:check`、`pnpm run build`、`pnpm run typecheck` 与 `pnpm run test`。
-- 严禁提交 `.env`、`local/`、真实凭据、私人页面截图、浏览器数据或临时脚本；代码注释、提交信息与发布说明保持规范的工程与安全表述。
-- 涉及版本发布时按 [CONTRIBUTING.md](CONTRIBUTING.md#发布) 同步更新全部 `package.json`、`CHANGELOG.md`，等 `main` 上 CI 全绿后再打 tag 并等待镜像工作流发布。
+严禁提交真实凭据、私人页面截图、浏览器数据或临时脚本。注释、提交信息和发布说明用规范的工程与安全表述。

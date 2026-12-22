@@ -1,0 +1,26 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["node"],
+    "allowJs": true,
+    "allowImportingTsExtensions": true,
+    "rootDirs": ["./packages/agent/dist", "./packages/agent"],
+    "paths": {
+      "@mirror/protocol": ["./packages/protocol/src/index.ts"],
+      "esbuild": ["./packages/gateway/node_modules/esbuild"],
+      "ws": ["./packages/gateway/node_modules/@types/ws"]
+    }
+  },
+  "include": [
+    "scripts",
+    "deploy",
+    "examples",
+    "eslint.config.mjs",
+    "packages/*/*.mjs",
+    "packages/*/*.config.ts",
+    "packages/*/test/*.mjs",
+    "packages/*/accept/*.mjs",
+    "packages/viewer/test"
+  ]
+}
