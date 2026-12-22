@@ -4,6 +4,7 @@ import { codeAnswer, type ErrorStyle } from "../http-errors";
 import type { FrontendUser } from "../auth/users";
 import type { MihomoProxy } from "../egress/mihomo";
 import type { ExitHealth, ExitMetadata } from "../egress/timezone";
+import { every } from "../periodic";
 import type { ProfileRecord } from "../session/profiles";
 import {
   createDeviceFlows,
@@ -277,6 +278,9 @@ export function registerRemoteCcRoutes(app: FastifyInstance, options: RemoteCcRo
           "REMOTE_CC_EXIT_UNAVAILABLE",
           health.error ?? "出口检测失败，请检查节点后重试",
         );
+      // The check takes a while: what it found is no longer this profile's exit if its node changed.
+      if (ownProfile(user, profile.id).proxyId !== node.id)
+        throw new RemoteCcError(409, "REMOTE_CC_EXIT_CHANGED", "配置在检测期间已变化，请重新检查");
       const metadata: ExitMetadata = {
         timeZone: health.timeZone,
         exitIp: health.exitIp,
@@ -384,19 +388,10 @@ export function registerRemoteCcRoutes(app: FastifyInstance, options: RemoteCcRo
           if (logins.observeText(login.id, text)) break;
     }
   };
-  let scanning = false;
-  const timer = setInterval(() => {
-    if (scanning) return;
-    scanning = true;
-    void scan()
-      .catch(() => {})
-      .finally(() => (scanning = false));
-  }, 1000);
-  timer.unref?.();
+  // A page that went away meanwhile is asked again by the next scan.
+  const scans = every(1000, scan, () => {});
   return {
-    close() {
-      clearInterval(timer);
-    },
+    close: () => scans.stop(),
     /** For tests: run one scan now. */
     scan,
     /** Opens a user's login in a browser session they chose (the one they are looking at). */

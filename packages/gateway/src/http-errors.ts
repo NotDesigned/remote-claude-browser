@@ -32,16 +32,23 @@ declare module "fastify" {
   }
 }
 
-/** The service's typed errors: a status, a stable code and a message for people. */
-export interface TypedError {
-  statusCode: number;
-  code: string;
-  message: string;
+/**
+ * An error a route answers as it is: a status, a stable code for programs and a message for people.
+ * Each area has a class of its own, which decides the shape of the answer (see the error styles).
+ */
+export class CodedError extends Error {
+  constructor(
+    readonly statusCode: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
 }
 
 /** `{ error: message, code }`: the workbench's session, account and proxy routes. */
 export const messageAnswer = (
-  error: TypedError,
+  error: CodedError,
   extra: Record<string, unknown> = {},
 ): ErrorAnswer => ({
   status: error.statusCode,
@@ -49,7 +56,7 @@ export const messageAnswer = (
 });
 
 /** `{ error: code, message }`: the CPA and remote-cc routes. */
-export const codeAnswer = (error: TypedError): ErrorAnswer => ({
+export const codeAnswer = (error: CodedError): ErrorAnswer => ({
   status: error.statusCode,
   body: { error: error.code, message: error.message },
 });

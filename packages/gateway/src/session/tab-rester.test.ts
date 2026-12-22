@@ -61,13 +61,11 @@ describe("tab rester", () => {
     expect(onRested).toHaveBeenCalledTimes(1);
   });
 
-  it("runs one sweep at a time, and none when off or stopping", async () => {
+  it("sweeps nothing when off or stopping", async () => {
     const { rester, state, isBusy } = setup({ a: ["1"] });
-    await Promise.all([rester.sweep(), rester.sweep()]);
-    expect(isBusy).toHaveBeenCalledTimes(1);
     state.stopping = true;
     await rester.sweep();
-    expect(isBusy).toHaveBeenCalledTimes(1);
+    expect(isBusy).not.toHaveBeenCalled();
     const off = setup({ a: ["1"] }, 0);
     await off.rester.sweep();
     expect(off.isBusy).not.toHaveBeenCalled();

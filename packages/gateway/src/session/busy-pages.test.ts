@@ -1,0 +1,92 @@
+import vm from "node:vm";
+import { describe, expect, it, vi } from "vitest";
+import type { TargetRef } from "../types";
+import { createBusyPages, PAGE_GENERATING_EXPRESSION } from "./busy-pages";
+
+describe("PAGE_GENERATING_EXPRESSION", () => {
+  const button = {
+    getClientRects: () => [{}],
+    getAttribute: (name: string) => (name === "aria-label" ? "Stop response" : null),
+  };
+  const generating = (
+    pathname: string,
+    buttons: unknown[] = [button],
+    hostname = "claude.ai",
+    page = { elements: 40, text: "Hello" },
+  ) =>
+    vm.runInNewContext(PAGE_GENERATING_EXPRESSION, {
+      location: { pathname, hostname },
+      document: {
+        querySelectorAll: () => buttons,
+        getElementsByTagName: () => ({ length: page.elements }),
+        body: { textContent: page.text },
+      },
+    }) as string | false;
+
+  it("holds a page writing a reply but not a Claude Code page", () => {
+    expect(generating("/chat/abc")).toBe("40:5");
+    expect(generating("/chat/abc", [])).toBe(false);
+    expect(generating("/code")).toBe(false);
+    expect(generating("/code/session_abc")).toBe(false);
+    expect(generating("/codex")).toBe("40:5");
+  });
+
+  it("fingerprints the page so a reply that streams in can be told from a stuck one", () => {
+    const before = generating("/chat/abc", [button], "claude.ai", { elements: 40, text: "Hel" });
+    const after = generating("/chat/abc", [button], "claude.ai", { elements: 40, text: "Hello" });
+    expect(before).not.toBe(after);
+    expect(generating("/chat/abc", [button], "claude.ai", { elements: 41, text: "Hel" })).not.toBe(
+      before,
+    );
+  });
+
+  it("looks only at claude.ai, where a stop button means a reply in progress", () => {
+    expect(generating("/chat/abc", [button], "www.claude.ai")).toBeTruthy();
+    // A video site's stop button, or a lookalike host, is no reason to keep a workspace.
+    expect(generating("/watch", [button], "video.example")).toBe(false);
+    expect(generating("/chat/abc", [button], "notclaude.ai")).toBe(false);
+    expect(generating("/chat/abc", [button], "claude.ai.example")).toBe(false);
+  });
+});
+
+describe("busy pages", () => {
+  function setup(answers: Record<string, unknown>) {
+    const send = vi.fn(async (session: string) => ({ result: { value: answers[session] } }));
+    const targets = new Map<string, TargetRef>(
+      Object.keys(answers).map((id) => [id, { targetId: id, sessionId: id, type: "page" }]),
+    );
+    const blocked = new Set<string>();
+    const pages = createBusyPages({
+      authorizing: (profile, address) => profile === "p" && address.startsWith("https://oauth."),
+    });
+    const metadata = new Map<string, { url: string }>();
+    const runtime = {
+      account: { id: "p" },
+      browser: { send },
+      metadata,
+      recovery: { isBlocked: (tab: string) => blocked.has(tab) },
+      targets,
+    } as unknown as Parameters<typeof pages.page>[0];
+    return { pages, runtime, send, blocked, metadata };
+  }
+
+  it("counts a CPA authorization without asking the page, and never asks a crashed one", async () => {
+    const { pages, runtime, send, blocked, metadata } = setup({ a: "40:5" });
+    metadata.set("a", { url: "https://oauth.test/authorize" });
+    expect(await pages.page(runtime, "a")).toBe(true);
+    metadata.clear();
+    blocked.add("a");
+    expect(await pages.page(runtime, "a")).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    blocked.clear();
+    expect(await pages.page(runtime, "a")).toBe("40:5");
+    expect(await pages.page(runtime, "gone")).toBe(false);
+  });
+
+  it("describes a session by every page writing a reply", async () => {
+    const writing = setup({ a: "40:5", b: false, c: "7:1" });
+    expect(await writing.pages.session(writing.runtime)).toEqual({ activity: "40:5|7:1" });
+    const quiet = setup({ a: false, b: undefined });
+    expect(await quiet.pages.session(quiet.runtime)).toBe(false);
+  });
+});

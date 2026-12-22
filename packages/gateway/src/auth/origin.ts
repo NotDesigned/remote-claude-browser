@@ -11,8 +11,7 @@ export function isOwnOrigin(
   publicOrigin: string | undefined,
 ): boolean {
   if (origin === undefined || origin === "" || origin === "null") return false;
-  const configured = publicOrigin?.replace(/\/+$/, "");
-  if (configured) return origin === configured;
+  if (publicOrigin) return origin === publicOrigin;
   if (!host) return false;
   try {
     const parsed = new URL(origin);

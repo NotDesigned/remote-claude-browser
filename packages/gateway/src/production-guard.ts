@@ -38,7 +38,7 @@ function isOrigin(value: string): boolean {
   }
 }
 
-export function assertProductionSafe(env: NodeJS.ProcessEnv = process.env): void {
+export function assertProductionSafe(env: NodeJS.ProcessEnv): void {
   const errors = productionConfigErrors(env);
   if (errors.length > 0) {
     throw new Error(`Unsafe production configuration:\n- ${errors.join("\n- ")}`);

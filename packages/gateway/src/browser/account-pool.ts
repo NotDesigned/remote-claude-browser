@@ -79,6 +79,12 @@ export interface AccountPoolDeps {
   /** Where the default profile's Chrome keeps its data, and the other profiles theirs. */
   defaultBrowserDirectory: string;
   accountsDir: string;
+  /** Chrome shows its windows on a display of the account's own. */
+  headful: boolean;
+  /** A browser started elsewhere, used as the default profile's instead of starting one. */
+  externalBrowserUrl?: string;
+  /** Whether a profile broker gives profiles their own exits. */
+  runtimeEnabled: boolean;
   profiles: Awaited<ReturnType<typeof createProfileStore>>;
   /** The user a profile belongs to. */
   profileUser(profileId: string): FrontendUser | undefined;
@@ -147,6 +153,8 @@ export function createAccountPool(deps: AccountPoolDeps) {
     exit: ExitMetadata,
     display?: AccountDisplay,
   ): Promise<Account> {
+    const downloadDir = join(dir, "downloads");
+    await mkdir(downloadDir, { recursive: true });
     const zoomReady = await installZoomExtension(
       browser,
       join(dir, "zoom-extension"),
@@ -222,8 +230,6 @@ export function createAccountPool(deps: AccountPoolDeps) {
         if (sid && !deps.isClosing(sid)) deps.onNotify?.(sid, target, message);
       },
     });
-    const downloadDir = join(dir, "downloads");
-    await mkdir(downloadDir, { recursive: true });
     const downloads = await createDownloadManager({
       sessionId: "shared-account",
       browser,
@@ -234,6 +240,10 @@ export function createAccountPool(deps: AccountPoolDeps) {
       },
       publish: (message, sid) => deps.publish(sid, message),
       onError: (error) => report("client download failed", error),
+    }).catch((error: unknown) => {
+      login.dispose();
+      pool.dispose();
+      throw error;
     });
     return {
       id,
@@ -269,14 +279,12 @@ export function createAccountPool(deps: AccountPoolDeps) {
     if (!pending) {
       pending = (async () => {
         if (!profiles.has(id)) throw new ClientSessionError(404, "PROFILE_UNKNOWN", "没有这个账号");
-        if (id !== DEFAULT_PROFILE) {
-          if (process.env.BROWSER_CDP_URL)
-            throw new ClientSessionError(
-              503,
-              "PROFILE_UNSUPPORTED",
-              "连接外部浏览器时只能用一个账号",
-            );
-        }
+        if (id !== DEFAULT_PROFILE && deps.externalBrowserUrl)
+          throw new ClientSessionError(
+            503,
+            "PROFILE_UNSUPPORTED",
+            "连接外部浏览器时只能用一个账号",
+          );
         if (!deps.e2e && (await deps.memoryShort(ACCOUNT_MEMORY_BYTES)))
           throw new ClientSessionError(
             503,
@@ -285,13 +293,13 @@ export function createAccountPool(deps: AccountPoolDeps) {
           );
         const dir = accountDir(id);
         await mkdir(dir, { recursive: true, mode: 0o700 });
-        const external = id === DEFAULT_PROFILE && !!process.env.BROWSER_CDP_URL;
+        const external = deps.externalBrowserUrl;
         const identity = profiles.identity(id);
         const proxyId = profiles.get(id)!.proxyId;
         let node: unknown;
         let zoneHint: string | undefined;
         if (proxyId) {
-          if (!process.env.MIRROR_RUNTIME_SOCKET || external)
+          if (!deps.runtimeEnabled || external)
             throw new ClientSessionError(
               503,
               "PROXY_RUNTIME_DISABLED",
@@ -308,14 +316,13 @@ export function createAccountPool(deps: AccountPoolDeps) {
           node === undefined ? undefined : timed("prepare", () => prepareBrokerBrowser(id, node));
         let display: AccountDisplay | undefined;
         let browser: BrowserHandle | undefined;
+        let account: Account | undefined;
         let proxyUrl: string | undefined;
         let exit: ExitMetadata;
         try {
           const [, created] = await Promise.allSettled([
             preparing,
-            !external && process.env.CHROME_HEADFUL === "1"
-              ? timed("display", createAccountDisplay)
-              : undefined,
+            !external && deps.headful ? timed("display", createAccountDisplay) : undefined,
           ]);
           if (created.status === "rejected") throw created.reason;
           display = created.value;
@@ -325,7 +332,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
             userDataDir: dir,
             engine: engine.engine,
             executablePath: engine.executablePath,
-            headful: process.env.CHROME_HEADFUL === "1",
+            headful: deps.headful,
             enableExtensions: true,
             args: [
               ...CHROME_ARGS,
@@ -349,13 +356,13 @@ export function createAccountPool(deps: AccountPoolDeps) {
             // Local replay fixtures explicitly opt into MIRROR_E2E; production requires a node.
             exit = { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
             browser = external
-              ? await connectRemoteBrowser(process.env.BROWSER_CDP_URL!)
+              ? await connectRemoteBrowser(external)
               : await launchBrowser({
                   ...launchOptions,
                   env: { ...launchOptions.env, TZ: exit.timeZone },
                 });
           }
-          const account = await timed("account", () =>
+          account = await timed("account", () =>
             buildAccount(id, dir, browser!, identity, exit, display),
           );
           account.proxyUrl = proxyUrl;
@@ -363,10 +370,13 @@ export function createAccountPool(deps: AccountPoolDeps) {
           accounts.set(id, account);
           return account;
         } catch (error) {
-          if (browser) await browser.close().catch(() => {});
-          // A prepared exit with no browser yet: the runtime removes it with the browser.
-          else if (preparing) await stopBrokerBrowser(id).catch(() => {});
-          await display?.close();
+          if (account) await close(account);
+          else {
+            if (browser) await browser.close().catch(() => {});
+            // A prepared exit with no browser yet: the runtime removes it with the browser.
+            else if (preparing) await stopBrokerBrowser(id).catch(() => {});
+            await display?.close();
+          }
           throw error;
         }
       })();
@@ -386,7 +396,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
     account.downloads.close();
     account.pool.dispose();
     await account.browser.close().catch(() => {});
-    await account.display?.close();
+    await account.display?.close().catch((error) => report("account display close failed", error));
   }
 
   return {
@@ -421,7 +431,8 @@ export function createAccountPool(deps: AccountPoolDeps) {
     },
     /**
      * Closes the windows of a workspace being torn down and waits until they are gone. Its
-     * runtime closes them when it got that far; otherwise its scope on the account does.
+     * runtime closes them when it got that far; otherwise its scope on the account does. A scope
+     * closes only once, so windows a stopped runtime left open are closed by a new scope.
      */
     async closeWorkspaceWindows(
       sid: string,
@@ -431,8 +442,12 @@ export function createAccountPool(deps: AccountPoolDeps) {
       const account = runtime?.account ?? accounts.get(profileId);
       account?.downloads.revokeSession(sid);
       if (!account) return;
-      if (runtime) await runtime.stop();
-      else await account.pool.scope(sid).close();
+      let open = runtime === undefined;
+      await runtime?.stop().catch((error: unknown) => {
+        report("workspace windows left open, closing them again", error);
+        open = true;
+      });
+      if (open) await account.pool.scope(sid).close();
       const pages = () =>
         account.pool
           .scope(sid)
@@ -446,60 +461,32 @@ export function createAccountPool(deps: AccountPoolDeps) {
         if (session === sid) account.frameOwners.delete(frame);
     },
     /**
-     * Watches every 2 s for a Chrome that died. Its workspaces are closed first (onDead), inside
-     * `run`, so that no other lifecycle step reuses a session or profile before the cleanup.
+     * Closes every Chrome that died. Its workspaces are closed first (onDead); in the lifecycle
+     * lock, so that no other step reuses a session or profile before the cleanup.
      */
-    watchHealth(options: {
-      run(task: () => Promise<void>): Promise<void>;
-      isStopping(): boolean;
-      onDead(account: Account): Promise<void>;
-    }): () => void {
-      let pending = false;
-      const timer = setInterval(() => {
-        if (options.isStopping() || pending) return;
-        pending = true;
-        void options
-          .run(async () => {
-            if (options.isStopping()) return;
-            for (const account of [...accounts.values()]) {
-              if (account.browser.isAlive?.() !== false) continue;
-              console.error(`Chrome for account ${account.id} died; closing its sessions`);
-              await options.onDead(account);
-              await close(account);
-            }
-          })
-          .catch((error) => report("browser health recovery", error))
-          .finally(() => {
-            pending = false;
-          });
-      }, 2000);
-      timer.unref?.();
-      return () => clearInterval(timer);
+    async closeDeadLocked(onDead: (account: Account) => Promise<void>): Promise<void> {
+      for (const account of [...accounts.values()]) {
+        if (account.browser.isAlive?.() !== false) continue;
+        console.error(`Chrome for account ${account.id} died; closing its sessions`);
+        await onDead(account);
+        await close(account);
+      }
     },
-    /** Closes accounts nobody has used for `idleMs`. */
-    /** Closes the browsers of profiles unused this long; returns the ids it closed. */
-    async closeUnused(
-      inUse: (id: string) => boolean,
-      idleMs: number,
-      now = Date.now(),
-    ): Promise<string[]> {
-      const closed: string[] = [];
+    /** Closes the browsers of profiles unused this long. */
+    async closeUnusedLocked(inUse: (id: string) => boolean, idleMs: number): Promise<void> {
+      const now = Date.now();
       for (const account of [...accounts.values()]) {
         if (inUse(account.id)) {
           account.unusedSince = null;
           continue;
         }
         account.unusedSince ??= now;
-        if (now - account.unusedSince >= idleMs) {
-          try {
-            await close(account);
-            closed.push(account.id);
-          } catch (error) {
-            report("account close failed", error);
-          }
-        }
+        if (now - account.unusedSince < idleMs) continue;
+        await close(account);
+        console.log(
+          `idle: profile ${account.id} browser closed (unused ${Math.round(idleMs / 60_000)} min)`,
+        );
       }
-      return closed;
     },
     /** Shutdown. */
     async closeAll(): Promise<void> {

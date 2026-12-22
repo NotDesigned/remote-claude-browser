@@ -2,27 +2,44 @@ import { oidcSettingsFromEnv } from "./auth/oidc";
 import { assetLimitsFromEnv } from "./assets/limits";
 import { configuredBrowserEngine } from "./browser/engine";
 import { processLiveTreeConfig } from "./hub/live-tree/config";
-import { gatewayHost, trustedProxies } from "./serving";
+import { inputAckConfig, proxyInputConfig } from "./input/acks";
+import { assertProductionSafe } from "./production-guard";
+import { gatewayHost, trustedProxies, viewerRoot } from "./serving";
 import { idleKeepPerUser, sessionIdleGraceMs, tabRestMs } from "./session/resource-policy";
 
+/** An address, or undefined when the variable is unset (Compose passes an unset one as ""). */
+function address(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const value = env[name]?.trim();
+  if (value && !URL.canParse(value)) throw new Error(`${name} must be a complete URL`);
+  return value || undefined;
+}
+
 /**
- * Every environment variable the composition root (clients-main.ts) uses, read and checked in one
- * place. It opens nothing, so a malformed value stops the gateway before it has touched a database,
- * a browser or a CPA instance. Parts that own a variable of their own still read it themselves.
+ * The environment variables of the gateway's application layer, read and checked in one place. It
+ * opens nothing, so a malformed or unsafe value stops the gateway before it has touched a database,
+ * a browser or a CPA instance. The page sync, input, picture and asset parts read their own.
  */
 export function gatewaySettings(env: NodeJS.ProcessEnv = process.env) {
+  assertProductionSafe(env);
+  // Read again where they are used; an unknown mode stops the gateway here, not at first input.
+  inputAckConfig(env);
+  proxyInputConfig(env);
   const e2e = env.MIRROR_E2E === "1";
   const port = Number(env.GATEWAY_PORT ?? 3000);
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535)
     throw new Error("Invalid GATEWAY_PORT");
+  const publicOrigin = env.MIRROR_PUBLIC_ORIGIN?.replace(/\/+$/, "") || undefined;
+  const headful = env.CHROME_HEADFUL === "1";
+  const externalBrowserUrl = address(env, "BROWSER_CDP_URL");
   return {
     e2e,
     host: gatewayHost(env),
     port,
     trustedProxies: trustedProxies(env),
-    publicOrigin: env.MIRROR_PUBLIC_ORIGIN,
+    /** Without a trailing slash; unset, a request's own host counts as the gateway's origin. */
+    publicOrigin,
     authSecret: env.MIRROR_AUTH_SECRET,
-    oidc: oidcSettingsFromEnv(env, env.MIRROR_PUBLIC_ORIGIN),
+    oidc: oidcSettingsFromEnv(env, publicOrigin),
     bootstrapAdmin: {
       username: env.MIRROR_ADMIN_USERNAME ?? "admin",
       password: env.MIRROR_ACCESS_PASSWORD ?? (e2e ? "e2e-test-only" : undefined),
@@ -42,11 +59,18 @@ export function gatewaySettings(env: NodeJS.ProcessEnv = process.env) {
       domain: env.RESEND_RECEIVING_DOMAIN,
       verificationFrom: env.RESEND_VERIFICATION_FROM,
     },
+    viewerRoot: viewerRoot(env),
+    /** The first page of a new workspace. */
+    startUrl: address(env, "MIRROR_START_URL") ?? "https://claude.ai/",
+    headful,
+    /** A browser started elsewhere, used as the default profile's. */
+    externalBrowserUrl,
+    /** The gateway's own X display; profiles of a headful gateway get one each. */
+    display: env.DISPLAY ?? "",
     displayGrabbable:
-      env.CHROME_HEADFUL === "1" &&
-      !!env.DISPLAY &&
-      !env.BROWSER_CDP_URL &&
-      env.MIRROR_SCREEN_GRAB !== "0",
+      headful && !!env.DISPLAY && !externalBrowserUrl && env.MIRROR_SCREEN_GRAB !== "0",
+    /** Whether videos in page mode play over WebRTC. */
+    rtc: env.MIRROR_DISABLE_RTC !== "1",
     liveTree: processLiveTreeConfig(),
     assetLimits: assetLimitsFromEnv(env),
     idleKeepPerUser: idleKeepPerUser(env.MIRROR_IDLE_KEEP_PER_USER),

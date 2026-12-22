@@ -194,7 +194,7 @@ describe("session runtime registry", () => {
     await teardown;
   });
 
-  it("keeps a runtime whose windows failed to close, so the next start reuses it", async () => {
+  it("keeps a runtime whose windows failed to close, and closes them before the next start", async () => {
     let stuck = true;
     const { registry, acquire, events, starts } = await fixture({
       async closeWindows(sid, runtime) {
@@ -211,14 +211,21 @@ describe("session runtime registry", () => {
     expect(registry.isClosing(record.sid)).toBe(false);
     expect(events.at(-1)).toBe("change");
 
+    // Its parts are stopped, so nobody may be handed it.
+    expect(registry.isLive(record.sid)).toBe(false);
+    expect(registry.liveForProfile("default")).toEqual([]);
+
     // No second browser on the same scope while the first one may still have windows open.
-    expect(await registry.ensure(record.sid)).toBe(runtime);
+    await expect(registry.ensure(record.sid)).rejects.toThrow("window stuck");
     expect(starts).toHaveLength(1);
 
     stuck = false;
-    await registry.teardown(record.sid);
-    expect(registry.has(record.sid)).toBe(false);
+    const next = await registry.ensure(record.sid);
     expect(runtime.stop).toHaveBeenCalledOnce();
+    expect(next).not.toBe(runtime);
+    expect(registry.get(record.sid)).toBe(next);
+    expect(registry.isLive(record.sid)).toBe(true);
+    expect(starts).toHaveLength(2);
   });
 
   it("still cuts the viewers off and closes the windows when the caller's first step fails", async () => {
@@ -261,11 +268,11 @@ describe("session runtime registry", () => {
   it("releases only the owner's session, with the terminal close code", async () => {
     const { registry, acquire, events, sessions } = await fixture();
     const record = await acquire();
-    await expect(registry.release("user-2/device-1", record.sid)).rejects.toMatchObject({
+    await expect(registry.releaseLocked("user-2/device-1", record.sid)).rejects.toMatchObject({
       statusCode: 403,
       code: "CLIENT_FORBIDDEN",
     });
-    await registry.release(record.owner, record.sid);
+    await registry.releaseLocked(record.owner, record.sid);
     expect(sessions.get(record.sid)).toBeUndefined();
     expect(events).toEqual([
       `disconnect ${record.sid} ended closing=true`,
@@ -369,7 +376,7 @@ describe("session runtime registry", () => {
       },
     });
     const record = await acquire();
-    const releasing = registry.release(record.owner, record.sid);
+    const releasing = registry.releaseOwner(record.owner, () => {});
     const starting = registry.ensure(record.sid).catch((error: { code?: string }) => {
       order.push(`start ${error.code}`);
     });

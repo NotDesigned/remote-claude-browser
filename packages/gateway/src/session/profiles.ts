@@ -6,7 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { ClientSessionError } from "./clients";
-import { jsonFileWriter } from "./json-file";
+import { jsonFileWriter, saveFields } from "./json-file";
 import type { ExitMetadata } from "../egress/timezone";
 import {
   browserIdentity,
@@ -136,14 +136,7 @@ export async function createProfileStore(
   const setExitMetadata = async (id: string, metadata: ExitMetadata | undefined): Promise<void> => {
     const record = known(id);
     if (EXIT_FIELDS.every((key) => record[key] === metadata?.[key])) return;
-    const previous = exitFields(record);
-    Object.assign(record, exitFields(metadata));
-    try {
-      await persist();
-    } catch (error) {
-      Object.assign(record, previous);
-      throw error;
-    }
+    await saveFields(record, exitFields(metadata), persist);
   };
 
   return {
@@ -194,48 +187,18 @@ export async function createProfileStore(
       const identity = identities.get(id)!;
       const previous = identity.fingerprint;
       if ((previous?.platform ?? "linux") === platform) return;
-      identity.fingerprint = {
-        engine: "aliasmode",
-        seed: previous?.seed ?? randomBytes(16).toString("hex"),
-        platform,
-      };
-      try {
-        await persist();
-      } catch (error) {
-        if (previous) identity.fingerprint = previous;
-        else delete identity.fingerprint;
-        throw error;
-      }
+      const seed = previous?.seed ?? randomBytes(16).toString("hex");
+      await saveFields(identity, { fingerprint: { engine: "aliasmode", seed, platform } }, persist);
     },
     async rename(id: unknown, name: unknown): Promise<ProfileRecord> {
       const record = known(id);
-      const previous = record.name;
-      record.name = cleanName(name);
-      try {
-        await persist();
-      } catch (error) {
-        record.name = previous;
-        throw error;
-      }
+      await saveFields(record, { name: cleanName(name) }, persist);
       return record;
     },
     async setProxy(id: string, proxyId: string | null): Promise<void> {
-      const record = known(id);
-      const previous = record.proxyId;
-      const previousMetadata = exitFields(record);
-      record.proxyId = proxyId;
-      for (const key of EXIT_FIELDS) delete record[key];
-      try {
-        await persist();
-      } catch (error) {
-        record.proxyId = previous;
-        Object.assign(record, previousMetadata);
-        throw error;
-      }
+      await saveFields(known(id), { proxyId, ...exitFields(undefined) }, persist);
     },
     setExitMetadata,
-    setTimeZone: (id: string, timeZone: string | undefined): Promise<void> =>
-      setExitMetadata(id, timeZone === undefined ? undefined : { timeZone }),
     /** Remembers who it is signed in as. Unchanged values are not written again. */
     async setLogin(id: string, login: ClaudeLogin): Promise<void> {
       const record = records.get(id);
@@ -246,10 +209,8 @@ export async function createProfileStore(
           !!record.unavailable === !!login.unavailable)
       )
         return;
-      record.email = login.email;
-      record.signedIn = login.signedIn;
-      record.unavailable = !!login.unavailable;
-      await persist();
+      const { email, signedIn, unavailable } = login;
+      await saveFields(record, { email, signedIn, unavailable: !!unavailable }, persist);
     },
     async remove(id: unknown): Promise<void> {
       const record = known(id);

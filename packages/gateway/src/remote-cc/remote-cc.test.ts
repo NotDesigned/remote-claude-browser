@@ -31,9 +31,9 @@ const alice: FrontendUser = {
 const bob: FrontendUser = { ...alice, id: "bob", username: "bob" };
 const admin: FrontendUser = { ...alice, id: "admin", username: "admin", role: "admin" };
 const stores: RemoteCcStore[] = [];
-const closers: (() => void)[] = [];
-afterEach(() => {
-  for (const close of closers.splice(0)) close();
+const closers: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const close of closers.splice(0)) await close();
   for (const store of stores.splice(0)) store.close();
 });
 const memoryStore = async (now?: () => number) => {
@@ -256,6 +256,8 @@ describe("remote-cc routes", () => {
       bob: [{ id: "p-0000000003", name: "Bob", createdAt: 3, proxyId: "proxy-a" } as ProfileRecord],
     };
     const saved: [string, ExitMetadata][] = [];
+    /** What happens while an exit check runs. */
+    const exit: { during: () => unknown } = { during: () => {} };
     /** sid: the session the next open() uses; live: sessions still running. */
     const browser = {
       sid: undefined as string | undefined,
@@ -278,14 +280,17 @@ describe("remote-cc routes", () => {
         user.id === "alice" || user.id === "bob"
           ? [{ id: "proxy-a", name: "LA", proxy: node }]
           : [],
-      checkExit: async () => ({
-        status: "healthy",
-        exitIp: "198.51.100.9",
-        timeZone: "America/Los_Angeles",
-        exitCity: "Los Angeles",
-        exitCountry: "United States",
-        checkedAt: 9,
-      }),
+      checkExit: async () => {
+        exit.during();
+        return {
+          status: "healthy",
+          exitIp: "198.51.100.9",
+          timeZone: "America/Los_Angeles",
+          exitCity: "Los Angeles",
+          exitCountry: "United States",
+          checkedAt: 9,
+        };
+      },
       saveExit: async (id, metadata) => {
         saved.push([id, metadata]);
       },
@@ -347,7 +352,7 @@ describe("remote-cc routes", () => {
       );
       return { approved, token: done.json().token as string };
     };
-    return { app, call, connect, store, users, profiles, saved, browser, routes };
+    return { app, call, connect, store, users, profiles, saved, browser, routes, exit };
   };
 
   it("connects a computer by device approval and lists only the owner's profiles", async () => {
@@ -457,6 +462,21 @@ describe("remote-cc routes", () => {
       ],
     ]);
     expect(response.json().exit.checkedAt).toBe(9);
+  });
+
+  it("does not record an exit the profile no longer uses", async () => {
+    const { call, connect, saved, profiles, exit } = await setup();
+    const { token } = await connect("client", "alice");
+    exit.during = () => (profiles.alice![0]!.proxyId = "proxy-b");
+    const response = await call("POST", "/api/remote-cc/v1/profiles/p-0000000001/check", { token });
+    expect(response.statusCode).toBe(409);
+    expect(response.json().error).toBe("REMOTE_CC_EXIT_CHANGED");
+    exit.during = () => profiles.alice!.splice(0);
+    profiles.alice![0]!.proxyId = "proxy-a";
+    expect(
+      (await call("POST", "/api/remote-cc/v1/profiles/p-0000000001/check", { token })).statusCode,
+    ).toBe(404);
+    expect(saved).toEqual([]);
   });
 
   it("opens a Claude sign-in in the profile's browser and returns its code once", async () => {

@@ -16,6 +16,20 @@ export const egressScope = (userId: string, nodeId: string) =>
 export function createScopedExits(runtime: RuntimeClient) {
   /** The scopes started per node. */
   const started = new Map<string, Set<string>>();
+  /** Stops scopes of a node. One that fails stays known, is collected, and the rest go on. */
+  const stop = async (nodeId: string, scopes: readonly string[], failures: unknown[]) => {
+    const known = started.get(nodeId);
+    for (const scope of scopes) {
+      if (!known?.has(scope)) continue;
+      try {
+        await runtime.stopEgress(scope);
+        known.delete(scope);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (known?.size === 0) started.delete(nodeId);
+  };
   return {
     /** Starts (or reuses) the user's exit through the node; its proxy URL for outside processes. */
     async start(userId: string, nodeId: string, node: MihomoProxy): Promise<string> {
@@ -26,27 +40,15 @@ export function createScopedExits(runtime: RuntimeClient) {
       return (await runtime.startEgress(scope, node)).externalProxyUrl;
     },
     /** The node changed or went away: stop every user's exit through it. */
-    async stopNode(nodeId: string, enabled: boolean): Promise<void> {
-      if (enabled) for (const scope of started.get(nodeId) ?? []) await runtime.stopEgress(scope);
-      started.delete(nodeId);
-    },
+    stopNode: (nodeId: string, failures: unknown[]): Promise<void> =>
+      stop(nodeId, [...(started.get(nodeId) ?? [])], failures),
     /**
      * Stops the user's exits, except through nodes `keep` names (a shared CPA instance still
-     * uses them). Collects failures and goes on.
+     * uses them).
      */
     async stopUser(userId: string, keep: (nodeId: string) => boolean, failures: unknown[]) {
-      for (const [nodeId, scopes] of started) {
-        const scope = egressScope(userId, nodeId);
-        if (!scopes.has(scope)) continue;
-        if (keep(nodeId)) continue;
-        try {
-          await runtime.stopEgress(scope);
-          scopes.delete(scope);
-          if (!scopes.size) started.delete(nodeId);
-        } catch (error) {
-          failures.push(error);
-        }
-      }
+      for (const nodeId of [...started.keys()])
+        if (!keep(nodeId)) await stop(nodeId, [egressScope(userId, nodeId)], failures);
     },
   };
 }

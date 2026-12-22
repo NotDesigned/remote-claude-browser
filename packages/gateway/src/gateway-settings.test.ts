@@ -30,8 +30,40 @@ describe("gateway settings", () => {
     ["MIRROR_IDLE_GRACE_MS", "-1"],
     ["MIRROR_IDLE_KEEP_PER_USER", "two"],
     ["MIRROR_BROWSER_ENGINE", "firefox"],
+    ["MIRROR_START_URL", "claude.ai"],
+    ["BROWSER_CDP_URL", "9222"],
+    ["MIRROR_INPUT_ACKS", "yes"],
+    ["MIRROR_SUBMIT_GUARD", "yes"],
+    ["MIRROR_PROXY_INPUT", "yes"],
   ])("refuses %s=%s", (name, value) => {
     expect(() => gatewaySettings({ [name]: value })).toThrow(name);
+  });
+
+  it("refuses an unsafe production configuration", () => {
+    expect(() => gatewaySettings({ NODE_ENV: "production" })).toThrow("MIRROR_AUTH_SECRET");
+  });
+
+  it("takes an empty variable as unset and a public origin with a trailing slash", () => {
+    expect(
+      gatewaySettings({
+        MIRROR_START_URL: "",
+        BROWSER_CDP_URL: "",
+        MIRROR_PUBLIC_ORIGIN: "https://browser.example.com/",
+      }),
+    ).toMatchObject({
+      startUrl: "https://claude.ai/",
+      externalBrowserUrl: undefined,
+      publicOrigin: "https://browser.example.com",
+    });
+    expect(gatewaySettings({ MIRROR_PUBLIC_ORIGIN: "" }).publicOrigin).toBeUndefined();
+    expect(
+      gatewaySettings({
+        MIRROR_PUBLIC_ORIGIN: "https://browser.example.com/",
+        MIRROR_OIDC_ISSUER: "https://login.example.com",
+        MIRROR_OIDC_CLIENT_ID: "client",
+        MIRROR_OIDC_CLIENT_SECRET: "secret",
+      }).oidc?.redirectUri,
+    ).toBe("https://browser.example.com/gate/oidc/callback");
   });
 
   it("stops the gateway before it writes anything", async () => {

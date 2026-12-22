@@ -3,9 +3,10 @@ import { createHmac } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { request as httpRequest } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, RouteOptions } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mintInvite } from "./auth/invite";
 import { SESSION_COOKIE } from "./auth/middleware";
@@ -18,6 +19,8 @@ const hooks = vi.hoisted(() => ({
   browserMemoryBytes: 64 * 1048576,
   memoryUsedBytes: 128 * 1048576,
   closeSession: vi.fn(),
+  /** Every route the gateway registered. */
+  routes: [] as RouteOptions[],
   cpaStop: vi.fn(async (_instance: unknown) => {}),
   stopEgress: vi.fn(async (_scope: string) => {}),
   checkEgress: vi.fn(async (_scope: string) => ({
@@ -28,6 +31,7 @@ const hooks = vi.hoisted(() => ({
   })),
   beforeCreate: undefined as ((name: unknown) => Promise<void>) | undefined,
   beforeRemove: undefined as ((id: unknown) => Promise<void>) | undefined,
+  beforeRm: undefined as ((path: unknown) => void) | undefined,
   beforeUserUpdate: undefined as
     ((id: string, input: UpdateUserInput) => Promise<void>) | undefined,
   launch: vi.fn(async () => {
@@ -38,6 +42,16 @@ const hooks = vi.hoisted(() => ({
   }),
 }));
 
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...original,
+    rm: async (...args: Parameters<typeof original.rm>) => {
+      hooks.beforeRm?.(args[0]);
+      return original.rm(...args);
+    },
+  };
+});
 vi.mock("./cpa/broker-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./cpa/broker-client")>()),
   createCpaBrokerDriver: () => ({
@@ -128,6 +142,17 @@ vi.mock("./auth/users", async (importOriginal) => {
     },
   };
 });
+vi.mock("./http-errors", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./http-errors")>();
+  return {
+    ...original,
+    registerErrorHandler(app: FastifyInstance) {
+      hooks.routes = [];
+      app.addHook("onRoute", (route) => void hooks.routes.push(route));
+      original.registerErrorHandler(app);
+    },
+  };
+});
 vi.mock("./ws/server", async (importOriginal) => {
   const original = await importOriginal<typeof import("./ws/server")>();
   return {
@@ -200,6 +225,8 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  hooks.closeSession.mockReset();
+  hooks.beforeRm = undefined;
   hooks.beforeCreate = undefined;
   hooks.beforeRemove = undefined;
   hooks.beforeUserUpdate = undefined;
@@ -813,8 +840,8 @@ describe("multi-user management routes", () => {
   });
 
   it("binds only visible nodes to an owned profile, redacts secrets and preserves the exit on restart", async () => {
-    const gateway = await fixture();
     vi.stubEnv("MIRROR_RUNTIME_SOCKET", "/unused-for-management.sock");
+    const gateway = await fixture();
     const admin = await login(gateway.app);
     await createBob(gateway.app, admin);
     const bob = await login(gateway.app, "bob", BOB_PASSWORD);
@@ -1539,6 +1566,122 @@ describe("multi-user management routes", () => {
     ).toBe(false);
   });
 
+  it("signs a device out and ends its other workspaces when one of them cannot be closed", async () => {
+    const owner = "device-legacy";
+    const { app, paths } = await fixture(async (paths) => {
+      await writeFile(
+        paths.sessions,
+        JSON.stringify(
+          [1, 2, 3].map((n) => ({
+            sid: `client-${n}`,
+            owner,
+            clientKey: `key-${n}`,
+            createdAt: n,
+          })),
+        ),
+      );
+    });
+    const admin = withDevice(await login(app), owner);
+    hooks.closeSession.mockImplementation((sid) => {
+      if (sid === "client-1") throw new Error("window stuck");
+    });
+    expect((await api(app, admin, "POST", "/logout")).statusCode).toBe(204);
+    expect((await api(app, admin, "GET", "/api/me")).statusCode).toBe(401);
+    expect(
+      JSON.parse(await readFile(paths.sessions, "utf8")).map((item: { sid: string }) => item.sid),
+    ).toEqual(["client-1"]);
+  });
+
+  it("keeps a configuration listed until its browser data is deleted, so deleting can be retried", async () => {
+    const { app, paths } = await fixture();
+    const admin = await login(app);
+    const made = (await api(app, admin, "POST", "/api/accounts", { name: "临时" })).json();
+    const data = join(paths.profile, "browsers", made.id);
+    await mkdir(data, { recursive: true });
+    await writeFile(join(data, "Cookies"), "private-browser-state");
+    hooks.beforeRm = (path) => {
+      if (path === data) throw new Error("directory busy");
+    };
+    expect((await api(app, admin, "DELETE", `/api/accounts/${made.id}`)).statusCode).toBe(503);
+    hooks.beforeRm = undefined;
+    expect((await api(app, admin, "DELETE", `/api/accounts/${made.id}`)).statusCode).toBe(204);
+    await expect(stat(data)).rejects.toMatchObject({ code: "ENOENT" });
+    const list = (await api(app, admin, "GET", "/api/accounts")).json().accounts;
+    expect(list.map((account: { id: string }) => account.id)).not.toContain(made.id);
+  });
+
+  it("asks every route for a login, and every administration route for an administrator", async () => {
+    const { app } = await fixture(async () => {
+      vi.stubEnv("CPA_BROKER_SOCKET", "/fixture-cpa.sock");
+      vi.stubEnv("RESEND_API_KEY", "re_test");
+      vi.stubEnv("RESEND_WEBHOOK_SECRET", `whsec_${Buffer.from("k").toString("base64")}`);
+      vi.stubEnv("RESEND_RECEIVING_DOMAIN", "mail.example");
+    });
+    const requests = hooks.routes.flatMap(({ method, url, schema }) =>
+      [method].flat().map((verb) => ({
+        verb,
+        url,
+        send: (cookie?: string) =>
+          app.inject({
+            method: verb as "GET",
+            url: url.replace(/:\w+/g, "x").replace("*", "x"),
+            headers: { origin: ORIGIN, ...(cookie ? { cookie } : {}) },
+            ...(verb === "GET" || verb === "HEAD" ? {} : { payload: validBody(schema?.body) }),
+          }),
+      })),
+    );
+    expect(requests.length).toBeGreaterThan(80);
+    /** Everything else must refuse a request without a login or token of its own. */
+    const open = new Set([
+      "/gate",
+      "/logout",
+      "/healthz",
+      // A computer asks to be connected here; a signed-in user approves it.
+      "/api/remote-cc/v1/devices",
+      "/api/remote-cc/v1/devices/token",
+    ]);
+    for (const { verb, url, send } of requests) {
+      if (open.has(url)) continue;
+      const response = await send();
+      const page = (verb === "GET" || verb === "HEAD") && !/^\/(api|s|v1)\//.test(url);
+      expect([verb, url, response.statusCode]).toEqual([verb, url, page ? 302 : 401]);
+      if (page) expect(response.headers.location).toBe("/gate");
+    }
+
+    await createBob(app, await login(app));
+    const bob = await login(app, "bob", BOB_PASSWORD);
+    const administration = requests.filter(({ url }) => /^\/api\/(admin|users)(\/|$)/.test(url));
+    expect(administration.length).toBeGreaterThan(6);
+    for (const { verb, url, send } of administration)
+      expect([verb, url, (await send(bob)).statusCode]).toEqual([verb, url, 403]);
+  });
+
+  it("finishes shutting down when a part of it fails or a client keeps a request open", async () => {
+    vi.stubEnv("CHROME_USER_DATA_DIR", undefined);
+    vi.stubEnv("MIRROR_ACCOUNTS_DIR", undefined);
+    vi.stubEnv("MIRROR_USERS_DB", undefined);
+    const gateway = await startClientGateway({ listen: false, signals: false });
+    gateways.push(gateway);
+    await gateway.app.listen({ host: "127.0.0.1", port: 0 });
+    const { port } = gateway.app.server.address() as AddressInfo;
+    // Its body never ends, so neither does the request.
+    const open = httpRequest({ host: "127.0.0.1", port, method: "POST", path: "/gate" });
+    open.on("error", () => {});
+    open.setHeader("content-type", "application/x-www-form-urlencoded");
+    open.write("username=");
+    await vi.waitFor(() => expect(open.socket?.bytesWritten).toBeGreaterThan(0));
+    const removed: string[] = [];
+    hooks.beforeRm = (path) => {
+      removed.push(String(path));
+      if (removed.length === 1) throw new Error("directory busy");
+    };
+    await gateway.stop();
+    hooks.beforeRm = undefined;
+    expect(removed).toHaveLength(2);
+    expect(removed[1]).toBe(`${removed[0]}-accounts`);
+    directories.push(removed[0]!);
+  }, 15_000);
+
   it("rechecks a queued request's login after an administrator disables that user", async () => {
     const { app } = await fixture();
     const admin = await login(app);
@@ -1659,6 +1802,20 @@ describe("multi-user management routes", () => {
     expect(hooks.launch).not.toHaveBeenCalled();
   });
 });
+
+/** The least a route's schema accepts, so that a refusal is about who asks. */
+function validBody(schema: unknown): Record<string, unknown> {
+  const { required = [], properties = {} } = (schema ?? {}) as {
+    required?: string[];
+    properties?: Record<string, { const?: unknown; enum?: unknown[]; type?: string }>;
+  };
+  return Object.fromEntries(
+    required.map((name) => {
+      const { const: only, enum: choices, type } = properties[name]!;
+      return [name, only ?? choices?.[0] ?? (type === "boolean" ? true : "x")];
+    }),
+  );
+}
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

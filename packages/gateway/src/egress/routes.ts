@@ -37,7 +37,17 @@ export function registerProxyRoutes(
     return user;
   };
   const config = { errors: proxyErrors };
-  const sourceBody = { bodyLimit: MAX_SUBSCRIPTION_BYTES, config };
+  const text = { type: "string" };
+  const sourceBody = {
+    bodyLimit: MAX_SUBSCRIPTION_BYTES,
+    config,
+    schema: {
+      body: {
+        type: "object",
+        properties: { name: text, visibility: text, content: text, url: text },
+      },
+    },
+  };
   app.get("/api/proxy-sources", { config }, async (request, reply) =>
     reply
       .header("cache-control", "no-store")

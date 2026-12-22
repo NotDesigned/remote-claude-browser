@@ -3,7 +3,7 @@ import { isOwnOrigin } from "./origin";
 
 describe("own-origin check", () => {
   it("matches the configured public origin exactly", () => {
-    const configured = "https://browser.example.com/";
+    const configured = "https://browser.example.com";
     expect(isOwnOrigin("https://browser.example.com", "anything", configured)).toBe(true);
     expect(isOwnOrigin("https://attacker.example", "browser.example.com", configured)).toBe(false);
     expect(isOwnOrigin("http://browser.example.com", "browser.example.com", configured)).toBe(

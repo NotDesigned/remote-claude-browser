@@ -205,7 +205,7 @@ describe("OIDC settings and policy", () => {
         MIRROR_OIDC_ALLOWED_DOMAINS: "@Example.com, other.org",
         MIRROR_OIDC_ADMIN_GROUP: "rcb-admins",
       },
-      "https://remote.adscn.dev/",
+      "https://remote.adscn.dev",
     )!;
     expect(settings.redirectUri).toBe("https://remote.adscn.dev/gate/oidc/callback");
     expect(settings.allowedDomains).toEqual(["example.com", "other.org"]);
