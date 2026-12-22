@@ -179,6 +179,18 @@ describe("createPixelWindow", () => {
     expect(raiseWindow).toHaveBeenCalledWith("0x200006");
   });
 
+  it("returns a window whose picture ended while it was still being placed", async () => {
+    const { window, sendBrowser, listing } = setup();
+    listing.current = [OWN];
+    const placing = window.place("t", 1280, 1800, 1200);
+    const restoring = window.restore("t");
+    await Promise.all([placing, restoring]);
+    expect(sendBrowser).toHaveBeenLastCalledWith("Browser.setWindowBounds", {
+      windowId: 7,
+      bounds: { left: 20, top: 20, width: 1050, height: 980 },
+    });
+  });
+
   it("returns the window to where it was, keeping the first position across resizes", async () => {
     const { window, sendBrowser, listing } = setup();
     listing.current = [OWN, line("0x200006", "Claude - Google Chrome", "900x687+1280+-87")];

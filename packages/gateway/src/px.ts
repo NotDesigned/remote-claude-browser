@@ -150,10 +150,12 @@ interface VideoStream {
   lost?: boolean;
 }
 
-interface GrabState {
-  w: number;
-  h: number;
-  zoom: number;
+/** A slot of the screen this tab holds, from when it is claimed until the window is back. */
+interface Grab {
+  /** The slot's left edge. */
+  left: number;
+  /** What the running capture shows; absent until it runs. */
+  shown?: { w: number; h: number; zoom: number };
 }
 
 interface TabState {
@@ -173,12 +175,10 @@ interface TabState {
   sharpInFlight: boolean;
   video?: VideoStream;
   jpeg?: Pick<VideoEncoder, "close">;
-  /** Left edge of the held slot, from when it is claimed until the window is back. */
-  grabLeft?: number | undefined;
-  /** What the running grab shows. Absent when pictures come from the screencast. */
-  grabbing?: GrabState;
-  /** The navigation whose zoom check is the latest queued; only that one ends its hold. */
-  zoomCheckFor?: number;
+  /** Absent when pictures come from the screencast. */
+  grab?: Grab;
+  /** The zoom check queued by the latest navigation; only that one ends its hold. */
+  zoomCheckFor?: object;
   /** When the zoom bubble last shown goes away. */
   bubbleUntil?: number;
   grabChecking?: boolean;
@@ -321,7 +321,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
    * for the latest navigation lets the picture go: one that came after it holds it until its own
    * check has put the zoom back.
    */
-  const reassertZoom = async (state: TabState, generation: number): Promise<void> => {
+  const reassertZoom = async (state: TabState, check: object): Promise<void> => {
     try {
       const zoom = state.hub.pixelZoom;
       if (!opts.browserZoom || zoom <= 1 || !current(state)) return;
@@ -330,10 +330,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       await zoomTookEffect(state, opts.browserZoom, zoom);
       zoomBubbleShown(state);
     } finally {
-      if (
-        state.zoomCheckFor === generation &&
-        state.pictureHeldUntil === Number.POSITIVE_INFINITY
-      ) {
+      if (state.zoomCheckFor === check && state.pictureHeldUntil === Number.POSITIVE_INFINITY) {
         if ((state.bubbleUntil ?? 0) > Date.now()) state.pictureHeldUntil = state.bubbleUntil;
         else delete state.pictureHeldUntil;
       }
@@ -360,7 +357,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   const pictureHeld = (state: TabState): boolean => {
     const until = state.pictureHeldUntil;
     if (until === undefined || Date.now() >= until) return false;
-    return state.grabbing !== undefined || until === Number.POSITIVE_INFINITY;
+    return state.grab?.shown !== undefined || until === Number.POSITIVE_INFINITY;
   };
   /** The zoom just changed: Chromium's bubble is up now, and the picture waits for it to go. */
   const zoomBubbleShown = (state: TabState): void => {
@@ -448,7 +445,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   const startVideo = (state: TabState, w: number, h: number): void => {
     stopVideo(state);
     const tab = state.target.targetId;
-    const grabbing = state.grabbing;
+    const grab = state.grab?.shown && state.grab;
     const events: VideoEncoderEvents = {
       onConfig({ codec, description }) {
         if (state.video === video)
@@ -461,7 +458,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       },
       onChunk(data, key) {
         if (state.video !== video) return;
-        if (grabbing) {
+        if (grab) {
           state.stats.captured++;
           // A held picture starts again with a new stream, as a viewer cannot skip a frame.
           if (video.lost || opts.backlogged?.() || pictureHeld(state)) {
@@ -479,7 +476,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
         state.video = undefined;
         clearTimeout(video.flushTimer);
         report(error);
-        if (!grabbing) {
+        if (!grab) {
           videoBroken = true;
           return;
         }
@@ -491,10 +488,10 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       w,
       h,
       written: [],
-      encoder: grabbing
+      encoder: grab?.shown
         ? (opts.grab?.createEncoder ?? createGrabEncoder)(
             VIDEO_CRF,
-            { left: state.grabLeft ?? 0, ...grabSize(w, h, grabbing.zoom) },
+            { left: grab.left, ...grabSize(w, h, grab.shown.zoom) },
             events,
           )
         : (opts.createVideoEncoder ?? createFfmpegEncoder)(VIDEO_CRF, events),
@@ -544,8 +541,9 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   };
   /** A viewer that joined or lost its place needs a new stream beginning with a keyframe. */
   const restartVideo = (state: TabState): void => {
-    if (state.grabbing) {
-      if (videoWanted && !videoBroken) startVideo(state, state.grabbing.w, state.grabbing.h);
+    const shown = state.grab?.shown;
+    if (shown) {
+      if (videoWanted && !videoBroken) startVideo(state, shown.w, shown.h);
       return;
     }
     if (!videoWanted || videoBroken || !state.lastJpeg || !state.lastFrame) return;
@@ -624,9 +622,8 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   };
   /** Gives the display back, with the window as it was. Safe to call when it is not held. */
   const endGrab = async (state: TabState): Promise<void> => {
-    if (state.grabLeft === undefined) return;
-    state.grabLeft = undefined;
-    delete state.grabbing;
+    if (state.grab === undefined) return;
+    delete state.grab;
     state.hub.pixelGrabbing = false;
     try {
       await opts.grab?.window.restore(state.target.targetId);
@@ -646,11 +643,15 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       viewport.h * zoomWanted(state) <= GRAB_MAX_HEIGHT
     );
   };
-  /** Puts the window on the display and starts reading it. Throws if any of that fails. */
-  const beginGrab = async (state: TabState): Promise<void> => {
+  /**
+   * Puts the window on the display and starts reading it. Throws if any of that fails. The tab can
+   * leave the pixel view, or close, during any wait: `grab` is no longer its slot then, and the
+   * window is on its way back.
+   */
+  const beginGrab = async (state: TabState, grab: Grab): Promise<void> => {
     state.hub.pixelGrabbing = true;
     const viewport = state.hub.viewport!;
-    const left = state.grabLeft!;
+    const { left } = grab;
     const target = state.target.targetId;
     const wanted = zoomWanted(state);
     const place = (zoom: number) => {
@@ -659,20 +660,18 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     };
     // First, as a covered window would not answer the page commands below.
     await place(wanted);
+    if (state.grab !== grab) return;
     await syncZoom(state, wanted);
     const zoom = state.hub.pixelZoom;
     if (zoom !== wanted) await place(zoom);
+    if (state.grab !== grab) return;
     await applyMetrics(state, zoom);
     // The viewer keeps what it shows until the first picture, which must not have the bubble on it.
     await waitForZoomBubble(state);
-    // The tab left the pixel view during that, and already gave its slot back.
-    if (state.grabLeft === undefined) {
-      await opts.grab!.window.restore(state.target.targetId);
-      return;
-    }
+    if (state.grab !== grab) return;
     delete state.lastFrame;
     delete state.lastJpeg;
-    state.grabbing = { w: viewport.w, h: viewport.h, zoom };
+    grab.shown = { w: viewport.w, h: viewport.h, zoom };
     if (videoWanted && !videoBroken) {
       startVideo(state, viewport.w, viewport.h);
     } else {
@@ -708,17 +707,23 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     }
   };
   const beginCapture = async (state: TabState): Promise<void> => {
-    if (canGrab(state)) state.grabLeft ??= opts.grab!.acquire() ?? undefined;
-    if (canGrab(state) && state.grabLeft !== undefined) {
+    if (canGrab(state) && state.grab === undefined) {
+      const left = opts.grab!.acquire();
+      if (left !== null) state.grab = { left };
+    }
+    const { grab } = state;
+    if (canGrab(state) && grab !== undefined) {
       try {
-        await beginGrab(state);
+        await beginGrab(state, grab);
         return;
       } catch (error) {
+        // A tab that closed or left meanwhile says nothing about the display for the others.
+        if (state.grab !== grab) return;
         grabBroken = true;
         report(error);
       }
     }
-    if (state.grabLeft !== undefined) {
+    if (state.grab !== undefined) {
       await endGrab(state);
       if (state.hub.viewport) await applyMetrics(state, state.hub.pixelZoom);
     }
@@ -738,7 +743,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   };
   /** Takes the window and page out of the picture's zoom, slot and density. */
   const undoPicture = async (state: TabState): Promise<void> => {
-    const grabbed = state.grabLeft !== undefined;
+    const grabbed = state.grab !== undefined;
     await syncZoom(state, 1);
     await endGrab(state);
     // Zoom stayed at 1 during the grab, so nothing above has returned the page its real density.
@@ -751,7 +756,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     urgent = false,
   ): Promise<void> => {
     if (!current(state, generation)) return;
-    const reshaped = state.hub.pixelZoom > 1 || state.grabLeft !== undefined;
+    const reshaped = state.hub.pixelZoom > 1 || state.grab !== undefined;
     const stop = invalidate(state);
     const restoredGeneration = state.generation;
     state.hub.mode = "dom";
@@ -771,7 +776,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     await undone;
   };
   const ensureFirstFrame = (state: TabState, generation: number): Promise<void> => {
-    if (!current(state, generation) || !state.screencasting || state.lastFrame || state.grabbing)
+    if (!current(state, generation) || !state.screencasting || state.lastFrame || state.grab?.shown)
       return Promise.resolve();
     if (state.fallback?.generation === generation) return state.fallback.promise;
     clearFirstFrameTimer(state);
@@ -827,7 +832,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   };
   const watchFirstFrame = (state: TabState, generation: number): void => {
     clearFirstFrameTimer(state);
-    if (!current(state, generation) || state.lastFrame || state.grabbing) return;
+    if (!current(state, generation) || state.lastFrame || state.grab?.shown) return;
     state.firstFrameTimer = setTimeout(() => {
       state.firstFrameTimer = undefined;
       if (current(state, generation)) void ensureFirstFrame(state, generation);
@@ -891,22 +896,18 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       if (!event.frame.parentId) {
         const state = sessions.get(sessionId);
         if (state) {
-          state.generation++;
           clearFirstFrameTimer(state);
           state.fallback = undefined;
           delete state.lastFrame;
           // The new document starts at 100%, which the picture must not show until the zoom is back.
-          if (opts.browserZoom && state.hub.mode === "px" && state.hub.pixelZoom > 1)
+          if (opts.browserZoom && state.screencasting && state.hub.pixelZoom > 1)
             state.pictureHeldUntil = Number.POSITIVE_INFINITY;
-          const generation = state.generation;
-          state.zoomCheckFor = generation;
-          state.queue = state.queue.then(() => reassertZoom(state, generation)).catch(report);
-          if (state.screencasting && state.hub.mode === "px") {
+          const check = (state.zoomCheckFor = {});
+          state.queue = state.queue.then(() => reassertZoom(state, check)).catch(report);
+          // A picture still starting goes on: capture belongs to the page, not to its document.
+          if (state.hub.mode === "px" || !state.screencasting) state.generation++;
+          if (state.screencasting && state.hub.mode === "px")
             watchFirstFrame(state, state.generation);
-          } else if (state.screencasting) {
-            state.screencasting = false;
-            stopQuietly(state);
-          }
         }
       }
     },
@@ -964,7 +965,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     if (state.lastFrame) opts.publish(state.lastFrame);
     else if (starting) watchFirstFrame(state, generation);
     else void ensureFirstFrame(state, generation);
-    if (!starting && (!qualityChanged || !state.grabbing)) restartVideo(state);
+    if (!starting && (!qualityChanged || !state.grab?.shown)) restartVideo(state);
   };
 
   opts.browser.onDetached((target) => {
@@ -1027,8 +1028,9 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
 
   const checkGrab = (state: TabState): void => {
     if (!state.screencasting || state.hub.mode !== "px" || state.zoomChanging) return;
-    const { grabbing, video } = state;
-    if (!grabbing) {
+    const { video } = state;
+    const shown = state.grab?.shown;
+    if (!shown) {
       // A slot came free, or this tab now has the viewport it needs to use one.
       if (canGrab(state) && opts.grab!.available()) reapply(state);
       return;
@@ -1036,9 +1038,9 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     const viewport = state.hub.viewport;
     if (
       !canGrab(state) ||
-      viewport!.w !== grabbing.w ||
-      viewport!.h !== grabbing.h ||
-      zoomWanted(state) !== grabbing.zoom
+      viewport!.w !== shown.w ||
+      viewport!.h !== shown.h ||
+      zoomWanted(state) !== shown.zoom
     ) {
       reapply(state);
       return;

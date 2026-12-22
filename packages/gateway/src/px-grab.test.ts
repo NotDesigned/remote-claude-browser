@@ -21,6 +21,7 @@ function setup(
 ) {
   vi.useFakeTimers();
   let attached: ((target: TargetRef) => void) | undefined;
+  let detached: ((target: TargetRef) => void) | undefined;
   const calls: { method: string; params?: Record<string, unknown> }[] = [];
   const hub = new TabHub({ sessionId: "session", tabId: "tab-1" });
   hub.viewport = { w: 1441, h: 900, dpr: options.dpr ?? 1 };
@@ -56,7 +57,7 @@ function setup(
         return {};
       }) as never,
       onAttached: (callback: (target: TargetRef) => void) => void (attached = callback),
-      onDetached: () => {},
+      onDetached: (callback: (target: TargetRef) => void) => void (detached = callback),
       onSessionEvent: ((method: string, callback: typeof navigation) => {
         if (method === "Page.frameNavigated") navigation = callback;
         if (method === "Page.screencastFrame")
@@ -133,6 +134,8 @@ function setup(
     slots,
     encoders,
     jpegs,
+    attach: (tab: string) => attached!({ targetId: tab, sessionId: `cdp-${tab}`, type: "page" }),
+    detach: () => detached!({ targetId: "tab-1", sessionId: "cdp-1", type: "page" }),
     navigate: () => navigation?.("cdp-1", { frame: { id: "tab-1" } } as never),
     cast: (data: string) =>
       screencastFrame?.("cdp-1", {
@@ -275,6 +278,65 @@ describe("screen grab", () => {
     expect(started()).toBe(1);
     expect(window.restore).toHaveBeenCalled();
     expect(slots.released).toBe(1);
+    controller.dispose();
+  });
+
+  it("goes on starting the picture when the page navigates meanwhile", async () => {
+    const { controller, encoders, slots, navigate, published, page } = setup({ dpr: 2 });
+    const switching = controller.handle({ ...PX, quality: "sharp" });
+    await vi.advanceTimersByTimeAsync(ZOOM_BUBBLE_MS - 100);
+    page.density = 1;
+    navigate();
+    await vi.advanceTimersByTimeAsync(ZOOM_BUBBLE_MS * 3);
+    await switching;
+    expect(published.filter((message) => message.t === "mode")).toEqual([
+      { t: "mode", tab: "tab-1", mode: "px" },
+    ]);
+    // One capture, and it shows the new page back at its zoom.
+    expect(page.density).toBe(2);
+    expect(encoders.filter((encoder) => !encoder.closed)).toHaveLength(1);
+    const before = published.length;
+    encoders.at(-1)!.events.onChunk(Buffer.from("key"), true);
+    expect(published.slice(before).map((message) => message.t)).toEqual(["vid"]);
+    await controller.handle(DOM);
+    expect(encoders.filter((encoder) => !encoder.closed)).toEqual([]);
+    expect(slots.released).toBe(1);
+    controller.dispose();
+  });
+
+  it("keeps one capture when a crash reset overtakes a picture still starting", async () => {
+    const { controller, jpegs, window, slots } = setup();
+    let placed!: () => void;
+    window.place.mockImplementationOnce(() => new Promise<void>((done) => (placed = done)));
+    const first = controller.handle({ ...PX, video: false });
+    await vi.advanceTimersByTimeAsync(0);
+    controller.reset("tab-1");
+    await vi.advanceTimersByTimeAsync(0);
+    await controller.handle({ ...PX, video: false });
+    placed();
+    await vi.advanceTimersByTimeAsync(0);
+    await first;
+    expect(jpegs.filter((jpeg) => !jpeg.closed)).toHaveLength(1);
+    expect(slots.next).toBeNull();
+    await controller.handle(DOM);
+    expect(jpegs.filter((jpeg) => !jpeg.closed)).toHaveLength(0);
+    expect(slots.next).toBe(1280);
+    controller.dispose();
+  });
+
+  it("still reads the display for other tabs after one closed while it was starting", async () => {
+    const { controller, window, encoders, started, attach, detach } = setup();
+    attach("tab-2");
+    let failed!: (error: Error) => void;
+    window.place.mockImplementationOnce(() => new Promise<void>((_, reject) => (failed = reject)));
+    const closing = controller.handle(PX);
+    await vi.advanceTimersByTimeAsync(0);
+    detach();
+    failed(new Error("No target with given id"));
+    await closing;
+    await controller.handle({ ...PX, tab: "tab-2" });
+    expect(started()).toBe(0);
+    expect(encoders).toHaveLength(1);
     controller.dispose();
   });
 
