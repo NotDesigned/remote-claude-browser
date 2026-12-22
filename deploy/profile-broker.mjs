@@ -202,6 +202,10 @@ export async function startProfileBroker({
   proxyHost = "runtime-egress",
   validateNode = (value) => value,
   geoUrl,
+  // Tests run unprivileged, on loopback addresses and outside /data.
+  uid = UID,
+  identity = networkIdentity,
+  dataRoot = "/data",
 } = {}) {
   if (!secret) throw new Error("Runtime secret required");
   await mkdir(runtimeRoot, { recursive: true, mode: 0o755 });
@@ -332,12 +336,12 @@ export async function startProfileBroker({
     )
       return existing;
     if (existing) await destroyNetwork(id);
-    let info = networkIdentity(id);
+    let info = identity(id);
     const port = 8780;
     let offset = 0;
     while (reservations.has(info.subnet)) {
       if (++offset >= 16382) throw new Error("Profile network capacity reached");
-      info = networkIdentity(id, offset);
+      info = identity(id, offset);
     }
     reservations.set(info.subnet, id);
     const dir = join(runtimeRoot, info.name);
@@ -554,7 +558,7 @@ export async function startProfileBroker({
     try {
       await listen(item.server, cdpPath);
       await chmod(cdpPath, 0o600);
-      await chown(cdpPath, UID, UID);
+      await chown(cdpPath, uid, uid);
     } catch (error) {
       await discardChromium(item);
       throw error;
@@ -587,7 +591,7 @@ export async function startProfileBroker({
     if (!ID.test(id)) throw new Error("Invalid browser id");
     await closingBrowsers.get(id);
     if (browsers.has(id)) throw new Error("Browser already running");
-    const options = validateBrowserOptions(body.options);
+    const options = validateBrowserOptions(body.options, dataRoot);
     const hint = validTimeZone(body.timeZone);
     // browser-filesystem.sh enforces this on the open directory; this only fails early and clearly.
     const real = await realpath(options.userDataDir).catch(() => options.userDataDir);
@@ -763,6 +767,9 @@ export async function startProfileBroker({
               process.execPath,
               "-e",
               'require("node:dns").lookup(process.argv[1],{all:true,verbatim:true},(error,addresses)=>{if(error)process.exit(1);process.stdout.write(JSON.stringify(addresses))})',
+              // Pages choose this name, and "--eval=..." is a valid host: without the separator
+              // Node would take it as an option and run it.
+              "--",
               hostname,
             ],
             { timeout: 5000, env: { PATH: process.env.PATH, LANG: "C.UTF-8" } },
@@ -834,7 +841,7 @@ export async function startProfileBroker({
   });
   await listen(api, socketPath);
   await chmod(socketPath, 0o600);
-  await chown(socketPath, UID, UID);
+  await chown(socketPath, uid, uid);
   return {
     async close() {
       stopping = true;

@@ -154,19 +154,20 @@ export function createViewerHub(deps: ViewerHubDeps) {
       await runtime.pixels.handle({ t: "mode", tab: holder.tab, mode: "dom" });
   }
 
+  /**
+   * Whether a message names no tab, or one of this session's. An asleep tab has no target behind
+   * it; the tab strip can still activate or close it.
+   */
+  const reachesTab = (runtime: ClientRuntime, message: Up): boolean =>
+    !("tab" in message) ||
+    message.tab === "" ||
+    runtime.browser.ownsTarget(message.tab) ||
+    (message.t === "nav" &&
+      (message.action === "activate" || message.action === "close") &&
+      runtime.tabs.isAsleep(message.tab));
+
   /** One viewer message for the session's browser, once its role allowed it. */
   async function handle(runtime: ClientRuntime, id: string, message: Up) {
-    // Input that never reaches the relay is still answered, as refused, in the tab's queue: an
-    // ack must not cover input still queued before it.
-    // An asleep tab has no target behind it; the tab strip can still activate or close it.
-    const asleepNav =
-      message.t === "nav" &&
-      (message.action === "activate" || message.action === "close") &&
-      runtime.tabs.isAsleep(message.tab);
-    if ("tab" in message && message.tab && !asleepNav && !runtime.browser.ownsTarget(message.tab)) {
-      if (isInputUp(message)) runtime.acks?.refuse(id, message);
-      return;
-    }
     if ((isInputUp(message) || message.t === "mode") && runtime.recovery.isBlocked(message.tab)) {
       if (isInputUp(message)) runtime.acks?.refuse(id, message);
       return;
@@ -337,8 +338,10 @@ export function createViewerHub(deps: ViewerHubDeps) {
       if (!id || !connection || !connection.authorized() || registry.isClosing(sid)) return;
       const runtime = registry.get(sid);
       if (!runtime) return;
-      // A valid driver is still forbidden from naming another client's CDP target.
-      if ("tab" in message && message.tab !== "" && !runtime.browser.ownsTarget(message.tab)) {
+      // A valid driver is still forbidden from naming another client's CDP target. Input that never
+      // reaches the relay is still answered, as refused, in the tab's queue: an ack must not cover
+      // input still queued before it.
+      if (!reachesTab(runtime, message)) {
         if (isInputUp(message)) runtime.acks?.refuse(id, message);
         return;
       }
@@ -437,9 +440,10 @@ export function createViewerHub(deps: ViewerHubDeps) {
     /** Brings a tab of the session to the front, as the tab strip does. */
     async activateTab(sid: string, tab: string): Promise<void> {
       const runtime = registry.get(sid);
-      if (!runtime || registry.isClosing(sid) || !runtime.browser.ownsTarget(tab)) return;
+      const activate = { t: "nav", tab, action: "activate" } as const;
+      if (!runtime || registry.isClosing(sid) || !reachesTab(runtime, activate)) return;
       await stopPixels(runtime, tab);
-      await runtime.tabs.handle({ t: "nav", tab, action: "activate" });
+      await runtime.tabs.handle(activate);
     },
     /** A tab of the session went away. */
     forgetTab(sid: string, tab: string): void {
