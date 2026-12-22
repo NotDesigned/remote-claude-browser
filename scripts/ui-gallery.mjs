@@ -393,8 +393,14 @@ const gate = (url, _request, response) =>
 await draw(
   "sign-in",
   () => ({ services: [gate], path: "/gate" }),
-  async ({ goto, shot }) => {
+  async ({ page, goto, button, shot }) => {
     await shot("sign-in");
+    // A press that never gets its answer.
+    await page.evaluate(() => addEventListener("submit", (event) => event.preventDefault()));
+    await page.getByLabel("用户名").fill("linzhou");
+    await page.getByLabel("密码", { exact: true }).fill("a-long-password");
+    await button("登录");
+    await shot("sign-in-busy", { busy: true });
     await goto(`/gate?error=${encodeURIComponent("用户名或密码不正确。")}`);
     await shot("sign-in-error");
     await goto(`/gate?sso=${encodeURIComponent("使用公司账号登录")}`);

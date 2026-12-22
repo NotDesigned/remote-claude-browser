@@ -428,6 +428,14 @@ describe("persisted front-end user gate", () => {
     expect(authenticate).not.toHaveBeenCalled();
   });
 
+  it("asks for nothing else before signing in", () => {
+    const html = renderGatePage("用户名或密码不正确。", "单点登录");
+    // The icon and the arrow of drop-down fields are in the page itself.
+    const addresses = [...html.matchAll(/\b(?:src|href|action)="([^",]*)/g)].map(([, url]) => url);
+    expect(addresses).toEqual(["data:image/svg+xml", "/gate", "/gate/oidc/start"]);
+    expect(html.replace(/data:image\/svg\+xml,[^"]*/g, "")).not.toMatch(/@import|url\((?!"")/);
+  });
+
   it("extracts the exact named cookie and ignores other cookie values", () => {
     expect(userSessionToken(request())).toBeUndefined();
     expect(

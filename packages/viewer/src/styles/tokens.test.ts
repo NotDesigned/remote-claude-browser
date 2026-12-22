@@ -4,9 +4,13 @@ import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const SRC = join(import.meta.dirname, "..");
-const files = readdirSync(SRC, { recursive: true, encoding: "utf8" }).map((file) =>
-  join(SRC, file),
-);
+/** The sign-in page wears tokens.css and ui.css too, under a small sheet of its own. */
+const GATE_PAGE = join(SRC, "../../gateway/src/auth/gate-page");
+const files = [
+  ...readdirSync(SRC, { recursive: true, encoding: "utf8" }).map((file) => join(SRC, file)),
+  `${GATE_PAGE}.css`,
+  `${GATE_PAGE}.ts`,
+];
 const read = (file: string) => readFileSync(file, "utf8");
 const name = (file: string) => relative(SRC, file);
 
@@ -56,7 +60,8 @@ describe("the style sheets", () => {
   it("are where a component's colours come from", () => {
     // A mail is drawn on its own white page, not on the workbench (mail-view.tsx).
     const raw = files
-      .filter((file) => file.endsWith(".tsx") && !/\.test\.tsx$|mail-view\.tsx$/.test(file))
+      .filter((file) => /\.tsx$|gate-page\.ts$/.test(file))
+      .filter((file) => !/\.test\.tsx$|mail-view\.tsx$/.test(file))
       .flatMap((file) =>
         [...read(file).matchAll(/["'`](?:#[\da-f]{3,8}|rgba?\([^"'`]*)["'`]/gi)].map(
           ([colour]) => `${name(file)}: ${colour}`,
