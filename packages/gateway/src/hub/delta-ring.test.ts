@@ -1,4 +1,6 @@
 import { EventType, type eventWithTime } from "@mirror/protocol";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { DeltaRing } from "./delta-ring";
 
@@ -6,6 +8,11 @@ const event = (seq: number) =>
   ({ type: EventType.Custom, timestamp: seq, data: { tag: "t", payload: seq } }) as eventWithTime;
 const entry = (seq: number, bytes = 10) => ({ seq, event: event(seq), bytes });
 const seqs = (events: eventWithTime[]) => events.map((e) => e.timestamp);
+
+const collectGarbage = () => {
+  setFlagsFromString("--expose-gc");
+  (runInNewContext("gc") as () => void)();
+};
 
 describe("DeltaRing", () => {
   it("starts at the first seq pushed into it and slices from any seq it holds", () => {
@@ -48,6 +55,26 @@ describe("DeltaRing", () => {
     expect(ring.size).toBe(10);
     expect(ring.startSeq).toBe(4_991);
     expect(seqs(ring.from(4_995))).toEqual([4_995, 4_996, 4_997, 4_998, 4_999, 5_000]);
+  });
+
+  it("keeps no event it let go in memory", () => {
+    const ring = new DeltaRing(2, Number.MAX_SAFE_INTEGER);
+    const events: WeakRef<eventWithTime>[] = [];
+    for (let seq = 1; seq <= 6; seq++) {
+      const added = entry(seq);
+      events.push(new WeakRef(added.event));
+      ring.push(added);
+    }
+    // A WeakRef holds its target until the task that made it ends.
+    return new Promise((resolve) => setTimeout(resolve, 0)).then(() => {
+      collectGarbage();
+      expect(events.map((ref) => ref.deref()?.timestamp)).toEqual([
+        ...Array(4).fill(undefined),
+        5,
+        6,
+      ]);
+      expect(ring.size).toBe(2);
+    });
   });
 
   it("empties on clear and starts again at the seq it is given", () => {
