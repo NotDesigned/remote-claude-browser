@@ -147,6 +147,8 @@ export function createAccountPool(deps: AccountPoolDeps) {
     exit: ExitMetadata,
     display?: AccountDisplay,
   ): Promise<Account> {
+    const downloadDir = join(dir, "downloads");
+    await mkdir(downloadDir, { recursive: true });
     const zoomReady = await installZoomExtension(
       browser,
       join(dir, "zoom-extension"),
@@ -222,8 +224,6 @@ export function createAccountPool(deps: AccountPoolDeps) {
         if (sid && !deps.isClosing(sid)) deps.onNotify?.(sid, target, message);
       },
     });
-    const downloadDir = join(dir, "downloads");
-    await mkdir(downloadDir, { recursive: true });
     const downloads = await createDownloadManager({
       sessionId: "shared-account",
       browser,
@@ -234,6 +234,10 @@ export function createAccountPool(deps: AccountPoolDeps) {
       },
       publish: (message, sid) => deps.publish(sid, message),
       onError: (error) => report("client download failed", error),
+    }).catch((error: unknown) => {
+      login.dispose();
+      pool.dispose();
+      throw error;
     });
     return {
       id,
@@ -308,6 +312,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
           node === undefined ? undefined : timed("prepare", () => prepareBrokerBrowser(id, node));
         let display: AccountDisplay | undefined;
         let browser: BrowserHandle | undefined;
+        let account: Account | undefined;
         let proxyUrl: string | undefined;
         let exit: ExitMetadata;
         try {
@@ -355,7 +360,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
                   env: { ...launchOptions.env, TZ: exit.timeZone },
                 });
           }
-          const account = await timed("account", () =>
+          account = await timed("account", () =>
             buildAccount(id, dir, browser!, identity, exit, display),
           );
           account.proxyUrl = proxyUrl;
@@ -363,10 +368,13 @@ export function createAccountPool(deps: AccountPoolDeps) {
           accounts.set(id, account);
           return account;
         } catch (error) {
-          if (browser) await browser.close().catch(() => {});
-          // A prepared exit with no browser yet: the runtime removes it with the browser.
-          else if (preparing) await stopBrokerBrowser(id).catch(() => {});
-          await display?.close();
+          if (account) await close(account);
+          else {
+            if (browser) await browser.close().catch(() => {});
+            // A prepared exit with no browser yet: the runtime removes it with the browser.
+            else if (preparing) await stopBrokerBrowser(id).catch(() => {});
+            await display?.close();
+          }
           throw error;
         }
       })();
@@ -386,7 +394,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
     account.downloads.close();
     account.pool.dispose();
     await account.browser.close().catch(() => {});
-    await account.display?.close();
+    await account.display?.close().catch((error) => report("account display close failed", error));
   }
 
   return {
@@ -421,7 +429,8 @@ export function createAccountPool(deps: AccountPoolDeps) {
     },
     /**
      * Closes the windows of a workspace being torn down and waits until they are gone. Its
-     * runtime closes them when it got that far; otherwise its scope on the account does.
+     * runtime closes them when it got that far; otherwise its scope on the account does. A scope
+     * closes only once, so windows a stopped runtime left open are closed by a new scope.
      */
     async closeWorkspaceWindows(
       sid: string,
@@ -431,8 +440,12 @@ export function createAccountPool(deps: AccountPoolDeps) {
       const account = runtime?.account ?? accounts.get(profileId);
       account?.downloads.revokeSession(sid);
       if (!account) return;
-      if (runtime) await runtime.stop();
-      else await account.pool.scope(sid).close();
+      let open = runtime === undefined;
+      await runtime?.stop().catch((error: unknown) => {
+        report("workspace windows left open, closing them again", error);
+        open = true;
+      });
+      if (open) await account.pool.scope(sid).close();
       const pages = () =>
         account.pool
           .scope(sid)
@@ -476,7 +489,6 @@ export function createAccountPool(deps: AccountPoolDeps) {
       timer.unref?.();
       return () => clearInterval(timer);
     },
-    /** Closes accounts nobody has used for `idleMs`. */
     /** Closes the browsers of profiles unused this long; returns the ids it closed. */
     async closeUnused(
       inUse: (id: string) => boolean,
@@ -491,12 +503,8 @@ export function createAccountPool(deps: AccountPoolDeps) {
         }
         account.unusedSince ??= now;
         if (now - account.unusedSince >= idleMs) {
-          try {
-            await close(account);
-            closed.push(account.id);
-          } catch (error) {
-            report("account close failed", error);
-          }
+          await close(account);
+          closed.push(account.id);
         }
       }
       return closed;

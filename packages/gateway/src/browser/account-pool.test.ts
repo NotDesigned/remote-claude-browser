@@ -1,7 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FrontendUser } from "../auth/users";
-import type { ProfileRecord } from "../session/profiles";
+import { createProfileStore, type ProfileRecord } from "../session/profiles";
+import type { TargetRef } from "../types";
 import {
+  createAccountPool,
   leaveSignInPages,
   likelyExitZone,
   sendNotify,
@@ -10,6 +15,13 @@ import {
   type VoiceTarget,
 } from "./account-pool";
 import { ensureAgentBridgeChannel } from "./bridge";
+import type { BrowserHandle } from "./launch";
+
+const launch = vi.hoisted(() => ({ browser: undefined as unknown }));
+vi.mock("./launch", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./launch")>()),
+  launchBrowser: async () => launch.browser,
+}));
 
 describe("pages left on the sign-in screen when the profile signs in", () => {
   it("move on, except a temporary tab, which has none of the profile's cookies", () => {
@@ -120,5 +132,97 @@ describe("voice and notifications for a tab", () => {
       ["s-new", "bridge-new"],
       ["s-new", "bridge-new"],
     ]);
+  });
+});
+
+describe("an account's Chrome", () => {
+  const directories: string[] = [];
+  afterEach(async () => {
+    vi.useRealTimers();
+    for (const directory of directories.splice(0))
+      await rm(directory, { recursive: true, force: true });
+  });
+
+  /** A Chrome with one window per createTarget; `stuck` refuses to close them. */
+  async function setup() {
+    const directory = await mkdtemp(join(tmpdir(), "account-pool-"));
+    directories.push(directory);
+    const attached = new Set<(target: TargetRef) => void>();
+    const detached = new Set<(target: TargetRef) => void>();
+    const pages = new Map<string, TargetRef>();
+    const state = { stuck: false };
+    const sendBrowser = vi.fn(async (method: string, params: Record<string, unknown> = {}) => {
+      if (method === "Target.createTarget") {
+        const targetId = `page-${pages.size + 1}`;
+        const target: TargetRef = { targetId, sessionId: `cdp-${targetId}`, type: "page" };
+        pages.set(targetId, target);
+        for (const callback of attached) callback(target);
+        return { targetId };
+      }
+      if (method === "Target.closeTarget") {
+        if (state.stuck) return { success: false };
+        const target = pages.get(String(params.targetId))!;
+        for (const callback of detached) callback(target);
+        return { success: true };
+      }
+      return {};
+    });
+    const close = vi.fn(async () => {});
+    launch.browser = {
+      send: async () => ({}),
+      sendBrowser,
+      onAttached: (callback: (target: TargetRef) => void) => attached.add(callback),
+      onDetached: (callback: (target: TargetRef) => void) => detached.add(callback),
+      onTargetInfoChanged: () => {},
+      onSessionEvent: () => () => {},
+      onBrowserEvent: () => () => {},
+      close,
+      kill: close,
+    } as unknown as BrowserHandle;
+    const profiles = await createProfileStore();
+    const pool = createAccountPool({
+      e2e: true,
+      defaultBrowserDirectory: directory,
+      accountsDir: directory,
+      profiles,
+      profileUser: () => undefined,
+      proxyCatalog: { getNodeConfig: () => ({}) as never },
+      memoryShort: async () => false,
+      isPhoneSession: () => false,
+      isClosing: () => false,
+      workspacesOn: () => [],
+      themeOf: () => "auto",
+      publish: () => {},
+      onVoice: () => {},
+      report: () => {},
+    });
+    return { pool, profiles, state, sendBrowser, close };
+  }
+
+  it("closes a workspace's window that refused once, however its runtime stopped", async () => {
+    const { pool, state } = await setup();
+    const account = await pool.open("default");
+    const scope = account.pool.scope("client-1");
+    await scope.sendBrowser!("Target.createTarget", { url: "about:blank" });
+    const runtime = { account, stop: () => scope.close() };
+    state.stuck = true;
+    await expect(pool.closeWorkspaceWindows("client-1", "default", runtime)).rejects.toThrow();
+    // Its scope closes only once; the window it left behind must still be closed the next time.
+    state.stuck = false;
+    await pool.closeWorkspaceWindows("client-1", "default", runtime);
+    expect(account.pool.scope("client-1").targets()).toEqual([]);
+    await pool.closeAll();
+  });
+
+  it("leaves nothing asking a browser it closed because the account could not be saved", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { pool, profiles, sendBrowser, close } = await setup();
+    vi.spyOn(profiles, "setExitMetadata").mockRejectedValue(new Error("disk full"));
+    await expect(pool.open("default")).rejects.toThrow("disk full");
+    expect(pool.has("default")).toBe(false);
+    expect(close).toHaveBeenCalled();
+    sendBrowser.mockClear();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sendBrowser).not.toHaveBeenCalled();
   });
 });
