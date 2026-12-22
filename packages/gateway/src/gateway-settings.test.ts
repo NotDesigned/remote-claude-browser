@@ -39,6 +39,15 @@ describe("gateway settings", () => {
     expect(() => gatewaySettings({ [name]: value })).toThrow(name);
   });
 
+  it("says what an address it refuses should look like", () => {
+    expect(() => gatewaySettings({ MIRROR_START_URL: "claude.ai" })).toThrow(
+      "MIRROR_START_URL must be a complete URL with its scheme, such as https://claude.ai/",
+    );
+    expect(() => gatewaySettings({ BROWSER_CDP_URL: "9222" })).toThrow(
+      "BROWSER_CDP_URL must be a complete URL with its scheme, such as http://127.0.0.1:9222",
+    );
+  });
+
   it("refuses an unsafe production configuration", () => {
     expect(() => gatewaySettings({ NODE_ENV: "production" })).toThrow("MIRROR_AUTH_SECRET");
   });
