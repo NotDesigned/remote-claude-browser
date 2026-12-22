@@ -1,6 +1,6 @@
 // The rules a reader would otherwise have to remember. Findings that predate a rule are counted per
 // file in eslint-suppressions.json and may only go down: after fixing one, run
-// `pnpm exec eslint . --prune-suppressions`.
+// `pnpm exec eslint . --quiet --prune-suppressions` (for knip, `pnpm exec knip --prune-suppressions`).
 import { fileURLToPath } from "node:url";
 import { defineConfig, includeIgnoreFile } from "eslint/config";
 import tseslint from "typescript-eslint";
