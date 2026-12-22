@@ -1,5 +1,5 @@
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { FrontendUser } from "../auth/users";
 import { codeAnswer, type ErrorStyle } from "../http-errors";
 import { CpaError } from "./store";
@@ -211,6 +211,12 @@ export function stripClientAddressHeaders(headers: IncomingHttpHeaders) {
       delete headers[name];
   return headers;
 }
+/** Aborts once the caller is gone, so CPA does not go on with an answer nobody reads. */
+export function callerGone(reply: FastifyReply): AbortSignal {
+  const gone = new AbortController();
+  reply.raw.once("close", () => gone.abort());
+  return gone.signal;
+}
 export function registerCpaInferenceRoutes(app: FastifyInstance, runtime: CpaRuntime) {
   app.route({
     method: ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
@@ -247,6 +253,7 @@ export function registerCpaInferenceRoutes(app: FastifyInstance, runtime: CpaRun
         path,
         headers,
         body,
+        signal: callerGone(reply),
       });
       reply.code(response.statusCode ?? 502);
       for (const [name, value] of Object.entries(response.headers))

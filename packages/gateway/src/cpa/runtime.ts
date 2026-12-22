@@ -1,7 +1,7 @@
 import type { ExitHealth as CpaExitHealth } from "../egress/timezone";
 import type { FrontendUser } from "../auth/users";
 import { createLifecycleLock } from "../session/lifecycle-lock";
-import { responseJson, type CpaDriver } from "./broker-client";
+import { responseJson, type CpaDriver, type CpaRequest } from "./broker-client";
 import {
   CpaError,
   canManageCpa,
@@ -10,6 +10,8 @@ import {
   type CpaStore,
 } from "./store";
 
+/** Management calls run one at a time; an instance that hangs must not hold up the others. */
+const MANAGEMENT_TIMEOUT_MS = 30_000;
 const UNBOUND_PROXY = "http://cpa-unbound:x@runtime-egress:8781";
 
 export interface CpaProxy {
@@ -50,6 +52,33 @@ const proxyNode = (proxyId: string): string => {
     throw new CpaError(400, "CPA_PROXY_REQUIRED", "请先选择出口节点");
   return proxyId;
 };
+
+/** One saved authorization of an instance, as its management API lists it. */
+interface CpaCredential {
+  name: string;
+  id: unknown;
+  disabled: boolean;
+  unavailable: boolean;
+  /** What the pages show of it, passed on as CPA gave it. */
+  shown: Record<"provider" | "email" | "label" | "status" | "createdAt" | "updatedAt", unknown>;
+}
+function parseCredentials({ files }: Record<string, unknown>): CpaCredential[] {
+  if (!Array.isArray(files)) throw new CpaError(502, "CPA_RESPONSE", "CPA 没有返回凭据列表");
+  return (files as Record<string, unknown>[]).map((entry) => ({
+    name: String(entry.name),
+    id: entry.id,
+    disabled: entry.disabled === true,
+    unavailable: entry.unavailable === true,
+    shown: {
+      provider: entry.provider,
+      email: entry.email,
+      label: entry.label,
+      status: entry.status,
+      createdAt: entry.created_at,
+      updatedAt: entry.updated_at,
+    },
+  }));
+}
 
 export function createCpaRuntime(options: CpaRuntimeOptions) {
   const { store, driver } = options;
@@ -121,12 +150,11 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
           "content-type": "application/json",
         },
         body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(MANAGEMENT_TIMEOUT_MS),
       }),
     );
-  const credentials = async (value: CpaInstance) => {
-    const result = await management(value, "GET", "/credentials");
-    return result.files as Record<string, unknown>[];
-  };
+  const credentials = async (value: CpaInstance) =>
+    parseCredentials(await management(value, "GET", "/credentials"));
   const prepare = async (value: CpaInstance) => {
     await driver.ensure(value, UNBOUND_PROXY);
     // Update this one persisted setting; preserve keys, routing and every explicit credential exit.
@@ -147,12 +175,9 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
     credentialTimeZones.set(`${value.id}:${name}`, proxy.timeZone);
   };
   const disableUnbound = async (value: CpaInstance) => {
-    for (const entry of await credentials(value))
-      if (!binding(value.id, String(entry.name)) && entry.disabled !== true)
-        await management(value, "PATCH", "/credentials/status", {
-          name: entry.name,
-          disabled: true,
-        });
+    for (const { name, disabled } of await credentials(value))
+      if (!binding(value.id, name) && !disabled)
+        await management(value, "PATCH", "/credentials/status", { name, disabled: true });
   };
   const refreshHealth = async (value: CpaInstance) => {
     for (const proxyId of new Set(
@@ -177,26 +202,19 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
       try {
         const entries = await credentials(value);
         await refreshHealth(value);
-        const enabled = entries.filter(
-          (entry) =>
-            entry.disabled !== true &&
-            entry.unavailable !== true &&
-            binding(value.id, String(entry.name)),
-        );
-        authorization = enabled.length
+        const bound = entries.filter((entry) => binding(value.id, entry.name));
+        authorization = bound.some((entry) => !entry.disabled && !entry.unavailable)
           ? "ready"
           : !entries.length
             ? "empty"
-            : entries.some((entry) => !binding(value.id, String(entry.name)))
+            : bound.length < entries.length
               ? "needs-binding"
               : "unavailable";
-        const exits = entries
-          .filter((entry) => binding(value.id, String(entry.name)))
-          .map(
-            (entry) =>
-              proxyStates.get(`${value.id}:${binding(value.id, String(entry.name))}`)?.health
-                .status ?? "unchecked",
-          );
+        const exits = bound.map(
+          (entry) =>
+            proxyStates.get(`${value.id}:${binding(value.id, entry.name)}`)?.health.status ??
+            "unchecked",
+        );
         egress = exits.includes("error")
           ? "error"
           : exits.includes("checking")
@@ -235,8 +253,8 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
       );
       if (entry) {
         const proxy = await options.resolveProxyForUser(user, session.proxyId, value);
-        await applyProxy(value, String(entry.name), proxy);
-        store.setCredentialProxy(value.id, String(entry.name), session.proxyId);
+        await applyProxy(value, entry.name, proxy);
+        store.setCredentialProxy(value.id, entry.name, session.proxyId);
         store.completeOAuth(value.id, state);
       }
     } else if (result.status === "error") {
@@ -266,8 +284,7 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
       }
     if (!proxyIds.size) return failures;
     // CPA's OAuth status is in memory. Its saved credential is the durable source after a restart.
-    for (const entry of await credentials(value)) {
-      const name = String(entry.name);
+    for (const { name } of await credentials(value)) {
       const file = await management(
         value,
         "GET",
@@ -323,7 +340,7 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
     managementInstance(user: FrontendUser, id: string) {
       return publicCpaInstance(running(managed(user, id)), user);
     },
-    managementRequest(user: FrontendUser, id: string, input: import("./broker-client").CpaRequest) {
+    managementRequest(user: FrontendUser, id: string, input: CpaRequest) {
       const value = running(managed(user, id));
       return driver.request(value, {
         ...input,
@@ -508,23 +525,21 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
     async credentials(user: FrontendUser, id: string) {
       const value = managed(user, id);
       await refreshHealth(value);
-      return (await credentials(value)).map((entry) => ({
-        name: entry.name,
-        provider: entry.provider,
-        email: entry.email,
-        label: entry.label,
-        status: entry.status,
-        disabled: entry.disabled === true,
-        unavailable: entry.unavailable === true,
-        createdAt: entry.created_at,
-        updatedAt: entry.updated_at,
-        proxyId: binding(id, String(entry.name)),
-        needsBinding: !binding(id, String(entry.name)),
-        timeZone: credentialTimeZones.get(`${id}:${String(entry.name)}`),
-        exitHealth: proxyStates.get(`${id}:${binding(id, String(entry.name))}`)?.health ?? {
-          status: "unchecked" as const,
-        },
-      }));
+      return (await credentials(value)).map(({ name, disabled, unavailable, shown }) => {
+        const proxyId = binding(id, name);
+        return {
+          name,
+          ...shown,
+          disabled,
+          unavailable,
+          proxyId,
+          needsBinding: !proxyId,
+          timeZone: credentialTimeZones.get(`${id}:${name}`),
+          exitHealth: proxyStates.get(`${id}:${proxyId}`)?.health ?? {
+            status: "unchecked" as const,
+          },
+        };
+      });
     },
     credentialStatus(user: FrontendUser, id: string, name: string, disabled: boolean) {
       return lifecycle.run(async () => {
