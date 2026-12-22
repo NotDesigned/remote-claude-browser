@@ -46,8 +46,10 @@
  * viewer stalled for STALL_CLOSE_MS (30 s), or whose backlog passes HARD_CAP_BYTES (64 MiB), is
  * closed and reconnects. Slow viewers cost O(1) memory and never hold back the others.
  */
-import type { NotifyEventType, NotifyPermission } from "./notify";
+import { REMOTE_FOCUS_EVENT } from "./focus";
+import type { NotifyContent, NotifyEventType, NotifyPermission, NotifyPolicy } from "./notify";
 import type { eventWithTime } from "./rrweb";
+import { WORKING_MARK_ANIMATION } from "./working-mark";
 
 /** A tab is identified by its CDP targetId. */
 export type TabId = string;
@@ -170,12 +172,9 @@ export const CAP_LIVE_TREE = "tree1";
  * Custom events whose latest one is part of a page's state: a synthesized snapshot carries the
  * latest of each (per payload id for the working mark).
  */
-export const STICKY_CUSTOM_TAGS: readonly string[] = [
-  "mirror:focus", // REMOTE_FOCUS_EVENT (focus.ts)
-  "mirror:working-mark-animation", // WORKING_MARK_ANIMATION (working-mark.ts)
-];
+export const STICKY_CUSTOM_TAGS: readonly string[] = [REMOTE_FOCUS_EVENT, WORKING_MARK_ANIMATION];
 
-/** At most this many tabs in a `held` message (as many as resume cursors). */
+/** At most this many tabs in a `held` message, and resume cursors on a reconnect. */
 export const MAX_HELD_TABS = 8;
 
 /** An `input-ack` lists at most this many refused inputs. */
@@ -389,19 +388,7 @@ export type Down =
    * `id` is the gateway's; text is already cut to the caps; `icon` is a same-origin asset path
    * or a data URL.
    */
-  | {
-      t: "notify";
-      id: string;
-      tab: TabId;
-      origin: string;
-      title: string;
-      body: string;
-      icon?: string;
-      tag?: string;
-      silent?: boolean;
-      requireInteraction?: boolean;
-      renotify?: boolean;
-    }
+  | ({ t: "notify"; id: string; tab: TabId; origin: string; body: string } & NotifyContent)
   /** This viewer's input up to `iseq` was handled (see InputAckMsg). */
   | InputAckMsg
   /** The page closed the notification, or it was replaced. */
@@ -549,13 +536,11 @@ export type Up =
    * This device's notification settings for the session's profile (NotifyPolicy). Sent on the
    * notification feed's POST route, like the two below, never on the WebSocket.
    */
-  | {
+  | ({
       t: "notify-permission";
-      state: NotifyPermission;
-      origins: Record<string, "granted" | "denied">;
       /** The page's own random id, also on its feed (`?device=`): one say per open workbench. */
       device?: string;
-    }
+    } & NotifyPolicy)
   /** What happened to a notification this device was given. */
   | { t: "notify-event"; id: string; type: NotifyEventType }
   /** The person's answer to a `notify-ask`; "default" when they closed it unanswered. */
@@ -739,15 +724,12 @@ export interface ResumeCursor {
   nextSeq: number;
 }
 
-const MAX_RESUME_CURSORS = 8;
 const MAX_RESUME_PARAM_LENGTH = 2048;
 
 /** WebSocket URL parameter carrying resume cursors across a reconnect. */
 export function encodeResumeCursors(cursors: readonly ResumeCursor[]): string {
   return JSON.stringify(
-    cursors
-      .slice(0, MAX_RESUME_CURSORS)
-      .map((cursor) => [cursor.tab, cursor.epoch, cursor.nextSeq]),
+    cursors.slice(0, MAX_HELD_TABS).map((cursor) => [cursor.tab, cursor.epoch, cursor.nextSeq]),
   );
 }
 
@@ -766,12 +748,12 @@ export function decodeResumeCursors(raw: string | null | undefined): ResumeCurso
 
 /**
  * [tab, epoch, nextSeq] triples from untrusted input (a resume parameter, a `held` message):
- * well-formed entries only, at most MAX_RESUME_CURSORS of them.
+ * well-formed entries only, at most MAX_HELD_TABS of them.
  */
 export function decodeCursorTriples(value: unknown): ResumeCursor[] {
   if (!Array.isArray(value)) return [];
   const cursors: ResumeCursor[] = [];
-  for (const entry of value.slice(0, MAX_RESUME_CURSORS)) {
+  for (const entry of value.slice(0, MAX_HELD_TABS)) {
     if (!Array.isArray(entry) || entry.length !== 3) continue;
     const [tab, epoch, nextSeq] = entry as unknown[];
     if (
