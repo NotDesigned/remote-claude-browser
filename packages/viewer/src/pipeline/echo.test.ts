@@ -757,6 +757,62 @@ function fakeAcks(enabled: boolean) {
   };
 }
 
+describe("asking for the page's copy, with acks", () => {
+  function apart() {
+    const acks = fakeAcks(true);
+    const reconcile = vi.fn<() => boolean>();
+    const field = new FakeContenteditable();
+    const echo = createEchoFilter({
+      now: () => 0,
+      onContenteditableReconcile: reconcile,
+      nodeFor: field.nodeFor,
+      acks: acks.acks,
+      setTimer: (() => 1) as unknown as typeof setTimeout,
+      clearTimer: () => undefined,
+    });
+    const focus = {
+      element: field as unknown as HTMLElement,
+      nodeId: 20,
+      subtreeNodeIds: new Set([20, 22]),
+    };
+    /** Something typed is acknowledged, and the page's field holds other text. */
+    const settleApart = () => {
+      acks.send();
+      echo.input(focus);
+      acks.settle({
+        iseq: acks.acks.lastStamped(),
+        final: true,
+        edit: { node: 20, len: 9, hash: editHash("elsewhere"), sel: [9, 9] },
+      });
+    };
+    return { acks, echo, reconcile, settleApart };
+  }
+
+  it("asks again with the next ack for what could not be sent, even after another was applied", () => {
+    const { acks, echo, reconcile, settleApart } = apart();
+    reconcile.mockReturnValueOnce(false);
+    settleApart();
+    expect(reconcile).toHaveBeenCalledTimes(1);
+    // A copy asked for before that arrives: it may not have what this one was needed for.
+    echo.settled();
+    expect(reconcile).toHaveBeenCalledTimes(1);
+    acks.settle({ iseq: acks.send() });
+    expect(reconcile).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks once more after one that was on its way when the editor went apart again", () => {
+    const { acks, echo, reconcile, settleApart } = apart();
+    settleApart();
+    settleApart();
+    expect(reconcile).toHaveBeenCalledTimes(1);
+    echo.settled();
+    expect(reconcile).toHaveBeenCalledTimes(2);
+    echo.settled();
+    acks.settle({ iseq: acks.send() });
+    expect(reconcile).toHaveBeenCalledTimes(2);
+  });
+});
+
 /** Timers on a clock the test moves; in ack mode, none may be shorter than the liveness ceiling. */
 function clockTimers(ackMode: boolean) {
   let time = 0;

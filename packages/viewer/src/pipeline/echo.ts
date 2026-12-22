@@ -48,6 +48,17 @@ import {
 import type { RebuildRestoreHook } from "../rebuild-restore";
 import { isPasswordField } from "../input/password";
 import type { PipelineCtx, Stage } from "./index";
+import {
+  clearsSentText,
+  collectSerializedNodeIds,
+  diverged,
+  forgetSubtree,
+  noSuppressedEdits,
+  recordAddedTexts,
+  serializedText,
+  subtreeText,
+  type SuppressedEdits,
+} from "./suppressed-edits";
 
 interface EditingState {
   element: HTMLElement;
@@ -61,15 +72,6 @@ interface EditingState {
   awaiting?: boolean;
   /** Ack mode: the newest input sent when this field was last typed into. */
   watermark?: number;
-}
-
-interface SuppressedEdits {
-  /** The page's latest text of each text node it changed or added. */
-  texts: Map<number, string>;
-  /** Parents of the nodes it added, to forget the texts of a subtree it removed again. */
-  parents: Map<number, number>;
-  /** The nodes the page removed, with their text. */
-  removed: Array<{ id: number; text: string }>;
 }
 
 interface EchoRestoreState {
@@ -194,24 +196,26 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
       : at - state.lastKeyTs < decayMs;
   /** When a field was last typed into, or a key went down in one. */
   let lastTyped = Number.NEGATIVE_INFINITY;
-  /** Ack mode: a reconcile that could not be sent is asked again with the next settled ack. */
-  let reconcileDeferred = false;
   const nodes = new Map<number, EditingState>();
   let focused: EditableFocus | null = null;
   /** Nodes the page added while their additions were suppressed: this replay never had them. */
   const unmapped = new Set<number>();
   /** Text mutations let through to a focused editor, by node, to know none is still buffered. */
   const passedTexts = new Map<number, number>();
-  let reconcileRequested = false;
   /**
-   * The page changed the editor while a reconcile was on its way, or one was due then. That one's
-   * catch-up may come from before the change, and the change is held back here: once it is
-   * applied (settled), which drops what was held, another is asked for, or the replay would show
-   * the editor as it was (the message just sent, left in a composer the page has cleared).
+   * The page's copy of the editor. `asked`: it is on its way; when the page changed the editor
+   * since (`again`), that one's catch-up may come from before the change, and the change is held
+   * back here: once it is applied (settled), which drops what was held, another is asked for, or
+   * the replay would show the editor as it was (the message just sent, left in a composer the page
+   * has cleared). `unsent`: input could not be sent to the tab just then, and it is asked for again
+   * by a timer, or with acks (no timer) when the next one settles.
    */
-  let reconcileAgain = false;
-  let reconcileRetry: ReturnType<typeof setTimeout> | null = null;
-  let reconcileRetries = 0;
+  let copy:
+    | { state: "none" }
+    | { state: "asked"; again: boolean }
+    | { state: "unsent"; timer: ReturnType<typeof setTimeout> | null } = { state: "none" };
+  /** Tries by the timer since the two were last in step. */
+  let retries = 0;
   /** Each editor's text when Enter was last pressed in it, and when. */
   const sentTexts = new WeakMap<Element, { text: string; at: number }>();
   /** Ack mode: Enter pressed in a field, and the newest iseq sent before it. */
@@ -226,23 +230,33 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
   let lastEnter: { element: HTMLElement; text: string } | null = null;
 
   const requestReconcile = () => {
-    if (reconcileRequested) reconcileAgain = true;
-    if (reconcileRequested || reconcileRetry !== null) return;
-    if (options.onContenteditableReconcile?.() === false) {
-      // Latched only once sent: the divergence is still there when input to the tab returns.
-      if (ackMode()) {
-        reconcileDeferred = true;
-        return;
-      }
-      if (reconcileRetries >= RECONCILE_RETRIES) return;
-      reconcileRetries += 1;
-      reconcileRetry = schedule(() => {
-        reconcileRetry = null;
-        requestReconcile();
-      }, RECONCILE_RETRY_MS);
+    if (copy.state === "asked") {
+      copy.again = true;
       return;
     }
-    reconcileRequested = true;
+    if (copy.state === "unsent" && copy.timer !== null) return;
+    if (options.onContenteditableReconcile?.() !== false) {
+      copy = { state: "asked", again: false };
+      return;
+    }
+    if (ackMode()) {
+      copy = { state: "unsent", timer: null };
+      return;
+    }
+    copy = { state: "none" };
+    if (retries >= RECONCILE_RETRIES) return;
+    retries += 1;
+    const timer = schedule(() => {
+      copy = { state: "none" };
+      requestReconcile();
+    }, RECONCILE_RETRY_MS);
+    copy = { state: "unsent", timer };
+  };
+  /** The replay's editor is the page's again, or gone. */
+  const forgetCopy = () => {
+    if (copy.state === "unsent" && copy.timer !== null) cancel(copy.timer);
+    copy = { state: "none" };
+    retries = 0;
   };
 
   const clearState = (nodeId: number) => {
@@ -393,7 +407,7 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
 
       const owner = (id: number) => held.find((state) => state.subtreeNodeIds!.has(id));
       const record = (state: EditingState): SuppressedEdits =>
-        (state.suppressed ??= { texts: new Map(), parents: new Map(), removed: [] });
+        (state.suppressed ??= noSuppressedEdits());
       /** The text each held-back editor's share of this batch took away and put in. */
       const changed = new Map<EditingState, { removed: string; added: string }>();
       const change = (state: EditingState, removed: string, added: string) => {
@@ -461,7 +475,7 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
         requestReconcile();
       }
       // A change held back now is not in a catch-up that may already be on its way.
-      if (reconcileRequested && changed.size > 0) reconcileAgain = true;
+      if (copy.state === "asked" && changed.size > 0) copy.again = true;
 
       // What passes and names a node this replay never got cannot be applied here.
       if (
@@ -615,15 +629,12 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
     for (const state of nodes.values()) state.suppressed = undefined;
     unmapped.clear();
     passedTexts.clear();
-    reconcileRequested = false;
-    if (reconcileRetry !== null) cancel(reconcileRetry);
-    reconcileRetry = null;
-    reconcileRetries = 0;
+    const left = copy;
+    forgetCopy();
+    // Wanted but not asked for yet: the one just applied may be from before that.
+    if (left.state === "unsent" && left.timer === null) copy = left;
     // The page changed again after the snapshot this one came from was asked for.
-    if (reconcileAgain) {
-      reconcileAgain = false;
-      requestReconcile();
-    }
+    else if (left.state === "asked" && left.again) requestReconcile();
   };
   filter.reset = () => {
     for (const nodeId of [...nodes.keys()]) clearState(nodeId);
@@ -631,15 +642,10 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
     // A rebuilt replay has every node of the page again.
     unmapped.clear();
     passedTexts.clear();
-    reconcileRequested = false;
-    reconcileAgain = false;
-    reconcileDeferred = false;
+    forgetCopy();
     sentAck = null;
     lastEnter = null;
     duringComposition.length = 0;
-    if (reconcileRetry !== null) cancel(reconcileRetry);
-    reconcileRetry = null;
-    reconcileRetries = 0;
   };
 
   /** Ack mode: the final ack after a field's last input settled; the replay has its effects. */
@@ -716,10 +722,7 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
     }
     followAckMode(settled);
     if (!ackMode()) return;
-    if (reconcileDeferred) {
-      reconcileDeferred = false;
-      requestReconcile();
-    }
+    if (copy.state === "unsent" && copy.timer === null) requestReconcile();
     // Enter sent the field, and the page has emptied it while this replay still shows text.
     if (sentAck !== null && settled.iseq > sentAck.after) {
       const sent = sentAck;
@@ -800,142 +803,4 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
   };
 
   return filter;
-}
-
-function collectSerializedNodeIds(
-  node: { id: number; childNodes?: unknown[] },
-  ids: Set<number>,
-): void {
-  ids.add(node.id);
-  for (const child of node.childNodes ?? []) {
-    collectSerializedNodeIds(child as { id: number; childNodes?: unknown[] }, ids);
-  }
-}
-
-interface SerializedNode {
-  id: number;
-  type?: number;
-  textContent?: string;
-  childNodes?: unknown[];
-}
-
-/** rrweb's serialized node type for text. */
-const SERIALIZED_TEXT = 3;
-
-function recordAddedTexts(edits: SuppressedEdits, node: SerializedNode, parentId: number): void {
-  edits.parents.set(node.id, parentId);
-  if (node.type === SERIALIZED_TEXT) edits.texts.set(node.id, node.textContent ?? "");
-  for (const child of node.childNodes ?? []) {
-    recordAddedTexts(edits, child as SerializedNode, node.id);
-  }
-}
-
-/** A serialized node's text, as far as the record carries it. */
-function serializedText(node: SerializedNode): string {
-  if (node.type === SERIALIZED_TEXT) return node.textContent ?? "";
-  return (node.childNodes ?? []).map((child) => serializedText(child as SerializedNode)).join("");
-}
-
-/** The text the page had added below a node this replay never got. */
-function subtreeText(edits: SuppressedEdits, id: number): string {
-  let text = "";
-  for (const [node, value] of edits.texts) {
-    for (let at: number | undefined = node; at !== undefined; at = edits.parents.get(at)) {
-      if (at === id) {
-        text += value;
-        break;
-      }
-    }
-  }
-  return text;
-}
-
-/**
- * Whether a mutation batch takes the text Enter sent out of the editor (and does not put it back):
- * the page clearing its composer after sending, seen in this replay's own nodes.
- */
-function clearsSentText(
-  sent: { element: HTMLElement; text: string },
-  data: {
-    removes: Array<{ id: number }>;
-    texts: Array<{ id: number; value: string | null }>;
-    adds: Array<{ parentId: number; node: unknown }>;
-  },
-  nodeFor: (id: number) => Node | null,
-): boolean {
-  const wanted = compact(sent.text);
-  if (wanted === "") return false;
-  const inside = (node: Node | null): node is Node =>
-    node !== null && (node === (sent.element as Node) || sent.element.contains(node));
-  let removed = "";
-  let added = "";
-  for (const mutation of data.removes) {
-    const node = nodeFor(mutation.id);
-    if (inside(node)) removed += node.textContent ?? "";
-  }
-  for (const mutation of data.texts) {
-    const node = nodeFor(mutation.id);
-    if (!inside(node)) continue;
-    removed += node.textContent ?? "";
-    added += mutation.value ?? "";
-  }
-  for (const mutation of data.adds)
-    if (inside(nodeFor(mutation.parentId)))
-      added += serializedText(mutation.node as SerializedNode);
-  return compact(removed).includes(wanted) && !compact(added).includes(wanted);
-}
-
-/** A removed node takes the text of everything the page had added below it along. */
-function forgetSubtree(edits: SuppressedEdits, id: number): void {
-  const inside = (node: number): boolean => {
-    for (let at: number | undefined = node; at !== undefined; at = edits.parents.get(at)) {
-      if (at === id) return true;
-    }
-    return false;
-  };
-  for (const node of [...edits.texts.keys()]) if (inside(node)) edits.texts.delete(node);
-}
-
-function normalizedText(text: string): string {
-  return text.replace(/\u00a0/g, " ").trim();
-}
-
-/**
- * Whether the page's editor, as far as the suppressed changes tell, holds other text than this
- * replay's: a text node both have reads differently, the page has text this one lacks, or it
- * removed text that this one still shows. Echoes of local typing pass: their text is all here
- * already, in whatever nodes the browser made.
- */
-function diverged(
-  element: HTMLElement,
-  edits: SuppressedEdits,
-  nodeFor: (id: number) => Node | null,
-): boolean {
-  const local = normalizedText(element.textContent ?? "");
-  const remote = [...edits.texts.values()].map(normalizedText).filter((text) => text !== "");
-  // A node this replay has is compared as itself; only text it never got is looked for in the
-  // editor's text, where another node holding the same words would otherwise pass for it.
-  for (const [id, text] of edits.texts) {
-    const node = nodeFor(id);
-    if (node === null) {
-      const wanted = normalizedText(text);
-      if (wanted !== "" && !local.includes(wanted)) return true;
-    } else if (element.contains(node)) {
-      if (normalizedText(node.textContent ?? "") !== normalizedText(text)) return true;
-    }
-    // The page moved the node out of this editor: not this editor's text.
-  }
-  return edits.removed.some(({ id, text }) => {
-    const node = nodeFor(id);
-    // The page took this node out: this editor still showing it, with text the page holds
-    // nowhere else, is apart from it. Another node with the same words is not.
-    const shown =
-      node === null
-        ? normalizedText(text)
-        : element.contains(node)
-          ? normalizedText(node.textContent ?? "")
-          : "";
-    if (shown === "" || remote.some((kept) => kept.includes(shown))) return false;
-    return node !== null || local.includes(shown);
-  });
 }
