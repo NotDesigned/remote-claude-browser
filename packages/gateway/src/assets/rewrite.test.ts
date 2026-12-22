@@ -1,12 +1,9 @@
 import { EventType, IncrementalSource, type eventWithTime } from "@mirror/protocol";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import {
-  createRewriteStage,
-  portableMaskClip,
-  portableSupports,
-  rewriteCssText,
-  rewriteSrcset,
-} from "./rewrite";
+import { portableMaskClip, portableSupports, rewriteCssText, rewriteSrcset } from "./css-urls";
+import { createRewriteStage } from "./rewrite";
 import { openAssetToken, type AssetRef } from "./token";
 
 const KEY = Buffer.alloc(32, 0x5a);
@@ -183,6 +180,35 @@ describe("rrweb RewriteStage", () => {
       url: "https://cdn.example/form/icon.svg",
       documentUrl: "https://appleid.example/widget/",
     });
+  });
+
+  it("does not grow with the nodes a page adds between two snapshots", () => {
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+    const heapMB = () => {
+      gc();
+      return process.memoryUsage().heapUsed / 1024 / 1024;
+    };
+    const stage = createRewriteStage(KEY);
+    stage(
+      fullSnapshot({ type: 0, id: 1, documentUrl: "https://page.example/", childNodes: [] }),
+      CTX,
+    );
+    const before = heapMB();
+    for (let id = 2; id < 200_000; id++)
+      stage(
+        event({
+          type: EventType.IncrementalSnapshot,
+          data: {
+            source: IncrementalSource.Mutation,
+            adds: [{ parentId: 1, node: { type: 2, id, tagName: "span", attributes: {} } }],
+          },
+        }),
+        CTX,
+      );
+    // Remembering each of them took over 100 bytes a node, for as long as the page stays open.
+    expect(heapMB() - before).toBeLessThan(4);
+    expect(stage(event({ type: EventType.Custom, data: {} }), CTX)).toBeDefined();
   });
 
   it("keeps the viewer's spell checker out of a mirrored editor", () => {

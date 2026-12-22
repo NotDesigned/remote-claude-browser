@@ -30,7 +30,7 @@ import {
   WORKING_MARK_ANIMATION,
   type eventWithTime,
 } from "@mirror/protocol";
-import { applyStyleDiff, declarationMap } from "./inline-style";
+import { applyStyleDiff } from "./inline-style";
 
 /** rrweb-snapshot NodeType. */
 export const NodeKind = {
@@ -120,11 +120,6 @@ export interface TreeStats {
   anomalies: Anomalies;
 }
 
-export interface Mismatch {
-  id: number;
-  kind: string;
-}
-
 interface SideEntry {
   event: eventWithTime;
   /** The style or link element (or document/host for adoptions) whose sheet this changes. */
@@ -162,7 +157,8 @@ const GRAVEYARD_LIMIT = 200_000;
 
 const isContainer = (node: TNode) =>
   node.type === NodeKind.Document || node.type === NodeKind.Element;
-const isIframe = (node: TNode) => node.type === NodeKind.Element && node.tagName === "iframe";
+export const isIframe = (node: TNode) =>
+  node.type === NodeKind.Element && node.tagName === "iframe";
 
 function nodeSize(node: TNode): number {
   let size = NODE_OVERHEAD_BYTES;
@@ -253,10 +249,6 @@ export class LiveTree {
     tree.version = 1;
     if (tree.checkInvariants) tree.assertInvariants();
     return tree;
-  }
-
-  has(id: number): boolean {
-    return this.nodes.has(id);
   }
 
   stats(): TreeStats {
@@ -946,119 +938,6 @@ export class LiveTree {
     };
     visit(this.root, null, false, 0);
     if (count !== this.nodes.size) throw new TreeBroken("invariant");
-  }
-
-  // ---- comparison with a page snapshot ----
-
-  /**
-   * Differences between this tree and the page's own snapshot of the same document (ids are
-   * stable across same-document snapshots). Volatile media time, adopted sheets (whose ids the
-   * recorder mints again) and style text whose form differs (a sheet's text against its
-   * children's) are not compared. An inline style that differs as text is reported as kind
-   * "style" (see isStyleOnly): the page writes it as the browser serializes it ("0px" for "0"),
-   * which needs a CSS engine to compare; the acceptance run compares it in a browser.
-   */
-  compare(meta: eventWithTime, full: eventWithTime, attach: readonly eventWithTime[]): Mismatch[] {
-    const page = LiveTree.seed(meta, full);
-    for (const event of attach) page.apply(event);
-    const mismatches: Mismatch[] = [];
-    const add = (id: number, kind: string) => {
-      if (mismatches.length < 50) mismatches.push({ id, kind });
-    };
-    if (page.meta.width !== this.meta.width || page.meta.height !== this.meta.height)
-      add(0, "meta");
-    const visit = (mine: TNode, theirs: TNode) => {
-      if (mine.type !== theirs.type || mine.tagName !== theirs.tagName) {
-        add(mine.id, "node");
-        return;
-      }
-      if (mine.type === NodeKind.Element) compareAttributes(mine, theirs, add);
-      const styleForm =
-        mine.type === NodeKind.Element &&
-        mine.tagName === "style" &&
-        (typeof mine.attributes?._cssText === "string") !==
-          (typeof theirs.attributes?._cssText === "string");
-      if (styleForm) return;
-      if (
-        mine.type !== NodeKind.Element &&
-        mine.type !== NodeKind.Document &&
-        (mine.textContent ?? "") !== (theirs.textContent ?? "")
-      ) {
-        const parent = mine[PARENT];
-        const capturedStyle =
-          parent?.tagName === "style" && typeof parent.attributes?._cssText === "string";
-        if (!capturedStyle) add(mine.id, "text");
-      }
-      for (const shadow of [false, true]) {
-        const a = shadow ? (mine[SHADOW] ?? []) : (mine.childNodes ?? []);
-        const b = shadow ? (theirs[SHADOW] ?? []) : (theirs.childNodes ?? []);
-        if (a.length !== b.length || a.some((child, index) => child.id !== b[index]!.id)) {
-          add(mine.id, shadow ? "shadow-children" : "children");
-          continue;
-        }
-        a.forEach((child, index) => visit(child, b[index]!));
-      }
-      if (isIframe(mine)) {
-        const a = this.frames.get(mine.id);
-        const b = page.frames.get(theirs.id);
-        if ((a === undefined) !== (b === undefined))
-          add(mine.id, a === undefined ? "frame-missing" : "frame-not-in-page");
-        else if (a !== undefined && b !== undefined) {
-          if (a.id !== b.id) add(mine.id, "frame-id");
-          else visit(a, b);
-        }
-      }
-    };
-    if (this.root.id !== page.root.id) add(this.root.id, "root");
-    else visit(this.root, page.root);
-    return mismatches;
-  }
-}
-
-const VOLATILE_ATTRIBUTES = new Set(["rr_mediaCurrentTime"]);
-const FORM_ATTRIBUTES = new Set(["value", "checked", "selected"]);
-const FORM_TAGS = new Set(["input", "textarea", "select", "option"]);
-
-/**
- * Mismatches this module can judge: not inline-style text (which needs a CSS engine) and not form
- * state the page derived without an input event (which no replay of the stream shows either).
- */
-export function significantMismatches(mismatches: readonly Mismatch[]): Mismatch[] {
-  return mismatches.filter(
-    (mismatch) => mismatch.kind !== "style" && !mismatch.kind.startsWith("form:"),
-  );
-}
-
-function compareAttributes(
-  mine: TNode,
-  theirs: TNode,
-  add: (id: number, kind: string) => void,
-): void {
-  const a = mine.attributes ?? {};
-  const b = theirs.attributes ?? {};
-  const style = mine.tagName === "style" || mine.tagName === "link";
-  const names = new Set([...Object.keys(a), ...Object.keys(b)]);
-  for (const name of names) {
-    if (VOLATILE_ATTRIBUTES.has(name)) continue;
-    if (style && name === "_cssText") continue;
-    // A select's value follows its options (compared on their own): one that lost its options
-    // has none, whatever input said before.
-    if (mine.tagName === "select" && name === "value") continue;
-    const x = a[name];
-    const y = b[name];
-    if (name === "style" && typeof x === "string" && typeof y === "string") {
-      const mapA = declarationMap(x);
-      const mapB = declarationMap(y);
-      if (mapA.size !== mapB.size || [...mapA].some(([key, value]) => mapB.get(key) !== value))
-        add(mine.id, "style");
-      continue;
-    }
-    if (String(x) === String(y)) continue;
-    // Form state the page derives (an option selected because another went away) without an
-    // input event: the stream never says, so a replay shows the same as the tree.
-    if (FORM_ATTRIBUTES.has(name) && FORM_TAGS.has(mine.tagName ?? ""))
-      add(mine.id, `form:${name}`);
-    else add(mine.id, `attr:${name}`);
   }
 }
 

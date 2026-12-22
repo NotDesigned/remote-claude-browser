@@ -70,6 +70,31 @@ describe("ViewportInputGate", () => {
 });
 
 describe("ViewportAgreement", () => {
+  it("stops waiting for the snapshot of a tab that has closed", async () => {
+    vi.useFakeTimers();
+    const hub: ViewportHub = { viewport: null, requestSnapshot: () => undefined };
+    let open = true;
+    const agreement = createViewportAgreement({
+      send: async () => ({}),
+      sessionFor: () => (open ? "session-1" : undefined),
+      hubFor: () => (open ? hub : undefined),
+      isDriver: () => true,
+      debounceMs: 5,
+      snapshotRetryMs: 50,
+    });
+    try {
+      agreement.handle("driver", { t: "view", tab: "t1", w: 800, h: 600, dpr: 1 });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(vi.getTimerCount()).toBe(1);
+      open = false;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      agreement.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["viewport", "nav", "resync"] as const)(
     "recovers an old-size snapshot with matching %s geometry",
     async (reason) => {

@@ -154,7 +154,7 @@ describe("InputRelay acknowledgement hooks", () => {
     expect(h.cdp.map((entry) => entry.method)).toEqual(["Input.insertText"]);
   });
 
-  it("serializes queued tasks with input, and knows when nothing is queued", async () => {
+  it("serializes queued tasks with input", async () => {
     let release!: (value: CmdRes) => void;
     const h = harness({
       rect: () =>
@@ -164,13 +164,11 @@ describe("InputRelay acknowledgement hooks", () => {
       rectTimeoutMs: 1000,
     });
     const order: string[] = [];
-    expect(h.relay.isIdle("tab-1")).toBe(true);
     const click = h.relay("driver", pointer("down"));
     h.relay.enqueue("tab-1", async () => {
       order.push(`task after ${h.cdp.length} input`);
     });
     const typed = h.relay("driver", { t: "text", tab: "tab-1", insert: "a" });
-    expect(h.relay.isIdle("tab-1")).toBe(false);
     await vi.waitFor(() => expect(h.rectCalls()).toBe(1));
     release({ reqId: 1, ok: true, data: { x: 10, y: 20, w: 100, h: 80, visible: true } });
     await Promise.all([click, typed]);
@@ -179,7 +177,6 @@ describe("InputRelay acknowledgement hooks", () => {
       "Input.dispatchMouseEvent",
       "Input.insertText",
     ]);
-    expect(h.relay.isIdle("tab-1")).toBe(true);
   });
 
   it("tells the acknowledgements when a tab's input is discarded", () => {
@@ -579,7 +576,6 @@ describe("InputRelay", () => {
     for (let index = 0; index < 50; index++) {
       const tab = `closed-${index}`;
       expect(await h.relay("driver", { ...pointer("move"), tab, buttons: 0 })).toBe(true);
-      h.relay.resetTab(tab);
     }
     expect(h.relay.trackedTabs()).toBe(50);
     for (let index = 0; index < 50; index++) h.relay.forgetTab(`closed-${index}`);
@@ -610,6 +606,21 @@ describe("InputRelay", () => {
     const h = harness();
     await h.relay("driver", pointer("down"));
     await h.relay("driver", pointer("up"));
+    const sent = h.cdp.length;
+    h.relay.resetTab("tab-1");
+    expect(h.cdp).toHaveLength(sent);
+  });
+
+  it("lifts a finger Chromium holds when the tab is reset before it is lifted", async () => {
+    const h = harness();
+    await h.relay("driver", { ...pointer("down"), pointerType: "touch" });
+    h.relay.resetTab("tab-1");
+    // Canceled, not ended: the page must not take it for a tap. Until then Chromium tells the page
+    // of no other touch, so the next one would be lost.
+    expect(h.cdp.at(-1)).toMatchObject({
+      method: "Input.dispatchTouchEvent",
+      params: { type: "touchCancel", touchPoints: [] },
+    });
     const sent = h.cdp.length;
     h.relay.resetTab("tab-1");
     expect(h.cdp).toHaveLength(sent);

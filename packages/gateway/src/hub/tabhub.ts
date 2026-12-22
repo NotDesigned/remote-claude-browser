@@ -34,14 +34,15 @@ import {
   IncrementalSource,
   type AgentMsg,
   type Down,
-  type EditState,
   type eventWithTime,
   type SnapshotReason,
   type TabId,
 } from "@mirror/protocol";
 import { DeltaRing } from "./delta-ring";
+import { FenceLog, type FenceResult } from "./fences";
 import { sharedTreeBudget, type BudgetMember, type TreeBudget } from "./live-tree/budget";
-import { LiveTree, significantMismatches, TreeBroken } from "./live-tree/live-tree";
+import { compareTrees, significantMismatches, type Mismatch } from "./live-tree/compare";
+import { LiveTree, TreeBroken } from "./live-tree/live-tree";
 import {
   logTree,
   noteAnomalies,
@@ -53,39 +54,17 @@ import {
   type TabTreeGauge,
 } from "./live-tree/metrics";
 import { forgetSynthesized, subtreeEvents, synthesize } from "./live-tree/synthesize";
-
-/**
- * A fence the page answered: everything it reported before the fence is in this hub's stream up
- * to `seq` of `epoch`. `text` is the submit guard's and never leaves the gateway.
- */
-export interface FenceResult {
-  n: number;
-  epoch: number;
-  seq: number;
-  edit: EditState | null;
-  text?: string;
-}
-
-/** Fences answered before anyone waited for them, kept this many deep. */
-const FENCE_MEMORY = 32;
-/**
- * Submit-guard texts not yet taken, kept this many deep: each is handed out once, by whenFenced,
- * and is never kept with the fence it came with.
- */
-const FENCE_TEXT_MEMORY = 4;
+import { SnapshotRequests, type NeedSnapshotListener } from "./snapshot-requests";
 
 /**
  * Rewrites every ingested event before the hub keeps or sends it. session/tabs.ts installs the
  * asset rewrite (../assets/rewrite.ts) for every tab, which binds each asset URL to its session
- * and tab. The identity default (and the `rewrite`/`createHub` overrides in tabs.ts) exist only
- * for tests and accept files that build a TabHub directly; production never uses them.
+ * and tab. Only tests and accept files that build a TabHub directly go without one.
  */
 export type RewriteStage = (
   e: eventWithTime,
   ctx: { sessionId: string; tabId: TabId },
 ) => eventWithTime;
-
-const identityRewrite: RewriteStage = (e) => e;
 
 /** The live tree's limits for one hub (live-tree/config.ts has the process's). */
 export interface LiveTreeOptions {
@@ -127,10 +106,9 @@ export function allocateEpoch(): number {
   return lastEpoch;
 }
 
-export type NeedSnapshotListener = (reason: SnapshotReason) => unknown;
-
 /**
  * What the live tree of the current document is doing:
+ *  - off: this hub keeps none (MIRROR_LIVE_TREE=0): the legacy store;
  *  - none: no snapshot of this document yet;
  *  - live: the tree is current;
  *  - broken: it failed; a page snapshot was asked for, and deltas still flow;
@@ -178,53 +156,37 @@ export class TabHub implements BudgetMember {
   deltas: eventWithTime[] = [];
   /** How long the page took to deliver the latest snapshot asked for; null if nobody asked. */
   lastSnapshotMs: number | null = null;
-  private snapshotRequestedAt: number | null = null;
   deltaBytes = 0;
   /** The last relayed input other than a hover; the picture view resets its sharp backoff on it. */
   lastInputAt = Number.NEGATIVE_INFINITY;
   mode: "dom" | "px" = "dom";
   viewport: { w: number; h: number; dpr: number } | null = null;
 
-  private readonly sessionId: string;
   private readonly maxDeltaEvents: number;
   private readonly maxDeltaBytes: number;
-  private readonly snapshotRequestTimeoutMs: number;
-  private readonly snapshotRetryMs: number;
-  private readonly snapshotRetryMaxMs: number;
   private readonly now: () => number;
-  private readonly rewrite: RewriteStage;
+  private readonly rewrite: (e: eventWithTime) => eventWithTime;
   private readonly nextEpoch: () => number;
-  private readonly needSnapshotListeners = new Set<NeedSnapshotListener>();
+  private readonly requests: SnapshotRequests;
   private readonly downListeners = new Set<(down: Down) => void>();
   private hasDocument = false;
   /** Browser zoom the pixel view is using; the page sees the same geometry either way. */
   pixelZoom = 1;
   /** The pixel view reads the page off the display, where only browser zoom can add density. */
   pixelGrabbing = false;
-  private snapshotRequested = false;
-  private snapshotRequestAttempt = 0;
-  private snapshotRequestTimer: ReturnType<typeof setTimeout> | undefined;
-  private snapshotRetryTimer: ReturnType<typeof setTimeout> | undefined;
-  private snapshotRetryDelayMs: number;
   /**
    * The buffer overflowed, so nothing here can bring a new viewer up to date. Connected viewers
    * are fine as they are, so a new snapshot waits until someone actually needs one.
    */
   private historyDropped = false;
   private lastActivity = 0;
-  private pendingSnapshotReason: SnapshotReason | null = null;
-  private queuedSnapshotReason: SnapshotReason | null = null;
   private snapshotSeq = 0;
   /** The document whose snapshot opened the current epoch. */
   private epochDocId = -1;
   private nextMeta: eventWithTime | null = null;
   private pendingFullSnapshot: eventWithTime | null = null;
   private disposed = false;
-  private readonly fenceListeners = new Set<(fence: FenceResult) => void>();
-  /** Recent fences by number, oldest first. */
-  private readonly fences = new Map<number, FenceResult>();
-  /** The submit guard's text of recent fences, until whenFenced hands it out. */
-  private readonly fenceTexts = new Map<number, string>();
+  private readonly fences = new FenceLog();
 
   // ---- live tree ----
   private readonly treeOpts: LiveTreeOptions | null;
@@ -235,11 +197,7 @@ export class TabHub implements BudgetMember {
   treeState: TreeState;
   /** The tail of recent deltas; only the live tree pushes to it. */
   private readonly ring: DeltaRing;
-  /** A document that uses the legacy store. */
-  private legacyDocId: number | null = null;
   private breaks: number[] = [];
-  /** Why the snapshot being asked for is wanted, for the metrics. */
-  private snapshotCause: PageSnapshotCause | null = null;
   private pendingVerify: PendingVerify | null = null;
   private mutationsSinceVerify = 0;
   private lastVerifyAt = Number.NEGATIVE_INFINITY;
@@ -262,19 +220,22 @@ export class TabHub implements BudgetMember {
     assertPositiveLimit("snapshotRetryMs", opts.snapshotRetryMs);
     assertPositiveLimit("snapshotRetryMaxMs", opts.snapshotRetryMaxMs);
 
-    this.sessionId = opts.sessionId;
     this.tabId = opts.tabId;
     this.maxDeltaEvents = opts.maxDeltaEvents ?? 5_000;
     this.maxDeltaBytes = opts.maxDeltaBytes ?? 4 * 1024 * 1024;
-    this.snapshotRequestTimeoutMs = opts.snapshotRequestTimeoutMs ?? 5_000;
-    this.snapshotRetryMs = opts.snapshotRetryMs ?? 250;
-    this.snapshotRetryMaxMs = opts.snapshotRetryMaxMs ?? 5_000;
-    if (this.snapshotRetryMaxMs < this.snapshotRetryMs) {
+    const retryMs = opts.snapshotRetryMs ?? 250;
+    const retryMaxMs = opts.snapshotRetryMaxMs ?? 5_000;
+    if (retryMaxMs < retryMs) {
       throw new RangeError("snapshotRetryMaxMs must be greater than or equal to snapshotRetryMs");
     }
-    this.snapshotRetryDelayMs = this.snapshotRetryMs;
     this.now = opts.now ?? Date.now;
-    this.rewrite = opts.rewrite ?? identityRewrite;
+    this.requests = new SnapshotRequests(
+      { timeoutMs: opts.snapshotRequestTimeoutMs ?? 5_000, retryMs, retryMaxMs },
+      this.now,
+    );
+    const { rewrite } = opts;
+    const source = { sessionId: opts.sessionId, tabId: opts.tabId };
+    this.rewrite = rewrite === undefined ? (e) => e : (e) => rewrite(e, source);
     this.nextEpoch = opts.nextEpoch ?? allocateEpoch;
     const tree = opts.liveTree;
     if (tree) {
@@ -297,7 +258,7 @@ export class TabHub implements BudgetMember {
 
   /** Whether the current document is served from a live tree (not the legacy store). */
   private get usesTree(): boolean {
-    return this.treeOpts !== null && this.legacyDocId !== this.docId;
+    return this.treeState !== "off" && this.treeState !== "legacy";
   }
 
   /**
@@ -315,13 +276,12 @@ export class TabHub implements BudgetMember {
       if (this.hasDocument && msg.docId === this.docId) return [];
 
       // A viewport agreement in progress still needs its snapshot from the new document.
-      const owesViewport =
-        this.pendingSnapshotReason === "viewport" || this.queuedSnapshotReason === "viewport";
+      const owesViewport = this.requests.owes("viewport");
       this.invalidateDocument();
       this.docId = msg.docId;
       this.hasDocument = true;
       this.requestSnapshot("nav");
-      if (owesViewport) this.queuedSnapshotReason = "viewport";
+      if (owesViewport) this.requestSnapshot("viewport");
       return [];
     }
 
@@ -329,24 +289,14 @@ export class TabHub implements BudgetMember {
     // under navigation races and synthetic stream tests.
     if (!this.hasDocument || msg.docId !== this.docId) return [];
 
-    // A fence marks a place in the stream for the input relay; viewers never see it, and it is
-    // not part of the page, so it is never buffered.
+    // Not part of the page: a fence is never sent on nor buffered.
     if (msg.kind === "fence") {
-      const fence: FenceResult = { n: msg.n, epoch: this.epoch, seq: this.seq, edit: msg.edit };
-      this.fences.delete(fence.n);
-      this.fences.set(fence.n, fence);
-      if (this.fences.size > FENCE_MEMORY) this.fences.delete(this.fences.keys().next().value!);
-      this.fenceTexts.delete(fence.n);
-      if (typeof msg.text === "string") {
-        this.fenceTexts.set(fence.n, msg.text);
-        if (this.fenceTexts.size > FENCE_TEXT_MEMORY)
-          this.fenceTexts.delete(this.fenceTexts.keys().next().value!);
-      }
-      for (const listener of [...this.fenceListeners]) listener(fence);
+      const { n, edit, text } = msg;
+      this.fences.note({ n, epoch: this.epoch, seq: this.seq, edit }, text);
       return [];
     }
 
-    const event = this.rewrite(msg.e, { sessionId: this.sessionId, tabId: this.tabId });
+    const event = this.rewrite(msg.e);
 
     if (event.type === EventType.Meta) {
       this.nextMeta = event;
@@ -439,12 +389,11 @@ export class TabHub implements BudgetMember {
     if (this.usesTree) {
       const snapshot = this.synthesizedSnapshot();
       if (snapshot !== null) payload.push(snapshot);
-      else if (this.streaming && !this.snapshotRequested)
+      else if (this.streaming && !this.requests.open)
         this.requestSnapshot("resync", this.treeState === "dormant" ? "dormant" : "broken");
       return payload;
     }
-    if (this.historyDropped && !this.snapshotRequested)
-      this.requestSnapshot("resync", "resync-legacy");
+    if (this.historyDropped && !this.requests.open) this.requestSnapshot("resync", "resync-legacy");
     if (this.meta === null || this.snapshot === null) return payload;
 
     // The buffered deltas travel inside the snapshot, and seq names the last event it covers. The
@@ -542,7 +491,7 @@ export class TabHub implements BudgetMember {
 
   /** The current replayable snapshot already has this geometry; no new one is needed for it. */
   hasGeometry(w: number, h: number): boolean {
-    if (this.snapshotRequested || !this.hasState()) return false;
+    if (this.requests.open || !this.hasState()) return false;
     if (this.usesTree && this.tree !== null)
       return this.tree.meta.width === w && this.tree.meta.height === h;
     const meta = this.meta;
@@ -556,7 +505,7 @@ export class TabHub implements BudgetMember {
 
   /** Fired when thresholds/docId change require a fresh FullSnapshot (caller sends the cmd). */
   onNeedSnapshot(cb: NeedSnapshotListener): void {
-    this.needSnapshotListeners.add(cb);
+    this.requests.onAsk(cb);
   }
 
   /**
@@ -570,38 +519,12 @@ export class TabHub implements BudgetMember {
 
   /** Every fence the page answers, at its place in the stream. */
   onFence(listener: (fence: FenceResult) => void): () => void {
-    this.fenceListeners.add(listener);
-    return () => this.fenceListeners.delete(listener);
+    return this.fences.on(listener);
   }
 
-  /**
-   * Fence `n`, when the page answers it, even if it already did before anyone waited; "timeout"
-   * after `timeoutMs`, or at once once the hub is disposed. A submit-guard fence's text comes
-   * with it to the first caller only: the hub keeps none of it.
-   */
+  /** Fence `n`, once the page answers it (FenceLog.when). */
   whenFenced(n: number, timeoutMs: number): Promise<FenceResult | "timeout"> {
-    const withText = (fence: FenceResult): FenceResult => {
-      const text = this.fenceTexts.get(n);
-      if (text === undefined) return fence;
-      this.fenceTexts.delete(n);
-      return { ...fence, text };
-    };
-    const known = this.fences.get(n);
-    if (known !== undefined) return Promise.resolve(withText(known));
-    if (this.disposed) return Promise.resolve("timeout");
-    return new Promise((resolve) => {
-      const stop = this.onFence((fence) => {
-        if (fence.n !== n) return;
-        clearTimeout(timer);
-        stop();
-        resolve(withText(fence));
-      });
-      const timer = setTimeout(() => {
-        stop();
-        resolve("timeout");
-      }, timeoutMs);
-      timer.unref?.();
-    });
+    return this.fences.when(n, timeoutMs);
   }
 
   /** A dead renderer's cached document must never be offered as current page content. */
@@ -615,14 +538,12 @@ export class TabHub implements BudgetMember {
     this.snapshotSeq = 0;
     this.nextMeta = null;
     this.pendingFullSnapshot = null;
-    this.pendingSnapshotReason = null;
-    this.queuedSnapshotReason = null;
-    this.clearSnapshotRetry(true);
-    this.clearSnapshotRequest();
+    this.requests.reset();
     this.epochDocId = -1;
-    this.dropTree(this.treeOpts === null ? "off" : "none");
+    this.dropTree("none");
     this.ring.clear(this.seq + 1);
     this.breaks = [];
+    this.cpuHotSeconds = 0;
   }
 
   /**
@@ -633,10 +554,8 @@ export class TabHub implements BudgetMember {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.fenceTexts.clear();
-    this.clearSnapshotRetry(true);
-    this.clearSnapshotRequest();
-    this.needSnapshotListeners.clear();
+    this.fences.dispose();
+    this.requests.dispose();
     this.downListeners.clear();
     this.dropTree(this.treeState);
     this.ring.clear(this.seq + 1);
@@ -708,35 +627,7 @@ export class TabHub implements BudgetMember {
 
   /** Force a fresh snapshot for a semantic cause such as viewport geometry change. */
   requestSnapshot(reason: SnapshotReason, cause?: PageSnapshotCause): void {
-    if (this.disposed) return;
-    if (this.snapshotRequested) {
-      if (reason !== this.pendingSnapshotReason) {
-        this.queuedSnapshotReason = strongerReason(this.queuedSnapshotReason, reason);
-      }
-      return;
-    }
-    this.snapshotCause = cause ?? (reason === "resync" ? "resync-legacy" : reason);
-    this.pendingSnapshotReason = strongerReason(this.pendingSnapshotReason, reason);
-    // A fresh semantic request supersedes a pending retry timer. Preserve its backoff until an
-    // epoch succeeds or a new document resets the recovery chain.
-    this.clearSnapshotRetry(false);
-    this.snapshotRequested = true;
-    this.snapshotRequestedAt = this.now();
-    const attempt = ++this.snapshotRequestAttempt;
-    this.snapshotRequestTimer = setTimeout(
-      () => this.failSnapshotRequest(attempt),
-      this.snapshotRequestTimeoutMs,
-    );
-    this.snapshotRequestTimer.unref?.();
-
-    const requestedReason = this.pendingSnapshotReason ?? reason;
-    for (const listener of this.needSnapshotListeners) {
-      try {
-        Promise.resolve(listener(requestedReason)).catch(() => this.failSnapshotRequest(attempt));
-      } catch {
-        this.failSnapshotRequest(attempt);
-      }
-    }
+    this.requests.ask(reason, cause ?? (reason === "resync" ? "resync-legacy" : reason));
   }
 
   private openPendingSnapshot(): Down[] {
@@ -745,27 +636,18 @@ export class TabHub implements BudgetMember {
     if (meta === null) return [];
 
     const full = this.pendingFullSnapshot;
-    const asked = this.snapshotRequested;
-    const cause: PageSnapshotCause = asked
-      ? (this.snapshotCause ?? "resync-legacy")
-      : "page-initiated";
-    this.lastSnapshotMs =
-      asked && this.snapshotRequestedAt !== null ? this.now() - this.snapshotRequestedAt : null;
     this.nextMeta = null;
     this.pendingFullSnapshot = null;
-    this.clearSnapshotRequest();
-    this.clearSnapshotRetry(true);
-    this.snapshotCause = null;
+    const { asked, ...wanted } = this.requests.settle();
+    const cause = asked?.cause ?? "page-initiated";
+    this.lastSnapshotMs = asked?.ms ?? null;
     const sameDocument = this.epochDocId === this.docId;
 
     // The gateway's own check of its tree: decided once the frame documents have arrived.
     if (this.usesTree && sameDocument && this.treeState === "live" && cause === "verify") {
       notePageSnapshot("verify");
-      this.pendingSnapshotReason = null;
-      const queued = this.queuedSnapshotReason;
-      this.queuedSnapshotReason = null;
       this.startVerify(meta, full);
-      if (queued !== null) this.requestSnapshot(queued);
+      if (wanted.queued !== null) this.requestSnapshot(wanted.queued);
       return [];
     }
     notePageSnapshot(cause);
@@ -773,16 +655,7 @@ export class TabHub implements BudgetMember {
       clearTimeout(this.pendingVerify.timer);
       this.pendingVerify = null;
     }
-    // Every same-document snapshot also checks the tree, for the metrics; not one taken at another
-    // viewport size, whose Meta and layout differ on purpose.
-    if (
-      this.usesTree &&
-      sameDocument &&
-      cause !== "viewport" &&
-      this.treeState === "live" &&
-      this.tree !== null
-    )
-      this.countVerify(this.tree.compare(meta, full, []));
+    const before = this.tree;
 
     this.meta = meta;
     this.historyDropped = false;
@@ -793,15 +666,12 @@ export class TabHub implements BudgetMember {
     this.snapshotSeq = ++this.seq;
     // A page that opened at the agreed size needs no second snapshot to prove it.
     const settlesViewport =
-      this.queuedSnapshotReason === "viewport" &&
+      wanted.queued === "viewport" &&
       this.viewport !== null &&
       meta.type === EventType.Meta &&
       meta.data.width === this.viewport.w &&
       meta.data.height === this.viewport.h;
-    const reason = settlesViewport ? "viewport" : (this.pendingSnapshotReason ?? "resync");
-    const queuedReason = settlesViewport ? null : this.queuedSnapshotReason;
-    this.pendingSnapshotReason = null;
-    this.queuedSnapshotReason = null;
+    const reason = settlesViewport ? "viewport" : (wanted.reason ?? "resync");
 
     const external = externalizeSheets(full);
     if (this.usesTree) {
@@ -809,11 +679,15 @@ export class TabHub implements BudgetMember {
       this.snapshot = null;
       this.ring.clear(this.snapshotSeq + 1);
       this.seedTree(meta, full);
+      // Every same-document snapshot also checks the tree, for the metrics; not one taken at another
+      // viewport size, whose Meta and layout differ on purpose.
+      if (before !== null && this.tree !== null && sameDocument && cause !== "viewport")
+        this.countVerify(compareTrees(before, this.tree));
     } else {
       this.snapshot = external;
     }
 
-    if (queuedReason !== null) this.requestSnapshot(queuedReason);
+    if (wanted.queued !== null && !settlesViewport) this.requestSnapshot(wanted.queued);
 
     return [
       {
@@ -913,10 +787,8 @@ export class TabHub implements BudgetMember {
   private noteCpu(ms: number): void {
     const second = Math.floor(this.now() / 1000);
     if (second !== this.cpuSecond) {
-      if (second === this.cpuSecond + 1 && this.cpuSecondMs > CPU_HOT_MS_PER_S)
-        this.cpuHotSeconds += 1;
-      else if (this.cpuSecondMs <= CPU_HOT_MS_PER_S || second !== this.cpuSecond + 1)
-        this.cpuHotSeconds = 0;
+      const hot = second === this.cpuSecond + 1 && this.cpuSecondMs > CPU_HOT_MS_PER_S;
+      this.cpuHotSeconds = hot ? this.cpuHotSeconds + 1 : 0;
       this.cpuSecond = second;
       this.cpuSecondMs = 0;
     }
@@ -931,12 +803,11 @@ export class TabHub implements BudgetMember {
   private fallBack(kind: string): void {
     noteFallback(kind);
     logTree(`${this.tabId} uses the legacy store for this document (${kind})`);
-    this.legacyDocId = this.docId;
     this.dropTree("legacy");
     this.ring.clear(this.seq + 1);
     this.historyDropped = true;
     this.snapshotSeq = this.seq;
-    if (!this.snapshotRequested) this.requestSnapshot("resync", "broken");
+    if (!this.requests.open) this.requestSnapshot("resync", "broken");
   }
 
   private breakTree(error: TreeBroken, cause: PageSnapshotCause): void {
@@ -954,8 +825,7 @@ export class TabHub implements BudgetMember {
       return;
     }
     this.dropTree("broken");
-    if (this.snapshotRequested) this.snapshotCause = cause;
-    else this.requestSnapshot("resync", cause);
+    this.requests.askBecause("resync", cause);
   }
 
   private dropTree(state: TreeState): void {
@@ -965,7 +835,7 @@ export class TabHub implements BudgetMember {
     }
     this.tree = null;
     this.lastSynthVersion = -1;
-    if (this.verifyTimer !== undefined) clearTimeout(this.verifyTimer);
+    clearTimeout(this.verifyTimer);
     this.verifyTimer = undefined;
     if (this.pendingVerify !== null) clearTimeout(this.pendingVerify.timer);
     this.pendingVerify = null;
@@ -986,33 +856,24 @@ export class TabHub implements BudgetMember {
   // ---- VERIFY: compare the tree with a page snapshot now and then ----
 
   private scheduleVerify(): void {
-    const opts = this.treeOpts;
-    if (opts === null || !opts.verify || this.verifyTimer !== undefined) return;
+    if (this.treeOpts?.verify !== true || this.verifyTimer !== undefined) return;
     if (this.mutationsSinceVerify < VERIFY_AFTER_MUTATIONS) return;
-    const check = () => {
+    this.verifyTimer = setTimeout(() => {
       this.verifyTimer = undefined;
-      if (this.disposed || this.treeState !== "live") return;
       const now = this.now();
       if (
         now - this.lastActivity >= VERIFY_IDLE_MS &&
         now - this.lastVerifyAt >= VERIFY_INTERVAL_MS
-      ) {
-        if (this.snapshotRequested || this.pendingVerify !== null) return;
-        this.lastVerifyAt = now;
-        this.mutationsSinceVerify = 0;
-        this.requestSnapshot("resync", "verify");
-        return;
-      }
-      this.verifyTimer = setTimeout(check, Math.max(VERIFY_IDLE_MS, 250));
-      this.verifyTimer.unref?.();
-    };
-    this.verifyTimer = setTimeout(check, Math.max(VERIFY_IDLE_MS, 250));
-    this.verifyTimer.unref?.();
+      )
+        this.suspect();
+      else this.scheduleVerify();
+    }, VERIFY_IDLE_MS);
+    this.verifyTimer.unref();
   }
 
   /** Asks for a verify snapshot at once (tests, and a viewer that keeps asking to catch up). */
   suspect(): void {
-    if (this.treeState !== "live" || this.snapshotRequested || this.pendingVerify !== null) return;
+    if (this.treeState !== "live" || this.requests.open || this.pendingVerify !== null) return;
     this.lastVerifyAt = this.now();
     this.mutationsSinceVerify = 0;
     this.requestSnapshot("resync", "verify");
@@ -1047,7 +908,7 @@ export class TabHub implements BudgetMember {
     } catch {
       return [];
     }
-    const kept = this.countVerify(tree.compare(pending.meta, pending.full, pending.checkout));
+    const kept = this.countVerify(compareTrees(tree, page));
     // Either way the tree starts again from the page's, whose sheet text holds the sheet edits.
     forgetSynthesized(tree);
     this.tree = page;
@@ -1060,6 +921,8 @@ export class TabHub implements BudgetMember {
         .map((mismatch) => `${mismatch.id}:${mismatch.kind}`)
         .join(" ")}`,
     );
+    // The tree is the page's again: a snapshot still to be asked for has nothing to repair.
+    this.requests.cancelRetry();
     this.epoch = this.nextEpoch();
     this.ring.clear(this.seq + 1);
     const snapshot = this.synthesizedSnapshot();
@@ -1067,7 +930,7 @@ export class TabHub implements BudgetMember {
   }
 
   /** Counts a comparison; returns the mismatches that count. */
-  private countVerify(mismatches: ReturnType<LiveTree["compare"]>) {
+  private countVerify(mismatches: Mismatch[]): Mismatch[] {
     // A cross-site frame's document may come back later, or under new ids: not a difference.
     const kept = significantMismatches(mismatches).filter(
       (mismatch) => mismatch.kind !== "frame-id" && mismatch.kind !== "frame-not-in-page",
@@ -1076,46 +939,6 @@ export class TabHub implements BudgetMember {
     else pageSyncMetrics.verify.mismatch += 1;
     if (kept.length !== mismatches.length) pageSyncMetrics.verify.styleOrForm += 1;
     return kept;
-  }
-
-  private failSnapshotRequest(attempt: number): void {
-    if (this.disposed) return;
-    if (!this.snapshotRequested || attempt !== this.snapshotRequestAttempt) return;
-    const reason = this.pendingSnapshotReason;
-    this.clearSnapshotRequest();
-    if (reason === "nav" || reason === "resync") this.scheduleSnapshotRetry(reason);
-  }
-
-  private clearSnapshotRequest(): void {
-    this.snapshotRequested = false;
-    this.snapshotRequestAttempt += 1;
-    if (this.snapshotRequestTimer !== undefined) clearTimeout(this.snapshotRequestTimer);
-    this.snapshotRequestTimer = undefined;
-  }
-
-  private scheduleSnapshotRetry(reason: "nav" | "resync"): void {
-    this.clearSnapshotRetry(false);
-    const docId = this.docId;
-    const epoch = this.epoch;
-    const cause = this.snapshotCause;
-    const delayMs = this.snapshotRetryDelayMs;
-    this.snapshotRetryDelayMs =
-      delayMs >= Math.ceil(this.snapshotRetryMaxMs / 2) ? this.snapshotRetryMaxMs : delayMs * 2;
-
-    this.snapshotRetryTimer = setTimeout(() => {
-      this.snapshotRetryTimer = undefined;
-      if (this.disposed || !this.hasDocument || this.docId !== docId || this.epoch !== epoch)
-        return;
-      if (this.snapshotRequested) return;
-      this.requestSnapshot(reason, cause ?? undefined);
-    }, delayMs);
-    this.snapshotRetryTimer.unref?.();
-  }
-
-  private clearSnapshotRetry(resetBackoff: boolean): void {
-    if (this.snapshotRetryTimer !== undefined) clearTimeout(this.snapshotRetryTimer);
-    this.snapshotRetryTimer = undefined;
-    if (resetBackoff) this.snapshotRetryDelayMs = this.snapshotRetryMs;
   }
 }
 
@@ -1127,19 +950,6 @@ function isCheckoutEvent(event: eventWithTime): boolean {
     event.data.source === IncrementalSource.Mutation &&
     (event.data as { isAttachIframe?: boolean }).isAttachIframe === true
   );
-}
-
-const SNAPSHOT_REASON_PRIORITY: Record<SnapshotReason, number> = {
-  resync: 1,
-  viewport: 2,
-  nav: 3,
-};
-
-function strongerReason(current: SnapshotReason | null, candidate: SnapshotReason): SnapshotReason {
-  if (current === null || SNAPSHOT_REASON_PRIORITY[candidate] > SNAPSHOT_REASON_PRIORITY[current]) {
-    return candidate;
-  }
-  return current;
 }
 
 function assertLimit(name: string, value: number | undefined): void {

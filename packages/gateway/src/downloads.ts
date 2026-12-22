@@ -23,21 +23,21 @@ import { open, readdir, rm, stat, type FileHandle } from "node:fs/promises";
 import { Readable } from "node:stream";
 
 import type { BrowserHandle, BrowserSessionEventMap } from "./browser/launch";
+import { uniqueKey } from "./transfer-key";
 
 type DownloadMsg = Extract<Down, { t: "download" }>;
 
 interface DownloadRecord {
   guid: string;
   sessionId: string;
-  name: string;
-  href?: string;
-  message?: DownloadMsg;
+  /** Its latest progress, as the viewers were told. */
+  message: DownloadMsg;
   expiresAt?: number;
   removal?: ReturnType<typeof setTimeout>;
   changed: Set<() => void>;
 }
 
-interface DownloadClaim {
+export interface DownloadClaim {
   filePath: string;
   name: string;
   state(): DownloadMsg["state"];
@@ -138,21 +138,19 @@ export async function createDownloadManager(
         const record: DownloadRecord = {
           guid: event.guid,
           sessionId: ownerSessionId,
-          name: event.suggestedFilename || "download",
-          href: `/s/${encodeURIComponent(ownerSessionId)}/d/${key}`,
+          message: {
+            t: "download",
+            id: event.guid,
+            name: event.suggestedFilename || "download",
+            recv: 0,
+            total: 0,
+            state: "active",
+            href: `/s/${encodeURIComponent(ownerSessionId)}/d/${key}`,
+          },
           changed: new Set(),
         };
         downloads.set(event.guid, record);
         links.set(key, record);
-        record.message = {
-          t: "download",
-          id: event.guid,
-          name: record.name,
-          recv: 0,
-          total: 0,
-          state: "active",
-          href: record.href!,
-        };
         options.publish(record.message, ownerSessionId);
       } catch (error) {
         report(error);
@@ -168,13 +166,10 @@ export async function createDownloadManager(
         if (record === undefined) return;
         const state = wireState(event.state);
         record.message = {
-          t: "download",
-          id: event.guid,
-          name: record.name,
+          ...record.message,
           recv: event.receivedBytes,
           total: event.totalBytes,
           state,
-          ...(record.href === undefined ? {} : { href: record.href }),
         };
         if (state !== "active") record.expiresAt = Date.now() + lifetimeMs;
         options.publish(record.message, record.sessionId);
@@ -212,24 +207,15 @@ export async function createDownloadManager(
     list(requestedSessionId) {
       return [...downloads.values()]
         .filter((record) => record.sessionId === requestedSessionId)
-        .flatMap((record) => (record.message ? [record.message] : []));
+        .map((record) => record.message);
     },
     async cancel(id, requestedSessionId) {
       const record = downloads.get(id);
       if (!record || record.sessionId !== requestedSessionId) return;
-      if (record.message?.state !== "done")
+      if (record.message.state !== "done")
         await sendBrowser("Browser.cancelDownload", { guid: record.guid });
-      options.publish(
-        {
-          t: "download",
-          id,
-          name: record.name,
-          recv: record.message?.recv ?? 0,
-          total: record.message?.total ?? 0,
-          state: "canceled",
-        },
-        record.sessionId,
-      );
+      const { href: _link, ...message } = record.message;
+      options.publish({ ...message, state: "canceled" }, record.sessionId);
       removeRecord(record);
     },
     claim(key, requestedSessionId) {
@@ -246,10 +232,14 @@ export async function createDownloadManager(
       return {
         // allowAndName writes the GUID. The suggested filename never participates in this path.
         filePath: join(downloadDir, record.guid),
-        name: record.name,
+        name: record.message.name,
+        // A finished file stays finished for a transfer that has it open, though another transfer's
+        // delivery has removed it.
         state: () =>
-          downloads.get(record.guid) === record ? (record.message?.state ?? "active") : "canceled",
-        total: () => record.message?.total ?? 0,
+          downloads.get(record.guid) === record || record.message.state === "done"
+            ? record.message.state
+            : "canceled",
+        total: () => record.message.total,
         changed: (waitMs) =>
           new Promise((resolve) => {
             const done = () => {
@@ -274,7 +264,7 @@ export async function createDownloadManager(
       nonEmpty(revokedSessionId, "sessionId");
       for (const [guid, record] of downloads) {
         if (record.sessionId === revokedSessionId) {
-          if (record.message?.state !== "done")
+          if (record.message.state !== "done")
             void sendBrowser("Browser.cancelDownload", { guid }).catch(report);
           removeRecord(record);
         }
@@ -290,7 +280,7 @@ export async function createDownloadManager(
       offProgress();
       clearInterval(sweep);
       for (const record of downloads.values()) {
-        if (record.message?.state !== "done")
+        if (record.message.state !== "done")
           void sendBrowser("Browser.cancelDownload", { guid: record.guid }).catch(report);
         removeRecord(record);
       }
@@ -333,8 +323,10 @@ export function registerDownloadRoutes(app: FastifyInstance, options: DownloadRo
       }
       const manager = options.managerFor(request.params.sid);
       // Only a response that actually reached the last byte counts as a delivery.
-      const markDeliveredOnFinish = () =>
+      const markDeliveredOnFinish = () => {
+        if (request.method === "HEAD") return;
         reply.raw.once("finish", () => manager?.delivered(request.params.key, request.params.sid));
+      };
       if (claim.state() === "active") {
         reply.header("cache-control", "private, no-store");
         reply.header("content-disposition", contentDisposition(claim.name));
@@ -393,11 +385,13 @@ const FOLLOW_POLL_MS = 100;
 async function openSpool(claim: DownloadClaim): Promise<FileHandle> {
   const deadline = Date.now() + SPOOL_OPEN_TIMEOUT_MS;
   for (;;) {
+    // Read before looking: a finished download has its file already, or no longer.
+    const state = claim.state();
     for (const path of [`${claim.filePath}.crdownload`, claim.filePath]) {
       const handle = await open(path, "r").catch(() => undefined);
       if (handle !== undefined) return handle;
     }
-    if (claim.state() === "canceled" || Date.now() >= deadline) {
+    if (state !== "active" || Date.now() >= deadline) {
       throw new Error("Download is not available");
     }
     await claim.changed(FOLLOW_POLL_MS);
@@ -405,7 +399,7 @@ async function openSpool(claim: DownloadClaim): Promise<FileHandle> {
 }
 
 /** The file so far and then whatever Chromium adds, ending when it reports the download finished. */
-async function* followDownload(claim: DownloadClaim): AsyncGenerator<Buffer> {
+export async function* followDownload(claim: DownloadClaim): AsyncGenerator<Buffer> {
   const file = await openSpool(claim);
   try {
     const buffer = Buffer.allocUnsafe(64 * 1024);
@@ -433,14 +427,6 @@ function wireState(
 ): DownloadMsg["state"] {
   if (state === "inProgress") return "active";
   return state === "completed" ? "done" : "canceled";
-}
-
-function uniqueKey(createKey: () => string, links: Map<string, DownloadRecord>): string {
-  for (let attempt = 0; attempt < 16; attempt += 1) {
-    const key = createKey();
-    if (key !== "" && /^[A-Za-z0-9_-]+$/.test(key) && !links.has(key)) return key;
-  }
-  throw new Error("could not mint a unique download key");
 }
 
 function assertFileComponent(value: string, name: string): void {

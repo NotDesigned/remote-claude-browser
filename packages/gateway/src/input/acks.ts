@@ -37,7 +37,8 @@ import {
   type EditExpect,
   type InputAckMsg,
 } from "@mirror/protocol";
-import type { FenceResult } from "../hub/tabhub";
+import { withDeadline } from "../deadline";
+import type { FenceResult } from "../hub/fences";
 import type { InputMsg } from "./relay";
 
 /** A fence after this long since the first input it would cover, while input keeps coming. */
@@ -132,8 +133,10 @@ export interface AckSchedulerDeps {
   clearTimer?: (timer: unknown) => void;
   /** How long each fence took, from sending it to its place in the stream (diagnostics). */
   onFenceTime?(ms: number): void;
-  /** Each submit-guard decision, as its class only. */
-  /** `detail`: for a verdict other than match, what the check saw, in numbers (guardDetail). */
+  /**
+   * Each submit-guard decision, as its class only; `detail`, for a verdict other than match, is
+   * what the check saw, in numbers (guardDetail).
+   */
   onGuard?(tab: string, kind: GuardClass, refused: boolean, detail?: string): void;
 }
 
@@ -149,8 +152,6 @@ interface TabState {
   failed: number[];
   unfenced: number;
   firstUnfencedAt: number | null;
-  /** Fences queued or awaited. */
-  fencing: number;
   quietTimer: unknown;
   agent: "unknown" | "fence" | "legacy";
   /** The page document `agent` was learned from. */
@@ -257,6 +258,13 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
     return n;
   };
 
+  /** The page's answer to a fence; one that fails or comes too late is not ok. */
+  const askFence = (tab: string, n: number, text?: boolean): Promise<CmdRes> =>
+    withDeadline(deps.fence(tab, n, text), FENCE_TIMEOUT_MS, "fence timed out").catch(() => ({
+      reqId: 0,
+      ok: false,
+    }));
+
   /** The page's agent can fence, as far as this document is known. */
   const agentFor = (tab: string, state: TabState) => {
     const docId = deps.hubFor(tab)?.docId;
@@ -307,49 +315,30 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
   const enqueueFence = (tab: string, state: TabState, final: boolean) => {
     state.unfenced = 0;
     state.firstUnfencedAt = null;
-    state.fencing += 1;
     const generation = state.generation;
     deps.enqueue(tab, async () => {
       // What it covers is what was dispatched before it.
       const covered = state.maxIseq;
-      const done = () => {
-        state.fencing -= 1;
-      };
-      if (tabs.get(tab) !== state || state.generation !== generation) return done();
-      if (agentFor(tab, state) === "legacy") {
-        send(tab, state, covered, null, finalFor(state, covered, final));
-        return done();
-      }
+      const stale = () => tabs.get(tab) !== state || state.generation !== generation;
+      if (stale()) return;
+      const dispatched = () => send(tab, state, covered, null, finalFor(state, covered, final));
+      if (agentFor(tab, state) === "legacy") return dispatched();
       const n = fenceNumber(tab);
       const started = now();
       fences += 1;
-      let reply: CmdRes | "timeout";
-      try {
-        reply = await withTimeout(deps.fence(tab, n), FENCE_TIMEOUT_MS);
-      } catch {
-        reply = { reqId: 0, ok: false, err: "fence failed" };
-      }
-      if (reply !== "timeout" && !reply.ok && reply.err === UNKNOWN_FENCE_ERROR)
-        state.agent = "legacy";
-      if (reply === "timeout" || !reply.ok) {
-        if (tabs.get(tab) === state && state.generation === generation)
-          send(tab, state, covered, null, finalFor(state, covered, final));
-        return done();
+      const reply = await askFence(tab, n);
+      if (!reply.ok) {
+        if (reply.err === UNKNOWN_FENCE_ERROR) state.agent = "legacy";
+        if (!stale()) dispatched();
+        return;
       }
       state.agent = "fence";
       // The page has answered; its place in the stream follows without holding up input.
       const hub = deps.hubFor(tab);
-      void (
-        hub === undefined
-          ? Promise.resolve("timeout" as const)
-          : hub.whenFenced(n, FENCE_TIMEOUT_MS)
-      ).then((fence) => {
-        done();
-        if (tabs.get(tab) !== state || state.generation !== generation) return;
-        if (fence === "timeout") {
-          send(tab, state, covered, null, finalFor(state, covered, final));
-          return;
-        }
+      if (hub === undefined) return dispatched();
+      void hub.whenFenced(n, FENCE_TIMEOUT_MS).then((fence) => {
+        if (stale()) return;
+        if (fence === "timeout") return dispatched();
         deps.onFenceTime?.(now() - started);
         send(tab, state, covered, fence, finalFor(state, covered, final));
       });
@@ -379,7 +368,6 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
       failed: [],
       unfenced: 0,
       firstUnfencedAt: null,
-      fencing: 0,
       quietTimer: null,
       agent: existing?.agent ?? "unknown",
       agentDoc: existing?.agentDoc,
@@ -478,22 +466,17 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
       // One deadline for the page's answer and its place in the stream together.
       const deadline = now() + FENCE_TIMEOUT_MS;
       // Sent now, before Enter: the page reads its field when the command runs.
-      const asked = deps.fence(msg.tab, n, true);
+      const asked = askFence(msg.tab, n, true);
       let seen: FenceResult | "timeout" = "timeout";
       const judged = (async (): Promise<GuardClass | null> => {
-        let fence: FenceResult | "timeout" = "timeout";
-        try {
-          const reply = await withTimeout(asked, FENCE_TIMEOUT_MS);
-          if (reply !== "timeout" && reply.ok) {
-            const hub = deps.hubFor(msg.tab);
-            if (hub !== undefined) fence = await hub.whenFenced(n, Math.max(0, deadline - now()));
-          } else if (reply !== "timeout" && reply.err === UNKNOWN_FENCE_ERROR) {
-            if (state !== undefined) state.agent = "legacy";
-            return null;
-          }
-        } catch {
-          fence = "timeout";
+        const reply = await asked;
+        if (reply.err === UNKNOWN_FENCE_ERROR) {
+          if (state !== undefined) state.agent = "legacy";
+          return null;
         }
+        const hub = reply.ok ? deps.hubFor(msg.tab) : undefined;
+        const fence =
+          (await hub?.whenFenced(n, Math.max(0, deadline - now()))) ?? ("timeout" as const);
         // Its own password-like report: the page's field has no hash to compare either.
         if (fence !== "timeout" && fence.edit !== null && fence.edit.hash === "") return null;
         seen = fence;
@@ -546,21 +529,4 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
     fenceCount: () => fences,
   };
   return scheduler;
-}
-
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | "timeout"> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => resolve("timeout"), ms);
-    timer.unref?.();
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (error: unknown) => {
-        clearTimeout(timer);
-        reject(error);
-      },
-    );
-  });
 }

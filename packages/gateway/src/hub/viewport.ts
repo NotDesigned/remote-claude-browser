@@ -8,7 +8,7 @@
  */
 import { EventType, type Down, type SnapshotReason, type TabId, type Up } from "@mirror/protocol";
 import type { CdpSend } from "../types";
-import { screenMetrics, type Screen } from "../browser/screen-metrics";
+import { pageMetrics, type Screen } from "../browser/screen-metrics";
 
 const DEFAULT_DEBOUNCE_MS = 300;
 const DEFAULT_SNAPSHOT_RETRY_MS = 5_500;
@@ -87,7 +87,7 @@ export class ViewportInputGate {
   }
 
   noteSnapshot(snapshot: Pick<SnapshotDown, "tab" | "epoch" | "reason">): void {
-    if (!isViewportReason(snapshot.reason)) return;
+    if (snapshot.reason !== "viewport") return;
     this.requiredEpochs.set(snapshot.tab, snapshot.epoch);
     this.pendingTabs.delete(snapshot.tab);
   }
@@ -223,7 +223,7 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
     },
     noteSnapshot(snapshot) {
       if (disposed || resetTabs.has(snapshot.tab)) return;
-      const viewportSnapshot = isViewportReason(snapshot.reason);
+      const viewportSnapshot = snapshot.reason === "viewport";
       const state = tabs.get(snapshot.tab);
       if (state === undefined) {
         if (viewportSnapshot) gate.noteSnapshot(snapshot);
@@ -281,10 +281,7 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
       gate.noteSnapshot({ ...snapshot, reason: "viewport" });
       return "viewport";
     },
-    viewportFor(tabId) {
-      const viewport = deps.hubFor(tabId)?.viewport;
-      return viewport ?? undefined;
-    },
+    viewportFor: (tabId) => deps.hubFor(tabId)?.viewport ?? undefined,
     resetTab(tabId) {
       if (disposed) return;
       gate.beginViewportChange(tabId);
@@ -360,42 +357,23 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
 
     state.applying = true;
     try {
-      // At a browser zoom the window is larger and the page still lays out at the same size.
-      const zoom = hub.pixelZoom ?? 1;
-      const targetWidth = Math.round(desired.w * zoom);
-      const targetHeight = Math.round(desired.h * zoom);
-      const screenLimit = deps.screen ?? { width: 1920, height: 1080 };
+      const { width, height, fitsWindow, override } = pageMetrics(
+        { ...desired, zoom: hub.pixelZoom ?? 1, grabbing: hub.pixelGrabbing === true },
+        deps,
+      );
       const useNativeDesktop =
-        !forceDeviceMetrics &&
-        !nativeUnreliable &&
-        deps.nativeScreen === true &&
-        deps.resizeWindow !== undefined &&
-        deps.mobile !== true &&
-        zoom <= 1 &&
-        !hub.pixelGrabbing &&
-        targetWidth >= 520 &&
-        targetHeight >= 240 &&
-        targetWidth <= screenLimit.width &&
-        targetHeight <= screenLimit.height;
+        fitsWindow && !forceDeviceMetrics && !nativeUnreliable && deps.resizeWindow !== undefined;
       if (useNativeDesktop) {
         // Clear any active Emulation override BEFORE resizing the native window: while an override
         // is active, Chromium resizes the X11 window without updating Blink's saved non-emulated
         // size, so clearing afterwards snaps innerWidth/innerHeight back to the stale dimensions.
         await deps.send(sessionId, "Emulation.clearDeviceMetricsOverride").catch(() => undefined);
-        await deps.resizeWindow!(tabId, targetWidth, targetHeight).catch(() => undefined);
+        await deps.resizeWindow!(tabId, width, height).catch(() => undefined);
       } else {
         if (deps.resizeWindow !== undefined && deps.mobile !== true && !hub.pixelGrabbing) {
-          await deps.resizeWindow(tabId, targetWidth, targetHeight).catch(() => undefined);
+          await deps.resizeWindow(tabId, width, height).catch(() => undefined);
         }
-        await deps.send(sessionId, "Emulation.setDeviceMetricsOverride", {
-          width: targetWidth,
-          height: targetHeight,
-          deviceScaleFactor: zoom > 1 || hub.pixelGrabbing ? 1 : desired.dpr,
-          mobile: deps.mobile === true && zoom <= 1,
-          ...(deps.nativeScreen && deps.mobile !== true
-            ? {}
-            : screenMetrics(desired.w, desired.h, deps.mobile === true, deps.screen)),
-        });
+        await deps.send(sessionId, "Emulation.setDeviceMetricsOverride", override);
       }
       if (!current(tabId, state)) return;
       hub.viewport = { w: desired.w, h: desired.h, dpr: desired.dpr };
@@ -436,7 +414,13 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
         void apply(tabId, state, true);
         return;
       }
-      deps.hubFor(tabId)?.requestSnapshot("viewport");
+      const hub = deps.hubFor(tabId);
+      if (hub === undefined) {
+        // The tab has closed: nothing is left to agree on.
+        tabs.delete(tabId);
+        return;
+      }
+      hub.requestSnapshot("viewport");
       scheduleSnapshotRetry(tabId, state);
     }, delayMs);
     state.snapshotRetryTimer.unref?.();
@@ -451,12 +435,12 @@ function sameViewport(
 }
 
 function clearDebounce(state: TabNegotiation): void {
-  if (state.debounceTimer !== undefined) clearTimeout(state.debounceTimer);
+  clearTimeout(state.debounceTimer);
   state.debounceTimer = undefined;
 }
 
 function clearSnapshotRetry(state: TabNegotiation): void {
-  if (state.snapshotRetryTimer !== undefined) clearTimeout(state.snapshotRetryTimer);
+  clearTimeout(state.snapshotRetryTimer);
   state.snapshotRetryTimer = undefined;
 }
 
@@ -479,8 +463,4 @@ function isValidViewport(msg: Extract<ViewportMsg, { t: "view" }>): boolean {
     msg.dpr > 0 &&
     msg.dpr <= MAX_DPR
   );
-}
-
-function isViewportReason(reason: SnapshotReason | undefined): reason is "viewport" {
-  return reason === "viewport";
 }

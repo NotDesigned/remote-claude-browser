@@ -327,7 +327,7 @@ async function fetchThroughCdp(
   }
 
   const statusCode = positiveStatus(resource.httpStatusCode, 200);
-  const headers = normalizeHeaders(resource.headers);
+  const headers = normalizeAssetHeaders(resource.headers);
   // Network.loadNetworkResource exposes the decoded representation on its IO stream but keeps
   // the upstream transfer headers. Forwarding (for example) `content-encoding: br` with decoded
   // favicon bytes makes the viewer decode them a second time; the original compressed length is
@@ -339,12 +339,18 @@ async function fetchThroughCdp(
   }
 
   const handle = resource.stream;
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    await deps.send(cdpSessionId, "IO.close", { handle }).catch(() => undefined);
+  };
   let first: { chunk: Buffer; eof: boolean };
   try {
     // Establish the IO stream before returning so experimental-CDP failures still fall back.
     first = await readCdpChunk(deps.send, cdpSessionId, handle);
   } catch (error) {
-    await closeCdpStream(deps.send, cdpSessionId, handle);
+    await close();
     throw error;
   }
 
@@ -359,10 +365,12 @@ async function fetchThroughCdp(
           eof = next.eof;
         }
       } finally {
-        await closeCdpStream(deps.send, cdpSessionId, handle);
+        await close();
       }
     })(),
   );
+  // A body destroyed before it is read never starts the generator, whose `finally` closes it.
+  body.once("close", () => void close());
   return { statusCode, headers, body, lane: "cdp" };
 }
 
@@ -423,7 +431,7 @@ async function fetchDirect(
   const response = await directRequest(request.ref.url, { headers });
   return {
     statusCode: positiveStatus(response.statusCode, 502),
-    headers: normalizeHeaders(response.headers),
+    headers: normalizeAssetHeaders(response.headers),
     // undici's body is already a Readable; destroying it (the viewer left, a limit) aborts the
     // request at once, where a wrapper would wait for the next chunk first.
     body: response.body instanceof Readable ? response.body : Readable.from(response.body),
@@ -560,14 +568,6 @@ async function readCdpChunk(
     chunk: Buffer.from(result.data, result.base64Encoded === true ? "base64" : "utf8"),
     eof: result.eof === true,
   };
-}
-
-async function closeCdpStream(send: CdpSend, cdpSessionId: string, handle: string): Promise<void> {
-  await send(cdpSessionId, "IO.close", { handle }).catch(() => undefined);
-}
-
-function normalizeHeaders(value: unknown): Record<string, string | string[]> {
-  return normalizeAssetHeaders(value);
 }
 
 function positiveStatus(value: unknown, fallback: number): number {

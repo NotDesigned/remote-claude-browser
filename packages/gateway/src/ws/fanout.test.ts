@@ -108,7 +108,7 @@ describe("fan-out to viewers", () => {
 
   it("batches contiguous deltas for 30ms and broadcasts one byte-identical serialization", () => {
     const hub = readyHub();
-    const fanout = new Fanout(30, undefined, false);
+    const fanout = new Fanout(30, false);
     const a = new MockSocket();
     const b = new MockSocket();
     fanout.addViewer(new ViewerConn(a, () => hub.joinPayload()), "s");
@@ -137,7 +137,7 @@ describe("fan-out to viewers", () => {
 
   it("stalls only the slow viewer, then drains into a fresh join payload", () => {
     const hub = readyHub();
-    const fanout = new Fanout(30, undefined, false);
+    const fanout = new Fanout(30, false);
     const slowSocket = new MockSocket();
     const fastSocket = new MockSocket();
     const slow = new ViewerConn(slowSocket, () => hub.joinPayload(), { drainPollMs: 10 });
@@ -183,7 +183,7 @@ describe("fan-out to viewers", () => {
 
   it("does not replay a pending batch to a viewer whose join already contained it", () => {
     const hub = readyHub();
-    const fanout = new Fanout(30, undefined, false);
+    const fanout = new Fanout(30, false);
     const existingSocket = new MockSocket();
     fanout.addViewer(new ViewerConn(existingSocket, () => hub.joinPayload()), "s");
     existingSocket.take();
@@ -221,32 +221,24 @@ describe("fan-out to viewers", () => {
     viewer.dispose();
   });
 
-  it("chaos mode drops selected delta messages for one viewer without changing peers", () => {
-    const randomValues = [0.005, 0.5];
-    const fanout = new Fanout(1, {
-      dropRate: 0.01,
-      random: () => randomValues.shift() ?? 1,
-    });
-    const first = new MockSocket();
-    const second = new MockSocket();
-    fanout.addViewer(new ViewerConn(first, () => []), "s");
-    fanout.addViewer(new ViewerConn(second, () => []), "s");
-    fanout.publishToSession("s", {
-      t: "delta",
-      tab: "chaos-tab",
-      epoch: 1,
-      seq: 1,
-      data: [event(EventType.IncrementalSnapshot, 1)],
-    });
-    vi.advanceTimersByTime(1);
-
-    expect(first.sent).toEqual([]);
-    expect(second.take()).toMatchObject([{ t: "delta", tab: "chaos-tab", seq: 1 }]);
-    expect(fanout.chaosStats).toEqual({
-      deltaMessagesConsidered: 2,
-      deltaMessagesDropped: 1,
-      droppedByTab: { [JSON.stringify(["s", "chaos-tab"])]: 1 },
-    });
+  it("sends a hub's delta as it was already written, with only the time it left added", () => {
+    const hub = readyHub();
+    const fanout = new Fanout(30);
+    const socket = new MockSocket();
+    fanout.addViewer(new ViewerConn(socket, () => []), "s");
+    const delta = hub.ingest({
+      kind: "rrweb",
+      docId: 1,
+      e: event(EventType.IncrementalSnapshot, 40),
+    })[0]!;
+    const stringify = vi.spyOn(JSON, "stringify");
+    try {
+      fanout.publishToSession("s", delta);
+      expect(stringify).not.toHaveBeenCalled();
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(socket.take()).toEqual([{ ...delta, sentAt: Date.now() }]);
     fanout.close();
   });
 });

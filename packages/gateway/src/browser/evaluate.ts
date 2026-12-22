@@ -1,3 +1,5 @@
+import { withDeadline } from "../deadline";
+
 /** How long a page gets to answer a gateway's own inspection before it counts as not answering. */
 export const PAGE_EVALUATE_TIMEOUT_MS = 1500;
 
@@ -18,17 +20,10 @@ export async function evaluateInPage(
   timeoutMessage: string,
   timeoutMs = PAGE_EVALUATE_TIMEOUT_MS,
 ): Promise<unknown> {
-  let timeout: NodeJS.Timeout | undefined;
-  try {
-    const response = (await Promise.race([
-      send(sessionId, "Runtime.evaluate", { expression, returnByValue: true }),
-      new Promise<never>((_resolve, reject) => {
-        timeout = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
-        timeout.unref?.();
-      }),
-    ])) as { result?: { value?: unknown } } | undefined;
-    return response?.result?.value;
-  } finally {
-    clearTimeout(timeout);
-  }
+  const response = (await withDeadline(
+    send(sessionId, "Runtime.evaluate", { expression, returnByValue: true }),
+    timeoutMs,
+    timeoutMessage,
+  )) as { result?: { value?: unknown } } | undefined;
+  return response?.result?.value;
 }

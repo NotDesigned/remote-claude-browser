@@ -28,4 +28,20 @@ describe("stylesheet resource graph", () => {
     expect(response.headers.etag).toBeUndefined();
     expect(Number(response.headers["content-length"])).toBe(Buffer.byteLength(css));
   });
+
+  it("reads a stylesheet whose charset does not exist as UTF-8, as a browser does", async () => {
+    const response = await rewriteFetchedStylesheet(
+      {
+        statusCode: 200,
+        lane: "cdp",
+        headers: { "content-type": "text/css; charset=utf8mb4" },
+        body: Readable.from([Buffer.from('p::before{content:"é"}')]),
+      },
+      { sessionId: "s", tabId: "t", url: "https://cdn.example/a.css" },
+      Buffer.alloc(32, 3),
+    );
+    let css = "";
+    for await (const bytes of response.body) css += bytes.toString();
+    expect(css).toBe('p::before{content:"é"}');
+  });
 });

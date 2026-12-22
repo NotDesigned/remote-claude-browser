@@ -214,6 +214,24 @@ describe("asset fetch lanes", () => {
     await fetcher.close();
   });
 
+  it("closes the browser's stream of a body nobody starts reading", async () => {
+    const send = vi.fn<CdpSend>(async (_session, method) => {
+      if (method === "Network.loadNetworkResource")
+        return { resource: { success: true, httpStatusCode: 200, headers: {}, stream: "io-1" } };
+      if (method === "IO.read")
+        return { data: Buffer.from("part").toString("base64"), base64Encoded: true, eof: false };
+      return {};
+    });
+    const fetcher = createAssetFetcher({ send, sessionFor: () => "cdp", frameFor: () => "frame" });
+    const response = await fetcher.fetch({ ref });
+    // As the route does with a body that is too large, or whose session has ended.
+    response.body.destroy();
+    await vi.waitFor(() =>
+      expect(send).toHaveBeenCalledWith("cdp", "IO.close", { handle: "io-1" }),
+    );
+    expect(send.mock.calls.filter(([, method]) => method === "IO.close")).toHaveLength(1);
+  });
+
   it("reads object URLs in bounded slices and releases the browser handle", async () => {
     const payload = Buffer.alloc(140000, 42);
     const send = vi.fn<CdpSend>(async (_session, method, params) => {

@@ -29,13 +29,8 @@ import {
   type ReplayedNode,
   type ReplayHarness,
 } from "./live-tree/chromium-harness";
-import {
-  LiveTree,
-  SHADOW,
-  TreeBroken,
-  significantMismatches,
-  type TNode,
-} from "./live-tree/live-tree";
+import { compareTrees, significantMismatches } from "./live-tree/compare";
+import { LiveTree, SHADOW, TreeBroken, type TNode } from "./live-tree/live-tree";
 import { synthesizeFresh } from "./live-tree/synthesize";
 
 const chrome = process.env.CHROME_PATH ?? "/usr/bin/google-chrome";
@@ -196,16 +191,16 @@ class Follower {
         event.data.source === IncrementalSource.Mutation &&
         (event.data as { isAttachIframe?: boolean }).isAttachIframe === true,
     );
-    const mismatches = significantMismatches(
-      tree.compare(checkout[0]!, checkout[1]!, attach),
-    ).filter((mismatch) => mismatch.kind !== "frame-id");
+    const page = LiveTree.seed(checkout[0]!, checkout[1]!);
+    for (const event of attach) page.apply(event);
+    const mismatches = significantMismatches(compareTrees(tree, page)).filter(
+      (mismatch) => mismatch.kind !== "frame-id",
+    );
     if (mismatches.length > 0) {
       const replayer = await this.harness.inspect(
         stream,
         mismatches.map((mismatch) => mismatch.id),
       );
-      const page = LiveTree.seed(checkout[0]!, checkout[1]!);
-      for (const event of attach) page.apply(event);
       const unexplained = mismatches.filter(
         (mismatch) =>
           !agrees(tree, mismatch.id, mismatch.kind, replayer[mismatch.id] ?? null) &&
