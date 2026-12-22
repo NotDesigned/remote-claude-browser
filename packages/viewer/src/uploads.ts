@@ -7,7 +7,8 @@
  */
 import type { Down, TabId } from "@mirror/protocol";
 
-const DEFAULT_STAGE_TIMEOUT_MS = 2 * 60 * 1_000;
+/** A file request or files staged wait this long for the other half. */
+const STAGE_TIMEOUT_MS = 2 * 60 * 1_000;
 const MAX_ENCODED_NAME_LENGTH = 2_048;
 const MAX_MIME_LENGTH = 256;
 
@@ -39,7 +40,6 @@ export interface FileUploadRelayOptions {
   /** Opens the native picker straight away; false when the browser will not allow it. */
   openPicker?: (multiple: boolean) => boolean;
   fetch?: typeof fetch;
-  stageTimeoutMs?: number;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
   onError?: (error: unknown) => void;
@@ -59,10 +59,6 @@ export interface FileUploadRelay {
 
 export function createFileUploadRelay(options: FileUploadRelayOptions = {}): FileUploadRelay {
   const request = options.fetch ?? fetch;
-  const stageTimeoutMs = options.stageTimeoutMs ?? DEFAULT_STAGE_TIMEOUT_MS;
-  if (!Number.isSafeInteger(stageTimeoutMs) || stageTimeoutMs < 1) {
-    throw new RangeError("stageTimeoutMs must be a positive safe integer");
-  }
   const schedule = options.setTimer ?? setTimeout;
   const cancel = options.clearTimer ?? clearTimeout;
   const report = options.onError ?? (() => undefined);
@@ -168,7 +164,7 @@ export function createFileUploadRelay(options: FileUploadRelayOptions = {}): Fil
           total: 0,
           name: "选择文件已超时，请重新点击附件入口",
         });
-      }, stageTimeoutMs);
+      }, STAGE_TIMEOUT_MS);
       picks.set(message.tab, { message, sessionId, timer });
       pair(message.tab);
       // Files already staged (a paste) have just paired, and there is nothing left to choose.
@@ -192,7 +188,7 @@ export function createFileUploadRelay(options: FileUploadRelayOptions = {}): Fil
     selectFiles(tab, files) {
       if (disposed || files.length === 0) return;
       clearSelection(tab);
-      const timer = schedule(() => selections.delete(tab), stageTimeoutMs);
+      const timer = schedule(() => selections.delete(tab), STAGE_TIMEOUT_MS);
       selections.set(tab, { files: [...files], timer });
       pair(tab);
     },

@@ -15,6 +15,9 @@ import type { TabId } from "@mirror/protocol";
 import { isElement, pointerPosition, resolvePointerTarget, type SendInput } from "./pointer";
 import { eventMods } from "./encode";
 
+/** A scroller moved less than this has not moved. */
+export const MOVEMENT_EPSILON_PX = 0.5;
+
 interface ScrollCandidate {
   target: Element | Window;
   x: number;
@@ -29,7 +32,6 @@ export interface WheelCaptureOptions {
   send: SendInput;
   now?: () => number;
   settleMs?: number;
-  movementEpsilonPx?: number;
   /** Schedule one verification tick; called repeatedly until movement or the settle deadline. */
   afterEvent?: (callback: () => void) => void;
 }
@@ -46,7 +48,6 @@ export function afterFrame(doc: Document): (callback: () => void) => void {
 export function attachWheelCapture(options: WheelCaptureOptions): () => void {
   const now = options.now ?? (() => options.doc.defaultView?.performance?.now() ?? Date.now());
   const settleMs = options.settleMs ?? 80;
-  const movementEpsilonPx = options.movementEpsilonPx ?? 0.5;
   const afterEvent = options.afterEvent ?? afterFrame(options.doc);
   let active = true;
   /** Wheels still being checked, and whether the document has scrolled for each since. */
@@ -100,8 +101,8 @@ export function attachWheelCapture(options: WheelCaptureOptions): () => void {
         if (!scrolled) return false;
         const next = scrollPosition(candidate.target, options.doc);
         return (
-          movedWith(next.x - candidate.x, event.deltaX, movementEpsilonPx) ||
-          movedWith(next.y - candidate.y, event.deltaY, movementEpsilonPx)
+          movedWith(next.x - candidate.x, event.deltaX, MOVEMENT_EPSILON_PX) ||
+          movedWith(next.y - candidate.y, event.deltaY, MOVEMENT_EPSILON_PX)
         );
       });
     const wheel = { forward, scrolled: false, follows };
@@ -111,7 +112,9 @@ export function attachWheelCapture(options: WheelCaptureOptions): () => void {
       if (!active || !checking.has(wheel)) return;
       const consumed = candidates.some(({ target, x, y }) => {
         const next = scrollPosition(target, options.doc);
-        return Math.abs(next.x - x) > movementEpsilonPx || Math.abs(next.y - y) > movementEpsilonPx;
+        return (
+          Math.abs(next.x - x) > MOVEMENT_EPSILON_PX || Math.abs(next.y - y) > MOVEMENT_EPSILON_PX
+        );
       });
       if (consumed) {
         checking.delete(wheel);

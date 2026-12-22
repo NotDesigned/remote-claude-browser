@@ -3,16 +3,7 @@
  * downloads, clipboard, voice and build-skew reloads. It reports everything the shell shows as
  * RuntimeActions; useMirrorRuntime keeps those in a reducer and starts one of these per session.
  */
-import type {
-  AgentMsg,
-  Down,
-  eventWithTime,
-  InputAckMsg,
-  InputUp,
-  ResumeCursor,
-  TabId,
-  Up,
-} from "@mirror/protocol";
+import type { Down, InputAckMsg, InputUp, ResumeCursor, TabId, Up } from "@mirror/protocol";
 import {
   CAP_LIVE_TREE,
   EventType,
@@ -57,9 +48,10 @@ import { createKeyboardReveal } from "../input/keyboard-reveal";
 import { frameTransform } from "../input/caret";
 import { createSelectionUi } from "../input/selection-ui";
 import { pointerPosition } from "../input/pointer";
+import { FIXTURE_TAB, replayFixture } from "./fixture-replay";
 import { inputModeOverride, resolveInputMode, type InputMode } from "./input-mode";
 import type { VoiceLink } from "../media/voice";
-import { createMirror, type Mirror } from "../mirror";
+import { createMirror } from "../mirror";
 import { EventPipeline } from "../pipeline";
 import { createEchoFilter, localFieldText } from "../pipeline/echo";
 import {
@@ -84,8 +76,6 @@ import { viewStorage } from "./view-storage";
 
 /** How long after a click on a mirror file input the page's file request belongs to that click. */
 const MIRROR_PICKER_WINDOW_MS = 5_000;
-/** The tab a fixture replay shows. */
-export const FIXTURE_TAB = "fixture-tab";
 /** Acks and stamps the inputlab keeps for smokes to read, newest last. */
 const INPUT_LAB_LOG = 4_000;
 
@@ -133,36 +123,6 @@ export interface InputLabHandle {
     model(): ReturnType<ProxyInput["model"]>;
     element(): HTMLElement;
   };
-}
-
-async function replayFixture(path: string, mirror: Mirror, signal?: AbortSignal): Promise<void> {
-  const response = await fetch(path, { signal });
-  if (!response.ok) throw new Error(`fixture request failed: ${response.status}`);
-  const messages = (await response.json()) as AgentMsg[];
-  if (signal?.aborted) return;
-  const events = messages.flatMap((message): eventWithTime[] =>
-    message.kind === "rrweb" ? [message.e] : [],
-  );
-  const snapshotEnd = events.findIndex((event) => event.type === EventType.FullSnapshot);
-  if (snapshotEnd < 0) throw new Error("fixture has no FullSnapshot");
-  const tab = FIXTURE_TAB;
-  mirror.handle({
-    t: "snapshot",
-    tab,
-    epoch: 1,
-    seq: snapshotEnd + 1,
-    data: events.slice(0, snapshotEnd + 1),
-  });
-  const tail = events.slice(snapshotEnd + 1);
-  if (tail.length > 0) {
-    mirror.handle({
-      t: "delta",
-      tab,
-      epoch: 1,
-      seq: snapshotEnd + 2,
-      data: tail,
-    });
-  }
 }
 
 export interface MirrorRuntimeOptions {

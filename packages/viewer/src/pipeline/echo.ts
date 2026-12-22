@@ -87,6 +87,8 @@ interface EchoRestoreState {
 // @rrweb/types MouseInteractions.Focus/Blur. Protocol intentionally exports only the frozen rrweb
 // event surface, so keep these replay-internal discriminators local to the viewer.
 const MOUSE_INTERACTION_FOCUS_EVENTS = new Set([5, 6]);
+/** Without acks, typing has settled this long after the last key. */
+const DECAY_MS = 1_000;
 /** How long an applied text change may still wait in the replay buffer. */
 const PASSED_TEXT_MEMORY_MS = 3_000;
 /** A reconcile the runtime could not send yet is asked for again this often, this many times. */
@@ -131,7 +133,6 @@ export interface EchoFilter extends Stage {
 }
 
 export interface EchoFilterOptions {
-  decayMs?: number;
   now?: () => number;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
@@ -142,7 +143,7 @@ export interface EchoFilterOptions {
   onContenteditableReconcile?: () => boolean | void;
   /** The replay's node for an rrweb id, to compare local text with what the page reports. */
   nodeFor?: (id: number) => Node | null;
-  /** Input acks: with `enabled()`, they decide when typing has settled instead of `decayMs`. */
+  /** Input acks: with `enabled()`, they decide when typing has settled instead of DECAY_MS. */
   acks?: EchoAcks;
   /**
    * An IME composition is open in the replay. With acks, a field is then not brought back in step
@@ -174,7 +175,6 @@ export function localFieldText(element: HTMLElement): string {
 }
 
 export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
-  const decayMs = options.decayMs ?? 1_000;
   const now = options.now ?? Date.now;
   const schedule = options.setTimer ?? setTimeout;
   const cancel = options.clearTimer ?? clearTimeout;
@@ -193,7 +193,7 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
     ackMode()
       ? at - state.lastKeyTs < ACK_LIVENESS_MS * 2 &&
         (state.awaiting === true || (acks?.outstanding() ?? 0) > 0)
-      : at - state.lastKeyTs < decayMs;
+      : at - state.lastKeyTs < DECAY_MS;
   /** When a field was last typed into, or a key went down in one. */
   let lastTyped = Number.NEGATIVE_INFINITY;
   const nodes = new Map<number, EditingState>();
@@ -282,7 +282,7 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
           return;
         }
       }
-      const remaining = ackMode() ? 0 : state.lastKeyTs + decayMs - now();
+      const remaining = ackMode() ? 0 : state.lastKeyTs + DECAY_MS - now();
       if (remaining > 0) {
         if (state.timer !== null) cancel(state.timer);
         state.timer = schedule(() => reconcile(nodeId), remaining);
@@ -340,11 +340,11 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
       return;
     }
     if (state.timer !== null) cancel(state.timer);
-    const remaining = Math.max(0, decayMs - (now() - state.lastKeyTs));
+    const remaining = Math.max(0, DECAY_MS - (now() - state.lastKeyTs));
     state.timer = schedule(() => {
       const current = nodes.get(nodeId);
       if (current !== state) return;
-      if (now() - current.lastKeyTs < decayMs) {
+      if (now() - current.lastKeyTs < DECAY_MS) {
         armDecay(nodeId, current);
         return;
       }

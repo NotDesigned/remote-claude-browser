@@ -33,10 +33,6 @@ export interface ResyncControllerOptions {
   now?: () => number;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
-  windowMs?: number;
-  maxResyncs?: number;
-  backoffBaseMs?: number;
-  backoffMaxMs?: number;
 }
 
 export interface ResyncController {
@@ -61,20 +57,6 @@ export function createResyncController(options: ResyncControllerOptions): Resync
   const now = options.now ?? Date.now;
   const schedule = options.setTimer ?? setTimeout;
   const cancel = options.clearTimer ?? clearTimeout;
-  const windowMs = positiveInteger("windowMs", options.windowMs ?? RESYNC_WINDOW_MS);
-  const maxResyncs = positiveInteger("maxResyncs", options.maxResyncs ?? MAX_RESYNCS_PER_WINDOW);
-  const backoffBaseMs = positiveInteger(
-    "backoffBaseMs",
-    options.backoffBaseMs ?? RESYNC_BACKOFF_BASE_MS,
-  );
-  const backoffMaxMs = positiveInteger(
-    "backoffMaxMs",
-    options.backoffMaxMs ?? RESYNC_BACKOFF_MAX_MS,
-  );
-  if (backoffMaxMs < backoffBaseMs) {
-    throw new RangeError("backoffMaxMs must be greater than or equal to backoffBaseMs");
-  }
-
   const tabs = new Map<TabId, MutableTabState>();
   let disposed = false;
 
@@ -91,7 +73,7 @@ export function createResyncController(options: ResyncControllerOptions): Resync
       };
       tabs.set(tab, state);
     }
-    prune(state, now(), windowMs);
+    prune(state, now());
     return state;
   };
 
@@ -119,10 +101,10 @@ export function createResyncController(options: ResyncControllerOptions): Resync
     state.timer = null;
     const reason = state.pendingReason;
     if (disposed || reason === null) return;
-    prune(state, now(), windowMs);
-    if (state.sentAt.length >= maxResyncs) {
+    prune(state, now());
+    if (state.sentAt.length >= MAX_RESYNCS_PER_WINDOW) {
       state.storm = true;
-      wait(tab, state, state.sentAt[0]! + windowMs - now());
+      wait(tab, state, state.sentAt[0]! + RESYNC_WINDOW_MS - now());
       return;
     }
     // A socket that is connecting drops what it is given; the request stays pending until sent.
@@ -144,12 +126,15 @@ export function createResyncController(options: ResyncControllerOptions): Resync
       const state = mutable(tab);
       if (state.pendingReason !== null) return false;
       state.pendingReason = reason;
-      state.storm = state.sentAt.length >= maxResyncs;
+      state.storm = state.sentAt.length >= MAX_RESYNCS_PER_WINDOW;
       const delayMs = state.storm
-        ? state.sentAt[0]! + windowMs - now()
+        ? state.sentAt[0]! + RESYNC_WINDOW_MS - now()
         : state.sentAt.length === 0
           ? 0
-          : Math.min(backoffMaxMs, backoffBaseMs * 2 ** (state.sentAt.length - 1));
+          : Math.min(
+              RESYNC_BACKOFF_MAX_MS,
+              RESYNC_BACKOFF_BASE_MS * 2 ** (state.sentAt.length - 1),
+            );
       if (delayMs === 0) dispatch(tab, state);
       else wait(tab, state, delayMs);
       return true;
@@ -178,14 +163,7 @@ export function createResyncController(options: ResyncControllerOptions): Resync
   };
 }
 
-function prune(state: MutableTabState, at: number, windowMs: number): void {
-  const cutoff = at - windowMs;
+function prune(state: MutableTabState, at: number): void {
+  const cutoff = at - RESYNC_WINDOW_MS;
   while (state.sentAt.length > 0 && state.sentAt[0]! <= cutoff) state.sentAt.shift();
-}
-
-function positiveInteger(name: string, value: number): number {
-  if (!Number.isSafeInteger(value) || value < 1) {
-    throw new RangeError(`${name} must be a positive safe integer`);
-  }
-  return value;
 }

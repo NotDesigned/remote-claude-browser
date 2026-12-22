@@ -88,7 +88,6 @@ export interface GatewaySocketOptions {
   onRttSample?(rttMs: number): void;
   /** Download speed since the previous ping, measured on the wire by the gateway. */
   onSpeedSample?(bytesPerSecond: number): void;
-  rttIntervalMs?: number;
   now?: () => number;
   /** Identifies this page instance across reconnects; it grants no access permissions. */
   connectionKey?: string;
@@ -130,10 +129,6 @@ export function connectGateway(
     options.socketFactory ??
     ((socketUrl: string) => new WebSocket(socketUrl) as unknown as WebSocketLike);
   const reconnectDelayMs = options.reconnectDelayMs ?? 500;
-  const rttIntervalMs = options.rttIntervalMs ?? RTT_INTERVAL_MS;
-  if (!Number.isSafeInteger(rttIntervalMs) || rttIntervalMs < 1) {
-    throw new RangeError("rttIntervalMs must be a positive safe integer");
-  }
   const now = options.now ?? Date.now;
   const socketUrl = new URL(url);
   socketUrl.searchParams.set(
@@ -216,7 +211,7 @@ export function connectGateway(
   const tick = () => {
     const at = now();
     // A page frozen in the background runs this before the messages that came meanwhile.
-    if (at - lastTickAt > 2 * rttIntervalMs) quietSince = null;
+    if (at - lastTickAt > 2 * RTT_INTERVAL_MS) quietSince = null;
     lastTickAt = at;
     ping();
   };
@@ -250,7 +245,7 @@ export function connectGateway(
       openedAt = now();
       stopMonitoring();
       lastTickAt = now();
-      rttTimer = setInterval(tick, rttIntervalMs);
+      rttTimer = setInterval(tick, RTT_INTERVAL_MS);
       options.onStateChange?.("open", reconnected);
     };
 

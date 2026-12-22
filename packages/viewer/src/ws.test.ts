@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { connectGateway } from "../src/ws";
+import { connectGateway, RTT_INTERVAL_MS } from "./ws";
 
 class FakeSocket {
   readyState = 0;
@@ -46,7 +46,7 @@ describe("connectGateway", () => {
     sockets[0]!.open();
     expect(sockets[0]!.sent).toEqual([]);
     gateway.send({ t: "resync-req", tab: "T1", reason: "test" });
-    expect(sockets[0]!.sent.map(JSON.parse)).toEqual([
+    expect(sockets[0]!.sent.map((raw): unknown => JSON.parse(raw))).toEqual([
       { t: "resync-req", tab: "T1", reason: "test" },
     ]);
 
@@ -118,7 +118,7 @@ describe("connectGateway", () => {
     expect(sockets[1]!.sent).toEqual([]);
     sockets[1]!.open();
 
-    expect(sockets[1]!.sent.map(JSON.parse)).toEqual([
+    expect(sockets[1]!.sent.map((raw): unknown => JSON.parse(raw))).toEqual([
       { t: "view", tab: "T1", w: 1280, h: 720, dpr: 1 },
       { t: "resync-req", tab: "T1", reason: "ws reconnect" },
     ]);
@@ -146,7 +146,6 @@ describe("connectGateway", () => {
       states: string[] = [];
     const gateway = connectGateway("ws://example.test/ws?sid=client-1", () => {}, {
       reconnectDelayMs: 25,
-      rttIntervalMs: 100,
       socketFactory: () => {
         const socket = new FakeSocket();
         sockets.push(socket);
@@ -155,7 +154,7 @@ describe("connectGateway", () => {
       onStateChange: (state) => states.push(state),
     });
     sockets[0]!.open();
-    vi.advanceTimersByTime(100);
+    vi.advanceTimersByTime(RTT_INTERVAL_MS);
     expect(sockets[0]!.sent).toHaveLength(1);
     sockets[0]!.close(code);
     gateway.send({ t: "text", tab: "T1", insert: "stale page input" });

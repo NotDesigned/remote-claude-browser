@@ -47,6 +47,10 @@ interface PendingServerSnap {
   respectLocalSuppression: boolean;
 }
 
+/** A scroller's position goes upstream at most this often. */
+const THROTTLE_MS = 100;
+/** The page's own scrolls of a scroller are held off this long after the person scrolled it. */
+const SUPPRESS_MS = 500;
 /** Browser/scaling/anchoring differences below this distance are the same semantic position. */
 export const SCROLL_MATCH_EPSILON_PX = 3;
 /** Replay's smooth scroll keeps stepping for a moment after coming within the distance above. */
@@ -70,8 +74,6 @@ export interface ScrollFilter extends Stage {
 export interface ScrollFilterOptions {
   send(message: Extract<Up, { t: "scroll" }>): void;
   now?: () => number;
-  throttleMs?: number;
-  suppressMs?: number;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
   /** Where a scroller of the page in view is now, if known. */
@@ -80,8 +82,6 @@ export interface ScrollFilterOptions {
 
 export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
   const now = options.now ?? Date.now;
-  const throttleMs = options.throttleMs ?? 100;
-  const suppressMs = options.suppressMs ?? 500;
   const schedule = options.setTimer ?? setTimeout;
   const cancel = options.clearTimer ?? clearTimeout;
   const userScrolling = new Map<number, UserScrollState>();
@@ -142,7 +142,7 @@ export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
         const pending = pendingServerSnaps.get(nodeId);
         if (pending?.timer !== timer) return;
         const local = userScrolling.get(nodeId);
-        const remaining = local === undefined ? 0 : suppressMs - (now() - local.lastLocalTs);
+        const remaining = local === undefined ? 0 : SUPPRESS_MS - (now() - local.lastLocalTs);
         if (pending.respectLocalSuppression && remaining > 0) {
           scheduleReconcile(nodeId, pending.x, pending.y, remaining, true);
           return;
@@ -162,13 +162,13 @@ export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
     const nodeId = documentScrollNodes.get(data.id)?.nodeId ?? data.id;
     const local = userScrolling.get(nodeId);
     const reconcile = documentReconciles.get(nodeId)?.reconcile;
-    if (local !== undefined && ctx.nowMs - local.lastLocalTs < suppressMs) {
+    if (local !== undefined && ctx.nowMs - local.lastLocalTs < SUPPRESS_MS) {
       if (reconcile !== undefined) {
         scheduleReconcile(
           nodeId,
           data.x,
           data.y,
-          suppressMs - (ctx.nowMs - local.lastLocalTs),
+          SUPPRESS_MS - (ctx.nowMs - local.lastLocalTs),
           true,
         );
       }
@@ -233,7 +233,7 @@ export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
     userScrolling.set(nodeId, state);
 
     const elapsed = timestamp - state.lastSentTs;
-    if (elapsed >= throttleMs) {
+    if (elapsed >= THROTTLE_MS) {
       if (state.timer !== null) cancel(state.timer);
       send(tab, nodeId, state, x, y);
       return;
@@ -247,7 +247,7 @@ export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
           if (current === undefined || current.pending === null) return;
           send(tab, nodeId, current, current.pending.x, current.pending.y);
         },
-        Math.max(0, throttleMs - elapsed),
+        Math.max(0, THROTTLE_MS - elapsed),
       );
     }
   };
