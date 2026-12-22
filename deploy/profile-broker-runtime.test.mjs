@@ -9,7 +9,7 @@ import { request } from "node:http";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { networkIdentity, startProfileBroker } from "./profile-broker.mjs";
+import { networkIdentity, persistentSecret, startProfileBroker } from "./profile-broker.mjs";
 
 const IP = `#!/bin/sh
 # ip netns exec <name> <program> <arguments>
@@ -161,6 +161,17 @@ const answers = (path) =>
     socket.once("error", () => resolve(false));
   });
 
+const proxyRequest = (port, username, url) =>
+  new Promise((resolve, reject) => {
+    const authorization = `Basic ${btoa(`${username}:x`)}`;
+    const sent = request(
+      { port, path: url, headers: { "proxy-authorization": authorization } },
+      resolve,
+    );
+    sent.once("error", reject);
+    sent.end();
+  });
+
 test("a page's hostname reaches the resolver as a name, never as an option of Node", async (t) => {
   const { call, start } = await runtime(t);
   assert.equal((await start("a")).status, 200);
@@ -243,19 +254,7 @@ test("the CPA proxy ends a response its upstream cut short, and stops one nobody
   const { call, proxyPort, seen } = await runtime(t);
   const { body } = await call("POST", "/egress/n/start", { node: {} });
   const { username } = new URL(body.externalProxyUrl);
-  const get = (path) =>
-    new Promise((resolve, reject) => {
-      const sent = request(
-        {
-          port: proxyPort,
-          path: `http://site.invalid${path}`,
-          headers: { "proxy-authorization": `Basic ${btoa(`${username}:x`)}` },
-        },
-        resolve,
-      );
-      sent.once("error", reject);
-      sent.end();
-    });
+  const get = (path) => proxyRequest(proxyPort, username, `http://site.invalid${path}`);
   await assert.rejects(
     async () => {
       for await (const _chunk of await get("/truncated"));
@@ -265,4 +264,27 @@ test("the CPA proxy ends a response its upstream cut short, and stops one nobody
   );
   (await get("/endless")).destroy();
   await seen("endless-closed");
+});
+
+test("a client that hangs up on its refusal does not end the broker", async (t) => {
+  const { call, proxyPort } = await runtime(t);
+  for (let attempt = 0; attempt < 20; attempt++)
+    await new Promise((resolve) => {
+      const socket = connect(proxyPort, "127.0.0.1", () => {
+        socket.write("CONNECT site.invalid:443 HTTP/1.1\r\n\r\n", () => socket.resetAndDestroy());
+      });
+      socket.once("close", resolve);
+    });
+  assert.equal((await call("GET", "/egress/n/status")).status, 200);
+});
+
+test("the key behind the proxy tokens outlives a restart, and an empty file is replaced", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "broker-secret-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "secret");
+  await writeFile(path, "");
+  const secret = await persistentSecret(path);
+  assert.match(secret, /^[0-9a-f]{64}$/);
+  assert.equal(await persistentSecret(path), secret);
+  assert.deepEqual(await readdir(directory), ["secret"]);
 });
