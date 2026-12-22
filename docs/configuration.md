@@ -151,8 +151,8 @@
 | `MIRROR_LIVE_TREE_RING_EVENTS` | `2000`                      | 每个标签页留多少个最近的增量，用来只补发查看端缺的部分；更早的查看端改发合成的快照 |
 | `MIRROR_LIVE_TREE_RING_BYTES` | `2097152`（2 MiB）           | 同上，按字节计的上限 |
 | `MIRROR_LIVE_TREE_TAB_MAX_NODES` | `400000`                  | 一个文档的实时树超过这么多节点时，这个文档改用快照加变化记录 |
-| `MIRROR_LIVE_TREE_TAB_MAX_MB` | `48`                         | 同上，按估算的内存（MB）计 |
-| `MIRROR_LIVE_TREE_TOTAL_MAX_MB` | 内存的 10%，最多 `256`      | 所有标签页的实时树加在一起的上限（MB）。超出时最久没看的后台标签页先放掉实时树，下次有人要看时再向网页要快照 |
+| `MIRROR_LIVE_TREE_TAB_MAX_MB` | `192`                        | 同上，按估算的内存（MB）计。超出后每次补齐都要网页重拍整页，长对话会明显变慢 |
+| `MIRROR_LIVE_TREE_TOTAL_MAX_MB` | 内存的 10%，最多 `768`      | 所有标签页的实时树加在一起的上限（MB）。超出时最久没看的后台标签页先放掉实时树，下次有人要看时再向网页要快照 |
 | `MIRROR_LIVE_TREE_MAX_SIDECAR` | `20000`                     | 每个文档按顺序保存的样式表增删改的条数上限，超出时向网页要一次快照把它们合并进样式表 |
 | `MIRROR_LIVE_TREE_VERIFY` | `0`                              | `1` 时，标签页空闲下来、自上次核对后又有 500 次以上的变化，最多每 30 秒向网页要一次快照（`hub/tabhub.ts`），和实时树逐个节点比较；一致时不发给查看端，不一致时换用网页的快照。诊断用 |
 | `MIRROR_LIVE_TREE_LOG`  | 开启                              | `0` 不再输出以 `live-tree:` 开头的实时树调试日志。这些日志只含标签页和节点的 id、数量和种类，不含页面内容（`hub/live-tree/metrics.ts`） |
