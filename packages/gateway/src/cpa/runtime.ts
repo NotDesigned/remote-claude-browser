@@ -89,6 +89,11 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
   const lifecycle = createLifecycleLock();
   const proxyStates = new Map<string, { health: CpaExitHealth }>();
   const credentialTimeZones = new Map<string, string>();
+  /**
+   * Credentials whose last exit change failed. CPA may have made it all the same, so one of these
+   * may go out through a node other than the saved one until that is applied again.
+   */
+  const unsettled = new Set<string>();
   const browserCallbacks = new Map<string, Promise<boolean>>();
   const browserOAuth = (
     user: FrontendUser,
@@ -170,14 +175,26 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
     );
   };
   const applyProxy = async (value: CpaInstance, name: string, proxy: CpaProxy) => {
-    await management(value, "PATCH", "/credentials/fields", {
-      name,
-      proxy_url: proxy.url,
-      timezone: proxy.timeZone,
-    });
+    const key = `${value.id}:${name}`;
+    try {
+      await management(value, "PATCH", "/credentials/fields", {
+        name,
+        proxy_url: proxy.url,
+        timezone: proxy.timeZone,
+      });
+    } catch (error) {
+      unsettled.add(key);
+      throw error;
+    }
+    unsettled.delete(key);
     proxyStates.set(`${value.id}:${proxy.id}`, proxy);
-    credentialTimeZones.set(`${value.id}:${name}`, proxy.timeZone);
+    credentialTimeZones.set(key, proxy.timeZone);
   };
+  /** The state of the exit a credential is shown on, unless it may be on another one. */
+  const credentialHealth = (id: string, name: string): CpaExitHealth =>
+    unsettled.has(`${id}:${name}`)
+      ? { status: "error", error: "出口切换未得到确认，正在恢复到已保存的节点" }
+      : (proxyStates.get(`${id}:${binding(id, name)}`)?.health ?? { status: "unchecked" });
   const disableUnbound = async (value: CpaInstance) => {
     for (const { name, disabled } of await credentials(value))
       if (!binding(value.id, name) && !disabled)
@@ -214,11 +231,7 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
             : bound.length < entries.length
               ? "needs-binding"
               : "unavailable";
-        const exits = bound.map(
-          (entry) =>
-            proxyStates.get(`${value.id}:${binding(value.id, entry.name)}`)?.health.status ??
-            "unchecked",
-        );
+        const exits = bound.map((entry) => credentialHealth(value.id, entry.name).status);
         egress = exits.includes("error")
           ? "error"
           : exits.includes("checking")
@@ -340,7 +353,10 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
     }
     return failures;
   };
-  /** Saves finished sign-ins and gives credentials the time zone their exit has now. */
+  /**
+   * Saves finished sign-ins, puts credentials whose exit is in doubt back on their saved one, and
+   * gives the others the time zone their exit has now.
+   */
   const reconcileOAuth = (resolveUser: RestoreUser) =>
     lifecycle.run(async () => {
       const failures: RestoreFailure[] = [];
@@ -356,8 +372,17 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
         }
         await refreshHealth(value);
         for (const { name, proxyId } of store.credentialBindings(value.id)) {
-          const health = proxyStates.get(`${value.id}:${proxyId}`)?.health;
           const key = `${value.id}:${name}`;
+          if (unsettled.has(key) && boundExit(proxyId)) {
+            try {
+              const proxy = await options.resolveProxyForUser(user, proxyId, value);
+              await applyProxy(value, name, proxy);
+            } catch {
+              failures.push({ instanceId: value.id, proxyId, code: "CPA_PROXY_SYNC" });
+            }
+            continue;
+          }
+          const health = proxyStates.get(`${value.id}:${proxyId}`)?.health;
           const timeZone = health?.timeZone;
           if (
             health?.status !== "healthy" ||
@@ -452,7 +477,7 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
         const value = store.ownedBy(userId);
         if (value) {
           await driver.remove(value);
-          for (const cache of [proxyStates, credentialTimeZones])
+          for (const cache of [proxyStates, credentialTimeZones, unsettled])
             for (const key of cache.keys()) if (key.startsWith(`${value.id}:`)) cache.delete(key);
           for (const { state } of store.pendingOAuth(value.id)) browserCallbacks.delete(state);
         }
@@ -555,9 +580,7 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
           proxyId,
           needsBinding: !proxyId,
           timeZone: credentialTimeZones.get(`${id}:${name}`),
-          exitHealth: proxyStates.get(`${id}:${proxyId}`)?.health ?? {
-            status: "unchecked" as const,
-          },
+          exitHealth: credentialHealth(id, name),
         };
       });
     },
@@ -611,6 +634,7 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
         );
         store.removeCredential(id, name);
         credentialTimeZones.delete(`${id}:${name}`);
+        unsettled.delete(`${id}:${name}`);
       });
     },
     startOAuth(user: FrontendUser, id: string, proxyId: string) {
