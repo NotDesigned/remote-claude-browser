@@ -17,6 +17,7 @@ import { createInputRelay, type InputMsg } from "../packages/gateway/src/input/r
 import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
 import { writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
+import { watchdog } from "./lib/wait.mts";
 import { smokeLiveTree } from "./lib/live-tree.mts";
 import {
   INPUT_TYPES,
@@ -112,7 +113,7 @@ let connectionCount = 0;
 let silentConnection = false;
 let mode: "dom" | "px" = "dom";
 let viewport = { w: 375, h: 640 };
-const watchdog = setTimeout(() => process.exit(124), 240000);
+const timer = watchdog(240_000);
 let acks: ReturnType<typeof createAckHarness> | undefined;
 const broadcast = (message: Down) => {
   if (silentConnection) return;
@@ -696,9 +697,12 @@ try {
     JSON.stringify(result, null, 2),
   );
   console.log(JSON.stringify(result, null, 2));
-  if (!baseline) for (const [name, ok] of Object.entries(checks)) assert.equal(ok, true, name);
+  if (!baseline) {
+    const failed = Object.keys(checks).filter((name) => !checks[name]);
+    assert.deepEqual(failed, [], "checks that failed (the whole result is above)");
+  }
 } finally {
-  clearTimeout(watchdog);
+  clearTimeout(timer);
   hub.invalidateDocument();
   if (viewerBrowser !== browser) await viewerBrowser.close();
   await browser.close();

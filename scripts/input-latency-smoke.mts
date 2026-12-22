@@ -12,9 +12,10 @@ import type { Up, Down, eventWithTime } from "../packages/protocol/src/index";
 import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
 import { writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
+import { watchdog } from "./lib/wait.mts";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use limited-run.sh");
-const watchdog = setTimeout(() => process.exit(124), 90000);
+const timer = watchdog(90_000);
 const require = createRequire(new URL("../packages/gateway/package.json", import.meta.url));
 const { WebSocketServer } = require("ws");
 const root = viewerDist();
@@ -492,7 +493,7 @@ try {
     console.error("Fixture input diagnostics:", JSON.stringify(await failureDetails()));
   throw error;
 } finally {
-  clearTimeout(watchdog);
+  clearTimeout(timer);
   await browser.close();
   for (const socket of wss.clients) socket.terminate();
   await new Promise<void>((r) => wss.close(r));

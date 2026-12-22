@@ -16,6 +16,7 @@ import { TabHub } from "../packages/gateway/src/hub/tabhub";
 import { createInputRelay, type InputMsg } from "../packages/gateway/src/input/relay";
 import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
 import { chromePath } from "./lib/chrome.mjs";
+import { watchdog } from "./lib/wait.mts";
 import {
   INPUT_TYPES,
   WebSocketServer,
@@ -83,7 +84,7 @@ const browser = await chromium.launch({
   executablePath: chromePath(),
   headless: true,
 });
-const watchdog = setTimeout(() => process.exit(124), 270_000);
+const timer = watchdog(270_000);
 
 interface Device {
   label: string;
@@ -323,7 +324,7 @@ try {
     if (device.phone) await scenario(device, true);
   }
 } finally {
-  clearTimeout(watchdog);
+  clearTimeout(timer);
   await browser.close();
   server.close();
 }

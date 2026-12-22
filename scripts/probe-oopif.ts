@@ -8,7 +8,6 @@
 import assert from "node:assert/strict";
 import { access, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,7 +19,9 @@ import {
   type BrowserTargetInfo,
 } from "../packages/gateway/src/browser/launch";
 import type { AgentLink, TargetRef } from "../packages/gateway/src/types";
-import { waitFor as waitForValue } from "./lib/wait.mts";
+import { chromePath } from "./lib/chrome.mjs";
+import { freePort } from "./lib/e2e-gateway.mts";
+import { delay, waitFor as waitForValue } from "./lib/wait.mts";
 
 const START_TIMEOUT_MS = 60_000;
 const ACTION_TIMEOUT_MS = 20_000;
@@ -63,19 +64,6 @@ interface RrwebFinding {
   methods: ["getId", "getIds", "getRemoteId", "getRemoteIds"];
   pluginAccessor: "plugins[].getMirror";
   viable: true;
-}
-
-function freePort(): Promise<number> {
-  const server = createNetServer();
-  return new Promise<number>((resolvePort, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      assert(address && typeof address !== "string");
-      const port = address.port;
-      server.close((error) => (error === undefined ? resolvePort(port) : reject(error)));
-    });
-  });
 }
 
 function waitFor<T>(
@@ -187,7 +175,6 @@ function lifecycleLine(event: CdpLifecycleEvent): string {
 function observeLifecycle(
   browser: BrowserHandle,
   agent: AgentLink,
-  targets: Map<string, TargetRef>,
 ): { events: CdpLifecycleEvent[]; hellos: AgentHello[] } {
   const events: CdpLifecycleEvent[] = [];
   const hellos: AgentHello[] = [];
@@ -247,14 +234,6 @@ function observeLifecycle(
       type: info.type,
       url: info.url,
     });
-  });
-
-  // Keep the target registry up to date even when Chromium reuses a targetId with a new session.
-  browser.onAttached((target) => targets.set(target.targetId, target));
-  browser.onDetached((target) => {
-    if (targets.get(target.targetId)?.sessionId === target.sessionId) {
-      targets.delete(target.targetId);
-    }
   });
 
   return { events, hellos };
@@ -334,11 +313,8 @@ function frameIdentity(hello: AgentHello, frameId: string, isolateId: string): F
 }
 
 async function main(): Promise<void> {
-  const chromePath = process.env.CHROME_PATH;
-  if (chromePath === undefined || chromePath.trim() === "") {
-    throw new Error("CHROME_PATH must point to the system Chromium executable");
-  }
-  await access(chromePath);
+  const executablePath = chromePath();
+  await access(executablePath);
 
   const rrweb = await inspectRrwebDist();
   const port = await freePort();
@@ -351,7 +327,7 @@ async function main(): Promise<void> {
 
   try {
     browser = await launchBrowser({
-      executablePath: chromePath,
+      executablePath,
       headful: false,
       userDataDir: profileDir,
       args: [
@@ -370,7 +346,7 @@ async function main(): Promise<void> {
       }
     });
     const agent = createAgentLink(browser);
-    const observed = observeLifecycle(browser, agent, targets);
+    const observed = observeLifecycle(browser, agent);
 
     const page = await waitFor("initial page target", START_TIMEOUT_MS, () =>
       [...targets.values()].find((target) => target.type === "page"),
@@ -432,7 +408,7 @@ async function main(): Promise<void> {
     });
     const cIsolateId = await readIsolateId(browser, cTarget);
     const after = frameIdentity(cHello, cFrameId, cIsolateId);
-    await new Promise((resolveWait) => setTimeout(resolveWait, 500));
+    await delay(500);
     const swapEvents = observed.events.filter((event) => event.sequence > swapStartSequence);
 
     const targetStable = before.targetId === after.targetId;

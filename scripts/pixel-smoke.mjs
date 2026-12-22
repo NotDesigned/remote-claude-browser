@@ -6,12 +6,10 @@ import { chromium } from "playwright";
 import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
 import { artifactPath, writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
+import { watchdog } from "./lib/wait.mts";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use scripts/limited-run.sh");
-const watchdog = setTimeout(() => {
-  console.error("Pixel fixture timed out");
-  process.exit(124);
-}, 90000);
+const timer = watchdog(90_000);
 const require = createRequire(new URL("../packages/gateway/package.json", import.meta.url));
 const { WebSocketServer } = require("ws");
 const root = viewerDist();
@@ -321,7 +319,7 @@ try {
   );
   console.log(JSON.stringify({ fixtureOnly: true, checks }, null, 2));
 } finally {
-  clearTimeout(watchdog);
+  clearTimeout(timer);
   await browser.close();
   for (const socket of wss.clients) socket.terminate();
   await new Promise((resolve) => wss.close(resolve));
