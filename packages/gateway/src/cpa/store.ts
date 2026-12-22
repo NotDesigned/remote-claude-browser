@@ -123,29 +123,6 @@ export async function createCpaStore(options: {
       InstanceRow | undefined;
     return row && instance(row);
   };
-  const saveKey = (instanceId: string, name: string, token: string, userId: string): CpaKey => {
-    const clean = name.trim();
-    if (!clean || [...clean].length > 80)
-      throw new CpaError(400, "CPA_KEY_NAME", "调用密钥名称需要 1 到 80 个字");
-    const result = {
-      id: `key-${randomBytes(10).toString("hex")}`,
-      instanceId,
-      userId,
-      name: clean,
-      prefix: token.slice(0, 12),
-      createdAt: now(),
-    };
-    db.prepare("INSERT INTO cpa_api_keys VALUES(?,?,?,?,?,?,?)").run(
-      result.id,
-      instanceId,
-      userId,
-      clean,
-      digest(token),
-      result.prefix,
-      result.createdAt,
-    );
-    return result;
-  };
   return {
     get,
     ownedBy(userId: string): CpaInstance | undefined {
@@ -236,23 +213,30 @@ export async function createCpaStore(options: {
         .all(instanceId)
         .map(keyInfo);
     },
+    /** A new caller key; only its hash is kept, so the token is shown this once. */
     issueKey(instanceId: string, name: string, userId: string): CpaKey & { token: string } {
+      const clean = name.trim();
+      if (!clean || [...clean].length > 80)
+        throw new CpaError(400, "CPA_KEY_NAME", "调用密钥名称需要 1 到 80 个字");
       const token = `rcpa_${randomBytes(32).toString("base64url")}`;
-      return { ...saveKey(instanceId, name, token, userId), token };
-    },
-    /** Registers a legacy caller key without retaining or returning the original token. */
-    importKey(instanceId: string, name: string, token: string, userId?: string): CpaKey {
-      const existing = db
-        .prepare("SELECT * FROM cpa_api_keys WHERE token_hash=?")
-        .get(digest(token));
-      if (existing) {
-        if (existing.instance_id !== instanceId)
-          throw new CpaError(409, "CPA_KEY_CONFLICT", "调用密钥已属于其他 CPA 实例");
-        return keyInfo(existing);
-      }
-      const owner = userId ?? get(instanceId)?.ownerId;
-      if (!owner) throw new CpaError(400, "CPA_KEY_OWNER", "导入共享调用密钥时需要指定用户");
-      return saveKey(instanceId, name, token, owner);
+      const key: CpaKey = {
+        id: `key-${randomBytes(10).toString("hex")}`,
+        instanceId,
+        userId,
+        name: clean,
+        prefix: token.slice(0, 12),
+        createdAt: now(),
+      };
+      db.prepare("INSERT INTO cpa_api_keys VALUES(?,?,?,?,?,?,?)").run(
+        key.id,
+        instanceId,
+        userId,
+        clean,
+        digest(token),
+        key.prefix,
+        key.createdAt,
+      );
+      return { ...key, token };
     },
     resolveKey(token: string): { instance: CpaInstance; userId: string } | undefined {
       const row = db
@@ -264,9 +248,6 @@ export async function createCpaStore(options: {
     },
     revokeKey(instanceId: string, keyId: string) {
       db.prepare("DELETE FROM cpa_api_keys WHERE instance_id=? AND id=?").run(instanceId, keyId);
-    },
-    revokeUserKeys(userId: string) {
-      db.prepare("DELETE FROM cpa_api_keys WHERE user_id=?").run(userId);
     },
     removeUser(userId: string) {
       db.exec("BEGIN");

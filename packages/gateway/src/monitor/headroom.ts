@@ -29,5 +29,3 @@ export function createResourceMonitor(
     },
   };
 }
-
-export type ResourceMonitor = ReturnType<typeof createResourceMonitor>;

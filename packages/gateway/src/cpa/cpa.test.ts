@@ -310,7 +310,7 @@ describe("CPA instance and key boundaries", () => {
     expect(() => runtime.inference(key.token)).toThrow();
     users.set(alice.id, alice);
     expect(runtime.inference(key.token).id).toBe(value.id);
-    store.revokeUserKeys(alice.id);
+    store.revokeKey(value.id, key.id);
     expect(() => runtime.inference(key.token)).toThrow();
   });
   it("removes only a deleted user's CPA data after its container and volumes are removed", async () => {
