@@ -38,7 +38,7 @@ import {
   Mod,
   type RemoteFocus,
   type TabId,
-  type Up,
+  type InputUp,
 } from "@mirror/protocol";
 import { eventMods, keyEventMessage, keyMessage, sendKeyPress } from "./encode";
 import {
@@ -138,7 +138,7 @@ export interface HybridInputOptions {
   active(): boolean;
   tab(): TabId | null;
   /** Sends one input message; false when it was not sent. */
-  send(message: Up): boolean;
+  send(message: InputUp): boolean;
   lastStamped(tab: TabId): number;
   outstanding(tab: TabId): number;
   getNodeId(node: Node): number;
@@ -615,7 +615,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const tab = options.tab();
     if (tab === null) return false;
     let sent = true;
-    const send = (message: Up) => {
+    const send = (message: InputUp) => {
       if (!options.send(message)) sent = false;
     };
     for (const op of ops) {

@@ -1117,7 +1117,7 @@ describe("D10 recovery triggers", () => {
     });
     mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [full(1_000)] });
     mirror.connectionLost();
-    mirror.recover("echo reconcile");
+    mirror.reconcileEditable("echo reconcile");
     mirror.connectionRestored(true);
     expect(requests).toEqual(["echo reconcile", "ws reconnect"]);
     mirror.teardown();

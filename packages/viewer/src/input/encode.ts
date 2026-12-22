@@ -2,7 +2,7 @@
  * Wire encoders shared by page mode (input/*) and pixel mode (pxview.tsx, px-ime.ts): the same
  * modifier bits, key pairs and pointer messages whichever surface the person is using.
  */
-import { Mod, type TabId, type Up } from "@mirror/protocol";
+import { Mod, type TabId, type InputUp, type Up } from "@mirror/protocol";
 
 export type KeyMessage = Extract<Up, { t: "key" }>;
 export type PointerMessage = Extract<Up, { t: "ptr" }>;
@@ -52,7 +52,7 @@ export function keyEventMessage(
 
 /** A whole key press (down, then up), for a key the local event stream never delivered as such. */
 export function sendKeyPress(
-  send: (message: Up) => void,
+  send: (message: InputUp) => void,
   tab: TabId,
   key: string,
   code: string,

@@ -15,7 +15,7 @@
  * no composition is open and the replay shows what the page reported: writing a field's value
  * restarts a phone keyboard.
  */
-import type { RemoteFocus, TabId, Up } from "@mirror/protocol";
+import type { RemoteFocus, TabId, InputUp } from "@mirror/protocol";
 import { editHash, Mod } from "@mirror/protocol";
 import { createCompositionGuard } from "./composition-guard";
 import { eventMods, isPasteShortcut, keyEventMessage, keyMessage, sendKeyPress } from "./encode";
@@ -51,7 +51,7 @@ export interface ProxyInputOptions {
   doc: Document;
   tab(): TabId | null;
   /** Sends one input message; false when it was not sent. */
-  send(message: Up): boolean;
+  send(message: InputUp): boolean;
   /** The newest iseq stamped for the tab (input-seq.ts). */
   lastStamped(tab: TabId): number;
   /** Inputs of the tab sent and not yet acknowledged. */
@@ -305,7 +305,7 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
     const before = options.lastStamped(id);
     let sent = true;
     const iseqs: number[] = [];
-    const send = (message: Up) => {
+    const send = (message: InputUp) => {
       if (!options.send(message)) sent = false;
     };
     const effect = () => iseqs.push(options.lastStamped(id));
@@ -728,7 +728,7 @@ export function createProxyInput(options: ProxyInputOptions): ProxyInput {
   };
   /** Arrow presses to the page, Shift held for those that extend the selection. */
   const sendPresses = (id: TabId, presses: readonly SelectPress[]) => {
-    const send = (message: Up) => options.send(message);
+    const send = (message: InputUp) => options.send(message);
     for (const press of presses)
       sendKeyPress(send, id, press.key, press.key, press.shift ? Mod.Shift : 0);
   };

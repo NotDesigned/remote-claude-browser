@@ -67,17 +67,32 @@ const EDITABLE_PATCH_RETRIES = 8;
 /** The replay's own marker (markApplied): the Replayer has played everything given before it. */
 const APPLIED_MARK = "mirror:applied";
 
+/** The messages the mirror follows (presentation.ts hands them on). */
+export type MirrorMessage = Extract<
+  Down,
+  {
+    t:
+      | "hello"
+      | "driver"
+      | "pong"
+      | "snapshot"
+      | "delta"
+      | "caught-up"
+      | "subtree"
+      | "resync"
+      | "rtc-sig";
+  }
+>;
 type Snapshot = Extract<Down, { t: "snapshot" }>;
 type Delta = Extract<Down, { t: "delta" }>;
 type Subtree = Extract<Down, { t: "subtree" }>;
 
 export interface Mirror {
-  handle(msg: Down): void;
-  recover(reason: string): void;
+  handle(msg: MirrorMessage): void;
   /**
    * The focused editor of the replay went apart from the page's: bring just that editor back in
    * step (editable-patch.ts), keeping focus, caret and keyboard. Without such an editor, or when
-   * that cannot be done, the page is recovered as `recover` does (with hybrid input, once the
+   * that cannot be done, a fresh snapshot of the page is asked for (with hybrid input, once the
    * person pauses typing).
    * @param nodeId The editing host to catch up, focused here or not (default: the focused one).
    *   One that is gone from the page in view, with no editor focused instead, needs nothing.
@@ -768,8 +783,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
 
   return {
     handle(msg) {
-      const serverTs = (msg as Down & { serverTs?: unknown }).serverTs;
-      if (typeof serverTs === "number") clock.observeServerTime(serverTs, now());
+      if ("serverTs" in msg && typeof msg.serverTs === "number")
+        clock.observeServerTime(msg.serverTs, now());
       switch (msg.t) {
         case "hello":
           viewerId = msg.viewerId;
@@ -852,11 +867,11 @@ export function createMirror(opts: MirrorOpts): Mirror {
           }
           break;
         }
+        case "pong":
+          break; // Only its server time, above.
+        default:
+          msg satisfies never;
       }
-    },
-    recover(reason) {
-      cancelEditablePatch();
-      if (sync.activeTab !== null) requestFreshSnapshot(sync.activeTab, reason);
     },
     reconcileEditable: (reason, nodeId) => reconcileEditable(reason, 0, nodeId),
     connectionLost() {

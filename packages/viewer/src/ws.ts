@@ -13,8 +13,8 @@ import {
   resolveSheetRefs,
   SESSION_ENDED_CODE,
   VIEWER_REPLACED_CODE,
-  type Down,
-  type Up,
+  type SocketDown,
+  type SocketUp,
 } from "@mirror/protocol";
 import { forgetAllSheets, forgetSheet, loadStoredSheets, storeSheet } from "./sheet-store";
 
@@ -45,9 +45,12 @@ function rememberSheet(hash: string, text: string): void {
   }
 }
 
+/** What the socket passes on: everything but stylesheets, which it keeps and resolves itself. */
+export type GatewayMessage = Exclude<SocketDown, { t: "css" }>;
+
 export interface GatewaySocket {
   /** False when the message could not be sent: the socket is connecting, closed or gone. */
-  send(msg: Up): boolean;
+  send(msg: SocketUp): boolean;
   close(): void;
   /** The page is on screen again: find out now whether the connection is still alive. */
   probe(): void;
@@ -96,7 +99,7 @@ export interface GatewaySocketOptions {
    * The message as it goes on the wire, called only for a message that is sent: input sequence
    * numbers (input/input-seq.ts) must have no gaps.
    */
-  stamp?(msg: Up): Up;
+  stamp?(msg: SocketUp): SocketUp;
 }
 
 const OPEN = 1;
@@ -120,7 +123,7 @@ export const STABLE_MS = 10_000;
 
 export function connectGateway(
   url: string,
-  onDown: (msg: Down) => void,
+  onDown: (msg: GatewayMessage) => void,
   options: GatewaySocketOptions = {},
 ): GatewaySocket {
   const makeSocket: (socketUrl: string) => WebSocketLike =
@@ -246,9 +249,9 @@ export function connectGateway(
       hasOpened = true;
       openedAt = now();
       stopMonitoring();
-      options.onStateChange?.("open", reconnected);
       lastTickAt = now();
       rttTimer = setInterval(tick, rttIntervalMs);
+      options.onStateChange?.("open", reconnected);
     };
 
     current.onmessage = (event) => {
@@ -389,7 +392,7 @@ export function connectGateway(
   };
 }
 
-function pixelFrame(buffer: ArrayBuffer): Down {
+function pixelFrame(buffer: ArrayBuffer): GatewayMessage {
   const video = decodeVidBinary(buffer);
   if (video !== null) return video;
   const frame = decodePxBinary(buffer);

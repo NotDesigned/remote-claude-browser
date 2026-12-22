@@ -8,7 +8,13 @@
  * clicks and closes itself, since the page may be asleep by then. A click focuses the workbench;
  * the gateway brings the notification's tab to the front and tells the page.
  */
-import type { Down, NotifyEventType, NotifyPermission, Up } from "@mirror/protocol";
+import {
+  tryDecodeNotify,
+  type NotifyDown,
+  type NotifyEventType,
+  type NotifyPermission,
+  type NotifyUp,
+} from "@mirror/protocol";
 import {
   decideSite,
   devicePolicy,
@@ -60,7 +66,7 @@ export interface NotifyEnv {
   closeWorker(id: string): void;
   focus(): void;
   openFeed(url: string): FeedSource;
-  post(url: string, message: Up): Promise<unknown>;
+  post(url: string, message: NotifyUp): Promise<unknown>;
   setTimer(callback: () => void, ms: number): unknown;
   clearTimer(timer: unknown): void;
 }
@@ -107,7 +113,8 @@ export function createNotifyController(options: NotifyControllerOptions) {
   const changed = () => {
     if (!disposed) options.onChange({ settings, device, asks });
   };
-  const post = (message: Up): Promise<unknown> => env.post(path, message).catch(() => undefined);
+  const post = (message: NotifyUp): Promise<unknown> =>
+    env.post(path, message).catch(() => undefined);
   const report = (): Promise<unknown> => {
     const policy = devicePolicy(settings, device);
     if (policy === null) return Promise.resolve();
@@ -126,7 +133,7 @@ export function createNotifyController(options: NotifyControllerOptions) {
     return true;
   };
 
-  function show(message: Extract<Down, { t: "notify" }>) {
+  function show(message: Extract<NotifyDown, { t: "notify" }>) {
     if (refresh()) {
       changed();
       void report();
@@ -179,7 +186,7 @@ export function createNotifyController(options: NotifyControllerOptions) {
     );
   }
 
-  function receive(message: Down) {
+  function receive(message: NotifyDown) {
     switch (message.t) {
       case "notify":
         show(message);
@@ -203,6 +210,8 @@ export function createNotifyController(options: NotifyControllerOptions) {
           changed();
         }
         return;
+      default:
+        message satisfies never;
     }
   }
 
@@ -216,13 +225,13 @@ export function createNotifyController(options: NotifyControllerOptions) {
       void report();
     };
     source.onmessage = (incoming) => {
-      let message: Down;
+      let message: NotifyDown | null;
       try {
-        message = JSON.parse(incoming.data) as Down;
+        message = tryDecodeNotify(incoming.data);
       } catch {
         return;
       }
-      receive(message);
+      if (message !== null) receive(message);
     };
     source.onerror = () => {
       // EventSource retries a dropped stream itself; one it closed (an error status) waits here.

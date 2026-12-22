@@ -1,4 +1,4 @@
-import type { TabId, Up } from "@mirror/protocol";
+import type { TabId, InputUp } from "@mirror/protocol";
 import { createCompositionGuard } from "./input/composition-guard";
 import { isPasteShortcut, keyEventMessage, sendKeyPress } from "./input/encode";
 
@@ -6,7 +6,7 @@ interface PxKeyboardOptions {
   /** The surface the textarea serves: the pixel canvas, or the page mode's replay iframe. */
   canvas: HTMLElement;
   tab: TabId;
-  send(message: Up): void;
+  send(message: InputUp): void;
   /**
    * Pixel mode: keys pressed on the canvas itself are handled here and focusing the canvas
    * focuses the textarea. Page mode has its own key capture inside the replay and sets false.

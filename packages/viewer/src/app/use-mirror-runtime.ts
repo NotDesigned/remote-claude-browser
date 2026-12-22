@@ -1,5 +1,5 @@
 /** The running mirror as the shell sees it: one reducer state and the actions the shell takes. */
-import type { PxQuality, ServerStatusMsg, TabId, Up } from "@mirror/protocol";
+import type { PxQuality, ServerStatusMsg, TabId, SocketUp } from "@mirror/protocol";
 import { useEffect, useReducer, useRef, type MutableRef } from "preact/hooks";
 import {
   preferredViewMode,
@@ -30,7 +30,7 @@ export interface MirrorRuntimeHookOptions {
 
 export interface MirrorRuntimeControl {
   state: RuntimeState;
-  send(message: Up): void;
+  send(message: SocketUp): void;
   activate(tab: TabId): void;
   reconnect(): void;
   /** Sends the active tab's field value again; false when there is nothing to send. */

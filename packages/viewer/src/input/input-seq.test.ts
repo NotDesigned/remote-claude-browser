@@ -1,9 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { CAP_ACK_ECHO, CAP_INPUT_ACKS, type InputAckMsg, type Up } from "@mirror/protocol";
+import { CAP_ACK_ECHO, CAP_INPUT_ACKS, type InputAckMsg, type SocketUp } from "@mirror/protocol";
 import { createInputSequencer, type SettledAck } from "./input-seq";
 
-const key = (tab = "T1"): Up => ({
+const key = (tab = "T1"): SocketUp => ({
   t: "key",
   tab,
   kind: "down",
@@ -56,9 +56,9 @@ describe("input sequence numbers", () => {
       iseq: 3,
     });
     // Hovers, drags, wheel and scroll go unstamped: nothing is fenced or awaited for them.
-    const scroll: Up = { t: "scroll", tab: "T1", nodeId: 0, x: 0, y: 1 };
+    const scroll: SocketUp = { t: "scroll", tab: "T1", nodeId: 0, x: 0, y: 1 };
     expect(sequencer.stamp(scroll)).toBe(scroll);
-    const hover: Up = {
+    const hover: SocketUp = {
       t: "ptr",
       tab: "T1",
       kind: "move",
@@ -77,7 +77,7 @@ describe("input sequence numbers", () => {
     // Per tab.
     expect(sequencer.stamp(key("T2"))).toMatchObject({ iseq: 1 });
     // Not input: unchanged.
-    const nav: Up = { t: "nav", tab: "T1", action: "reload" } as Up;
+    const nav: SocketUp = { t: "nav", tab: "T1", action: "reload" } as SocketUp;
     expect(sequencer.stamp(nav)).toBe(nav);
     expect(sequencer.lastStamped("T1")).toBe(5);
     expect(sequencer.outstanding("T1")).toBe(5);
@@ -85,8 +85,8 @@ describe("input sequence numbers", () => {
 
   it("stamps nothing, and drops the submit guard's expect, for a gateway without acks", () => {
     const { sequencer } = setup([]);
-    const enter: Up = {
-      ...(key() as Extract<Up, { t: "key" }>),
+    const enter: SocketUp = {
+      ...(key() as Extract<SocketUp, { t: "key" }>),
       key: "Enter",
       expect: { node: 1, len: 0, hash: "811c9dc5", head: "811c9dc5" },
     };

@@ -20,7 +20,7 @@ function snapshot(tab = "a", w = 1280, h = 800): Extract<Down, { t: "snapshot" }
   };
 }
 
-function tabs(active: string): Down {
+function tabs(active: string): Extract<Down, { t: "tabs" }> {
   return {
     t: "tabs",
     tabs: ["a", "b"].map((id) => ({ id, active: id === active, title: id, url: "" })),
@@ -37,7 +37,6 @@ function fixture(entryTab: string | null = null) {
   };
   const mirror = {
     handle: vi.fn(),
-    recover: vi.fn(),
     reconcileEditable: vi.fn(),
     connectionLost: vi.fn(),
     connectionRestored: vi.fn(),
