@@ -77,7 +77,12 @@ try {
     "fixture navigation",
   );
   const oldDoc = tabs.hubFor(tab)!.docId;
-  void browser.send(session, "Page.crash").catch(() => {});
+  // Killed from outside, as the kernel does when memory runs out: Page.crash first waits for
+  // Chrome's own crash reporter, where it has one.
+  const { processInfo } = (await browser.sendBrowser!("SystemInfo.getProcessInfo")) as {
+    processInfo: { type: string; id: number }[];
+  };
+  for (const { type, id } of processInfo) if (type === "renderer") process.kill(id, "SIGKILL");
   await waitFor(
     () => messages.some((message) => message.t === "tab-state" && message.state === "recovering"),
     "real renderer crash event",

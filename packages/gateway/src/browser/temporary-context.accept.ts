@@ -146,8 +146,9 @@ async function main(): Promise<void> {
   try {
     // The profile's own tab, with a cookie and website storage of its own.
     const own = await open("/set?name=profile", false);
-    await evaluate(own, "localStorage.setItem('owner', 'profile'), true");
+    // Mirrored first: until the page has loaded, its script runs in about:blank, without storage.
     await mirrored(own, "fixture-page /set?name=profile");
+    await evaluate(own, "localStorage.setItem('owner', 'profile'), true");
     assert.equal(scope.isTemporary(own), false);
 
     const before = await contexts();
