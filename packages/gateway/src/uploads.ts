@@ -15,11 +15,12 @@ import type { FastifyInstance, preHandlerAsyncHookHandler } from "fastify";
 import { randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 import type { BrowserHandle, FlatSessionEventMap } from "./browser/launch";
+import { uniqueKey } from "./transfer-key";
 import type { TargetRef } from "./types";
 
 const UPLOAD_CONTENT_TYPE = "application/octet-stream";
@@ -59,26 +60,29 @@ interface UploadMetadata {
   mime: string;
 }
 
-interface PendingChooser {
+/** A file chooser the page opened, until its files are in the page or it is given up. */
+interface Pick {
   key: string;
   tabId: string;
-  sourceTargetId: string;
+  /** The CDP session of the frame the input is in. */
   fileSessionId: string;
   backendNodeId: number;
   multiple: boolean;
-  timer?: ReturnType<typeof setTimeout>;
-  dead: boolean;
+  /** Gives the pick up when nothing comes; none while a file is being received. */
+  timer?: NodeJS.Timeout | undefined;
+  /** From its first file on. */
+  batch?: Batch;
 }
 
-interface UploadBatch extends PendingChooser {
+interface Batch {
+  dir: string;
   count: number;
   totalSize: number;
   receivedSize: number;
   nextIndex: number;
   files: string[];
-  batchDir: string;
-  busy: boolean;
-  controller?: AbortController;
+  /** The file being received; aborting ends it. */
+  receiving?: AbortController | undefined;
 }
 
 export interface UploadManagerOptions {
@@ -126,9 +130,7 @@ class UploadRequestError extends Error {
 
 export async function createUploadManager(options: UploadManagerOptions): Promise<UploadManager> {
   const sessionId = nonEmpty(options.sessionId, "sessionId");
-  const configuredUploadDir = nonEmpty(options.uploadDir, "uploadDir");
-  const uploadDir = resolve(configuredUploadDir);
-  if (!isAbsolute(uploadDir)) throw new TypeError("uploadDir must resolve to an absolute path");
+  const uploadDir = resolve(nonEmpty(options.uploadDir, "uploadDir"));
   const maxFiles = positiveInteger(options.maxFiles ?? DEFAULT_MAX_UPLOAD_FILES, "maxFiles");
   const maxFileBytes = positiveInteger(
     options.maxFileBytes ?? DEFAULT_MAX_UPLOAD_FILE_BYTES,
@@ -146,11 +148,10 @@ export async function createUploadManager(options: UploadManagerOptions): Promis
   const report = options.onError ?? (() => undefined);
   const targetsById = new Map<string, TargetRef>();
   const targetsBySession = new Map<string, TargetRef>();
-  const pending = new Map<string, PendingChooser>();
-  const batches = new Map<string, UploadBatch>();
+  /** By key; one that is not in here any more has ended. */
+  const picks = new Map<string, Pick>();
   const initialEnables: Promise<void>[] = [];
   let collectingInitialTargets = true;
-  let chooserQueue = Promise.resolve();
   let closed = false;
 
   await mkdir(uploadDir, { recursive: true });
@@ -170,62 +171,55 @@ export async function createUploadManager(options: UploadManagerOptions): Promis
     else void enabled.catch((error: unknown) => !closed && report(error));
   };
 
-  const clearRecordTimer = (record: PendingChooser): void => {
-    if (record.timer !== undefined) clearTimeout(record.timer);
-    record.timer = undefined;
-  };
-
-  const cancelRemoteChooser = async (record: PendingChooser): Promise<void> => {
-    const resolved = (await options.browser.send(record.fileSessionId, "DOM.resolveNode", {
-      backendNodeId: record.backendNodeId,
+  const cancelRemoteChooser = async (pick: Pick): Promise<void> => {
+    const resolved = (await options.browser.send(pick.fileSessionId, "DOM.resolveNode", {
+      backendNodeId: pick.backendNodeId,
     })) as { object?: { objectId?: unknown } } | undefined;
     const objectId = resolved?.object?.objectId;
     if (typeof objectId !== "string" || objectId === "") {
       throw new Error("DOM.resolveNode returned no file-input object");
     }
     try {
-      await options.browser.send(record.fileSessionId, "Runtime.callFunctionOn", {
+      await options.browser.send(pick.fileSessionId, "Runtime.callFunctionOn", {
         objectId,
         functionDeclaration: "function(){this.dispatchEvent(new Event('cancel',{bubbles:true}));}",
         returnByValue: true,
       });
     } finally {
       await options.browser
-        .send(record.fileSessionId, "Runtime.releaseObject", { objectId })
+        .send(pick.fileSessionId, "Runtime.releaseObject", { objectId })
         .catch(() => undefined);
     }
   };
 
-  const abandon = (
-    record: PendingChooser,
-    optionsForAbandon: { cancel: boolean; removeFiles: boolean },
-  ): void => {
-    if (record.dead) return;
-    record.dead = true;
-    clearRecordTimer(record);
-    (record as Partial<UploadBatch>).controller?.abort();
-    pending.delete(record.key);
-    batches.delete(record.key);
-    if (optionsForAbandon.cancel) void cancelRemoteChooser(record).catch(report);
-    const batchDir = (record as Partial<UploadBatch>).batchDir;
-    if (optionsForAbandon.removeFiles && typeof batchDir === "string") {
-      void rm(batchDir, { force: true, recursive: true }).catch(report);
-    }
+  /**
+   * Ends a pick whose files will not reach the page. The page is told as Chromium's own dialog
+   * would, unless its input is gone too.
+   */
+  const abandon = (pick: Pick, { inputGone = false } = {}): void => {
+    if (picks.get(pick.key) !== pick) return;
+    picks.delete(pick.key);
+    clearTimeout(pick.timer);
+    if (!inputGone) void cancelRemoteChooser(pick).catch(report);
+    if (pick.batch === undefined) return;
+    pick.batch.receiving?.abort();
+    void rm(pick.batch.dir, { force: true, recursive: true }).catch(report);
   };
 
-  const armTimeout = (record: PendingChooser): void => {
-    clearRecordTimer(record);
-    record.timer = setTimeout(() => {
-      abandon(record, { cancel: true, removeFiles: true });
-    }, chooserTimeoutMs);
-    record.timer.unref?.();
+  const armTimeout = (pick: Pick): void => {
+    clearTimeout(pick.timer);
+    pick.timer = setTimeout(() => abandon(pick), chooserTimeoutMs);
+    pick.timer.unref();
   };
 
-  const pickMessage = (record: PendingChooser): FilePickMsg => ({
+  const waitingIn = (tabId: string): Pick | undefined =>
+    [...picks.values()].find((pick) => pick.tabId === tabId && pick.batch === undefined);
+
+  const pickMessage = (pick: Pick): FilePickMsg => ({
     t: "filepick",
-    tab: record.tabId,
-    key: record.key,
-    multiple: record.multiple,
+    tab: pick.tabId,
+    key: pick.key,
+    multiple: pick.multiple,
     maxFiles,
     maxFileBytes,
     maxTotalBytes,
@@ -246,30 +240,24 @@ export async function createUploadManager(options: UploadManagerOptions): Promis
       throw new Error("file chooser did not identify an input backendNodeId");
     }
 
-    for (const record of [...pending.values(), ...batches.values()]) {
-      abandon(record, { cancel: true, removeFiles: true });
-    }
+    for (const pick of [...picks.values()]) abandon(pick);
 
     const frameTarget = targetsById.get(event.frameId);
-    const fileSessionId = frameTarget?.type === "iframe" ? frameTarget.sessionId : source.sessionId;
-    const key = uniqueKey(createKey, pending, batches);
-    const record: PendingChooser = {
-      key,
+    const pick: Pick = {
+      key: uniqueKey(createKey, picks),
       tabId: source.targetId,
-      sourceTargetId: source.targetId,
-      fileSessionId,
+      fileSessionId: frameTarget?.type === "iframe" ? frameTarget.sessionId : source.sessionId,
       backendNodeId: event.backendNodeId!,
       multiple: event.mode === "selectMultiple",
-      dead: false,
     };
-    pending.set(key, record);
-    armTimeout(record);
+    picks.set(pick.key, pick);
+    armTimeout(pick);
     try {
-      const message = pickMessage(record);
+      const message = pickMessage(pick);
       options.publish(message);
       return message;
     } catch (error) {
-      abandon(record, { cancel: true, removeFiles: false });
+      abandon(pick);
       throw error;
     }
   };
@@ -277,13 +265,12 @@ export async function createUploadManager(options: UploadManagerOptions): Promis
   const offChooser = options.browser.onSessionEvent(
     "Page.fileChooserOpened",
     (sessionId, event) => {
-      chooserQueue = chooserQueue
-        .then(() => {
-          openChooser(sessionId, event);
-        })
-        .catch((error: unknown) => {
-          if (!closed) report(error);
-        });
+      if (closed) return;
+      try {
+        openChooser(sessionId, event);
+      } catch (error) {
+        report(error);
+      }
     },
   );
   const offNavigation = options.browser.onSessionEvent(
@@ -292,12 +279,8 @@ export async function createUploadManager(options: UploadManagerOptions): Promis
       if (closed || event.frame.parentId !== undefined) return;
       const target = targetsBySession.get(sessionId);
       if (target?.type !== "page") return;
-      for (const record of [...pending.values(), ...batches.values()]) {
-        if (record.tabId === target.targetId) {
-          // The backend node no longer exists, so cancellation itself is no longer meaningful.
-          abandon(record, { cancel: false, removeFiles: true });
-        }
-      }
+      for (const pick of [...picks.values()])
+        if (pick.tabId === target.targetId) abandon(pick, { inputGone: true });
       runEnable(target);
     },
   );
@@ -308,15 +291,9 @@ export async function createUploadManager(options: UploadManagerOptions): Promis
     if (targetsById.get(target.targetId)?.sessionId === target.sessionId) {
       targetsById.delete(target.targetId);
     }
-    for (const record of [...pending.values(), ...batches.values()]) {
-      if (
-        record.sourceTargetId === target.targetId ||
-        record.fileSessionId === target.sessionId ||
-        record.tabId === target.targetId
-      ) {
-        abandon(record, { cancel: false, removeFiles: true });
-      }
-    }
+    for (const pick of [...picks.values()])
+      if (pick.tabId === target.targetId || pick.fileSessionId === target.sessionId)
+        abandon(pick, { inputGone: true });
   });
   options.browser.onAttached((target) => {
     if (closed) return;
@@ -377,146 +354,120 @@ export async function createUploadManager(options: UploadManagerOptions): Promis
     async prepare(tabId) {
       const target = targetsById.get(tabId);
       if (closed || target?.type !== "page") throw new UploadRequestError(404, "页面已关闭");
-      const existing = [...pending.values()].find((record) => record.tabId === tabId);
-      if (existing) return pickMessage(existing);
+      const waiting = waitingIn(tabId);
+      if (waiting) return pickMessage(waiting);
       let objectId = await fileInput(target);
-      if (!objectId) {
-        if (!(await openAttachmentControl(target, true)))
-          await openAttachmentControl(target, false);
-        let selectedMenuItem = false;
-        for (let attempt = 0; attempt < 16; attempt++) {
-          await new Promise((resolve) => setTimeout(resolve, 100));
-          await chooserQueue;
-          objectId = await fileInput(target);
-          if (objectId || [...pending.values()].some((record) => record.tabId === tabId)) break;
-          if (!selectedMenuItem) selectedMenuItem = await openAttachmentControl(target, true);
-        }
-      }
-      await chooserQueue;
-      const opened = [...pending.values()].find((record) => record.tabId === tabId);
-      if (opened) {
-        if (objectId)
-          await options.browser
-            .send(target.sessionId, "Runtime.releaseObject", { objectId })
-            .catch(() => undefined);
-        return pickMessage(opened);
-      }
-      if (!objectId)
-        throw new UploadRequestError(409, "附件菜单尚未就绪，请在远端页面打开附件入口后重试");
       try {
-        const described = (await options.browser.send(target.sessionId, "DOM.describeNode", {
+        if (!objectId) {
+          if (!(await openAttachmentControl(target, true)))
+            await openAttachmentControl(target, false);
+          let selectedMenuItem = false;
+          for (let attempt = 0; attempt < 16; attempt++) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            objectId = await fileInput(target);
+            if (objectId || waitingIn(tabId)) break;
+            if (!selectedMenuItem) selectedMenuItem = await openAttachmentControl(target, true);
+          }
+        }
+        const opened = waitingIn(tabId);
+        if (opened) return pickMessage(opened);
+        if (!objectId)
+          throw new UploadRequestError(409, "附件菜单尚未就绪，请在远端页面打开附件入口后重试");
+        const { node } = (await options.browser.send(target.sessionId, "DOM.describeNode", {
           objectId,
         })) as {
           node?: { backendNodeId?: number; attributes?: string[] };
         };
-        const node = described.node;
         if (!node?.backendNodeId) throw new UploadRequestError(409, "附件输入框尚未就绪");
-        const attributes = node.attributes ?? [];
-        const multiple = attributes.some((name, index) => index % 2 === 0 && name === "multiple");
+        // Names and values in turn.
+        const multiple = (node.attributes ?? []).some(
+          (name, index) => index % 2 === 0 && name === "multiple",
+        );
         return openChooser(target.sessionId, {
           frameId: target.targetId,
           backendNodeId: node.backendNodeId,
           mode: multiple ? "selectMultiple" : "selectSingle",
         });
       } finally {
-        await options.browser
-          .send(target.sessionId, "Runtime.releaseObject", { objectId })
-          .catch(() => undefined);
+        if (objectId)
+          await options.browser
+            .send(target.sessionId, "Runtime.releaseObject", { objectId })
+            .catch(() => undefined);
       }
     },
     cancel(key) {
-      const record = pending.get(key) ?? batches.get(key);
-      if (record) abandon(record, { cancel: true, removeFiles: true });
+      const pick = picks.get(key);
+      if (pick) abandon(pick);
     },
     async upload(key, metadata, body) {
-      if (closed) throw new UploadRequestError(404, "Upload not found");
-      assertUploadKey(key);
       validateMetadata(metadata, { maxFiles, maxFileBytes, maxTotalBytes });
       if (!(body instanceof Readable)) throw new UploadRequestError(400, "Upload body is required");
-
-      let batch = batches.get(key);
+      const pick = picks.get(key);
+      if (pick === undefined) throw new UploadRequestError(404, "Upload not found");
+      // No await occurs between the lookup and this, so concurrent first requests cannot win.
       if (metadata.index === 0) {
-        if (batch !== undefined) throw new UploadRequestError(409, "Upload file already received");
-        const chooser = pending.get(key);
-        if (chooser === undefined) throw new UploadRequestError(404, "Upload not found");
-        if (!chooser.multiple && metadata.count !== 1) {
+        if (pick.batch !== undefined)
+          throw new UploadRequestError(409, "Upload file already received");
+        if (!pick.multiple && metadata.count !== 1)
           throw new UploadRequestError(400, "File input accepts only one file");
-        }
-        // No await occurs between lookup and deletion, so concurrent first requests cannot win.
-        pending.delete(key);
-        clearRecordTimer(chooser);
-        const batchDir = join(uploadDir, key);
-        batch = {
-          ...chooser,
+        pick.batch = {
+          dir: join(uploadDir, key),
           count: metadata.count,
           totalSize: metadata.totalSize,
           receivedSize: 0,
           nextIndex: 0,
           files: [],
-          batchDir,
-          busy: false,
         };
-        batches.set(key, batch);
       }
-
+      const { batch } = pick;
       if (batch === undefined) throw new UploadRequestError(404, "Upload not found");
-      if (batch.dead) throw new UploadRequestError(404, "Upload not found");
-      if (batch.busy || metadata.index !== batch.nextIndex) {
+      if (batch.receiving !== undefined || metadata.index !== batch.nextIndex)
         throw new UploadRequestError(409, "Upload files must be sent once and in order");
-      }
-      if (metadata.count !== batch.count || metadata.totalSize !== batch.totalSize) {
+      if (metadata.count !== batch.count || metadata.totalSize !== batch.totalSize)
         throw new UploadRequestError(400, "Upload batch metadata changed");
-      }
-      if (batch.receivedSize + metadata.size > batch.totalSize) {
+      if (batch.receivedSize + metadata.size > batch.totalSize)
         throw new UploadRequestError(413, "Upload exceeds its declared total size");
-      }
 
-      batch.busy = true;
-      clearRecordTimer(batch);
+      const receiving = (batch.receiving = new AbortController());
+      clearTimeout(pick.timer);
       batch.nextIndex += 1;
-      const fileDir = join(batch.batchDir, String(metadata.index));
-      const safeName = sanitizeUploadName(metadata.name);
-      assertFileComponent(safeName, "upload filename");
-      const filePath = join(fileDir, safeName);
+      const fileDir = join(batch.dir, String(metadata.index));
+      const filePath = join(fileDir, sanitizeUploadName(metadata.name));
       try {
         await mkdir(fileDir, { recursive: true });
         const limiter = byteLimiter(metadata.size);
-        batch.controller = new AbortController();
-        if (batch.dead) batch.controller.abort();
         await pipeline(body, limiter.stream, createWriteStream(filePath, { flags: "wx" }), {
-          signal: batch.controller.signal,
+          signal: receiving.signal,
         });
-        batch.controller = undefined;
-        if (limiter.received() !== metadata.size) {
+        if (limiter.received() !== metadata.size)
           throw new UploadRequestError(400, "Upload body size did not match its declaration");
-        }
-        if (batch.dead) throw new UploadRequestError(404, "Upload expired");
+        receiving.signal.throwIfAborted();
         batch.files.push(filePath);
         batch.receivedSize += metadata.size;
-        batch.busy = false;
+        batch.receiving = undefined;
 
         if (batch.nextIndex < batch.count) {
-          armTimeout(batch);
+          armTimeout(pick);
           return;
         }
-        if (batch.receivedSize !== batch.totalSize) {
+        if (batch.receivedSize !== batch.totalSize)
           throw new UploadRequestError(400, "Upload total size did not match its declaration");
-        }
-        await options.browser.send(batch.fileSessionId, "DOM.setFileInputFiles", {
+        await options.browser.send(pick.fileSessionId, "DOM.setFileInputFiles", {
           files: batch.files,
-          backendNodeId: batch.backendNodeId,
+          backendNodeId: pick.backendNodeId,
         });
-        batches.delete(key);
-        clearRecordTimer(batch);
-        batch.dead = true;
+        // Canceled meanwhile, its files are gone.
+        if (picks.get(key) !== pick) throw new UploadRequestError(404, "Upload canceled");
         // Chromium may read these paths lazily. The session owner removes uploadDir after exit.
+        picks.delete(key);
       } catch (error) {
-        const canceled = batch.dead;
-        abandon(batch, { cancel: true, removeFiles: true });
-        await rm(batch.batchDir, { recursive: true, force: true }).catch(report);
-        if (canceled && !(error instanceof UploadRequestError))
-          throw new UploadRequestError(404, "Upload canceled");
-        if (!(error instanceof UploadRequestError)) report(error);
+        const canceled = picks.get(key) !== pick;
+        abandon(pick);
+        // Again after an abandon that ran while the file was being written.
+        await rm(batch.dir, { recursive: true, force: true }).catch(report);
+        if (error instanceof UploadRequestError) throw error;
+        if (canceled) throw new UploadRequestError(404, "Upload canceled");
+        report(error);
         throw error;
       }
     },
@@ -525,9 +476,7 @@ export async function createUploadManager(options: UploadManagerOptions): Promis
       closed = true;
       offChooser();
       offNavigation();
-      for (const record of [...pending.values(), ...batches.values()]) {
-        abandon(record, { cancel: true, removeFiles: true });
-      }
+      for (const pick of [...picks.values()]) abandon(pick);
       targetsById.clear();
       targetsBySession.clear();
     },
@@ -675,41 +624,6 @@ function sanitizeUploadName(name: string): string {
   }
   if (truncated === "" || truncated === "." || truncated === "..") return "upload";
   return truncated;
-}
-
-function uniqueKey(
-  createKey: () => string,
-  pending: Map<string, PendingChooser>,
-  batches: Map<string, UploadBatch>,
-): string {
-  for (let attempt = 0; attempt < 16; attempt += 1) {
-    const key = createKey();
-    if (key !== "" && /^[A-Za-z0-9_-]+$/.test(key) && !pending.has(key) && !batches.has(key)) {
-      return key;
-    }
-  }
-  throw new Error("could not mint a unique upload key");
-}
-
-function assertUploadKey(key: string): void {
-  try {
-    assertFileComponent(key, "upload key");
-  } catch {
-    throw new UploadRequestError(404, "Upload not found");
-  }
-  if (!/^[A-Za-z0-9_-]+$/.test(key)) throw new UploadRequestError(404, "Upload not found");
-}
-
-function assertFileComponent(value: string, name: string): void {
-  if (
-    value === "" ||
-    value === "." ||
-    value === ".." ||
-    value.includes("/") ||
-    value.includes("\\")
-  ) {
-    throw new Error(`${name} must be one path component`);
-  }
 }
 
 function singleHeader(value: unknown, name: string): string {
