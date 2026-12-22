@@ -1,7 +1,8 @@
 name: Images
 
 # Publishes the prebuilt images deployers pull: after CI passes on main (the commit CI tested), and
-# for version tags whose commit CI has passed on. Each image gets a signed build provenance.
+# for version tags, once CI has passed on their commit. Each image gets a signed build provenance. A
+# version tag also gets its GitHub release, from the changelog, when all images are up.
 on:
   workflow_run:
     workflows: [CI]
@@ -24,7 +25,7 @@ jobs:
   gate:
     if: github.event_name == 'push' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 65
     permissions:
       actions: read
       contents: read
@@ -34,7 +35,7 @@ jobs:
       latest: ${{ steps.commit.outputs.latest }}
     steps:
       - id: commit
-        name: Pick the commit and require a passing CI run on it
+        name: Pick the commit and wait for a passing CI run on it
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_SHA: ${{ github.event.workflow_run.head_sha }}
@@ -48,11 +49,23 @@ jobs:
             if [[ $head == "$sha" ]]; then latest=true; fi
           else
             sha=$GITHUB_SHA
-            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&status=success&per_page=1" --jq '.total_count')
-            if [[ $passed == 0 ]]; then
-              echo "::error::CI has not passed on $sha. Run CI on this commit (or push it to main), then push the tag again."
+            version=$(gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPOSITORY/contents/package.json?ref=$sha" | jq -r .version)
+            if [[ $GITHUB_REF_NAME != "v$version" ]]; then
+              echo "::error::The tag is $GITHUB_REF_NAME, but package.json on $sha says $version."
               exit 1
             fi
+            # The tag usually follows the push to main at once, while CI still runs there.
+            runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&per_page=100"
+            for try in {1..120}; do
+              states=$(gh api "$runs" --jq '.workflow_runs[] | .conclusion // "running"') || states=running
+              if grep -qx success <<<"$states"; then break; fi
+              # No run at all may only mean that it has not been created yet.
+              if [[ $try == 120 ]] || { [[ -n $states || $try -ge 10 ]] && ! grep -qx running <<<"$states"; }; then
+                echo "::error::CI has not passed on $sha; nothing was published. Fix it, or rerun CI and then this workflow."
+                exit 1
+              fi
+              sleep 30
+            done
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "short=${sha::7}" >> "$GITHUB_OUTPUT"
@@ -129,3 +142,23 @@ jobs:
           subject-name: ${{ steps.image.outputs.name }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+
+  # A rerun leaves an existing release, and what people wrote in it, alone.
+  release:
+    needs: [gate, publish]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME"; then exit 0; fi
+          node scripts/release-notes.mjs | gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "Remote Claude Browser ${GITHUB_REF_NAME#v}" --notes-file -

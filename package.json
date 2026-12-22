@@ -65,6 +65,7 @@
     "smoke:cpa-tenancy": "bash scripts/limited-run.sh env CPA_TENANCY_SMOKE=1 node scripts/cpa-tenancy-smoke.mjs",
     "smoke:profile-egress": "bash scripts/limited-run.sh env PROFILE_EGRESS_SMOKE=1 node scripts/profile-egress-smoke.mjs",
     "check:host": "bash scripts/limited-run.sh bash scripts/check-host.sh",
+    "release": "node scripts/release.mjs",
     "bootstrap": "bash scripts/limited-run.sh bash scripts/bootstrap.sh",
     "ci": "bash scripts/limited-run.sh bash -c 'pnpm run check && pnpm run build && pnpm run typecheck && pnpm run test && pnpm run test:rtc-media && pnpm run test:browser-lifecycle'",
     "dev": "bash scripts/limited-run.sh pnpm --filter @mirror/viewer run dev"
