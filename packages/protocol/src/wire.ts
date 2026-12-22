@@ -188,23 +188,27 @@ export const VIEWER_REPLACED_CODE = 4009;
 export const SESSION_ENDED_CODE = 4010;
 
 /** Sent only to the viewer whose input it covers. */
-export interface InputAckMsg {
+export type InputAckMsg = {
   t: "input-ack";
   tab: TabId;
   /** Cumulative: every input of this viewer and tab with iseq <= this was dispatched or refused. */
   iseq: number;
-  /** page: fenced in the page's stream; dispatch: no fence (old agent or timeout). */
-  mode: "page" | "dispatch";
-  /** Only for mode "page": the input's effects are in the stream up to `seq` of `epoch`. */
-  epoch?: number;
-  seq?: number;
-  /** Only for mode "page"; null means no focused editable. */
-  edit?: EditState | null;
   /** Inputs in (previous ack, iseq] that were refused or failed; at most MAX_ACK_FAILED. */
   failed?: number[];
   /** The quiet fence after a burst: no newer input was waiting when it was taken. */
   final?: true;
-}
+} & (
+  | {
+      /** Fenced in the page's stream: the input's effects are in it up to `seq` of `epoch`. */
+      mode: "page";
+      epoch: number;
+      seq: number;
+      /** Null means no focused editable. */
+      edit: EditState | null;
+    }
+  /** No fence (old agent or timeout). */
+  | { mode: "dispatch" }
+);
 
 /** Gateway -> viewer. */
 export interface ServerStatusMsg {

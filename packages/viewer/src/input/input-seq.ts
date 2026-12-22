@@ -180,7 +180,7 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
       iseq: ack.iseq,
       mode: page ? "page" : "dispatch",
       fenced: ack.mode === "page",
-      ...(page ? { edit: ack.edit ?? null } : {}),
+      ...(page && ack.mode === "page" ? { edit: ack.edit } : {}),
       failed,
       failedValue,
       final: ack.final === true,

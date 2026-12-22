@@ -67,8 +67,6 @@ CI（`.github/workflows/ci.yml`）运行每一项测试；不在 CI 里的列在
 - 只格式化你改过的文件：`pnpm exec prettier --write <文件>`。
 - 文档和代码在同一个 PR 里改，写法见 [docs/documentation.md](docs/documentation.md)。无关的重构分开提交。
 
-`eslint-suppressions.json` 和 `.knip-suppressions.json` 记着规则加入之前就有的问题，只减不增。
-
 ## 依赖更新
 
 Dependabot（`.github/dependabot.yml`）每天检查 `deploy/` 下的基础镜像，每周检查其他依赖。只把 CPA 换成同一主版本里新版本的 PR，由 `.github/workflows/cpa-auto-merge.yml` 开启自动合并；其他更新由人审阅。自动合并需要仓库开启「Allow auto-merge」，并且 main 要求 CI 的检查通过（至少 `containers` 和 `runtime`）。`GITHUB_TOKEN` 完成的合并不触发 main 上的 CI 和镜像工作流，这样的更新随下一次推送或版本发布进入预构建镜像。

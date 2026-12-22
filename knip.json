@@ -29,7 +29,7 @@
     },
     "packages/protocol": {},
     "packages/viewer": {
-      "entry": ["accept/*.mjs", "public/*.js"]
+      "entry": ["public/*.js"]
     }
   }
 }

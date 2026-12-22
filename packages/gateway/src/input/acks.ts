@@ -297,8 +297,9 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
       t: "input-ack",
       tab,
       iseq: covered,
-      mode: page === null ? "dispatch" : "page",
-      ...(page === null ? {} : { epoch: page.epoch, seq: page.seq, edit: page.edit }),
+      ...(page === null
+        ? { mode: "dispatch" }
+        : { mode: "page", epoch: page.epoch, seq: page.seq, edit: page.edit }),
       ...(failed.length > 0 ? { failed: failed.slice(-MAX_ACK_FAILED) } : {}),
       ...(final ? { final: true as const } : {}),
     };

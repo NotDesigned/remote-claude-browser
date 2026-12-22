@@ -55,10 +55,6 @@ const NOT_IN_CI = {
   "check:host": "inspects the deployer's own host",
   "test:profiles-webkit": "needs Playwright's WebKit; test:profiles-ui covers the same in Chrome",
   "test:remote": "drives a deployed server, while nobody uses it",
-  "packages/gateway/src/browser/nav.accept.ts": "fails on main",
-  "packages/gateway/src/input/relay.accept.ts": "fails on main",
-  "packages/viewer/accept/p0-viewer.mjs": "fails on main",
-  "scripts/input-latency-smoke.mts": "fails on main: retyping a text the page has cleared",
 };
 {
   // The workflow, and the package scripts and shell scripts it leads to.

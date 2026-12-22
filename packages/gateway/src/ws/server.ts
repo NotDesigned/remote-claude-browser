@@ -496,11 +496,7 @@ export function createWsServer(opts: WsServerOpts): WsServer {
     if (links.has(viewer)) fanout.addViewer(viewer, sessionId);
   };
 
-  const onUpgrade = async (
-    request: IncomingMessage,
-    socket: Duplex,
-    head: Buffer,
-  ): Promise<void> => {
+  const upgrade = async (request: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> => {
     // The HTTP server no longer watches an upgraded socket, and authorization below is
     // asynchronous: a client that resets meanwhile must not throw out of the process.
     socket.on("error", () => socket.destroy());
@@ -509,7 +505,7 @@ export function createWsServer(opts: WsServerOpts): WsServer {
       rejectUpgrade(socket, "404 Not Found");
       return;
     }
-    const upgrade = ++nextUpgrade;
+    const order = ++nextUpgrade;
     let sessionId: string | undefined;
     try {
       if ((await opts.authorizeUpgrade?.(request)) ?? true) {
@@ -524,11 +520,12 @@ export function createWsServer(opts: WsServerOpts): WsServer {
       return;
     }
     const sid = sessionId;
-    webSocketServer.handleUpgrade(request, socket, head, (ws) =>
-      connect(ws, request, sid, upgrade),
-    );
+    webSocketServer.handleUpgrade(request, socket, head, (ws) => connect(ws, request, sid, order));
   };
 
+  // Nobody awaits it: what it throws ends this connection, never the process.
+  const onUpgrade = (request: IncomingMessage, socket: Duplex, head: Buffer) =>
+    void upgrade(request, socket, head).catch(() => socket.destroy());
   opts.server.on("upgrade", onUpgrade);
 
   return {

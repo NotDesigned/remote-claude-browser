@@ -4,8 +4,7 @@
  */
 import type { NotificationsControl } from "./use-notifications";
 import { notifySummary, siteLabel } from "./policy";
-import { MenuChoices } from "../shell-bar";
-import { Icon } from "../ui";
+import { Icon, MenuChoices } from "../ui";
 
 export function NotificationMenuSection({ control }: { control: NotificationsControl }) {
   const { state } = control;

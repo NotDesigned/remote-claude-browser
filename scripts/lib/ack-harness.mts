@@ -164,6 +164,7 @@ export function createAckHarness(options: {
           const edit = ack.mode === "page" && ack.final ? ack.edit : undefined;
           if (edit && edit.hash !== "" && options.pageText !== undefined) {
             const rich = !values.has(edit.node);
+            const seq = ack.mode === "page" ? ack.seq : undefined;
             const read = options
               .pageText()
               .then((text) => {
@@ -174,8 +175,8 @@ export function createAckHarness(options: {
                 }
                 harness.pageHash.match += 1;
                 const line = text.split("\n").at(-1) ?? "";
-                if (!rich || line.trim() === "" || ack.seq === undefined) return;
-                if (carried(line, ack.seq)) harness.richOrdering.inOrder += 1;
+                if (!rich || line.trim() === "" || seq === undefined) return;
+                if (carried(line, seq)) harness.richOrdering.inOrder += 1;
                 else harness.richOrdering.outOfOrder += 1;
               })
               .catch(() => undefined)

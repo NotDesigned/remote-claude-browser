@@ -89,6 +89,25 @@ export function Segmented<T extends string>(props: SegmentedProps<T>) {
   );
 }
 
+/** One setting in a ⋯ menu: its name, the choices, and what to know about them. */
+export function MenuChoices<T extends string>({
+  heading,
+  children,
+  ...choices
+}: SegmentedProps<T> & {
+  /** Shown instead of the group's accessible name where it says more. */
+  heading?: string;
+  children?: ComponentChildren;
+}) {
+  return (
+    <div class="menu-section">
+      <span>{heading ?? choices.label}</span>
+      <Segmented {...choices} />
+      {children}
+    </div>
+  );
+}
+
 const ICONS = {
   close: "m7 7 10 10M17 7 7 17",
   plus: "M12 5v14M5 12h14",

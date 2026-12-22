@@ -21,7 +21,7 @@ import type { ConnectionStatus } from "./connection-status";
 import { NotificationMenuSection } from "./notifications/notify-ui";
 import type { NotificationsControl } from "./notifications/use-notifications";
 import type { ThemePreference } from "./app/use-theme";
-import { Icon, Segmented, type SegmentedProps } from "./ui";
+import { Icon, MenuChoices } from "./ui";
 
 export type LinkTarget = "inside" | "device";
 
@@ -291,25 +291,6 @@ const LINK_TARGETS = [
   ["inside", "内部标签"],
   ["device", "本机浏览器"],
 ] as const;
-
-/** One setting in a ⋯ menu: its name, the choices, and what to know about them. */
-export function MenuChoices<T extends string>({
-  heading,
-  children,
-  ...choices
-}: SegmentedProps<T> & {
-  /** Shown instead of the group's accessible name where it says more. */
-  heading?: string;
-  children?: ComponentChildren;
-}) {
-  return (
-    <div class="menu-section">
-      <span>{heading ?? choices.label}</span>
-      <Segmented {...choices} />
-      {children}
-    </div>
-  );
-}
 
 /** 外观, in the session's menu and the picker's alike. */
 export function ThemeMenuSection(props: {

@@ -613,6 +613,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
         endTabSwitch();
         requestFreshSnapshot(message.tab, "caught-up out of step");
         break;
+      case "ignore":
+        break;
     }
   };
 
@@ -646,6 +648,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
               break;
             case "rebuild":
               rebuild(msg);
+              break;
+            case "ignore":
               break;
           }
           break;
@@ -685,6 +689,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
             case "await-snapshot":
               sync.activeTab = msg.tab;
               awaitSnapshot(msg.tab);
+              break;
+            case "ignore":
               break;
           }
           break;
