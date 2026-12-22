@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { chromium } from "playwright";
 import { createInputRelay } from "../packages/gateway/src/input/relay";
-import { createAgentBundle } from "../packages/agent/dist/index.js";
+import { createAgentBundle } from "@mirror/agent";
 import { ChunkReassembler } from "../packages/protocol/src/index";
 import { editableText } from "../packages/protocol/src/index";
 import type { Up, Down, eventWithTime } from "../packages/protocol/src/index";
@@ -16,7 +16,7 @@ import { chromePath } from "./lib/chrome.mjs";
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use limited-run.sh");
 const watchdog = setTimeout(() => process.exit(124), 90000);
 const require = createRequire(new URL("../packages/gateway/package.json", import.meta.url));
-const { WebSocketServer } = require("ws");
+const { WebSocketServer } = require("ws") as typeof import("ws");
 const root = viewerDist();
 const editorStyle =
   "position:absolute;left:20px;top:30px;width:400px;height:120px;border:1px solid black;font-size:18px;white-space:pre-wrap";
@@ -140,7 +140,7 @@ try {
     seq = 0,
     epoch = 0,
     pixel = "";
-  const document = {
+  const documentNode = {
     type: 0,
     id: 1,
     childNodes: [
@@ -191,7 +191,7 @@ try {
         reason,
         data: [
           { type: 4, timestamp, data: { href: origin + "/remote", width, height } },
-          { type: 2, timestamp, data: { node: document, initialOffset: { top: 0, left: 0 } } },
+          { type: 2, timestamp, data: { node: documentNode, initialOffset: { top: 0, left: 0 } } },
         ] as eventWithTime[],
       });
     };
@@ -495,6 +495,6 @@ try {
   clearTimeout(watchdog);
   await browser.close();
   for (const socket of wss.clients) socket.terminate();
-  await new Promise<void>((r) => wss.close(r));
+  await new Promise<void>((r) => wss.close(() => r()));
   await new Promise<void>((r) => server.close(() => r()));
 }

@@ -5,9 +5,7 @@
     "types": ["node"],
     "allowJs": true,
     "allowImportingTsExtensions": true,
-    "rootDirs": ["./packages/agent/dist", "./packages/agent"],
     "paths": {
-      "@mirror/protocol": ["./packages/protocol/src/index.ts"],
       "esbuild": ["./packages/gateway/node_modules/esbuild"],
       "ws": ["./packages/gateway/node_modules/@types/ws"]
     }
@@ -20,7 +18,6 @@
     "packages/*/*.mjs",
     "packages/*/*.config.ts",
     "packages/*/test/*.mjs",
-    "packages/*/accept/*.mjs",
-    "packages/viewer/test"
+    "packages/*/accept/*.mjs"
   ]
 }

@@ -5,7 +5,7 @@
 // createInputRelay (the gateway's, with all its hooks) and its own per-run hooks.
 import { createRequire } from "node:module";
 import type { CDPSession, Page } from "playwright";
-import { createAgentBundle } from "../../packages/agent/dist/index.js";
+import { createAgentBundle } from "@mirror/agent";
 import {
   ChunkReassembler,
   type AgentCmdInput,

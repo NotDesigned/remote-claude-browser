@@ -108,7 +108,13 @@ try {
   });
   await pixels.handle({ t: "mode", tab, mode: "px" });
   await waitFor(
-    () => messages.some((message) => message.t === "px" && jpegWidth(message.data) === 2560),
+    () =>
+      messages.some(
+        (message) =>
+          message.t === "px" &&
+          typeof message.data === "string" &&
+          jpegWidth(message.data) === 2560,
+      ),
     "full 2560px pixel frame from recovered renderer",
   );
   await pixels.handle({ t: "mode", tab, mode: "dom" });

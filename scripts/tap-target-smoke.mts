@@ -130,7 +130,7 @@ async function scenario(device: Device, keyboard: boolean): Promise<void> {
   const pointers: Up[] = [];
   let viewport = { w: device.width, h: device.height };
   /** What the replay has not been sent yet, while it is a moment behind the page. */
-  let held: string[] | null = null;
+  let held = null as string[] | null;
   /** Rect answers still to come late, as from a page busy rendering. */
   let slowRects = 0;
   const remote = await browser.newPage({
