@@ -100,6 +100,11 @@
   border-color: transparent;
 }
 
+/* The press itself, where nothing hovers. */
+:is(.btn, .icon-btn, .item, .segmented > button):active:not(:disabled) {
+  opacity: 0.7;
+}
+
 /* A square button that is only a mark. */
 .icon-btn {
   display: inline-grid;
@@ -495,6 +500,9 @@
   background: var(--bad-soft);
   color: var(--bad);
 }
+.exit-health > .message {
+  margin-top: var(--space-2);
+}
 .message:has(> .btn) {
   display: flex;
   flex-wrap: wrap;
@@ -512,7 +520,7 @@
   margin: var(--space-4) var(--space-5) 0;
 }
 
-.notices > .message {
+:is(.notices, #viewer-hud-layer) > .message {
   box-shadow: var(--shadow-raised);
 }
 

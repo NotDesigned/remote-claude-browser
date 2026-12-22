@@ -14,23 +14,23 @@ export function NotificationMenuSection({ control }: { control: NotificationsCon
   const sites = Object.keys(state.settings.origins).length;
   const unsupported = state.device === "unsupported";
   return (
-    <MenuChoices
-      id="shell-notify-setting"
-      tone={summary.tone}
-      label="网页通知"
-      value={unsupported ? null : state.settings.enabled ? "true" : "false"}
-      options={NOTIFY_CHOICES}
-      disabled={unsupported}
-      dataAttr="data-notify-enabled"
-      onChange={(value) => control.setEnabled(value === "true")}
-    >
-      <p class="hint">{summary.text}</p>
-      {sites > 0 && (
-        <button type="button" class="btn quiet" onClick={() => control.resetSites()}>
-          清除 {sites} 个网站的选择
-        </button>
-      )}
-    </MenuChoices>
+    <div id="shell-notify-setting" data-notify-tone={summary.tone}>
+      <MenuChoices
+        label="网页通知"
+        value={unsupported ? null : state.settings.enabled ? "true" : "false"}
+        options={NOTIFY_CHOICES}
+        disabled={unsupported}
+        dataAttr="data-notify-enabled"
+        onChange={(value) => control.setEnabled(value === "true")}
+      >
+        <p class="hint">{summary.text}</p>
+        {sites > 0 && (
+          <button type="button" class="btn quiet" onClick={() => control.resetSites()}>
+            清除 {sites} 个网站的选择
+          </button>
+        )}
+      </MenuChoices>
+    </div>
   );
 }
 

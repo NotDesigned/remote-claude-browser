@@ -53,6 +53,18 @@ describe("the style sheets", () => {
     expect(raw).toEqual([]);
   });
 
+  it("are where a component's colours come from", () => {
+    // A mail is drawn on its own white page, not on the workbench (mail-view.tsx).
+    const raw = files
+      .filter((file) => file.endsWith(".tsx") && !/\.test\.tsx$|mail-view\.tsx$/.test(file))
+      .flatMap((file) =>
+        [...read(file).matchAll(/["'`](?:#[\da-f]{3,8}|rgba?\([^"'`]*)["'`]/gi)].map(
+          ([colour]) => `${name(file)}: ${colour}`,
+        ),
+      );
+    expect(raw).toEqual([]);
+  });
+
   it("use only properties that something sets, and every token", () => {
     const css = sheets.map((sheet) => sheet.css).join("\n");
     const set = new Set([

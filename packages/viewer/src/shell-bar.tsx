@@ -175,7 +175,7 @@ export function ShellBar(props: ShellBarProps) {
         )}
       </div>
 
-      <div class="shell-bar-tabs">{props.children}</div>
+      <div>{props.children}</div>
 
       <div class="shell-bar-end">
         {clock && (
@@ -295,19 +295,15 @@ const LINK_TARGETS = [
 /** One setting in a ⋯ menu: its name, the choices, and what to know about them. */
 export function MenuChoices<T extends string>({
   heading,
-  id,
-  tone,
   children,
   ...choices
 }: SegmentedProps<T> & {
   /** Shown instead of the group's accessible name where it says more. */
   heading?: string;
-  id?: string;
-  tone?: string;
   children?: ComponentChildren;
 }) {
   return (
-    <div class="menu-section" id={id} data-notify-tone={tone}>
+    <div class="menu-section">
       <span>{heading ?? choices.label}</span>
       <Segmented {...choices} />
       {children}
