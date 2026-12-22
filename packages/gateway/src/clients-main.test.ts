@@ -6,7 +6,7 @@ import { request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, RouteOptions } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mintInvite } from "./auth/invite";
 import { SESSION_COOKIE } from "./auth/middleware";
@@ -19,6 +19,8 @@ const hooks = vi.hoisted(() => ({
   browserMemoryBytes: 64 * 1048576,
   memoryUsedBytes: 128 * 1048576,
   closeSession: vi.fn(),
+  /** Every route the gateway registered. */
+  routes: [] as RouteOptions[],
   cpaStop: vi.fn(async (_instance: unknown) => {}),
   stopEgress: vi.fn(async (_scope: string) => {}),
   checkEgress: vi.fn(async (_scope: string) => ({
@@ -137,6 +139,17 @@ vi.mock("./auth/users", async (importOriginal) => {
         return update(id, input);
       };
       return store;
+    },
+  };
+});
+vi.mock("./http-errors", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./http-errors")>();
+  return {
+    ...original,
+    registerErrorHandler(app: FastifyInstance) {
+      hooks.routes = [];
+      app.addHook("onRoute", (route) => void hooks.routes.push(route));
+      original.registerErrorHandler(app);
     },
   };
 });
@@ -1597,6 +1610,52 @@ describe("multi-user management routes", () => {
     expect(list.map((account: { id: string }) => account.id)).not.toContain(made.id);
   });
 
+  it("asks every route for a login, and every administration route for an administrator", async () => {
+    const { app } = await fixture(async () => {
+      vi.stubEnv("CPA_BROKER_SOCKET", "/fixture-cpa.sock");
+      vi.stubEnv("RESEND_API_KEY", "re_test");
+      vi.stubEnv("RESEND_WEBHOOK_SECRET", `whsec_${Buffer.from("k").toString("base64")}`);
+      vi.stubEnv("RESEND_RECEIVING_DOMAIN", "mail.example");
+    });
+    const requests = hooks.routes.flatMap(({ method, url, schema }) =>
+      [method].flat().map((verb) => ({
+        verb,
+        url,
+        send: (cookie?: string) =>
+          app.inject({
+            method: verb as "GET",
+            url: url.replace(/:\w+/g, "x").replace("*", "x"),
+            headers: { origin: ORIGIN, ...(cookie ? { cookie } : {}) },
+            ...(verb === "GET" || verb === "HEAD" ? {} : { payload: validBody(schema?.body) }),
+          }),
+      })),
+    );
+    expect(requests.length).toBeGreaterThan(80);
+    /** Everything else must refuse a request without a login or token of its own. */
+    const open = new Set([
+      "/gate",
+      "/logout",
+      "/healthz",
+      // A computer asks to be connected here; a signed-in user approves it.
+      "/api/remote-cc/v1/devices",
+      "/api/remote-cc/v1/devices/token",
+    ]);
+    for (const { verb, url, send } of requests) {
+      if (open.has(url)) continue;
+      const response = await send();
+      const page = (verb === "GET" || verb === "HEAD") && !/^\/(api|s|v1)\//.test(url);
+      expect([verb, url, response.statusCode]).toEqual([verb, url, page ? 302 : 401]);
+      if (page) expect(response.headers.location).toBe("/gate");
+    }
+
+    await createBob(app, await login(app));
+    const bob = await login(app, "bob", BOB_PASSWORD);
+    const administration = requests.filter(({ url }) => /^\/api\/(admin|users)(\/|$)/.test(url));
+    expect(administration.length).toBeGreaterThan(6);
+    for (const { verb, url, send } of administration)
+      expect([verb, url, (await send(bob)).statusCode]).toEqual([verb, url, 403]);
+  });
+
   it("finishes shutting down when a part of it fails or a client keeps a request open", async () => {
     vi.stubEnv("CHROME_USER_DATA_DIR", undefined);
     vi.stubEnv("MIRROR_ACCOUNTS_DIR", undefined);
@@ -1743,6 +1802,20 @@ describe("multi-user management routes", () => {
     expect(hooks.launch).not.toHaveBeenCalled();
   });
 });
+
+/** The least a route's schema accepts, so that a refusal is about who asks. */
+function validBody(schema: unknown): Record<string, unknown> {
+  const { required = [], properties = {} } = (schema ?? {}) as {
+    required?: string[];
+    properties?: Record<string, { const?: unknown; enum?: unknown[]; type?: string }>;
+  };
+  return Object.fromEntries(
+    required.map((name) => {
+      const { const: only, enum: choices, type } = properties[name]!;
+      return [name, only ?? choices?.[0] ?? (type === "boolean" ? true : "x")];
+    }),
+  );
+}
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
