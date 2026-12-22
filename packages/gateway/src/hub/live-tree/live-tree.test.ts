@@ -9,6 +9,7 @@ import {
   type eventWithTime,
 } from "@mirror/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { compareTrees } from "./compare";
 import { LiveTree, TreeBroken } from "./live-tree";
 import { subtreeEvents, synthesize, synthesizeFresh } from "./synthesize";
 
@@ -109,10 +110,22 @@ function roundTrip(tree: LiveTree): void {
   expect(JSON.parse(JSON.stringify(synthesizeFresh(again).events.slice(0, 2)))).toEqual(
     JSON.parse(JSON.stringify(events.slice(0, 2))),
   );
-  expect(tree.compare(events[0]!, events[1]!, events.slice(2))).toEqual([]);
+  expect(compare(tree, events[0]!, events[1]!, events.slice(2))).toEqual([]);
 }
 
 afterEach(() => vi.useRealTimers());
+
+/** The tree against one seeded from a page's snapshot and what followed it. */
+function compare(
+  tree: LiveTree,
+  meta: eventWithTime,
+  full: eventWithTime,
+  attach: readonly eventWithTime[],
+) {
+  const page = LiveTree.seed(meta, full);
+  for (const event of attach) page.apply(event);
+  return compareTrees(tree, page);
+}
 
 describe("LiveTree seed and synthesize", () => {
   it("synthesizes exactly what it was seeded with", () => {
@@ -199,7 +212,7 @@ describe("LiveTree mutations", () => {
   it("still drops an add whose next sibling never existed", () => {
     const tree = seeded();
     tree.apply(mutation({ adds: [add(5, el(20, "i"), 999)] }));
-    expect(tree.has(20)).toBe(false);
+    expect(tree.nodes.has(20)).toBe(false);
     expect(tree.stats().anomalies.orphanAdd).toBe(1);
     expect(tree.stats().anomalies.lostNext).toBe(0);
   });
@@ -237,9 +250,9 @@ describe("LiveTree mutations", () => {
         adds: [add(5, el(20, "span")), add(20, text(21, "x"))],
       }),
     );
-    expect(tree.has(5)).toBe(false);
-    expect(tree.has(6)).toBe(false);
-    expect(tree.has(20)).toBe(false);
+    expect(tree.nodes.has(5)).toBe(false);
+    expect(tree.nodes.has(6)).toBe(false);
+    expect(tree.nodes.has(20)).toBe(false);
     expect(tree.anomalies.orphanAdd).toBe(0);
   });
 
@@ -247,7 +260,7 @@ describe("LiveTree mutations", () => {
     const tree = seeded(basicPage(), { maxOrphans: 2 });
     tree.apply(mutation({ adds: [add(999, el(20, "span"))] }));
     expect(tree.anomalies.orphanAdd).toBe(1);
-    expect(tree.has(20)).toBe(false);
+    expect(tree.nodes.has(20)).toBe(false);
     // A next sibling that never arrives either.
     tree.apply(mutation({ adds: [add(4, el(21, "span"), 998)] }));
     expect(tree.anomalies.orphanAdd).toBe(2);
@@ -257,7 +270,7 @@ describe("LiveTree mutations", () => {
   it("removes subtrees and lets ids be used again", () => {
     const tree = seeded();
     tree.apply(mutation({ removes: [{ parentId: 4, id: 5 }] }));
-    expect(tree.has(6)).toBe(false);
+    expect(tree.nodes.has(6)).toBe(false);
     tree.apply(mutation({ adds: [add(4, el(5, "div", { class: "new" }))] }));
     expect(find(shown(tree), 5)).toEqual(el(5, "div", { class: "new" }));
     roundTrip(tree);
@@ -388,13 +401,13 @@ describe("LiveTree mutations", () => {
     const tree = seeded();
     tree.apply(mutation({ adds: [add(1, doctype(40), 3), add(1, el(41, "html"))] }));
     expect(childIds(shown(tree))).toEqual([40, 41]);
-    expect(tree.has(4)).toBe(false);
+    expect(tree.nodes.has(4)).toBe(false);
   });
 
   it("does not place rrweb's legacy -1 siblings", () => {
     const tree = seeded();
     tree.apply(mutation({ adds: [add(4, el(20, "span"), -1)] }));
-    expect(tree.has(20)).toBe(false);
+    expect(tree.nodes.has(20)).toBe(false);
     expect(tree.anomalies.legacy).toBe(1);
   });
 
@@ -481,7 +494,7 @@ describe("LiveTree shadow roots and frames", () => {
     tree.apply(mutation({ adds: [add(7, { ...el(24, "i"), isShadow: true }, 20)] }));
     expect(childIds(find(shown(tree), 7))).toEqual([20, 21, 24]);
     tree.apply(mutation({ removes: [{ parentId: 7, id: 21, isShadow: true }] }));
-    expect(tree.has(23)).toBe(false);
+    expect(tree.nodes.has(23)).toBe(false);
     roundTrip(tree);
   });
 
@@ -536,12 +549,12 @@ describe("LiveTree shadow roots and frames", () => {
     roundTrip(tree);
 
     tree.apply(mutation({ isAttachIframe: true, adds: [add(50, doc(60, [el(61, "html")]))] }));
-    expect(tree.has(51)).toBe(false);
-    expect(tree.has(56)).toBe(false);
+    expect(tree.nodes.has(51)).toBe(false);
+    expect(tree.nodes.has(56)).toBe(false);
     events = synthesizeFresh(tree).events;
     expect(events).toHaveLength(3);
     tree.apply(mutation({ removes: [{ parentId: 4, id: 50 }] }));
-    expect(tree.has(60)).toBe(false);
+    expect(tree.nodes.has(60)).toBe(false);
     expect(tree.frames.size).toBe(0);
   });
 
@@ -825,12 +838,12 @@ describe("LiveTree compare", () => {
     (((page.childNodes as N[])[1]!.childNodes as N[])[1]!.childNodes as N[]).push(
       el(20, "video", { rr_mediaCurrentTime: 9 }),
     );
-    expect(tree.compare(meta(), full(page), [])).toEqual([]);
+    expect(compare(tree, meta(), full(page), [])).toEqual([]);
     // Adopted sheets are not part of it: the recorder mints their ids again.
     tree.apply(
       incremental(IncrementalSource.AdoptedStyleSheet, { id: 1, styleIds: [4], styles: [] }),
     );
-    expect(tree.compare(meta(), full(page), [])).toEqual([]);
+    expect(compare(tree, meta(), full(page), [])).toEqual([]);
   });
 
   it("reports what differs", () => {
@@ -843,11 +856,11 @@ describe("LiveTree compare", () => {
       if (extra) (body.childNodes as N[]).push(el(99, "span"));
       return page;
     };
-    expect(tree.compare(meta(640), full(changed(true)), [])).toEqual([
+    expect(compare(tree, meta(640), full(changed(true)), [])).toEqual([
       { id: 0, kind: "meta" },
       { id: 4, kind: "children" },
     ]);
-    expect(tree.compare(meta(), full(changed(false)), [])).toEqual([
+    expect(compare(tree, meta(), full(changed(false)), [])).toEqual([
       { id: 5, kind: "attr:class" },
       { id: 6, kind: "text" },
     ]);
@@ -873,12 +886,12 @@ describe("LiveTree on a recorded stream", () => {
       (event, index) => index > firstFull && event.type === EventType.Meta,
     );
     for (const event of events.slice(firstFull + 1, secondMeta)) tree.apply(event);
-    expect(tree.has(30)).toBe(true);
+    expect(tree.nodes.has(30)).toBe(true);
     // The recorder's own later snapshot of the same document agrees with the tree.
-    const mismatches = tree.compare(events[secondMeta]!, events[secondMeta + 1]!, []);
+    const mismatches = compare(tree, events[secondMeta]!, events[secondMeta + 1]!, []);
     expect(mismatches.filter((mismatch) => mismatch.kind !== "meta")).toEqual([]);
     for (const event of events.slice(secondMeta + 2)) tree.apply(event);
-    expect(tree.has(18)).toBe(false);
+    expect(tree.nodes.has(18)).toBe(false);
     roundTrip(tree);
     expect(tree.stats().nodes).toBeGreaterThan(10);
   });

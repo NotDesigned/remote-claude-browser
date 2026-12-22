@@ -41,7 +41,8 @@ import {
 import { DeltaRing } from "./delta-ring";
 import { FenceLog, type FenceResult } from "./fences";
 import { sharedTreeBudget, type BudgetMember, type TreeBudget } from "./live-tree/budget";
-import { LiveTree, significantMismatches, TreeBroken } from "./live-tree/live-tree";
+import { compareTrees, significantMismatches, type Mismatch } from "./live-tree/compare";
+import { LiveTree, TreeBroken } from "./live-tree/live-tree";
 import {
   logTree,
   noteAnomalies,
@@ -654,16 +655,7 @@ export class TabHub implements BudgetMember {
       clearTimeout(this.pendingVerify.timer);
       this.pendingVerify = null;
     }
-    // Every same-document snapshot also checks the tree, for the metrics; not one taken at another
-    // viewport size, whose Meta and layout differ on purpose.
-    if (
-      this.usesTree &&
-      sameDocument &&
-      cause !== "viewport" &&
-      this.treeState === "live" &&
-      this.tree !== null
-    )
-      this.countVerify(this.tree.compare(meta, full, []));
+    const before = this.tree;
 
     this.meta = meta;
     this.historyDropped = false;
@@ -687,6 +679,10 @@ export class TabHub implements BudgetMember {
       this.snapshot = null;
       this.ring.clear(this.snapshotSeq + 1);
       this.seedTree(meta, full);
+      // Every same-document snapshot also checks the tree, for the metrics; not one taken at another
+      // viewport size, whose Meta and layout differ on purpose.
+      if (before !== null && this.tree !== null && sameDocument && cause !== "viewport")
+        this.countVerify(compareTrees(before, this.tree));
     } else {
       this.snapshot = external;
     }
@@ -912,7 +908,7 @@ export class TabHub implements BudgetMember {
     } catch {
       return [];
     }
-    const kept = this.countVerify(tree.compare(pending.meta, pending.full, pending.checkout));
+    const kept = this.countVerify(compareTrees(tree, page));
     // Either way the tree starts again from the page's, whose sheet text holds the sheet edits.
     forgetSynthesized(tree);
     this.tree = page;
@@ -934,7 +930,7 @@ export class TabHub implements BudgetMember {
   }
 
   /** Counts a comparison; returns the mismatches that count. */
-  private countVerify(mismatches: ReturnType<LiveTree["compare"]>) {
+  private countVerify(mismatches: Mismatch[]): Mismatch[] {
     // A cross-site frame's document may come back later, or under new ids: not a difference.
     const kept = significantMismatches(mismatches).filter(
       (mismatch) => mismatch.kind !== "frame-id" && mismatch.kind !== "frame-not-in-page",

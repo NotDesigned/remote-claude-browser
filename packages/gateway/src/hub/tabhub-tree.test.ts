@@ -203,6 +203,18 @@ describe.each([
 });
 
 describe("TabHub with the live tree", () => {
+  it("uses the legacy store for a page snapshot no tree can hold, instead of failing on it", () => {
+    const { tab, needs } = opened();
+    tab.ingest(rrweb(meta()));
+    // The body's id again: the page's recorder went wrong.
+    const downs = tab.ingest(
+      rrweb(page([{ type: 2, id: 3, tagName: "li", attributes: {}, childNodes: [] }])),
+    );
+    expect(downs.map((down) => down.t)).toEqual(["snapshot"]);
+    expect(tab.treeState).toBe("legacy");
+    expect(needs).toEqual(["resync"]);
+  });
+
   it("gives a new document its own tree after one whose changes cost too much", () => {
     let now = 1_000_000;
     const { tab } = opened(TREE, { now: () => now });
