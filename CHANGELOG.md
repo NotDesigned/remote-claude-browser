@@ -8,10 +8,50 @@
 
 ### 新增
 
+无
+
+### 变更
+
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.6.16] - 2026-12-23
+
+### 新增
+
+无
+
+### 变更
+
+- 长对话里的点击、滚动和切换页面明显变快。同步 Claude 工作状态图标时，不再为每个图标都检查一遍整页的动画；以前对话很长时，这会占满网页的主线程，点什么都要排队。
+- 很大的页面（例如很长的对话）不再每次同步都让网页重拍整页：`MIRROR_LIVE_TREE_TAB_MAX_MB` 默认从 48 提高到 192，`MIRROR_LIVE_TREE_TOTAL_MAX_MB` 默认的上限从 256 提高到 768（仍不超过内存的 10%）。
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.6.15] - 2026-12-23
+
+### 新增
+
 - 刷新订阅或替换节点后，如果正在使用的节点没有了，「代理来源」会列出这些节点，以及失去出口的浏览器配置和 CPA 授权数；服务端日志也会记录。以前要到打不开配置或 CPA 请求失败时才发现。
 
 ### 变更
 
+- 安全：网页里特制的资源主机名不再能让服务端执行代码。请尽快升级。
+- 安全：无需登录的畸形 WebSocket 升级请求不再能使网关停止。
+- 修复：休眠的标签页无法从标签栏打开或关闭，点击它的通知也没有反应。
 - 网关用到的环境变量在启动最前面统一检查。`GATEWAY_PORT`、`MIRROR_TAB_REST_MS`、`MIRROR_IDLE_GRACE_MS` 等写错时，网关在打开数据库、浏览器和 CPA 之前就停止并指出变量名。
 - 节点变化后 CPA 授权没能跟到新节点时，现在会记进日志；清理已删除的节点失败时，变化的节点仍会更新。
 
@@ -736,7 +776,9 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.14...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.16...HEAD
+[0.6.16]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.15...v0.6.16
+[0.6.15]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.14...v0.6.15
 [0.6.14]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.13...v0.6.14
 [0.6.13]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.12...v0.6.13
 [0.6.12]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.11...v0.6.12
