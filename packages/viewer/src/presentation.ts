@@ -65,6 +65,8 @@ interface PresentationOptions {
   entryTab: TabId | null;
   entryMode: ViewMode | null;
   preferredQuality(): PxQuality;
+  /** Another tab is about to be shown: input to this one can still be sent. */
+  onLeaveTab(): void;
   onTab(tab: TabId): void;
   onViewMode(mode: ViewMode): void;
   onTabMode(tab: TabId, mode: ViewMode): void;
@@ -159,6 +161,7 @@ export function createPresentation(options: PresentationOptions) {
 
   const follow = (next: TabId) => {
     if (tab === next) return;
+    if (tab !== null) options.onLeaveTab();
     releaseHeld(true);
     tab = next;
     viewport = undefined;

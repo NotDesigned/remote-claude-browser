@@ -721,11 +721,11 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     entryTab: new URLSearchParams(window.location.search).get("tab"),
     entryMode: options.entryMode,
     preferredQuality: () => preferredPxQuality(viewStorage()),
-    onTab: (tab) => {
+    onLeaveTab: () => {
       proxyInput.flush();
       hybridInput.flush();
-      dispatch({ type: "active-tab", tab });
     },
+    onTab: (tab) => dispatch({ type: "active-tab", tab }),
     onViewMode: (mode) => dispatch({ type: "view-mode", mode }),
     onTabMode: (tab, mode) => dispatch({ type: "tab-mode", tab, mode }),
     onInputReady: (ready) => {
