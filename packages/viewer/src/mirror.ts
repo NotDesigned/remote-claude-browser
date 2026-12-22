@@ -265,9 +265,9 @@ export function createMirror(opts: MirrorOpts): Mirror {
     live.mount.style.transform = `scale(${scale})`;
   };
 
-  const captureInteraction = (live: LiveState | null = state) => {
-    if (live !== null)
-      pendingRestore = restoreHooks.capture(live.replayer.iframe, restoreContext(live.replayer));
+  const captureInteraction = () => {
+    if (state !== null)
+      pendingRestore = restoreHooks.capture(state.replayer.iframe, restoreContext(state.replayer));
   };
 
   /** Clears the visible surface, and only that: hidden pages have to stay where they are. */
@@ -288,9 +288,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
     opts.container.appendChild(status);
   };
 
-  const discard = (message: string, preserveInteraction = false) => {
+  const discard = (message: string) => {
     const oldState = state;
-    if (preserveInteraction) captureInteraction(oldState);
     state = null;
     opts.pipeline.reset();
     if (oldState !== null) destroyLive(oldState);
