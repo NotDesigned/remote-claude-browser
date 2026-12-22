@@ -571,6 +571,21 @@ describe("D10 recovery triggers", () => {
       mirror.teardown();
     });
 
+    it("listens for markers once per replay, however often its tab is shown again", () => {
+      const { mirror, open } = tabs();
+      open("T1");
+      mirror.mark("T1", () => {});
+      open("T2");
+      for (let turn = 0; turn < 3; turn++) {
+        mirror.selectTab("T1");
+        mirror.handle({ t: "caught-up", tab: "T1", epoch: 1, seq: 1 });
+        mirror.mark("T1", () => {});
+        mirror.selectTab("T2");
+      }
+      expect(replayers()[0]?.handlers.get("custom-event")?.size).toBe(1);
+      mirror.teardown();
+    });
+
     it("asks for the tab when caught-up says the page is not where it stands", () => {
       const { mirror, requestResync, open } = tabs();
       open("T1");
@@ -1336,6 +1351,74 @@ describe("D10 recovery triggers", () => {
     expect(controllers[3]?.dispose).toHaveBeenCalledOnce();
   });
 
+  describe("media over WebRTC and tab switches", () => {
+    function withLanes(asksFor: "video" | null) {
+      vi.useFakeTimers();
+      fakeRrweb.FakeReplayer.instances.length = 0;
+      const requestResync = vi.fn();
+      const held: string[][] = [];
+      const lanes: Array<{ dispose: ReturnType<typeof vi.fn> }> = [];
+      const mirror = createMirror({
+        container: new FakeElement(new FakeDocument()) as unknown as HTMLElement,
+        pipeline: new EventPipeline(),
+        requestResync,
+        parkedTabs: 2,
+        onHeldChange: (cursors) => held.push(cursors.map((cursor) => cursor.tab)),
+        rtc: {
+          send: () => {},
+          create: ({ send }) => {
+            if (asksFor !== null) send({ type: asksFor, id: 12 });
+            const lane = {
+              replayPlugin: { name: "lane" },
+              receive: vi.fn(() => true),
+              dispose: vi.fn(),
+              isLive: vi.fn(() => false),
+            };
+            lanes.push(lane);
+            return lane as never;
+          },
+        },
+      });
+      const show = (tab: string) =>
+        mirror.handle({ t: "snapshot", tab, epoch: 1, seq: 1, data: [full(1000)] });
+      show("T1");
+      return { mirror, requestResync, held, lanes, show };
+    }
+
+    it("rebuilds a page with video on a quick return: its lane ended when the tab was left", () => {
+      const { mirror, held, lanes, show } = withLanes("video");
+      mirror.selectTab("T2");
+      expect(lanes[0]!.dispose).toHaveBeenCalledOnce();
+      mirror.selectTab("T1");
+      // The gateway sends the tab whole only if this page does not say it still holds it.
+      expect(held.at(-1)).toEqual([]);
+      show("T1");
+      expect(lanes).toHaveLength(2);
+      expect(mirror.resumeCursor()).toEqual({ tab: "T1", epoch: 1, nextSeq: 2 });
+      mirror.teardown();
+    });
+
+    it("asks again for a page with video when its snapshot does not come", () => {
+      const { mirror, requestResync } = withLanes("video");
+      mirror.selectTab("T2");
+      mirror.selectTab("T1");
+      vi.advanceTimersByTime(SNAPSHOT_OVERDUE_MS);
+      expect(requestResync).toHaveBeenCalledExactlyOnceWith("T1", "snapshot overdue");
+      mirror.teardown();
+    });
+
+    it("keeps an unused lane with its page, for a video the page adds later", () => {
+      const { mirror, lanes, show } = withLanes(null);
+      mirror.selectTab("T2");
+      show("T2");
+      mirror.selectTab("T1");
+      mirror.handle({ t: "caught-up", tab: "T1", epoch: 1, seq: 1 });
+      expect(lanes[0]!.dispose).not.toHaveBeenCalled();
+      mirror.teardown();
+      expect(lanes.every((lane) => lane.dispose.mock.calls.length === 1)).toBe(true);
+    });
+  });
+
   it("reports an applied viewport epoch only after replay and CSS-scales a follower to fit", () => {
     fakeRrweb.FakeReplayer.instances.length = 0;
     const document = new FakeDocument();
@@ -1442,6 +1525,34 @@ describe("an editor's catch-up", () => {
     expect(fakeRrweb.FakeReplayer.instances).toHaveLength(1);
     expect(mirror.resumeCursor()).toEqual({ tab: "T1", epoch: 1, nextSeq: 3 });
     mirror.teardown();
+  });
+
+  it("waits for its own marker, not for one that follows an input ack", () => {
+    vi.stubGlobal("Node", { ELEMENT_NODE: 1 });
+    const { mirror, replayer, requestResync } = editing();
+    const play = (event: eventWithTime) => {
+      for (const handler of [...(replayer.handlers.get("custom-event") ?? [])])
+        (handler as unknown as (event: eventWithTime) => void)(event);
+    };
+    mirror.mark("T1", () => {});
+    mirror.reconcileEditable("editable", 7);
+    mirror.handle({
+      t: "subtree",
+      tab: "T1",
+      epoch: 1,
+      seq: 1,
+      node: 7,
+      data: [full(1000)],
+    });
+    const [ackMarker, patchMarker] = replayer.added;
+    // The ack's marker plays first: the replay has not applied what the catch-up covers yet.
+    play(ackMarker!);
+    expect(requestResync).not.toHaveBeenCalled();
+    // This fake replay cannot be patched, so patching it asks for the page instead.
+    play(patchMarker!);
+    expect(requestResync).toHaveBeenCalledExactlyOnceWith("T1", "editable: editor not patched");
+    mirror.teardown();
+    vi.unstubAllGlobals();
   });
 
   it("needs nothing for a named editor that is gone from the page in view", () => {

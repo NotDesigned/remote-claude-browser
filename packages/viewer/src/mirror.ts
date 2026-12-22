@@ -32,10 +32,9 @@ import { deepActiveElement } from "./input/keys";
 import {
   buildLive,
   destroyLive as destroyGeneration,
-  disposeRtc as disposeLane,
+  disposeRtc,
   isCanvasMutation,
   restoreContext,
-  type LiveRtc,
   type LiveState,
   type MirrorRtcOptions,
 } from "./mirror-replayer";
@@ -65,9 +64,7 @@ export const EDITABLE_PATCH_WAIT_MS = 5_000;
 /** While the person is still typing, the editor is caught up this much later, this many times. */
 export const EDITABLE_PATCH_RETRY_MS = 700;
 const EDITABLE_PATCH_RETRIES = 8;
-/** The replay's own marker: the live replay has applied everything the catch-up covers. */
-const EDITABLE_PATCH_MARK = "mirror:editable-patch";
-/** The replay's own marker for Mirror.mark: the Replayer has played everything given before it. */
+/** The replay's own marker (markApplied): the Replayer has played everything given before it. */
 const APPLIED_MARK = "mirror:applied";
 
 type Snapshot = Extract<Down, { t: "snapshot" }>;
@@ -185,7 +182,6 @@ export function createMirror(opts: MirrorOpts): Mirror {
     /** Asked for again while this one was on its way: the page changed since it was taken. */
     again?: boolean;
   } | null = null;
-  let editablePatchMarks = 0;
   /** The editor of the page in view last caught up (reconcileEditable). */
   let lastEditor: { live: LiveState; nodeId: number } | null = null;
   /** A rebuild for an editor, waiting for the person to pause (rebuildForEditor). */
@@ -194,17 +190,49 @@ export function createMirror(opts: MirrorOpts): Mirror {
   let isDriver = true;
   let viewportLimit: Extract<Down, { t: "hello" }>["viewportLimit"];
 
-  const disposeRtc = (tab: TabId, rtc: LiveRtc | null) => disposeLane(opts.rtc, tab, rtc);
-  /** Markers not yet played, by the replay they are in (see Mirror.mark). */
-  const marks = new Map<LiveState, Map<number, (played: boolean) => void>>();
+  /** Markers not yet played, by the replay they are in (markApplied). */
+  const marks = new WeakMap<LiveState, Map<number, (played: boolean) => void>>();
   let appliedMarks = 0;
   /** The timestamp of the last event each replay was given, for markers that follow it. */
   const lastTimestamp = new WeakMap<LiveState, number>();
   const abandonMarks = (live: LiveState) => {
     const pending = marks.get(live);
     if (pending === undefined) return;
-    marks.delete(live);
-    for (const played of pending.values()) played(false);
+    const abandoned = [...pending.values()];
+    pending.clear();
+    for (const played of abandoned) played(false);
+  };
+  /**
+   * Puts a marker after everything the replay has been given: `played(true)` when the Replayer
+   * plays it, `played(false)` when that Replayer is set aside first. False when it took none.
+   */
+  const markApplied = (live: LiveState, played: (played: boolean) => void): boolean => {
+    let pending = marks.get(live);
+    if (pending === undefined) {
+      const callbacks = new Map<number, (played: boolean) => void>();
+      marks.set(live, (pending = callbacks));
+      const onMark = (event: eventWithTime) => {
+        if (event.type !== EventType.Custom || event.data.tag !== APPLIED_MARK) return;
+        const id = event.data.payload as number;
+        const callback = callbacks.get(id);
+        callbacks.delete(id);
+        callback?.(true);
+      };
+      live.replayer.on("custom-event", onMark as never);
+    }
+    const id = ++appliedMarks;
+    pending.set(id, played);
+    try {
+      live.replayer.addEvent({
+        type: EventType.Custom,
+        timestamp: lastTimestamp.get(live) ?? 0,
+        data: { tag: APPLIED_MARK, payload: id },
+      } as eventWithTime);
+    } catch {
+      pending.delete(id);
+      return false;
+    }
+    return true;
   };
   const destroyLive = (live: LiveState) => {
     abandonMarks(live);
@@ -275,12 +303,27 @@ export function createMirror(opts: MirrorOpts): Mirror {
     renderStatus(message);
   };
 
-  /** Parks a page that can be kept: its WebRTC lane and listeners end with the view. */
-  const park = (live: LiveState) => {
-    abandonMarks(live);
+  /**
+   * Canvases and video arrive over WebRTC, which ends with the view: a page that asked for some
+   * must be rebuilt to show it again. A lane nothing asked anything of stays with its page, for a
+   * video the page adds later.
+   */
+  const endMedia = (live: LiveState) => {
     const rtc = live.rtc;
+    if (rtc === null || !rtc.hasMediaRequests()) return;
     live.rtc = null;
-    disposeRtc(live.tab, rtc);
+    live.needsSnapshot = true;
+    disposeRtc(opts.rtc, live.tab, rtc);
+  };
+
+  /** A page that left the view: parked if it can be kept, else gone. */
+  const leave = (live: LiveState) => {
+    endMedia(live);
+    if (!parked.canPark(live)) {
+      destroyLive(live);
+      return;
+    }
+    abandonMarks(live);
     live.detachInteraction();
     live.detachInteraction = () => {};
     parked.park(live);
@@ -289,13 +332,9 @@ export function createMirror(opts: MirrorOpts): Mirror {
   /** Takes the page in view off the screen, keeping it if it can be kept. */
   const setAside = (message: string) => {
     const live = state;
-    if (live === null || !parked.canPark(live)) {
-      discard(message);
-      return;
-    }
     state = null;
     opts.pipeline.reset();
-    park(live);
+    if (live !== null) leave(live);
     renderStatus(message);
   };
 
@@ -508,7 +547,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
    * would go from under them. It waits until they pause (their input acknowledged).
    */
   const rebuildForEditor = (tab: TabId, reason: string) => {
-    if (editorRebuild !== null) return;
+    cancelEditorRebuild();
     if (opts.editablePatchPatient?.() !== true || opts.editableBusy?.() !== true) {
       requestFreshSnapshot(tab, reason);
       return;
@@ -630,18 +669,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
       else requestFreshSnapshot(pending.tab, `${pending.reason}: subtree out of step`);
       return;
     }
-    const lastTs = message.data.at(-1)?.timestamp ?? 0;
-    const replayer = live.replayer;
-    const marker = {
-      type: EventType.Custom,
-      timestamp: lastTs,
-      data: { tag: EDITABLE_PATCH_MARK, payload: ++editablePatchMarks },
-    } as eventWithTime;
-    const mark = editablePatchMarks;
-    const onMark = (event: eventWithTime) => {
-      if (event.type !== EventType.Custom || event.data.payload !== mark) return;
-      replayer.off("custom-event", onMark as never);
-      if (state !== live || sync.activeTab !== pending.tab) return;
+    const marked = markApplied(live, (played) => {
+      if (!played || state !== live || sync.activeTab !== pending.tab) return;
       if (opts.editableBusy?.() === true) {
         // Text typed since is not in the catch-up: taking it now would take those keys away.
         if (pending.retries >= EDITABLE_PATCH_RETRIES && opts.editablePatchPatient?.() !== true) {
@@ -655,7 +684,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
         return;
       }
       const patched = patchEditable({
-        replayer,
+        replayer: live.replayer,
         nodeId: pending.nodeId,
         events: message.data,
         host: opts.container,
@@ -664,9 +693,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
       else rebuildForEditor(pending.tab, `${pending.reason}: editor not patched`);
       if (patched && pending.again === true && state === live)
         reconcileEditable(pending.reason, 0, pending.nodeId);
-    };
-    replayer.on("custom-event", onMark as never);
-    replayer.addEvent(marker);
+    });
+    if (!marked) requestFreshSnapshot(pending.tab, `${pending.reason}: replay took no marker`);
   };
 
   const selectTab = (tab: TabId) => {
@@ -683,10 +711,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
       const leaving = state;
       state = saved;
       opts.pipeline.reset();
-      if (leaving !== null) {
-        if (parked.canPark(leaving)) park(leaving);
-        else destroyLive(leaving);
-      }
+      if (leaving !== null) leave(leaving);
       clearForeground(saved.stage);
       delete saved.stage.dataset.parked;
       saved.detachInteraction = opts.attachInteraction?.(tab, saved.replayer) ?? (() => {});
@@ -696,16 +721,15 @@ export function createMirror(opts: MirrorOpts): Mirror {
       return;
     }
     if (state?.tab === tab) {
-      if (parked.canPark(state)) awaitCatchUp(tab);
+      if (state.needsSnapshot) awaitSnapshot(tab);
+      else if (parked.canPark(state)) awaitCatchUp(tab);
       return;
     }
     // The gateway answers an activated tab with its snapshot, and the page in view stays until
     // that replaces it. It can no longer be used, as input would reach the tab being left.
     if (state === null) renderStatus("Switching tabs…");
     else {
-      const rtc = state.rtc;
-      state.rtc = null;
-      disposeRtc(state.tab, rtc);
+      endMedia(state);
       state.stage.inert = true;
       opts.container.dataset.switching = "true";
     }
@@ -840,17 +864,12 @@ export function createMirror(opts: MirrorOpts): Mirror {
       clearReconnectTimer();
       parked.dropAll();
       endTabSwitch();
-      // Plain pages keep their unused media discovery plugin when DOM replay resumes. A lane
-      // that asked for media must rebuild: its disposed plugin cannot negotiate again.
-      if (state?.rtc?.hasMediaRequests()) {
-        const rtc = state.rtc;
-        state.rtc = null;
-        state.needsSnapshot = true;
-        state.stage.inert = true;
-        disposeRtc(state.tab, rtc);
-      }
       if (state === null) renderStatus("Connection lost. Reconnecting…");
-      else opts.container.dataset.connectionStale = "true";
+      else {
+        endMedia(state);
+        state.stage.inert = state.needsSnapshot;
+        opts.container.dataset.connectionStale = "true";
+      }
       setSnapshotPending(false);
     },
     connectionRestored(resumed = false) {
@@ -896,33 +915,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
     mark(tab, played) {
       const live = state;
       if (live === null || live.tab !== tab || sync.activeTab !== tab) return false;
-      const id = ++appliedMarks;
-      let pending = marks.get(live);
-      if (pending === undefined) {
-        pending = new Map();
-        marks.set(live, pending);
-        const replayer = live.replayer;
-        const onMark = (event: eventWithTime) => {
-          if (event.type !== EventType.Custom || event.data.tag !== APPLIED_MARK) return;
-          const callback = pending!.get(event.data.payload as number);
-          if (callback === undefined) return;
-          pending!.delete(event.data.payload as number);
-          callback(true);
-        };
-        replayer.on("custom-event", onMark as never);
-      }
-      pending.set(id, played);
-      try {
-        live.replayer.addEvent({
-          type: EventType.Custom,
-          timestamp: lastTimestamp.get(live) ?? 0,
-          data: { tag: APPLIED_MARK, payload: id },
-        } as eventWithTime);
-      } catch {
-        pending.delete(id);
-        return false;
-      }
-      return true;
+      return markApplied(live, played);
     },
     teardown() {
       cancelEditablePatch();
