@@ -7,7 +7,8 @@
  */
 import type { Down, TabId } from "@mirror/protocol";
 
-const DEFAULT_STAGE_TIMEOUT_MS = 2 * 60 * 1_000;
+/** A file request or files staged wait this long for the other half. */
+const STAGE_TIMEOUT_MS = 2 * 60 * 1_000;
 const MAX_ENCODED_NAME_LENGTH = 2_048;
 const MAX_MIME_LENGTH = 256;
 
@@ -39,7 +40,6 @@ export interface FileUploadRelayOptions {
   /** Opens the native picker straight away; false when the browser will not allow it. */
   openPicker?: (multiple: boolean) => boolean;
   fetch?: typeof fetch;
-  stageTimeoutMs?: number;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
   onError?: (error: unknown) => void;
@@ -59,10 +59,6 @@ export interface FileUploadRelay {
 
 export function createFileUploadRelay(options: FileUploadRelayOptions = {}): FileUploadRelay {
   const request = options.fetch ?? fetch;
-  const stageTimeoutMs = options.stageTimeoutMs ?? DEFAULT_STAGE_TIMEOUT_MS;
-  if (!Number.isSafeInteger(stageTimeoutMs) || stageTimeoutMs < 1) {
-    throw new RangeError("stageTimeoutMs must be a positive safe integer");
-  }
   const schedule = options.setTimer ?? setTimeout;
   const cancel = options.clearTimer ?? clearTimeout;
   const report = options.onError ?? (() => undefined);
@@ -70,6 +66,10 @@ export function createFileUploadRelay(options: FileUploadRelayOptions = {}): Fil
   const selections = new Map<TabId, Selection>();
   const active = new Map<AbortController, PendingPick>();
   let disposed = false;
+
+  /** Tells the remote page that no file comes for this request. */
+  const giveUp = (pick: PendingPick) =>
+    void request(uploadUrl(pick), { method: "DELETE" }).catch(() => undefined);
 
   const clearPick = (tab: TabId): PendingPick | undefined => {
     const pick = picks.get(tab);
@@ -130,9 +130,7 @@ export function createFileUploadRelay(options: FileUploadRelayOptions = {}): Fil
           total: 0,
           name: error instanceof Error ? error.message : "上传失败，请重试",
         });
-        void request(`/s/${encodeURIComponent(pick.sessionId)}/u/${pick.message.key}`, {
-          method: "DELETE",
-        }).catch(() => undefined);
+        giveUp(pick);
         report(error);
       })
       .finally(() => active.delete(controller));
@@ -166,7 +164,7 @@ export function createFileUploadRelay(options: FileUploadRelayOptions = {}): Fil
           total: 0,
           name: "选择文件已超时，请重新点击附件入口",
         });
-      }, stageTimeoutMs);
+      }, STAGE_TIMEOUT_MS);
       picks.set(message.tab, { message, sessionId, timer });
       pair(message.tab);
       // Files already staged (a paste) have just paired, and there is nothing left to choose.
@@ -190,7 +188,7 @@ export function createFileUploadRelay(options: FileUploadRelayOptions = {}): Fil
     selectFiles(tab, files) {
       if (disposed || files.length === 0) return;
       clearSelection(tab);
-      const timer = schedule(() => selections.delete(tab), stageTimeoutMs);
+      const timer = schedule(() => selections.delete(tab), STAGE_TIMEOUT_MS);
       selections.set(tab, { files: [...files], timer });
       pair(tab);
     },
@@ -198,20 +196,14 @@ export function createFileUploadRelay(options: FileUploadRelayOptions = {}): Fil
       const pick = clearPick(tab);
       clearSelection(tab);
       if (pick === undefined) return;
-      void request(`/s/${encodeURIComponent(pick.sessionId)}/u/${pick.message.key}`, {
-        method: "DELETE",
-      }).catch(() => undefined);
+      giveUp(pick);
       options.onState?.(null);
     },
     cancel() {
       this.clear();
     },
     clear() {
-      for (const pick of [...picks.values(), ...active.values()]) {
-        void request(`/s/${encodeURIComponent(pick.sessionId)}/u/${pick.message.key}`, {
-          method: "DELETE",
-        }).catch(() => undefined);
-      }
+      for (const pick of [...picks.values(), ...active.values()]) giveUp(pick);
       for (const controller of active.keys()) controller.abort();
       active.clear();
       for (const tab of [...picks.keys()]) clearPick(tab);
@@ -225,6 +217,10 @@ export function createFileUploadRelay(options: FileUploadRelayOptions = {}): Fil
     },
   };
 }
+
+/** The gateway's one address for a file request (validatePick checked its key). */
+const uploadUrl = ({ sessionId, message }: PendingPick) =>
+  `/s/${encodeURIComponent(sessionId)}/u/${message.key}`;
 
 async function uploadBatch(
   request: typeof fetch,
@@ -255,7 +251,7 @@ async function uploadBatch(
     }
   }
 
-  const url = `/s/${encodeURIComponent(pick.sessionId)}/u/${encodeURIComponent(message.key)}`;
+  const url = uploadUrl(pick);
   let completedBytes = 0;
   for (const [index, file] of files.entries()) {
     progress(completedBytes, totalSize, file.name);

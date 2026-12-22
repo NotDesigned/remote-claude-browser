@@ -17,12 +17,9 @@
  * it again from the replay as it now is. Readers of the page's text (replayEditableText) see past
  * the patch; measurements of what is on screen (caret.ts) see it (shownView).
  */
-import { normalizeEditableText } from "@mirror/protocol";
-import { viewPoint, viewText, type EditableView } from "./editable-view";
+import { EDITABLE_BLOCK, normalizeEditableText } from "@mirror/protocol";
+import { trailingBreak, viewPoint, viewText, type EditableView } from "./editable-view";
 
-const BLOCK = /^(P|DIV|LI|PRE|BLOCKQUOTE|H[1-6])$/;
-/** Read as no text (editableText): what keeps an empty line's height. */
-const FILLER_CLASS = "ProseMirror-trailingBreak";
 /** A placeholder shown by an empty editor's class (tiptap's is-empty, is-editor-empty). */
 const EMPTY_CLASS = /(?:^|-)(?:empty|placeholder)(?:-|$)/i;
 
@@ -158,7 +155,7 @@ export function createInPlacePatch(): InPlacePatch {
     };
     const blockHasLayout = (container: Node) =>
       container !== host ||
-      !Array.from(host.childNodes).some((child) => BLOCK.test(child.nodeName));
+      !Array.from(host.childNodes).some((child) => EDITABLE_BLOCK.test(child.nodeName));
     /** A text node at a DOM point (a new, empty one at an element's). */
     const textAt = (point: {
       container: Node;
@@ -192,7 +189,7 @@ export function createInPlacePatch(): InPlacePatch {
         element !== null && element !== host;
         element = element.parentElement
       )
-        if (BLOCK.test(element.nodeName)) return element;
+        if (EDITABLE_BLOCK.test(element.nodeName)) return element;
       return host;
     };
     const startBlock = blockOf(start.node);
@@ -212,11 +209,6 @@ export function createInPlacePatch(): InPlacePatch {
       span.style.textDecoration = run.style === "preedit" ? "underline" : "underline dotted";
       span.append(text);
       return span;
-    };
-    const filler = () => {
-      const br = doc.createElement("br");
-      br.className = FILLER_CLASS;
-      return br;
     };
     const line0 = lines[0]!;
     const plainFirst = line0[0] !== undefined && line0[0].style === undefined;
@@ -313,7 +305,7 @@ export function createInPlacePatch(): InPlacePatch {
         if (
           startBlock !== endBlock &&
           node.nodeType === 1 &&
-          BLOCK.test(node.nodeName) &&
+          EDITABLE_BLOCK.test(node.nodeName) &&
           !node.contains(endBlock)
         ) {
           hide(node as Element);
@@ -337,14 +329,14 @@ export function createInPlacePatch(): InPlacePatch {
         if (kept !== null) block.setAttribute("class", kept);
         block.append(...lines[index]!.map(make));
         if (index === lines.length - 1) block.append(...tail);
-        if (!hasText(block)) block.append(filler());
+        if (!hasText(block)) block.append(trailingBreak(doc));
         insertAfter(ref, [block]);
         ref = block;
       }
     }
     // A line left with no text keeps its height, as the editor's own trailing break does.
     if (!hasText(startBlock)) {
-      const br = filler();
+      const br = trailingBreak(doc);
       startBlock.appendChild(br);
       add(br);
     }

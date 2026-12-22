@@ -2,12 +2,8 @@
 import { describe, expect, it } from "vitest";
 import { editHash, expectHead } from "@mirror/protocol";
 import type { SettledAck } from "./input-seq";
-import {
-  createPredictOverlay,
-  createProxyLab,
-  type PendingEdit,
-  type PredictOverlay,
-} from "./predict-overlay";
+import { createPredictOverlay, createProxyLab, type PredictOverlay } from "./predict-overlay";
+import type { PendingEdit } from "./predict-model";
 import type { CaretBox } from "./caret";
 import { FakeDocument, FakeElement } from "./proxy-test-dom";
 
@@ -177,6 +173,14 @@ describe("prediction overlay", () => {
     expect(shown(overlay)).toBe("••");
   });
 
+  it("draws a password as dots where only the chip can show it, an IME's preedit too", () => {
+    const { overlay } = setup({ password: true });
+    overlay.setTarget({ nodeId: 99, password: true });
+    overlay.push(typed("s", 3));
+    overlay.preedit("ecret");
+    expect(overlay.state().chip).toBe("••••••");
+  });
+
   it("gives Enter the field as the page will hold it once every edit arrived", () => {
     const { field, overlay } = setup();
     overlay.push(typed("c", 3));
@@ -211,6 +215,21 @@ describe("prediction overlay", () => {
       (child) => child.className === "proxy-undelivered",
     );
     expect(chip?.children[0]?.textContent).toBe("可能未送达：c");
+  });
+
+  it("never shows a password's undelivered text, nor offers it once its field is left", () => {
+    for (const next of [null, { nodeId: 8, password: false }]) {
+      const { doc, overlay } = setup({ password: true });
+      overlay.push(typed("s3cret", 3));
+      overlay.connectionLost();
+      const chip = doc.body.children[0]!.children.find(
+        (child) => child.className === "proxy-undelivered",
+      );
+      expect(chip?.children[0]?.textContent).toBe("未送达 6 个字符");
+      overlay.setTarget(next);
+      expect(chip?.style.display).toBe("none");
+      expect(chip?.children).toHaveLength(0);
+    }
   });
 
   it("counts a page that made something else of the prediction", () => {
@@ -282,6 +301,17 @@ describe("prediction overlay: caret and selection", () => {
     overlay.push(typed("c", 3));
     expect(overlay.predicted()).toEqual({ text: "abc", caret: 3, anchor: 3 });
     expect(caret.style.left).toBe(`${501 - 1}px`);
+    overlay.dispose();
+  });
+
+  it("shows the caret again once nothing typed before a rebuild is left to wait for", () => {
+    const { overlay, caret } = caretSetup("ab");
+    overlay.setFocused(true);
+    overlay.push(typed("c", 3));
+    overlay.replayChanged();
+    expect(caret.style.display).toBe("none");
+    overlay.connectionLost();
+    expect(caret.style.display).toBe("block");
     overlay.dispose();
   });
 

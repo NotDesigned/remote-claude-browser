@@ -114,7 +114,7 @@ function beforeInput(target: FakeElement, inputType: string) {
 function attachTouch(
   doc: FakeDocument,
   sent: Up[],
-  timing: Pick<TouchCaptureOptions, "now" | "settleMs" | "movementEpsilonPx" | "afterEvent"> = {},
+  timing: Pick<TouchCaptureOptions, "now" | "settleMs" | "afterEvent"> = {},
 ) {
   return attachTouchCapture({
     doc: doc as unknown as Document,

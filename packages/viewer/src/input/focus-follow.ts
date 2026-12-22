@@ -21,7 +21,8 @@
  */
 import type { RemoteFocus } from "@mirror/protocol";
 import { replayEditableText } from "./predict-patch";
-import { deepActiveElement, isTextEditable } from "./keys";
+import { caretToEnd } from "./caret-tail";
+import { deepActiveElement, editingHostOf, isTextEditable } from "./keys";
 import { isElement } from "./pointer";
 
 export interface HiddenKeyboard {
@@ -186,11 +187,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
     // Its replacement may come in a later change: focus follows the page there (moveTo).
     if (field === null) return;
     field.focus({ preventScroll: true });
-    if (field.isContentEditable) {
-      const selection = doc.getSelection?.();
-      selection?.selectAllChildren(field);
-      selection?.collapseToEnd();
-    }
+    if (field.isContentEditable) caretToEnd(field);
     carryInto(field, gone, doc);
   };
 
@@ -200,11 +197,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
       if (deepActiveElement(options.rootDoc) !== field) {
         (field as HTMLElement).focus({ preventScroll: true });
         // An editing host takes focus with its caret at the start; typing continues at the end.
-        if ((field as HTMLElement).isContentEditable) {
-          const selection = field.ownerDocument.getSelection?.();
-          selection?.selectAllChildren(field);
-          selection?.collapseToEnd();
-        }
+        if ((field as HTMLElement).isContentEditable) caretToEnd(field as HTMLElement);
       }
       // Focus follows the page into the field it put in place of the one being typed in.
       const gone = typedIn;
@@ -269,9 +262,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
         const target = event.target;
         if (!isElement(target) || !isTextEditable(target)) return;
         typedAt = now();
-        let host: Element = target;
-        while ((host.parentElement as HTMLElement | null)?.isContentEditable === true)
-          host = host.parentElement!;
+        const host = editingHostOf(target) ?? target;
         typedIn = host;
         const key = event as KeyboardEvent;
         if (key.type !== "keydown" || key.key !== "Enter" || key.shiftKey || key.isComposing)

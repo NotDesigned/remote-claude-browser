@@ -1,0 +1,65 @@
+/**
+ * What the page shows around a text field, read from the replay: an open menu that takes the
+ * field's keys, and the controls that send what the field holds or stop a reply.
+ */
+
+/** How far from the field a visible listbox or menu still belongs to it, in CSS pixels. */
+const MENU_REACH_PX = 400;
+
+/**
+ * A page menu is open for the field: the field says so (aria-expanded, aria-activedescendant),
+ * or a visible listbox or menu with options is shown next to it (claude.ai's slash commands and
+ * mentions, a search box's suggestions).
+ */
+export function menuOpenFor(field: HTMLElement): boolean {
+  if (field.getAttribute("aria-expanded") === "true") return true;
+  if ((field.getAttribute("aria-activedescendant") ?? "") !== "") return true;
+  const doc = field.ownerDocument;
+  if (typeof doc.querySelectorAll !== "function") return false;
+  const box = field.getBoundingClientRect();
+  for (const list of doc.querySelectorAll('[role="listbox"],[role="menu"]')) {
+    if (field.contains(list)) continue;
+    if (list.querySelector('[role="option"],[role="menuitem"]') === null) continue;
+    const rect = list.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) continue;
+    if (rect.bottom < box.top - MENU_REACH_PX || rect.top > box.bottom + MENU_REACH_PX) continue;
+    return true;
+  }
+  return false;
+}
+
+/** What a press on may send the field being edited. */
+export const SEND_CONTROLS = "button,[role=button],input[type=submit],input[type=button]";
+/** A control that says it sends (claude.ai: `chat-input-send`, "Send message"). */
+export const SEND_BUTTON =
+  'button[type=submit],input[type=submit],[data-testid*="send" i],[aria-label*="send" i],[aria-label*="发送"]';
+/** A control that stops a reply being written (claude.ai/code: `code-prompt-stop`, "Stop"). */
+const STOP_BUTTON =
+  '[data-testid*="stop" i],[aria-label="Stop" i],[aria-label*="stop generating" i],[aria-label*="stop response" i],[aria-label*="停止"]';
+/** How many ancestors of the field are searched for its own send and stop controls. */
+const CONTROL_REACH = 8;
+
+const isShown = (element: Element) =>
+  typeof element.getClientRects !== "function" || element.getClientRects().length > 0;
+
+/**
+ * Whether Enter in this field is known not to send: next to it the page shows a stop control and
+ * no usable send control (a reply being written that a message cannot join). The field's own
+ * controls are the ones in its nearest ancestor that holds any.
+ */
+export function sendBlockedFor(field: HTMLElement): boolean {
+  let box: Element | null = field.parentElement;
+  for (let depth = 0; box !== null && depth < CONTROL_REACH; depth++, box = box.parentElement) {
+    if (typeof box.querySelectorAll !== "function") return false;
+    const stops = [...box.querySelectorAll(STOP_BUTTON)].filter(isShown);
+    const sends = [...box.querySelectorAll(SEND_BUTTON)].filter(
+      (button) =>
+        isShown(button) &&
+        !(button as HTMLButtonElement).disabled &&
+        button.getAttribute("aria-disabled") !== "true",
+    );
+    if (stops.length === 0 && sends.length === 0) continue;
+    return stops.length > 0 && sends.length === 0;
+  }
+  return false;
+}

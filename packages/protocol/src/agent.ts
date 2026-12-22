@@ -49,7 +49,7 @@ export type AgentMsg =
    * first. `text` (submit-guard fences only) never leaves the gateway.
    */
   | { kind: "fence"; docId: number; n: number; edit: EditState | null; text?: string }
-  | { kind: "cmdres"; reqId: number; ok: boolean; data?: unknown; err?: string };
+  | ({ kind: "cmdres" } & CmdRes);
 
 /**
  * Gateway -> page command set. This is the WHOLE v1 agent API surface — frozen (D1).

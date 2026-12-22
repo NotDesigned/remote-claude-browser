@@ -23,8 +23,8 @@ import {
   type PasswordSelection,
 } from "./password";
 
-const DEFAULT_TYPING_WINDOW_MS = 1_000;
-const DEFAULT_ORPHAN_WINDOW_MS = 150;
+const TYPING_WINDOW_MS = 1_000;
+const ORPHAN_WINDOW_MS = 150;
 const DEFAULT_COMPOSING_FLUSH_MS = 500;
 const UNSUPPORTED_INPUT_TYPES = new Set(["button", "file", "hidden", "image", "reset", "submit"]);
 
@@ -35,8 +35,6 @@ export interface ChangeCaptureOptions {
   send: SendInput;
   forwardedClock?: ForwardedInputClock;
   now?: () => number;
-  typingWindowMs?: number;
-  orphanWindowMs?: number;
   composingFlushMs?: number;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
@@ -52,8 +50,6 @@ export function attachChangeCapture(options: ChangeCaptureOptions): {
   flush(target: Element, complete?: boolean): void;
 } {
   const now = options.now ?? Date.now;
-  const typingWindowMs = options.typingWindowMs ?? DEFAULT_TYPING_WINDOW_MS;
-  const orphanWindowMs = options.orphanWindowMs ?? DEFAULT_ORPHAN_WINDOW_MS;
   const composingFlushMs = options.composingFlushMs ?? DEFAULT_COMPOSING_FLUSH_MS;
   const schedule = options.setTimer ?? setTimeout;
   const cancel = options.clearTimer ?? clearTimeout;
@@ -244,11 +240,11 @@ export function attachChangeCapture(options: ChangeCaptureOptions): {
       return;
     }
     const lastForwardedAt = forwardedClock.get(resolved.nodeId);
-    if (lastForwardedAt !== undefined && now() - lastForwardedAt < orphanWindowMs) return;
+    if (lastForwardedAt !== undefined && now() - lastForwardedAt < ORPHAN_WINDOW_MS) return;
     const lastValueAt = valueClock.get(resolved.nodeId);
     if (
       lastValueAt !== undefined &&
-      now() - lastValueAt < orphanWindowMs &&
+      now() - lastValueAt < ORPHAN_WINDOW_MS &&
       lastValues.get(resolved.control) === resolved.control.value
     )
       return;
@@ -273,7 +269,7 @@ export function attachChangeCapture(options: ChangeCaptureOptions): {
     if (
       isEchoField(resolved.control) &&
       lastForwardedAt !== undefined &&
-      now() - lastForwardedAt < typingWindowMs
+      now() - lastForwardedAt < TYPING_WINDOW_MS
     ) {
       return;
     }

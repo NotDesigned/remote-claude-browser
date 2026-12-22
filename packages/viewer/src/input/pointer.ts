@@ -9,10 +9,10 @@
  * nearest serialized ancestor. mousemove throttled 30Hz leading+trailing (hover menus need it).
  * Re-attach after every resync rebuild (the iframe is new). Selection/copy/Ctrl-F stay local.
  */
-import type { PointerAnchor, TabId, Up } from "@mirror/protocol";
+import type { PointerAnchor, TabId, InputUp, Up } from "@mirror/protocol";
 import { pointerMessage } from "./encode";
 
-export type SendInput = (message: Up) => void;
+export type SendInput = (message: InputUp) => void;
 
 export interface TouchMouseFilter {
   touch(point: Pick<Touch, "clientX" | "clientY"> & { target?: EventTarget | null }): void;

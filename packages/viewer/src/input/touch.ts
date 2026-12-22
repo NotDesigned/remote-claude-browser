@@ -7,7 +7,7 @@ import {
   type TouchMouseFilter,
 } from "./pointer";
 import { eventMods } from "./encode";
-import { scrollCandidates } from "./wheel";
+import { afterFrame, MOVEMENT_EPSILON_PX, scrollCandidates, scrollPosition } from "./wheel";
 
 export interface TouchCaptureOptions {
   linkToOpen?(target: EventTarget | null): string | null;
@@ -23,7 +23,6 @@ export interface TouchCaptureOptions {
   mouseFilter?: TouchMouseFilter;
   now?: () => number;
   settleMs?: number;
-  movementEpsilonPx?: number;
   /** Schedule one verification tick; called repeatedly until movement or the settle deadline. */
   afterEvent?: (callback: () => void) => void;
   /** A gesture touch selection took (touch-select.ts): no tap, drag or scroll is sent for it. */
@@ -49,14 +48,7 @@ interface TouchGesture {
 export function attachTouchCapture(options: TouchCaptureOptions): () => void {
   const now = options.now ?? (() => options.doc.defaultView?.performance?.now() ?? Date.now());
   const settleMs = options.settleMs ?? 80;
-  const movementEpsilonPx = options.movementEpsilonPx ?? 0.5;
-  const afterEvent =
-    options.afterEvent ??
-    ((callback: () => void) => {
-      const view = options.doc.defaultView;
-      if (view !== null) view.requestAnimationFrame(callback);
-      else setTimeout(callback, 16);
-    });
+  const afterEvent = options.afterEvent ?? afterFrame(options.doc);
   let gesture: TouchGesture | null = null;
   let active = true;
 
@@ -237,7 +229,8 @@ export function attachTouchCapture(options: TouchCaptureOptions): () => void {
           const consumed = candidates.some(({ target, x, y }) => {
             const next = scrollPosition(target, options.doc);
             return (
-              Math.abs(next.x - x) > movementEpsilonPx || Math.abs(next.y - y) > movementEpsilonPx
+              Math.abs(next.x - x) > MOVEMENT_EPSILON_PX ||
+              Math.abs(next.y - y) > MOVEMENT_EPSILON_PX
             );
           });
           if (consumed) {
@@ -349,13 +342,4 @@ export function attachTouchCapture(options: TouchCaptureOptions): () => void {
     options.doc.removeEventListener("touchend", clearGesture, true);
     options.doc.removeEventListener("touchcancel", cancelGesture, true);
   };
-}
-
-function scrollPosition(target: Element | Window, doc: Document): { x: number; y: number } {
-  if (target === doc.defaultView) {
-    const view = target as Window;
-    return { x: view.scrollX, y: view.scrollY };
-  }
-  const element = target as Element;
-  return { x: element.scrollLeft, y: element.scrollTop };
 }

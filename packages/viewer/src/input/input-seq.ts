@@ -25,7 +25,7 @@ import {
   type EditState,
   type InputAckMsg,
   type TabId,
-  type Up,
+  type SocketUp,
 } from "@mirror/protocol";
 
 /** An acknowledgement the replay has caught up with. */
@@ -91,7 +91,7 @@ export interface InputSequencer {
   /** Hybrid input is the default (`hybriddef1`, with `hybridin1` and `ack1`). */
   hybridDefault(): boolean;
   /** The message as it goes on the wire: with `iseq` for input when acks are on. */
-  stamp(msg: Up): Up;
+  stamp(msg: SocketUp): SocketUp;
   /** The newest iseq sent for the tab on this connection, 0 before any. */
   lastStamped(tab: TabId): number;
   /** Inputs of the tab sent and not yet settled. */

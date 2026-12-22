@@ -1,14 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { editHash, type Up } from "@mirror/protocol";
-import {
-  createHybridInput,
-  createHybridLab,
-  editableFieldText,
-  ENGAGED_MS,
-  RELEASE_MS,
-  type HybridField,
-} from "./hybrid-input";
+import { createHybridInput, createHybridLab, ENGAGED_MS, RELEASE_MS } from "./hybrid-input";
+import { editableFieldText, type HybridField } from "./hybrid-field";
 import type { FieldState, Sel } from "./hybrid-plan";
 import type { SettledAck } from "./input-seq";
 import { FakeDocument, FakeElement, fakeEvent } from "./proxy-test-dom";
@@ -89,7 +83,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
     },
     clearTimer: (timer) => void timers.delete(timer as number),
   });
-  hybrid.attach(doc as never);
+  const detach = hybrid.attach(doc as never);
   hybrid.remoteFocus({ id: 7, editable: true });
 
   const read = (): FieldState =>
@@ -165,6 +159,11 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
     sent.length = 0;
   };
   return {
+    /** The replay is built anew: its document's listeners go, and come back. */
+    rebuilt: () => {
+      detach();
+      hybrid.attach(doc as never);
+    },
     doc,
     field,
     next,
@@ -424,6 +423,22 @@ describe("hybrid input: delivery", () => {
     t.focus();
     t.type("hello");
     t.settle("hello");
+    t.advance(ENGAGED_MS + 10);
+    t.clear();
+    t.set("hello", 0);
+    t.emit("selectionchange");
+    t.advance(200);
+    expect(t.log()).toEqual([]);
+  });
+
+  it("does not count a finger that was down when the replay was rebuilt as still there", () => {
+    const t = setup();
+    t.focus();
+    t.type("hello");
+    t.settle("hello");
+    t.emit("touchstart");
+    t.rebuilt();
+    t.focus();
     t.advance(ENGAGED_MS + 10);
     t.clear();
     t.set("hello", 0);

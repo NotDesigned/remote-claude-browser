@@ -8,7 +8,7 @@
  */
 import { createVideoStream, videoOption, type VideoStream } from "./px-video";
 import { GRID_COLUMNS, changedTiles, type TileGrid } from "./px-tiles";
-import type { Down, TabId, Up } from "@mirror/protocol";
+import type { Down, TabId, SocketUp } from "@mirror/protocol";
 import { attachPxKeyboard } from "./px-ime";
 import { createTouchMouseFilter } from "./input/pointer";
 import { pointerMessage, type PointerFields, type PointerMessage } from "./input/encode";
@@ -19,7 +19,7 @@ type VideoMessage = Extract<Down, { t: "vid-cfg" | "vid" }>;
 
 export interface PxViewOptions {
   container: HTMLElement;
-  send(message: Up): void;
+  send(message: SocketUp): void;
   onEnterPx(tab: TabId): void;
   onEnterDom?(tab: TabId): void;
   createImage?: () => HTMLImageElement;
@@ -327,7 +327,7 @@ export const PX_MOVE_INTERVAL_MS = 16;
 interface PxInputOptions {
   canvas: HTMLCanvasElement;
   tab: TabId;
-  send(message: Up): void;
+  send(message: SocketUp): void;
   now?: () => number;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;

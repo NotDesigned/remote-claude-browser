@@ -1,6 +1,12 @@
 /** Plain-text editing contract shared by the mirror and the authoritative browser. */
 import { expectTail } from "./wire";
 
+/** The class of the break an editor keeps in an empty line, which is no text. */
+export const TRAILING_BREAK_CLASS = "ProseMirror-trailingBreak";
+const TRAILING_BREAK = new RegExp(`(?:^|\\s)${TRAILING_BREAK_CLASS}(?:\\s|$)`);
+/** Elements (by nodeName) that hold a line of their own in an editor. */
+export const EDITABLE_BLOCK = /^(P|DIV|LI|PRE|BLOCKQUOTE|H[1-6])$/;
+
 export interface EditableTextNode {
   readonly nodeType: number;
   readonly nodeName: string;
@@ -13,16 +19,14 @@ export interface EditableTextNode {
 export function editableText(node: EditableTextNode): string {
   if (node.nodeType === 3) return node.textContent ?? "";
   if (node.nodeName === "BR")
-    return /(?:^|\s)ProseMirror-trailingBreak(?:\s|$)/.test(node.getAttribute?.("class") ?? "")
-      ? ""
-      : "\n";
+    return TRAILING_BREAK.test(node.getAttribute?.("class") ?? "") ? "" : "\n";
   const children = Array.from(node.childNodes);
   if (children.length === 1 && children[0]!.nodeName === "BR") return "";
   let text = "";
   let previousBlock = false;
   for (let index = 0; index < children.length; index++) {
     const child = children[index]!;
-    const block = /^(P|DIV|LI|PRE|BLOCKQUOTE|H[1-6])$/.test(child.nodeName);
+    const block = EDITABLE_BLOCK.test(child.nodeName);
     if (index > 0 && (block || previousBlock)) text += "\n";
     text += editableText(child);
     previousBlock = block;
@@ -89,9 +93,7 @@ export function editableOffset(
     }
     if (node.nodeName === "BR") {
       if (node === container) found = before;
-      return /(?:^|\s)ProseMirror-trailingBreak(?:\s|$)/.test(node.getAttribute?.("class") ?? "")
-        ? ""
-        : "\n";
+      return TRAILING_BREAK.test(node.getAttribute?.("class") ?? "") ? "" : "\n";
     }
     const children = Array.from(node.childNodes);
     if (children.length === 1 && children[0]!.nodeName === "BR") {
@@ -102,7 +104,7 @@ export function editableOffset(
     let previousBlock = false;
     for (let index = 0; index < children.length; index++) {
       const child = children[index]!;
-      const block = /^(P|DIV|LI|PRE|BLOCKQUOTE|H[1-6])$/.test(child.nodeName);
+      const block = EDITABLE_BLOCK.test(child.nodeName);
       if (index > 0 && (block || previousBlock)) text += "\n";
       if (node === container && offset === index) found = before + text.length;
       text += visit(child, before + text.length);
@@ -120,9 +122,6 @@ export interface EditablePoint<T extends EditableTextNode = EditableTextNode> {
   container: T;
   offset: number;
 }
-
-const TRAILING_BREAK = /(?:^|\s)ProseMirror-trailingBreak(?:\s|$)/;
-const BLOCK = /^(P|DIV|LI|PRE|BLOCKQUOTE|H[1-6])$/;
 
 /**
  * The inverse of editableOffset: the DOM point inside `root` at `offset` of `editableText(root)`,
@@ -156,7 +155,7 @@ export function editablePoint<T extends EditableTextNode>(
       let previousBlock = false;
       for (let index = 0; index < children.length; index++) {
         const child = children[index]!;
-        const block = BLOCK.test(child.nodeName);
+        const block = EDITABLE_BLOCK.test(child.nodeName);
         if (index > 0 && (block || previousBlock)) text += "\n";
         if (
           !textOnly &&

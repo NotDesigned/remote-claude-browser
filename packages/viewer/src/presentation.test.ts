@@ -20,7 +20,7 @@ function snapshot(tab = "a", w = 1280, h = 800): Extract<Down, { t: "snapshot" }
   };
 }
 
-function tabs(active: string): Down {
+function tabs(active: string): Extract<Down, { t: "tabs" }> {
   return {
     t: "tabs",
     tabs: ["a", "b"].map((id) => ({ id, active: id === active, title: id, url: "" })),
@@ -37,7 +37,6 @@ function fixture(entryTab: string | null = null) {
   };
   const mirror = {
     handle: vi.fn(),
-    recover: vi.fn(),
     reconcileEditable: vi.fn(),
     connectionLost: vi.fn(),
     connectionRestored: vi.fn(),
@@ -54,6 +53,7 @@ function fixture(entryTab: string | null = null) {
     teardown: vi.fn(),
   } satisfies Mirror;
   const send = vi.fn<(message: Up) => void>();
+  const onLeaveTab = vi.fn<() => void>();
   const controller = createPresentation({
     host: host as unknown as HTMLElement,
     mirror,
@@ -61,6 +61,7 @@ function fixture(entryTab: string | null = null) {
     entryTab,
     entryMode: entryTab === null ? null : "dom",
     preferredQuality: () => "balanced",
+    onLeaveTab,
     onTab: vi.fn(),
     onTabMode: vi.fn(),
     onViewMode: vi.fn(),
@@ -74,7 +75,7 @@ function fixture(entryTab: string | null = null) {
   controller.handle(tabs("a"));
   vi.runOnlyPendingTimers();
   const sent = () => send.mock.calls.map(([message]) => message);
-  return { host, mirror, controller, send, hello, sent };
+  return { host, mirror, controller, send, hello, sent, onLeaveTab };
 }
 
 afterEach(() => vi.useRealTimers());
@@ -150,6 +151,17 @@ describe("viewer presentation", () => {
     // Live deltas, caught-up and subtrees reach the mirror as snapshots do.
     controller.handle({ t: "caught-up", tab: "b", epoch: 1, seq: 4 });
     expect(mirror.handle).toHaveBeenLastCalledWith({ t: "caught-up", tab: "b", epoch: 1, seq: 4 });
+  });
+
+  it("lets what is typed and not sent yet go to the tab being left", () => {
+    const { controller, onLeaveTab } = fixture();
+    controller.snapshotApplied(snapshot());
+    const ready: boolean[] = [];
+    onLeaveTab.mockImplementation(() => ready.push(controller.canInput("a", "dom")));
+    controller.activate("b");
+    expect(ready).toEqual([true]);
+    controller.activate("b");
+    expect(ready).toEqual([true]);
   });
 
   it("blocks input during a tab change and negotiates again on a quick return", () => {

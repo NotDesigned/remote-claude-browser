@@ -20,10 +20,10 @@ import { caretFromEnd, placeCaretFromEnd } from "./input/caret-tail";
 
 type ReplayMirror = ReturnType<Replayer["getMirror"]>;
 
-export interface SubtreePatchOptions {
+export interface EditablePatchOptions {
   /** The live replay that keeps the editor. */
   replayer: Pick<Replayer, "getMirror">;
-  /** The patched element's rrweb id. */
+  /** The editor's rrweb id. */
   nodeId: number;
   /**
    * A snapshot's events (Meta, FullSnapshot and the deltas after it), or a gateway's `subtree`
@@ -32,15 +32,6 @@ export interface SubtreePatchOptions {
   events: readonly eventWithTime[];
   /** Where the hidden replay is built for the moment it takes. */
   host: HTMLElement;
-  /** Put the caret back where it was when it was inside the element. */
-  restoreCaret: boolean;
-}
-
-export type EditablePatchOptions = Omit<SubtreePatchOptions, "restoreCaret">;
-
-/** True when the editor now holds what the page's editor holds. */
-export function patchEditable(options: EditablePatchOptions): boolean {
-  return patchSubtree({ ...options, restoreCaret: true });
 }
 
 /** Gives each copied node the rrweb id of the node it was copied from. */
@@ -63,12 +54,8 @@ function sameAttributes(a: Element, b: Element): boolean {
   return true;
 }
 
-/**
- * True when the element now holds what the page's holds: its own attributes and its children,
- * taken with their ids from a hidden replay of `events`. The element itself stays, and with it
- * focus and a phone's keyboard.
- */
-export function patchSubtree(options: SubtreePatchOptions): boolean {
+/** True when the editor now holds what the page's editor holds. */
+export function patchEditable(options: EditablePatchOptions): boolean {
   const live = options.replayer.getMirror();
   const editor = live.getNode(options.nodeId);
   if (editor === null || editor.nodeType !== Node.ELEMENT_NODE || !editor.isConnected) return false;
@@ -124,7 +111,7 @@ export function patchSubtree(options: SubtreePatchOptions): boolean {
         if (target.getAttribute(attribute.name) !== attribute.value)
           target.setAttribute(attribute.name, attribute.value);
     }
-    if (options.restoreCaret && fromEnd !== null) placeCaretFromEnd(target, fromEnd);
+    if (fromEnd !== null) placeCaretFromEnd(target, fromEnd);
     return true;
   } catch {
     return false;

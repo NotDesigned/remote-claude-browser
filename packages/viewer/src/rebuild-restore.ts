@@ -13,6 +13,8 @@
  * Someone typing is never left without a focused field, nor with the caret moved into the middle
  * of their text: a caret that cannot be put back goes to the end.
  */
+import { caretToEnd } from "./input/caret-tail";
+import { deepActiveElement } from "./input/keys";
 
 interface ElementAddress {
   id: string | null;
@@ -205,25 +207,6 @@ function walkDocuments(
   }
 }
 
-function deepActiveElement(root: Document): Element | null {
-  let document = root;
-  let active: Element | null = null;
-  const seen = new Set<Document>();
-  while (!seen.has(document)) {
-    seen.add(document);
-    active = document.activeElement;
-    if (active === null || active.tagName.toLowerCase() !== "iframe") break;
-    try {
-      const child = (active as HTMLIFrameElement).contentDocument;
-      if (child === null) break;
-      document = child;
-    } catch {
-      break;
-    }
-  }
-  return active;
-}
-
 function nodeAddress(node: Node, root: Node): NodeAddress | null {
   const path: number[] = [];
   let current: Node | null = node;
@@ -304,24 +287,6 @@ function focusField(field: HTMLElement): void {
   } catch {
     field.focus();
   }
-}
-
-/** Typing goes on at the end of the text, never in the middle of it. */
-function caretToEnd(field: HTMLElement): void {
-  if ("setSelectionRange" in field) {
-    const control = field as HTMLInputElement | HTMLTextAreaElement;
-    const length = control.value?.length ?? 0;
-    try {
-      control.setSelectionRange(length, length);
-    } catch {
-      // Some input types have no selection.
-    }
-    return;
-  }
-  const selection = field.ownerDocument.getSelection?.();
-  if (!selection) return;
-  selection.selectAllChildren(field);
-  selection.collapseToEnd();
 }
 
 function fieldText(field: HTMLElement): string {
