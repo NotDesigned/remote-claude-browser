@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// What must agree across the repository: versions, the changelog, what CI runs, and who may hold
-// the Docker socket. Documentation has its own check (docs-check.mjs), imports theirs
+// What must agree across the repository: versions, the changelog, the notices, what CI runs, and who
+// may hold the Docker socket. Documentation has its own check (docs-check.mjs), imports theirs
 // (eslint.config.mjs, knip.json).
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -35,6 +35,18 @@ if (manifest.packageManager !== `pnpm@${manifest.engines.pnpm}`)
 for (const file of files.filter((file) => /(^|\/)Dockerfile/.test(file)))
   for (const [, version] of read(file).matchAll(/^FROM node:([\d.]+)/gm))
     if (version !== node) problems.push(`${file}: Node ${version}, but .nvmrc says ${node}`);
+
+// The notices name the versions of the programs the images carry.
+const notices = read("THIRD_PARTY_NOTICES.md");
+for (const [file, version] of [
+  ["deploy/fetch-mihomo.mjs", /MIHOMO_VERSION = "([^"]+)"/],
+  ["deploy/fetch-cpa-panel.mjs", /CPA_PANEL_VERSION = "([^"]+)"/],
+  ["scripts/setup-fingerprint.sh", /aliasmode-chromium-([\d.]+)-/],
+]) {
+  const pinned = version.exec(read(file))?.[1];
+  if (!pinned || !notices.includes(pinned))
+    problems.push(`THIRD_PARTY_NOTICES.md: does not name ${pinned}, which ${file} pins`);
+}
 
 // ------------------------------------------------------------------ what CI runs
 /** Checks CI does not run, and why. */
@@ -108,4 +120,4 @@ if (problems.length) {
   console.error(`\ncheck:repo: ${problems.length} problem(s)`);
   process.exit(1);
 }
-console.log("check:repo: versions, changelog, CI coverage and the Docker socket OK");
+console.log("check:repo: versions, changelog, notices, CI coverage and the Docker socket OK");
