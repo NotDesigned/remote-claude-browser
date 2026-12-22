@@ -277,6 +277,9 @@ export function registerRemoteCcRoutes(app: FastifyInstance, options: RemoteCcRo
           "REMOTE_CC_EXIT_UNAVAILABLE",
           health.error ?? "出口检测失败，请检查节点后重试",
         );
+      // The check takes a while: what it found is no longer this profile's exit if its node changed.
+      if (ownProfile(user, profile.id).proxyId !== node.id)
+        throw new RemoteCcError(409, "REMOTE_CC_EXIT_CHANGED", "配置在检测期间已变化，请重新检查");
       const metadata: ExitMetadata = {
         timeZone: health.timeZone,
         exitIp: health.exitIp,
