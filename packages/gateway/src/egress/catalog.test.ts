@@ -228,6 +228,53 @@ describe("proxy directory", () => {
     expect(onRemovedNodes).toHaveBeenCalledWith([before.get("Home 1"), before.get("Home 2")]);
   });
 
+  it("says which nodes in use a refresh lost, and stays quiet about unused ones", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          proxies: [node("A"), node("B", "b", "b.example"), node("C", "c", "c.example")],
+        }),
+      )
+      .mockResolvedValueOnce(Response.json({ proxies: [node("A"), node("C", "c", "c.example")] }))
+      .mockResolvedValueOnce(Response.json({ proxies: [node("C", "c", "c.example")] }));
+    const bound = new Set<string>();
+    const { store } = await fixture({
+      fetcher,
+      usageForNodes: (ids) => ({
+        profiles: ids.filter((id) => bound.has(id)).length * 2,
+        credentials: ids.filter((id) => bound.has(id)).length,
+      }),
+    });
+    const source = await store.importSource(alice, {
+      name: "subscription",
+      visibility: "private",
+      url: "https://subscription.example/secret",
+    });
+    bound.add(store.listNodes(alice).find((item) => item.name === "A")!.id);
+    expect(await store.refreshSource(alice, source.id)).not.toHaveProperty("lost");
+    const lost = { nodes: ["A"], profiles: 2, credentials: 1 };
+    expect(await store.refreshSource(alice, source.id)).toMatchObject({ nodeCount: 1, lost });
+  });
+
+  it("applies changed nodes even when cleaning up the removed ones fails", async () => {
+    const onChangedNodes = vi.fn();
+    const { store } = await fixture({
+      onRemovedNodes: vi.fn().mockRejectedValue(new Error("cleanup failed")),
+      onChangedNodes,
+    });
+    const source = await store.importSource(alice, {
+      name: "local",
+      visibility: "private",
+      content: content(node("A"), node("B", "b", "b.example")),
+    });
+    const id = store.listNodes(alice).find((item) => item.name === "A")!.id;
+    await expect(
+      store.updateSource(alice, source.id, { content: content(node("A", "new-password")) }),
+    ).rejects.toThrow("cleanup failed");
+    expect(onChangedNodes).toHaveBeenCalledWith([id]);
+  });
+
   it("refreshes subscriptions explicitly and leaves the existing source intact on an invalid response", async () => {
     const fetcher = vi
       .fn<typeof fetch>()

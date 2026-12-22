@@ -70,6 +70,13 @@ export interface ProxySourceUsage {
   profiles: number;
   credentials: number;
 }
+/** Nodes in use that a new version of their source no longer has, and what was bound to them. */
+export interface LostNodes extends ProxySourceUsage {
+  /** Their names. */
+  nodes: string[];
+}
+/** A changed source, with the nodes in use it lost, if any. */
+export type ProxySourceChange = ProxySourceInfo & { lost?: LostNodes };
 export interface ProxyCatalogOptions {
   file: string;
   usernameFor(id: string): string | undefined;
@@ -198,8 +205,13 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
         })
         .map((node) => node.id);
       sources = next;
-      if (removed.length) await options.onRemovedNodes?.(removed);
-      if (changed.length) await options.onChangedNodes?.(changed);
+      // The new list is saved: trouble with the removed nodes must not leave the changed ones on
+      // their old configuration.
+      try {
+        if (removed.length) await options.onRemovedNodes?.(removed);
+      } finally {
+        if (changed.length) await options.onChangedNodes?.(changed);
+      }
       return result;
     });
     tail = result.then(
@@ -207,6 +219,25 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
       () => undefined,
     );
     return result;
+  };
+  /** The answer for a source changed from `before` to `after`. Counted now, while still bound. */
+  const changeOf = (
+    user: FrontendUser,
+    before: ProxySource,
+    after: ProxySource,
+  ): ProxySourceChange => {
+    const kept = new Set(after.nodes.map((node) => node.id));
+    const gone = before.nodes.filter((node) => !kept.has(node.id));
+    const inUse = gone.filter((node) => {
+      const usage = options.usageForNodes([node.id]);
+      return usage.profiles + usage.credentials > 0;
+    });
+    if (!inUse.length) return info(user, after);
+    const lost: LostNodes = {
+      nodes: inUse.map((node) => node.config.name),
+      ...options.usageForNodes(inUse.map((node) => node.id)),
+    };
+    return { ...info(user, after), lost };
   };
   const loadSubscription = async (value: string) => {
     let url: URL;
@@ -319,7 +350,7 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
       user: FrontendUser,
       id: string,
       input: ProxySourceUpdate,
-    ): Promise<ProxySourceInfo> {
+    ): Promise<ProxySourceChange> {
       return save(async () => {
         const current = sourceFor(user, id, true);
         if (input.content !== undefined && input.url !== undefined)
@@ -343,11 +374,11 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
         source.updatedAt = Date.now();
         return {
           next: sources.map((item) => (item.id === id ? source : item)),
-          result: info(user, source),
+          result: changeOf(user, current, source),
         };
       });
     },
-    refreshSource(user: FrontendUser, id: string): Promise<ProxySourceInfo> {
+    refreshSource(user: FrontendUser, id: string): Promise<ProxySourceChange> {
       return save(async () => {
         const current = sourceFor(user, id, true);
         if (!current.url)
@@ -359,7 +390,7 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
         };
         return {
           next: sources.map((item) => (item.id === id ? source : item)),
-          result: info(user, source),
+          result: changeOf(user, current, source),
         };
       });
     },

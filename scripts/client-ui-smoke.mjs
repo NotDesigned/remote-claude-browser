@@ -729,7 +729,7 @@ try {
   const panel = firstPage.locator("#shell-connection");
   await panel.waitFor();
   assert.match(await panel.innerText(), /服务器内存紧张/);
-  assert.match(await panel.innerText(), /延迟/);
+  assert.match(await panel.innerText(), /网络往返/);
   // Server-wide numbers are for the admin's 「资源」 tab, not this popover.
   assert.doesNotMatch(await panel.innerText(), /在线设备|整机内存|服务内存|CPU/);
   await firstPage.locator("#shell-menu-toggle").click();

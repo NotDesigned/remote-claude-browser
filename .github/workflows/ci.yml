@@ -145,6 +145,10 @@ jobs:
         run: |
           pnpm run test:temporary-tabs
           STEALTH_TEMPORARY_CONTEXT=1 pnpm run test:stealth
+      - name: Test sleeping background tabs and recovery from a renderer crash
+        run: |
+          pnpm run test:tab-rest
+          pnpm run test:renderer-recovery
       - name: Test cross-site frame assumptions
         run: pnpm run probe:oopif
       # Recording in a real page: nested frames, canvas, masked passwords, shadow roots, Trusted Types, voice.
@@ -177,6 +181,8 @@ jobs:
           pnpm test:network-ui
           pnpm test:users-ui
           pnpm test:profiles-ui
+      - name: Test the workbench shell (sessions, menus, notices)
+        run: pnpm run test:client-ui
       - name: Test two clients on one gateway (ownership and isolation)
         run: pnpm run test:two-client
       - name: Test video and sound over WebRTC

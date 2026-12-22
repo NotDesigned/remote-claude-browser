@@ -11,6 +11,11 @@ export interface ProxySourceInfo {
   updatedAt: number;
 }
 
+/** A changed source, with the nodes in use it no longer has, if any. */
+export type ProxySourceChange = ProxySourceInfo & {
+  lost?: { nodes: string[]; profiles: number; credentials: number };
+};
+
 export interface ProxyInfo {
   id: string;
   sourceId: string;
@@ -112,9 +117,9 @@ export const proxyApi = {
   create: (source: ProxySourceInput) =>
     request<{ source: ProxySourceInfo }>("/api/proxy-sources", "POST", source),
   update: (id: string, source: ProxySourceInput) =>
-    request<{ source: ProxySourceInfo }>(sourcePath(id), "PATCH", source),
+    request<{ source: ProxySourceChange }>(sourcePath(id), "PATCH", source),
   refresh: (id: string) =>
-    request<{ source: ProxySourceInfo }>(`${sourcePath(id)}/refresh`, "POST"),
+    request<{ source: ProxySourceChange }>(`${sourcePath(id)}/refresh`, "POST"),
   remove: (id: string) => request<void>(sourcePath(id), "DELETE"),
 };
 

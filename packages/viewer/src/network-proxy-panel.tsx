@@ -6,10 +6,23 @@ import { ExitHealthDetails } from "./exit-health";
 import {
   proxyApi,
   type ProxyInfo,
+  type ProxySourceChange,
   type ProxySourceInfo,
   type ProxySourceInput,
   type ExitHealth,
 } from "./network-api";
+
+/** Says which bound nodes a changed source no longer has, and what has to choose another one. */
+function lostNodesMessage({ name, lost }: ProxySourceChange): string | null {
+  if (!lost) return null;
+  const shown = lost.nodes.slice(0, 3).join("」「");
+  const more = lost.nodes.length > 3 ? `等 ${lost.nodes.length} 个节点` : "";
+  const bound = [
+    lost.profiles && `${lost.profiles} 个浏览器配置`,
+    lost.credentials && `${lost.credentials} 个 CPA 授权`,
+  ].filter(Boolean);
+  return `「${name}」里已没有「${shown}」${more}。绑定它们的 ${bound.join("、")}失去出口，请重新选择节点。`;
+}
 
 export function ProxyPanel({ user, open }: { user: FrontendUser; open: boolean }) {
   const [sources, setSources] = useState<ProxySourceInfo[]>([]);
@@ -89,18 +102,20 @@ export function ProxyPanel({ user, open }: { user: FrontendUser; open: boolean }
   const save = (event: Event) => {
     event.preventDefault();
     void run(async () => {
+      let lost: string | null = null;
       if (editing) {
         if (
           (visibility !== editing.visibility || content.trim() || url.trim()) &&
           !(await confirmChange(editing, "update"))
         )
           return;
-        await proxyApi.update(editing.id, {
+        const { source } = await proxyApi.update(editing.id, {
           name: name.trim(),
           visibility,
           ...(content.trim() ? { content } : {}),
           ...(url.trim() ? { url: url.trim() } : {}),
         });
+        lost = lostNodesMessage(source);
       } else
         await proxyApi.create({
           name: name.trim(),
@@ -110,6 +125,7 @@ export function ProxyPanel({ user, open }: { user: FrontendUser; open: boolean }
       reset();
       await reload();
       setNotice(editing ? "来源已更新。" : "代理来源已导入。");
+      setError(lost);
     });
   };
 
@@ -183,9 +199,10 @@ export function ProxyPanel({ user, open }: { user: FrontendUser; open: boolean }
                         onClick={() =>
                           void run(async () => {
                             if (!(await confirmChange(source, "refresh"))) return;
-                            await proxyApi.refresh(source.id);
+                            const changed = await proxyApi.refresh(source.id);
                             await reload();
                             setNotice("订阅已刷新。");
+                            setError(lostNodesMessage(changed.source));
                           })
                         }
                       >
