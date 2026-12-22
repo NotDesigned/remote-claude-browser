@@ -25,7 +25,7 @@
   },
   "scripts": {
     "build": "bash scripts/limited-run.sh pnpm -r --workspace-concurrency=1 --if-present run build",
-    "typecheck": "bash scripts/limited-run.sh bash -c 'pnpm -r --workspace-concurrency=1 --if-present run typecheck && tsc -p deploy'",
+    "typecheck": "bash scripts/limited-run.sh bash -c 'pnpm -r --workspace-concurrency=1 --if-present run typecheck && tsc -p deploy && tsc -p tsconfig.scripts.json'",
     "test": "bash scripts/limited-run.sh bash -c 'pnpm -r --workspace-concurrency=1 --if-present run test && pnpm run test:deployment'",
     "test:deployment": "bash scripts/limited-run.sh node --test deploy/*.test.mjs scripts/*.test.mjs",
     "test:users-ui": "bash scripts/limited-run.sh node scripts/user-ui-smoke.mjs",
@@ -71,6 +71,8 @@
     "dev": "bash scripts/limited-run.sh pnpm --filter @mirror/viewer run dev"
   },
   "devDependencies": {
+    "@mirror/agent": "workspace:^",
+    "@mirror/protocol": "workspace:^",
     "@types/node": "^22.0.0",
     "eslint": "10.17.0",
     "knip": "6.57.0",

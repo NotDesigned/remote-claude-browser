@@ -407,8 +407,8 @@ try {
   assert.notEqual(aTab, bTab);
   await waitFor(
     async () =>
-      (await evaluate("a", first.sid, aTab, "!!document.querySelector('#editor')")) &&
-      (await evaluate("b", second.sid, bTab, "!!document.querySelector('#editor')")),
+      (await evaluate("a", first.sid, aTab, "!!document.querySelector('#editor')")) === true &&
+      (await evaluate("b", second.sid, bTab, "!!document.querySelector('#editor')")) === true,
     "fixture navigation",
   );
   for (const title of ["First conversation", "Second conversation", "Third conversation"]) {
