@@ -681,9 +681,11 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
   const overlay: PredictOverlay = {
     setTarget(next) {
       if (next?.nodeId === target?.nodeId && next?.password === target?.password) return;
+      // A password's text goes with its field: in the next one it would be drawn, and offered, as
+      // that field's own.
+      if (next === null || target?.password === true) model.drop();
       target = next;
       undelivered.fieldLeft();
-      if (next === null) model.drop();
       model.retarget(fieldText());
       draw();
       schedule();

@@ -232,6 +232,26 @@ describe("prediction overlay", () => {
     }
   });
 
+  it("lets a password's unacknowledged text go with its field", () => {
+    const losses: Array<(overlay: PredictOverlay) => void> = [
+      (overlay) => overlay.connectionLost(),
+      (overlay) => overlay.settled(pageAck(4, "", { failed: [3] })),
+    ];
+    for (const lose of losses) {
+      const { doc, overlay } = setup({ password: true });
+      overlay.push(typed("s3cret", 3));
+      // Another field is pressed before the page answered.
+      overlay.setTarget({ nodeId: 8, password: false });
+      expect(shown(overlay)).toBe("");
+      lose(overlay);
+      const chip = doc.body.children[0]!.children.find(
+        (child) => child.className === "proxy-undelivered",
+      );
+      expect(chip?.style.display).toBe("none");
+      expect(chip?.children).toHaveLength(0);
+    }
+  });
+
   it("counts a page that made something else of the prediction", () => {
     const { field, overlay, lab } = setup();
     overlay.push(typed("-", 3));
