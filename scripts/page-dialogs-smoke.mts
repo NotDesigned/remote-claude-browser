@@ -39,7 +39,7 @@ const PAGE = (name: string) => `<!doctype html><html lang="en"><meta charset="ut
 <button onclick="onbeforeunload = (event) => event.preventDefault(); say('unsaved')">Edit</button>
 <button onclick="leaveSlowly()">Slowly on</button>
 <p><a href="/news">News</a> <a href="/news" target="_blank">News in a new tab</a>
-<a href="/partner">Partner</a></p>
+<a href="/partner">Partner</a> <a href="/partner" target="_blank">Partner in a new tab</a></p>
 <p id="said">Welcome</p>
 <script>
   const tell = (text) => navigator.sendBeacon("/told", "${name} " + text);
@@ -253,6 +253,16 @@ try {
   await hearsAtOnce("Shop false");
   await ada.goTo("/");
   await ada.shows("Shop");
+  // So it would if its tab closed with the dialog open.
+  await ada.link("Partner in a new tab");
+  await ada.shows("Partner");
+  await inFrame("Confirm");
+  await ada.asked(`${elsewhere} 要你确认`);
+  await ada.toolbar("Close Partner");
+  await ada.shows("Shop");
+  await ada.noCard();
+  await ada.works();
+  assert.doesNotMatch(gateway.logs(), /died/);
   passed("a frame of another site asks in its own name, and leaves its page alive");
 
   // ---------------------------------------------------------------- a page that stands still

@@ -18,9 +18,10 @@
  *   an open dialog all the same is let in (`letIn`).
  * - A frame of another site has a process of its own, and can open a dialog over an open one.
  *   Chromium then closes the first, and takes no answer to the second (`stayHere`).
- * - If such a frame is removed while its dialog is open, the whole browser crashes, with every tab
- *   of the profile, as soon as anything closes that dialog. So it waits only for a person who has
- *   just used the page: what a frame asks by itself may stand there for hours.
+ * - If such a frame is removed while its dialog is open, by its page or with its tab, the whole
+ *   browser crashes, with every tab of the profile, as soon as that dialog closes, and until then
+ *   its tab takes no input. So a tab has none open when it closes, and one waits only for a person
+ *   who has just used the page: what a frame asks by itself may stand there for hours.
  */
 import type { PageAsk } from "@mirror/protocol";
 import type { Protocol } from "puppeteer-core";
@@ -262,12 +263,12 @@ export function createPageDialogs(deps: PageDialogsDeps) {
     if (page.lettingIn) stayHere(page).catch(() => undefined);
     delete page.lettingIn;
   });
-  browser.onDetached(({ sessionId, targetId }) => {
-    // The frame that asks was removed: to answer now is what crashes the browser.
-    for (const page of pages.values()) if (page.open?.frameId === targetId) goOn(page);
+  browser.onDetached(({ sessionId }) => {
     const page = pages.get(sessionId);
-    if (page) endSaid(page);
+    if (!page) return;
     pages.delete(sessionId);
+    endSaid(page);
+    goOn(page);
   });
   const endSaid = (page: Page): void => {
     page.said?.card.end();
@@ -314,6 +315,13 @@ export function createPageDialogs(deps: PageDialogsDeps) {
         // No other page came of it.
         if (page.leaving === leaving) page.leaving = before;
       }
+    },
+    /** The person closes the tab: with a dialog open it could take the browser with it. */
+    onClose(tab: string): void {
+      const page = onTab(tab);
+      if (!page) return;
+      page.leaving = { wanted: true };
+      answer(page, false);
     },
     /** The session is over, and its windows close, which a question before leaving would keep. */
     dispose(): void {

@@ -237,7 +237,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
         case "activate":
           return bringToFront(runtime, message);
         case "close":
-          return runtime.tabs.handle(message);
+          return runtime.tabs.handle(message, async () => runtime.dialogs.onClose(message.tab));
         default:
           return runtime.dialogs.leave(message.tab, () => runtime.navigation.handle(message));
       }

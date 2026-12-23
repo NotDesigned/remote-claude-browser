@@ -566,15 +566,14 @@ describe("a frame of another site", () => {
     expect(s.dialogs.waits("T1")).toBe(true);
   });
 
-  it("is removed while it asks: the page goes on, and nobody answers", async () => {
+  it("has no dialog open when its tab closes, which would take the browser with it", async () => {
     const s = session();
-    s.targets.set("F1", { targetId: "F1", sessionId: "cdp-F1", type: "iframe" });
     s.dialogs.used("T1");
     await s.opens({ type: "confirm", url, frameId: "F1" });
-    s.detach("F1");
+    s.dialogs.onClose("T1");
+    expect(s.stopped()).toBe(false);
     expect(s.cards()).toEqual([]);
-    expect(s.dialogs.waits("T1")).toBe(false);
-    expect(s.told).toEqual(["stop T1", "resume T1"]);
-    expect(s.outcomes).toEqual([]);
+    await s.opens({ type: "confirm", url, frameId: "F1" });
+    expect(s.stopped()).toBe(false);
   });
 });
