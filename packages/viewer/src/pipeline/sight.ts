@@ -1,0 +1,50 @@
+/**
+ * What the person reads stays where it is while the page changes above it.
+ *
+ * A long conversation loads older messages, and pictures get their size, above what is in sight. The
+ * page keeps its place in the same frame, by scroll anchoring or by a virtual list that corrects its
+ * position; here that correction would come later, or not at all while the person is scrolling. Where
+ * the browser anchors by itself, it does so here too, and this does nothing.
+ */
+
+/** Heights in the scroller, from its top, where something in sight is looked for. */
+const SIGHTS = [0.05, 0.12, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
+/** A smaller shift is not seen, and correcting it would end the momentum of a scroll. */
+const SHIFT_PX = 2;
+
+/**
+ * Notes what is in sight in `scroller` (its document's own, or an element). To be called again once
+ * the page's changes are applied: puts it back in its place.
+ */
+export function holdSight(scroller: Element): () => void {
+  const nothing = () => {};
+  const doc = scroller.ownerDocument;
+  const view = doc.defaultView;
+  if (view === null || !scroller.isConnected) return nothing;
+  if (view.getComputedStyle(scroller).getPropertyValue("overflow-anchor") === "auto")
+    return nothing;
+  const { clientHeight, clientWidth, scrollHeight, scrollTop } = scroller;
+  // At the end the page follows what is new, and says so.
+  if (scrollHeight - clientHeight - scrollTop <= SHIFT_PX) return nothing;
+  const box =
+    scroller === doc.scrollingElement ? { left: 0, top: 0 } : scroller.getBoundingClientRect();
+  const seen: { element: Element; top: number }[] = [];
+  for (const share of SIGHTS) {
+    const element = doc.elementFromPoint(
+      box.left + clientWidth / 2,
+      box.top + clientHeight * share,
+    );
+    if (element === null || element === scroller || !scroller.contains(element)) continue;
+    const { top, height } = element.getBoundingClientRect();
+    // One much taller than what is in sight can change above it as well.
+    if (height < 2 * clientHeight) seen.push({ element, top });
+  }
+  return () => {
+    // The page may have replaced some of it.
+    const kept = seen.find(({ element }) => element.isConnected);
+    if (kept === undefined) return;
+    const shift = kept.element.getBoundingClientRect().top - kept.top;
+    if (Math.abs(shift) >= SHIFT_PX)
+      scroller.scrollTo({ top: scroller.scrollTop + shift, behavior: "instant" });
+  };
+}

@@ -509,7 +509,7 @@ describe("createReturnedDocumentCheck", () => {
     expect(isReturned(added(frame(21)))).toBe(true);
   });
 
-  it("recognises a frame from a snapshot added again, and forgets it after the next", () => {
+  it("recognises a frame from a snapshot added again, also after one that it was not in", () => {
     const withFrame = {
       type: EventType.FullSnapshot,
       timestamp: 1,
@@ -519,7 +519,7 @@ describe("createReturnedDocumentCheck", () => {
     expect(isReturned(withFrame)).toBe(false);
     expect(isReturned(added(frame(40)))).toBe(true);
     expect(isReturned(snapshot)).toBe(false);
-    expect(isReturned(added(frame(40)))).toBe(false);
+    expect(isReturned(added(frame(40)))).toBe(true);
   });
 
   it("does not ask again when a report brings back a document's frames", () => {

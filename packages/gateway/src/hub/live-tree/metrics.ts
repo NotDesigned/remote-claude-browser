@@ -65,7 +65,7 @@ function freshMetrics() {
     /** Editor catch-ups: answered with the subtree, with the node gone from the page, or whole. */
     subtree: { served: 0, gone: 0, fallback: 0 },
     treeBroken: {} as Record<string, number>,
-    verify: { match: 0, mismatch: 0, styleOrForm: 0 },
+    verify: { match: 0, mismatch: 0, style: 0 },
     anomalies: {} as Record<string, number>,
     dormant: 0,
     fallback: {} as Record<string, number>,

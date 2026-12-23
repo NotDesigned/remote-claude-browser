@@ -48,6 +48,8 @@ export async function startE2EGateway(options: {
   /** pnpm's arguments; by default the gateway's source through tsx. */
   command?: string[];
   port?: number;
+  /** Where viewers reach it, when that is a proxy on 127.0.0.1 in front of it. */
+  publicPort?: number;
   logLimit?: number;
 }): Promise<E2EGateway> {
   const { temp, password, logLimit = 32_768 } = options;
@@ -67,7 +69,7 @@ export async function startE2EGateway(options: {
       MIRROR_E2E: "1",
       GATEWAY_HOST: "127.0.0.1",
       GATEWAY_PORT: String(port),
-      MIRROR_PUBLIC_ORIGIN: origin,
+      MIRROR_PUBLIC_ORIGIN: `http://127.0.0.1:${options.publicPort ?? port}`,
       MIRROR_ACCESS_PASSWORD: password,
       BROWSER_CDP_URL: "",
       CPA_BROKER_SOCKET: "",

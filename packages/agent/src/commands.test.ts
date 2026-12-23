@@ -164,7 +164,7 @@ describe("scroll command", () => {
         isConnected: true,
         scrollTop,
         dispatchEvent: (event: FakeWheelEvent) => calls.push(["wheel", event.init.deltaY]),
-        scrollTo: (x: number, y: number) => calls.push(["scrollTo", x, y]),
+        scrollTo: ({ left, top, behavior }: ScrollToOptions) => calls.push([behavior, left, top]),
       } as unknown as Element & Node,
     };
   }
@@ -186,9 +186,9 @@ describe("scroll command", () => {
       scrollTop,
       ownerDocument: { scrollingElement: null },
       dispatchEvent: (event: FakeWheelEvent) => calls.push(["wheel", event.init.deltaY]),
-      scrollTo(x: number, y: number) {
-        calls.push(["scrollTo", x, y]);
-        node.scrollTop = y;
+      scrollTo({ left, top, behavior }: ScrollToOptions) {
+        calls.push([behavior, left, top]);
+        node.scrollTop = top!;
       },
       addEventListener: (type: string, listener: () => void) => {
         if (type === "scrollend") listeners.add(listener);
@@ -211,7 +211,7 @@ describe("scroll command", () => {
 
     handler({ cmd: "scroll", reqId: 1, nodeId: 7, x: 0, y: 400 });
 
-    expect(calls).toEqual([["scrollTo", 0, 400]]);
+    expect(calls).toEqual([["instant", 0, 400]]);
     expect(messages).toEqual([{ kind: "cmdres", reqId: 1, ok: true }]);
     // The trusted wheel's own step lands after the exact position: it is put back, once.
     scrollEnd();
@@ -249,7 +249,7 @@ describe("scroll command", () => {
 
     expect(calls).toEqual([
       ["wheel", -600],
-      ["scrollTo", 0, 400],
+      ["instant", 0, 400],
     ]);
     expect(messages).toEqual([{ kind: "cmdres", reqId: 1, ok: true }]);
   });
@@ -265,9 +265,9 @@ describe("scroll command", () => {
     handler({ cmd: "scroll", reqId: 3, nodeId: 7, x: 0, y: 998 });
 
     expect(calls).toEqual([
-      ["scrollTo", 0, 1_400],
-      ["scrollTo", 0, 1_000],
-      ["scrollTo", 0, 998],
+      ["instant", 0, 1_400],
+      ["instant", 0, 1_000],
+      ["instant", 0, 998],
     ]);
   });
 
@@ -283,7 +283,11 @@ describe("scroll command", () => {
     handler({ cmd: "scroll", reqId: 1, nodeId: 0, x: 0, y: 100 });
 
     expect(calls).toEqual([["wheel", -400]]);
-    expect(scrollTo).toHaveBeenCalledExactlyOnceWith(0, 100);
+    expect(scrollTo).toHaveBeenCalledExactlyOnceWith({
+      left: 0,
+      top: 100,
+      behavior: "instant",
+    });
   });
 });
 

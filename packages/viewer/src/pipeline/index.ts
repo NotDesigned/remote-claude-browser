@@ -20,7 +20,7 @@ export type Stage = (e: eventWithTime, ctx: PipelineCtx) => eventWithTime | null
 
 export class EventPipeline {
   private stages: Stage[] = [];
-  private resetHooks: Array<() => void> = [];
+  private resetHooks: Array<(samePage: boolean) => void> = [];
 
   use(stage: Stage): this {
     this.stages.push(stage);
@@ -28,7 +28,7 @@ export class EventPipeline {
   }
 
   /** Register cleanup for per-node state; invoked by reset() on every resync (D10). */
-  onReset(hook: () => void): this {
+  onReset(hook: (samePage: boolean) => void): this {
     this.resetHooks.push(hook);
     return this;
   }
@@ -42,7 +42,8 @@ export class EventPipeline {
     return cur;
   }
 
-  reset(): void {
-    for (const hook of this.resetHooks) hook();
+  /** `samePage`: the page in view is built anew, with the node ids it had. */
+  reset(samePage = false): void {
+    for (const hook of this.resetHooks) hook(samePage);
   }
 }

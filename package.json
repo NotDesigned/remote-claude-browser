@@ -1,6 +1,6 @@
 {
   "name": "remote-browser",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Run Chromium remotely and rebuild its pages as a scriptless interactive mirror",
   "private": true,
   "license": "Apache-2.0",
@@ -55,6 +55,7 @@
     "test:tab-switch": "bash scripts/limited-run.sh tsx scripts/tab-switch-smoke.mts",
     "test:tap-target": "bash scripts/limited-run.sh tsx scripts/tap-target-smoke.mts",
     "test:passkey": "bash scripts/limited-run.sh tsx scripts/passkey-smoke.mts",
+    "test:scroll": "bash scripts/limited-run.sh tsx scripts/scroll-smoke.mts",
     "test:two-client": "bash scripts/limited-run.sh tsx scripts/two-client-smoke.mts",
     "test:renderer-recovery": "bash scripts/limited-run.sh tsx scripts/renderer-recovery-smoke.mts",
     "test:client-ui": "bash scripts/limited-run.sh node scripts/client-ui-smoke.mjs",

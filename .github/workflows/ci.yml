@@ -185,6 +185,8 @@ jobs:
         run: pnpm run test:tab-switch
       - name: Test typing that races the page's answers, over a slow link
         run: pnpm run test:input-races
+      - name: Test that nothing in sight moves by itself on a phone
+        run: pnpm run test:scroll --rounds 1 --only read,older,above-changes,nobody,virtual-read,artifact-read,artifact-jump,rebuild
       - name: Test passkeys (a site asks, the person in the workbench answers)
         run: pnpm run test:passkey
       - name: Test video and sound over WebRTC

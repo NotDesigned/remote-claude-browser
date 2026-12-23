@@ -185,6 +185,8 @@
         open.innerHTML = "<p>open shadow <b>content</b></p><slot></slot>";
         const closed = document.getElementById("closed-host").attachShadow({ mode: "closed" });
         closed.innerHTML = "<p>closed shadow content</p>";
+        // For a test that writes out what this page shows.
+        window.__closedRoots = new WeakMap([[closed.host, closed]]);
 
         const params = new URLSearchParams(location.search);
         const cross = params.get("cross");
