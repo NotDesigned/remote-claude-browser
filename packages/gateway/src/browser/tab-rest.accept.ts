@@ -99,9 +99,9 @@ async function main(): Promise<void> {
   const renderers = async () =>
     (
       (await browser.sendBrowser!("SystemInfo.getProcessInfo")) as {
-        processInfo: { type: string }[];
+        processInfo: { type: string; id: number }[];
       }
-    ).processInfo.filter((process) => process.type === "renderer").length;
+    ).processInfo.flatMap(({ type, id }) => (type === "renderer" ? [id] : []));
 
   try {
     const shown = await open("/shown");
@@ -120,7 +120,11 @@ async function main(): Promise<void> {
     await waitFor("the resting page to close", async () =>
       (await pages()).every((page) => page.targetId !== resting),
     );
-    await waitFor("its renderer to exit", async () => (await renderers()) < before);
+    // By its process, not by their number: Chromium starts a spare one whenever it likes.
+    await waitFor("its renderer to exit", async () => {
+      const now = await renderers();
+      return before.some((id) => !now.includes(id));
+    });
     assert.deepEqual(
       (await tabs.tabsMessage()).tabs.map(({ id, title, url, active, asleep }) => ({
         id,
@@ -168,7 +172,7 @@ async function main(): Promise<void> {
       (await tabs.tabsMessage()).tabs.map((tab) => tab.url),
       [`${base}/shown`, `${base}/resting`, `${base}/later`],
     );
-    console.log(JSON.stringify({ ok: true, renderersBefore: before }, null, 2));
+    console.log(JSON.stringify({ ok: true, renderersBefore: before.length }, null, 2));
   } finally {
     tabs.dispose();
     await browser.close().catch(() => undefined);
