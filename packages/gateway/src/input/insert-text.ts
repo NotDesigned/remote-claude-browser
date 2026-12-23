@@ -7,15 +7,15 @@
  * frame of another site that is replaced or removed is not answered either, though the next input
  * is. Keys and the mouse do no such harm.
  *
- * So a text waits while its page is on the way out, as long as that usually takes. The end of a
+ * So text waits while its page is on the way out, as long as that usually takes. The end of a
  * frame ends the wait for an answer. And a page that came to a text all the same is loaded again,
  * unless a form brought it, which would be sent twice.
  */
 import type { BrowserHandle } from "../browser/launch";
-import { pageOf } from "../browser/target-page";
+import { leavesPage, pageOf } from "../browser/target-page";
 import type { CdpSend, TargetRef } from "../types";
 
-/** A page that is slower to arrive takes a text in the meantime, as it would in any browser. */
+/** The page that a slower one replaces takes text from then on, as it would in any browser. */
 const LEAVING_MS = 2_000;
 
 export interface InsertText {
@@ -42,7 +42,10 @@ export function createInsertText({
   browser: Pick<BrowserHandle, "send" | "onSessionEvent" | "onDetached">;
   targets: ReadonlyMap<string, TargetRef>;
 }): InsertText {
-  /** By page session: another document is on its way, until it is there or came to nothing. */
+  /**
+   * By page session: another document is on its way, until it is there or came to nothing. The
+   * signal is given then, or once text has waited for it long enough.
+   */
   const leaving = new Map<string, Signal>();
   /** By page session: a text that has no answer. */
   const unanswered = new Map<string, Signal>();
@@ -59,10 +62,11 @@ export function createInsertText({
     unanswered.delete(session);
   };
 
-  browser.onSessionEvent("Page.frameStartedNavigating", (session, { frameId, navigationType }) => {
-    // A page's main frame has its target's id.
-    if (/sameDocument/i.test(navigationType) || targetOf(session)?.targetId !== frameId) return;
-    if (!leaving.has(session)) leaving.set(session, signal());
+  browser.onSessionEvent("Page.frameStartedNavigating", (session, event) => {
+    if (leaving.has(session) || !leavesPage(targetOf(session), event)) return;
+    const other = signal();
+    leaving.set(session, other);
+    setTimeout(other.give, LEAVING_MS).unref();
   });
   browser.onSessionEvent("Page.frameStoppedLoading", (session, { frameId }) => {
     if (targetOf(session)?.targetId === frameId) arrived(session);
@@ -94,12 +98,7 @@ export function createInsertText({
 
   return {
     async ready(session) {
-      const other = leaving.get(session);
-      if (!other) return;
-      let timer: NodeJS.Timeout | undefined;
-      const longEnough = new Promise((resolve) => (timer = setTimeout(resolve, LEAVING_MS)));
-      await Promise.race([other.given, longEnough]);
-      clearTimeout(timer);
+      await leaving.get(session)?.given;
     },
     async send(session, method, params) {
       const answer = browser.send(session, method, params);

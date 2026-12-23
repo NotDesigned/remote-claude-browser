@@ -95,6 +95,11 @@ describe("a text for a page that is being replaced", () => {
     const wait = c.waiting();
     await vi.advanceTimersByTimeAsync(2_000);
     expect(wait.over).toBe(true);
+    // And so does all that follows, until the next has come to nothing and another begins.
+    expect(await c.ready()).toBe(true);
+    c.stops();
+    c.starts();
+    expect(await c.ready()).toBe(false);
   });
 
   it("does not wait for a frame's page, or a step within the page", async () => {
