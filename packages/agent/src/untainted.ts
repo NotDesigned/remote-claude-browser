@@ -17,11 +17,13 @@ const NAMES = {
     "parentElement",
     "textContent",
     "ownerDocument",
+    "firstChild",
+    "nextSibling",
     "contains",
     "getRootNode",
   ],
   ShadowRoot: ["host", "styleSheets", "getSelection"],
-  Element: ["shadowRoot", "querySelector", "querySelectorAll"],
+  Element: ["shadowRoot", "querySelector", "querySelectorAll", "getAttribute", "getAttributeNames"],
 } as const;
 
 type UntaintedKey = keyof typeof NAMES | "MutationObserver";

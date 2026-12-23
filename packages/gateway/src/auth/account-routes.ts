@@ -1,11 +1,13 @@
 import type { IncomingMessage } from "node:http";
 import type { FastifyInstance } from "fastify";
+import type { FrontendUser } from "@mirror/protocol";
+import type { Route } from "../api-route";
 import { messageAnswer, type ErrorStyle } from "../http-errors";
 import { ClientSessionError, type createClientSessions } from "../session/clients";
 import type { createLifecycleLock } from "../session/lifecycle-lock";
 import type { AttemptLimiter } from "./attempt-limiter";
 import { userSessionToken } from "./user-gate";
-import { UserStoreError, type FrontendUser, type UserStore } from "./users";
+import { UserStoreError, type UserStore } from "./users";
 
 /** Account routes answer `{ error: message, code }`; anything else is Fastify's default 500. */
 export const accountErrors: ErrorStyle = (error) =>
@@ -38,7 +40,7 @@ export function registerAccountRoutes(
     return user;
   };
   const config = { errors: accountErrors };
-  app.get("/api/me", { config }, async (request, reply) => {
+  app.get<Route<"GET /api/me">>("/api/me", { config }, async (request, reply) => {
     const user = userFor(request.raw);
     return reply.header("cache-control", "no-store").send({
       user,
@@ -54,7 +56,7 @@ export function registerAccountRoutes(
         : null,
     });
   });
-  app.post<{ Body: { currentPassword?: unknown; password?: unknown } }>(
+  app.post<Route<"POST /api/me/password">>(
     "/api/me/password",
     { bodyLimit: 4096, config },
     async (request, reply) => {
@@ -91,7 +93,7 @@ export function registerAccountRoutes(
     },
   );
   // Like su: an administrator's login becomes another user's until it stops or signs out.
-  app.post<{ Body: { userId?: unknown } }>(
+  app.post<Route<"POST /api/admin/acting">>(
     "/api/admin/acting",
     { bodyLimit: 4096, config },
     async (request, reply) => {
@@ -101,13 +103,17 @@ export function registerAccountRoutes(
       return reply.code(204).send();
     },
   );
-  app.delete("/api/me/acting", { config }, async (request, reply) => {
-    const user = userFor(request.raw);
-    options.store.actAs(userSessionToken(request.raw), null);
-    if (user.actedBy) console.log(`acting: ${user.actedBy} as ${user.username} ended`);
-    return reply.code(204).send();
-  });
-  app.get("/api/me/sessions", { config }, async (request, reply) => {
+  app.delete<Route<"DELETE /api/me/acting">>(
+    "/api/me/acting",
+    { config },
+    async (request, reply) => {
+      const user = userFor(request.raw);
+      options.store.actAs(userSessionToken(request.raw), null);
+      if (user.actedBy) console.log(`acting: ${user.actedBy} as ${user.username} ended`);
+      return reply.code(204).send();
+    },
+  );
+  app.get<Route<"GET /api/me/sessions">>("/api/me/sessions", { config }, async (request, reply) => {
     const user = userFor(request.raw);
     const online = options.onlineSessions();
     const sessions = options.sessions
@@ -126,7 +132,7 @@ export function registerAccountRoutes(
       });
     return reply.header("cache-control", "no-store").send({ sessions });
   });
-  app.delete<{ Params: { sid: string } }>(
+  app.delete<Route<"DELETE /api/me/sessions/:sid">>(
     "/api/me/sessions/:sid",
     { config },
     async (request, reply) => {

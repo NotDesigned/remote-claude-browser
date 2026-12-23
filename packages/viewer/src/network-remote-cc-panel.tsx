@@ -1,16 +1,16 @@
 import { useEffect, useRef, useState } from "preact/hooks";
+import type {
+  FrontendUser,
+  RemoteCcDeviceRequest,
+  RemoteCcLogin,
+  RemoteCcToken,
+} from "@mirror/protocol";
 import { RemoteCcGuide } from "./remote-cc-guide";
 import { useAsyncAction } from "./async-action";
 import { useConfirm } from "./panel";
 import { Notices, Row } from "./ui";
 import { createSharedPoll, useSharedPoll } from "./polling";
-import {
-  remoteCcApi,
-  type RemoteCcDeviceRequest,
-  type RemoteCcLogin,
-  type RemoteCcToken,
-} from "./network-api";
-import type { FrontendUser } from "./users";
+import { remoteCcApi } from "./network-api";
 
 const KIND_LABEL = { client: "电脑上的 remote-cc", host: "出口主机" } as const;
 const LINK_PARAM = "remote-cc";

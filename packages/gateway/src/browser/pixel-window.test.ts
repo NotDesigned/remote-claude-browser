@@ -19,15 +19,16 @@ function setup() {
   const raiseWindow = vi.fn(async () => {});
   const input = vi.fn(async (_args: string[]) => {});
   const windowType = vi.fn(async () => "_NET_WM_WINDOW_TYPE_MENU");
+  const listWindows = vi.fn(async () => listing.current.join("\n"));
   const window = createPixelWindow({
     sendBrowser,
     raiseWindow,
     input,
     windowType,
-    listWindows: async () => listing.current.join("\n"),
+    listWindows,
     sleep: async () => {},
   });
-  return { sendBrowser, raiseWindow, window, listing, input, windowType };
+  return { sendBrowser, raiseWindow, window, listing, listWindows, input, windowType };
 }
 
 const OWN = line("0x200006", "Claude - Google Chrome", "1800x1287+1280+-87");
@@ -138,6 +139,30 @@ describe("createPixelWindow", () => {
     expect(await window.pointer(pointer("down"))).toBe(false);
     expect(input).not.toHaveBeenCalled();
   });
+  it("takes a menu that closed while it was looked at for none", async () => {
+    const { window, listing, windowType } = setup();
+    listing.current = [OWN];
+    await window.place("t", 1280, 1800, 1200);
+    listing.current = [line("0x9", null, "300x600+1350+80"), OWN];
+    windowType.mockRejectedValue(new Error("BadWindow"));
+    expect(await window.pointer(pointer("down"))).toBe(false);
+  });
+
+  it("looks for a menu before each press, and not for each move of a hand", async () => {
+    const { window, listing, listWindows } = setup();
+    listing.current = [OWN];
+    await window.place("t", 1280, 1800, 1200);
+    listWindows.mockClear();
+    for (let move = 0; move < 10; move++) expect(await window.pointer(pointer("move"))).toBe(false);
+    expect(listWindows).toHaveBeenCalledTimes(1);
+    listing.current = [line("0x9", null, "300x600+1350+80"), OWN];
+    expect(await window.pointer(pointer("down"))).toBe(true);
+    expect(await window.pointer(pointer("up"))).toBe(true);
+    // The menu is known from the press on: the pointer moves over it.
+    expect(await window.pointer(pointer("move"))).toBe(true);
+    expect(listWindows).toHaveBeenCalledTimes(2);
+  });
+
   it("hides the browser's own bars above the screen and raises the window", async () => {
     const { window, sendBrowser, raiseWindow, listing } = setup();
     listing.current = [OWN];

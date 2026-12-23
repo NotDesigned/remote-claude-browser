@@ -1,6 +1,7 @@
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { FrontendUser } from "../auth/users";
+import type { FastifyInstance, FastifyReply, FastifyRequest, HTTPMethods } from "fastify";
+import type { Api, ApiRoute, FrontendUser } from "@mirror/protocol";
+import type { CheckedRoute } from "../api-route";
 import { codeAnswer, type ErrorStyle } from "../http-errors";
 import { CpaError } from "./store";
 import { PROXY_NODE_PATTERN, type CpaRuntime } from "./runtime";
@@ -11,12 +12,6 @@ interface RouteOptions {
 }
 const textField = { type: "string", minLength: 1, maxLength: 2048 };
 const proxyNodeField = { ...textField, pattern: PROXY_NODE_PATTERN };
-const bodySchema = (properties: Record<string, unknown>, required: string[]) => ({
-  type: "object",
-  properties,
-  required,
-  additionalProperties: false,
-});
 /** CPA routes answer `{ error: code, message }`; anything else is the instance failing. */
 export const cpaErrors: ErrorStyle = (error) =>
   error instanceof CpaError
@@ -24,123 +19,112 @@ export const cpaErrors: ErrorStyle = (error) =>
     : { status: 502, body: { error: "CPA_OPERATION", message: "CPA 操作失败，请检查实例状态" } };
 
 export function registerCpaRoutes(app: FastifyInstance, options: RouteOptions) {
-  const root = "/api/cpa/instances";
-  const route = (
-    method: "GET" | "POST" | "PATCH" | "DELETE",
-    path: string,
-    operation: (user: FrontendUser, request: FastifyRequest) => unknown,
-    body?: unknown,
+  type Request<R extends ApiRoute> = FastifyRequest<CheckedRoute<R>>;
+  /** `body` is the JSON schema of each field, and `required` the fields that must be there. */
+  const route = <R extends ApiRoute>(
+    name: R,
+    operation: (
+      user: FrontendUser,
+      request: Request<R>,
+    ) => Api[R]["reply"] | Promise<Api[R]["reply"]>,
+    body?: Record<keyof Request<R>["body"], unknown>,
+    required = Object.keys(body ?? {}) as (keyof Request<R>["body"])[],
   ) => {
+    const [method, url] = name.split(" ") as [HTTPMethods, string];
     app.route({
       method,
-      url: `${root}${path}`,
-      schema: body ? { body } : undefined,
+      url,
+      schema: body && {
+        body: { type: "object", properties: body, required, additionalProperties: false },
+      },
       config: { errors: cpaErrors },
       async handler(request, reply) {
         reply.header("cache-control", "no-store");
         const user = options.currentUser(request.raw);
-        if (!user?.enabled)
-          return reply.code(401).send({ error: "LOGIN_REQUIRED", message: "请先登录" });
-        return await operation(user, request);
+        if (!user?.enabled) throw new CpaError(401, "LOGIN_REQUIRED", "请先登录");
+        return await operation(user, request as Request<R>);
       },
     });
   };
-  const id = (request: FastifyRequest) => (request.params as { id: string }).id;
   const runtime = options.runtime;
-  route("GET", "", async (user) => ({ instances: await runtime.list(user) }));
+  route("GET /api/cpa/instances", async (user) => ({ instances: await runtime.list(user) }));
   route(
-    "POST",
-    "",
-    async (user, req) => ({
-      instance: await runtime.create(user, (req.body as { scope: "user" | "shared" }).scope),
-    }),
-    bodySchema({ scope: { enum: ["user", "shared"] } }, ["scope"]),
+    "POST /api/cpa/instances",
+    async (user, { body }) => ({ instance: await runtime.create(user, body.scope) }),
+    { scope: { enum: ["user", "shared"] } },
   );
-  route("POST", "/:id/start", async (user, req) => ({
-    instance: await runtime.start(user, id(req)),
+  route("POST /api/cpa/instances/:id/start", async (user, { params }) => ({
+    instance: await runtime.start(user, params.id),
   }));
-  route("POST", "/:id/stop", async (user, req) => ({
-    instance: await runtime.stop(user, id(req)),
+  route("POST /api/cpa/instances/:id/stop", async (user, { params }) => ({
+    instance: await runtime.stop(user, params.id),
   }));
-  route("POST", "/:id/check", async (user, req) => ({
-    instance: await runtime.check(user, id(req)),
+  route("POST /api/cpa/instances/:id/check", async (user, { params }) => ({
+    instance: await runtime.check(user, params.id),
   }));
-  route("GET", "/:id/credentials", async (user, req) => ({
-    credentials: await runtime.credentials(user, id(req)),
+  route("GET /api/cpa/instances/:id/credentials", async (user, { params }) => ({
+    credentials: await runtime.credentials(user, params.id),
   }));
   route(
-    "PATCH",
-    "/:id/credentials/status",
-    async (user, req) => {
-      const body = req.body as { name: string; disabled: boolean };
-      await runtime.credentialStatus(user, id(req), body.name, body.disabled);
+    "PATCH /api/cpa/instances/:id/credentials/status",
+    async (user, { params, body }) => {
+      await runtime.credentialStatus(user, params.id, body.name, body.disabled);
       return { ok: true };
     },
-    bodySchema({ name: textField, disabled: { type: "boolean" } }, ["name", "disabled"]),
+    { name: textField, disabled: { type: "boolean" } },
   );
   route(
-    "PATCH",
-    "/:id/credentials/proxy",
-    async (user, req) => {
-      const body = req.body as { name: string; proxyId: string };
-      await runtime.credentialProxy(user, id(req), body.name, body.proxyId);
+    "PATCH /api/cpa/instances/:id/credentials/proxy",
+    async (user, { params, body }) => {
+      await runtime.credentialProxy(user, params.id, body.name, body.proxyId);
       return { ok: true };
     },
-    bodySchema({ name: textField, proxyId: proxyNodeField }, ["name", "proxyId"]),
+    { name: textField, proxyId: proxyNodeField },
   );
-  route("DELETE", "/:id/credentials", async (user, req) => {
-    const name = (req.query as { name?: string }).name;
-    if (!name) throw new CpaError(400, "CPA_CREDENTIAL", "需要凭据名称");
-    await runtime.deleteCredential(user, id(req), name);
+  route("DELETE /api/cpa/instances/:id/credentials", async (user, { params, query }) => {
+    if (!query.name) throw new CpaError(400, "CPA_CREDENTIAL", "需要凭据名称");
+    await runtime.deleteCredential(user, params.id, query.name);
     return { ok: true };
   });
   route(
-    "POST",
-    "/:id/oauth",
-    (user, req) => runtime.startOAuth(user, id(req), (req.body as { proxyId: string }).proxyId),
-    bodySchema({ provider: { const: "claude" }, proxyId: proxyNodeField }, ["provider", "proxyId"]),
+    "POST /api/cpa/instances/:id/oauth",
+    (user, { params, body }) => runtime.startOAuth(user, params.id, body.proxyId),
+    { provider: { const: "claude" }, proxyId: proxyNodeField },
   );
-  route("GET", "/:id/oauth", (user, req) => ({
-    sessions: runtime.pendingOAuth(user, id(req)),
+  route("GET /api/cpa/instances/:id/oauth", (user, { params }) => ({
+    sessions: runtime.pendingOAuth(user, params.id),
   }));
-  route("POST", "/:id/oauth/cancel", async (user, req) => ({
-    instance: await runtime.cancelOAuth(user, id(req)),
+  route("POST /api/cpa/instances/:id/oauth/cancel", async (user, { params }) => ({
+    instance: await runtime.cancelOAuth(user, params.id),
   }));
-  route("GET", "/:id/oauth/status", (user, req) => {
-    const state = (req.query as { state?: string }).state;
-    if (!state) throw new CpaError(400, "CPA_OAUTH_STATE", "需要登录会话标识");
-    return runtime.oauthStatus(user, id(req), state);
+  route("GET /api/cpa/instances/:id/oauth/status", (user, { params, query }) => {
+    if (!query.state) throw new CpaError(400, "CPA_OAUTH_STATE", "需要登录会话标识");
+    return runtime.oauthStatus(user, params.id, query.state);
   });
   route(
-    "POST",
-    "/:id/oauth/callback",
-    async (user, req) => {
-      await runtime.oauthCallback(
-        user,
-        id(req),
-        req.body as { state: string; code?: string; redirectUrl?: string; error?: string },
-      );
+    "POST /api/cpa/instances/:id/oauth/callback",
+    async (user, { params, body }) => {
+      await runtime.oauthCallback(user, params.id, body);
       return { ok: true };
     },
-    bodySchema(
-      {
-        state: textField,
-        code: textField,
-        redirectUrl: { ...textField, maxLength: 8192 },
-        error: textField,
-      },
-      ["state"],
-    ),
+    {
+      state: textField,
+      code: textField,
+      redirectUrl: { ...textField, maxLength: 8192 },
+      error: textField,
+    },
+    ["state"],
   );
-  route("GET", "/:id/keys", (user, req) => ({ keys: runtime.listKeys(user, id(req)) }));
+  route("GET /api/cpa/instances/:id/keys", (user, { params }) => ({
+    keys: runtime.listKeys(user, params.id),
+  }));
   route(
-    "POST",
-    "/:id/keys",
-    (user, req) => ({ key: runtime.issueKey(user, id(req), (req.body as { name: string }).name) }),
-    bodySchema({ name: { type: "string", minLength: 1, maxLength: 160 } }, ["name"]),
+    "POST /api/cpa/instances/:id/keys",
+    (user, { params, body }) => ({ key: runtime.issueKey(user, params.id, body.name) }),
+    { name: { type: "string", minLength: 1, maxLength: 160 } },
   );
-  route("DELETE", "/:id/keys/:keyId", (user, req) => {
-    runtime.revokeKey(user, id(req), (req.params as { keyId: string }).keyId);
+  route("DELETE /api/cpa/instances/:id/keys/:keyId", (user, { params }) => {
+    runtime.revokeKey(user, params.id, params.keyId);
     return { ok: true };
   });
 }

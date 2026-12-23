@@ -5,12 +5,11 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { gzipSync, gunzipSync } from "node:zlib";
 import Fastify from "fastify";
+import type { ExitHealth, FrontendUser } from "@mirror/protocol";
 import { registerErrorHandler } from "../http-errors";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FrontendUser } from "../auth/users";
 import { createCpaStore, type CpaInstance, type CpaStore } from "./store";
 import { createCpaRuntime, PROXY_NODE_PATTERN } from "./runtime";
-import type { ExitHealth as CpaExitHealth } from "../egress/timezone";
 import type { CpaDriver, CpaRequest } from "./broker-client";
 import { cpaInferencePath, registerCpaInferenceRoutes, registerCpaRoutes } from "./routes";
 import { registerCpaManagementRoutes } from "./management";
@@ -22,6 +21,8 @@ const alice: FrontendUser = {
   role: "user",
   enabled: true,
   createdAt: 1,
+  maxSessions: null,
+  keepOffline: null,
 };
 const bob: FrontendUser = { ...alice, id: "bob", username: "bob" };
 const admin: FrontendUser = { ...alice, id: "admin", username: "admin", role: "admin" };
@@ -42,7 +43,7 @@ async function fixture() {
   const removed: string[] = [];
   const proxies: { userId: string; proxyId: string | undefined }[] = [];
   const users = new Map([alice, bob, admin].map((user) => [user.id, user]));
-  let health: CpaExitHealth = {
+  let health: ExitHealth = {
     status: "healthy",
     timeZone: "Asia/Tokyo",
     exitIp: "203.0.113.1",
@@ -114,7 +115,7 @@ async function fixture() {
     states,
     removed,
     proxies,
-    setHealth(value: CpaExitHealth) {
+    setHealth(value: ExitHealth) {
       health = value;
     },
     setUpstream(value: typeof upstream) {

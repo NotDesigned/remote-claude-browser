@@ -1,4 +1,4 @@
-import type { FrontendUser } from "../auth/users";
+import type { FrontendUser } from "@mirror/protocol";
 import type { ProxyCatalog } from "../egress/catalog";
 import type { createRuntimeClient } from "../egress/runtime-client";
 import { egressScope } from "../egress/scoped-exits";

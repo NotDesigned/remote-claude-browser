@@ -17,10 +17,9 @@
  * A node's viewport coordinates from the viewer are where it is drawn in the replay, whose layout
  * and scroll are not the page's: in the page the same point is often another element (the
  * composer's permission toggle right below a message's Edit button). So a press, release or hover
- * whose node cannot be placed is never sent there. A press asks again, with more time, when the
- * page was too busy to answer, then tries the small ancestors the viewer named (the toolbar of a
- * button the page has just rendered anew); when none of them is in the page it is dropped, with
- * its release and drag, and logged. Only a wheel still uses the viewer's coordinates.
+ * whose node cannot be placed is never sent there. A press then tries the small ancestors the
+ * viewer named (the toolbar of a button the page has just rendered anew); when none of them is in
+ * the page it is dropped, with its release and drag, and logged. Only a wheel still uses the viewer's coordinates.
  */
 import {
   MAX_KEY_TEXT,
@@ -38,9 +37,14 @@ import type { AgentLink, CdpSend } from "../types";
 import { describeKey } from "./keymap";
 import { createScrollAnnouncer, insideViewport, isWheelPoint } from "./scroll-announce";
 
-const DEFAULT_RECT_TIMEOUT_MS = 100;
-/** A press's second ask for its node's rect, after the first timed out on a busy page. */
-const PRESS_RECT_TIMEOUT_MS = 1_000;
+/** How long a busy page may take to say where a node is: it answers when it is free. */
+const RECT_TIMEOUT_MS = 1_000;
+/**
+ * How long input waits for that when it need not: a wheel can go to the viewer's own point, and a
+ * hover gives way to what comes after it. With nothing after it the pointer rests there, and no
+ * other move would light the page up.
+ */
+const BRIEF_TIMEOUT_MS = 100;
 /** How many of a press's anchors are tried (each is a rect round trip). */
 const MAX_POINTER_ANCHORS = 3;
 /** How long the page may take to note or put back its caret around a multi-line insert. */
@@ -84,7 +88,6 @@ export interface InputRelayDeps {
   ): Promise<boolean>;
   /** Current negotiated CSS-pixel viewport, used to clamp live rect coordinates. */
   viewportFor(tabId: string): { w: number; h: number } | undefined;
-  rectTimeoutMs?: number;
   /** `reason` is short Chinese text for the person, never anything from the page. */
   onValueStatus?(tabId: string, failed: boolean, reason?: string): void;
   /**
@@ -178,6 +181,8 @@ interface TabInput {
   /** Rects a hover may use again, by node. */
   readonly rects: Map<number, { at: number; value: ResolvedRect }>;
   rectFallbacks: number;
+  /** Inputs waiting for their turn. */
+  queued: number;
   /** The newest input, once the page has handled it and those before it. */
   handled?: Promise<unknown>;
 }
@@ -205,18 +210,14 @@ const isMouse = (msg: InputMsg) =>
   msg.t === "ptr" && msg.kind !== "wheel" && msg.pointerType !== "touch";
 
 export function createInputRelay(deps: InputRelayDeps): InputRelay {
-  const rectTimeoutMs = deps.rectTimeoutMs ?? DEFAULT_RECT_TIMEOUT_MS;
-  if (!Number.isSafeInteger(rectTimeoutMs) || rectTimeoutMs < 1) {
-    throw new RangeError("rectTimeoutMs must be a positive safe integer");
-  }
-
   // WebSocket callbacks may overlap. Serialize per tab so a fast `up` can never overtake a
   // slower `down` rect round-trip (the same ordering requirement applies to raw key pairs).
   const tails = new Map<string, Promise<void>>();
   const tabs = new Map<string, TabInput>();
   const stateFor = (tab: string): TabInput => {
     let state = tabs.get(tab);
-    if (state === undefined) tabs.set(tab, (state = { tab, rects: new Map(), rectFallbacks: 0 }));
+    if (state === undefined)
+      tabs.set(tab, (state = { tab, rects: new Map(), rectFallbacks: 0, queued: 0 }));
     return state;
   };
   const valueSynced = (state: TabInput) => {
@@ -265,10 +266,12 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     }
     let move: TabInput["waiting"];
     const before = state.handled;
+    state.queued += 1;
     /** The input is on its way to the page, and the next may follow. */
     let sent!: () => void;
     const turn = new Promise<void>((done) => (sent = done));
     const result = (tails.get(msg.tab) ?? Promise.resolve()).then(async () => {
+      state.queued -= 1;
       if (!isMouse(msg)) await before;
       if (move !== undefined && state.waiting === move) state.waiting = undefined;
       // A merged hover, wheel or scroll is the newest message, and carries the newest iseq.
@@ -585,7 +588,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       if (!Number.isSafeInteger(target.nodeId) || target.nodeId < 0) continue;
       let resolvedRect: ResolvedRect;
       try {
-        resolvedRect = await placeRect(state, msg, target.nodeId);
+        resolvedRect = await placeRect(state, target.nodeId, msg.kind);
       } catch (error) {
         failure = error;
         continue;
@@ -601,21 +604,6 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     }
     reportFailure(`pointer ${msg.kind} dropped, its node is not in the page`, failure);
     return null;
-  }
-
-  /** A node's rect for a pointer; a press or release asks once more when the page was busy. */
-  async function placeRect(
-    state: TabInput,
-    msg: Extract<InputMsg, { t: "ptr" }>,
-    nodeId: number,
-  ): Promise<ResolvedRect> {
-    try {
-      return await resolveRect(state, nodeId, msg.kind === "move");
-    } catch (error) {
-      if ((msg.kind !== "down" && msg.kind !== "up") || !/timed out/.test(String(error)))
-        throw error;
-      return resolveRect(state, nodeId, false, Math.max(rectTimeoutMs, PRESS_RECT_TIMEOUT_MS));
-    }
   }
 
   /**
@@ -649,11 +637,28 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     return clampToViewport(tabId, x, y);
   }
 
+  /** A node's rect for a pointer, waited for as long as this kind of input may wait. */
+  async function placeRect(
+    state: TabInput,
+    nodeId: number,
+    kind: Extract<InputMsg, { t: "ptr" }>["kind"],
+  ): Promise<ResolvedRect> {
+    const answer = resolveRect(state, nodeId, kind === "move");
+    for (;;) {
+      const found = await Promise.race([
+        answer,
+        new Promise<undefined>((done) => setTimeout(done, BRIEF_TIMEOUT_MS)),
+      ]);
+      if (found !== undefined) return found;
+      if (kind === "wheel" || (kind === "move" && state.queued > 0))
+        throw new Error("rect command timed out");
+    }
+  }
+
   async function resolveRect(
     { tab, rects }: TabInput,
     nodeId: number,
     cacheable: boolean,
-    timeoutMs = rectTimeoutMs,
   ): Promise<ResolvedRect> {
     const now = Date.now();
     const cached = rects.get(nodeId);
@@ -661,20 +666,16 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     // Entries are only good for a moment; once there are many, the stale ones go.
     if (rects.size > RECT_CACHE_SWEEP)
       for (const [node, { at }] of rects) if (now - at >= RECT_CACHE_MS) rects.delete(node);
-    const value = await locateRect(tab, nodeId, timeoutMs);
+    const value = await locateRect(tab, nodeId);
     if (cacheable) rects.set(nodeId, { at: Date.now(), value });
     return value;
   }
 
-  async function locateRect(
-    tabId: string,
-    nodeId: number,
-    timeoutMs: number,
-  ): Promise<ResolvedRect> {
+  async function locateRect(tabId: string, nodeId: number): Promise<ResolvedRect> {
     const rectOf = (targetId: string, localId: number, frameId?: string) =>
       withDeadline(
         deps.agentLink.sendCmd(targetId, { cmd: "rect", nodeId: localId }, frameId),
-        timeoutMs,
+        RECT_TIMEOUT_MS,
         "rect command timed out",
       );
     const direct = await rectOf(tabId, nodeId);
@@ -706,7 +707,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
           },
           hop.frameId,
         ),
-        rectTimeoutMs,
+        RECT_TIMEOUT_MS,
         "rect command timed out",
       );
       if (!iframeResponse.ok || !isRectResult(iframeResponse.data)) {
@@ -730,7 +731,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     const ask = (targetId: string, localId: number, frameId?: string) =>
       withDeadline(
         deps.agentLink.sendCmd(targetId, { cmd: "wheelpoint", nodeId: localId, y }, frameId),
-        rectTimeoutMs,
+        BRIEF_TIMEOUT_MS,
         "wheelpoint command timed out",
       );
     const direct = await ask(tabId, nodeId);

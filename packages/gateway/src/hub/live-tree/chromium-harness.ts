@@ -362,6 +362,8 @@ export interface ReplayHarness {
     ids: readonly number[] | null,
     sheets?: Map<string, string>,
   ): Promise<Record<number, ReplayedNode | null>>;
+  /** How many changes of the replayed page its observers are told of for the last of `events`. */
+  changes(events: readonly eventWithTime[]): Promise<number>;
   close(): Promise<void>;
 }
 
@@ -416,6 +418,12 @@ export async function openReplayHarness(chromePath: string): Promise<ReplayHarne
         [JSON.stringify(resolved), ids === null ? null : [...ids]] as [string, number[] | null],
       );
     },
+    changes: (events) =>
+      page.evaluate(
+        (json) =>
+          (window as unknown as { __replayChanges(json: string): number }).__replayChanges(json),
+        JSON.stringify(events),
+      ),
     close: () => browser.close(),
   };
 }
@@ -465,6 +473,19 @@ window.__replay = (events) => {
   replayer.play(Math.max(0, last - first) + 1);
   replayer.pause();
   return replayer;
+};
+window.__replayChanges = (json) => {
+  const events = JSON.parse(json);
+  const last = events.pop();
+  const replayer = window.__replay(events);
+  replayer.startLive();
+  const doc = replayer.iframe.contentDocument;
+  const observer = new doc.defaultView.MutationObserver(() => {});
+  observer.observe(doc, { childList: true, subtree: true });
+  replayer.addEvent(last);
+  const changes = observer.takeRecords().length;
+  replayer.destroy();
+  return changes;
 };
 window.__replayAndWrite = (json) => {
   const replayer = window.__replay(JSON.parse(json));

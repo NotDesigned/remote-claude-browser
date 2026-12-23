@@ -12,7 +12,71 @@
 
 ### 变更
 
+- 页面模式只有一种输入方式，就是原来默认的那种；使用默认设置的部署打字方式不变。
+- 修复：修改网页已经填好的密码时，在中间删除或替换字符不再弄坏整个密码。
+- 修复：安卓的搜狗、百度输入法在单行输入框里点「前往」可以提交了。
+- 修复：网络较慢时，在数字框和日期框里打字不再丢数字或写错年份。
+- 修复：网页提交后锁定的输入框，离开时不再把里面的文字整段重发一次。
+- 每次按回车前，网关不再多向网页查询一次输入框内容。
+
+### 移除
+
+- 单写者输入和原来的输入方式，以及地址参数 `?input=`。
+- `MIRROR_PROXY_INPUT`、`MIRROR_INPUT_ACKS`、`MIRROR_SUBMIT_GUARD`。
+- `?inputlab=1` 诊断里的「未确认即超时」。
+
+### 升级步骤
+
+- 从 `.env` 和自己的覆盖文件里删掉上面三个变量。留着不影响启动；写在覆盖文件里的，网关会在日志里各提示一次。
+- 升级前打开的工作台页面在刷新前可以照常打字；用过 `?input=legacy` 的标签页需要刷新。
+
+## [0.7.3] - 2026-12-23
+
+### 新增
+
 无
+
+### 变更
+
+- 修复：达到会话上限时，页面说明已达到上限并提示先结束不用的会话，以前只提示「请稍后重试」。
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.7.2] - 2026-12-23
+
+### 新增
+
+无
+
+### 变更
+
+- 打开另一个对话时页面更快显示：长对话约快 11%–15%。
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.7.1] - 2026-12-23
+
+### 新增
+
+无
+
+### 变更
+
+- 网页忙的时候，鼠标停在菜单项或按钮上，等网页空下来就会亮起；以前超过 0.1 秒就放弃，要再动一下鼠标。
+- 修复：画面模式下，弹出菜单刚好关闭时的那次点击不再丢失。画面模式移动鼠标时服务器开销更小。
+- GitHub Release 说明里指向文档的链接可以直接打开对应版本的文件。
 
 ### 移除
 
@@ -885,7 +949,10 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.0...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.3...HEAD
+[0.7.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.2...v0.7.3
+[0.7.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.1...v0.7.2
+[0.7.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.18...v0.7.0
 [0.6.18]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.17...v0.6.18
 [0.6.17]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.16...v0.6.17

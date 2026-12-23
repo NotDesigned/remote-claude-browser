@@ -1,17 +1,11 @@
 import { useEffect, useState } from "preact/hooks";
+import type { BrowserSession, MyAccount } from "@mirror/protocol";
 import { GATE_PATH } from "./api";
 import { useAsyncAction } from "./async-action";
 import { Panel, useConfirm } from "./panel";
 import { usePolling } from "./polling";
 import { LoadError, Loading, Notices, Row } from "./ui";
-import {
-  changeMyPassword,
-  endMyBrowserSession,
-  myBrowserSessions,
-  type MyBrowserSession,
-  myAccount,
-  type MyAccount,
-} from "./users";
+import { changeMyPassword, endMyBrowserSession, myBrowserSessions, myAccount } from "./users";
 
 export function AccountPanel({
   currentSid,
@@ -49,7 +43,7 @@ export function AccountPanel({
       active = false;
     };
   }, [accountAttempt]);
-  const endSession = async (session: MyBrowserSession) => {
+  const endSession = async (session: BrowserSession) => {
     if (
       busy ||
       !(await confirm({

@@ -5,6 +5,7 @@
  */
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { IncomingMessage } from "node:http";
+import type { Route } from "../api-route";
 import { UserStoreError } from "../auth/users";
 import { accountChangeRevokesRemoteCc } from "../remote-cc/routes";
 import { ClientSessionError } from "../session/clients";
@@ -91,7 +92,7 @@ export function registerAdminRoutes(
     if (!user) throw new UserStoreError(404, "USER_UNKNOWN", "没有这个用户");
     return user;
   };
-  app.get<{ Params: { id: string } }>(
+  app.get<Route<"GET /api/users/:id/mailboxes">>(
     "/api/users/:id/mailboxes",
     { config: workspace.adminMailboxConfig },
     async (request, reply) => {
@@ -104,7 +105,7 @@ export function registerAdminRoutes(
       });
     },
   );
-  app.post<{ Params: { id: string }; Body: { address?: unknown; label?: unknown } }>(
+  app.post<Route<"POST /api/users/:id/mailboxes">>(
     "/api/users/:id/mailboxes",
     { bodyLimit: 4096, config: workspace.adminMailboxConfig },
     async (request, reply) => {
@@ -114,49 +115,53 @@ export function registerAdminRoutes(
       return reply.code(201).header("cache-control", "no-store").send({ address });
     },
   );
-  app.get("/api/admin/overview", { config: workspace.config }, async (request, reply) => {
-    requireAdmin(request.raw);
-    const online = hub.onlineSessions();
-    const users = userStore.listUsers();
-    const sessions = clientSessions.all().map((record) => {
-      const userId = userIdForOwner(record.owner);
-      const profileId = clientSessions.profileOf(record.sid);
-      return {
-        ...clientSessions.describe(record.sid),
-        userId,
-        username: users.find((user) => user.id === userId)?.username ?? "已删除用户",
-        profileId,
-        profileName: accountStore.get(profileId)?.name ?? profileId,
-        online: online.has(record.sid),
-        running: registry.has(record.sid),
-        currentDevice: record.owner === currentOwner(request.raw),
-        createdAt: record.createdAt,
-      };
-    });
-    return reply.header("cache-control", "no-store").send({
-      users: users.map((user) => ({
-        ...user,
-        profileCount: userStore.listOwnedProfiles(user.id).length,
-        sso: userStore.identities(user.id).map((identity) => identity.email ?? "")[0] ?? null,
-        sessionCount: sessions.filter((session) => session.userId === user.id).length,
-        onlineSessions: sessions.filter((session) => session.userId === user.id && session.online)
-          .length,
-      })),
-      sessions,
-      // What a user without their own "keepOffline" gets.
-      keepOfflineDefault: ctx.idleKeepDefault,
-      resources: ctx.status(),
-      assetLanes: ctx.assetLanes(),
-      runningProfiles: accounts.size,
-      // How page sync goes: page snapshots by cause, catch-ups, each running tab's live tree.
-      pageSync: pageSyncDiagnostics(
-        [...registry.sids()]
-          .flatMap((sid) => [...(registry.get(sid)?.tabs.hubs() ?? [])])
-          .map((hub) => hub.treeStats()),
-      ),
-    });
-  });
-  app.delete<{ Params: { sid: string } }>(
+  app.get<Route<"GET /api/admin/overview">>(
+    "/api/admin/overview",
+    { config: workspace.config },
+    async (request, reply) => {
+      requireAdmin(request.raw);
+      const online = hub.onlineSessions();
+      const users = userStore.listUsers();
+      const sessions = clientSessions.all().map((record) => {
+        const userId = userIdForOwner(record.owner);
+        const profileId = clientSessions.profileOf(record.sid);
+        return {
+          ...clientSessions.describe(record.sid),
+          userId,
+          username: users.find((user) => user.id === userId)?.username ?? "已删除用户",
+          profileId,
+          profileName: accountStore.get(profileId)?.name ?? profileId,
+          online: online.has(record.sid),
+          running: registry.has(record.sid),
+          currentDevice: record.owner === currentOwner(request.raw),
+          createdAt: record.createdAt,
+        };
+      });
+      return reply.header("cache-control", "no-store").send({
+        users: users.map((user) => ({
+          ...user,
+          profileCount: userStore.listOwnedProfiles(user.id).length,
+          sso: userStore.identities(user.id).map((identity) => identity.email ?? "")[0] ?? null,
+          sessionCount: sessions.filter((session) => session.userId === user.id).length,
+          onlineSessions: sessions.filter((session) => session.userId === user.id && session.online)
+            .length,
+        })),
+        sessions,
+        // What a user without their own "keepOffline" gets.
+        keepOfflineDefault: ctx.idleKeepDefault,
+        resources: ctx.status(),
+        assetLanes: ctx.assetLanes(),
+        runningProfiles: accounts.size,
+        // How page sync goes: page snapshots by cause, catch-ups, each running tab's live tree.
+        pageSync: pageSyncDiagnostics(
+          [...registry.sids()]
+            .flatMap((sid) => [...(registry.get(sid)?.tabs.hubs() ?? [])])
+            .map((hub) => hub.treeStats()),
+        ),
+      });
+    },
+  );
+  app.delete<Route<"DELETE /api/admin/sessions/:sid">>(
     "/api/admin/sessions/:sid",
     { config: workspace.config },
     async (request, reply) => {
@@ -169,61 +174,51 @@ export function registerAdminRoutes(
       return reply.code(204).send();
     },
   );
-  app.post<{
-    Body: {
-      username?: unknown;
-      password?: unknown;
-      role?: unknown;
-      maxSessions?: unknown;
-      keepOffline?: unknown;
-    };
-  }>("/api/users", { bodyLimit: 4096, config: workspace.config }, async (request, reply) => {
-    return await lock.run(async () => {
-      requireAdmin(request.raw);
-      const user = await userStore.createUser({
-        username: request.body?.username,
-        password: request.body?.password,
-        role: request.body?.role,
-        maxSessions: request.body?.maxSessions,
-        keepOffline: request.body?.keepOffline,
+  app.post<Route<"POST /api/users">>(
+    "/api/users",
+    { bodyLimit: 4096, config: workspace.config },
+    async (request, reply) => {
+      return await lock.run(async () => {
+        requireAdmin(request.raw);
+        const user = await userStore.createUser({
+          username: request.body?.username,
+          password: request.body?.password,
+          role: request.body?.role,
+          maxSessions: request.body?.maxSessions,
+          keepOffline: request.body?.keepOffline,
+        });
+        try {
+          await profiles.defaultFor(user);
+        } catch (error) {
+          userStore.deleteUser(user.id);
+          throw error;
+        }
+        return reply.code(201).send(user);
       });
-      try {
-        await profiles.defaultFor(user);
-      } catch (error) {
-        userStore.deleteUser(user.id);
-        throw error;
-      }
-      return reply.code(201).send(user);
-    });
-  });
-  app.patch<{
-    Params: { id: string };
-    Body: {
-      username?: unknown;
-      password?: unknown;
-      role?: unknown;
-      enabled?: unknown;
-      maxSessions?: unknown;
-      keepOffline?: unknown;
-    };
-  }>("/api/users/:id", { bodyLimit: 4096, config: workspace.config }, async (request) => {
-    return await lock.run(async () => {
-      requireAdmin(request.raw);
-      const previous = userStore.getUser(request.params.id);
-      const user = await userStore.updateUser(request.params.id, request.body ?? {});
-      if (
-        request.body?.password !== undefined ||
-        previous?.role !== user.role ||
-        previous?.enabled !== user.enabled
-      )
-        hub.closeUserSessions(user.id);
-      if (accountChangeRevokesRemoteCc(previous, user)) remoteCcStore.removeUser(user.id);
-      if (!user.enabled)
-        await closeUserWorkspacesLocked(user.id, userStore.listOwnedProfiles(user.id));
-      return user;
-    });
-  });
-  app.delete<{ Params: { id: string } }>(
+    },
+  );
+  app.patch<Route<"PATCH /api/users/:id">>(
+    "/api/users/:id",
+    { bodyLimit: 4096, config: workspace.config },
+    async (request) => {
+      return await lock.run(async () => {
+        requireAdmin(request.raw);
+        const previous = userStore.getUser(request.params.id);
+        const user = await userStore.updateUser(request.params.id, request.body ?? {});
+        if (
+          request.body?.password !== undefined ||
+          previous?.role !== user.role ||
+          previous?.enabled !== user.enabled
+        )
+          hub.closeUserSessions(user.id);
+        if (accountChangeRevokesRemoteCc(previous, user)) remoteCcStore.removeUser(user.id);
+        if (!user.enabled)
+          await closeUserWorkspacesLocked(user.id, userStore.listOwnedProfiles(user.id));
+        return user;
+      });
+    },
+  );
+  app.delete<Route<"DELETE /api/users/:id">>(
     "/api/users/:id",
     { config: workspace.config },
     async (request, reply) => {

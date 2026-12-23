@@ -30,7 +30,7 @@ flowchart TB
 | `packages/gateway`  | 网关：登录、会话、浏览器生命周期、资源代理、出口、CPA、收件箱、remote-cc |
 | `packages/viewer`   | 查看端：工作台界面、页面模式的回放、画面模式                             |
 | `packages/agent`    | 注入远程页面的采集脚本（rrweb 快照和增量）                               |
-| `packages/protocol` | 网关、查看端和采集脚本之间的消息格式                                     |
+| `packages/protocol` | 网关、查看端和采集脚本之间的消息格式，工作台的 HTTP 接口                 |
 | `deploy/`           | 镜像、入口脚本、运行时 broker、`cpa-broker`、出口和防火墙脚本            |
 | `client/`           | 独立入口机的 Caddy 和 SSH 隧道                                           |
 

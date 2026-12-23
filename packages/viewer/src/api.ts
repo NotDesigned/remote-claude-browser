@@ -1,3 +1,4 @@
+import type { Api, ApiParams, ApiRoute } from "@mirror/protocol";
 import { takeBootRequest } from "./boot-requests";
 
 /** Same-origin workbench APIs share authentication and error handling. */
@@ -70,28 +71,47 @@ function errorMessage(status: number, body: unknown): string {
   return `请求失败（${status}）`;
 }
 
+/** What a call of a route gives: a value for each `:name` of its path, its query and its body. */
+type Input<R extends ApiRoute> = ApiOptions &
+  Omit<Api[R], "reply"> &
+  ({} extends ApiParams<R> ? unknown : { params: ApiParams<R> });
+/** It may be left out where the route needs nothing. */
+type Args<R extends ApiRoute> = {} extends Input<R> ? [input?: Input<R>] : [input: Input<R>];
+interface AnyInput extends ApiOptions {
+  params?: Record<string, string>;
+  query?: Record<string, string | undefined>;
+  body?: unknown;
+}
+
 /**
  * One fetch of a workbench API: same-origin credentials, no cache, and a 401 handed to the
  * expired-sign-in handler. Returns the response whatever its status.
  */
-export async function apiFetch(
-  path: string,
-  init: RequestInit = {},
-  options: ApiOptions = {},
+export async function apiFetch<R extends ApiRoute>(
+  route: R,
+  ...[input]: Args<R>
 ): Promise<Response> {
+  const { params = {}, query = {}, body, ...options }: AnyInput = input ?? {};
+  const [method, pattern] = route.split(" ") as [string, string];
+  let path = pattern.replace(/:(\w+)/g, (_, name: string) => encodeURIComponent(params[name]!));
+  const search = new URLSearchParams();
+  // As in a JSON body, a field that is undefined is not sent.
+  for (const [name, value] of Object.entries(query))
+    if (value !== undefined) search.set(name, value);
+  if (String(search)) path += `?${search}`;
+  const json = body === undefined ? undefined : JSON.stringify(body);
   const send = () =>
     (options.fetcher ?? fetch)(path, {
-      ...init,
+      method,
       credentials: "same-origin",
       cache: "no-store",
+      ...(json === undefined
+        ? {}
+        : { headers: { "content-type": "application/json" }, body: json }),
       ...(options.signal ? { signal: options.signal } : {}),
     });
   // The page may have started this very request already; one that failed is sent again.
-  const body = init.body == null ? "" : typeof init.body === "string" ? init.body : undefined;
-  const early =
-    options.fetcher || body === undefined
-      ? undefined
-      : takeBootRequest(init.method ?? "GET", path, body);
+  const early = options.fetcher ? undefined : takeBootRequest(method, path, json);
   const response = early ? await untilAborted(early.catch(send), options.signal) : await send();
   if (response.status === 401 && !options.allowUnauthorized) authExpired();
   return response;
@@ -108,28 +128,13 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): 
   });
 }
 
-export async function apiRequest<T>(
-  path: string,
-  method = "GET",
-  body?: unknown,
-  fetcher?: typeof fetch,
-  options: Omit<ApiOptions, "fetcher"> = {},
-): Promise<T> {
-  const response = await apiFetch(
-    path,
-    {
-      method,
-      ...(body === undefined
-        ? {}
-        : {
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(body),
-          }),
-    },
-    { ...options, fetcher },
-  );
+export async function apiRequest<R extends ApiRoute>(
+  route: R,
+  ...args: Args<R>
+): Promise<Api[R]["reply"]> {
+  const response = await apiFetch(route, ...args);
   const value = await readJsonBody(response);
   if (!response.ok)
     throw new ApiError(response.status, errorMessage(response.status, value), value);
-  return (value ?? undefined) as T;
+  return (value ?? undefined) as Api[R]["reply"];
 }

@@ -1,10 +1,10 @@
 /** The workspace panels over the shell: admin, account, mailboxes, and network & access. */
+import type { FrontendUser } from "@mirror/protocol";
 import { AccountPanel } from "../account-panel";
 import { AdminPanel } from "../admin-panel";
 import { MailboxPanel } from "../mailbox-panel";
 import type { CpaBrowserAuthorization } from "../network-api";
 import { NetworkPanel } from "../network-panel";
-import type { FrontendUser } from "../users";
 import { useEffect, useRef } from "preact/hooks";
 import type { PanelAction, PanelState } from "./panels";
 

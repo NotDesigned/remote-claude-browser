@@ -1,6 +1,6 @@
 import Fastify from "fastify";
 import { afterEach, expect, it } from "vitest";
-import type { FrontendUser } from "../auth/users";
+import type { FrontendUser } from "@mirror/protocol";
 import { registerErrorHandler } from "../http-errors";
 import { ProxyCatalogError, type ProxyCatalog } from "./catalog";
 import { registerProxyRoutes } from "./routes";

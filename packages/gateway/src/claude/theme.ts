@@ -5,30 +5,29 @@
  * under Settings, and nothing reaches the other clients.
  */
 import { randomBytes } from "node:crypto";
+import type { ThemePreference } from "@mirror/protocol";
 import type { CdpSend, TargetRef } from "../types";
-
-export type ClaudeTheme = "light" | "dark" | "auto";
 
 const STORAGE_KEY = "LSS-userThemeMode";
 /** Ephemeral per-process channel key so neither Storage wrappers nor page scripts see gateway calls. */
 const CHANNEL_TOKEN = `_${randomBytes(16).toString("hex")}`;
 const CLAUDE_ORIGIN = "https://claude.ai";
 
-export function isClaudeTheme(value: unknown): value is ClaudeTheme {
+export function isClaudeTheme(value: unknown): value is ThemePreference {
   return value === "light" || value === "dark" || value === "auto";
 }
 
 /** Claude stores the mode as JSON, but only the word matters when reading it back. */
-export function parseStoredTheme(stored: unknown): ClaudeTheme | null {
+export function parseStoredTheme(stored: unknown): ThemePreference | null {
   if (typeof stored !== "string") return null;
   const found = /\b(light|dark|auto)\b/.exec(stored);
-  return found ? (found[1] as ClaudeTheme) : null;
+  return found ? (found[1] as ThemePreference) : null;
 }
 
 const onClaude = `location.origin === ${JSON.stringify(CLAUDE_ORIGIN)}`;
 
 /** Also tells the running page, which otherwise only reads the setting when it starts. */
-export function setThemeExpression(theme: ClaudeTheme): string {
+export function setThemeExpression(theme: ThemePreference): string {
   const key = JSON.stringify(STORAGE_KEY);
   const storedRaw = JSON.stringify(theme);
   const stored = JSON.stringify(storedRaw);
@@ -54,7 +53,7 @@ export const READ_THEME_EXPRESSION = `(() => {
 })()`;
 
 /** Runs before the page's scripts, so that Claude starts in this client's mode. */
-export function themeCopySource(theme: ClaudeTheme): string {
+export function themeCopySource(theme: ThemePreference): string {
   const readCmd = JSON.stringify(`${CHANNEL_TOKEN}:0`);
   const setPrefix = JSON.stringify(`${CHANNEL_TOKEN}:1:`);
   return `(() => {
@@ -143,7 +142,11 @@ export function themeCopySource(theme: ClaudeTheme): string {
 export function createThemeCopies(send: CdpSend) {
   const installed = new Map<string, string>();
   return {
-    async install(sessionId: string, theme: ClaudeTheme, runImmediately = false): Promise<void> {
+    async install(
+      sessionId: string,
+      theme: ThemePreference,
+      runImmediately = false,
+    ): Promise<void> {
       const previous = installed.get(sessionId);
       installed.delete(sessionId);
       if (previous !== undefined) {
@@ -183,8 +186,8 @@ export function createClaudeTheme(deps: ClaudeThemeDeps) {
   };
   let systemDark: boolean | null = null;
   // The choice made before a Claude page was open, or before it had any setting of its own.
-  let wanted: ClaudeTheme | null = null;
-  const applyEverywhere = (theme: ClaudeTheme) =>
+  let wanted: ThemePreference | null = null;
+  const applyEverywhere = (theme: ThemePreference) =>
     Promise.allSettled(
       deps.pages().map(async (target) => {
         // "Follow the system" means the viewer's device, not this server's.
@@ -204,7 +207,7 @@ export function createClaudeTheme(deps: ClaudeThemeDeps) {
    * on Claude's side (or a stuck page) can be told apart. Storage key names only, never values.
    */
   const reportIfNotShown = async (
-    theme: ClaudeTheme,
+    theme: ThemePreference,
     results: PromiseSettledResult<unknown>[],
   ): Promise<void> => {
     const pages = deps.pages();
@@ -226,9 +229,9 @@ export function createClaudeTheme(deps: ClaudeThemeDeps) {
     /** A new page starts from the same device preference; its storage already has the setting. */
     applyMedia,
     /** What a page that is just starting should begin with. */
-    current: (): ClaudeTheme | null => wanted,
+    current: (): ThemePreference | null => wanted,
     /** Resolves to whether a Claude page took the setting; there may not be one open yet. */
-    async set(theme: ClaudeTheme, dark: boolean): Promise<boolean> {
+    async set(theme: ThemePreference, dark: boolean): Promise<boolean> {
       systemDark = dark;
       wanted = theme;
       const results = await applyEverywhere(theme);
@@ -243,7 +246,7 @@ export function createClaudeTheme(deps: ClaudeThemeDeps) {
      * what a page itself chose counts as a change, so a page that has merely not caught up, or a
      * read that overlaps a change, cannot undo the person's choice. Such a page is put right.
      */
-    async read(): Promise<ClaudeTheme | null> {
+    async read(): Promise<ThemePreference | null> {
       if (wanted === null) return null;
       for (const target of deps.pages()) {
         const seen = await evaluate(target, READ_THEME_EXPRESSION).catch(() => undefined);

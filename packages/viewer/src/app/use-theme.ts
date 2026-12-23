@@ -1,11 +1,10 @@
 /** The light/dark choice: this page's preference, the system's, and Claude's Appearance setting. */
 import { useEffect, useRef, useState } from "preact/hooks";
+import type { ThemePreference } from "@mirror/protocol";
 import { apiRequest } from "../api";
 import { viewStorage } from "./view-storage";
 
 const THEME_CHECK_MS = 3_000;
-
-export type ThemePreference = "auto" | "light" | "dark";
 
 export interface Theme {
   preference: ThemePreference;
@@ -48,13 +47,12 @@ export function useTheme(sid: string | null): Theme {
   useEffect(() => {
     if (sid === null) return;
     let active = true;
-    const url = `/s/${encodeURIComponent(sid)}/theme`;
     const send = async () => {
-      const result = await apiRequest<{ applied?: boolean } | undefined>(url, "POST", {
-        theme: preference,
-        systemDark,
+      const { applied } = await apiRequest("POST /s/:sid/theme", {
+        params: { sid },
+        body: { theme: preference, systemDark },
       });
-      if (active && result?.applied) syncedThemeRef.current = themeKey;
+      if (active && applied) syncedThemeRef.current = themeKey;
     };
     const sync = async () => {
       if (document.hidden) return;
@@ -62,9 +60,8 @@ export function useTheme(sid: string | null): Theme {
         await send();
         return;
       }
-      const result = await apiRequest<{ theme?: ThemePreference | null } | undefined>(url);
-      if (!active || result === undefined) return;
-      const remote = result.theme ?? null;
+      const { theme: remote } = await apiRequest("GET /s/:sid/theme", { params: { sid } });
+      if (!active) return;
       // The gateway has restarted and does not know this client's choice.
       if (remote === null) {
         syncedThemeRef.current = null;
