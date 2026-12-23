@@ -49,6 +49,10 @@ export function holdSight(scroller: Element): () => void {
   };
 }
 
+/** Whether it is scrolled as far as it goes, as a conversation is that follows what is new. */
+export const atEnd = ({ clientHeight, scrollHeight, scrollTop }: Element): boolean =>
+  scrollTop > 0 && scrollHeight - clientHeight - scrollTop <= SHIFT_PX;
+
 /** The scrollers around what is in sight that are not at their top. */
 export function scrolledInSight(doc: Document): Element[] {
   const { clientWidth, clientHeight } = doc.documentElement;

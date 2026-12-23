@@ -27,6 +27,8 @@ export interface MirrorRuntimeHookOptions {
   linkTarget: LinkTarget;
   onEnded(): void;
   onReplaced(): void;
+  /** To see the presses and keys in a document of the page before the page has them. */
+  watchInput(doc: Document): () => void;
 }
 
 export interface MirrorRuntimeControl {
@@ -34,6 +36,8 @@ export interface MirrorRuntimeControl {
   send(message: SocketUp): void;
   activate(tab: TabId): void;
   reconnect(): void;
+  /** The page has another height here, at once and for good. */
+  barsMoved(): void;
   /** Sends the active tab's field value again; false when there is nothing to send. */
   resyncInput(): boolean;
   changeView(mode: ViewMode, quality: PxQuality, remember?: boolean): void;
@@ -133,6 +137,7 @@ export function useMirrorRuntime(options: MirrorRuntimeHookOptions): MirrorRunti
       dismissedDownloads: dismissedDownloadIdsRef.current,
       onEnded: () => latest.current.onEnded(),
       onReplaced: () => latest.current.onReplaced(),
+      watchInput: (doc) => latest.current.watchInput(doc),
       onCreated: (created) => {
         runtimeRef.current = created;
         pendingModeRef.current = null;
@@ -167,6 +172,7 @@ export function useMirrorRuntime(options: MirrorRuntimeHookOptions): MirrorRunti
     send: (message) => live()?.socket?.send(message),
     activate: (tab) => live()?.presentation.activate(tab),
     reconnect: () => live()?.socket?.reconnect(),
+    barsMoved: () => live()?.presentation.barsMoved(),
     resyncInput: () =>
       state.activeTab === null ? false : (live()?.inputResync.resync(state.activeTab) ?? false),
     changeView(mode, quality, remember = true) {

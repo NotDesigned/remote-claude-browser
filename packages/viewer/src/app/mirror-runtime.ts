@@ -50,7 +50,7 @@ import {
   replayScrollerElement,
   watchReplayScrollRestores,
 } from "../pipeline/scroll";
-import { holdSight, scrolledInSight } from "../pipeline/sight";
+import { atEnd, holdSight, scrolledInSight } from "../pipeline/sight";
 import { createPresentation, editingIn } from "../presentation";
 import {
   createLatencyProbe,
@@ -131,6 +131,8 @@ export interface MirrorRuntimeOptions {
   onReplaced(): void;
   /** The runtime exists and can be stopped, before it connects. */
   onCreated(runtime: MirrorRuntime): void;
+  /** To see the presses and keys in a document of the page before the page has them. */
+  watchInput(doc: Document): () => void;
 }
 
 export interface MirrorRuntime {
@@ -462,20 +464,26 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       hybridInput.patched();
     },
     watchReplayer: (_tab, replayer) => watchReplayScrollRestores(replayer, scroll),
-    applying(tab, replayer, resized) {
+    applying(tab, replayer, resize) {
       // What the page's changes do to a scroller here (what is in sight held in place, a shorter
       // page) is nobody's scroll.
       const held = scroll.scrolled(tab);
       const nodes = new Set(scroll.scrollers(tab));
       // Another size also moves what has never been scrolled since the page was built here.
-      if (resized)
+      if (resize !== undefined)
         for (const scroller of scrolledInSight(replayer.iframe.contentDocument!))
           nodes.add(replayScroller(replayer, scroller)?.nodeId ?? -1);
       const settle = [...nodes].flatMap((nodeId) => {
         const scroller = replayScrollerElement(replayer, nodeId);
         if (scroller === null) return [];
         const before = scroller.scrollTop;
-        const hold = nodeId === held ? holdSight(scroller) : () => {};
+        const hold =
+          // The page will keep it there, and says so when it has the size.
+          resize === "ahead" && atEnd(scroller)
+            ? () => void (scroller.scrollTop = scroller.scrollHeight)
+            : nodeId === held
+              ? holdSight(scroller)
+              : () => {};
         return [
           () => {
             // Where the page itself moved it, that is its place.
@@ -520,6 +528,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       const detachInput = attachMirrorInput({
         replayer,
         tab,
+        watch: options.watchInput,
         hybrid: hybridInput,
         acks: {
           pressOutstanding: () => sequencer.pressOutstanding(tab),

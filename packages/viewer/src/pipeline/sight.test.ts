@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { holdSight, scrolledInSight } from "./sight";
+import { atEnd, holdSight, scrolledInSight } from "./sight";
 
 /** A scroller 100 px high over rows of 40 px, laid out by their order. */
 function list(rows: string[], scrollTop: number, anchoring = "") {
@@ -96,5 +96,12 @@ describe("another size", () => {
     const message = box(0, 40, chat);
     expect(page(list, message, message)).toEqual([chat]);
     expect(page(list)).toEqual([]);
+  });
+
+  it("keeps at its end only what stands there", () => {
+    expect(atEnd(box(900, 1000))).toBe(true);
+    expect(atEnd(box(500, 1000))).toBe(false);
+    // Nothing to scroll is no end that somebody reads at.
+    expect(atEnd(box(0, 100))).toBe(false);
   });
 });
