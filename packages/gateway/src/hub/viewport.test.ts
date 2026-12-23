@@ -527,8 +527,10 @@ describe("ViewportAgreement", () => {
     const nativeAgreement = (
       calls: Array<{ method: string; params?: Record<string, unknown> }>,
       hub: ViewportHub,
+      pageSize?: () => Promise<{ w: number; h: number }>,
     ) =>
       createViewportAgreement({
+        ...(pageSize ? { pageSize } : {}),
         send: async (_sessionId, method, params) => {
           calls.push({ method, params });
           return {};
@@ -587,6 +589,63 @@ describe("ViewportAgreement", () => {
         );
         expect(agreement.handle("driver", { t: "view-ack", tab: "t2", epoch: 4 })).toBe(true);
         expect(agreement.gate.allowsInput("driver", "t2")).toBe(true);
+        agreement.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("finds out from the page's size, not from snapshots, that the window resize failed", async () => {
+      vi.useFakeTimers();
+      try {
+        const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+        const requestSnapshot = vi.fn();
+        const hub: ViewportHub = { viewport: null, requestSnapshot };
+        const agreement = nativeAgreement(calls, hub, async () =>
+          calls.some(({ method }) => method === "Emulation.setDeviceMetricsOverride")
+            ? { w: 1185, h: 800 } // a scroll bar's width is not the page's
+            : { w: 2560, h: 1353 },
+        );
+
+        agreement.handle("driver", { t: "view", tab: "t1", w: 1200, h: 800, dpr: 2 });
+        await vi.advanceTimersByTimeAsync(300);
+        expect(requestSnapshot).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(125);
+        expect(calls.map(({ method }) => method)).toEqual([
+          "Emulation.clearDeviceMetricsOverride",
+          "resizeWindow:1200x800",
+          "resizeWindow:1200x800",
+          "Emulation.setDeviceMetricsOverride",
+        ]);
+        expect(requestSnapshot).toHaveBeenCalledTimes(1);
+        expect(agreement.noteSnapshot(metaSnapshot(1, 1200, 800))).toBe("viewport");
+        expect(agreement.handle("driver", { t: "view-ack", tab: "t1", epoch: 1 })).toBe(true);
+        expect(agreement.gate.allowsInput("driver", "t1")).toBe(true);
+        agreement.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("takes one snapshot, of the last size, when the window is resized meanwhile", async () => {
+      vi.useFakeTimers();
+      try {
+        const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+        const requestSnapshot = vi.fn();
+        const hub: ViewportHub = { viewport: null, requestSnapshot };
+        let shown = { w: 2560, h: 1353 };
+        const agreement = nativeAgreement(calls, hub, async () => shown);
+
+        agreement.handle("driver", { t: "view", tab: "t1", w: 1200, h: 800, dpr: 2 });
+        await vi.advanceTimersByTimeAsync(50);
+        agreement.handle("driver", { t: "view", tab: "t1", w: 1000, h: 700, dpr: 2 });
+        shown = { w: 1200, h: 800 };
+        await vi.advanceTimersByTimeAsync(25);
+        shown = { w: 1000, h: 700 };
+        await vi.advanceTimersByTimeAsync(25);
+        expect(hub.viewport).toEqual({ w: 1000, h: 700, dpr: 2 });
+        expect(requestSnapshot).toHaveBeenCalledTimes(1);
+        expect(agreement.noteSnapshot(metaSnapshot(1, 1000, 700))).toBe("viewport");
         agreement.dispose();
       } finally {
         vi.useRealTimers();
