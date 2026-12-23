@@ -63,6 +63,24 @@
 - `MIRROR_START_URL`、`BROWSER_CDP_URL` 必须写完整地址（例如 `https://claude.ai/`）。以前可以省略 `https://`，现在省略时网关不会启动，并提示正确写法。
 - 第一次启动时会清空网页资源缓存（`/data` 里的 `asset-cache`），不影响登录和浏览器数据。
 
+## [0.6.18] - 2026-12-23
+
+### 新增
+
+无
+
+### 变更
+
+- 打开会话、切换标签页和调整窗口大小后更快可以操作。以前网关靠让网页重拍整页来确认尺寸，尺寸没有一次到位时要重拍两三次，长页面上每次一两秒，期间不接受点击；现在先直接问网页的尺寸，到位后只拍一次。
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
 ## [0.6.17] - 2026-12-23
 
 ### 新增
@@ -836,7 +854,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.17...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.18...HEAD
+[0.6.18]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.17...v0.6.18
 [0.6.17]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.16...v0.6.17
 [0.6.16]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.15...v0.6.16
 [0.6.15]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.14...v0.6.15

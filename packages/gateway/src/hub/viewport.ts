@@ -13,6 +13,13 @@ import { pageMetrics, type Screen } from "../browser/screen-metrics";
 const DEFAULT_DEBOUNCE_MS = 300;
 const DEFAULT_SNAPSHOT_RETRY_MS = 5_500;
 const MAX_VIEWPORT_DIMENSION = 10_000;
+/** How long the native window gets to resize the page before the per-tab override takes over. */
+const NATIVE_RESIZE_WAIT_MS = 400;
+/** Chromium answers the override before the page has taken it. */
+const OVERRIDE_WAIT_MS = 200;
+const PAGE_SIZE_POLL_MS = 25;
+/** Classic scroll bars are not part of the size the page reports. */
+const SCROLLBAR_PX = 20;
 const MAX_DPR = 10;
 
 type SnapshotDown = Extract<Down, { t: "snapshot" }>;
@@ -42,6 +49,11 @@ export interface ViewportAgreementDeps {
   nativeScreen?: boolean;
   /** Resizes the browser window's content area so outerWidth/outerHeight stay consistent. */
   resizeWindow?(tabId: TabId, width: number, height: number): Promise<void>;
+  /**
+   * The size the page lays out at now, scroll bars excluded. A page snapshot shows it too, but takes
+   * a long page seconds, with input locked: without this, each wrong size costs one.
+   */
+  pageSize?(sessionId: string): Promise<{ w: number; h: number } | undefined>;
   /**
    * Tells a viewer its unchanged geometry already holds, so it needs no viewport snapshot. Without
    * this every `view` takes the full negotiation.
@@ -332,6 +344,23 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
     return !disposed && tabs.get(tabId) === state;
   }
 
+  /** Whether the page has taken the size within the time; unknown counts as yes, a snapshot tells. */
+  async function takes(
+    sessionId: string,
+    { w, h }: RequestedViewport,
+    waitMs: number,
+  ): Promise<boolean> {
+    if (deps.pageSize === undefined) return true;
+    const near = (shown: number, wanted: number) =>
+      shown <= wanted && shown > wanted - SCROLLBAR_PX;
+    for (const end = now() + waitMs; ;) {
+      const shown = await deps.pageSize(sessionId).catch(() => undefined);
+      if (shown === undefined || (near(shown.w, w) && near(shown.h, h))) return true;
+      if (disposed || now() >= end) return false;
+      await new Promise((resolve) => setTimeout(resolve, PAGE_SIZE_POLL_MS));
+    }
+  }
+
   function scheduleApply(tabId: TabId, state: TabNegotiation): void {
     if (!current(tabId, state) || state.inFlight || state.applying) return;
     clearDebounce(state);
@@ -361,7 +390,7 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
         { ...desired, zoom: hub.pixelZoom ?? 1, grabbing: hub.pixelGrabbing === true },
         deps,
       );
-      const useNativeDesktop =
+      let useNativeDesktop =
         fitsWindow && !forceDeviceMetrics && !nativeUnreliable && deps.resizeWindow !== undefined;
       if (useNativeDesktop) {
         // Clear any active Emulation override BEFORE resizing the native window: while an override
@@ -369,18 +398,26 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
         // size, so clearing afterwards snaps innerWidth/innerHeight back to the stale dimensions.
         await deps.send(sessionId, "Emulation.clearDeviceMetricsOverride").catch(() => undefined);
         await deps.resizeWindow!(tabId, width, height).catch(() => undefined);
-      } else {
+        if (!(await takes(sessionId, desired, NATIVE_RESIZE_WAIT_MS))) {
+          nativeUnreliable = true;
+          useNativeDesktop = false;
+        }
+      }
+      if (!useNativeDesktop) {
         if (deps.resizeWindow !== undefined && deps.mobile !== true && !hub.pixelGrabbing) {
           await deps.resizeWindow(tabId, width, height).catch(() => undefined);
         }
         await deps.send(sessionId, "Emulation.setDeviceMetricsOverride", override);
+        // A phone page may lay out wider than it is shown.
+        if (deps.mobile !== true) await takes(sessionId, desired, OVERRIDE_WAIT_MS);
       }
-      if (!current(tabId, state)) return;
+      // Asked for another size meanwhile: that one is next, without a snapshot of this one.
+      if (!current(tabId, state) || state.desired !== desired) return;
       hub.viewport = { w: desired.w, h: desired.h, dpr: desired.dpr };
       state.appliedRevision = desired.revision;
       state.inFlight = true;
       state.usedNativeDesktop = useNativeDesktop;
-      state.nativeFallbackUsed = forceDeviceMetrics;
+      state.nativeFallbackUsed = !useNativeDesktop;
       state.geometryRetryUsed = false;
       state.reapplyOnRetry = false;
       scheduleSnapshotRetry(tabId, state);
