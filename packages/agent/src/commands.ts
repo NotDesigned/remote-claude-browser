@@ -7,7 +7,12 @@
  * @mirror/protocol is the complete v1 agent API surface. Extend it only through a reviewed
  * protocol change.
  */
-import { NODE_IN_FRAME_ERROR, type AgentCmd, type ResolveResult } from "@mirror/protocol";
+import {
+  NODE_IN_FRAME_ERROR,
+  VALUE_INPUT_TYPES,
+  type AgentCmd,
+  type ResolveResult,
+} from "@mirror/protocol";
 import { record } from "@rrweb/record";
 import type { Emitter } from "./emit";
 import { isHardened } from "./config";
@@ -155,12 +160,14 @@ function isElement(node: Node | null): node is Element {
   return node?.nodeType === Node.ELEMENT_NODE;
 }
 
+/** Never a text field: no script types into one, whatever a viewer asks for. */
 function isValueControl(node: Node | null): node is HTMLInputElement | HTMLSelectElement {
   if (!isElement(node)) return false;
   const view = node.ownerDocument.defaultView;
   return (
     view !== null &&
-    (node instanceof view.HTMLInputElement || node instanceof view.HTMLSelectElement)
+    (node instanceof view.HTMLSelectElement ||
+      (node instanceof view.HTMLInputElement && VALUE_INPUT_TYPES.has(node.type)))
   );
 }
 
@@ -239,7 +246,7 @@ function announceScrollUp(scroller: Element, y: number): void {
       const above = y - scroller.scrollTop;
       if (above <= 0.5 || above > WHEEL_MAX_PX + 1) return;
       release();
-      scroller.scrollTop = y;
+      scroller.scrollTo({ left: scroller.scrollLeft, top: y, behavior: "instant" });
     };
     wheelHolds.set(scroller, release);
     target.addEventListener("scrollend", onEnd, true);
@@ -374,10 +381,12 @@ export function createCommandHandler(
           return;
         }
         case "scroll": {
+          // "instant": a page's `scroll-behavior: smooth` would answer each position with an
+          // animation, whose steps come back as positions nobody asked for.
           if (cmd.nodeId === 0) {
             const root = document.scrollingElement;
             if (root !== null) announceScrollUp(root, cmd.y);
-            window.scrollTo(cmd.x, cmd.y);
+            window.scrollTo({ left: cmd.x, top: cmd.y, behavior: "instant" });
           } else {
             const node = getMirrorNode(nodeMirror, cmd.nodeId);
             if (!isElement(node)) {
@@ -390,7 +399,7 @@ export function createCommandHandler(
               return;
             }
             announceScrollUp(node, cmd.y);
-            node.scrollTo(cmd.x, cmd.y);
+            node.scrollTo({ left: cmd.x, top: cmd.y, behavior: "instant" });
           }
           emitter.emit({ kind: "cmdres", reqId: cmd.reqId, ok: true });
           return;
@@ -424,7 +433,8 @@ export function createCommandHandler(
               throw new Error("selected values require a multiple select");
             }
             setNativeSelectedValues(node, cmd.values);
-          } else {
+          } else if (node.value !== cmd.value) {
+            // Set again, a date or number the person has not finished (its value is "") is wiped.
             setNativeValue(node, cmd.value);
           }
           // React's ChangeEventPlugin observes checkbox/radio state through `click`, not `change`.

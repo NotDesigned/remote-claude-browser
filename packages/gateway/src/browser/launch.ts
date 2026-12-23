@@ -76,6 +76,11 @@ export interface BrowserHandle extends TargetEvents {
   send: CdpSend;
   /** Send a command on the browser/root CDP session (Target.* lifecycle commands). */
   sendBrowser?: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+  /**
+   * Attaches to the worker of this gateway's own extension and returns the session, or undefined
+   * while the worker is not there. An attached worker is not stopped for being idle.
+   */
+  attachExtension?(extensionId: string): Promise<string | undefined>;
   /** Subscribe to a protocol event together with the flat session that emitted it. */
   onSessionEvent<K extends keyof FlatSessionEventMap>(
     method: K,
@@ -189,6 +194,8 @@ export async function browserHandle(browser: Browser): Promise<BrowserHandle> {
       Set<(event: BrowserSessionEventMap[keyof BrowserSessionEventMap]) => void>
     >();
     const watchedSessions = new WeakSet<CDPSession>();
+    /** Workers attached on purpose (attachExtension); any other worker is resumed and let go. */
+    const ownWorkers = new Set<string>();
     const autoAttachParams = {
       autoAttach: true,
       flatten: true,
@@ -200,6 +207,7 @@ export async function browserHandle(browser: Browser): Promise<BrowserHandle> {
       parentSession: CDPSession,
       event: Protocol.Target.AttachedToTargetEvent,
     ): void => {
+      if (ownWorkers.has(event.targetInfo.targetId)) return;
       const childSession = parentSession.connection()?.session(event.sessionId);
       if (childSession) {
         watchSession(childSession);
@@ -299,6 +307,21 @@ export async function browserHandle(browser: Browser): Promise<BrowserHandle> {
           send(method: string, params?: Record<string, unknown>): Promise<unknown>;
         };
         return dynamicRoot.send(method, params);
+      },
+      async attachExtension(extensionId) {
+        const { targetInfos } = await rootSession.send("Target.getTargets", {
+          filter: [{ type: "service_worker" }],
+        });
+        const origin = `chrome-extension://${extensionId}/`;
+        const worker = targetInfos.find((info) => info.url.startsWith(origin));
+        if (worker === undefined) return undefined;
+        ownWorkers.add(worker.targetId);
+        return (
+          await rootSession.send("Target.attachToTarget", {
+            targetId: worker.targetId,
+            flatten: true,
+          })
+        ).sessionId;
       },
       onSessionEvent(method, callback) {
         let callbacks = sessionCallbacks.get(method);

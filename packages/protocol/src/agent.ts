@@ -88,6 +88,29 @@ export type AgentCmd =
   | { cmd: "fence"; reqId: number; n: number }
   | { cmd: "ping"; reqId: number }; // liveness
 
+/**
+ * Inputs the browser edits with its own box, picker or spinner. The viewer sends their value whole
+ * and `value` sets it, as it does a select's: a number or a date has no selection a script can read,
+ * so an edit of one cannot be told as keys. Any other input is a text field, which `value` refuses.
+ */
+export const VALUE_INPUT_TYPES: ReadonlySet<string> = new Set([
+  "checkbox",
+  "color",
+  "date",
+  "datetime-local",
+  "month",
+  "number",
+  "radio",
+  "range",
+  "time",
+  "week",
+]);
+
+/** What the agent adds to the data of rrweb's scroll event: the scroller is as far down as it goes. */
+export interface ScrollAtEnd {
+  end?: true;
+}
+
 /** What an agent from before fences answers one with. */
 export const UNKNOWN_FENCE_ERROR = "unknown command: fence";
 

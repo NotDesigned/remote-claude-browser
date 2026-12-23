@@ -259,6 +259,7 @@ docker compose build --build-arg DEBIAN_MIRROR=https://mirrors.tuna.tsinghua.edu
 | `users.sqlite` 及其 WAL                 | `data` 卷的 `/data/profile/`                               | 用户、密码散列、登录令牌摘要、单点登录的绑定、浏览器配置的归属             |
 | `cpa.sqlite`                            | 同上                                                       | CPA 实例的归属、内部密钥、调用 Key 的摘要和归属、凭据的节点绑定            |
 | `remote-cc.sqlite`                      | 同上                                                       | remote-cc 令牌的摘要，出口主机取得过的节点                                 |
+| `passkeys.sqlite`                       | 同上                                                       | 保存在浏览器配置里的通行密钥，私钥已加密，还原后要用原来的 `MIRROR_AUTH_SECRET` |
 | `mailboxes.sqlite`                      | 和 `users.sqlite` 同一目录                                 | 收件地址和邮件记录                                                         |
 | `proxy-sources.json`                    | `/data/profile/`                                           | 代理来源和节点，含节点密码和订阅地址                                       |
 | `accounts.json`、`client-sessions.json` | `/data/profile/`                                           | 浏览器配置的记录，会话的登记                                               |
@@ -267,7 +268,7 @@ docker compose build --build-arg DEBIAN_MIRROR=https://mirrors.tuna.tsinghua.edu
 | 每个用户的 CPA 卷                       | `remote-browser-<实例 ID>-config`、`-auth`、`-static`      | CPA 实例的配置、Claude 授权和面板文件                                      |
 | Caddy 的证书（`compose.https.yml`）     | `caddy-data` 卷                                            | 自动签发的证书和 ACME 账户；丢失后重新签发，可能碰到签发频率限制           |
 
-前八项都在 `data` 卷里（`/data/timezone/` 是服务进程的时区，也在其中）。这些数据包含 Cookie、令牌和节点密码，备份要存放在受保护的位置，离机副本要加密。
+前九项都在 `data` 卷里（`/data/timezone/` 是服务进程的时区，也在其中）。这些数据包含 Cookie、令牌和节点密码，备份要存放在受保护的位置，离机副本要加密。
 
 先停服再备份，避免数据库和浏览器资料来自不同时间点。CPA 实例不属于 Compose 项目，`docker compose stop` 不会停止它们，要单独停。CPA 卷和工作台数据要一起备份，只有其中一部分恢复不了原来的实例。在 `<安装目录>` 里执行：
 
@@ -341,7 +342,7 @@ docker compose up -d
 | PID              | `SERVER_PIDS_LIMIT`，默认 4096                                                                                                                                                 |
 | 上传             | 单个文件 100 MB，一批 20 个文件、共 500 MB                                                                                                                                     |
 | 网页资源         | 经代理的单个资源（图片、字体、样式等）最大 64 MB（`MIRROR_ASSET_MAX_BYTES` 可改），总用时 5 分钟、30 秒没有新数据即中断；音视频的分段请求不限大小。只有完整取回且会话仍在的资源才写入缓存 |
-| 查看端消息       | 单条消息解压后最大 8 MiB，超过时这个连接关闭（页面会自动重连）。粘贴的文字和输入框内容都在这条限制里（`ws/server.ts`） |
+| 查看端消息       | 单条消息解压后最大 8 MiB，超过时这个连接关闭（页面会自动重连）。粘贴的文字在这条限制里（`ws/server.ts`） |
 | 出口检查         | 每个用户同时 2 个，全站同时 8 个，超过时提示稍后再试                                                                                                                           |
 | 收件地址         | 每个用户自己新建和绑定的地址合计 20 个；管理员分配的不计入                                                                                                                     |
 | 密码校验         | 登录和修改密码共用限制：每个 IP、每个用户同时一次，输错后等待从 0.5 秒起逐次加倍、最长 30 秒；全站同时最多 16 次                                                             |

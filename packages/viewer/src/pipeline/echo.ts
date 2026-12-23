@@ -114,7 +114,8 @@ export interface EchoAcks {
 export interface EchoFilter extends Stage {
   setFocused(focus: EditableFocus | null): void;
   input(focus: EditableFocus): void;
-  keyDown(event: KeyboardEvent, focus: EditableFocus | null): void;
+  /** Enter went out in an editing host, and may have sent its text. */
+  sent(focus: EditableFocus): void;
   getFocused(): EditableFocus | null;
   /** True when a field was typed into less than `ms` ago. */
   typingWithin(ms: number): boolean;
@@ -571,32 +572,18 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
     armDecay(focus.nodeId, state);
   };
 
-  filter.keyDown = (event, focus) => {
+  filter.sent = (focus) => {
     filter.setFocused(focus);
-    if (focus !== null) lastTyped = now();
+    lastTyped = now();
     // Enter is not an acknowledgement of earlier edits. Keep local text protected
     // until the ordinary reconciliation window; a delayed echo may be a prefix.
     // What it may have sent is remembered, to know the page's clearing of it when it comes.
-    if (
-      event.key === "Enter" &&
-      !event.shiftKey &&
-      !event.isComposing &&
-      focus !== null &&
-      isContenteditableEchoField(focus.element)
-    )
-      sentTexts.set(focus.element, { text: focus.element.textContent ?? "", at: now() });
-    if (
-      event.key === "Enter" &&
-      !event.shiftKey &&
-      !event.isComposing &&
-      focus !== null &&
-      isEchoField(focus.element) &&
-      ackMode()
-    ) {
-      sentAck = { element: focus.element, nodeId: focus.nodeId, after: acks!.lastStamped() };
-      if (isContenteditableEchoField(focus.element))
-        lastEnter = { element: focus.element, text: focus.element.textContent ?? "" };
-    }
+    const { element, nodeId } = focus;
+    const text = element.textContent ?? "";
+    sentTexts.set(element, { text, at: now() });
+    if (!ackMode()) return;
+    sentAck = { element, nodeId, after: acks!.lastStamped() };
+    lastEnter = { element, text };
   };
 
   filter.getFocused = () => focused;
@@ -717,9 +704,7 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
       ) {
         sentAck = null;
         if (lastEnter?.element === sent.element) lastEnter = null;
-        if (!isValueEchoField(sent.element)) {
-          requestReconcile();
-        }
+        requestReconcile();
       } else if (settled.final) sentAck = null;
     }
     if (!settled.final || (acks?.outstanding() ?? 0) > 0) return;

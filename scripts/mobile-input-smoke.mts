@@ -626,6 +626,8 @@ try {
   const lab = await page.evaluate(readLabScript, "mobile");
   const ackProblems = coverageProblems(lab);
   checks.inputAcksCoverEveryInputOnce = ackProblems.length === 0;
+  const viewerId = acks!.sent.at(-1)?.viewerId;
+  checks.inputNeverRefused = !acks!.refused.some((entry) => entry.viewerId === viewerId);
   checks.inputAcksOnlyToTheirViewer = acks!.sent.every((entry) =>
     entry.viewerId.startsWith("mobile-viewer-"),
   );

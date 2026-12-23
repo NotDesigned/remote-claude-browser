@@ -189,6 +189,9 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
         send: options.send,
         mouseFilter,
         localTap: options.hybrid.localPress,
+        ...(options.scrollFilter === undefined
+          ? {}
+          : { gliding: () => options.scrollFilter!.gliding(options.tab) }),
         ...(options.linkToOpen === undefined ? {} : { linkToOpen: options.linkToOpen }),
         ...(options.openLink === undefined ? {} : { openLink: options.openLink }),
         beforePointerDown,

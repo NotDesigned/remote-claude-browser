@@ -64,7 +64,7 @@ describe("the page clearing an editor after Enter sent its text", () => {
   it("asks for the page's editor at once instead of after typing settles", () => {
     const { echo, editor, focus, reconcile, at } = setup();
     at(200);
-    echo.keyDown({ key: "Enter" } as KeyboardEvent, focus);
+    echo.sent(focus);
     // Typing goes straight on while the page's clear is on its way.
     at(250);
     editor.textContent = "first questionn";
@@ -101,7 +101,7 @@ describe("the page clearing an editor after Enter sent its text", () => {
         at(100),
       ),
     ).toBeNull();
-    echo.keyDown({ key: "Enter" } as KeyboardEvent, focus);
+    echo.sent(focus);
     editor.textContent = "first question";
     expect(echo(batch({ removes: [{ parentId: 21, id: 31 }] }), at(300))).toBeNull();
     expect(reconcile).toHaveBeenCalledOnce();
@@ -110,7 +110,7 @@ describe("the page clearing an editor after Enter sent its text", () => {
   it("waits as before when the page keeps the text, or without Enter", () => {
     const { echo, focus, reconcile, at } = setup();
     // The page re-renders the text in new nodes: not a clear.
-    echo.keyDown({ key: "Enter" } as KeyboardEvent, focus);
+    echo.sent(focus);
     echo(
       batch({
         removes: [{ parentId: 21, id: 22 }],
@@ -120,13 +120,12 @@ describe("the page clearing an editor after Enter sent its text", () => {
       }),
       at(100),
     );
-    // Shift+Enter is a new line, not a send.
+    // Without Enter.
     const other = setup();
-    other.echo.keyDown({ key: "Enter", shiftKey: true } as KeyboardEvent, other.focus);
     other.echo(batch({ removes: [{ parentId: 21, id: 22 }] }), other.at(100));
     // Enter too long ago.
     const late = setup();
-    late.echo.keyDown({ key: "Enter" } as KeyboardEvent, late.focus);
+    late.echo.sent(late.focus);
     late.echo.input(late.focus);
     late.at(6_000);
     late.echo.input(late.focus);
@@ -138,7 +137,7 @@ describe("the page clearing an editor after Enter sent its text", () => {
 
   it("asks again once a reconcile already on its way has settled", () => {
     const { echo, editor, focus, reconcile, at } = setup();
-    echo.keyDown({ key: "Enter" } as KeyboardEvent, focus);
+    echo.sent(focus);
     echo(batch({ removes: [{ parentId: 21, id: 22 }] }), at(100));
     expect(reconcile).toHaveBeenCalledOnce();
     // The next message is sent and cleared before that reconcile has come back.
@@ -146,7 +145,7 @@ describe("the page clearing an editor after Enter sent its text", () => {
     editor.textContent = "second";
     focus.subtreeNodeIds.add(23);
     echo.input(focus);
-    echo.keyDown({ key: "Enter" } as KeyboardEvent, focus);
+    echo.sent(focus);
     echo(batch({ removes: [{ parentId: 21, id: 23 }] }), at(300));
     expect(reconcile).toHaveBeenCalledOnce();
     echo.settled();
@@ -155,7 +154,7 @@ describe("the page clearing an editor after Enter sent its text", () => {
 
   it("asks again for a clear held back while a reconcile was on its way, though not seen as one", () => {
     const { echo, editor, focus, reconcile, at } = setup();
-    echo.keyDown({ key: "Enter" } as KeyboardEvent, focus);
+    echo.sent(focus);
     echo(batch({ removes: [{ parentId: 21, id: 22 }] }), at(100));
     expect(reconcile).toHaveBeenCalledOnce();
     // The catch-up is late (typing went on): this replay's editor still holds every message since,
@@ -165,7 +164,7 @@ describe("the page clearing an editor after Enter sent its text", () => {
     focus.subtreeNodeIds.add(23);
     at(900);
     echo.input(focus);
-    echo.keyDown({ key: "Enter" } as KeyboardEvent, focus);
+    echo.sent(focus);
     expect(echo(batch({ texts: [{ id: 23, value: "" }] }), at(1_000))).toBeNull();
     expect(reconcile).toHaveBeenCalledOnce();
     // The catch-up asked for before that clear is applied, and drops what was held back: the
@@ -247,7 +246,7 @@ describe.each([
     const { echo, editor, focus, at, settle, send } = setup;
     settle(1, 14, true);
     at(200);
-    echo.keyDown({ key: "Enter" } as KeyboardEvent, focus);
+    echo.sent(focus);
     send(); // Enter down
     send(); // Enter up
     // Typing goes straight on while the page's clear is on its way.
@@ -281,7 +280,7 @@ describe.each([
     const { echo, focus, reconcile, at, settle, send } = ackSetup();
     settle(1, 14, true);
     at(200);
-    echo.keyDown({ key: "Enter" } as KeyboardEvent, focus);
+    echo.sent(focus);
     send();
     send();
     // The page sent the message but keeps it in its composer for now: the window closes.

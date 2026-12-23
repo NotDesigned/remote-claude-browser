@@ -138,7 +138,11 @@ export async function createClientRuntime(
     sessionId: sid,
     assetTokenKey: assetKey,
     publish,
-    onSnapshot: (snapshot) => recovery?.noteSnapshot(snapshot.tab),
+    onSnapshot: (snapshot) => {
+      const reason = viewport.noteSnapshot(snapshot);
+      if (reason !== undefined) snapshot.reason = reason;
+      recovery?.noteSnapshot(snapshot.tab);
+    },
     onError: (error) => report("client tab failed", error),
     liveTree: deps.liveTree ?? false,
     ...(deps.catchUpViewers === undefined
@@ -216,6 +220,7 @@ export async function createClientRuntime(
     viewportFor: (tab) => viewport.viewportFor(tab),
     // An AliasMode persona's platform is what the page sees; a native account runs on Linux.
     remotePlatform: () => (account.identity.fingerprint?.platform === "macos" ? "mac" : "other"),
+    phone,
   });
   // What the input relay keeps per tab goes with the tab.
   scoped.onDetached((target) => {

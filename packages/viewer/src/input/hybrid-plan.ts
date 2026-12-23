@@ -81,11 +81,17 @@ function arrows(text: string, from: number, to: number, shift: boolean): HybridO
 const isHigh = (code: number) => code >= 0xd800 && code <= 0xdbff;
 const isLow = (code: number) => code >= 0xdc00 && code <= 0xdfff;
 
-/** The common prefix and suffix of a and b, never splitting a surrogate pair. */
-export function commonEnds(a: string, b: string): { prefix: number; suffix: number } {
+/**
+ * The common prefix (no longer than `most`) and suffix of a and b, never splitting a surrogate pair.
+ */
+export function commonEnds(
+  a: string,
+  b: string,
+  most = Infinity,
+): { prefix: number; suffix: number } {
   const max = Math.min(a.length, b.length);
   let prefix = 0;
-  while (prefix < max && a.charCodeAt(prefix) === b.charCodeAt(prefix)) prefix++;
+  while (prefix < Math.min(max, most) && a.charCodeAt(prefix) === b.charCodeAt(prefix)) prefix++;
   // The prefix is the same in both: ending on a high half splits a pair.
   if (prefix > 0 && isHigh(a.charCodeAt(prefix - 1))) prefix--;
   let suffix = 0;
@@ -181,7 +187,8 @@ function keyedEdit(
   shiftEnter: boolean,
 ): HybridOp[] | null {
   const [start, end] = [lo(prev), hi(prev)];
-  const { prefix, suffix } = commonEnds(prev.text, next.text);
+  // Up to the caret: a character typed before one like it is not taken for typed after that one.
+  const { prefix, suffix } = commonEnds(prev.text, next.text, start);
   const kept = prev.text.length - suffix;
   if (start !== end && (prefix < start || kept > end)) return null;
   const from = Math.min(prefix, start);
@@ -246,6 +253,22 @@ export function mapOffset(before: string, after: string, offset: number): number
 
 export function mapSel(before: string, after: string, sel: Sel): Sel {
   return { anchor: mapOffset(before, after, sel.anchor), head: mapOffset(before, after, sel.head) };
+}
+
+/**
+ * Where a selection of `before` is in `after` when all that changed is that Enter broke its lines,
+ * once or more: behind the breaks made in its place. Null when anything else changed.
+ */
+export function brokenLines(before: string, after: string, sel: Sel): Sel | null {
+  const { prefix, suffix } = commonEnds(before, after);
+  const rest = before.slice(hi(sel));
+  const at = after.length - rest.length;
+  if (at > lo(sel) && after === before.slice(0, lo(sel)).padEnd(at, "\n") + rest)
+    return { anchor: at, head: at };
+  return prefix + suffix === before.length &&
+    /^\n+$/.test(after.slice(prefix, -suffix || undefined))
+    ? mapSel(before, after, sel)
+    : null;
 }
 
 /** Text without its whitespace, which editors spread over blocks and spaces as they like. */

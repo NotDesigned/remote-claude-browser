@@ -1,11 +1,7 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import vm from "node:vm";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   createBrowserZoom,
-  installZoomExtension,
   isZoomTitle,
   ZOOM_EXTENSION_WORKER,
   zoomLevelFor,
@@ -77,25 +73,4 @@ describe("browser zoom through the extension", () => {
       ["zoom", 9, 2],
     ]);
   });
-
-  it.each([undefined, "/C:/zoom-extension"])(
-    "writes the extension and loads its browser path %s",
-    async (browserDirectory) => {
-      const directory = await mkdtemp(join(tmpdir(), "zoom-extension-"));
-      try {
-        const sendBrowser = vi.fn(async () => ({ id: "x" }));
-        await installZoomExtension({ sendBrowser }, directory, browserDirectory);
-        expect(sendBrowser).toHaveBeenCalledWith("Extensions.loadUnpacked", {
-          path: browserDirectory ?? directory,
-        });
-        const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8")) as {
-          permissions: string[];
-        };
-        expect(manifest.permissions).toEqual(["tabs"]);
-        await expect(installZoomExtension({}, directory)).rejects.toThrow("no root session");
-      } finally {
-        await rm(directory, { recursive: true, force: true });
-      }
-    },
-  );
 });

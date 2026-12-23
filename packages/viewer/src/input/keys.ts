@@ -6,7 +6,7 @@
  * itself (a number, a date) keeps its editing and caret defaults, and change capture (change.ts)
  * sends what no key made; browser/page shortcuts are contained. `text` is a paste outside any field.
  */
-import type { TabId } from "@mirror/protocol";
+import { VALUE_INPUT_TYPES, type TabId } from "@mirror/protocol";
 import { createForwardedInputClock, type ForwardedInputClock } from "./forwarded";
 import { isElement, type SendInput } from "./pointer";
 import { eventMods, isPasteShortcut, keyEventMessage, sendKeyPress } from "./encode";
@@ -39,7 +39,7 @@ export interface KeyCaptureOptions {
   routeTyping?(event: KeyboardEvent): boolean;
 }
 
-/** Explicitly local browser/mirror shortcuts. They never reach the remote page. */
+/** Explicitly local browser/mirror shortcuts: outside a text field they never reach the page. */
 export const LOCAL_SHORTCUTS = new Set(["c", "f"]);
 
 export function isLocalShortcut(
@@ -242,11 +242,8 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
       options.flushComposing?.(target, true);
     }
     send(keyEventMessage(options.tab, kind, event));
-    // A key that types nothing on the remote (mobile soft-keyboard "Unidentified"/keyCode-229
-    // placeholders resolve to text "" -> no-op dispatch) must NOT poison the forwarded-key clock;
-    // otherwise it suppresses change.ts's value-sync — the ONLY lane that carries mobile text to
-    // the remote — for every keystroke, so nothing ever reaches the field. Real character keys
-    // (event.key.length === 1) and true-IME keys (isComposing, bailed above) are unaffected.
+    // A soft keyboard's "Unidentified" types nothing in the page: a number or date edited with one
+    // reaches the page by its value alone (change.ts), which a marked clock would hold back.
     if (
       kind === "down" &&
       target !== undefined &&
@@ -383,23 +380,6 @@ export function collectSubtreeNodeIds(
   return ids;
 }
 
-/**
- * Inputs the browser edits with its own box, picker or spinner. Their value goes to the page whole
- * (change.ts): a number or a date has no selection a script can read, so an edit of one cannot be
- * told as keys.
- */
-const VALUE_INPUT_TYPES = [
-  "checkbox",
-  "color",
-  "date",
-  "datetime-local",
-  "month",
-  "number",
-  "radio",
-  "range",
-  "time",
-  "week",
-];
 const NON_TEXT_INPUT_TYPES = new Set([
   ...VALUE_INPUT_TYPES,
   "button",
@@ -415,9 +395,7 @@ export function isValueControl(element: Element): element is HTMLInputElement | 
   if (hybridFieldElement(element) !== null) return false;
   const tag = element.tagName.toLowerCase();
   if (tag === "select") return true;
-  return (
-    tag === "input" && VALUE_INPUT_TYPES.includes((element as HTMLInputElement).type.toLowerCase())
-  );
+  return tag === "input" && VALUE_INPUT_TYPES.has((element as HTMLInputElement).type.toLowerCase());
 }
 
 /**

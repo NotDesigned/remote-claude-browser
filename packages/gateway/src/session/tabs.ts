@@ -16,6 +16,7 @@ import type { Down, TabMeta, Up } from "@mirror/protocol";
 
 import { assetPath } from "../assets/token";
 import { createRewriteStage } from "../assets/rewrite";
+import { withDeadline } from "../deadline";
 import { TabHub, type LiveTreeOptions, type RewriteStage } from "../hub/tabhub";
 import type { TargetRef } from "../types";
 import type { BrowserHandle, BrowserTargetInfo } from "../browser/launch";
@@ -38,7 +39,10 @@ export interface TabLifecycleOpts {
   sessionId: string;
   assetTokenKey: Buffer;
   publish(msg: Down): void;
-  /** Document health changes also matter for background tabs whose content is not published. */
+  /**
+   * Each new state of a tab, before it is published. A background tab's is not, but its size and its
+   * health are settled by it all the same.
+   */
   onSnapshot?(snapshot: Extract<Down, { t: "snapshot" }>): void;
   rewrite?: RewriteStage;
   debounceMs?: number;
@@ -62,10 +66,15 @@ export interface TabLifecycle {
   hubFor(tabId: string): TabHub | undefined;
   /** Current metadata for a newly connected viewer; lifecycle changes still publish globally. */
   tabsMessage(): Promise<TabsMsg>;
-  open(url?: string, background?: boolean, temporary?: boolean): Promise<string>;
-  handle(msg: TabNavMsg): Promise<void>;
-  /** Whether this id is a tab put to sleep: no page behind it until it is activated. */
-  isAsleep(tabId: string): boolean;
+  /**
+   * One tab command. They run one at a time in the order they came, so the last one asked for is the
+   * last one done. `before` runs in the same turn, ahead of the command.
+   */
+  handle(msg: TabNavMsg, before?: () => Promise<void>): Promise<void>;
+  /** An activation that will not be carried out: the next list answers it, naming the tab in front. */
+  refuse(msg: TabNavMsg): void;
+  /** Whether this id is a tab without a page of its own: asleep, or since woken under another id. */
+  standsForTab(tabId: string): boolean;
   /**
    * Background tabs out of sight for at least `idleMs` that could be put to sleep: not temporary
    * (their login would be gone), on http(s), and neither opened by nor the opener of an open page.
@@ -99,6 +108,7 @@ interface TabState {
   observedTitle?: { url: string; title: string };
 }
 
+const TURN_MS = 10_000;
 const FAVICON_EVALUATION_TIMEOUT_MS = 200;
 const FAVICON_METADATA_WAIT_MS = 250;
 
@@ -120,16 +130,34 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
   const assetTokenKey = Buffer.from(opts.assetTokenKey);
   const tabs = new Map<string, TabState>();
   const targetInfo = new Map<string, BrowserTargetInfo>();
-  const backgroundTabs = new Set<string>();
   const asleep = new Map<string, AsleepTab>();
-  /** Asleep tabs whose page is being opened again: the target that takes their place. */
-  const waking = new Map<string, Promise<string>>();
+  /** The target that took the place of a tab woken from sleep, for who still knows it by its old id. */
+  const woken = new Map<string, string>();
   /** When each awake tab last stopped being the one shown (or opened behind it). */
   const backgroundSince = new Map<string, number>();
   const now = opts.now ?? Date.now;
+  const report = (error: unknown): void => opts.onError?.(error);
   const order: string[] = [];
   let activeTabId: string | undefined;
+  /** The tab viewers were last told to show, and sent the state of. */
+  let shownTabId: string | undefined;
+  /** The tab to show next, once the one in front is gone. */
+  let successor: string | undefined;
+  /** The viewer's number of the last activation answered (`nav`), which every list carries. */
+  let answered = 0;
   let disposed = false;
+  let turn: Promise<unknown> = Promise.resolve();
+  /** One change of the tabs at a time; a browser that does not answer one holds up the next so long. */
+  const inTurn = <T>(task: () => Promise<T>): Promise<T> => {
+    const done = turn.then(task);
+    turn = turn.then(() => withDeadline(done, TURN_MS, "tab command").catch(() => undefined));
+    return done;
+  };
+  /** What a page did to the tabs, rather than a viewer: a window of its own, or its end. */
+  const afterPage = (task: () => Promise<unknown>): void =>
+    void inTurn(async () => {
+      if (!disposed) await task();
+    }).catch(report);
   let broadcastTimer: ReturnType<typeof setTimeout> | undefined;
   let broadcastVersion = 0;
   const titleBinding = `mirrorTitle_${randomUUID().replaceAll("-", "")}`;
@@ -221,7 +249,6 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     },
   );
 
-  const report = (error: unknown): void => opts.onError?.(error);
   const sendBrowser = (method: string, params?: Record<string, unknown>): Promise<unknown> => {
     if (opts.browser.sendBrowser === undefined) {
       return Promise.reject(new Error(`browser/root CDP command unavailable: ${method}`));
@@ -299,28 +326,36 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     asleep: true,
   });
 
+  /** The tabs as they are at this moment, with the favicons known so far. */
+  const listed = (): TabsMsg => ({
+    t: "tabs",
+    tabs: order.flatMap((id): TabMeta[] => {
+      const sleeping = asleep.get(id);
+      if (sleeping !== undefined) return [asleepEntry(id, sleeping)];
+      const state = tabs.get(id);
+      return state === undefined ? [] : [tabEntry(id, state, state.favicon)];
+    }),
+    answered,
+  });
+
   const tabsMessage = async (): Promise<TabsMsg> => {
-    if (tabs.size === 0 && asleep.size === 0) await create(undefined);
-    const metadata = await Promise.all(
-      order.flatMap((tabId) => {
-        const sleeping = asleep.get(tabId);
-        if (sleeping !== undefined) return [Promise.resolve<TabMeta>(asleepEntry(tabId, sleeping))];
-        const state = tabs.get(tabId);
-        if (state === undefined) return [];
-        return [
-          (async () => {
-            state.favicon = await faviconFor(tabId, state);
-            return tabEntry(tabId, state, state.favicon);
-          })(),
-        ];
+    if (order.length === 0)
+      await inTurn(async () => {
+        if (order.length === 0) await create(undefined);
+      });
+    await Promise.all(
+      [...tabs].map(async ([id, state]) => {
+        state.favicon = await faviconFor(id, state);
       }),
     );
-    return { t: "tabs", tabs: metadata };
+    return listed();
   };
 
   const publishTabs = async (version: number): Promise<void> => {
     const message = await tabsMessage();
     if (disposed || version !== broadcastVersion) return;
+    // Between two tabs in front: the next one announces itself (bringToFront).
+    if (activeTabId === undefined) return;
     opts.publish(message);
   };
 
@@ -352,75 +387,84 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     }
   };
 
-  const activate = async (tabId: string): Promise<void> => {
-    if (asleep.has(tabId)) {
-      await wake(tabId);
-      return;
-    }
-    const state = tabs.get(tabId);
-    if (state === undefined) throw new Error(`unknown tab ${tabId}`);
+  /**
+   * Shows a tab in the browser and to the viewers; `number` is the activation this answers. One that
+   * was only just created may not be attached yet: its first snapshot is published as it arrives,
+   * since the tab is already active by then.
+   */
+  const bringToFront = async (tabId: string, number?: number): Promise<void> => {
+    const attached = tabs.has(tabId);
     await sendBrowser("Target.activateTarget", { targetId: tabId });
-    if (disposed || tabs.get(tabId) !== state) return;
-    backgroundTabs.delete(tabId);
-    const changed = activeTabId !== tabId;
+    if (disposed || (attached && !tabs.has(tabId))) return;
     activeTabId = tabId;
+    if (number !== undefined) answered = number;
     syncForeground();
     scheduleTabsBroadcast();
-    if (!changed) return;
-    announceActive(state);
+    const changed = shownTabId !== tabId;
+    shownTabId = tabId;
+    // Now, not after the debounced broadcast: a viewer only takes a tab's snapshot once it knows
+    // that tab is active, and a page's own new window, or its closing, is news to it.
+    if (changed || number !== undefined) opts.publish(listed());
+    const state = tabs.get(tabId);
+    if (changed && state !== undefined) publishCatchUp(state);
   };
 
-  /**
-   * A viewer only takes a tab's snapshot once it knows that tab is active, and a page's own new
-   * window, or its closing, is news to it. Looking up favicons can wait for the debounced
-   * broadcast. A tab not attached yet has nothing to catch up on: its first snapshot is published
-   * as it arrives, since the tab is already active by then.
-   */
-  const announceActive = (state: TabState | undefined): void => {
-    opts.publish({
-      t: "tabs",
-      tabs: order.flatMap((id): TabMeta[] => {
-        const sleeping = asleep.get(id);
-        if (sleeping !== undefined) return [asleepEntry(id, sleeping)];
-        const tab = tabs.get(id);
-        return tab === undefined ? [] : [tabEntry(id, tab, tab.favicon)];
-      }),
-    });
-    if (state !== undefined) publishCatchUp(state);
+  const activate = async (tabId: string, number?: number): Promise<void> => {
+    const target = woken.get(tabId) ?? tabId;
+    if (asleep.has(target)) await wake(target, number);
+    // Closed meanwhile otherwise: the list says so.
+    else if (tabs.has(target)) await bringToFront(target, number);
   };
 
-  const remove = (tabId: string): { wasActive: boolean; neighbor?: string } => {
+  /** Whatever came of an activation, a list says at once which tab is in front after it. */
+  const answer = ({ number }: TabNavMsg): void => {
+    if (number === undefined || number === answered) return;
+    answered = number;
+    // With no tab in front, the next one to come there brings the list.
+    if (activeTabId !== undefined) opts.publish(listed());
+  };
+
+  /** Gives the front to another tab once the one that had it is gone. */
+  const fillFront = async (): Promise<void> => {
+    if (activeTabId !== undefined) return;
+    const next = successor !== undefined && order.includes(successor) ? successor : order[0];
+    if (next === undefined) await create(undefined);
+    else await activate(next);
+  };
+
+  const remove = (tabId: string): void => {
     const index = order.indexOf(tabId);
-    const wasActive = activeTabId === tabId;
+    const opener = tabs.get(tabId)?.target.openerTabId;
     tabs.get(tabId)?.hub.dispose();
     tabs.delete(tabId);
-    backgroundTabs.delete(tabId);
     backgroundSince.delete(tabId);
     targetInfo.delete(tabId);
     // A tab put to sleep keeps its place in the strip.
     if (index >= 0 && !asleep.has(tabId)) order.splice(index, 1);
-    const neighbor = wasActive ? (order[index] ?? order[index - 1]) : undefined;
-    if (wasActive) activeTabId = undefined;
+    if (activeTabId === tabId) {
+      activeTabId = undefined;
+      // A window that closes, as one that only starts a download does by itself, returns to its opener.
+      successor =
+        opener !== undefined && tabs.has(opener) ? opener : (order[index] ?? order[index - 1]);
+    }
     scheduleTabsBroadcast();
-    return { wasActive, ...(neighbor === undefined ? {} : { neighbor }) };
   };
 
-  const close = async (tabId: string): Promise<void> => {
-    // Closed while it opens again: the page that took its place is the tab to close.
-    const opening = waking.get(tabId);
-    if (opening !== undefined) return close(await opening);
+  const close = async (id: string): Promise<void> => {
+    const tabId = woken.get(id) ?? id;
     if (asleep.has(tabId)) {
       asleep.delete(tabId);
       order.splice(order.indexOf(tabId), 1);
       scheduleTabsBroadcast();
       return;
     }
-    if (!tabs.has(tabId)) throw new Error(`unknown tab ${tabId}`);
+    // Closed already, as by a second press on its button.
+    if (!tabs.has(tabId)) return;
     // The browser must keep a page open: the next tab wakes first, or a new one opens.
     if (tabs.size === 1) {
       const index = order.indexOf(tabId);
       const next = [order[index + 1], order[index - 1]].find(
-        (id) => id !== undefined && asleep.has(id),
+        (other) => other !== undefined && asleep.has(other),
       );
       if (next !== undefined) await wake(next);
       else await create(undefined);
@@ -428,29 +472,28 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     const result = (await sendBrowser("Target.closeTarget", { targetId: tabId })) as
       { success?: unknown } | undefined;
     if (result?.success === false) throw new Error(`Target.closeTarget rejected tab ${tabId}`);
-    const { neighbor } = remove(tabId);
-    if (neighbor !== undefined) await activate(neighbor);
+    if (tabs.has(tabId)) remove(tabId);
+    await fillFront();
   };
 
-  /** Opens an asleep tab's address again in its place, in front; once, however often it is asked. */
-  const wake = (tabId: string): Promise<string> => {
-    let opening = waking.get(tabId);
-    if (opening === undefined) {
-      opening = create(asleep.get(tabId)!.url, false, false, tabId).finally(() =>
-        waking.delete(tabId),
-      );
-      waking.set(tabId, opening);
-    }
-    return opening;
-  };
+  /** Opens an asleep tab's address again in its place, in front. */
+  const wake = (tabId: string, number?: number): Promise<void> =>
+    create(asleep.get(tabId)!.url, { replaces: tabId, number });
 
   const create = async (
-    url?: string,
-    background = false,
-    temporary = false,
-    /** An asleep tab whose place the new page takes. */
-    replaces?: string,
-  ): Promise<string> => {
+    url: string | undefined,
+    {
+      temporary = false,
+      replaces,
+      number,
+    }: {
+      temporary?: boolean;
+      /** An asleep tab whose place the new page takes. */
+      replaces?: string;
+      /** The activation this answers. */
+      number?: number | undefined;
+    } = {},
+  ): Promise<void> => {
     let browserContextId: string | undefined;
     if (temporary) {
       if (opts.browser.temporaryContext === undefined)
@@ -466,6 +509,8 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     }
     const targetId = result.targetId;
     if (replaces !== undefined && asleep.delete(replaces)) {
+      for (const [old, target] of woken) if (target === replaces) woken.set(old, targetId);
+      woken.set(replaces, targetId);
       // The page may already be attached, and listed at the end.
       const own = order.indexOf(targetId);
       if (own >= 0) order.splice(own, 1);
@@ -473,21 +518,7 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
       if (index >= 0) order.splice(index, 1, targetId);
       else order.push(targetId);
     }
-    if (!background || !activeTabId) {
-      await sendBrowser("Target.activateTarget", { targetId: result.targetId });
-      if (disposed) return result.targetId;
-      const changed = activeTabId !== result.targetId;
-      activeTabId = result.targetId;
-      syncForeground();
-      backgroundTabs.delete(result.targetId);
-      // As activate() does: viewers learn of the switch now, not after the debounced broadcast.
-      if (changed) announceActive(tabs.get(result.targetId));
-    } else {
-      backgroundTabs.add(result.targetId);
-      if (!backgroundSince.has(targetId)) backgroundSince.set(targetId, now());
-    }
-    scheduleTabsBroadcast();
-    return result.targetId;
+    await bringToFront(targetId, number);
   };
 
   const rest = async (tabId: string): Promise<boolean> => {
@@ -555,12 +586,8 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     }
     const state = tabs.get(target.targetId);
     if (state?.target.sessionId !== target.sessionId) return;
-    const { neighbor } = remove(target.targetId);
-    if (neighbor !== undefined) {
-      // A window that closes itself, as one that only starts a download does, returns to its opener.
-      const opener = state.target.openerTabId;
-      void activate(opener !== undefined && tabs.has(opener) ? opener : neighbor).catch(report);
-    } else if (tabs.size === 0) void create(undefined).catch(report);
+    remove(target.targetId);
+    afterPage(fillFront);
   });
 
   opts.browser.onAttached((target) => {
@@ -589,16 +616,14 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     if (!order.includes(target.targetId)) order.push(target.targetId);
     activeTabId ??= target.targetId;
     // A page's new window comes to the front, as it would in any browser.
-    if (target.openerTabId !== undefined && activeTabId !== target.targetId) {
-      if (backgroundTabs.has(target.openerTabId)) backgroundTabs.add(target.targetId);
-      else void activate(target.targetId).catch(report);
-    }
+    if (target.openerTabId !== undefined) afterPage(() => activate(target.targetId));
     hub.setForeground(activeTabId === target.targetId);
     if (activeTabId !== target.targetId && !backgroundSince.has(target.targetId))
       backgroundSince.set(target.targetId, now());
     // A verify snapshot that showed the tree was wrong is sent as ingest's messages are.
     hub.onDown((down) => {
       if (disposed || tabs.get(target.targetId) !== state) return;
+      if (down.t === "snapshot") opts.onSnapshot?.(down);
       if (activeTabId === target.targetId && hub.mode === "dom") opts.publish(down);
     });
     hub.onNeedSnapshot(() =>
@@ -644,13 +669,12 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
       return tabs.get(tabId)?.hub;
     },
     tabsMessage,
-    open: (url, background, temporary) => create(url, background, temporary),
-    isAsleep: (tabId) => asleep.has(tabId),
+    standsForTab: (tabId) => asleep.has(tabId) || woken.has(tabId),
     restCandidates,
     keepAwake(tabId) {
       if (backgroundSince.has(tabId)) backgroundSince.set(tabId, now());
     },
-    rest,
+    rest: (tabId) => inTurn(() => rest(tabId)),
     addAsleep(url, title = "") {
       const id = `asleep-${randomUUID()}`;
       asleep.set(id, { url, title });
@@ -658,24 +682,31 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
       scheduleTabsBroadcast();
       return id;
     },
-    async handle(msg) {
-      switch (msg.action) {
-        case "newtab":
-          await create(msg.url, false, msg.temp === true);
-          return;
-        case "close":
-          await close(msg.tab);
-          return;
-        case "activate":
-          await activate(msg.tab);
-          return;
-        case "go":
-        case "back":
-        case "fwd":
-        case "reload":
-          throw new Error(`navigation action ${msg.action} is handled by browser/nav.ts`);
-      }
-    },
+    handle: (msg, before) =>
+      inTurn(async () => {
+        await before?.();
+        switch (msg.action) {
+          case "newtab":
+            await create(msg.url, { temporary: msg.temp === true });
+            return;
+          case "close":
+            await close(msg.tab);
+            return;
+          case "activate":
+            try {
+              await activate(msg.tab, msg.number);
+            } finally {
+              answer(msg);
+            }
+            return;
+          case "go":
+          case "back":
+          case "fwd":
+          case "reload":
+            throw new Error(`navigation action ${msg.action} is handled by browser/nav.ts`);
+        }
+      }),
+    refuse: (msg) => void inTurn(async () => answer(msg)),
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -687,8 +718,8 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
       broadcastTimer = undefined;
       for (const { hub } of tabs.values()) hub.dispose();
       tabs.clear();
-      backgroundTabs.clear();
       asleep.clear();
+      woken.clear();
       backgroundSince.clear();
       targetInfo.clear();
       order.splice(0);

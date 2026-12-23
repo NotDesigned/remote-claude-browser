@@ -77,7 +77,8 @@ describe("connection status", () => {
       kind: "input-unsynced",
       text: "输入未同步",
       tone: "bad",
-      reason: "最近一次输入没有同步到页面，回车暂时不会发送；会自动重试，也可以点「重新同步」。",
+      reason:
+        "远程页面没有接受你在下拉框、数字或日期这类控件里设置的值，在这个控件里按回车暂时不会发送；会自动重试，也可以点「重新同步」。",
     });
     expect(status({ connection: "connecting" })).toMatchObject({ text: "连接中", tone: "busy" });
     expect(status({ connection: "closed" })).toMatchObject({

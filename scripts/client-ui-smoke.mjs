@@ -5,7 +5,13 @@ import { screenshot, writeArtifact } from "./lib/artifacts.mjs";
 import { launchBrowser } from "./lib/chrome.mjs";
 import { fakeNetwork } from "./lib/fake-network.mjs";
 import { fakeProfiles, profile } from "./lib/fake-profiles.mjs";
-import { filePick, remotePage, serverStatus, serveSession } from "./lib/fake-session.mjs";
+import {
+  filePick,
+  passkeyAsk,
+  remotePage,
+  serverStatus,
+  serveSession,
+} from "./lib/fake-session.mjs";
 import { startWorkbench } from "./lib/workbench.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use scripts/limited-run.sh");
@@ -23,6 +29,7 @@ const layouts = {};
 const pageErrors = [];
 const uploadedFiles = [];
 const canceledUploads = [];
+const passkeyAnswers = [];
 const waitForUploads = async (count) => {
   for (const deadline = Date.now() + 10_000; uploadedFiles.length < count;) {
     assert(Date.now() < deadline, `expected ${count} uploaded files, got ${uploadedFiles.length}`);
@@ -167,6 +174,7 @@ function connected(socket, url) {
       ["p", {}, "这是受控页面，仅验证会话启动与工具栏。没有连接服务器 B 或 Claude。"],
     ),
     onView: ({ w, h }) => views.push({ sid, w, h }),
+    onMessage: ({ t, id, answer }) => t === "passkey-answer" && passkeyAnswers.push({ id, answer }),
   });
   broadcastStatus();
   socket.on("close", () => {
@@ -194,6 +202,68 @@ async function askForFiles(page) {
     await page.waitForTimeout(50);
   }
   chooserOpened = false;
+}
+
+/** A site asks for a passkey: each answer the card offers reaches the gateway, once. */
+async function checkPasskeys(page, viewButton) {
+  const { send } = connections.findLast((entry) => entry.sid === "client-1" && !entry.closed);
+  const tab = "fixture-client-1";
+  const card = page.locator("#passkey-card");
+  const save = card.getByRole("button", { name: "保存到「测试浏览器」", exact: true });
+  const end = async ({ id }) => {
+    send({ t: "passkey-ask-end", id });
+    await card.waitFor({ state: "detached" });
+  };
+  const answered = async (ask, name, answer) => {
+    send(ask);
+    await card.getByRole("button", { name, exact: true }).click();
+    await card.waitFor({ state: "detached" });
+    for (const deadline = Date.now() + 5_000; passkeyAnswers.at(-1)?.id !== ask.id;) {
+      assert(Date.now() < deadline, "the passkey answer did not arrive");
+      await page.waitForTimeout(20);
+    }
+    assert.deepEqual(passkeyAnswers.at(-1), { id: ask.id, answer });
+    // As the gateway does after any answer.
+    await end(ask);
+  };
+
+  const saved = ["studio@example.com", "backup@example.com"].map((name) => ({ id: name, name }));
+  await answered(passkeyAsk("get", tab, { saved }), "用「backup@example.com」登录", saved[1].id);
+  await viewButton("px").click();
+  await page.locator('#shell-bar [data-view-mode="px"][data-current="true"]').waitFor();
+  await answered(passkeyAsk("create", tab), "保存到「测试浏览器」", true);
+  await viewButton("dom").click();
+  await page.locator('#shell-bar [data-view-mode="dom"][data-current="true"]').waitFor();
+  await answered(passkeyAsk("create", tab), "取消", false);
+
+  // A page may ask between the two presses of a double-click: the second is not an answer.
+  const hasty = passkeyAsk("create", tab);
+  send(hasty);
+  const { x, y, width, height } = await save.boundingBox();
+  await end(hasty);
+  await page.mouse.click(x + width / 2, y + height / 2);
+  send(hasty);
+  await card.waitFor();
+  await page.mouse.down({ clickCount: 2 });
+  await page.mouse.up({ clickCount: 2 });
+  await page.waitForTimeout(100);
+  assert.notEqual(passkeyAnswers.at(-1).id, hasty.id, "a double-click answered the site");
+  await answered(hasty, "保存到「测试浏览器」", true);
+
+  // Whose site it is stands at the end of the host; what cannot be kept is not offered to be.
+  const host = `accounts.google.com.${"a".repeat(60)}.${"b".repeat(60)}.evil.test`;
+  const elsewhere = passkeyAsk("create", tab, { host, savable: false });
+  send(elsewhere);
+  await card.getByText(`${host} 想创建通行密钥`).waitFor();
+  assert.equal(await card.evaluate((element) => element.scrollWidth - element.clientWidth), 0);
+  await card.getByText("不能保存到「测试浏览器」").waitFor();
+  assert.deepEqual(await card.getByRole("button").allInnerTexts(), ["知道了"]);
+  await end(elsewhere);
+
+  // A tab in the background asks nobody.
+  send(passkeyAsk("create", "another-tab"));
+  await answered(passkeyAsk("get", tab), "知道了", false);
+  assert.equal(passkeyAnswers.length, 5);
 }
 
 async function ready(page, sid) {
@@ -393,8 +463,66 @@ try {
   assert.equal(await tabTitle.textContent(), title);
   assert.ok((await tabTitle.boundingBox()).width >= 20, "tab title has visible width");
   assert.equal(await address.inputValue(), "https://example.com/正在编辑");
+  // Selected whole to be typed over, the address may still move with its page, or give way to another
+  // tab's: what is typed then replaces it all the same, and goes to the tab the strip names.
+  const viewer = connections.find((entry) => entry.sid === "client-1" && !entry.closed);
+  const moved = (tab, url) =>
+    viewer.send({ t: "chrome", tab, url, loading: true, canBack: false, canFwd: false });
+  const shownTabs = (active) => ({
+    t: "tabs",
+    tabs: ["fixture-client-1", "fixture-other"].map((id) => ({
+      id,
+      title: id,
+      url: `https://${id}.test/`,
+      active: id === active,
+    })),
+  });
+  await address.press("Escape");
+  await address.blur();
+  moved("fixture-client-1", "https://example.com/before");
+  await firstPage.waitForFunction(
+    () => document.querySelector("#urlbar input").value === "https://example.com/before",
+  );
+  await address.selectText();
+  moved("fixture-client-1", "https://example.com/after");
+  await firstPage.waitForFunction(
+    () => document.querySelector("#urlbar input").value === "https://example.com/after",
+  );
+  await firstPage.keyboard.insertText("https://example.com/typed");
+  assert.equal(await address.inputValue(), "https://example.com/typed");
+  await address.blur();
+  // Watching before the list goes out: the address the bar has the moment the strip names the tab.
+  await firstPage.evaluate(() => {
+    const watch = new MutationObserver(() => {
+      if (!document.querySelector('.browser-tab[data-active] [title*="fixture-other"]')) return;
+      watch.disconnect();
+      window.__addressAtSwitch = document.querySelector("#urlbar input").value;
+    });
+    watch.observe(document.querySelector("#tabstrip"), {
+      subtree: true,
+      attributes: true,
+      childList: true,
+    });
+  });
+  viewer.send(shownTabs("fixture-other"));
+  await firstPage.waitForFunction(() => window.__addressAtSwitch !== undefined);
+  assert.equal(
+    await firstPage.evaluate(() => window.__addressAtSwitch),
+    "https://fixture-other.test/",
+  );
+  viewer.send(shownTabs("fixture-client-1"));
+  viewer.send({
+    ...shownTabs("fixture-client-1"),
+    tabs: shownTabs("fixture-client-1").tabs.slice(0, 1),
+  });
+  moved("fixture-client-1", remoteUrl);
+  await firstPage.waitForFunction(
+    (url) => document.querySelector("#urlbar input").value === url,
+    remoteUrl,
+  );
   await address.fill(remoteUrl);
   await address.blur();
+  checks.addressTypedOverWhileItMoves = true;
   assert.equal(await firstPage.locator(".address-site-title").count(), 0);
   checks.websiteTitleUpdatesWithoutReplacingAddressDraft = true;
   const viewButton = (mode) => firstPage.locator(`#shell-bar [data-view-mode="${mode}"]`);
@@ -480,6 +608,8 @@ try {
   await viewButton("dom").click();
   await firstPage.locator('#shell-bar [data-view-mode="dom"][data-current="true"]').waitFor();
   checks.domAndPixelAttachmentUploads = true;
+  await checkPasskeys(firstPage, viewButton);
+  checks.passkeyAnswersReachTheGateway = true;
   checks.refreshReusesSession = true;
   checks.actualModeNavigation = true;
 

@@ -36,7 +36,6 @@
  * Input.dispatchKeyEvent; a keyDown may carry the text it typed here (`text`, which older gateways
  * ignore). The `text` message (-> Input.insertText) carries text inserted in one piece: IME
  * commits, pastes and a soft keyboard's words.
- * Local echo is a viewer-side prediction layer, not a different server path.
  *
  * ## backpressure
  * Per viewer (the gateway's ws/viewerconn.ts): past STALL_BYTES (8 MiB) of socket backlog the
@@ -48,6 +47,7 @@
  */
 import { REMOTE_FOCUS_EVENT } from "./focus";
 import type { NotifyContent, NotifyEventType, NotifyPermission, NotifyPolicy } from "./notify";
+import type { PasskeyAnswer, PasskeyAsk } from "./passkey";
 import type { eventWithTime } from "./rrweb";
 import { WORKING_MARK_ANIMATION } from "./working-mark";
 
@@ -130,9 +130,6 @@ export const STICKY_CUSTOM_TAGS: readonly string[] = [REMOTE_FOCUS_EVENT, WORKIN
 /** At most this many tabs in a `held` message, and resume cursors on a reconnect. */
 export const MAX_HELD_TABS = 8;
 
-/** An `input-ack` lists at most this many refused inputs. */
-export const MAX_ACK_FAILED = 32;
-
 /**
  * WebSocket close codes after which a viewer does not reconnect: another page of the same client
  * took the session over, or the session ended for good.
@@ -146,8 +143,6 @@ export type InputAckMsg = {
   tab: TabId;
   /** Cumulative: every input of this viewer and tab with iseq <= this was dispatched or refused. */
   iseq: number;
-  /** Inputs in (previous ack, iseq] that were refused or failed; at most MAX_ACK_FAILED. */
-  failed?: number[];
   /** The quiet fence after a burst: no newer input was waiting when it was taken. */
   final?: true;
 } & (
@@ -214,7 +209,11 @@ export type Down =
    * `sent` counts every byte the gateway wrote to this connection, after compression.
    */
   | { t: "pong"; id: number; sentTs: number; serverTs: number; sent?: number }
-  | { t: "tabs"; tabs: TabMeta[] }
+  /**
+   * `answered` is the `number` of the last `nav` activation dealt with, whatever came of it. A viewer
+   * that has asked for a tab since then still has its list to come; this one is from before.
+   */
+  | { t: "tabs"; tabs: TabMeta[]; answered?: number }
   | {
       t: "chrome";
       tab: TabId;
@@ -273,9 +272,10 @@ export type Down =
       data: eventWithTime[];
     }
   /**
-   * Whether the tab's last field sync failed. While it has, the gateway drops Enter (it would
-   * submit stale text); clicks still pass. `reason` is short user-facing Chinese text, never page
-   * content; older gateways omit it. Sent again to each viewer after `hello`.
+   * Whether the page did not take the last value set in one of the tab's controls. While it has
+   * not, the gateway drops Enter pressed in that control or outside any field (it would submit the
+   * old value). `reason` is short user-facing Chinese text, never page content; older gateways omit
+   * it. Sent again to each viewer after `hello`.
    */
   | { t: "input-status"; tab: TabId; failed: boolean; reason?: string }
   | { t: "cpa-oauth"; tab: TabId; status: "submitted" | "error" }
@@ -353,7 +353,14 @@ export type Down =
   /** A page asks to send notifications; the viewer asks the person (`id` names the request). */
   | { t: "notify-ask"; id: string; tab: TabId; origin: string }
   /** The request was answered elsewhere or gave up: its prompt goes away. */
-  | { t: "notify-ask-end"; id: string };
+  | { t: "notify-ask-end"; id: string }
+  /**
+   * The page in `tab` asks for a passkey (see passkey.ts). Only to the viewer that drives it; one
+   * that connects while the request is open gets it again, with the same id.
+   */
+  | ({ t: "passkey-ask"; tab: TabId } & PasskeyAsk)
+  /** The request was answered, withdrawn or out of time: its card goes away. */
+  | { t: "passkey-ask-end"; id: string };
 
 /** A node a press may fall back to, with the press's position within it ([0,1]). */
 export interface PointerAnchor {
@@ -454,6 +461,8 @@ export type Up =
       url?: string;
       /** With `newtab`: open it in the session's temporary browser context (see TabMeta.temp). */
       temp?: boolean;
+      /** With `activate`: grows with each, across pages and connections (see `tabs`). */
+      number?: number;
     }
   | { t: "mode"; tab: TabId; mode: "dom"; quality?: undefined; video?: undefined }
   /** `video` says this browser can decode H.264 frames, which replace JPEG frames. */
@@ -500,7 +509,9 @@ export type Up =
   /** What happened to a notification this device was given. */
   | { t: "notify-event"; id: string; type: NotifyEventType }
   /** The person's answer to a `notify-ask`; "default" when they closed it unanswered. */
-  | { t: "notify-answer"; id: string; state: NotifyPermission };
+  | { t: "notify-answer"; id: string; state: NotifyPermission }
+  /** The person's answer to a `passkey-ask`. */
+  | { t: "passkey-answer"; id: string; answer: PasskeyAnswer };
 
 /** What travels on the notification feed (see notify.ts), never on the WebSocket. */
 export type NotifyDown = Extract<
@@ -558,6 +569,8 @@ const SOCKET_DOWN_TAGS = tagsOf<Exclude<SocketDown, { t: "vid" }>>({
   "input-ack": true,
   "caught-up": true,
   subtree: true,
+  "passkey-ask": true,
+  "passkey-ask-end": true,
 });
 
 const DOWN_TAGS: ReadonlySet<string> = new Set([...SOCKET_DOWN_TAGS, ...NOTIFY_DOWN_TAGS]);
@@ -584,6 +597,7 @@ const UP_TAGS = tagsOf<Up>({
   "notify-permission": true,
   "notify-event": true,
   "notify-answer": true,
+  "passkey-answer": true,
 });
 
 /** The viewer messages that are input: they carry `iseq` and are acknowledged. */
