@@ -121,7 +121,6 @@ async function main(): Promise<void> {
       (await pages()).every((page) => page.targetId !== resting),
     );
     await waitFor("its renderer to exit", async () => (await renderers()) < before);
-    assert.equal(tabs.isAsleep(resting), true);
     assert.deepEqual(
       (await tabs.tabsMessage()).tabs.map(({ id, title, url, active, asleep }) => ({
         id,
