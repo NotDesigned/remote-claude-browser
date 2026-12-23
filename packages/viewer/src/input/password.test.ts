@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { passwordReplacement } from "./password";
+import { unmaskedEdit } from "./password";
 
 describe("editing a password known only to the remote browser", () => {
   it.each([
@@ -10,18 +10,23 @@ describe("editing a password known only to the remote browser", () => {
     ["literal star over a masked character", [1, 2], "****", [2, 2], "A*9!"],
     ["paste over all", [0, 4], "New1!", [5, 5], "New1!"],
   ] as const)(
-    "preserves unknown characters on %s",
+    "tells the unknown characters apart on %s",
     (_name, oldSelection, value, selection, expected) => {
-      const replacement = passwordReplacement(
-        { value: "****", start: oldSelection[0], end: oldSelection[1] },
-        { value, start: selection[0], end: selection[1] },
+      const edit = unmaskedEdit(
+        { text: "****", anchor: oldSelection[0], head: oldSelection[1] },
+        { text: value, anchor: selection[0], head: selection[1] },
       );
       const secret = "Ab9!";
-      expect(
-        secret.slice(0, replacement.edit.start) +
-          replacement.value +
-          secret.slice(replacement.edit.end),
-      ).toBe(expected);
+      const known = (text: string) =>
+        text.replace(/[-]/g, (mask) => secret[edit.before.indexOf(mask)]!);
+      expect(known(edit.before)).toBe(secret);
+      expect(known(edit.after)).toBe(expected);
     },
   );
+
+  it("knows an undo that brings a masked character back", () => {
+    const deleted = { text: "***", anchor: 1, head: 1 };
+    expect(unmaskedEdit(deleted, { text: "****", anchor: 2, head: 2 }).unknown).toBe(true);
+    expect(unmaskedEdit(deleted, { text: "*a**", anchor: 2, head: 2 }).unknown).toBe(false);
+  });
 });

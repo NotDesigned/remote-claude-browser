@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Up } from "@mirror/protocol";
 import type { Replayer } from "@rrweb/replay";
 import { attachMirrorInput } from ".";
+import type { HybridInput } from "./hybrid-input";
 
 type Listener = (event: never) => void;
 
@@ -160,6 +161,13 @@ class FakeDocument {
   }
 }
 
+/** Nobody types here. */
+const hybrid = {
+  attach: () => () => undefined,
+  flush: () => undefined,
+  localPress: () => false,
+} as unknown as HybridInput;
+
 function mouse(target: FakeElement, overrides: Record<string, unknown> = {}) {
   return {
     target,
@@ -208,6 +216,7 @@ describe("mirror input document set", () => {
         getMirror: () => ({ getId: (node: FakeElement) => node.nodeId }),
       } as unknown as Replayer,
       tab: "T1",
+      hybrid,
       send: (message) => sent.push(message),
     });
     for (let i = 0; i < 60; i++) root.flushAnimationFrame();
@@ -239,6 +248,7 @@ describe("mirror input document set", () => {
         getMirror: () => ({ getId: (node: FakeElement) => node.nodeId }),
       } as unknown as Replayer,
       tab: "T1",
+      hybrid,
       send: () => undefined,
     });
     expect(child.observers.size).toBe(1);
@@ -290,6 +300,7 @@ describe("mirror input document set", () => {
     const detach = attachMirrorInput({
       replayer,
       tab: "T1",
+      hybrid,
       send: (message) => sent.push(message),
     });
     const touch = (x: number) => {
@@ -327,11 +338,11 @@ describe("mirror input document set", () => {
     root.add(frame);
     root.activeElement = frame;
 
-    const input = new FakeElement(child, 41, "INPUT");
+    const button = new FakeElement(child, 41, "BUTTON");
     const link = new FakeElement(child, 42, "A");
     link.href = "https://private.example/path";
-    child.activeElement = input;
-    child.add(input);
+    child.activeElement = button;
+    child.add(button);
     child.add(link);
 
     const sent: Up[] = [];
@@ -342,10 +353,11 @@ describe("mirror input document set", () => {
     const detach = attachMirrorInput({
       replayer,
       tab: "T1",
+      hybrid,
       send: (message) => sent.push(message),
     });
 
-    child.fire("keydown", keyboard(input));
+    child.fire("keydown", keyboard(button));
     child.fire("mousedown", mouse(link));
     child.fire("mouseup", mouse(link, { buttons: 0 }));
     const click = mouse(link, { buttons: 0 });
@@ -362,23 +374,23 @@ describe("mirror input document set", () => {
     child.listeners.clear();
     child.documentElement = new FakeElement(child, 1, "HTML");
     root.flushAnimationFrame();
-    child.fire("keydown", keyboard(input));
+    child.fire("keydown", keyboard(button));
     expect(sent.at(-1)).toMatchObject({ t: "key", kind: "down", key: "q" });
 
     const swappedWithoutLoad = new FakeDocument(frame);
-    const swappedWithoutLoadInput = new FakeElement(swappedWithoutLoad, 51, "INPUT");
-    swappedWithoutLoad.activeElement = swappedWithoutLoadInput;
+    const swappedWithoutLoadButton = new FakeElement(swappedWithoutLoad, 51, "BUTTON");
+    swappedWithoutLoad.activeElement = swappedWithoutLoadButton;
     frame.contentDocument = swappedWithoutLoad;
     root.flushAnimationFrame();
-    swappedWithoutLoad.fire("keydown", keyboard(swappedWithoutLoadInput));
+    swappedWithoutLoad.fire("keydown", keyboard(swappedWithoutLoadButton));
     expect(sent.at(-1)).toMatchObject({ t: "key", kind: "down", key: "q" });
 
     const swapped = new FakeDocument(frame);
-    const swappedInput = new FakeElement(swapped, 52, "INPUT");
-    swapped.activeElement = swappedInput;
+    const swappedButton = new FakeElement(swapped, 52, "BUTTON");
+    swapped.activeElement = swappedButton;
     frame.contentDocument = swapped;
     frame.fire("load");
-    swapped.fire("keydown", keyboard(swappedInput));
+    swapped.fire("keydown", keyboard(swappedButton));
     expect(sent.at(-1)).toMatchObject({ t: "key", kind: "down", key: "q" });
 
     detach();

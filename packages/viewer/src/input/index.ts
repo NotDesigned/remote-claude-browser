@@ -8,7 +8,6 @@ import { createForwardedInputClock } from "./forwarded";
 import {
   attachKeyCapture,
   deepActiveElement,
-  isEchoField,
   isTextEditable,
   quietKeyboardCorrections,
   type EditableFocus,
@@ -38,11 +37,8 @@ export interface MirrorInputOptions {
   /** Files pasted into the mirror; they are uploaded to the remote page as attachments. */
   onPasteFiles?(tab: TabId, files: File[]): void;
   scrollFilter?: ScrollFilter;
-  /**
-   * Hybrid input (hybrid-input.ts): it belongs to the runtime; while it is active, text fields in
-   * the replay are edited natively and their edits reach the page only through it.
-   */
-  hybrid?: HybridInput;
+  /** Text fields in the replay are edited natively; their edits reach the page only through it. */
+  hybrid: HybridInput;
 }
 
 /**
@@ -93,8 +89,8 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
       return hidden;
     },
     focusMirror: () => replayFrame.focus?.({ preventScroll: true }),
-    carry: (field, text) => options.hybrid?.carry(field, text) === true,
-    handOver: (gone, field) => options.hybrid?.handOver(gone, field) === true,
+    carry: options.hybrid.carry,
+    handOver: options.hybrid.handOver,
   });
   const stopFollowing = onRemoteFocus(options.replayer, (reported) => {
     // The page counts a date, time or number input as a text field; here it is a control whose
@@ -105,7 +101,7 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
       if (node?.nodeType === 1 && node.tagName.toLowerCase() === "input" && !isTextEditable(node))
         focus = { ...focus, editable: false };
     }
-    options.hybrid?.remoteFocus(focus);
+    options.hybrid.remoteFocus(focus);
     follower.remoteFocus(focus);
   });
 
@@ -140,8 +136,7 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
           ]),
       attachWheelCapture({ doc, rootDoc, tab: options.tab, getNodeId, send: options.send }),
     );
-    if (options.hybrid !== undefined) cleanups.push(options.hybrid.attach(doc));
-    const owns = options.hybrid?.owns;
+    cleanups.push(options.hybrid.attach(doc));
     const change = attachChangeCapture({
       doc,
       tab: options.tab,
@@ -149,15 +144,14 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
       send: options.send,
       forwardedClock,
       onEditableInput: options.onEditableInput,
-      ...(owns === undefined ? {} : { owns }),
     });
     const mouseFilter = createTouchMouseFilter();
     // What is still being composed goes out before the press does (a phone keyboard keeps a word
     // composing until a space): the press may be the send button.
     const beforePointerDown = () => {
-      options.hybrid?.flush();
+      options.hybrid.flush();
       const focused = deepActiveElement(rootDoc);
-      if (focused && isEchoField(focused)) change.flush(focused, true);
+      if (focused !== null) change.flush(focused, true);
     };
     cleanups.push(
       attachPointerCapture({
@@ -170,7 +164,7 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
         opensLocally: (event) =>
           event.type === "contextmenu" || event.button === 2
             ? opensLocalTextMenu(event.target)
-            : event.button === 0 && options.hybrid?.localPress(event.target) === true
+            : event.button === 0 && options.hybrid.localPress(event.target)
               ? true
               : event.button === 0 &&
                 !event.altKey &&
@@ -187,9 +181,7 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
         getNodeId,
         send: options.send,
         mouseFilter,
-        ...(options.hybrid === undefined
-          ? {}
-          : { localTap: (target: EventTarget) => options.hybrid!.localPress(target) }),
+        localTap: options.hybrid.localPress,
         ...(options.linkToOpen === undefined ? {} : { linkToOpen: options.linkToOpen }),
         ...(options.openLink === undefined ? {} : { openLink: options.openLink }),
         beforePointerDown,
@@ -209,7 +201,6 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
         onEditableFocus: options.onEditableFocus,
         onKeyDown: options.onKeyDown,
         routeTyping: follower.routeTyping,
-        ...(owns === undefined ? {} : { owns }),
         onPasteFiles:
           options.onPasteFiles === undefined
             ? undefined

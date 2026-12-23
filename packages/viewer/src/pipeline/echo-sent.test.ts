@@ -237,8 +237,6 @@ describe.each([
             hash: editHash(len === 0 ? "" : "first question"),
             sel: [len, len],
           },
-          failed: [],
-          failedValue: false,
           final,
         });
     };

@@ -10,8 +10,7 @@ import {
   TRAILING_BREAK_CLASS,
 } from "@mirror/protocol";
 import { commonEnds, type FieldState, type Sel } from "./hybrid-plan";
-import { editingHostOf, isContenteditableEchoField, isTextEditable } from "./keys";
-import { isElement } from "./pointer";
+import { hybridFieldElement, isContenteditableEchoField } from "./keys";
 
 export interface HybridField {
   readonly element: HTMLElement;
@@ -22,17 +21,6 @@ export interface HybridField {
   text(): string;
   /** Shows `text` (only the part that differs is written) with the selection `sel`. */
   write(text: string, sel: Sel): void;
-}
-
-/** The text field hybrid input edits at `target`: a text input, a textarea or an editing host. */
-export function hybridFieldElement(target: EventTarget | null): HTMLElement | null {
-  const host = editingHostOf(target);
-  if (host !== null) return host;
-  if (!isElement(target)) return null;
-  const tag = target.tagName.toLowerCase();
-  if ((tag === "input" || tag === "textarea") && isTextEditable(target))
-    return target as HTMLElement;
-  return null;
 }
 
 /** An editing host's text as the page measures it, a no-break space read as a space. */

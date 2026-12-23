@@ -131,7 +131,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("mobile input capture", () => {
   it("does not duplicate physical Enter when beforeinput also reports a line break", () => {
     const doc = new FakeDocument();
-    const input = new FakeElement(30);
+    const input = Object.assign(new FakeElement(30), { type: "number" });
     input.tagName = "INPUT";
     doc.activeElement = input;
     const sent: Up[] = [];
@@ -362,11 +362,11 @@ describe("mobile input capture", () => {
     expect(sent).toEqual([]);
   });
 
-  it("turns a textarea mobile line break into Enter down and up only", () => {
+  it("turns a mobile line break in a number into Enter down and up only", () => {
     const doc = new FakeDocument();
-    const textarea = new FakeElement(30);
-    textarea.tagName = "TEXTAREA";
-    doc.activeElement = textarea;
+    const number = Object.assign(new FakeElement(30), { type: "number" });
+    number.tagName = "INPUT";
+    doc.activeElement = number;
     const sent: Up[] = [];
     attachKeyCapture({
       doc: doc as unknown as Document,
@@ -374,7 +374,7 @@ describe("mobile input capture", () => {
       getNodeId: (node) => (node as unknown as FakeElement).nodeId,
       send: (message) => sent.push(message),
     });
-    const event = beforeInput(textarea, "insertLineBreak");
+    const event = beforeInput(number, "insertLineBreak");
 
     doc.fire("beforeinput", event);
 

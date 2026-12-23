@@ -27,7 +27,7 @@ import { createServerClock } from "../clock";
 import { attachMirrorInput } from "../input";
 import { externalLink } from "../input/default-actions";
 import { deepActiveElement, isTextEditable } from "../input/keys";
-import { createInputResync, focusedValueMessage, type InputResync } from "../input/resync-input";
+import { createInputResync, type InputResync } from "../input/resync-input";
 import { createInputSequencer, type InputLabStats, type SettledAck } from "../input/input-seq";
 import {
   createHybridInput,
@@ -37,7 +37,6 @@ import {
 } from "../input/hybrid-input";
 import { createKeyboardReveal, focusedCaretLine } from "../input/keyboard-reveal";
 import { FIXTURE_TAB, replayFixture } from "./fixture-replay";
-import { inputModeOverride, resolveInputMode, type InputMode } from "./input-mode";
 import type { VoiceLink } from "../media/voice";
 import { createMirror } from "../mirror";
 import { EventPipeline } from "../pipeline";
@@ -91,12 +90,8 @@ export interface InputLabHandle {
     how: "ack" | "liveness" | "decay";
     at: number;
   }>;
-  caps(): { acks: boolean; echo: boolean; hybrid: boolean };
-  /** The mode this tab types in (input-mode.ts). */
-  mode(): InputMode;
-  /** Hybrid input (hybrid-input.ts). */
+  /** Typing (hybrid-input.ts). */
   hybrid: {
-    active(): boolean;
     lab: HybridLab;
     model(): ReturnType<HybridInput["model"]>;
     local(): ReturnType<HybridInput["local"]>;
@@ -187,15 +182,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     rtt: () => lastRtt,
   });
   const activeTab = () => mirror.getActiveTab();
-  // Hybrid input, as the gateway offers it and this tab asked (input-mode.ts), while this viewer
-  // drives.
-  const inputOverride = inputModeOverride(window.location.search, sessionArea());
-  const inputMode = (): InputMode =>
-    resolveInputMode(inputOverride, {
-      hybrid: sequencer.enabled() && sequencer.hybridEnabled(),
-      hybridDefault: sequencer.hybridDefault(),
-    });
-  const hybridActive = () => inputMode() === "hybrid" && presentation.isDriver();
+  const isDriver = () => presentation.isDriver();
   const replayNode = (id: number) => mirror.getReplayer()?.getMirror().getNode(id) ?? null;
   const replayNodeId = (node: Node) => mirror.getReplayer()?.getMirror().getId(node) ?? -1;
   /** Input reaches the page only from the driver, in a tab it can type in (presentation.canInput). */
@@ -214,7 +201,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   };
   const hybridLab = createHybridLab();
   const hybridInput: HybridInput = createHybridInput({
-    active: hybridActive,
+    active: isDriver,
     tab: activeTab,
     send: sendDomInput,
     lastStamped: sequencer.lastStamped,
@@ -255,8 +242,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       if (inputLab.windows.length > INPUT_LAB_LOG) inputLab.windows.shift();
     },
     acks: {
-      // Hybrid input decides by acks whatever the gateway's echo mode.
-      enabled: () => sequencer.echoEnabled() || (hybridActive() && sequencer.enabled()),
+      enabled: isDriver,
       subscribe: (listener) =>
         sequencer.subscribe((settled) => {
           if (settled.tab === activeTab()) listener(settled);
@@ -274,8 +260,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     // The reason asks the gateway to answer this page alone from its cached state, not every
     // viewer from a new page snapshot; the mirror takes only the focused editor from it.
     onContenteditableReconcile: () => {
-      // Hybrid input: the page's copy is taken only once every input is acknowledged.
-      if (hybridActive() && !hybridInput.idle()) return false;
+      // The page's copy is taken only once every input is acknowledged.
+      if (isDriver() && !hybridInput.idle()) return false;
       return reconcileEditor();
     },
     nodeFor: replayNode,
@@ -441,14 +427,14 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     // Synchronous, so that it always comes before the tab activation it may precede.
     onHeldChange: (cursors) => sendHeld(cursors),
     editableBusy: () =>
-      echo.typingWithin(EDITABLE_TYPING_MS) || (hybridActive() && !hybridInput.idle()),
-    editablePatchPatient: hybridActive,
+      echo.typingWithin(EDITABLE_TYPING_MS) || (isDriver() && !hybridInput.idle()),
+    editablePatchPatient: isDriver,
     onApplied: (tab, epoch, nextSeq) => {
       sequencer.applied(tab, epoch, nextSeq);
       // The field may have grown a line, or the page moved it.
       keyboardReveal.update();
       // The page may have changed the field by itself (a late clear): reseed once per frame.
-      if (replayAppliedFrame === null && hybridActive())
+      if (replayAppliedFrame === null && isDriver())
         replayAppliedFrame = requestAnimationFrame(() => {
           replayAppliedFrame = null;
           hybridInput.replayApplied();
@@ -544,20 +530,11 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       pictureLatency.painted();
     },
   });
-  /** The last whole value sent per tab, for 「重新同步」 in hybrid input. */
+  /** The last control value sent per tab (a select, a number, a date), for 「重新同步」. */
   const lastValues = new Map<TabId, Extract<Up, { t: "value" }>>();
   const inputResync = createInputResync({
-    valueFor: (tab) => {
-      const replayer = mirror.getReplayer();
-      const root = replayer?.iframe.contentDocument;
-      if (!replayer || !root || mirror.getActiveTab() !== tab) return null;
-      // Hybrid input sends text as keys: what can fail is a control's whole value (a select, a
-      // checkbox, a date), sent again as it was.
-      if (hybridActive()) return lastValues.get(tab) ?? null;
-      return focusedValueMessage(root, tab, (node) => replayer.getMirror().getId(node));
-    },
+    valueFor: (tab) => lastValues.get(tab) ?? null,
     send: sendDomInput,
-    ackMode: sequencer.echoEnabled,
   });
   const inputLab: InputLabHandle = {
     stats: sequencer.stats,
@@ -566,14 +543,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     settled: [],
     lastStamped: sequencer.lastStamped,
     outstanding: sequencer.outstanding,
-    caps: () => ({
-      acks: sequencer.enabled(),
-      echo: sequencer.echoEnabled(),
-      hybrid: hybridActive(),
-    }),
-    mode: inputMode,
     hybrid: {
-      active: hybridActive,
       lab: hybridLab,
       model: hybridInput.model,
       local: hybridInput.local,
@@ -582,8 +552,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     windows: [],
   };
   sequencer.subscribe((settled) => {
-    if (settled.tab === activeTab() && hybridActive()) hybridInput.settled(settled);
-    inputResync.settled(settled.tab, settled.failedValue);
+    if (settled.tab === activeTab()) hybridInput.settled(settled);
     // Shadow measurement: at a burst's final ack, does this replay's field hash as the page's?
     let localHash: string | undefined;
     const edit = settled.edit;

@@ -1852,12 +1852,17 @@ const FIELD_KINDS = String.raw`() => {
   box.innerHTML =
     text("k-text", "text") + text("k-search", "search") + text("k-email", "email") +
     text("k-url", "url") + text("k-tel", "tel") + text("k-password", "password") +
-    text("k-last", "text") +
+    text("k-locks", "text") + text("k-last", "text") +
     '<div data-text id="k-ce" contenteditable="true" style="min-height:20px;border:1px solid #888"></div>' +
     '<iframe id="k-frame" style="width:300px;height:70px;border:1px solid #888"></iframe><br>' +
     '<input id="k-number" type="number"> <input id="k-date" type="date"><br>' +
     '<input id="k-range" type="range" min="0" max="10" value="2" style="width:200px">';
   document.body.prepend(box);
+  // A page that locks its field once it was submitted.
+  const locks = document.getElementById("k-locks");
+  locks.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") locks.readOnly = true;
+  });
   const inner = document.getElementById("k-frame").contentDocument;
   inner.body.innerHTML = '<input id="k-inner"><textarea id="k-inner-lines" rows="1"></textarea>';
 }`;
@@ -1865,8 +1870,9 @@ const FIELD_KINDS = String.raw`() => {
 /**
  * Every kind of field: a text field of any type, a password, an editing host and fields inside a
  * frame get trusted keys and text alone, whether the edit is at the end, in the middle, or an IME's
- * text still composing as the person presses another field. Only a control the browser edits itself
- * (a number, a date, a slider) is sent its value.
+ * text still composing as the person presses another field; a field the page locks (read-only) gets
+ * nothing more, its text least of all. Only a control the browser edits itself (a number, a date, a
+ * slider) is sent its value.
  */
 async function fieldKinds(mirror: Mirror): Promise<void> {
   const { label, softKeyboard, page, remote, mirrored, type, cdp, sentInput } = mirror;
@@ -1938,6 +1944,19 @@ async function fieldKinds(mirror: Mirror): Promise<void> {
   await type("next", 30);
   await check("#k-text left while composing", "#k-text", "abXcdni");
   await check("#k-last after it", "#k-last", "next");
+  // The page locks its field on Enter, and only then does the person leave it. Some Android keyboards
+  // (Sogou, Baidu) name Enter only as it comes up, after a placeholder key went down.
+  await press("#k-locks");
+  await type("find me", 30);
+  if (softKeyboard) {
+    const placeholder = { key: "Unidentified", windowsVirtualKeyCode: 229 };
+    await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...placeholder });
+    const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 };
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...enter });
+  } else await page.keyboard.press("Enter");
+  await mirrored.locator("#k-locks[readonly]").waitFor();
+  await press("#k-last");
+  await check("#k-locks locked by the page", "#k-locks", "find me");
   if (values() > 0) misses.push(`${values()} whole values were sent for text fields`);
 
   await press("#k-number");

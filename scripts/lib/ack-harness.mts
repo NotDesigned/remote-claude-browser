@@ -240,14 +240,12 @@ export function percentile(values: readonly number[], q: number): number | null 
 
 /** What a viewer's inputlab recorded (window.__mirrorInputLab, read in the page). */
 export interface LabReport {
-  caps: { acks: boolean; echo: boolean };
   stamped: number;
   acks: InputAckMsg[];
   settled: Array<{
     iseq: number;
     mode: "page" | "dispatch";
     final: boolean;
-    failed: number[];
     edit?: { node: number; hash: string } | null;
     localHash?: string;
     rtt?: number;
@@ -278,7 +276,6 @@ export const readLabScript = (tab: string): LabReport => {
   const lab = (window as unknown as { __mirrorInputLab?: any }).__mirrorInputLab;
   if (lab === undefined) throw new Error("no inputlab: open the viewer with ?inputlab=1");
   return {
-    caps: lab.caps(),
     stamped: lab.lastStamped(tab),
     acks: lab.acks.filter((ack: InputAckMsg) => ack.tab === tab),
     settled: lab.settled.filter((settled: { tab: string }) => settled.tab === tab),

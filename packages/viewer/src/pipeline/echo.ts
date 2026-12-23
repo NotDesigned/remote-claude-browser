@@ -46,7 +46,6 @@ import {
   type EditableFocus,
 } from "../input/keys";
 import type { RebuildRestoreHook } from "../rebuild-restore";
-import { isPasswordField } from "../input/password";
 import type { PipelineCtx, Stage } from "./index";
 import {
   clearsSentText,
@@ -268,11 +267,6 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
   const reconcile = (nodeId: number) => {
     const state = nodes.get(nodeId);
     if (state === undefined) return;
-    // A nonempty password echo contains a mask, never an authoritative editable value.
-    if (isPasswordField(state.element) && state.pendingServerValue !== "") {
-      state.timer = null;
-      return;
-    }
     if (!isValueEchoField(state.element)) {
       // Leaving the editor mid-burst: its last echoes are still on the way. With acks, its final
       // ack says when they are all here.
@@ -537,10 +531,6 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
     if (options.ownsValue?.(data.id, data.text) === true) return null;
     const state = nodes.get(data.id);
     if (state === undefined || !isValueEchoField(state.element)) return event;
-    if (isPasswordField(state.element) && data.text !== "") {
-      state.pendingServerValue = undefined;
-      return null;
-    }
     if (active(state, ctx.nowMs)) {
       state.pendingServerValue = data.text;
       return null;
@@ -653,13 +643,7 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
     state.awaiting = false;
     options.onWindowClosed?.({ nodeId, ms: now() - state.lastKeyTs, how: "ack" });
     const edit = settled.mode === "page" ? settled.edit : undefined;
-    if (
-      edit === undefined ||
-      edit === null ||
-      edit.node !== nodeId ||
-      edit.hash === "" ||
-      isPasswordField(state.element)
-    ) {
+    if (edit === undefined || edit === null || edit.node !== nodeId || edit.hash === "") {
       reconcile(nodeId);
       return;
     }

@@ -1,9 +1,9 @@
 /**
- * Hybrid input: the person edits the replay's own text field natively, as on the legacy path, so
- * the device's caret, selection handles, long-press menus, copy and paste, autocorrect, dictation
- * and IME work as in any field; what reaches the page is single-writer input's: trusted keys and
- * Input.insertText, each with an input sequence number, never a whole-field `value` and never
- * execCommand in the page.
+ * How a person types in page mode. They edit the replay's own text field natively, so the device's
+ * caret, selection handles, long-press menus, copy and paste, autocorrect, dictation and IME work
+ * as in any field; what reaches the page is trusted keys and Input.insertText, each with an input
+ * sequence number, never the field's whole text and never execCommand in the page. No other code
+ * sends a text field's keys or text (hybridFieldElement in keys.ts says what one is).
  *
  * Delivery. Each committed edit (an `input` outside a composition, a composition's end, a paste,
  * a cut, a drop, an autocorrect's replacement, a deletion of any extent) is the difference between
@@ -42,6 +42,7 @@ import {
   CARET_KEYS,
   collectSubtreeNodeIds,
   editExpect,
+  hybridFieldElement,
   isImePlaceholderKey,
   pastedFiles,
   type EditableFocus,
@@ -50,7 +51,7 @@ import { isPasswordField, unmaskedEdit } from "./password";
 import { isElement } from "./pointer";
 import type { SettledAck } from "./input-seq";
 import { menuOpenFor, SEND_BUTTON, SEND_CONTROLS, sendBlockedFor } from "./page-controls";
-import { domField, hybridFieldElement, type HybridField } from "./hybrid-field";
+import { domField, type HybridField } from "./hybrid-field";
 import {
   commonEnds,
   holds,
@@ -149,8 +150,6 @@ export interface HybridInputOptions {
 export interface HybridInput {
   /** Listens in one replay document; returns the cleanup. */
   attach(doc: Document): () => void;
-  /** The target is a text field hybrid input edits: the legacy capture leaves it alone. */
-  owns(target: EventTarget | null): boolean;
   /**
    * A press in the field being edited, which the page has focused already: it only moves the
    * selection, which goes to the page as arrows, so the press itself is not sent.
@@ -564,15 +563,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   };
 
   /** An edit of a password, whose masked characters look alike: what its selections tell changed. */
-  const passwordEdit = (session: Session, before: FieldState, after: FieldState) => {
-    if (!isPasswordField(session.field.element)) return null;
-    const range = ({ text, anchor, head }: FieldState) => ({
-      value: text,
-      start: Math.min(anchor, head),
-      end: Math.max(anchor, head),
-    });
-    return unmaskedEdit(range(before), range(after));
-  };
+  const passwordEdit = (session: Session, before: FieldState, after: FieldState) =>
+    isPasswordField(session.field.element) ? unmaskedEdit(before, after) : null;
 
   /** Plans and sends the person's edit of the field since the model. */
   const commit = (session: Session, flush = false) => {
@@ -1401,7 +1393,6 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         if (current !== null && current.field.element.ownerDocument === doc) current = null;
       };
     },
-    owns: (target) => active() && hybridFieldElement(target) !== null,
     localPress: localPressAt,
     remoteFocus(focus) {
       remoteFocusId = focus === null || !focus.editable ? null : focus.id;

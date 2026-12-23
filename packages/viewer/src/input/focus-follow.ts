@@ -40,16 +40,16 @@ export interface FocusFollowOptions {
   /** Puts focus back into the mirror once the remote page has no field focused. */
   focusMirror(): void;
   /**
-   * The page's `field` holds `text` already (typed after sending, maybe nothing): true when hybrid
-   * input edits the field (hybrid-input.ts), which takes it as the page's text; inserted here, it
-   * would be taken for the person's edit and sent to the page a second time.
+   * The page's `field` holds `text` already (typed after sending, maybe nothing): hybrid input
+   * (hybrid-input.ts) takes it as the page's text; inserted here, it would be taken for the person's
+   * edit and sent to the page a second time.
    */
-  carry?(field: Element, text: string): boolean;
+  carry(field: Element, text: string): void;
   /**
    * `field` takes the place of `gone`, which still waited for the page's text (hybrid-input.ts):
    * true when hybrid input carried over what the page's field holds.
    */
-  handOver?(gone: Element, field: Element): boolean;
+  handOver(gone: Element, field: Element): boolean;
   now?(): number;
 }
 
@@ -157,19 +157,15 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
    * one, and the gateway typed them into the page's new field. They go on in `field` too, or its
    * next edit would send its text without them and take them off the page again.
    */
-  const carryInto = (field: Element, gone: Element, doc: Document) => {
+  const carryInto = (field: Element, gone: Element) => {
     typedIn = null;
     // The replay was further behind: `gone` showed a field the page had removed already.
-    if (options.handOver?.(gone, field) === true) return;
+    if (options.handOver(gone, field)) return;
     const sent = textAtEnter.get(gone);
     if (sent === undefined) return;
     const typedSince = textOf(gone);
     if (!typedSince.startsWith(sent)) return;
-    const carried = typedSince.slice(sent.length);
-    // Hybrid input takes them as the page's text, which its replay may show only in part yet.
-    if (options.carry?.(field, carried) === true) return;
-    if (carried !== "" && textOf(field).trim() === "")
-      doc.execCommand?.("insertText", false, carried);
+    options.carry(field, typedSince.slice(sent.length));
   };
   /** The focused field was just removed while someone typed in it: take the one put in its place. */
   const replaceRemoved = (gone: Element, doc: Document) => {
@@ -182,7 +178,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
     if (field === null) return;
     field.focus({ preventScroll: true });
     if (field.isContentEditable) caretToEnd(field);
-    carryInto(field, gone, doc);
+    carryInto(field, gone);
   };
 
   const moveTo = (focus: RemoteFocus): boolean => {
@@ -201,7 +197,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
         now() - typedAt <= STRANDED_TYPING_MS &&
         replacementOf(gone, field.ownerDocument) === field
       )
-        carryInto(field, gone, field.ownerDocument);
+        carryInto(field, gone);
       return true;
     }
     const hidden = options.hiddenKeyboard();

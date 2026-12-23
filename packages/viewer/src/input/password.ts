@@ -1,3 +1,5 @@
+import type { FieldState } from "./hybrid-plan";
+
 /** Passwords remain masked in the recording, including after a site's show-password toggle. */
 const passwordFields = new WeakSet<Element>();
 
@@ -9,45 +11,29 @@ export function isPasswordField(element: Element): element is HTMLInputElement {
   return passwordFields.has(input);
 }
 
-export interface PasswordSelection {
-  value: string;
-  start: number;
-  end: number;
-}
-
-export function passwordSelection(input: HTMLInputElement): PasswordSelection {
-  return { value: input.value, start: input.selectionStart!, end: input.selectionEnd! };
-}
-
-/** Use both selections to disambiguate edits among identical masked characters. */
-export function passwordReplacement(before: PasswordSelection, after: PasswordSelection) {
-  let start = 0;
-  const prefixLimit = Math.min(before.start, after.start);
-  while (start < prefixLimit && before.value[start] === after.value[start]) start++;
-  let suffix = 0;
-  const suffixLimit = Math.min(before.value.length - before.end, after.value.length - after.end);
-  while (
-    suffix < suffixLimit &&
-    before.value[before.value.length - suffix - 1] === after.value[after.value.length - suffix - 1]
-  )
-    suffix++;
-  return {
-    edit: { start, end: before.value.length - suffix },
-    value: after.value.slice(start, after.value.length - suffix),
-  };
-}
-
 /**
  * A password's text before and after an edit with each masked character told apart (they all look
- * alike), so that what changed can be read from the two texts as in any other field; `unknown`
- * when the edit brought back characters only the page knows.
+ * alike: the two selections say which were edited), so that what changed can be read from the two
+ * texts as in any other field; `unknown` when the edit brought back characters only the page knows.
  */
-export function unmaskedEdit(before: PasswordSelection, after: PasswordSelection) {
-  const { edit, value } = passwordReplacement(before, after);
-  const apart = before.value.replace(/\*/g, (_, at: number) => String.fromCharCode(0xe000 + at));
+export function unmaskedEdit(before: FieldState, after: FieldState) {
+  const start = (at: FieldState) => Math.min(at.anchor, at.head);
+  const end = (at: FieldState) => Math.max(at.anchor, at.head);
+  const was = before.text;
+  const now = after.text;
+  let prefix = 0;
+  while (prefix < Math.min(start(before), start(after)) && was[prefix] === now[prefix]) prefix++;
+  let suffix = 0;
+  while (
+    suffix < Math.min(was.length - end(before), now.length - end(after)) &&
+    was[was.length - suffix - 1] === now[now.length - suffix - 1]
+  )
+    suffix++;
+  const typed = now.slice(prefix, now.length - suffix);
+  const apart = was.replace(/\*/g, (_, at: number) => String.fromCharCode(0xe000 + at));
   return {
     before: apart,
-    after: apart.slice(0, edit.start) + value + apart.slice(edit.end),
-    unknown: value.includes("*"),
+    after: apart.slice(0, prefix) + typed + apart.slice(was.length - suffix),
+    unknown: typed.includes("*"),
   };
 }

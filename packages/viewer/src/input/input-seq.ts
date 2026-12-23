@@ -15,11 +15,8 @@
  * input was handled, nothing more is known.
  */
 import {
-  CAP_ACK_ECHO,
   CAP_INPUT_ACKS,
   isAckedInput,
-  CAP_HYBRID_INPUT,
-  CAP_HYBRID_DEFAULT,
   type EditState,
   type InputAckMsg,
   type TabId,
@@ -40,9 +37,6 @@ export interface SettledAck {
   fenced: boolean;
   /** Only for "page": what the page's focused field held (null: no field had focus). */
   edit?: EditState | null;
-  failed: readonly number[];
-  /** One of `failed` was a `value` (a whole-field sync). */
-  failedValue: boolean;
   /** How long ago the input `iseq` was sent, when it was sent on this connection. */
   rtt?: number;
   final: boolean;
@@ -76,12 +70,6 @@ export interface InputSequencer {
   connectionLost(): void;
   /** Acks are sent (`ack1`): input is stamped and measured. */
   enabled(): boolean;
-  /** Acks drive the typing echo (`ackecho1`). */
-  echoEnabled(): boolean;
-  /** Hybrid input is offered (`hybridin1`, only with `ack1`). */
-  hybridEnabled(): boolean;
-  /** Hybrid input is the default (`hybriddef1`, with `hybridin1` and `ack1`). */
-  hybridDefault(): boolean;
   /** The message as it goes on the wire: with `iseq` for input when acks are on. */
   stamp(msg: SocketUp): SocketUp;
   /** The newest iseq sent for the tab on this connection, 0 before any. */
@@ -102,20 +90,12 @@ export interface InputSequencer {
 /** Acks held for a tab whose replay is not live are given up as dispatch only past this many. */
 const MAX_HELD = 64;
 const RTT_SAMPLES = 256;
-/**
- * `value` iseqs remembered after their ack, to know a refusal that a later ack reports (an input
- * still queued when its tab was reset is refused after inputs that came later were acknowledged).
- */
-const VALUES_KEPT = 64;
 
 export function createInputSequencer(options: InputSequencerOptions = {}): InputSequencer {
   const now = options.now ?? (() => performance.now());
   let caps: readonly string[] = [];
   /** Per tab: last iseq sent, last settled, when each unsettled one was sent. */
-  const tabs = new Map<
-    TabId,
-    { stamped: number; settled: number; sentAt: Map<number, number>; values: Set<number> }
-  >();
+  const tabs = new Map<TabId, { stamped: number; settled: number; sentAt: Map<number, number> }>();
   /** Per tab: acks waiting for the replay, in the order they came. */
   const held = new Map<TabId, InputAckMsg[]>();
   const applied = new Map<TabId, { epoch: number; nextSeq: number }>();
@@ -134,7 +114,7 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
   const tabState = (tab: TabId) => {
     let state = tabs.get(tab);
     if (state === undefined) {
-      state = { stamped: 0, settled: 0, sentAt: new Map(), values: new Set() };
+      state = { stamped: 0, settled: 0, sentAt: new Map() };
       tabs.set(tab, state);
     }
     return state;
@@ -156,12 +136,6 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
     }
     // The newest one stays: a final ack for the same iseq then says how long since that input.
     for (const iseq of state.sentAt.keys()) if (iseq < ack.iseq) state.sentAt.delete(iseq);
-    const failed = ack.failed ?? [];
-    const failedValue = failed.some((iseq) => state.values.has(iseq));
-    for (const iseq of state.values) {
-      if (state.values.size <= VALUES_KEPT) break;
-      state.values.delete(iseq);
-    }
     state.settled = ack.iseq;
     if (!page) counters.dispatchOnlyAcks += 1;
     const settled: SettledAck = {
@@ -170,8 +144,6 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
       mode: page ? "page" : "dispatch",
       fenced: ack.mode === "page",
       ...(page && ack.mode === "page" ? { edit: ack.edit } : {}),
-      failed,
-      failedValue,
       final: ack.final === true,
       ...(sample === undefined ? {} : { rtt: sample }),
     };
@@ -216,12 +188,6 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
       caps = [];
     },
     enabled: () => caps.includes(CAP_INPUT_ACKS),
-    echoEnabled: () => caps.includes(CAP_INPUT_ACKS) && caps.includes(CAP_ACK_ECHO),
-    hybridEnabled: () => caps.includes(CAP_INPUT_ACKS) && caps.includes(CAP_HYBRID_INPUT),
-    hybridDefault: () =>
-      caps.includes(CAP_INPUT_ACKS) &&
-      caps.includes(CAP_HYBRID_INPUT) &&
-      caps.includes(CAP_HYBRID_DEFAULT),
     stamp(msg) {
       if (!caps.includes(CAP_INPUT_ACKS)) {
         if (msg.t === "key" && msg.expect !== undefined) {
@@ -235,7 +201,6 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
       const state = tabState(msg.tab);
       state.stamped += 1;
       state.sentAt.set(state.stamped, now());
-      if (msg.t === "value") state.values.add(state.stamped);
       counters.stamped += 1;
       return { ...msg, iseq: state.stamped };
     },

@@ -50,6 +50,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
   const lab = createHybridLab();
   const echoed: number[] = [];
   const reconciles: number[] = [];
+  const pastedFiles: File[][] = [];
   const hybrid = createHybridInput({
     active: () => true,
     tab: () => "t",
@@ -69,6 +70,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
       reconciles.push(stamped);
       return true;
     },
+    onPasteFiles: (files) => pastedFiles.push(files),
     ...(editable === null
       ? {}
       : {
@@ -132,8 +134,6 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
       mode: "page",
       fenced: true,
       edit: { node: 7, len: text.length, hash: editHash(text), sel },
-      failed: [],
-      failedValue: false,
       final: true,
     };
     hybrid.settled(ack);
@@ -174,6 +174,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
     lab,
     echoed,
     reconciles,
+    pastedFiles,
     read,
     set,
     emit,
@@ -325,15 +326,6 @@ describe("hybrid input: delivery", () => {
     expect(t.read().text).toBe("drafts");
   });
 
-  it("leaves the field's own events alone for the legacy capture (owns)", () => {
-    const t = setup();
-    expect(t.hybrid.owns(t.field as never)).toBe(true);
-    expect(t.hybrid.owns(t.other as never)).toBe(false);
-    const box = t.doc.createElement("input");
-    box.type = "checkbox";
-    expect(t.hybrid.owns(box as never)).toBe(false);
-  });
-
   it("sends an IME's text once its composition ends, nothing while it composes", () => {
     const t = setup();
     t.focus();
@@ -370,6 +362,23 @@ describe("hybrid input: delivery", () => {
       "Backspace",
     ]);
     expect(t.lab.edits).toBe(14);
+  });
+
+  it("uploads a pasted image, and types only the text that came with it", () => {
+    const image = new File([], "image.png", { type: "image/png" });
+    const clipboardData = (text: string) => ({
+      getData: (type: string) => (type === "text/plain" ? text : ""),
+      items: [{ kind: "file", getAsFile: () => image }],
+    });
+    const t = setup();
+    t.focus();
+    // The browser's own paste would put the image into the replay alone.
+    expect(t.emit("paste", { clipboardData: clipboardData("") }).defaultPrevented).toBe(true);
+    expect(t.log()).toEqual([]);
+    expect(t.emit("paste", { clipboardData: clipboardData("look") }).defaultPrevented).toBe(true);
+    expect(t.pastedFiles).toEqual([[image], [image]]);
+    expect(t.read().text).toBe("look");
+    expect(t.log()).toEqual(["text:look"]);
   });
 
   it("moves the page's caret where the person put theirs before typing there", () => {

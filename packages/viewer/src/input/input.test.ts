@@ -189,11 +189,12 @@ describe("P1 input capture", () => {
       filter.ignore({ sourceCapabilities: { firesTouchEvents: true } } as unknown as MouseEvent),
     ).toBe(true);
   });
-  it("flushes the visible textarea state before submission after a suppressed raw-key echo", () => {
+  it("sends a number whose keys went to the page as keys once more before a press", () => {
     const doc = new FakeDocument();
     const input = new FakeElement(47);
-    input.tagName = "TEXTAREA";
-    input.value = "选中替换后的最终问题";
+    input.tagName = "INPUT";
+    input.type = "number";
+    input.value = "42";
     const sent: Up[] = [];
     const clock = createForwardedInputClock();
     clock.mark(47, 100);
@@ -212,9 +213,9 @@ describe("P1 input capture", () => {
       { t: "value", tab: "T1", nodeId: 47, value: input.value, commit: false },
     ]);
     // Sent: a later press sends it again only after the person edits it again, never for what
-    // the page wrote there by itself (dictation), which the replay's copy would write back.
+    // the page wrote there by itself, which the replay's copy would write back.
     change.flush(input as unknown as Element, true);
-    input.value = "选中替换后的最终问题，听写的文字";
+    input.value = "43";
     change.flush(input as unknown as Element, true);
     expect(sent).toHaveLength(1);
     change.dispose();
@@ -323,13 +324,14 @@ describe("P1 input capture", () => {
     expect(received).toEqual([{ t: "value", tab: "T1", nodeId: 23, value: "second" }]);
   });
 
-  it("forwards checked and multiple-select state without fighting actively typed text", () => {
+  it("forwards checked and multiple-select state without fighting an actively typed number", () => {
     const doc = new FakeDocument();
     const sent: Up[] = [];
     let now = 100;
-    const text = new FakeElement(30);
-    text.tagName = "INPUT";
-    text.value = "typed";
+    const number = new FakeElement(30);
+    number.tagName = "INPUT";
+    number.type = "number";
+    number.value = "12";
     const clock = createForwardedInputClock();
     const change = attachChangeCapture({
       doc: doc as unknown as Document,
@@ -340,7 +342,7 @@ describe("P1 input capture", () => {
       now: () => now,
     });
     clock.mark(30, now);
-    doc.fire("change", { target: text, isTrusted: true });
+    doc.fire("change", { target: number, isTrusted: true });
 
     const checkbox = new FakeElement(31);
     checkbox.tagName = "INPUT";
@@ -379,8 +381,8 @@ describe("P1 input capture", () => {
     ]);
 
     now = 1_101;
-    doc.fire("change", { target: text, isTrusted: true });
-    expect(sent.at(-1)).toEqual({ t: "value", tab: "T1", nodeId: 30, value: "typed" });
+    doc.fire("change", { target: number, isTrusted: true });
+    expect(sent.at(-1)).toEqual({ t: "value", tab: "T1", nodeId: 30, value: "12" });
 
     change.dispose();
     expect(doc.listeners.get("change")?.size).toBe(0);
@@ -420,10 +422,11 @@ describe("P1 input capture", () => {
     ).toBe(expected);
   });
 
-  it("forwards raw keys while containing only escaping defaults in echo fields", () => {
+  it("forwards raw keys while containing only escaping defaults in a number", () => {
     const doc = new FakeDocument();
     const input = new FakeElement(39);
     input.tagName = "INPUT";
+    input.type = "number";
     doc.activeElement = input;
     const sent: Up[] = [];
     attachKeyCapture({
@@ -453,7 +456,7 @@ describe("P1 input capture", () => {
     ]);
   });
 
-  it("tells the keys single-writer and hybrid input leave to the IME", () => {
+  it("tells the keys hybrid input leaves to the IME", () => {
     const key = (key: string, keyCode = 0, isComposing = false) => ({ key, keyCode, isComposing });
     for (const placeholder of [
       key("a", 0, true),
@@ -484,60 +487,67 @@ describe("P1 input capture", () => {
     expect(editingHostOf(text as unknown as EventTarget)).toBeNull();
   });
 
-  it("lets printable contenteditable keys edit natively while containing browser shortcuts", () => {
-    const doc = new FakeDocument();
-    const contenteditable = new FakeElement(44);
-    contenteditable.isContentEditable = true;
-    doc.activeElement = contenteditable;
-    const focused: number[] = [];
-    attachKeyCapture({
-      doc: doc as unknown as Document,
-      tab: "T1",
-      getNodeId: (node) => (node as unknown as FakeElement).nodeId,
-      send: () => {},
-      onEditableFocus: (focus) => {
-        if (focus !== null) focused.push(focus.nodeId);
-      },
-    });
-
-    const printable = keyboard(contenteditable, "q");
-    const browserShortcut = keyboard(contenteditable, "l", { ctrlKey: true });
-    doc.fire("keydown", printable);
-    doc.fire("keydown", browserShortcut);
-
-    expect(focused).toEqual([44]);
-    expect(printable.preventDefault).not.toHaveBeenCalled();
-    expect(browserShortcut.preventDefault).toHaveBeenCalledOnce();
-  });
-
-  it("leaves password edits to native input while forwarding Enter and Shift+Enter", () => {
-    const doc = new FakeDocument();
-    const input = new FakeElement(39);
-    input.tagName = "INPUT";
-    input.type = "password";
-    doc.activeElement = input;
-    const sent: Up[] = [];
-    attachKeyCapture({
-      doc: doc as unknown as Document,
-      tab: "T1",
-      getNodeId: () => 39,
-      send: (message) => sent.push(message),
-    });
-    for (const key of ["A", "Backspace", "Delete"]) doc.fire("keydown", keyboard(input, key));
-    doc.fire("keydown", keyboard(input, "z", { ctrlKey: true }));
-    expect(sent).toEqual([]);
-    doc.fire("keydown", keyboard(input, "Enter"));
-    doc.fire("keydown", keyboard(input, "Enter", { shiftKey: true }));
-    expect(sent).toMatchObject([
-      { t: "key", key: "Enter", mods: 0 },
-      { t: "key", key: "Enter", mods: 8 },
-    ]);
+  it("leaves every text field to hybrid input: keys, text, paste and value", () => {
+    const text = (tag: string, type = "text") => {
+      const field = new FakeElement(39);
+      field.tagName = tag;
+      field.type = type;
+      return field;
+    };
+    const editor = text("DIV");
+    editor.isContentEditable = true;
+    const inside = text("SPAN");
+    inside.isContentEditable = true;
+    inside.parentElement = editor;
+    const types = ["text", "search", "email", "url", "tel", "password"];
+    // One the page locked after the person typed in it: its text is not a control's value either.
+    const locked = text("INPUT");
+    for (const field of [
+      ...types.map((type) => text("INPUT", type)),
+      text("TEXTAREA"),
+      editor,
+      inside,
+      locked,
+    ]) {
+      const doc = new FakeDocument();
+      doc.activeElement = field;
+      const sent: Up[] = [];
+      const focused: Array<number | undefined> = [];
+      const options = {
+        doc: doc as unknown as Document,
+        tab: "T1",
+        getNodeId: (node: Node) => (node as unknown as FakeElement).nodeId,
+        send: (message: Up) => sent.push(message),
+      };
+      attachChangeCapture(options);
+      attachKeyCapture({ ...options, onEditableFocus: (focus) => focused.push(focus?.nodeId) });
+      expect(focused).toEqual([39]);
+      const events = [
+        ["keydown", keyboard(field, "q")],
+        ["keyup", keyboard(field, "q")],
+        ["keydown", keyboard(field, "Enter")],
+        ["beforeinput", { target: field, inputType: "insertLineBreak" }],
+        ["compositionstart", { target: field, data: "" }],
+        ["compositionend", { target: field, data: "你" }],
+        ["paste", { target: field, clipboardData: { getData: () => "pasted" } }],
+        ["input", { target: field, isComposing: false }],
+      ] as const;
+      for (const [type, event] of events) {
+        const preventDefault = vi.fn();
+        doc.fire(type, { isTrusted: true, ...event, preventDefault });
+        expect(preventDefault).not.toHaveBeenCalled();
+      }
+      if (field === locked) field.readOnly = true;
+      doc.fire("change", { target: field, isTrusted: true });
+      expect(sent).toEqual([]);
+    }
   });
 
   it("sends the complete native paste value without replaying the remote clipboard", () => {
     const doc = new FakeDocument();
     const input = new FakeElement(40);
     input.tagName = "INPUT";
+    input.type = "number";
     doc.activeElement = input;
     const sent: Up[] = [];
     let now = 100;
@@ -561,61 +571,27 @@ describe("P1 input capture", () => {
     const paste = {
       target: input,
       isTrusted: true,
-      clipboardData: { getData: () => "paste" },
+      clipboardData: { getData: () => "23" },
       preventDefault: vi.fn(),
     };
     clock.mark(40, now);
     doc.fire("keydown", keyboard(input, "v", { ctrlKey: true }));
     expect(sent).toEqual([]);
     doc.fire("paste", paste);
-    input.value = "prefix paste suffix";
+    input.value = "1234";
     now = 101;
     doc.fire("input", { target: input, isTrusted: true });
 
     expect(paste.preventDefault).not.toHaveBeenCalled();
-    expect(sent).toEqual([
-      { t: "value", commit: false, tab: "T1", nodeId: 40, value: "prefix paste suffix" },
-    ]);
-  });
-
-  it("keeps contenteditable paste shortcuts local and leaves the paste to native editing", () => {
-    const doc = new FakeDocument();
-    const editor = new FakeElement(49);
-    editor.isContentEditable = true;
-    doc.activeElement = editor;
-    const sent: Up[] = [];
-    attachKeyCapture({
-      doc: doc as unknown as Document,
-      tab: "T1",
-      getNodeId: () => 49,
-      send: (message) => sent.push(message),
-    });
-    for (const [key, mods] of [
-      ["v", { ctrlKey: true }],
-      ["V", { metaKey: true, shiftKey: true }],
-      ["Insert", { shiftKey: true }],
-    ] as const) {
-      doc.fire("keydown", keyboard(editor, key, mods));
-      doc.fire("keyup", keyboard(editor, key, mods));
-    }
-    expect(sent).toEqual([]);
-    const paste = {
-      target: editor,
-      isTrusted: true,
-      clipboardData: { getData: () => "本客户端剪贴板" },
-      preventDefault: vi.fn(),
-    };
-    doc.fire("paste", paste);
-    // The host takes the paste natively, and change capture sends its text as a value.
-    expect(paste.preventDefault).not.toHaveBeenCalled();
-    expect(sent).toEqual([]);
+    expect(sent).toEqual([{ t: "value", commit: false, tab: "T1", nodeId: 40, value: "1234" }]);
   });
 
   it("forwards an orphan native input through the existing value message once", () => {
     const doc = new FakeDocument();
     const input = new FakeElement(41);
     input.tagName = "INPUT";
-    input.value = "spellchecked";
+    input.type = "number";
+    input.value = "7";
     const sent: Up[] = [];
     const inputs: number[] = [];
     const clock = createForwardedInputClock();
@@ -634,8 +610,8 @@ describe("P1 input capture", () => {
 
     expect(inputs).toEqual([41]);
     expect(sent).toEqual([
-      { t: "value", tab: "T1", nodeId: 41, value: "spellchecked", commit: false },
-      { t: "value", tab: "T1", nodeId: 41, value: "spellchecked" },
+      { t: "value", tab: "T1", nodeId: 41, value: "7", commit: false },
+      { t: "value", tab: "T1", nodeId: 41, value: "7" },
     ]);
   });
 
@@ -643,6 +619,7 @@ describe("P1 input capture", () => {
     const doc = new FakeDocument();
     const input = new FakeElement(44);
     input.tagName = "INPUT";
+    input.type = "number";
     doc.activeElement = input;
     const sent: Up[] = [];
     const clock = createForwardedInputClock();
@@ -666,14 +643,14 @@ describe("P1 input capture", () => {
     // Mobile soft keyboard: an "Unidentified" keydown types nothing on the remote, then the
     // input event carries the character locally. The Unidentified key must NOT mark the clock,
     // so the value-sync (the only lane that reaches the remote on mobile) is free to fire.
-    input.value = "a";
+    input.value = "1";
     doc.fire("keydown", keyboard(input, "Unidentified"));
     doc.fire("input", { target: input, isTrusted: true });
 
-    expect(sent).toContainEqual({ t: "value", commit: false, tab: "T1", nodeId: 44, value: "a" });
+    expect(sent).toContainEqual({ t: "value", commit: false, tab: "T1", nodeId: 44, value: "1" });
 
     // A value sync must not suppress the next value sync in the same typing window.
-    for (const value of ["ab", "abc", "abcd", "abcde", "abcdef"]) {
+    for (const value of ["12", "123", "1234", "12345", "123456"]) {
       input.value = value;
       doc.fire("keydown", keyboard(input, "Unidentified"));
       doc.fire("input", { target: input, isTrusted: true });
@@ -684,18 +661,20 @@ describe("P1 input capture", () => {
     // (the raw key already typed the character remotely) — existing desktop behavior preserved.
     const other = new FakeElement(45);
     other.tagName = "INPUT";
-    other.value = "b";
+    other.type = "number";
+    other.value = "2";
     doc.activeElement = other;
     const before = sent.length;
-    doc.fire("keydown", keyboard(other, "b"));
+    doc.fire("keydown", keyboard(other, "2"));
     doc.fire("input", { target: other, isTrusted: true });
     expect(sent.slice(before).some((m) => (m as { t: string }).t === "value")).toBe(false);
   });
 
-  it("sends a value-field composition commit once, without a value or text duplicate", () => {
+  it("sends a number's composition commit once, without a value or text duplicate", () => {
     const doc = new FakeDocument();
     const input = new FakeElement(42);
     input.tagName = "INPUT";
+    input.type = "number";
     doc.activeElement = input;
     const sent: Up[] = [];
     const inputs: number[] = [];
@@ -717,120 +696,21 @@ describe("P1 input capture", () => {
     });
 
     doc.fire("compositionstart", { target: input, isTrusted: true, data: "" });
-    input.value = "漢";
+    input.value = "1";
     doc.fire("input", { target: input, isTrusted: true, isComposing: true });
-    input.value = "漢字";
-    doc.fire("compositionend", { target: input, isTrusted: true, data: "漢字" });
+    input.value = "12";
+    doc.fire("compositionend", { target: input, isTrusted: true, data: "12" });
     doc.fire("input", { target: input, isTrusted: true, isComposing: false });
 
     expect(inputs).toEqual([42, 42]);
-    expect(sent).toEqual([{ t: "value", commit: false, tab: "T1", nodeId: 42, value: "漢字" }]);
+    expect(sent).toEqual([{ t: "value", commit: false, tab: "T1", nodeId: 42, value: "12" }]);
   });
 
-  it("accepts a Chromium untrusted end only for the exact trusted preedit, by flushing the host", () => {
-    const doc = new FakeDocument();
-    const editor = new FakeElement(54);
-    editor.isContentEditable = true;
-    const otherEditor = new FakeElement(55);
-    otherEditor.isContentEditable = true;
-    const sent: Up[] = [];
-    const flushed: Array<[Element, boolean | undefined]> = [];
-    const detach = attachKeyCapture({
-      doc: doc as unknown as Document,
-      tab: "T1",
-      getNodeId: (node) => (node as unknown as FakeElement).nodeId,
-      send: (message) => sent.push(message),
-      flushComposing: (target, complete) => flushed.push([target, complete]),
-    });
-    const compose = (pinyin: string, text: string) => {
-      doc.fire("compositionstart", { target: editor, isTrusted: true, data: "" });
-      for (const data of [pinyin, text]) {
-        doc.fire("compositionupdate", { target: editor, isTrusted: true, data });
-        doc.fire("input", {
-          target: editor,
-          isTrusted: true,
-          isComposing: true,
-          inputType: "insertCompositionText",
-          data,
-        });
-      }
-      // Other text, an earlier preedit, or another host's end does not stand for this commit.
-      doc.fire("compositionend", { target: editor, isTrusted: false, data: "不匹配" });
-      doc.fire("compositionend", { target: editor, isTrusted: false, data: pinyin });
-      doc.fire("compositionend", { target: otherEditor, isTrusted: false, data: text });
-      expect(flushed).toEqual([]);
-      doc.fire("compositionend", { target: editor, isTrusted: false, data: text });
-      expect(flushed).toEqual([[editor, true]]);
-      // That ended the composition: the same end again, or its input, commits nothing more.
-      doc.fire("compositionend", { target: editor, isTrusted: false, data: text });
-      doc.fire("input", {
-        target: editor,
-        isTrusted: true,
-        isComposing: false,
-        inputType: "insertText",
-        data: text,
-      });
-      expect(flushed).toEqual([[editor, true]]);
-      flushed.length = 0;
-    };
-
-    compose("fenxi", "分析");
-    compose("wenti", "问题");
-    // Change capture sends the host's text; key capture sends none of it.
-    expect(sent).toEqual([]);
-    detach();
-  });
-
-  it("ignores untrusted preedit proof and untrusted input, and clears an empty IME cancellation", () => {
-    const doc = new FakeDocument();
-    const editor = new FakeElement(56);
-    editor.isContentEditable = true;
-    const sent: Up[] = [];
-    const flushed: Element[] = [];
-    const detach = attachKeyCapture({
-      doc: doc as unknown as Document,
-      tab: "T1",
-      getNodeId: (node) => (node as unknown as FakeElement).nodeId,
-      send: (message) => sent.push(message),
-      flushComposing: (target) => flushed.push(target),
-    });
-    const arrow = () => doc.fire("keydown", keyboard(editor, "ArrowLeft", { code: "ArrowLeft" }));
-
-    doc.fire("compositionstart", { target: editor, isTrusted: true, data: "" });
-    doc.fire("compositionupdate", { target: editor, isTrusted: false, data: "伪造" });
-    doc.fire("compositionend", { target: editor, isTrusted: false, data: "伪造" });
-    doc.fire("input", {
-      target: editor,
-      isTrusted: false,
-      isComposing: false,
-      inputType: "insertFromComposition",
-      data: "恶意",
-    });
-    // None of that ended the composition: a key still belongs to the IME.
-    arrow();
-    expect(sent).toEqual([]);
-    doc.fire("input", {
-      target: editor,
-      isTrusted: true,
-      isComposing: true,
-      inputType: "insertCompositionText",
-      data: "未提交",
-    });
-    doc.fire("compositionend", { target: editor, isTrusted: false, data: "" });
-    expect(flushed).toEqual([]);
-    expect(sent).toEqual([]);
-    // The cancellation did: the next key goes to the page again.
-    arrow();
-    expect(sent).toEqual([
-      { t: "key", tab: "T1", kind: "down", key: "ArrowLeft", code: "ArrowLeft", mods: 0 },
-    ]);
-    detach();
-  });
-
-  it("flushes a value field after composing input stays true without compositionend", () => {
+  it("flushes a number after composing input stays true without compositionend", () => {
     const doc = new FakeDocument();
     const input = new FakeElement(45);
     input.tagName = "INPUT";
+    input.type = "number";
     const sent: Up[] = [];
     const timers = createFakeTimers();
     const change = attachChangeCapture({
@@ -844,15 +724,15 @@ describe("P1 input capture", () => {
     });
 
     doc.fire("compositionstart", { target: input, isTrusted: true, data: "" });
-    input.value = "漢";
+    input.value = "1";
     doc.fire("input", { target: input, isTrusted: true, isComposing: true });
-    input.value = "漢字";
+    input.value = "12";
     doc.fire("input", { target: input, isTrusted: true, isComposing: true });
 
     timers.advance(499);
     expect(sent).toEqual([]);
     timers.advance(1);
-    expect(sent).toEqual([{ t: "value", commit: false, tab: "T1", nodeId: 45, value: "漢字" }]);
+    expect(sent).toEqual([{ t: "value", commit: false, tab: "T1", nodeId: 45, value: "12" }]);
     expect(timers.pending()).toBe(0);
     change.dispose();
   });
@@ -861,7 +741,8 @@ describe("P1 input capture", () => {
     const doc = new FakeDocument();
     const input = new FakeElement(46);
     input.tagName = "INPUT";
-    input.value = "recovered";
+    input.type = "number";
+    input.value = "34";
     const sent: Up[] = [];
     const timers = createFakeTimers();
     const change = attachChangeCapture({
@@ -877,9 +758,7 @@ describe("P1 input capture", () => {
     doc.fire("compositionstart", { target: input, isTrusted: true, data: "" });
     doc.fire("input", { target: input, isTrusted: true, isComposing: false });
 
-    expect(sent).toEqual([
-      { t: "value", commit: false, tab: "T1", nodeId: 46, value: "recovered" },
-    ]);
+    expect(sent).toEqual([{ t: "value", commit: false, tab: "T1", nodeId: 46, value: "34" }]);
     expect(timers.pending()).toBe(0);
     timers.advance(500);
     expect(sent).toHaveLength(1);
@@ -890,7 +769,8 @@ describe("P1 input capture", () => {
     const doc = new FakeDocument();
     const input = new FakeElement(47);
     input.tagName = "INPUT";
-    input.value = "committed";
+    input.type = "number";
+    input.value = "56789";
     doc.activeElement = input;
     const sent: Up[] = [];
     const timers = createFakeTimers();
@@ -915,7 +795,7 @@ describe("P1 input capture", () => {
     doc.fire("keydown", keyboard(input, "Enter", { code: "Enter" }));
 
     expect(sent).toEqual([
-      { t: "value", commit: false, tab: "T1", nodeId: 47, value: "committed" },
+      { t: "value", commit: false, tab: "T1", nodeId: 47, value: "56789" },
       {
         t: "key",
         tab: "T1",
@@ -924,7 +804,7 @@ describe("P1 input capture", () => {
         code: "Enter",
         mods: 0,
         // What the field showed, for the gateway's submit guard.
-        expect: { node: 47, len: 9, hash: editHash("committed"), head: editHash("commi") },
+        expect: { node: 47, len: 5, hash: editHash("56789"), head: editHash("567") },
       },
     ]);
     expect(timers.pending()).toBe(0);
@@ -936,7 +816,8 @@ describe("P1 input capture", () => {
     const doc = new FakeDocument();
     const input = new FakeElement(48);
     input.tagName = "INPUT";
-    input.value = "blurred";
+    input.type = "number";
+    input.value = "8";
     doc.activeElement = input;
     const order: string[] = [];
     const timers = createFakeTimers();
@@ -973,11 +854,12 @@ describe("P1 input capture", () => {
     change.dispose();
   });
 
-  it("sends one immediate value and no text for a prompt value-field compositionend", () => {
+  it("sends one immediate value and no text for a prompt compositionend", () => {
     const doc = new FakeDocument();
     const input = new FakeElement(49);
     input.tagName = "INPUT";
-    input.value = "完成";
+    input.type = "number";
+    input.value = "90";
     doc.activeElement = input;
     const sent: Up[] = [];
     const timers = createFakeTimers();
@@ -998,9 +880,9 @@ describe("P1 input capture", () => {
     });
 
     doc.fire("compositionstart", { target: input, isTrusted: true, data: "" });
-    doc.fire("compositionend", { target: input, isTrusted: true, data: "完成" });
+    doc.fire("compositionend", { target: input, isTrusted: true, data: "90" });
 
-    expect(sent).toEqual([{ t: "value", commit: false, tab: "T1", nodeId: 49, value: "完成" }]);
+    expect(sent).toEqual([{ t: "value", commit: false, tab: "T1", nodeId: 49, value: "90" }]);
     expect(timers.pending()).toBe(0);
     timers.advance(500);
     expect(sent).toHaveLength(1);
@@ -1012,6 +894,7 @@ describe("P1 input capture", () => {
     const doc = new FakeDocument();
     const input = new FakeElement(50);
     input.tagName = "INPUT";
+    input.type = "number";
     const sent: Up[] = [];
     const timers = createFakeTimers();
     const change = attachChangeCapture({
@@ -1025,20 +908,20 @@ describe("P1 input capture", () => {
     });
 
     doc.fire("compositionstart", { target: input, isTrusted: true, data: "" });
-    input.value = "に";
+    input.value = "1";
     doc.fire("input", { target: input, isTrusted: true, isComposing: true });
     timers.advance(300);
-    input.value = "にほ";
+    input.value = "12";
     doc.fire("input", { target: input, isTrusted: true, isComposing: true });
     timers.advance(300);
     expect(sent).toEqual([]);
-    input.value = "にほん";
+    input.value = "123";
     doc.fire("input", { target: input, isTrusted: true, isComposing: true });
     timers.advance(499);
     expect(sent).toEqual([]);
     timers.advance(1);
 
-    expect(sent).toEqual([{ t: "value", commit: false, tab: "T1", nodeId: 50, value: "にほん" }]);
+    expect(sent).toEqual([{ t: "value", commit: false, tab: "T1", nodeId: 50, value: "123" }]);
     change.dispose();
   });
 
