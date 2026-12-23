@@ -546,13 +546,16 @@ await draw(
   },
 );
 
-await draw("admin", used, async ({ page, open, button, press, shot }) => {
+await draw("admin", used, async ({ page, open, button, shot }) => {
   const panel = await open("管理后台");
   await panel.getByText("chenmo", { exact: true }).waitFor();
   await shot("admin-users");
-  await press(panel.getByRole("button", { name: /^chenmo/ }));
+  await button("编辑用户「chenmo」", panel);
   await panel.getByText("chenmo@mail.example.com").waitFor();
   await shot("admin-users-edit");
+  await button("取消", panel);
+  await button("新建用户", panel);
+  await shot("admin-users-create");
   await button("会话", panel);
   await shot("admin-sessions");
   await button("资源", panel);
@@ -560,7 +563,6 @@ await draw("admin", used, async ({ page, open, button, press, shot }) => {
   await page.route("**/api/admin/overview", (route) =>
     route.fulfill({ status: 503, json: { error: "服务器暂时没有回应，请稍后再试。" } }),
   );
-  await button("刷新", panel);
   await panel.getByRole("alert").waitFor();
   await shot("admin-failed");
 });

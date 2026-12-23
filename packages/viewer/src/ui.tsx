@@ -104,12 +104,12 @@ export function FormEnd(props: {
         <button type="submit" class="btn primary" disabled={props.busy || props.disabled}>
           {props.submit}
         </button>
-        {props.children}
         {props.onCancel && (
           <button type="button" class="btn quiet" disabled={props.busy} onClick={props.onCancel}>
             取消
           </button>
         )}
+        {props.children}
       </div>
     </>
   );
