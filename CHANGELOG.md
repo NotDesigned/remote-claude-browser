@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.9.1] - 2026-12-23
+
+### 新增
+
+无
+
+### 变更
+
 - 手机上滚动时，页面不再自己跳：在长对话里往上滑、页面在上方加载更早的消息时，看着的内容留在原处；网络慢时，松手后不再被拉回刚才的位置；artifact 里滚动不再被弹回去。
 - 回复正在输出时往上滑着看，不再被拉回最底部：手机上往上滑时，网页现在能知道是人在滑。
 - 滑动还没停时用手指按住，只会让它停下，不再点到手指下面的内容。
@@ -1056,7 +1074,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.9.0...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.3...v0.9.0
 [0.8.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.1...v0.8.2
