@@ -12,11 +12,9 @@
  * Reflect.apply: a page that wraps MessagePort.prototype.postMessage or the onmessage setter
  * never sees a port it did not make.
  *
- * The fence carries the field's length, editHash and selection, never its text, except for the
- * submit guard (`text`), whose text stays in the gateway. A submit-guard fence is answered at
- * once: the guard compares what the field holds before Enter, and the gateway does not hold Enter
- * back for it unless the guard may refuse. Passwords, and fields that were passwords (a "show
- * password" toggle; rrweb keeps masking them), report their length only.
+ * The fence carries the field's length, editHash and selection, never its text. Passwords, and
+ * fields that were passwords (a "show password" toggle; rrweb keeps masking them), report their
+ * length only.
  */
 import {
   editableOffset,
@@ -75,7 +73,6 @@ export interface FenceOptions {
 export interface FenceCommand {
   reqId: number;
   n: number;
-  text?: boolean;
 }
 
 /** The editing host around the focused element of `document`, if it is in one. */
@@ -86,18 +83,17 @@ export function focusedEditingHost(document: Document): HTMLElement | null {
   return active;
 }
 
-/** What a fence reports, and the text itself for the submit guard. */
+/** What a fence reports. */
 export function readFocusedField(
   document: Document,
   getId: (node: Node) => number,
-): { edit: EditState | null; text: string | null } {
+): EditState | null {
   const active = deepFocusedElement(document);
-  if (active === null) return { edit: null, text: null };
+  if (active === null) return null;
   // Focus inside a cross-origin frame: that frame's recorder has the field (a P0 limit).
-  if (active.tagName.toLowerCase() === "iframe")
-    return { edit: { node: -1, len: 0, hash: "", sel: [0, 0] }, text: null };
+  if (active.tagName.toLowerCase() === "iframe") return { node: -1, len: 0, hash: "", sel: [0, 0] };
   const focus = describeFocus(active);
-  if (!focus.editable) return { edit: null, text: null };
+  if (!focus.editable) return null;
   const tag = active.tagName.toLowerCase();
   if (tag === "input" || tag === "textarea") {
     const control = active as HTMLInputElement | HTMLTextAreaElement;
@@ -110,21 +106,18 @@ export function readFocusedField(
     const backward = control.selectionDirection === "backward";
     const [anchor, focusAt] = backward ? [end, start] : [start, end];
     if (focus.password === true || wasPassword(control))
-      return { edit: { node, len: value.length, hash: "", sel: [anchor, focusAt] }, text: null };
+      return { node, len: value.length, hash: "", sel: [anchor, focusAt] };
     const text = normalizeEditableText(value);
     const clamp = (at: number) => Math.max(0, Math.min(at, text.length));
     return {
-      edit: {
-        node,
-        len: text.length,
-        hash: editHash(value),
-        sel: [clamp(anchor), clamp(focusAt)],
-      },
-      text,
+      node,
+      len: text.length,
+      hash: editHash(value),
+      sel: [clamp(anchor), clamp(focusAt)],
     };
   }
   const host = focusedEditingHost(active.ownerDocument);
-  if (host === null) return { edit: null, text: null };
+  if (host === null) return null;
   const raw = editableText(host);
   const text = normalizeEditableText(raw);
   const clamp = (at: number) => Math.max(0, Math.min(at, text.length));
@@ -142,7 +135,7 @@ export function readFocusedField(
       if (anchor >= 0 && focusAt >= 0 && anchor > focusAt) sel = [clamp(end), clamp(start)];
     }
   }
-  return { edit: { node: getId(host), len: text.length, hash: editHash(raw), sel }, text };
+  return { node: getId(host), len: text.length, hash: editHash(raw), sel };
 }
 
 /**
@@ -155,19 +148,13 @@ export function createFence(options: FenceOptions): (command: FenceCommand) => v
   let port: MessagePort | null = null;
 
   const answer = (command: FenceCommand) => {
-    let read: ReturnType<typeof readFocusedField>;
+    let edit: EditState | null;
     try {
-      read = readFocusedField(options.document, options.getId);
+      edit = readFocusedField(options.document, options.getId);
     } catch {
-      read = { edit: null, text: null };
+      edit = null;
     }
-    options.emitter.emit({
-      kind: "fence",
-      docId: options.docId,
-      n: command.n,
-      edit: read.edit,
-      ...(command.text === true && read.text !== null ? { text: read.text } : {}),
-    });
+    options.emitter.emit({ kind: "fence", docId: options.docId, n: command.n, edit });
     options.emitter.emit({ kind: "cmdres", reqId: command.reqId, ok: true });
   };
 
@@ -183,11 +170,6 @@ export function createFence(options: FenceOptions): (command: FenceCommand) => v
   };
 
   return (command) => {
-    // The submit guard reads the field as it is when the command runs, before Enter.
-    if (command.text === true) {
-      answer(command);
-      return;
-    }
     if (Channel === undefined) {
       // No channel to wait on: a microtask still runs after the command's own task.
       const run = () => answer(command);

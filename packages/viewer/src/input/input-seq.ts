@@ -1,12 +1,11 @@
 /**
  * Input sequence numbers and acknowledgements (`input-ack`).
  *
- * With a gateway that lists `ack1` in `hello.caps`, every input that can change a field (keys,
- * text, values, IME, pointer presses and releases: isAckedInput) gets `iseq`, numbered per tab
- * from 1 on each connection (a new connection is a new viewer to the gateway). The gateway
- * answers with cumulative acks: every input up to `iseq` was handled, its effects are in the page's
- * stream up to `seq` of `epoch`, and this is what the page's focused field now holds (length, hash
- * and selection, never its text).
+ * Every input that can change a field (keys, text, values, IME, pointer presses and releases:
+ * isAckedInput) gets `iseq`, numbered per tab from 1 on each connection (a new connection is a new
+ * viewer to the gateway). The gateway answers with cumulative acks: every input up to `iseq` was
+ * handled, its effects are in the page's stream up to `seq` of `epoch`, and this is what the page's
+ * focused field now holds (length, hash and selection, never its text).
  *
  * An ack means nothing to this page until its replay shows that far. It is held until the mirror
  * has applied stream position `seq` of the same epoch, so whoever acts on it compares the page's
@@ -15,12 +14,7 @@
  * input was handled, nothing more is known.
  */
 import {
-  CAP_ACK_ECHO,
-  CAP_INPUT_ACKS,
   isAckedInput,
-  CAP_PROXY_INPUT,
-  CAP_HYBRID_INPUT,
-  CAP_HYBRID_DEFAULT,
   type EditState,
   type InputAckMsg,
   type TabId,
@@ -41,9 +35,6 @@ export interface SettledAck {
   fenced: boolean;
   /** Only for "page": what the page's focused field held (null: no field had focus). */
   edit?: EditState | null;
-  failed: readonly number[];
-  /** One of `failed` was a `value` (a whole-field sync). */
-  failedValue: boolean;
   /** How long ago the input `iseq` was sent, when it was sent on this connection. */
   rtt?: number;
   final: boolean;
@@ -56,13 +47,11 @@ export interface InputLabStats {
   dispatchOnlyAcks: number;
   hashMatchAtFinal: number;
   hashMismatchAtFinal: number;
-  decayWhileOutstanding: number;
   ackRttP50: number | null;
   ackRttP95: number | null;
 }
 
-export type InputLabCounter =
-  "hashMatchAtFinal" | "hashMismatchAtFinal" | "decayWhileOutstanding" | "dispatchOnlyAcks";
+export type InputLabCounter = "hashMatchAtFinal" | "hashMismatchAtFinal" | "dispatchOnlyAcks";
 
 export interface InputSequencerOptions {
   now?: () => number;
@@ -71,21 +60,12 @@ export interface InputSequencerOptions {
 }
 
 export interface InputSequencer {
-  /** Every `hello`: a new connection numbers from 1 again, and its caps say what is on. */
-  hello(caps: readonly string[] | undefined): void;
-  /** The connection is gone: nothing outstanding will be acknowledged any more. */
-  connectionLost(): void;
-  /** Acks are sent (`ack1`): input is stamped and measured. */
-  enabled(): boolean;
-  /** Acks drive the typing echo (`ackecho1`). */
-  echoEnabled(): boolean;
-  /** Single-writer input is offered (`proxyin1`, only with `ack1`). */
-  proxyEnabled(): boolean;
-  /** Hybrid input is offered (`hybridin1`, only with `ack1`). */
-  hybridEnabled(): boolean;
-  /** Hybrid input is the default (`hybriddef1`, with `hybridin1` and `ack1`). */
-  hybridDefault(): boolean;
-  /** The message as it goes on the wire: with `iseq` for input when acks are on. */
+  /**
+   * The connection is gone, or a new one greets: nothing outstanding will be acknowledged any more,
+   * and numbers start from 1 again.
+   */
+  reset(): void;
+  /** The message as it goes on the wire: with `iseq` for input. */
   stamp(msg: SocketUp): SocketUp;
   /** The newest iseq sent for the tab on this connection, 0 before any. */
   lastStamped(tab: TabId): number;
@@ -105,20 +85,11 @@ export interface InputSequencer {
 /** Acks held for a tab whose replay is not live are given up as dispatch only past this many. */
 const MAX_HELD = 64;
 const RTT_SAMPLES = 256;
-/**
- * `value` iseqs remembered after their ack, to know a refusal that a later ack reports (an input
- * still queued when its tab was reset is refused after inputs that came later were acknowledged).
- */
-const VALUES_KEPT = 64;
 
 export function createInputSequencer(options: InputSequencerOptions = {}): InputSequencer {
   const now = options.now ?? (() => performance.now());
-  let caps: readonly string[] = [];
   /** Per tab: last iseq sent, last settled, when each unsettled one was sent. */
-  const tabs = new Map<
-    TabId,
-    { stamped: number; settled: number; sentAt: Map<number, number>; values: Set<number> }
-  >();
+  const tabs = new Map<TabId, { stamped: number; settled: number; sentAt: Map<number, number> }>();
   /** Per tab: acks waiting for the replay, in the order they came. */
   const held = new Map<TabId, InputAckMsg[]>();
   const applied = new Map<TabId, { epoch: number; nextSeq: number }>();
@@ -131,13 +102,12 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
     dispatchOnlyAcks: 0,
     hashMatchAtFinal: 0,
     hashMismatchAtFinal: 0,
-    decayWhileOutstanding: 0,
   };
 
   const tabState = (tab: TabId) => {
     let state = tabs.get(tab);
     if (state === undefined) {
-      state = { stamped: 0, settled: 0, sentAt: new Map(), values: new Set() };
+      state = { stamped: 0, settled: 0, sentAt: new Map() };
       tabs.set(tab, state);
     }
     return state;
@@ -159,12 +129,6 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
     }
     // The newest one stays: a final ack for the same iseq then says how long since that input.
     for (const iseq of state.sentAt.keys()) if (iseq < ack.iseq) state.sentAt.delete(iseq);
-    const failed = ack.failed ?? [];
-    const failedValue = failed.some((iseq) => state.values.has(iseq));
-    for (const iseq of state.values) {
-      if (state.values.size <= VALUES_KEPT) break;
-      state.values.delete(iseq);
-    }
     state.settled = ack.iseq;
     if (!page) counters.dispatchOnlyAcks += 1;
     const settled: SettledAck = {
@@ -173,8 +137,6 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
       mode: page ? "page" : "dispatch",
       fenced: ack.mode === "page",
       ...(page && ack.mode === "page" ? { edit: ack.edit } : {}),
-      failed,
-      failedValue,
       final: ack.final === true,
       ...(sample === undefined ? {} : { rtt: sample }),
     };
@@ -196,7 +158,7 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
     }
   };
 
-  const dropAll = () => {
+  const reset = () => {
     for (const [tab, queue] of held) {
       for (const ack of queue.splice(0)) settle(ack, false);
       held.delete(tab);
@@ -210,36 +172,13 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
   };
 
   return {
-    hello(next) {
-      dropAll();
-      caps = next ?? [];
-    },
-    connectionLost() {
-      dropAll();
-      caps = [];
-    },
-    enabled: () => caps.includes(CAP_INPUT_ACKS),
-    echoEnabled: () => caps.includes(CAP_INPUT_ACKS) && caps.includes(CAP_ACK_ECHO),
-    proxyEnabled: () => caps.includes(CAP_INPUT_ACKS) && caps.includes(CAP_PROXY_INPUT),
-    hybridEnabled: () => caps.includes(CAP_INPUT_ACKS) && caps.includes(CAP_HYBRID_INPUT),
-    hybridDefault: () =>
-      caps.includes(CAP_INPUT_ACKS) &&
-      caps.includes(CAP_HYBRID_INPUT) &&
-      caps.includes(CAP_HYBRID_DEFAULT),
+    reset,
     stamp(msg) {
-      if (!caps.includes(CAP_INPUT_ACKS)) {
-        if (msg.t === "key" && msg.expect !== undefined) {
-          const { expect: _expect, ...rest } = msg;
-          return rest;
-        }
-        return msg;
-      }
       // Hovers, drags, wheel and scroll go unstamped: the gateway fences nothing for them.
       if (!isAckedInput(msg)) return msg;
       const state = tabState(msg.tab);
       state.stamped += 1;
       state.sentAt.set(state.stamped, now());
-      if (msg.t === "value") state.values.add(state.stamped);
       counters.stamped += 1;
       return { ...msg, iseq: state.stamped };
     },

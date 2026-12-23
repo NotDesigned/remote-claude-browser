@@ -1,5 +1,5 @@
 /**
- * Which IME compositions a local text surface may commit (px-ime.ts, proxy-input.ts).
+ * Which IME compositions a local text surface may commit (px-ime.ts).
  *
  * Only a composition this browser started (trusted events) counts. Some native Chromium IME
  * traces end with an untrusted compositionend: its text is used only when it repeats the preedit

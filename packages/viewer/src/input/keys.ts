@@ -1,21 +1,12 @@
 /**
- * Keyboard capture and forwarding.
+ * Keyboard capture and forwarding outside text fields, whose keys, text, IME and paste are hybrid
+ * input's alone (hybrid-input.ts).
  *
- * keydown/keyup -> `key` msgs with CDP mods encoding (protocol Mod). Native text controls keep
- * editing and caret defaults; browser/page shortcuts that escape the field are contained.
- * Editing hosts and password fields edit natively, and change capture (change.ts) sends what
- * they hold as `value`, as it does for a value field's paste or IME commit. `text` is only the
- * fallback for a paste with files that an editing host refused, and for a paste outside any field.
+ * keydown/keyup -> `key` msgs with CDP mods encoding (protocol Mod). A control the browser edits
+ * itself (a number, a date) keeps its editing and caret defaults, and change capture (change.ts)
+ * sends what no key made; browser/page shortcuts are contained. `text` is a paste outside any field.
  */
-import {
-  expectHead,
-  Mod,
-  editHash,
-  editableText,
-  normalizeEditableText,
-  type EditExpect,
-  type TabId,
-} from "@mirror/protocol";
+import type { TabId } from "@mirror/protocol";
 import { createForwardedInputClock, type ForwardedInputClock } from "./forwarded";
 import { isElement, type SendInput } from "./pointer";
 import { eventMods, isPasteShortcut, keyEventMessage, sendKeyPress } from "./encode";
@@ -38,23 +29,14 @@ export interface KeyCaptureOptions {
   forwardedClock?: ForwardedInputClock;
   now?: () => number;
   flushComposing?(target: Element, complete?: boolean): void;
-  /**
-   * Files pasted without accompanying text (screenshots, copied images). They must reach the
-   * remote page as attachments; a native paste would only insert them into the local mirror.
-   */
+  /** Files pasted (screenshots, copied images): they reach the remote page as attachments. */
   onPasteFiles?(files: File[]): void;
   onEditableFocus?(focus: EditableFocus | null): void;
-  onKeyDown?(event: KeyboardEvent, focus: EditableFocus | null): void;
   /**
    * A key pressed outside any mirror field, before it is forwarded raw. True when focus was moved
    * to where the remote page types (see focus-follow.ts), so the key lands there instead.
    */
   routeTyping?(event: KeyboardEvent): boolean;
-  /**
-   * Text fields someone else edits (hybrid input, hybrid-input.ts): their keys, text, IME and
-   * paste are left alone here.
-   */
-  owns?(target: EventTarget | null): boolean;
 }
 
 /** Explicitly local browser/mirror shortcuts. They never reach the remote page. */
@@ -115,10 +97,11 @@ export function editingHostOf(target: EventTarget | null): HTMLElement | null {
   return host;
 }
 
-/** An editing host's text as sent: an editor holding only blank lines holds nothing. */
-export function sendableText(host: HTMLElement): string {
-  const text = editableText(host);
-  return text.trim() ? text : "";
+/** The text field at `target`: a text input, a textarea or an editing host, which can be edited. */
+export function hybridFieldElement(target: EventTarget | null): HTMLElement | null {
+  const host = editingHostOf(target);
+  if (host !== null) return host;
+  return isElement(target) && isTextEditable(target) ? target : null;
 }
 
 const NATIVE_EDITING_KEYS = new Set([
@@ -148,9 +131,9 @@ export const CARET_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * A keydown single-writer and hybrid input leave to the text it makes: one an IME or a soft
- * keyboard sends while it composes or stands in for its text (229, Process), a dead key, or one the
- * browser cannot name. Key capture here (onKey) has its own, different test.
+ * A keydown hybrid input leaves to the text it makes: one an IME or a soft keyboard sends while it
+ * composes or stands in for its text (229, Process), a dead key, or one the browser cannot name. Key
+ * capture here (onKey) has its own, different test.
  */
 export function isImePlaceholderKey(
   event: Pick<KeyboardEvent, "isComposing" | "keyCode" | "key">,
@@ -192,33 +175,16 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
   const now = options.now ?? Date.now;
   const forwardedClock = options.forwardedClock ?? createForwardedInputClock();
   let focused: EditableFocus | null = null;
-  // Enter says what the field showed when it went down, for the gateway's submit guard; the
-  // socket drops it again for a gateway without input acks.
+  // Enter says which control it was pressed in: one whose value the page refused holds it back.
   const send: SendInput = (message) => {
     if (message.t !== "key" || message.kind !== "down" || message.key !== "Enter")
       return options.send(message);
     const active = deepActiveElement(options.focusRoot ?? options.doc);
-    const expect = active === null ? null : editExpect(active, options.getNodeId);
-    options.send(expect === null ? message : { ...message, expect });
+    const node = active !== null && isValueEchoField(active) ? options.getNodeId(active) : -1;
+    options.send(node < 0 ? message : { ...message, expect: { node } });
   };
   let enterDown = false;
-  /**
-   * The IME composition a trusted compositionstart opened in an editing host, with the preedit
-   * its last trusted compositionupdate showed. Change capture sends the host's text once it ends.
-   */
-  let composition: { target: HTMLElement; preedit: string | null } | null = null;
   const composingKeyUps = new Set<string>();
-  /**
-   * Some Android keyboards (Sogou, Baidu) send Enter's keydown as the IME placeholder (229) and
-   * only the keyup names Enter. A single-line field gets no line-break beforeinput, and the local
-   * submit is contained, so 「前往」 did nothing. Such a keyup sends Enter, unless a composition
-   * ended since that keydown: then Enter only confirmed the IME's text, as on a desktop IME.
-   */
-  let placeholderDown: { composed: boolean } | null = null;
-  const sendEnter = (target: Element, mods: number) => {
-    options.flushComposing?.(target, true);
-    sendKeyPress(send, options.tab, "Enter", "Enter", mods);
-  };
   const notifyFocus = () => {
     const active = deepActiveElement(options.focusRoot ?? options.doc);
     if (!isTextEditable(active)) {
@@ -241,35 +207,13 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
     if (target !== undefined) options.flushComposing?.(target);
     queueMicrotask(notifyFocus);
   };
-  const owned = (event: Event) => options.owns?.(event.target) === true;
   const onKey = (event: KeyboardEvent, kind: "down" | "up") => {
-    if (!event.isTrusted || owned(event)) return;
+    if (!event.isTrusted || hybridFieldElement(event.target) !== null) return;
     const keyId = event.code || event.key;
-    if (
-      kind === "up" &&
-      event.key === "Enter" &&
-      !event.isComposing &&
-      placeholderDown !== null &&
-      !enterDown
-    ) {
-      const pending = placeholderDown;
-      placeholderDown = null;
-      if (!pending.composed && isElement(event.target) && isSingleLineField(event.target)) {
-        composingKeyUps.delete(keyId);
-        sendEnter(event.target, eventMods(event));
-        return;
-      }
-    }
     if (kind === "up" && composingKeyUps.delete(keyId)) return;
-    const host = editingHostOf(event.target);
     // Before the IME placeholder bail-out: a Process key here means an IME is starting with no
     // field to compose in. Moving focus now lets the composition, or the letter, land in one.
-    if (
-      kind === "down" &&
-      !event.isComposing &&
-      !(isElement(event.target) && isTextEditable(event.target)) &&
-      options.routeTyping?.(event) === true
-    ) {
+    if (kind === "down" && !event.isComposing && options.routeTyping?.(event) === true) {
       composingKeyUps.add(keyId);
       return;
     }
@@ -277,13 +221,9 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
       event.isComposing ||
       event.key === "Process" ||
       event.keyCode === 229 ||
-      event.which === 229 ||
-      (composition !== null && composition.target === host)
+      event.which === 229
     ) {
-      if (kind === "down") {
-        composingKeyUps.add(keyId);
-        placeholderDown = { composed: event.isComposing || composition !== null };
-      }
+      if (kind === "down") composingKeyUps.add(keyId);
       // IME placeholders do not type remotely. Do not let an earlier raw key suppress the
       // eventual native commit when a browser omits compositionstart/compositionend.
       if (isElement(event.target)) {
@@ -292,31 +232,11 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
       return;
     }
     if (isLocalShortcut(event)) return;
-    // An editing host and a password field edit natively: change capture sends what they hold.
-    if (
-      (host !== null || (isElement(event.target) && isPasswordField(event.target))) &&
-      ((event.key.length === 1 &&
-        ((!event.ctrlKey && !event.metaKey) ||
-          event.altKey ||
-          NATIVE_EDITING_SHORTCUTS.has(event.key.toLowerCase()))) ||
-        event.key === "Backspace" ||
-        event.key === "Delete" ||
-        (host !== null && event.key === "Enter" && event.shiftKey))
-    ) {
-      if (event.key === "Enter") enterDown = false;
-      if (kind === "down") options.onKeyDown?.(event, focused);
-      if (shouldPreventEchoFieldDefault(event)) event.preventDefault();
-      return;
-    }
-    if (kind === "down") {
-      placeholderDown = null;
-      composingKeyUps.delete(keyId);
-    }
+    if (kind === "down") composingKeyUps.delete(keyId);
     if (event.key === "Enter") enterDown = kind === "down";
     // The paste event carries this device's clipboard. Never send an OS paste shortcut to the
     // remote page, which would paste the remote browser's clipboard.
     if (isPasteShortcut(event)) return;
-    if (kind === "down") options.onKeyDown?.(event, focused);
     const target = isElement(event.target) ? event.target : focused?.element;
     if (kind === "down" && event.key === "Enter" && target !== undefined && isEchoField(target)) {
       options.flushComposing?.(target, true);
@@ -342,14 +262,11 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
   const onKeyDown = (event: KeyboardEvent) => onKey(event, "down");
   const onKeyUp = (event: KeyboardEvent) => onKey(event, "up");
   const onBeforeInput = (event: InputEvent) => {
-    if (owned(event)) return;
-    // Shift+Enter in an editing host is a native line break (onKey left it alone).
-    if (editingHostOf(event.target) !== null && event.inputType === "insertLineBreak") return;
     if (
       !event.isTrusted ||
       event.isComposing ||
-      (composition !== null && composition.target === editingHostOf(event.target)) ||
       (event.inputType !== "insertLineBreak" && event.inputType !== "insertParagraph") ||
+      hybridFieldElement(event.target) !== null ||
       !isElement(event.target) ||
       !isEchoField(event.target)
     ) {
@@ -359,37 +276,19 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
     if (enterDown) return;
     options.flushComposing?.(event.target, true);
     const mods = eventMods(event as InputEvent & KeyboardEvent);
-    // A soft keyboard's Enter that came without a key event is still the Enter that sends.
-    options.onKeyDown?.(
-      { key: "Enter", shiftKey: (mods & Mod.Shift) !== 0, isComposing: false } as KeyboardEvent,
-      focused,
-    );
     sendKeyPress(send, options.tab, "Enter", "Enter", mods);
   };
   const onPaste = (event: ClipboardEvent) => {
-    if (!event.isTrusted || owned(event)) return;
+    if (!event.isTrusted || hybridFieldElement(event.target) !== null) return;
     const files = options.onPasteFiles === undefined ? [] : pastedFiles(event.clipboardData);
     if (files.length > 0) {
       options.onPasteFiles?.(files);
-      const text = event.clipboardData?.getData("text/plain") ?? "";
-      const host = editingHostOf(event.target);
-      if (text === "" || host !== null) {
-        // A native paste would put the image into the local mirror only. Insert the text part as
-        // plain text instead, which change capture forwards.
+      if ((event.clipboardData?.getData("text/plain") ?? "") === "") {
         event.preventDefault();
         event.stopImmediatePropagation();
-        if (
-          text !== "" &&
-          host !== null &&
-          !host.ownerDocument.execCommand("insertText", false, text)
-        )
-          send({ t: "text", tab: options.tab, insert: text });
         return;
       }
-      // Value fields and non-editable targets take only the text below.
     }
-    // A native paste into an editing host reaches the page through change capture.
-    if (editingHostOf(event.target) !== null) return;
     const target = isElement(event.target) ? event.target : focused?.element;
     if (target !== undefined && isValueEchoField(target)) {
       // The native input event carries the complete post-paste value, including
@@ -400,63 +299,14 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
     const insert = event.clipboardData?.getData("text/plain");
     if (insert === undefined) return;
     send({ t: "text", tab: options.tab, insert });
-    if (target !== undefined && isEchoField(target)) {
-      forwardedClock.mark(nearestNodeId(target, options.getNodeId), now());
-    } else {
-      event.preventDefault();
-    }
+    event.preventDefault();
   };
-  const onCompositionStart = (event: CompositionEvent) => {
-    if (owned(event)) return;
-    if (placeholderDown !== null) placeholderDown.composed = true;
-    if (!event.isTrusted) return;
-    const target = editingHostOf(event.target);
-    if (target === null) return;
-    composition = { target, preedit: null };
-    forwardedClock.forget(nearestNodeId(target, options.getNodeId));
-  };
-  const onCompositionUpdate = (event: CompositionEvent) => {
-    if (!event.isTrusted || owned(event)) return;
-    const target = editingHostOf(event.target);
-    if (composition === null || composition.target !== target) return;
-    composition.preedit = event.data;
-  };
-  const onCompositionEnd = (event: CompositionEvent) => {
-    if (owned(event)) return;
-    if (placeholderDown !== null) placeholderDown.composed = true;
-    const target = editingHostOf(event.target);
-    if (target === null) return;
-    if (!event.isTrusted) {
-      // Chromium can expose an untrusted compositionend after trusted native IME input. Only the
-      // exact preedit a trusted compositionupdate showed in this host may stand for its commit.
-      if (composition === null || composition.target !== target) return;
-      if (event.data !== "" && event.data !== composition.preedit) return;
-    }
-    if (event.data === "") {
-      // A cancelled composition commits nothing.
-      if (composition?.target === target) composition = null;
-      return;
-    }
-    // Change capture sends the host's text on a trusted end but ignores an untrusted one.
-    if (!event.isTrusted) options.flushComposing?.(target, true);
-    composition = null;
-  };
-  const onInput = (event: Event) => {
-    const input = event as InputEvent;
-    if (!input.isTrusted || owned(event)) return;
-    if (editingHostOf(input.target) !== null && !input.isComposing) composition = null;
-  };
-
   options.doc.addEventListener("focusin", onFocusIn, true);
   options.doc.addEventListener("focusout", onFocusOut, true);
   options.doc.addEventListener("keydown", onKeyDown, true);
   options.doc.addEventListener("keyup", onKeyUp, true);
   options.doc.addEventListener("beforeinput", onBeforeInput, true);
   options.doc.addEventListener("paste", onPaste, true);
-  options.doc.addEventListener("compositionstart", onCompositionStart, true);
-  options.doc.addEventListener("compositionupdate", onCompositionUpdate, true);
-  options.doc.addEventListener("compositionend", onCompositionEnd, true);
-  options.doc.addEventListener("input", onInput, true);
   notifyFocus();
   return () => {
     options.doc.removeEventListener("focusin", onFocusIn, true);
@@ -465,11 +315,6 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
     options.doc.removeEventListener("keyup", onKeyUp, true);
     options.doc.removeEventListener("beforeinput", onBeforeInput, true);
     options.doc.removeEventListener("paste", onPaste, true);
-    options.doc.removeEventListener("compositionstart", onCompositionStart, true);
-    options.doc.removeEventListener("compositionupdate", onCompositionUpdate, true);
-    options.doc.removeEventListener("compositionend", onCompositionEnd, true);
-    options.doc.removeEventListener("input", onInput, true);
-    composition = null;
     composingKeyUps.clear();
   };
 }
@@ -490,41 +335,6 @@ export function quietKeyboardCorrections(target: EventTarget | null): void {
   if (input.getAttribute("autocapitalize") !== "off") input.setAttribute("autocapitalize", "off");
   if (input.getAttribute("autocorrect") !== "off") input.setAttribute("autocorrect", "off");
   if (input.getAttribute("spellcheck") !== "false") input.setAttribute("spellcheck", "false");
-}
-
-/**
- * What a mirror field shows, as the submit guard compares it with the page's field: its rrweb id
- * (the editing host's, for rich editors), the length and editHash of its normalized text, and the
- * hash of all but its last expectTail(len) code units. A password shows a mask here, not its text:
- * its hash is "", which the guard skips. Null outside a text field.
- */
-export function editExpect(element: Element, getNodeId: (node: Node) => number): EditExpect | null {
-  let field: HTMLElement;
-  let raw: string;
-  if (isValueEchoField(element)) {
-    field = element;
-    raw = typeof element.value === "string" ? element.value : "";
-  } else {
-    const host = editingHostOf(element);
-    if (host === null) return null;
-    field = host;
-    raw = editableText(host);
-  }
-  const node = getNodeId(field);
-  if (node < 0) return null;
-  if (isPasswordField(field)) return { node, len: raw.length, hash: "", head: "" };
-  const text = normalizeEditableText(raw);
-  return {
-    node,
-    len: text.length,
-    hash: editHash(text),
-    head: expectHead(text),
-  };
-}
-
-/** An input that submits on Enter instead of taking a line break. */
-function isSingleLineField(element: Element): boolean {
-  return element.tagName.toLowerCase() === "input" && isTextEditable(element);
 }
 
 /** Return the real focused element, descending through same-origin active iframe elements. */
@@ -574,28 +384,41 @@ export function collectSubtreeNodeIds(
 }
 
 /**
- * Inputs that are not text fields here: buttons and boxes, and the ones a browser edits with its
- * own picker or spinner (a date, a time, a number, a colour, a slider). Their value goes to the
- * page whole, as a select's does (change.ts), never through single-writer input's proxy.
+ * Inputs the browser edits with its own box, picker or spinner. Their value goes to the page whole
+ * (change.ts): a number or a date has no selection a script can read, so an edit of one cannot be
+ * told as keys.
  */
-const NON_TEXT_INPUT_TYPES = new Set([
-  "button",
+const VALUE_INPUT_TYPES = [
   "checkbox",
   "color",
   "date",
   "datetime-local",
-  "file",
-  "hidden",
-  "image",
   "month",
   "number",
   "radio",
   "range",
-  "reset",
-  "submit",
   "time",
   "week",
+];
+const NON_TEXT_INPUT_TYPES = new Set([
+  ...VALUE_INPUT_TYPES,
+  "button",
+  "file",
+  "hidden",
+  "image",
+  "reset",
+  "submit",
 ]);
+
+/** A control whose value goes to the page whole: a select, or an input of VALUE_INPUT_TYPES. */
+export function isValueControl(element: Element): element is HTMLInputElement | HTMLSelectElement {
+  if (hybridFieldElement(element) !== null) return false;
+  const tag = element.tagName.toLowerCase();
+  if (tag === "select") return true;
+  return (
+    tag === "input" && VALUE_INPUT_TYPES.includes((element as HTMLInputElement).type.toLowerCase())
+  );
+}
 
 /**
  * Files carried by a paste. Office apps add a picture rendition of copied text or cells; such a

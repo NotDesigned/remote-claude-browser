@@ -5,7 +5,7 @@
  *
  * The gateway answers one with the editor's subtree (live tree) or the cached snapshot; mirror.ts
  * hands either on here first (accept). Whatever cannot be done in place asks for a fresh snapshot,
- * which rebuilds the page, but not under the fingers of someone typing with hybrid input.
+ * which rebuilds the page, but not under the fingers of someone typing.
  */
 import type { Down, TabId } from "@mirror/protocol";
 import { patchEditable } from "./editable-patch";
@@ -14,9 +14,8 @@ import type { LiveState } from "./mirror-replayer";
 
 /** How long an editor's catch-up may take before the page is rebuilt instead. */
 export const EDITABLE_PATCH_WAIT_MS = 5_000;
-/** While the person is still typing, the editor is caught up this much later, this many times. */
+/** While the person is still typing, the editor is caught up this much later. */
 export const EDITABLE_PATCH_RETRY_MS = 700;
-const EDITABLE_PATCH_RETRIES = 8;
 
 type Answer = Extract<Down, { t: "snapshot" | "subtree" }>;
 
@@ -33,8 +32,6 @@ export interface EditorCatchUpOptions {
   recover(reason: string): void;
   /** The person typed so recently that the editor's text is still on its way to the page. */
   busy(): boolean;
-  /** Busy editors wait as long as they are busy, instead of a rebuild after a few tries. */
-  patient(): boolean;
   /** An editor was brought back in step. */
   patched(): void;
 }
@@ -61,7 +58,6 @@ export function createEditorCatchUp(options: EditorCatchUpOptions): EditorCatchU
     nodeId: number;
     reason: string;
     timer: ReturnType<typeof setTimeout>;
-    retries: number;
     /** Asked for again while this one was on its way: the page changed since it was taken. */
     again?: boolean;
   } | null = null;
@@ -83,7 +79,7 @@ export function createEditorCatchUp(options: EditorCatchUpOptions): EditorCatchU
   const rebuildWhenIdle = (live: LiveState, reason: string) => {
     cancelRebuild();
     if (!options.inView(live)) return;
-    if (!options.patient() || !options.busy()) {
+    if (!options.busy()) {
       options.recover(reason);
       return;
     }
@@ -106,16 +102,16 @@ export function createEditorCatchUp(options: EditorCatchUpOptions): EditorCatchU
     return node?.nodeType === 1 && node.isContentEditable === true && node.isConnected;
   };
 
-  const reconcile = (reason: string, target?: number, retries = 0) => {
+  const reconcile = (reason: string, target?: number) => {
     const live = options.page();
     if (live === null) {
       cancel();
       options.recover(reason);
       return;
     }
-    // With hybrid input, the editor last caught up stands in for a focused one: a press on the
-    // page's send button takes the replay's focus off it, and its catch-up is still that editor's.
-    const known = target ?? (options.patient() && last?.live === live ? last.nodeId : undefined);
+    // The editor last caught up stands in for a focused one: a press on the page's send button
+    // takes the replay's focus off it, and its catch-up is still that editor's.
+    const known = target ?? (last?.live === live ? last.nodeId : undefined);
     const focused = focusedEditor(live);
     const here = known !== undefined && isEditor(live, known) ? known : null;
     const nodeId = target === undefined ? (focused ?? here) : (here ?? focused);
@@ -141,7 +137,6 @@ export function createEditorCatchUp(options: EditorCatchUpOptions): EditorCatchU
       tab: live.tab,
       nodeId,
       reason,
-      retries,
       timer: setTimeout(() => {
         pending = null;
         rebuildWhenIdle(live, `${reason}: no catch-up`);
@@ -150,7 +145,7 @@ export function createEditorCatchUp(options: EditorCatchUpOptions): EditorCatchU
   };
 
   return {
-    reconcile: (reason, nodeId) => reconcile(reason, nodeId),
+    reconcile,
     awaiting: (tab) => pending?.tab === tab,
     accept(message) {
       const asked = pending;
@@ -166,12 +161,9 @@ export function createEditorCatchUp(options: EditorCatchUpOptions): EditorCatchU
       // The rest of the page is the same in both: the replay has applied all it was given.
       if (options.busy()) {
         // Text typed since is not in the catch-up: taking it now would take those keys away.
-        if (asked.retries >= EDITABLE_PATCH_RETRIES && !options.patient())
-          options.recover(asked.reason);
-        else
-          setTimeout(() => {
-            if (options.inView(live)) reconcile(asked.reason, asked.nodeId, asked.retries + 1);
-          }, EDITABLE_PATCH_RETRY_MS);
+        setTimeout(() => {
+          if (options.inView(live)) reconcile(asked.reason, asked.nodeId);
+        }, EDITABLE_PATCH_RETRY_MS);
         return true;
       }
       const patched = patchEditable({

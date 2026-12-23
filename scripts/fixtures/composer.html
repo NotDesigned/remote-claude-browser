@@ -73,7 +73,9 @@
         if (!event.isTrusted) window.untrustedEvents += 1;
         const target = event.target;
         const field =
-          target && target.closest ? target.closest("#composer, #plain, #secret") : null;
+          target && target.closest
+            ? target.closest("#composer, #plain, #secret, [data-text]")
+            : null;
         window.inputLog.push({
           type: event.type,
           isTrusted: event.isTrusted,

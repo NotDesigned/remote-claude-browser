@@ -11,27 +11,13 @@ import {
   type InputAckMsg,
 } from "../../packages/protocol/src/index";
 import { deflateRawSync } from "node:zlib";
-import {
-  ackCaps,
-  createAckScheduler,
-  parseAckMode,
-  type AckScheduler,
-  type GuardClass,
-  type InputAcksMode,
-} from "../../packages/gateway/src/input/acks";
+import { createAckScheduler, type AckScheduler } from "../../packages/gateway/src/input/acks";
 import type { TabHub } from "../../packages/gateway/src/hub/tabhub";
 import type { InputMsg, InputRelayDeps } from "../../packages/gateway/src/input/relay";
 
-/** MIRROR_INPUT_ACKS for a smoke: "on" unless set. */
-export function smokeAckMode(env: Record<string, string | undefined> = process.env): InputAcksMode {
-  return parseAckMode("MIRROR_INPUT_ACKS", env.MIRROR_INPUT_ACKS, "on");
-}
-
 export interface AckHarness {
-  mode: InputAcksMode;
-  caps: string[];
   /** Spread into createInputRelay's deps. */
-  relayDeps: Pick<InputRelayDeps, "onDispatched" | "beforeDispatch" | "onReset" | "onForget">;
+  relayDeps: Pick<InputRelayDeps, "onDispatched" | "onReset" | "onForget">;
   /** Once the relay exists. */
   attach(relay: { enqueue(tab: string, task: () => Promise<void>): void }): void;
   /** Where acks for a viewer go (its connection, through the slow link). */
@@ -43,7 +29,6 @@ export interface AckHarness {
    * measure of the protocol's 160-byte budget).
    */
   sent: Array<{ viewerId: string; ack: InputAckMsg; bytes: number; deflated: number }>;
-  guard: Record<GuardClass, number>;
   fenceTimes: number[];
   /** Each final ack: how long after its last input was dispatched the gateway sent it. */
   finalLags: number[];
@@ -63,14 +48,12 @@ export interface AckHarness {
 }
 
 export function createAckHarness(options: {
-  mode?: InputAcksMode;
   hub: () => TabHub;
   sendCmd(tab: string, command: AgentCmdInput): Promise<CmdRes>;
   /** The page's focused field's own text, or null when none (for pageHash). */
   pageText?: () => Promise<string | null>;
 }): AckHarness {
   const reads = new Set<Promise<void>>();
-  const mode = options.mode ?? smokeAckMode();
   let scheduler: AckScheduler | undefined;
   const routes = new Map<string, (down: Down) => void>();
   /** When the relay dispatched each iseq (one viewer per run). */
@@ -115,27 +98,18 @@ export function createAckHarness(options: {
     return false;
   };
   const harness: AckHarness = {
-    mode,
-    caps: ackCaps(mode),
-    relayDeps:
-      mode === "off"
-        ? {}
-        : {
-            onDispatched: (viewerId: string, message: InputMsg, ok: boolean) => {
-              const iseq = (message as { iseq?: number }).iseq;
-              if (iseq !== undefined) dispatchedAt.set(iseq, performance.now());
-              scheduler?.noteDispatched(viewerId, message, ok);
-            },
-            beforeDispatch: async (viewerId: string, message: InputMsg) =>
-              (await scheduler?.beforeDispatch(viewerId, message)) ?? true,
-            onReset: (tab: string) => scheduler?.reset(tab),
-            onForget: (tab: string) => scheduler?.forget(tab),
-          },
+    relayDeps: {
+      onDispatched: (viewerId: string, message: InputMsg, ok: boolean) => {
+        const iseq = (message as { iseq?: number }).iseq;
+        if (iseq !== undefined) dispatchedAt.set(iseq, performance.now());
+        scheduler?.noteDispatched(viewerId, message, ok);
+      },
+      onReset: (tab: string) => scheduler?.reset(tab),
+      onForget: (tab: string) => scheduler?.forget(tab),
+    },
     attach(relay) {
-      if (mode === "off") return;
       scheduler = createAckScheduler({
-        fence: (tab, n, text) =>
-          options.sendCmd(tab, { cmd: "fence", n, ...(text === true ? { text: true } : {}) }),
+        fence: (tab, n) => options.sendCmd(tab, { cmd: "fence", n }),
         hubFor: () => options.hub(),
         sendTo(viewerId, ack) {
           const json = JSON.stringify(ack);
@@ -188,10 +162,6 @@ export function createAckHarness(options: {
           routes.get(viewerId)?.(ack);
         },
         enqueue: relay.enqueue,
-        guard: "shadow",
-        onGuard: (_tab, kind) => {
-          harness.guard[kind] += 1;
-        },
         onFenceTime: (ms) => harness.fenceTimes.push(ms),
       });
     },
@@ -218,7 +188,6 @@ export function createAckHarness(options: {
       }
     },
     sent: [],
-    guard: { match: 0, rewrite: 0, stale: 0, focus: 0, timeout: 0 },
     fenceTimes: [],
     finalLags: [],
     ordering: { inOrder: 0, outOfOrder: 0 },
@@ -240,14 +209,12 @@ export function percentile(values: readonly number[], q: number): number | null 
 
 /** What a viewer's inputlab recorded (window.__mirrorInputLab, read in the page). */
 export interface LabReport {
-  caps: { acks: boolean; echo: boolean };
   stamped: number;
   acks: InputAckMsg[];
   settled: Array<{
     iseq: number;
     mode: "page" | "dispatch";
     final: boolean;
-    failed: number[];
     edit?: { node: number; hash: string } | null;
     localHash?: string;
     rtt?: number;
@@ -257,7 +224,6 @@ export interface LabReport {
   stats: {
     hashMatchAtFinal: number;
     hashMismatchAtFinal: number;
-    decayWhileOutstanding: number;
     dispatchOnlyAcks: number;
     ackRttP50: number | null;
     ackRttP95: number | null;
@@ -278,7 +244,6 @@ export const readLabScript = (tab: string): LabReport => {
   const lab = (window as unknown as { __mirrorInputLab?: any }).__mirrorInputLab;
   if (lab === undefined) throw new Error("no inputlab: open the viewer with ?inputlab=1");
   return {
-    caps: lab.caps(),
     stamped: lab.lastStamped(tab),
     acks: lab.acks.filter((ack: InputAckMsg) => ack.tab === tab),
     settled: lab.settled.filter((settled: { tab: string }) => settled.tab === tab),

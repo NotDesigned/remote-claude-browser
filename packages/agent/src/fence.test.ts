@@ -148,7 +148,7 @@ describe("fence", () => {
     ).toEqual([1, 2, 3, 4, 5]);
   });
 
-  it("reports a textarea's length, hash and selection, and its text only when asked", async () => {
+  it("reports a textarea's length, hash and selection, never its text", async () => {
     const document = fakeDocument();
     const textarea = element(document, "textarea", [], {
       value: "hello\u00a0world\n",
@@ -160,18 +160,9 @@ describe("fence", () => {
     document.activeElement = textarea;
     const { handler, messages, settled } = harness(document, new Map([[textarea, 12]]));
     handler({ cmd: "fence", reqId: 1, n: 1 });
-    handler({ cmd: "fence", reqId: 2, n: 2, text: true });
     await settled();
     const edit = { node: 12, len: 11, hash: editHash("hello world"), sel: [5, 11] };
-    const fences = messages.filter((message) => message.kind === "fence");
-    expect(fences.find((fence) => fence.n === 1)).toEqual({ kind: "fence", docId: 77, n: 1, edit });
-    expect(fences.find((fence) => fence.n === 2)).toEqual({
-      kind: "fence",
-      docId: 77,
-      n: 2,
-      edit,
-      text: "hello world",
-    });
+    expect(messages[0]).toEqual({ kind: "fence", docId: 77, n: 1, edit });
   });
 
   it("reports an editing host's text as editableText does, with the caret mapped into it", async () => {
@@ -186,14 +177,13 @@ describe("fence", () => {
     paragraph.isContentEditable = true;
     document.selection = { node: second, offset: 3 };
     const { handler, messages, settled } = harness(document, new Map([[host, 30]]));
-    handler({ cmd: "fence", reqId: 1, n: 1, text: true });
+    handler({ cmd: "fence", reqId: 1, n: 1 });
     await settled();
     expect(messages[0]).toEqual({
       kind: "fence",
       docId: 77,
       n: 1,
       edit: { node: 30, len: 11, hash: editHash("hello\nworld"), sel: [9, 9] },
-      text: "hello\nworld",
     });
   });
 
@@ -270,7 +260,7 @@ describe("fence", () => {
     });
     document.activeElement = password;
     const { handler, messages, settled } = harness(document, new Map([[password, 3]]));
-    handler({ cmd: "fence", reqId: 1, n: 1, text: true });
+    handler({ cmd: "fence", reqId: 1, n: 1 });
     await settled();
     expect(messages[0]).toEqual({
       kind: "fence",
@@ -295,29 +285,9 @@ describe("fence", () => {
     document.activeElement = shown;
     const { handler, messages, settled } = harness(document, new Map([[shown, 9]]));
     handler({ cmd: "fence", reqId: 1, n: 1 });
-    handler({ cmd: "fence", reqId: 2, n: 2, text: true });
     await settled();
-    const fences = messages.filter((message) => message.kind === "fence");
-    expect(fences).toHaveLength(2);
-    for (const fence of fences)
-      expect(fence).toMatchObject({ edit: { node: 9, len: 14, hash: "", sel: [14, 14] } });
+    expect(messages[0]).toMatchObject({ edit: { node: 9, len: 14, hash: "", sel: [14, 14] } });
     expect(JSON.stringify(messages)).not.toContain("hunter2");
-  });
-
-  it("answers a submit-guard fence at once, with the field as it is before Enter", () => {
-    const document = fakeDocument();
-    const textarea = element(document, "textarea", [], {
-      value: "send me",
-      selectionStart: 7,
-      selectionEnd: 7,
-      disabled: false,
-      readOnly: false,
-    });
-    document.activeElement = textarea;
-    const { handler, messages } = harness(document, new Map([[textarea, 4]]));
-    handler({ cmd: "fence", reqId: 1, n: 1, text: true });
-    expect(messages.map((message) => message.kind)).toEqual(["fence", "cmdres"]);
-    expect(messages[0]).toMatchObject({ n: 1, text: "send me" });
   });
 
   it("posts on its channel with the port methods captured at evaluation", async () => {
@@ -353,7 +323,7 @@ describe("fence", () => {
     button.activeElement = element(button, "input", [], { type: "checkbox", value: "on" });
     for (const current of [fakeDocument(), document, button]) {
       const { handler, messages, settled } = harness(current);
-      handler({ cmd: "fence", reqId: 1, n: 1, text: true });
+      handler({ cmd: "fence", reqId: 1, n: 1 });
       await settled();
       expect(messages[0]).toEqual({ kind: "fence", docId: 77, n: 1, edit: null });
     }

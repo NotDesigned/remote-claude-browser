@@ -1,6 +1,6 @@
 /**
- * A small fake DOM for the single-writer input tests (proxy-input, predict-overlay, read-only):
- * enough of elements, text fields, events and frames to drive them without a browser. Test-only.
+ * A small fake DOM for the hybrid input tests: enough of elements, text fields and events to drive
+ * them without a browser. Test-only.
  */
 type Listener = (event: never) => void;
 
@@ -36,7 +36,6 @@ export function fakeEvent(type: string, init: Record<string, unknown> = {}): Fak
     type,
     isTrusted: true,
     defaultPrevented: false,
-    timeStamp: 0,
     preventDefault() {
       event.defaultPrevented = true;
     },
@@ -48,7 +47,6 @@ export function fakeEvent(type: string, init: Record<string, unknown> = {}): Fak
 
 export class FakeElement extends FakeEventTarget {
   readonly nodeType = 1;
-  readonly style: Record<string, string> = {};
   readonly attributes = new Map<string, string>();
   children: FakeElement[] = [];
   parentElement: FakeElement | null = null;
@@ -56,10 +54,6 @@ export class FakeElement extends FakeEventTarget {
   isContentEditable = false;
   disabled = false;
   readOnly = false;
-  className = "";
-  tabIndex = 0;
-  autocomplete = "";
-  wrap = "";
   textContent: string | null = "";
   value = "";
   type = "text";
@@ -86,9 +80,6 @@ export class FakeElement extends FakeEventTarget {
   getAttribute(name: string) {
     return this.attributes.get(name) ?? null;
   }
-  removeAttribute(name: string) {
-    this.attributes.delete(name);
-  }
   append(...nodes: FakeElement[]) {
     for (const node of nodes) this.appendChild(node);
   }
@@ -96,10 +87,6 @@ export class FakeElement extends FakeEventTarget {
     node.parentElement = this;
     this.children.push(node);
     return node;
-  }
-  replaceChildren(...nodes: FakeElement[]) {
-    this.children = [];
-    this.append(...nodes);
   }
   remove() {
     if (this.parentElement)
@@ -143,28 +130,11 @@ export class FakeElement extends FakeEventTarget {
       if (current === this) return true;
     return false;
   }
-  setRangeText(text: string, start: number, end: number) {
-    this.value = this.value.slice(0, start) + text + this.value.slice(end);
-    this.selectionStart = this.selectionEnd = start + text.length;
-  }
-  getBoundingClientRect() {
-    return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
-  }
 }
 
 export class FakeDocument extends FakeEventTarget {
   activeElement: FakeElement | null = null;
   readonly body: FakeElement;
-  frames: Array<() => void> = [];
-  readonly defaultView = {
-    requestAnimationFrame: (callback: (time: number) => void) => {
-      this.frames.push(() => callback(0));
-      return this.frames.length;
-    },
-    cancelAnimationFrame: () => undefined,
-    getComputedStyle: (_element: FakeElement) => ({}) as CSSStyleDeclaration,
-    navigator: { clipboard: undefined },
-  };
   constructor() {
     super();
     this.body = new FakeElement("body", this);
@@ -172,17 +142,4 @@ export class FakeDocument extends FakeEventTarget {
   createElement(tag: string) {
     return new FakeElement(tag, this);
   }
-  /** Runs the animation frames queued so far. */
-  frame() {
-    const due = this.frames;
-    this.frames = [];
-    for (const run of due) run();
-  }
-}
-
-/** A field as the person types into it: value and caret change, then `input`. */
-export function typeInto(field: FakeElement, value: string, caret = value.length, init = {}) {
-  field.value = value;
-  field.selectionStart = field.selectionEnd = caret;
-  return field.emit(fakeEvent("input", { isComposing: false, inputType: "insertText", ...init }));
 }

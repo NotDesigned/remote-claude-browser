@@ -1,6 +1,7 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  commonEnds,
   compact,
   holds,
   mapOffset,
@@ -10,7 +11,13 @@ import {
   type FieldState,
   type HybridOp,
 } from "./hybrid-plan";
-import { nextGrapheme, previousGrapheme } from "./proxy-plan";
+
+const graphemes = (text: string) =>
+  Array.from(new Intl.Segmenter().segment(text), (part) => part.segment);
+/** Code units of the grapheme before `at` (0 at the start), and of the one after it. */
+const previousGrapheme = (text: string, at: number) =>
+  graphemes(text.slice(0, at)).at(-1)?.length ?? 0;
+const nextGrapheme = (text: string, at: number) => graphemes(text.slice(at))[0]?.length ?? 0;
 
 const clamp = (at: number, text: string) => Math.max(0, Math.min(at, text.length));
 
@@ -67,6 +74,95 @@ const plan = (prev: FieldState, next: FieldState, key?: string, shift = false) =
 };
 const count = (ops: HybridOp[], key: string) =>
   ops.filter((op) => op.t === "key" && op.key === key).length;
+
+/** A field's state written with | for the caret, or [ ] around a selection. */
+const field = (text: string): FieldState => {
+  const [anchor, head] = [text.search(/[|[]/), text.search(/[|\]]/)];
+  return at(text.replace(/[|[\]]/g, ""), anchor, text.includes("[") ? head - 1 : head);
+};
+const back = (count: number) =>
+  Array.from({ length: count }, () => ({ t: "key", key: "Backspace" }) as const);
+const forward = (count: number) =>
+  Array.from({ length: count }, () => ({ t: "key", key: "Delete" }) as const);
+const insert = (text: string): HybridOp => ({ t: "insert", text });
+const char = (text: string): HybridOp => ({ t: "char", text });
+
+describe("an edit next to the caret, told as a keyboard would", () => {
+  it.each<[string, string, string, string | undefined, HybridOp[]]>([
+    ["a space, as its key", "ab|", "ab |", " ", [char(" ")]],
+    ["text no key just typed", "ab|", "abc|", undefined, [insert("c")]],
+    ["another character than the key's", "ab|", "abé|", "e", [insert("é")]],
+    ["a soft keyboard's word", "say |", "say hello |", "o", [insert("hello ")]],
+    ["at a caret in the middle", "a|c", "ab|c", "b", [char("b")]],
+    ["into an empty field", "|", "x|", "x", [char("x")]],
+    ["an IME's text", "pinyin |", "pinyin 你好|", undefined, [insert("你好")]],
+    ["an emoji", "smile |", "smile 😀|", undefined, [insert("😀")]],
+    ["a family of emoji", "|", "👩‍👩‍👧|", undefined, [insert("👩‍👩‍👧")]],
+    ["several lines pasted", "x|", "xone\ntwo|", undefined, [insert("one\ntwo")]],
+    ["a word deleted back", "one two|", "one |", undefined, back(3)],
+    ["an emoji deleted back", "a😀|", "a|", undefined, back(1)],
+    ["a family of emoji deleted back", "a👩‍👩‍👧|", "a|", undefined, back(1)],
+    ["a flag deleted forward", "|🇨🇳b", "|b", undefined, forward(1)],
+    ["deleted back in the middle", "abc|def", "ab|def", undefined, back(1)],
+    ["Chinese characters deleted back", "你好世界|", "你好|", undefined, back(2)],
+    ["everything deleted", "hello|", "|", undefined, back(5)],
+    ["deleted on both sides", "ab|cd", "a|d", undefined, [...back(1), ...forward(1)]],
+    ["an autocorrected word", "fix teh |", "fix the |", undefined, [...back(3), insert("he ")]],
+    [
+      "a word composed again (Gboard)",
+      "hello wrold|",
+      "hello world|",
+      undefined,
+      [...back(4), insert("orld")],
+    ],
+    ["typed over a selection", "a[bc]d", "ax|d", "x", [char("x")]],
+    ["a selection deleted", "a[bc]d", "a|d", undefined, back(1)],
+    ["everything selected and typed over", "[hello]", "y|", "y", [char("y")]],
+  ])("%s", (_name, prev, next, key, ops) => {
+    expect(plan(field(prev), field(next), key)).toEqual(ops);
+  });
+
+  it.each([
+    ["a word, the caret left where the keyboard left it", "fix teh |", "fix the| "],
+    ["a word away from the caret", "teh cat sat|", "the cat sat|"],
+    ["after the caret", "|ab xyz", "|ab xz"],
+    ["an IME's reconversion", "我想去北京|", "我想去背景|"],
+    ["two dashes made one", "a --|", "a —|"],
+    ["text with an emoji suggestion", "love |", "❤️ |"],
+    ["the caret moved with the edit", "ab|", "|abc"],
+    ["an edit starting outside the selection", "ab[cd]", "x|"],
+  ])("ends where the person's field did: %s", (_name, prev, next) => {
+    plan(field(prev), field(next));
+  });
+
+  it("selects the range instead once that takes more than 48 presses", () => {
+    const count = (length: number) =>
+      plan(field(`${"y".repeat(length)}|`), field("|")).filter(
+        (op) => op.t === "key" && op.key === "Backspace",
+      ).length;
+    expect(count(48)).toBe(48);
+    expect(count(49)).toBe(1);
+  });
+
+  it("never splits a surrogate pair where the texts begin to differ", () => {
+    expect(commonEnds("a😀", "a😃")).toEqual({ prefix: 1, suffix: 0 });
+    expect(commonEnds("😀b", "😃b")).toEqual({ prefix: 0, suffix: 1 });
+    expect(commonEnds("abc", "abc")).toEqual({ prefix: 3, suffix: 0 });
+  });
+
+  it("counts code points in a browser without Intl.Segmenter", async () => {
+    vi.resetModules();
+    vi.stubGlobal("Intl", { ...Intl, Segmenter: undefined });
+    try {
+      const without = await import("./hybrid-plan");
+      // A flag is one grapheme but two code points.
+      expect(without.planHybridEdit(field("a🇯🇵|"), field("a|"))).toEqual(back(2));
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  });
+});
 
 describe("hybrid edit plans", () => {
   it("types a key's character as that key, an IME's or a keyboard's word as text", () => {

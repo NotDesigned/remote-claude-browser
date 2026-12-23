@@ -5,7 +5,7 @@ import { createHybridInput, createHybridLab, ENGAGED_MS, RELEASE_MS } from "./hy
 import { editableFieldText, type HybridField } from "./hybrid-field";
 import type { FieldState, Sel } from "./hybrid-plan";
 import type { SettledAck } from "./input-seq";
-import { FakeDocument, FakeElement, fakeEvent } from "./proxy-test-dom";
+import { FakeDocument, FakeElement, fakeEvent } from "./fake-dom";
 
 /** An editing host as hybrid input sees it: its text and selection, changed by the test. */
 function fakeEditable(element: FakeElement) {
@@ -50,6 +50,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
   const lab = createHybridLab();
   const echoed: number[] = [];
   const reconciles: number[] = [];
+  const pastedFiles: File[][] = [];
   const hybrid = createHybridInput({
     active: () => true,
     tab: () => "t",
@@ -69,6 +70,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
       reconciles.push(stamped);
       return true;
     },
+    onPasteFiles: (files) => pastedFiles.push(files),
     ...(editable === null
       ? {}
       : {
@@ -132,8 +134,6 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
       mode: "page",
       fenced: true,
       edit: { node: 7, len: text.length, hash: editHash(text), sel },
-      failed: [],
-      failedValue: false,
       final: true,
     };
     hybrid.settled(ack);
@@ -174,6 +174,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
     lab,
     echoed,
     reconciles,
+    pastedFiles,
     read,
     set,
     emit,
@@ -325,15 +326,6 @@ describe("hybrid input: delivery", () => {
     expect(t.read().text).toBe("drafts");
   });
 
-  it("leaves the field's own events alone for the legacy capture (owns)", () => {
-    const t = setup();
-    expect(t.hybrid.owns(t.field as never)).toBe(true);
-    expect(t.hybrid.owns(t.other as never)).toBe(false);
-    const box = t.doc.createElement("input");
-    box.type = "checkbox";
-    expect(t.hybrid.owns(box as never)).toBe(false);
-  });
-
   it("sends an IME's text once its composition ends, nothing while it composes", () => {
     const t = setup();
     t.focus();
@@ -370,6 +362,23 @@ describe("hybrid input: delivery", () => {
       "Backspace",
     ]);
     expect(t.lab.edits).toBe(14);
+  });
+
+  it("uploads a pasted image, and types only the text that came with it", () => {
+    const image = new File([], "image.png", { type: "image/png" });
+    const clipboardData = (text: string) => ({
+      getData: (type: string) => (type === "text/plain" ? text : ""),
+      items: [{ kind: "file", getAsFile: () => image }],
+    });
+    const t = setup();
+    t.focus();
+    // The browser's own paste would put the image into the replay alone.
+    expect(t.emit("paste", { clipboardData: clipboardData("") }).defaultPrevented).toBe(true);
+    expect(t.log()).toEqual([]);
+    expect(t.emit("paste", { clipboardData: clipboardData("look") }).defaultPrevented).toBe(true);
+    expect(t.pastedFiles).toEqual([[image], [image]]);
+    expect(t.read().text).toBe("look");
+    expect(t.log()).toEqual(["text:look"]);
   });
 
   it("moves the page's caret where the person put theirs before typing there", () => {
@@ -455,7 +464,7 @@ describe("hybrid input: delivery", () => {
     expect(t.log()).toEqual(["Ctrl+a", "ArrowRight", "char:!"]);
   });
 
-  it("sends Enter after the edits before it, with what the field shows", () => {
+  it("sends Enter after the edits before it, naming the field it was pressed in", () => {
     const t = setup();
     t.focus();
     t.type("hi");
@@ -463,7 +472,7 @@ describe("hybrid input: delivery", () => {
     expect(enter.defaultPrevented).toBe(true);
     const down = t.sent.at(-1) as Extract<Up, { t: "key" }>;
     expect(down).toMatchObject({ key: "Enter", kind: "down" });
-    expect(down.expect).toMatchObject({ node: 7, len: 2, hash: editHash("hi") });
+    expect(down.expect).toEqual({ node: 7 });
     t.emit("keyup", { key: "Enter", code: "Enter" });
     expect(t.sent.at(-1)).toMatchObject({ key: "Enter", kind: "up" });
   });
@@ -476,6 +485,51 @@ describe("hybrid input: delivery", () => {
     const event = t.emit("beforeinput", { inputType: "insertParagraph", isComposing: false });
     expect(event.defaultPrevented).toBe(true);
     expect(t.log()).toEqual(["Enter"]);
+  });
+
+  describe("Enter that a keyboard names only as it comes up (Sogou, Baidu on Android)", () => {
+    const placeholder = { key: "Unidentified", keyCode: 229 };
+    const enters = (t: ReturnType<typeof setup>) => t.log().filter((entry) => entry === "Enter");
+
+    it("is sent once for a single-line field, after the edits before it", () => {
+      const t = setup({ tag: "input" });
+      t.focus();
+      t.type("go");
+      t.emit("keydown", placeholder);
+      t.emit("keyup", { key: "Enter", keyCode: 13 });
+      expect(t.log()).toEqual(["char:g", "char:o", "Enter"]);
+      expect(t.sent.filter((m) => m.t === "key" && m.key === "Enter")).toHaveLength(2);
+    });
+
+    it("is not sent when it only confirmed a composition", () => {
+      const t = setup({ tag: "input" });
+      t.focus();
+      t.emit("compositionstart", { data: "" });
+      t.set("nihao");
+      t.emit("keydown", { ...placeholder, isComposing: true });
+      t.set("你好");
+      t.emit("compositionend", { data: "你好" });
+      t.emit("keyup", { key: "Enter", keyCode: 13 });
+      expect(enters(t)).toEqual([]);
+    });
+
+    it("is not sent twice when the key also went down as Enter", () => {
+      const t = setup({ tag: "input" });
+      t.focus();
+      t.emit("keydown", placeholder);
+      t.emit("keyup", placeholder);
+      t.emit("keydown", { key: "Enter", code: "Enter", keyCode: 13 });
+      t.emit("keyup", { key: "Enter", code: "Enter", keyCode: 13 });
+      expect(enters(t)).toEqual(["Enter"]);
+    });
+
+    it("leaves a textarea's line break to the text it makes", () => {
+      const t = setup();
+      t.focus();
+      t.emit("keydown", placeholder);
+      t.emit("keyup", { key: "Enter", keyCode: 13 });
+      expect(enters(t)).toEqual([]);
+    });
   });
 
   it("makes Shift+Enter's line break here and sends it as the key", () => {
@@ -768,6 +822,50 @@ describe("hybrid input: the page's changes", () => {
     t.hybrid.pageValue(7, "");
     t.advance(1);
     expect(t.read().text).toBe("");
+  });
+
+  describe("a password the page filled in, whose characters are all masks here", () => {
+    /** The field shows eight masks; the person put the caret (or a selection) there. */
+    const masked = (anchor: number, head = anchor) => {
+      const t = setup({ tag: "input" });
+      t.field.type = "password";
+      t.focus();
+      t.type("********");
+      t.clear();
+      t.set("********", anchor, head);
+      return t;
+    };
+
+    it("deletes the character the person deleted, and types no mask", () => {
+      const t = masked(3);
+      t.edit("deleteContentBackward", "*******", 2);
+      expect(t.log()).toEqual([...Array(5).fill("ArrowLeft"), "Backspace"]);
+    });
+
+    it("types a star over a masked character", () => {
+      const t = masked(1, 2);
+      t.type("*");
+      expect(t.log().slice(-2)).toEqual(["Shift+ArrowRight", "char:*"]);
+    });
+
+    it("has the page undo what brings masked characters back", () => {
+      const t = masked(3);
+      t.edit("deleteContentBackward", "*******", 2);
+      t.clear();
+      t.edit("historyUndo", "********", 3);
+      t.edit("historyRedo", "*******", 2);
+      t.edit("historyUndo", "********", 3);
+      const presses = t.log().filter((entry) => !entry.includes("Arrow") && entry !== "Ctrl+a");
+      expect(presses).toEqual(["Ctrl+z", "Backspace", "Ctrl+z"]);
+    });
+
+    it("undoes what was typed here as any edit", () => {
+      const t = masked(8);
+      t.type("ab");
+      t.clear();
+      t.edit("historyUndo", "********", 8);
+      expect(t.log()).toEqual(["Backspace", "Backspace"]);
+    });
   });
 });
 

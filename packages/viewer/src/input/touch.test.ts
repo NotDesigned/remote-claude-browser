@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { editHash, type Up } from "@mirror/protocol";
+import { type Up } from "@mirror/protocol";
 import { attachKeyCapture } from "./keys";
 import { attachTouchCapture, type TouchCaptureOptions } from "./touch";
 
@@ -131,7 +131,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("mobile input capture", () => {
   it("does not duplicate physical Enter when beforeinput also reports a line break", () => {
     const doc = new FakeDocument();
-    const input = new FakeElement(30);
+    const input = Object.assign(new FakeElement(30), { type: "number" });
     input.tagName = "INPUT";
     doc.activeElement = input;
     const sent: Up[] = [];
@@ -349,36 +349,6 @@ describe("mobile input capture", () => {
     expect(start.preventDefault).not.toHaveBeenCalled();
   });
 
-  it("sends no tap, drag or scroll for a gesture touch selection took", () => {
-    const doc = new FakeDocument();
-    const target = new FakeElement(20);
-    const sent: Up[] = [];
-    const claim = { taken: false };
-    attachTouchCapture({
-      doc: doc as unknown as Document,
-      tab: "T1",
-      getNodeId: (node) => (node as unknown as FakeElement).nodeId,
-      send: (message) => sent.push(message),
-      claimed: () => claim.taken,
-    });
-    // A long press: held, taken, let go.
-    doc.fire("touchstart", touch(target, [{ x: 20, y: 30 }]));
-    claim.taken = true;
-    doc.fire("touchend", touchEnd(target, { x: 20, y: 30 }));
-    // Taken, then the finger moves on (sideways, which would drag).
-    claim.taken = false;
-    doc.fire("touchstart", touch(target, [{ x: 20, y: 30 }]));
-    claim.taken = true;
-    doc.fire("touchmove", touch(target, [{ x: 80, y: 31 }]));
-    doc.fire("touchend", touchEnd(target, { x: 80, y: 31 }));
-    expect(sent).toEqual([]);
-    // The next gesture is a tap again.
-    claim.taken = false;
-    doc.fire("touchstart", touch(target, [{ x: 20, y: 30 }]));
-    doc.fire("touchend", touchEnd(target, { x: 20, y: 30 }));
-    expect(sent).toHaveLength(3);
-  });
-
   it("does not click after touch cancellation or an untrusted touch", () => {
     const doc = new FakeDocument();
     const target = new FakeElement(20);
@@ -392,11 +362,11 @@ describe("mobile input capture", () => {
     expect(sent).toEqual([]);
   });
 
-  it("turns a textarea mobile line break into Enter down and up only", () => {
+  it("turns a mobile line break in a number into Enter down and up only", () => {
     const doc = new FakeDocument();
-    const textarea = new FakeElement(30);
-    textarea.tagName = "TEXTAREA";
-    doc.activeElement = textarea;
+    const number = Object.assign(new FakeElement(30), { type: "number" });
+    number.tagName = "INPUT";
+    doc.activeElement = number;
     const sent: Up[] = [];
     attachKeyCapture({
       doc: doc as unknown as Document,
@@ -404,7 +374,7 @@ describe("mobile input capture", () => {
       getNodeId: (node) => (node as unknown as FakeElement).nodeId,
       send: (message) => sent.push(message),
     });
-    const event = beforeInput(textarea, "insertLineBreak");
+    const event = beforeInput(number, "insertLineBreak");
 
     doc.fire("beforeinput", event);
 
@@ -417,8 +387,7 @@ describe("mobile input capture", () => {
         key: "Enter",
         code: "Enter",
         mods: 0,
-        // A soft keyboard's Return also says what the field showed (submit guard).
-        expect: { node: 30, len: 0, hash: editHash(""), head: editHash("") },
+        expect: { node: 30 },
       },
       { t: "key", tab: "T1", kind: "up", key: "Enter", code: "Enter", mods: 0 },
     ]);

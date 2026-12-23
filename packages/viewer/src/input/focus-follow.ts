@@ -19,8 +19,7 @@
  * keyboard, which closes once nothing is focused, stays open, and no key lands on the page body
  * while the remote focus report is on its way.
  */
-import type { RemoteFocus } from "@mirror/protocol";
-import { replayEditableText } from "./predict-patch";
+import { editableText, type RemoteFocus } from "@mirror/protocol";
 import { caretToEnd } from "./caret-tail";
 import { deepActiveElement, editingHostOf, isTextEditable } from "./keys";
 import { isElement } from "./pointer";
@@ -41,21 +40,16 @@ export interface FocusFollowOptions {
   /** Puts focus back into the mirror once the remote page has no field focused. */
   focusMirror(): void;
   /**
-   * Single-writer input is on (proxy-input.ts): typing always goes to the hidden keyboard, which is
-   * then the proxy, and never to a replay field; the proxy blurs itself after a grace period.
+   * The page's `field` holds `text` already (typed after sending, maybe nothing): hybrid input
+   * (hybrid-input.ts) takes it as the page's text; inserted here, it would be taken for the person's
+   * edit and sent to the page a second time.
    */
-  proxyMode?(): boolean;
-  /**
-   * The page's `field` holds `text` already (typed after sending, maybe nothing): true when hybrid
-   * input edits the field (hybrid-input.ts), which takes it as the page's text; inserted here, it
-   * would be taken for the person's edit and sent to the page a second time.
-   */
-  carry?(field: Element, text: string): boolean;
+  carry(field: Element, text: string): void;
   /**
    * `field` takes the place of `gone`, which still waited for the page's text (hybrid-input.ts):
    * true when hybrid input carried over what the page's field holds.
    */
-  handOver?(gone: Element, field: Element): boolean;
+  handOver(gone: Element, field: Element): boolean;
   now?(): number;
 }
 
@@ -103,7 +97,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
   const docs = new Set<Document>();
 
   const mirrorField = (focus: RemoteFocus): Element | null => {
-    if (focus.id < 0 || options.proxyMode?.() === true) return null;
+    if (focus.id < 0) return null;
     const node = options.getNode(focus.id);
     return isElement(node) && node.isConnected && isTextEditable(node) ? node : null;
   };
@@ -154,7 +148,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
   const textAtEnter = new WeakMap<Element, string>();
   const textOf = (field: Element) =>
     (field as HTMLElement).isContentEditable
-      ? replayEditableText(field)
+      ? editableText(field)
       : ((field as HTMLInputElement).value ?? "");
   /** The field (an editing host itself) last typed in: once the page removes it, see carryInto. */
   let typedIn: Element | null = null;
@@ -163,19 +157,15 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
    * one, and the gateway typed them into the page's new field. They go on in `field` too, or its
    * next edit would send its text without them and take them off the page again.
    */
-  const carryInto = (field: Element, gone: Element, doc: Document) => {
+  const carryInto = (field: Element, gone: Element) => {
     typedIn = null;
     // The replay was further behind: `gone` showed a field the page had removed already.
-    if (options.handOver?.(gone, field) === true) return;
+    if (options.handOver(gone, field)) return;
     const sent = textAtEnter.get(gone);
     if (sent === undefined) return;
     const typedSince = textOf(gone);
     if (!typedSince.startsWith(sent)) return;
-    const carried = typedSince.slice(sent.length);
-    // Hybrid input takes them as the page's text, which its replay may show only in part yet.
-    if (options.carry?.(field, carried) === true) return;
-    if (carried !== "" && textOf(field).trim() === "")
-      doc.execCommand?.("insertText", false, carried);
+    options.carry(field, typedSince.slice(sent.length));
   };
   /** The focused field was just removed while someone typed in it: take the one put in its place. */
   const replaceRemoved = (gone: Element, doc: Document) => {
@@ -188,7 +178,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
     if (field === null) return;
     field.focus({ preventScroll: true });
     if (field.isContentEditable) caretToEnd(field);
-    carryInto(field, gone, doc);
+    carryInto(field, gone);
   };
 
   const moveTo = (focus: RemoteFocus): boolean => {
@@ -207,7 +197,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
         now() - typedAt <= STRANDED_TYPING_MS &&
         replacementOf(gone, field.ownerDocument) === field
       )
-        carryInto(field, gone, field.ownerDocument);
+        carryInto(field, gone);
       return true;
     }
     const hidden = options.hiddenKeyboard();
@@ -222,7 +212,6 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
       remote = focus;
       const ours = options.rootDoc.hasFocus() || hiddenHasFocus();
       if (!focus.editable) {
-        if (options.proxyMode?.() === true) return;
         // Letters typed into the hidden textarea now would become text the page has nowhere to
         // put, and its single-key shortcuts would stop working.
         if (hiddenHasFocus()) {

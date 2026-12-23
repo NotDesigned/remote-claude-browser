@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { CAP_ACK_ECHO, CAP_INPUT_ACKS, type InputAckMsg, type SocketUp } from "@mirror/protocol";
+import type { InputAckMsg, SocketUp } from "@mirror/protocol";
 import { createInputSequencer, type SettledAck } from "./input-seq";
 
 const key = (tab = "T1"): SocketUp => ({
@@ -23,7 +23,7 @@ const pageAck = (iseq: number, seq: number, extra: Partial<InputAckMsg> = {}): I
   ...extra,
 });
 
-function setup(caps: string[] = [CAP_INPUT_ACKS]) {
+function setup() {
   let time = 0;
   let inView = true;
   const sequencer = createInputSequencer({
@@ -32,7 +32,6 @@ function setup(caps: string[] = [CAP_INPUT_ACKS]) {
   });
   const settled: SettledAck[] = [];
   sequencer.subscribe((ack) => settled.push(ack));
-  sequencer.hello(caps);
   return {
     sequencer,
     settled,
@@ -42,7 +41,7 @@ function setup(caps: string[] = [CAP_INPUT_ACKS]) {
 }
 
 describe("input sequence numbers", () => {
-  it("stamps input, and only input, once the gateway acknowledges it", () => {
+  it("stamps input that can change a field, and nothing else", () => {
     const { sequencer } = setup();
     expect(sequencer.stamp(key())).toMatchObject({ iseq: 1 });
     expect(sequencer.stamp({ t: "text", tab: "T1", insert: "x" })).toMatchObject({ iseq: 2 });
@@ -77,27 +76,12 @@ describe("input sequence numbers", () => {
     expect(sequencer.outstanding("T1")).toBe(5);
   });
 
-  it("stamps nothing, and drops the submit guard's expect, for a gateway without acks", () => {
-    const { sequencer } = setup([]);
-    const enter: SocketUp = {
-      ...(key() as Extract<SocketUp, { t: "key" }>),
-      key: "Enter",
-      expect: { node: 1, len: 0, hash: "811c9dc5", head: "811c9dc5" },
-    };
-    expect(sequencer.stamp(key())).not.toHaveProperty("iseq");
-    expect(sequencer.stamp(enter)).not.toHaveProperty("expect");
-    expect(sequencer.enabled()).toBe(false);
-    expect(sequencer.echoEnabled()).toBe(false);
-  });
-
   it("numbers from 1 again on each connection", () => {
-    const { sequencer } = setup([CAP_INPUT_ACKS, CAP_ACK_ECHO]);
+    const { sequencer } = setup();
     sequencer.stamp(key());
     sequencer.stamp(key());
-    expect(sequencer.echoEnabled()).toBe(true);
-    sequencer.hello([CAP_INPUT_ACKS]);
+    sequencer.reset();
     expect(sequencer.stamp(key())).toMatchObject({ iseq: 1 });
-    expect(sequencer.echoEnabled()).toBe(false);
   });
 });
 
@@ -120,8 +104,6 @@ describe("acknowledgements", () => {
         mode: "page",
         fenced: true,
         edit,
-        failed: [],
-        failedValue: false,
         final: true,
         rtt: 40,
       },
@@ -185,32 +167,13 @@ describe("acknowledgements", () => {
     expect(settled[1]).toMatchObject({ iseq: 2, mode: "dispatch", fenced: true });
   });
 
-  it("says when a refused input was a whole-field sync", () => {
-    const { sequencer, settled } = setup();
-    sequencer.stamp(key());
-    sequencer.stamp({ t: "value", tab: "T1", nodeId: 7, value: "abc", commit: false });
-    sequencer.applied("T1", 1, 9);
-    sequencer.onAck(pageAck(2, 3, { failed: [2] }));
-    expect(settled[0]).toMatchObject({ failed: [2], failedValue: true });
-  });
-
-  it("knows a value sync refused late, after a later ack already covered it", () => {
-    const { sequencer, settled } = setup();
-    sequencer.stamp({ t: "value", tab: "T1", nodeId: 7, value: "abc", commit: false });
-    sequencer.stamp(key());
-    sequencer.onAck({ t: "input-ack", tab: "T1", iseq: 2, mode: "dispatch" });
-    // The value was still queued when the tab was reset: its refusal comes after.
-    sequencer.onAck({ t: "input-ack", tab: "T1", iseq: 2, mode: "dispatch", failed: [1] });
-    expect(settled.at(-1)).toMatchObject({ iseq: 2, failed: [1], failedValue: true });
-  });
-
   it("gives up what is outstanding when the connection goes", () => {
     const { sequencer, settled } = setup();
     sequencer.stamp(key());
     sequencer.stamp(key());
     sequencer.applied("T1", 1, 3);
     sequencer.onAck(pageAck(1, 3));
-    sequencer.connectionLost();
+    sequencer.reset();
     expect(settled.map((ack) => [ack.iseq, ack.mode])).toEqual([
       [1, "dispatch"],
       [2, "dispatch"],
@@ -218,7 +181,6 @@ describe("acknowledgements", () => {
     // The replay catching up settles nothing more of the old connection.
     sequencer.applied("T1", 1, 9);
     expect(settled).toHaveLength(2);
-    expect(sequencer.enabled()).toBe(false);
     expect(sequencer.outstanding("T1")).toBe(0);
   });
 });

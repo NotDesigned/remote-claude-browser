@@ -35,7 +35,7 @@
  * Keys go as `key` down/up pairs, translated server-side through a vendored US layout table into
  * Input.dispatchKeyEvent; a keyDown may carry the text it typed here (`text`, which older gateways
  * ignore). The `text` message (-> Input.insertText) carries text inserted in one piece: IME
- * commits, pastes, a soft keyboard's words, and the inserts of single-writer and hybrid input.
+ * commits, pastes and a soft keyboard's words.
  * Local echo is a viewer-side prediction layer, not a different server path.
  *
  * ## backpressure
@@ -110,53 +110,6 @@ export interface EditState {
   hash: string;
   sel: [number, number];
 }
-
-/**
- * What the viewer showed when Enter was pressed (submit guard): the field, the length and hash of
- * its text, and `head`, the editHash of its first len - expectTail(len) code units.
- */
-export interface EditExpect {
-  node: number;
-  len: number;
-  hash: string;
-  head: string;
-}
-
-/** How many code units at the end of a field the submit guard lets the page rewrite, at most. */
-export const EXPECT_TAIL = 16;
-
-/**
- * The tail the submit guard lets the page rewrite in a text of `len` code units: EXPECT_TAIL, but
- * never more than half of it. A short message keeps a head to compare, or any text the page holds
- * would pass as a rewrite of it.
- */
-export function expectTail(len: number): number {
-  return Math.min(EXPECT_TAIL, Math.floor(Math.max(0, len) / 2));
-}
-
-/**
- * `hello.caps`: what this gateway does beyond the base protocol. A viewer uses a feature only when
- * its cap is listed.
- *  - `ack1`: input is acknowledged (`input-ack`); the viewer stamps its input with `iseq`.
- *  - `ackecho1`: the viewer's typing echo is decided by those acknowledgements.
- *  - `proxyin1`: single-writer input (MIRROR_PROXY_INPUT). The replay's text fields stay
- *    read-only; the driving viewer types into a local proxy at the remote caret and sends only
- *    keys and committed text, which reach the page as trusted input. Listed only with `ack1`,
- *    whose acknowledgements take the viewer's prediction away again.
- */
-export const CAP_INPUT_ACKS = "ack1";
-export const CAP_ACK_ECHO = "ackecho1";
-export const CAP_PROXY_INPUT = "proxyin1";
-/**
- * `hybridin1`: hybrid input is offered (MIRROR_PROXY_INPUT=on or hybrid). The person edits the
- * replay's own field natively, as on the legacy path, and the viewer sends each committed edit as
- * the trusted keys and text single-writer input sends; acknowledgements decide when the page's own
- * changes to the field show. A tab uses it with `?input=hybrid`, or by default with `hybriddef1`.
- * Listed only with `ack1`.
- */
-export const CAP_HYBRID_INPUT = "hybridin1";
-/** `hybriddef1`: hybrid input is the default for tabs that ask for nothing (MIRROR_PROXY_INPUT=hybrid). */
-export const CAP_HYBRID_DEFAULT = "hybriddef1";
 
 /** The most code units a `key` message's `text` may carry (one grapheme, as a key types it). */
 export const MAX_KEY_TEXT = 8;
@@ -253,7 +206,7 @@ export type Down =
        * deploy and should reload; older gateways omit it.
        */
       build?: string;
-      /** What this gateway does beyond the base protocol (CAP_* above); older gateways omit it. */
+      /** What this gateway does beyond the base protocol, such as CAP_LIVE_TREE. */
       caps?: string[];
     }
   /**
@@ -447,7 +400,7 @@ export type Up =
       dx?: number;
       dy?: number;
       clicks?: 1 | 2 | 3;
-      /** Input sequence number, per connection and tab from 1, when the gateway has `ack1`. */
+      /** Input sequence number, per connection and tab from 1. */
       iseq?: number;
     }
   | {
@@ -458,8 +411,11 @@ export type Up =
       code: string;
       mods: Mods;
       iseq?: number;
-      /** What the field showed here when Enter went down (submit guard). */
-      expect?: EditExpect;
+      /**
+       * Enter only: the field it was pressed in, so that a control's value the page refused holds
+       * back its own Enter and no other field's.
+       */
+      expect?: { node: number };
       /**
        * keyDown only: the text this key typed here (at most MAX_KEY_TEXT code units), typed as
        * is instead of through the US layout. Older gateways ignore it.
@@ -468,29 +424,18 @@ export type Up =
     }
   /** Text inserted in one piece (an IME commit, a paste, a keyboard's word) -> Input.insertText. */
   | { t: "text"; tab: TabId; insert: string; iseq?: number }
-  /** Committed text or value-control state, including contenteditable text. */
+  /** The value of a control the browser edits itself (a select, a number, a date, a slider). */
   | {
       t: "value";
       tab: TabId;
       nodeId: number;
       value: string;
-      /** Password edits never send the recorded mask back as a complete value. */
-      edit?: { start: number; end: number } | "undo" | "redo";
-      /** False for a native editing event; omitted preserves legacy committed-change behavior. */
+      /** False while the control is still being edited: no `change` event yet. */
       commit?: boolean;
       /** Checkbox/radio committed state; when present, `value` is not applied. */
       checked?: boolean;
       /** Multiple-select committed option values; when present, `value` is not applied. */
       values?: string[];
-      /** Preserve the local text-control selection when a value snapshot replaces selected text. */
-      selectionStart?: number;
-      selectionEnd?: number;
-      /**
-       * An editing host's text in this viewer before this edit. The page makes the edit on its
-       * own text when that differs (cleared after sending, rewritten by the editor); when the page
-       * has replaced the editor, text the edit only appended is typed into the one it focused.
-       */
-      base?: string;
       iseq?: number;
     }
   /** <=10Hz per node; nodeId 0 = window scroll. */
