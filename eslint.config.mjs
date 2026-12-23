@@ -104,6 +104,13 @@ export default defineConfig(
         "error",
         { patterns: [boundary("agent|gateway", "The viewer meets the others on the wire.")] },
       ],
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "Literal[value=/^[ -~]+…$/]",
+          message: "What a person reads is Chinese.",
+        },
+      ],
     },
   },
   {

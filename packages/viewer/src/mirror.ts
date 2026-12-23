@@ -379,8 +379,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
     // The teardown and replacement happen in one synchronous websocket task. Browsers cannot
     // paint or run the chaos sampler between these operations, so the last good frame remains on
     // screen until this task commits the new iframe without overlapping two rrweb instances.
-    if (state !== null && state.tab !== message.tab) setAside("Building the mirror…");
-    else discard("Building the mirror…");
+    if (state !== null && state.tab !== message.tab) setAside("正在显示页面…");
+    else discard("正在显示页面…");
     parked.drop(message.tab);
     sync.activeTab = message.tab;
     const stage = opts.container.ownerDocument.createElement("div");
@@ -411,7 +411,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
         : { watchReplayer: (replayer: Replayer) => opts.watchReplayer!(message.tab, replayer) }),
     });
     if (!built.ok) {
-      renderStatus("Mirror recovery requested…");
+      renderStatus("正在恢复页面…");
       setSnapshotPending(false);
       requestFreshSnapshot(message.tab, `snapshot replay: ${built.detail}`);
       return;
@@ -509,7 +509,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
     }
     // The gateway answers an activated tab with its snapshot, and the page in view stays until
     // that replaces it. It can no longer be used, as input would reach the tab being left.
-    if (state === null) renderStatus("Switching tabs…");
+    if (state === null) renderStatus("正在切换标签页…");
     else {
       endMedia(state);
       state.stage.inert = true;
@@ -519,7 +519,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
       switchTimer = null;
       delete opts.container.dataset.switching;
       if (sync.activeTab !== tab || state?.tab === tab) return;
-      setAside("Switching tabs…");
+      setAside("正在切换标签页…");
       // Already set when the gateway has answered and its snapshot is on the way.
       requestFreshSnapshot(tab, "tab selected");
     }, TAB_SWITCH_WAIT_MS);
@@ -548,7 +548,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
     }
   };
 
-  renderStatus("Waiting for a snapshot…");
+  renderStatus("正在等待页面…");
 
   return {
     handle(msg) {
@@ -646,7 +646,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
       clearReconnectTimer();
       parked.dropAll();
       endTabSwitch();
-      if (state === null) renderStatus("Connection lost. Reconnecting…");
+      if (state === null) renderStatus("连接已断开，正在重连…");
       else {
         endMedia(state);
         state.stage.inert = state.needsSnapshot;
@@ -700,7 +700,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
       endTabSwitch();
       parked.dropAll();
       pendingRestore = null;
-      discard("Mirror stopped.");
+      discard("页面已停止显示。");
       setSnapshotPending(false);
       delete opts.container.dataset.connectionStale;
       sync.activeTab = null;
