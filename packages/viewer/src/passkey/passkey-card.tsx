@@ -10,6 +10,9 @@ const FAILURES: Record<Extract<DeviceResult, string>, string> = {
   canceled: "没有完成，可以再试一次。",
 };
 
+/** Longer than a double-click takes: the second press may be meant for the page under the card. */
+const SETTLE_MS = 500;
+
 /** A configuration's name may be too long for a button. */
 function short(name: string): string {
   const letters = [...name];
@@ -26,6 +29,11 @@ export function PasskeyCard({
   profileName?: string;
   onAnswer(answer: PasskeyAnswer): void;
 }) {
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(true), SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, []);
   const [waiting, setWaiting] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   // The site or the person may give up while this browser's own dialog is open.
@@ -33,7 +41,7 @@ export function PasskeyCard({
   useEffect(() => () => gone.abort(), []);
 
   const device = deviceRequest(ask);
-  const allow = howToAllow(window.location.origin);
+  const allow = howToAllow(ask);
   const askDevice = async () => {
     setWaiting(true);
     setFailure(null);
@@ -48,15 +56,11 @@ export function PasskeyCard({
 
   const create = ask.kind === "create";
   const saved = create ? [] : ask.saved;
+  const inert = waiting || !settled;
+  const instead = device || allow ? "。" : "，请换一种方式。";
   const button = (primary: boolean) => (primary ? "btn primary" : "btn");
   return (
-    <div
-      id="passkey-card"
-      class="floating stack"
-      role="dialog"
-      aria-label="通行密钥请求"
-      data-origin={ask.origin}
-    >
+    <div id="passkey-card" class="floating stack" role="dialog" aria-label="通行密钥请求">
       <p>
         <strong>
           {new URL(ask.origin).host} {create ? "想创建通行密钥" : "想用通行密钥登录"}
@@ -66,7 +70,7 @@ export function PasskeyCard({
             ? `账号：${(JSON.parse(ask.options) as { user: { name: string } }).user.name}`
             : saved.length > 0
               ? `「${profileName}」里保存的：`
-              : `「${profileName}」里没有这个网站的通行密钥${device || allow ? "。" : "，请换一种方式登录。"}`}
+              : `「${profileName}」里没有能用的通行密钥${instead}`}
         </span>
       </p>
       {saved.length > 0 && (
@@ -80,7 +84,7 @@ export function PasskeyCard({
                   type="button"
                   class={button(saved.length === 1)}
                   aria-label={`用「${name}」登录`}
-                  disabled={waiting}
+                  disabled={inert}
                   onClick={() => onAnswer({ by: "profile", credential: id })}
                 >
                   登录
@@ -93,16 +97,16 @@ export function PasskeyCard({
       {failure && (
         <p class="hint" role="alert">
           {FAILURES[failure as keyof typeof FAILURES] ?? `这台设备没能完成（${failure}）。`}
-          {failure === "refused" && allow?.hint}
+          {failure === "refused" && allow && "在终端里运行一次，再重启浏览器。"}
         </p>
       )}
-      {failure === "refused" && allow && <Command>{allow.command}</Command>}
+      {failure === "refused" && allow && <Command>{allow}</Command>}
       <div class="actions">
         {(device || allow) && (
           <button
             type="button"
             class={button(device !== null && saved.length === 0)}
-            disabled={waiting}
+            disabled={inert}
             onClick={() => void askDevice()}
           >
             {waiting ? "在这台设备上确认…" : "用这台设备"}
@@ -112,7 +116,7 @@ export function PasskeyCard({
           <button
             type="button"
             class={button(device === null)}
-            disabled={waiting}
+            disabled={inert}
             onClick={() => onAnswer({ by: "profile" })}
           >
             保存到「{short(profileName)}」

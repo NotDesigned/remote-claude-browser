@@ -1,7 +1,8 @@
 // A site that takes passkeys, for passkey-smoke.mts: its page and its server, which checks every
 // credential as WebAuthn tells a site to (Level 3, 7.1 and 7.2), with node:crypto alone. None of it
-// comes from the gateway or from its tests, so a mistake there cannot hide here. It takes ES256 and
-// no attestation, whose bytes are few enough to compare without a CBOR parser.
+// comes from the gateway or from its tests, so a mistake there cannot hide here. It takes ES256 and,
+// though it asks for an attestation, none: that names no maker, and its bytes are few enough to
+// compare without a CBOR parser.
 import assert from "node:assert/strict";
 import { createHash, createPublicKey, randomBytes, verify, type KeyObject } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -93,8 +94,9 @@ interface CredentialJson {
 }
 
 /**
- * `origin` is where its page is, `rpId` the name its passkeys are for. `elsewhere` is an origin of
- * another site that leads to the same server; the two pages link to each other.
+ * `origin` is where its page is, `rpId` the name its passkeys are for; when that is another site's,
+ * this server is that one too and names `origin` in its list. `elsewhere` is an origin of another
+ * site that leads to the same server; the two pages link to each other.
  */
 export async function relyingParty(origin: string, rpId: string, elsewhere: string) {
   const passkeys = new Map<string, SitePasskey>();
@@ -196,6 +198,7 @@ export async function relyingParty(origin: string, rpId: string, elsewhere: stri
       user: { id: USER, name: ACCOUNT, displayName: "Ada" },
       pubKeyCredParams: [{ type: "public-key", alg: -7 }],
       authenticatorSelection: { residentKey: "required", userVerification: "required" },
+      attestation: "direct",
       excludeCredentials: [...passkeys.keys()].map((id) => ({ type: "public-key", id })),
     };
   }
@@ -228,6 +231,10 @@ export async function relyingParty(origin: string, rpId: string, elsewhere: stri
       listeners.add(response);
       response.on("close", () => listeners.delete(response));
       return;
+    }
+    if (pathname === "/.well-known/webauthn") {
+      response.writeHead(200, { "content-type": "application/json" });
+      return void response.end(JSON.stringify({ origins: [origin] }));
     }
     if (request.method === "GET") {
       response.writeHead(pathname === "/" ? 200 : 404, { "content-type": "text/html" });

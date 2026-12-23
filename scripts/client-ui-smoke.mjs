@@ -253,35 +253,75 @@ async function checkPasskeys(page, viewButton) {
   await viewButton("dom").click();
   await page.locator('#shell-bar [data-view-mode="dom"][data-current="true"]').waitFor();
   await answered(passkeyAsk("create", tab), press("取消"), { error: "NotAllowedError" });
+  // A page may ask between the two presses of a double-click: the second is not an answer.
+  const hasty = passkeyAsk("create", tab);
+  const at = async (ask) => {
+    send(ask);
+    const box = await card.getByRole("button", { name: "保存到「测试浏览器」" }).boundingBox();
+    return [box.x + box.width / 2, box.y + box.height / 2];
+  };
+  await page.mouse.move(...(await at(hasty)));
+  send({ t: "passkey-ask-end", id: hasty.id });
+  await card.waitFor({ state: "detached" });
+  await page.mouse.down();
+  await page.mouse.up();
+  await answered(
+    hasty,
+    async () => {
+      await card.waitFor();
+      await page.mouse.down({ clickCount: 2 });
+      await page.mouse.up({ clickCount: 2 });
+      await page.waitForTimeout(100);
+      assert.notEqual(passkeyAnswers.at(-1).id, hasty.id, "a double-click answered the site");
+      await press("保存到「测试浏览器」")();
+    },
+    { by: "profile" },
+  );
+
+  // Whose site it is stands at the end of the host.
+  const long = `accounts.google.com.${"a".repeat(60)}.${"b".repeat(60)}.evil.test`;
+  const elsewhere = passkeyAsk("create", tab, { origin: `https://${long}` });
+  send(elsewhere);
+  await card.getByText(`${long} 想创建通行密钥`).waitFor();
+  assert.equal(await card.evaluate((element) => element.scrollWidth - element.clientWidth), 0);
+  send({ t: "passkey-ask-end", id: elsewhere.id });
+  await card.waitFor({ state: "detached" });
+
   // A tab in the background asks nobody; what the site withdraws goes away.
   send(passkeyAsk("create", "another-tab"));
   const withdrawn = passkeyAsk("get", tab);
   send(withdrawn);
-  await card.getByText("「测试浏览器」里没有这个网站的通行密钥").waitFor();
+  await card.getByText("「测试浏览器」里没有能用的通行密钥，请换一种方式。").waitFor();
   assert.equal(await card.count(), 1);
   send({ t: "passkey-ask-end", id: withdrawn.id });
   await card.waitFor({ state: "detached" });
 
-  // A Chrome that could be allowed says how, and asks no WebAuthn before it is.
+  // A Chrome that could be allowed says how, and asks no WebAuthn before it is. On Windows and
+  // macOS only a company's management allows it: nothing there to press or to run.
   await page.evaluate(() => {
     navigator.credentials.create = () => {
       throw new Error("asked without permission");
     };
   });
-  const command = async (brand, platform) => {
-    await pretendBrowser(page, brand, platform);
+  for (const [platform, allows] of [
+    ["Windows", false],
+    ["macOS", false],
+    ["Linux", true],
+  ]) {
+    await pretendBrowser(page, "Google Chrome", platform);
     const ask = passkeyAsk("create", tab);
     send(ask);
-    await useDevice.click();
-    const text = await card.locator(".command").innerText();
+    await card.waitFor();
+    assert.equal(await useDevice.count(), Number(allows), platform);
+    if (allows) {
+      await useDevice.click();
+      const command = await card.locator(".command").innerText();
+      assert.match(command, /^sudo .*\/etc\/opt\/chrome\/policies/);
+      assert(command.includes(`"${workbench.origin}"`), command);
+    }
     send({ t: "passkey-ask-end", id: ask.id });
     await card.waitFor({ state: "detached" });
-    assert(text.includes(`"${workbench.origin}"`), text);
-    return text;
-  };
-  assert.match(await command("Google Chrome", "Windows"), /^reg add HKLM\\.*\\Google\\Chrome\\/);
-  assert.match(await command("Microsoft Edge", "Windows"), /^reg add HKLM\\.*\\Microsoft\\Edge\\/);
-  assert.match(await command("Google Chrome", "Linux"), /^sudo .*\/etc\/opt\/chrome\/policies/);
+  }
 
   // One that is allowed keeps the extension; its dialog closes with the card.
   await page.evaluate(() => {
@@ -319,7 +359,7 @@ async function checkPasskeys(page, viewButton) {
     { error: "NotAllowedError" },
   );
   assert.equal(await dialog(() => window.__passkeyDialogClosed), true);
-  assert.equal(passkeyAnswers.length, 5);
+  assert.equal(passkeyAnswers.length, 6);
 }
 
 async function ready(page, sid) {

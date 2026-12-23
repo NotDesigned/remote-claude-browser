@@ -903,6 +903,8 @@ await draw("session-passkey", inSession(), async ({ page, options, button, shot 
     const saved = names.map((name, index) => ({ id: String(index), name }));
     options.send((ask = passkeyAsk(kind, "plan", kind === "get" ? { saved } : {})));
     await page.locator("#passkey-card").waitFor();
+    // Its buttons take no press at first.
+    await page.locator("#passkey-card :disabled").first().waitFor({ state: "detached" });
   };
   await ready(page);
   // Only the configuration can answer: a phone, Firefox, a Mac.
@@ -913,7 +915,7 @@ await draw("session-passkey", inSession(), async ({ page, options, button, shot 
   await shot("session-passkey-get");
   await show("get");
   await shot("session-passkey-get-none");
-  await pretendBrowser(page, "Google Chrome", "Windows");
+  await pretendBrowser(page, "Google Chrome", "Linux");
   await show("create");
   await button("用这台设备");
   await page.locator("#passkey-card .command").waitFor();

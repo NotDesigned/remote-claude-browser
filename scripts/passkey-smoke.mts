@@ -43,15 +43,18 @@ const branded = !deviceVersion.includes("for Testing");
 
 const WORKBENCH = "https://workbench.test";
 const SHOP = "https://id.shop.test";
+/** Its passkeys are another site's, which names it in a list (WebAuthn's related origins). */
+const CLUB = "https://club.test";
 const temp = await mkdtemp(join(tmpdir(), "passkey-smoke-"));
 const site = await relyingParty(SHOP, "shop.test", "https://news.test");
-const ownerOf = (cookies = "") => /person=(\w+)/.exec(cookies)?.[1] ?? "nobody";
-const behind: Record<string, number> = { "id.shop.test": site.port, "news.test": site.port };
-const front = await httpsFront(
-  behind,
-  // Who a person is, which the gateway's E2E mode reads in a header.
-  ({ headers }) => ({ "x-mirror-e2e-owner": ownerOf(headers.cookie) }),
-);
+const club = await relyingParty(CLUB, "accounts.family.test", SHOP);
+/** The sites, as only the profile's exit may reach them. */
+const abroad = await httpsFront({
+  "id.shop.test": site.port,
+  "news.test": site.port,
+  "club.test": club.port,
+  "accounts.family.test": club.port,
+});
 const script = async (name: string, line: string): Promise<string> => {
   await writeFile(join(temp, name), `#!/bin/sh\n${line}\n`, { mode: 0o755 });
   return join(temp, name);
@@ -62,10 +65,9 @@ const gateway = await startE2EGateway({
   publicOrigin: WORKBENCH,
   password: "passkey-smoke-only",
   env: {
-    // The remote browser reaches the site by the same names.
     CHROME_PATH: await script(
       "remote-chrome",
-      `exec ${quoted([chromePath(), ...front.chromeArgs])} "$@"`,
+      `exec ${quoted([chromePath(), ...abroad.chromeArgs])} "$@"`,
     ),
     CHROME_HEADFUL: "0",
     MIRROR_DISABLE_RTC: "1",
@@ -73,10 +75,16 @@ const gateway = await startE2EGateway({
     MIRROR_IDLE_GRACE_MS: "600000",
   },
 });
-behind["workbench.test"] = Number(new URL(gateway.origin).port);
+const ownerOf = (cookies = "") => /person=(\w+)/.exec(cookies)?.[1] ?? "nobody";
+/** What the person's own address leads to. */
+const home = await httpsFront(
+  { "workbench.test": Number(new URL(gateway.origin).port) },
+  // Who a person is, which the gateway's E2E mode reads in a header.
+  ({ headers }) => ({ "x-mirror-e2e-owner": ownerOf(headers.cookie) }),
+);
 const browsers: Browser[] = [];
 const startDevice = async (executablePath: string): Promise<Browser> => {
-  const browser = await chromium.launch({ executablePath, args: front.chromeArgs });
+  const browser = await chromium.launch({ executablePath, args: home.chromeArgs });
   browsers.push(browser);
   return browser;
 };
@@ -375,17 +383,35 @@ try {
   assert.deepEqual(await saved(), []);
   await button("返回会话").click();
   await ada.press("Sign in");
-  await ada.card.getByText("「默认账号」里没有这个网站的通行密钥").waitFor();
+  await ada.card.getByText("「默认账号」里没有能用的通行密钥").waitFor();
   await ada.answer("取消");
   await refused("NotAllowedError");
   passed("the profile's list shows it, and what is deleted there is offered no more");
 
+  // ---------------------------------------------------------------- a passkey of another site's
+  await ada.page.getByLabel("Address").fill(CLUB);
+  await ada.page.keyboard.press("Enter");
+  await ada.reads("Welcome");
+  await ada.press("Create a passkey");
+  await ada.card.waitFor();
+  assert.deepEqual(await ada.card.getByRole("button").allInnerTexts(), [
+    "保存到「默认账号」",
+    "取消",
+  ]);
+  await ada.answer("保存到「默认账号」");
+  await ada.reads("Passkey created");
+  assert.equal(club.outcomes[0]!.passkey?.id, (await saved())[0]!.id);
+  passed("a site that uses another site's passkeys is offered the profile, not the device");
+
   assert.equal(heard, site.outcomes.length);
   assert.deepEqual(pageErrors, []);
-  // Asked without the policy, Chrome looks for the site's list of related origins: from the
+  // Asked for such a passkey, or without the policy, Chrome fetches the other site's list from the
   // person's own address, not the profile's exit.
-  assert.ok(!front.astray.includes("shop.test/.well-known/webauthn"));
-  passed("the person's own browser never went to the site");
+  assert.deepEqual(
+    home.astray.filter((asked) => asked.split("/")[0]!.endsWith(".test")),
+    [],
+  );
+  passed("the person's own browser went to no site but the workbench");
 } catch (error) {
   failure = error;
 } finally {
@@ -395,8 +421,10 @@ try {
       await screenshot(context.pages()[0], `passkey-failure-${n}.png`).catch(() => undefined);
   await Promise.allSettled(browsers.map((browser) => browser.close()));
   await gateway.stop();
-  front.close();
+  abroad.close();
+  home.close();
   site.close();
+  club.close();
 }
 if (failure) {
   console.error(gateway.logs());

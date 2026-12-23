@@ -577,6 +577,7 @@ body {
   min-width: min(340px, calc(100vw - 2 * var(--space-2)));
   max-height: 60dvh;
   overflow-y: auto;
+  overflow-wrap: anywhere;
 }
 
 /* Files: one going up, and the downloads, at the bottom left. */
