@@ -66,6 +66,26 @@ describe("viewer file upload relay", () => {
     relay.dispose();
   });
 
+  it("takes a request once, though it comes over the socket and as an answer", async () => {
+    const openPicker = vi.fn(() => true);
+    const states: unknown[] = [];
+    const relay = createFileUploadRelay({
+      fetch: vi.fn(async () => new Response(null, { status: 500 })) as unknown as typeof fetch,
+      openPicker,
+      onState: (state) => states.push(state?.phase ?? null),
+    });
+    relay.selectFiles("tab-1", [new File(["image"], "pasted.png")]);
+    relay.handlePick(pick(), "session-1");
+    await vi.waitFor(() => expect(states.at(-1)).toBe("error"));
+    // The upload had failed before the second copy came: the failure stays in view.
+    relay.handlePick(pick(), "session-1");
+    expect(states.at(-1)).toBe("error");
+    expect(openPicker).not.toHaveBeenCalled();
+    relay.handlePick(pick({ key: "next-key" }), "session-1");
+    expect(openPicker).toHaveBeenCalledOnce();
+    relay.dispose();
+  });
+
   it("gives the request back when the native picker is dismissed", async () => {
     const request = vi.fn(async () => new Response(null, { status: 204 }));
     const states: unknown[] = [];

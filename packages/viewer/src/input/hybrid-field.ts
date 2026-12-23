@@ -11,6 +11,7 @@ import {
 } from "@mirror/protocol";
 import { commonEnds, type FieldState, type Sel } from "./hybrid-plan";
 import { hybridFieldElement, isContenteditableEchoField } from "./keys";
+import { isPasswordField, passwordText, type PasswordEdits } from "./password";
 
 export interface HybridField {
   readonly element: HTMLElement;
@@ -21,6 +22,8 @@ export interface HybridField {
   text(): string;
   /** Shows `text` (only the part that differs is written) with the selection `sel`. */
   write(text: string, sel: Sel): void;
+  /** A password: its text is not read from the replay, which shows a mask (passwordText). */
+  readonly password?: PasswordEdits;
 }
 
 /** An editing host's text as the page measures it, a no-break space read as a space. */
@@ -41,8 +44,14 @@ export function domField(element: Element): HybridField | null {
   if (host === null) return null;
   if (!isContenteditableEchoField(host)) {
     const control = host as HTMLInputElement | HTMLTextAreaElement;
+    const { get, set, ...rest } = isPasswordField(host)
+      ? passwordText(host)
+      : { get: () => control.value ?? "", set: (text: string) => void (control.value = text) };
+    // Written once, a control no longer shows its `value` attribute, which pages that keep it up to
+    // date (React) change while the field is edited here.
+    set(get());
     const read = (): FieldState => {
-      const text = control.value ?? "";
+      const text = get();
       const start = control.selectionStart ?? text.length;
       const end = control.selectionEnd ?? start;
       return control.selectionDirection === "backward"
@@ -54,9 +63,10 @@ export function domField(element: Element): HybridField | null {
       kind: "value",
       singleLine: control.tagName.toLowerCase() === "input",
       read,
-      text: () => control.value ?? "",
+      text: get,
+      ...rest,
       write(text, sel) {
-        if (control.value !== text) control.value = text;
+        if (get() !== text) set(text);
         try {
           const backward = sel.head < sel.anchor;
           control.setSelectionRange(
@@ -134,6 +144,9 @@ export function domField(element: Element): HybridField | null {
           range.deleteContents();
           const inserted = next.slice(prefix, next.length - suffix);
           if (inserted !== "") {
+            // The break that keeps an empty line open goes with its first text, as in a browser.
+            const [placeholder, more] = range.startContainer.childNodes;
+            if (placeholder?.nodeName === "BR" && more === undefined) placeholder.remove();
             // Line breaks as <br>, as a browser makes them; one that ends its block gets the
             // placeholder a browser adds (editableText does not count it), or no line shows.
             const fragment = doc.createDocumentFragment();

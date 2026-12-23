@@ -12,6 +12,49 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.8.1] - 2026-12-23
+
+### 新增
+
+无
+
+### 变更
+
+- 修复：页面模式下，嵌在页面里的内容（例如 claude.ai 的 artifact）的图片和图表能正常显示；以前有些图片显示为裂图，只有画面模式正常。
+- 修复：点回之前输入过的输入框后马上打字，文字不再插到错误的位置。
+- 修复：页面重建后在密码框里继续输入，不再把遮盖用的星号输入到网页。
+- 修复：快速换输入框、按 Tab 或页面重建时，刚打的字不再留在上一个输入框里。
+- 修复：切到别的标签页又马上切回来时，点击和打字不再丢失；切回后立即可以输入。
+- 修复：标签页跳转后，对旧页面的点击不再落到新页面上。
+- 修复：在网页已经填好的密码里删改后再撤销，会恢复成原来的密码。
+- 修复：上传很快失败时，失败原因不再一闪而过，也不再又弹出一次选择文件的窗口。
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.8.0] - 2026-12-23
+
+### 新增
+
+无
+
+### 变更
+
 - 页面模式只有一种输入方式，就是原来默认的那种；使用默认设置的部署打字方式不变。
 - 修复：修改网页已经填好的密码时，在中间删除或替换字符不再弄坏整个密码。
 - 修复：安卓的搜狗、百度输入法在单行输入框里点「前往」可以提交了。
@@ -949,7 +992,9 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.3...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.0...v0.8.1
+[0.8.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.3...v0.8.0
 [0.7.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.0...v0.7.1

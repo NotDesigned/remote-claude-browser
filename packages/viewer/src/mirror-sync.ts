@@ -5,7 +5,7 @@
  *  - `snapshotPending` (connection): a snapshot was asked for, or is known to be coming. Deltas
  *    wait for it, and any snapshot for the active tab rebuilds.
  *  - `needsSnapshot` (the page in view): its replay is no longer valid (a gap, a failed event, a
- *    media lane that cannot renegotiate). It takes no input and no deltas until rebuilt.
+ *    media lane that cannot renegotiate). It takes no deltas until rebuilt.
  *  - `catchUp` (a tab switch back to a page kept in view or parked): the page is shown at once,
  *    and the gateway's answer for the tab says what it missed:
  *

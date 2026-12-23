@@ -15,6 +15,7 @@
  */
 import { caretToEnd } from "./input/caret-tail";
 import { deepActiveElement } from "./input/keys";
+import { isPasswordField } from "./input/password";
 
 interface ElementAddress {
   id: string | null;
@@ -261,6 +262,15 @@ function sameSignature(a: FieldSignature, b: FieldSignature): boolean {
     a.role === b.role &&
     a.label === b.label &&
     a.placeholder === b.placeholder
+  );
+}
+
+/** Whether two elements look like the same field of a page, by what the page calls it. */
+export function sameField(a: HTMLElement, b: HTMLElement): boolean {
+  return (
+    sameSignature(signatureOf(a), signatureOf(b)) &&
+    isPasswordField(a) === isPasswordField(b) &&
+    a.id === b.id
   );
 }
 

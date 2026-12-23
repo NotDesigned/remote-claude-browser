@@ -90,6 +90,7 @@ function harness(
     sessionFor: () => options.session ?? "session-1",
     isDriver: (viewerId) => viewerId === (options.driver ?? "driver"),
     allowsInput: () => options.allows?.() ?? options.allowed ?? true,
+    showsDocument: (_tab, epoch) => epoch >= 5,
     noteInput: (tabId, hover) => notes.push(hover ? `${tabId}:hover` : tabId),
     viewportFor: () => ({ w: 640, h: 480 }),
     nativePointer: options.nativePointer,
@@ -423,6 +424,23 @@ describe("InputRelay", () => {
     await relay("driver", value);
     expect(relay.valueStatusMessages()).toEqual([]);
     expect(statuses.at(-1)).toEqual({ tab: "tab-1", failed: false, reason: undefined });
+  });
+  it("drops what names a node of a page the tab has left, and not what was typed", async () => {
+    const h = harness();
+    const old = { epoch: 4 };
+    expect(await h.relay("driver", { ...pointer("down"), ...old })).toBe(false);
+    // The viewer has the new page by its release: that has no press here to end.
+    expect(await h.relay("driver", { ...pointer("up"), epoch: 5 })).toBe(false);
+    const value: InputMsg = { t: "value", tab: "tab-1", nodeId: 42, value: "x", ...old };
+    expect(await h.relay("driver", value)).toBe(false);
+    expect(await h.relay("driver", { ...value, t: "scroll", x: 0, y: 9 } as InputMsg)).toBe(false);
+    expect(h.cdp).toEqual([]);
+    expect(h.commands).toEqual([]);
+
+    expect(await h.relay("driver", { t: "text", tab: "tab-1", insert: "x" })).toBe(true);
+    expect(await h.relay("driver", { ...pointer("down"), epoch: 6 })).toBe(true);
+    expect(await h.relay("driver", pointer("up"))).toBe(true);
+    expect(h.cdp).toHaveLength(3);
   });
   it("has the page keep its caret at the end of text with line breaks inserted at once", async () => {
     const h = harness();

@@ -71,6 +71,8 @@ export interface InputRelayDeps {
    * viewport epoch, whose input is then dropped.
    */
   allowsInput(viewerId: string, tabId: string): boolean;
+  /** Whether a viewer's page of this epoch is still the tab's document (TabHub.showsDocument). */
+  showsDocument?(tabId: string, epoch: number): boolean;
   /**
    * Accepted activity delays routine trim snapshots without coupling the relay to TabHub. A hover
    * (a move with no button held) is activity, but not input the picture view turns sharp for.
@@ -321,6 +323,11 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     );
   return relay;
 
+  /** The node ids of a message are of the document it was made on, which the tab has left. */
+  function leftDocument(msg: { tab: string; epoch?: number }): boolean {
+    return msg.epoch !== undefined && deps.showsDocument?.(msg.tab, msg.epoch) === false;
+  }
+
   /** Releases what Chromium still holds down, when the viewer's own release will not come. */
   function letGo(state: TabInput): void {
     if (state.release === undefined) return;
@@ -386,6 +393,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
           return true;
         }
         case "value": {
+          if (leftDocument(msg)) return false;
           const resolved = await resolveNode(resolverDeps, msg.tab, msg.nodeId);
           if (!valid()) return false;
           const response = await deps.agentLink.sendCmd(
@@ -406,6 +414,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
           return response.ok;
         }
         case "scroll": {
+          if (leftDocument(msg)) return false;
           const command = { cmd: "scroll", x: msg.x, y: msg.y } as const;
           // A real wheel first, so a page that follows its end sees a person scroll up.
           await scrollAnnouncer
@@ -576,6 +585,10 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     msg: Extract<InputMsg, { t: "ptr" }>,
     fallback: Point,
   ): Promise<Point | null> {
+    if (msg.kind !== "wheel" && leftDocument(msg)) {
+      reportFailure(`pointer ${msg.kind} dropped`, "the tab has left the page it was made on");
+      return null;
+    }
     const targets = [
       { nodeId: msg.nodeId, rx: msg.rx, ry: msg.ry },
       ...(msg.kind === "down" && Array.isArray(msg.anchors)

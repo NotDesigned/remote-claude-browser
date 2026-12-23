@@ -26,7 +26,7 @@ import { createSessionAccess } from "./auth/session-access";
 import { createUserGate } from "./auth/user-gate";
 import { createUserStore } from "./auth/users";
 import { createAssetCache } from "./assets/cache";
-import { createAssetFetcher } from "./assets/fetch";
+import { assetSessions, createAssetFetcher } from "./assets/fetch";
 import { registerAssetRoutes } from "./assets/route";
 import { ANY_SESSION_TAB, assetPath } from "./assets/token";
 import { createAccountPool, sendNotify } from "./browser/account-pool";
@@ -435,14 +435,15 @@ export async function startClientGateway(
   const assetFetcher = createAssetFetcher({
     proxyFor: (ref) => registry.get(ref.sessionId)?.account.proxyUrl,
     send: (sessionId, method, params) => accounts.send(sessionId, method, params),
-    sessionFor: (ref) => {
-      const runtime = registry.get(ref.sessionId);
-      const targets = runtime?.targets;
-      if (ref.tabId === ANY_SESSION_TAB)
-        return [...(targets?.values() ?? [])].find((target) => target.type === "page")?.sessionId;
-      return runtime?.account.pool.ownerOf(ref.tabId) === ref.sessionId
-        ? targets?.get(ref.tabId)?.sessionId
-        : undefined;
+    sessionsFor: ({ sessionId, tabId, documentUrl }) => {
+      const runtime = registry.get(sessionId);
+      if (!runtime) return [];
+      const { targets, metadata, account } = runtime;
+      if (tabId !== ANY_SESSION_TAB && account.pool.ownerOf(tabId) !== sessionId) return [];
+      return assetSessions([...targets.values()], {
+        ...(tabId === ANY_SESSION_TAB ? {} : { tabId }),
+        shows: (targetId) => metadata.get(targetId)?.url === documentUrl,
+      });
     },
   });
 

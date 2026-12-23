@@ -44,6 +44,7 @@ function fixture(entryTab: string | null = null) {
     heldCursors: vi.fn<Mirror["heldCursors"]>(() => []),
     selectTab: vi.fn(),
     getActiveTab: () => "a",
+    getEpoch: () => 2,
     getIframe: () => null,
     getReplayer: () => null,
     refreshViewportLayout: vi.fn(),
@@ -162,7 +163,7 @@ describe("viewer presentation", () => {
     expect(ready).toEqual([true]);
   });
 
-  it("blocks input during a tab change and negotiates again on a quick return", () => {
+  it("blocks input during a tab change, but not on a quick return to a page it kept", () => {
     const { controller, sent, host } = fixture();
     controller.snapshotApplied(snapshot());
     expect(controller.canInput("a", "dom")).toBe(true);
@@ -179,10 +180,52 @@ describe("viewer presentation", () => {
         .filter((m) => m.t === "view")
         .map((m) => m.tab),
     ).toEqual(["a", "a"]);
-    controller.handle({ t: "view-ok", tab: "b", w: 1280, h: 800 });
-    expect(controller.canInput("a", "dom")).toBe(false);
+    // The size agreed with that page still holds, for the gateway too.
+    expect(controller.canInput("a", "dom")).toBe(true);
+    expect(host.inert).toBe(false);
     controller.handle({ t: "view-ok", tab: "a", w: 1280, h: 800 });
     expect(controller.canInput("a", "dom")).toBe(true);
+  });
+
+  it("waits for a new agreement on returning to a tab whose old one no longer holds", () => {
+    const changes: Array<(ctx: ReturnType<typeof fixture>) => void> = [
+      ({ host }) => void (host.clientWidth = 900),
+      ({ controller }) => controller.handle({ t: "tab-state", tab: "a", state: "failed" }),
+      ({ controller }) => {
+        controller.handle({ t: "driver", viewerId: "other" });
+        controller.handle({ t: "driver", viewerId: "me" });
+      },
+      // Its page was not kept: another is still shown.
+      ({ mirror }) => void mirror.resumeCursor.mockReturnValue(null),
+    ];
+    for (const change of changes) {
+      const ctx = fixture();
+      ctx.controller.snapshotApplied(snapshot());
+      ctx.controller.activate("b");
+      change(ctx);
+      ctx.controller.activate("a");
+      vi.runOnlyPendingTimers();
+      expect(ctx.controller.canInput("a", "dom")).toBe(false);
+      ctx.controller.handle({ t: "view-ok", tab: "b", w: ctx.host.clientWidth, h: 800 });
+      expect(ctx.controller.canInput("a", "dom")).toBe(false);
+      ctx.controller.handle({ t: "view-ok", tab: "a", w: ctx.host.clientWidth, h: 800 });
+      expect(ctx.controller.canInput("a", "dom")).toBe(true);
+    }
+  });
+
+  it("stays where a quick return went, whatever lists of the way there still come", () => {
+    const { controller, mirror } = fixture();
+    controller.snapshotApplied(snapshot());
+    controller.activate("b");
+    controller.activate("a");
+    mirror.selectTab.mockClear();
+    // A title changed before the gateway saw either; then b's activation, and a's.
+    for (const active of ["a", "b", "b", "a"]) controller.handle(tabs(active));
+    expect(controller.activeTab()).toBe("a");
+    expect(mirror.selectTab).not.toHaveBeenCalled();
+    // From here on the page's own switches are followed again.
+    controller.handle(tabs("b"));
+    expect(controller.activeTab()).toBe("b");
   });
 
   it("follows a woken tab's new id at once instead of waiting for the old one", () => {

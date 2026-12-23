@@ -91,6 +91,7 @@ function setup(
     blur: vi.fn(() => (hiddenFocused = false)),
   };
   const focusMirror = vi.fn();
+  const press = { outstanding: false };
   const follower = createFocusFollower({
     rootDoc: doc as unknown as Document,
     getNode: (id) => (nodes.get(id) ?? null) as unknown as Node | null,
@@ -99,9 +100,10 @@ function setup(
     focusMirror,
     carry,
     handOver,
+    pressOutstanding: () => press.outstanding,
   });
   follower.watch(doc as unknown as Document);
-  return { doc, body, field, follower, hidden, focusMirror, nodes };
+  return { doc, body, field, follower, hidden, focusMirror, nodes, press };
 }
 
 const key = (target: FakeElement, k: string, extra: Record<string, unknown> = {}) =>
@@ -163,6 +165,34 @@ describe("focus following", () => {
     follower.remoteFocus({ id: 1, editable: false });
     expect(hidden.blur).toHaveBeenCalledOnce();
     expect(focusMirror).toHaveBeenCalledOnce();
+  });
+
+  describe("while the page has not acknowledged the person's last press", () => {
+    const edit = (node: number) => ({ node, len: 0, hash: "", sel: [0, 0] as [number, number] });
+
+    it("does not take focus back to where the page's was before that press", () => {
+      const { field, follower, press } = setup();
+      press.outstanding = true;
+      follower.remoteFocus({ id: 5, editable: true });
+      follower.settled(edit(5));
+      expect(field.focus).not.toHaveBeenCalled();
+      // The press took the page's focus to another field.
+      press.outstanding = false;
+      follower.settled(edit(6));
+      follower.settled(edit(5));
+      expect(field.focus).not.toHaveBeenCalled();
+    });
+
+    it("follows the report once the page's focus proves to be there still", () => {
+      for (const told of [edit(5), undefined]) {
+        const { field, follower, press } = setup();
+        press.outstanding = true;
+        follower.remoteFocus({ id: 5, editable: true });
+        press.outstanding = false;
+        follower.settled(told);
+        expect(field.focus).toHaveBeenCalledOnce();
+      }
+    });
   });
 
   describe("when the page takes away the field someone is typing in", () => {

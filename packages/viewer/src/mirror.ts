@@ -96,6 +96,8 @@ export interface Mirror {
   heldCursors(): ResumeCursor[];
   selectTab(tab: TabId): void;
   getActiveTab(): TabId | null;
+  /** The epoch of the page in view: its node ids are that document's. */
+  getEpoch(): number | undefined;
   getIframe(): HTMLIFrameElement | null;
   getReplayer(): Replayer | null;
   /** Recompute how the remote viewport fits after the viewer changes size. */
@@ -279,13 +281,15 @@ export function createMirror(opts: MirrorOpts): Mirror {
     clearSwitchTimer();
     sync.catchUp = null;
     delete opts.container.dataset.switching;
-    if (state !== null) state.stage.inert = state.needsSnapshot;
+    if (state !== null) state.stage.inert = false;
   };
 
-  /** The page is shown at once, but input waits for the gateway to say what it has missed. */
+  /**
+   * The page is shown and takes input at once; the gateway says what it has missed, and refuses
+   * input made on a document the tab has left meanwhile (its messages name their epoch).
+   */
   const awaitCatchUp = (tab: TabId) => {
     sync.catchUp = "waiting";
-    if (state !== null) state.stage.inert = true;
     switchTimer = setTimeout(() => {
       switchTimer = null;
       if (sync.catchUp !== "waiting") return;
@@ -305,8 +309,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
       overdueTimer = null;
       const tab = sync.activeTab;
       if (!sync.snapshotPending || tab === null) return;
-      // Still pending: the request or its answer was lost. Without this the page would wait, inert
-      // and ignoring every delta, until the connection itself was lost.
+      // Still pending: the request or its answer was lost. Without this the page would wait,
+      // ignoring every delta, until the connection itself was lost.
       opts.requestResync(tab, "snapshot overdue");
       armOverdueTimer();
     }, SNAPSHOT_OVERDUE_MS);
@@ -322,10 +326,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
   };
 
   const awaitSnapshot = (tab: TabId) => {
-    if (state?.tab === tab) {
-      state.needsSnapshot = true;
-      state.stage.inert = true;
-    }
+    if (state?.tab === tab) state.needsSnapshot = true;
     setSnapshotPending(true);
   };
 
@@ -337,7 +338,6 @@ export function createMirror(opts: MirrorOpts): Mirror {
 
   const commitSnapshot = (live: LiveState, message: Snapshot) => {
     live.viewport = extractSnapshotViewport(message) ?? live.viewport;
-    live.stage.inert = false;
     setSnapshotPending(false);
     opts.container.dataset.mirrorState = "live";
     applyViewportLayout();
@@ -491,6 +491,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
       if (leaving !== null) leave(leaving);
       clearForeground(saved.stage);
       delete saved.stage.dataset.parked;
+      saved.stage.inert = false;
       saved.detachInteraction = opts.attachInteraction?.(tab, saved.replayer) ?? (() => {});
       opts.container.dataset.mirrorState = "live";
       applyViewportLayout();
@@ -597,7 +598,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
             case "catch-up-answered": {
               sync.catchUp = catchUpAnswered(sync.catchUp);
               // A hub with no snapshot cached answers with the resync alone, and its snapshot
-              // follows when the page sends one. The page stays inert until a snapshot confirms
+              // follows when the page sends one. The page is not current until a snapshot confirms
               // it: if none comes, ask for one rather than leave it so.
               clearSwitchTimer();
               const tab = msg.tab;
@@ -644,7 +645,6 @@ export function createMirror(opts: MirrorOpts): Mirror {
       if (state === null) renderStatus("连接已断开，正在重连…");
       else {
         endMedia(state);
-        state.stage.inert = state.needsSnapshot;
         opts.container.dataset.connectionStale = "true";
       }
       setSnapshotPending(false);
@@ -684,6 +684,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
       notifyHeld();
     },
     getActiveTab: () => sync.activeTab,
+    getEpoch: () => state?.epoch,
     getIframe: () => state?.replayer.iframe ?? null,
     getReplayer: () => state?.replayer ?? null,
     refreshViewportLayout: applyViewportLayout,

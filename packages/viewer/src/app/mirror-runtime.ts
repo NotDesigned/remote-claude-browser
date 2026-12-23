@@ -187,9 +187,15 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   const isDriver = () => presentation.isDriver();
   const replayNode = (id: number) => mirror.getReplayer()?.getMirror().getNode(id) ?? null;
   const replayNodeId = (node: Node) => mirror.getReplayer()?.getMirror().getId(node) ?? -1;
-  /** Input reaches the page only from the driver, in a tab it can type in (presentation.canInput). */
+  /**
+   * Input reaches the page only from the driver, in a tab it can type in (presentation.canInput).
+   * What names a node says which document's it is.
+   */
   const sendDomInput = (message: InputUp): boolean =>
-    presentation.canInput(message.tab, "dom") ? (socket?.send(message) ?? false) : false;
+    presentation.canInput(message.tab, "dom")
+      ? (socket?.send("nodeId" in message ? { ...message, epoch: mirror.getEpoch() } : message) ??
+        false)
+      : false;
   /**
    * Asks for the page's copy of the focused editor (mirror.reconcileEditable). False when this
    * viewer cannot type in the active tab, so there is nothing to reconcile.
@@ -362,7 +368,9 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     .use(scroll)
     .onReset(echo.reset)
     .onReset(scroll.reset);
-  const restoreHooks = createRebuildRestoreHooks().use(echo.restoreHook);
+  const restoreHooks = createRebuildRestoreHooks()
+    .use(echo.restoreHook)
+    .use(hybridInput.restoreHook);
   const clock = createServerClock();
   let lastRtt: number | null = null;
   const latency = createLatencyProbe({
@@ -475,10 +483,15 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         replayer,
         tab,
         hybrid: hybridInput,
+        acks: {
+          pressOutstanding: () => sequencer.pressOutstanding(tab),
+          subscribe: (listener) =>
+            sequencer.subscribe((settled) => {
+              if (settled.tab === tab) listener(settled);
+            }),
+        },
         send: (message) => {
-          if (!presentation.canInput(tab, "dom")) return;
-          if (message.t === "value") lastValues.set(message.tab, message);
-          socket?.send(message);
+          if (sendDomInput(message) && message.t === "value") lastValues.set(tab, message);
         },
         onEditableFocus: echo.setFocused,
         onEditableInput: echo.input,

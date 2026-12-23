@@ -215,6 +215,22 @@ describe("TabHub with the live tree", () => {
     expect(needs).toEqual(["resync"]);
   });
 
+  it("knows the pages of its present document from those of the one before", () => {
+    const { tab } = opened();
+    const first = tab.epoch;
+    tab.ingest(rrweb(meta(1000)));
+    tab.ingest(rrweb(page()));
+    expect(tab.epoch).toBeGreaterThan(first);
+    // Taken anew, the document is the same: its node ids hold.
+    expect([first, tab.epoch].map((epoch) => tab.showsDocument(epoch))).toEqual([true, true]);
+    const last = tab.epoch;
+    tab.ingest(hello(DOC + 1));
+    expect(tab.showsDocument(last)).toBe(false);
+    tab.ingest(rrweb(meta(), DOC + 1));
+    tab.ingest(rrweb(page(), DOC + 1));
+    expect([last, tab.epoch].map((epoch) => tab.showsDocument(epoch))).toEqual([false, true]);
+  });
+
   it("gives a new document its own tree after one whose changes cost too much", () => {
     let now = 1_000_000;
     const { tab } = opened(TREE, { now: () => now });
