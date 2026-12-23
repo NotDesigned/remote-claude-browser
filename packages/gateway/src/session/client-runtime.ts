@@ -220,6 +220,7 @@ export async function createClientRuntime(
     viewportFor: (tab) => viewport.viewportFor(tab),
     // An AliasMode persona's platform is what the page sees; a native account runs on Linux.
     remotePlatform: () => (account.identity.fingerprint?.platform === "macos" ? "mac" : "other"),
+    phone,
   });
   // What the input relay keeps per tab goes with the tab.
   scoped.onDetached((target) => {
