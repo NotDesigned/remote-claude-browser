@@ -449,7 +449,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         pendingFrom: 0,
       };
       sessions.set(element, session);
-    } else if (!session.composing && session.field.text() !== session.model.text) {
+    } else if (!session.composing && session.field.text() !== localText(session)) {
       // The page changed the field while it was not being edited here: that is its text now.
       const read = session.field.read();
       session.model = read;

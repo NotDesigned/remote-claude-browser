@@ -1174,6 +1174,29 @@ describe("hybrid input: editing hosts", () => {
     expect(t.log()).toEqual(["Backspace"]);
   });
 
+  it("goes on in the page's text when focus was elsewhere since Enter (a page's dialog)", async () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("line");
+    t.settle("line");
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    t.emit("keyup", { key: "Enter", code: "Enter" });
+    t.doc.activeElement = null;
+    t.emit("focusout");
+    await Promise.resolve();
+    t.focus();
+    // The page kept its text, which is not typed again with what follows.
+    t.settle("line");
+    t.clear();
+    t.type("s");
+    expect(t.log()).toEqual(["Ctrl+a", "ArrowRight", "char:s"]);
+    t.settle("lines");
+    t.advance(RELEASE_MS + 1);
+    t.set("lines");
+    t.hybrid.patched();
+    expect(t.read().text).toBe("lines");
+  });
+
   it("lets the text go when the page's copy shows the field cleared", () => {
     const t = setup({ editable: true });
     t.focus();

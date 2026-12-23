@@ -1,6 +1,7 @@
 /** What a page waits for the person with: who asks, what, and the ways to answer. */
 import type { PageAnswer, PageAsk } from "@mirror/protocol";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { deepActiveElement } from "./input/keys";
 
 /** Longer than a double-click takes: the second press may be meant for the page under the card. */
 const SETTLE_MS = 500;
@@ -70,9 +71,11 @@ function wordsFor(ask: PageAsk, profileName: string): Words {
 export function useKeyboardReturn(stopped: boolean): void {
   useLayoutEffect(() => {
     if (!stopped) return;
-    const from = document.activeElement;
+    // In a field of the replay, which loses it under `inert` if it is rich text.
+    const from = [document.activeElement, deepActiveElement(document)] as (HTMLElement | null)[];
     return () => {
-      if (from instanceof HTMLElement && document.activeElement === document.body) from.focus();
+      if (document.activeElement !== document.body) return;
+      for (const element of from) element?.focus({ preventScroll: true });
     };
   }, [stopped]);
 }
