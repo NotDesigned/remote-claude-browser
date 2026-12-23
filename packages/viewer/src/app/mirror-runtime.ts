@@ -486,7 +486,9 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     .use(scroll)
     .onReset(echo.reset)
     .onReset(scroll.reset);
-  const restoreHooks = createRebuildRestoreHooks().use(echo.restoreHook);
+  const restoreHooks = createRebuildRestoreHooks()
+    .use(echo.restoreHook)
+    .use(hybridInput.restoreHook);
   const clock = createServerClock();
   let lastRtt: number | null = null;
   const latency = createLatencyProbe({

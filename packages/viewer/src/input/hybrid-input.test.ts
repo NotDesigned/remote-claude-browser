@@ -27,7 +27,7 @@ function fakeEditable(element: FakeElement) {
 
 function setup(options: { editable?: boolean; tag?: string } = {}) {
   const doc = new FakeDocument();
-  const field = doc.createElement(options.editable ? "div" : (options.tag ?? "textarea"));
+  let field = doc.createElement(options.editable ? "div" : (options.tag ?? "textarea"));
   if (options.editable) {
     field.isContentEditable = true;
     field.setAttribute("contenteditable", "true");
@@ -164,8 +164,21 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
       detach();
       hybrid.attach(doc as never);
     },
+    /** So is a value field, holding what the page's snapshot has. */
+    rebuiltField: (value: string) => {
+      const state = hybrid.restoreHook.capture({} as never)!;
+      detach();
+      const built = doc.createElement(options.tag ?? "textarea");
+      built.type = field.type;
+      built.value = value;
+      field = built;
+      hybrid.restoreHook.restore({} as never, state, { getNode: () => built as never });
+      hybrid.attach(doc as never);
+    },
     doc,
-    field,
+    get field() {
+      return field;
+    },
     next,
     nextState: nextEditable.state,
     other,
@@ -756,7 +769,88 @@ describe("hybrid input: the page's changes", () => {
     expect(t.log()).toEqual(Array(5).fill("ArrowRight"));
   });
 
-  it("ignores a password's masked value, but not its emptying", () => {
+  it("does not count on the page's caret in a field the person comes back to", async () => {
+    const t = setup();
+    t.focus();
+    t.type("hello");
+    t.settle("hello");
+    t.doc.activeElement = null;
+    t.emit("focusout");
+    await Promise.resolve();
+    t.clear();
+    // The press that brings focus back puts the page's caret somewhere, and the one here at 2.
+    t.focus();
+    t.set("hello", 2);
+    t.type("X");
+    expect(t.log()).toEqual(["Ctrl+a", "ArrowLeft", "ArrowRight", "ArrowRight", "char:X"]);
+  });
+
+  it("goes on in the same text when the page is rebuilt from before the last keys", () => {
+    const t = setup();
+    t.set("jkl", 0);
+    t.focus();
+    t.type("ab");
+    t.clear();
+    t.rebuiltField("jkl");
+    expect(t.read()).toEqual({ text: "abjkl", anchor: 2, head: 2 });
+    t.type("c");
+    expect(t.log()).toEqual(["char:c"]);
+    // What the page has is still what shows in the end.
+    t.hybrid.pageValue(7, "abcjkl!");
+    t.settle("abcjkl!", [3, 3]);
+    expect(t.read()).toEqual({ text: "abcjkl!", anchor: 3, head: 3 });
+  });
+
+  it("shows the page's value once a rebuilt field's last input is acknowledged without one", () => {
+    const t = setup();
+    t.focus();
+    t.type("ab");
+    t.rebuiltField("page's");
+    expect(t.read().text).toBe("ab");
+    t.settle("page's");
+    expect(t.read().text).toBe("page's");
+  });
+
+  it("never types a password's mask", () => {
+    const t = setup({ tag: "input" });
+    t.field.type = "password";
+    t.set("***", 3);
+    t.focus();
+    // The replay writes the page's longer mask in, past the stream's values.
+    t.set("*****", 5);
+    t.edit("insertText", "*****d", 6);
+    expect(t.log().filter((entry) => entry !== "Ctrl+a" && !entry.startsWith("Arrow"))).toEqual([
+      "text:d",
+    ]);
+    // An edit among characters that look the same is made where it was made here.
+    t.settle("", [0, 0]);
+    t.clear();
+    t.set("*****d", 2);
+    t.edit("deleteContentBackward", "****d", 1);
+    expect(t.log().slice(-1)).toEqual(["Backspace"]);
+    // One the person typed is.
+    t.clear();
+    t.edit("insertText", "*****d", 2);
+    expect(t.log()).toEqual(["text:*"]);
+    // A password manager fills the whole field, without a beforeinput.
+    t.clear();
+    t.set("*secret", 7);
+    t.emit("input", { inputType: "insertReplacementText", isComposing: false });
+    expect(t.log().filter((entry) => entry.startsWith("text:"))).toEqual(["text:*secret"]);
+  });
+
+  it("leaves a password's undo to the page", () => {
+    const t = setup({ tag: "input" });
+    t.field.type = "password";
+    t.focus();
+    t.type("pw");
+    t.clear();
+    const undo = t.emit("beforeinput", { inputType: "historyUndo", isComposing: false });
+    expect(undo.defaultPrevented).toBe(true);
+    expect(t.log()).toEqual(["Ctrl+z"]);
+  });
+
+  it("takes only a password's length from its masked value", () => {
     const t = setup({ tag: "input" });
     t.field.type = "password";
     t.focus();
@@ -765,6 +859,9 @@ describe("hybrid input: the page's changes", () => {
     expect(t.hybrid.pageValue(7, "**")).toBe(true);
     t.advance(1);
     expect(t.read().text).toBe("pw");
+    t.hybrid.pageValue(7, "****");
+    t.advance(1);
+    expect(t.read().text).toBe("****");
     t.hybrid.pageValue(7, "");
     t.advance(1);
     expect(t.read().text).toBe("");

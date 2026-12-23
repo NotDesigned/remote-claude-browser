@@ -21,6 +21,9 @@ export interface FieldState {
   head: number;
 }
 
+/** A password's character that is not known here (hybrid-field.ts): it can be kept, never typed. */
+export const HIDDEN = /[\ue000-\uf8ff]/;
+
 export type ArrowKey = "ArrowLeft" | "ArrowRight";
 
 export type HybridOp =
@@ -123,7 +126,8 @@ export function planHybridEdit(
   );
   const ops: HybridOp[] = [];
   let caret: number;
-  if (planned !== "fallback") {
+  // An edit away from the caret types what is between them again, which cannot be done with HIDDEN.
+  if (planned !== "fallback" && !planned.some((op) => "text" in op && HIDDEN.test(op.text))) {
     for (const op of planned) {
       if (op.t === "press") ops.push({ t: "key", key: op.key });
       else if (op.t === "char") ops.push({ t: "char", text: op.text });
@@ -206,7 +210,7 @@ export function restoreOps(
   wanted: string,
   caret: number,
 ): HybridOp[] | null {
-  if (page === wanted || !holds(wanted, page)) return null;
+  if (page === wanted || HIDDEN.test(wanted) || !holds(wanted, page)) return null;
   // Typed as text, a line break included: this is no Shift+Enter of the person's.
   const { ops, caret: at } = replaceOps(page, pageSel, wanted, false);
   ops.push(...walkOps(wanted, { anchor: at, head: at }, { anchor: caret, head: caret }));

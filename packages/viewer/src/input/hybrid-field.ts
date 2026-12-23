@@ -4,9 +4,15 @@
  */
 import { EDITABLE_BLOCK } from "@mirror/protocol";
 import { trailingBreak, viewOffset, viewPoint, viewText } from "./editable-view";
-import type { FieldState, Sel } from "./hybrid-plan";
+import { HIDDEN, type FieldState, type Sel } from "./hybrid-plan";
 import { editingHostOf, isContenteditableEchoField, isTextEditable } from "./keys";
 import { isElement } from "./pointer";
+import {
+  isPasswordField,
+  passwordReplacement,
+  passwordSelection,
+  type PasswordSelection,
+} from "./password";
 import { commonEnds } from "./proxy-plan";
 
 export interface HybridField {
@@ -18,6 +24,61 @@ export interface HybridField {
   text(): string;
   /** Shows `text` (only the part that differs is written) with the selection `sel`. */
   write(text: string, sel: Sel): void;
+  /** The page's text as its stream tells it, `held` being what it is taken to hold. */
+  streamed?(text: string, held: string): string;
+  /** The person is about to edit the field, and has (passwordText needs both). */
+  editing?(): void;
+  edited?(): void;
+}
+
+/**
+ * The text of a password's field. The replay has a mask there for what the page holds and the real
+ * characters of what was typed here since, and nothing tells the two apart: so it is never read as
+ * text. An edit's own text is what its `input` finds in the place of the selection there was before
+ * it; every other character is one of HIDDEN, another for each place, so that two texts differ just
+ * where the edit was made.
+ */
+function passwordText(control: HTMLInputElement) {
+  const hidden = (length: number) =>
+    Array.from({ length }, (_, at) => String.fromCharCode(0xe000 + (at % 0x1900))).join("");
+  let shown = control.value;
+  let text = hidden(shown.length);
+  let before: PasswordSelection | null = null;
+  const get = () => {
+    // Not the person's doing (edited): the replay wrote it.
+    if (control.value !== shown) {
+      shown = control.value;
+      text = hidden(shown.length);
+    }
+    return text;
+  };
+  return {
+    get,
+    set(next: string) {
+      const last = get();
+      shown = next.replace(new RegExp(HIDDEN, "g"), (one) => shown[last.indexOf(one)] ?? "*");
+      control.value = shown;
+      text = next;
+    },
+    /** The stream tells how long a password is, no more. */
+    streamed: (mask: string, held: string) =>
+      mask.length === held.length ? held : hidden(mask.length),
+    editing() {
+      get();
+      before = passwordSelection(control);
+    },
+    edited() {
+      const after = passwordSelection(control);
+      // One not seen to begin is a password manager's: it fills the whole field.
+      const { edit, value } =
+        before === null
+          ? { edit: { start: 0, end: text.length }, value: after.value }
+          : passwordReplacement(before, after);
+      before = null;
+      text = text.slice(0, edit.start) + value + text.slice(edit.end);
+      shown = after.value;
+    },
+  };
 }
 
 /** The text field hybrid input edits at `target`: a text input, a textarea or an editing host. */
@@ -42,8 +103,14 @@ export function domField(element: Element): HybridField | null {
   if (host === null) return null;
   if (!isContenteditableEchoField(host)) {
     const control = host as HTMLInputElement | HTMLTextAreaElement;
+    const { get, set, ...password } = isPasswordField(host)
+      ? passwordText(host)
+      : { get: () => control.value ?? "", set: (text: string) => void (control.value = text) };
+    // Written once, a control no longer shows its `value` attribute, which pages that keep it up to
+    // date (React) change while the field is edited here.
+    set(get());
     const read = (): FieldState => {
-      const text = control.value ?? "";
+      const text = get();
       const start = control.selectionStart ?? text.length;
       const end = control.selectionEnd ?? start;
       return control.selectionDirection === "backward"
@@ -55,9 +122,10 @@ export function domField(element: Element): HybridField | null {
       kind: "value",
       singleLine: control.tagName.toLowerCase() === "input",
       read,
-      text: () => control.value ?? "",
+      text: get,
+      ...password,
       write(text, sel) {
-        if (control.value !== text) control.value = text;
+        if (get() !== text) set(text);
         try {
           const backward = sel.head < sel.anchor;
           control.setSelectionRange(
@@ -135,6 +203,9 @@ export function domField(element: Element): HybridField | null {
           range.deleteContents();
           const inserted = next.slice(prefix, next.length - suffix);
           if (inserted !== "") {
+            // The break that keeps an empty line open goes with its first text, as in a browser.
+            const [placeholder, more] = range.startContainer.childNodes;
+            if (placeholder?.nodeName === "BR" && more === undefined) placeholder.remove();
             // Line breaks as <br>, as a browser makes them; one that ends its block gets the
             // placeholder a browser adds (editableText does not count it), or no line shows.
             const fragment = doc.createDocumentFragment();
