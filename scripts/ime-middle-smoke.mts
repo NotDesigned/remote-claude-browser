@@ -568,6 +568,17 @@ try {
       try {
         await there(who, `void (location.href = "${pages}/?page=${id}")`);
         await viewer.shows(id);
+        // A page whose size was agreed with the last round's keyboard up has its whole height again.
+        await viewer.page.waitForFunction(
+          () => {
+            const host = document.querySelector("#mirror-host")!;
+            const frame = host.querySelector(".mirror-stage:not([data-parked]) iframe");
+            return frame?.clientHeight === host.clientHeight;
+          },
+          null,
+          { timeout: 20_000, polling: 50 },
+        );
+        await viewer.shows(id);
         await delay(300);
         await pressField(who, "#composer");
         // Not to another field: a person scrolls there first.
