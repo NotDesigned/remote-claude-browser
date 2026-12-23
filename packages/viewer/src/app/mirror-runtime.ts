@@ -78,9 +78,10 @@ const MIRROR_PICKER_WINDOW_MS = 5_000;
 const INPUT_LAB_LOG = 4_000;
 /**
  * A composition unchanged for this long is one the person left open, as a phone's keyboard keeps the
- * last word composing: the page they read is not held back for it any longer.
+ * last word composing: the page they read is not held back for it any longer. Its letters are then
+ * typed as they stand, so it is far longer than anybody looks for a word among an IME's candidates.
  */
-const COMPOSITION_REST_MS = 10_000;
+const COMPOSITION_REST_MS = 60_000;
 
 /** What `window.__mirrorInputLab` offers with ?inputlab=1 (smokes and the HUD read it). */
 export interface InputLabHandle {
@@ -500,7 +501,10 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         });
     },
     composition: {
-      open: () => composedAt !== null && performance.now() - composedAt < COMPOSITION_REST_MS,
+      open: () =>
+        composedAt !== null &&
+        performance.now() - composedAt < COMPOSITION_REST_MS &&
+        hybridInput.composing(),
       send: hybridInput.flush,
     },
     onEditablePatched: () => {
@@ -540,6 +544,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         if (composedAt === null) return;
         composedAt = null;
         echo.compositionEnded();
+        // Once its text went out, and unless the next one began at once (a Korean syllable).
+        setTimeout(mirror.compositionEnded);
       };
       // Some IMEs never send compositionend: input that is not part of a composition ends it all
       // the same. Leaving the field does not: a keyboard may commit the word after the blur.
@@ -552,6 +558,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       frame?.addEventListener("input", inputEvent, true);
       // A parked page gets its interaction again each time it is shown: these must not pile up.
       const unlockCleanup = () => {
+        // The page goes, and with it the letters of a composition that waited for a word.
+        if (hybridInput.composing()) sequencer.lose(tab);
         frame?.removeEventListener("pointerdown", unlock, true);
         frame?.removeEventListener("keydown", unlock, true);
         frame?.removeEventListener("compositionstart", compositionChange, true);

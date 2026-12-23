@@ -387,14 +387,28 @@ describe("hybrid input: delivery", () => {
     const t = setup();
     t.focus();
     t.emit("compositionstart", { data: "" });
+    expect(t.hybrid.composing()).toBe(false);
     t.set("n");
     t.emit("input", { isComposing: true, inputType: "insertCompositionText" });
     t.set("ni");
     t.emit("input", { isComposing: true, inputType: "insertCompositionText" });
     expect(t.log()).toEqual([]);
+    expect(t.hybrid.composing()).toBe(true);
     t.set("你");
     t.emit("compositionend", { data: "你" });
     expect(t.log()).toEqual(["text:你"]);
+    expect(t.hybrid.composing()).toBe(false);
+  });
+
+  it("has nothing left to lose in a composition whose text a press on the send button sent", () => {
+    const t = setup();
+    t.focus();
+    t.emit("compositionstart", { data: "" });
+    t.set("hello");
+    t.emit("input", { isComposing: true, inputType: "insertCompositionText" });
+    t.emit("mousedown", { target: t.other });
+    expect(t.log()).toEqual(["text:hello"]);
+    expect(t.hybrid.composing()).toBe(false);
   });
 
   it("sends paste, autocorrect, dictation and deletions as the edit they made", () => {
@@ -1423,6 +1437,34 @@ describe("hybrid input: editing hosts", () => {
     t.clear();
     t.emit("keydown", { key: "Enter", code: "Enter" });
     expect(t.read().text).toBe("");
+  });
+
+  it("goes on, with text and caret, in the editor the page puts in place of the one typed in", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.set("jkl", 1);
+    t.type("a");
+    t.clear();
+    // The page's new editor holds the text from before the last key.
+    t.doc.body.append(t.next);
+    t.next.focus();
+    Object.assign(t.nextState, { text: "jkl", anchor: 3, head: 3 });
+    expect(t.hybrid.handOver(t.field as never, t.next as never)).toBe(true);
+    expect(t.nextState).toEqual({ text: "jakl", anchor: 2, head: 2 });
+    expect(t.hybrid.model()).toMatchObject({ text: "jakl", anchor: 2, head: 2, selKnown: true });
+    expect(t.log()).toEqual([]);
+  });
+
+  it("takes the page's word for an editor put in place of one with nothing on its way", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("a");
+    t.settle("a");
+    t.doc.body.append(t.next);
+    t.next.focus();
+    t.nextState.text = "another";
+    expect(t.hybrid.handOver(t.field as never, t.next as never)).toBe(false);
+    expect(t.nextState.text).toBe("another");
   });
 
   it("types back what was typed after Enter into a composer the page cleared late", () => {

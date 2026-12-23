@@ -173,6 +173,8 @@ export interface HybridInput {
   patched(): void;
   /** Nothing sent is unacknowledged and the person is not in the middle of an edit. */
   idle(): boolean;
+  /** An IME's composition is open, with letters that have not gone out (flush sends them). */
+  composing(): boolean;
   /** Sends what is edited and not sent yet, an open composition's text too (a press elsewhere). */
   flush(): void;
   /**
@@ -183,9 +185,11 @@ export interface HybridInput {
    */
   carry(target: Element, text: string): void;
   /**
-   * The page put `target` in place of `gone` while `gone` still waited for the page's text (carry):
+   * The page put `target` in place of `gone`. While `gone` still waited for the page's text (carry),
    * what was typed into the page's field since the last Enter is the page's text of `target` now,
-   * and `target` waits in turn. False when `gone` was not waiting.
+   * and `target` waits in turn. Where nothing was sent from `gone`, the person goes on in `target`
+   * with their text and caret, as what they typed last is still on its way to it. False when neither
+   * is so.
    */
   handOver(gone: Element, target: Element): boolean;
   /**
@@ -1173,6 +1177,36 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     note(`sent and cleared ${typed.length}`);
   };
 
+  /**
+   * The field being edited goes on in `element`, which stands in its place and may lack what was
+   * typed last: the page has that, or will have it, at the caret the model says.
+   */
+  const goOnIn = (old: Session, element: HTMLElement): Session | null => {
+    const field = fieldFor(element);
+    if (field === null) return null;
+    const session: Session = {
+      ...old,
+      field,
+      before: null,
+      composing: false,
+      composed: false,
+      dirty: false,
+      native: true,
+      lastKey: null,
+      // As it is now: it shows if nothing more comes of what was typed.
+      pageValue: field.text(),
+      unheard: false,
+    };
+    // A carried field goes on waiting for the page's text.
+    if (!old.pending) field.write(localText(old), old.localSel);
+    if (mark?.session === old) mark.session = session;
+    if (personIn === old.field.element) personIn = element;
+    sessions.set(element, session);
+    current = session;
+    scheduleSync();
+    return session;
+  };
+
   const inField = (session: Session, target: EventTarget | null) =>
     isElement(target) &&
     (session.field.element === target || session.field.element.contains(target));
@@ -1643,6 +1677,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       syncPage();
     },
     idle,
+    composing: () =>
+      current !== null && current.composing && current.field.text() !== localText(current),
     flush() {
       if (!active() || current === null) return;
       commit(current, true);
@@ -1658,9 +1694,17 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     },
     handOver(gone, target) {
       if (!active()) return false;
-      const from = sessions.get(gone as HTMLElement);
-      if (from === undefined || !from.pending) return false;
-      from.pending = false;
+      const from = sessions.get(gone);
+      if (from === undefined) return false;
+      sessions.delete(gone);
+      if (!from.pending) {
+        const tab = options.tab();
+        if (markOf(from) !== null || tab === null || options.outstanding(tab) === 0) return false;
+        const session = goOnIn(from, target as HTMLElement);
+        if (session !== null) holdEcho(session);
+        note(`went on ${from.model.text.length}`);
+        return session !== null;
+      }
       const session = sessionAt(target);
       if (session === null || session.composing) return false;
       const text = from.model.text.slice(from.pendingFrom);
@@ -1680,32 +1724,12 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       restore(_iframe, { session: old, id }, context) {
         const element = context?.getNode?.(id) as HTMLElement | null | undefined;
         if (!element || !sameField(old.field.element, element)) return;
-        const field = fieldFor(element);
         const tab = options.tab();
-        if (field === null || tab === null) return;
+        if (tab === null) return;
         // An editing host shows all the page has once nothing is on its way there: begun anew.
-        if (field.kind === "editable" && options.outstanding(tab) === 0) return;
-        const session: Session = {
-          ...old,
-          field,
-          before: null,
-          composing: false,
-          composed: false,
-          dirty: false,
-          native: true,
-          lastKey: null,
-          // As of the snapshot: it shows if nothing more comes of what was typed.
-          pageValue: field.text(),
-          unheard: false,
-        };
-        // A carried field goes on waiting for the page's text.
-        if (!old.pending) field.write(localText(old), old.localSel);
-        if (mark?.session === old) mark.session = session;
-        if (personIn === old.field.element) personIn = element;
-        sessions.set(element, session);
-        current = session;
-        note(`rebuilt ${session.model.text.length}`);
-        scheduleSync();
+        if (old.field.kind === "editable" && options.outstanding(tab) === 0) return;
+        goOnIn(old, element);
+        note(`rebuilt ${old.model.text.length}`);
       },
     },
     model() {

@@ -1586,7 +1586,7 @@ describe("an editor's catch-up", () => {
   });
 });
 
-describe("a snapshot that comes while an IME composes", () => {
+describe("what would end an IME's composition", () => {
   function composing() {
     vi.useFakeTimers();
     fakeRrweb.FakeReplayer.instances.length = 0;
@@ -1606,6 +1606,21 @@ describe("a snapshot that comes while an IME composes", () => {
       mirror.handle({ t: "snapshot", tab: "T1", epoch, seq, data: [full(1000 + seq)] });
     const change = (seq: number) =>
       mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq, data: [delta(1000 + seq)] });
+    /** The page takes out the box with recorder id `id`. */
+    const remove = (seq: number, id: number) => {
+      const event = {
+        type: EventType.IncrementalSnapshot,
+        timestamp: 1000 + seq,
+        data: {
+          source: IncrementalSource.Mutation,
+          texts: [],
+          attributes: [],
+          removes: [{ id, parentId: 1 }],
+          adds: [],
+        },
+      } as eventWithTime;
+      mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq, data: [event] });
+    };
     snapshot(1);
     order.length = applied.length = 0;
     /** The connection comes back without resuming the replay. */
@@ -1621,6 +1636,7 @@ describe("a snapshot that comes while an IME composes", () => {
       requestResync,
       snapshot,
       change,
+      remove,
       comeBack,
       end: () => (open = false),
     };
@@ -1668,6 +1684,32 @@ describe("a snapshot that comes while an IME composes", () => {
     expect(pages()).toBe(2);
     change(13);
     expect(applied).toEqual([13, 14]);
+    mirror.teardown();
+  });
+
+  it("keeps a change that takes the field away waiting too, and does it as the composition ends", () => {
+    const { mirror, order, applied, change, remove, end } = composing();
+    const field = { nodeType: 1, tagName: "DIV" };
+    const page = fakeRrweb.FakeReplayer.instances[0]!;
+    page.nodes.set(7, { contains: (node: object) => node === field });
+    page.nodes.set(8, { contains: () => false });
+    (page.iframe.contentDocument as unknown as { activeElement: object }).activeElement = field;
+    remove(2, 8);
+    expect(applied).toEqual([3]);
+    remove(3, 7);
+    change(4);
+    vi.advanceTimersByTime(EDITABLE_PATCH_RETRY_MS * 2);
+    expect(applied).toEqual([3]);
+    // The page in view stands where it was: a connection lost now goes on from there.
+    expect(mirror.resumeCursor()).toEqual({ tab: "T1", epoch: 1, nextSeq: 3 });
+    mirror.compositionEnded();
+    expect(applied).toEqual([3]);
+    end();
+    mirror.compositionEnded();
+    expect(applied).toEqual([3, 4, 5]);
+    expect(order).toEqual(["sent"]);
+    vi.advanceTimersByTime(EDITABLE_PATCH_RETRY_MS * 2);
+    expect(applied).toEqual([3, 4, 5]);
     mirror.teardown();
   });
 

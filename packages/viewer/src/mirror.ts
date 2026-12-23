@@ -25,6 +25,7 @@ import {
   type RebuildRestoreHooks,
   type RebuildRestorePoint,
 } from "./rebuild-restore";
+import { deepActiveElement } from "./input/keys";
 import { createParkedPages } from "./mirror-parking";
 import { createEditorCatchUp } from "./mirror-editor";
 import {
@@ -79,6 +80,8 @@ type Delta = Extract<Down, { t: "delta" }>;
 
 export interface Mirror {
   handle(msg: MirrorMessage): void;
+  /** What waited for the end of the IME's composition (MirrorOpts.composition) goes on. */
+  compositionEnded(): void;
   /**
    * The focused editor of the replay went apart from the page's: bring just that editor back in
    * step (editable-patch.ts), keeping focus, caret and keyboard. Without such an editor, or when
@@ -138,9 +141,10 @@ export interface MirrorOpts {
    */
   editableBusy?(): boolean;
   /**
-   * The IME's composition open in the page in view. While `open`, a new snapshot of the page waits,
-   * and so does all that follows it: a rebuild would end the composition and lose its text. Before a
-   * rebuild it is `sent` as it stands, for one that was left open.
+   * The IME's composition in the page in view, with letters that have not gone out. While `open`, a
+   * new snapshot of the page waits, or a change that takes the field away, and so does all that
+   * follows it: either would end the composition and lose its text. Then it is `sent` as it stands,
+   * for one that was left open.
    */
   composition?: { open(): boolean; send(): void };
   /** An editor was brought back in step in place: what held it apart is settled. */
@@ -172,7 +176,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
   /** Asks again for a snapshot that is pending for too long. */
   let overdueTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingRestore: RebuildRestorePoint | null = null;
-  /** A snapshot that waits for a composition to end (opts.composition), and what came after it. */
+  /** What waits for a composition to end (opts.composition), and all that came after it. */
   let held: MirrorMessage[] | null = null;
   let viewerId: string | null = null;
   let isDriver = true;
@@ -432,6 +436,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
 
   const applyDelta = (message: Delta) => {
     const { plan, catchUp } = planDelta(sync, state, message);
+    if (plan.kind === "apply" && removesComposed(state!, plan.data)) return hold(state!, message);
     sync.catchUp = catchUp;
     switch (plan.kind) {
       case "ignore":
@@ -480,7 +485,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
       opts.requestResync(tab, reason);
       return true;
     },
-    rebuild: (snapshot) => rebuild(snapshot),
+    rebuild: (snapshot) => void (holds(snapshot) || rebuild(snapshot)),
     recover: (reason) => {
       if (sync.activeTab !== null) requestFreshSnapshot(sync.activeTab, reason);
     },
@@ -488,6 +493,18 @@ export function createMirror(opts: MirrorOpts): Mirror {
     composing: () => opts.composition?.open() === true,
     patched: () => opts.onEditablePatched?.(),
   });
+
+  /** Keeps a message, and what follows it, until the composition open in the page in view ends. */
+  const hold = (live: LiveState, message: MirrorMessage) => {
+    held = [message];
+    editor.holdRebuild(live, () => {
+      if (held === null) return;
+      const waiting = held;
+      held = null;
+      opts.composition?.send();
+      for (const next of waiting) mirror.handle(next);
+    });
+  };
 
   /**
    * Whether a snapshot of the page in view, in the document it shows, waits for the composition
@@ -501,16 +518,22 @@ export function createMirror(opts: MirrorOpts): Mirror {
     // It is here: nothing is overdue.
     clearReconnectTimer();
     clearOverdueTimer();
-    held = [message];
-    editor.holdRebuild(live, () => {
-      const [snapshot, ...rest] = held ?? [];
-      held = null;
-      if (snapshot?.t !== "snapshot") return;
-      opts.composition?.send();
-      rebuild(snapshot);
-      for (const later of rest) mirror.handle(later);
-    });
+    hold(live, message);
     return true;
+  };
+
+  /** Whether the page's change takes away the field that is composed in. */
+  const removesComposed = (live: LiveState, data: readonly eventWithTime[]): boolean => {
+    if (opts.composition?.open() !== true) return false;
+    const document = live.replayer.iframe.contentDocument;
+    const field = document === null ? null : deepActiveElement(document);
+    const nodes = live.replayer.getMirror();
+    return data.some(
+      (event) =>
+        event.type === EventType.IncrementalSnapshot &&
+        event.data.source === IncrementalSource.Mutation &&
+        event.data.removes.some(({ id }) => nodes.getNode(id)?.contains(field) === true),
+    );
   };
 
   const selectTab = (tab: TabId) => {
@@ -680,6 +703,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
           msg satisfies never;
       }
     },
+    compositionEnded: editor.goOn,
     reconcileEditable: editor.reconcile,
     connectionLost() {
       held = null;

@@ -51,6 +51,7 @@ function fixture(entryTab: string | null = null) {
     getReplayer: () => null,
     refreshViewportLayout: vi.fn(),
     keepTabs: vi.fn(),
+    compositionEnded: vi.fn(),
     teardown: vi.fn(),
   } satisfies Mirror;
   const send = vi.fn<(message: Up) => void>();
