@@ -213,6 +213,30 @@ describe("createNavigationController", () => {
     controller.dispose();
   });
 
+  it("goes back to the page that stays when a navigation turns into a download", async () => {
+    const browser = new MockBrowser();
+    const messages: ChromeMsg[] = [];
+    const controller = createNavigationController(browser, (message) => messages.push(message));
+    browser.attach({ targetId: "tab-1", sessionId: "session-1", type: "page" });
+    await waitForMessages(messages, 1);
+    browser.emit("Page.frameStartedNavigating", "session-1", {
+      frameId: "main-frame",
+      url: "https://example.test/report.pdf",
+      loaderId: "report",
+      navigationType: "differentDocument",
+    });
+    expect(messages.at(-1)).toMatchObject({ loading: true });
+    browser.emit("Page.frameStoppedLoading", "session-1", { frameId: "child-frame" });
+    browser.emit("Page.frameStoppedLoading", "session-1", { frameId: "main-frame" });
+    await waitForMessages(messages, 3);
+    expect(messages.at(-1)).toMatchObject({ url: "https://example.test/a", loading: false });
+    // A page that has loaded stops as well: that is no news.
+    browser.emit("Page.frameStoppedLoading", "session-1", { frameId: "main-frame" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(messages).toHaveLength(3);
+    controller.dispose();
+  });
+
   it("emits redirect and SPA chrome updates with live history flags and loading state", async () => {
     const browser = new MockBrowser();
     const messages: ChromeMsg[] = [];

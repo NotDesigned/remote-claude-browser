@@ -20,6 +20,8 @@ export interface TouchCaptureOptions {
   beforePointerDown?(): void;
   /** A tap that stays here (hybrid input: a tap in the field being edited moves its caret). */
   localTap?(target: EventTarget): boolean;
+  /** The page here is gliding: a finger put down now only stops it. */
+  gliding?(): boolean;
   mouseFilter?: TouchMouseFilter;
   now?: () => number;
   settleMs?: number;
@@ -38,6 +40,8 @@ interface TouchGesture {
   lastX: number;
   lastY: number;
   target: EventTarget;
+  /** It came down to stop a glide, and lifted again it is no tap. */
+  stops: boolean;
   latestEvent: TouchEvent | null;
   latestTouch: Touch | null;
   verifyConsumed: (() => void) | null;
@@ -177,6 +181,7 @@ export function attachTouchCapture(options: TouchCaptureOptions): () => void {
       lastX: touch.clientX,
       lastY: touch.clientY,
       target: touch.target,
+      stops: options.gliding?.() === true,
       latestEvent: null,
       latestTouch: null,
       verifyConsumed: null,
@@ -307,7 +312,7 @@ export function attachTouchCapture(options: TouchCaptureOptions): () => void {
       Math.hypot(touch.clientX - current.startX, touch.clientY - current.startY) <= TOUCH_SLOP_PX
     ) {
       options.mouseFilter?.touch(touch);
-      forwardTap(current, touch, event);
+      if (!current.stops) forwardTap(current, touch, event);
     }
     gesture = null;
   };

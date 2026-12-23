@@ -106,6 +106,11 @@ export const VALUE_INPUT_TYPES: ReadonlySet<string> = new Set([
   "week",
 ]);
 
+/** What the agent adds to the data of rrweb's scroll event: the scroller is as far down as it goes. */
+export interface ScrollAtEnd {
+  end?: true;
+}
+
 /** What an agent from before fences answers one with. */
 export const UNKNOWN_FENCE_ERROR = "unknown command: fence";
 

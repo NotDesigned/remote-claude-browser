@@ -26,6 +26,8 @@ export interface MirrorInputOptions {
   replayer: Replayer;
   tab: TabId;
   send: SendInput;
+  /** Sees what happens in a document of the page before anything here does. */
+  watch?(doc: Document): () => void;
   onEditableFocus?(focus: EditableFocus | null): void;
   onEditableInput?(focus: EditableFocus): void;
   onFileSelection?(tab: TabId, input: HTMLInputElement): void;
@@ -121,6 +123,7 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
       for (const cleanup of cleanups) cleanup();
     });
     cleanups.push(
+      options.watch?.(doc) ?? (() => {}),
       attachDefaultActionContainment({
         doc,
         ...(options.linkToOpen === undefined ? {} : { linkToOpen: options.linkToOpen }),
@@ -189,6 +192,9 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
         send: options.send,
         mouseFilter,
         localTap: options.hybrid.localPress,
+        ...(options.scrollFilter === undefined
+          ? {}
+          : { gliding: () => options.scrollFilter!.gliding(options.tab) }),
         ...(options.linkToOpen === undefined ? {} : { linkToOpen: options.linkToOpen }),
         ...(options.openLink === undefined ? {} : { openLink: options.openLink }),
         beforePointerDown,

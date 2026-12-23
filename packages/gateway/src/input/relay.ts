@@ -113,6 +113,8 @@ export interface InputRelayDeps {
    * shortcuts to Meta, anything else to Ctrl. Select all is sent with the page's own modifier.
    */
   remotePlatform?(tabId: string): "mac" | "other";
+  /** The pages run as on a phone. */
+  phone?: boolean;
 }
 
 /** The viewer messages this relay dispatches: the protocol's input messages. */
@@ -135,20 +137,20 @@ export type InputRelay = ((viewerId: string, msg: InputMsg) => Promise<boolean>)
    */
   rectFallbacksFor(tabId: string): number;
   /**
-   * Every tab whose last field sync failed, as the `input-status` a newly connected viewer needs:
-   * it starts from "all synced", and nothing else would tell it the field it sees is stale.
+   * Every tab whose page did not take a control's last value, as the `input-status` a newly
+   * connected viewer needs: it starts from "all synced", and nothing else would tell it.
    */
   valueStatusMessages(): Extract<Down, { t: "input-status" }>[];
   /** Runs `task` in the tab's queue, after the input queued before it and before any after. */
   enqueue(tabId: string, task: () => Promise<void>): void;
 };
 
-/** Why a field sync failed, in words the person can act on. Never quotes page content. */
+/** Why a control's value was not taken, in words for the person. Never quotes page content. */
 export function valueFailureReason(error: unknown): string {
   const text = String(error ?? "");
   if (/timed out/i.test(text)) return "远端页面响应超时";
   if (/not found|another frame|no longer|detached|not a value control/i.test(text))
-    return "远端输入框已被页面替换";
+    return "远端控件已被页面替换";
   return "远端页面未接受这次输入";
 }
 
@@ -186,7 +188,7 @@ interface TabInput {
    * until told otherwise, whatever happens to the page.
    */
   release?: { sessionId: string; method: string; params: Record<string, unknown> } | undefined;
-  /** Why the last field sync failed, and the field it was for. */
+  /** The control whose last value the page did not take, and why. */
   failedValue?: { reason: string; node: number } | undefined;
   /** Rects a hover may use again, by node. */
   readonly rects: Map<number, { at: number; value: ResolvedRect }>;
@@ -777,6 +779,9 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     let iframeClip: Bounds | undefined;
     if (!direct.ok) {
       if (direct.err !== NODE_IN_FRAME_ERROR) return undefined;
+      // A phone does not wheel, and a frame of another site does not take touches as its page does.
+      // The wheel's scroll would come after the exact position and go past it.
+      if (deps.phone === true) return undefined;
       const resolved = await resolveNode(resolverDeps, tabId, nodeId);
       const response = await ask(resolved.targetId, resolved.localId, resolved.frameId);
       if (!response.ok || !isWheelPoint(response.data)) return undefined;

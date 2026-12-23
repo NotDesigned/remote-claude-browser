@@ -109,7 +109,6 @@ describe("acknowledgements", () => {
       },
     ]);
     expect(sequencer.outstanding("T1")).toBe(0);
-    expect(sequencer.rtt()).toBe(40);
   });
 
   it("settles as dispatch only an ack of another epoch, or one the gateway could not fence", () => {

@@ -39,6 +39,7 @@ function harness(
     /** Holds back Chromium's answer to a command. */
     cdpAnswer?: (params: Record<string, unknown> | undefined) => Promise<unknown> | undefined;
     remotePlatform?: () => "mac" | "other";
+    phone?: boolean;
     hooks?: Pick<Parameters<typeof createInputRelay>[0], "onDispatched" | "onReset" | "textReady">;
   } = {},
 ) {
@@ -95,6 +96,7 @@ function harness(
     viewportFor: () => ({ w: 640, h: 480 }),
     nativePointer: options.nativePointer,
     ...(options.remotePlatform ? { remotePlatform: options.remotePlatform } : {}),
+    phone: options.phone === true,
     ...options.hooks,
   });
   return { relay, cdp, commands, notes, rectCalls: () => rectCalls };
@@ -469,7 +471,7 @@ describe("InputRelay", () => {
     expect(statuses).toEqual([{ tab: "tab-1", failed: true, reason: "远端页面未接受这次输入" }]);
     answer = { reqId: 2, ok: false, err: "node not found" };
     await relay("driver", value);
-    expect(relay.valueStatusMessages()[0]?.reason).toBe("远端输入框已被页面替换");
+    expect(relay.valueStatusMessages()[0]?.reason).toBe("远端控件已被页面替换");
     answer = { reqId: 3, ok: true };
     await relay("driver", value);
     expect(relay.valueStatusMessages()).toEqual([]);
@@ -1398,37 +1400,39 @@ describe("scroll-up announcement (hardening)", () => {
     }
   });
 
-  it("scrolls a phone page with a short touch gesture, and wheels when Chromium refuses it", async () => {
-    const answer = async (): Promise<CmdRes> => ({
-      reqId: 1,
-      ok: true,
-      data: { x: 30, y: 40, dy: 80, touch: true },
+  it("tells a phone's page with a finger that moves, rests and lifts short of the position", async () => {
+    const h = harness({
+      wheelpoint: async () => ({
+        reqId: 1,
+        ok: true,
+        data: { x: 30, y: 40, dy: 80, touch: true },
+      }),
     });
-    const h = harness({ wheelpoint: answer });
     await scroll(h, 7, 100);
-    expect(h.cdp.filter((call) => call.method === "Input.synthesizeScrollGesture")).toEqual([
-      {
-        sessionId: "session-1",
-        method: "Input.synthesizeScrollGesture",
-        params: {
-          x: 30,
-          y: 40,
-          xDistance: 0,
-          yDistance: 80,
-          gestureSourceType: "touch",
-          preventFling: true,
-          speed: 2_400,
-        },
-      },
+    const touches = h.cdp.filter((call) => call.method === "Input.dispatchTouchEvent");
+    expect(touches.map(({ params }) => [params?.type, params?.touchPoints])).toEqual([
+      ["touchStart", [{ x: 30, y: 40 }]],
+      ["touchMove", [{ x: 30, y: 56 }]],
+      ["touchMove", [{ x: 30, y: 104 }]],
+      ["touchMove", [{ x: 30, y: 104 }]],
+      ["touchEnd", []],
     ]);
+    const times = touches.map(({ params }) => params?.timestamp as number);
+    expect(times).toEqual([...times].sort());
+    // Chromium flings a page whose finger lifts while it moves.
+    expect(times[4]! - times[2]!).toBeGreaterThan(0.1);
     expect(wheels(h)).toEqual([]);
-    const refused = harness({
-      wheelpoint: answer,
-      cdpError: (method) =>
-        method === "Input.synthesizeScrollGesture" ? new Error("no touch") : undefined,
+    expect(h.commands.at(-1)).toMatchObject({ cmd: "scroll", y: 100 });
+  });
+
+  it("sends no wheel into a frame of a phone's page", async () => {
+    const h = harness({
+      phone: true,
+      wheelpoint: async () => ({ reqId: 1, ok: false, err: NODE_IN_FRAME_ERROR }),
     });
-    await scroll(refused, 7, 100);
-    expect(wheels(refused)).toEqual([wheel(30, 40, -80)]);
+    await scroll(h, 7, 100);
+    expect(wheels(h)).toEqual([]);
+    expect(h.commands.filter((command) => command.cmd === "wheelpoint")).toHaveLength(1);
   });
 
   it("is off with MIRROR_AGENT_HARDENING=0, where the agent announces the scroll itself", async () => {

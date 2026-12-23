@@ -24,13 +24,12 @@
  * Input refused before it reached the relay (a viewer that no longer drives, a tab that is gone
  * or blocked) is refused in the relay's queue (refuse), so an ack never covers input still queued.
  * A viewer that does not hold the tab's acks, or input to a tab that has closed, gets its own
- * final dispatch ack listing what was refused, and no fence.
+ * final dispatch ack, and no fence.
  *
  * A page that stands still (it waits for the answer to a dialog) answers no fence. Its input is
  * refused at once, and the final ack, with what the field holds, follows when the page goes on.
  */
 import {
-  MAX_ACK_FAILED,
   UNKNOWN_FENCE_ERROR,
   isAckedInput,
   isIseq,
@@ -83,7 +82,6 @@ interface TabState {
   lastAcked: number;
   /** Whether the last ack sent was final for lastAcked. */
   lastFinal: boolean;
-  failed: number[];
   unfenced: number;
   firstUnfencedAt: number | null;
   quietTimer: unknown;
@@ -126,11 +124,8 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
   const nextFence = new Map<string, number>();
   /** Tabs that have closed: input still on its way to them gets a stray ack. */
   const forgotten = new Set<string>();
-  /** Refused input of viewers that hold no ack state for the tab, by viewer and tab. */
-  const strays = new Map<
-    string,
-    { viewerId: string; tab: string; iseq: number; failed: number[]; timer: unknown }
-  >();
+  /** The newest refused input of viewers that hold no ack state for the tab, by viewer and tab. */
+  const strays = new Map<string, number>();
   let fences = 0;
 
   const fenceNumber = (tab: string) => {
@@ -163,17 +158,9 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
     page: FenceResult | null,
     final: boolean,
   ) => {
-    // Cumulative: never back, and the same iseq again only as its final ack, or to report a
-    // refusal of input it already covered.
+    // Cumulative: never back, and the same iseq again only as its final ack.
     if (covered < state.lastAcked) return;
-    if (
-      covered === state.lastAcked &&
-      (!final || state.lastFinal) &&
-      !state.failed.some((iseq) => iseq <= covered)
-    )
-      return;
-    const failed = state.failed.filter((iseq) => iseq <= covered);
-    state.failed = state.failed.filter((iseq) => iseq > covered);
+    if (covered === state.lastAcked && (!final || state.lastFinal)) return;
     const ack: InputAckMsg = {
       t: "input-ack",
       tab,
@@ -181,7 +168,6 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
       ...(page === null
         ? { mode: "dispatch" }
         : { mode: "page", epoch: page.epoch, seq: page.seq, edit: page.edit }),
-      ...(failed.length > 0 ? { failed: failed.slice(-MAX_ACK_FAILED) } : {}),
       ...(final ? { final: true as const } : {}),
     };
     state.lastAcked = covered;
@@ -248,7 +234,6 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
       maxEdit: 0,
       lastAcked: 0,
       lastFinal: false,
-      failed: [],
       unfenced: 0,
       firstUnfencedAt: null,
       quietTimer: null,
@@ -272,27 +257,16 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
    * Refused input of a viewer without ack state for the tab, or input to a closed tab: one final
    * dispatch ack, soon, for all of it. Nothing is fenced for it.
    */
-  const stray = (viewerId: string, tab: string, iseq: number, ok: boolean) => {
+  const stray = (viewerId: string, tab: string, iseq: number) => {
     const key = `${viewerId}\n${tab}`;
-    let entry = strays.get(key);
-    if (entry === undefined) {
-      entry = { viewerId, tab, iseq, failed: [], timer: null };
-      strays.set(key, entry);
-      const pending = entry;
-      entry.timer = setTimer(() => {
-        strays.delete(key);
-        deps.sendTo(pending.viewerId, {
-          t: "input-ack",
-          tab: pending.tab,
-          iseq: pending.iseq,
-          mode: "dispatch",
-          ...(pending.failed.length > 0 ? { failed: pending.failed.slice(-MAX_ACK_FAILED) } : {}),
-          final: true,
-        });
-      }, QUIET_FENCE_MS);
-    }
-    if (iseq > entry.iseq) entry.iseq = iseq;
-    if (!ok && !entry.failed.includes(iseq)) entry.failed.push(iseq);
+    const newest = strays.get(key);
+    strays.set(key, Math.max(newest ?? 0, iseq));
+    if (newest !== undefined) return;
+    setTimer(() => {
+      const covered = strays.get(key)!;
+      strays.delete(key);
+      deps.sendTo(viewerId, { t: "input-ack", tab, iseq: covered, mode: "dispatch", final: true });
+    }, QUIET_FENCE_MS);
   };
 
   const scheduler: AckScheduler = {
@@ -307,19 +281,15 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
         forgotten.has(msg.tab) ||
         (!ok && current !== undefined && current.viewerId !== viewerId)
       ) {
-        stray(viewerId, msg.tab, iseq, ok);
+        stray(viewerId, msg.tab, iseq);
         return;
       }
       const state = stateFor(msg.tab, viewerId);
       // A new connection numbers from 1 again: its viewerId differs, so it has its own state.
       if (iseq > state.maxIseq) state.maxIseq = iseq;
-      if (!ok && !state.failed.includes(iseq)) state.failed.push(iseq);
       // Refused after a later input was acknowledged (it was still queued when the tab was
-      // reset): the viewer learns of it now, not with some later ack.
-      if (!ok && iseq <= state.lastAcked) {
-        send(msg.tab, state, state.lastAcked, null, false);
-        return;
-      }
+      // reset): nothing more to say of it.
+      if (!ok && iseq <= state.lastAcked) return;
       // A hover, drag, wheel or scroll: covered by the next ack, never fenced for.
       if (!isAckedInput(msg)) return;
       if (iseq > state.maxEdit) state.maxEdit = iseq;

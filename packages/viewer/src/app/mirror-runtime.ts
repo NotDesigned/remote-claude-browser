@@ -46,8 +46,11 @@ import { createEchoFilter, localFieldText } from "../pipeline/echo";
 import {
   createScrollFilter,
   replayScrollPosition,
+  replayScroller,
+  replayScrollerElement,
   watchReplayScrollRestores,
 } from "../pipeline/scroll";
+import { atEnd, holdSight, scrolledInSight } from "../pipeline/sight";
 import { createPresentation, editingIn } from "../presentation";
 import {
   createLatencyProbe,
@@ -83,7 +86,7 @@ export interface InputLabHandle {
   outstanding(tab: TabId): number;
   /**
    * Every typing echo window as it closed: how long after the field's last key, and what closed
-   * it (an ack, the ack mode's liveness ceiling, or the decay timer).
+   * it (an ack, the ceiling for one that does not come, or the decay timer).
    */
   windows: Array<{
     tab: TabId | null;
@@ -128,6 +131,8 @@ export interface MirrorRuntimeOptions {
   onReplaced(): void;
   /** The runtime exists and can be stopped, before it connects. */
   onCreated(runtime: MirrorRuntime): void;
+  /** To see the presses and keys in a document of the page before the page has them. */
+  watchInput(doc: Document): () => void;
 }
 
 export interface MirrorRuntime {
@@ -216,10 +221,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     outstanding: sequencer.outstanding,
     getNodeId: replayNodeId,
     nodeFor: replayNode,
-    echo: {
-      input: (focus) => echo.input(focus),
-      keyDown: (event, focus) => echo.keyDown(event, focus),
-    },
+    echo: { input: (focus) => echo.input(focus), sent: (focus) => echo.sent(focus) },
     reconcile: reconcileEditor,
     onPasteFiles: (files) => uploadPastedFiles(activeTab(), files),
     ...(inputLabOn ? { lab: hybridLab } : {}),
@@ -297,9 +299,21 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       }
     },
   });
+  /** The scroller that the page moved last. */
+  let placed: number | null = null;
   const scroll = createScrollFilter({
     send: sendDomInput,
     position: (nodeId) => replayScrollPosition(mirror.getReplayer(), nodeId),
+    end(nodeId) {
+      const scroller = replayScrollerElement(mirror.getReplayer(), nodeId);
+      return scroller && scroller.scrollHeight - scroller.clientHeight;
+    },
+    place(nodeId, x, y) {
+      placed = nodeId;
+      const scroller = replayScrollerElement(mirror.getReplayer(), nodeId);
+      scroller?.scrollTo({ left: x, top: y, behavior: "instant" });
+      return scroller !== null;
+    },
   });
   // Pasted images become attachments of the remote page: stage the files, then open the
   // remote attachment input. Its `filepick` (also published over the socket) pairs with them.
@@ -450,6 +464,44 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       hybridInput.patched();
     },
     watchReplayer: (_tab, replayer) => watchReplayScrollRestores(replayer, scroll),
+    applying(tab, replayer, resize) {
+      // What the page's changes do to a scroller here (what is in sight held in place, a shorter
+      // page) is nobody's scroll.
+      const held = scroll.scrolled(tab);
+      const nodes = new Set(scroll.scrollers(tab));
+      // Another size also moves what has never been scrolled since the page was built here.
+      if (resize !== undefined)
+        for (const scroller of scrolledInSight(replayer.iframe.contentDocument!))
+          nodes.add(replayScroller(replayer, scroller)?.nodeId ?? -1);
+      const settle = [...nodes].flatMap((nodeId) => {
+        const scroller = replayScrollerElement(replayer, nodeId);
+        if (scroller === null) return [];
+        const before = scroller.scrollTop;
+        const toEnd = () => {
+          scroller.scrollTop = scroller.scrollHeight;
+          scroll.keptEnd(tab, nodeId);
+        };
+        const hold =
+          resize === "ahead" && atEnd(scroller)
+            ? toEnd
+            : nodeId === held
+              ? holdSight(scroller)
+              : () => {};
+        return [
+          () => {
+            // Where the page itself moved it, that is its place.
+            if (placed !== nodeId) hold();
+            const { scrollLeft, scrollTop } = scroller;
+            if (scrollTop !== before) scroll.kept(tab, nodeId, scrollLeft, scrollTop);
+          },
+        ];
+      });
+      placed = null;
+      return () => {
+        settle.forEach((done) => done());
+        if (resize === "page") scroll.pageResized(tab);
+      };
+    },
     attachInteraction(tab, replayer) {
       // A press inside the mirror happens in its frame, out of the page's listeners' sight.
       const frame = replayer.iframe.contentWindow;
@@ -482,6 +534,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       const detachInput = attachMirrorInput({
         replayer,
         tab,
+        watch: options.watchInput,
         hybrid: hybridInput,
         acks: {
           pressOutstanding: () => sequencer.pressOutstanding(tab),
@@ -808,7 +861,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     onStateChange(state, reconnected) {
       if (disposed) return;
       if (state !== "open") sequencer.reset();
-      dispatch({ type: "connection", state });
+      // The attempts to come back are part of one wait: said each time, they would blink.
+      if (state !== "connecting" || !reconnected) dispatch({ type: "connection", state });
       presentation.connectionChanged(state, reconnected);
       if (state === "ended") {
         options.onEnded();

@@ -1,16 +1,18 @@
 /**
- * Scroll echo suppression.
+ * The person's scrolls and the page's.
  *
- * Per-node `userScrolling` flag (500ms decay after last local scroll); drop incoming rrweb
- * scroll events for that node while set. Server-originated scrolls (anchor jumps, SPA route
- * changes) still apply. Window scroll is nodeId 0 — special-case; iframes have their own
- * scrollers; throttle upstream `scroll` msgs per node (<=10Hz), not globally. Same mechanism
- * family as echo — both are pipeline stages.
+ * A scroll here goes to the page at once, as a position, and the page reports it back a round trip
+ * later, with the positions it passed on its way. Those reports are the person's own scroll and move
+ * nothing here (`awaited`). Any other position is the page's own scroll: it is put in place at once,
+ * or, while the person is scrolling, once they have stopped.
+ *
+ * Window scroll is nodeId 0; iframes have their own scrollers.
  */
 import {
   EventType,
   IncrementalSource,
   type eventWithTime,
+  type ScrollAtEnd,
   type TabId,
   type Up,
 } from "@mirror/protocol";
@@ -18,57 +20,76 @@ import type { Replayer } from "@rrweb/replay";
 import { isElement } from "../input/pointer";
 import type { PipelineCtx, Stage } from "./index";
 
+interface Position {
+  x: number;
+  y: number;
+}
+
 interface UserScrollState {
+  tab: TabId;
   lastLocalTs: number;
   lastSentTs: number;
-  pending: { x: number; y: number } | null;
+  pending: Position | null;
   timer: ReturnType<typeof setTimeout> | null;
 }
 
-interface ExpectedServerScroll {
-  x: number;
-  y: number;
-  expiresAt: number;
-  arrived?: boolean;
-  /** Where the scroller was last seen on its way there, if known. */
-  from?: { x: number; y: number };
+/** What was sent to a scroller of the page, and where the page was before. */
+interface Awaited {
+  tab: TabId;
+  last: Position;
+  /** All of it lies between these, and so does what the page passes on its way to the last. */
+  from: Position;
+  to: Position;
+  /** When the last one was sent; null once the page has reported that it is there. */
+  sentAt: number | null;
 }
 
-interface DocumentScrollReconcile {
-  snap(x: number, y: number): void;
-  /** Preserve rrweb's smooth phase for this long before enforcing the exact server position. */
-  settleMs: number;
-}
-
-interface PendingServerSnap {
-  x: number;
-  y: number;
+interface PendingServerSnap extends Position {
   timer: ReturnType<typeof setTimeout>;
-  respectLocalSuppression: boolean;
 }
 
 /** A scroller's position goes upstream at most this often. */
 const THROTTLE_MS = 100;
 /** The page's own scrolls of a scroller are held off this long after the person scrolled it. */
 const SUPPRESS_MS = 500;
+/** Momentum scrolls in every frame: after this long without, it is over. */
+const GLIDE_GAP_MS = 100;
+/** A position sent and not reported back by then never will be: the page had not to move for it. */
+const AWAIT_MS = 3_000;
 /** Browser/scaling/anchoring differences below this distance are the same semantic position. */
 export const SCROLL_MATCH_EPSILON_PX = 3;
-/** Replay's smooth scroll keeps stepping for a moment after coming within the distance above. */
-const SERVER_SCROLL_TAIL_MS = 200;
+/** How long the scroll event of a position written here may take to come. */
+const WRITTEN_MS = 2_000;
+
+/** Further down than any page goes, which stops it at its end. */
+const PAST_END_PX = 10_000_000;
 
 export interface ScrollFilter extends Stage {
   localScroll(tab: TabId, nodeId: number, x: number, y: number): void;
   /**
-   * Replay itself moved this scroller (putting a rebuilt document back where the page has it): the
-   * native scroll event on its way is not the person's.
+   * Replay itself moved this scroller (putting a rebuilt document back where the page has it, or
+   * what is in sight back in its place): the native scroll event on its way is not the person's.
    */
   expectReplayScroll(nodeId: number, x: number, y: number): void;
-  registerDocumentScroll(
-    eventNodeId: number,
-    nodeId: number,
-    reconcile?: DocumentScrollReconcile,
-  ): () => void;
-  reset(): void;
+  /** The page's changes left the scroller at another position here, which is nobody's scroll. */
+  kept(tab: TabId, nodeId: number, x: number, y: number): void;
+  /** The replay got its new size before the page did, and kept the scroller at its end. */
+  keptEnd(tab: TabId, nodeId: number): void;
+  /**
+   * The page has that size too. One that does not keep to its end by itself is still where it was,
+   * with everything in sight here further down there: it goes to its end as well.
+   */
+  pageResized(tab: TabId): void;
+  /** rrweb names a document's own scroller by the document, the wire by `nodeId`. */
+  registerDocumentScroll(eventNodeId: number, nodeId: number): () => void;
+  /** Something of the tab's page is still moving from the person's scroll. */
+  gliding(tab: TabId): boolean;
+  /** The scrollers of the tab's page that have moved. */
+  scrollers(tab: TabId): number[];
+  /** The one of them that the person scrolled last. */
+  scrolled(tab: TabId): number | null;
+  /** `samePage`: the page in view is built anew, with the node ids it had. */
+  reset(samePage?: boolean): void;
 }
 
 export interface ScrollFilterOptions {
@@ -77,7 +98,11 @@ export interface ScrollFilterOptions {
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
   /** Where a scroller of the page in view is now, if known. */
-  position?(nodeId: number): { x: number; y: number } | null;
+  position?(nodeId: number): Position | null;
+  /** How far down that scroller goes here. */
+  end?(nodeId: number): number | null;
+  /** Puts a scroller of the page in view there, without an animation; false when there is none. */
+  place(nodeId: number, x: number, y: number): boolean;
 }
 
 export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
@@ -85,74 +110,106 @@ export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
   const schedule = options.setTimer ?? setTimeout;
   const cancel = options.clearTimer ?? clearTimeout;
   const userScrolling = new Map<number, UserScrollState>();
-  const expectedServer = new Map<number, ExpectedServerScroll>();
-  // rrweb identifies viewport scroll events by the serialized Document id. The wire protocol
-  // deliberately uses nodeId 0 for the top window and the child documentElement id for iframe
-  // windows, so native and replay events need an explicit key translation before reconciliation.
+  const awaited = new Map<number, Awaited>();
+  /** Where replay put a scroller, whose scroll event is still to come. */
+  const written = new Map<number, Position & { until: number }>();
   const documentScrollNodes = new Map<number, { nodeId: number; token: object }>();
-  const documentReconciles = new Map<
-    number,
-    { reconcile: DocumentScrollReconcile; token: object }
-  >();
   const pendingServerSnaps = new Map<number, PendingServerSnap>();
+  /** Scrollers kept at their end here that the page is still to be told of. */
+  const keptEnds = new Map<number, TabId>();
+  let scrolled: { tab: TabId; nodeId: number } | null = null;
 
-  const near = (a: { x: number; y: number }, x: number, y: number) =>
+  const near = (a: Position, x: number, y: number) =>
     Math.abs(a.x - x) <= SCROLL_MATCH_EPSILON_PX && Math.abs(a.y - y) <= SCROLL_MATCH_EPSILON_PX;
 
-  const expectServerScroll = (nodeId: number, x: number, y: number, timestamp: number) => {
-    // Already there: replay moves nothing, so no scroll event comes to mark the arrival, and
-    // waiting for one would take the person's own scrolls for replay's for the next two seconds.
-    const current = options.position?.(nodeId) ?? null;
-    if (current !== null && near(current, x, y)) {
-      expectedServer.set(nodeId, {
-        x,
-        y,
-        expiresAt: timestamp + SERVER_SCROLL_TAIL_MS,
-        arrived: true,
-      });
-      return;
-    }
-    expectedServer.set(nodeId, {
-      x,
-      y,
-      expiresAt: timestamp + 2_000,
-      ...(current === null ? {} : { from: current }),
-    });
+  /**
+   * The page is at `at`, or on its way to `last`, sent at `sentAt`: from where it was, it passes what
+   * lies between.
+   */
+  const pageAt = (
+    tab: TabId,
+    nodeId: number,
+    at: Position,
+    sentAt: number | null = null,
+    last = at,
+  ) => {
+    const before = sentAt === null ? undefined : awaited.get(nodeId);
+    // Not known yet, it may pass anything on its way.
+    const known =
+      sentAt === null
+        ? [at]
+        : before?.tab === tab
+          ? [at, before.from, before.to]
+          : [
+              { x: -Infinity, y: -Infinity },
+              { x: Infinity, y: Infinity },
+            ];
+    const [xs, ys] = [known.map(({ x }) => x), known.map(({ y }) => y)];
+    const from = { x: Math.min(...xs), y: Math.min(...ys) };
+    const to = { x: Math.max(...xs), y: Math.max(...ys) };
+    awaited.set(nodeId, { tab, last, from, to, sentAt });
   };
 
-  const snapAuthoritative = (nodeId: number, x: number, y: number, timestamp: number): boolean => {
-    const registration = documentReconciles.get(nodeId);
-    if (registration === undefined) return false;
-    expectServerScroll(nodeId, x, y, timestamp);
-    registration.reconcile.snap(x, y);
+  const awaits = (tab: TabId, nodeId: number): Awaited | null => {
+    const sent = awaited.get(nodeId);
+    return sent?.tab === tab && sent.sentAt !== null && now() - sent.sentAt <= AWAIT_MS
+      ? sent
+      : null;
+  };
+
+  /** Whether the page only reports the person's own scroll. */
+  const isEcho = (tab: TabId, nodeId: number, x: number, y: number): boolean => {
+    const sent = awaits(tab, nodeId);
+    if (sent === null) return false;
+    const within = (at: number, from: number, to: number) =>
+      at >= from - SCROLL_MATCH_EPSILON_PX && at <= to + SCROLL_MATCH_EPSILON_PX;
+    if (!within(x, sent.from.x, sent.to.x) || !within(y, sent.from.y, sent.to.y)) return false;
+    if (near(sent.last, x, y)) {
+      pageAt(tab, nodeId, { x, y });
+      // The page is where the person left it: what it did before does not matter any more.
+      forgetSnap(nodeId);
+    }
     return true;
   };
 
-  const scheduleReconcile = (
-    nodeId: number,
-    x: number,
-    y: number,
-    delayMs: number,
-    respectLocalSuppression: boolean,
-  ) => {
-    const previous = pendingServerSnaps.get(nodeId);
-    if (previous !== undefined) cancel(previous.timer);
+  const forgetSnap = (nodeId: number) => {
+    const pending = pendingServerSnaps.get(nodeId);
+    if (pending !== undefined) cancel(pending.timer);
+    pendingServerSnaps.delete(nodeId);
+  };
+
+  const place = (nodeId: number, x: number, y: number): boolean => {
+    const before = options.position?.(nodeId) ?? null;
+    if (!options.place(nodeId, x, y)) return false;
+    // Where it ended up: a scroller can be shorter here. One that did not move has no scroll event.
+    const after = options.position?.(nodeId) ?? { x, y };
+    if (before === null || before.x !== after.x || before.y !== after.y)
+      filter.expectReplayScroll(nodeId, after.x, after.y);
+    return true;
+  };
+
+  /** How long the page's own scrolls wait: for the person to stop, and the page to know where. */
+  const heldFor = (tab: TabId, nodeId: number): number => {
+    const local = userScrolling.get(nodeId);
+    const sent = awaits(tab, nodeId);
+    return Math.max(
+      local?.tab === tab ? local.lastLocalTs + SUPPRESS_MS - now() : 0,
+      sent?.sentAt == null ? 0 : sent.sentAt + AWAIT_MS - now(),
+    );
+  };
+
+  const placeLater = (tab: TabId, nodeId: number, x: number, y: number) => {
+    forgetSnap(nodeId);
     const timer = schedule(
       () => {
-        const pending = pendingServerSnaps.get(nodeId);
-        if (pending?.timer !== timer) return;
-        const local = userScrolling.get(nodeId);
-        const remaining = local === undefined ? 0 : SUPPRESS_MS - (now() - local.lastLocalTs);
-        if (pending.respectLocalSuppression && remaining > 0) {
-          scheduleReconcile(nodeId, pending.x, pending.y, remaining, true);
-          return;
-        }
+        if (pendingServerSnaps.get(nodeId)?.timer !== timer) return;
+        if (heldFor(tab, nodeId) > 0) return placeLater(tab, nodeId, x, y);
         pendingServerSnaps.delete(nodeId);
-        snapAuthoritative(nodeId, pending.x, pending.y, now());
+        place(nodeId, x, y);
       },
-      Math.max(0, delayMs),
+      Math.max(1, heldFor(tab, nodeId)),
     );
-    pendingServerSnaps.set(nodeId, { x, y, timer, respectLocalSuppression });
+    pendingServerSnaps.set(nodeId, { x, y, timer });
   };
 
   const filter = ((event: eventWithTime, ctx: PipelineCtx): eventWithTime | null => {
@@ -160,126 +217,127 @@ export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
     const data = event.data;
     if (data.source !== IncrementalSource.Scroll) return event;
     const nodeId = documentScrollNodes.get(data.id)?.nodeId ?? data.id;
-    const local = userScrolling.get(nodeId);
-    const reconcile = documentReconciles.get(nodeId)?.reconcile;
-    if (local !== undefined && ctx.nowMs - local.lastLocalTs < SUPPRESS_MS) {
-      if (reconcile !== undefined) {
-        scheduleReconcile(
-          nodeId,
-          data.x,
-          data.y,
-          SUPPRESS_MS - (ctx.nowMs - local.lastLocalTs),
-          true,
-        );
-      }
+    // The page's end is the end here, whatever the number.
+    const end = (data as ScrollAtEnd).end === true ? options.end?.(nodeId) : null;
+    const { x, y } = { x: data.x, y: end ?? data.y };
+    if (isEcho(ctx.tab, nodeId, x, y)) return null;
+    // The page's own. It moves on from there to what it is still to get.
+    const sent = awaits(ctx.tab, nodeId);
+    pageAt(ctx.tab, nodeId, { x, y }, sent?.sentAt, sent?.last);
+    if (heldFor(ctx.tab, nodeId) > 0) {
+      placeLater(ctx.tab, nodeId, x, y);
       return null;
     }
-    if (reconcile !== undefined) {
-      if (reconcile.settleMs === 0) {
-        snapAuthoritative(nodeId, data.x, data.y, ctx.nowMs);
-        return null;
-      }
-      expectServerScroll(nodeId, data.x, data.y, ctx.nowMs);
-      scheduleReconcile(nodeId, data.x, data.y, reconcile.settleMs, false);
-      return event;
-    }
-    expectServerScroll(nodeId, data.x, data.y, ctx.nowMs);
-    return event;
+    forgetSnap(nodeId);
+    return place(nodeId, x, y) ? null : event;
   }) as ScrollFilter;
 
-  const send = (tab: TabId, nodeId: number, state: UserScrollState, x: number, y: number) => {
-    state.lastSentTs = now();
-    state.pending = null;
-    state.timer = null;
-    options.send({ t: "scroll", tab, nodeId, x, y });
-  };
-
-  filter.localScroll = (tab, nodeId, x, y) => {
-    const expected = expectedServer.get(nodeId);
-    if (expected !== undefined) {
-      const nearTarget = near(expected, x, y);
-      // Replay only ever gets closer to its target. A target it cannot reach (the mirror's
-      // scroller is shorter) never marks an arrival, so on the way a scroll back away from it is
-      // the person's, rather than all of them for the next two seconds.
-      const distance = (position: { x: number; y: number }) =>
-        Math.abs(position.x - expected.x) + Math.abs(position.y - expected.y);
-      const backAway =
-        !nearTarget &&
-        expected.arrived !== true &&
-        expected.from !== undefined &&
-        distance({ x, y }) > distance(expected.from) + SCROLL_MATCH_EPSILON_PX;
-      if (!nearTarget && expected.arrived !== true) expected.from = { x, y };
-      // Once replay has arrived, a scroll away from the target is the person's.
-      if (expected.expiresAt >= now() && !backAway && (nearTarget || expected.arrived !== true)) {
-        if (nearTarget && expected.arrived !== true) {
-          expected.arrived = true;
-          expected.expiresAt = Math.min(expected.expiresAt, now() + SERVER_SCROLL_TAIL_MS);
-        }
-        // Smooth replay produces intermediate native scroll events before reaching the server
-        // target. None of those steps are fresh user input and must be echoed upstream.
-        return;
-      }
-      expectedServer.delete(nodeId);
-    }
-
-    const timestamp = now();
-    const state = userScrolling.get(nodeId) ?? {
-      lastLocalTs: timestamp,
-      lastSentTs: Number.NEGATIVE_INFINITY,
+  const stateOf = (tab: TabId, nodeId: number): UserScrollState => {
+    const known = userScrolling.get(nodeId);
+    if (known?.tab === tab) return known;
+    const state = {
+      tab,
+      lastLocalTs: -Infinity,
+      lastSentTs: -Infinity,
       pending: null,
       timer: null,
     };
-    state.lastLocalTs = timestamp;
     userScrolling.set(nodeId, state);
+    return state;
+  };
 
-    const elapsed = timestamp - state.lastSentTs;
-    if (elapsed >= THROTTLE_MS) {
-      if (state.timer !== null) cancel(state.timer);
-      send(tab, nodeId, state, x, y);
-      return;
-    }
-
+  /** Sends where the person is, at once or when it is due. */
+  const report = (tab: TabId, nodeId: number, x: number, y: number) => {
+    const state = stateOf(tab, nodeId);
     state.pending = { x, y };
-    if (state.timer === null) {
-      state.timer = schedule(
-        () => {
-          const current = userScrolling.get(nodeId);
-          if (current === undefined || current.pending === null) return;
-          send(tab, nodeId, current, current.pending.x, current.pending.y);
-        },
-        Math.max(0, THROTTLE_MS - elapsed),
-      );
+    if (state.timer !== null) return;
+    const flush = () => {
+      state.timer = null;
+      if (state.pending === null) return;
+      const at = state.pending;
+      state.pending = null;
+      state.lastSentTs = now();
+      // A page that is there already has nothing to report.
+      const page = awaited.get(nodeId);
+      if (page?.tab !== tab || page.sentAt !== null || !near(page.last, at.x, at.y))
+        pageAt(tab, nodeId, at, now());
+      options.send({ t: "scroll", tab, nodeId, x: at.x, y: at.y });
+    };
+    const due = state.lastSentTs + THROTTLE_MS - now();
+    if (due <= 0) flush();
+    else state.timer = schedule(flush, due);
+  };
+
+  filter.localScroll = (tab, nodeId, x, y) => {
+    const put = written.get(nodeId);
+    if (put !== undefined) {
+      if (put.until >= now() && near(put, x, y)) return;
+      written.delete(nodeId);
     }
+    stateOf(tab, nodeId).lastLocalTs = now();
+    scrolled = { tab, nodeId };
+    report(tab, nodeId, x, y);
   };
 
   filter.expectReplayScroll = (nodeId, x, y) => {
-    // The position is already written, and its scroll event is still to come.
-    expectedServer.set(nodeId, { x, y, expiresAt: now() + 2_000 });
+    written.set(nodeId, { x, y, until: now() + WRITTEN_MS });
   };
 
-  filter.registerDocumentScroll = (eventNodeId, nodeId, reconcile) => {
+  filter.kept = (tab, nodeId, x, y) => {
+    filter.expectReplayScroll(nodeId, x, y);
+    // What was sent last is a number for another place now.
+    if (awaits(tab, nodeId) !== null || stateOf(tab, nodeId).pending !== null)
+      report(tab, nodeId, x, y);
+  };
+
+  filter.keptEnd = (tab, nodeId) => {
+    keptEnds.set(nodeId, tab);
+  };
+
+  filter.pageResized = (tab) => {
+    for (const [nodeId, of] of keptEnds) {
+      const at = options.position?.(nodeId);
+      const end = options.end?.(nodeId);
+      if (of !== tab || !at || end == null) continue;
+      // Not to the number here: with an answer coming in, that can be further up in the page by now.
+      if (near(at, at.x, end)) options.send({ t: "scroll", tab, nodeId, x: at.x, y: PAST_END_PX });
+      // The person has scrolled since, where the page could not go yet.
+      else report(tab, nodeId, at.x, at.y);
+    }
+    keptEnds.clear();
+  };
+
+  filter.registerDocumentScroll = (eventNodeId, nodeId) => {
     const token = {};
     documentScrollNodes.set(eventNodeId, { nodeId, token });
-    if (reconcile !== undefined) documentReconciles.set(nodeId, { reconcile, token });
     return () => {
-      if (documentScrollNodes.get(eventNodeId)?.token === token) {
+      if (documentScrollNodes.get(eventNodeId)?.token === token)
         documentScrollNodes.delete(eventNodeId);
-      }
-      if (reconcile !== undefined && documentReconciles.get(nodeId)?.token === token) {
-        documentReconciles.delete(nodeId);
-      }
     };
   };
 
-  filter.reset = () => {
-    for (const state of userScrolling.values()) {
-      if (state.timer !== null) cancel(state.timer);
+  filter.gliding = (tab) =>
+    [...userScrolling.values()].some(
+      (state) => state.tab === tab && now() - state.lastLocalTs < GLIDE_GAP_MS,
+    );
+
+  filter.scrollers = (tab) =>
+    [...awaited].flatMap(([nodeId, at]) => (at.tab === tab ? nodeId : []));
+
+  filter.scrolled = (tab) => (scrolled?.tab === tab ? scrolled.nodeId : null);
+
+  filter.reset = (samePage) => {
+    // In the same page built anew the person scrolls on, and reports of that are still on their way.
+    if (!samePage) {
+      for (const { timer } of userScrolling.values()) if (timer !== null) cancel(timer);
+      userScrolling.clear();
+      awaited.clear();
+      scrolled = null;
     }
     for (const pending of pendingServerSnaps.values()) cancel(pending.timer);
-    userScrolling.clear();
-    expectedServer.clear();
+    keptEnds.clear();
+    written.clear();
     documentScrollNodes.clear();
-    documentReconciles.clear();
     pendingServerSnaps.clear();
   };
   return filter;
@@ -316,20 +374,10 @@ export function attachScrollSync(options: ScrollSyncOptions): () => void {
   const rootDoc = options.rootDoc ?? options.doc;
   const eventNodeId = options.getNodeId(options.doc);
   const nodeId = options.doc === rootDoc ? 0 : options.getNodeId(options.doc.documentElement);
-  const view = options.doc.defaultView;
   const unregisterDocument =
     eventNodeId < 0 || nodeId < 0
       ? () => {}
-      : options.filter.registerDocumentScroll(
-          eventNodeId,
-          nodeId,
-          view !== null
-            ? {
-                snap: (x, y) => view.scrollTo({ left: x, top: y, behavior: "auto" }),
-                settleMs: options.doc === rootDoc ? 0 : 500,
-              }
-            : undefined,
-        );
+      : options.filter.registerDocumentScroll(eventNodeId, nodeId);
   /** The field last edited here, and when; forgotten when the person scrolls by hand. */
   let edited: { field: Node; at: number } | null = null;
   const onInput = (event: Event) => {
@@ -396,8 +444,23 @@ export function resolveScrollTarget(
   return null;
 }
 
+/** The replayed page's element that scrolls for a wire node id; 0 is the page itself. */
+export function replayScrollerElement(
+  replayer: Pick<Replayer, "iframe" | "getMirror"> | null,
+  nodeId: number,
+): Element | null {
+  const node =
+    nodeId === 0
+      ? (replayer?.iframe.contentDocument?.documentElement ?? null)
+      : (replayer?.getMirror().getNode(nodeId) ?? null);
+  if (!isElement(node)) return null;
+  // A document is named by its documentElement, and may scroll by another element.
+  const doc = node.ownerDocument;
+  return node === doc.documentElement ? doc.scrollingElement : node;
+}
+
 /** A scroller of a replayed page, as the wire names it, and how far it is scrolled. */
-function replayScroller(
+export function replayScroller(
   replayer: Pick<Replayer, "iframe" | "getMirror">,
   node: Node,
 ): { nodeId: number; read(): { x: number; y: number } } | null {

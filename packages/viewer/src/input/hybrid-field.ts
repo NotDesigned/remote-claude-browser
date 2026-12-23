@@ -154,14 +154,14 @@ export function domField(element: Element): HybridField | null {
               if (index > 0) fragment.append(doc.createElement("br"));
               if (part !== "") fragment.append(doc.createTextNode(part));
             });
-            const last = fragment.lastChild;
+            const { firstChild: first, lastChild: last } = fragment;
             range.insertNode(fragment);
-            if (inserted.endsWith("\n") && last !== null) {
-              let after = last.nextSibling;
-              while (after !== null && after.nodeType === 3 && after.textContent === "")
-                after = after.nextSibling;
-              if (after === null) (last as ChildNode).after(trailingBreak(doc));
-            }
+            // Splitting a text at its end leaves an empty one. With the caret in it, a browser ends
+            // an IME's composition after its first letter, which then stays in the text.
+            for (const beside of [first?.previousSibling, last?.nextSibling])
+              if (beside?.nodeType === 3 && beside.textContent === "") beside.remove();
+            if (inserted.endsWith("\n") && last?.nextSibling === null)
+              last.after(trailingBreak(doc));
           }
         }
       }

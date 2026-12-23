@@ -283,6 +283,7 @@ const ICONS = {
   more: "M5 12h.01M12 12h.01M19 12h.01",
   copy: "M9 9h11v11H9ZM5 15H4V4h11v1",
   check: "m5 13 4 4L19 7",
+  bars: "M6.5 4.5h11A2.5 2.5 0 0 1 20 7v10a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17V7a2.5 2.5 0 0 1 2.5-2.5ZM4 9.5h16",
 } as const;
 
 /** A line drawing in the text's colour, hidden from screen readers: its button carries the name. */

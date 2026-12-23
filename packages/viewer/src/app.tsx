@@ -3,10 +3,12 @@
  * mirror (app/use-mirror-runtime.ts), panel routing (app/panels.ts), the theme and the workspace
  * each keep their own state; this file wires them to the shell's components.
  */
+import type { Up } from "@mirror/protocol";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ActingBar } from "./acting";
 import { switchAccount } from "./accounts";
 import { AskCard, useKeyboardReturn } from "./ask-card";
+import { Bars } from "./chrome/bars";
 import { TabStrip } from "./chrome/tabstrip";
 import { UrlBar } from "./chrome/urlbar";
 import { PX_QUALITY_STORAGE_KEY, preferredPxQuality } from "./client-session";
@@ -14,6 +16,7 @@ import { describeConnection } from "./connection-status";
 import { ProfilePicker } from "./profile-picker";
 import { ShellBar, type LinkTarget } from "./shell-bar";
 import type { WorkspaceDestination, WorkspaceMenuProps } from "./workspace-menu";
+import { useBars } from "./app/use-bars";
 import { usePanels } from "./app/panels";
 import { inputFailureReasonOf, pixelModeOf } from "./app/runtime-state";
 import { ClientSessionOverlay } from "./app/session-overlay";
@@ -62,6 +65,11 @@ export function App() {
       // The in-session picker switches this session's profile, which is no longer this page's.
       dispatchPanels({ type: "picker", open: false });
     },
+    watchInput: (doc) => bars.watch(doc),
+  });
+  const bars = useBars({
+    available: clientPhase === "starting" || clientPhase === "ready",
+    onMoved: runtime.barsMoved,
   });
   const { connection, activeTab, tabs, modeByTab, chromeByTab, frameRates } = runtime.state;
   const finishSession = () => {
@@ -126,7 +134,14 @@ export function App() {
     inputReady: runtime.state.inputReady,
   });
 
+  /** From the bars. What changes the page is what they were opened for. */
+  const sendNav = (message: Extract<Up, { t: "nav" }>) => {
+    if (message.action !== "close") bars.setOpen(false);
+    runtime.send(message);
+  };
+
   const navigateWorkspace = (destination: WorkspaceDestination) => {
+    bars.setOpen(false);
     workspaceUser.setLogoutError(null);
     cpaAuthorization.setError(null);
     // A CPA authorization waiting for its browser is kept: 「浏览器配置」 shows the same picker,
@@ -151,57 +166,83 @@ export function App() {
       data-theme={theme.theme}
       data-connection={connection}
       data-picking={clientPhase === "picking" || panels.pickerOpen}
+      data-bars={bars.away ? "away" : undefined}
     >
-      <ShellBar
-        viewMode={(activeTab !== null && modeByTab[activeTab]) || runtime.state.viewMode}
-        onViewMode={(mode) => runtime.changeView(mode, pxQuality)}
-        pixelAvailable={runtime.state.pixelAvailable}
+      <Bars
+        bars={bars}
         status={shellStatus}
-        theme={theme.preference}
-        onTheme={theme.setPreference}
-        linkTarget={linkTarget}
-        onLinkTarget={setLinkTarget}
-        workspace={workspace}
-        onMenuOpen={refreshUser}
-        notifications={notifications.state ? notifications : undefined}
-        pxQuality={pxQuality}
-        onPxQuality={(quality) => {
-          setPxQuality(quality);
-          viewStorage().setItem(PX_QUALITY_STORAGE_KEY, quality);
-          runtime.updateQuality(quality);
-        }}
-        serverStatus={runtime.state.serverStatus}
-        rttMs={runtime.state.rttMs}
-        chainMs={runtime.state.latency?.total ?? null}
-        speedBps={runtime.state.speedBps}
-        frameRate={pixelMode ? (frameRates?.display ?? null) : null}
-        profileName={currentProfile?.name}
-        onReconnect={clientPhase === "ready" ? runtime.reconnect : undefined}
-        onResyncInput={clientPhase === "ready" ? () => void runtime.resyncInput() : undefined}
-        diagnostics={
-          clientPhase === "ready"
-            ? {
-                connection,
-                rttMs: runtime.state.rttMs,
-                activeTab,
-                tabs,
-                modeByTab,
-                resyncByTab: runtime.state.resyncByTab,
-                peakSpeedBps: runtime.state.peakSpeedBps,
-                frames: frameRates,
-                inputLab: runtime.state.inputLab,
-                latency: runtime.state.latency,
-              }
-            : null
+        busy={
+          runtime.state.downloads.some(({ state }) => state === "active")
+            ? "正在下载"
+            : activeChrome?.loading
+              ? "网页加载中"
+              : null
         }
       >
-        <TabStrip
-          tabs={tabs}
-          chromeByTab={chromeByTab}
-          onActivate={runtime.activate}
-          send={runtime.send}
+        <ShellBar
+          bars={bars}
+          viewMode={(activeTab !== null && modeByTab[activeTab]) || runtime.state.viewMode}
+          onViewMode={(mode) => {
+            bars.setOpen(false);
+            runtime.changeView(mode, pxQuality);
+          }}
+          pixelAvailable={runtime.state.pixelAvailable}
+          status={shellStatus}
+          theme={theme.preference}
+          onTheme={theme.setPreference}
+          linkTarget={linkTarget}
+          onLinkTarget={setLinkTarget}
+          workspace={workspace}
+          onMenuOpen={refreshUser}
+          notifications={notifications.state ? notifications : undefined}
+          pxQuality={pxQuality}
+          onPxQuality={(quality) => {
+            setPxQuality(quality);
+            viewStorage().setItem(PX_QUALITY_STORAGE_KEY, quality);
+            runtime.updateQuality(quality);
+          }}
+          serverStatus={runtime.state.serverStatus}
+          rttMs={runtime.state.rttMs}
+          chainMs={runtime.state.latency?.total ?? null}
+          speedBps={runtime.state.speedBps}
+          frameRate={pixelMode ? (frameRates?.display ?? null) : null}
+          profileName={currentProfile?.name}
+          onReconnect={clientPhase === "ready" ? runtime.reconnect : undefined}
+          onResyncInput={clientPhase === "ready" ? () => void runtime.resyncInput() : undefined}
+          diagnostics={
+            clientPhase === "ready"
+              ? {
+                  connection,
+                  rttMs: runtime.state.rttMs,
+                  activeTab,
+                  tabs,
+                  modeByTab,
+                  resyncByTab: runtime.state.resyncByTab,
+                  peakSpeedBps: runtime.state.peakSpeedBps,
+                  frames: frameRates,
+                  inputLab: runtime.state.inputLab,
+                  latency: runtime.state.latency,
+                }
+              : null
+          }
+        >
+          <TabStrip
+            tabs={tabs}
+            chromeByTab={chromeByTab}
+            onActivate={(tab) => {
+              bars.setOpen(false);
+              runtime.activate(tab);
+            }}
+            send={sendNav}
+          />
+        </ShellBar>
+        <UrlBar
+          tab={activeTab}
+          chrome={activeChrome}
+          fallbackUrl={tabs.find((tab) => tab.id === activeTab)?.url ?? ""}
+          send={sendNav}
         />
-      </ShellBar>
+      </Bars>
       {user && (
         <WorkspacePanels
           user={user}
@@ -241,12 +282,6 @@ export function App() {
           }}
         />
       )}
-      <UrlBar
-        tab={activeTab}
-        chrome={activeChrome}
-        fallbackUrl={tabs.find((tab) => tab.id === activeTab)?.url ?? ""}
-        send={runtime.send}
-      />
       <ShellBanners
         remoteCc={
           user && currentProfile && clientSession && clientPhase === "ready"

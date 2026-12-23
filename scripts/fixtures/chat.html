@@ -1,0 +1,205 @@
+<!doctype html>
+<!--
+  A chat in the shape of claude.ai's, with made-up content, for the bars' smoke and its pictures
+  (scripts/bars-smoke.mts): a sidebar where there is room, a conversation that stays at its end while
+  window.following, and a composer with a send button at the bottom. ?title= names it, and
+  window.presses, window.keys, window.sizes and window.sent say what reached it.
+-->
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>周末去爬山的计划</title>
+    <script>
+      document.title = new URLSearchParams(location.search).get("title") ?? document.title;
+      window.sent = 0;
+      window.presses = [];
+      window.keys = [];
+      window.sizes = [];
+      window.following = true;
+      addEventListener("keydown", ({ key }) => keys.push(key), true);
+      addEventListener("resize", () => sizes.push(innerHeight));
+      addEventListener("click", ({ target }) => presses.push(target.id || target.className), true);
+    </script>
+    <style>
+      :root {
+        --paper: #faf9f5;
+        --side: #f5f4ed;
+        --box: #fff;
+        --bubble: #f0eee6;
+        --ink: #141413;
+        --soft: #73726c;
+        --line: rgb(31 30 29 / 15%);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --paper: #262624;
+          --side: #1f1e1d;
+          --box: #30302e;
+          --bubble: #141413;
+          --ink: #faf9f5;
+          --soft: #9c9a92;
+          --line: rgb(222 220 209 / 15%);
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+      }
+      body {
+        display: flex;
+        background: var(--paper);
+        color: var(--ink);
+        font:
+          15px/1.6 system-ui,
+          sans-serif;
+      }
+      aside {
+        flex: none;
+        width: 260px;
+        padding: 12px 16px;
+        border-right: 1px solid var(--line);
+        background: var(--side);
+        font-size: 13px;
+      }
+      aside p {
+        margin: 0;
+        padding: 6px 0;
+      }
+      main {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        min-width: 0;
+      }
+      header {
+        flex: none;
+        padding: 14px 20px;
+        font-weight: 500;
+      }
+      #chat {
+        flex: 1;
+        min-height: 0;
+        padding: 0 20px;
+        overflow-y: auto;
+        font-size: 16px;
+      }
+      #chat > * {
+        max-width: 700px;
+        margin: 0 auto 16px;
+      }
+      #chat > .mine > span {
+        display: block;
+        width: fit-content;
+        max-width: 85%;
+        margin-left: auto;
+        padding: 10px 16px;
+        border-radius: 14px;
+        background: var(--bubble);
+      }
+      #copy {
+        display: block;
+        padding: 6px 12px;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        background: none;
+        color: var(--soft);
+        font: inherit;
+        font-size: 13px;
+      }
+      #composer {
+        display: flex;
+        flex: none;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        width: calc(100% - 24px);
+        max-width: 730px;
+        margin: 0 auto 28px;
+        padding: 14px;
+        border: 1px solid var(--line);
+        border-radius: 20px;
+        background: var(--box);
+      }
+      #field {
+        flex: 0 0 100%;
+        min-height: 26px;
+        margin-bottom: 8px;
+        outline: none;
+        font-size: 16px;
+      }
+      #field:empty::before {
+        color: var(--soft);
+        content: "回复…";
+      }
+      #send {
+        width: 34px;
+        height: 34px;
+        border: 0;
+        border-radius: 9px;
+        background: #c6613f;
+        color: #fff;
+        font-size: 18px;
+      }
+      @media (max-width: 760px) {
+        aside {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <aside>
+      <p><b>最近</b></p>
+      <p>周末去爬山的计划</p>
+      <p>给妈妈的生日信</p>
+      <p>读书笔记：海边的卡夫卡</p>
+      <p>把阳台改成小花园</p>
+    </aside>
+    <main>
+      <header>周末去爬山的计划</header>
+      <div id="chat"></div>
+      <div id="composer">
+        <div id="field" contenteditable="true" role="textbox"></div>
+        <button id="send" aria-label="发送" onclick="sent++">↑</button>
+      </div>
+    </main>
+    <script>
+      const turns = [
+        ["这个周六想带两个朋友去爬山，他们平时不怎么运动，有什么建议？", true],
+        [
+          "可以选一条往返三小时左右、累计爬升不超过四百米的路线。人累的时候，风景比难度更让人记得住。",
+        ],
+        [
+          "周五晚上看一眼天气，山上的风比城里大；每人至少带一升水和一点咸的零食；把下山的时间算进去，下午三点前往回走。",
+        ],
+        ["他们想在山顶吃午饭，带什么比较合适？", true],
+        [
+          "不用加热、不怕颠簸的最好：饭团、三明治、切好的水果。汤和奶茶听起来诱人，走两小时以后只会嫌它重。",
+        ],
+        ["午饭放在背包的最上面。真正到了山顶，没有人愿意把整个包翻一遍。"],
+        ["好，那帮我写一段发给他们的消息，轻松一点。", true],
+        [
+          "周六早上八点半，地铁口见。路不难走，就是要早起；饭团和水果我来带，你们只要带水和一双不打滑的鞋。山顶的风很大，多带一件外套。",
+        ],
+        ["要不要我再加一句，提醒他们前一晚早点睡？"],
+      ];
+      const chat = document.querySelector("#chat");
+      for (let round = 0; round < 4; round++)
+        for (const [text, mine] of turns) {
+          const turn = document.createElement("div");
+          if (mine) turn.className = "mine";
+          turn.append(Object.assign(document.createElement("span"), { textContent: text }));
+          chat.append(turn);
+        }
+      chat.insertAdjacentHTML("beforeend", '<button id="copy">复制</button>');
+      // After it has been drawn, as by a page that renders its answer to a new size.
+      const follow = () => following && (chat.scrollTop = chat.scrollHeight);
+      follow();
+      new ResizeObserver(() => setTimeout(follow, 50)).observe(chat);
+    </script>
+  </body>
+</html>

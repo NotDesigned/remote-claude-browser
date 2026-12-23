@@ -42,8 +42,8 @@ const KEEPALIVE_MISSES = 2;
 export const MAX_RETIRED_KEYS_PER_SESSION = 256;
 /**
  * The largest viewer message the gateway reads, after decompression (ws checks the inflated size
- * as it inflates). Viewer messages are input: the largest are a pasted text or a whole field value
- * (`text`, `value`), and microphone frames of a few kilobytes. Files go over HTTP.
+ * as it inflates). Viewer messages are input: the largest are a pasted text (`text`) and microphone
+ * frames of a few kilobytes. Files go over HTTP.
  */
 export const VIEWER_MAX_PAYLOAD = 8 * 1024 * 1024;
 /** Past this many delta send times, the ones old enough to make no difference are dropped. */
