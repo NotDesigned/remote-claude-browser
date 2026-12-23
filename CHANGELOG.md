@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.8.0] - 2026-12-23
+
+### 新增
+
+无
+
+### 变更
+
 - 页面模式只有一种输入方式，就是原来默认的那种；使用默认设置的部署打字方式不变。
 - 修复：修改网页已经填好的密码时，在中间删除或替换字符不再弄坏整个密码。
 - 修复：安卓的搜狗、百度输入法在单行输入框里点「前往」可以提交了。
@@ -949,7 +967,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.3...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.3...v0.8.0
 [0.7.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.0...v0.7.1
