@@ -2,6 +2,8 @@
 # Every child shares a single cgroup budget and a single project maintenance lock.
 set -euo pipefail
 if [ "$#" -eq 0 ]; then echo 'usage: bash scripts/limited-run.sh command [args...]' >&2; exit 2; fi
+# No test is heard: where these lead nowhere, a browser plays into nothing, at the usual pace.
+export PULSE_SERVER=unix:/nonexistent PIPEWIRE_REMOTE=/nonexistent ALSA_CONFIG_PATH=/dev/null
 if [ "${CLAUDE_LIMITED_TASK:-}" = 1 ]; then exec "$@"; fi
 # The budget belongs to a host that installed deploy/remote/claude*.slice. Elsewhere, such as on a
 # laptop or a CI runner, there is none to enforce.
