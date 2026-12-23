@@ -483,7 +483,6 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         },
         onEditableFocus: echo.setFocused,
         onEditableInput: echo.input,
-        onKeyDown: echo.keyDown,
         onFileSelection: (tab, input) => {
           if (presentation.canInput(tab, "dom")) uploads.select(tab, input);
           else input.value = "";

@@ -1944,7 +1944,8 @@ async function fieldKinds(mirror: Mirror): Promise<void> {
   if (values() > 0) misses.push(`${values()} whole values were sent for text fields`);
 
   await press("#k-number");
-  await type("425", 30);
+  // Slowly: the page's echo of one digit comes while the next is typed.
+  await type("425", 200);
   await page.keyboard.press("Backspace");
   await press("#k-last");
   await check("#k-number", "#k-number", "42");

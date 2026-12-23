@@ -6,7 +6,7 @@
  * itself (a number, a date) keeps its editing and caret defaults, and change capture (change.ts)
  * sends what no key made; browser/page shortcuts are contained. `text` is a paste outside any field.
  */
-import { Mod, type TabId } from "@mirror/protocol";
+import type { TabId } from "@mirror/protocol";
 import { createForwardedInputClock, type ForwardedInputClock } from "./forwarded";
 import { isElement, type SendInput } from "./pointer";
 import { eventMods, isPasteShortcut, keyEventMessage, sendKeyPress } from "./encode";
@@ -32,7 +32,6 @@ export interface KeyCaptureOptions {
   /** Files pasted (screenshots, copied images): they reach the remote page as attachments. */
   onPasteFiles?(files: File[]): void;
   onEditableFocus?(focus: EditableFocus | null): void;
-  onKeyDown?(event: KeyboardEvent, focus: EditableFocus | null): void;
   /**
    * A key pressed outside any mirror field, before it is forwarded raw. True when focus was moved
    * to where the remote page types (see focus-follow.ts), so the key lands there instead.
@@ -238,7 +237,6 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
     // The paste event carries this device's clipboard. Never send an OS paste shortcut to the
     // remote page, which would paste the remote browser's clipboard.
     if (isPasteShortcut(event)) return;
-    if (kind === "down") options.onKeyDown?.(event, focused);
     const target = isElement(event.target) ? event.target : focused?.element;
     if (kind === "down" && event.key === "Enter" && target !== undefined && isEchoField(target)) {
       options.flushComposing?.(target, true);
@@ -278,11 +276,6 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
     if (enterDown) return;
     options.flushComposing?.(event.target, true);
     const mods = eventMods(event as InputEvent & KeyboardEvent);
-    // A soft keyboard's Enter that came without a key event is still the Enter that sends.
-    options.onKeyDown?.(
-      { key: "Enter", shiftKey: (mods & Mod.Shift) !== 0, isComposing: false } as KeyboardEvent,
-      focused,
-    );
     sendKeyPress(send, options.tab, "Enter", "Enter", mods);
   };
   const onPaste = (event: ClipboardEvent) => {

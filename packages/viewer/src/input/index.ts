@@ -27,7 +27,6 @@ export interface MirrorInputOptions {
   send: SendInput;
   onEditableFocus?(focus: EditableFocus | null): void;
   onEditableInput?(focus: EditableFocus): void;
-  onKeyDown?(event: KeyboardEvent, focus: EditableFocus | null): void;
   onFileSelection?(tab: TabId, input: HTMLInputElement): void;
   onFilePickerOpened?(): void;
   onFilePickerCanceled?(tab: TabId): void;
@@ -199,7 +198,6 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
         forwardedClock,
         flushComposing: change.flush,
         onEditableFocus: options.onEditableFocus,
-        onKeyDown: options.onKeyDown,
         routeTyping: follower.routeTyping,
         onPasteFiles:
           options.onPasteFiles === undefined
