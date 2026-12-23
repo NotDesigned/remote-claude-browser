@@ -37,7 +37,7 @@ import {
   type TabId,
   type InputUp,
 } from "@mirror/protocol";
-import { eventMods, keyEventMessage, keyMessage, sendKeyPress } from "./encode";
+import { eventMods, isPasteShortcut, keyEventMessage, keyMessage, sendKeyPress } from "./encode";
 import {
   CARET_KEYS,
   collectSubtreeNodeIds,
@@ -258,7 +258,7 @@ interface EnterMark {
 
 /** Keys a page menu attached to the field takes while it is open. */
 const MENU_KEYS = new Set(["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"]);
-const NATIVE_SHORTCUTS = new Set(["a", "c", "x", "v", "z", "y"]);
+const NATIVE_SHORTCUTS = new Set(["a", "c", "insert", "x", "z", "y"]);
 const MODIFIER_KEYS = new Set([
   "Shift",
   "Control",
@@ -1236,6 +1236,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       event.key === "Delete" ||
       CARET_KEYS.has(event.key) ||
       MODIFIER_KEYS.has(event.key) ||
+      isPasteShortcut(event) ||
       (shortcut && !event.altKey && NATIVE_SHORTCUTS.has(event.key.toLowerCase()))
     )
       return;

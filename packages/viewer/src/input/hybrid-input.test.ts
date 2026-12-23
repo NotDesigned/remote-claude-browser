@@ -597,6 +597,39 @@ describe("hybrid input: delivery", () => {
     expect(t.log()).toEqual([]);
   });
 
+  it("leaves copy, cut, paste, undo and Select All to the browser here", () => {
+    const t = setup();
+    t.focus();
+    t.type("a");
+    t.clear();
+    for (const init of [
+      { key: "a", ctrlKey: true },
+      { key: "c", ctrlKey: true },
+      { key: "Insert", ctrlKey: true },
+      { key: "x", metaKey: true },
+      { key: "v", ctrlKey: true },
+      { key: "V", metaKey: true, shiftKey: true },
+      { key: "Insert", shiftKey: true },
+      { key: "z", ctrlKey: true },
+      { key: "Z", metaKey: true, shiftKey: true },
+      { key: "y", ctrlKey: true },
+    ])
+      expect(t.emit("keydown", init).defaultPrevented, JSON.stringify(init)).toBe(false);
+    expect(t.log()).toEqual([]);
+  });
+
+  it("sends an IME's text once when Chrome ends its composition itself (an untrusted event)", () => {
+    const t = setup();
+    t.focus();
+    t.emit("compositionstart", { data: "" });
+    t.set("你好");
+    t.emit("input", { isComposing: true, inputType: "insertCompositionText" });
+    t.emit("compositionend", { data: "你好", isTrusted: false });
+    expect(t.log()).toEqual(["text:你好"]);
+    t.emit("input", { isComposing: false, inputType: "insertCompositionText" });
+    expect(t.log()).toEqual(["text:你好"]);
+  });
+
   it("sends Up, Down, Tab, Escape and Enter to a page menu open for the field", () => {
     const t = setup();
     t.focus();
