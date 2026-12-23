@@ -419,7 +419,7 @@ describe("InputRelay", () => {
     expect(statuses).toEqual([{ tab: "tab-1", failed: true, reason: "远端页面未接受这次输入" }]);
     answer = { reqId: 2, ok: false, err: "node not found" };
     await relay("driver", value);
-    expect(relay.valueStatusMessages()[0]?.reason).toBe("远端输入框已被页面替换");
+    expect(relay.valueStatusMessages()[0]?.reason).toBe("远端控件已被页面替换");
     answer = { reqId: 3, ok: true };
     await relay("driver", value);
     expect(relay.valueStatusMessages()).toEqual([]);

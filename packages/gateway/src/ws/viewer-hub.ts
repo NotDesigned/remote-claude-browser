@@ -75,7 +75,7 @@ interface Connection {
 export type ViewerHub = ReturnType<typeof createViewerHub>;
 
 /**
- * For a page opened before the upgrade (0.7.0 and earlier) until it is reloaded: listing these has
+ * For a page opened before the upgrade (0.7.3 and earlier) until it is reloaded: listing these has
  * its viewer number its input and type the one way left. This build's viewer reads none of them.
  */
 const EARLIER_VIEWER_CAPS = ["ack1", "hybridin1", "hybriddef1"];
