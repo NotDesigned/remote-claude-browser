@@ -16,7 +16,12 @@
   "treatConfigHintsAsErrors": true,
   "workspaces": {
     ".": {
-      "entry": ["scripts/*.{mjs,mts,ts}", "scripts/fixtures/*.entry.mjs", "deploy/*.mjs"],
+      "entry": [
+        "scripts/*.{mjs,mts,ts}",
+        "scripts/fixtures/*.entry.mjs",
+        "scripts/lib/gateway-probe.mjs",
+        "deploy/*.mjs"
+      ],
       "project": ["{scripts,deploy,examples}/**/*.{mjs,mts,ts}"],
       "ignoreDependencies": ["prettier", "tsx", "esbuild", "undici", "ws", "prosemirror-.*"]
     },

@@ -12,7 +12,7 @@ patchedDependencies:
     hash: cxk44abejudtqvywob6ziswuay
     path: patches/@rrweb__record@2.1.1.patch
   '@rrweb/replay@2.1.1':
-    hash: h2ndke33fu7e7apzv4lsqkb5ey
+    hash: 5elidx7r5merp3r3iucyi2ef2i
     path: patches/@rrweb__replay@2.1.1.patch
 
 importers:
@@ -131,7 +131,7 @@ importers:
         version: link:../protocol
       '@rrweb/replay':
         specifier: 2.1.1
-        version: 2.1.1(patch_hash=h2ndke33fu7e7apzv4lsqkb5ey)
+        version: 2.1.1(patch_hash=5elidx7r5merp3r3iucyi2ef2i)
       '@rrweb/rrweb-plugin-canvas-webrtc-replay':
         specifier: 2.1.1
         version: 2.1.1(rrweb@2.1.1)
@@ -3008,7 +3008,7 @@ snapshots:
       '@rrweb/utils': 2.1.1
       rrweb: 2.1.1
 
-  '@rrweb/replay@2.1.1(patch_hash=h2ndke33fu7e7apzv4lsqkb5ey)':
+  '@rrweb/replay@2.1.1(patch_hash=5elidx7r5merp3r3iucyi2ef2i)':
     dependencies:
       '@rrweb/types': 2.1.1
       rrweb: 2.1.1

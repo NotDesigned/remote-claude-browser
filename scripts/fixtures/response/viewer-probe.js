@@ -50,6 +50,18 @@
     }
   };
 
+  // Whether a frame is being made: what a callback of it changes, that same frame still shows.
+  let inFrame = false;
+  const frameEnd = new MessageChannel();
+  frameEnd.port1.onmessage = () => (inFrame = false);
+  const nativeFrame = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = (callback) =>
+    nativeFrame((time) => {
+      if (!inFrame) frameEnd.port2.postMessage(null);
+      inFrame = true;
+      callback(time);
+    });
+
   /** The page in view, as rebuilt here. */
   const stage = () => document.querySelector("#mirror-host .mirror-stage:not([data-parked])");
   const replay = () => stage()?.querySelector("iframe")?.contentDocument ?? null;
@@ -104,9 +116,7 @@
       armed.started ??= (event.view ?? window).performance.timeOrigin + event.timeStamp;
     };
     scope.addEventListener(start, listener, { capture: true, passive: true });
-    const observer = new MutationObserver(() => {
-      if (armed.applied === undefined && answered() !== undefined) armed.applied = now();
-    });
+    const observer = new MutationObserver(() => finish(answered()));
     const area =
       answer === "label"
         ? doc.querySelector("#title .label")
@@ -121,12 +131,16 @@
       if (probe.armed !== armed) return done();
       armed.frames.push(now());
       if (answer === "tab" && armed.shown === undefined && read() === expect) armed.shown = now();
-      const value = answered();
-      if (value === undefined || armed.started === undefined) {
-        requestAnimationFrame(frame);
-        return;
-      }
-      armed.applied ??= now();
+      finish(answered());
+      if (armed.applied === undefined) requestAnimationFrame(frame);
+    };
+    const finish = (value) => {
+      if (value === undefined || armed.started === undefined || armed.applied !== undefined) return;
+      armed.applied = now();
+      if (inFrame) shown(value);
+      else requestAnimationFrame(() => shown(value));
+    };
+    const shown = (value) => {
       const channel = new MessageChannel();
       channel.port1.onmessage = () => {
         armed.result = {

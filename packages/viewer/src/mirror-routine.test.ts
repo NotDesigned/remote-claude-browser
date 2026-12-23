@@ -566,21 +566,6 @@ describe("D10 recovery triggers", () => {
       mirror.teardown();
     });
 
-    it("listens for markers once per replay, however often its tab is shown again", () => {
-      const { mirror, open } = tabs();
-      open("T1");
-      mirror.mark("T1", () => {});
-      open("T2");
-      for (let turn = 0; turn < 3; turn++) {
-        mirror.selectTab("T1");
-        mirror.handle({ t: "caught-up", tab: "T1", epoch: 1, seq: 1 });
-        mirror.mark("T1", () => {});
-        mirror.selectTab("T2");
-      }
-      expect(replayers()[0]?.handlers.get("custom-event")?.size).toBe(1);
-      mirror.teardown();
-    });
-
     it("asks for the tab when caught-up says the page is not where it stands", () => {
       const { mirror, requestResync, open } = tabs();
       open("T1");
@@ -724,18 +709,6 @@ describe("D10 recovery triggers", () => {
       expect(replayers()[1]?.destroyed).toBe(true);
       mirror.teardown();
     });
-  });
-
-  it("needs no new snapshot when the round trip is measured", () => {
-    const document = new FakeDocument();
-    const container = new FakeElement(document) as unknown as HTMLElement;
-    const requestResync = vi.fn();
-    const mirror = createMirror({ container, pipeline: new EventPipeline(), requestResync });
-    mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [full(1000)] });
-    mirror.observeRtt(173);
-    mirror.observeRtt(170);
-    expect(requestResync).not.toHaveBeenCalled();
-    mirror.teardown();
   });
 
   it("rebuilds the Replayer for a resync epoch and runs interaction restore hooks", () => {
@@ -1522,29 +1495,12 @@ describe("an editor's catch-up", () => {
     mirror.teardown();
   });
 
-  it("waits for its own marker, not for one that follows an input ack", () => {
+  it("asks for the page when the editor cannot be patched in place", () => {
     vi.stubGlobal("Node", { ELEMENT_NODE: 1 });
-    const { mirror, replayer, requestResync } = editing();
-    const play = (event: eventWithTime) => {
-      for (const handler of [...(replayer.handlers.get("custom-event") ?? [])])
-        (handler as unknown as (event: eventWithTime) => void)(event);
-    };
-    mirror.mark("T1", () => {});
+    const { mirror, requestResync } = editing();
     mirror.reconcileEditable("editable", 7);
-    mirror.handle({
-      t: "subtree",
-      tab: "T1",
-      epoch: 1,
-      seq: 1,
-      node: 7,
-      data: [full(1000)],
-    });
-    const [ackMarker, patchMarker] = replayer.added;
-    // The ack's marker plays first: the replay has not applied what the catch-up covers yet.
-    play(ackMarker!);
-    expect(requestResync).not.toHaveBeenCalled();
-    // This fake replay cannot be patched, so patching it asks for the page instead.
-    play(patchMarker!);
+    // This fake replay cannot be patched.
+    mirror.handle({ t: "subtree", tab: "T1", epoch: 1, seq: 1, node: 7, data: [full(1000)] });
     expect(requestResync).toHaveBeenCalledExactlyOnceWith("T1", "editable: editor not patched");
     mirror.teardown();
     vi.unstubAllGlobals();

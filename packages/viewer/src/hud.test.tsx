@@ -32,7 +32,6 @@ function textContent(value: ComponentChildren): string {
 const props: DiagnosticsProps = {
   connection: "open",
   rttMs: 42.4,
-  bufferMs: 93,
   activeTab: "tab-b",
   tabs: [
     { id: "tab-a", title: "First", url: "https://first.test/", active: false },
@@ -112,19 +111,12 @@ describe("diagnostics", () => {
     expect(textContent(summary?.props.children as ComponentChildren)).toBe("诊断同步较多");
     expect(allText).toContain("连接状态已连接");
     expect(allText).toContain("网络往返 RTT42 ms");
-    expect(allText).toContain("DOM 回放缓冲93 ms");
     expect(allText).toContain("当前速度2 KB/s");
     expect(allText).toContain("最高速度3.0 MB/s");
     expect(allText).toContain("页面重新同步6 次");
     expect(allText).toContain("First文字 DOM2 次同步");
     expect(allText).toContain("Second图像4 次同步");
     expect(nodes.some((node) => node.type === "iframe")).toBe(false);
-  });
-
-  it("marks the DOM replay buffer unused in pixel mode", () => {
-    const allText = textContent(Diagnostics(props));
-    expect(allText).toContain("DOM 回放缓冲图像模式不使用");
-    expect(allText).not.toContain("93 ms");
   });
 
   it("names the tabs that re-synchronised often", () => {

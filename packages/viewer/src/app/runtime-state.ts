@@ -45,7 +45,6 @@ export interface RuntimeState {
   frameRates: FrameRates | null;
   /** Input-ack measurements, only with ?inputlab=1. */
   inputLab: InputLabStats | null;
-  bufferMs: number;
   viewerId: string | null;
   driverId: string | null;
   viewers: Viewers;
@@ -80,7 +79,6 @@ export type RuntimeAction =
   | { type: "shown-downloads"; ids: ReadonlySet<string> }
   | { type: "upload"; state: UploadState | null }
   | { type: "resync"; state: ResyncTabState }
-  | { type: "buffer"; ms: number }
   | { type: "rtt"; ms: number }
   | { type: "latency"; breakdown: LatencyBreakdown | null }
   | { type: "speed"; bps: number }
@@ -94,7 +92,7 @@ export type RuntimeAction =
   /** The mirror stopped (session over, or taken by another page): nothing of it stays shown. */
   | { type: "reset"; connection: GatewayConnectionState };
 
-export function initialRuntime(viewMode: ViewMode, bufferMs: number): RuntimeState {
+export function initialRuntime(viewMode: ViewMode): RuntimeState {
   return {
     connection: "connecting",
     inputReady: false,
@@ -112,7 +110,6 @@ export function initialRuntime(viewMode: ViewMode, bufferMs: number): RuntimeSta
     peakSpeedBps: null,
     frameRates: null,
     inputLab: null,
-    bufferMs,
     viewerId: null,
     driverId: null,
     viewers: [],
@@ -185,8 +182,6 @@ export function runtimeReducer(state: RuntimeState, action: RuntimeAction): Runt
       return patch(state, { uploadState: action.state });
     case "resync":
       return { ...state, resyncByTab: { ...state.resyncByTab, [action.state.tab]: action.state } };
-    case "buffer":
-      return patch(state, { bufferMs: action.ms });
     case "rtt":
       return patch(state, { rttMs: action.ms });
     case "latency":
