@@ -8,6 +8,24 @@
 
 ### 新增
 
+无
+
+### 变更
+
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.9.0] - 2026-12-23
+
+### 新增
+
 - 网站可以在远程浏览器里创建通行密钥，保存到当前浏览器配置，以后点一下就能用它登录；手机和各种浏览器都能用。保存的通行密钥在配置卡片的「⋯」→「通行密钥」里查看和删除。临时标签页里没有通行密钥。
 
 ### 变更
@@ -1035,7 +1053,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.3...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.3...v0.9.0
 [0.8.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.0...v0.8.1
