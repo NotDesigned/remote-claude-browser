@@ -21,7 +21,7 @@ const fixtureSource = (
 const browser = await puppeteer.launch({
   executablePath: await chromePath(),
   pipe: true,
-  headless: !process.env.DISPLAY,
+  headless: true,
   args: [
     "--disable-dev-shm-usage",
     "--autoplay-policy=no-user-gesture-required",
