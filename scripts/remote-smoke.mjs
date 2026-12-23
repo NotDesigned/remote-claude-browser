@@ -5,7 +5,11 @@ import { screenshot, writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 import { readProbeCredentials } from "./probe-session.mjs";
 
-const origin = process.env.SMOKE_ORIGIN || (process.env.MIRROR_ORIGIN ?? "http://127.0.0.1:3010");
+const origin = process.env.SMOKE_ORIGIN;
+assert.ok(
+  origin,
+  "Set SMOKE_ORIGIN to the deployment to sign in to and drive, while nobody uses it",
+);
 if (process.env.CLAUDE_LIMITED_TASK !== "1")
   throw new Error("Run through pnpm test:remote to enforce A's resource budget");
 const { username, password } = await readProbeCredentials();

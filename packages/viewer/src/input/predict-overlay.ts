@@ -675,15 +675,19 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
     frame = doc.defaultView?.requestAnimationFrame(tick) ?? null;
   };
 
-  const offerUndelivered = (text: string, maybe: boolean) =>
-    undelivered.offer(text, maybe, target?.password === true);
+  const offerUndelivered = (text: string, maybe: boolean) => {
+    // A press or a deletion typed nothing there is to offer.
+    if (text !== "") undelivered.offer(text, maybe, target?.password === true);
+  };
 
   const overlay: PredictOverlay = {
     setTarget(next) {
       if (next?.nodeId === target?.nodeId && next?.password === target?.password) return;
+      // A password's text goes with its field: in the next one it would be drawn, and offered, as
+      // that field's own.
+      if (next === null || target?.password === true) model.drop();
       target = next;
       undelivered.fieldLeft();
-      if (next === null) model.drop();
       model.retarget(fieldText());
       draw();
       schedule();
@@ -716,9 +720,7 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
       offerUndelivered(model.drop(), true);
       draw();
     },
-    undelivered(text, maybe) {
-      if (text !== "") offerUndelivered(text, maybe);
-    },
+    undelivered: offerUndelivered,
     expectFor() {
       if (target === null || target.nodeId < 0) return null;
       const element = field();
