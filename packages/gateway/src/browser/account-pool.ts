@@ -20,10 +20,10 @@ import { timed } from "../timing";
 import { createAgentLink, type VoiceAgentMsg } from "./agentlink";
 import { callAgentBridge } from "./bridge";
 import { launchBrokerBrowser, prepareBrokerBrowser, stopBrokerBrowser } from "./broker";
-import { installZoomExtension } from "./browser-zoom";
 import { afterSignInUrl, createClientBrowserPool } from "./client-scope";
 import { createAccountDisplay, type AccountDisplay } from "./display";
 import { profileBrowserOptions } from "./engine";
+import { installExtension } from "./extension";
 import { identityEnvironment, type BrowserIdentity } from "./identity";
 import { launchBrowser, type BrowserHandle, type BrowserTargetInfo } from "./launch";
 import { createPhoneTargetPreparer, waitForOwner } from "./phone-identity";
@@ -70,7 +70,7 @@ const CHROME_ARGS = [
   "--disable-features=SpareRendererForSitePerProcess",
   // Sessions share the profile now, so a restart would otherwise offer to restore them.
   "--hide-crash-restore-bubble",
-  // Only over this private pipe: it lets the picture's zoom extension be loaded below.
+  // Only over this private pipe: it lets the gateway's extension be loaded below.
   "--enable-unsafe-extension-debugging",
 ];
 
@@ -155,17 +155,14 @@ export function createAccountPool(deps: AccountPoolDeps) {
   ): Promise<Account> {
     const downloadDir = join(dir, "downloads");
     await mkdir(downloadDir, { recursive: true });
-    const zoomReady = await installZoomExtension(
+    const extension = await installExtension(
       browser,
       join(dir, "zoom-extension"),
       identity.fingerprint?.platform === "windows" ? "/C:/zoom-extension" : undefined,
-    ).then(
-      () => true,
-      (error: unknown) => {
-        console.warn("The picture will stop at CSS pixels:", (error as Error).message);
-        return false;
-      },
-    );
+    ).catch((error: unknown) => {
+      console.warn("The picture will stop at CSS pixels:", (error as Error).message);
+      return undefined;
+    });
     const frameOwners = new Map<string, string>();
     const sessionTargets = new Map<string, string>();
     const login = createClaudeLoginTracker(browser, sessionTargets, {
@@ -257,7 +254,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
       agent,
       themeCopies,
       downloads,
-      zoomReady,
+      zoomReady: extension !== undefined,
       frameOwners,
       sessionTargets,
       unusedSince: null,

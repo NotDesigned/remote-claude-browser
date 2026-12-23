@@ -263,11 +263,11 @@ async function cdpProbe(input) {
       const version = await send("Browser.getVersion");
       assert.match(version.product, /^Chrome\/155\./);
     }
-    const { installZoomExtension, createBrowserZoom } =
-      await import("/acceptance/browser-zoom.mjs");
+    const { createBrowserZoom } = await import("/acceptance/browser-zoom.mjs");
+    const { installExtension } = await import("/acceptance/extension.mjs");
     const extensionDirectory = join(input.directory, "zoom-extension");
     let extensionId;
-    await installZoomExtension(
+    await installExtension(
       {
         sendBrowser: async (method, params) => {
           const result = await send(method, params);
@@ -1389,14 +1389,15 @@ async function host() {
       await writeFile(join(work, name), await readFile(source), { mode: 0o644 });
     const require = createRequire(new URL("../packages/gateway/package.json", import.meta.url));
     await require("esbuild").build({
-      entryPoints: [
-        fileURLToPath(new URL("../packages/gateway/src/browser/browser-zoom.ts", import.meta.url)),
-      ],
+      entryPoints: ["browser-zoom", "extension"].map((name) =>
+        fileURLToPath(new URL(`../packages/gateway/src/browser/${name}.ts`, import.meta.url)),
+      ),
       bundle: true,
       platform: "node",
       format: "esm",
       target: "node22",
-      outfile: join(work, "browser-zoom.mjs"),
+      outdir: work,
+      outExtension: { ".js": ".mjs" },
       logLevel: "warning",
     });
     await require("esbuild").build({
@@ -1459,6 +1460,7 @@ async function host() {
       "profile-network.sh",
       "config.mjs",
       "browser-zoom.mjs",
+      "extension.mjs",
       "browser-policies.json",
     ])
       await chmod(join(work, name), 0o644);
