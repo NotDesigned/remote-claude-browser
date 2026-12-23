@@ -171,6 +171,13 @@ export async function createClientRuntime(
     screen: account.identity.screen,
     nativeScreen,
     ...(resizeWindow ? { resizeWindow } : {}),
+    async pageSize(sessionId) {
+      const { cssLayoutViewport: shown } = (await scoped.send(
+        sessionId,
+        "Page.getLayoutMetrics",
+      )) as { cssLayoutViewport?: { clientWidth: number; clientHeight: number } };
+      return shown && { w: shown.clientWidth, h: shown.clientHeight };
+    },
     confirmViewport: (_viewer, tab, { w, h }) => publish({ t: "view-ok", tab, w, h }),
   });
   const pixelWindow =
