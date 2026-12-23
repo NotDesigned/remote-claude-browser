@@ -1,6 +1,14 @@
 /** The live tree against the page's own snapshot of the same document. */
 import { declarationMap } from "./inline-style";
-import { isIframe, NodeKind, PARENT, SHADOW, type LiveTree, type TNode } from "./live-tree";
+import {
+  isIframe,
+  NodeKind,
+  PARENT,
+  SHADOW,
+  type AttributeValue,
+  type LiveTree,
+  type TNode,
+} from "./live-tree";
 
 export interface Mismatch {
   id: number;
@@ -68,18 +76,24 @@ export function compareTrees(tree: LiveTree, page: LiveTree): Mismatch[] {
   return mismatches;
 }
 
-const VOLATILE_ATTRIBUTES = new Set(["rr_mediaCurrentTime"]);
-const FORM_ATTRIBUTES = new Set(["value", "checked", "selected"]);
-const FORM_TAGS = new Set(["input", "textarea", "select", "option"]);
+// The time a medium has come to, and whether a frame was still empty when it was written.
+const VOLATILE_ATTRIBUTES = new Set(["rr_mediaCurrentTime", "rr_src"]);
 
-/**
- * Mismatches this module can judge: not inline-style text (which needs a CSS engine) and not form
- * state the page derived without an input event (which no replay of the stream shows either).
- */
+/** Mismatches this module can judge: not inline-style text, which needs a CSS engine. */
 export function significantMismatches(mismatches: readonly Mismatch[]): Mismatch[] {
-  return mismatches.filter(
-    (mismatch) => mismatch.kind !== "style" && !mismatch.kind.startsWith("form:"),
-  );
+  return mismatches.filter(({ kind }) => kind !== "style");
+}
+
+/** What an attribute of a field shows: ticked is true or "", and an empty value may be left out. */
+function shown(name: string, value: AttributeValue | undefined): string {
+  if (name === "checked" || name === "selected") return String(value !== undefined);
+  return String(name === "value" ? (value ?? "") : value);
+}
+
+function inSelect(node: TNode): boolean {
+  let up = node[PARENT];
+  while (up && up.tagName !== "select") up = up[PARENT];
+  return Boolean(up);
 }
 
 function compareAttributes(
@@ -97,6 +111,9 @@ function compareAttributes(
     // A select's value follows its options (compared on their own): one that lost its options
     // has none, whatever input said before.
     if (mine.tagName === "select" && name === "value") continue;
+    // Only a box or a choice shows that it is ticked, and only a select which option is chosen.
+    if (name === "checked" && a.type !== "checkbox" && a.type !== "radio") continue;
+    if (name === "selected" && !inSelect(mine)) continue;
     const x = a[name];
     const y = b[name];
     if (name === "style" && typeof x === "string" && typeof y === "string") {
@@ -106,11 +123,6 @@ function compareAttributes(
         add(mine.id, "style");
       continue;
     }
-    if (String(x) === String(y)) continue;
-    // Form state the page derives (an option selected because another went away) without an
-    // input event: the stream never says, so a replay shows the same as the tree.
-    if (FORM_ATTRIBUTES.has(name) && FORM_TAGS.has(mine.tagName ?? ""))
-      add(mine.id, `form:${name}`);
-    else add(mine.id, `attr:${name}`);
+    if (shown(name, x) !== shown(name, y)) add(mine.id, `attr:${name}`);
   }
 }

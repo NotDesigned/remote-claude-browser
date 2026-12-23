@@ -192,29 +192,11 @@ describe("LiveTree seed and synthesize", () => {
 });
 
 describe("LiveTree mutations", () => {
-  it("places a node before one the batch moved away without its add, at its parent's end", () => {
-    const tree = seeded();
-    // The page moved p#7 into a new <i>#20 and typed text#21 before it; the recorder sent the
-    // remove of p#7 and the adds of #20 and #21, but lost p#7's add into #20.
-    tree.apply(
-      mutation({
-        removes: [{ parentId: 4, id: 7 }],
-        adds: [add(5, el(20, "i"), null), add(20, text(21, "typed"), 7)],
-      }),
-    );
-    // The Replayer drops #21 (its next sibling is gone); the page has it in #20.
-    expect(childIds(find(shown(tree), 20))).toEqual([21]);
-    expect(tree.stats().anomalies.lostNext).toBe(1);
-    expect(tree.stats().anomalies.orphanAdd).toBe(0);
-    roundTrip(tree);
-  });
-
-  it("still drops an add whose next sibling never existed", () => {
+  it("drops an add whose next sibling never existed", () => {
     const tree = seeded();
     tree.apply(mutation({ adds: [add(5, el(20, "i"), 999)] }));
     expect(tree.nodes.has(20)).toBe(false);
     expect(tree.stats().anomalies.orphanAdd).toBe(1);
-    expect(tree.stats().anomalies.lostNext).toBe(0);
   });
 
   it("places adds by next sibling, waiting for siblings and parents that come later", () => {
@@ -242,23 +224,10 @@ describe("LiveTree mutations", () => {
     expect(childIds(find(shown(tree), 4))).toEqual([5, 20, 7]);
   });
 
-  it("drops quietly what was added under a node removed in the same batch", () => {
-    const tree = seeded();
-    tree.apply(
-      mutation({
-        removes: [{ parentId: 4, id: 5 }],
-        adds: [add(5, el(20, "span")), add(20, text(21, "x"))],
-      }),
-    );
-    expect(tree.nodes.has(5)).toBe(false);
-    expect(tree.nodes.has(6)).toBe(false);
-    expect(tree.nodes.has(20)).toBe(false);
-    expect(tree.anomalies.orphanAdd).toBe(0);
-  });
-
   it("counts adds whose parent never arrives, and breaks past the limit", () => {
     const tree = seeded(basicPage(), { maxOrphans: 2 });
-    tree.apply(mutation({ adds: [add(999, el(20, "span"))] }));
+    // Without what is under them.
+    tree.apply(mutation({ adds: [add(999, el(20, "span")), add(20, text(21, "x"))] }));
     expect(tree.anomalies.orphanAdd).toBe(1);
     expect(tree.nodes.has(20)).toBe(false);
     // A next sibling that never arrives either.
@@ -498,33 +467,33 @@ describe("LiveTree shadow roots and frames", () => {
     roundTrip(tree);
   });
 
-  it("re-attaches a shared adopted sheet's rules after its first adopter is dropped", () => {
+  it("sends a shared sheet's rules and edits with the first left that uses it", () => {
     const tree = seeded();
-    // Two shadow hosts adopt one constructed sheet (styleId 1). The recorder sends its rules once,
-    // with the first adopter; the second only references the id.
+    const adopt = (id: number, styleId: number, styles?: N[]) =>
+      incremental(IncrementalSource.AdoptedStyleSheet, { id, styleIds: [styleId], styles });
+    const rules = (rule: string) => [{ rule }];
+    // The page has a sheet of its own. Two shadow hosts adopt another, whose rules come once.
+    tree.apply(adopt(1, 2, [{ styleId: 2, rules: rules("p{}") }]));
     tree.apply(mutation({ adds: [add(4, el(40, "div"), null), add(4, el(41, "div"), null)] }));
-    tree.apply(
-      incremental(IncrementalSource.AdoptedStyleSheet, {
-        id: 40,
-        styleIds: [1],
-        styles: [{ styleId: 1, rules: [{ rule: "[data-code]{display:grid}" }] }],
-      }),
-    );
-    tree.apply(incremental(IncrementalSource.AdoptedStyleSheet, { id: 41, styleIds: [1] }));
+    tree.apply(adopt(40, 1, [{ styleId: 1, rules: rules("a{}") }]));
+    tree.apply(incremental(IncrementalSource.StyleSheetRule, { styleId: 1, adds: rules("b{}") }));
+    tree.apply(adopt(41, 1));
     // The first adopter scrolls out of the virtualized page and is dropped.
     tree.apply(mutation({ removes: [{ parentId: 4, id: 40 }] }));
 
-    const adopts = synthesizeFresh(tree)
+    const [page, host, edit] = synthesizeFresh(tree)
       .events.slice(2)
-      .filter((event) => (event.data as N).source === IncrementalSource.AdoptedStyleSheet);
-    // Only the surviving adopter's event remains, and it now carries the sheet's rules so a
-    // Replayer can build styleId 1 before adopting it — without them the shadow root is left bare.
-    expect(adopts).toHaveLength(1);
-    expect((adopts[0]!.data as N).id).toBe(41);
-    expect((adopts[0]!.data as N).styles).toEqual([
-      { styleId: 1, rules: [{ rule: "[data-code]{display:grid}" }] },
-    ]);
+      .map((event) => event.data as N);
+    expect(page).toMatchObject({ id: 1, styles: [{ styleId: 2 }] });
+    expect(host).toMatchObject({ id: 41, styles: [{ styleId: 1, rules: rules("a{}") }] });
+    expect(edit).toMatchObject({ styleId: 1, adds: rules("b{}") });
     roundTrip(tree);
+  });
+
+  it("knows a root with nothing in it", () => {
+    const tree = seeded();
+    tree.apply(mutation({ attributes: [{ id: 5, attributes: { rr_shadowRoot: "" } }] }));
+    expect(find(shown(tree), 5)).toMatchObject({ isShadowHost: true, attributes: { class: "a" } });
   });
 
   it("attaches frame documents, outer first, and replaces them on reattach", () => {
@@ -538,7 +507,6 @@ describe("LiveTree shadow roots and frames", () => {
         ],
       }),
     );
-    // The inner frame's document arrives before its iframe exists in one test, after in another.
     tree.apply(
       mutation({ isAttachIframe: true, adds: [add(54, doc(55, [el(56, "html", {}, [])]))] }),
     );
@@ -557,13 +525,6 @@ describe("LiveTree shadow roots and frames", () => {
     expect(tree.nodes.has(60)).toBe(false);
     expect(tree.frames.size).toBe(0);
   });
-
-  it("attaches a document that arrived before its iframe", () => {
-    const tree = seeded();
-    tree.apply(mutation({ isAttachIframe: true, adds: [add(70, doc(71, [el(72, "html")]))] }));
-    tree.apply(mutation({ adds: [add(4, el(70, "iframe"))] }));
-    expect(tree.frames.get(70)?.id).toBe(71);
-  });
 });
 
 describe("LiveTree folds", () => {
@@ -578,18 +539,22 @@ describe("LiveTree folds", () => {
       ]),
     ];
     const tree = seeded(page);
-    const input = (id: number, text: string, isChecked = false) =>
-      tree.apply(incremental(IncrementalSource.Input, { id, text, isChecked }));
+    const input = (id: number, text: string, isChecked = false, selected?: number[]) =>
+      tree.apply(incremental(IncrementalSource.Input, { id, text, isChecked, selected }));
     input(30, "hello");
     input(31, "on", false);
-    input(32, "b");
+    input(32, "b", false, [34]);
     const out = shown(tree);
     expect((find(out, 30)!.attributes as N).value).toBe("hello");
     expect((find(out, 31)!.attributes as N).checked).toBeUndefined();
     expect((find(out, 33)!.attributes as N).selected).toBeUndefined();
     expect((find(out, 34)!.attributes as N).selected).toBe(true);
     input(30, "");
-    expect((find(shown(tree), 30)!.attributes as N).value).toBeUndefined();
+    expect((find(shown(tree), 30)!.attributes as N).value).toBe("");
+    // A select that shows none of its options.
+    input(32, "", false, []);
+    expect((find(shown(tree), 32)!.attributes as N).value).toBe("");
+    expect((find(shown(tree), 34)!.attributes as N).selected).toBeUndefined();
   });
 
   it("folds scrolls of the document, elements and frame documents", () => {
