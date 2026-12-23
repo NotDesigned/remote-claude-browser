@@ -342,6 +342,15 @@
 
         // ---------------------------------------------------------------- a reply that streams in
         let streaming;
+        let busy;
+        /** Tasks of 70 ms, as a long conversation's renders are while a reply comes in. */
+        bench.busy = (on) => {
+          clearInterval(busy);
+          if (on)
+            busy = setInterval(() => {
+              for (const end = performance.now() + 70; performance.now() < end;);
+            }, 140);
+        };
         bench.closeMenu = closeMenu;
         bench.stream = (on) => {
           clearInterval(streaming?.timer);

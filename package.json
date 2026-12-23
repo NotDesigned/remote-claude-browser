@@ -56,6 +56,7 @@
     "test:renderer-recovery": "bash scripts/limited-run.sh tsx scripts/renderer-recovery-smoke.mts",
     "test:client-ui": "bash scripts/limited-run.sh node scripts/client-ui-smoke.mjs",
     "bench:live-tree": "bash scripts/limited-run.sh tsx scripts/live-tree-bench.mts",
+    "bench:response": "bash scripts/limited-run.sh tsx scripts/response-bench.mts",
     "test:live-tree-accept": "bash scripts/limited-run.sh pnpm -F @mirror/gateway exec tsx src/hub/live-tree.accept.ts",
     "probe:oopif": "bash scripts/limited-run.sh tsx scripts/probe-oopif.ts",
     "test:stealth": "bash scripts/limited-run.sh tsx packages/gateway/src/browser/stealth.accept.ts",

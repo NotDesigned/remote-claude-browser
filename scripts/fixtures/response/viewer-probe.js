@@ -68,8 +68,8 @@
   };
   /** Whether the page in view takes input. */
   probe.usable = () =>
-    document.querySelector('#mirror-host[data-input-ready="true"]:not([data-switching])') !== null &&
-    stage()?.inert === false;
+    document.querySelector('#mirror-host[data-input-ready="true"]:not([data-switching])') !==
+      null && stage()?.inert === false;
 
   /** What counts as each action's answer: its marker, or true, once the replay shows it. */
   const answers = {
@@ -78,6 +78,7 @@
     hover: (doc, selector) => doc.querySelector(`${selector} [data-tip]`)?.dataset.tip,
     scroll: (doc) => doc.querySelector("#scroller")?.scrollTop,
     tab: (doc) => doc.documentElement.dataset.tab,
+    size: (doc) => doc.defaultView?.innerWidth,
   };
   /**
    * Watches for one action: `start` is the event that begins it, `answer` what ends it (a value
@@ -97,9 +98,9 @@
       const right = expect === undefined ? value !== before && value : value === expect;
       return right && (!usable || probe.usable()) ? value : undefined;
     };
-    const scope = start === "click" ? document : doc;
+    const scope = start === "click" ? document : start === "resize" ? window : doc;
     const listener = (event) => {
-      if (start === "mousemove") armed.started = undefined;
+      if (start === "mousemove" && !event.target.closest?.(selector)) return;
       armed.started ??= (event.view ?? window).performance.timeOrigin + event.timeStamp;
     };
     scope.addEventListener(start, listener, { capture: true, passive: true });
@@ -114,7 +115,8 @@
           : answer === "hover"
             ? doc.querySelector(`${selector} .actions`)
             : null;
-    if (area) observer.observe(area, { childList: true, characterData: true, subtree: answer !== "end" });
+    if (area)
+      observer.observe(area, { childList: true, characterData: true, subtree: answer !== "end" });
     const frame = () => {
       if (probe.armed !== armed) return done();
       armed.frames.push(now());
