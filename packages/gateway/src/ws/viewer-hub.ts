@@ -144,10 +144,6 @@ export function createViewerHub(deps: ViewerHubDeps) {
 
   function publish(sid: string, message: Down) {
     if (deps.isStopping() || registry.isClosing(sid)) return;
-    if (message.t === "snapshot") {
-      const reason = registry.get(sid)?.viewport.noteSnapshot(message);
-      if (reason !== undefined) message.reason = reason;
-    }
     ws.fanout.publishToSession(sid, message);
   }
   function broadcastStatus() {
@@ -170,7 +166,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
     runtime.browser.ownsTarget(message.tab) ||
     (message.t === "nav" &&
       (message.action === "activate" || message.action === "close") &&
-      runtime.tabs.isAsleep(message.tab));
+      runtime.tabs.standsForTab(message.tab));
 
   /** One viewer message for the session's browser, once its role allowed it. */
   async function handle(runtime: ClientRuntime, id: string, message: RoutedUp) {
@@ -231,22 +227,23 @@ export function createViewerHub(deps: ViewerHubDeps) {
   }
 
   async function navigate(runtime: ClientRuntime, message: Extract<Up, { t: "nav" }>) {
-    switch (message.action) {
-      case "newtab":
-      case "activate":
-        await stopPixels(runtime, message.action === "activate" ? message.tab : undefined);
-        await runtime.tabs.handle(message);
-        return;
-      case "close":
-        await runtime.tabs.handle(message);
-        return;
-      default:
-        // An address that does not load is an ordinary outcome, shown as a failed page. Letting this
-        // propagate would close the viewer's connection, which is how it would hear about that page.
-        await runtime.navigation
-          .handle(message)
-          .catch((error) => report("client navigation failed", error));
-    }
+    const run = () => {
+      switch (message.action) {
+        case "newtab":
+        case "activate":
+          return runtime.tabs.handle(message, () =>
+            stopPixels(runtime, message.action === "activate" ? message.tab : undefined),
+          );
+        case "close":
+          return runtime.tabs.handle(message);
+        default:
+          return runtime.navigation.handle(message);
+      }
+    };
+    // An address that does not load is an ordinary outcome, shown as a failed page, and so is a page
+    // that closed itself just before: the tab list says so. Letting this propagate would close the
+    // viewer's connection, which is how it would hear about either.
+    await run().catch((error) => report("client navigation failed", error));
   }
 
   function catchUp(runtime: ClientRuntime, id: string, message: Extract<Up, { t: "resync-req" }>) {
@@ -366,18 +363,19 @@ export function createViewerHub(deps: ViewerHubDeps) {
       if (!id || !connection || !connection.authorized() || registry.isClosing(sid)) return;
       const runtime = registry.get(sid);
       if (!runtime) return;
-      // A valid driver is still forbidden from naming another client's CDP target. Input that never
-      // reaches the relay is still answered, as refused, in the tab's queue: an ack must not cover
-      // input still queued before it.
-      if (!reachesTab(runtime, message)) {
+      // A valid driver is still forbidden from naming another client's CDP target. What is refused is
+      // still answered: input in the tab's queue, as an ack must not cover input still queued before
+      // it, and a switch by the next tab list.
+      const refuse = () => {
         if (isInputUp(message)) runtime.acks.refuse(id, message);
-        return;
-      }
+        else if (message.t === "nav" && message.action === "activate") runtime.tabs.refuse(message);
+      };
+      if (!reachesTab(runtime, message)) return refuse();
       const routed = await roles.routeUp(id, message, (forwarded) =>
         handle(runtime, id, forwarded),
       );
-      // Input of a viewer that no longer drives (it was on its way when the role moved).
-      if (routed === "dropped" && isInputUp(message)) runtime.acks.refuse(id, message);
+      // From a viewer that no longer drives (it was on its way when the role moved).
+      if (routed === "dropped") refuse();
     },
   });
   // Full snapshots are the heavy part of page sync: how often, why, how big and how slow.
@@ -472,8 +470,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
       const runtime = registry.get(sid);
       const activate = { t: "nav", tab, action: "activate" } as const;
       if (!runtime || registry.isClosing(sid) || !reachesTab(runtime, activate)) return;
-      await stopPixels(runtime, tab);
-      await runtime.tabs.handle(activate);
+      await runtime.tabs.handle(activate, () => stopPixels(runtime, tab));
     },
     /** A tab of the session went away. */
     forgetTab(sid: string, tab: string): void {

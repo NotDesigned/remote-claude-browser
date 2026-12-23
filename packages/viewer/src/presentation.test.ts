@@ -20,10 +20,11 @@ function snapshot(tab = "a", w = 1280, h = 800): Extract<Down, { t: "snapshot" }
   };
 }
 
-function tabs(active: string): Extract<Down, { t: "tabs" }> {
+function tabs(active: string, answered = 0, ids = ["a", "b"]): Extract<Down, { t: "tabs" }> {
   return {
     t: "tabs",
-    tabs: ["a", "b"].map((id) => ({ id, active: id === active, title: id, url: "" })),
+    tabs: ids.map((id) => ({ id, active: id === active, title: id, url: "" })),
+    answered,
   };
 }
 
@@ -74,7 +75,14 @@ function fixture(entryTab: string | null = null) {
   controller.handle(tabs("a"));
   vi.runOnlyPendingTimers();
   const sent = () => send.mock.calls.map(([message]) => message);
-  return { host, mirror, controller, send, hello, sent, onLeaveTab };
+  /** Clicks a tab, and returns the number the gateway answers that click with. */
+  const click = (tab: string): number => {
+    controller.activate(tab);
+    const last = sent().at(-1)!;
+    if (last.t !== "nav" || last.number === undefined) throw new Error("no numbered activation");
+    return last.number;
+  };
+  return { host, mirror, controller, send, hello, sent, onLeaveTab, click };
 }
 
 afterEach(() => vi.useRealTimers());
@@ -170,7 +178,7 @@ describe("viewer presentation", () => {
 
     controller.activate("b");
     expect(host.inert).toBe(true);
-    controller.handle(tabs("a")); // Arrived before the gateway processed the activation.
+    controller.handle(tabs("a")); // From before the activation.
     expect(controller.activeTab()).toBe("b");
     controller.activate("a");
     vi.runOnlyPendingTimers();
@@ -191,6 +199,12 @@ describe("viewer presentation", () => {
     const changes: Array<(ctx: ReturnType<typeof fixture>) => void> = [
       ({ host }) => void (host.clientWidth = 900),
       ({ controller }) => controller.handle({ t: "tab-state", tab: "a", state: "failed" }),
+      // Put to sleep: the page shown is a picture of one that has closed.
+      ({ controller }) =>
+        controller.handle({
+          t: "tabs",
+          tabs: tabs("b").tabs.map((tab) => (tab.id === "a" ? { ...tab, asleep: true } : tab)),
+        }),
       ({ controller }) => {
         controller.handle({ t: "driver", viewerId: "other" });
         controller.handle({ t: "driver", viewerId: "me" });
@@ -213,30 +227,57 @@ describe("viewer presentation", () => {
     }
   });
 
-  it("stays where a quick return went, whatever lists of the way there still come", () => {
-    const { controller, mirror } = fixture();
+  it("stays where the last click went until a list answers it, then goes where that says", () => {
+    const { controller, mirror, click } = fixture();
     controller.snapshotApplied(snapshot());
-    controller.activate("b");
-    controller.activate("a");
+    const first = click("b");
+    const last = click("a");
     mirror.selectTab.mockClear();
-    // A title changed before the gateway saw either; then b's activation, and a's.
-    for (const active of ["a", "b", "b", "a"]) controller.handle(tabs(active));
+    // A title changed before the gateway saw either; then the answer to the first click, however
+    // late, and a window the page opened before the gateway came to the second.
+    controller.handle(tabs("a"));
+    controller.handle(tabs("b", first));
+    vi.advanceTimersByTime(10_000);
+    controller.handle(tabs("w", first, ["a", "b", "w"]));
     expect(controller.activeTab()).toBe("a");
     expect(mirror.selectTab).not.toHaveBeenCalled();
-    // From here on the page's own switches are followed again.
-    controller.handle(tabs("b"));
+    controller.handle(tabs("a", last));
+    expect(controller.activeTab()).toBe("a");
+    // From here on every list decides, with no click to answer.
+    controller.handle(tabs("b", last));
     expect(controller.activeTab()).toBe("b");
   });
 
-  it("follows a woken tab's new id at once instead of waiting for the old one", () => {
-    const { controller } = fixture();
-    controller.snapshotApplied(snapshot());
-    controller.activate("b");
-    controller.handle({
-      t: "tabs",
-      tabs: ["a", "b2"].map((id) => ({ id, active: id === "b2", title: id, url: "" })),
-    });
-    expect(controller.activeTab()).toBe("b2");
+  it("follows the list that answers a click, whichever tab that names", () => {
+    // Sent once, with no other list to follow: the tab woke under a new id; a window opened just
+    // after the click, or after one on the tab already shown; the tab had closed.
+    for (const [clicked, active, ids] of [
+      ["b", "b2", ["a", "b2"]],
+      ["b", "w", ["a", "b", "w"]],
+      ["a", "w", ["a", "b", "w"]],
+      ["b", "a", ["a"]],
+    ] as const) {
+      const { controller, click } = fixture();
+      controller.snapshotApplied(snapshot());
+      if (clicked === "b") click("a");
+      const number = click(clicked);
+      controller.handle(tabs(active, number, [...ids]));
+      expect(controller.activeTab()).toBe(active);
+    }
+  });
+
+  it("asks nothing of a new connection that was asked of the last, nor of an older gateway", () => {
+    const { controller, click, hello } = fixture();
+    click("b");
+    controller.connectionChanged("closed", true);
+    click("b");
+    controller.connectionChanged("open", true);
+    hello();
+    controller.handle(tabs("a"));
+    expect(controller.activeTab()).toBe("a");
+    click("b");
+    controller.handle({ t: "tabs", tabs: tabs("a").tabs });
+    expect(controller.activeTab()).toBe("a");
   });
 
   it("uses pixel snapshots only for geometry and gates delayed input to the owning mode", () => {
@@ -291,7 +332,7 @@ describe("viewer presentation", () => {
 
   it("consumes the entry tab once and follows the server's current tab after reconnect", () => {
     const { controller, hello, send, sent } = fixture("b");
-    expect(sent()[0]).toEqual({ t: "nav", tab: "b", action: "activate" });
+    expect(sent()[0]).toMatchObject({ t: "nav", tab: "b", action: "activate" });
     send.mockClear();
     controller.handle({ t: "mode", tab: "b", mode: "dom" });
     controller.connectionChanged("closed", true);
