@@ -1473,6 +1473,90 @@ describe("multi-user management routes", () => {
     expect(hooks.launch).not.toHaveBeenCalled();
   });
 
+  it("lets an administrator act as another user, closing the login's connections on every change", async () => {
+    let bob!: FrontendUser;
+    const { app } = await fixture(async (paths) => {
+      const users = await createUserStore({ file: paths.users, bootstrapPassword: PASSWORD });
+      bob = await users.createUser({ username: "bob", password: BOB_PASSWORD });
+      const bobProfile = (await (await createProfileStore({ file: paths.accounts })).create("B"))
+        .id;
+      users.assignProfile(bobProfile, bob.id);
+      const adminId = users.bootstrapAdmin.id;
+      users.close();
+      const record = (sid: string, owner: string, profile?: string) => ({
+        sid,
+        owner,
+        clientKey: `key-${sid}`,
+        createdAt: 1,
+        ...(profile ? { profile } : {}),
+      });
+      await writeFile(
+        paths.sessions,
+        JSON.stringify([
+          record("client-1", `${adminId}/device-desk`),
+          record("client-2", `${bob.id}/device-desk`, bobProfile),
+          record("client-3", `${bob.id}/device-bob`, bobProfile),
+        ]),
+      );
+    });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    const { port } = app.server.address() as AddressInfo;
+    const admin = withDevice(await login(app), "device-desk");
+    const bobCookie = withDevice(await login(app, "bob", BOB_PASSWORD), "device-bob");
+    const me = async () => (await api(app, admin, "GET", "/api/me")).json().user;
+    /** The session's notification feed: the status, and whether the gateway has ended it. */
+    const feed = async (cookie: string, sid: string) => {
+      const response = await fetch(`http://127.0.0.1:${port}/s/${sid}/notify`, {
+        headers: { cookie },
+      });
+      const state = { status: response.status, ended: false };
+      void response.text().then(() => (state.ended = true));
+      return state;
+    };
+    const start = (cookie: string, origin = ORIGIN) =>
+      app.inject({
+        method: "POST",
+        url: "/api/admin/acting",
+        headers: { cookie, origin },
+        payload: { userId: bob.id },
+      });
+
+    expect((await start(bobCookie)).statusCode).toBe(403);
+    expect((await start(admin, "https://elsewhere.example")).statusCode).toBe(403);
+    expect(await me()).toMatchObject({ username: "admin" });
+    const own = await feed(admin, "client-1");
+    const bobs = await feed(bobCookie, "client-3");
+    expect([own, bobs]).toEqual([
+      { status: 200, ended: false },
+      { status: 200, ended: false },
+    ]);
+
+    expect((await start(admin)).statusCode).toBe(204);
+    expect(await me()).toMatchObject({ id: bob.id, role: "user", actedBy: "admin" });
+    await vi.waitFor(() => expect(own.ended).toBe(true));
+    expect((await api(app, admin, "GET", "/api/users")).statusCode).toBe(403);
+    expect((await feed(admin, "client-1")).status).toBe(403);
+    // Bob's session on his own device is not this device's.
+    expect((await feed(admin, "client-3")).status).toBe(403);
+    const acting = await feed(admin, "client-2");
+    expect(acting).toEqual({ status: 200, ended: false });
+
+    expect((await api(app, admin, "DELETE", "/api/me/acting")).statusCode).toBe(204);
+    const returned = await me();
+    expect(returned).toMatchObject({ username: "admin", role: "admin" });
+    expect(returned.actedBy).toBeUndefined();
+    await vi.waitFor(() => expect(acting.ended).toBe(true));
+    expect((await feed(admin, "client-2")).status).toBe(403);
+    expect(bobs.ended).toBe(false);
+
+    await start(admin);
+    const last = await feed(admin, "client-2");
+    expect((await api(app, admin, "POST", "/logout")).statusCode).toBe(204);
+    expect((await api(app, admin, "GET", "/api/me")).statusCode).toBe(401);
+    await vi.waitFor(() => expect(last.ended).toBe(true));
+    expect(bobs.ended).toBe(false);
+  });
+
   it("restores disabled users and deletes only their private sources and browser data", async () => {
     const gateway = await fixture();
     const { app } = gateway;

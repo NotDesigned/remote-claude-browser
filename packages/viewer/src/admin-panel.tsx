@@ -5,6 +5,7 @@ import { Loading, Notices, Row } from "./ui";
 import { usePolling } from "./polling";
 import { adminMailboxApi, mailboxLabel } from "./mailboxes";
 import {
+  actAs,
   createUser,
   deleteUser,
   adminOverview,
@@ -365,6 +366,16 @@ export function AdminPanel({
               >
                 <div class="section-head">
                   <h3>{fields.id === null ? "新建用户" : "编辑用户"}</h3>
+                  {baseline.current?.enabled && fields.id !== current.id && (
+                    <button
+                      type="button"
+                      class="btn quiet"
+                      disabled={busy}
+                      onClick={() => void run(() => actAs(fields.id))}
+                    >
+                      以此用户身份进入
+                    </button>
+                  )}
                   {fields.id !== null && (
                     <button
                       type="button"

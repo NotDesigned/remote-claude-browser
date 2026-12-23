@@ -475,15 +475,9 @@ export function createViewerHub(deps: ViewerHubDeps) {
       for (const connection of viewers.values())
         if (connection.userId === userId) ws.closeSession(connection.sid);
     },
-    /** Closes the sessions of a user's viewers whose login no longer holds. */
-    closeRevoked(userId: string): void {
-      for (const connection of [...viewers.values()])
-        if (connection.userId === userId && !connection.authorized())
-          ws.closeSession(connection.sid);
-    },
     /** Closes the sessions of every viewer whose login no longer holds. */
     closeUnauthorized(): void {
-      for (const connection of viewers.values())
+      for (const connection of [...viewers.values()])
         if (!connection.authorized()) ws.closeSession(connection.sid);
     },
     close: () => ws.close(),

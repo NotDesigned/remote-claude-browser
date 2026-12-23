@@ -594,10 +594,11 @@ export async function startClientGateway(
             });
       });
     });
-  // Revoked logins (logout, password/role/enabled change, deletion) close the user's
-  // connections now; the periodic check below still catches logins that simply expire.
-  const stopRevocationWatch = userStore.onLoginsRevoked((userId) => {
-    hub.closeRevoked(userId);
+  // Revoked logins (logout, password/role/enabled change, deletion) and logins that change whom
+  // they act as close their connections now; the periodic check below still catches logins that
+  // simply expire. All are checked: a login that acts has connections under another user's id.
+  const stopRevocationWatch = userStore.onLoginsRevoked(() => {
+    hub.closeUnauthorized();
     notifications.closeUnauthorized();
   });
   const tabRester = createTabRester({

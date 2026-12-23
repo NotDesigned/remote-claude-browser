@@ -4,6 +4,7 @@
  * each keep their own state; this file wires them to the shell's components.
  */
 import { useEffect, useRef, useState } from "preact/hooks";
+import { ActingBar } from "./acting";
 import { switchAccount } from "./accounts";
 import { TabStrip } from "./chrome/tabstrip";
 import { UrlBar } from "./chrome/urlbar";
@@ -140,7 +141,7 @@ export function App() {
       }
     : undefined;
 
-  return (
+  const shell = (
     <div
       id="shell"
       data-theme={theme.theme}
@@ -340,5 +341,11 @@ export function App() {
         onDismissDownload={runtime.dismissDownload}
       />
     </div>
+  );
+  return (
+    <>
+      {user?.actedBy && <ActingBar user={user} />}
+      {shell}
+    </>
   );
 }

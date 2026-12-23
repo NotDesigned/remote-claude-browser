@@ -4,6 +4,7 @@ import { messageAnswer, type ErrorStyle } from "../http-errors";
 import { ClientSessionError, type createClientSessions } from "../session/clients";
 import type { createLifecycleLock } from "../session/lifecycle-lock";
 import type { AttemptLimiter } from "./attempt-limiter";
+import { userSessionToken } from "./user-gate";
 import { UserStoreError, type FrontendUser, type UserStore } from "./users";
 
 /** Account routes answer `{ error: message, code }`; anything else is Fastify's default 500. */
@@ -89,6 +90,23 @@ export function registerAccountRoutes(
       return reply.code(204).send();
     },
   );
+  // Like su: an administrator's login becomes another user's until it stops or signs out.
+  app.post<{ Body: { userId?: unknown } }>(
+    "/api/admin/acting",
+    { bodyLimit: 4096, config },
+    async (request, reply) => {
+      const token = userSessionToken(request.raw);
+      const admin = options.store.actAs(token, request.body?.userId ?? "");
+      console.log(`acting: ${admin.username} as ${options.store.session(token)?.username}`);
+      return reply.code(204).send();
+    },
+  );
+  app.delete("/api/me/acting", { config }, async (request, reply) => {
+    const user = userFor(request.raw);
+    options.store.actAs(userSessionToken(request.raw), null);
+    if (user.actedBy) console.log(`acting: ${user.actedBy} as ${user.username} ended`);
+    return reply.code(204).send();
+  });
   app.get("/api/me/sessions", { config }, async (request, reply) => {
     const user = userFor(request.raw);
     const online = options.onlineSessions();

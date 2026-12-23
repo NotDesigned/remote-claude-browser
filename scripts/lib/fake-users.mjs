@@ -40,6 +40,8 @@ export function fakeUsers({
     /** The last password somebody set for himself. */
     password: "fixture-current-password",
     serve,
+    /** Whom the administrator acts as. */
+    actsAs: null,
   };
   let pendingMailbox;
   let serial = 0;
@@ -63,7 +65,19 @@ export function fakeUsers({
 
   async function serve(url, request, response) {
     const { pathname } = url;
-    const user = signedInAs(request);
+    const signedIn = signedInAs(request);
+    const user =
+      signedIn === ADMIN && fake.actsAs
+        ? { ...users.get(fake.actsAs), actedBy: ADMIN.username }
+        : signedIn;
+    if (pathname === "/api/admin/acting" && signedIn === ADMIN) {
+      fake.actsAs = (await readJson(request)).userId;
+      return response.writeHead(204).end();
+    }
+    if (pathname === "/api/me/acting") {
+      fake.actsAs = null;
+      return response.writeHead(204).end();
+    }
     if (pathname === "/api/me") return sendJson(response, { user, ...account });
     if (pathname === "/api/me/sessions") return sendJson(response, { sessions });
     if (pathname.startsWith("/api/me/sessions/") && request.method === "DELETE")
