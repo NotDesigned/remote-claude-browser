@@ -192,29 +192,11 @@ describe("LiveTree seed and synthesize", () => {
 });
 
 describe("LiveTree mutations", () => {
-  it("places a node before one the batch moved away without its add, at its parent's end", () => {
-    const tree = seeded();
-    // The page moved p#7 into a new <i>#20 and typed text#21 before it; the recorder sent the
-    // remove of p#7 and the adds of #20 and #21, but lost p#7's add into #20.
-    tree.apply(
-      mutation({
-        removes: [{ parentId: 4, id: 7 }],
-        adds: [add(5, el(20, "i"), null), add(20, text(21, "typed"), 7)],
-      }),
-    );
-    // The Replayer drops #21 (its next sibling is gone); the page has it in #20.
-    expect(childIds(find(shown(tree), 20))).toEqual([21]);
-    expect(tree.stats().anomalies.lostNext).toBe(1);
-    expect(tree.stats().anomalies.orphanAdd).toBe(0);
-    roundTrip(tree);
-  });
-
-  it("still drops an add whose next sibling never existed", () => {
+  it("drops an add whose next sibling never existed", () => {
     const tree = seeded();
     tree.apply(mutation({ adds: [add(5, el(20, "i"), 999)] }));
     expect(tree.nodes.has(20)).toBe(false);
     expect(tree.stats().anomalies.orphanAdd).toBe(1);
-    expect(tree.stats().anomalies.lostNext).toBe(0);
   });
 
   it("places adds by next sibling, waiting for siblings and parents that come later", () => {
@@ -578,18 +560,22 @@ describe("LiveTree folds", () => {
       ]),
     ];
     const tree = seeded(page);
-    const input = (id: number, text: string, isChecked = false) =>
-      tree.apply(incremental(IncrementalSource.Input, { id, text, isChecked }));
+    const input = (id: number, text: string, isChecked = false, selected?: number[]) =>
+      tree.apply(incremental(IncrementalSource.Input, { id, text, isChecked, selected }));
     input(30, "hello");
     input(31, "on", false);
-    input(32, "b");
+    input(32, "b", false, [34]);
     const out = shown(tree);
     expect((find(out, 30)!.attributes as N).value).toBe("hello");
     expect((find(out, 31)!.attributes as N).checked).toBeUndefined();
     expect((find(out, 33)!.attributes as N).selected).toBeUndefined();
     expect((find(out, 34)!.attributes as N).selected).toBe(true);
     input(30, "");
-    expect((find(shown(tree), 30)!.attributes as N).value).toBeUndefined();
+    expect((find(shown(tree), 30)!.attributes as N).value).toBe("");
+    // A select that shows none of its options.
+    input(32, "", false, []);
+    expect((find(shown(tree), 32)!.attributes as N).value).toBe("");
+    expect((find(shown(tree), 34)!.attributes as N).selected).toBeUndefined();
   });
 
   it("folds scrolls of the document, elements and frame documents", () => {

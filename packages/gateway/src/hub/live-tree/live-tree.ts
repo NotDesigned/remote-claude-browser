@@ -102,13 +102,8 @@ export interface Anomalies {
   styleUncertain: number;
   /** rrweb's legacy -1 sibling ids, which the tree does not place. */
   legacy: number;
-  /** A remove from a parent the node had already left (a move across a shadow boundary). */
+  /** A remove from a parent the node is not in. */
   staleRemove: number;
-  /**
-   * An add placed before a node this batch removed and never added back (the recorder lost the
-   * node's move): placed at its parent's end, where the Replayer drops it and the page has it.
-   */
-  lostNext: number;
 }
 
 export interface TreeStats {
@@ -148,6 +143,14 @@ interface MutationData {
   removes: { parentId: number; id: number; isShadow?: boolean }[];
   adds: AddedNode[];
   isAttachIframe?: true;
+}
+
+interface InputData {
+  id: number;
+  text: string;
+  isChecked: boolean;
+  /** Of a select: the options that are (rrweb patch). */
+  selected?: number[];
 }
 
 /** Bytes a node costs beyond its strings: object, map entry, arrays (calibrated by the bench). */
@@ -193,7 +196,6 @@ export class LiveTree {
     styleUncertain: 0,
     legacy: 0,
     staleRemove: 0,
-    lostNext: 0,
   };
 
   readonly nodes = new Map<number, TNode>();
@@ -302,7 +304,7 @@ export class LiveTree {
         this.meta.height = Number(data.height) || 0;
         return "ok";
       case IncrementalSource.Input:
-        return this.applyInput(data as unknown as { id: number; text: string; isChecked: boolean });
+        return this.applyInput(data as unknown as InputData);
       case IncrementalSource.MediaInteraction:
         return this.applyMedia(data);
       case IncrementalSource.StyleSheetRule:
@@ -478,24 +480,6 @@ export class LiveTree {
         iterateResolveTree(tree, appendNode);
       }
       if (placed === before && queue.length > 0) {
-        // Placed before a node this batch removed and did not add back: the recorder lost that
-        // node's move (it went into the new parent, its add missing), so the Replayer drops the
-        // add, yet the page has the node in its parent. The parent is here: the node goes at its
-        // end rather than nowhere, and what waited on it may place now.
-        const lostNext = queue.filter(
-          (mutation) =>
-            this.nodes.has(mutation.parentId) &&
-            typeof mutation.nextId === "number" &&
-            mutation.nextId > 0 &&
-            !this.nodes.has(mutation.nextId) &&
-            (removedNow.has(mutation.nextId) || this.graveyard.has(mutation.nextId)),
-        );
-        if (lostNext.length > 0) {
-          this.anomalies.lostNext += lostNext.length;
-          queue = queue.filter((mutation) => !lostNext.includes(mutation));
-          for (const mutation of lostNext) appendNode({ ...mutation, nextId: null });
-          continue;
-        }
         // Nothing placed this round: what is left never will be.
         const underRemoved = queue.filter(
           (mutation) =>
@@ -777,7 +761,7 @@ export class LiveTree {
   }
 
   /** As rrweb-snapshot serializes form state (serializeElementNode). */
-  private applyInput(data: { id: number; text: string; isChecked: boolean }): "ok" | "ignored" {
+  private applyInput(data: InputData): "ok" | "ignored" {
     const node = this.nodes.get(data.id);
     if (node === undefined || node.type !== NodeKind.Element) return "ignored";
     const attributes = (node.attributes ??= {});
@@ -788,39 +772,22 @@ export class LiveTree {
         if (data.isChecked) attributes.checked = true;
         else delete attributes.checked;
       } else {
-        if (text) attributes.value = text;
-        else delete attributes.value;
+        attributes.value = text;
         // A textarea's children stay: they are its default text, which the page keeps too (and a
         // rebuild with a value ignores them).
-        if (node.tagName === "select") this.selectOption(node, text);
+        if (node.tagName === "select") this.select(node, data.selected ?? []);
       }
     });
     return "ok";
   }
 
-  private selectOption(select: TNode, value: string): void {
-    let chosen = false;
-    const visit = (node: TNode) => {
-      if (node.type !== NodeKind.Element) return;
-      if (node.tagName === "option") {
-        const attributes = (node.attributes ??= {});
-        const optionValue =
-          typeof attributes.value === "string"
-            ? attributes.value
-            : (node.childNodes ?? [])
-                .map((child) => child.textContent ?? "")
-                .join("")
-                .replace(/\s+/g, " ")
-                .trim();
-        if (!chosen && optionValue === value) {
-          attributes.selected = true;
-          chosen = true;
-        } else delete attributes.selected;
-        return;
-      }
-      for (const child of node.childNodes ?? []) visit(child);
-    };
-    for (const child of select.childNodes ?? []) visit(child);
+  private select(node: TNode, options: readonly number[]): void {
+    for (const child of node.childNodes ?? []) {
+      if (child.type !== NodeKind.Element) continue;
+      if (child.tagName !== "option") this.select(child, options);
+      else if (options.includes(child.id)) (child.attributes ??= {}).selected = true;
+      else delete child.attributes?.selected;
+    }
   }
 
   private applyMedia(data: Record<string, unknown>): "ok" | "ignored" {
