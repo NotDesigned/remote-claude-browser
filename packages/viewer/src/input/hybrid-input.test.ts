@@ -932,6 +932,72 @@ describe("hybrid input: the page's changes", () => {
     expect(t.read().text).toBe("lin");
   });
 
+  it("sends an edit of a single-line field at once where Enter left its text there", () => {
+    const t = setup({ tag: "input" });
+    t.focus();
+    t.type("a@b.con");
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    t.emit("keyup", { key: "Enter", code: "Enter" });
+    t.clear();
+    // Before the page has answered it may have cleared the field: the edit waits.
+    t.edit("deleteContentBackward", "a@b.co");
+    expect(t.log()).toEqual([]);
+    // A form it refused: the person mends it.
+    t.settle("a@b.con");
+    t.advance(1);
+    expect(t.log()).toEqual(["Backspace"]);
+    t.type("m");
+    expect(t.log()).toEqual(["Backspace", "char:m"]);
+    expect(t.hybrid.model()?.text).toBe("a@b.com");
+  });
+
+  describe("sends an edit that waits before what the person does next", () => {
+    const waiting = () => {
+      const t = setup();
+      t.focus();
+      t.type("see teh");
+      t.emit("keydown", { key: "Enter", code: "Enter" });
+      t.emit("keyup", { key: "Enter", code: "Enter" });
+      t.settle("see teh");
+      t.clear();
+      t.edit("insertReplacementText", "see the");
+      expect(t.log()).toEqual([]);
+      return t;
+    };
+    const sent = ["Backspace", "Backspace", "text:he"];
+
+    it("a press on a button", () => {
+      const t = waiting();
+      t.doc.emit(fakeEvent("mousedown", { target: t.doc.createElement("button") }));
+      expect(t.log()).toEqual(sent);
+    });
+
+    it("a press anywhere else, which the page gets", () => {
+      const t = waiting();
+      t.hybrid.flush();
+      expect(t.log()).toEqual(sent);
+    });
+
+    it("Tab", () => {
+      const t = waiting();
+      t.emit("keydown", { key: "Tab", code: "Tab" });
+      expect(t.log()).toEqual([...sent, "Tab"]);
+    });
+
+    it("leaving the field, unless the page's focus has left it already", async () => {
+      for (const there of [true, false]) {
+        const t = waiting();
+        if (!there) t.hybrid.remoteFocus({ id: 3, editable: true });
+        t.doc.activeElement = null;
+        t.emit("focusout");
+        await Promise.resolve();
+        expect(t.log()).toEqual(there ? sent : []);
+        // The field never goes on showing what the page does not have.
+        expect(t.read().text).toBe(there ? "see the" : "see teh");
+      }
+    });
+  });
+
   it("never sends a held edit into a field the page cleared unseen", () => {
     const t = setup();
     t.focus();
