@@ -543,25 +543,40 @@ body {
   max-width: min(360px, calc(100vw - 2 * var(--space-3)));
 }
 
-/* A page asks to send notifications: under the address bar, where a browser asks. */
-#notify-prompt {
+/* What the page asks the person for: under the address bar, where a browser asks. */
+#page-asks {
   position: fixed;
   top: calc(var(--shellbar-height) + var(--urlbar-height) + var(--space-2));
   right: var(--space-2);
   z-index: var(--layer-popover);
+  display: grid;
+  justify-items: end;
+  gap: var(--space-2);
+  max-width: min(480px, calc(100vw - 2 * var(--space-2)));
+}
+#page-asks > .floating {
+  padding: var(--space-3);
+}
+#page-asks p {
+  margin: 0;
+}
+#page-asks strong + .hint {
+  display: block;
+}
+#notify-prompt {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2) var(--space-3);
-  max-width: min(480px, calc(100vw - 2 * var(--space-2)));
-  padding: var(--space-3);
 }
 #notify-prompt > p {
   flex: 1 1 200px;
-  margin: 0;
 }
-#notify-prompt > p > .hint {
-  display: block;
+/* A site chooses the names in it, of any length. */
+#passkey-card {
+  min-width: min(340px, calc(100vw - 2 * var(--space-2)));
+  max-height: 60dvh;
+  overflow-y: auto;
 }
 
 /* Files: one going up, and the downloads, at the bottom left. */

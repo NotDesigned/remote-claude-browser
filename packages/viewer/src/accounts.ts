@@ -1,3 +1,4 @@
+import type { SavedPasskeys } from "@mirror/protocol";
 import { apiRequest } from "./api";
 import type { ExitHealth } from "./network-api";
 /**
@@ -111,6 +112,14 @@ export function checkAccountExit(
   id: string,
 ): Promise<{ scope: "browser" | "node"; health: ExitHealth }> {
   return apiRequest(`${accountPath(id)}/exit/check`, "POST");
+}
+
+export function listPasskeys(id: string): Promise<SavedPasskeys> {
+  return apiRequest(`${accountPath(id)}/passkeys`);
+}
+
+export function deletePasskey(id: string, passkey: string): Promise<void> {
+  return apiRequest(`${accountPath(id)}/passkeys/${passkey}`, "DELETE");
 }
 
 export function switchAccount(sid: string, id: string, fetcher?: typeof fetch): Promise<void> {

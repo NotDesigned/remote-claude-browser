@@ -10,7 +10,14 @@ import { screenshot } from "./lib/artifacts.mjs";
 import { launchBrowser } from "./lib/chrome.mjs";
 import { fakeNetwork } from "./lib/fake-network.mjs";
 import { fakeProfiles, profile } from "./lib/fake-profiles.mjs";
-import { filePick, remotePage, serverStatus, serveSession } from "./lib/fake-session.mjs";
+import {
+  filePick,
+  passkeyAsk,
+  pretendBrowser,
+  remotePage,
+  serverStatus,
+  serveSession,
+} from "./lib/fake-session.mjs";
 import { fakeUsers, managedUser } from "./lib/fake-users.mjs";
 import { ADMIN, startWorkbench } from "./lib/workbench.mjs";
 
@@ -295,6 +302,21 @@ const usedProfiles = (network) =>
     ],
     proxies: network.proxies,
     defaultPlatform: "macos",
+    passkeys: [
+      ["claude.ai", "studio@example.com", 30],
+      ["github.com", "studio-notes", 2_000],
+      [
+        "accounts.example.com",
+        "一个名字很长的账号 a-very-long-account-name@mail.example.com",
+        9_000,
+      ],
+    ].map(([site, name, hours]) => ({
+      profile: "default",
+      id: site.padEnd(43, "_").replaceAll(".", "-"),
+      site,
+      name,
+      createdAt: ago(hours),
+    })),
   });
 
 const session = (sid, label, profileName, fields = {}) => ({
@@ -454,6 +476,17 @@ await draw("picker", used, async ({ page, options, press, button, shot }) => {
   await button("关闭详情");
   await manage("研究", "在 remote-cc 中使用");
   await shot("picker-remote-cc");
+  await button("关闭详情");
+  await manage("工作", "通行密钥");
+  await page.getByText("github.com").waitFor();
+  await shot("picker-passkeys");
+  await button("删除 claude.ai 的「studio@example.com」");
+  await shot("picker-passkeys-delete");
+  await button("取消", page.getByRole("alertdialog"));
+  await button("关闭详情");
+  await manage("研究", "通行密钥");
+  await page.getByText("还没有通行密钥。").waitFor();
+  await shot("picker-passkeys-empty");
   await button("关闭详情");
   await manage("研究", "重命名「研究」");
   await shot("picker-rename");
@@ -862,6 +895,46 @@ await draw(
     await shot("session-notify");
   },
 );
+
+await draw("session-passkey", inSession(), async ({ page, options, button, shot }) => {
+  let ask;
+  const show = async (kind, ...names) => {
+    if (ask) options.send({ t: "passkey-ask-end", id: ask.id });
+    const saved = names.map((name, index) => ({ id: String(index), name }));
+    options.send((ask = passkeyAsk(kind, "plan", kind === "get" ? { saved } : {})));
+    await page.locator("#passkey-card").waitFor();
+  };
+  await ready(page);
+  // Only the configuration can answer: a phone, Firefox, a Mac.
+  await pretendBrowser(page, "Firefox", "Android");
+  await show("create");
+  await shot("session-passkey-create");
+  await show("get", "studio@example.com");
+  await shot("session-passkey-get");
+  await show("get");
+  await shot("session-passkey-get-none");
+  await pretendBrowser(page, "Google Chrome", "Windows");
+  await show("create");
+  await button("用这台设备");
+  await page.locator("#passkey-card .command").waitFor();
+  await shot("session-passkey-not-allowed");
+  // A computer that is allowed: its Chrome keeps the extension, and its own dialog opens.
+  await page.evaluate(() => {
+    const publicKey = { extensions: { remoteDesktopClientOverride: {} } };
+    PublicKeyCredential.parseCreationOptionsFromJSON = () => publicKey;
+    PublicKeyCredential.parseRequestOptionsFromJSON = () => publicKey;
+    navigator.credentials.get = () => new Promise(() => {});
+  });
+  await show("create");
+  await shot("session-passkey-create-device");
+  await show(
+    "get",
+    "studio@example.com",
+    "一个名字很长的账号 a-very-long-account-name@mail.example.com",
+  );
+  await button("用这台设备");
+  await shot("session-passkey-waiting");
+});
 
 await browser.close();
 clearTimeout(watchdog);

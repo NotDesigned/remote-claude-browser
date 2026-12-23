@@ -20,16 +20,16 @@ import {
   type AccountList,
   type BrowserPlatform,
 } from "./accounts";
-import { writeLocalClipboard } from "./chrome/clipboard";
 import { ExitHealthDetails } from "./exit-health";
 import { proxyApi, type ExitHealth } from "./network-api";
 import { useAsyncAction } from "./async-action";
 import { createBackdropDismiss, useConfirm } from "./panel";
 import { failureMessage, usePolling } from "./polling";
 import type { ThemePreference } from "./app/use-theme";
+import { SavedPasskeyList } from "./passkey/saved-passkeys";
 import { ThemeMenuSection } from "./shell-bar";
 import { localArea, readItem, writeItem } from "./storage";
-import { FormCard, FormEnd, Icon, LoadError, MoreMenu } from "./ui";
+import { Command, FormCard, FormEnd, Icon, LoadError, MoreMenu } from "./ui";
 import { WorkspaceMenu, type WorkspaceMenuProps } from "./workspace-menu";
 
 /** The configuration this device opened last, highlighted on the next picker. */
@@ -44,13 +44,21 @@ const RECOMMENDED_PLATFORM: BrowserPlatform = "macos";
 
 /** What the ⋯ menu of a card does with its configuration. */
 type CardAction =
-  "proxy" | "platform" | "check" | "details" | "remote-cc" | "rename" | "default" | "delete";
+  | "proxy"
+  | "platform"
+  | "check"
+  | "details"
+  | "passkeys"
+  | "remote-cc"
+  | "rename"
+  | "default"
+  | "delete";
 
 /** The one thing open: a new configuration, or what the menu of card `id` opened below it. */
 type Open =
   | { kind: "create" }
   | { kind: "check"; id: string; asked: number }
-  | { kind: "details" | "remote-cc" | "rename"; id: string }
+  | { kind: "details" | "passkeys" | "remote-cc" | "rename"; id: string }
   | { kind: "proxy"; id: string; choices: ProxyChoice[]; value: string }
   | { kind: "platform"; id: string; value: BrowserPlatform };
 
@@ -132,6 +140,7 @@ function ProfileCard(props: {
           { text: "设置系统", onPick: act("platform") },
           { text: "检查出口", disabled: exitRequired, onPick: act("check") },
           { text: "查看详情", onPick: act("details") },
+          { text: "通行密钥", onPick: act("passkeys") },
           { text: "在 remote-cc 中使用", disabled: exitRequired, onPick: act("remote-cc") },
           { text: "重命名", label: `重命名「${account.name}」`, onPick: act("rename") },
           !props.isDefault && {
@@ -238,31 +247,16 @@ function ExitCheck({ account, onStale }: { account: AccountInfo; onStale(): void
 }
 
 function RemoteCcCommands({ id }: { id: string }) {
-  const [copied, setCopied] = useState(false);
-  const command = `remote-cc rcb use ${id}`;
   return (
     <>
       <p class="hint">
         在项目目录里运行一次，之后只需 <code>remote-cc</code>：
       </p>
-      <code class="command">{command}</code>
+      <Command>{`remote-cc rcb use ${id}`}</Command>
       <p class="hint">
         第一次先用 <code>remote-cc account login --rcb {id}</code>{" "}
         登录，登录页会在这个配置的浏览器里打开。
       </p>
-      <div class="actions">
-        <button
-          type="button"
-          class="btn"
-          onClick={() =>
-            void writeLocalClipboard(command)
-              .then(() => setCopied(true))
-              .catch(() => {})
-          }
-        >
-          {copied ? "已复制" : "复制命令"}
-        </button>
-      </div>
     </>
   );
 }
@@ -635,6 +629,12 @@ export function ProfilePicker(props: {
             label="检查出口"
           >
             <ExitCheck account={account} onStale={close} />
+          </CardDetail>
+        );
+      case "passkeys":
+        return (
+          <CardDetail {...common} label="通行密钥">
+            <SavedPasskeyList profileId={account.id} confirm={confirm} />
           </CardDetail>
         );
       case "remote-cc":
