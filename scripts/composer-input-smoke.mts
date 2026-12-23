@@ -539,17 +539,23 @@ async function continuous({ label, page, remote, mirrored, cdp }: Mirror): Promi
 
 /** Several messages in a row, typing on straight after each send. */
 async function rounds({ label, page, remote, mirrored, type, compose }: Mirror): Promise<void> {
-  const rounds: Array<{ parts: Array<string | [string, string]>; expected: string }> = [
+  // null: Shift+Enter.
+  const rounds: Array<{ parts: Array<string | [string, string] | null>; expected: string }> = [
     { parts: ["first message goes out once"], expected: "first message goes out once" },
     { parts: ["second -- with a dash"], expected: "second — with a dash" },
     { parts: ["**bold** then more"], expected: "bold then more" },
     { parts: ["pinyin ", ["nihao", "你好"], " done"], expected: "pinyin 你好 done" },
     { parts: ["fifth straight after"], expected: "fifth straight after" },
+    { parts: ["line", null, ["nihao", "你好"]], expected: "line\n你好" },
   ];
   const expected: string[] = [];
   for (const [index, round] of rounds.entries()) {
     for (const part of round.parts)
-      await (typeof part === "string" ? type(part) : compose(part[0], part[1]));
+      await (part === null
+        ? page.keyboard.press("Shift+Enter")
+        : typeof part === "string"
+          ? type(part)
+          : compose(part[0], part[1]));
     if (index === 0) {
       // The page takes its placeholder class off once there is text; the replay must follow
       // while the field is still focused, or the placeholder shows over the typed text.
@@ -1269,7 +1275,9 @@ async function textarea({ label, page, remote, mirrored, type }: Mirror): Promis
   await mirrored.locator("#plain").click();
   await page.waitForTimeout(300);
   const typed: string[] = [];
-  for (const burst of ["first burst", " and a second", " then a third, with a comma", " fourth"]) {
+  // Enter breaks the line here; what is typed once the break has come back goes after it.
+  const bursts = ["first burst", " and a second", " then a third, with a comma", "\n", "a line"];
+  for (const burst of bursts) {
     await type(burst, 15);
     typed.push(burst);
     await page.waitForTimeout(500);
