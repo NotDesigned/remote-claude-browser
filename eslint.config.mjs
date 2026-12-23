@@ -24,13 +24,14 @@ const cdp = [
 
 /** Packages other than the ones named; protocol is the only one everybody may import. */
 const boundary = (packages, message) => ({
-  regex: `^@mirror/(${packages})(/|$)|^\\.\\./.*\\b(${packages})/`,
+  // Every form of import and re-export; no-restricted-imports knows only the static ones.
+  selector: `[source.value=/^@mirror\\/(${packages})(\\/|$)|^\\.\\.\\/.*\\b(${packages})\\//]`,
   message,
 });
-const envImport = {
-  name: "node:process",
+const envImports = ["node:process", "process"].map((name) => ({
+  name,
   message: "Use the global process, so the process.env rule sees it.",
-};
+}));
 
 export default defineConfig(
   includeIgnoreFile(fileURLToPath(new URL(".gitignore", import.meta.url))),
@@ -75,37 +76,36 @@ export default defineConfig(
     },
   },
   {
-    files: ["packages/{agent,gateway,protocol}/src/**", "deploy/**"],
+    files: ["deploy/**"],
     ignores: TESTS,
     rules: { "no-restricted-syntax": ["error", ...cdp] },
   },
   {
     files: ["packages/agent/src/**"],
     rules: {
-      "no-restricted-imports": [
+      "no-restricted-syntax": [
         "error",
-        { patterns: [boundary("gateway|viewer", "The agent runs in the page: protocol only.")] },
+        ...cdp,
+        boundary("gateway|viewer", "The agent runs in the page: protocol only."),
       ],
     },
   },
   {
     files: ["packages/protocol/**"],
     rules: {
-      "no-restricted-imports": [
+      "no-restricted-syntax": [
         "error",
-        { patterns: [boundary("agent|gateway|viewer", "Every package builds on protocol.")] },
+        ...cdp,
+        boundary("agent|gateway|viewer", "Every package builds on protocol."),
       ],
     },
   },
   {
     files: ["packages/viewer/src/**"],
     rules: {
-      "no-restricted-imports": [
-        "error",
-        { patterns: [boundary("agent|gateway", "The viewer meets the others on the wire.")] },
-      ],
       "no-restricted-syntax": [
         "error",
+        boundary("agent|gateway", "The viewer meets the others on the wire."),
         {
           selector: "Literal[value=/^[ -~]*[a-z] [A-Za-z][ -~]*…$/]",
           message: "What a person reads is Chinese.",
@@ -117,13 +117,12 @@ export default defineConfig(
     files: ["packages/gateway/src/**"],
     ignores: TESTS,
     rules: {
-      "no-restricted-imports": [
+      "no-restricted-syntax": [
         "error",
-        {
-          paths: [envImport],
-          patterns: [boundary("viewer", "The gateway meets the viewer on the wire.")],
-        },
+        ...cdp,
+        boundary("viewer", "The gateway meets the viewer on the wire."),
       ],
+      "no-restricted-imports": ["error", { paths: envImports }],
       "no-restricted-properties": [
         "error",
         {

@@ -40,7 +40,7 @@ docker compose -f compose.yml -f compose.runtime.yml up -d --build
 | `pnpm check`         | 不用构建的检查：格式、文档、版本和更新记录、CI 覆盖、rrweb 版本和补丁、lint、包之间的边界、没有用到的代码和循环依赖                                          |
 | `pnpm test`          | 各包、`deploy/` 和 `scripts/` 的单元测试                                                                                                                     |
 | `pnpm run ci`        | 以上两项，加上构建、类型检查和两项浏览器测试；需要 `CHROME_PATH`                                                                                             |
-| `test:` 开头的脚本   | 真实浏览器里的测试，用本地模拟服务和测试页，先构建                                                                                                           |
+| `test:` 开头的脚本   | 真实浏览器里的测试，用本地模拟服务和测试页，先构建。`test:remote` 例外：它登录并操作 `SMOKE_ORIGIN` 指定的已部署服务，只在没有人使用时运行                   |
 | `smoke:` 开头的脚本  | 部署的端到端检查，需要 Docker；宿主机的 Docker 使用 AppArmor 时先运行 `sudo scripts/install-apparmor.sh`，`smoke:cpa-tenancy` 要先构建 CPA 镜像（命令见 CI） |
 | `pnpm check:compose` | 对[部署文档](docs/deployment.md#可用的-compose-组合)列出的每个 compose 组合执行 `docker compose config`                                                      |
 

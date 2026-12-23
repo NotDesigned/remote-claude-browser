@@ -92,10 +92,13 @@ export function releaseNotes(text, version, images) {
   const entry = entries(text).find(({ name }) => name === version);
   if (!entry) throw new Error(`CHANGELOG.md has no [${version}]`);
   const file = (path) => `${REPO}/blob/v${version}/${path}`;
+  // A release page has no docs/ beside it.
+  const absolute = (body) =>
+    body.replace(/\]\((?!#|[a-z][\w+.-]*:)([^)\s]+)\)/gi, (_, path) => `](${file(path)})`);
   return [
     ...entry.sections
       .filter(([, body]) => body !== NOTHING)
-      .map(([title, body]) => `## ${title}\n\n${body}`),
+      .map(([title, body]) => `## ${title}\n\n${absolute(body)}`),
     `## 预构建镜像\n\n${images.map((image) => `- \`${image}:v${version}\``).join("\n")}`,
     `[升级方法](${file("docs/deployment.md#升级")}) · [更新记录](${file("CHANGELOG.md")})\n`,
   ].join("\n\n");
