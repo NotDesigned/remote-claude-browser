@@ -118,8 +118,8 @@ for (const file of files.filter((file) => /(^|\/)compose[^/]*\.ya?ml$/.test(file
       problems.push(`${file}: only cpa-broker may mount the Docker socket`);
 
 // ------------------------------------------------------------------ nobody's desktop
-// A test's windows open on a display of its own (own-display.ts), never on the one it was started from.
-const OWN_DISPLAY = "packages/gateway/src/browser/own-display.ts";
+// A test's windows open on a display of its own (own-display.test-util.ts), never on the one it was started from.
+const OWN_DISPLAY = "packages/gateway/src/browser/own-display.test-util.ts";
 /** These run in a container, on a display that they start there. */
 const IN_CONTAINER = ["scripts/browser-filesystem-smoke.mjs", "scripts/profile-egress-smoke.mjs"];
 for (const file of files.filter(

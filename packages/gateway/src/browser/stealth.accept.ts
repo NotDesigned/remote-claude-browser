@@ -34,7 +34,7 @@ import type { TargetRef } from "../types";
 import { createAgentLink } from "./agentlink";
 import { callAgentBridge, callFrameAgent } from "./bridge";
 import { launchBrowser, type BrowserHandle } from "./launch";
-import { ownDisplay } from "./own-display";
+import { ownDisplay } from "./own-display.test-util";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../../../..");

@@ -12,7 +12,7 @@ import { join } from "node:path";
 
 import type { TargetRef } from "../types";
 import { launchBrowser } from "./launch";
-import { ownDisplay } from "./own-display";
+import { ownDisplay } from "./own-display.test-util";
 
 const TIMEOUT_MS = 20_000;
 
