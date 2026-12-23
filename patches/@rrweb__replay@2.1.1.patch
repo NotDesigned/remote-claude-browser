@@ -1,8 +1,21 @@
 diff --git a/dist/replay.cjs b/dist/replay.cjs
-index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..c8e0f29faff5f26ce65933caa9ed48e7db988b0c 100644
+index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..6d8f0469a1095cd1dd6cede7cfe37a514d3c8545 100644
 --- a/dist/replay.cjs
 +++ b/dist/replay.cjs
-@@ -10594,18 +10594,12 @@ function createPlayerService(context, { getCastFn, applyEventsSynchronously, emi
+@@ -45,11 +45,7 @@ class Mirror {
+   removeNodeFromMap(n2) {
+     const id = this.getId(n2);
+     this.idNodeMap.delete(id);
+-    if (n2.childNodes) {
+-      n2.childNodes.forEach(
+-        (childNode) => this.removeNodeFromMap(childNode)
+-      );
+-    }
++    for (let child = n2.firstChild; child; child = child.nextSibling) this.removeNodeFromMap(child);
+   }
+   has(id) {
+     return this.idNodeMap.has(id);
+@@ -10594,18 +10590,12 @@ function createPlayerService(context, { getCastFn, applyEventsSynchronously, emi
                }
                events.splice(insertionIndex, 0, event);
              }
@@ -26,7 +39,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..c8e0f29faff5f26ce65933caa9ed48e7
            }
            return { ...ctx, events };
          })
-@@ -11102,6 +11096,14 @@ const defaultMouseTailConfig = {
+@@ -11102,6 +11092,14 @@ const defaultMouseTailConfig = {
  function indicatesTouchDevice(e2) {
    return e2.type == EventType.IncrementalSnapshot && (e2.data.source == IncrementalSource.TouchMove || e2.data.source == IncrementalSource.MouseInteraction && e2.data.type == MouseInteractions.TouchStart);
  }
@@ -41,7 +54,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..c8e0f29faff5f26ce65933caa9ed48e7
  class Replayer {
    constructor(events, config) {
      __publicField(this, "wrapper");
-@@ -11610,9 +11612,7 @@ class Replayer {
+@@ -11610,9 +11608,7 @@ class Replayer {
      if (indicatesTouchDevice(event)) {
        this.mouse.classList.add("touch-device");
      }
@@ -52,7 +65,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..c8e0f29faff5f26ce65933caa9ed48e7
    }
    enableInteract() {
      this.iframe.setAttribute("scrolling", "auto");
-@@ -11703,6 +11703,7 @@ class Replayer {
+@@ -11703,6 +11699,7 @@ class Replayer {
      this.mirror.reset();
      rebuild(event.data.node, {
        doc: this.iframe.contentDocument,
@@ -60,7 +73,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..c8e0f29faff5f26ce65933caa9ed48e7
        afterAppend,
        cache: this.cache,
        mirror: this.mirror,
-@@ -11771,6 +11772,11 @@ class Replayer {
+@@ -11771,6 +11768,11 @@ class Replayer {
      const mirror2 = this.usingVirtualDom ? this.virtualDom.mirror : this.mirror;
      const collectedIframes = [];
      const collectedDialogs = /* @__PURE__ */ new Set();
@@ -72,7 +85,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..c8e0f29faff5f26ce65933caa9ed48e7
      const afterAppend = (builtNode, id) => {
        if (builtNode.nodeName === "DIALOG")
          collectedDialogs.add(builtNode);
-@@ -11807,6 +11813,20 @@ class Replayer {
+@@ -11807,6 +11809,20 @@ class Replayer {
          (m) => m !== mutationInQueue
        );
      }
@@ -93,11 +106,86 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..c8e0f29faff5f26ce65933caa9ed48e7
      collectedDialogs.forEach((d) => applyDialogToTopLevel(d));
    }
    collectIframeAndAttachDocument(collected, builtNode) {
+@@ -12233,6 +12249,14 @@ class Replayer {
+       ...this.legacy_missingNodeRetryMap
+     };
+     const queue = [];
++    // Added nodes are put together apart from the page, and then into it, the whole at once: node by
++    // node, a conversation costs the browser and every observer of the page a round for each.
++    const roots = [];
++    const built = [];
++    const putInPage = () => {
++      for (const place of roots.splice(0)) place();
++      for (const announce of built.splice(0)) announce();
++    };
+     const nextNotInDOM = (mutation) => {
+       let next = null;
+       if (mutation.nextId) {
+@@ -12279,6 +12303,7 @@ class Replayer {
+       }
+       const targetDoc = mutation.node.rootId ? mirror2.getNode(mutation.node.rootId) : this.usingVirtualDom ? this.virtualDom : this.iframe.contentDocument;
+       if (isSerializedIframe(parent, mirror2)) {
++        putInPage();
+         this.attachDocumentToIframe(
+           mutation,
+           parent
+@@ -12313,6 +12338,7 @@ class Replayer {
+         };
+         return;
+       }
++      const place = () => {
+       const parentSn = mirror2.getMeta(parent);
+       if (parentSn && parentSn.type === NodeType.Element && mutation.node.type === NodeType.Text) {
+         const prospectiveSiblings = Array.isArray(parent.childNodes) ? parent.childNodes : Array.from(parent.childNodes);
+@@ -12349,6 +12375,10 @@ class Replayer {
+       } else {
+         parent.appendChild(target);
+       }
++      };
++      if (parent.isConnected) roots.push(place);
++      else place();
++      built.push(() => {
+       afterAppend(target, mutation.node.id);
+       if (this.usingVirtualDom && target.nodeName === "#text" && parent.nodeName === "STYLE" && ((_b = parent.rules) == null ? void 0 : _b.length) > 0)
+         parent.rules = [];
+@@ -12375,7 +12405,9 @@ class Replayer {
+           mutation
+         );
+       }
++      });
+     };
++    try {
+     d.adds.forEach((mutation) => {
+       appendNode(mutation);
+     });
+@@ -12404,6 +12436,9 @@ class Replayer {
+         }
+       }
+     }
++    } finally {
++      putInPage();
++    }
+     if (Object.keys(legacy_missingNodeMap).length) {
+       Object.assign(this.legacy_missingNodeRetryMap, legacy_missingNodeMap);
+     }
 diff --git a/dist/replay.js b/dist/replay.js
-index 55c239020841f7a3340d0caeffeea1fc82a34771..3f1245fcd5ef654a5f180ac698da67482aad5f24 100644
+index 55c239020841f7a3340d0caeffeea1fc82a34771..c34dbb5c4b5bee16be035811f2b22628bb459d32 100644
 --- a/dist/replay.js
 +++ b/dist/replay.js
-@@ -10592,18 +10592,12 @@ function createPlayerService(context, { getCastFn, applyEventsSynchronously, emi
+@@ -43,11 +43,7 @@ class Mirror {
+   removeNodeFromMap(n2) {
+     const id = this.getId(n2);
+     this.idNodeMap.delete(id);
+-    if (n2.childNodes) {
+-      n2.childNodes.forEach(
+-        (childNode) => this.removeNodeFromMap(childNode)
+-      );
+-    }
++    for (let child = n2.firstChild; child; child = child.nextSibling) this.removeNodeFromMap(child);
+   }
+   has(id) {
+     return this.idNodeMap.has(id);
+@@ -10592,18 +10588,12 @@ function createPlayerService(context, { getCastFn, applyEventsSynchronously, emi
                }
                events.splice(insertionIndex, 0, event);
              }
@@ -121,7 +209,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..3f1245fcd5ef654a5f180ac698da6748
            }
            return { ...ctx, events };
          })
-@@ -11100,6 +11094,14 @@ const defaultMouseTailConfig = {
+@@ -11100,6 +11090,14 @@ const defaultMouseTailConfig = {
  function indicatesTouchDevice(e2) {
    return e2.type == EventType.IncrementalSnapshot && (e2.data.source == IncrementalSource.TouchMove || e2.data.source == IncrementalSource.MouseInteraction && e2.data.type == MouseInteractions.TouchStart);
  }
@@ -136,7 +224,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..3f1245fcd5ef654a5f180ac698da6748
  class Replayer {
    constructor(events, config) {
      __publicField(this, "wrapper");
-@@ -11608,9 +11610,7 @@ class Replayer {
+@@ -11608,9 +11606,7 @@ class Replayer {
      if (indicatesTouchDevice(event)) {
        this.mouse.classList.add("touch-device");
      }
@@ -147,7 +235,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..3f1245fcd5ef654a5f180ac698da6748
    }
    enableInteract() {
      this.iframe.setAttribute("scrolling", "auto");
-@@ -11701,6 +11701,7 @@ class Replayer {
+@@ -11701,6 +11697,7 @@ class Replayer {
      this.mirror.reset();
      rebuild(event.data.node, {
        doc: this.iframe.contentDocument,
@@ -155,7 +243,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..3f1245fcd5ef654a5f180ac698da6748
        afterAppend,
        cache: this.cache,
        mirror: this.mirror,
-@@ -11769,6 +11770,11 @@ class Replayer {
+@@ -11769,6 +11766,11 @@ class Replayer {
      const mirror2 = this.usingVirtualDom ? this.virtualDom.mirror : this.mirror;
      const collectedIframes = [];
      const collectedDialogs = /* @__PURE__ */ new Set();
@@ -167,7 +255,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..3f1245fcd5ef654a5f180ac698da6748
      const afterAppend = (builtNode, id) => {
        if (builtNode.nodeName === "DIALOG")
          collectedDialogs.add(builtNode);
-@@ -11805,6 +11811,20 @@ class Replayer {
+@@ -11805,6 +11807,20 @@ class Replayer {
          (m) => m !== mutationInQueue
        );
      }
@@ -188,3 +276,65 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..3f1245fcd5ef654a5f180ac698da6748
      collectedDialogs.forEach((d) => applyDialogToTopLevel(d));
    }
    collectIframeAndAttachDocument(collected, builtNode) {
+@@ -12231,6 +12247,14 @@ class Replayer {
+       ...this.legacy_missingNodeRetryMap
+     };
+     const queue = [];
++    // Added nodes are put together apart from the page, and then into it, the whole at once: node by
++    // node, a conversation costs the browser and every observer of the page a round for each.
++    const roots = [];
++    const built = [];
++    const putInPage = () => {
++      for (const place of roots.splice(0)) place();
++      for (const announce of built.splice(0)) announce();
++    };
+     const nextNotInDOM = (mutation) => {
+       let next = null;
+       if (mutation.nextId) {
+@@ -12277,6 +12301,7 @@ class Replayer {
+       }
+       const targetDoc = mutation.node.rootId ? mirror2.getNode(mutation.node.rootId) : this.usingVirtualDom ? this.virtualDom : this.iframe.contentDocument;
+       if (isSerializedIframe(parent, mirror2)) {
++        putInPage();
+         this.attachDocumentToIframe(
+           mutation,
+           parent
+@@ -12311,6 +12336,7 @@ class Replayer {
+         };
+         return;
+       }
++      const place = () => {
+       const parentSn = mirror2.getMeta(parent);
+       if (parentSn && parentSn.type === NodeType.Element && mutation.node.type === NodeType.Text) {
+         const prospectiveSiblings = Array.isArray(parent.childNodes) ? parent.childNodes : Array.from(parent.childNodes);
+@@ -12347,6 +12373,10 @@ class Replayer {
+       } else {
+         parent.appendChild(target);
+       }
++      };
++      if (parent.isConnected) roots.push(place);
++      else place();
++      built.push(() => {
+       afterAppend(target, mutation.node.id);
+       if (this.usingVirtualDom && target.nodeName === "#text" && parent.nodeName === "STYLE" && ((_b = parent.rules) == null ? void 0 : _b.length) > 0)
+         parent.rules = [];
+@@ -12373,7 +12403,9 @@ class Replayer {
+           mutation
+         );
+       }
++      });
+     };
++    try {
+     d.adds.forEach((mutation) => {
+       appendNode(mutation);
+     });
+@@ -12402,6 +12434,9 @@ class Replayer {
+         }
+       }
+     }
++    } finally {
++      putInPage();
++    }
+     if (Object.keys(legacy_missingNodeMap).length) {
+       Object.assign(this.legacy_missingNodeRetryMap, legacy_missingNodeMap);
+     }

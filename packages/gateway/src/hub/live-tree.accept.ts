@@ -25,6 +25,7 @@ import {
   openReplayHarness,
   sleep,
   startFixtureServer,
+  waitFor,
   type RecordedTab,
   type ReplayedNode,
   type ReplayHarness,
@@ -449,6 +450,30 @@ async function scripted(tab: RecordedTab, harness: ReplayHarness, url: string): 
   return `long-conversation: ${follower.checkpoints} checkpoints, ${stats.nodes} nodes, ${summary(follower)}`;
 }
 
+/** A whole conversation goes into the viewer's page in one piece, not node by node. */
+async function wholeAdd(tab: RecordedTab, harness: ReplayHarness, url: string): Promise<string> {
+  await tab.navigate(url);
+  await tab.evaluate(`(() => {
+    const thread = document.createElement("main");
+    for (let turn = 0; turn < 50; turn++) {
+      const row = document.createElement("div");
+      row.innerHTML = "<p>turn <b>bold</b> text</p><ul><li>one</li><li>two</li></ul>";
+      thread.append(row);
+    }
+    document.body.append(thread);
+  })()`);
+  const isWhole = (event: eventWithTime) =>
+    event.type === EventType.IncrementalSnapshot &&
+    event.data.source === IncrementalSource.Mutation &&
+    event.data.adds.length > 500;
+  await waitFor("the thread to be recorded", () => eventsOf(tab.messages).some(isWhole));
+  const events = eventsOf(tab.messages);
+  const at = events.findIndex(isWhole);
+  const first = events.findIndex((event) => event.type === EventType.Meta);
+  assert.equal(await harness.changes(events.slice(first, at + 1)), 1, "added piece by piece");
+  return "a thread of 500 nodes: one change of the replayed page";
+}
+
 async function fuzz(
   tab: RecordedTab,
   harness: ReplayHarness,
@@ -477,6 +502,7 @@ async function main(): Promise<void> {
       console.log(
         await scripted(tab, harness, `${server.origin}/long?cross=${server.crossOrigin}`),
       );
+      console.log(await wholeAdd(tab, harness, `${server.origin}/fuzz`));
     }
     const seeds =
       only !== undefined
