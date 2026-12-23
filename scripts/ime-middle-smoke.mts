@@ -15,6 +15,9 @@
 //   redraw   the page writes its editor again, which moves its caret
 //   same     so does its editor by itself
 //   replace  the page puts another editor with the same text in its place
+// In two lines of text:
+//   lines    the second is taken back as the network goes and the viewer needs a snapshot, which has
+//            both
 // Around a message, or two fields:
 //   press    the network goes as the person presses another field, types there, goes back and presses
 //            the send button
@@ -45,7 +48,18 @@ if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through script
 const MIDDLE = ["none", "drop", "resync", "rebuild", "redraw", "same", "replace"] as const;
 const SCENARIOS = [
   ...MIDDLE,
-  ...(["press", "busy", "remount", "submit", "enter", "moved", "left", "tabs", "closed"] as const),
+  ...([
+    "lines",
+    "press",
+    "busy",
+    "remount",
+    "submit",
+    "enter",
+    "moved",
+    "left",
+    "tabs",
+    "closed",
+  ] as const),
 ] as const;
 type Scenario = (typeof SCENARIOS)[number];
 const only = (process.env.IME_MIDDLE_ONLY ?? "").split(",").filter(Boolean);
@@ -270,6 +284,23 @@ async function middle(name: (typeof MIDDLE)[number], who: Person, round: number,
   await settled(who);
   if (name === "rebuild" && (await rebuilds(who)) === before) wrong.push("nothing was rebuilt");
   return { text };
+}
+
+async function lines(who: Person, round: number, wrong: string[]) {
+  const { page } = who.viewer;
+  await compose(who, "今天");
+  await page.keyboard.press("Shift+Enter");
+  await compose(who, "公园");
+  await settled(who);
+  const before = await rebuilds(who);
+  await disturb.rebuild(who, round);
+  for (let count = 0; count < 3; count++) await page.keyboard.press("Backspace");
+  await compose(who, "中间");
+  while ((await rebuilds(who)) === before) await delay(20);
+  const here = await page.evaluate(() => (window as any).__mirrorInputLab.hybrid.local()?.text);
+  if (here !== "今天中间") wrong.push(`rebuilt with ${JSON.stringify(here)}`);
+  await settled(who);
+  return { text: "今天中间" };
 }
 
 /** To the page's other text field and back, and a message sent with its button. */
@@ -505,6 +536,7 @@ const scenes: Record<Scenario, Scene> = {
   ...(Object.fromEntries(
     MIDDLE.map((name): [string, Scene] => [name, (...of) => middle(name, ...of)]),
   ) as Record<(typeof MIDDLE)[number], Scene>),
+  lines,
   press: pressOther,
   busy: (who, _round, wrong) => busy(who, wrong),
   remount,
