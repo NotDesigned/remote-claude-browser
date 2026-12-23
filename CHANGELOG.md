@@ -22,6 +22,24 @@
 
 无
 
+## [0.7.2] - 2026-12-23
+
+### 新增
+
+无
+
+### 变更
+
+- 打开另一个对话时页面更快显示：长对话约快 11%–15%。
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
 ## [0.7.1] - 2026-12-23
 
 ### 新增
@@ -335,7 +353,7 @@
 
 ### 变更
 
-- 打开另一个对话时页面更快显示：长对话约快 11%–15%。
+无
 
 ### 移除
 
@@ -905,7 +923,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.1...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.18...v0.7.0
 [0.6.18]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.17...v0.6.18
