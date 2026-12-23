@@ -449,6 +449,12 @@ export type Up =
       clicks?: 1 | 2 | 3;
       /** Input sequence number, per connection and tab from 1, when the gateway has `ack1`. */
       iseq?: number;
+      /**
+       * The epoch of the page this was made on, here and in `value` and `scroll`: `nodeId` is that
+       * document's, and names something else in the one the tab may show by now. The gateway then
+       * drops it.
+       */
+      epoch?: number;
     }
   | {
       t: "key";
@@ -492,9 +498,10 @@ export type Up =
        */
       base?: string;
       iseq?: number;
+      epoch?: number;
     }
   /** <=10Hz per node; nodeId 0 = window scroll. */
-  | { t: "scroll"; tab: TabId; nodeId: number; x: number; y: number; iseq?: number }
+  | { t: "scroll"; tab: TabId; nodeId: number; x: number; y: number; iseq?: number; epoch?: number }
   | {
       t: "nav";
       tab: TabId;

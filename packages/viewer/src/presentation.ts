@@ -100,9 +100,12 @@ export function createPresentation(options: PresentationOptions) {
   let ready = false;
   let reconnecting = false;
   let viewport: Viewport | undefined;
+  /** The size each tab's page was last agreed at: it takes input at that size, shown or not. */
+  const agreed = new Map<TabId, Viewport>();
   let viewportLimit: Extract<Down, { t: "hello" }>["viewportLimit"];
   let resizeTimer: ReturnType<typeof setTimeout> | undefined;
-  let activating: { tab: TabId; until: number } | undefined;
+  /** The tabs this viewer activated, in order, that no tab list has shown active yet. */
+  let activating: { tabs: TabId[]; until: number } | undefined;
   let pixels: PxView | undefined;
   let held: { tab: TabId; updates: DomUpdate[]; timer: ReturnType<typeof setTimeout> } | undefined;
   host.inert = true;
@@ -113,6 +116,7 @@ export function createPresentation(options: PresentationOptions) {
     driver && ready && tab === target && modeFor(target) === mode;
 
   const inputReady = (value: boolean) => {
+    if (value && viewport !== undefined) agreed.set(viewport.tab, viewport);
     if (value === ready) return;
     ready = value;
     // Making the stage inert takes focus from its field, which closes a phone's keyboard.
@@ -134,20 +138,20 @@ export function createPresentation(options: PresentationOptions) {
       dpr,
     };
   };
-  const viewportMatchesHost = ({ w, h, dpr } = measureViewport()) =>
-    viewport?.tab === tab && viewport.w === w && viewport.h === h && viewport.dpr === dpr;
+  const matchesHost = (size: Viewport | undefined, { w, h, dpr } = measureViewport()) =>
+    size !== undefined && size.tab === tab && size.w === w && size.h === h && size.dpr === dpr;
 
   const reportViewport = () => {
     resizeTimer = undefined;
     if (!driver || tab === null) return;
     const measured = measureViewport();
-    if (measured.w <= 0 || measured.h <= 0 || viewportMatchesHost(measured)) return;
+    if (measured.w <= 0 || measured.h <= 0 || matchesHost(viewport, measured)) return;
     if (viewport?.tab === tab && defersViewport(viewport, measured, editingIn(host))) {
       // Look again later: the keyboard closes, or the person leaves the field.
       scheduleViewport(1_000);
       return;
     }
-    inputReady(false);
+    if (!matchesHost(agreed.get(tab), measured)) inputReady(false);
     viewport = { t: "view", tab, ...measured };
     send(viewport);
   };
@@ -170,17 +174,24 @@ export function createPresentation(options: PresentationOptions) {
     releaseHeld(true);
     tab = next;
     viewport = undefined;
-    inputReady(false);
     options.onTab(next);
     options.onViewMode(modes.get(next) ?? entryMode ?? "dom");
     pixels?.selectTab(next);
     if (mirror.getActiveTab() !== null) mirror.selectTab(next);
+    // A page this viewer kept takes input as soon as it is shown again.
+    inputReady(
+      driver &&
+        modeFor(next) === "dom" &&
+        mirror.resumeCursor()?.tab === next &&
+        matchesHost(agreed.get(next)),
+    );
     scheduleViewport();
   };
 
   const activate = (target: TabId) => {
-    // A tab list sent before this click can still name the previous tab.
-    activating = { tab: target, until: Date.now() + 2_000 };
+    const now = Date.now();
+    const before = activating && now < activating.until ? activating.tabs : [];
+    activating = { tabs: [...before, target], until: now + 2_000 };
     follow(target);
     send({ t: "nav", tab: target, action: "activate" });
   };
@@ -227,6 +238,7 @@ export function createPresentation(options: PresentationOptions) {
     const wait = Math.max(0, lastDriftAt + VIEWPORT_DRIFT_INTERVAL_MS - Date.now());
     lastDriftAt = Date.now() + wait;
     viewport = undefined;
+    agreed.delete(target);
     scheduleViewport(wait);
   };
 
@@ -321,7 +333,8 @@ export function createPresentation(options: PresentationOptions) {
           viewerId = message.viewerId;
           driver = message.role === "driver";
           if (!resumed || !driver) viewport = undefined;
-          inputReady(resumed && driver && viewportMatchesHost());
+          agreed.clear();
+          inputReady(resumed && driver && matchesHost(viewport));
           scheduleViewport();
           break;
         }
@@ -331,6 +344,7 @@ export function createPresentation(options: PresentationOptions) {
           if (changed === driver) break;
           driver = changed;
           viewport = undefined;
+          agreed.clear();
           inputReady(false);
           if (driver) scheduleViewport();
           break;
@@ -339,14 +353,14 @@ export function createPresentation(options: PresentationOptions) {
           mirror.keepTabs(message.tabs.map(({ id }) => id));
           const active = message.tabs.find((candidate) => candidate.active);
           if (!active) break;
-          // A tab woken from sleep comes back under a new id: the one asked for is gone.
-          if (
-            activating &&
-            active.id !== activating.tab &&
-            message.tabs.some(({ id }) => id === activating!.tab) &&
-            Date.now() < activating.until
-          )
-            break;
+          if (activating && Date.now() < activating.until) {
+            const [next] = activating.tabs;
+            // Sent before the gateway came to it. (A tab woken from sleep comes back under a new id:
+            // the one asked for is gone.)
+            if (active.id !== next && message.tabs.some(({ id }) => id === next)) break;
+            activating.tabs.shift();
+            if (activating.tabs.length > 0) break;
+          }
           activating = undefined;
           const requestedTab = message.tabs.find(({ id }) => id === entryTab)?.id ?? active.id;
           const requestedMode = entryMode;
@@ -383,6 +397,7 @@ export function createPresentation(options: PresentationOptions) {
           if (matchesViewport(message.tab, message.w, message.h)) inputReady(true);
           break;
         case "tab-state":
+          agreed.delete(message.tab);
           if (message.tab === tab) {
             inputReady(false);
             if (message.state === "ready") {
