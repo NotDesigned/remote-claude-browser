@@ -749,6 +749,59 @@ describe("hybrid input: the page's changes", () => {
     expect(t.log()).toEqual([]);
   });
 
+  describe("goes on after the line break Enter made in a textarea", () => {
+    /** The person presses Enter; the page breaks the line there, and it has come back. */
+    const enter = (t: ReturnType<typeof setup>, text: string, at: number) => {
+      t.emit("keydown", { key: "Enter", code: "Enter" });
+      t.emit("keyup", { key: "Enter", code: "Enter" });
+      t.hybrid.pageValue(7, text);
+      t.settle(text, [at, at]);
+      t.advance(1);
+      t.clear();
+    };
+
+    it("at the end of the text", () => {
+      const t = setup();
+      t.focus();
+      t.type("one");
+      enter(t, "one\n", 4);
+      expect(t.read()).toEqual({ text: "one\n", anchor: 4, head: 4 });
+      t.type("two");
+      expect(t.read().text).toBe("one\ntwo");
+      // Where the page has its caret after a last line break is not reported.
+      expect(t.log()).toEqual(["Ctrl+a", "ArrowRight", "char:t", "char:w", "char:o"]);
+    });
+
+    it("in the middle of it", () => {
+      const t = setup();
+      t.focus();
+      t.type("onethree");
+      t.set("onethree", 3);
+      enter(t, "one\nthree", 4);
+      expect(t.read()).toEqual({ text: "one\nthree", anchor: 4, head: 4 });
+      t.type("two");
+      expect(t.read().text).toBe("one\ntwothree");
+      expect(t.log()).toEqual(["char:t", "char:w", "char:o"]);
+    });
+
+    it("typed there before the break has come back", () => {
+      const t = setup();
+      t.focus();
+      t.type("onethree");
+      t.set("onethree", 3);
+      t.settle("onethree", [8, 8]);
+      t.emit("keydown", { key: "Enter", code: "Enter" });
+      t.emit("keyup", { key: "Enter", code: "Enter" });
+      t.clear();
+      t.type("two");
+      // The page's caret is after the break already, or in the field it cleared.
+      expect(t.log()).toEqual(["char:t", "char:w", "char:o"]);
+      t.hybrid.pageValue(7, "one\ntwothree");
+      t.settle("one\ntwothree", [7, 7]);
+      expect(t.read()).toEqual({ text: "one\ntwothree", anchor: 7, head: 7 });
+    });
+  });
+
   it("holds an edit of the sent text after Enter, and drops it when the page cleared", () => {
     const t = setup();
     t.focus();

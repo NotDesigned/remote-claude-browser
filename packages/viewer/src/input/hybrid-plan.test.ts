@@ -94,6 +94,7 @@ describe("an edit next to the caret, told as a keyboard would", () => {
     ["another character than the key's", "ab|", "abé|", "e", [insert("é")]],
     ["a soft keyboard's word", "say |", "say hello |", "o", [insert("hello ")]],
     ["at a caret in the middle", "a|c", "ab|c", "b", [char("b")]],
+    ["the same character as the next", "a|bc", "ab|bc", "b", [char("b")]],
     ["into an empty field", "|", "x|", "x", [char("x")]],
     ["an IME's text", "pinyin |", "pinyin 你好|", undefined, [insert("你好")]],
     ["an emoji", "smile |", "smile 😀|", undefined, [insert("😀")]],
