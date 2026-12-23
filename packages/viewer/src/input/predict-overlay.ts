@@ -675,8 +675,10 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
     frame = doc.defaultView?.requestAnimationFrame(tick) ?? null;
   };
 
-  const offerUndelivered = (text: string, maybe: boolean) =>
-    undelivered.offer(text, maybe, target?.password === true);
+  const offerUndelivered = (text: string, maybe: boolean) => {
+    // A press or a deletion typed nothing there is to offer.
+    if (text !== "") undelivered.offer(text, maybe, target?.password === true);
+  };
 
   const overlay: PredictOverlay = {
     setTarget(next) {
@@ -718,9 +720,7 @@ export function createPredictOverlay(options: PredictOverlayOptions): PredictOve
       offerUndelivered(model.drop(), true);
       draw();
     },
-    undelivered(text, maybe) {
-      if (text !== "") offerUndelivered(text, maybe);
-    },
+    undelivered: offerUndelivered,
     expectFor() {
       if (target === null || target.nodeId < 0) return null;
       const element = field();

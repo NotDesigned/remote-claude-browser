@@ -252,6 +252,21 @@ describe("prediction overlay", () => {
     }
   });
 
+  it("offers nothing when what was lost typed no text", () => {
+    const { doc, overlay } = setup();
+    const chip = doc.body.children[0]!.children.find(
+      (child) => child.className === "proxy-undelivered",
+    );
+    overlay.push({ ...typed("", 3), ops: [{ t: "press", key: "Backspace" }] });
+    overlay.settled(pageAck(4, "ab", { failed: [3] }));
+    expect(chip?.style.display).toBe("none");
+    // A press in the field, on its way.
+    overlay.select(1, 1, 5);
+    overlay.connectionLost();
+    expect(overlay.pending()).toBe(0);
+    expect(chip?.style.display).toBe("none");
+  });
+
   it("counts a page that made something else of the prediction", () => {
     const { field, overlay, lab } = setup();
     overlay.push(typed("-", 3));
