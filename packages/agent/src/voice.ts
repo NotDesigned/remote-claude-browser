@@ -15,6 +15,8 @@ import {
 import {
   apply,
   setAdd,
+  setDelete,
+  setForEach,
   setHas,
   weakMapGet,
   weakMapHas,
@@ -29,12 +31,30 @@ const FRAME_SAMPLES = 2048;
 const SILENT_PEAK = 0.0005;
 /** Keeps sending this many silent frames, so the end of a sound is not cut off. */
 const SILENT_FRAMES_KEPT = 4;
+/** What an element plays, or how loud, is another one after these. */
+const ELEMENT_CHANGES = ["play", "pause", "emptied", "loadedmetadata", "volumechange"];
 const MIC_ANSWER_TIMEOUT_MS = 60_000;
 /** Scheduling ahead of the clock absorbs uneven arrival. */
 const MIC_LEAD_S = 0.06;
 const MIC_MAX_LAG_S = 1;
 
-export type VoiceOut = { audio: string } | { mic: boolean };
+export type VoiceOut =
+  | {
+      audio: string;
+      /**
+       * Which kinds of source were heard in this frame, sent when it is the first time that these
+       * were heard together. More than one means that the page plays, or this hears, a sound twice.
+       */
+      from?: string;
+    }
+  | { mic: boolean };
+
+/** One way sound reaches the mixer. */
+interface Tap {
+  kind: "context" | "element";
+  gain: GainNode;
+  meter: AnalyserNode;
+}
 
 export interface VoiceBridge {
   receive(value: unknown): void;
@@ -58,8 +78,9 @@ export function installVoiceBridge(
   ) => AudioNode;
   const nativeDisconnect = target.AudioNode.prototype.disconnect as (
     this: AudioNode,
-    destination: AudioNode,
+    destination?: AudioNode,
   ) => void;
+  const NativeElementSource = target.MediaElementAudioSourceNode;
   const nativeDispatchEvent = target.EventTarget.prototype.dispatchEvent;
   const NativeEvent = target.Event;
   const connectNode = (node: AudioNode, destination: AudioNode): void => {
@@ -71,6 +92,23 @@ export function installVoiceBridge(
   let micOut: MediaStreamAudioDestinationNode;
   let frameNode: ScriptProcessorNode;
   let silentFrames = SILENT_FRAMES_KEPT;
+  /** The taps that are not at zero. */
+  const openTaps = new Set<Tap>();
+  const reportedSources = new Set<string>();
+  const peakOf = (samples: Float32Array): number => {
+    let peak = 0;
+    for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
+    return peak;
+  };
+  const heardFrom = (): string => {
+    const heard: string[] = [];
+    const samples = new Float32Array(FRAME_SAMPLES);
+    setForEach(openTaps, ({ kind, meter }) => {
+      meter.getFloatTimeDomainData(samples);
+      if (peakOf(samples) >= SILENT_PEAK) heard.push(kind);
+    });
+    return heard.sort().join("+");
+  };
 
   const getHub = (): AudioContext => {
     if (hub !== null) return hub;
@@ -86,33 +124,63 @@ export function installVoiceBridge(
     connectNode(sink, hub.destination);
     frameNode.onaudioprocess = (event) => {
       const samples = event.inputBuffer.getChannelData(0);
-      let peak = 0;
-      for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
-      silentFrames = peak < SILENT_PEAK ? silentFrames + 1 : 0;
+      silentFrames = peakOf(samples) < SILENT_PEAK ? silentFrames + 1 : 0;
       if (silentFrames > SILENT_FRAMES_KEPT) return;
-      send({ audio: encodeVoiceSamples(samples) });
+      const audio = encodeVoiceSamples(samples);
+      const from = heardFrom();
+      if (from === "" || setHas(reportedSources, from)) return send({ audio });
+      setAdd(reportedSources, from);
+      send({ audio, from });
     };
     void hub.resume();
     return hub;
   };
 
-  // Sound made with Web Audio: whatever reaches a context's output also reaches the mixer.
-  const contextTaps = new WeakMap<BaseAudioContext, MediaStreamAudioDestinationNode>();
-  const tapOf = (context: BaseAudioContext): MediaStreamAudioDestinationNode | null => {
-    if (context instanceof NativeOffline || context === hub) return null;
-    let tap = weakMapGet(contextTaps, context);
-    if (tap === undefined) {
-      tap = (context as AudioContext).createMediaStreamDestination();
-      weakMapSet(contextTaps, context, tap);
-      connectNode(getHub().createMediaStreamSource(tap.stream), mixer);
-    }
+  const createTap = (kind: Tap["kind"]): Tap => {
+    const tap = { kind, gain: getHub().createGain(), meter: getHub().createAnalyser() };
+    tap.meter.fftSize = FRAME_SAMPLES;
+    connectNode(tap.gain, mixer);
+    connectNode(tap.gain, tap.meter);
     return tap;
+  };
+  const setLevel = (tap: Tap, level: number): void => {
+    tap.gain.gain.value = level;
+    if (level > 0) setAdd(openTaps, tap);
+    else setDelete(openTaps, tap);
+  };
+
+  // Each sound goes to the mixer as often as the browser itself would play it. Pages that play a
+  // voice combine Web Audio with an <audio> element, one of them silent, for echo cancelling or to
+  // choose the output: only what would be heard here is sent, or every word is heard twice.
+
+  // Sound made with Web Audio: whatever reaches a context's output also reaches the mixer.
+  const contextOutputs = new WeakMap<BaseAudioContext, MediaStreamAudioDestinationNode>();
+  const outputOf = (context: BaseAudioContext): MediaStreamAudioDestinationNode | null => {
+    if (context instanceof NativeOffline || context === hub) return null;
+    let output = weakMapGet(contextOutputs, context);
+    if (output === undefined) {
+      output = (context as AudioContext).createMediaStreamDestination();
+      weakMapSet(contextOutputs, context, output);
+      const tap = createTap("context");
+      connectNode(getHub().createMediaStreamSource(output.stream), tap.gain);
+      // A context may render for its streams alone, its own output switched off (setSinkId).
+      const update = () => {
+        const { sinkId } = context as BaseAudioContext & { sinkId?: string | { type: "none" } };
+        setLevel(tap, typeof sinkId === "object" || context.state === "closed" ? 0 : 1);
+      };
+      update();
+      context.addEventListener("sinkchange", update);
+      context.addEventListener("statechange", update);
+    }
+    return output;
   };
   const connect = function (this: AudioNode, ...args: unknown[]): unknown {
     const result = apply(nativeConnect, this, args);
+    // Made with its constructor, which is not replaced.
+    if (this instanceof NativeElementSource) routeElement(this.mediaElement);
     if (args[0] instanceof NativeDestination) {
-      const tap = tapOf(this.context);
-      if (tap !== null) connectNode(this, tap);
+      const output = outputOf(this.context);
+      if (output !== null) apply(nativeConnect, this, [output, args[1] ?? 0]);
     }
     return result;
   };
@@ -123,11 +191,12 @@ export function installVoiceBridge(
   ) as typeof AudioNode.prototype.connect;
   const disconnect = function (this: AudioNode, ...args: unknown[]): unknown {
     if (args[0] instanceof NativeDestination) {
-      const tap = weakMapGet(contextTaps, this.context);
+      const output = weakMapGet(contextOutputs, this.context);
       try {
-        if (tap !== undefined) apply(nativeDisconnect, this, [tap]);
+        if (output !== undefined)
+          apply(nativeDisconnect, this, args[1] === undefined ? [output] : [output, args[1]]);
       } catch {
-        // It was not connected to the tap, which leaves nothing to undo.
+        // It was not connected to it, which leaves nothing to undo.
       }
     }
     return apply(nativeDisconnect, this, args);
@@ -139,54 +208,92 @@ export function installVoiceBridge(
   ) as typeof AudioNode.prototype.disconnect;
 
   // Sound from media elements, unless the page routes the element through Web Audio above.
-  const elementGains = new WeakMap<HTMLMediaElement, GainNode>();
+  const elementUpdates = new WeakMap<HTMLMediaElement, () => void>();
   const routedElements = new WeakSet<HTMLMediaElement>();
+  const routeElement = (element: HTMLMediaElement): void => {
+    weakSetAdd(routedElements, element);
+    weakMapGet(elementUpdates, element)?.();
+  };
   const nativeElementSource = target.AudioContext.prototype.createMediaElementSource;
   target.AudioContext.prototype.createMediaElementSource = masked(
     "createMediaElementSource",
     function (this: AudioContext, element: HTMLMediaElement) {
-      weakSetAdd(routedElements, element);
-      const gain = weakMapGet(elementGains, element);
-      if (gain) gain.gain.value = 0;
+      routeElement(element);
       return apply(nativeElementSource, this, [element]) as MediaElementAudioSourceNode;
     },
     nativeElementSource,
   );
+  /** Follows what the element plays and how loud, from now on. Never throws: playback goes on. */
   const tapElement = (element: HTMLMediaElement): void => {
-    if (weakMapHas(elementGains, element) || weakSetHas(routedElements, element)) return;
-    const capture = (element as HTMLMediaElement & { captureStream?(): MediaStream }).captureStream;
-    if (capture === undefined) return;
-    const gain = getHub().createGain();
-    connectNode(gain, mixer);
-    weakMapSet(elementGains, element, gain);
-    const level = () => {
-      if (weakSetHas(routedElements, element)) return;
-      gain.gain.value = element.muted ? 0 : element.volume;
+    const known = weakMapGet(elementUpdates, element);
+    if (known !== undefined) return known();
+    if (weakSetHas(routedElements, element)) return;
+    const { captureStream } = element as HTMLMediaElement & { captureStream?(): MediaStream };
+    if (captureStream === undefined) return;
+    let tap: Tap | null = null;
+    let captured: MediaStream | null = null;
+    let stream: MediaStream | null = null;
+    let track: MediaStreamTrack | undefined;
+    let source: AudioNode | null = null;
+    /**
+     * The page's own stream, or the captured sound of a file. Capturing an element that plays a
+     * stream gives the first one's tracks for good, and stops them when the element gets another.
+     */
+    const played = (): MediaStream | null => {
+      if (element.srcObject instanceof NativeMediaStream) return element.srcObject;
+      if (element.currentSrc === "") return null;
+      return (captured ??= apply(captureStream, element, []) as MediaStream);
     };
-    level();
-    element.addEventListener("volumechange", level);
-    const stream = apply(capture, element, []) as MediaStream;
-    const attach = () => {
-      if (stream.getAudioTracks().length === 0) return;
-      stream.removeEventListener("addtrack", attach);
-      connectNode(
-        hub!.createMediaStreamSource(new NativeMediaStream(stream.getAudioTracks())),
-        gain,
-      );
+    const follow = () => {
+      const next = played();
+      if (next !== stream) {
+        for (const type of ["addtrack", "removetrack"]) {
+          stream?.removeEventListener(type, update);
+          next?.addEventListener(type, update);
+        }
+        stream = next;
+      }
+      const [first] = stream?.getAudioTracks() ?? [];
+      if (first !== track) {
+        if (source !== null) apply(nativeDisconnect, source, []);
+        track = first;
+        source =
+          first === undefined
+            ? null
+            : getHub().createMediaStreamSource(new NativeMediaStream([first]));
+        if (source !== null) connectNode(source, (tap ??= createTap("element")).gain);
+      }
+      if (tap === null) return;
+      // A stream's tracks carry sound whether or not the element plays them.
+      const silent = element.paused || element.muted || weakSetHas(routedElements, element);
+      setLevel(tap, silent ? 0 : element.volume);
     };
-    stream.addEventListener("addtrack", attach);
-    attach();
+    const update = () => {
+      try {
+        follow();
+      } catch {
+        // Playback matters more than hearing it here; the page must never see this fail.
+      }
+    };
+    weakMapSet(elementUpdates, element, update);
+    for (const type of ELEMENT_CHANGES) element.addEventListener(type, update);
+    update();
   };
+  // Elements that start by themselves (autoplay) with a file.
+  target.document.addEventListener(
+    "play",
+    (event) => {
+      if (event.target instanceof target.HTMLMediaElement) tapElement(event.target);
+    },
+    true,
+  );
   const nativePlay = target.HTMLMediaElement.prototype.play;
   target.HTMLMediaElement.prototype.play = masked(
     "play",
     function (this: HTMLMediaElement) {
-      try {
-        tapElement(this);
-      } catch {
-        // Playback matters more than hearing it here; the page must never see this fail.
-      }
-      return apply(nativePlay, this, []) as Promise<void>;
+      const playing = apply(nativePlay, this, []) as Promise<void>;
+      tapElement(this);
+      return playing;
     },
     nativePlay,
   );
@@ -199,13 +306,7 @@ export function installVoiceBridge(
     const nativeSetSrcObject = srcObjectDescriptor.set;
     const setSrcObject = function (this: HTMLMediaElement, value: MediaProvider | null) {
       apply(nativeSetSrcObject, this, [value]);
-      if (value !== null) {
-        try {
-          tapElement(this);
-        } catch {
-          // Playback matters more than hearing it here; the page must never see this fail.
-        }
-      }
+      if (value !== null) tapElement(this);
     };
     replaceAccessor(
       target.HTMLMediaElement.prototype,
