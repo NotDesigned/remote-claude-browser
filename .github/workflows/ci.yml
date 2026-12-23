@@ -181,6 +181,13 @@ jobs:
         run: pnpm run test:client-ui
       - name: Test two clients on one gateway (ownership and isolation)
         run: pnpm run test:two-client
+      # The person's own Chrome is the beta: without a managed computer, the policy the workbench
+      # asks for works from version 161, which the runner's Chrome is not at yet.
+      - name: Test passkeys (a site, the gateway and the person's own Chrome)
+        run: |
+          curl -fsS -o "$RUNNER_TEMP/beta.deb" https://dl.google.com/linux/direct/google-chrome-beta_current_amd64.deb
+          dpkg-deb -x "$RUNNER_TEMP/beta.deb" "$RUNNER_TEMP/beta"
+          DEVICE_CHROME_PATH="$RUNNER_TEMP/beta/opt/google/chrome-beta/google-chrome-beta" pnpm run test:passkey
       - name: Test video and sound over WebRTC
         run: |
           sudo apt-get update -qq

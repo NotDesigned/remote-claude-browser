@@ -52,6 +52,7 @@
     "test:mobile-input": "bash scripts/limited-run.sh tsx scripts/mobile-input-smoke.mts",
     "test:composer-input": "bash scripts/limited-run.sh tsx scripts/composer-input-smoke.mts",
     "test:tap-target": "bash scripts/limited-run.sh tsx scripts/tap-target-smoke.mts",
+    "test:passkey": "bash scripts/limited-run.sh tsx scripts/passkey-smoke.mts",
     "test:two-client": "bash scripts/limited-run.sh tsx scripts/two-client-smoke.mts",
     "test:renderer-recovery": "bash scripts/limited-run.sh tsx scripts/renderer-recovery-smoke.mts",
     "test:client-ui": "bash scripts/limited-run.sh node scripts/client-ui-smoke.mjs",
