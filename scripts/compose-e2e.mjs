@@ -396,7 +396,8 @@ async function checkTemporaryTab(page) {
     const address = page.locator("#urlbar input");
     await address.fill(`${fixtureOrigin}${path}${path.includes("?") ? "&" : "?"}n=${nonce}`);
     await address.press("Enter");
-    await mirrored().locator("#nonce", { hasText: nonce }).waitFor({ timeout: 60_000 });
+    const shown = mirrored().locator("#nonce", { hasText: new RegExp(`^${nonce}$`) });
+    await shown.waitFor({ timeout: 60_000 });
     return mirrored().locator(selector).innerText();
   };
   const activeTemp = page.locator('.browser-tab[data-active="true"][data-temp="true"]');

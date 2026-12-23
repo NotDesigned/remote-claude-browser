@@ -3,7 +3,7 @@
  * (The gateway half is gateway/src/browser/nav.ts. Split at the wire: this component only sends
  * `nav` Up msgs and renders `chrome` Down msgs.)
  */
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Down, TabId, Up } from "@mirror/protocol";
 import { Icon } from "../ui";
 
@@ -19,17 +19,27 @@ export interface UrlBarProps {
 
 export function UrlBar({ tab, chrome, fallbackUrl = "", send }: UrlBarProps) {
   const pageUrl = chrome?.url ?? fallbackUrl;
-  const [value, setValue] = useState(pageUrl);
   // The page's address must not replace what someone is typing, as when it redirects or finishes
-  // loading meanwhile. Another tab has an address of its own, so switching takes that one.
-  const typing = useRef(false);
-  useEffect(() => {
-    if (!typing.current) setValue(pageUrl);
-  }, [pageUrl]);
-  useEffect(() => {
-    typing.current = false;
-    setValue(pageUrl);
-  }, [tab]);
+  // loading meanwhile. Once sent or left (`from` is the page's address then) it stands until that
+  // moves. Another tab has an address of its own, so switching takes that one.
+  const [draft, setDraft] = useState<{ tab: TabId; text: string; from?: string } | null>(null);
+  const stands = draft?.tab === tab && (draft.from ?? pageUrl) === pageUrl;
+  if (draft && !stands) setDraft(null);
+  const value = stands ? draft.text : pageUrl;
+  const release = () => setDraft((typed) => typed && { from: pageUrl, ...typed });
+  // An address selected whole, to be typed over, stays selected as it moves. Set by the input's
+  // `value` it would not, and what is typed would be added to it.
+  const field = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    const input = field.current!;
+    if (input.value === value) return;
+    const whole =
+      document.activeElement === input &&
+      input.selectionStart === 0 &&
+      input.selectionEnd === input.value.length;
+    input.value = value;
+    if (whole) input.select();
+  });
   const navigate = (action: NavAction, url?: string) => {
     if (tab === null) return;
     send(url === undefined ? { t: "nav", tab, action } : { t: "nav", tab, action, url });
@@ -72,7 +82,7 @@ export function UrlBar({ tab, chrome, fallbackUrl = "", send }: UrlBarProps) {
           event.preventDefault();
           const url = normalizeNavigationUrl(value);
           if (url === null) return;
-          typing.current = false;
+          release();
           navigate("go", url);
         }}
       >
@@ -81,21 +91,18 @@ export function UrlBar({ tab, chrome, fallbackUrl = "", send }: UrlBarProps) {
         </span>
         {chrome?.loading && <span className="spinner" aria-hidden="true" />}
         <input
+          ref={field}
           aria-label="Address"
           type="text"
           placeholder="输入网址，按 Enter 打开"
-          value={value}
           disabled={tab === null}
           autoCapitalize="off"
           autoCorrect="off"
           spellcheck={false}
           onInput={(event) => {
-            typing.current = true;
-            setValue(event.currentTarget.value);
+            if (tab !== null) setDraft({ tab, text: event.currentTarget.value });
           }}
-          onBlur={() => {
-            typing.current = false;
-          }}
+          onBlur={release}
         />
       </form>
     </nav>

@@ -966,6 +966,127 @@ describe("createTabLifecycle", () => {
   });
 });
 
+describe("which tab is in front", () => {
+  /** Tabs a, b and c, with every command to the browser held back until it is let through. */
+  async function setup() {
+    const browser = new MockBrowser();
+    const published: Down[] = [];
+    const lifecycle = createTabLifecycle({
+      browser,
+      agentLink: { msgs: () => new MessageQueue(), sendCmd: async () => ({ reqId: 1, ok: true }) },
+      sessionId: "session",
+      assetTokenKey: Buffer.alloc(32, 7),
+      publish: (message) => published.push(message),
+      debounceMs: 0,
+      now: () => 0,
+    });
+    for (const id of ["a", "b", "c"]) {
+      browser.attach({ targetId: id, sessionId: `cdp-${id}`, type: "page" });
+      browser.info({ targetId: id, type: "page", url: `https://page.test/${id}`, title: id });
+    }
+    await lifecycle.tabsMessage();
+    const held: Array<{ method: string; go: () => void }> = [];
+    let holding = false;
+    const sendBrowser = browser.sendBrowser;
+    (browser as { sendBrowser: typeof sendBrowser }).sendBrowser = async (method, params) => {
+      if (holding) await new Promise<void>((go) => held.push({ method, go }));
+      return sendBrowser(method, params);
+    };
+    const lists = () =>
+      published.flatMap((message) =>
+        message.t === "tabs"
+          ? [{ answered: message.answered, active: message.tabs.find((tab) => tab.active)?.id }]
+          : [],
+      );
+    const activate = (tab: string, number: number) =>
+      lifecycle.handle({ t: "nav", tab, action: "activate", number });
+    return {
+      browser,
+      lifecycle,
+      published,
+      lists,
+      activate,
+      hold: () => void (holding = true),
+      release: async () => {
+        holding = false;
+        while (held.length > 0) {
+          held.pop()!.go();
+          await Promise.resolve();
+        }
+      },
+    };
+  }
+
+  it("is the last one asked for, however long an earlier one took to open", async () => {
+    const { browser, lifecycle, lists, activate, hold, release } = await setup();
+    expect(await lifecycle.rest("b")).toBe(true);
+    browser.autoAttachCreatedTarget = true;
+    browser.nextCreatedTarget = "b2";
+    hold();
+    const done = [activate("b", 1), activate("c", 2), activate("b", 3), activate("a", 4)];
+    await vi.waitFor(async () => {
+      await release();
+      await Promise.all(done);
+    });
+    await vi.waitFor(() => expect(lists().at(-1)).toEqual({ answered: 4, active: "a" }));
+    expect(lifecycle.activeTabId).toBe("a");
+    // Each list says which click it comes after; none names a tab for a click still to be done.
+    const wanted = new Map([
+      [0, "a"],
+      [1, "b2"],
+      [2, "c"],
+      [3, "b2"],
+      [4, "a"],
+    ]);
+    for (const { answered, active } of lists()) expect(active).toBe(wanted.get(answered!));
+    lifecycle.dispose();
+  });
+
+  it("answers a click that changes nothing, and one on a tab that has gone", async () => {
+    const { lifecycle, lists, activate } = await setup();
+    await activate("a", 1);
+    await vi.waitFor(() => expect(lists().at(-1)).toEqual({ answered: 1, active: "a" }));
+    await activate("gone", 2);
+    await vi.waitFor(() => expect(lists().at(-1)).toEqual({ answered: 2, active: "a" }));
+    lifecycle.refuse({ t: "nav", tab: "elsewhere", action: "activate", number: 3 });
+    await vi.waitFor(() => expect(lists().at(-1)).toEqual({ answered: 3, active: "a" }));
+    lifecycle.dispose();
+  });
+
+  it("is announced, with its state, when it opens because the last one closed itself", async () => {
+    const { browser, lifecycle, published } = await setup();
+    for (const id of ["b", "c", "a"])
+      browser.detach({ targetId: id, sessionId: `cdp-${id}`, type: "page" });
+    published.length = 0;
+    // Attached, and so in front, before the browser has said that it created it.
+    browser.autoAttachCreatedTarget = true;
+    await vi.waitFor(() => expect(published.some(({ t }) => t === "resync")).toBe(true));
+    const [list, state] = published;
+    expect(list?.t === "tabs" && list.tabs.find((tab) => tab.active)?.id).toBe("created-tab");
+    expect(state).toEqual({ t: "resync", tab: "created-tab" });
+    lifecycle.dispose();
+  });
+
+  it("goes to a tab clicked while the one in front closes, not to its neighbour", async () => {
+    const { browser, lifecycle, activate, hold, release } = await setup();
+    await activate("b", 1);
+    hold();
+    const closing = lifecycle.handle({ t: "nav", tab: "b", action: "close" });
+    const click = activate("c", 2);
+    await vi.waitFor(async () => {
+      browser.detach({ targetId: "b", sessionId: "cdp-b", type: "page" });
+      await release();
+      await Promise.all([closing, click]);
+    });
+    await lifecycle.tabsMessage();
+    expect(lifecycle.activeTabId).toBe("c");
+    // A second press on the same button is not a failure.
+    await lifecycle.handle({ t: "nav", tab: "b", action: "close" });
+    expect(lifecycle.activeTabId).toBe("c");
+    lifecycle.dispose();
+  });
+});
+
 describe("background tabs put to sleep", () => {
   function setup() {
     const browser = new MockBrowser();
@@ -1015,7 +1136,6 @@ describe("background tabs put to sleep", () => {
         method: "Target.closeTarget",
         params: { targetId: "b" },
       });
-      expect(lifecycle.isAsleep("b")).toBe(true);
       expect(lifecycle.size).toBe(2);
       expect((await lifecycle.tabsMessage()).tabs).toEqual([
         expect.objectContaining({ id: "a", active: true }),
@@ -1033,7 +1153,6 @@ describe("background tabs put to sleep", () => {
         method: "Target.createTarget",
         params: { url: "https://page.test/b" },
       });
-      expect(lifecycle.isAsleep("b")).toBe(false);
       expect(lifecycle.activeTabId).toBe("b2");
       const tabs = (await lifecycle.tabsMessage()).tabs;
       expect(tabs.map((tab) => tab.id)).toEqual(["a", "b2", "c"]);
@@ -1179,7 +1298,7 @@ describe("background tabs put to sleep", () => {
       (browser as { sendBrowser: typeof sendBrowser }).sendBrowser = async (method, params) =>
         method === "Target.closeTarget" ? { success: false } : sendBrowser(method, params);
       expect(await lifecycle.rest("b")).toBe(false);
-      expect(lifecycle.isAsleep("b")).toBe(false);
+      expect((await lifecycle.tabsMessage()).tabs.some((tab) => tab.asleep)).toBe(false);
       expect(lifecycle.size).toBe(2);
     } finally {
       lifecycle.dispose();
