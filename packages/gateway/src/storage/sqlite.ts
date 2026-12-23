@@ -14,9 +14,9 @@ export interface PrivateDatabase {
 }
 
 /**
- * Opens one of the gateway's SQLite stores (users, CPA, mailboxes, remote-cc) for its owner only:
- * the file is 0600 and a directory it creates is 0700, ":memory:" aside. Each store keeps its own
- * schema and migrations.
+ * Opens one of the gateway's SQLite stores (users, CPA, mailboxes, remote-cc, passkeys) for its
+ * owner only: the file is 0600 and a directory it creates is 0700, ":memory:" aside. Each store
+ * keeps its own schema and migrations.
  */
 export async function openPrivateDatabase(file: string): Promise<PrivateDatabase> {
   const persistent = file !== ":memory:";

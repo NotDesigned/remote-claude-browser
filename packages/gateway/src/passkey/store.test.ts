@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Passkey } from "./authenticator";
-import { createPasskeyStore } from "./store";
+import { createPasskeyStore, type PasskeyStore } from "./store";
 
 const KEY = randomBytes(32);
 const directories: string[] = [];
@@ -78,7 +78,7 @@ describe("saved passkeys", () => {
     }
   });
 
-  it("cannot sign once the gateway's secret changed, stay listed, and work again with the old one", async () => {
+  it("are gone once the gateway's secret changed, and there again with the old one", async () => {
     const file = await database();
     const before = await open(file);
     const old = passkey();
@@ -86,12 +86,12 @@ describe("saved passkeys", () => {
 
     const after = await open(file, randomBytes(32));
     expect(after.usable("default", "claude.ai")).toEqual([]);
-    expect(after.list("default").map(({ id }) => id)).toEqual([old.id]);
+    expect(after.list("default")).toEqual([]);
     const renewed = passkey({ site: "github.com" });
     after.add("default", renewed);
     expect(after.usable("default", "github.com").map(({ id }) => id)).toEqual([renewed.id]);
 
-    expect((await open(file)).usable("default", "claude.ai").map(({ id }) => id)).toEqual([old.id]);
+    expect((await open(file)).list("default").map(({ id }) => id)).toEqual([old.id]);
   });
 
   it("cannot be moved to another profile, site or account in the file", async () => {
@@ -111,7 +111,6 @@ describe("saved passkeys", () => {
           column === "profile_id" ? value : "default",
           column === "site" ? value : "claude.ai",
         ];
-        expect(store.list(profile), column).toHaveLength(1);
         expect(store.usable(profile, site), column).toEqual([]);
         db.prepare(`UPDATE passkeys SET ${column} = ?`).run(back);
       }
@@ -134,6 +133,41 @@ describe("saved passkeys", () => {
     store.removeProfile("default");
     expect(store.list("default")).toEqual([]);
     expect(store.list("p-0123456789")).toHaveLength(1);
+  });
+
+  it.each<[string, (store: PasskeyStore, passkey: Passkey) => void]>([
+    ["deleted", (store, { id }) => void store.remove("default", id)],
+    [
+      "replaced",
+      (store, { id, ...account }) => store.replaceOlder("default", { id: "", ...account }),
+    ],
+    ["gone with their profile", (store) => store.removeProfile("default")],
+  ])("leave nothing in any file once %s", async (_, forget) => {
+    const file = await database();
+    const store = await open(file);
+    // Enough for the table to have several pages.
+    const others = Array.from({ length: 20 }, () =>
+      passkey({ user: "b3RoZXI", name: "x".repeat(400) }),
+    );
+    for (const other of others.slice(0, 10)) store.add("p-0123456789", other);
+    const kept = passkey({ site: "bank.example" });
+    store.add("default", kept);
+    for (const other of others.slice(10)) store.add("p-0123456789", other);
+    const db = new DatabaseSync(file, { readOnly: true });
+    const row = db.prepare("SELECT sealed_key FROM passkeys WHERE id = ?").get(kept.id)!;
+    db.close();
+    const traces = [kept.id, kept.site, kept.name, Buffer.from(row.sealed_key as Uint8Array)];
+    const found = async () => {
+      const directory = join(file, "..");
+      const files = await Promise.all(
+        (await readdir(directory)).map((name) => readFile(join(directory, name))),
+      );
+      return traces.map((trace) => files.some((bytes) => bytes.includes(trace)));
+    };
+    expect(await found()).toEqual([true, true, true, true]);
+    forget(store, kept);
+    expect(await found()).toEqual([false, false, false, false]);
+    expect(store.list("p-0123456789")).toHaveLength(20);
   });
 
   it("are one for each account of a site: a new one takes the old one's place", async () => {

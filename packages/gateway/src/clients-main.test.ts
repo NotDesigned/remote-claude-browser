@@ -1741,13 +1741,14 @@ describe("multi-user management routes", () => {
       expect([gone.statusCode, gone.json().code]).toEqual([404, "PASSKEY_UNKNOWN"]);
       expect((await api(app, admin, "GET", url)).json().passkeys).toEqual([shown(two)]);
 
-      // What cannot be opened any more after a change of the secret can still be deleted.
+      // What a change of the secret closed is not listed, and still goes with its profile.
       await gateway.stop();
       vi.stubEnv("MIRROR_AUTH_SECRET", "another-durable-device-secret");
       const restarted = await startClientGateway({ listen: false, signals: false });
       gateways.push(restarted);
       const again = await login(restarted.app);
-      expect((await api(restarted.app, again, "GET", url)).json().passkeys).toEqual([shown(two)]);
+      expect((await api(restarted.app, again, "GET", url)).json().passkeys).toEqual([]);
+      expect(store.list(own)).toHaveLength(1);
 
       expect((await api(restarted.app, again, "DELETE", `/api/accounts/${own}`)).statusCode).toBe(
         204,

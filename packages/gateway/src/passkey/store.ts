@@ -1,8 +1,8 @@
 /**
  * The passkeys the gateway keeps for its browser profiles. The private keys are sealed with
  * AES-256-GCM under a key derived from MIRROR_AUTH_SECRET, so the database alone signs nobody in.
- * After that secret changed the old passkeys cannot sign; they stay listed, to be deleted, and work
- * again with the old secret. The sites and account names are as readable as the profile's cookies.
+ * Those sealed under another secret do not count: they are in the file until the profile goes, and
+ * are back with the old secret. The sites and account names are as readable as the profile's cookies.
  */
 import type { SavedPasskey } from "@mirror/protocol";
 import { createCipheriv, createDecipheriv, createPrivateKey, randomBytes } from "node:crypto";
@@ -23,6 +23,7 @@ export async function createPasskeyStore(options: {
   const { key, now = Date.now } = options;
   const { db, finish } = await openPrivateDatabase(options.file);
   db.exec(`
+    PRAGMA secure_delete = ON;
     CREATE TABLE IF NOT EXISTS passkeys (
       id TEXT PRIMARY KEY, profile_id TEXT NOT NULL,
       site TEXT NOT NULL, name TEXT NOT NULL, user TEXT NOT NULL,
@@ -41,7 +42,8 @@ export async function createPasskeyStore(options: {
     const sealed = Buffer.concat([cipher.update(plain), cipher.final()]);
     return Buffer.concat([nonce, cipher.getAuthTag(), sealed]);
   };
-  const unseal = (profile: string, row: Record<string, unknown>): Passkey | undefined => {
+  type Kept = Passkey & SavedPasskey;
+  const unseal = (profile: string, row: Record<string, unknown>): Kept | undefined => {
     const about = {
       id: String(row.id),
       site: String(row.site),
@@ -60,6 +62,7 @@ export async function createPasskeyStore(options: {
       ]);
       return {
         ...about,
+        createdAt: Number(row.created_at),
         privateKey: createPrivateKey({ key: plain, format: "der", type: "pkcs8" }),
       };
     } catch {
@@ -67,30 +70,25 @@ export async function createPasskeyStore(options: {
     }
   };
 
+  const kept = (profile: string): Kept[] =>
+    db
+      .prepare("SELECT * FROM passkeys WHERE profile_id = ? ORDER BY created_at DESC, id")
+      .all(profile)
+      .flatMap((row) => unseal(profile, row) ?? []);
+  /** Whether there was any. Neither the file (secure_delete) nor its log keeps what is deleted. */
+  const forget = (which: string, ...values: string[]): boolean => {
+    const { changes } = db.prepare(`DELETE FROM passkeys WHERE ${which}`).run(...values);
+    if (Number(changes) > 0) db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    return Number(changes) > 0;
+  };
+
   return {
-    /** All of a profile's, newest first, also those that cannot sign any more. */
-    list(profile: string): SavedPasskey[] {
-      return db
-        .prepare(
-          "SELECT id, site, name, created_at FROM passkeys WHERE profile_id = ? ORDER BY created_at DESC, id",
-        )
-        .all(profile)
-        .map((row) => ({
-          id: String(row.id),
-          site: String(row.site),
-          name: String(row.name),
-          createdAt: Number(row.created_at),
-        }));
-    },
-    /** Those that can sign in to a site, newest first. */
-    usable(profile: string, site: string): Passkey[] {
-      return db
-        .prepare(
-          "SELECT * FROM passkeys WHERE profile_id = ? AND site = ? ORDER BY created_at DESC, id",
-        )
-        .all(profile, site)
-        .flatMap((row) => unseal(profile, row) ?? []);
-    },
+    /** A profile's, newest first. */
+    list: (profile: string): SavedPasskey[] =>
+      kept(profile).map(({ id, site, name, createdAt }) => ({ id, site, name, createdAt })),
+    /** Those for a site, newest first. */
+    usable: (profile: string, site: string): Passkey[] =>
+      kept(profile).filter((passkey) => passkey.site === site),
     add(profile: string, passkey: Passkey): void {
       const { id, site, name, user } = passkey;
       db.prepare(
@@ -99,19 +97,13 @@ export async function createPasskeyStore(options: {
     },
     /** An account of a site has one passkey in a profile, as in any authenticator. */
     replaceOlder(profile: string, { id, site, user }: Pick<Passkey, "id" | "site" | "user">): void {
-      db.prepare(
-        "DELETE FROM passkeys WHERE profile_id = ? AND site = ? AND user = ? AND id <> ?",
-      ).run(profile, site, user, id);
+      forget("profile_id = ? AND site = ? AND user = ? AND id <> ?", profile, site, user, id);
     },
     /** Whether the profile had it. */
-    remove(profile: string, id: string): boolean {
-      const { changes } = db
-        .prepare("DELETE FROM passkeys WHERE profile_id = ? AND id = ?")
-        .run(profile, id);
-      return Number(changes) > 0;
-    },
+    remove: (profile: string, id: string): boolean =>
+      forget("profile_id = ? AND id = ?", profile, id),
     removeProfile(profile: string): void {
-      db.prepare("DELETE FROM passkeys WHERE profile_id = ?").run(profile);
+      forget("profile_id = ?", profile);
     },
     close: () => db.close(),
   };
