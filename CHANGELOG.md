@@ -63,6 +63,25 @@
 - `MIRROR_START_URL`、`BROWSER_CDP_URL` 必须写完整地址（例如 `https://claude.ai/`）。以前可以省略 `https://`，现在省略时网关不会启动，并提示正确写法。
 - 第一次启动时会清空网页资源缓存（`/data` 里的 `asset-cache`），不影响登录和浏览器数据。
 
+## [0.6.17] - 2026-12-23
+
+### 新增
+
+无
+
+### 变更
+
+- 页面模式下，鼠标移过列表时只有指针所在的一行高亮。以前远程浏览器里的鼠标轨迹也会录下来，每半秒发一批，再逐个位置重放，于是后面拖着一串迟到的高亮；页面越大，重放越拖慢操作。现在不再录制鼠标轨迹和点击位置。
+- 画面模式下，编辑框里不再出现拼写检查的红色波浪线：远程浏览器关闭拼写检查，也不再下载它的词典。
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
 ## [0.6.16] - 2026-12-23
 
 ### 新增
@@ -817,7 +836,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.16...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.17...HEAD
+[0.6.17]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.16...v0.6.17
 [0.6.16]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.15...v0.6.16
 [0.6.15]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.14...v0.6.15
 [0.6.14]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.13...v0.6.14
