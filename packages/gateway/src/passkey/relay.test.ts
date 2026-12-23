@@ -2,9 +2,10 @@ import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Down, PasskeyAsk } from "@mirror/protocol";
+import type { Down, PageAsk } from "@mirror/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FlatSessionEventMap } from "../browser/launch";
+import { createPageAsks } from "../page-asks";
 import type { TargetRef } from "../types";
 import { REFUSALS, type PasskeyListener, type PasskeyResult } from "./channel";
 import { createPasskeyRelay } from "./relay";
@@ -15,7 +16,7 @@ const { NotAllowedError: NOT_ALLOWED, InvalidStateError: ALREADY_THERE } = REFUS
 const claude = testSite("https://claude.ai");
 const settle = () => vi.advanceTimersByTimeAsync(0);
 
-type Ask = Extract<Down, { t: "passkey-ask" }>;
+type Ask = Extract<Down, { t: "page-ask" }>;
 interface Frame {
   origin: string;
   frames?: Frame[];
@@ -38,21 +39,24 @@ function gateway(keep = store) {
   const shown = new Map<string, number>();
   const viewers = new Set<string>();
   const browsers = new Map<string, ReturnType<typeof chrome>>();
-  const relay = createPasskeyRelay({
-    store: keep,
-    workspacesOn: (profile) => browsers.get(profile)?.workspaces.values() ?? [],
+  const asks = createPageAsks({
     sendDriver(sid, message) {
       if (!viewers.has(sid)) return false;
       const ask = message as Ask;
-      expect(ask.t).toBe("passkey-ask");
+      expect(ask.t).toBe("page-ask");
       cards.get(sid)!.set(ask.id, ask);
       shown.set(sid, (shown.get(sid) ?? 0) + 1);
       return true;
     },
     publish(sid, message) {
-      if (message.t !== "passkey-ask-end") throw new Error(`unexpected ${message.t}`);
+      if (message.t !== "page-ask-end") throw new Error(`unexpected ${message.t}`);
       cards.get(sid)?.delete(message.id);
     },
+  });
+  const relay = createPasskeyRelay({
+    store: keep,
+    workspacesOn: (profile) => browsers.get(profile)?.workspaces.values() ?? [],
+    asks,
     report: () => {},
   });
 
@@ -191,7 +195,7 @@ function gateway(keep = store) {
     return open[0]!;
   };
   return {
-    relay,
+    asks,
     chrome,
     viewers,
     shown: (sid: string) => shown.get(sid) ?? 0,
@@ -199,7 +203,7 @@ function gateway(keep = store) {
     card,
     /** The person's answer to that card. */
     async press(sid: string, answer: unknown, id = card(sid).id): Promise<void> {
-      relay.answer(sid, id, answer);
+      asks.answer(sid, id, answer);
       await settle();
     },
   };
@@ -209,7 +213,7 @@ const responseOf = (page: { outcome: unknown }): string => {
   expect(page.outcome).toHaveProperty("responseJson");
   return (page.outcome as { responseJson: string }).responseJson;
 };
-const savedOf = (ask: PasskeyAsk) => (ask.kind === "get" ? ask.saved : undefined);
+const savedOf = (ask: PageAsk) => (ask.kind === "passkey-get" ? ask.saved : undefined);
 
 /** A profile with one session on claude.ai, and a passkey made there. */
 async function withPasskey(keep = store) {
@@ -232,11 +236,11 @@ describe("a site that asks for a passkey", () => {
     const creating = browser.ask("create", create);
     await settle();
     expect(gate.card("s1")).toEqual({
-      t: "passkey-ask",
+      t: "page-ask",
       id: expect.any(String) as string,
       tab: "T1",
       host: "claude.ai",
-      kind: "create",
+      kind: "passkey-create",
       name: "me@example.com",
       savable: true,
     });
@@ -553,15 +557,15 @@ describe("a card", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(page.outcome).toBeUndefined();
     gate.viewers.add("s1");
-    gate.relay.resend("s2");
+    gate.asks.resend("s2");
     expect(gate.shown("s1")).toBe(1);
-    gate.relay.resend("s1");
+    gate.asks.resend("s1");
     expect(gate.shown("s1")).toBe(2);
     expect(gate.card("s1")).toEqual(card);
     await gate.press("s1", true);
     expect(store.list("default")).toHaveLength(1);
     expect(page.outcome).toHaveProperty("responseJson");
-    gate.relay.resend("s1");
+    gate.asks.resend("s1");
     expect(gate.cards("s1")).toEqual([]);
   });
 
@@ -579,9 +583,9 @@ describe("a card", () => {
 
   it("is answered once, however often the person presses", async () => {
     const { gate, browser, card } = await asked();
-    gate.relay.answer("s1", card.id, true);
-    gate.relay.answer("s1", card.id, true);
-    gate.relay.answer("s1", card.id, false);
+    gate.asks.answer("s1", card.id, true);
+    gate.asks.answer("s1", card.id, true);
+    gate.asks.answer("s1", card.id, false);
     await settle();
     // Nor is it answered again when the site's time is over.
     await vi.advanceTimersByTimeAsync(180_000);

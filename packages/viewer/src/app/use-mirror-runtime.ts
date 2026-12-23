@@ -1,7 +1,7 @@
 /** The running mirror as the shell sees it: one reducer state and the actions the shell takes. */
 import type {
   ClientSlot,
-  PasskeyAnswer,
+  PageAnswer,
   PxQuality,
   ServerStatusMsg,
   SocketUp,
@@ -45,7 +45,8 @@ export interface MirrorRuntimeControl {
   receiveServerStatus(value: ServerStatusMsg): void;
   /** Closed here: it stays closed, also after a reconnect. */
   dismissDownload(id: string): void;
-  answerPasskey(id: string, answer: PasskeyAnswer): void;
+  /** The answer to what a page asks (`page-ask`). */
+  answerPage(id: string, answer: PageAnswer, mute?: true): void;
   selectFiles(tab: TabId, input: HTMLInputElement): void;
   cancelFilePick(tab: TabId): void;
   cancelUpload(): void;
@@ -191,9 +192,9 @@ export function useMirrorRuntime(options: MirrorRuntimeHookOptions): MirrorRunti
       dismissedDownloadIdsRef.current.add(id);
       dispatch({ type: "dismiss-download", id });
     },
-    answerPasskey(id, answer) {
-      live()?.socket?.send({ t: "passkey-answer", id, answer });
-      dispatch({ type: "passkey-ask-end", id });
+    answerPage(id, answer, mute) {
+      live()?.socket?.send({ t: "page-answer", id, answer, ...(mute ? { mute } : {}) });
+      dispatch({ type: "page-ask-end", id });
     },
     selectFiles: (tab, input) => live()?.selectFiles(tab, input),
     cancelFilePick: (tab) => live()?.uploads.cancelPick(tab),

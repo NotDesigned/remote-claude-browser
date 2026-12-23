@@ -10,13 +10,7 @@ import { screenshot } from "./lib/artifacts.mjs";
 import { launchBrowser } from "./lib/chrome.mjs";
 import { fakeNetwork } from "./lib/fake-network.mjs";
 import { fakeProfiles, profile } from "./lib/fake-profiles.mjs";
-import {
-  filePick,
-  passkeyAsk,
-  remotePage,
-  serverStatus,
-  serveSession,
-} from "./lib/fake-session.mjs";
+import { filePick, pageAsk, remotePage, serverStatus, serveSession } from "./lib/fake-session.mjs";
 import { fakeUsers, managedUser } from "./lib/fake-users.mjs";
 import { ADMIN, startWorkbench } from "./lib/workbench.mjs";
 
@@ -937,26 +931,36 @@ await draw(
   },
 );
 
-await draw("session-passkey", inSession(), async ({ page, options, shot }) => {
+await draw("session-ask", inSession(), async ({ page, options, shot }) => {
   let ask;
   const show = async (surface, kind, fields) => {
-    if (ask) options.send({ t: "passkey-ask-end", id: ask.id });
-    options.send((ask = passkeyAsk(kind, "plan", fields)));
-    await page.locator("#passkey-card").waitFor();
+    if (ask) options.send({ t: "page-ask-end", id: ask.id });
+    options.send((ask = pageAsk(kind, "plan", fields)));
+    await page.locator(".ask-card").waitFor();
     // Its buttons take no press at first.
-    await page.locator("#passkey-card :disabled").first().waitFor({ state: "detached" });
-    await shot(`session-passkey-${surface}`);
+    await page.locator(".ask-card :disabled").first().waitFor({ state: "detached" });
+    await shot(`session-ask-${surface}`);
   };
   const [one, long] = [
     "studio@example.com",
     "一个名字很长的账号 a-very-long-account-name@mail.example.com",
   ].map((name) => ({ id: name, name }));
   await ready(page);
-  await show("create", "create");
-  await show("create-other", "create", { savable: false });
-  await show("get", "get", { saved: [one] });
-  await show("get-several", "get", { saved: [one, long] });
-  await show("get-none", "get");
+  await show("passkey-create", "passkey-create");
+  await show("passkey-create-other", "passkey-create", { savable: false });
+  await show("passkey-get", "passkey-get", { saved: [one] });
+  await show("passkey-get-several", "passkey-get", { saved: [one, long] });
+  await show("passkey-get-none", "passkey-get");
+  await show("alert", "alert");
+  await show("alert-again", "alert", {
+    again: true,
+    message: Array.from({ length: 30 }, (_, line) => `${line + 1}. 这一行是网页写的`).join("\n"),
+  });
+  await show("confirm", "confirm");
+  await show("confirm-again", "confirm", { again: true });
+  await show("prompt", "prompt");
+  await show("prompt-embedded", "prompt", { embedded: true });
+  await show("leave", "beforeunload");
 });
 
 await browser.close();

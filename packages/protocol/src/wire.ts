@@ -45,9 +45,9 @@
  * viewer stalled for STALL_CLOSE_MS (30 s), or whose backlog passes HARD_CAP_BYTES (64 MiB), is
  * closed and reconnects. Slow viewers cost O(1) memory and never hold back the others.
  */
+import type { PageAnswer, PageAsk } from "./asks";
 import { REMOTE_FOCUS_EVENT } from "./focus";
 import type { NotifyContent, NotifyEventType, NotifyPermission, NotifyPolicy } from "./notify";
-import type { PasskeyAnswer, PasskeyAsk } from "./passkey";
 import type { eventWithTime } from "./rrweb";
 import { WORKING_MARK_ANIMATION } from "./working-mark";
 
@@ -355,12 +355,12 @@ export type Down =
   /** The request was answered elsewhere or gave up: its prompt goes away. */
   | { t: "notify-ask-end"; id: string }
   /**
-   * The page in `tab` asks for a passkey (see passkey.ts). Only to the viewer that drives it; one
-   * that connects while the request is open gets it again, with the same id.
+   * The page in `tab` waits for the person (see asks.ts). Only to the viewer that drives it; one
+   * that connects while it is open gets it again, with the same id.
    */
-  | ({ t: "passkey-ask"; tab: TabId } & PasskeyAsk)
-  /** The request was answered, withdrawn or out of time: its card goes away. */
-  | { t: "passkey-ask-end"; id: string };
+  | ({ t: "page-ask"; tab: TabId; id: string } & PageAsk)
+  /** It was answered, withdrawn or out of time: its card goes away. */
+  | { t: "page-ask-end"; id: string };
 
 /** A node a press may fall back to, with the press's position within it ([0,1]). */
 export interface PointerAnchor {
@@ -510,8 +510,8 @@ export type Up =
   | { t: "notify-event"; id: string; type: NotifyEventType }
   /** The person's answer to a `notify-ask`; "default" when they closed it unanswered. */
   | { t: "notify-answer"; id: string; state: NotifyPermission }
-  /** The person's answer to a `passkey-ask`. */
-  | { t: "passkey-answer"; id: string; answer: PasskeyAnswer };
+  /** The person's answer to a `page-ask`; with `mute`, this page's next dialogs are not shown. */
+  | { t: "page-answer"; id: string; answer: PageAnswer; mute?: true };
 
 /** What travels on the notification feed (see notify.ts), never on the WebSocket. */
 export type NotifyDown = Extract<
@@ -569,8 +569,8 @@ const SOCKET_DOWN_TAGS = tagsOf<Exclude<SocketDown, { t: "vid" }>>({
   "input-ack": true,
   "caught-up": true,
   subtree: true,
-  "passkey-ask": true,
-  "passkey-ask-end": true,
+  "page-ask": true,
+  "page-ask-end": true,
 });
 
 const DOWN_TAGS: ReadonlySet<string> = new Set([...SOCKET_DOWN_TAGS, ...NOTIFY_DOWN_TAGS]);
@@ -597,7 +597,7 @@ const UP_TAGS = tagsOf<Up>({
   "notify-permission": true,
   "notify-event": true,
   "notify-answer": true,
-  "passkey-answer": true,
+  "page-answer": true,
 });
 
 /** The viewer messages that are input: they carry `iseq` and are acknowledged. */

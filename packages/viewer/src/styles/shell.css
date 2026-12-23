@@ -592,15 +592,28 @@ kbd {
   flex: 1 1 200px;
 }
 /* A site chooses the names in it, of any length. */
-#passkey-card {
+.ask-card {
   min-width: min(380px, calc(100vw - 2 * var(--space-2)));
   max-height: 60dvh;
   overflow-y: auto;
   overflow-wrap: anywhere;
 }
-#passkey-card .btn {
+.ask-card .btn {
   flex: initial;
   white-space: normal;
+}
+/* The site's own words, set apart from the workbench's: they may say anything. */
+.ask-card blockquote {
+  max-height: 30dvh;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-left: 3px solid var(--line-strong);
+  background: var(--sunken);
+  font-size: var(--text-md);
+  line-height: 1.55;
+  white-space: pre-wrap;
 }
 
 /* Files: one going up, and the downloads, at the bottom left. */

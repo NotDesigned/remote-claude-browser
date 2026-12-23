@@ -51,14 +51,22 @@ export function filePick(tab) {
   };
 }
 
-/** A site asks for a passkey in `tab`: what the gateway sends. */
-export const passkeyAsk = (kind, tab, fields = {}) => ({
-  t: "passkey-ask",
-  id: `passkey-${++asks}`,
+const ASKS = {
+  "passkey-create": { name: "studio@example.com", savable: true },
+  "passkey-get": { saved: [] },
+  alert: { message: "Your changes were saved.", stopped: true },
+  confirm: { message: "Delete “Quarterly plan”? This can’t be undone.", stopped: true },
+  prompt: { message: "Rename this chat", value: "Quarterly plan", stopped: true },
+  beforeunload: { stopped: true },
+};
+/** The page of `tab` waits for the person: what the gateway sends. */
+export const pageAsk = (kind, tab, fields = {}) => ({
+  t: "page-ask",
+  id: `ask-${++asks}`,
   tab,
   kind,
   host: "claude.ai",
-  ...(kind === "create" ? { name: "studio@example.com", savable: true } : { saved: [] }),
+  ...ASKS[kind],
   ...fields,
 });
 

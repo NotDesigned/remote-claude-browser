@@ -302,6 +302,35 @@ describe("createNavigationController", () => {
     controller.dispose();
   });
 
+  it("shows the page the tab still has when nothing came of a navigation", async () => {
+    const browser = new MockBrowser();
+    const messages: ChromeMsg[] = [];
+    createNavigationController(browser, (message) => messages.push(message));
+    browser.attach({ targetId: "tab-1", sessionId: "session-1", type: "page" });
+    await waitForMessages(messages, 1);
+    const starts = (url: string) =>
+      browser.emit("Page.frameStartedNavigating", "session-1", {
+        frameId: "main-frame",
+        url,
+        loaderId: "l",
+        navigationType: "differentDocument",
+      });
+    const stops = (frameId = "main-frame") =>
+      browser.emit("Page.frameStoppedLoading", "session-1", { frameId });
+    // A download, or a page that the person did not leave after all.
+    starts("https://example.test/file");
+    stops("child-frame");
+    stops();
+    await waitForMessages(messages, 3);
+    expect(messages.at(-1)).toMatchObject({ url: "https://example.test/a", loading: false });
+    // One that another has taken the place of says nothing.
+    starts("https://example.test/slow");
+    stops();
+    starts("https://example.test/b");
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(messages.at(-1)).toMatchObject({ url: "https://example.test/b", loading: true });
+  });
+
   it("ignores subframe events and removes target/session routing on detach", async () => {
     const browser = new MockBrowser();
     const messages: ChromeMsg[] = [];

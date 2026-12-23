@@ -34,6 +34,7 @@ import {
   normalizeEditableText,
   editHash,
   Mod,
+  type EditState,
   type RemoteFocus,
   type TabId,
   type InputUp,
@@ -451,7 +452,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         pendingFrom: 0,
       };
       sessions.set(element, session);
-    } else if (!session.composing && session.field.text() !== session.model.text) {
+    } else if (!session.composing && session.field.text() !== localText(session)) {
       // The page changed the field while it was not being edited here: that is its text now.
       const read = session.field.read();
       session.model = read;
@@ -761,10 +762,20 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     // Below 0: in a frame the page cannot name.
     return edit === null || (edit !== undefined && edit.node >= 0 && edit.node !== nodeId(session));
   };
+  /** Whether the page's report is of a field that holds this text. A password's says how long it is. */
+  const reports = (edit: EditState, session: Session, text: string) =>
+    session.field.password !== undefined
+      ? edit.hash === "" && edit.len === text.length
+      : edit.hash !== "" && edit.hash === editHash(text);
+  /** The page took none of what was typed: its field still holds what it held before. */
+  const refused = (session: Session) => {
+    const edit = pageFocus();
+    return edit?.node === nodeId(session) && reports(edit, session, session.pageValue);
+  };
   /** The page's text of the field as this replay last showed it. */
   const pageText = (session: Session) =>
     session.field.kind === "value"
-      ? session.unheard && !elsewhere(session)
+      ? session.unheard && !elsewhere(session) && !refused(session)
         ? session.model.text
         : (session.field.password?.streamed(session.pageValue, session.model.text) ??
           session.pageValue)
@@ -876,10 +887,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       edit === undefined ||
       edit === null ||
       edit.node !== nodeId(session) ||
-      // A password's report says how long it is, no more.
-      (session.field.password !== undefined
-        ? edit.hash !== "" || edit.len !== text.length
-        : edit.hash === "" || edit.hash !== editHash(text)) ||
+      !reports(edit, session, text) ||
       // Offsets past a trailing line break are not reported.
       normalizeEditableText(text).length !== text.length
     )

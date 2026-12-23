@@ -191,6 +191,8 @@ jobs:
         run: pnpm run test:scroll --rounds 1 --only read,older,above-changes,nobody,virtual-read,artifact-read,artifact-jump,rebuild
       - name: Test passkeys (a site asks, the person in the workbench answers)
         run: pnpm run test:passkey
+      - name: Test a page's own dialogs, and typing while a page is replaced
+        run: pnpm run test:page-dialogs
       - name: Test video and sound over WebRTC
         run: |
           sudo apt-get update -qq

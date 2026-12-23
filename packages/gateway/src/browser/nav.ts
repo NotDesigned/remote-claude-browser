@@ -4,8 +4,8 @@
  *
  * Map `nav` Up msgs -> Page.navigate / getNavigationHistory + navigateToHistoryEntry /
  * Page.reload; emit `chrome` Down msgs from Page.frameNavigated / navigatedWithinDocument /
- * lifecycleEvent and frameStoppedLoading (loading spinner). navigatedWithinDocument (SPA routing) updates the bar
- * WITHOUT an epoch bump. Normalize user input (add scheme).
+ * lifecycleEvent / frameStoppedLoading (loading spinner). navigatedWithinDocument (SPA routing)
+ * updates the bar WITHOUT an epoch bump. Normalize user input (add scheme).
  */
 import type { Down, Up } from "@mirror/protocol";
 import type { Protocol } from "puppeteer-core";
@@ -39,6 +39,8 @@ interface PageState {
   /** The address failed to load, and the page in the browser is Chromium's error page. */
   failed: boolean;
   loading: boolean;
+  /** How many navigations have begun: of an earlier one the address bar says nothing more. */
+  begun: number;
   canBack: boolean;
   canFwd: boolean;
   queue: Promise<void>;
@@ -195,7 +197,21 @@ export function createNavigationController(
       state.url = event.url;
       state.failed = false;
       state.loading = true;
+      state.begun += 1;
       emitState(state);
+    }),
+    browser.onSessionEvent("Page.frameStoppedLoading", (sessionId, event) => {
+      const state = pagesBySession.get(sessionId);
+      if (state === undefined || event.frameId !== state.mainFrameId) return;
+      const { begun } = state;
+      enqueue(state, async () => {
+        // A page that came has said so (load). After a download, or when the person stays after all,
+        // the tab still has the page it had.
+        if (!state.loading || state.begun !== begun) return;
+        state.loading = false;
+        await refreshHistory(state, true).catch(() => undefined);
+        emitState(state);
+      });
     }),
     browser.onSessionEvent("Page.frameNavigated", (sessionId, event) => {
       const state = pagesBySession.get(sessionId);
@@ -233,18 +249,6 @@ export function createNavigationController(
         emitState(state);
       });
     }),
-    browser.onSessionEvent("Page.frameStoppedLoading", (sessionId, event) => {
-      const state = pagesBySession.get(sessionId);
-      if (state === undefined) return;
-      enqueue(state, async () => {
-        // A page that loaded has said so. This was a navigation that led to none: a download, an
-        // empty answer, or one given up. The page that was there stays, and so does its address.
-        if (event.frameId !== state.mainFrameId || !state.loading) return;
-        state.loading = false;
-        await refreshHistory(state, true).catch(() => undefined);
-        emitState(state);
-      });
-    }),
   );
 
   browser.onDetached((target) => {
@@ -264,6 +268,7 @@ export function createNavigationController(
       url: "",
       failed: false,
       loading: false,
+      begun: 0,
       canBack: false,
       canFwd: false,
       queue: Promise.resolve(),

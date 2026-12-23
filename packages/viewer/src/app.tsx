@@ -7,6 +7,7 @@ import type { Up } from "@mirror/protocol";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ActingBar } from "./acting";
 import { switchAccount } from "./accounts";
+import { AskCard, useKeyboardReturn } from "./ask-card";
 import { Bars } from "./chrome/bars";
 import { TabStrip } from "./chrome/tabstrip";
 import { UrlBar } from "./chrome/urlbar";
@@ -30,7 +31,6 @@ import { viewStorage } from "./app/view-storage";
 import { WorkspacePanels } from "./app/workspace-panels";
 import { NotificationPrompts } from "./notifications/notify-ui";
 import { useNotifications } from "./notifications/use-notifications";
-import { PasskeyCard } from "./passkey/passkey-card";
 
 export function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -122,7 +122,9 @@ export function App() {
   const currentProfile = accountList?.accounts.find(
     (account) => account.id === accountList.current,
   );
-  const passkeyAsk = runtime.state.passkeyAsks.find(({ tab }) => tab === activeTab);
+  const asks = runtime.state.asks.filter(({ tab }) => tab === activeTab);
+  const pageStopped = asks.some(({ stopped }) => stopped);
+  useKeyboardReturn(pageStopped);
   const inputFailureReason = inputFailureReasonOf(runtime.state);
   const shellStatus = describeConnection({
     clientPhase,
@@ -302,18 +304,19 @@ export function App() {
       />
       <div id="page-asks">
         <NotificationPrompts control={notifications} />
-        {passkeyAsk && (
-          <PasskeyCard
-            key={passkeyAsk.id}
-            ask={passkeyAsk}
+        {asks.map((ask) => (
+          <AskCard
+            key={ask.id}
+            ask={ask}
             profileName={currentProfile?.name}
-            onAnswer={(answer) => runtime.answerPasskey(passkeyAsk.id, answer)}
+            onAnswer={(answer, mute) => runtime.answerPage(ask.id, answer, mute)}
           />
-        )}
+        ))}
       </div>
       <main
         id="mirror-host"
         data-input-ready={runtime.state.inputReady ? "true" : "false"}
+        inert={pageStopped}
         ref={hostRef}
       />
       <PageLoadFailed

@@ -55,6 +55,8 @@ export interface TabLifecycleOpts {
    * the tab's join payload is broadcast.
    */
   catchUp?(tab: string, hub: TabHub): void;
+  /** A tab came to the front. */
+  onFront?(tab: string): void;
   /** The clock for how long tabs have been in the background (tests). */
   now?: () => number;
 }
@@ -71,6 +73,8 @@ export interface TabLifecycle {
    * last one done. `before` runs in the same turn, ahead of the command.
    */
   handle(msg: TabNavMsg, before?: () => Promise<void>): Promise<void>;
+  /** Resolves once the changes of the tabs that are under way are done. */
+  settled(): Promise<void>;
   /** An activation that will not be carried out: the next list answers it, naming the tab in front. */
   refuse(msg: TabNavMsg): void;
   /** Whether this id is a tab without a page of its own: asleep, or since woken under another id. */
@@ -399,6 +403,7 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     activeTabId = tabId;
     if (number !== undefined) answered = number;
     syncForeground();
+    opts.onFront?.(tabId);
     scheduleTabsBroadcast();
     const changed = shownTabId !== tabId;
     shownTabId = tabId;
@@ -706,6 +711,7 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
             throw new Error(`navigation action ${msg.action} is handled by browser/nav.ts`);
         }
       }),
+    settled: () => inTurn(async () => undefined),
     refuse: (msg) => void inTurn(async () => answer(msg)),
     dispose() {
       if (disposed) return;
