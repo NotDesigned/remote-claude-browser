@@ -185,6 +185,34 @@ describe("acknowledgements", () => {
     expect(settled[1]).toMatchObject({ iseq: 2, mode: "dispatch", fenced: true });
   });
 
+  it("says whether the page has answered the newest press, whatever was typed since", () => {
+    const { sequencer } = setup();
+    const press = (kind: "down" | "up"): SocketUp => ({
+      t: "ptr",
+      tab: "T1",
+      kind,
+      nodeId: 1,
+      rx: 0,
+      ry: 0,
+      vx: 1,
+      vy: 1,
+      buttons: kind === "down" ? 1 : 0,
+      mods: 0,
+    });
+    sequencer.applied("T1", 1, 9);
+    sequencer.stamp(key());
+    expect(sequencer.pressOutstanding("T1")).toBe(false);
+    sequencer.stamp(press("down"));
+    sequencer.stamp(press("up"));
+    sequencer.stamp(key());
+    sequencer.onAck(pageAck(2, 3));
+    expect(sequencer.pressOutstanding("T1")).toBe(true);
+    sequencer.onAck(pageAck(3, 3));
+    expect(sequencer.pressOutstanding("T1")).toBe(false);
+    expect(sequencer.outstanding("T1")).toBe(1);
+    expect(sequencer.pressOutstanding("T2")).toBe(false);
+  });
+
   it("says when a refused input was a whole-field sync", () => {
     const { sequencer, settled } = setup();
     sequencer.stamp(key());

@@ -91,6 +91,8 @@ export interface InputSequencer {
   lastStamped(tab: TabId): number;
   /** Inputs of the tab sent and not yet settled. */
   outstanding(tab: TabId): number;
+  /** The tab's newest press or release is not settled: the page's focus may still move for it. */
+  pressOutstanding(tab: TabId): boolean;
   /** Feed every `input-ack`. */
   onAck(ack: InputAckMsg): void;
   /** The mirror has applied the tab's stream up to `nextSeq - 1` of `epoch`. */
@@ -114,10 +116,16 @@ const VALUES_KEPT = 64;
 export function createInputSequencer(options: InputSequencerOptions = {}): InputSequencer {
   const now = options.now ?? (() => performance.now());
   let caps: readonly string[] = [];
-  /** Per tab: last iseq sent, last settled, when each unsettled one was sent. */
+  /** Per tab: last iseq sent, last settled, the last press, when each unsettled one was sent. */
   const tabs = new Map<
     TabId,
-    { stamped: number; settled: number; sentAt: Map<number, number>; values: Set<number> }
+    {
+      stamped: number;
+      settled: number;
+      pressed: number;
+      sentAt: Map<number, number>;
+      values: Set<number>;
+    }
   >();
   /** Per tab: acks waiting for the replay, in the order they came. */
   const held = new Map<TabId, InputAckMsg[]>();
@@ -137,7 +145,7 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
   const tabState = (tab: TabId) => {
     let state = tabs.get(tab);
     if (state === undefined) {
-      state = { stamped: 0, settled: 0, sentAt: new Map(), values: new Set() };
+      state = { stamped: 0, settled: 0, pressed: 0, sentAt: new Map(), values: new Set() };
       tabs.set(tab, state);
     }
     return state;
@@ -240,6 +248,7 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
       state.stamped += 1;
       state.sentAt.set(state.stamped, now());
       if (msg.t === "value") state.values.add(state.stamped);
+      if (msg.t === "ptr") state.pressed = state.stamped;
       counters.stamped += 1;
       return { ...msg, iseq: state.stamped };
     },
@@ -247,6 +256,10 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
     outstanding(tab) {
       const state = tabs.get(tab);
       return state === undefined ? 0 : Math.max(0, state.stamped - state.settled);
+    },
+    pressOutstanding(tab) {
+      const state = tabs.get(tab);
+      return state !== undefined && state.pressed > state.settled;
     },
     onAck(ack) {
       counters.acks += 1;

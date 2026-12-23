@@ -19,7 +19,7 @@
  * keyboard, which closes once nothing is focused, stays open, and no key lands on the page body
  * while the remote focus report is on its way.
  */
-import type { RemoteFocus } from "@mirror/protocol";
+import type { EditState, RemoteFocus } from "@mirror/protocol";
 import { replayEditableText } from "./predict-patch";
 import { caretToEnd } from "./caret-tail";
 import { deepActiveElement, editingHostOf, isTextEditable } from "./keys";
@@ -56,6 +56,8 @@ export interface FocusFollowOptions {
    * true when hybrid input carried over what the page's field holds.
    */
   handOver?(gone: Element, field: Element): boolean;
+  /** The page has not acknowledged the person's last press: a report may be from before it. */
+  pressOutstanding?(): boolean;
   now?(): number;
 }
 
@@ -64,6 +66,12 @@ export const STRANDED_TYPING_MS = 5_000;
 
 export interface FocusFollower {
   remoteFocus(focus: RemoteFocus): void;
+  /**
+   * An acknowledgement settled, with what it says of the page's focused field (`undefined`: not
+   * known). A report that came before the page acknowledged a press is followed only now, if the
+   * page's focus is still there: the person may have pressed another field since it was made.
+   */
+  settled(edit: EditState | null | undefined): void;
   /** Install the local-activity watchers in one replay document; returns their cleanup. */
   watch(doc: Document): () => void;
   /**
@@ -96,6 +104,8 @@ export function typesText(event: KeyboardEvent): boolean {
 
 export function createFocusFollower(options: FocusFollowOptions): FocusFollower {
   let remote: RemoteFocus | null = null;
+  /** `remote` came while a press was not acknowledged, and is not followed yet. */
+  let early = false;
   let composing = false;
   let pointerHeld = false;
   let typedAt = Number.NEGATIVE_INFINITY;
@@ -216,10 +226,19 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
     return true;
   };
 
-  return {
+  const follower: FocusFollower = {
     current: () => remote,
+    settled(edit) {
+      if (!early || remote === null || options.pressOutstanding?.() === true) return;
+      early = false;
+      // Elsewhere by now: the page reports that too. (Below 0: in a frame the page cannot name.)
+      if (edit === null || (edit !== undefined && edit.node >= 0 && edit.node !== remote.id))
+        return;
+      follower.remoteFocus(remote);
+    },
     remoteFocus(focus) {
       remote = focus;
+      early = false;
       const ours = options.rootDoc.hasFocus() || hiddenHasFocus();
       if (!focus.editable) {
         if (options.proxyMode?.() === true) return;
@@ -236,6 +255,8 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
         if (mirrorField(focus) !== null || options.followsByItself) moveTo(focus);
         return;
       }
+      early = options.pressOutstanding?.() === true;
+      if (early) return;
       if (!options.followsByItself || !ours || busy()) return;
       moveTo(focus);
     },
@@ -299,4 +320,5 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
       };
     },
   };
+  return follower;
 }

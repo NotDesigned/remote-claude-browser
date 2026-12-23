@@ -24,6 +24,7 @@ import { attachTouchSelect, createGestureClaim, type TouchSelectionUi } from "./
 import { frameTransform } from "./caret";
 import type { ProxyInput } from "./proxy-input";
 import type { HybridInput } from "./hybrid-input";
+import type { SettledAck } from "./input-seq";
 import { attachScrollSync, type ScrollFilter } from "../pipeline/scroll";
 
 export interface MirrorInputOptions {
@@ -57,6 +58,11 @@ export interface MirrorInputOptions {
    * the replay are edited natively and their edits reach the page only through it.
    */
   hybrid?: HybridInput;
+  /** The page's acknowledgements for this tab (input-seq.ts). */
+  acks?: {
+    pressOutstanding(): boolean;
+    subscribe(listener: (settled: SettledAck) => void): () => void;
+  };
 }
 
 /**
@@ -111,7 +117,9 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
     proxyMode: () => options.proxy?.active() === true,
     carry: (field, text) => options.hybrid?.carry(field, text) === true,
     handOver: (gone, field) => options.hybrid?.handOver(gone, field) === true,
+    pressOutstanding: () => options.acks?.pressOutstanding() === true,
   });
+  const stopSettling = options.acks?.subscribe((settled) => follower.settled(settled.edit));
   const stopFollowing = onRemoteFocus(options.replayer, (reported) => {
     // The page counts a date, time or number input as a text field; here it is a control whose
     // own picker or spinner edits it (isTextEditable), never the proxy or a hidden keyboard.
@@ -396,6 +404,7 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
   return () => {
     active = false;
     stopFollowing();
+    stopSettling?.();
     hidden?.dispose();
     hidden = null;
     for (const cleanup of watchedFrames.values()) cleanup();

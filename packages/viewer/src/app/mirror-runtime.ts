@@ -623,6 +623,13 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
           },
         },
         hybrid: hybridInput,
+        acks: {
+          pressOutstanding: () => sequencer.pressOutstanding(tab),
+          subscribe: (listener) =>
+            sequencer.subscribe((settled) => {
+              if (settled.tab === tab) listener(settled);
+            }),
+        },
         send: (message) => {
           if (!presentation.canInput(tab, "dom")) return;
           if (message.t === "value") lastValues.set(message.tab, message);
