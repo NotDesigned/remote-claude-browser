@@ -114,10 +114,10 @@ export interface EditState {
 /**
  * Where the page's caret is taken to be as an input is made: at offset `at` of the text that hashes
  * to `hash`, `presses` arrow presses in from the nearer end. A page moves its caret without a word
- * when it writes its editor again; the gateway then takes it back there before the input.
+ * when it writes its editor again, or puts another with the same text in its place; the gateway then
+ * takes it back there before the input.
  */
 export interface CaretPlace {
-  node: number;
   hash: string;
   at: number;
   from: "start" | "end";
@@ -158,6 +158,11 @@ export type InputAckMsg = {
   iseq: number;
   /** The quiet fence after a burst: no newer input was waiting when it was taken. */
   final?: true;
+  /**
+   * The newest input that is typing (isTyping) and was not given to the page: made for a document
+   * the tab had left, say. Each ack says it, for a page whose numbers go on across its connections.
+   */
+  lost?: number;
 } & (
   | {
       /** Fenced in the page's stream: the input's effects are in it up to `seq` of `epoch`. */
@@ -217,10 +222,10 @@ export type Down =
       /** What this gateway does beyond the base protocol, such as CAP_LIVE_TREE. */
       caps?: string[];
       /**
-       * The last `iseq` it took of this page's input to each tab the page asked about (the
-       * connection's `input` cursors), over its earlier connections: what comes after it is sent
-       * again. A tab not named shows another document by now, and without this the gateway does not
-       * know the page (its first connection, or one restarted): nothing is sent again there.
+       * The last `iseq` it took of this page's input to each tab, over the page's earlier
+       * connections (0 for a tab not named): what comes after it is sent again. Without this the
+       * gateway does not know the page (its first connection, or the gateway was restarted): nothing
+       * is sent again there.
        */
       taken?: Record<TabId, number>;
     }
@@ -435,7 +440,7 @@ export type Up =
       /**
        * The epoch of the page this was made on, here and in `value` and `scroll`: `nodeId` is that
        * document's, and names something else in the one the tab may show by now. The gateway then
-       * drops it.
+       * drops it. A `key` or `text` says it when it goes out late, after a lost connection.
        */
       epoch?: number;
     }
@@ -453,6 +458,7 @@ export type Up =
        */
       expect?: { node: number };
       caret?: CaretPlace;
+      epoch?: number;
       /**
        * keyDown only: the text this key typed here (at most MAX_KEY_TEXT code units), typed as
        * is instead of through the US layout. Older gateways ignore it.
@@ -460,7 +466,14 @@ export type Up =
       text?: string;
     }
   /** Text inserted in one piece (an IME commit, a paste, a keyboard's word) -> Input.insertText. */
-  | { t: "text"; tab: TabId; insert: string; iseq?: number; caret?: CaretPlace }
+  | {
+      t: "text";
+      tab: TabId;
+      insert: string;
+      iseq?: number;
+      caret?: CaretPlace;
+      epoch?: number;
+    }
   /** The value of a control the browser edits itself (a select, a number, a date, a slider). */
   | {
       t: "value";
@@ -647,6 +660,11 @@ export function isAckedInput(msg: Up): msg is InputUp {
   return msg.t === "key" || msg.t === "text" || msg.t === "value";
 }
 
+/** What the person made and would miss: text, a value, a key pressed; not a key let go, or a press. */
+export function isTyping(msg: InputUp): boolean {
+  return msg.t === "text" || msg.t === "value" || (msg.t === "key" && msg.kind === "down");
+}
+
 /** A well-formed input sequence number: a positive safe integer. */
 export function isIseq(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
@@ -713,7 +731,7 @@ export function tryDecodeUp(raw: string): Up | null {
 
 /**
  * Where a viewer stands for one tab: the next sequence number its replay expects or, in the
- * connection's `input` parameter, the first of its own input, made on `epoch`, not acknowledged yet.
+ * connection's `input` parameter, the first of its own input not acknowledged yet, made on `epoch`.
  */
 export interface ResumeCursor {
   tab: TabId;

@@ -96,8 +96,8 @@ export interface Mirror {
   heldCursors(): ResumeCursor[];
   selectTab(tab: TabId): void;
   getActiveTab(): TabId | null;
-  /** The epoch of the page in view: its node ids are that document's. */
-  getEpoch(): number | undefined;
+  /** The epoch of the tab's page, when that is the one in view: its node ids are that document's. */
+  getEpoch(tab: TabId): number | undefined;
   getIframe(): HTMLIFrameElement | null;
   getReplayer(): Replayer | null;
   /** Recompute how the remote viewport fits after the viewer changes size. */
@@ -291,7 +291,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
     clearSwitchTimer();
     sync.catchUp = null;
     delete opts.container.dataset.switching;
-    if (state !== null) state.stage.inert = false;
+    // Without a connection the page in view stays, though another tab was chosen meanwhile.
+    if (state !== null) state.stage.inert = state.tab !== sync.activeTab;
   };
 
   /**
@@ -728,7 +729,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
       notifyHeld();
     },
     getActiveTab: () => sync.activeTab,
-    getEpoch: () => state?.epoch,
+    getEpoch: (tab) => (state?.tab === tab ? state.epoch : undefined),
     getIframe: () => state?.replayer.iframe ?? null,
     getReplayer: () => state?.replayer ?? null,
     refreshViewportLayout: applyViewportLayout,

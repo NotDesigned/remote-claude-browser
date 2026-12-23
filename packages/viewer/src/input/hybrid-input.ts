@@ -404,11 +404,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
    */
   const caretPlace = (session: Session): CaretPlace | undefined => {
     const { text, anchor, head } = session.model;
-    const node = nodeId(session);
     // A password's hash is never told.
-    if (!session.selKnown || anchor !== head || node < 0 || session.field.password)
-      return undefined;
-    return { node, hash: editHash(text), at: head, ...fromNearerEnd(text, head) };
+    if (!session.selKnown || anchor !== head || session.field.password) return undefined;
+    return { hash: editHash(text), at: head, ...fromNearerEnd(text, head) };
   };
 
   /** Sends the ops, the first at `place`; false when any of them was not sent. */

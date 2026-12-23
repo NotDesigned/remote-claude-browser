@@ -378,6 +378,23 @@ describe("D10 recovery triggers", () => {
       mirror.teardown();
     });
 
+    it("keeps the page of the tab left out of use when the connection goes meanwhile", () => {
+      const { container, mirror } = switching();
+      const stage = container.children[0] as unknown as { inert?: boolean };
+      expect([mirror.getEpoch("T1"), mirror.getEpoch("T2")]).toEqual([5, undefined]);
+
+      mirror.selectTab("T2");
+      // Each attempt to connect that fails says so again.
+      mirror.connectionLost();
+      mirror.connectionLost();
+
+      expect(stage.inert).toBe(true);
+      expect(mirror.getEpoch("T2")).toBeUndefined();
+      mirror.selectTab("T1");
+      expect(stage.inert).toBe(false);
+      mirror.teardown();
+    });
+
     it("does not carry the old tab's scroll position into the new one", () => {
       vi.useFakeTimers();
       const capture = vi.fn(() => ({}));
@@ -601,7 +618,7 @@ describe("D10 recovery triggers", () => {
 
       mirror.selectTab("T1");
       expect(stage.inert).toBe(false);
-      expect(mirror.getEpoch()).toBe(1);
+      expect(mirror.getEpoch("T1")).toBe(1);
       mirror.handle({ t: "resync", tab: "T1" });
       mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [full(1000)] });
       expect(stage.inert).toBe(false);

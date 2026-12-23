@@ -23,6 +23,7 @@ import {
   encodeResumeCursors,
   isAckedInput,
   isInputUp,
+  isTyping,
 } from "@mirror/protocol";
 import { apiRequest } from "../api";
 import { createDownloadNotices } from "../auto-download";
@@ -75,11 +76,6 @@ import { viewStorage } from "./view-storage";
 const MIRROR_PICKER_WINDOW_MS = 5_000;
 /** Acks the inputlab keeps for smokes to read, newest last. */
 const INPUT_LAB_LOG = 4_000;
-/**
- * Past this many inputs waiting for the connection (a thousand letters, or many more by an IME) the
- * page takes no more typing until it is back.
- */
-const MAX_WAITING_INPUTS = 2_000;
 /**
  * A composition unchanged for this long is one the person left open, as a phone's keyboard keeps the
  * last word composing: the page they read is not held back for it any longer.
@@ -205,8 +201,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     inView: (tab) => mirror.getActiveTab() === tab && mirror.getReplayer() !== null,
     onLost(tab, lost) {
       dispatch({ type: "input-lost", tab, lost });
-      // Its fields show what was typed: they are built anew from what the page has.
-      if (lost && tab === activeTab()) resync.request(tab, "input given up");
+      // Its fields may show what was typed: they are built anew from what the page has.
+      if (lost && mirror.getEpoch(tab) !== undefined) resync.request(tab, "input given up");
     },
   });
   const pictureLatency = createPictureLatencyProbe({
@@ -228,19 +224,22 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   const sendDomInput = (input: InputUp): boolean => {
     const goes = presentation.inputGoes(input.tab, "dom");
     if (goes === "nowhere") return false;
-    const epoch = mirror.getEpoch();
+    const epoch = mirror.getEpoch(input.tab);
+    // Another tab was chosen, and the page still in view until its own comes is not that tab's.
+    if (epoch === undefined) {
+      if (isTyping(input)) sequencer.lose(input.tab);
+      return false;
+    }
     const msg = "nodeId" in input ? { ...input, epoch } : input;
     if (!isAckedInput(msg)) return goes === "now" && transmit(msg);
     if (msg.t === "ptr" && msg.kind === "down")
       typingPress = pressServesTyping(replayNode(msg.nodeId));
-    const kept = sequencer.push({
+    return sequencer.push({
       msg,
       now: goes === "now",
       epoch,
       keep: msg.t !== "ptr" || typingPress,
     });
-    if (sequencer.waiting(msg.tab) >= MAX_WAITING_INPUTS) presentation.stopTyping();
-    return kept;
   };
   /**
    * Asks for the page's copy of the focused editor (mirror.reconcileEditable). False when this
@@ -618,7 +617,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     onTabMode: (tab, mode) => dispatch({ type: "tab-mode", tab, mode }),
     onInputReady: (ready) => {
       const tab = activeTab();
-      if (ready && tab !== null) sequencer.flush(tab, mirror.getEpoch());
+      if (ready && tab !== null) sequencer.flush(tab);
       // Said once more as the runtime stops, when nothing takes input any longer.
       if (options.isMounted()) options.dispatch({ type: "input-ready", ready });
     },
@@ -792,10 +791,14 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         presentation.handle(message);
         if (message.t === "px" || message.repeat !== true) pictureLatency.received(message.tab);
         break;
-      case "tabs":
+      case "tabs": {
         presentation.handle(message);
         dispatch({ type: "tabs", tabs: message.tabs });
+        const open = message.tabs.map(({ id }) => id);
+        const shown = presentation.activeTab();
+        if (shown !== null && open.includes(shown)) sequencer.keepTabs(open, shown);
         break;
+      }
       case "tab-state":
         presentation.handle(message);
         dispatch({ type: "page-state", tab: message.tab, state: message.state });
@@ -884,13 +887,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     },
     onSpeedSample: (sample) => dispatch({ type: "speed", bps: sample }),
     resumeParam: presentation.resumeParam,
-    inputParam: () => {
-      const tab = activeTab();
-      const epoch = mirror.getEpoch();
-      return encodeResumeCursors(
-        sequencer.cursors(tab === null || epoch === undefined ? null : { tab, epoch }),
-      );
-    },
+    inputParam: () => encodeResumeCursors(sequencer.cursors()),
     onStateChange(state, reconnected) {
       if (disposed) return;
       dispatch({ type: "connection", state });

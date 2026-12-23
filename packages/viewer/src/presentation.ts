@@ -284,8 +284,6 @@ export function createPresentation(options: PresentationOptions) {
   return {
     canInput,
     inputGoes,
-    /** Too much waits already: nothing more is typed until the tab takes input again. */
-    stopTyping: () => void (host.inert = true),
     isDriver: () => driver,
     activeTab: () => tab,
     snapshotApplied,

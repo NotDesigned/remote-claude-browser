@@ -369,7 +369,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
         connection = id ? viewers.get(id) : undefined;
       if (!id || !connection || !connection.authorized() || registry.isClosing(sid)) return;
       const runtime = registry.get(sid);
-      if (!runtime || (isInputUp(message) && !runtime.acks.take(id, message))) return;
+      if (!runtime) return;
       // A valid driver is still forbidden from naming another client's CDP target. What is refused is
       // still answered: input in the tab's queue, as an ack must not cover input still queued before
       // it, and a switch by the next tab list.
@@ -378,6 +378,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
         else if (message.t === "nav" && message.action === "activate") runtime.tabs.refuse(message);
       };
       if (!reachesTab(runtime, message)) return refuse();
+      if (isInputUp(message) && !runtime.acks.take(id, message)) return;
       const routed = await roles.routeUp(id, message, (forwarded) =>
         handle(runtime, id, forwarded),
       );

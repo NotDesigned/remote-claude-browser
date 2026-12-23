@@ -393,9 +393,6 @@ describe("viewer presentation", () => {
     // A field of the replay, on a desktop too.
     host.ownerDocument.activeElement = { tagName: "TEXTAREA", ownerDocument: {} };
     expect(lose()).toBe(false);
-    // Too much waits: typing stops until the page takes input again.
-    controller.stopTyping();
-    expect(host.inert).toBe(true);
     controller.connectionChanged("open", true);
     controller.handle({
       t: "hello",

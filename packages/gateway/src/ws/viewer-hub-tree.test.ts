@@ -158,7 +158,7 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
     input: Object.assign(
       async (id: string, message: InputMsg) => {
         typed.push(message);
-        acks.noteDispatched(id, message, true);
+        acks.noteDispatched(id, message, "done");
       },
       { valueStatusMessages: () => [], viewerLeft: () => undefined },
     ),
@@ -318,6 +318,23 @@ describe("a page that connects again", () => {
     const acked = () => second.received.flatMap((down) => (down.t === "input-ack" ? [down] : []));
     await until(() => acked().some((ack) => ack.final === true));
     expect(acked().at(-1)).toMatchObject({ tab: "T1", iseq: 3 });
+  });
+
+  it("keeps nothing of input to a tab that is not the session's, but answers it", async () => {
+    open = await harness();
+    const first = await open.connect("connectionKey=page&input=[]");
+    first.send(type(1));
+    for (let count = 0; count < 3; count++)
+      first.send({ t: "text", tab: `made-up-${count}`, insert: "x", iseq: 7 });
+    const answered = () =>
+      first.received.flatMap((down) =>
+        down.t === "input-ack" && down.tab.startsWith("made-up") ? [down.mode, down.final] : [],
+      );
+    await until(() => answered().length === 6);
+    expect(answered()).toEqual(Array(3).fill(["dispatch", true]).flat());
+    first.socket.terminate();
+    const second = await open.connect("connectionKey=page&input=[]");
+    expect(hello(second)).toHaveProperty("taken", { T1: 1 });
   });
 
   it("numbers from 1 again when it is a page of before, which sends no input cursors", async () => {

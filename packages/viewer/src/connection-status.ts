@@ -32,7 +32,7 @@ export function describeConnection(input: {
   inputUnsynced: boolean;
   /** The gateway's short reason, while input is not synced. */
   inputFailureReason?: string;
-  /** Something typed was given up after a lost connection. */
+  /** Something typed never reached the page. */
   inputLost?: boolean;
   inputReady: boolean;
 }): ConnectionStatus {
@@ -91,7 +91,7 @@ export function describeConnection(input: {
       text: "输入未同步",
       tone: "bad",
       reason:
-        "断线前后输入的内容有一部分没有发到远程页面：页面已经换了，或断开太久。输入框里显示的是远程页面现有的内容，请检查后重新输入。",
+        "你输入的内容有一部分没有发到远程页面：页面已经换了、关闭后重新打开，或断开太久。输入框里显示的是远程页面现有的内容，请检查后重新输入。",
     };
   if (!input.inputReady)
     return {

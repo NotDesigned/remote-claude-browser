@@ -102,8 +102,9 @@ function page(
     allowsInput: () => true,
     noteInput: () => undefined,
     viewportFor: () => ({ w: 100, h: 100 }),
-    onDispatched: (viewerId, msg, ok) =>
-      scheduler.noteDispatched(viewerId, msg, ok && !(options.fail?.(msg) ?? false)),
+    showsDocument: (_tab, epoch) => hub.showsDocument(epoch),
+    onDispatched: (viewerId, msg, outcome) =>
+      scheduler.noteDispatched(viewerId, msg, options.fail?.(msg) === true ? "failed" : outcome),
     onReset: (tab) => scheduler.reset(tab),
   });
   const scheduler = createAckScheduler({
@@ -165,7 +166,7 @@ describe("input acks", () => {
     let now = 0;
     const scheduler = createAckScheduler({
       fence: async () => ({ reqId: 0, ok: true }),
-      hubFor: () => undefined,
+      hubFor: () => ({ docId: DOC, whenFenced: async () => "timeout" as const }),
       sendTo: () => undefined,
       enqueue: () => fenced.push(now),
       now: () => now,
@@ -178,17 +179,17 @@ describe("input acks", () => {
       insert: "x",
       iseq,
     });
-    for (let iseq = 1; iseq <= 63; iseq++) scheduler.noteDispatched("driver", key(iseq), true);
+    for (let iseq = 1; iseq <= 63; iseq++) scheduler.noteDispatched("driver", key(iseq), "done");
     expect(fenced).toEqual([]);
-    scheduler.noteDispatched("driver", key(64), true);
+    scheduler.noteDispatched("driver", key(64), "done");
     expect(fenced).toEqual([0]);
     now = 10;
-    scheduler.noteDispatched("driver", key(65), true);
+    scheduler.noteDispatched("driver", key(65), "done");
     now = 2_009;
-    scheduler.noteDispatched("driver", key(66), true);
+    scheduler.noteDispatched("driver", key(66), "done");
     expect(fenced).toEqual([0]);
     now = 2_010;
-    scheduler.noteDispatched("driver", key(67), true);
+    scheduler.noteDispatched("driver", key(67), "done");
     expect(fenced).toEqual([0, 2_010]);
   });
 
@@ -297,7 +298,7 @@ describe("input acks", () => {
     let now = 0;
     const scheduler = createAckScheduler({
       fence: async () => ({ reqId: 0, ok: false, err: UNKNOWN_FENCE_ERROR }),
-      hubFor: () => undefined,
+      hubFor: () => ({ docId: DOC, whenFenced: async () => "timeout" as const }),
       sendTo: (_viewer, ack) => sent.push(ack),
       enqueue: (_tab, task) => {
         enqueued.push("fence");
@@ -337,21 +338,21 @@ describe("input acks", () => {
       iseq,
     });
     for (let iseq = 1; iseq <= 10; iseq++) {
-      scheduler.noteDispatched("driver", ptr(iseq, iseq % 2 === 0 ? "wheel" : "move"), true);
+      scheduler.noteDispatched("driver", ptr(iseq, iseq % 2 === 0 ? "wheel" : "move"), "done");
       await advance(33);
     }
     scheduler.noteDispatched(
       "driver",
       { t: "scroll", tab: TAB, nodeId: 0, x: 0, y: 1, iseq: 11 },
-      true,
+      "done",
     );
     expect(enqueued).toEqual([]);
     // A key, then the pointer keeps moving: the burst still gets its final ack.
-    scheduler.noteDispatched("driver", { t: "text", tab: TAB, insert: "a", iseq: 12 }, true);
+    scheduler.noteDispatched("driver", { t: "text", tab: TAB, insert: "a", iseq: 12 }, "done");
     expect(enqueued).toEqual([]);
     for (let iseq = 13; iseq <= 20; iseq++) {
       await advance(33);
-      scheduler.noteDispatched("driver", ptr(iseq, "move"), true);
+      scheduler.noteDispatched("driver", ptr(iseq, "move"), "done");
     }
     await advance(QUIET_FENCE_MS);
     expect(enqueued).toEqual(["fence"]);
@@ -384,7 +385,7 @@ describe("input acks", () => {
     scheduler.noteDispatched(
       "driver",
       { t: "value", tab: TAB, nodeId: 9, value: "a", iseq: 1 },
-      false,
+      "refused",
     );
     await settle();
     expect(acks).toHaveLength(1);
@@ -464,11 +465,11 @@ describe("a page's input over its connections", () => {
   function connecting(options: Parameters<typeof page>[0] = {}) {
     let connection = 0;
     const p = page({ ...options, isDriver: (viewerId) => viewerId === `viewer-${connection}` });
-    const connect = (key: string | undefined = "page", nextSeq = 1, epoch = EPOCH, tab = TAB) =>
-      p.scheduler.greet(`viewer-${++connection}`, key, [{ tab, epoch, nextSeq }]);
-    const type = (iseq: number) => {
+    const connect = (key: string | undefined = "page", nextSeq = 1) =>
+      p.scheduler.greet(`viewer-${++connection}`, key, [{ tab: TAB, epoch: EPOCH, nextSeq }]);
+    const type = (iseq: number, epoch?: number) => {
       const viewerId = `viewer-${connection}`;
-      const message: InputMsg = { t: "text", tab: TAB, insert: String(iseq), iseq };
+      const message: InputMsg = { t: "text", tab: TAB, insert: String(iseq), iseq, epoch };
       if (p.scheduler.take(viewerId, message)) void p.relay(viewerId, message);
     };
     return { ...p, connect, type };
@@ -533,15 +534,61 @@ describe("a page's input over its connections", () => {
     expect(state.text).toBe("12");
   });
 
-  it("names no tab that shows another document by now, or that is closed", async () => {
-    const { connect, type, state } = connecting();
+  it("says how far it came also when the tab shows another document by now, or is closed", async () => {
+    const { connect, type, state, hub, acks } = connecting();
     connect();
     type(1);
     await settle();
-    expect(connect("page", 1, EPOCH - 1)).toEqual({});
-    expect(connect("page", 1, EPOCH, "tab-2")).toEqual({});
+    hub.ingest({ kind: "hello", docId: DOC + 1, url: "https://y/", isTop: true, ts: 1 });
+    expect(connect("page", 1)).toEqual({ [TAB]: 1 });
+    await settle(FENCE_TIMEOUT_MS + QUIET_FENCE_MS);
+    expect(acks.at(-1)).toMatchObject(["viewer-2", { iseq: 1, final: true }]);
     state.closed = true;
-    expect(connect("page", 1)).toEqual({});
+    expect(connect("page", 1)).toEqual({ [TAB]: 1 });
+    await settle();
+    expect(acks.at(-1)).toMatchObject(["viewer-3", { iseq: 1, mode: "dispatch", final: true }]);
+  });
+
+  it("gives typing to no other document than the one it was made on, and says so until heard", async () => {
+    const { connect, type, state, acks } = connecting();
+    connect();
+    type(1, EPOCH);
+    await settle();
+    expect(acks.at(-1)![1]).toMatchObject({ iseq: 1, final: true });
+    expect(acks.at(-1)![1].lost).toBeUndefined();
+    // Made on the page before, and sent as the tab showed the next one already.
+    type(2, EPOCH - 1);
+    type(3, EPOCH - 1);
+    connect("page", 2);
+    type(4, EPOCH);
+    await settle();
+    expect(state.text).toBe("14");
+    // On the connection there is now, whichever it was made on.
+    expect(acks.at(-1)).toMatchObject(["viewer-2", { iseq: 4, lost: 3, final: true }]);
+  });
+
+  it("says nothing is lost of a key let go, a press, or what the page itself did not take", async () => {
+    const { scheduler, acks } = connecting({ fail: (msg) => msg.t === "value" });
+    scheduler.greet("driver", "page", []);
+    const refused: InputMsg[] = [
+      { t: "key", tab: TAB, kind: "up", key: "Enter", code: "Enter", mods: 0, iseq: 1 },
+      {
+        ...{ t: "ptr", tab: TAB, kind: "down", nodeId: 1, rx: 0, ry: 0, vx: 0, vy: 0 },
+        buttons: 1,
+        mods: 0,
+        iseq: 2,
+      },
+    ];
+    for (const message of refused) {
+      scheduler.take("driver", message);
+      scheduler.refuse("driver", message);
+    }
+    const value: InputMsg = { t: "value", tab: TAB, nodeId: 9, value: "a", iseq: 3 };
+    scheduler.take("driver", value);
+    scheduler.noteDispatched("driver", value, "failed");
+    await settle();
+    expect(acks.at(-1)![1]).toMatchObject({ iseq: 3, final: true });
+    expect(acks.some(([, ack]) => ack.lost !== undefined)).toBe(false);
   });
 
   it("does not know a page after another one had the session, or of before pages said who they are", () => {

@@ -31,7 +31,7 @@ export interface RuntimeState {
    * truthiness.
    */
   inputFailures: Record<TabId, string>;
-  /** The tabs in which something typed was given up: the page never got it. */
+  /** The tabs with something typed that never reached the page. */
   inputLost: Record<TabId, true>;
   pageStates: Record<TabId, PageState>;
   activeTab: TabId | null;

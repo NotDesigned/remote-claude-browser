@@ -365,18 +365,14 @@ describe("hybrid input: delivery", () => {
     t.clear();
     compose("你", 7);
     expect(t.log()).toEqual(["text:你"]);
-    expect(carets()).toEqual([
-      { node: 7, hash: editHash("abcdef"), at: 6, from: "end", presses: 0 },
-    ]);
+    expect(carets()).toEqual([{ hash: editHash("abcdef"), at: 6, from: "end", presses: 0 }]);
     // Moved here since: it is where the arrows to there begin.
     t.settle("abcdef你");
     t.clear();
     t.set("abcdef你", 2);
     compose("好", 3);
     expect(t.log()).toEqual([...Array(5).fill("ArrowLeft"), "text:好"]);
-    expect(carets()).toEqual([
-      { node: 7, hash: editHash("abcdef你"), at: 7, from: "end", presses: 0 },
-    ]);
+    expect(carets()).toEqual([{ hash: editHash("abcdef你"), at: 7, from: "end", presses: 0 }]);
     expect(t.sent[0]).toHaveProperty("caret");
     // Not known at all: it starts from an end of the text itself.
     t.hybrid.remoteFocus(null);
