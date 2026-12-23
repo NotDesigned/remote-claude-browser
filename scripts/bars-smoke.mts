@@ -36,7 +36,18 @@ const DEVICES: Record<
 };
 
 const chat = await readFile("scripts/fixtures/chat.html");
+/** A page that scrolls as a whole, and stays where it is when its window changes. */
+const article = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>last</title><body>${"<p>山里的天气变得很快，要带一件薄外套和足够的水。</p>".repeat(90)}
+  <button id="last">返回目录</button><script>
+    window.presses = [];
+    addEventListener("click", ({ target }) => presses.push(target.id || target.className), true);
+  </script>`;
 const site = createServer(async (request, response) => {
+  if (request.url === "/article")
+    return void response
+      .writeHead(200, { "content-type": "text/html; charset=utf-8" })
+      .end(article);
   if (!request.url?.startsWith("/chat")) return void response.writeHead(404).end();
   if (request.url.includes("slow")) await delay(1_500);
   response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(chat);
@@ -152,6 +163,14 @@ async function person(name: string) {
       phone ? page.locator(selector).tap() : page.locator(selector).click(),
     pressAt: (x: number, y: number) =>
       phone ? page.touchscreen.tap(x, y) : page.mouse.click(x, y),
+    /** Puts the bars away, or back. */
+    async toggle() {
+      const away = await me.away();
+      if (!phone) return page.keyboard.press("Control+Shift+Backslash");
+      if (away) await me.open();
+      else await me.press("#shell-menu-toggle");
+      await me.press(away ? "#bars-show" : "#bars-put-away");
+    },
     async open() {
       await (phone ? ball.tap() : ball.click());
       await panel.and(page.getByRole("dialog", { name: "顶栏" })).waitFor();
@@ -537,6 +556,42 @@ async function show(me: Person) {
   assert.equal(await me.away(), null, `${name}: remembered`);
 }
 
+/** At its end a page stays there as the bars come back, one that keeps itself there or not. */
+async function pressTheLast(me: Person) {
+  const { page, name, viewport, bars, remote } = me;
+  const field = page.getByLabel("Address");
+  for (const [path, last, scroller] of [
+    ["/chat?title=end", "copy", "chat"],
+    ["/article", "last", "document.scrollingElement"],
+  ] as const) {
+    await field.fill(new URL(path, address()).href);
+    await field.press("Enter");
+    await page.waitForFunction((title) => document.title === title, last === "copy" ? "end" : last);
+    await me.ready();
+    await me.there("window.following = false");
+    await me.toggle();
+    await me.reaches("the whole window", "innerHeight", viewport.height);
+    const button = remote.locator(`#${last}`);
+    for (const up of [300, 0]) {
+      await button.evaluate((button, up) => {
+        const around = button.closest("#chat") ?? button.ownerDocument.scrollingElement!;
+        around.scrollTop = around.scrollHeight - around.clientHeight - up;
+      }, up);
+      await delay(700);
+    }
+    const left = `(({ scrollHeight, clientHeight, scrollTop }) =>
+      Math.round(scrollHeight - clientHeight - scrollTop))(${scroller})`;
+    await me.reaches(`the end of ${path}`, left, 0);
+    await me.toggle();
+    await me.reaches("the height the bars leave", "innerHeight", viewport.height - bars);
+    await me.reaches(`the end of ${path} again`, left, 0);
+    const { x, y, width, height } = (await button.boundingBox())!;
+    await me.there("presses.length = 0");
+    await me.pressAt(x + width / 2, y + height / 2);
+    await me.reaches("a press on the last button in sight", "presses", [last]);
+  }
+}
+
 try {
   await gateway.ready(60_000);
   const only = process.env.BARS_SMOKE_ONLY;
@@ -544,7 +599,20 @@ try {
   for (const name of only ? [only] : Object.keys(DEVICES)) {
     const me = await person(name);
     try {
-      for (const step of [arrive, putAway, readOn, useThem, moveIt, loseIt, inPictures, show]) {
+      const all = [
+        arrive,
+        putAway,
+        readOn,
+        useThem,
+        moveIt,
+        loseIt,
+        inPictures,
+        show,
+        pressTheLast,
+      ];
+      const steps = process.env.BARS_SMOKE_STEPS?.split(",");
+      for (const step of all) {
+        if (steps && !steps.includes(step.name)) continue;
         await step(me);
         console.log(`ok  ${name}: ${step.name}`);
       }

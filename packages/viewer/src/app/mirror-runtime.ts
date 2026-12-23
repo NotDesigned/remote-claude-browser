@@ -477,10 +477,13 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         const scroller = replayScrollerElement(replayer, nodeId);
         if (scroller === null) return [];
         const before = scroller.scrollTop;
+        const toEnd = () => {
+          scroller.scrollTop = scroller.scrollHeight;
+          scroll.keptEnd(tab, nodeId);
+        };
         const hold =
-          // The page will keep it there, and says so when it has the size.
           resize === "ahead" && atEnd(scroller)
-            ? () => void (scroller.scrollTop = scroller.scrollHeight)
+            ? toEnd
             : nodeId === held
               ? holdSight(scroller)
               : () => {};
@@ -494,7 +497,10 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         ];
       });
       placed = null;
-      return () => settle.forEach((done) => done());
+      return () => {
+        settle.forEach((done) => done());
+        if (resize === "page") scroll.pageResized(tab);
+      };
     },
     attachInteraction(tab, replayer) {
       // A press inside the mirror happens in its frame, out of the page's listeners' sight.

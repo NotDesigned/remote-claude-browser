@@ -99,6 +99,16 @@
         border-radius: 14px;
         background: var(--bubble);
       }
+      #copy {
+        display: block;
+        padding: 6px 12px;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        background: none;
+        color: var(--soft);
+        font: inherit;
+        font-size: 13px;
+      }
       #composer {
         display: flex;
         flex: none;
@@ -183,6 +193,7 @@
           turn.append(Object.assign(document.createElement("span"), { textContent: text }));
           chat.append(turn);
         }
+      chat.insertAdjacentHTML("beforeend", '<button id="copy">复制</button>');
       // After it has been drawn, as by a page that renders its answer to a new size.
       const follow = () => following && (chat.scrollTop = chat.scrollHeight);
       follow();
