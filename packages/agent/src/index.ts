@@ -62,6 +62,25 @@ const LEGACY_GUARD_NAME = "@mirror/agent/installed";
 /** Voice and the working mark are for Claude's own page only. */
 const CLAUDE_HOSTNAME = "claude.ai";
 
+/**
+ * The pointer is the viewer's own, and the page's :hover shows under it at once. rrweb would record
+ * its way in batches of 500 ms and replay it place by place: a second highlight that trails behind,
+ * each step searching and restyling the whole page. Focus and blur are the page's, and stay.
+ */
+const UNRECORDED_POINTER = {
+  mousemove: false,
+  mouseInteraction: {
+    MouseUp: false,
+    MouseDown: false,
+    Click: false,
+    ContextMenu: false,
+    DblClick: false,
+    TouchStart: false,
+    TouchEnd: false,
+    TouchCancel: false,
+  },
+};
+
 (() => {
   const w = window as unknown as Record<PropertyKey, unknown>;
   // Capture at the very start of agent initialization. The adapter uses these references for
@@ -230,9 +249,12 @@ const CLAUDE_HOSTNAME = "claude.ai";
       ...MIRROR_RECORD_CLASSES,
       recordCrossOriginIframes: true,
       recordCanvas,
+      sampling: {
+        ...UNRECORDED_POINTER,
+        ...(recordCanvas ? { canvas: config.canvas.fps } : {}),
+      },
       ...(recordCanvas
         ? {
-            sampling: { canvas: config.canvas.fps },
             dataURLOptions: { type: "image/webp", quality: config.canvas.quality },
           }
         : {}),
