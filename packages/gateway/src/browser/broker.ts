@@ -22,11 +22,12 @@ export async function pipeTransport(path: string): Promise<ConnectionTransport> 
   let pending = "";
   socket.setEncoding("utf8");
   socket.on("data", (chunk: string) => {
-    pending += chunk;
-    let separator: number;
-    while ((separator = pending.indexOf("\0")) !== -1) {
-      const message = pending.slice(0, separator);
-      pending = pending.slice(separator + 1);
+    // Only the chunk is searched: a message may be many megabytes long.
+    const [rest, ...next] = chunk.split("\0");
+    pending += rest;
+    for (const start of next) {
+      const message = pending;
+      pending = start;
       transport.onmessage?.(message);
     }
   });
