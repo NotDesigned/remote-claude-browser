@@ -434,7 +434,7 @@ await draw("picker", used, async ({ page, options, press, button, shot }) => {
   await shot("picker");
   await button("菜单");
   await shot("menu");
-  await button("菜单");
+  await page.keyboard.press("Escape");
   await manage("研究");
   await shot("picker-card-menu");
   await button("查看详情");
