@@ -171,6 +171,7 @@ function toTargetRef(
     ...(targetInfo.browserContextId === undefined
       ? {}
       : { browserContextId: targetInfo.browserContextId }),
+    address: targetInfo.url,
   };
 }
 
