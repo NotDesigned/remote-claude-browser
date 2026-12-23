@@ -167,6 +167,11 @@ export interface HybridInput {
   pageValue(nodeId: number, text: string): boolean;
   /** An acknowledgement of the active tab settled. */
   settled(ack: SettledAck): void;
+  /**
+   * The replay is about to play some of the page's stream. What this returns, called after it, puts
+   * the person's caret back where the page has put other nodes with the same text under it.
+   */
+  playing(): () => void;
   /** The replay applied more of the page's stream. */
   replayApplied(): void;
   /** The focused editing host was patched from the page's copy. */
@@ -212,7 +217,7 @@ interface Session {
   /** The field before the edit under way. */
   before: FieldState | null;
   composing: boolean;
-  /** An IME made what is not sent yet: the page had time to move its caret, unseen here. */
+  /** The page had time to move its caret, unseen here: an IME composes, or it wrote its text anew. */
   composed: boolean;
   /**
    * The person edited the field since the last commit (an input event of theirs came): only then
@@ -1609,6 +1614,17 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         const asked = options.reconcile?.() === true;
         note(`reconcile ${asked}`);
       }
+    },
+    playing() {
+      const session = current;
+      const at = session?.field.element.ownerDocument.getSelection?.()?.anchorNode;
+      if (session?.field.kind !== "editable" || !at || !session.field.element.contains(at))
+        return () => {};
+      return () => {
+        if (at.isConnected || session.field.text() !== localText(session)) return;
+        session.field.write(localText(session), session.localSel);
+        session.composed = true;
+      };
     },
     replayApplied() {
       if (!active() || current === null || current.field.kind !== "editable") return;

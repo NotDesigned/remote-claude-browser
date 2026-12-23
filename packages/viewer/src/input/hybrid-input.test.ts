@@ -1469,6 +1469,31 @@ describe("hybrid input: editing hosts", () => {
     expect(t.read().text).toBe("");
   });
 
+  it("keeps the caret where the page puts the same text in other nodes under it", () => {
+    const t = setup({ editable: true });
+    const nodes = [t.doc.createElement("p"), t.doc.createElement("p")];
+    let line = nodes[0]!;
+    t.field.append(line);
+    Object.assign(t.doc, { getSelection: () => ({ anchorNode: line }) });
+    t.focus();
+    t.type("abcd");
+    t.settle("abcd");
+    t.set("abcd", 2);
+    t.doc.emit(fakeEvent("selectionchange"));
+    const played = t.hybrid.playing();
+    line.remove();
+    line = nodes[1]!;
+    t.field.append(line);
+    t.set("abcd", 0);
+    played();
+    expect(t.read()).toEqual({ text: "abcd", anchor: 2, head: 2 });
+    // Where the nodes stay, a caret that moves is the page's or the person's.
+    const again = t.hybrid.playing();
+    t.set("abcd", 0);
+    again();
+    expect(t.read()).toEqual({ text: "abcd", anchor: 0, head: 0 });
+  });
+
   it("goes on, with text and caret, in the editor the page puts in place of the one typed in", () => {
     const t = setup({ editable: true });
     t.focus();

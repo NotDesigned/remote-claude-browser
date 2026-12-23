@@ -531,7 +531,11 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         ];
       });
       placed = null;
-      return () => settle.forEach((done) => done());
+      const caret = hybridInput.playing();
+      return () => {
+        settle.forEach((done) => done());
+        caret();
+      };
     },
     attachInteraction(tab, replayer) {
       // A press inside the mirror happens in its frame, out of the page's listeners' sight.
