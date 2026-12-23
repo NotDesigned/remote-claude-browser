@@ -1,7 +1,13 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { editHash, type Up } from "@mirror/protocol";
-import { createHybridInput, createHybridLab, ENGAGED_MS, RELEASE_MS } from "./hybrid-input";
+import {
+  createHybridInput,
+  createHybridLab,
+  ENGAGED_MS,
+  MUTATION_CHECK_MS,
+  RELEASE_MS,
+} from "./hybrid-input";
 import { editableFieldText, type HybridField } from "./hybrid-field";
 import type { FieldState, Sel } from "./hybrid-plan";
 import type { SettledAck } from "./input-seq";
@@ -27,7 +33,7 @@ function fakeEditable(element: FakeElement) {
 
 function setup(options: { editable?: boolean; tag?: string } = {}) {
   const doc = new FakeDocument();
-  const field = doc.createElement(options.editable ? "div" : (options.tag ?? "textarea"));
+  let field = doc.createElement(options.editable ? "div" : (options.tag ?? "textarea"));
   if (options.editable) {
     field.isContentEditable = true;
     field.setAttribute("contenteditable", "true");
@@ -62,6 +68,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
     lastStamped: () => stamped,
     outstanding: () => stamped - settledTo,
     getNodeId: (node) => (node === (field as never) ? 7 : -1),
+    nodeFor: (id) => (id === 7 ? (field as never) : null),
     echo: {
       input: (focus) => echoed.push(focus.nodeId),
       keyDown: () => undefined,
@@ -125,15 +132,15 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
     set(text, anchor, head);
     emit("input", { inputType, isComposing: false });
   };
-  /** The page acknowledges everything sent; its field holds `text` with the selection `sel`. */
-  const settle = (text: string, sel: [number, number] = [text.length, text.length]) => {
+  /** The page acknowledges everything sent; its field `node` holds `text`, selected at `sel`. */
+  const settle = (text: string, sel: [number, number] = [text.length, text.length], node = 7) => {
     settledTo = stamped;
     const ack: SettledAck = {
       tab: "t",
       iseq: stamped,
       mode: "page",
       fenced: true,
-      edit: { node: 7, len: text.length, hash: editHash(text), sel },
+      edit: { node, len: text.length, hash: editHash(text), sel },
       final: true,
     };
     hybrid.settled(ack);
@@ -164,8 +171,21 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
       detach();
       hybrid.attach(doc as never);
     },
+    /** So is a value field, holding what the page's snapshot has. */
+    rebuiltField: (value: string) => {
+      const state = hybrid.restoreHook.capture({} as never)!;
+      detach();
+      const built = doc.createElement(options.tag ?? "textarea");
+      built.type = field.type;
+      built.value = value;
+      field = built;
+      hybrid.restoreHook.restore({} as never, state, { getNode: () => built as never });
+      hybrid.attach(doc as never);
+    },
     doc,
-    field,
+    get field() {
+      return field;
+    },
     next,
     nextState: nextEditable.state,
     other,
@@ -810,7 +830,93 @@ describe("hybrid input: the page's changes", () => {
     expect(t.log()).toEqual(Array(5).fill("ArrowRight"));
   });
 
-  it("ignores a password's masked value, but not its emptying", () => {
+  it("does not count on the page's caret in a field the person comes back to", async () => {
+    const t = setup();
+    t.focus();
+    t.type("hello");
+    t.settle("hello");
+    t.doc.activeElement = null;
+    t.emit("focusout");
+    await Promise.resolve();
+    t.clear();
+    // The press that brings focus back puts the page's caret somewhere, and the one here at 2.
+    t.focus();
+    t.set("hello", 2);
+    t.type("X");
+    expect(t.log()).toEqual(["Ctrl+a", "ArrowLeft", "ArrowRight", "ArrowRight", "char:X"]);
+  });
+
+  it("goes on in the same text when the page is rebuilt from before the last keys", () => {
+    const t = setup();
+    t.set("jkl", 0);
+    t.focus();
+    t.type("ab");
+    t.clear();
+    t.rebuiltField("jkl");
+    expect(t.read()).toEqual({ text: "abjkl", anchor: 2, head: 2 });
+    t.type("c");
+    expect(t.log()).toEqual(["char:c"]);
+    // What the page has is still what shows in the end.
+    t.hybrid.pageValue(7, "abcjkl!");
+    t.settle("abcjkl!", [3, 3]);
+    expect(t.read()).toEqual({ text: "abcjkl!", anchor: 3, head: 3 });
+  });
+
+  it("shows the page's value once a rebuilt field's last input is acknowledged without one", () => {
+    const t = setup();
+    t.focus();
+    t.type("ab");
+    t.rebuiltField("page's");
+    expect(t.read().text).toBe("ab");
+    t.settle("page's");
+    expect(t.read().text).toBe("page's");
+  });
+
+  it("shows what the page has in a field whose last keys went to another", async () => {
+    const t = setup();
+    t.focus();
+    t.type("user");
+    t.hybrid.pageValue(7, "user");
+    t.settle("user");
+    // Tab: the page moves on, and the next keys are its next field's.
+    t.emit("keydown", { key: "Tab", code: "Tab" });
+    t.type("pw");
+    t.doc.activeElement = null;
+    t.emit("focusout");
+    await Promise.resolve();
+    t.settle("pw", [2, 2], 9);
+    expect(t.read().text).toBe("user");
+  });
+
+  it("never types a password's mask", () => {
+    const t = setup({ tag: "input" });
+    t.field.type = "password";
+    t.set("***", 3);
+    t.focus();
+    // The replay writes the page's longer mask in, past the stream's values.
+    t.set("*****", 5);
+    t.edit("insertText", "*****d", 6);
+    expect(t.log().filter((entry) => entry !== "Ctrl+a" && !entry.startsWith("Arrow"))).toEqual([
+      "text:d",
+    ]);
+    // An edit among characters that look the same is made where it was made here.
+    t.settle("", [0, 0]);
+    t.clear();
+    t.set("*****d", 2);
+    t.edit("deleteContentBackward", "****d", 1);
+    expect(t.log().slice(-1)).toEqual(["Backspace"]);
+    // One the person typed is.
+    t.clear();
+    t.edit("insertText", "*****d", 2);
+    expect(t.log()).toEqual(["text:*"]);
+    // A password manager fills the whole field, without a beforeinput.
+    t.clear();
+    t.set("*secret", 7);
+    t.emit("input", { inputType: "insertReplacementText", isComposing: false });
+    expect(t.log().filter((entry) => entry.startsWith("text:"))).toEqual(["text:*secret"]);
+  });
+
+  it("takes only a password's length from its masked value", () => {
     const t = setup({ tag: "input" });
     t.field.type = "password";
     t.focus();
@@ -819,6 +925,9 @@ describe("hybrid input: the page's changes", () => {
     expect(t.hybrid.pageValue(7, "**")).toBe(true);
     t.advance(1);
     expect(t.read().text).toBe("pw");
+    t.hybrid.pageValue(7, "****");
+    t.advance(1);
+    expect(t.read().text).toBe("****");
     t.hybrid.pageValue(7, "");
     t.advance(1);
     expect(t.read().text).toBe("");
@@ -829,17 +938,15 @@ describe("hybrid input: the page's changes", () => {
     const masked = (anchor: number, head = anchor) => {
       const t = setup({ tag: "input" });
       t.field.type = "password";
-      t.focus();
-      t.type("********");
-      t.clear();
       t.set("********", anchor, head);
+      t.focus();
       return t;
     };
 
     it("deletes the character the person deleted, and types no mask", () => {
       const t = masked(3);
       t.edit("deleteContentBackward", "*******", 2);
-      expect(t.log()).toEqual([...Array(5).fill("ArrowLeft"), "Backspace"]);
+      expect(t.log()).toEqual(["Ctrl+a", "ArrowLeft", ...Array(3).fill("ArrowRight"), "Backspace"]);
     });
 
     it("types a star over a masked character", () => {
@@ -848,23 +955,24 @@ describe("hybrid input: the page's changes", () => {
       expect(t.log().slice(-2)).toEqual(["Shift+ArrowRight", "char:*"]);
     });
 
-    it("has the page undo what brings masked characters back", () => {
+    it("has the page undo and redo, in the order things were done there", () => {
       const t = masked(3);
       t.edit("deleteContentBackward", "*******", 2);
+      t.type("a");
       t.clear();
+      expect(t.emit("keydown", { key: "z", code: "KeyZ", ctrlKey: true }).defaultPrevented).toBe(
+        true,
+      );
+      // From a menu there is no key; what it does here is not read as an edit.
       t.edit("historyUndo", "********", 3);
       t.edit("historyRedo", "*******", 2);
-      t.edit("historyUndo", "********", 3);
-      const presses = t.log().filter((entry) => !entry.includes("Arrow") && entry !== "Ctrl+a");
-      expect(presses).toEqual(["Ctrl+z", "Backspace", "Ctrl+z"]);
-    });
-
-    it("undoes what was typed here as any edit", () => {
-      const t = masked(8);
-      t.type("ab");
+      expect(t.log()).toEqual(["Ctrl+z", "Ctrl+z", "Ctrl+Shift+z"]);
+      // The next edit is one of what the page has then.
       t.clear();
-      t.edit("historyUndo", "********", 8);
-      expect(t.log()).toEqual(["Backspace", "Backspace"]);
+      t.hybrid.pageValue(7, "*******");
+      t.settle("", [2, 2]);
+      t.type("b");
+      expect(t.log().at(-1)).toBe("char:b");
     });
   });
 });
@@ -882,6 +990,22 @@ describe("hybrid input: editing hosts", () => {
     t.settle("a—");
     expect(t.hybrid.model()).toMatchObject({ text: "a—", anchor: 2 });
     expect(t.read()).toEqual({ text: "a—", anchor: 2, head: 2 });
+  });
+
+  it("asks for the page's copy when it changes the editor a button may have sent from", async () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("abc");
+    t.settle("abc");
+    t.doc.emit(fakeEvent("mousedown", { target: t.doc.createElement("button") }));
+    t.doc.activeElement = null;
+    t.emit("focusout");
+    await Promise.resolve();
+    const asked = t.reconciles.length;
+    // Its late clear, which this replay may not have been able to apply.
+    t.hybrid.pageMutation([7]);
+    t.advance(MUTATION_CHECK_MS);
+    expect(t.reconciles).toHaveLength(asked + 1);
   });
 
   it("asks for the page's copy when its text differs once everything is acknowledged", () => {

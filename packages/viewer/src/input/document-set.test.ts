@@ -162,6 +162,7 @@ class FakeDocument {
 }
 
 /** Nobody types here. */
+const acks = { pressOutstanding: () => false, subscribe: () => () => undefined };
 const hybrid = {
   attach: () => () => undefined,
   flush: () => undefined,
@@ -217,6 +218,7 @@ describe("mirror input document set", () => {
       } as unknown as Replayer,
       tab: "T1",
       hybrid,
+      acks,
       send: (message) => sent.push(message),
     });
     for (let i = 0; i < 60; i++) root.flushAnimationFrame();
@@ -249,6 +251,7 @@ describe("mirror input document set", () => {
       } as unknown as Replayer,
       tab: "T1",
       hybrid,
+      acks,
       send: () => undefined,
     });
     expect(child.observers.size).toBe(1);
@@ -301,6 +304,7 @@ describe("mirror input document set", () => {
       replayer,
       tab: "T1",
       hybrid,
+      acks,
       send: (message) => sent.push(message),
     });
     const touch = (x: number) => {
@@ -354,6 +358,7 @@ describe("mirror input document set", () => {
       replayer,
       tab: "T1",
       hybrid,
+      acks,
       send: (message) => sent.push(message),
     });
 

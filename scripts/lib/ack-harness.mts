@@ -14,6 +14,7 @@ import { deflateRawSync } from "node:zlib";
 import { createAckScheduler, type AckScheduler } from "../../packages/gateway/src/input/acks";
 import type { TabHub } from "../../packages/gateway/src/hub/tabhub";
 import type { InputMsg, InputRelayDeps } from "../../packages/gateway/src/input/relay";
+import { delay } from "./wait.mts";
 
 export interface AckHarness {
   /** Spread into createInputRelay's deps. */
@@ -141,10 +142,12 @@ export function createAckHarness(options: {
             const seq = ack.mode === "page" ? ack.seq : undefined;
             const read = options
               .pageText()
-              .then((text) => {
+              .then(async (text) => {
                 if (text === null) return;
                 if (editHash(text) !== edit.hash) {
-                  harness.pageHash.mismatch += 1;
+                  // Read after more input had reached the page: nothing to compare.
+                  await delay(50);
+                  if (Math.max(...dispatchedAt.keys()) === ack.iseq) harness.pageHash.mismatch += 1;
                   return;
                 }
                 harness.pageHash.match += 1;

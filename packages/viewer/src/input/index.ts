@@ -19,6 +19,7 @@ import { attachPointerCapture, createTouchMouseFilter, type SendInput } from "./
 import { attachTouchCapture } from "./touch";
 import { attachWheelCapture } from "./wheel";
 import type { HybridInput } from "./hybrid-input";
+import type { SettledAck } from "./input-seq";
 import { attachScrollSync, type ScrollFilter } from "../pipeline/scroll";
 
 export interface MirrorInputOptions {
@@ -38,6 +39,11 @@ export interface MirrorInputOptions {
   scrollFilter?: ScrollFilter;
   /** Text fields in the replay are edited natively; their edits reach the page only through it. */
   hybrid: HybridInput;
+  /** The page's acknowledgements for this tab (input-seq.ts). */
+  acks: {
+    pressOutstanding(): boolean;
+    subscribe(listener: (settled: SettledAck) => void): () => void;
+  };
 }
 
 /**
@@ -90,7 +96,9 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
     focusMirror: () => replayFrame.focus?.({ preventScroll: true }),
     carry: options.hybrid.carry,
     handOver: options.hybrid.handOver,
+    pressOutstanding: options.acks.pressOutstanding,
   });
+  const stopSettling = options.acks.subscribe((settled) => follower.settled(settled.edit));
   const stopFollowing = onRemoteFocus(options.replayer, (reported) => {
     // The page counts a date, time or number input as a text field; here it is a control whose
     // own picker or spinner edits it (isTextEditable), never a hidden keyboard.
@@ -323,6 +331,7 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
   return () => {
     active = false;
     stopFollowing();
+    stopSettling();
     hidden?.dispose();
     hidden = null;
     for (const cleanup of watchedFrames.values()) cleanup();

@@ -23,6 +23,9 @@ export interface FieldState {
   head: number;
 }
 
+/** A password's character that is not known here (hybrid-field.ts): it can be kept, never typed. */
+export const HIDDEN = /[\ue000-\uf8ff]/;
+
 export type ArrowKey = "ArrowLeft" | "ArrowRight";
 
 export type HybridOp =
@@ -169,7 +172,7 @@ export function planHybridEdit(
  * selection. The range between their common ends is widened to take in the caret, so an edit away
  * from it (autocorrect of the word before, an IME re-composing the previous word) is deleted and
  * typed again from the caret; over a selection, the text replaces it. Null when that takes too many
- * presses, or the edit reaches outside the selection.
+ * presses, the edit reaches outside the selection, or HIDDEN characters would be typed again.
  */
 function keyedEdit(
   prev: FieldState,
@@ -187,6 +190,7 @@ function keyedEdit(
     prev.text.slice(from, prefix) +
     next.text.slice(prefix, next.text.length - suffix) +
     prev.text.slice(kept, to);
+  if (HIDDEN.test(inserted)) return null;
   const ops: HybridOp[] = [];
   if (start === end) {
     ops.push(...presses("Backspace", graphemeCount(prev.text.slice(from, start))));
@@ -266,7 +270,7 @@ export function restoreOps(
   wanted: string,
   caret: number,
 ): HybridOp[] | null {
-  if (page === wanted || !holds(wanted, page)) return null;
+  if (page === wanted || HIDDEN.test(wanted) || !holds(wanted, page)) return null;
   // Typed as text, a line break included: this is no Shift+Enter of the person's.
   const { ops, caret: at } = replaceOps(page, pageSel, wanted, false);
   ops.push(...walkOps(wanted, { anchor: at, head: at }, { anchor: caret, head: caret }));

@@ -361,10 +361,12 @@ async function runMode(
     const lanePage = fingerprints.get("top")!;
     if (mirrored) {
       const fetcher = createAssetFetcher({
-        send: browser.send,
-        sessionFor: () => page.sessionId,
-        // A frame the browser does not have: the browser's own fetch fails.
-        frameFor: () => "no-such-frame",
+        // The browser's own fetch fails.
+        send: (session, method, params) =>
+          method === "Network.loadNetworkResource"
+            ? Promise.reject(new Error("refused"))
+            : browser.send(session, method, params),
+        sessionsFor: () => [page.sessionId],
         directDispatcher: () => new Agent(),
       });
       const ref = {

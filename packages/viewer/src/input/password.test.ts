@@ -1,7 +1,22 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { unmaskedEdit } from "./password";
+import { FakeDocument } from "./fake-dom";
+import { passwordText } from "./password";
 
 describe("editing a password known only to the remote browser", () => {
+  /** The page's password, shown here as `****`, with the person's selection in it. */
+  const prefilled = (start: number, end: number) => {
+    const field = new FakeDocument().createElement("input");
+    field.value = "****";
+    field.setSelectionRange(start, end);
+    const text = passwordText(field as unknown as HTMLInputElement);
+    const before = text.get();
+    /** What the page's own text becomes, `text` being the field's here. */
+    const onPage = (secret = "Ab9!") =>
+      [...text.get()].map((one) => secret[before.indexOf(one)] ?? one).join("");
+    return { field, text, onPage };
+  };
+
   it.each([
     ["insert", [2, 2], "**X**", [3, 3], "AbX9!"],
     ["backspace", [2, 2], "***", [1, 1], "A9!"],
@@ -11,22 +26,23 @@ describe("editing a password known only to the remote browser", () => {
     ["paste over all", [0, 4], "New1!", [5, 5], "New1!"],
   ] as const)(
     "tells the unknown characters apart on %s",
-    (_name, oldSelection, value, selection, expected) => {
-      const edit = unmaskedEdit(
-        { text: "****", anchor: oldSelection[0], head: oldSelection[1] },
-        { text: value, anchor: selection[0], head: selection[1] },
-      );
-      const secret = "Ab9!";
-      const known = (text: string) =>
-        text.replace(/[-]/g, (mask) => secret[edit.before.indexOf(mask)]!);
-      expect(known(edit.before)).toBe(secret);
-      expect(known(edit.after)).toBe(expected);
+    (_name, selection, value, caret, expected) => {
+      const { field, text, onPage } = prefilled(selection[0], selection[1]);
+      expect(onPage()).toBe("Ab9!");
+      text.password.editing();
+      field.value = value;
+      field.setSelectionRange(caret[0], caret[1]);
+      text.password.edited();
+      expect(onPage()).toBe(expected);
     },
   );
 
-  it("knows an undo that brings a masked character back", () => {
-    const deleted = { text: "***", anchor: 1, head: 1 };
-    expect(unmaskedEdit(deleted, { text: "****", anchor: 2, head: 2 }).unknown).toBe(true);
-    expect(unmaskedEdit(deleted, { text: "*a**", anchor: 2, head: 2 }).unknown).toBe(false);
+  it("reads nothing of what the replay writes, and the whole of what a password manager does", () => {
+    const { field, text } = prefilled(4, 4);
+    field.value = "a*b*c";
+    expect(text.get()).toMatch(/^[\ue000-\uf8ff]{5}$/);
+    field.value = "*filled*";
+    text.password.edited();
+    expect(text.get()).toBe("*filled*");
   });
 });
