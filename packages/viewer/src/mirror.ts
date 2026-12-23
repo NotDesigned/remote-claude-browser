@@ -119,6 +119,8 @@ export interface MirrorOpts {
   attachInteraction?(tab: TabId, replayer: Replayer): () => void;
   /** Sees each Replayer from before its snapshot is cast until it is destroyed. */
   watchReplayer?(tab: TabId, replayer: Replayer): () => void;
+  /** Called before some of the page's changes are applied, and what it returns after them. */
+  applying?(tab: TabId, replayer: Replayer): () => void;
   onSnapshotApplied?(snapshot: Snapshot): void;
   /** The page in view reported a new viewport size between snapshots. */
   onViewportResized?(tab: TabId, size: { w: number; h: number }): void;
@@ -225,10 +227,10 @@ export function createMirror(opts: MirrorOpts): Mirror {
     opts.container.appendChild(status);
   };
 
-  const discard = (message: string) => {
+  const discard = (message: string, samePage = false) => {
     const oldState = state;
     state = null;
-    opts.pipeline.reset();
+    opts.pipeline.reset(samePage);
     if (oldState !== null) destroyLive(oldState);
     renderStatus(message);
   };
@@ -376,7 +378,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
     // paint or run the chaos sampler between these operations, so the last good frame remains on
     // screen until this task commits the new iframe without overlapping two rrweb instances.
     if (state !== null && state.tab !== message.tab) setAside("正在显示页面…");
-    else discard("正在显示页面…");
+    else discard("正在显示页面…", message.reason !== "nav");
     parked.drop(message.tab);
     sync.activeTab = message.tab;
     const stage = opts.container.ownerDocument.createElement("div");
@@ -433,6 +435,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
         return;
       case "apply": {
         const live = state!;
+        const applied = opts.applying?.(live.tab, live.replayer);
         for (const event of plan.data) {
           if (!addEvent(live, event)) return;
           const size = viewportResize(event);
@@ -443,6 +446,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
             opts.onViewportResized?.(live.tab, size);
           }
         }
+        applied?.();
         live.nextSeq = plan.seq + plan.data.length;
         opts.onApplied?.(live.tab, live.epoch, live.nextSeq);
       }

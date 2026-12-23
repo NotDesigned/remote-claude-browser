@@ -46,8 +46,10 @@ import { createEchoFilter, localFieldText } from "../pipeline/echo";
 import {
   createScrollFilter,
   replayScrollPosition,
+  replayScrollerElement,
   watchReplayScrollRestores,
 } from "../pipeline/scroll";
+import { holdSight } from "../pipeline/sight";
 import { createPresentation, editingIn } from "../presentation";
 import {
   createLatencyProbe,
@@ -294,9 +296,21 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       }
     },
   });
+  /** The scroller that the page moved last. */
+  let placed: number | null = null;
   const scroll = createScrollFilter({
     send: sendDomInput,
     position: (nodeId) => replayScrollPosition(mirror.getReplayer(), nodeId),
+    end(nodeId) {
+      const scroller = replayScrollerElement(mirror.getReplayer(), nodeId);
+      return scroller && scroller.scrollHeight - scroller.clientHeight;
+    },
+    place(nodeId, x, y) {
+      placed = nodeId;
+      const scroller = replayScrollerElement(mirror.getReplayer(), nodeId);
+      scroller?.scrollTo({ left: x, top: y, behavior: "instant" });
+      return scroller !== null;
+    },
   });
   // Pasted images become attachments of the remote page: stage the files, then open the
   // remote attachment input. Its `filepick` (also published over the socket) pairs with them.
@@ -447,6 +461,27 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       hybridInput.patched();
     },
     watchReplayer: (_tab, replayer) => watchReplayScrollRestores(replayer, scroll),
+    applying(tab, replayer) {
+      // What the page's changes do to a scroller here (what is in sight held in place, a shorter
+      // page) is nobody's scroll.
+      const held = scroll.scrolled(tab);
+      const settle = scroll.scrollers(tab).flatMap((nodeId) => {
+        const scroller = replayScrollerElement(replayer, nodeId);
+        if (scroller === null) return [];
+        const before = scroller.scrollTop;
+        const hold = nodeId === held ? holdSight(scroller) : () => {};
+        return [
+          () => {
+            // Where the page itself moved it, that is its place.
+            if (placed !== nodeId) hold();
+            const { scrollLeft, scrollTop } = scroller;
+            if (scrollTop !== before) scroll.kept(tab, nodeId, scrollLeft, scrollTop);
+          },
+        ];
+      });
+      placed = null;
+      return () => settle.forEach((done) => done());
+    },
     attachInteraction(tab, replayer) {
       // A press inside the mirror happens in its frame, out of the page's listeners' sight.
       const frame = replayer.iframe.contentWindow;

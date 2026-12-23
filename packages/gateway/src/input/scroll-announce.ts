@@ -13,8 +13,8 @@
  */
 import type { WheelPointResult } from "@mirror/protocol";
 
-/** A touch scroll is sent this fast, so it is over well before the exact position follows. */
-const TOUCH_SCROLL_SPEED_PX_S = 2_400;
+/** A finger scrolls once it has moved this far (Chromium's touch slop, 15 px). */
+const TOUCH_SLOP_PX = 16;
 
 export interface ScrollAnnouncerDeps {
   send(sessionId: string, method: string, params?: Record<string, unknown>): Promise<unknown>;
@@ -50,21 +50,24 @@ export function createScrollAnnouncer(deps: ScrollAnnouncerDeps): ScrollAnnounce
         await wheel(sessionId, point);
         return;
       }
-      // A phone does not wheel: a short touch drag is what its person would send. Chromium refuses
-      // a touch gesture when the page is not emulating touch, and then the wheel still goes.
-      try {
-        await deps.send(sessionId, "Input.synthesizeScrollGesture", {
-          x: point.x,
-          y: point.y,
-          xDistance: 0,
-          yDistance: point.dy,
-          gestureSourceType: "touch",
-          preventFling: true,
-          speed: TOUCH_SCROLL_SPEED_PX_S,
+      // A phone does not wheel: a short touch drag is what its person would send. It goes a part of
+      // the way, so that the exact position ends it. (Input.synthesizeScrollGesture answers that it
+      // did this, but the page gets no touchmove and does not scroll.)
+      const lifted = Date.now() / 1_000;
+      const part = TOUCH_SLOP_PX + point.dy * 0.6;
+      for (const [type, moved, before] of [
+        ["touchStart", 0, 0.24],
+        ["touchMove", TOUCH_SLOP_PX, 0.22],
+        ["touchMove", part, 0.2],
+        // By these times the finger rests before it is lifted: the page does not coast on.
+        ["touchMove", part, 0.1],
+        ["touchEnd", undefined, 0],
+      ] as const)
+        await deps.send(sessionId, "Input.dispatchTouchEvent", {
+          type,
+          touchPoints: moved === undefined ? [] : [{ x: point.x, y: point.y + moved }],
+          timestamp: lifted - before,
         });
-      } catch {
-        await wheel(sessionId, point);
-      }
     },
   };
 }

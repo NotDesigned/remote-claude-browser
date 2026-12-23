@@ -1,0 +1,418 @@
+<!doctype html>
+<!--
+  The page scripts/scroll-smoke.mts scrolls: a conversation in the shape of claude.ai's on a phone,
+  with made-up content. A header, a scroller with the turns and a composer under it.
+
+  ?run=<id>      told apart from the page before by this
+  ?turns=<n>     how many turns (default 40)
+  ?whole=1       the page itself scrolls, with no scroller in it
+  ?virtual=1     only the turns near the ones in sight are in the page, as claude.ai keeps them: a
+                 turn above them that turns out taller than supposed moves the scroll position by as
+                 much, and nothing in sight moves
+  ?virtual=flow  the same with the turns one below the other and an empty box for those not there:
+                 the browser's own scroll anchoring keeps what is in sight in place
+  ?older=<n>     near its top the page loads this many turns from before, eight at a time
+  ?images=<ms>   a picture in every other turn that says no size of its own, and how long the server
+                 holds each back
+  ?frame=<url>   an artifact: that page, sandboxed, over the conversation
+
+  The page follows its end while it is there, and stops once it sees a person scroll up (a wheel or
+  a finger), as claude.ai does. window.chat is the smoke's access to it.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Conversation</title>
+    <script src="/probe.js"></script>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        font:
+          16px/24px Arial,
+          sans-serif;
+      }
+      #root {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+      }
+      header,
+      footer {
+        flex: none;
+        height: 48px;
+        background: #eee;
+      }
+      footer {
+        height: 90px;
+      }
+      #scroller {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+      }
+      .whole,
+      .whole body,
+      .whole #root {
+        height: auto;
+      }
+      .whole #scroller {
+        overflow: visible;
+      }
+      #thread {
+        padding: 0 16px;
+        position: relative;
+      }
+      .turn {
+        padding: 12px 0;
+      }
+      .virtual .turn {
+        position: absolute;
+        left: 16px;
+        right: 16px;
+      }
+      .thinking {
+        height: 300px;
+        background: #ddd;
+      }
+      .turn p {
+        margin: 0 0 12px;
+      }
+      .turn img {
+        display: block;
+        margin-bottom: 12px;
+      }
+      .code-scroll {
+        overflow-x: auto;
+        background: #222;
+        color: #eee;
+        margin-bottom: 12px;
+      }
+      pre {
+        margin: 0;
+        padding: 12px;
+        width: max-content;
+        font: 13px/20px monospace;
+      }
+      #artifact {
+        position: fixed;
+        inset: 48px 0 0;
+        width: 100%;
+        height: calc(100% - 48px);
+        border: 0;
+        background: #fff;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <header>Conversation</header>
+      <div id="scroller"><div id="thread"></div></div>
+      <footer>Composer</footer>
+    </div>
+    <script>
+      (() => {
+        const params = new URLSearchParams(location.search);
+        document.documentElement.dataset.run = params.get("run") ?? "";
+        const count = Number(params.get("turns") ?? 40);
+        const whole = params.get("whole") === "1";
+        const virtual = params.has("virtual");
+        const flow = params.get("virtual") === "flow";
+        const hold = params.get("images");
+        document.documentElement.className = whole ? "whole" : "";
+        const scroller = whole ? document.scrollingElement : document.querySelector("#scroller");
+        /** Where its events arrive. */
+        const target = whole ? document : scroller;
+        const thread = document.querySelector("#thread");
+        const { now } = scrollProbe;
+        let seed = 7;
+        const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+        const words =
+          "the model reads a file then writes a patch and runs the tests again while the page follows".split(
+            " ",
+          );
+        const text = (n) =>
+          Array.from({ length: n }, () => words[Math.floor(random() * words.length)]).join(" ");
+        /** What each turn says, made once: a virtual turn comes back as it was. */
+        const turns = Array.from({ length: count }, (_, turn) => ({
+          paragraphs: Array.from({ length: 2 + Math.floor(random() * 4) }, () =>
+            text(8 + Math.floor(random() * 40)),
+          ),
+          code: turn % 3 === 1 ? Array.from({ length: 6 }, () => text(24)).join("\n") : undefined,
+        }));
+        const build = (index) => {
+          const { paragraphs, code, streamed = [] } = turns[index];
+          const turn = document.createElement("div");
+          turn.className = "turn";
+          turn.dataset.turn = String(index);
+          paragraphs.forEach((words, at) => {
+            const p = document.createElement("p");
+            p.dataset.m = `${index}.${at}`;
+            p.textContent = `${index}.${at} ${words}`;
+            turn.append(p);
+          });
+          if (hold !== null && index % 2 === 0) {
+            const image = document.createElement("img");
+            image.src = `/image.svg?height=${120 + (index % 5) * 40}&hold=${hold}&part=${index}&of=${params.get("run")}`;
+            turn.insertBefore(image, turn.lastChild);
+          }
+          if (code !== undefined) {
+            const box = document.createElement("div");
+            box.className = "code-scroll";
+            box.dataset.m = `${index}.code`;
+            box.innerHTML = "<pre></pre>";
+            box.firstChild.textContent = code;
+            turn.append(box);
+          }
+          turn.append(...streamed);
+          return turn;
+        };
+
+        /** Writes the scroll position; `sees`: what is in sight moves with it. */
+        const write = (name, to, sees = true) => {
+          const from = scroller.scrollTop;
+          scroller.scrollTop = to;
+          if (Math.abs(scroller.scrollTop - from) >= 1)
+            scrollProbe.own.push({ at: now(), name, from, to: scroller.scrollTop, sees });
+        };
+
+        // ------------------------------------------------------------- the end is followed
+        let following = false;
+        let finger = null;
+        const furthest = () => scroller.scrollHeight - scroller.clientHeight;
+        target.addEventListener("wheel", ({ deltaY }) => deltaY < 0 && (following = false), {
+          passive: true,
+        });
+        target.addEventListener(
+          "touchstart",
+          ({ touches }) => (finger = touches[0]?.clientY ?? null),
+          { passive: true },
+        );
+        target.addEventListener(
+          "touchmove",
+          ({ touches }) => {
+            if (finger !== null && touches[0].clientY > finger) following = false;
+          },
+          { passive: true },
+        );
+        target.addEventListener("scroll", () => {
+          if (furthest() - scroller.scrollTop <= 4) following = true;
+          if (virtual) layOut();
+        });
+        new ResizeObserver(() => following && write("follow", furthest())).observe(thread);
+
+        // ------------------------------------------------------------- the turns in the page
+        const SUPPOSED = 180;
+        const heights = turns.map(() => undefined);
+        const shown = new Map();
+        const startOf = (index) =>
+          heights.slice(0, index).reduce((sum, height) => sum + (height ?? SUPPOSED), 0);
+        const spacers = flow ? [0, 1].map(() => document.createElement("div")) : [];
+        const place = () => {
+          if (flow) {
+            const [first, last] = [Math.min(...shown.keys()), Math.max(...shown.keys())];
+            spacers[0].style.height = `${startOf(first)}px`;
+            spacers[1].style.height = `${startOf(count) - startOf(last + 1)}px`;
+            return;
+          }
+          let top = 0;
+          heights.forEach((height, index) => {
+            const turn = shown.get(index);
+            if (turn) turn.style.top = `${top}px`;
+            top += height ?? SUPPOSED;
+          });
+          thread.style.height = `${top}px`;
+        };
+        const layOut = () => {
+          for (let pass = 0; pass < 5; pass += 1) {
+            const from = scroller.scrollTop - 400;
+            const to = scroller.scrollTop + scroller.clientHeight + 400;
+            let top = 0;
+            const wanted = new Set();
+            heights.forEach((height, index) => {
+              const bottom = top + (height ?? SUPPOSED);
+              if (bottom >= from && top <= to) wanted.add(index);
+              top = bottom;
+            });
+            for (const [index, turn] of shown)
+              if (!wanted.has(index)) {
+                turn.remove();
+                shown.delete(index);
+              }
+            let moved = 0;
+            let changed = false;
+            for (const index of wanted) {
+              if (shown.has(index)) continue;
+              const turn = build(index);
+              const before = [...shown.keys()].filter((other) => other < index).length;
+              const place = before + (flow ? 1 : 0);
+              thread.insertBefore(turn, thread.children[place] ?? null);
+              shown.set(index, turn);
+              const height = turn.offsetHeight;
+              if (heights[index] === height) continue;
+              changed = true;
+              if (startOf(index) < scroller.scrollTop)
+                moved += height - (heights[index] ?? SUPPOSED);
+              heights[index] = height;
+            }
+            place();
+            if (moved !== 0 && !flow) write("measured", scroller.scrollTop + moved, false);
+            if (!changed) return;
+          }
+        };
+        if (virtual) {
+          thread.className = flow ? "" : "virtual";
+          thread.append(...spacers);
+          layOut();
+        } else thread.append(...turns.map((_, index) => build(index)));
+
+        // ------------------------------------------------------------- turns from before
+        let older = Number(params.get("older") ?? 0);
+        let loading = false;
+        target.addEventListener("scroll", () => {
+          if (older === 0 || loading || scroller.scrollTop > 300) return;
+          loading = true;
+          setTimeout(() => {
+            const from = scroller.scrollTop;
+            const height = scroller.scrollHeight;
+            const more = Array.from({ length: Math.min(8, older) }, (_, at) => {
+              const turn = build(at % count);
+              for (const block of turn.querySelectorAll("[data-m]"))
+                block.dataset.m = `before${older}.${block.dataset.m}`;
+              return turn;
+            });
+            older -= more.length;
+            thread.prepend(...more);
+            const to = from + scroller.scrollHeight - height;
+            scroller.scrollTop = to;
+            scrollProbe.own.push({ at: now(), name: "older", from, to, sees: false });
+            loading = false;
+          }, 350);
+        });
+
+        const frame = params.get("frame");
+        if (frame !== null) {
+          const artifact = document.createElement("iframe");
+          artifact.id = "artifact";
+          artifact.setAttribute("sandbox", "allow-scripts allow-same-origin");
+          artifact.src = frame;
+          document.body.append(artifact);
+        }
+
+        // ------------------------------------------------------------- what the smoke asks
+        let streaming;
+        let working;
+        document.addEventListener("click", () => (scrollProbe.pressed += 1));
+        window.chat = {
+          at: (share) => write("place", furthest() * share),
+          toEnd: () => {
+            following = true;
+            // A virtual page finds its end as it gets there.
+            for (let pass = 0; pass < 6; pass += 1) {
+              write("place", furthest());
+              if (virtual) layOut();
+            }
+          },
+          /** The page's own scroll, `by` pixels, as a "jump to" button of its makes it. */
+          jump(by, behavior) {
+            const from = scroller.scrollTop;
+            const to = Math.max(0, Math.min(furthest(), from + by));
+            scrollProbe.own.push({ at: now(), name: "jump", from, to, sees: true });
+            scroller.scrollTo({ top: to, behavior });
+          },
+          stream(on) {
+            clearInterval(streaming);
+            if (!on) return;
+            let block;
+            let said = 0;
+            const last = turns.at(-1);
+            const shows = () =>
+              virtual ? shown.get(count - 1) : (thread.querySelector(".turn:last-child") ?? thread);
+            streaming = setInterval(() => {
+              if (said % 30 === 0) {
+                block = document.createElement("p");
+                block.dataset.m = `s.${turns.length}.${said}`;
+                (last.streamed ??= []).push(block);
+                shows()?.append(block);
+              }
+              said += 1;
+              block.append(`${text(2)} `);
+              if (!virtual || !shown.has(count - 1)) return;
+              heights[count - 1] = shows().offsetHeight;
+              place();
+            }, 40);
+          },
+          /** A block of thinking above what is in sight opens, or the one there closes. */
+          think() {
+            const open = thread.querySelector(".thinking");
+            if (open) return open.remove();
+            const thinking = document.createElement("div");
+            thinking.className = "thinking";
+            const top = scroller.getBoundingClientRect().top;
+            const above = [...thread.querySelectorAll(".turn")].filter(
+              (turn) => turn.getBoundingClientRect().bottom < top - 20,
+            );
+            above.at(-1).prepend(thinking);
+          },
+          /** The end of the conversation goes, as a finished tool's output does. */
+          shorten() {
+            const last = thread.querySelector(".turn:last-child");
+            for (const block of [...last.children].slice(-2)) block.remove();
+          },
+          /** Keeps this page's main thread busy, `ms` at a time. */
+          busy(ms) {
+            clearInterval(working);
+            if (ms === 0) return;
+            working = setInterval(() => {
+              const until = performance.now() + ms;
+              while (performance.now() < until);
+            }, ms + 50);
+          },
+          /** This page's frames, and its artifact's. */
+          async collect() {
+            const mine = {
+              frames: scrollProbe.frames,
+              own: scrollProbe.own,
+              pressed: scrollProbe.pressed,
+            };
+            const inner = document.querySelector("#artifact");
+            if (inner === null) return mine;
+            const theirs = await new Promise((done) => {
+              const timer = setTimeout(() => done({ frames: {}, own: [] }), 2_000);
+              addEventListener(
+                "message",
+                ({ data }) => {
+                  clearTimeout(timer);
+                  done(data);
+                },
+                { once: true },
+              );
+              inner.contentWindow.postMessage("collect", "*");
+            });
+            return {
+              ...mine,
+              frames: { ...mine.frames, ...theirs.frames },
+              own: [...mine.own, ...theirs.own],
+            };
+          },
+          watch() {
+            scrollProbe.start([
+              whole
+                ? ["page", { path: [], selector: null }]
+                : ["thread", { path: [], selector: "#scroller" }],
+              ["code", { path: [], selector: ".code-scroll", axis: "x" }],
+            ]);
+            document.querySelector("#artifact")?.contentWindow.postMessage("watch", "*");
+          },
+          tell: (message) =>
+            document.querySelector("#artifact")?.contentWindow.postMessage(message, "*"),
+        };
+      })();
+    </script>
+  </body>
+</html>
