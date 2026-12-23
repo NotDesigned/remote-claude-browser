@@ -113,15 +113,22 @@ export function WorkspaceMenu(props: WorkspaceMenuProps & { children?: Component
       </button>
       {open && (
         <div
-          id="workspace-menu-panel"
-          class="floating popover"
-          ref={panel}
-          role="dialog"
-          aria-label="菜单"
+          class="sheet-layer"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setOpen(false);
+          }}
         >
-          <WorkspaceNav {...props} onDone={close} />
-          {props.children}
-          <WorkspaceAccount {...props} />
+          <div
+            id="workspace-menu-panel"
+            class="floating popover"
+            ref={panel}
+            role="dialog"
+            aria-label="菜单"
+          >
+            <WorkspaceNav {...props} onDone={close} />
+            {props.children}
+            <WorkspaceAccount {...props} />
+          </div>
         </div>
       )}
     </div>

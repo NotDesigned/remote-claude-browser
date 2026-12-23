@@ -268,7 +268,7 @@
   .profile-detail > .icon-btn {
     top: var(--space-2);
   }
-  .workspace-menu > .popover {
+  .workspace-menu .popover {
     top: calc(100% + var(--space-1));
     right: 0;
     width: 280px;

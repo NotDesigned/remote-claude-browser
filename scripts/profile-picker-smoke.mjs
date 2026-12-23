@@ -779,6 +779,18 @@ try {
   assert.equal(await phone.getByRole("button", { name: "删除「新工作」", exact: true }).count(), 0);
   await phone.keyboard.press("Escape");
   await phone.locator(".more-menu .popover").waitFor({ state: "hidden" });
+  // A press beside the menu's sheet closes it, and does not open the card dimmed under it.
+  const small = phone.viewportSize();
+  await phone.setViewportSize({ width: small.width, height: 1000 });
+  await openCardMenu(phone, "新工作", true);
+  const dimmed = await phone.locator("button.profile-card:enabled").first().boundingBox();
+  const sheet = await phone.locator(".more-menu .popover").boundingBox();
+  assert.ok(dimmed.y + 20 < sheet.y, "the first card stays in sight above the sheet");
+  await phone.touchscreen.tap(dimmed.x + 40, dimmed.y + 20);
+  await phone.locator(".more-menu .popover").waitFor({ state: "hidden" });
+  await phone.waitForTimeout(300);
+  assert.equal(admissions.length, beforePhoneRename.admissions);
+  await phone.setViewportSize(small);
   await phone.reload();
   await phone.waitForFunction(
     () => document.querySelector("button.profile-card .profile-name")?.textContent === "新工作",
