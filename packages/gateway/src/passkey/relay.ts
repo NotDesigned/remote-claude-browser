@@ -9,6 +9,7 @@
  */
 import type { PageAsk } from "@mirror/protocol";
 import type { BrowserHandle } from "../browser/launch";
+import { pageOf } from "../browser/target-page";
 import type { OpenAsk, PageAsks } from "../page-asks";
 import type { CdpSend, TargetRef } from "../types";
 import { createPasskey, readRequest, signIn, type PasskeyRequest } from "./authenticator";
@@ -188,7 +189,7 @@ export function createPasskeyRelay(deps: PasskeyRelayDeps) {
         if (tab === undefined || workspace.browser.isTemporary(tab)) return [];
         const place: Place = { tab, frames: [] };
         return [...workspace.targets.values()]
-          .filter((target) => pageOf(target, workspace.targets) === tab)
+          .filter((target) => pageOf(target, workspace.targets)?.targetId === tab)
           .map((target) => look(workspace, place, target));
       }),
     );
@@ -255,11 +256,3 @@ const framesOf = ({ frame, childFrames = [] }: FrameTree): FrameTree["frame"][] 
   frame,
   ...childFrames.flatMap(framesOf),
 ];
-
-/** The page a target belongs to: itself, or the one its frame is in. */
-function pageOf(target: TargetRef, targets: ReadonlyMap<string, TargetRef>): string | undefined {
-  let page: TargetRef | undefined = target;
-  while (page?.type === "iframe")
-    page = page.parentTargetId === undefined ? undefined : targets.get(page.parentTargetId);
-  return page?.targetId;
-}

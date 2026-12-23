@@ -19,6 +19,7 @@ import { createRendererRecovery } from "../browser/recovery";
 import { createClaudeTheme } from "../claude/theme";
 import { createViewportAgreement } from "../hub/viewport";
 import { createAckScheduler, type AckScheduler } from "../input/acks";
+import { createInsertText } from "../input/insert-text";
 import { createInputRelay } from "../input/relay";
 import { createScreencast } from "../px";
 import type { createPixelCapacity } from "../px-capacity";
@@ -196,6 +197,7 @@ export async function createClientRuntime(
     },
     enqueue: (tab, task) => input.enqueue(tab, task),
   });
+  const texts = createInsertText({ browser: scoped, targets });
   const input = createInputRelay({
     onDispatched: acks.noteDispatched,
     onReset: acks.reset,
@@ -203,7 +205,8 @@ export async function createClientRuntime(
     onValueStatus: (tab, failed, reason) =>
       publish({ t: "input-status", tab, failed, ...(reason ? { reason } : {}) }),
     agentLink: ownAgent,
-    send: scoped.send,
+    send: texts.send,
+    textReady: texts.ready,
     callBridge: (session, method, args) => callAgentBridge(browser, session, method, args),
     callFrame: (session, frame, method, args) =>
       callFrameAgent(browser, session, frame, method, args),
