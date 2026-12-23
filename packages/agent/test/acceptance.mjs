@@ -53,7 +53,9 @@ try {
       <main><h1>Remote desktop software</h1><p>A semantic mirror keeps text selectable.</p></main>
       <button id="known">Known target</button>
       <div id="scroller"><div id="scroll-content">Scrollable fixture</div></div>
-      <input id="value-control" value="before">
+      <input id="value-control" type="number" value="1">
+      <input id="unfinished-control" type="number">
+      <input id="text-field" value="typed">
       <input id="checked-control" type="checkbox">
       <input id="radio-first" type="radio" name="choice" value="first" checked>
       <input id="radio-second" type="radio" name="choice" value="second">
@@ -111,12 +113,16 @@ try {
   const knownId = findSerializedId(fullSnapshot.e.data.node, "known");
   const scrollerId = findSerializedId(fullSnapshot.e.data.node, "scroller");
   const valueId = findSerializedId(fullSnapshot.e.data.node, "value-control");
+  const unfinishedId = findSerializedId(fullSnapshot.e.data.node, "unfinished-control");
+  const textId = findSerializedId(fullSnapshot.e.data.node, "text-field");
   const checkedId = findSerializedId(fullSnapshot.e.data.node, "checked-control");
   const radioId = findSerializedId(fullSnapshot.e.data.node, "radio-second");
   const multipleId = findSerializedId(fullSnapshot.e.data.node, "multiple-control");
   assert(Number.isInteger(knownId), "known node is absent from the recorder mirror");
   assert(Number.isInteger(scrollerId), "scroller is absent from the recorder mirror");
   assert(Number.isInteger(valueId), "input is absent from the recorder mirror");
+  assert(Number.isInteger(unfinishedId), "number is absent from the recorder mirror");
+  assert(Number.isInteger(textId), "text field is absent from the recorder mirror");
   assert(Number.isInteger(checkedId), "checkbox is absent from the recorder mirror");
   assert(Number.isInteger(radioId), "radio is absent from the recorder mirror");
   assert(Number.isInteger(multipleId), "multiple select is absent from the recorder mirror");
@@ -165,15 +171,27 @@ try {
     }),
     [35, 45],
   );
-  assert.equal((await command({ cmd: "value", nodeId: valueId, value: "after" })).ok, true);
+  assert.equal((await command({ cmd: "value", nodeId: valueId, value: "2" })).ok, true);
   assert.deepEqual(
     await page.evaluate(() => [
       document.querySelector("#value-control").value,
       window.__input_events,
       window.__change_events,
     ]),
-    ["after", 1, 1],
+    ["2", 1, 1],
   );
+  // A number not finished reads as "" here and in the viewer: sent again, it must not be wiped.
+  await page.focus("#unfinished-control");
+  await page.keyboard.type("-");
+  assert.equal((await command({ cmd: "value", nodeId: unfinishedId, value: "" })).ok, true);
+  await page.keyboard.type("5");
+  assert.equal(
+    await page.evaluate(() => document.querySelector("#unfinished-control").value),
+    "-5",
+  );
+  // No script types into a text field.
+  assert.equal((await command({ cmd: "value", nodeId: textId, value: "x" })).ok, false);
+  assert.equal(await page.evaluate(() => document.querySelector("#text-field").value), "typed");
   assert.equal(
     (await command({ cmd: "value", nodeId: checkedId, value: "on", checked: true })).ok,
     true,

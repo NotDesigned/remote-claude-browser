@@ -487,7 +487,7 @@ async function driveTyping(
   await key("Enter", "Enter");
   await send({ t: "text", tab, insert: "xy" });
   await send({ t: "text", tab, insert: "中文" });
-  await send({ t: "value", tab, nodeId: ids.get("inp")!, value: "typed" });
+  await send({ t: "value", tab, nodeId: ids.get("inp")!, value: "5" });
 
   // The viewer last reported the scroller where it was. The page then followed new output to its
   // end on its own, and the person scrolls up 400 px from there in one message: the page's live
