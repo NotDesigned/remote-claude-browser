@@ -220,8 +220,10 @@ interface Session {
   native: boolean;
   /** The key pressed just before; `event` is null for one made here (lineBreak). */
   lastKey: { key: LastKey; event: KeyboardEvent | null } | null;
-  /** Value fields: the page's latest value from the stream, held back while typing. */
-  pageValue: string | undefined;
+  /** Value fields: the page's value as its stream last told it, held back while typing. */
+  pageValue: string;
+  /** An edit was sent since: the page is taken to hold what it made, unless it went elsewhere. */
+  unheard: boolean;
   /** The person's selection, last seen while the field held the model's text. */
   localSel: Sel;
   /**
@@ -295,6 +297,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   const fieldFor = options.fieldFor ?? domField;
   const lab = options.lab;
   const sessions = new WeakMap<Element, Session>();
+  /** Fields edited since everything sent was last acknowledged (settleLeft). */
+  const edited = new Set<Session>();
   let current: Session | null = null;
   let remoteFocusId: number | null = null;
   let mark: EnterMark | null = null;
@@ -439,7 +443,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         dirty: false,
         native: false,
         lastKey: null,
-        pageValue: undefined,
+        pageValue: read.text,
+        unheard: false,
         localSel: { anchor: read.anchor, head: read.head },
         pending: false,
         pendingFrom: 0,
@@ -450,7 +455,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       const read = session.field.read();
       session.model = read;
       session.localSel = { anchor: read.anchor, head: read.head };
-      session.pageValue = undefined;
+      session.pageValue = read.text;
+      session.unheard = false;
     }
     // Focus came to the field: what brought it (a press, Tab, the page) put the page's caret there.
     session.selKnown = false;
@@ -534,6 +540,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     session.dirty = false;
     session.before = null;
     session.pendingFrom = 0;
+    session.unheard = true;
     if (session.field.kind === "value") session.field.write(text, end);
     // An editing host's replay gets them from the page, in nodes of its own, maybe in deltas
     // played already: written here as well, they would show twice and take the caret along.
@@ -626,7 +633,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     session.model = target;
     session.selKnown = sent;
     session.native = true;
-    if (session.field.kind === "value") session.pageValue = undefined;
+    session.unheard = true;
+    edited.add(session);
     if (lab) lab.edits += 1;
     holdEcho(session);
   };
@@ -718,10 +726,21 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       schedulePoll();
     }, POLL_MS);
   };
+  /** Where the page's focus was after everything sent; undefined while that is not known. */
+  const pageFocus = () => {
+    const tab = options.tab();
+    return tab !== null && lastAck?.iseq === options.lastStamped(tab) ? lastAck.edit : undefined;
+  };
+  /** The page's focus is not in the field: what was typed here last may have gone to another. */
+  const elsewhere = (session: Session) => {
+    const edit = pageFocus();
+    // Below 0: in a frame the page cannot name.
+    return edit === null || (edit !== undefined && edit.node >= 0 && edit.node !== nodeId(session));
+  };
   /** The page's text of the field as this replay last showed it. */
   const pageText = (session: Session) =>
     session.field.kind === "value"
-      ? session.pageValue === undefined
+      ? session.unheard && !elsewhere(session)
         ? session.model.text
         : (session.field.streamed?.(session.pageValue, session.model.text) ?? session.pageValue)
       : session.field.text() === localText(session)
@@ -803,7 +822,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     session.localSel = { anchor: sel.anchor, head: sel.head };
     // Where the page's caret went with its own change is not known (an acknowledgement says).
     session.selKnown = false;
-    session.pageValue = session.field.kind === "value" ? page : undefined;
+    session.pageValue = page;
+    session.unheard = false;
     if (lab) lab.pageApplied += 1;
     lastPageAt = now();
     if (wanted === null) return;
@@ -814,7 +834,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     session.model = { text: wanted, anchor: caret, head: caret };
     session.localSel = { anchor: caret, head: caret };
     session.selKnown = sent;
-    if (session.field.kind === "value") session.pageValue = undefined;
+    session.unheard = true;
     if (lab) lab.restores += 1;
     session.native = true;
     holdEcho(session);
@@ -822,13 +842,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
 
   /** The page's caret, from its acknowledgement, where it reports this field and this text. */
   const pageCaret = (session: Session, text: string): Sel | null => {
-    const edit = lastAck?.edit;
-    const tab = options.tab();
+    const edit = pageFocus();
     if (
       edit === undefined ||
       edit === null ||
-      tab === null ||
-      lastAck!.iseq !== options.lastStamped(tab) ||
       edit.node !== nodeId(session) ||
       // A password's report says how long it is, no more.
       (session.field.streamed !== undefined
@@ -839,6 +856,23 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     )
       return null;
     return { anchor: edit.sel[0], head: edit.sel[1] };
+  };
+
+  /**
+   * A field left with its last edits on their way may not be the one they went to: the page had
+   * moved its focus on (for Tab, or by itself) before they came. It shows what the page has.
+   */
+  const settleLeft = () => {
+    if (!idle() || pageFocus() === undefined) return;
+    for (const session of edited) {
+      if (session === current || session.field.element.isConnected === false) continue;
+      if (session.field.kind === "editable") verify(session);
+      else {
+        const page = pageText(session);
+        session.field.write(page, { anchor: page.length, head: page.length });
+      }
+    }
+    edited.clear();
   };
 
   /** With nothing outstanding, the page's field is the truth: its changes show, its caret is known. */
@@ -1433,12 +1467,14 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       mutationTimer = setTimer(check, MUTATION_CHECK_MS);
     },
     pageValue(id, text) {
-      const session = current;
-      if (!active() || session === null || session.field.kind !== "value") return false;
-      if (id < 0 || nodeId(session) !== id) return false;
+      if (!active() || id < 0) return false;
+      const editing = current !== null && nodeId(current) === id;
+      const session = editing ? current : sessions.get(options.nodeFor?.(id) as Element);
+      if (!session || session.field.kind !== "value") return false;
       session.pageValue = text;
-      scheduleSync();
-      return true;
+      session.unheard = false;
+      if (editing) scheduleSync();
+      return editing;
     },
     settled(ack) {
       if (!active()) return;
@@ -1447,6 +1483,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       const tab = options.tab();
       if (ack.mode === "page" && tab !== null && options.outstanding(tab) === 0)
         settleCleared(ack.edit);
+      settleLeft();
       const session = current;
       if (session === null) return;
       if (tab === null || options.outstanding(tab) > 0) return;
@@ -1591,8 +1628,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
           dirty: false,
           native: true,
           lastKey: null,
-          // The page's value as of the snapshot: it shows if nothing more comes of what was typed.
-          pageValue: field.kind === "value" ? (element as HTMLInputElement).value : undefined,
+          // As of the snapshot: it shows if nothing more comes of what was typed.
+          pageValue: field.text(),
+          unheard: false,
         };
         // A carried field goes on waiting for the page's text.
         if (!old.pending) field.write(localText(old), old.localSel);

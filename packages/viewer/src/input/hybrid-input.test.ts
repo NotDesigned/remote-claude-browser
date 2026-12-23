@@ -123,15 +123,15 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
     set(text, anchor, head);
     emit("input", { inputType, isComposing: false });
   };
-  /** The page acknowledges everything sent; its field holds `text` with the selection `sel`. */
-  const settle = (text: string, sel: [number, number] = [text.length, text.length]) => {
+  /** The page acknowledges everything sent; its field `node` holds `text`, selected at `sel`. */
+  const settle = (text: string, sel: [number, number] = [text.length, text.length], node = 7) => {
     settledTo = stamped;
     const ack: SettledAck = {
       tab: "t",
       iseq: stamped,
       mode: "page",
       fenced: true,
-      edit: { node: 7, len: text.length, hash: editHash(text), sel },
+      edit: { node, len: text.length, hash: editHash(text), sel },
       failed: [],
       failedValue: false,
       final: true,
@@ -809,6 +809,22 @@ describe("hybrid input: the page's changes", () => {
     expect(t.read().text).toBe("ab");
     t.settle("page's");
     expect(t.read().text).toBe("page's");
+  });
+
+  it("shows what the page has in a field whose last keys went to another", async () => {
+    const t = setup();
+    t.focus();
+    t.type("user");
+    t.hybrid.pageValue(7, "user");
+    t.settle("user");
+    // Tab: the page moves on, and the next keys are its next field's.
+    t.emit("keydown", { key: "Tab", code: "Tab" });
+    t.type("pw");
+    t.doc.activeElement = null;
+    t.emit("focusout");
+    await Promise.resolve();
+    t.settle("pw", [2, 2], 9);
+    expect(t.read().text).toBe("user");
   });
 
   it("never types a password's mask", () => {

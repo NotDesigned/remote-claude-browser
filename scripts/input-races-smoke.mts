@@ -7,7 +7,8 @@
 // "click": back into the middle of a field typed in before, and typing before the page has answered
 // the press. "password": a rebuilt password field, clicked while what was typed into it before the
 // rebuild is still on its way, on a page that writes its value into the attribute as React does; no
-// mask may be typed. "rebuild": the page is rebuilt in the middle of typing into the next field.
+// mask may be typed. "next": Tab, and typing before the page's focus is known to have moved on.
+// "rebuild": the page is rebuilt in the middle of typing into the next field.
 // "tabs": to another tab and straight back, then a click and typing.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -22,7 +23,7 @@ import { describeLink, slowLinkConfig, slowProxy } from "./lib/slow-link.mts";
 import { delay, watchdog } from "./lib/wait.mts";
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through scripts/limited-run.sh");
 
-const SCENARIOS = ["click", "password", "rebuild", "tabs"] as const;
+const SCENARIOS = ["click", "password", "next", "rebuild", "tabs"] as const;
 type Scenario = (typeof SCENARIOS)[number];
 const only = (process.env.INPUT_RACES_ONLY ?? "").split(",").filter(Boolean);
 for (const name of only)
@@ -204,6 +205,15 @@ const run: Record<Scenario, (round: number, id: string) => Promise<Record<string
     );
     await clickAndType(`${id}p`, "ef", 60);
     return { [`${id}p`]: "abcdef", [`${id}q`]: "" };
+  },
+  async next(round, id) {
+    await fields({ [`${id}p`]: KINDS[round % KINDS.length]!, [`${id}q`]: "password" });
+    await clickAndType(`${id}p`, "one");
+    await settled();
+    await page.keyboard.press("Tab");
+    await delay((round % 4) * 30);
+    await type("two");
+    return { [`${id}p`]: "one", [`${id}q`]: "two" };
   },
   async rebuild(round, id) {
     await fields({ [`${id}p`]: "text", [`${id}q`]: KINDS[round % KINDS.length]! });
