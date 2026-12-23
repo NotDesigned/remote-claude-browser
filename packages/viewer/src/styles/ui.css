@@ -41,6 +41,18 @@
   line-height: 1.6;
   white-space: pre;
 }
+/* To be copied: all of it is in sight, and one press selects it. */
+.command-line {
+  display: flex;
+  align-items: start;
+  gap: var(--space-1);
+}
+.command-line > .command {
+  flex: 1 1 0;
+  user-select: all;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 
 /* Buttons. A link that acts like one takes the same class. */
 .btn {

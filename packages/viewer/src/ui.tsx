@@ -1,6 +1,7 @@
 /** The parts the surfaces share. Their looks, and those of plain buttons and fields: styles/ui.css. */
 import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { writeLocalClipboard } from "./chrome/clipboard";
 import { dismissOnOutsideOrEscape } from "./outside-press";
 import type { Polling } from "./polling";
 
@@ -53,6 +54,31 @@ export function Loading({ children }: { children: ComponentChildren }) {
       <span class="spinner" aria-hidden="true" />
       {children}
     </p>
+  );
+}
+
+/** A command to run in a terminal, whole, and the button that copies it. */
+export function Command({ children }: { children: string }) {
+  const [copied, setCopied] = useState(false);
+  const label = copied ? "已复制" : "复制命令";
+  return (
+    <div class="command-line">
+      <code class="command">{children}</code>
+      <button
+        type="button"
+        class="icon-btn"
+        aria-label={label}
+        title={label}
+        onClick={() =>
+          void writeLocalClipboard(children).then(
+            () => setCopied(true),
+            () => undefined,
+          )
+        }
+      >
+        <Icon name={copied ? "check" : "copy"} />
+      </button>
+    </div>
   );
 }
 

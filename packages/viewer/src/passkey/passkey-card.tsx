@@ -1,0 +1,131 @@
+/** A site in the remote browser asks for a passkey: who asks, and what the person can answer with. */
+import type { PasskeyAnswer, PasskeyAsk } from "@mirror/protocol";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { Command, Row } from "../ui";
+import { deviceRequest, howToAllow, type DeviceResult } from "./device";
+
+/** Why this device gave no passkey; anything else is the name of an error. */
+const FAILURES: Record<Extract<DeviceResult, string>, string> = {
+  refused: "这个浏览器还没允许工作台使用它的通行密钥。",
+  canceled: "没有完成，可以再试一次。",
+};
+
+/** A configuration's name may be too long for a button. */
+function short(name: string): string {
+  const letters = [...name];
+  return letters.length > 12 ? `${letters.slice(0, 11).join("")}…` : name;
+}
+
+export function PasskeyCard({
+  ask,
+  profileName = "当前配置",
+  onAnswer,
+}: {
+  ask: PasskeyAsk;
+  /** The configuration's name. */
+  profileName?: string;
+  onAnswer(answer: PasskeyAnswer): void;
+}) {
+  const [waiting, setWaiting] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  // The site or the person may give up while this browser's own dialog is open.
+  const gone = useRef(new AbortController()).current;
+  useEffect(() => () => gone.abort(), []);
+
+  const device = deviceRequest(ask);
+  const allow = howToAllow(window.location.origin);
+  const askDevice = async () => {
+    setWaiting(true);
+    setFailure(null);
+    const result = device
+      ? await device(gone.signal).catch((error: Error) => error.name)
+      : "refused";
+    if (gone.signal.aborted) return;
+    setWaiting(false);
+    if (typeof result === "string") setFailure(result);
+    else onAnswer(result);
+  };
+
+  const create = ask.kind === "create";
+  const saved = create ? [] : ask.saved;
+  const button = (primary: boolean) => (primary ? "btn primary" : "btn");
+  return (
+    <div
+      id="passkey-card"
+      class="floating stack"
+      role="dialog"
+      aria-label="通行密钥请求"
+      data-origin={ask.origin}
+    >
+      <p>
+        <strong>
+          {new URL(ask.origin).host} {create ? "想创建通行密钥" : "想用通行密钥登录"}
+        </strong>
+        <span class="hint">
+          {create
+            ? `账号：${(JSON.parse(ask.options) as { user: { name: string } }).user.name}`
+            : saved.length > 0
+              ? `「${profileName}」里保存的：`
+              : `「${profileName}」里没有这个网站的通行密钥${device || allow ? "。" : "，请换一种方式登录。"}`}
+        </span>
+      </p>
+      {saved.length > 0 && (
+        <ul class="list">
+          {saved.map(({ id, name }) => (
+            <Row
+              key={id}
+              title={name}
+              actions={
+                <button
+                  type="button"
+                  class={button(saved.length === 1)}
+                  aria-label={`用「${name}」登录`}
+                  disabled={waiting}
+                  onClick={() => onAnswer({ by: "profile", credential: id })}
+                >
+                  登录
+                </button>
+              }
+            />
+          ))}
+        </ul>
+      )}
+      {failure && (
+        <p class="hint" role="alert">
+          {FAILURES[failure as keyof typeof FAILURES] ?? `这台设备没能完成（${failure}）。`}
+          {failure === "refused" && allow?.hint}
+        </p>
+      )}
+      {failure === "refused" && allow && <Command>{allow.command}</Command>}
+      <div class="actions">
+        {(device || allow) && (
+          <button
+            type="button"
+            class={button(device !== null && saved.length === 0)}
+            disabled={waiting}
+            onClick={() => void askDevice()}
+          >
+            {waiting ? "在这台设备上确认…" : "用这台设备"}
+          </button>
+        )}
+        {create && (
+          <button
+            type="button"
+            class={button(device === null)}
+            disabled={waiting}
+            onClick={() => onAnswer({ by: "profile" })}
+          >
+            保存到「{short(profileName)}」
+          </button>
+        )}
+        <button
+          type="button"
+          class="btn quiet"
+          onClick={() => onAnswer({ error: "NotAllowedError" })}
+        >
+          取消
+        </button>
+      </div>
+    </div>
+  );
+}

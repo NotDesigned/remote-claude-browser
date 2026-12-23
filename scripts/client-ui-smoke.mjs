@@ -5,7 +5,14 @@ import { screenshot, writeArtifact } from "./lib/artifacts.mjs";
 import { launchBrowser } from "./lib/chrome.mjs";
 import { fakeNetwork } from "./lib/fake-network.mjs";
 import { fakeProfiles, profile } from "./lib/fake-profiles.mjs";
-import { filePick, remotePage, serverStatus, serveSession } from "./lib/fake-session.mjs";
+import {
+  filePick,
+  passkeyAsk,
+  pretendBrowser,
+  remotePage,
+  serverStatus,
+  serveSession,
+} from "./lib/fake-session.mjs";
 import { startWorkbench } from "./lib/workbench.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use scripts/limited-run.sh");
@@ -23,6 +30,7 @@ const layouts = {};
 const pageErrors = [];
 const uploadedFiles = [];
 const canceledUploads = [];
+const passkeyAnswers = [];
 const waitForUploads = async (count) => {
   for (const deadline = Date.now() + 10_000; uploadedFiles.length < count;) {
     assert(Date.now() < deadline, `expected ${count} uploaded files, got ${uploadedFiles.length}`);
@@ -167,6 +175,7 @@ function connected(socket, url) {
       ["p", {}, "这是受控页面，仅验证会话启动与工具栏。没有连接服务器 B 或 Claude。"],
     ),
     onView: ({ w, h }) => views.push({ sid, w, h }),
+    onMessage: ({ t, id, answer }) => t === "passkey-answer" && passkeyAnswers.push({ id, answer }),
   });
   broadcastStatus();
   socket.on("close", () => {
@@ -194,6 +203,123 @@ async function askForFiles(page) {
     await page.waitForTimeout(50);
   }
   chooserOpened = false;
+}
+
+/** A site asks for a passkey: each answer the card offers reaches the gateway, once. */
+async function checkPasskeys(page, viewButton) {
+  const { send } = connections.findLast((entry) => entry.sid === "client-1" && !entry.closed);
+  const tab = "fixture-client-1";
+  const card = page.locator("#passkey-card");
+  const answered = async (ask, press, answer) => {
+    send(ask);
+    await press();
+    await card.waitFor({ state: "detached" });
+    for (const deadline = Date.now() + 5_000; passkeyAnswers.at(-1)?.id !== ask.id;) {
+      assert(Date.now() < deadline, "the passkey answer did not arrive");
+      await page.waitForTimeout(20);
+    }
+    assert.deepEqual(passkeyAnswers.at(-1).answer, answer);
+    // As the gateway does after any answer.
+    send({ t: "passkey-ask-end", id: ask.id });
+  };
+  const press = (name) => () => card.getByRole("button", { name, exact: true }).click();
+
+  // A browser that cannot sign for another site is not asked to.
+  await pretendBrowser(page, "Firefox", "Linux");
+  const saved = [
+    { id: "A".repeat(43), name: "studio@example.com" },
+    { id: "B".repeat(43), name: "backup@example.com" },
+  ];
+  const useDevice = card.getByRole("button", { name: "用这台设备", exact: true });
+  await answered(
+    passkeyAsk("get", tab, { saved }),
+    async () => {
+      await card.getByText("claude.ai 想用通行密钥登录").waitFor();
+      assert.equal(await useDevice.count(), 0);
+      await press("用「backup@example.com」登录")();
+    },
+    { by: "profile", credential: saved[1].id },
+  );
+  await viewButton("px").click();
+  await page.locator('#shell-bar [data-view-mode="px"][data-current="true"]').waitFor();
+  await answered(
+    passkeyAsk("create", tab),
+    async () => {
+      await card.getByText("账号：studio@example.com").waitFor();
+      await press("保存到「测试浏览器」")();
+    },
+    { by: "profile" },
+  );
+  await viewButton("dom").click();
+  await page.locator('#shell-bar [data-view-mode="dom"][data-current="true"]').waitFor();
+  await answered(passkeyAsk("create", tab), press("取消"), { error: "NotAllowedError" });
+  // A tab in the background asks nobody; what the site withdraws goes away.
+  send(passkeyAsk("create", "another-tab"));
+  const withdrawn = passkeyAsk("get", tab);
+  send(withdrawn);
+  await card.getByText("「测试浏览器」里没有这个网站的通行密钥").waitFor();
+  assert.equal(await card.count(), 1);
+  send({ t: "passkey-ask-end", id: withdrawn.id });
+  await card.waitFor({ state: "detached" });
+
+  // A Chrome that could be allowed says how, and asks no WebAuthn before it is.
+  await page.evaluate(() => {
+    navigator.credentials.create = () => {
+      throw new Error("asked without permission");
+    };
+  });
+  const command = async (brand, platform) => {
+    await pretendBrowser(page, brand, platform);
+    const ask = passkeyAsk("create", tab);
+    send(ask);
+    await useDevice.click();
+    const text = await card.locator(".command").innerText();
+    send({ t: "passkey-ask-end", id: ask.id });
+    await card.waitFor({ state: "detached" });
+    assert(text.includes(`"${workbench.origin}"`), text);
+    return text;
+  };
+  assert.match(await command("Google Chrome", "Windows"), /^reg add HKLM\\.*\\Google\\Chrome\\/);
+  assert.match(await command("Microsoft Edge", "Windows"), /^reg add HKLM\\.*\\Microsoft\\Edge\\/);
+  assert.match(await command("Google Chrome", "Linux"), /^sudo .*\/etc\/opt\/chrome\/policies/);
+
+  // One that is allowed keeps the extension; its dialog closes with the card.
+  await page.evaluate(() => {
+    const extensions = { remoteDesktopClientOverride: {} };
+    PublicKeyCredential.parseCreationOptionsFromJSON = (json) => ({ ...json, extensions });
+    navigator.credentials.create = ({ publicKey, signal }) =>
+      new Promise((resolve, reject) => {
+        signal.onabort = () => (window.__passkeyDialogClosed = true);
+        window.__passkeyDialog = { publicKey, resolve, reject };
+      });
+  });
+  const dialog = (answer) => page.evaluate(answer);
+  await answered(
+    passkeyAsk("create", tab),
+    async () => {
+      await useDevice.click();
+      await card.getByRole("button", { name: "在这台设备上确认…" }).waitFor();
+      await dialog(() => window.__passkeyDialog.reject(new DOMException("", "NotAllowedError")));
+      await card.getByText("没有完成，可以再试一次").waitFor();
+      await useDevice.click();
+      await dialog(() => {
+        const { publicKey, resolve } = window.__passkeyDialog;
+        resolve({ toJSON: () => ({ id: publicKey.user.name }) });
+      });
+    },
+    { by: "device", response: '{"id":"studio@example.com"}' },
+  );
+  await dialog(() => (window.__passkeyDialogClosed = false));
+  await answered(
+    passkeyAsk("create", tab),
+    async () => {
+      await useDevice.click();
+      await press("取消")();
+    },
+    { error: "NotAllowedError" },
+  );
+  assert.equal(await dialog(() => window.__passkeyDialogClosed), true);
+  assert.equal(passkeyAnswers.length, 5);
 }
 
 async function ready(page, sid) {
@@ -480,6 +606,8 @@ try {
   await viewButton("dom").click();
   await firstPage.locator('#shell-bar [data-view-mode="dom"][data-current="true"]').waitFor();
   checks.domAndPixelAttachmentUploads = true;
+  await checkPasskeys(firstPage, viewButton);
+  checks.passkeyAnswersReachTheGateway = true;
   checks.refreshReusesSession = true;
   checks.actualModeNavigation = true;
 

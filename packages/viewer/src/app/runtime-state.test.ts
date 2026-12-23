@@ -8,6 +8,7 @@ import {
   pixelModeOf,
   runtimeReducer,
   type ChromeMessage,
+  type PasskeyAskMessage,
   type RuntimeAction,
   type RuntimeState,
 } from "./runtime-state";
@@ -121,6 +122,27 @@ describe("mirror runtime state", () => {
       { type: "speed", bps: 500 },
     );
     expect(state).toMatchObject({ speedBps: 500, peakSpeedBps: 900 });
+  });
+
+  it("shows the passkeys sites wait for until they end, or this viewer is not asked any more", () => {
+    const ask = (id: string, options = "{}") =>
+      ({ t: "passkey-ask", id, tab: "t1", kind: "create", options }) as PasskeyAskMessage;
+    const asked = run(
+      start(),
+      { type: "connection", state: "open" },
+      { type: "hello", viewerId: "v1", driver: true },
+      { type: "passkey-ask", message: ask("a") },
+      { type: "passkey-ask", message: ask("b") },
+    );
+    const ids = (state: RuntimeState) => state.passkeyAsks.map(({ id }) => id);
+    expect(ids(asked)).toEqual(["a", "b"]);
+    const again = run(asked, { type: "passkey-ask", message: ask("b", '{"rpId":"x"}') });
+    expect(again.passkeyAsks).toEqual([ask("a"), ask("b", '{"rpId":"x"}')]);
+    expect(ids(run(asked, { type: "passkey-ask-end", id: "a" }))).toEqual(["b"]);
+    expect(ids(run(asked, { type: "driver", viewerId: "v1" }))).toEqual(["a", "b"]);
+    expect(ids(run(asked, { type: "driver", viewerId: "v2" }))).toEqual([]);
+    expect(ids(run(asked, { type: "connection", state: "connecting" }))).toEqual([]);
+    expect(ids(run(asked, { type: "reset", connection: "closed" }))).toEqual([]);
   });
 
   it("clears what a stopped mirror showed, and keeps what is per page", () => {
