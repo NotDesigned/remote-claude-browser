@@ -31,7 +31,6 @@ function harness(
     /** Runs while Chromium takes a mouse press. */
     pressed?: () => void;
     session?: string;
-    rectTimeoutMs?: number;
     value?: () => Promise<CmdRes>;
     nativePointer?: Parameters<typeof createInputRelay>[0]["nativePointer"];
     wheelpoint?: (command: Extract<AgentCmdInput, { cmd: "wheelpoint" }>) => Promise<CmdRes>;
@@ -96,7 +95,6 @@ function harness(
     allowsInput: () => options.allows?.() ?? options.allowed ?? true,
     noteInput: (tabId, hover) => notes.push(hover ? `${tabId}:hover` : tabId),
     viewportFor: () => ({ w: 640, h: 480 }),
-    rectTimeoutMs: options.rectTimeoutMs ?? 10,
     nativePointer: options.nativePointer,
     ...(options.remotePlatform ? { remotePlatform: options.remotePlatform } : {}),
     ...options.hooks,
@@ -119,7 +117,6 @@ describe("InputRelay acknowledgement hooks", () => {
               ok: true,
               data: { x: 10, y: 20, w: 100, h: 80, visible: true },
             }),
-      rectTimeoutMs: 1000,
       hooks: {
         onDispatched: (viewerId, msg, ok) => reported.push([viewerId, msg.iseq, ok]),
       },
@@ -168,7 +165,6 @@ describe("InputRelay acknowledgement hooks", () => {
         new Promise((resolve) => {
           release = resolve;
         }),
-      rectTimeoutMs: 1000,
     });
     const order: string[] = [];
     const click = h.relay("driver", pointer("down"));
@@ -219,7 +215,6 @@ describe("InputRelay", () => {
         new Promise((resolve) => {
           release = resolve;
         }),
-      rectTimeoutMs: 1000,
     });
     const wheel = (dy: number) => ({ ...pointer("wheel"), buttons: 0, dx: 0, dy });
     const first = h.relay("driver", wheel(10));
@@ -256,7 +251,6 @@ describe("InputRelay", () => {
               ok: true,
               data: { x: 10, y: 20, w: 100, h: 80, visible: true },
             }),
-      rectTimeoutMs: 1000,
     });
     const first = h.relay("driver", { ...pointer("move"), buttons: 0 });
     await vi.waitFor(() => expect(h.rectCalls()).toBe(1));
@@ -599,7 +593,6 @@ describe("InputRelay", () => {
       release = resolve;
     });
     const h = harness({
-      rectTimeoutMs: 1000,
       rect: async () => {
         await ready;
         return { reqId: 1, ok: true, data: { x: 0, y: 0, w: 20, h: 20, visible: true } };
@@ -691,7 +684,6 @@ describe("InputRelay", () => {
     let releaseFirstRect!: () => void;
     const firstRectReady = new Promise<void>((resolve) => (releaseFirstRect = resolve));
     const h = harness({
-      rectTimeoutMs: 1_000,
       rect: async (call) => {
         if (call === 1) await firstRectReady;
         return {
@@ -762,7 +754,6 @@ describe("InputRelay", () => {
     let release!: (value: CmdRes) => void;
     const h = harness({
       rect: () => new Promise((resolve) => (release = resolve)),
-      rectTimeoutMs: 1000,
     });
     const down = h.relay("driver", { ...pointer("down"), pointerType: "touch" });
     const move = h.relay("driver", {
@@ -833,7 +824,6 @@ describe("InputRelay", () => {
         new Promise((resolve) => {
           release = resolve;
         }),
-      rectTimeoutMs: 1000,
     });
     const down = h.relay("driver", pointer("down"));
     await vi.waitFor(() => expect(h.rectCalls()).toBe(1));
@@ -923,32 +913,42 @@ describe("InputRelay", () => {
     expect(h.cdp).toEqual([]);
   });
 
-  it("asks a busy page again, with more time, before pressing", async () => {
+  const shown = (reqId: number): CmdRes => ({
+    reqId,
+    ok: true,
+    data: { x: 10, y: 20, w: 100, h: 80, visible: true },
+  });
+  const answersAfter = (ms: number) => (call: number) =>
+    new Promise<CmdRes>((resolve) => setTimeout(() => resolve(shown(call)), ms));
+
+  it.each(["down", "move"] as const)("waits for a busy page before a %s", async (kind) => {
     vi.useFakeTimers();
     try {
-      const h = harness({
-        rect: (call) =>
-          call === 1
-            ? new Promise<CmdRes>(() => undefined)
-            : new Promise<CmdRes>((resolve) =>
-                setTimeout(
-                  () =>
-                    resolve({
-                      reqId: call,
-                      ok: true,
-                      data: { x: 10, y: 20, w: 100, h: 80, visible: true },
-                    }),
-                  300,
-                ),
-              ),
-      });
-      const dispatched = h.relay("driver", pointer("down"));
-      await vi.advanceTimersByTimeAsync(10);
+      const h = harness({ rect: answersAfter(700) });
+      const dispatched = h.relay("driver", { ...pointer(kind), buttons: kind === "down" ? 1 : 0 });
+      await vi.advanceTimersByTimeAsync(699);
       expect(h.cdp).toEqual([]);
-      await vi.advanceTimersByTimeAsync(300);
+      await vi.advanceTimersByTimeAsync(1);
       await expect(dispatched).resolves.toBe(true);
-      expect(h.cdp[0]?.params).toMatchObject({ type: "mousePressed", x: 60, y: 40 });
+      expect(h.cdp[0]?.params).toMatchObject({ x: 60, y: 40 });
+      expect(h.rectCalls()).toBe(1);
       expect(h.relay.rectFallbacksFor("tab-1")).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("holds nothing up for a hover: it gives way to what comes after it", async () => {
+    vi.useFakeTimers();
+    try {
+      const h = harness({ rect: answersAfter(900) });
+      const hover = h.relay("driver", { ...pointer("move"), buttons: 0 });
+      await vi.advanceTimersByTimeAsync(250);
+      const text = h.relay("driver", { t: "text", tab: "tab-1", insert: "x" });
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(hover).resolves.toBe(false);
+      await expect(text).resolves.toBe(true);
+      expect(h.cdp.map(({ method }) => method)).toEqual(["Input.insertText"]);
     } finally {
       vi.useRealTimers();
     }

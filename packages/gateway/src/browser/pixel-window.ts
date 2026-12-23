@@ -13,6 +13,8 @@ import { DEFAULT_SCREEN, type DisplayEnvironment } from "./display";
 
 const LOCATE_TIMEOUT_MS = 1_000;
 const LOCATE_POLL_MS = 25;
+/** Moves go by what was seen this recently; a press or a wheel looks again. */
+const MENU_SEEN_MS = 200;
 /** Ordinary windows open in this strip at the screen's left; the picture slots follow it. */
 const OPEN_WINDOW_AREA = 1280;
 const SLOT_SIDE = 3840;
@@ -154,6 +156,29 @@ export function createPixelWindow(deps: PixelWindowDeps): PixelWindow {
     { windowId: number; saved: Bounds; id?: string; left: number; width: number; height: number }
   >();
 
+  /** Whether one of the browser's own menus lies over the window: it opens above it, untitled. */
+  const menuOver = async (entry: { id?: string; left: number; width: number; height: number }) => {
+    const windows = parseWindows(await listWindows());
+    const own = windows.findIndex((window) => window.id === entry.id);
+    const popup = windows
+      .slice(0, Math.max(0, own))
+      .find(
+        (window) =>
+          window.title === null &&
+          window.width > 1 &&
+          window.height > 1 &&
+          window.x < entry.left + entry.width &&
+          window.x + window.width > entry.left &&
+          window.y < entry.height &&
+          window.y + window.height > 0,
+      );
+    if (!popup) return false;
+    // One that closed since it was listed is no menu.
+    return (await windowType(popup.id).catch(() => "")).includes("_NET_WM_WINDOW_TYPE_MENU");
+  };
+  /** The last answer for each tab. Each takes a process, and a hand's way is sixty moves a second. */
+  const menuSeen = new Map<string, { at: number; menu: boolean }>();
+
   /** Each window's last placing or restoring: one that ends a picture waits for its start. */
   const turns = new Map<string, Promise<unknown>>();
   const inTurn = (targetId: string, move: () => Promise<void>): Promise<void> => {
@@ -197,21 +222,11 @@ export function createPixelWindow(deps: PixelWindowDeps): PixelWindow {
       // use X11 for both halves, including the release if selecting an item already closed it.
       if (message.kind === "up" && !nativePresses.has(message.tab)) return false;
       if (!nativePresses.has(message.tab)) {
-        const windows = parseWindows(await listWindows());
-        const own = windows.findIndex((window) => window.id === entry.id);
-        const popup = windows
-          .slice(0, Math.max(0, own))
-          .find(
-            (window) =>
-              window.title === null &&
-              window.width > 1 &&
-              window.height > 1 &&
-              window.x < entry.left + entry.width &&
-              window.x + window.width > entry.left &&
-              window.y < entry.height &&
-              window.y + window.height > 0,
-          );
-        if (!popup || !(await windowType(popup.id)).includes("_NET_WM_WINDOW_TYPE_MENU")) {
+        const seen = menuSeen.get(message.tab);
+        const recent = message.kind === "move" && seen && Date.now() - seen.at < MENU_SEEN_MS;
+        const menu = recent ? seen.menu : await menuOver(entry);
+        if (!recent) menuSeen.set(message.tab, { at: Date.now(), menu });
+        if (!menu) {
           wheelRemainders.delete(message.tab);
           return false;
         }
@@ -295,6 +310,7 @@ export function createPixelWindow(deps: PixelWindowDeps): PixelWindow {
         if (!entry) return;
         placed.delete(targetId);
         nativePresses.delete(targetId);
+        menuSeen.delete(targetId);
         wheelRemainders.delete(targetId);
         await deps.sendBrowser("Browser.setWindowBounds", {
           windowId: entry.windowId,
