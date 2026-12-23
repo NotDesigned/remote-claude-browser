@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.7.1] - 2026-12-23
+
+### 新增
+
+无
+
+### 变更
+
 - 网页忙的时候，鼠标停在菜单项或按钮上，等网页空下来就会亮起；以前超过 0.1 秒就放弃，要再动一下鼠标。
 - 修复：画面模式下，弹出菜单刚好关闭时的那次点击不再丢失。画面模式移动鼠标时服务器开销更小。
 - GitHub Release 说明里指向文档的链接可以直接打开对应版本的文件。
@@ -887,7 +905,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.0...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.18...v0.7.0
 [0.6.18]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.17...v0.6.18
 [0.6.17]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.16...v0.6.17
