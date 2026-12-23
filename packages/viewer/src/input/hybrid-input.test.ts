@@ -769,6 +769,50 @@ describe("hybrid input: the page's changes", () => {
     t.advance(1);
     expect(t.read().text).toBe("");
   });
+
+  describe("a password the page filled in, whose characters are all masks here", () => {
+    /** The field shows eight masks; the person put the caret (or a selection) there. */
+    const masked = (anchor: number, head = anchor) => {
+      const t = setup({ tag: "input" });
+      t.field.type = "password";
+      t.focus();
+      t.type("********");
+      t.clear();
+      t.set("********", anchor, head);
+      return t;
+    };
+
+    it("deletes the character the person deleted, and types no mask", () => {
+      const t = masked(3);
+      t.edit("deleteContentBackward", "*******", 2);
+      expect(t.log()).toEqual([...Array(5).fill("ArrowLeft"), "Backspace"]);
+    });
+
+    it("types a star over a masked character", () => {
+      const t = masked(1, 2);
+      t.type("*");
+      expect(t.log().slice(-2)).toEqual(["Shift+ArrowRight", "char:*"]);
+    });
+
+    it("has the page undo what brings masked characters back", () => {
+      const t = masked(3);
+      t.edit("deleteContentBackward", "*******", 2);
+      t.clear();
+      t.edit("historyUndo", "********", 3);
+      t.edit("historyRedo", "*******", 2);
+      t.edit("historyUndo", "********", 3);
+      const presses = t.log().filter((entry) => !entry.includes("Arrow") && entry !== "Ctrl+a");
+      expect(presses).toEqual(["Ctrl+z", "Backspace", "Ctrl+z"]);
+    });
+
+    it("undoes what was typed here as any edit", () => {
+      const t = masked(8);
+      t.type("ab");
+      t.clear();
+      t.edit("historyUndo", "********", 8);
+      expect(t.log()).toEqual(["Backspace", "Backspace"]);
+    });
+  });
 });
 
 describe("hybrid input: editing hosts", () => {

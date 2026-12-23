@@ -46,7 +46,7 @@ import {
   pastedFiles,
   type EditableFocus,
 } from "./keys";
-import { isPasswordField } from "./password";
+import { isPasswordField, unmaskedEdit } from "./password";
 import { isElement } from "./pointer";
 import type { SettledAck } from "./input-seq";
 import { menuOpenFor, SEND_BUTTON, SEND_CONTROLS, sendBlockedFor } from "./page-controls";
@@ -557,6 +557,17 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (!sendOps(ops, null, true)) session.selKnown = false;
   };
 
+  /** An edit of a password, whose masked characters look alike: what its selections tell changed. */
+  const passwordEdit = (session: Session, before: FieldState, after: FieldState) => {
+    if (!isPasswordField(session.field.element)) return null;
+    const range = ({ text, anchor, head }: FieldState) => ({
+      value: text,
+      start: Math.min(anchor, head),
+      end: Math.max(anchor, head),
+    });
+    return unmaskedEdit(range(before), range(after));
+  };
+
   /** Plans and sends the person's edit of the field since the model. */
   const commit = (session: Session, flush = false) => {
     if (session.composing && !flush) return;
@@ -577,7 +588,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const lastKey = session.lastKey;
     session.lastKey = null;
     session.localSel = { anchor: next.anchor, head: next.head };
-    if (next.text === previous) return;
+    const password = before === null || m !== null ? null : passwordEdit(session, before, next);
+    if (password === null ? next.text === previous : password.after === password.before) return;
     if (options.tab() === null) return;
     let from: Sel = before ?? session.model;
     let target: FieldState = next;
@@ -606,8 +618,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     }
     if (!session.selKnown || !sameSel(from, session.model)) walk(session, from);
     const ops = planHybridEdit(
-      { text: session.model.text, anchor: from.anchor, head: from.head },
-      target,
+      { text: password?.before ?? session.model.text, anchor: from.anchor, head: from.head },
+      password === null ? target : { ...target, text: password.after },
       lastKey?.key ?? null,
     );
     const sent = sendOps(ops, lastKey?.event ?? null);
@@ -941,6 +953,27 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if ((mods & Mod.Shift) === 0) clearSent(session);
   };
 
+  /**
+   * An undo that brought masked characters of a password back: they cannot be typed, so the page
+   * undoes its own edit. False for any other edit.
+   */
+  const undoPassword = (session: Session, inputType: string): boolean => {
+    const { before } = session;
+    if (!/^history(Un|Re)do$/.test(inputType) || before === null) return false;
+    const next = session.field.read();
+    if (passwordEdit(session, before, next)?.unknown !== true) return false;
+    const tab = options.tab();
+    if (tab === null) return false;
+    const redo = inputType === "historyRedo" ? Mod.Shift : 0;
+    sendKeyPress((message) => void options.send(message), tab, "z", "KeyZ", Mod.Ctrl | redo);
+    session.before = null;
+    session.dirty = false;
+    session.model = next;
+    session.localSel = { anchor: next.anchor, head: next.head };
+    session.selKnown = false;
+    return true;
+  };
+
   /** Shift+Enter in an editing host: sent as the key, a line break written here. */
   const lineBreak = (session: Session) => {
     commit(session, true);
@@ -1223,6 +1256,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     }
     // Some keyboards end a composition with input alone.
     session.composing = false;
+    if (undoPassword(session, edit.inputType)) return;
     commit(session);
   };
   const onCompositionStart = (event: CompositionEvent) => {

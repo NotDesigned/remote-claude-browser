@@ -36,3 +36,18 @@ export function passwordReplacement(before: PasswordSelection, after: PasswordSe
     value: after.value.slice(start, after.value.length - suffix),
   };
 }
+
+/**
+ * A password's text before and after an edit with each masked character told apart (they all look
+ * alike), so that what changed can be read from the two texts as in any other field; `unknown`
+ * when the edit brought back characters only the page knows.
+ */
+export function unmaskedEdit(before: PasswordSelection, after: PasswordSelection) {
+  const { edit, value } = passwordReplacement(before, after);
+  const apart = before.value.replace(/\*/g, (_, at: number) => String.fromCharCode(0xe000 + at));
+  return {
+    before: apart,
+    after: apart.slice(0, edit.start) + value + apart.slice(edit.end),
+    unknown: value.includes("*"),
+  };
+}

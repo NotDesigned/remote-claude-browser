@@ -116,7 +116,7 @@ export function createAckHarness(options: {
   };
   const harness: AckHarness = {
     mode,
-    caps: ackCaps(mode),
+    caps: ackCaps(mode, mode === "off" ? "off" : "hybrid"),
     relayDeps:
       mode === "off"
         ? {}
