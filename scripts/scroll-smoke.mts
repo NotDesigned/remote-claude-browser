@@ -682,6 +682,34 @@ const SCENES: Record<string, Scene> = {
       await settle();
     },
   },
+  // Another conversation, of thousands of nodes: its end is there first and the rest after it. The
+  // person looks on, then scrolls up in the next one at once.
+  open: {
+    query: "turns=40",
+    judged: "thread",
+    before: async ({ remote }) => {
+      await remote("chat.toEnd()");
+      await delay(1_500);
+    },
+    act: async ({ page, finger, remote }) => {
+      await remote("chat.open(700)");
+      await settle();
+      await remote("chat.open(700)");
+      await page.waitForFunction(
+        () =>
+          (window as unknown as ProbeWindow).scrollProbe
+            .replay()
+            ?.querySelector('[data-m^="open2."]'),
+        null,
+        { polling: "raf" },
+      );
+      for (const by of [-240, -300, -240]) {
+        await finger.swipe(THREAD, by, 160);
+        await delay(300);
+      }
+      await settle();
+    },
+  },
   // Something above what is being read opens and closes, with the person at rest.
   "above-changes": {
     query: "turns=40",

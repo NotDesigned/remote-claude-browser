@@ -48,6 +48,7 @@ function fixture(entryTab: string | null = null) {
     getEpoch: () => 2,
     getIframe: () => null,
     getReplayer: () => null,
+    isPartial: () => false,
     refreshViewportLayout: vi.fn(),
     keepTabs: vi.fn(),
     teardown: vi.fn(),

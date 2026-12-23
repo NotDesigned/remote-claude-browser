@@ -111,6 +111,14 @@ export interface ScrollAtEnd {
   end?: true;
 }
 
+/**
+ * What the agent adds to the data of rrweb's mutation event: the rest of this change follows, in the
+ * next mutation events. Nothing of what is in sight on the page is in that rest.
+ */
+export interface PartOfChange {
+  more?: true;
+}
+
 /** What an agent from before fences answers one with. */
 export const UNKNOWN_FENCE_ERROR = "unknown command: fence";
 

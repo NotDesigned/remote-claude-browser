@@ -93,6 +93,8 @@ export interface ScrollFilterOptions {
   end?(nodeId: number): number | null;
   /** Puts a scroller of the page in view there, without an animation; false when there is none. */
   place(nodeId: number, x: number, y: number): boolean;
+  /** Some of the page in view is still to come: a position in it is another one on the page. */
+  partial?(): boolean;
 }
 
 export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
@@ -242,6 +244,10 @@ export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
     const flush = () => {
       state.timer = null;
       if (state.pending === null) return;
+      if (options.partial?.() === true) {
+        state.timer = schedule(flush, THROTTLE_MS);
+        return;
+      }
       const at = state.pending;
       state.pending = null;
       state.lastSentTs = now();

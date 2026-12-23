@@ -15,17 +15,24 @@ const SHIFT_PX = 2;
 /**
  * Notes what is in sight in `scroller` (its document's own, or an element). To be called again once
  * the page's changes are applied: puts it back in its place.
+ *
+ * `rest`: they are the rest of a change that came in parts, none of which is in sight. Then nothing
+ * else says how far the scroller has to go, not even at its end, and the browser's own anchoring
+ * would come as a scroll of the person's.
  */
-export function holdSight(scroller: Element): () => void {
+export function holdSight(scroller: Element, rest = false): () => void {
   const nothing = () => {};
   const doc = scroller.ownerDocument;
   const view = doc.defaultView;
   if (view === null || !scroller.isConnected) return nothing;
-  if (view.getComputedStyle(scroller).getPropertyValue("overflow-anchor") === "auto")
+  if (!rest && view.getComputedStyle(scroller).getPropertyValue("overflow-anchor") === "auto")
     return nothing;
   const { clientHeight, clientWidth, scrollHeight, scrollTop } = scroller;
   // At the end the page follows what is new, and says so.
-  if (scrollHeight - clientHeight - scrollTop <= SHIFT_PX) return nothing;
+  if (scrollHeight - clientHeight - scrollTop <= SHIFT_PX)
+    return rest
+      ? () => scroller.scrollTo({ top: scroller.scrollHeight, behavior: "instant" })
+      : nothing;
   const box =
     scroller === doc.scrollingElement ? { left: 0, top: 0 } : scroller.getBoundingClientRect();
   const seen: { element: Element; top: number }[] = [];

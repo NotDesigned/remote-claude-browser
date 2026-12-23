@@ -300,6 +300,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   let placed: number | null = null;
   const scroll = createScrollFilter({
     send: sendDomInput,
+    partial: () => mirror.isPartial(),
     position: (nodeId) => replayScrollPosition(mirror.getReplayer(), nodeId),
     end(nodeId) {
       const scroller = replayScrollerElement(mirror.getReplayer(), nodeId);
@@ -461,7 +462,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       hybridInput.patched();
     },
     watchReplayer: (_tab, replayer) => watchReplayScrollRestores(replayer, scroll),
-    applying(tab, replayer) {
+    applying(tab, replayer, rest) {
       // What the page's changes do to a scroller here (what is in sight held in place, a shorter
       // page) is nobody's scroll.
       const held = scroll.scrolled(tab);
@@ -469,7 +470,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         const scroller = replayScrollerElement(replayer, nodeId);
         if (scroller === null) return [];
         const before = scroller.scrollTop;
-        const hold = nodeId === held ? holdSight(scroller) : () => {};
+        const hold = rest || nodeId === held ? holdSight(scroller, rest) : () => {};
         return [
           () => {
             // Where the page itself moved it, that is its place.

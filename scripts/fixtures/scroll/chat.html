@@ -359,6 +359,19 @@
             );
             above.at(-1).prepend(thinking);
           },
+          /** Another conversation, of `count` turns: all of it at once, and its end in sight. */
+          open(count) {
+            const opened = `open${(scrollProbe.opened = (scrollProbe.opened ?? 0) + 1)}`;
+            const turns = Array.from({ length: count }, (_, index) => {
+              const turn = build(index % 40);
+              for (const block of turn.querySelectorAll("[data-m]"))
+                block.dataset.m = `${opened}.${index}.${block.dataset.m}`;
+              return turn;
+            });
+            following = true;
+            thread.replaceChildren(...turns);
+            write("open", furthest(), false);
+          },
           /** The end of the conversation goes, as a finished tool's output does. */
           shorten() {
             const last = thread.querySelector(".turn:last-child");

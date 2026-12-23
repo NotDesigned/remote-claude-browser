@@ -8,7 +8,9 @@
  *
  * mirror-sync.ts decides what each message does to the stream state (and documents it),
  * mirror-replayer.ts builds and destroys Replayer generations, mirror-parking.ts keeps the pages of
- * tabs left behind, and mirror-editor.ts brings an editor that went apart back in step. This file holds the state and carries out the decisions.
+ * tabs left behind, mirror-editor.ts brings an editor that went apart back in step, and
+ * mirror-parts.ts shows a large change part by part. This file holds the state and carries out the
+ * decisions.
  */
 import type { Replayer } from "@rrweb/replay";
 import {
@@ -27,6 +29,7 @@ import {
 } from "./rebuild-restore";
 import { createParkedPages } from "./mirror-parking";
 import { createEditorCatchUp } from "./mirror-editor";
+import { afterFrame, createChangeParts } from "./mirror-parts";
 import {
   buildLive,
   destroyLive as destroyGeneration,
@@ -100,6 +103,8 @@ export interface Mirror {
   getEpoch(): number | undefined;
   getIframe(): HTMLIFrameElement | null;
   getReplayer(): Replayer | null;
+  /** A large change of the page in view is not all here yet: it is shorter than the page's. */
+  isPartial(): boolean;
   /** Recompute how the remote viewport fits after the viewer changes size. */
   refreshViewportLayout(): void;
   /** Lets go of hidden pages of tabs that no longer exist. */
@@ -119,8 +124,11 @@ export interface MirrorOpts {
   attachInteraction?(tab: TabId, replayer: Replayer): () => void;
   /** Sees each Replayer from before its snapshot is cast until it is destroyed. */
   watchReplayer?(tab: TabId, replayer: Replayer): () => void;
-  /** Called before some of the page's changes are applied, and what it returns after them. */
-  applying?(tab: TabId, replayer: Replayer): () => void;
+  /**
+   * Called before some of the page's changes are applied, and what it returns after them.
+   * `rest`: they are more of a change whose first part has all that is in sight.
+   */
+  applying?(tab: TabId, replayer: Replayer, rest: boolean): () => void;
   onSnapshotApplied?(snapshot: Snapshot): void;
   /** The page in view reported a new viewport size between snapshots. */
   onViewportResized?(tab: TabId, size: { w: number; h: number }): void;
@@ -363,10 +371,16 @@ export function createMirror(opts: MirrorOpts): Mirror {
     }
   };
 
+  const parts = createChangeParts({
+    apply: (delta) => applyDelta(delta),
+    nextFrame: (shown) => afterFrame(opts.container.ownerDocument.defaultView!, shown),
+  });
+
   const rebuild = (message: Snapshot) => {
     // scripts/perf-load.mjs reads these from the page's performance timeline.
     const rebuildStart = performance.now();
     editor.reset();
+    parts.reset();
     endTabSwitch();
     if (message.reason === "nav" || (state !== null && state.tab !== message.tab)) {
       pendingRestore = null;
@@ -435,7 +449,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
         return;
       case "apply": {
         const live = state!;
-        const applied = opts.applying?.(live.tab, live.replayer);
+        const applied = opts.applying?.(live.tab, live.replayer, parts.unfinished());
         for (const event of plan.data) {
           if (!addEvent(live, event)) return;
           const size = viewportResize(event);
@@ -480,6 +494,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
 
   const selectTab = (tab: TabId) => {
     if (tab === sync.activeTab) return;
+    parts.settle();
+    parts.reset();
     editor.cancel();
     sync.activeTab = tab;
     pendingRestore = null;
@@ -552,6 +568,14 @@ export function createMirror(opts: MirrorOpts): Mirror {
 
   return {
     handle(msg) {
+      // These say where the page stands, so all that came before them has to be there.
+      if (
+        msg.t === "snapshot" ||
+        msg.t === "resync" ||
+        msg.t === "caught-up" ||
+        msg.t === "subtree"
+      )
+        parts.settle();
       switch (msg.t) {
         case "hello":
           viewerId = msg.viewerId;
@@ -582,7 +606,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
           }
           break;
         case "delta":
-          applyDelta(msg);
+          parts.take(msg);
           break;
         case "caught-up":
           // An editor's catch-up answered without its subtree: the page has removed that editor
@@ -642,6 +666,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
     },
     reconcileEditable: editor.reconcile,
     connectionLost() {
+      parts.settle();
       editor.cancel();
       clearReconnectTimer();
       parked.dropAll();
@@ -691,10 +716,12 @@ export function createMirror(opts: MirrorOpts): Mirror {
     getEpoch: () => state?.epoch,
     getIframe: () => state?.replayer.iframe ?? null,
     getReplayer: () => state?.replayer ?? null,
+    isPartial: () => parts.unfinished(),
     refreshViewportLayout: applyViewportLayout,
     keepTabs: (tabs) => parked.keep(tabs),
     teardown() {
       editor.reset();
+      parts.reset();
       clearReconnectTimer();
       clearOverdueTimer();
       endTabSwitch();

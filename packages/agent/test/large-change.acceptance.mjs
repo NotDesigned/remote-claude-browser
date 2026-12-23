@@ -2,7 +2,7 @@
  * A page that opens another conversation adds all of it at once, and the viewer waits while the
  * recorder works through it. The DOM calls that cost the most for each node are counted: those that
  * make an object of the page's (a NodeList, the attributes) and those that climb to its root.
- * The events have to stay whole, and in an order a replay can follow.
+ * The events have to stay whole, and in an order a replay can follow. What is in sight goes out first.
  */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -13,11 +13,12 @@ import { chromePath, decodeChunks } from "./harness.mjs";
 /** For each added node, at most. Only a text asks its ancestors whether it is masked. */
 const MOST_CALLS = { childNodes: 0, attributes: 0, closest: 0.5, contains: 1 };
 
-/** The nodes added by the only change in `chunks`. */
+/** The page's events in `chunks`: the parts of its only change, and the scroll between them. */
+const eventsOf = (chunks) =>
+  decodeChunks(chunks).flatMap(({ kind, e }) => (kind === "rrweb" && e.type === 3 ? [e.data] : []));
+/** The nodes that change added. */
 const addsOf = (chunks) =>
-  decodeChunks(chunks).find(
-    ({ kind, e }) => kind === "rrweb" && e.type === 3 && e.data.source === 0,
-  ).e.data.adds;
+  eventsOf(chunks).flatMap(({ source, adds }) => (source === 0 ? adds : []));
 
 const here = dirname(fileURLToPath(import.meta.url));
 const workspace = resolve(here, "../../..");
@@ -63,14 +64,22 @@ try {
     const row =
       '<div class="turn" data-row="1"><p class="text">words <b>bold</b> words</p>' +
       '<button type="button" class="icon"><svg viewBox="0 0 1 1"><path d="M0 0"/></svg></button></div>';
+    const scroller = document.createElement("div");
+    scroller.style.cssText = "height: 400px; overflow: auto";
     const thread = document.createElement("div");
     thread.innerHTML = row.repeat(300);
-    document.querySelector("main").append(thread);
+    scroller.append(thread);
+    // The box around the scroller has nothing out of sight itself.
+    const box = document.createElement("div");
+    box.append(scroller);
+    document.querySelector("main").append(box);
+    // As a conversation opens, and before the browser has laid out anything for a frame.
+    scroller.scrollTop = scroller.scrollHeight;
     for (const name in window.__calls) delete window.__calls[name];
     // The recorder's observer runs before the next task.
     await new Promise((done) => setTimeout(done, 0));
     const counts = { ...window.__calls };
-    const walker = document.createTreeWalker(thread);
+    const walker = document.createTreeWalker(box);
     let count = 1;
     while (walker.nextNode()) count += 1;
     return { chunks: window.__mirror_chunks, calls: counts, nodes: count };
@@ -85,6 +94,21 @@ try {
       assert(!added.has(id) || known.has(id), `node ${node.id} came before node ${id}`);
     known.add(node.id);
   }
+
+  const [first, scroll, ...after] = eventsOf(chunks);
+  const rest = after.filter(({ source }) => source === 0);
+  assert(
+    first.more && first.adds.length < 1_000,
+    `${first.adds.length} nodes are in the first part`,
+  );
+  const rowsIn = ({ adds }) => adds.filter(({ node }) => node.attributes?.class === "turn").length;
+  assert(rowsIn(first) >= 10, "the first part has what is in sight");
+  assert.deepEqual([scroll.source, scroll.end], [3, true], "and where it is scrolled to");
+  assert(rest.length > 0 && rest.every(({ more }, at) => (more === true) === at < rest.length - 1));
+  assert.equal(
+    [first, ...rest].reduce((sum, part) => sum + rowsIn(part), 0),
+    300,
+  );
 
   for (const [name, most] of Object.entries(MOST_CALLS)) {
     const each = (calls[name] ?? 0) / nodes;

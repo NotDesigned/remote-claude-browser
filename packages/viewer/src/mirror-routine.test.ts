@@ -294,6 +294,48 @@ describe("D10 recovery triggers", () => {
     fakeRrweb.FakeReplayer.instances.length = 0;
   });
 
+  it("shows a large change part by part, and all of it before anything that says where it is", () => {
+    const frames: (() => void)[] = [];
+    const view = {
+      requestAnimationFrame: (shown: () => void) => frames.push(shown),
+      setTimeout: (run: () => void, ms: number) => void (ms === 0 && run()),
+      clearTimeout: () => {},
+    };
+    const document = Object.assign(new FakeDocument(), { defaultView: view });
+    const applying = vi.fn(() => () => {});
+    const mirror = createMirror({
+      container: new FakeElement(document) as unknown as HTMLElement,
+      pipeline: new EventPipeline(),
+      requestResync: () => {},
+      applying,
+    });
+    mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [full(1000)] });
+    const { added } = fakeRrweb.FakeReplayer.instances.at(-1)!;
+    const part = (seq: number, more: boolean) =>
+      mirror.handle({
+        t: "delta",
+        tab: "T1",
+        epoch: 1,
+        seq,
+        data: [
+          {
+            type: EventType.IncrementalSnapshot,
+            timestamp: seq,
+            data: { source: IncrementalSource.Mutation, adds: [], ...(more && { more }) },
+          } as unknown as eventWithTime,
+        ],
+      });
+    for (const seq of [2, 3, 4]) part(seq, seq < 4);
+    expect([added.length, mirror.isPartial()]).toEqual([1, true]);
+    frames.shift()!();
+    expect([added.length, mirror.resumeCursor()?.nextSeq]).toEqual([2, 4]);
+    mirror.handle({ t: "caught-up", tab: "T1", epoch: 1, seq: 4 });
+    expect([added.length, mirror.isPartial()]).toEqual([3, false]);
+    expect(applying.mock.calls.map((call) => (call as unknown[])[2])).toEqual([false, true, true]);
+    mirror.teardown();
+    fakeRrweb.FakeReplayer.instances.length = 0;
+  });
+
   describe("switching tabs", () => {
     function switching() {
       vi.useFakeTimers();
