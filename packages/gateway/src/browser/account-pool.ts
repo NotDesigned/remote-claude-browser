@@ -13,6 +13,8 @@ import { createThemeCopies, type ClaudeTheme } from "../claude/theme";
 import { createDownloadManager } from "../downloads";
 import type { ProxyCatalog } from "../egress/catalog";
 import type { ExitMetadata } from "../egress/timezone";
+import { openPasskeyChannel } from "../passkey/channel";
+import type { PasskeyRelay } from "../passkey/relay";
 import { ClientSessionError } from "../session/clients";
 import { DEFAULT_PROFILE, type createProfileStore } from "../session/profiles";
 import type { TargetRef } from "../types";
@@ -43,6 +45,8 @@ export interface Account extends ExitMetadata {
   themeCopies: ReturnType<typeof createThemeCopies>;
   downloads: Awaited<ReturnType<typeof createDownloadManager>>;
   zoomReady: boolean;
+  /** Its sites' passkey requests; absent when its browser takes no extension. */
+  passkeys?: ReturnType<PasskeyRelay["open"]>;
   frameOwners: Map<string, string>;
   sessionTargets: Map<string, string>;
   /** Since when no session has used it. */
@@ -105,6 +109,8 @@ export interface AccountPoolDeps {
   onVoice(sid: string, tab: string, message: VoiceAgentMsg, account: VoiceTarget): void;
   /** A page's website-notification message (see notify/relay.ts). */
   onNotify?(sid: string, tab: string, message: object): void;
+  /** Who answers the passkey requests of a profile's sites. */
+  passkeys?: Pick<PasskeyRelay, "open">;
   report(message: string, error: unknown): void;
 }
 
@@ -160,7 +166,10 @@ export function createAccountPool(deps: AccountPoolDeps) {
       join(dir, "zoom-extension"),
       identity.fingerprint?.platform === "windows" ? "/C:/zoom-extension" : undefined,
     ).catch((error: unknown) => {
-      console.warn("The picture will stop at CSS pixels:", (error as Error).message);
+      console.warn(
+        "The picture will stop at CSS pixels, and sites get no passkey:",
+        (error as Error).message,
+      );
       return undefined;
     });
     const frameOwners = new Map<string, string>();
@@ -242,6 +251,12 @@ export function createAccountPool(deps: AccountPoolDeps) {
       pool.dispose();
       throw error;
     });
+    const passkeys =
+      extension &&
+      deps.passkeys?.open(id, browser, (listener) =>
+        openPasskeyChannel(browser, extension, listener),
+      );
+    await passkeys?.ready;
     return {
       id,
       dir,
@@ -255,6 +270,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
       themeCopies,
       downloads,
       zoomReady: extension !== undefined,
+      passkeys,
       frameOwners,
       sessionTargets,
       unusedSince: null,
@@ -389,6 +405,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
 
   async function close(account: Account): Promise<void> {
     if (accounts.get(account.id) === account) accounts.delete(account.id);
+    account.passkeys?.close();
     account.login.dispose();
     account.downloads.close();
     account.pool.dispose();

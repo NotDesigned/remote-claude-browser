@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { createHmac } from "node:crypto";
+import { createHmac, generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { request as httpRequest } from "node:http";
@@ -12,6 +12,7 @@ import { mintInvite } from "./auth/invite";
 import { SESSION_COOKIE } from "./auth/middleware";
 import { createUserStore, type FrontendUser, type UpdateUserInput } from "./auth/users";
 import { startClientGateway } from "./clients-main";
+import { createPasskeyStore } from "./passkey/store";
 import { ClientSessionError } from "./session/clients";
 import { createProfileStore } from "./session/profiles";
 
@@ -1692,6 +1693,74 @@ describe("multi-user management routes", () => {
     await expect(stat(data)).rejects.toMatchObject({ code: "ENOENT" });
     const list = (await api(app, admin, "GET", "/api/accounts")).json().accounts;
     expect(list.map((account: { id: string }) => account.id)).not.toContain(made.id);
+  });
+
+  it("lists and deletes a profile's saved passkeys for its owner only, and all with the profile", async () => {
+    const gateway = await fixture();
+    const { app, paths } = gateway;
+    const admin = await login(app);
+    const bob = await createBob(app, admin);
+    const bobCookie = await login(app, "bob", BOB_PASSWORD);
+    const own = (await api(app, admin, "POST", "/api/accounts", { name: "工作" })).json().id;
+    const bobs = (await api(app, bobCookie, "GET", "/api/accounts")).json().default;
+    const saved = (site: string) => ({
+      id: randomBytes(32).toString("base64url"),
+      site,
+      name: "me@example.com",
+      user: "dXNlci0x",
+      privateKey: generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey,
+    });
+    const store = await createPasskeyStore({
+      file: join(paths.profile, "passkeys.sqlite"),
+      key: createHmac("sha256", SECRET).update("passkeys").digest(),
+      now: () => 1000,
+    });
+    try {
+      const [one, two] = [saved("claude.ai"), saved("github.com")];
+      store.add(own, one);
+      store.add(own, two);
+      store.add(bobs, saved("claude.ai"));
+      const url = `/api/accounts/${own}/passkeys`;
+
+      const listed = await api(app, admin, "GET", url);
+      expect(listed.statusCode).toBe(200);
+      expect(listed.headers["cache-control"]).toBe("no-store");
+      const shown = ({ id, site, name }: typeof one) => ({ id, site, name, createdAt: 1000 });
+      expect(listed.json().passkeys).toHaveLength(2);
+      expect(listed.json().passkeys).toEqual(expect.arrayContaining([shown(one), shown(two)]));
+
+      for (const refused of [
+        await api(app, bobCookie, "GET", url),
+        await api(app, bobCookie, "DELETE", `${url}/${one.id}`),
+        // Another user's, administrators included.
+        await api(app, admin, "GET", `/api/accounts/${bobs}/passkeys`),
+      ])
+        expect([refused.statusCode, refused.json().code]).toEqual([403, "PROFILE_FORBIDDEN"]);
+      expect((await api(app, admin, "DELETE", `${url}/${one.id}`)).statusCode).toBe(204);
+      const gone = await api(app, admin, "DELETE", `${url}/${one.id}`);
+      expect([gone.statusCode, gone.json().code]).toEqual([404, "PASSKEY_UNKNOWN"]);
+      expect((await api(app, admin, "GET", url)).json().passkeys).toEqual([shown(two)]);
+
+      // What cannot be opened any more after a change of the secret can still be deleted.
+      await gateway.stop();
+      vi.stubEnv("MIRROR_AUTH_SECRET", "another-durable-device-secret");
+      const restarted = await startClientGateway({ listen: false, signals: false });
+      gateways.push(restarted);
+      const again = await login(restarted.app);
+      expect((await api(restarted.app, again, "GET", url)).json().passkeys).toEqual([shown(two)]);
+
+      expect((await api(restarted.app, again, "DELETE", `/api/accounts/${own}`)).statusCode).toBe(
+        204,
+      );
+      expect(store.list(own)).toEqual([]);
+      expect(store.list(bobs)).toHaveLength(1);
+      expect((await api(restarted.app, again, "DELETE", `/api/users/${bob.id}`)).statusCode).toBe(
+        204,
+      );
+      expect(store.list(bobs)).toEqual([]);
+    } finally {
+      store.close();
+    }
   });
 
   it("asks every route for a login, and every administration route for an administrator", async () => {
