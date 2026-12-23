@@ -479,12 +479,13 @@ describe("assetSessions", () => {
   ];
 
   it("takes the tab that shows the document, itself or in a frame", () => {
-    const page = (id: string) => assetSessions(targets, { shows: (shown) => shown === id })?.page;
+    const page = (id: string) =>
+      assetSessions(targets, { shows: (session) => session === `${id}-session` })?.page;
     expect(page("tab")).toBe("tab-session");
     expect(page("nested")).toBe("tab-session");
     // No one shows it any more: any tab.
     expect(page("gone")).toBe("other-session");
-    expect(assetSessions(targets, { shows: (id) => id === "nested" })?.others).toEqual([
+    expect(assetSessions(targets, { shows: (id) => id === "nested-session" })?.others).toEqual([
       "nested-session",
       "frame-session",
       "other-session",

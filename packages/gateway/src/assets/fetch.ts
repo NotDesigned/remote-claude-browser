@@ -18,6 +18,7 @@ import { ProxyAgent, request as undiciRequest, type Agent, type Dispatcher } fro
 
 import { withDeadline } from "../deadline";
 import type { CdpSend, TargetRef } from "../types";
+import { withoutFragment, type AssetFrames, type Frame } from "./frame-addresses";
 import type { AssetRef } from "./token";
 import { normalizeAssetHeaders } from "./headers";
 import { createPublicOnlyAgent } from "../net/public-target";
@@ -64,6 +65,8 @@ export type DirectRequest = (
 export interface AssetSessions {
   page: string;
   others: string[];
+  /** The frames, when they are known without asking the page (frame-addresses.ts). */
+  known?: AssetFrames | undefined;
 }
 
 /**
@@ -72,7 +75,7 @@ export interface AssetSessions {
  */
 export function assetSessions(
   targets: readonly TargetRef[],
-  { tabId, shows }: { tabId?: string; shows(targetId: string): boolean },
+  { tabId, shows }: { tabId?: string; shows(sessionId: string): boolean },
 ): AssetSessions | undefined {
   const byId = new Map(targets.map((target) => [target.targetId, target]));
   const tabOf = (target: TargetRef | undefined): TargetRef | undefined =>
@@ -81,7 +84,7 @@ export function assetSessions(
     (target) => tabId === undefined || tabOf(target)?.targetId === tabId,
   );
   const page =
-    tabOf(candidates.find(({ targetId }) => shows(targetId))) ??
+    tabOf(candidates.find(({ sessionId }) => shows(sessionId))) ??
     candidates.find(({ type }) => type === "page");
   return (
     page && {
@@ -558,12 +561,6 @@ const defaultDirectRequest: DirectRequest = async (url, options) => {
   };
 };
 
-/** A frame, and the session that answers for it. */
-interface Frame {
-  sessionId: string;
-  frameId: string;
-}
-
 interface FrameTree {
   frame: { id: string; url?: string };
   childFrames?: FrameTree[];
@@ -583,17 +580,18 @@ async function framesFor(
   send: CdpSend,
   sessions: AssetSessions,
   documentUrl: string | undefined,
-): Promise<{ owner: Frame; main: Frame }> {
+): Promise<AssetFrames> {
+  if (sessions.known) return sessions.known;
   const framesIn = async (sessionId: string) => {
     const { frameTree } = (await send(sessionId, "Page.getFrameTree")) as { frameTree?: FrameTree };
     if (!frameTree?.frame.id) throw new Error("CDP did not return a valid main frame id");
     return [...framesOf(frameTree)].map(({ frame: { id, url } }) => ({
       sessionId,
       frameId: id,
-      url: url?.replace(/#.*/s, ""),
+      url: url === undefined ? undefined : withoutFragment(url),
     }));
   };
-  const address = documentUrl?.replace(/#.*/s, "");
+  const address = documentUrl === undefined ? undefined : withoutFragment(documentUrl);
   const origin = address === undefined ? "null" : (URL.parse(address)?.origin ?? "null");
   const frames = await framesIn(sessions.page);
   const main = frames[0]!;

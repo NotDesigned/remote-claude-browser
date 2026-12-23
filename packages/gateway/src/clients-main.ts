@@ -457,12 +457,18 @@ export async function startClientGateway(
     sessionsFor: ({ sessionId, tabId, documentUrl }) => {
       const runtime = registry.get(sessionId);
       if (!runtime) return;
-      const { targets, metadata, account } = runtime;
+      const { targets, frames, account } = runtime;
       if (tabId !== ANY_SESSION_TAB && account.pool.ownerOf(tabId) !== sessionId) return;
-      return assetSessions([...targets.values()], {
+      const sessions = assetSessions([...targets.values()], {
         ...(tabId === ANY_SESSION_TAB ? {} : { tabId }),
-        shows: (targetId) => metadata.get(targetId)?.url === documentUrl,
+        shows: (session) => documentUrl !== undefined && frames.shows(session, documentUrl),
       });
+      return (
+        sessions && {
+          ...sessions,
+          known: frames.forAsset(sessions.page, sessions.others, documentUrl),
+        }
+      );
     },
   });
 

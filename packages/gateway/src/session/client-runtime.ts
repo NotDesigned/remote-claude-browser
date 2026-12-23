@@ -8,6 +8,7 @@ import type { Down } from "@mirror/protocol";
 import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { createFrameAddresses, type FrameAddresses } from "../assets/frame-addresses";
 import type { Account } from "../browser/account-pool";
 import { agentBridgeChannel, callAgentBridge, callFrameAgent } from "../browser/bridge";
 import { createBrowserZoom } from "../browser/browser-zoom";
@@ -44,6 +45,7 @@ export interface ClientRuntime {
   browser: ClientBrowserScope;
   targets: Map<string, TargetRef>;
   metadata: Map<string, BrowserTargetInfo>;
+  frames: FrameAddresses;
   tabs: ReturnType<typeof createTabLifecycle>;
   viewport: ReturnType<typeof createViewportAgreement>;
   input: ReturnType<typeof createInputRelay>;
@@ -127,6 +129,7 @@ export async function createClientRuntime(
     }
   });
   scoped.onTargetInfoChanged((info) => metadata.set(info.targetId, info));
+  const frames = createFrameAddresses(scoped);
   const ownAgent: AgentLink = {
     msgs: async function* (target) {
       if (!scoped.ownsTarget(target)) throw new Error("Foreign recorder target");
@@ -366,6 +369,7 @@ export async function createClientRuntime(
     browser: scoped,
     targets,
     metadata,
+    frames,
     tabs,
     viewport,
     input,

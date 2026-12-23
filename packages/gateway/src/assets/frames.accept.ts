@@ -13,9 +13,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { launchBrowser, type BrowserTargetInfo } from "../browser/launch";
+import { launchBrowser } from "../browser/launch";
 import type { TargetRef } from "../types";
 import { assetSessions, createAssetFetcher } from "./fetch";
+import { createFrameAddresses } from "./frame-addresses";
 
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
@@ -88,17 +89,27 @@ async function main(): Promise<void> {
     userDataDir: profile,
   });
   const targets = new Map<string, TargetRef>();
-  const infos = new Map<string, BrowserTargetInfo>();
+  const addresses = createFrameAddresses(browser);
+  const asked: string[] = [];
   const fetcher = createAssetFetcher({
-    send: browser.send,
+    send(session, method, params) {
+      asked.push(method);
+      return browser.send(session, method, params);
+    },
     directFallback: "off",
-    sessionsFor: ({ documentUrl }) =>
-      assetSessions([...targets.values()], {
-        shows: (id) => infos.get(id)?.url === documentUrl,
-      }),
+    sessionsFor({ documentUrl = "" }) {
+      const sessions = assetSessions([...targets.values()], {
+        shows: (session) => addresses.shows(session, documentUrl),
+      });
+      return (
+        sessions && {
+          ...sessions,
+          known: addresses.forAsset(sessions.page, sessions.others, documentUrl),
+        }
+      );
+    },
   });
   try {
-    browser.onTargetInfoChanged((info) => infos.set(info.targetId, info));
     browser.onDetached((target) => targets.delete(target.targetId));
     browser.onAttached((target) => {
       targets.set(target.targetId, target);
@@ -151,6 +162,7 @@ async function main(): Promise<void> {
           assert.deepEqual(Buffer.concat(chunks), PNG, name);
         }),
       );
+    assert(!asked.includes("Page.getFrameTree"), "a page was asked for frames that were known");
     // A picture the page cannot show either is refused, and at once.
     const started = Date.now();
     await assert.rejects(
