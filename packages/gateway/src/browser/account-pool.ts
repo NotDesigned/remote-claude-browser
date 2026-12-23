@@ -74,6 +74,9 @@ const CHROME_ARGS = [
   "--hide-crash-restore-bubble",
   // Only over this private pipe: it lets the gateway's extension be loaded below.
   "--enable-unsafe-extension-debugging",
+  // The window Chrome opens for itself, which nobody sees. Its new-tab page loaded beside the page
+  // the person was waiting for, with Google's bar through the exit, and kept two renderers.
+  "about:blank",
 ];
 
 export interface AccountPoolDeps {
