@@ -480,33 +480,33 @@ describe("LiveTree shadow roots and frames", () => {
     roundTrip(tree);
   });
 
-  it("re-attaches a shared adopted sheet's rules after its first adopter is dropped", () => {
+  it("sends a shared sheet's rules and edits with the first left that uses it", () => {
     const tree = seeded();
-    // Two shadow hosts adopt one constructed sheet (styleId 1). The recorder sends its rules once,
-    // with the first adopter; the second only references the id.
+    const adopt = (id: number, styleId: number, styles?: N[]) =>
+      incremental(IncrementalSource.AdoptedStyleSheet, { id, styleIds: [styleId], styles });
+    const rules = (rule: string) => [{ rule }];
+    // The page has a sheet of its own. Two shadow hosts adopt another, whose rules come once.
+    tree.apply(adopt(1, 2, [{ styleId: 2, rules: rules("p{}") }]));
     tree.apply(mutation({ adds: [add(4, el(40, "div"), null), add(4, el(41, "div"), null)] }));
-    tree.apply(
-      incremental(IncrementalSource.AdoptedStyleSheet, {
-        id: 40,
-        styleIds: [1],
-        styles: [{ styleId: 1, rules: [{ rule: "[data-code]{display:grid}" }] }],
-      }),
-    );
-    tree.apply(incremental(IncrementalSource.AdoptedStyleSheet, { id: 41, styleIds: [1] }));
+    tree.apply(adopt(40, 1, [{ styleId: 1, rules: rules("a{}") }]));
+    tree.apply(incremental(IncrementalSource.StyleSheetRule, { styleId: 1, adds: rules("b{}") }));
+    tree.apply(adopt(41, 1));
     // The first adopter scrolls out of the virtualized page and is dropped.
     tree.apply(mutation({ removes: [{ parentId: 4, id: 40 }] }));
 
-    const adopts = synthesizeFresh(tree)
+    const [page, host, edit] = synthesizeFresh(tree)
       .events.slice(2)
-      .filter((event) => (event.data as N).source === IncrementalSource.AdoptedStyleSheet);
-    // Only the surviving adopter's event remains, and it now carries the sheet's rules so a
-    // Replayer can build styleId 1 before adopting it — without them the shadow root is left bare.
-    expect(adopts).toHaveLength(1);
-    expect((adopts[0]!.data as N).id).toBe(41);
-    expect((adopts[0]!.data as N).styles).toEqual([
-      { styleId: 1, rules: [{ rule: "[data-code]{display:grid}" }] },
-    ]);
+      .map((event) => event.data as N);
+    expect(page).toMatchObject({ id: 1, styles: [{ styleId: 2 }] });
+    expect(host).toMatchObject({ id: 41, styles: [{ styleId: 1, rules: rules("a{}") }] });
+    expect(edit).toMatchObject({ styleId: 1, adds: rules("b{}") });
     roundTrip(tree);
+  });
+
+  it("knows a root with nothing in it", () => {
+    const tree = seeded();
+    tree.apply(mutation({ attributes: [{ id: 5, attributes: { rr_shadowRoot: "" } }] }));
+    expect(find(shown(tree), 5)).toMatchObject({ isShadowHost: true, attributes: { class: "a" } });
   });
 
   it("attaches frame documents, outer first, and replaces them on reattach", () => {

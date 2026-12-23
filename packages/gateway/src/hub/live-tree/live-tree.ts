@@ -535,6 +535,8 @@ export class LiveTree {
               // ~12497: the text becomes the textarea's only (unmapped) child.
               this.removeChildren(target.childNodes ?? [], removedNow);
               attributes[name] = value;
+            } else if (name === "rr_shadowRoot") {
+              target.isShadowHost = true;
             } else {
               attributes[name] = value;
             }

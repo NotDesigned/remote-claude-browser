@@ -1,5 +1,5 @@
 diff --git a/dist/replay.cjs b/dist/replay.cjs
-index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..e67126764483d2a6f020d797654dd861329aa454 100644
+index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..53e38eb2d1376f73aa454ffc6f43f899516ec3da 100644
 --- a/dist/replay.cjs
 +++ b/dist/replay.cjs
 @@ -45,11 +45,10 @@ class Mirror {
@@ -100,7 +100,16 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..e67126764483d2a6f020d797654dd861
        afterAppend,
        cache: this.cache,
        mirror: this.mirror,
-@@ -11807,6 +11814,20 @@ class Replayer {
+@@ -11769,6 +11776,8 @@ class Replayer {
+   }
+   attachDocumentToIframe(mutation, iframeEl) {
+     const mirror2 = this.usingVirtualDom ? this.virtualDom.mirror : this.mirror;
++    // It writes into the document that is there, and that one's own sheets would stay.
++    iframeEl.contentDocument.adoptedStyleSheets = [];
+     const collectedIframes = [];
+     const collectedDialogs = /* @__PURE__ */ new Set();
+     const afterAppend = (builtNode, id) => {
+@@ -11807,6 +11816,20 @@ class Replayer {
          (m) => m !== mutationInQueue
        );
      }
@@ -121,7 +130,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..e67126764483d2a6f020d797654dd861
      collectedDialogs.forEach((d) => applyDialogToTopLevel(d));
    }
    collectIframeAndAttachDocument(collected, builtNode) {
-@@ -12233,6 +12254,14 @@ class Replayer {
+@@ -12233,6 +12256,14 @@ class Replayer {
        ...this.legacy_missingNodeRetryMap
      };
      const queue = [];
@@ -136,7 +145,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..e67126764483d2a6f020d797654dd861
      const nextNotInDOM = (mutation) => {
        let next = null;
        if (mutation.nextId) {
-@@ -12279,6 +12308,7 @@ class Replayer {
+@@ -12279,6 +12310,7 @@ class Replayer {
        }
        const targetDoc = mutation.node.rootId ? mirror2.getNode(mutation.node.rootId) : this.usingVirtualDom ? this.virtualDom : this.iframe.contentDocument;
        if (isSerializedIframe(parent, mirror2)) {
@@ -144,7 +153,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..e67126764483d2a6f020d797654dd861
          this.attachDocumentToIframe(
            mutation,
            parent
-@@ -12313,6 +12343,7 @@ class Replayer {
+@@ -12313,6 +12345,7 @@ class Replayer {
          };
          return;
        }
@@ -152,7 +161,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..e67126764483d2a6f020d797654dd861
        const parentSn = mirror2.getMeta(parent);
        if (parentSn && parentSn.type === NodeType.Element && mutation.node.type === NodeType.Text) {
          const prospectiveSiblings = Array.isArray(parent.childNodes) ? parent.childNodes : Array.from(parent.childNodes);
-@@ -12349,6 +12380,11 @@ class Replayer {
+@@ -12349,6 +12382,11 @@ class Replayer {
        } else {
          parent.appendChild(target);
        }
@@ -164,7 +173,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..e67126764483d2a6f020d797654dd861
        afterAppend(target, mutation.node.id);
        if (this.usingVirtualDom && target.nodeName === "#text" && parent.nodeName === "STYLE" && ((_b = parent.rules) == null ? void 0 : _b.length) > 0)
          parent.rules = [];
-@@ -12375,7 +12411,9 @@ class Replayer {
+@@ -12375,7 +12413,9 @@ class Replayer {
            mutation
          );
        }
@@ -174,7 +183,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..e67126764483d2a6f020d797654dd861
      d.adds.forEach((mutation) => {
        appendNode(mutation);
      });
-@@ -12404,6 +12442,9 @@ class Replayer {
+@@ -12404,6 +12444,9 @@ class Replayer {
          }
        }
      }
@@ -184,17 +193,18 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..e67126764483d2a6f020d797654dd861
      if (Object.keys(legacy_missingNodeMap).length) {
        Object.assign(this.legacy_missingNodeRetryMap, legacy_missingNodeMap);
      }
-@@ -12495,7 +12536,8 @@ class Replayer {
+@@ -12495,7 +12538,9 @@ class Replayer {
                    textarea.appendChild(tn);
                  }
                } else {
 -                target.setAttribute(
-+                if (attributeName === "xlink:href") target.setAttributeNS("http://www.w3.org/1999/xlink", attributeName, value);
++                if (attributeName === "rr_shadowRoot") target.shadowRoot || target.attachShadow({ mode: "open" });
++                else if (attributeName === "xlink:href") target.setAttributeNS("http://www.w3.org/1999/xlink", attributeName, value);
 +                else target.setAttribute(
                    attributeName,
                    value
                  );
-@@ -12572,6 +12614,11 @@ class Replayer {
+@@ -12572,6 +12617,11 @@ class Replayer {
      try {
        target.checked = d.isChecked;
        target.value = d.text;
@@ -206,8 +216,31 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..e67126764483d2a6f020d797654dd861
      } catch (error) {
      }
    }
+@@ -12712,10 +12762,21 @@ class Replayer {
+       } catch (e2) {
+       }
+     });
++    // A sheet works only in the document it was made for. A frame put in again has another one, and its
++    // rules are not sent again.
++    const sheetOf = (styleId) => {
++      const sheet = this.styleMirror.getStyle(styleId);
++      const { defaultView } = targetHost.ownerDocument || targetHost;
++      if (!sheet || !defaultView || sheet instanceof defaultView.CSSStyleSheet) return sheet;
++      const own = new defaultView.CSSStyleSheet();
++      for (const { cssText } of sheet.cssRules) own.insertRule(cssText, own.cssRules.length);
++      this.styleMirror.add(own, styleId);
++      return own;
++    };
+     const MAX_RETRY_TIME = 10;
+     let count = 0;
+     const adoptStyleSheets = (targetHost2, styleIds) => {
+-      const stylesToAdopt = styleIds.map((styleId) => this.styleMirror.getStyle(styleId)).filter((style) => style !== null);
++      const stylesToAdopt = styleIds.map(sheetOf).filter((style) => style !== null);
+       if (hasShadowRoot(targetHost2))
+         targetHost2.shadowRoot.adoptedStyleSheets = stylesToAdopt;
+       else if (targetHost2.nodeName === "#document")
 diff --git a/dist/replay.js b/dist/replay.js
-index 55c239020841f7a3340d0caeffeea1fc82a34771..98b9062a93563d10b5c858852407893390cb6a97 100644
+index 55c239020841f7a3340d0caeffeea1fc82a34771..acb3b052fa84cee259ea56ea8e8a5639dc92ce29 100644
 --- a/dist/replay.js
 +++ b/dist/replay.js
 @@ -43,11 +43,10 @@ class Mirror {
@@ -308,7 +341,16 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..98b9062a93563d10b5c8588524078933
        afterAppend,
        cache: this.cache,
        mirror: this.mirror,
-@@ -11805,6 +11812,20 @@ class Replayer {
+@@ -11767,6 +11774,8 @@ class Replayer {
+   }
+   attachDocumentToIframe(mutation, iframeEl) {
+     const mirror2 = this.usingVirtualDom ? this.virtualDom.mirror : this.mirror;
++    // It writes into the document that is there, and that one's own sheets would stay.
++    iframeEl.contentDocument.adoptedStyleSheets = [];
+     const collectedIframes = [];
+     const collectedDialogs = /* @__PURE__ */ new Set();
+     const afterAppend = (builtNode, id) => {
+@@ -11805,6 +11814,20 @@ class Replayer {
          (m) => m !== mutationInQueue
        );
      }
@@ -329,7 +371,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..98b9062a93563d10b5c8588524078933
      collectedDialogs.forEach((d) => applyDialogToTopLevel(d));
    }
    collectIframeAndAttachDocument(collected, builtNode) {
-@@ -12231,6 +12252,14 @@ class Replayer {
+@@ -12231,6 +12254,14 @@ class Replayer {
        ...this.legacy_missingNodeRetryMap
      };
      const queue = [];
@@ -344,7 +386,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..98b9062a93563d10b5c8588524078933
      const nextNotInDOM = (mutation) => {
        let next = null;
        if (mutation.nextId) {
-@@ -12277,6 +12306,7 @@ class Replayer {
+@@ -12277,6 +12308,7 @@ class Replayer {
        }
        const targetDoc = mutation.node.rootId ? mirror2.getNode(mutation.node.rootId) : this.usingVirtualDom ? this.virtualDom : this.iframe.contentDocument;
        if (isSerializedIframe(parent, mirror2)) {
@@ -352,7 +394,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..98b9062a93563d10b5c8588524078933
          this.attachDocumentToIframe(
            mutation,
            parent
-@@ -12311,6 +12341,7 @@ class Replayer {
+@@ -12311,6 +12343,7 @@ class Replayer {
          };
          return;
        }
@@ -360,7 +402,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..98b9062a93563d10b5c8588524078933
        const parentSn = mirror2.getMeta(parent);
        if (parentSn && parentSn.type === NodeType.Element && mutation.node.type === NodeType.Text) {
          const prospectiveSiblings = Array.isArray(parent.childNodes) ? parent.childNodes : Array.from(parent.childNodes);
-@@ -12347,6 +12378,11 @@ class Replayer {
+@@ -12347,6 +12380,11 @@ class Replayer {
        } else {
          parent.appendChild(target);
        }
@@ -372,7 +414,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..98b9062a93563d10b5c8588524078933
        afterAppend(target, mutation.node.id);
        if (this.usingVirtualDom && target.nodeName === "#text" && parent.nodeName === "STYLE" && ((_b = parent.rules) == null ? void 0 : _b.length) > 0)
          parent.rules = [];
-@@ -12373,7 +12409,9 @@ class Replayer {
+@@ -12373,7 +12411,9 @@ class Replayer {
            mutation
          );
        }
@@ -382,7 +424,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..98b9062a93563d10b5c8588524078933
      d.adds.forEach((mutation) => {
        appendNode(mutation);
      });
-@@ -12402,6 +12440,9 @@ class Replayer {
+@@ -12402,6 +12442,9 @@ class Replayer {
          }
        }
      }
@@ -392,17 +434,18 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..98b9062a93563d10b5c8588524078933
      if (Object.keys(legacy_missingNodeMap).length) {
        Object.assign(this.legacy_missingNodeRetryMap, legacy_missingNodeMap);
      }
-@@ -12493,7 +12534,8 @@ class Replayer {
+@@ -12493,7 +12536,9 @@ class Replayer {
                    textarea.appendChild(tn);
                  }
                } else {
 -                target.setAttribute(
-+                if (attributeName === "xlink:href") target.setAttributeNS("http://www.w3.org/1999/xlink", attributeName, value);
++                if (attributeName === "rr_shadowRoot") target.shadowRoot || target.attachShadow({ mode: "open" });
++                else if (attributeName === "xlink:href") target.setAttributeNS("http://www.w3.org/1999/xlink", attributeName, value);
 +                else target.setAttribute(
                    attributeName,
                    value
                  );
-@@ -12570,6 +12612,11 @@ class Replayer {
+@@ -12570,6 +12615,11 @@ class Replayer {
      try {
        target.checked = d.isChecked;
        target.value = d.text;
@@ -414,3 +457,26 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..98b9062a93563d10b5c8588524078933
      } catch (error) {
      }
    }
+@@ -12710,10 +12760,21 @@ class Replayer {
+       } catch (e2) {
+       }
+     });
++    // A sheet works only in the document it was made for. A frame put in again has another one, and its
++    // rules are not sent again.
++    const sheetOf = (styleId) => {
++      const sheet = this.styleMirror.getStyle(styleId);
++      const { defaultView } = targetHost.ownerDocument || targetHost;
++      if (!sheet || !defaultView || sheet instanceof defaultView.CSSStyleSheet) return sheet;
++      const own = new defaultView.CSSStyleSheet();
++      for (const { cssText } of sheet.cssRules) own.insertRule(cssText, own.cssRules.length);
++      this.styleMirror.add(own, styleId);
++      return own;
++    };
+     const MAX_RETRY_TIME = 10;
+     let count = 0;
+     const adoptStyleSheets = (targetHost2, styleIds) => {
+-      const stylesToAdopt = styleIds.map((styleId) => this.styleMirror.getStyle(styleId)).filter((style) => style !== null);
++      const stylesToAdopt = styleIds.map(sheetOf).filter((style) => style !== null);
+       if (hasShadowRoot(targetHost2))
+         targetHost2.shadowRoot.adoptedStyleSheets = stylesToAdopt;
+       else if (targetHost2.nodeName === "#document")

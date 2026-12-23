@@ -24,6 +24,7 @@ import {
   PARENT,
   SHADOW,
   SHEET_CACHE,
+  type ConstructedSheet,
   type TNode,
 } from "./live-tree";
 
@@ -39,6 +40,12 @@ export interface Synthesized {
 export const SYNTH_MEMO_MS = 2_000;
 /** A subtree answer larger than this is not worth it: the viewer gets a whole catch-up. */
 export const MAX_SUBTREE_BYTES = 256 * 1024;
+
+interface AdoptData {
+  source: number;
+  styleIds: number[];
+  styles?: ConstructedSheet[];
+}
 
 interface Memo {
   version: number;
@@ -99,43 +106,31 @@ export function synthesizeFresh(tree: LiveTree): Synthesized {
     for (const inner of nested) attach(inner);
   };
   for (const iframe of frames) attach(iframe);
-  // Constructed (adopted) stylesheets are shared by styleId. The adopter that first carried a
-  // sheet's rules may since have been dropped, leaving later adopters referencing an id whose
-  // definition is gone; the Replayer's styleMirror would then have nothing for it and give the
-  // shadow root an empty adoptedStyleSheets. Re-attach each still-referenced definition to the
-  // first adopt event so every adoption that follows resolves. (Its `id` is a live host, which
-  // applyAdoptedStyleSheet needs to construct the sheet.)
-  let firstAdopt: eventWithTime | undefined;
-  const definedStyleIds = new Set<number>();
-  const referencedStyleIds = new Set<number>();
-  for (const entry of tree.sidecar) {
-    const data = entry.event.data as {
-      source?: number;
-      styleIds?: number[];
-      styles?: { styleId?: number }[];
-    };
-    if (
-      entry.event.type !== EventType.IncrementalSnapshot ||
-      data.source !== IncrementalSource.AdoptedStyleSheet
-    )
+  // A constructed sheet's rules came once, with whoever adopted it first, and its edits after them.
+  // That one may be gone by now: then the rules go with the first that is left (a sheet works only in
+  // the document it is made for), and the edits after it.
+  const defined = new Set<number>();
+  const early = new Map<number, eventWithTime[]>();
+  for (const { event: kept, styleId } of tree.sidecar) {
+    const event = restamp(kept, timestamp);
+    const data = event.data as AdoptData;
+    if (data.source !== IncrementalSource.AdoptedStyleSheet) {
+      if (styleId === undefined || defined.has(styleId)) events.push(event);
+      else if (early.has(styleId)) early.get(styleId)!.push(event);
+      else early.set(styleId, [event]);
       continue;
-    if (firstAdopt === undefined) firstAdopt = entry.event;
-    for (const style of data.styles ?? [])
-      if (typeof style?.styleId === "number") definedStyleIds.add(style.styleId);
-    for (const id of data.styleIds ?? []) referencedStyleIds.add(id);
-  }
-  const missingDefs = [...referencedStyleIds].filter(
-    (id) => !definedStyleIds.has(id) && tree.constructedSheets.has(id),
-  );
-  for (const entry of tree.sidecar) {
-    let event = restamp(entry.event, timestamp);
-    if (missingDefs.length > 0 && entry.event === firstAdopt) {
-      const data = event.data as Record<string, unknown> & { styles?: unknown[] };
-      const existing = Array.isArray(data.styles) ? data.styles : [];
-      const injected = missingDefs.map((id) => structuredClone(tree.constructedSheets.get(id)!));
-      event = { ...event, data: { ...data, styles: [...injected, ...existing] } } as eventWithTime;
     }
-    events.push(event);
+    const { styles = [], styleIds } = data;
+    for (const style of styles) defined.add(style.styleId);
+    const missing = styleIds.flatMap((id) =>
+      defined.has(id) ? [] : structuredClone(tree.constructedSheets.get(id) ?? []),
+    );
+    events.push({ ...event, data: { ...data, styles: [...missing, ...styles] } } as eventWithTime);
+    for (const id of styleIds) {
+      defined.add(id);
+      events.push(...(early.get(id) ?? []));
+      early.delete(id);
+    }
   }
   // The snapshot scrolled these before the sheet edits above gave the page its layout.
   if (tree.sidecar.length > 0)
