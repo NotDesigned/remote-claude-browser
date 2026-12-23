@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.9.2] - 2026-12-23
+
+### 新增
+
+无
+
+### 变更
+
 - 修复：网页在一次更新里把内容移进新元素、再移动外层时，工作台里会缺少这部分内容，重新连接也不恢复。
 - 修复：网页清空的输入框、取消的勾选、重置的表单、由脚本选择的下拉选项，在工作台里显示成旧值或默认值。
 - 修复：几个区域同时滚动时，部分区域的滚动位置不对；新打开或重连的窗口滚动位置可能偏移。
@@ -1084,7 +1102,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.9.1...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.3...v0.9.0
 [0.8.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.2...v0.8.3
