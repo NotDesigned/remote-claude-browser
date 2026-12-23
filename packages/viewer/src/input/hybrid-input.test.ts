@@ -1238,6 +1238,28 @@ describe("hybrid input: editing hosts", () => {
     expect(t.log()).toEqual(["Backspace"]);
   });
 
+  it("never sends the text again when the person is back in the field before the page cleared it", async () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("line");
+    t.settle("line");
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    // To the send button and back, on a slow link.
+    t.other.focus();
+    t.emit("focusout");
+    await Promise.resolve();
+    t.focus();
+    t.clear();
+    t.type("x");
+    expect(t.log()).toEqual(["Ctrl+a", "ArrowRight", "char:x"]);
+    expect(t.read().text).toBe("x");
+    // The page sent it by the time that came.
+    t.settle("x");
+    t.type("y");
+    expect(t.log().slice(3)).toEqual(["char:y"]);
+    expect(t.hybrid.model()?.text).toBe("xy");
+  });
+
   it("lets the text go when the page's copy shows the field cleared", () => {
     const t = setup({ editable: true });
     t.focus();
