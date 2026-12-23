@@ -82,8 +82,7 @@ export interface Mirror {
   /**
    * The focused editor of the replay went apart from the page's: bring just that editor back in
    * step (editable-patch.ts), keeping focus, caret and keyboard. Without such an editor, or when
-   * that cannot be done, a fresh snapshot of the page is asked for (with hybrid input, once the
-   * person pauses typing).
+   * that cannot be done, a fresh snapshot of the page is asked for, once the person pauses typing.
    * @param nodeId The editing host to catch up, focused here or not (default: the focused one).
    *   One that is gone from the page in view, with no editor focused instead, needs nothing.
    */
@@ -131,14 +130,11 @@ export interface MirrorOpts {
   requestCatchUp?(tab: TabId, reason: string, node?: number): boolean;
   /** The replays this page holds changed (heldCursors): sent at once, before anything else. */
   onHeldChange?(cursors: ResumeCursor[]): void;
-  /** The person typed so recently that the editor's text is still on its way to the page. */
-  editableBusy?(): boolean;
   /**
-   * Busy editors wait for their catch-up as long as they are busy, instead of the replay being
-   * rebuilt after a few tries (hybrid input: the person's edits are all sent as keys, and the
-   * replay's field must not be taken away from under them).
+   * The person typed so recently that the editor's text is still on its way to the page: its
+   * catch-up, and a rebuild for it, wait, or its field would be taken away from under them.
    */
-  editablePatchPatient?(): boolean;
+  editableBusy?(): boolean;
   /** An editor was brought back in step in place: what held it apart is settled. */
   onEditablePatched?(): void;
   /**
@@ -475,7 +471,6 @@ export function createMirror(opts: MirrorOpts): Mirror {
       if (sync.activeTab !== null) requestFreshSnapshot(sync.activeTab, reason);
     },
     busy: () => opts.editableBusy?.() === true,
-    patient: () => opts.editablePatchPatient?.() === true,
     patched: () => opts.onEditablePatched?.(),
   });
 

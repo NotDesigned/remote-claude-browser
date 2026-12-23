@@ -8,7 +8,6 @@ import { createForwardedInputClock } from "./forwarded";
 import {
   attachKeyCapture,
   deepActiveElement,
-  isEchoField,
   isTextEditable,
   quietKeyboardCorrections,
   type EditableFocus,
@@ -19,10 +18,6 @@ import { onRemoteFocus } from "../remote-focus";
 import { attachPointerCapture, createTouchMouseFilter, type SendInput } from "./pointer";
 import { attachTouchCapture } from "./touch";
 import { attachWheelCapture } from "./wheel";
-import { attachReadOnly } from "./read-only";
-import { attachTouchSelect, createGestureClaim, type TouchSelectionUi } from "./touch-select";
-import { frameTransform } from "./caret";
-import type { ProxyInput } from "./proxy-input";
 import type { HybridInput } from "./hybrid-input";
 import type { SettledAck } from "./input-seq";
 import { attachScrollSync, type ScrollFilter } from "../pipeline/scroll";
@@ -33,7 +28,6 @@ export interface MirrorInputOptions {
   send: SendInput;
   onEditableFocus?(focus: EditableFocus | null): void;
   onEditableInput?(focus: EditableFocus): void;
-  onKeyDown?(event: KeyboardEvent, focus: EditableFocus | null): void;
   onFileSelection?(tab: TabId, input: HTMLInputElement): void;
   onFilePickerOpened?(): void;
   onFilePickerCanceled?(tab: TabId): void;
@@ -43,23 +37,10 @@ export interface MirrorInputOptions {
   /** Files pasted into the mirror; they are uploaded to the remote page as attachments. */
   onPasteFiles?(tab: TabId, files: File[]): void;
   scrollFilter?: ScrollFilter;
-  /**
-   * Single-writer input (proxy-input.ts). The proxy belongs to the runtime and outlives this
-   * replay; while `active()`, typing goes only to it and the replay's text fields are read-only.
-   */
-  proxy?: {
-    active(): boolean;
-    input: ProxyInput;
-    /** Selecting with a finger in a field (touch-select.ts), on a touch screen. */
-    touchSelect?: { enabled(): boolean; ui?: TouchSelectionUi; haptic?(): void };
-  };
-  /**
-   * Hybrid input (hybrid-input.ts): it belongs to the runtime; while it is active, text fields in
-   * the replay are edited natively and their edits reach the page only through it.
-   */
-  hybrid?: HybridInput;
+  /** Text fields in the replay are edited natively; their edits reach the page only through it. */
+  hybrid: HybridInput;
   /** The page's acknowledgements for this tab (input-seq.ts). */
-  acks?: {
+  acks: {
     pressOutstanding(): boolean;
     subscribe(listener: (settled: SettledAck) => void): () => void;
   };
@@ -96,7 +77,6 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
     followsByItself: followsFocusByItself(replayFrame.ownerDocument?.defaultView ?? null),
     hiddenKeyboard: () => {
       if (!active) return null;
-      if (options.proxy?.active() === true) return options.proxy.input;
       if (hidden === null) {
         hidden = attachPxKeyboard({
           canvas: replayFrame,
@@ -114,26 +94,23 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
       return hidden;
     },
     focusMirror: () => replayFrame.focus?.({ preventScroll: true }),
-    proxyMode: () => options.proxy?.active() === true,
-    carry: (field, text) => options.hybrid?.carry(field, text) === true,
-    handOver: (gone, field) => options.hybrid?.handOver(gone, field) === true,
-    pressOutstanding: () => options.acks?.pressOutstanding() === true,
+    carry: options.hybrid.carry,
+    handOver: options.hybrid.handOver,
+    pressOutstanding: options.acks.pressOutstanding,
   });
-  const stopSettling = options.acks?.subscribe((settled) => follower.settled(settled.edit));
+  const stopSettling = options.acks.subscribe((settled) => follower.settled(settled.edit));
   const stopFollowing = onRemoteFocus(options.replayer, (reported) => {
     // The page counts a date, time or number input as a text field; here it is a control whose
-    // own picker or spinner edits it (isTextEditable), never the proxy or a hidden keyboard.
+    // own picker or spinner edits it (isTextEditable), never a hidden keyboard.
     let focus = reported;
     if (focus.editable) {
       const node = options.replayer.getMirror().getNode(focus.id) as Element | null;
       if (node?.nodeType === 1 && node.tagName.toLowerCase() === "input" && !isTextEditable(node))
         focus = { ...focus, editable: false };
     }
-    if (options.proxy?.active() === true) options.proxy.input.remoteFocus(focus);
-    options.hybrid?.remoteFocus(focus);
+    options.hybrid.remoteFocus(focus);
     follower.remoteFocus(focus);
   });
-  const viewerDoc = replayFrame.ownerDocument;
 
   const attachDocument = (doc: Document): void => {
     if (!active || documents.has(doc)) return;
@@ -143,25 +120,6 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
     documents.set(doc, () => {
       for (const cleanup of cleanups) cleanup();
     });
-    // A gesture touch selection takes is not also a tap, drag or scroll: its listeners go first.
-    const claim = createGestureClaim();
-    const touchSelect = options.proxy?.touchSelect;
-    if (options.proxy !== undefined && touchSelect !== undefined)
-      cleanups.push(
-        attachTouchSelect({
-          doc,
-          rootDoc,
-          tab: options.tab,
-          getNodeId,
-          send: options.send,
-          active: options.proxy.active,
-          enabled: touchSelect.enabled,
-          proxy: options.proxy.input,
-          claim,
-          ...(touchSelect.ui === undefined ? {} : { ui: touchSelect.ui }),
-          ...(touchSelect.haptic === undefined ? {} : { haptic: touchSelect.haptic }),
-        }),
-      );
     cleanups.push(
       attachDefaultActionContainment({
         doc,
@@ -184,32 +142,8 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
             }),
           ]),
       attachWheelCapture({ doc, rootDoc, tab: options.tab, getNodeId, send: options.send }),
-      ...(options.proxy === undefined
-        ? []
-        : [
-            attachReadOnly({
-              doc,
-              active: options.proxy.active,
-              flush: options.proxy.input.flush,
-              focus: options.proxy.input.focus,
-              pressed: options.proxy.input.pressed,
-              clickedElsewhere: options.proxy.input.release,
-              pointer: options.proxy.input.pointer,
-              claimed: claim.taken,
-              toViewer: (point) => {
-                const map = frameTransform(doc, viewerDoc);
-                return map === null
-                  ? point
-                  : {
-                      clientX: map.x + point.clientX * map.scale,
-                      clientY: map.y + point.clientY * map.scale,
-                    };
-              },
-            }),
-          ]),
     );
-    if (options.hybrid !== undefined) cleanups.push(options.hybrid.attach(doc));
-    const owns = options.hybrid?.owns;
+    cleanups.push(options.hybrid.attach(doc));
     const change = attachChangeCapture({
       doc,
       tab: options.tab,
@@ -217,16 +151,14 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
       send: options.send,
       forwardedClock,
       onEditableInput: options.onEditableInput,
-      ...(owns === undefined ? {} : { owns }),
     });
     const mouseFilter = createTouchMouseFilter();
     // What is still being composed goes out before the press does (a phone keyboard keeps a word
     // composing until a space): the press may be the send button.
     const beforePointerDown = () => {
-      if (options.proxy?.active() === true) options.proxy.input.flush();
-      options.hybrid?.flush();
+      options.hybrid.flush();
       const focused = deepActiveElement(rootDoc);
-      if (focused && isEchoField(focused)) change.flush(focused, true);
+      if (focused !== null) change.flush(focused, true);
     };
     cleanups.push(
       attachPointerCapture({
@@ -239,7 +171,7 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
         opensLocally: (event) =>
           event.type === "contextmenu" || event.button === 2
             ? opensLocalTextMenu(event.target)
-            : event.button === 0 && options.hybrid?.localPress(event.target) === true
+            : event.button === 0 && options.hybrid.localPress(event.target)
               ? true
               : event.button === 0 &&
                 !event.altKey &&
@@ -256,13 +188,10 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
         getNodeId,
         send: options.send,
         mouseFilter,
-        ...(options.hybrid === undefined
-          ? {}
-          : { localTap: (target: EventTarget) => options.hybrid!.localPress(target) }),
+        localTap: options.hybrid.localPress,
         ...(options.linkToOpen === undefined ? {} : { linkToOpen: options.linkToOpen }),
         ...(options.openLink === undefined ? {} : { openLink: options.openLink }),
         beforePointerDown,
-        claimed: claim.taken,
       }),
       change.dispose,
       keepCaretThroughMultilineInserts(doc),
@@ -277,9 +206,7 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
         forwardedClock,
         flushComposing: change.flush,
         onEditableFocus: options.onEditableFocus,
-        onKeyDown: options.onKeyDown,
         routeTyping: follower.routeTyping,
-        ...(owns === undefined ? {} : { owns }),
         onPasteFiles:
           options.onPasteFiles === undefined
             ? undefined
@@ -404,7 +331,7 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
   return () => {
     active = false;
     stopFollowing();
-    stopSettling?.();
+    stopSettling();
     hidden?.dispose();
     hidden = null;
     for (const cleanup of watchedFrames.values()) cleanup();

@@ -304,8 +304,8 @@ export const EDIT_REVEAL_MS = 250;
 /**
  * Capture native mirror scrolling; wheel events themselves take the mutually exclusive D5 path.
  *
- * Typing or pasting into a field of the replay (the legacy path edits the replay's own copy) makes
- * the browser scroll the boxes around the field to keep the caret in view, here as on the page.
+ * Typing or pasting into a field of the replay makes the browser scroll the boxes around the field to
+ * keep the caret in view, here as on the page.
  * That scroll is not the person's: the page keeps its own caret in view, and the replay follows
  * its scroll events. Sent upstream, the replay's position (its own text, laid out with this
  * device's fonts, and the page's changes to it held back while typing) would scroll the page's box

@@ -6,13 +6,15 @@
  * (Shift held to select), a typed key or Input.insertText types, Backspace deletes. Positions are
  * offsets into the field's text; one arrow press moves one grapheme (as in a textarea and in
  * contenteditable, where a line or paragraph break counts as one). An edit next to the caret is
- * planned by proxy-plan.ts (Backspaces, Deletes, the text); any other edit selects the range it
- * replaced and types the new text over it.
+ * told as a keyboard would (keyedEdit); any other edit selects the range it replaced and types the
+ * new text over it.
  */
-import type { Sel } from "./caret-moves";
-import { arrowWalk, commonEnds, planEdit } from "./proxy-plan";
 
-export type { Sel } from "./caret-moves";
+/** A selection as offsets into a field's text: the anchor stays, the head moves. */
+export interface Sel {
+  anchor: number;
+  head: number;
+}
 
 /** A field's text and selection: `anchor` stays, `head` is where the caret is drawn. */
 export interface FieldState {
@@ -49,17 +51,52 @@ const hi = (sel: Sel) => Math.max(sel.anchor, sel.head);
 const clamp = (at: number, text: string) => Math.max(0, Math.min(at, text.length));
 const sameSel = (a: Sel, b: Sel) => a.anchor === b.anchor && a.head === b.head;
 
+/** More presses than this for one edit, and the range it replaced is selected instead. */
+const MAX_EDIT_PRESSES = 48;
 /** What starting from an end of the field (Select All, then an arrow) costs beyond its presses. */
 const ABSOLUTE_PENALTY = 4;
 
+const graphemes =
+  typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    : null;
+
+/** Grapheme clusters in `text`, or its code points in a browser without Intl.Segmenter. */
+function graphemeCount(text: string): number {
+  return [...(graphemes === null ? text : graphemes.segment(text))].length;
+}
+
+/** `count` presses of a key. */
+const presses = (key: Extract<HybridOp, { t: "key" }>["key"], count: number, shift = false) =>
+  Array.from({ length: count }, (): HybridOp =>
+    shift ? { t: "key", key, shift: true } : { t: "key", key },
+  );
+
 /** Arrow presses (one per grapheme) from `from` to `to` in `text`. */
 function arrows(text: string, from: number, to: number, shift: boolean): HybridOp[] {
-  if (from === to) return [];
-  const { key, count } = arrowWalk(text, from, to);
-  const ops: HybridOp[] = [];
-  for (let index = 0; index < count; index++)
-    ops.push(shift ? { t: "key", key, shift: true } : { t: "key", key });
-  return ops;
+  const count = graphemeCount(text.slice(Math.min(from, to), Math.max(from, to)));
+  return presses(to < from ? "ArrowLeft" : "ArrowRight", count, shift);
+}
+
+const isHigh = (code: number) => code >= 0xd800 && code <= 0xdbff;
+const isLow = (code: number) => code >= 0xdc00 && code <= 0xdfff;
+
+/** The common prefix and suffix of a and b, never splitting a surrogate pair. */
+export function commonEnds(a: string, b: string): { prefix: number; suffix: number } {
+  const max = Math.min(a.length, b.length);
+  let prefix = 0;
+  while (prefix < max && a.charCodeAt(prefix) === b.charCodeAt(prefix)) prefix++;
+  // The prefix is the same in both: ending on a high half splits a pair.
+  if (prefix > 0 && isHigh(a.charCodeAt(prefix - 1))) prefix--;
+  let suffix = 0;
+  while (
+    suffix < max - prefix &&
+    a.charCodeAt(a.length - 1 - suffix) === b.charCodeAt(b.length - 1 - suffix)
+  )
+    suffix++;
+  // Starting on a low half splits a pair whose high halves differ (or lie in the prefix).
+  if (suffix > 0 && isLow(a.charCodeAt(a.length - suffix))) suffix--;
+  return { prefix, suffix };
 }
 
 /**
@@ -107,7 +144,7 @@ export function walkOps(text: string, from: Sel | null, to: Sel): HybridOp[] {
 
 /**
  * The ops that make the page's field go from `prev` to `next`, the page's selection being
- * `prev`'s, and leave its selection at `next`'s. An edit at the caret is told as keys (proxy-plan);
+ * `prev`'s, and leave its selection at `next`'s. An edit at the caret is told as keys (keyedEdit);
  * any other selects what it replaced and types over it.
  */
 export function planHybridEdit(
@@ -119,30 +156,53 @@ export function planHybridEdit(
   const nextSel = { anchor: clamp(next.anchor, next.text), head: clamp(next.head, next.text) };
   if (prev.text === next.text) return walkOps(next.text, prevSel, nextSel);
   const shiftEnter = lastKey?.key === "Enter" && lastKey.shift;
-  const planned = planEdit(
-    { value: prev.text, selStart: lo(prevSel), selEnd: hi(prevSel) },
-    { value: next.text, selStart: lo(nextSel), selEnd: hi(nextSel) },
-    shiftEnter ? undefined : lastKey?.key,
-  );
+  const from = { text: prev.text, ...prevSel };
+  const to = { text: next.text, ...nextSel };
+  const keyed = keyedEdit(from, to, shiftEnter ? undefined : lastKey?.key, shiftEnter);
+  const { ops, caret } =
+    keyed === null
+      ? replaceOps(prev.text, prevSel, next.text, shiftEnter)
+      : { ops: keyed, caret: hi(nextSel) };
+  return [...ops, ...walkOps(next.text, { anchor: caret, head: caret }, nextSel)];
+}
+
+/**
+ * The edit from `prev` to `next` as a keyboard tells it: Backspaces up to the caret, Deletes after
+ * it, the new text (the key `typed` when it is what that types), then arrows to the end of next's
+ * selection. The range between their common ends is widened to take in the caret, so an edit away
+ * from it (autocorrect of the word before, an IME re-composing the previous word) is deleted and
+ * typed again from the caret; over a selection, the text replaces it. Null when that takes too many
+ * presses, the edit reaches outside the selection, or HIDDEN characters would be typed again.
+ */
+function keyedEdit(
+  prev: FieldState,
+  next: FieldState,
+  typed: string | undefined,
+  shiftEnter: boolean,
+): HybridOp[] | null {
+  const [start, end] = [lo(prev), hi(prev)];
+  const { prefix, suffix } = commonEnds(prev.text, next.text);
+  const kept = prev.text.length - suffix;
+  if (start !== end && (prefix < start || kept > end)) return null;
+  const from = Math.min(prefix, start);
+  const to = Math.max(kept, end);
+  const inserted =
+    prev.text.slice(from, prefix) +
+    next.text.slice(prefix, next.text.length - suffix) +
+    prev.text.slice(kept, to);
+  if (HIDDEN.test(inserted)) return null;
   const ops: HybridOp[] = [];
-  let caret: number;
-  // An edit away from the caret types what is between them again, which cannot be done with HIDDEN.
-  if (planned !== "fallback" && !planned.some((op) => "text" in op && HIDDEN.test(op.text))) {
-    for (const op of planned) {
-      if (op.t === "press") ops.push({ t: "key", key: op.key });
-      else if (op.t === "char") ops.push({ t: "char", text: op.text });
-      else if (op.t === "insert") ops.push(...insertOps(op.text, shiftEnter));
-      else if (op.t === "selectAll") ops.push({ t: "selectAll" });
-    }
-    // proxy-plan leaves the caret at next's selection end.
-    caret = hi(nextSel);
-  } else {
-    const replaced = replaceOps(prev.text, prevSel, next.text, shiftEnter);
-    ops.push(...replaced.ops);
-    caret = replaced.caret;
+  if (start === end) {
+    ops.push(...presses("Backspace", graphemeCount(prev.text.slice(from, start))));
+    ops.push(...presses("Delete", graphemeCount(prev.text.slice(start, to))));
+  } else if (inserted === "") ops.push(...presses("Backspace", 1));
+  if (inserted !== "") {
+    if (inserted === typed && graphemeCount(inserted) === 1)
+      ops.push({ t: "char", text: inserted });
+    else ops.push(...insertOps(inserted, shiftEnter));
   }
-  ops.push(...walkOps(next.text, { anchor: caret, head: caret }, nextSel));
-  return ops;
+  ops.push(...arrows(next.text, from + inserted.length, hi(next), false));
+  return ops.filter((op) => op.t === "key").length > MAX_EDIT_PRESSES ? null : ops;
 }
 
 /**

@@ -1,28 +1,19 @@
 /** CPA tenancy is an instance boundary: each owner has different config and OAuth storage. */
 import { createHash, randomBytes } from "node:crypto";
+import type { CpaInstanceInfo, CpaKeyInfo, FrontendUser } from "@mirror/protocol";
 import { openPrivateDatabase } from "../storage/sqlite";
-import type { FrontendUser } from "../auth/users";
 import { CodedError } from "../http-errors";
 
 export class CpaError extends CodedError {}
 
-export interface CpaInstance {
-  id: string;
-  ownerId: string | null;
-  scope: "user" | "shared";
-  desiredState: "running" | "stopped";
-  createdAt: number;
+export interface CpaInstance extends Pick<
+  CpaInstanceInfo,
+  "id" | "ownerId" | "scope" | "desiredState" | "createdAt"
+> {
   apiKey: string;
   managementKey: string;
 }
-export interface CpaKey {
-  id: string;
-  instanceId: string;
-  userId: string;
-  name: string;
-  prefix: string;
-  createdAt: number;
-}
+type CpaKey = Omit<CpaKeyInfo, "username">;
 interface InstanceRow {
   id: string;
   owner_id: string | null;

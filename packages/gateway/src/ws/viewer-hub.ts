@@ -23,7 +23,6 @@ import { isOwnOrigin } from "../auth/origin";
 import type { SessionAccess } from "../auth/session-access";
 import { sendVoice, type VoiceTarget } from "../browser/account-pool";
 import type { VoiceAgentMsg } from "../browser/agentlink";
-import { ackCaps, inputAckConfig, proxyInputConfig } from "../input/acks";
 import type { PixelCapacity } from "../px-capacity";
 import type { ClientRuntime } from "../session/client-runtime";
 import type { ClientSessions, SessionRuntimeRegistry } from "../session/runtime-registry";
@@ -75,6 +74,12 @@ interface Connection {
 
 export type ViewerHub = ReturnType<typeof createViewerHub>;
 
+/**
+ * For a page opened before the upgrade (0.7.0 and earlier) until it is reloaded: listing these has
+ * its viewer number its input and type the one way left. This build's viewer reads none of them.
+ */
+const EARLIER_VIEWER_CAPS = ["ack1", "hybridin1", "hybriddef1"];
+
 /** Sends one message to one viewer, serialized for it alone. */
 const sendOne = (viewer: ViewerConn, message: Down): boolean =>
   viewer.send(message, encodeMsg(message));
@@ -89,10 +94,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
   const hasViewer = (sid: string) =>
     [...viewers.values()].some((connection) => connection.sid === sid);
   const onlineSessions = () => new Set([...viewers.values()].map((connection) => connection.sid));
-  const caps = [
-    ...ackCaps(inputAckConfig().acks, proxyInputConfig()),
-    ...(deps.liveTree ? [CAP_LIVE_TREE] : []),
-  ];
+  const caps = [...EARLIER_VIEWER_CAPS, ...(deps.liveTree ? [CAP_LIVE_TREE] : [])];
   /**
    * Whole catch-ups each viewer asked for, per tab, in the epoch they were counted in, for the
    * storm breaker. Only the latest epoch is kept: epochs only move forward.
@@ -174,7 +176,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
       case "text":
       case "value":
       case "scroll":
-        if (runtime.recovery.isBlocked(message.tab)) runtime.acks?.refuse(id, message);
+        if (runtime.recovery.isBlocked(message.tab)) runtime.acks.refuse(id, message);
         else await runtime.input(id, message);
         return;
       case "view":
@@ -360,14 +362,14 @@ export function createViewerHub(deps: ViewerHubDeps) {
       // reaches the relay is still answered, as refused, in the tab's queue: an ack must not cover
       // input still queued before it.
       if (!reachesTab(runtime, message)) {
-        if (isInputUp(message)) runtime.acks?.refuse(id, message);
+        if (isInputUp(message)) runtime.acks.refuse(id, message);
         return;
       }
       const routed = await roles.routeUp(id, message, (forwarded) =>
         handle(runtime, id, forwarded),
       );
       // Input of a viewer that no longer drives (it was on its way when the role moved).
-      if (routed === "dropped" && isInputUp(message)) runtime.acks?.refuse(id, message);
+      if (routed === "dropped" && isInputUp(message)) runtime.acks.refuse(id, message);
     },
   });
   // Full snapshots are the heavy part of page sync: how often, why, how big and how slow.

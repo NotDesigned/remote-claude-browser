@@ -12,7 +12,71 @@
 
 ### 变更
 
+- 页面模式只有一种输入方式，就是原来默认的那种；使用默认设置的部署打字方式不变。
+- 修复：修改网页已经填好的密码时，在中间删除或替换字符不再弄坏整个密码。
+- 修复：安卓的搜狗、百度输入法在单行输入框里点「前往」可以提交了。
+- 修复：网络较慢时，在数字框和日期框里打字不再丢数字或写错年份。
+- 修复：网页提交后锁定的输入框，离开时不再把里面的文字整段重发一次。
+- 每次按回车前，网关不再多向网页查询一次输入框内容。
+
+### 移除
+
+- 单写者输入和原来的输入方式，以及地址参数 `?input=`。
+- `MIRROR_PROXY_INPUT`、`MIRROR_INPUT_ACKS`、`MIRROR_SUBMIT_GUARD`。
+- `?inputlab=1` 诊断里的「未确认即超时」。
+
+### 升级步骤
+
+- 从 `.env` 和自己的覆盖文件里删掉上面三个变量。留着不影响启动；写在覆盖文件里的，网关会在日志里各提示一次。
+- 升级前打开的工作台页面在刷新前可以照常打字；用过 `?input=legacy` 的标签页需要刷新。
+
+## [0.7.3] - 2026-12-23
+
+### 新增
+
 无
+
+### 变更
+
+- 修复：达到会话上限时，页面说明已达到上限并提示先结束不用的会话，以前只提示「请稍后重试」。
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.7.2] - 2026-12-23
+
+### 新增
+
+无
+
+### 变更
+
+- 打开另一个对话时页面更快显示：长对话约快 11%–15%。
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.7.1] - 2026-12-23
+
+### 新增
+
+无
+
+### 变更
+
+- 网页忙的时候，鼠标停在菜单项或按钮上，等网页空下来就会亮起；以前超过 0.1 秒就放弃，要再动一下鼠标。
+- 修复：画面模式下，弹出菜单刚好关闭时的那次点击不再丢失。画面模式移动鼠标时服务器开销更小。
+- GitHub Release 说明里指向文档的链接可以直接打开对应版本的文件。
 
 ### 移除
 
@@ -608,7 +672,7 @@
 - 预构建镜像增加 `remote-claude-browser-cpa-broker` 和 `remote-claude-browser-cpa`，四个镜像都按版本标签发布（例如 `v0.5.0`），只发布 CI 通过的那个提交，并附带构建来源证明。见 [docs/deployment.md](docs/deployment.md#安装)。
 - 部署文档新增「日志和磁盘」，备份一节给出包括 CPA 卷和 Caddy 证书在内的完整命令和还原方法。命令只处理本部署的 CPA 容器和卷（按部署标签和实例 ID 筛选），同一台 Docker 主机上别的部署不受影响。
 - `MIRROR_ASSET_MAX_BYTES`：经代理的单个网页资源的字节上限，默认 64 MB。见 [docs/configuration.md](docs/configuration.md#写在-compose-文件里的变量)。
-- 页面模式单写者输入（实验，`MIRROR_PROXY_INPUT=on` 开启，默认关闭）：输入框获得焦点时，打字进入工作台本地的输入层，以可信键盘事件送到远程页面，未确认的文字先在光标处显示，确认后消失。没送到的字在工作台底部显示「未送达」，可以重发或放回。见 [docs/configuration.md](docs/configuration.md#写在-compose-文件里的变量) 和 [docs/troubleshooting.md](docs/troubleshooting.md#文字未送达)。
+- 页面模式单写者输入（实验，`MIRROR_PROXY_INPUT=on` 开启，默认关闭）：输入框获得焦点时，打字进入工作台本地的输入层，以可信键盘事件送到远程页面，未确认的文字先在光标处显示，确认后消失。没送到的字在工作台底部显示「未送达」，可以重发或放回。见 [页面模式单写者输入门槛](docs/records/2026-11-27-page-mode-p1-gate.md)。
 - `MIRROR_INPUT_ACKS`（输入确认：`off`、`shadow` 只统计、`on` 按确认判断）、`MIRROR_SUBMIT_GUARD`（按回车前核对远程输入框的文字，目前只统计）。见 [docs/configuration.md](docs/configuration.md#写在-compose-文件里的变量)。
 - `MIRROR_LIVE_TREE`（默认开启）：网关为每个标签页保存当前的页面，`0` 关闭。另有每个标签页留的增量（`MIRROR_LIVE_TREE_RING_EVENTS`、`MIRROR_LIVE_TREE_RING_BYTES`）、单个文档的上限（`MIRROR_LIVE_TREE_TAB_MAX_NODES`、`MIRROR_LIVE_TREE_TAB_MAX_MB`）、所有标签页的内存上限（`MIRROR_LIVE_TREE_TOTAL_MAX_MB`）、样式表变化条数（`MIRROR_LIVE_TREE_MAX_SIDECAR`）和诊断用的核对（`MIRROR_LIVE_TREE_VERIFY`）。管理员概览的接口返回 `pageSync`：整页快照按原因的次数、补齐的方式、实时树的节点数和估算内存。见 [docs/configuration.md](docs/configuration.md#写在-compose-文件里的变量)。
 
@@ -885,7 +949,10 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.0...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.3...HEAD
+[0.7.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.2...v0.7.3
+[0.7.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.1...v0.7.2
+[0.7.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.18...v0.7.0
 [0.6.18]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.17...v0.6.18
 [0.6.17]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.16...v0.6.17

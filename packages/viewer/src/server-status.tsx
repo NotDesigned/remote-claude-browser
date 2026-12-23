@@ -43,11 +43,12 @@ export function pollServerStatus({
     const timeout = setTimeout(() => controller.abort(), 4_000);
     try {
       // A 401 here stops this poll; it is not an expired sign-in to send to the gate.
-      const response = await apiFetch(
-        sid ? `/api/status?sid=${encodeURIComponent(sid)}` : "/api/status",
-        {},
-        { fetcher, signal: controller.signal, allowUnauthorized: true },
-      );
+      const response = await apiFetch("GET /api/status", {
+        query: { sid },
+        fetcher,
+        signal: controller.signal,
+        allowUnauthorized: true,
+      });
       if (stopped) return;
       if (response.status === 401 || response.status === 403) {
         stopped = true;
@@ -80,7 +81,7 @@ export function pollServerStatus({
 
 function isServerStatus(value: unknown): value is ServerStatusMsg {
   if (typeof value !== "object" || value === null) return false;
-  const item = value as Record<string, unknown>;
+  const item = value as Partial<Record<keyof ServerStatusMsg, unknown>>;
   const nonnegative = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0;
   const integer = (v: unknown) => nonnegative(v) && Number.isSafeInteger(v);
   return (

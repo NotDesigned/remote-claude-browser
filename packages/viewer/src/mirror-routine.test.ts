@@ -1459,9 +1459,7 @@ describe("an editor's catch-up", () => {
       pipeline: new EventPipeline(),
       requestResync,
       requestCatchUp,
-      ...(options.busy === undefined
-        ? {}
-        : { editableBusy: options.busy, editablePatchPatient: () => true }),
+      ...(options.busy === undefined ? {} : { editableBusy: options.busy }),
     });
     mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [full(1000)] });
     const replayer = fakeRrweb.FakeReplayer.instances[0]!;
@@ -1535,10 +1533,8 @@ describe("an editor's catch-up", () => {
     mirror.teardown();
   });
 
-  it("with hybrid input, catches up the editor last caught up once a press took focus off it", () => {
-    const { mirror, replayer, editor, focus, requestResync, requestCatchUp } = editing({
-      busy: () => false,
-    });
+  it("catches up the editor last caught up once a press took focus off it", () => {
+    const { mirror, replayer, editor, focus, requestResync, requestCatchUp } = editing();
     focus(editor);
     mirror.reconcileEditable("editable");
     expect(requestCatchUp).toHaveBeenLastCalledWith("T1", "editable", 7);

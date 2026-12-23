@@ -1,32 +1,26 @@
 import { useEffect, useState } from "preact/hooks";
+import type {
+  AdminOverview,
+  AdminSession,
+  FrontendUser,
+  Mailboxes,
+  NewUser,
+  UserChanges,
+  UserRole,
+} from "@mirror/protocol";
 import { useAsyncAction } from "./async-action";
 import { Panel, useConfirm } from "./panel";
 import { FormCard, FormEnd, Loading, Notices, Row } from "./ui";
 import { usePolling } from "./polling";
 import { adminMailboxApi, mailboxLabel } from "./mailboxes";
-import {
-  actAs,
-  createUser,
-  deleteUser,
-  adminOverview,
-  endAdminSession,
-  type AdminOverview,
-  type AdminSession,
-  updateUser,
-  type FrontendUser,
-  type ManagedUser,
-  type NewUser,
-  type UserChanges,
-  type UserRole,
-} from "./users";
+import { actAs, createUser, deleteUser, adminOverview, endAdminSession, updateUser } from "./users";
 
 /** A number field: empty is null. */
 const countOrNull = (value: string) => (value === "" ? null : Number(value));
 const countField = (value: number | null | undefined) => (value == null ? "" : String(value));
 
 function UserMailboxes({ userId, enabled }: { userId: string; enabled: boolean }) {
-  const [mailboxes, setMailboxes] =
-    useState<Awaited<ReturnType<typeof adminMailboxApi.addresses>>>();
+  const [mailboxes, setMailboxes] = useState<Mailboxes>();
   const { busy: assigning, error, setError, run } = useAsyncAction();
   useEffect(() => {
     let active = true;
@@ -104,7 +98,7 @@ function UserMailboxes({ userId, enabled }: { userId: string; enabled: boolean }
 
 /** Makes a user, or changes one: only what differs from when the form opened is sent. */
 function UserForm(props: {
-  user?: ManagedUser;
+  user?: FrontendUser;
   /** Nobody locks themselves out. */
   self?: boolean;
   keepOfflineDefault?: number;
@@ -132,7 +126,7 @@ function UserForm(props: {
     ...(password ? { password } : {}),
     ...Object.fromEntries(
       Object.entries({ ...fields, enabled }).filter(
-        ([name, value]) => user && value !== user[name as keyof ManagedUser],
+        ([name, value]) => user && value !== user[name as keyof FrontendUser],
       ),
     ),
   };
@@ -343,7 +337,7 @@ export function AdminPanel({
       await updateUser(id, changes);
       return "更改已保存。";
     });
-  const remove = async (user: ManagedUser) => {
+  const remove = async (user: FrontendUser) => {
     if (
       busy ||
       !(await confirm({

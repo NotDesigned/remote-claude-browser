@@ -170,10 +170,6 @@ export function Diagnostics({
                 {inputLab.hashMatchAtFinal} / {inputLab.hashMismatchAtFinal}
               </dd>
             </div>
-            <div title="旧逻辑在还有输入未确认时就结束了等待（会把旧文字写回）">
-              <dt>未确认即超时</dt>
-              <dd data-inputlab="decay">{inputLab.decayWhileOutstanding} 次</dd>
-            </div>
             <div title="远程页面没有回报内容、只确认已发出的次数">
               <dt>仅确认已发出</dt>
               <dd data-inputlab="dispatch">{inputLab.dispatchOnlyAcks} 次</dd>

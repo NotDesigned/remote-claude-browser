@@ -1,9 +1,9 @@
 /**
- * Hybrid input: the person edits the replay's own text field natively, as on the legacy path, so
- * the device's caret, selection handles, long-press menus, copy and paste, autocorrect, dictation
- * and IME work as in any field; what reaches the page is single-writer input's: trusted keys and
- * Input.insertText, each with an input sequence number, never a whole-field `value` and never
- * execCommand in the page.
+ * How a person types in page mode. They edit the replay's own text field natively, so the device's
+ * caret, selection handles, long-press menus, copy and paste, autocorrect, dictation and IME work
+ * as in any field; what reaches the page is trusted keys and Input.insertText, each with an input
+ * sequence number, never the field's whole text and never execCommand in the page. No other code
+ * sends a text field's keys or text (hybridFieldElement in keys.ts says what one is).
  *
  * Delivery. Each committed edit (an `input` outside a composition, a composition's end, a paste,
  * a cut, a drop, an autocorrect's replacement, a deletion of any extent) is the difference between
@@ -41,7 +41,7 @@ import { eventMods, keyEventMessage, keyMessage, sendKeyPress } from "./encode";
 import {
   CARET_KEYS,
   collectSubtreeNodeIds,
-  editExpect,
+  hybridFieldElement,
   isImePlaceholderKey,
   pastedFiles,
   type EditableFocus,
@@ -50,9 +50,9 @@ import { isElement } from "./pointer";
 import type { SettledAck } from "./input-seq";
 import { sameField, type RebuildRestoreHook } from "../rebuild-restore";
 import { menuOpenFor, SEND_BUTTON, SEND_CONTROLS, sendBlockedFor } from "./page-controls";
-import { domField, hybridFieldElement, type HybridField } from "./hybrid-field";
-import { commonEnds } from "./proxy-plan";
+import { domField, type HybridField } from "./hybrid-field";
 import {
+  commonEnds,
   holds,
   mapSel,
   planHybridEdit,
@@ -149,8 +149,6 @@ export interface HybridInputOptions {
 export interface HybridInput {
   /** Listens in one replay document; returns the cleanup. */
   attach(doc: Document): () => void;
-  /** The target is a text field hybrid input edits: the legacy capture leaves it alone. */
-  owns(target: EventTarget | null): boolean;
   /**
    * A press in the field being edited, which the page has focused already: it only moves the
    * selection, which goes to the page as arrows, so the press itself is not sent.
@@ -326,6 +324,12 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   /** The last ack could not be fenced: the stream may not have the page's value yet. */
   let dispatchUntil = Number.NEGATIVE_INFINITY;
   const forwarded = new Map<string, KeyboardEvent>();
+  /**
+   * A key went down without its name (an IME's placeholder). Some Android keyboards (Sogou, Baidu)
+   * name Enter only as it comes up; in a single-line field nothing else tells of it. A composition
+   * since then means that Enter only confirmed its text.
+   */
+  let unnamedKey: { composed: boolean } | null = null;
   let disposed = false;
 
   const active = () => !disposed && options.active();
@@ -742,7 +746,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     session.field.kind === "value"
       ? session.unheard && !elsewhere(session)
         ? session.model.text
-        : (session.field.streamed?.(session.pageValue, session.model.text) ?? session.pageValue)
+        : (session.field.password?.streamed(session.pageValue, session.model.text) ??
+          session.pageValue)
       : session.field.text() === localText(session)
         ? session.model.text
         : session.field.text();
@@ -848,7 +853,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       edit === null ||
       edit.node !== nodeId(session) ||
       // A password's report says how long it is, no more.
-      (session.field.streamed !== undefined
+      (session.field.password !== undefined
         ? edit.hash !== "" || edit.len !== text.length
         : edit.hash === "" || edit.hash !== editHash(text)) ||
       // Offsets past a trailing line break are not reported.
@@ -973,9 +978,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     syncSelection(session);
     const tab = options.tab();
     if (tab === null) return;
-    const expect = editExpect(session.field.element, options.getNodeId);
     const down = keyMessage(tab, "down", "Enter", "Enter", mods);
-    options.send(expect === null ? down : { ...down, expect });
+    const node = nodeId(session);
+    options.send(node < 0 ? down : { ...down, expect: { node } });
     if (event !== null) forwarded.set(event.code || event.key, event);
     else options.send(keyMessage(tab, "up", "Enter", "Enter", mods));
     if (lab) lab.enters += 1;
@@ -996,6 +1001,22 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       );
     // After the echo filter noted what Enter may have sent: it knows the page's clear by it.
     if ((mods & Mod.Shift) === 0) clearSent(session);
+  };
+
+  /**
+   * Undo and redo in a password are the page's own, all of them: what one brings back may be
+   * characters only the page knows. What it did here, if anything, shows until the page's comes.
+   */
+  const undoPassword = (session: Session, redo: boolean) => {
+    const tab = options.tab();
+    if (tab !== null)
+      sendKeyPress(options.send, tab, "z", "KeyZ", redo ? Mod.Ctrl | Mod.Shift : Mod.Ctrl);
+    const shown = session.field.read();
+    session.before = null;
+    session.dirty = false;
+    session.model = shown;
+    session.localSel = { anchor: shown.anchor, head: shown.head };
+    session.selKnown = false;
   };
 
   /** Shift+Enter in an editing host: sent as the key, a line break written here. */
@@ -1160,8 +1181,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     personActs(session.field.element);
     if (session.composing || isImePlaceholderKey(event)) {
       session.lastKey = null;
+      unnamedKey = { composed: session.composing || event.isComposing };
       return;
     }
+    unnamedKey = null;
     const altGraph = event.getModifierState?.("AltGraph") === true;
     const shortcut = (event.ctrlKey || event.metaKey) && !altGraph;
     if (
@@ -1204,6 +1227,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       return;
     }
     session.lastKey = null;
+    if (session.field.password && shortcut && !event.altKey && /^[yz]$/i.test(event.key)) {
+      event.preventDefault();
+      undoPassword(session, event.shiftKey || event.key.toLowerCase() === "y");
+      return;
+    }
     if (
       event.key === "Backspace" ||
       event.key === "Delete" ||
@@ -1220,6 +1248,13 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   };
   const onKeyUp = (event: KeyboardEvent) => {
     if (!event.isTrusted) return;
+    if (event.key === "Enter" && !event.isComposing && unnamedKey !== null) {
+      const { composed } = unnamedKey;
+      unnamedKey = null;
+      const session = composed || !active() ? null : sessionAt(event.target);
+      if (session?.field.singleLine === true) sendEnter(session, eventMods(event), null);
+      return;
+    }
     const down = forwarded.get(event.code || event.key);
     if (down === undefined) return;
     forwarded.delete(event.code || event.key);
@@ -1234,16 +1269,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (session === null) return;
     personActs(session.field.element);
     const type = event.inputType;
-    if (session.field.editing !== undefined && /^history/.test(type)) {
-      // What a password's undo brings back is not known here: the page's own is asked for.
-      event.preventDefault();
-      const tab = options.tab();
-      const mods = type === "historyUndo" ? Mod.Ctrl : Mod.Ctrl | Mod.Shift;
-      if (tab !== null) sendKeyPress(options.send, tab, "z", "KeyZ", mods);
-      session.selKnown = false;
-      return;
-    }
-    session.field.editing?.();
+    session.field.password?.editing();
     if (
       (type === "insertParagraph" || type === "insertLineBreak") &&
       !event.isComposing &&
@@ -1282,7 +1308,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (session === null) return;
     // Not the person's: their edits of a pending field are sent, not made here.
     if (session.pending) return;
-    session.field.edited?.();
+    if (session.field.password && /^history/.test(edit.inputType)) {
+      undoPassword(session, edit.inputType === "historyRedo");
+      return;
+    }
+    session.field.password?.edited();
     session.dirty = true;
     holdTyping(session, edit.inputType);
     if (edit.isComposing) {
@@ -1298,6 +1328,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const session = sessionAt(event.target);
     if (session === null) return;
     personActs(session.field.element);
+    if (unnamedKey !== null) unnamedKey.composed = true;
     session.pending = false;
     captureBefore(session);
     session.composing = true;
@@ -1306,6 +1337,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   };
   const onCompositionEnd = (event: CompositionEvent) => {
     if (!active()) return;
+    if (unnamedKey !== null) unnamedKey.composed = true;
     const session = sessionAt(event.target);
     if (session === null || !session.composing) return;
     session.composing = false;
@@ -1421,7 +1453,6 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         if (current !== null && current.field.element.ownerDocument === doc) current = null;
       };
     },
-    owns: (target) => active() && hybridFieldElement(target) !== null,
     localPress: localPressAt,
     remoteFocus(focus) {
       remoteFocusId = focus === null || !focus.editable ? null : focus.id;

@@ -74,9 +74,8 @@ afterEach(() => vi.unstubAllGlobals());
 
 function setup(
   followsByItself = true,
-  proxyMode = false,
-  carry?: (field: Element, text: string) => boolean,
-  handOver?: (gone: Element, field: Element) => boolean,
+  carry: (field: Element, text: string) => void = () => undefined,
+  handOver: (gone: Element, field: Element) => boolean = () => false,
 ) {
   const doc = new FakeDocument();
   const body = new FakeElement("BODY", doc);
@@ -99,10 +98,9 @@ function setup(
     hiddenKeyboard: () => hidden,
     followsByItself,
     focusMirror,
-    proxyMode: () => proxyMode,
+    carry,
+    handOver,
     pressOutstanding: () => press.outstanding,
-    ...(carry === undefined ? {} : { carry }),
-    ...(handOver === undefined ? {} : { handOver }),
   });
   follower.watch(doc as unknown as Document);
   return { doc, body, field, follower, hidden, focusMirror, nodes, press };
@@ -123,32 +121,6 @@ const key = (target: FakeElement, k: string, extra: Record<string, unknown> = {}
     preventDefault: vi.fn(),
     ...extra,
   }) as unknown as KeyboardEvent;
-
-describe("focus following with single-writer input", () => {
-  it("routes the page's text field to the proxy, never to the replay field", () => {
-    const { field, follower, hidden } = setup(true, true);
-    follower.remoteFocus({ id: 5, editable: true });
-    expect(field.focus).not.toHaveBeenCalled();
-    expect(hidden.focus).toHaveBeenCalled();
-  });
-
-  it("routes a key typed outside any field to the proxy, on a phone too", () => {
-    const { body, field, follower, hidden } = setup(false, true);
-    follower.remoteFocus({ id: 5, editable: true });
-    expect(hidden.focus).not.toHaveBeenCalled();
-    expect(follower.routeTyping(key(body, "a"))).toBe(true);
-    expect(hidden.focus).toHaveBeenCalled();
-    expect(field.focus).not.toHaveBeenCalled();
-  });
-
-  it("leaves the proxy's blur to the proxy when the page has no field focused", () => {
-    const { follower, hidden, focusMirror } = setup(true, true);
-    follower.remoteFocus({ id: 5, editable: true });
-    follower.remoteFocus({ id: 1, editable: false });
-    expect(hidden.blur).not.toHaveBeenCalled();
-    expect(focusMirror).not.toHaveBeenCalled();
-  });
-});
 
 describe("focus following", () => {
   it("focuses the mirror field the remote page focused, on a desktop with the mirror focused", () => {
@@ -301,33 +273,9 @@ describe("focus following", () => {
       }
     });
 
-    it("carries keys typed after sending into the new field, which the page also got", async () => {
-      const ctx = setup(true);
-      const make = () => {
-        const editor = new FakeElement("TEXTAREA", ctx.doc);
-        editor.attributes.set("id", "composer");
-        return editor;
-      };
-      const old = make();
-      const next = make();
-      ctx.doc.fields = [old, next];
-      old.focus();
-      old.value = "sent text";
-      ctx.doc.fire("keydown", { type: "keydown", key: "Enter", target: old });
-      old.value = "sent textab";
-      old.isConnected = false;
-      ctx.doc.activeElement = ctx.body;
-      const execCommand = vi.fn();
-      (ctx.doc as unknown as { execCommand: unknown }).execCommand = execCommand;
-      ctx.doc.fire("focusout", { target: old, relatedTarget: null });
-      await Promise.resolve();
-      expect(ctx.doc.activeElement).toBe(next);
-      expect(execCommand).toHaveBeenCalledWith("insertText", false, "ab");
-    });
-
-    it("with hybrid input, carries the keys as the page's text, not as typing", async () => {
+    it("carries the keys as the page's text, not as typing", async () => {
       const carried: Array<[unknown, string]> = [];
-      const ctx = setup(true, false, (field, text) => {
+      const ctx = setup(true, (field, text) => {
         carried.push([field, text]);
         return true;
       });
@@ -360,7 +308,6 @@ describe("focus following", () => {
       const carried: Array<[unknown, string]> = [];
       const ctx = setup(
         true,
-        false,
         (field, text) => {
           carried.push([field, text]);
           return true;
@@ -384,7 +331,7 @@ describe("focus following", () => {
       return { ...ctx, carried, old, next };
     }
 
-    it("with hybrid input, carries all the keys when the new field shows the page's echo of some", async () => {
+    it("carries all the keys when the new field shows the page's echo of some", async () => {
       const { doc, old, next, carried } = carrying();
       doc.fields = [old, next];
       // The page's echo of "a" came with its new field; "b" is still on its way.
@@ -395,7 +342,7 @@ describe("focus following", () => {
       expect(carried).toEqual([[next, "ab"]]);
     });
 
-    it("with hybrid input, carries the keys into the field the page focuses in a later change", async () => {
+    it("carries the keys into the field the page focuses in a later change", async () => {
       const { doc, old, next, carried, follower, nodes } = carrying();
       doc.fields = [old];
       doc.fire("focusout", { target: old, relatedTarget: null });

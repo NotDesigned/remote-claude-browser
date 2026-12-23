@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
-import { createAccount, listAccounts, setAccountPlatform, type AccountList } from "./accounts";
+import type { AccountList } from "@mirror/protocol";
+import { createAccount, listAccounts, setAccountPlatform } from "./accounts";
 
 const list: AccountList = {
   default: "default",
@@ -15,6 +16,11 @@ const list: AccountList = {
       running: true,
       sessions: 2,
       onlineSessions: 1,
+      signedIn: true,
+      email: "a@example.com",
+      unavailable: false,
+      proxyId: "proxy-a",
+      proxyName: "东京",
     },
     {
       id: "p-0123456789",
@@ -24,6 +30,11 @@ const list: AccountList = {
       running: false,
       sessions: 0,
       onlineSessions: 0,
+      signedIn: false,
+      email: null,
+      unavailable: false,
+      proxyId: null,
+      proxyName: null,
     },
   ],
   current: "default",
@@ -56,7 +67,8 @@ describe("browser configuration API", () => {
   it("reads the list and which account the session uses", async () => {
     const { fn, calls } = fetcher({ "GET /api/accounts?sid=client-1": list });
     await expect(listAccounts("client-1", fn)).resolves.toEqual(list);
-    expect(calls[0]?.path).toBe("/api/accounts?sid=client-1");
+    await listAccounts(undefined, fn);
+    expect(calls.map(({ path }) => path)).toEqual(["/api/accounts?sid=client-1", "/api/accounts"]);
   });
 
   it("creates an unbound account without switching to it", async () => {
@@ -71,7 +83,7 @@ describe("browser configuration API", () => {
     const made = await createAccount("新号", undefined, fn);
     expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual(["POST /api/accounts"]);
     expect(calls[0]?.body).toEqual({ name: "新号" });
-    expect(made.proxyId).toBeUndefined();
+    expect(made.proxyId).toBeNull();
     expect(made.platform).toBe("windows");
   });
 

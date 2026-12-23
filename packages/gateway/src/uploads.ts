@@ -10,22 +10,28 @@
  * and partial-batch timers dispatch the same bubbling `cancel` event used by Puppeteer because
  * DOM.setFileInputFiles([]) is a Chromium no-op.
  */
-import type { Down } from "@mirror/protocol";
+import {
+  MAX_UPLOAD_NAME_LENGTH,
+  MAX_UPLOAD_TYPE_LENGTH,
+  type Down,
+  type UploadHeaders,
+} from "@mirror/protocol";
 import type { FastifyInstance, preHandlerAsyncHookHandler } from "fastify";
 import { randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
+import type { IncomingHttpHeaders } from "node:http";
 import { join, resolve } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
+import type { Route } from "./api-route";
 import type { BrowserHandle, FlatSessionEventMap } from "./browser/launch";
+import { HttpError } from "./http-errors";
 import { uniqueKey } from "./transfer-key";
 import type { TargetRef } from "./types";
 
 const UPLOAD_CONTENT_TYPE = "application/octet-stream";
-const MAX_ENCODED_NAME_LENGTH = 2_048;
-const MAX_MIME_LENGTH = 256;
 const MAX_FILE_COMPONENT_BYTES = 180;
 
 const FILE_INPUT_EXPRESSION =
@@ -119,12 +125,9 @@ interface UploadRouteParams {
   key: string;
 }
 
-class UploadRequestError extends Error {
-  constructor(
-    readonly statusCode: 400 | 404 | 409 | 413,
-    message: string,
-  ) {
-    super(message);
+class UploadRequestError extends HttpError {
+  constructor(statusCode: 400 | 404 | 409 | 413, message: string) {
+    super(statusCode, { error: message });
   }
 }
 
@@ -494,22 +497,15 @@ export function registerUploadRoutes(app: FastifyInstance, options: UploadRouteO
     });
   }
 
-  app.post<{ Params: { sid: string }; Body: { tab?: unknown } }>(
+  app.post<Route<"POST /s/:sid/uploads/prepare">>(
     "/s/:sid/uploads/prepare",
     { preHandler: options.preHandler, bodyLimit: 4096 },
     async (request, reply) => {
       reply.header("cache-control", "no-store");
       const manager = options.managerFor(request.params.sid);
-      if (!manager) return reply.code(404).send({ error: "会话已关闭" });
-      if (typeof request.body?.tab !== "string")
-        return reply.code(400).send({ error: "缺少标签页" });
-      try {
-        return await manager.prepare(request.body.tab);
-      } catch (error) {
-        if (error instanceof UploadRequestError)
-          return reply.code(error.statusCode).send({ error: error.message });
-        throw error;
-      }
+      if (!manager) throw new UploadRequestError(404, "会话已关闭");
+      if (typeof request.body?.tab !== "string") throw new UploadRequestError(400, "缺少标签页");
+      return await manager.prepare(request.body.tab);
     },
   );
   app.delete<{ Params: UploadRouteParams }>(
@@ -526,25 +522,18 @@ export function registerUploadRoutes(app: FastifyInstance, options: UploadRouteO
     { preHandler: options.preHandler },
     async (request, reply) => {
       const manager = options.managerFor(request.params.sid);
-      if (manager === undefined) return reply.code(404).send({ error: "Upload not found" });
-      let metadata: UploadMetadata;
-      try {
-        metadata = metadataFromHeaders(request.headers);
-        await manager.upload(request.params.key, metadata, request.body);
-      } catch (error) {
-        if (error instanceof UploadRequestError) {
-          return reply.code(error.statusCode).send({ error: error.message });
-        }
-        throw error;
-      }
+      if (manager === undefined) throw new UploadRequestError(404, "Upload not found");
+      const metadata = metadataFromHeaders(request.headers);
+      await manager.upload(request.params.key, metadata, request.body);
       return reply.code(204).send();
     },
   );
 }
 
-function metadataFromHeaders(headers: Record<string, unknown>): UploadMetadata {
-  const encodedName = singleHeader(headers["x-mirror-file-name"], "file name");
-  if (encodedName.length === 0 || encodedName.length > MAX_ENCODED_NAME_LENGTH) {
+function metadataFromHeaders(headers: IncomingHttpHeaders): UploadMetadata {
+  const header = (name: keyof UploadHeaders) => headers[name];
+  const encodedName = singleHeader(header("x-mirror-file-name"), "file name");
+  if (encodedName.length === 0 || encodedName.length > MAX_UPLOAD_NAME_LENGTH) {
     throw new UploadRequestError(400, "Invalid upload file name");
   }
   let name: string;
@@ -556,8 +545,8 @@ function metadataFromHeaders(headers: Record<string, unknown>): UploadMetadata {
   if (name === "" || name.includes("\0")) {
     throw new UploadRequestError(400, "Invalid upload file name");
   }
-  const encodedMime = optionalSingleHeader(headers["x-mirror-file-type"]);
-  if (encodedMime.length > MAX_MIME_LENGTH * 3) {
+  const encodedMime = optionalSingleHeader(header("x-mirror-file-type"));
+  if (encodedMime.length > MAX_UPLOAD_TYPE_LENGTH * 3) {
     throw new UploadRequestError(400, "Invalid upload MIME type");
   }
   let mime: string;
@@ -566,14 +555,14 @@ function metadataFromHeaders(headers: Record<string, unknown>): UploadMetadata {
   } catch {
     throw new UploadRequestError(400, "Invalid upload MIME type encoding");
   }
-  if (mime.length > MAX_MIME_LENGTH || /[^\x20-\x7e]/.test(mime)) {
+  if (mime.length > MAX_UPLOAD_TYPE_LENGTH || /[^\x20-\x7e]/.test(mime)) {
     throw new UploadRequestError(400, "Invalid upload MIME type");
   }
   return {
-    index: integerHeader(headers["x-mirror-file-index"], "file index"),
-    count: integerHeader(headers["x-mirror-file-count"], "file count"),
-    size: integerHeader(headers["x-mirror-file-size"], "file size"),
-    totalSize: integerHeader(headers["x-mirror-total-size"], "total size"),
+    index: integerHeader(header("x-mirror-file-index"), "file index"),
+    count: integerHeader(header("x-mirror-file-count"), "file count"),
+    size: integerHeader(header("x-mirror-file-size"), "file size"),
+    totalSize: integerHeader(header("x-mirror-total-size"), "total size"),
     name,
     mime,
   };

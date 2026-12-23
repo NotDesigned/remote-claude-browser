@@ -136,6 +136,14 @@ describe("client session bootstrap", () => {
     expect(fetcher).toHaveBeenCalledOnce();
   });
 
+  it("says that the user is at their session limit, which waiting does not change", async () => {
+    const message = "已达到会话上限（2 个），请先结束不再使用的会话";
+    const fetcher = fetchResponse({ error: message, code: "USER_SESSION_LIMIT" }, 409);
+    await expect(requestClientSession({ clientKey: FIRST_KEY }, { fetcher })).rejects.toMatchObject(
+      { status: 409, code: "USER_SESSION_LIMIT", message },
+    );
+  });
+
   it("exposes only valid owned-session return links when memory is short", async () => {
     const fetcher = fetchResponse(
       {

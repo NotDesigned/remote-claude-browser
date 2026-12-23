@@ -17,10 +17,9 @@
  * A node's viewport coordinates from the viewer are where it is drawn in the replay, whose layout
  * and scroll are not the page's: in the page the same point is often another element (the
  * composer's permission toggle right below a message's Edit button). So a press, release or hover
- * whose node cannot be placed is never sent there. A press asks again, with more time, when the
- * page was too busy to answer, then tries the small ancestors the viewer named (the toolbar of a
- * button the page has just rendered anew); when none of them is in the page it is dropped, with
- * its release and drag, and logged. Only a wheel still uses the viewer's coordinates.
+ * whose node cannot be placed is never sent there. A press then tries the small ancestors the
+ * viewer named (the toolbar of a button the page has just rendered anew); when none of them is in
+ * the page it is dropped, with its release and drag, and logged. Only a wheel still uses the viewer's coordinates.
  */
 import {
   MAX_KEY_TEXT,
@@ -38,9 +37,14 @@ import type { AgentLink, CdpSend } from "../types";
 import { describeKey } from "./keymap";
 import { createScrollAnnouncer, insideViewport, isWheelPoint } from "./scroll-announce";
 
-const DEFAULT_RECT_TIMEOUT_MS = 100;
-/** A press's second ask for its node's rect, after the first timed out on a busy page. */
-const PRESS_RECT_TIMEOUT_MS = 1_000;
+/** How long a busy page may take to say where a node is: it answers when it is free. */
+const RECT_TIMEOUT_MS = 1_000;
+/**
+ * How long input waits for that when it need not: a wheel can go to the viewer's own point, and a
+ * hover gives way to what comes after it. With nothing after it the pointer rests there, and no
+ * other move would light the page up.
+ */
+const BRIEF_TIMEOUT_MS = 100;
 /** How many of a press's anchors are tried (each is a rect round trip). */
 const MAX_POINTER_ANCHORS = 3;
 /** How long the page may take to note or put back its caret around a multi-line insert. */
@@ -86,7 +90,6 @@ export interface InputRelayDeps {
   ): Promise<boolean>;
   /** Current negotiated CSS-pixel viewport, used to clamp live rect coordinates. */
   viewportFor(tabId: string): { w: number; h: number } | undefined;
-  rectTimeoutMs?: number;
   /** `reason` is short Chinese text for the person, never anything from the page. */
   onValueStatus?(tabId: string, failed: boolean, reason?: string): void;
   /**
@@ -99,11 +102,6 @@ export interface InputRelayDeps {
    * A coalesced hover, wheel or scroll is reported once, as the newest message it became.
    */
   onDispatched?(viewerId: string, msg: InputMsg, ok: boolean): void;
-  /**
-   * Runs in the tab's queue right before the input is dispatched (the submit guard); false
-   * refuses the input.
-   */
-  beforeDispatch?(viewerId: string, msg: InputMsg): Promise<boolean | void>;
   /** The tab's queued input was discarded (resetTab, forgetTab). */
   onReset?(tabId: string): void;
   /** The tab is gone (forgetTab), after onReset. */
@@ -146,7 +144,6 @@ export function valueFailureReason(error: unknown): string {
   if (/timed out/i.test(text)) return "远端页面响应超时";
   if (/not found|another frame|no longer|detached|not a value control/i.test(text))
     return "远端输入框已被页面替换";
-  if (/does not match|update failed|edit failed/i.test(text)) return "远端编辑器未接受这次输入";
   return "远端页面未接受这次输入";
 }
 
@@ -186,6 +183,8 @@ interface TabInput {
   /** Rects a hover may use again, by node. */
   readonly rects: Map<number, { at: number; value: ResolvedRect }>;
   rectFallbacks: number;
+  /** Inputs waiting for their turn. */
+  queued: number;
   /** The newest input, once the page has handled it and those before it. */
   handled?: Promise<unknown>;
 }
@@ -213,18 +212,14 @@ const isMouse = (msg: InputMsg) =>
   msg.t === "ptr" && msg.kind !== "wheel" && msg.pointerType !== "touch";
 
 export function createInputRelay(deps: InputRelayDeps): InputRelay {
-  const rectTimeoutMs = deps.rectTimeoutMs ?? DEFAULT_RECT_TIMEOUT_MS;
-  if (!Number.isSafeInteger(rectTimeoutMs) || rectTimeoutMs < 1) {
-    throw new RangeError("rectTimeoutMs must be a positive safe integer");
-  }
-
   // WebSocket callbacks may overlap. Serialize per tab so a fast `up` can never overtake a
   // slower `down` rect round-trip (the same ordering requirement applies to raw key pairs).
   const tails = new Map<string, Promise<void>>();
   const tabs = new Map<string, TabInput>();
   const stateFor = (tab: string): TabInput => {
     let state = tabs.get(tab);
-    if (state === undefined) tabs.set(tab, (state = { tab, rects: new Map(), rectFallbacks: 0 }));
+    if (state === undefined)
+      tabs.set(tab, (state = { tab, rects: new Map(), rectFallbacks: 0, queued: 0 }));
     return state;
   };
   const valueSynced = (state: TabInput) => {
@@ -273,18 +268,19 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     }
     let move: TabInput["waiting"];
     const before = state.handled;
+    state.queued += 1;
     /** The input is on its way to the page, and the next may follow. */
     let sent!: () => void;
     const turn = new Promise<void>((done) => (sent = done));
     const result = (tails.get(msg.tab) ?? Promise.resolve()).then(async () => {
+      state.queued -= 1;
       if (!isMouse(msg)) await before;
       if (move !== undefined && state.waiting === move) state.waiting = undefined;
       // A merged hover, wheel or scroll is the newest message, and carries the newest iseq.
       const current = move?.msg ?? msg;
       let ok = false;
       try {
-        const allowed = await deps.beforeDispatch?.(viewerId, current).catch(() => true);
-        ok = allowed !== false && (await dispatch(viewerId, current, state, sent));
+        ok = await dispatch(viewerId, current, state, sent);
         return ok;
       } finally {
         await before;
@@ -357,8 +353,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
   function enterBlocked(state: TabInput, msg: Extract<InputMsg, { t: "key" }>): boolean {
     const failed = state.failedValue;
     if (failed === undefined) return false;
-    const node = (msg.expect as { node?: unknown } | undefined)?.node;
-    return typeof node !== "number" || node === failed.node;
+    return msg.expect?.node === undefined || msg.expect.node === failed.node;
   }
 
   async function dispatch(
@@ -370,13 +365,11 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     const valid = () =>
       tabs.get(msg.tab) === state && deps.isDriver(viewerId) && deps.allowsInput(viewerId, msg.tab);
     if (!valid()) return false;
-    // While the remote field may hold different text from what the person sees, Enter would
-    // submit that stale text, so it stays blocked until a field sync succeeds. Clicks are let
-    // through: a click cannot send the field's text, and blocking it left no way to click back
-    // into the field (or anywhere else) to recover, so the person was stuck until a reload.
-    // Only the field that failed is stale: an Enter that says which field it submits (`expect`,
-    // single-writer input sends its text as keys, never as a value) goes when that is another one,
-    // such as a text field after a select or checkbox the page refused.
+    // While a control's value (a select, a number, a date) may differ from what the person sees,
+    // Enter would submit the stale one, so it stays blocked until a value gets through. Clicks are
+    // let through: blocking them left no way to click back into the control to recover. An Enter
+    // that says which field it was pressed in (`expect`) goes when that is another one, such as a
+    // text field, whose text went to the page as keys.
     if (msg.t === "key" && msg.key === "Enter" && enterBlocked(state, msg)) return false;
 
     const sessionId = deps.sessionFor(msg.tab);
@@ -392,7 +385,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
           return true;
         case "text": {
           // Chrome inserts text with line breaks as paragraphs and leaves the caret some lines
-          // short of its end (a paste in single-writer input): the page's agent puts it back.
+          // short of its end (a paste): the page's agent puts it back.
           const lines = /[\r\n]/.test(msg.insert);
           if (lines) await caretTail(msg.tab, "mark");
           await deps.send(sessionId, "Input.insertText", { text: msg.insert });
@@ -401,13 +394,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
         }
         case "value": {
           if (leftDocument(msg)) return false;
-          let resolved: Awaited<ReturnType<typeof resolveNode>>;
-          try {
-            resolved = await resolveNode(resolverDeps, msg.tab, msg.nodeId);
-          } catch (error) {
-            if (await typeIntoReplacement(state, sessionId, msg, error, valid)) return true;
-            throw error;
-          }
+          const resolved = await resolveNode(resolverDeps, msg.tab, msg.nodeId);
           if (!valid()) return false;
           const response = await deps.agentLink.sendCmd(
             resolved.targetId,
@@ -415,22 +402,13 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
               cmd: "value",
               nodeId: resolved.localId,
               value: msg.value,
-              ...(msg.edit === undefined ? {} : { edit: msg.edit }),
               ...(msg.commit === undefined ? {} : { commit: msg.commit }),
               ...(msg.checked === undefined ? {} : { checked: msg.checked }),
               ...(msg.values === undefined ? {} : { values: msg.values }),
-              ...(msg.selectionStart === undefined ? {} : { selectionStart: msg.selectionStart }),
-              ...(msg.selectionEnd === undefined ? {} : { selectionEnd: msg.selectionEnd }),
-              ...(typeof msg.base === "string" ? { base: msg.base } : {}),
             },
             resolved.frameId,
           );
           if (!valid()) return false;
-          if (
-            !response.ok &&
-            (await typeIntoReplacement(state, sessionId, msg, response.err, valid))
-          )
-            return true;
           if (response.ok) valueSynced(state);
           else valueFailed(state, response.err, msg.nodeId);
           return response.ok;
@@ -474,28 +452,6 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       // ephemeral; dropping that event is safer than turning a transient race into a WS failure.
       return false;
     }
-  }
-
-  /**
-   * Text typed into an editor the page has just replaced (a chat composer mounted anew after
-   * sending) names a node that is gone. When the edit only added text at the end of what the
-   * editor held, that text is typed where the page now has focus, as a key would be, instead of
-   * being lost. Anything else stays a failed sync.
-   */
-  async function typeIntoReplacement(
-    state: TabInput,
-    sessionId: string,
-    msg: Extract<InputMsg, { t: "value" }>,
-    error: unknown,
-    valid: () => boolean,
-  ): Promise<boolean> {
-    if (typeof msg.base !== "string" || !/not found|no longer|detached/i.test(String(error ?? "")))
-      return false;
-    const added = appendedText(msg.base, msg.value);
-    if (added === null || !valid()) return false;
-    await deps.send(sessionId, "Input.insertText", { text: added });
-    valueSynced(state);
-    return true;
   }
 
   async function dispatchPointer(
@@ -645,7 +601,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       if (!Number.isSafeInteger(target.nodeId) || target.nodeId < 0) continue;
       let resolvedRect: ResolvedRect;
       try {
-        resolvedRect = await placeRect(state, msg, target.nodeId);
+        resolvedRect = await placeRect(state, target.nodeId, msg.kind);
       } catch (error) {
         failure = error;
         continue;
@@ -661,21 +617,6 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     }
     reportFailure(`pointer ${msg.kind} dropped, its node is not in the page`, failure);
     return null;
-  }
-
-  /** A node's rect for a pointer; a press or release asks once more when the page was busy. */
-  async function placeRect(
-    state: TabInput,
-    msg: Extract<InputMsg, { t: "ptr" }>,
-    nodeId: number,
-  ): Promise<ResolvedRect> {
-    try {
-      return await resolveRect(state, nodeId, msg.kind === "move");
-    } catch (error) {
-      if ((msg.kind !== "down" && msg.kind !== "up") || !/timed out/.test(String(error)))
-        throw error;
-      return resolveRect(state, nodeId, false, Math.max(rectTimeoutMs, PRESS_RECT_TIMEOUT_MS));
-    }
   }
 
   /**
@@ -709,11 +650,28 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     return clampToViewport(tabId, x, y);
   }
 
+  /** A node's rect for a pointer, waited for as long as this kind of input may wait. */
+  async function placeRect(
+    state: TabInput,
+    nodeId: number,
+    kind: Extract<InputMsg, { t: "ptr" }>["kind"],
+  ): Promise<ResolvedRect> {
+    const answer = resolveRect(state, nodeId, kind === "move");
+    for (;;) {
+      const found = await Promise.race([
+        answer,
+        new Promise<undefined>((done) => setTimeout(done, BRIEF_TIMEOUT_MS)),
+      ]);
+      if (found !== undefined) return found;
+      if (kind === "wheel" || (kind === "move" && state.queued > 0))
+        throw new Error("rect command timed out");
+    }
+  }
+
   async function resolveRect(
     { tab, rects }: TabInput,
     nodeId: number,
     cacheable: boolean,
-    timeoutMs = rectTimeoutMs,
   ): Promise<ResolvedRect> {
     const now = Date.now();
     const cached = rects.get(nodeId);
@@ -721,20 +679,16 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     // Entries are only good for a moment; once there are many, the stale ones go.
     if (rects.size > RECT_CACHE_SWEEP)
       for (const [node, { at }] of rects) if (now - at >= RECT_CACHE_MS) rects.delete(node);
-    const value = await locateRect(tab, nodeId, timeoutMs);
+    const value = await locateRect(tab, nodeId);
     if (cacheable) rects.set(nodeId, { at: Date.now(), value });
     return value;
   }
 
-  async function locateRect(
-    tabId: string,
-    nodeId: number,
-    timeoutMs: number,
-  ): Promise<ResolvedRect> {
+  async function locateRect(tabId: string, nodeId: number): Promise<ResolvedRect> {
     const rectOf = (targetId: string, localId: number, frameId?: string) =>
       withDeadline(
         deps.agentLink.sendCmd(targetId, { cmd: "rect", nodeId: localId }, frameId),
-        timeoutMs,
+        RECT_TIMEOUT_MS,
         "rect command timed out",
       );
     const direct = await rectOf(tabId, nodeId);
@@ -766,7 +720,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
           },
           hop.frameId,
         ),
-        rectTimeoutMs,
+        RECT_TIMEOUT_MS,
         "rect command timed out",
       );
       if (!iframeResponse.ok || !isRectResult(iframeResponse.data)) {
@@ -790,7 +744,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     const ask = (targetId: string, localId: number, frameId?: string) =>
       withDeadline(
         deps.agentLink.sendCmd(targetId, { cmd: "wheelpoint", nodeId: localId, y }, frameId),
-        rectTimeoutMs,
+        BRIEF_TIMEOUT_MS,
         "wheelpoint command timed out",
       );
     const direct = await ask(tabId, nodeId);
@@ -857,8 +811,8 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       return;
     }
 
-    // The text a viewer saw this key type (single-writer input): typed as is, so that a phone's
-    // or another layout's character is not remapped through the US table.
+    // The text a viewer saw this key type: typed as is, so that a phone's or another layout's
+    // character is not remapped through the US table.
     const typed = keyText(msg);
     const text = typed ?? description.text;
     await deps.send(sessionId, "Input.dispatchKeyEvent", {
@@ -1005,12 +959,6 @@ function finiteOr(value: number | undefined, fallback: number): number {
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
-}
-
-/** The text `value` adds at the end of `base`, or null when it changes anything else. */
-function appendedText(base: string, value: string): string | null {
-  if (value.length <= base.length || !value.startsWith(base)) return null;
-  return value.slice(base.length);
 }
 
 /** Ctrl+A or Cmd+A alone (no Alt or Shift): select all, whichever the viewer's platform. */

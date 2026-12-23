@@ -114,10 +114,7 @@ export function TransferPanels({
           if (!sid) return;
           setDownloadError(null);
           try {
-            await apiRequest(
-              `/s/${encodeURIComponent(sid)}/downloads/${encodeURIComponent(id)}`,
-              "DELETE",
-            );
+            await apiRequest("DELETE /s/:sid/downloads/:id", { params: { sid, id } });
           } catch {
             setDownloadError("取消下载失败，请重试");
           }

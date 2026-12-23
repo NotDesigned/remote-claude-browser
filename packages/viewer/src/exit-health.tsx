@@ -1,4 +1,4 @@
-import type { ExitHealth } from "./network-api";
+import type { ExitHealth } from "@mirror/protocol";
 import { Loading } from "./ui";
 
 /** The last check of an exit: whether it works, where it comes out, and when it was asked. */

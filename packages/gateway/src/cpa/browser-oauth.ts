@@ -1,4 +1,4 @@
-import type { FrontendUser } from "../auth/users";
+import type { FrontendUser } from "@mirror/protocol";
 import type { CpaRuntime } from "./runtime";
 
 /** CPA sign-ins done in a workspace's own browser. */

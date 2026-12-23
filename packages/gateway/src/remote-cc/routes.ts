@@ -1,9 +1,16 @@
 import type { IncomingMessage } from "node:http";
 import type { FastifyInstance, FastifyReply } from "fastify";
+import type {
+  Api,
+  ApiParams,
+  ApiRoute,
+  ExitHealth,
+  ExitMetadata,
+  FrontendUser,
+  RemoteCcTokenKind,
+} from "@mirror/protocol";
 import { codeAnswer, type ErrorStyle } from "../http-errors";
-import type { FrontendUser } from "../auth/users";
 import type { MihomoProxy } from "../egress/mihomo";
-import type { ExitHealth, ExitMetadata } from "../egress/timezone";
 import { every } from "../periodic";
 import type { ProfileRecord } from "../session/profiles";
 import {
@@ -13,7 +20,7 @@ import {
   DEVICE_TTL_MS,
   formatUserCode,
 } from "./flows";
-import { RemoteCcError, type RemoteCcStore, type RemoteCcTokenKind } from "./store";
+import { RemoteCcError, type RemoteCcStore } from "./store";
 
 /** Paths remote-cc and egress hosts call without a login cookie; each authenticates itself. */
 export const REMOTE_CC_TOKEN_PATH = "/api/remote-cc/v1/";
@@ -171,31 +178,33 @@ export function registerRemoteCcRoutes(app: FastifyInstance, options: RemoteCcRo
     });
 
   // ---------------------------------------------------------- workbench (login cookie)
-  route("GET", "/api/remote-cc/tokens", (request) => ({
-    tokens: store.list(loggedIn(request.raw).id),
-  }));
-  route<unknown, { id: string }>("DELETE", "/api/remote-cc/tokens/:id", (request, reply) => {
-    if (!store.revoke(loggedIn(request.raw).id, request.params.id))
+  const page = <R extends ApiRoute>(
+    name: R,
+    handler: (user: FrontendUser, params: ApiParams<R>) => Api[R]["reply"],
+  ) => {
+    const [method, url] = name.split(" ") as ["GET" | "POST" | "DELETE", string];
+    route<unknown, ApiParams<R>>(method, url, (request, reply) => {
+      const answer = handler(loggedIn(request.raw), request.params);
+      return answer ?? reply.code(204).send();
+    });
+  };
+  page("GET /api/remote-cc/tokens", (user) => ({ tokens: store.list(user.id) }));
+  page("DELETE /api/remote-cc/tokens/:id", (user, { id }) => {
+    if (!store.revoke(user.id, id))
       throw new RemoteCcError(404, "REMOTE_CC_TOKEN_UNKNOWN", "没有这个连接");
-    return reply.code(204).send();
   });
-  route<unknown, { code: string }>("GET", "/api/remote-cc/devices/:code", (request) => {
-    loggedIn(request.raw);
-    return { request: devices.lookup(request.params.code) };
-  });
-  route<unknown, { code: string }>("POST", "/api/remote-cc/devices/:code/approve", (request) => {
-    const user = loggedIn(request.raw);
-    devices.approve(request.params.code, user, (userId, kind, name) =>
-      store.issue(userId, kind, name),
-    );
+  page("GET /api/remote-cc/devices/:code", (_user, { code }) => ({
+    request: devices.lookup(code),
+  }));
+  page("POST /api/remote-cc/devices/:code/approve", (user, { code }) => {
+    devices.approve(code, user, (userId, kind, name) => store.issue(userId, kind, name));
     return { ok: true };
   });
-  route<unknown, { code: string }>("POST", "/api/remote-cc/devices/:code/deny", (request) => {
-    devices.deny(request.params.code, loggedIn(request.raw));
+  page("POST /api/remote-cc/devices/:code/deny", (user, { code }) => {
+    devices.deny(code, user);
     return { ok: true };
   });
-  route("GET", "/api/remote-cc/logins", (request) => {
-    const user = loggedIn(request.raw);
+  page("GET /api/remote-cc/logins", (user) => {
     const names = new Map(options.profilesFor(user).map((record) => [record.id, record.name]));
     return {
       logins: logins.forUser(user.id).map((login) => ({
@@ -208,10 +217,9 @@ export function registerRemoteCcRoutes(app: FastifyInstance, options: RemoteCcRo
       })),
     };
   });
-  route<unknown, { id: string }>("DELETE", "/api/remote-cc/logins/:id", (request, reply) => {
-    if (!logins.cancel(loggedIn(request.raw).id, request.params.id))
+  page("DELETE /api/remote-cc/logins/:id", (user, { id }) => {
+    if (!logins.cancel(user.id, id))
       throw new RemoteCcError(404, "REMOTE_CC_LOGIN_UNKNOWN", "没有这个登录请求");
-    return reply.code(204).send();
   });
 
   // ---------------------------------------------------------- device approval (no token yet)

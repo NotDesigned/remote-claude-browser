@@ -31,7 +31,6 @@ function harness(
     /** Runs while Chromium takes a mouse press. */
     pressed?: () => void;
     session?: string;
-    rectTimeoutMs?: number;
     value?: () => Promise<CmdRes>;
     nativePointer?: Parameters<typeof createInputRelay>[0]["nativePointer"];
     wheelpoint?: (command: Extract<AgentCmdInput, { cmd: "wheelpoint" }>) => Promise<CmdRes>;
@@ -40,10 +39,7 @@ function harness(
     /** Holds back Chromium's answer to a command. */
     cdpAnswer?: (params: Record<string, unknown> | undefined) => Promise<unknown> | undefined;
     remotePlatform?: () => "mac" | "other";
-    hooks?: Pick<
-      Parameters<typeof createInputRelay>[0],
-      "onDispatched" | "beforeDispatch" | "onReset"
-    >;
+    hooks?: Pick<Parameters<typeof createInputRelay>[0], "onDispatched" | "onReset">;
   } = {},
 ) {
   const cdp: { sessionId: string; method: string; params?: Record<string, unknown> }[] = [];
@@ -97,7 +93,6 @@ function harness(
     showsDocument: (_tab, epoch) => epoch >= 5,
     noteInput: (tabId, hover) => notes.push(hover ? `${tabId}:hover` : tabId),
     viewportFor: () => ({ w: 640, h: 480 }),
-    rectTimeoutMs: options.rectTimeoutMs ?? 10,
     nativePointer: options.nativePointer,
     ...(options.remotePlatform ? { remotePlatform: options.remotePlatform } : {}),
     ...options.hooks,
@@ -120,7 +115,6 @@ describe("InputRelay acknowledgement hooks", () => {
               ok: true,
               data: { x: 10, y: 20, w: 100, h: 80, visible: true },
             }),
-      rectTimeoutMs: 1000,
       hooks: {
         onDispatched: (viewerId, msg, ok) => reported.push([viewerId, msg.iseq, ok]),
       },
@@ -139,29 +133,6 @@ describe("InputRelay acknowledgement hooks", () => {
     ]);
   });
 
-  it("runs the guard in the queue right before dispatch, and false refuses the input", async () => {
-    const order: string[] = [];
-    const reported: boolean[] = [];
-    const h = harness({
-      hooks: {
-        beforeDispatch: async (_viewer, msg) => {
-          order.push(`guard ${msg.t}`);
-          return msg.t !== "key";
-        },
-        onDispatched: (_viewer, _msg, ok) => reported.push(ok),
-      },
-    });
-    const enter = { t: "key", tab: "tab-1", kind: "down", key: "Enter", code: "Enter", mods: 0 };
-    const results = await Promise.all([
-      h.relay("driver", { t: "text", tab: "tab-1", insert: "a" }),
-      h.relay("driver", enter as InputMsg),
-    ]);
-    expect(results).toEqual([true, false]);
-    expect(order).toEqual(["guard text", "guard key"]);
-    expect(reported).toEqual([true, false]);
-    expect(h.cdp.map((entry) => entry.method)).toEqual(["Input.insertText"]);
-  });
-
   it("serializes queued tasks with input", async () => {
     let release!: (value: CmdRes) => void;
     const h = harness({
@@ -169,7 +140,6 @@ describe("InputRelay acknowledgement hooks", () => {
         new Promise((resolve) => {
           release = resolve;
         }),
-      rectTimeoutMs: 1000,
     });
     const order: string[] = [];
     const click = h.relay("driver", pointer("down"));
@@ -220,7 +190,6 @@ describe("InputRelay", () => {
         new Promise((resolve) => {
           release = resolve;
         }),
-      rectTimeoutMs: 1000,
     });
     const wheel = (dy: number) => ({ ...pointer("wheel"), buttons: 0, dx: 0, dy });
     const first = h.relay("driver", wheel(10));
@@ -257,7 +226,6 @@ describe("InputRelay", () => {
               ok: true,
               data: { x: 10, y: 20, w: 100, h: 80, visible: true },
             }),
-      rectTimeoutMs: 1000,
     });
     const first = h.relay("driver", { ...pointer("move"), buttons: 0 });
     await vi.waitFor(() => expect(h.rectCalls()).toBe(1));
@@ -316,14 +284,14 @@ describe("InputRelay", () => {
     ]);
   });
 
-  it("blocks sending stale text after a failed value update and recovers after synchronization", async () => {
+  it("blocks submitting a stale value after a failed one, and recovers once one gets through", async () => {
     let failed = true;
     const h = harness({ value: async () => ({ reqId: 1, ok: !failed }) });
     const value: InputMsg = {
       t: "value",
       tab: "tab-1",
       nodeId: 42,
-      value: "最终问题",
+      value: "42",
       commit: false,
     };
     const enter: InputMsg = {
@@ -342,7 +310,7 @@ describe("InputRelay", () => {
     expect(await h.relay("driver", pointer("down"))).toBe(true);
     expect(await h.relay("driver", pointer("up"))).toBe(true);
     expect(h.cdp.map(({ params }) => params?.type)).toEqual(["mousePressed", "mouseReleased"]);
-    // Other keys go through: only Enter could submit the stale text.
+    // Other keys go through: only Enter could submit the stale value.
     const letter: InputMsg = { ...enter, key: "a", code: "KeyA" };
     expect(await h.relay("driver", letter)).toBe(true);
     h.cdp.length = 0;
@@ -353,7 +321,7 @@ describe("InputRelay", () => {
   });
   it("lets an Enter for another field through after a control's failed value", async () => {
     const h = harness({ value: async () => ({ reqId: 1, ok: false }) });
-    // A select the page refused (single-writer input sends only controls as values).
+    // A select the page refused.
     const select: InputMsg = { t: "value", tab: "tab-1", nodeId: 7, value: "b", commit: true };
     const enter = (node: number): InputMsg => ({
       t: "key",
@@ -362,7 +330,7 @@ describe("InputRelay", () => {
       key: "Enter",
       code: "Enter",
       mods: 0,
-      expect: { node, len: 5, hash: "00000000", head: "00000000" },
+      expect: { node },
     });
     expect(await h.relay("driver", select)).toBe(false);
     // The composer (node 42) was typed into with keys: its Enter is not stale.
@@ -419,7 +387,11 @@ describe("InputRelay", () => {
     expect(h.cdp[0]?.params).not.toHaveProperty("commands");
   });
   it("tells a newly connected viewer which tabs failed, and why, until a sync succeeds", async () => {
-    let answer: CmdRes = { reqId: 1, ok: false, err: "editable text does not match" };
+    let answer: CmdRes = {
+      reqId: 1,
+      ok: false,
+      err: "Error: checked state requires a checkbox or radio",
+    };
     const statuses: unknown[] = [];
     const agentLink: AgentLink = {
       async *msgs(): AsyncIterable<AgentMsg> {},
@@ -442,9 +414,9 @@ describe("InputRelay", () => {
     expect(relay.valueStatusMessages()).toEqual([]);
     await relay("driver", value);
     expect(relay.valueStatusMessages()).toEqual([
-      { t: "input-status", tab: "tab-1", failed: true, reason: "远端编辑器未接受这次输入" },
+      { t: "input-status", tab: "tab-1", failed: true, reason: "远端页面未接受这次输入" },
     ]);
-    expect(statuses).toEqual([{ tab: "tab-1", failed: true, reason: "远端编辑器未接受这次输入" }]);
+    expect(statuses).toEqual([{ tab: "tab-1", failed: true, reason: "远端页面未接受这次输入" }]);
     answer = { reqId: 2, ok: false, err: "node not found" };
     await relay("driver", value);
     expect(relay.valueStatusMessages()[0]?.reason).toBe("远端输入框已被页面替换");
@@ -470,37 +442,6 @@ describe("InputRelay", () => {
     expect(await h.relay("driver", pointer("up"))).toBe(true);
     expect(h.cdp).toHaveLength(3);
   });
-  it("types text appended to an editor the page replaced into the field it focused", async () => {
-    const gone = async (): Promise<CmdRes> => ({ reqId: 1, ok: false, err: "node not found" });
-    const h = harness({ value: gone });
-    const typed: InputMsg = {
-      t: "value",
-      tab: "tab-1",
-      nodeId: 42,
-      value: "sent text and mo",
-      base: "sent text and m",
-      commit: false,
-    };
-    expect(await h.relay("driver", typed)).toBe(true);
-    expect(h.cdp).toEqual([
-      { sessionId: "session-1", method: "Input.insertText", params: { text: "o" } },
-    ]);
-    // Synced: Enter still sends.
-    const enter: InputMsg = {
-      t: "key",
-      tab: "tab-1",
-      kind: "down",
-      key: "Enter",
-      code: "Enter",
-      mods: 0,
-    };
-    expect(await h.relay("driver", enter)).toBe(true);
-
-    // The node gone during resolve too.
-    const lost = harness({ resolve: gone });
-    expect(await lost.relay("driver", { ...typed, value: "ab", base: "a" })).toBe(true);
-    expect(lost.cdp[0]).toMatchObject({ method: "Input.insertText", params: { text: "b" } });
-  });
   it("has the page keep its caret at the end of text with line breaks inserted at once", async () => {
     const h = harness();
     const pasted: InputMsg = { t: "text", tab: "tab-1", insert: "line one\nline two\nline three" };
@@ -524,37 +465,6 @@ describe("InputRelay", () => {
     expect(await h.relay("driver", { t: "text", tab: "tab-1", insert: "a\r\nb" })).toBe(true);
     expect(h.cdp.map((entry) => entry.method)).toEqual(["Input.insertText"]);
     expect(h.commands.map((command) => command.cmd)).toEqual(["caret-tail", "caret-tail"]);
-  });
-  it("hands an editor edit's base to the page, which makes the edit on its own text", async () => {
-    const h = harness();
-    const typed: InputMsg = {
-      t: "value",
-      tab: "tab-1",
-      nodeId: 42,
-      value: "sent textn",
-      base: "sent text",
-      commit: false,
-    };
-    expect(await h.relay("driver", typed)).toBe(true);
-    expect(h.commands.find((command) => command.cmd === "value")).toMatchObject({
-      cmd: "value",
-      value: "sent textn",
-      base: "sent text",
-    });
-  });
-  it("leaves any other edit to a replaced editor as a failed sync", async () => {
-    const h = harness({ value: async () => ({ reqId: 1, ok: false, err: "node not found" }) });
-    const base: InputMsg = { t: "value", tab: "tab-1", nodeId: 42, value: "ac", commit: false };
-    // No base, a deletion, a change in the middle: nothing is typed anywhere.
-    expect(await h.relay("driver", base)).toBe(false);
-    expect(await h.relay("driver", { ...base, base: "abc" })).toBe(false);
-    expect(await h.relay("driver", { ...base, value: "axc", base: "abc" })).toBe(false);
-    // An editor that refused the text is not a replaced one.
-    const refused = harness({
-      value: async () => ({ reqId: 1, ok: false, err: "editable text does not match" }),
-    });
-    expect(await refused.relay("driver", { ...base, value: "abc", base: "ab" })).toBe(false);
-    expect([...h.cdp, ...refused.cdp]).toEqual([]);
   });
   it("words failure reasons without page content", () => {
     expect(valueFailureReason(new Error("value command timed out"))).toBe("远端页面响应超时");
@@ -617,7 +527,6 @@ describe("InputRelay", () => {
       release = resolve;
     });
     const h = harness({
-      rectTimeoutMs: 1000,
       rect: async () => {
         await ready;
         return { reqId: 1, ok: true, data: { x: 0, y: 0, w: 20, h: 20, visible: true } };
@@ -709,7 +618,6 @@ describe("InputRelay", () => {
     let releaseFirstRect!: () => void;
     const firstRectReady = new Promise<void>((resolve) => (releaseFirstRect = resolve));
     const h = harness({
-      rectTimeoutMs: 1_000,
       rect: async (call) => {
         if (call === 1) await firstRectReady;
         return {
@@ -780,7 +688,6 @@ describe("InputRelay", () => {
     let release!: (value: CmdRes) => void;
     const h = harness({
       rect: () => new Promise((resolve) => (release = resolve)),
-      rectTimeoutMs: 1000,
     });
     const down = h.relay("driver", { ...pointer("down"), pointerType: "touch" });
     const move = h.relay("driver", {
@@ -851,7 +758,6 @@ describe("InputRelay", () => {
         new Promise((resolve) => {
           release = resolve;
         }),
-      rectTimeoutMs: 1000,
     });
     const down = h.relay("driver", pointer("down"));
     await vi.waitFor(() => expect(h.rectCalls()).toBe(1));
@@ -941,32 +847,42 @@ describe("InputRelay", () => {
     expect(h.cdp).toEqual([]);
   });
 
-  it("asks a busy page again, with more time, before pressing", async () => {
+  const shown = (reqId: number): CmdRes => ({
+    reqId,
+    ok: true,
+    data: { x: 10, y: 20, w: 100, h: 80, visible: true },
+  });
+  const answersAfter = (ms: number) => (call: number) =>
+    new Promise<CmdRes>((resolve) => setTimeout(() => resolve(shown(call)), ms));
+
+  it.each(["down", "move"] as const)("waits for a busy page before a %s", async (kind) => {
     vi.useFakeTimers();
     try {
-      const h = harness({
-        rect: (call) =>
-          call === 1
-            ? new Promise<CmdRes>(() => undefined)
-            : new Promise<CmdRes>((resolve) =>
-                setTimeout(
-                  () =>
-                    resolve({
-                      reqId: call,
-                      ok: true,
-                      data: { x: 10, y: 20, w: 100, h: 80, visible: true },
-                    }),
-                  300,
-                ),
-              ),
-      });
-      const dispatched = h.relay("driver", pointer("down"));
-      await vi.advanceTimersByTimeAsync(10);
+      const h = harness({ rect: answersAfter(700) });
+      const dispatched = h.relay("driver", { ...pointer(kind), buttons: kind === "down" ? 1 : 0 });
+      await vi.advanceTimersByTimeAsync(699);
       expect(h.cdp).toEqual([]);
-      await vi.advanceTimersByTimeAsync(300);
+      await vi.advanceTimersByTimeAsync(1);
       await expect(dispatched).resolves.toBe(true);
-      expect(h.cdp[0]?.params).toMatchObject({ type: "mousePressed", x: 60, y: 40 });
+      expect(h.cdp[0]?.params).toMatchObject({ x: 60, y: 40 });
+      expect(h.rectCalls()).toBe(1);
       expect(h.relay.rectFallbacksFor("tab-1")).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("holds nothing up for a hover: it gives way to what comes after it", async () => {
+    vi.useFakeTimers();
+    try {
+      const h = harness({ rect: answersAfter(900) });
+      const hover = h.relay("driver", { ...pointer("move"), buttons: 0 });
+      await vi.advanceTimersByTimeAsync(250);
+      const text = h.relay("driver", { t: "text", tab: "tab-1", insert: "x" });
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(hover).resolves.toBe(false);
+      await expect(text).resolves.toBe(true);
+      expect(h.cdp.map(({ method }) => method)).toEqual(["Input.insertText"]);
     } finally {
       vi.useRealTimers();
     }

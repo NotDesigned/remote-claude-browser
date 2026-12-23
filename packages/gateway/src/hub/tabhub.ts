@@ -293,8 +293,8 @@ export class TabHub implements BudgetMember {
 
     // Not part of the page: a fence is never sent on nor buffered.
     if (msg.kind === "fence") {
-      const { n, edit, text } = msg;
-      this.fences.note({ n, epoch: this.epoch, seq: this.seq, edit }, text);
+      const { n, edit } = msg;
+      this.fences.note({ n, epoch: this.epoch, seq: this.seq, edit });
       return [];
     }
 

@@ -1,20 +1,17 @@
 /**
- * Where an editor's caret is after an edit the agent made, as a person typing there would see it.
- *
- * Typing into a field, the browser keeps the caret in view: an editor in a box of limited height
- * (claude.ai's composer scrolls past a few hundred pixels) scrolls along to the line typed on. An
- * edit made with `execCommand` (the `value` command) does not: Chrome replaces the text and leaves
- * the box where layout put it, and an edit that replaces the whole text first empties the box,
- * which puts it back at its top. An editor that does not scroll its own selection into view then
- * shows its first lines, and the caret out of sight below them, after every such edit.
- * `revealCaret` scrolls the boxes around the caret as typing would; never the page itself.
+ * Where an editor's caret is after a multi-line insert, as a person typing there would see it.
  *
  * Text with line breaks inserted as one piece (`Input.insertText`: an IME's commit, a phone
- * keyboard's clipboard, a paste in single-writer input) makes Chrome split it into paragraphs and
- * leave the caret short of the end of what it inserted, about a character for each line break, so
- * that what is typed next lands some lines up. The text after the caret is the same before and
- * after an insertion, so the caret goes back to the same distance from the end of the editor's
- * text (`caretFromEnd` before, `placeCaretFromEnd` after).
+ * keyboard's clipboard, a paste) makes Chrome split it into paragraphs and leave the caret short of
+ * the end of what it inserted, about a character for each line break, so that what is typed next
+ * lands some lines up. The text after the caret is the same before and after an insertion, so the
+ * caret goes back to the same distance from the end of the editor's text (`caretFromEnd` before,
+ * `placeCaretFromEnd` after).
+ *
+ * The browser keeps a caret it moves in view, not one put back by script: an editor in a box of
+ * limited height (claude.ai's composer scrolls past a few hundred pixels) would show other lines
+ * than the one typed on. `revealCaret` scrolls the boxes around the caret as typing would; never the
+ * page itself.
  */
 
 /** How far a revealed caret stays from the edge of its box, as the browser leaves it. */

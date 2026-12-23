@@ -32,9 +32,6 @@ describe("gateway settings", () => {
     ["MIRROR_BROWSER_ENGINE", "firefox"],
     ["MIRROR_START_URL", "claude.ai"],
     ["BROWSER_CDP_URL", "9222"],
-    ["MIRROR_INPUT_ACKS", "yes"],
-    ["MIRROR_SUBMIT_GUARD", "yes"],
-    ["MIRROR_PROXY_INPUT", "yes"],
   ])("refuses %s=%s", (name, value) => {
     expect(() => gatewaySettings({ [name]: value })).toThrow(name);
   });
@@ -46,6 +43,23 @@ describe("gateway settings", () => {
     expect(() => gatewaySettings({ BROWSER_CDP_URL: "9222" })).toThrow(
       "BROWSER_CDP_URL must be a complete URL with its scheme, such as http://127.0.0.1:9222",
     );
+  });
+
+  it("starts with a variable of an earlier release, and says once that it has no effect", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      gatewaySettings({
+        MIRROR_PROXY_INPUT: "off",
+        MIRROR_INPUT_ACKS: "",
+        MIRROR_SUBMIT_GUARD: "on",
+      });
+      expect(warn.mock.calls).toEqual([
+        ["MIRROR_PROXY_INPUT no longer has an effect and can be removed"],
+        ["MIRROR_SUBMIT_GUARD no longer has an effect and can be removed"],
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("refuses an unsafe production configuration", () => {

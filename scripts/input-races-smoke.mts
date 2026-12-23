@@ -7,7 +7,8 @@
 // "click": back into the middle of a field typed in before, and typing before the page has answered
 // the press. "password": a rebuilt password field, clicked while what was typed into it before the
 // rebuild is still on its way, on a page that writes its value into the attribute as React does; no
-// mask may be typed. "next": Tab, and typing before the page's focus is known to have moved on.
+// mask may be typed. "undo": a password the page filled in, edited in the middle and undone, which
+// only the page can do. "next": Tab, and typing before the page's focus is known to have moved on.
 // "rebuild": the page is rebuilt in the middle of typing into the next field.
 // "tabs": to another tab and straight back, then a click and typing.
 import assert from "node:assert/strict";
@@ -23,7 +24,7 @@ import { describeLink, slowLinkConfig, slowProxy } from "./lib/slow-link.mts";
 import { delay, watchdog } from "./lib/wait.mts";
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through scripts/limited-run.sh");
 
-const SCENARIOS = ["click", "password", "next", "rebuild", "tabs"] as const;
+const SCENARIOS = ["click", "password", "undo", "next", "rebuild", "tabs"] as const;
 type Scenario = (typeof SCENARIOS)[number];
 const only = (process.env.INPUT_RACES_ONLY ?? "").split(",").filter(Boolean);
 for (const name of only)
@@ -57,11 +58,7 @@ const pages = `http://127.0.0.1:${(fixture.address() as { port: number }).port}`
 const gateway = await startE2EGateway({
   temp: await mkdtemp(join(tmpdir(), "input-races-")),
   password: "input-races-only",
-  env: {
-    MIRROR_START_URL: `${pages}/a`,
-    MIRROR_PROXY_INPUT: "hybrid",
-    MIRROR_INPUT_ACKS: "on",
-  },
+  env: { MIRROR_START_URL: `${pages}/a` },
   logLimit: 200_000,
 });
 await gateway.ready(60_000);
@@ -124,8 +121,7 @@ const shows = (name: string) =>
       return (
         document.querySelector('#mirror-host[data-input-ready="true"]') !== null &&
         stage?.inert === false &&
-        stage.querySelector("iframe")?.contentDocument?.documentElement.dataset.page === shown &&
-        (window as any).__mirrorInputLab?.caps().hybrid === true
+        stage.querySelector("iframe")?.contentDocument?.documentElement.dataset.page === shown
       );
     },
     name,
@@ -205,6 +201,18 @@ const run: Record<Scenario, (round: number, id: string) => Promise<Record<string
     );
     await clickAndType(`${id}p`, "ef", 60);
     return { [`${id}p`]: "abcdef", [`${id}q`]: "" };
+  },
+  async undo(round, id) {
+    await fields({ [`${id}p`]: "password" });
+    await remote(first, `document.getElementById("${id}p").value = "secret12"`);
+    await settled();
+    await clickAndType(`${id}p`, "");
+    const keys = ["ArrowLeft", "ArrowLeft", "ArrowLeft", "Backspace", "a", "b"];
+    for (const key of [...keys, "Control+z", "Control+z", "Control+z"]) {
+      await page.keyboard.press(key);
+      await (round % 2 === 0 ? delay(60) : settled());
+    }
+    return { [`${id}p`]: "secret12" };
   },
   async next(round, id) {
     await fields({ [`${id}p`]: KINDS[round % KINDS.length]!, [`${id}q`]: "password" });

@@ -2,18 +2,16 @@
  * A text field of the replay (a text input, a textarea or an editing host) as hybrid input reads
  * and writes it: its text and selection, whatever DOM holds them.
  */
-import { EDITABLE_BLOCK } from "@mirror/protocol";
-import { trailingBreak, viewOffset, viewPoint, viewText } from "./editable-view";
-import { HIDDEN, type FieldState, type Sel } from "./hybrid-plan";
-import { editingHostOf, isContenteditableEchoField, isTextEditable } from "./keys";
-import { isElement } from "./pointer";
 import {
-  isPasswordField,
-  passwordReplacement,
-  passwordSelection,
-  type PasswordSelection,
-} from "./password";
-import { commonEnds } from "./proxy-plan";
+  EDITABLE_BLOCK,
+  editableOffset,
+  editablePoint,
+  editableText,
+  TRAILING_BREAK_CLASS,
+} from "@mirror/protocol";
+import { commonEnds, type FieldState, type Sel } from "./hybrid-plan";
+import { hybridFieldElement, isContenteditableEchoField } from "./keys";
+import { isPasswordField, passwordText, type PasswordEdits } from "./password";
 
 export interface HybridField {
   readonly element: HTMLElement;
@@ -24,77 +22,20 @@ export interface HybridField {
   text(): string;
   /** Shows `text` (only the part that differs is written) with the selection `sel`. */
   write(text: string, sel: Sel): void;
-  /** The page's text as its stream tells it, `held` being what it is taken to hold. */
-  streamed?(text: string, held: string): string;
-  /** The person is about to edit the field, and has (passwordText needs both). */
-  editing?(): void;
-  edited?(): void;
-}
-
-/**
- * The text of a password's field. The replay has a mask there for what the page holds and the real
- * characters of what was typed here since, and nothing tells the two apart: so it is never read as
- * text. An edit's own text is what its `input` finds in the place of the selection there was before
- * it; every other character is one of HIDDEN, another for each place, so that two texts differ just
- * where the edit was made.
- */
-function passwordText(control: HTMLInputElement) {
-  const hidden = (length: number) =>
-    Array.from({ length }, (_, at) => String.fromCharCode(0xe000 + (at % 0x1900))).join("");
-  let shown = control.value;
-  let text = hidden(shown.length);
-  let before: PasswordSelection | null = null;
-  const get = () => {
-    // Not the person's doing (edited): the replay wrote it.
-    if (control.value !== shown) {
-      shown = control.value;
-      text = hidden(shown.length);
-    }
-    return text;
-  };
-  return {
-    get,
-    set(next: string) {
-      const last = get();
-      shown = next.replace(new RegExp(HIDDEN, "g"), (one) => shown[last.indexOf(one)] ?? "*");
-      control.value = shown;
-      text = next;
-    },
-    /** The stream tells how long a password is, no more. */
-    streamed: (mask: string, held: string) =>
-      mask.length === held.length ? held : hidden(mask.length),
-    editing() {
-      get();
-      before = passwordSelection(control);
-    },
-    edited() {
-      const after = passwordSelection(control);
-      // One not seen to begin is a password manager's: it fills the whole field.
-      const { edit, value } =
-        before === null
-          ? { edit: { start: 0, end: text.length }, value: after.value }
-          : passwordReplacement(before, after);
-      before = null;
-      text = text.slice(0, edit.start) + value + text.slice(edit.end);
-      shown = after.value;
-    },
-  };
-}
-
-/** The text field hybrid input edits at `target`: a text input, a textarea or an editing host. */
-export function hybridFieldElement(target: EventTarget | null): HTMLElement | null {
-  const host = editingHostOf(target);
-  if (host !== null) return host;
-  if (!isElement(target)) return null;
-  const tag = target.tagName.toLowerCase();
-  if ((tag === "input" || tag === "textarea") && isTextEditable(target))
-    return target as HTMLElement;
-  return null;
+  /** A password: its text is not read from the replay, which shows a mask (passwordText). */
+  readonly password?: PasswordEdits;
 }
 
 /** An editing host's text as the page measures it, a no-break space read as a space. */
 export function editableFieldText(host: Node): string {
-  return viewText(host).replace(/\u00a0/g, " ");
+  return editableText(host).replace(/\u00a0/g, " ");
+}
+
+/** What an editor keeps in an empty line for its height; editableText reads it as no text. */
+function trailingBreak(doc: Document): HTMLBRElement {
+  const br = doc.createElement("br");
+  br.className = TRAILING_BREAK_CLASS;
+  return br;
 }
 
 /** The replay element's field, as hybrid input reads and writes it. */
@@ -103,7 +44,7 @@ export function domField(element: Element): HybridField | null {
   if (host === null) return null;
   if (!isContenteditableEchoField(host)) {
     const control = host as HTMLInputElement | HTMLTextAreaElement;
-    const { get, set, ...password } = isPasswordField(host)
+    const { get, set, ...rest } = isPasswordField(host)
       ? passwordText(host)
       : { get: () => control.value ?? "", set: (text: string) => void (control.value = text) };
     // Written once, a control no longer shows its `value` attribute, which pages that keep it up to
@@ -123,7 +64,7 @@ export function domField(element: Element): HybridField | null {
       singleLine: control.tagName.toLowerCase() === "input",
       read,
       text: get,
-      ...password,
+      ...rest,
       write(text, sel) {
         if (get() !== text) set(text);
         try {
@@ -142,8 +83,8 @@ export function domField(element: Element): HybridField | null {
   const doc = host.ownerDocument;
   const text = () => editableFieldText(host);
   const select = (sel: Sel) => {
-    const anchor = viewPoint(host, sel.anchor);
-    const head = viewPoint(host, sel.head);
+    const anchor = editablePoint<Node>(host, sel.anchor);
+    const head = editablePoint<Node>(host, sel.head);
     const selection = doc.getSelection();
     if (anchor === null || head === null || selection === null) return;
     try {
@@ -162,8 +103,8 @@ export function domField(element: Element): HybridField | null {
       let anchor = value.length;
       let head = value.length;
       if (selection?.anchorNode && selection.focusNode) {
-        const a = viewOffset(host, selection.anchorNode, selection.anchorOffset);
-        const h = viewOffset(host, selection.focusNode, selection.focusOffset);
+        const a = editableOffset(host, selection.anchorNode, selection.anchorOffset);
+        const h = editableOffset(host, selection.focusNode, selection.focusOffset);
         if (a >= 0 && h >= 0) {
           anchor = a;
           head = h;
@@ -194,8 +135,8 @@ export function domField(element: Element): HybridField | null {
       if (current !== next) {
         // Only the part that differs: the rest keeps its nodes and their replay ids.
         const { prefix, suffix } = commonEnds(current, next);
-        const from = viewPoint(host, prefix);
-        const to = viewPoint(host, current.length - suffix);
+        const from = editablePoint<Node>(host, prefix);
+        const to = editablePoint<Node>(host, current.length - suffix);
         if (from !== null && to !== null) {
           const range = doc.createRange();
           range.setStart(from.container, from.offset);

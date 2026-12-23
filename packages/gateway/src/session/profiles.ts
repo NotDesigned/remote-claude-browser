@@ -7,7 +7,7 @@ import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { ClientSessionError } from "./clients";
 import { jsonFileWriter, saveFields } from "./json-file";
-import type { ExitMetadata } from "../egress/timezone";
+import type { ExitMetadata } from "@mirror/protocol";
 import {
   browserIdentity,
   type BrowserEngine,

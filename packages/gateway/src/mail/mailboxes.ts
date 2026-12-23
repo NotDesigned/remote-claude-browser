@@ -2,6 +2,8 @@ import { createHmac, randomInt, randomUUID, timingSafeEqual } from "node:crypto"
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import { STATUS_CODES } from "node:http";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { MailboxAddress, MailboxMessage, MailboxMessageSummary } from "@mirror/protocol";
+import type { Route } from "../api-route";
 import type { ErrorStyle } from "../http-errors";
 import { openPrivateDatabase } from "../storage/sqlite";
 import { createResendReceiving, MailboxError } from "./resend";
@@ -36,26 +38,6 @@ const addressWords = `
 `
   .trim()
   .split(/\s+/);
-
-export interface MailboxAddress {
-  id: string;
-  address: string;
-  label: string;
-  createdAt: number;
-}
-
-export interface MailboxMessageSummary {
-  id: string;
-  from: string;
-  subject: string;
-  receivedAt: number;
-}
-
-export interface MailboxMessage extends MailboxMessageSummary {
-  text: string;
-  html?: string;
-  authenticated: boolean;
-}
 
 interface MailboxClaim {
   address: string;
@@ -146,28 +128,35 @@ export async function createMailboxService(options: {
   `);
   await finish({ bestEffort: true });
 
-  const listAddresses = db.prepare(`
-    SELECT id, address, label, created_at AS createdAt
-    FROM mailbox_addresses WHERE user_id = ? ORDER BY created_at, id
-  `);
-  const getAddress = db.prepare(`
-    SELECT id, address, label, created_at AS createdAt
-    FROM mailbox_addresses WHERE user_id = ? AND id = ?
-  `);
+  const listAddresses = db.prepare(
+    "SELECT * FROM mailbox_addresses WHERE user_id = ? ORDER BY created_at, id",
+  );
+  const getAddress = db.prepare("SELECT * FROM mailbox_addresses WHERE user_id = ? AND id = ?");
+  const addressOf = (row: Record<string, unknown>): MailboxAddress => ({
+    id: String(row.id),
+    address: String(row.address),
+    label: String(row.label),
+    createdAt: Number(row.created_at),
+  });
   const addAddress = db.prepare(
     `INSERT INTO mailbox_addresses (id, user_id, address, label, created_at)
      SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM retired_mailbox_addresses WHERE address = ?)
      ON CONFLICT(address) DO NOTHING`,
   );
   const messagesForOwner = `
-    SELECT m.id, m.sender AS "from", m.subject, m.received_at AS receivedAt
-    FROM mailbox_messages m JOIN mailbox_addresses a ON m.address_id = a.id
+    SELECT m.* FROM mailbox_messages m JOIN mailbox_addresses a ON m.address_id = a.id
     WHERE a.user_id = ? AND a.id = ?
   `;
   const listMessages = db.prepare(`
     ${messagesForOwner} AND m.received_at >= ? ORDER BY m.received_at DESC, m.id
   `);
   const getMessage = db.prepare(`${messagesForOwner} AND m.id = ?`);
+  const summaryOf = (row: Record<string, unknown>): MailboxMessageSummary => ({
+    id: String(row.id),
+    from: String(row.sender),
+    subject: String(row.subject),
+    receivedAt: Number(row.received_at),
+  });
   const addMessage = db.prepare(`
     INSERT INTO mailbox_messages (address_id, id, sender, subject, received_at)
     SELECT a.id, ?, ?, ?, ? FROM mailbox_addresses a
@@ -353,18 +342,19 @@ export async function createMailboxService(options: {
         throw new MailboxError(404, "没有这个收件地址");
     },
     getAddress(userId, addressId) {
-      return getAddress.get(userId, addressId) as unknown as MailboxAddress | undefined;
+      const row = getAddress.get(userId, addressId);
+      return row && addressOf(row);
     },
     listAddresses(userId) {
-      return listAddresses.all(userId) as unknown as MailboxAddress[];
+      return listAddresses.all(userId).map(addressOf);
     },
     listMessages(userId, addressId, since = 0) {
-      return listMessages.all(userId, addressId, since) as unknown as MailboxMessageSummary[];
+      return listMessages.all(userId, addressId, since).map(summaryOf);
     },
     async readMessage(userId, addressId, messageId) {
-      const summary = getMessage.get(userId, addressId, messageId) as unknown as
-        MailboxMessageSummary | undefined;
-      if (!summary) return undefined;
+      const row = getMessage.get(userId, addressId, messageId);
+      if (!row) return undefined;
+      const summary = summaryOf(row);
       const { from, ...content } = await requireReceiving().read(messageId);
       return { ...summary, ...content, from: from ?? summary.from };
     },
@@ -423,7 +413,7 @@ export function registerMailboxRoutes(
   };
 
   const config = { errors: mailboxErrors };
-  app.get(MAILBOX_PATH, { config }, async (request, reply) => {
+  app.get<Route<"GET /api/me/mailboxes">>(MAILBOX_PATH, { config }, async (request, reply) => {
     const userId = userIdFor(request, reply);
     return {
       enabled: service.enabled,
@@ -433,7 +423,7 @@ export function registerMailboxRoutes(
       addresses: service.enabled ? service.listAddresses(userId) : [],
     };
   });
-  app.post<{ Body: { label?: unknown; localPart?: unknown; domain?: unknown } | null }>(
+  app.post<Route<"POST /api/me/mailboxes">>(
     MAILBOX_PATH,
     { bodyLimit: 4096, config },
     async (request, reply) => {
@@ -446,7 +436,7 @@ export function registerMailboxRoutes(
       return reply.code(201).send({ address });
     },
   );
-  app.post<{ Body: { address?: unknown } | null }>(
+  app.post<Route<"POST /api/me/mailboxes/claims">>(
     CLAIM_PATH,
     { bodyLimit: 1024, config },
     async (request, reply) => {
@@ -454,7 +444,7 @@ export function registerMailboxRoutes(
       return { address };
     },
   );
-  app.post<{ Body: { address?: unknown; code?: unknown } | null }>(
+  app.post<Route<"POST /api/me/mailboxes/claims/confirm">>(
     `${CLAIM_PATH}/confirm`,
     { bodyLimit: 1024, config },
     async (request, reply) => {
@@ -466,7 +456,7 @@ export function registerMailboxRoutes(
       return reply.code(201).send({ address });
     },
   );
-  app.delete<{ Params: { addressId: string } }>(
+  app.delete<Route<"DELETE /api/me/mailboxes/:addressId">>(
     `${MAILBOX_PATH}/:addressId`,
     { config },
     async (request, reply) => {
@@ -474,7 +464,7 @@ export function registerMailboxRoutes(
       return reply.code(204).send();
     },
   );
-  app.get<{ Params: { addressId: string } }>(
+  app.get<Route<"GET /api/me/mailboxes/:addressId/messages">>(
     `${MAILBOX_PATH}/:addressId/messages`,
     { config },
     async (request, reply) => {
@@ -484,7 +474,7 @@ export function registerMailboxRoutes(
       return { messages: service.listMessages(userId, addressId) };
     },
   );
-  app.get<{ Params: { addressId: string; messageId: string } }>(
+  app.get<Route<"GET /api/me/mailboxes/:addressId/messages/:messageId">>(
     `${MAILBOX_PATH}/:addressId/messages/:messageId`,
     { config },
     async (request, reply) => {

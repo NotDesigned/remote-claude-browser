@@ -92,7 +92,6 @@
   "timer.gap:attachShadow@child": "hardening off: removed when the agent hardening is on",
   "timer.gap:value": "hardening off: removed when the agent hardening is on",
   "timer.gap:value@child": "hardening off: removed when the agent hardening is on",
-  "trust.editable": "legacy input only: contenteditable text sync uses execCommand",
   "trust.value": "value controls are still set from inside the page",
   "trust.wheel": "hardening off: removed when the agent hardening is on",
   "xrealm.tostring:hidden": "another realm's toString sees the wrappers",

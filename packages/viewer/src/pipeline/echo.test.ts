@@ -113,32 +113,6 @@ function manualTimers() {
 }
 
 describe("F5 native local typing echo", () => {
-  it("keeps a locally typed password through idle, blur and a snapshot, but accepts a remote clear", () => {
-    vi.useFakeTimers();
-    const echo = createEchoFilter();
-    const field = new FakeInput();
-    field.type = "password";
-    field.value = "Ab9!";
-    const focus = { element: field as unknown as HTMLInputElement, nodeId: 41 };
-    echo.input(focus);
-    expect(echo(inputEvent(41, "****"), { tab: "T1", nowMs: Date.now() })).toBeNull();
-    vi.advanceTimersByTime(1500);
-    echo.setFocused(null);
-    expect(field.value).toBe("Ab9!");
-    echo.setFocused(focus);
-    expect(echo.restoreHook.capture({} as HTMLIFrameElement)?.value).toBe("Ab9!");
-    field.value = "";
-    echo.input(focus);
-    echo(inputEvent(41, ""), { tab: "T1", nowMs: Date.now() });
-    field.value = "New1!";
-    echo.input(focus);
-    echo(inputEvent(41, "*****"), { tab: "T1", nowMs: Date.now() });
-    vi.advanceTimersByTime(1500);
-    expect(field.value).toBe("New1!");
-    expect(echo(inputEvent(41, ""), { tab: "T1", nowMs: Date.now() })).not.toBeNull();
-    echo.reset();
-    vi.useRealTimers();
-  });
   it("suppresses server input during a native-input burst at simulated 150ms RTT", () => {
     let now = 0;
     const timers: Array<() => void> = [];
@@ -726,7 +700,6 @@ function fakeAcks(enabled: boolean) {
   const listeners = new Set<(settled: SettledAck) => void>();
   let stamped = 0;
   let settledIseq = 0;
-  const count = vi.fn();
   return {
     acks: {
       enabled: () => enabled,
@@ -736,9 +709,7 @@ function fakeAcks(enabled: boolean) {
       },
       outstanding: () => stamped - settledIseq,
       lastStamped: () => stamped,
-      count,
     },
-    count,
     /** One input message went out. */
     send: () => ++stamped,
     settle(ack: Partial<SettledAck> & { iseq: number }) {
@@ -748,8 +719,6 @@ function fakeAcks(enabled: boolean) {
           tab: "T1",
           mode: "page",
           fenced: ack.mode !== "dispatch",
-          failed: [],
-          failedValue: false,
           final: false,
           ...ack,
         });
@@ -848,7 +817,7 @@ function clockTimers(ackMode: boolean) {
 }
 
 describe.each([
-  { mode: "legacy", ackMode: false },
+  { mode: "timers", ackMode: false },
   { mode: "ack", ackMode: true },
 ])("echo window ($mode)", ({ ackMode }) => {
   it("lets a slow page's late text through without writing stale text back", () => {
@@ -1025,7 +994,7 @@ describe.each([
     expect(reconcile).toHaveBeenCalledOnce();
   });
 
-  it("holds the field while input is unacknowledged, whatever the time, and counts the old bug", () => {
+  it("holds the field while input is unacknowledged, whatever the time", () => {
     const clock = clockTimers(ackMode);
     const acks = fakeAcks(ackMode);
     const echo = createEchoFilter({ now: clock.now, ...clock.options, acks: acks.acks });
@@ -1038,11 +1007,7 @@ describe.each([
     clock.to(1_400);
     expect(echo.typingWithin(400)).toBe(ackMode);
     const passed = echo(inputEvent(9, ""), clock.to(1_500));
-    if (ackMode) expect(passed).toBeNull();
-    else {
-      expect(passed).not.toBeNull();
-      expect(acks.count).toHaveBeenCalledWith("decayWhileOutstanding");
-    }
+    expect(passed === null).toBe(ackMode);
   });
 });
 

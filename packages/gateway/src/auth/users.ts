@@ -2,46 +2,16 @@
  * Front-end identities and profile ownership.
  */
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
+import type { FrontendUser, NewUser, UserChanges, UserRole } from "@mirror/protocol";
+import type { Unchecked } from "../api-route";
 import { openPrivateDatabase } from "../storage/sqlite";
 import { CodedError } from "../http-errors";
-
-export type UserRole = "admin" | "user";
-
-export interface FrontendUser {
-  id: string;
-  username: string;
-  role: UserRole;
-  enabled: boolean;
-  createdAt: number;
-  maxSessions?: number | null;
-  /** Offline sessions kept running at once; null follows MIRROR_IDLE_KEEP_PER_USER. */
-  keepOffline?: number | null;
-  /** The administrator whose login this is, while it acts as this user. */
-  actedBy?: string;
-}
 
 export interface UserSession {
   user: FrontendUser;
   /** Only the caller receives this value. SQLite contains its SHA-256 digest. */
   token: string;
   expiresAt: number;
-}
-
-export interface CreateUserInput {
-  username: unknown;
-  password: unknown;
-  role?: unknown;
-  maxSessions?: unknown;
-  keepOffline?: unknown;
-}
-
-export interface UpdateUserInput {
-  username?: unknown;
-  password?: unknown;
-  role?: unknown;
-  enabled?: unknown;
-  maxSessions?: unknown;
-  keepOffline?: unknown;
 }
 
 /** An external sign-in (OIDC) attached to a user: issuer + subject identify the person. */
@@ -114,8 +84,8 @@ export interface UserStore {
   onLoginsRevoked(listener: (userId: string) => void): () => void;
   listUsers(): FrontendUser[];
   getUser(id: string): FrontendUser | undefined;
-  createUser(input: CreateUserInput): Promise<FrontendUser>;
-  updateUser(id: string, input: UpdateUserInput): Promise<FrontendUser>;
+  createUser(input: Unchecked<NewUser>): Promise<FrontendUser>;
+  updateUser(id: string, input: Unchecked<UserChanges>): Promise<FrontendUser>;
   deleteUser(id: string): void;
   profileOwner(profileId: string): string | undefined;
   listOwnedProfiles(userId: string): string[];
