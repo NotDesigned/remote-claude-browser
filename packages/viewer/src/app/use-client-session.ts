@@ -9,6 +9,7 @@ import {
   resumesClientSession,
 } from "../client-session";
 import { myBrowserSessions } from "../users";
+import { readStoredSheets } from "../ws";
 import { replaceAddress } from "./address";
 import { initialSession, sessionReducer, type SessionState } from "./session-state";
 
@@ -71,6 +72,7 @@ export function useClientSession(): ClientSessionControl {
     let active = true;
     const controller = new AbortController();
     dispatch({ type: "starting" });
+    void readStoredSheets();
     void (async () => {
       try {
         const request = prepareClientSession(url, window.sessionStorage, replaceAddress);
