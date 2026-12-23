@@ -174,37 +174,11 @@ describe("F5 native local typing echo", () => {
     expect(pipeline.run(event, { tab: "T1", nowMs: Date.now() })).toBe(event);
   });
 
-  it("does not arm suppression for a caret-only keydown", () => {
-    const echo = createEchoFilter();
-    const field = new FakeInput();
-    const focus = { element: field as unknown as HTMLInputElement, nodeId: 3 };
-
-    echo.keyDown({ key: "ArrowLeft" } as KeyboardEvent, focus);
-
-    const event = inputEvent(3, "remote");
-    expect(echo(event, { tab: "T1", nowMs: Date.now() })).toBe(event);
-  });
-
   it("suppresses delayed focus and blur echoes so native focus remains local", () => {
     const echo = createEchoFilter();
 
     expect(echo(focusEvent(2), { tab: "T1", nowMs: Date.now() })).toBeNull();
     expect(echo(focusEvent(2, 6), { tab: "T1", nowMs: Date.now() })).toBeNull();
-  });
-
-  it("does not replace the submitted text with a delayed echo on Enter", () => {
-    let now = 0;
-    const echo = createEchoFilter({ now: () => now });
-    const field = new FakeInput();
-    field.value = "local";
-    const focus = { element: field as unknown as HTMLInputElement, nodeId: 4 };
-    echo.input(focus);
-    now = 100;
-    expect(echo(inputEvent(4, "server"), { tab: "T1", nowMs: now })).toBeNull();
-
-    echo.keyDown({ key: "Enter" } as KeyboardEvent, focus);
-
-    expect(field.value).toBe("local");
   });
 
   it("restores the predicted value through the H3 rebuild hook", () => {
@@ -942,8 +916,8 @@ describe.each([
         edit: { node: 20, len: 5, hash: editHash("hello"), sel: [5, 5] },
       });
       expect(echo.typingWithin(50)).toBe(false);
-      // The window is closed, but a key going down now is still typing: no catch-up under it.
-      echo.keyDown({ key: "x" } as KeyboardEvent, focus);
+      // The window is closed, but Enter now is still typing: no catch-up under it.
+      echo.sent(focus);
       expect(echo.typingWithin(50)).toBe(true);
     } else clock.to(1_200);
     expect(reconcile).not.toHaveBeenCalled();

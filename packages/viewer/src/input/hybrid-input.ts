@@ -19,7 +19,7 @@
  *
  * Convergence. While the page has not acknowledged everything sent, its changes to the field are
  * held back: a text input's or textarea's replay value is taken over only here (pageValue), an
- * editing host's mutations by the echo filter (pipeline/echo.ts) in ack mode. Once every input is
+ * editing host's mutations by the echo filter (pipeline/echo.ts). Once every input is
  * acknowledged and the person is not mid-edit, the page's field is the truth: what it changed by
  * itself (cleared after sending, an input rule, autocomplete) is shown, the caret mapped through
  * the change, and the model becomes the page's text.
@@ -117,7 +117,7 @@ export function createHybridLab(): HybridLab {
 }
 
 export interface HybridInputOptions {
-  /** Hybrid input is this tab's mode and this viewer drives. */
+  /** This viewer drives. */
   active(): boolean;
   tab(): TabId | null;
   /** Sends one input message; false when it was not sent. */
@@ -130,7 +130,8 @@ export interface HybridInputOptions {
   /** The echo filter, which holds back the page's changes to an editing host while it is typed in. */
   echo?: {
     input(focus: EditableFocus): void;
-    keyDown(event: KeyboardEvent, focus: EditableFocus | null): void;
+    /** Enter went out, and may have sent the field. */
+    sent(focus: EditableFocus): void;
   };
   /** Asks for the page's copy of the focused editing host (the mirror's editable patch). */
   reconcile?(nodeId?: number): boolean;
@@ -175,10 +176,9 @@ export interface HybridInput {
    * The text the page's field holds, as the page's: what was typed after sending (maybe nothing),
    * carried into the field the page mounted in place of the one it sent from (focus-follow.ts).
    * Never sent. An editing host waits for its replay to show it (pending), however much of it
-   * shows yet, and what is typed meanwhile goes to the page only. False when this is not a field
-   * hybrid input edits.
+   * shows yet, and what is typed meanwhile goes to the page only.
    */
-  carry(target: Element, text: string): boolean;
+  carry(target: Element, text: string): void;
   /**
    * The page put `target` in place of `gone` while `gone` still waited for the page's text (carry):
    * what was typed into the page's field since the last Enter is the page's text of `target` now,
@@ -989,17 +989,13 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       session.selKnown = false;
       return;
     }
-    if ((mods & Mod.Shift) === 0) markSent(session);
+    if ((mods & Mod.Shift) !== 0) return;
+    markSent(session);
     // What the page's field holds after this Enter starts here (a pending field shows none of it).
-    if (session.pending && (mods & Mod.Shift) === 0)
-      session.pendingFrom = session.model.text.length;
-    if (session.field.kind === "editable")
-      options.echo?.keyDown(
-        { key: "Enter", shiftKey: (mods & Mod.Shift) !== 0, isComposing: false } as KeyboardEvent,
-        editableFocus(session),
-      );
+    if (session.pending) session.pendingFrom = session.model.text.length;
+    if (session.field.kind === "editable") options.echo?.sent(editableFocus(session));
     // After the echo filter noted what Enter may have sent: it knows the page's clear by it.
-    if ((mods & Mod.Shift) === 0) clearSent(session);
+    clearSent(session);
   };
 
   /**
@@ -1613,14 +1609,12 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       commit(current, true);
     },
     carry(target, text) {
-      if (!active()) return false;
-      const session = sessionAt(target);
-      if (session === null || session.composing) return false;
+      const session = active() ? sessionAt(target) : null;
+      if (session === null || session.composing) return;
       // Nothing typed since, every input acknowledged: the replay shows the page's field already.
-      if (text === "" && idle()) return true;
+      if (text === "" && idle()) return;
       pageHolds(session, text);
       note(`carried ${text.length}`);
-      return true;
     },
     handOver(gone, target) {
       if (!active()) return false;

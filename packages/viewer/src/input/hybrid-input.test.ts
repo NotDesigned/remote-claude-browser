@@ -71,7 +71,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
     nodeFor: (id) => (id === 7 ? (field as never) : null),
     echo: {
       input: (focus) => echoed.push(focus.nodeId),
-      keyDown: () => undefined,
+      sent: () => undefined,
     },
     reconcile: () => {
       reconciles.push(stamped);
@@ -229,7 +229,7 @@ describe("hybrid input: delivery", () => {
     t.focus();
     // What was typed after sending reached the page's new composer already (focus-follow.ts);
     // its replay brings it, in the page's own nodes.
-    expect(t.hybrid.carry(t.field as never, "ab")).toBe(true);
+    t.hybrid.carry(t.field as never, "ab");
     expect(t.read().text).toBe("");
     expect(t.log()).toEqual([]);
     // Typed meanwhile: sent after it, and left to the replay to show.
@@ -253,7 +253,6 @@ describe("hybrid input: delivery", () => {
     expect(t.read()).toEqual({ text: "abc", anchor: 3, head: 3 });
     t.type("d");
     expect(t.log()).toEqual(["char:c", "char:d"]);
-    expect(t.hybrid.carry(t.other as never, "x")).toBe(false);
   });
 
   /** The person types `character` into a pending field: the event, prevented or not. */
@@ -275,7 +274,7 @@ describe("hybrid input: delivery", () => {
     t.type("x");
     // The page's echo of "a" came with its new composer; "b" is on its way.
     t.set("a", 0);
-    expect(t.hybrid.carry(t.field as never, "ab")).toBe(true);
+    t.hybrid.carry(t.field as never, "ab");
     expect(typePending(t, "c").defaultPrevented).toBe(true);
     // The replay plays "b" with the caret where its change left it: typing still goes on at the end.
     t.set("ab", 0);
@@ -291,7 +290,7 @@ describe("hybrid input: delivery", () => {
     t.type("x");
     // Enter twice before the replay showed the page's first new composer: it holds nothing the
     // page still has, and the replay fills it with the second message, which the page sent.
-    expect(t.hybrid.carry(t.field as never, "")).toBe(true);
+    t.hybrid.carry(t.field as never, "");
     t.set("second", 2);
     t.hybrid.replayApplied();
     typePending(t, "t");
@@ -310,7 +309,7 @@ describe("hybrid input: delivery", () => {
     t.type("x");
     // The replay shows the page's first new composer late; meanwhile "one" went out with Enter
     // and "tw" was typed after it, all into the page's second new composer.
-    expect(t.hybrid.carry(t.field as never, "")).toBe(true);
+    t.hybrid.carry(t.field as never, "");
     typePending(t, "o");
     t.emit("keydown", { key: "Enter", code: "Enter" });
     typePending(t, "t");
@@ -339,7 +338,7 @@ describe("hybrid input: delivery", () => {
     const t = setup({ editable: true });
     t.focus();
     t.set("draft");
-    expect(t.hybrid.carry(t.field as never, "")).toBe(true);
+    t.hybrid.carry(t.field as never, "");
     // Typed here, as in any field (the page's caret is found first: nothing told where it is).
     t.type("s");
     expect(t.log()).toEqual(["Ctrl+a", "ArrowRight", "char:s"]);

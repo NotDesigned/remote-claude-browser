@@ -78,8 +78,6 @@ export interface InputSequencer {
   /** The mirror has applied the tab's stream up to `nextSeq - 1` of `epoch`. */
   applied(tab: TabId, epoch: number, nextSeq: number): void;
   subscribe(listener: (settled: SettledAck) => void): () => void;
-  /** Smoothed time from sending an input to its ack settling, or null before any. */
-  rtt(): number | null;
   count(counter: InputLabCounter): void;
   stats(): InputLabStats;
 }
@@ -99,7 +97,6 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
   const held = new Map<TabId, InputAckMsg[]>();
   const applied = new Map<TabId, { epoch: number; nextSeq: number }>();
   const listeners = new Set<(settled: SettledAck) => void>();
-  let smoothedRtt: number | null = null;
   const rttSamples: number[] = [];
   const counters = {
     stamped: 0,
@@ -122,13 +119,9 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
     const state = tabState(ack.tab);
     if (ack.iseq < state.settled) return;
     const sent = state.sentAt.get(ack.iseq);
-    let sample: number | undefined;
-    if (sent !== undefined) {
-      sample = Math.max(0, now() - sent);
-    }
+    const sample = sent === undefined ? undefined : Math.max(0, now() - sent);
     // A final ack repeating an iseq already settled is no round trip: it waited for quiet.
     if (sample !== undefined && ack.iseq > state.settled) {
-      smoothedRtt = smoothedRtt === null ? sample : smoothedRtt * 0.875 + sample * 0.125;
       rttSamples.push(sample);
       if (rttSamples.length > RTT_SAMPLES) rttSamples.shift();
     }
@@ -215,7 +208,6 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    rtt: () => smoothedRtt,
     count(counter) {
       counters[counter] += 1;
     },
