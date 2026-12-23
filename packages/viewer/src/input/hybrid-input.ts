@@ -955,8 +955,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const pageSel = pageCaret(session, page);
     if (page !== session.model.text) {
       const moved = !sameSel(session.localSel, session.model);
-      // Typing back what the page lost goes only where the person is (the page's focus).
-      pageChanged(session, page, session === current);
+      // Typing back what the page lost goes only where the person is, and the page's focus: what was
+      // typed here may have gone to another field, which has it.
+      pageChanged(session, page, session === current && !elsewhere(session));
       if (page !== session.model.text) return;
       // Where the person's typing left it, not moved since, their caret is where the page has it.
       if (pageSel !== null && !moved && markOf(session) === null) {
@@ -1316,6 +1317,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   };
   const onKeyUp = (event: KeyboardEvent) => {
     if (!event.isTrusted) return;
+    // It changed nothing, as a Backspace at the start: no input event ended the edit it began.
+    if (current !== null && current.before !== null && !current.composing) commit(current);
     if (event.key === "Enter" && !event.isComposing && unnamedKey !== null) {
       const { composed } = unnamedKey;
       unnamedKey = null;

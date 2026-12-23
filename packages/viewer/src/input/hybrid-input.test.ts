@@ -804,6 +804,36 @@ describe("hybrid input: the page's changes", () => {
     expect(t.log()).toEqual(["text:world"]);
   });
 
+  it("types nothing back that went to another field, as the page never had a press on this one", () => {
+    const t = setup();
+    t.focus();
+    t.type("one");
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    t.emit("keyup", { key: "Enter", code: "Enter" });
+    t.type("two");
+    t.clear();
+    t.hybrid.pageValue(7, "");
+    // The page's focus is in another field, which holds it.
+    t.settle("two", [3, 3], 9);
+    t.advance(1);
+    expect(t.log()).toEqual([]);
+    expect(t.read().text).toBe("");
+  });
+
+  it("shows the page's changes after a Backspace that had nothing to delete", () => {
+    const t = setup();
+    t.focus();
+    t.type("a");
+    t.settle("a");
+    t.set("a", 0);
+    t.emit("keydown", { key: "Backspace", code: "Backspace" });
+    t.emit("beforeinput", { inputType: "deleteContentBackward", isComposing: false });
+    t.emit("keyup", { key: "Backspace", code: "Backspace" });
+    t.hybrid.pageValue(7, "a, and more");
+    t.advance(1);
+    expect(t.read().text).toBe("a, and more");
+  });
+
   it("types back only the part the page lost", () => {
     const t = setup();
     t.focus();
