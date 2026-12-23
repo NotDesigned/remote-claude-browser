@@ -685,7 +685,8 @@ const inSession =
       ...workbench,
       services: [first, ...workbench.services],
       path: "/?sid=client-1",
-      accepts: () => true,
+      online: true,
+      accepts: () => options.online,
       connected(socket) {
         const send = serveSession(socket, {
           sid: "client-1",
@@ -695,6 +696,7 @@ const inSession =
         });
         send(serverStatus({ timeZone: "Asia/Tokyo", exitCity: "东京", exitCountry: "日本" }));
         options.send = send;
+        options.leave = () => socket.terminate();
       },
     };
     return options;
@@ -731,6 +733,46 @@ await draw("session-tabs", inSession({ tabs: TABS }), async ({ page, shot }) => 
   await ready(page);
   await shot("session-tabs");
 });
+await draw(
+  "session-bars",
+  inSession({ tabs: TABS }),
+  async ({ page, options, button, press, shot }) => {
+    await ready(page);
+    await button("菜单");
+    await press(page.locator("#bars-put-away"));
+    await shot("session-bars-put-away");
+    await page.getByText("顶栏在这里").waitFor({ state: "detached" });
+    // Its own time to withdraw, which `animations: "disabled"` does not wait for.
+    await page.waitForTimeout(3_600);
+    await shot("session-bars-ball");
+    const ball = page.locator("#ball > button");
+    await press(ball);
+    await shot("session-bars-open");
+    await press(page.locator("#shell-status"));
+    await shot("session-bars-connection");
+    await press(page.locator("#shell-menu-toggle"));
+    await shot("session-bars-menu");
+    await page.keyboard.press("Escape");
+    await press(page.getByLabel("Address"));
+    await shot("session-bars-address");
+    await page.keyboard.press("Escape");
+    const { id: tab, url } = PLAN;
+    options.send({ t: "chrome", tab, url, loading: true, canBack: true, canFwd: false });
+    await page.locator("#ball > [data-busy]").waitFor();
+    await shot("session-bars-loading", { busy: true });
+    options.send({ t: "chrome", tab, url, loading: false, canBack: true, canFwd: false });
+    await ball.focus();
+    await page.keyboard.press("ArrowLeft");
+    for (let step = 0; step < 8; step++) await page.keyboard.press("ArrowUp");
+    await press(ball);
+    await shot("session-bars-open-left");
+    await press(ball);
+    options.online = false;
+    options.leave();
+    await page.getByRole("button", { name: "重新连接中" }).waitFor();
+    await shot("session-bars-lost");
+  },
+);
 await draw("session-failed-page", inSession(), async ({ page, options, shot }) => {
   await ready(page);
   const { id: tab, url } = PLAN;
