@@ -270,24 +270,36 @@ try {
   checks.regularUserNoAdminEntry = true;
   await reader.getByRole("button", { name: "收件箱", exact: true }).click();
   const inbox = reader.getByRole("dialog", { name: "收件箱", exact: true });
-  const mailboxAddress = inbox.locator(".mailbox-address");
-  await mailboxAddress.filter({ hasText: existingAddress }).waitFor();
-  await inbox.getByRole("button", { name: "新建地址", exact: true }).click();
+  const chosen = (address) =>
+    inbox
+      .getByLabel("收件地址", { exact: true })
+      .locator("option:checked", { hasText: address })
+      .waitFor({ state: "attached" });
+  const manage = async (action) => {
+    await inbox.getByRole("button", { name: "管理收件地址", exact: true }).click();
+    await inbox.getByRole("button", { name: action, exact: true }).click();
+  };
+  await chosen(existingAddress);
+  // Escape closes the menu, not the panel it is in.
+  await inbox.getByRole("button", { name: "管理收件地址", exact: true }).click();
+  await reader.keyboard.press("Escape");
+  await inbox.getByRole("button", { name: "删除地址", exact: true }).waitFor({ state: "hidden" });
+  assert.equal(await inbox.isVisible(), true);
+  await manage("新建地址");
   const domain = inbox.getByRole("combobox", { name: "收件域名", exact: true });
   assert.equal(await domain.inputValue(), mailDomain);
   await domain.selectOption(secondMailDomain);
   await inbox.getByLabel("地址名称（选填）", { exact: true }).fill("Mixed-Case");
   const customAddress = `mixed-case@${secondMailDomain}`;
-  await mailboxAddress.filter({ hasText: customAddress }).waitFor();
+  await inbox.getByText(customAddress, { exact: true }).waitFor();
   await inbox.getByRole("button", { name: "创建地址", exact: true }).click();
-  await inbox.getByRole("button", { name: "新建地址", exact: true }).waitFor();
-  await mailboxAddress.filter({ hasText: customAddress }).waitFor();
+  await chosen(customAddress);
   assert.equal(mailboxes.get(regular.id)[1].address, customAddress);
-  await inbox.getByRole("button", { name: "新建地址", exact: true }).click();
+  await manage("新建地址");
   await domain.selectOption(mailDomain);
   await inbox.getByRole("button", { name: "创建地址", exact: true }).click();
-  await mailboxAddress.filter({ hasText: "amber-dawn@fixture.test" }).waitFor();
-  await inbox.getByRole("button", { name: "添加已有地址", exact: true }).click();
+  await chosen("amber-dawn@fixture.test");
+  await manage("添加已有地址");
   const claimedAddress = `alice@${secondMailDomain}`;
   await inbox.getByLabel("已有邮箱地址", { exact: true }).fill(claimedAddress);
   await inbox.getByRole("button", { name: "发送验证码", exact: true }).click();
@@ -297,8 +309,7 @@ try {
   await inbox.getByRole("alert").getByText("验证码不正确").waitFor();
   await code.fill("12345678");
   await inbox.getByRole("button", { name: "确认绑定", exact: true }).click();
-  await inbox.getByRole("button", { name: "添加已有地址", exact: true }).waitFor();
-  await mailboxAddress.filter({ hasText: claimedAddress }).waitFor();
+  await chosen(claimedAddress);
   assert.equal(mailboxes.get(regular.id).at(-1).address, claimedAddress);
   checks.existingMailboxVerification = true;
   await inbox.getByRole("button", { name: "关闭收件箱", exact: true }).click();

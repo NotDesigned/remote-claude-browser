@@ -1,6 +1,7 @@
 /** The parts the surfaces share. Their looks, and those of plain buttons and fields: styles/ui.css. */
 import type { ComponentChildren } from "preact";
-import { useLayoutEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { dismissOnOutsideOrEscape } from "./outside-press";
 import type { Polling } from "./polling";
 
 /** Something could not be read: what went wrong, and another try. */
@@ -67,7 +68,9 @@ export function FormCard(props: {
 }) {
   const root = useRef<HTMLFormElement>(null);
   useLayoutEffect(() => {
-    if (props.onCancel) root.current!.querySelector<HTMLElement>("input")?.focus();
+    if (!props.onCancel) return;
+    root.current!.querySelector<HTMLElement>("input")?.focus({ preventScroll: true });
+    root.current!.scrollIntoView({ block: "nearest" });
   }, []);
   return (
     <form
@@ -76,6 +79,10 @@ export function FormCard(props: {
       onSubmit={(event) => {
         event.preventDefault();
         props.onSubmit();
+      }}
+      onKeyDown={(event) => {
+        // In a panel, Escape is the panel's.
+        if (event.key === "Escape") props.onCancel?.();
       }}
     >
       <h3>{props.title}</h3>
@@ -112,6 +119,85 @@ export function FormEnd(props: {
         {props.children}
       </div>
     </>
+  );
+}
+
+export interface MenuItem {
+  text: string;
+  /** The accessible name, where the text does not say what it is done to. */
+  label?: string;
+  danger?: boolean;
+  disabled?: boolean;
+  onPick(): void;
+}
+
+/** A ⋯ button, and what can be done behind it: an item closes the menu, then does it. */
+export function MoreMenu(props: {
+  /** The accessible names of the button and of the menu. */
+  label: string;
+  menuLabel: string;
+  disabled?: boolean;
+  items: (MenuItem | false | undefined)[];
+}) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const close = () => {
+    setOpen(false);
+    toggle.current!.focus();
+  };
+  useLayoutEffect(() => {
+    if (!open) return;
+    root.current!.querySelector<HTMLElement>(".item:not([disabled])")?.focus();
+    return dismissOnOutsideOrEscape(
+      (target) => target instanceof Node && !!root.current?.contains(target),
+      () => setOpen(false),
+      close,
+    );
+  }, [open]);
+  return (
+    <div class="more-menu" ref={root}>
+      <button
+        type="button"
+        class="icon-btn"
+        ref={toggle}
+        aria-label={props.label}
+        aria-expanded={open}
+        disabled={props.disabled}
+        onClick={() => setOpen(!open)}
+      >
+        <Icon name="more" />
+      </button>
+      {open && (
+        <div
+          class="sheet-layer"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setOpen(false);
+          }}
+        >
+          <div class="floating popover" role="group" aria-label={props.menuLabel}>
+            {props.items.map(
+              (item) =>
+                item && (
+                  <button
+                    key={item.text}
+                    type="button"
+                    class={item.danger ? "item danger" : "item"}
+                    aria-label={item.label}
+                    disabled={item.disabled}
+                    onClick={() => {
+                      close();
+                      item.onPick();
+                    }}
+                  >
+                    {item.text}
+                  </button>
+                ),
+            )}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -195,6 +281,8 @@ const ICONS = {
   reload: "M20 10a8 8 0 1 0-2 8M20 4v6h-6",
   globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM3 12h18M12 3c4 4 4 14 0 18-4-4-4-14 0-18Z",
   more: "M5 12h.01M12 12h.01M19 12h.01",
+  copy: "M9 9h11v11H9ZM5 15H4V4h11v1",
+  check: "m5 13 4 4L19 7",
 } as const;
 
 /** A line drawing in the text's colour, hidden from screen readers: its button carries the name. */

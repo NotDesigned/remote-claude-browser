@@ -338,10 +338,10 @@ try {
   assert.equal(admissions.length, 0);
   assert.equal(switches.length, 0);
   await page.keyboard.press("Escape");
-  await page.locator(".profile-actions").waitFor({ state: "hidden" });
+  await page.locator(".more-menu .popover").waitFor({ state: "hidden" });
   await openCardMenu(page, "默认配置");
   await page.getByRole("heading", { name: "选择浏览器配置" }).click();
-  await page.locator(".profile-actions").waitFor({ state: "hidden" });
+  await page.locator(".more-menu .popover").waitFor({ state: "hidden" });
   await openCardMenu(page, "默认配置");
   await page.getByRole("button", { name: "重命名「默认配置」", exact: true }).click();
   const rename = page.locator("form.profile-rename-form");
@@ -424,7 +424,7 @@ try {
   );
   assert.equal(await page.getByRole("button", { name: "删除「工作」", exact: true }).count(), 0);
   await page.keyboard.press("Escape");
-  await page.locator(".profile-actions").waitFor({ state: "hidden" });
+  await page.locator(".more-menu .popover").waitFor({ state: "hidden" });
   await page.reload();
   await page.waitForFunction(
     () => document.querySelector("button.profile-card .profile-name")?.textContent === "工作",
@@ -752,7 +752,7 @@ try {
   assert.equal(admissions.length, beforePhoneRename.admissions);
   assert.equal(switches.length, beforePhoneRename.switches);
   await openCardMenu(phone, "新工作", true);
-  const menuLayout = await phone.locator(".profile-actions").evaluate((menu) => ({
+  const menuLayout = await phone.locator(".more-menu .popover").evaluate((menu) => ({
     left: menu.getBoundingClientRect().left,
     right: menu.getBoundingClientRect().right,
     viewport: innerWidth,
@@ -778,7 +778,7 @@ try {
   );
   assert.equal(await phone.getByRole("button", { name: "删除「新工作」", exact: true }).count(), 0);
   await phone.keyboard.press("Escape");
-  await phone.locator(".profile-actions").waitFor({ state: "hidden" });
+  await phone.locator(".more-menu .popover").waitFor({ state: "hidden" });
   await phone.reload();
   await phone.waitForFunction(
     () => document.querySelector("button.profile-card .profile-name")?.textContent === "新工作",

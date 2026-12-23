@@ -21,6 +21,14 @@
   gap: var(--space-2);
   padding: var(--space-2) 0;
 }
+/* Nothing is there yet: what it is for, and the button that begins. */
+.first-use {
+  display: grid;
+  gap: var(--space-4);
+  justify-items: center;
+  padding: var(--space-6) 0;
+  text-align: center;
+}
 .command {
   margin: 0;
   padding: var(--space-2) var(--space-3);
@@ -159,7 +167,8 @@
 :is(.actions, .section-head, .menu-account) > .btn.quiet:last-child {
   margin-right: calc(-1 * var(--space-3) - 1px);
 }
-:is(.dialog-heading, .section-head, li > .actions) > .icon-btn:last-child {
+:is(.dialog-heading, .section-head, li > .actions) > .icon-btn:last-child,
+.field-row > .more-menu:last-child {
   margin-right: max(-1 * var(--space-4), var(--space-1) - var(--control) / 2);
 }
 
@@ -586,6 +595,16 @@ progress {
   padding-top: var(--space-2);
   border-top: 1px solid var(--line);
 }
+.more-menu {
+  position: relative;
+}
+@media (min-width: 761px) {
+  .more-menu .popover {
+    top: calc(100% + var(--space-1));
+    right: 0;
+    min-width: 180px;
+  }
+}
 /* On a phone a menu is a sheet at the bottom, within reach of the thumb. So is what it opens
    (.sheet), whose layer keeps a press beside it from what is dimmed below. */
 @media (max-width: 760px) {
@@ -649,7 +668,9 @@ progress {
   font-size: var(--text-lg);
   font-weight: 600;
 }
-.dialog :is(h3, h4) {
+.dialog :is(h3, h4),
+.card.stack > h3 {
+  margin: 0;
   font-size: var(--text-md);
   font-weight: 600;
 }

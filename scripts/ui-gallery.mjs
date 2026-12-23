@@ -573,17 +573,22 @@ await draw("admin-empty", fresh, async ({ open, button, shot }) => {
   await shot("admin-sessions-empty");
 });
 
-await draw("inbox", used, async ({ open, button, press, shot }) => {
+await draw("inbox", used, async ({ page, open, button, press, shot }) => {
   const panel = await open("收件箱");
   await panel.getByText("十二月的收据").waitFor();
   await shot("inbox");
+  await button("管理收件地址");
+  await shot("inbox-menu");
+  await page.keyboard.press("Escape");
   await press(panel.getByRole("button", { name: /安静的界面/ }));
   await panel.getByRole("region", { name: "邮件内链接" }).waitFor();
   await shot("inbox-mail");
   await button("返回邮件列表");
+  await button("管理收件地址");
   await button("新建地址");
   await shot("inbox-create");
   await button("取消", panel);
+  await button("管理收件地址");
   await button("添加已有地址");
   await panel.getByLabel("已有邮箱地址").fill("old-address@example.org");
   await button("发送验证码");

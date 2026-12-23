@@ -213,9 +213,8 @@
 .profile-card:is(:hover, :focus-visible):enabled > .profile-open {
   opacity: 1;
 }
-.profile-menu-toggle {
+.profile-entry > .more-menu {
   position: absolute;
-  z-index: var(--layer-raised);
   /* Centred on the card's first line. */
   top: calc(22px - var(--control) / 2);
   right: var(--space-1);
@@ -259,13 +258,6 @@
 .profile-new > .icon {
   color: var(--muted);
 }
-.profile-none {
-  display: grid;
-  gap: var(--space-4);
-  justify-items: center;
-  padding: var(--space-6) 0;
-  text-align: center;
-}
 .profile-skeleton {
   height: 66px;
   border-color: var(--line);
@@ -291,11 +283,6 @@
     right: 0;
     width: 280px;
     max-height: calc(100dvh - 100px);
-  }
-  .profile-entry > .popover {
-    top: calc(var(--control) + var(--space-2));
-    right: var(--space-1);
-    min-width: 180px;
   }
 }
 @media (max-width: 760px) {

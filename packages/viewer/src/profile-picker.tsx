@@ -23,14 +23,13 @@ import {
 import { writeLocalClipboard } from "./chrome/clipboard";
 import { ExitHealthDetails } from "./exit-health";
 import { proxyApi, type ExitHealth } from "./network-api";
-import { dismissOnOutsideOrEscape } from "./outside-press";
 import { useAsyncAction } from "./async-action";
 import { createBackdropDismiss, useConfirm } from "./panel";
 import { failureMessage, usePolling } from "./polling";
 import type { ThemePreference } from "./app/use-theme";
 import { ThemeMenuSection } from "./shell-bar";
 import { localArea, readItem, writeItem } from "./storage";
-import { FormEnd, Icon, LoadError } from "./ui";
+import { FormCard, FormEnd, Icon, LoadError, MoreMenu } from "./ui";
 import { WorkspaceMenu, type WorkspaceMenuProps } from "./workspace-menu";
 
 /** The configuration this device opened last, highlighted on the next picker. */
@@ -84,40 +83,9 @@ function ProfileCard(props: {
   const { account } = props;
   const exitRequired = lacksExit(account);
   const signedIn = account.signedIn === true;
-  const [menuOpen, setMenuOpen] = useState(false);
-  const entry = useRef<HTMLDivElement>(null);
-  const toggle = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => {
-    if (!menuOpen) return;
-    return dismissOnOutsideOrEscape(
-      (target) => target instanceof Node && !!entry.current?.contains(target),
-      () => setMenuOpen(false),
-      () => {
-        setMenuOpen(false);
-        toggle.current?.focus();
-      },
-    );
-  }, [menuOpen]);
-  const item = (
-    action: CardAction,
-    text: string,
-    { label, disabled }: { label?: string; disabled?: boolean } = {},
-  ) => (
-    <button
-      type="button"
-      class={action === "delete" ? "item danger" : "item"}
-      aria-label={label}
-      disabled={props.disabled || disabled}
-      onClick={() => {
-        setMenuOpen(false);
-        props.onAction(action);
-      }}
-    >
-      {text}
-    </button>
-  );
+  const act = (action: CardAction) => () => props.onAction(action);
   return (
-    <div class="profile-entry card" ref={entry} data-current={props.current} data-last={props.last}>
+    <div class="profile-entry card" data-current={props.current} data-last={props.last}>
       <button
         type="button"
         class="profile-card"
@@ -155,33 +123,30 @@ function ProfileCard(props: {
           打开
         </span>
       </button>
-      <button
-        type="button"
-        class="icon-btn profile-menu-toggle"
-        ref={toggle}
-        aria-label={`管理「${account.name}」`}
-        aria-expanded={menuOpen}
+      <MoreMenu
+        label={`管理「${account.name}」`}
+        menuLabel="配置操作"
         disabled={props.disabled}
-        onClick={() => setMenuOpen(!menuOpen)}
-      >
-        <Icon name="more" />
-      </button>
-      {menuOpen && (
-        <div class="floating popover profile-actions" role="group" aria-label="配置操作">
-          {item("proxy", "设置出口")}
-          {item("platform", "设置系统")}
-          {item("check", "检查出口", { disabled: exitRequired })}
-          {item("details", "查看详情")}
-          {item("remote-cc", "在 remote-cc 中使用", { disabled: exitRequired })}
-          {item("rename", "重命名", { label: `重命名「${account.name}」` })}
-          {!props.isDefault && (
-            <>
-              {item("default", "设为默认", { label: `设「${account.name}」为默认` })}
-              {item("delete", "删除", { label: `删除「${account.name}」` })}
-            </>
-          )}
-        </div>
-      )}
+        items={[
+          { text: "设置出口", onPick: act("proxy") },
+          { text: "设置系统", onPick: act("platform") },
+          { text: "检查出口", disabled: exitRequired, onPick: act("check") },
+          { text: "查看详情", onPick: act("details") },
+          { text: "在 remote-cc 中使用", disabled: exitRequired, onPick: act("remote-cc") },
+          { text: "重命名", label: `重命名「${account.name}」`, onPick: act("rename") },
+          !props.isDefault && {
+            text: "设为默认",
+            label: `设「${account.name}」为默认`,
+            onPick: act("default"),
+          },
+          !props.isDefault && {
+            text: "删除",
+            label: `删除「${account.name}」`,
+            danger: true,
+            onPick: act("delete"),
+          },
+        ]}
+      />
       {props.children}
     </div>
   );
@@ -207,7 +172,7 @@ function CardDetail(props: {
     const detail = root.current!;
     const toggle = detail
       .closest(".profile-entry")!
-      .querySelector<HTMLElement>(".profile-menu-toggle")!;
+      .querySelector<HTMLElement>(".more-menu > button")!;
     (detail.querySelector<HTMLElement>("input, select") ?? detail).focus({ preventScroll: true });
     detail.scrollIntoView({ block: "nearest" });
     const onKey = (event: KeyboardEvent) => {
@@ -369,7 +334,6 @@ export function ProfilePicker(props: {
   const [creationPlatform, setCreationPlatform] = useState<BrowserPlatform>("macos");
   const [proxyRefresh, setProxyRefresh] = useState(0);
   const [creationProgress, setCreationProgress] = useState("");
-  const input = useRef<HTMLInputElement>(null);
   const last = readItem(localArea(), LAST_ACCOUNT_KEY);
 
   useEffect(() => {
@@ -394,12 +358,6 @@ export function ProfilePicker(props: {
       active = false;
     };
   }, [creating, props.proxyManagerOpen, proxyRefresh, props.requiredProxyId]);
-
-  useEffect(() => {
-    if (accounts === null || !creating) return;
-    input.current!.focus();
-    input.current!.scrollIntoView({ block: "nearest" });
-  }, [creating, accounts === null]);
 
   const close = () => {
     setOpen(null);
@@ -538,8 +496,7 @@ export function ProfilePicker(props: {
 
   const creationProxy = creationProxies?.find((node) => node.id === creationProxyId);
   const canCreate = !busy && name.trim() !== "" && !!creationProxy;
-  const create = async (event: SubmitEvent) => {
-    event.preventDefault();
+  const create = async () => {
     if (!canCreate || !creationProxy) return;
     await run(() => createAndOpen(creationProxy));
   };
@@ -828,18 +785,11 @@ export function ProfilePicker(props: {
           </div>
         )}
         {creating ? (
-          <form
-            class="card stack"
-            onSubmit={create}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") close();
-            }}
-          >
+          <FormCard title="新建浏览器配置" onSubmit={() => void create()} onCancel={close}>
             <div class="field">
               <label for="profile-create-name">配置名称</label>
               <input
                 id="profile-create-name"
-                ref={input}
                 value={name}
                 maxLength={40}
                 placeholder="新配置的名字，比如“工作”"
@@ -926,7 +876,7 @@ export function ProfilePicker(props: {
                 刷新节点
               </button>
             </FormEnd>
-          </form>
+          </FormCard>
         ) : visible.length > 0 ? (
           <button type="button" class="card profile-new" disabled={busy} onClick={startCreating}>
             <Icon name="plus" />
@@ -934,7 +884,7 @@ export function ProfilePicker(props: {
           </button>
         ) : (
           accounts !== null && (
-            <div class="profile-none">
+            <div class="first-use">
               <p class="hint">
                 {props.requiredProxyId
                   ? "暂时没有绑定此出口的浏览器配置。"
