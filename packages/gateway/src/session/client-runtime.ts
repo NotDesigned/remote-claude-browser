@@ -111,7 +111,7 @@ export async function createClientRuntime(
     );
   const account = await timed("profile", () => deps.openAccount(deps.sessions.profileOf(sid)));
   const assetKey = randomBytes(32);
-  const { pool, agent, themeCopies, browser, frameOwners } = account;
+  const { pool, agent, themeCopies, browser } = account;
   const scoped = pool.scope(sid),
     targets = new Map<string, TargetRef>(),
     metadata = new Map<string, BrowserTargetInfo>();
@@ -425,18 +425,6 @@ export async function createClientRuntime(
         await timed("tab", () => tabs.handle({ t: "nav", tab: shown, action: "activate" }));
       }
     }
-    // Resolve same-process child frame ownership for the shared download manager too.
-    for (const target of targets.values())
-      if (target.type === "page") {
-        const result = (await scoped.send(target.sessionId, "Page.getFrameTree")) as {
-          frameTree?: { frame: { id: string }; childFrames?: unknown[] };
-        };
-        const visit = (tree: { frame: { id: string }; childFrames?: unknown[] }) => {
-          frameOwners.set(tree.frame.id, sid);
-          for (const child of tree.childFrames ?? []) visit(child as typeof tree);
-        };
-        if (result.frameTree) visit(result.frameTree);
-      }
     await deps.sessions.setSleeping(record, false);
     return runtime;
   } catch (error) {
