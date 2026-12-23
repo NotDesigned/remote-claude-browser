@@ -7,7 +7,12 @@
  * @mirror/protocol is the complete v1 agent API surface. Extend it only through a reviewed
  * protocol change.
  */
-import { NODE_IN_FRAME_ERROR, type AgentCmd, type ResolveResult } from "@mirror/protocol";
+import {
+  NODE_IN_FRAME_ERROR,
+  VALUE_INPUT_TYPES,
+  type AgentCmd,
+  type ResolveResult,
+} from "@mirror/protocol";
 import { record } from "@rrweb/record";
 import type { Emitter } from "./emit";
 import { isHardened } from "./config";
@@ -155,12 +160,14 @@ function isElement(node: Node | null): node is Element {
   return node?.nodeType === Node.ELEMENT_NODE;
 }
 
+/** Never a text field: no script types into one, whatever a viewer asks for. */
 function isValueControl(node: Node | null): node is HTMLInputElement | HTMLSelectElement {
   if (!isElement(node)) return false;
   const view = node.ownerDocument.defaultView;
   return (
     view !== null &&
-    (node instanceof view.HTMLInputElement || node instanceof view.HTMLSelectElement)
+    (node instanceof view.HTMLSelectElement ||
+      (node instanceof view.HTMLInputElement && VALUE_INPUT_TYPES.has(node.type)))
   );
 }
 
@@ -424,7 +431,8 @@ export function createCommandHandler(
               throw new Error("selected values require a multiple select");
             }
             setNativeSelectedValues(node, cmd.values);
-          } else {
+          } else if (node.value !== cmd.value) {
+            // Set again, a date or number the person has not finished (its value is "") is wiped.
             setNativeValue(node, cmd.value);
           }
           // React's ChangeEventPlugin observes checkbox/radio state through `click`, not `change`.
