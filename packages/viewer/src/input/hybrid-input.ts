@@ -315,6 +315,12 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   /** The last ack could not be fenced: the stream may not have the page's value yet. */
   let dispatchUntil = Number.NEGATIVE_INFINITY;
   const forwarded = new Map<string, KeyboardEvent>();
+  /**
+   * A key went down without its name (an IME's placeholder). Some Android keyboards (Sogou, Baidu)
+   * name Enter only as it comes up; in a single-line field nothing else tells of it. A composition
+   * since then means that Enter only confirmed its text.
+   */
+  let unnamedKey: { composed: boolean } | null = null;
   let disposed = false;
 
   const active = () => !disposed && options.active();
@@ -1136,8 +1142,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     personAt = now();
     if (session.composing || isImePlaceholderKey(event)) {
       session.lastKey = null;
+      unnamedKey = { composed: session.composing || event.isComposing };
       return;
     }
+    unnamedKey = null;
     const altGraph = event.getModifierState?.("AltGraph") === true;
     const shortcut = (event.ctrlKey || event.metaKey) && !altGraph;
     if (
@@ -1196,6 +1204,13 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   };
   const onKeyUp = (event: KeyboardEvent) => {
     if (!event.isTrusted) return;
+    if (event.key === "Enter" && !event.isComposing && unnamedKey !== null) {
+      const { composed } = unnamedKey;
+      unnamedKey = null;
+      const session = composed || !active() ? null : sessionAt(event.target);
+      if (session?.field.singleLine === true) sendEnter(session, eventMods(event), null);
+      return;
+    }
     const down = forwarded.get(event.code || event.key);
     if (down === undefined) return;
     forwarded.delete(event.code || event.key);
@@ -1264,6 +1279,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const session = sessionAt(event.target);
     if (session === null) return;
     personAt = now();
+    if (unnamedKey !== null) unnamedKey.composed = true;
     session.pending = false;
     captureBefore(session);
     session.composing = true;
@@ -1272,6 +1288,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   };
   const onCompositionEnd = (event: CompositionEvent) => {
     if (!active()) return;
+    if (unnamedKey !== null) unnamedKey.composed = true;
     const session = sessionAt(event.target);
     if (session === null || !session.composing) return;
     session.composing = false;

@@ -478,6 +478,51 @@ describe("hybrid input: delivery", () => {
     expect(t.log()).toEqual(["Enter"]);
   });
 
+  describe("Enter that a keyboard names only as it comes up (Sogou, Baidu on Android)", () => {
+    const placeholder = { key: "Unidentified", keyCode: 229 };
+    const enters = (t: ReturnType<typeof setup>) => t.log().filter((entry) => entry === "Enter");
+
+    it("is sent once for a single-line field, after the edits before it", () => {
+      const t = setup({ tag: "input" });
+      t.focus();
+      t.type("go");
+      t.emit("keydown", placeholder);
+      t.emit("keyup", { key: "Enter", keyCode: 13 });
+      expect(t.log()).toEqual(["char:g", "char:o", "Enter"]);
+      expect(t.sent.filter((m) => m.t === "key" && m.key === "Enter")).toHaveLength(2);
+    });
+
+    it("is not sent when it only confirmed a composition", () => {
+      const t = setup({ tag: "input" });
+      t.focus();
+      t.emit("compositionstart", { data: "" });
+      t.set("nihao");
+      t.emit("keydown", { ...placeholder, isComposing: true });
+      t.set("你好");
+      t.emit("compositionend", { data: "你好" });
+      t.emit("keyup", { key: "Enter", keyCode: 13 });
+      expect(enters(t)).toEqual([]);
+    });
+
+    it("is not sent twice when the key also went down as Enter", () => {
+      const t = setup({ tag: "input" });
+      t.focus();
+      t.emit("keydown", placeholder);
+      t.emit("keyup", placeholder);
+      t.emit("keydown", { key: "Enter", code: "Enter", keyCode: 13 });
+      t.emit("keyup", { key: "Enter", code: "Enter", keyCode: 13 });
+      expect(enters(t)).toEqual(["Enter"]);
+    });
+
+    it("leaves a textarea's line break to the text it makes", () => {
+      const t = setup();
+      t.focus();
+      t.emit("keydown", placeholder);
+      t.emit("keyup", { key: "Enter", keyCode: 13 });
+      expect(enters(t)).toEqual([]);
+    });
+  });
+
   it("makes Shift+Enter's line break here and sends it as the key", () => {
     const t = setup();
     t.focus();
