@@ -47,7 +47,7 @@ index b143dd4af725e383dee82b164275c6c78cfbd5c7..29599d3051a695ac8c2abd7410e7558c
 +
  export { }
 diff --git a/dist/record.js b/dist/record.js
-index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..278b099081546428b6a6fe7cae95ae24598acc51 100644
+index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..2bf7d7f72ddbc29bbc7ad2eb47d7929ed0855cd1 100644
 --- a/dist/record.js
 +++ b/dist/record.js
 @@ -96,6 +96,60 @@ const testableMethods = {
@@ -1556,7 +1556,16 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..278b099081546428b6a6fe7cae95ae24
        } catch (error) {
          console.warn(error);
        }
-@@ -4999,7 +5317,8 @@ function record(options = {}) {
+@@ -4964,6 +5282,8 @@ function record(options = {}) {
+     };
+     if (["interactive", "complete"].includes(document.readyState)) {
+       init();
++    } else if (typeof options.recordAfter === "function") {
++      options.recordAfter(init);
+     } else {
+       handlers.push(
+         on("DOMContentLoaded", () => {
+@@ -4999,7 +5319,8 @@ function record(options = {}) {
            }
          }
        });
@@ -1566,7 +1575,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..278b099081546428b6a6fe7cae95ae24
        recording = false;
        unregisterErrorHandler();
      };
-@@ -5030,6 +5349,7 @@ record.takeFullSnapshot = (isCheckout) => {
+@@ -5030,6 +5351,7 @@ record.takeFullSnapshot = (isCheckout) => {
  };
  record.mirror = mirror;
  export {

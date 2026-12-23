@@ -1,5 +1,6 @@
 /**
- * Live acceptance for injection: once per hard navigation.
+ * Live acceptance for injection: once per hard navigation, and a page is recorded from its first
+ * paint on, whatever it goes on loading.
  *
  * Run from the repository root:
  *   pnpm -F @mirror/gateway exec tsx src/browser/inject.accept.ts
@@ -11,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 
-import type { AgentMsg } from "@mirror/protocol";
+import { EventType, type AgentMsg } from "@mirror/protocol";
 
 import type { TargetRef } from "../types";
 import { createAgentLink } from "./agentlink";
@@ -35,8 +36,27 @@ async function waitFor(
 function fixtureServer(): Server {
   return createServer((request, response) => {
     const path = new URL(request.url ?? "/", "http://fixture.invalid").pathname;
+    // Asked for, and never answered.
+    if (path === "/never.png") return;
     response.setHeader("Cache-Control", "no-store");
-    response.setHeader("Content-Type", "text/html");
+    if (path === "/slow.css") {
+      response.setHeader("Content-Type", "text/css");
+      setTimeout(() => response.end("main { color: rgb(1, 2, 3) }"), 300);
+      return;
+    }
+    if (path === "/slower.js") {
+      response.setHeader("Content-Type", "text/javascript");
+      const source = `document.body.dataset.script = "ran";
+        document.fonts.add(new FontFace("Late", "url(/late.woff2)"));`;
+      setTimeout(() => response.end(source), 900);
+      return;
+    }
+    if (path === "/loading") {
+      response.end(`<!doctype html><link rel="stylesheet" href="/slow.css"><link rel="stylesheet" href="/loading-none.css" media="print">
+        <main>in use long before it has loaded</main><img src="/never.png">
+        <script type="module" src="/slower.js"></script>`);
+      return;
+    }
     response.end(`<!doctype html>
       <html><head><title>${path}</title></head>
       <body><main data-page="${path}">hard navigation ${path}</main>
@@ -97,6 +117,29 @@ async function nextDocument(
   throw new Error(`Timed out waiting for events from ${expectedUrl}`);
 }
 
+/** The messages up to the first whose text `wanted` accepts. */
+async function messagesUntil(
+  iterator: AsyncIterator<AgentMsg>,
+  what: string,
+  wanted: (text: string) => boolean,
+): Promise<AgentMsg[]> {
+  const messages: AgentMsg[] = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`Timed out waiting for ${what}`)), TIMEOUT_MS);
+  });
+  try {
+    for (;;) {
+      const { value, done } = await Promise.race([iterator.next(), late]);
+      assert(!done, `target detached while waiting for ${what}`);
+      messages.push(value);
+      if (wanted(JSON.stringify(value))) return messages;
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function main(): Promise<void> {
   const profile = await mkdtemp(join(tmpdir(), "mirror-p0-inject-"));
   const display = await ownDisplay();
@@ -145,8 +188,26 @@ async function main(): Promise<void> {
     console.log(
       `Injection accept: 3 hard navigations, 3 distinct docIds, zero stale events, ping ${roundTripMs.toFixed(2)}ms`,
     );
+
+    // Its picture never comes, so it never fires `load`.
+    await browser.send(page.sessionId, "Page.navigate", {
+      url: `http://127.0.0.1:${port}/loading`,
+    });
+    const first = await messagesUntil(iterator, "a page that is still loading", (text) =>
+      text.includes("in use long before"),
+    );
+    const snapshot = first.at(-1)!;
+    assert(snapshot.kind === "rrweb" && snapshot.e.type === EventType.FullSnapshot);
+    const text = JSON.stringify(snapshot);
+    assert(text.includes("rgb(1, 2, 3)"), "the snapshot came before the page's stylesheet");
+    assert(!text.includes("data-script"), "the snapshot waited for the page's scripts");
+    await messagesUntil(iterator, "a font added after the snapshot", (event) =>
+      event.includes('font-family: \\"Late\\"'),
+    );
+    console.log("Injection accept: recorded from its first paint, with the font that came later");
   } finally {
     await browser.close();
+    server.closeAllConnections();
     await closeServer(server);
     display.close();
     await rm(profile, { force: true, recursive: true });

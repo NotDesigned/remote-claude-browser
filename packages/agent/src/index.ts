@@ -34,7 +34,7 @@ import {
   type CanvasSampler,
 } from "./canvas-sampler";
 import { record, setRecordHardening } from "@rrweb/record";
-import { addFontsToSnapshot, installFontCapture } from "./font-capture";
+import { addFontsToSnapshot, installFontCapture, lateFontsEvent } from "./font-capture";
 import { retainCheckoutIds, type ResettableIframeMirror } from "./frame-ids";
 import { captureDocumentContext } from "./document-context";
 import { startWorkingMarkCapture } from "./working-mark";
@@ -52,6 +52,7 @@ import {
   setStitchKey,
 } from "./stitch";
 import { markScrollEnd } from "./scroll-end";
+import { whenPaintable } from "./paintable";
 
 /**
  * The session's config: a const of the closure createAgentBundle (build.mjs) puts around this
@@ -133,10 +134,14 @@ const UNRECORDED_POINTER = {
     ...(mask === undefined ? {} : { mask }),
     // Only after a snapshot, so long after crossOriginChild (below) is set.
     onLateFont: () => {
-      if (!crossOriginChild || !recordReadiness.isStarted()) return;
+      if (!recordReadiness.isStarted()) return;
+      if (isTop) {
+        const event = lateFontsEvent(record.mirror.getId(document.head), fontCapture.late());
+        if (event !== null) emitter.emit({ kind: "rrweb", docId, e: event });
+      }
       // That replaces the nodes of the frames below, which have to report again: the snapshot's
       // own processing (below) asks them, once.
-      record.takeFullSnapshot(true);
+      else if (crossOriginChild) record.takeFullSnapshot(true);
     },
   });
 
@@ -250,6 +255,11 @@ const UNRECORDED_POINTER = {
       ...MIRROR_RECORD_CLASSES,
       recordCrossOriginIframes: true,
       recordCanvas,
+      // Its own type only has rrweb's own times (patches/@rrweb__record@2.1.1.patch). A frame of
+      // another site keeps `load`: it is small, and may be a challenge.
+      ...(isTop && {
+        recordAfter: ((begin: () => void) => whenPaintable(window, begin)) as unknown as "load",
+      }),
       sampling: {
         ...UNRECORDED_POINTER,
         ...(recordCanvas ? { canvas: config.canvas.fps } : {}),
