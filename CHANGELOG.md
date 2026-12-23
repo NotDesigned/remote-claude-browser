@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.8.2] - 2026-12-23
+
+### 新增
+
+无
+
+### 变更
+
 - 修复：claude.ai 打开 artifact 时，右上角等处的图标不再显示为方框（v0.8.1 引入）。
 
 ### 移除
@@ -992,7 +1010,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.1...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.3...v0.8.0
 [0.7.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.2...v0.7.3
