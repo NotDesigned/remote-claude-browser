@@ -76,7 +76,11 @@ class FakeContext {
     return { duration: length / rate, copyToChannel() {} };
   }
   createBufferSource() {
-    return Object.assign(this.add(new FakeNode(this, "sound")), { buffer: null, start() {} });
+    return Object.assign(this.add(new FakeNode(this, "sound")), {
+      buffer: null,
+      start() {},
+      stop() {},
+    });
   }
   resume() {
     return Promise.resolve();
@@ -313,6 +317,25 @@ describe("voice link echo path", () => {
     micFrames(context, 0.1);
     expect(sent.filter((message) => message.t === "mic-pcm")).toHaveLength(0);
     context.currentTime = 2;
+    micFrames(context, 0.1);
+    expect(sent.filter((message) => message.t === "mic-pcm")).toHaveLength(1);
+    link.dispose();
+  });
+
+  it("without WebRTC, holds the microphone until all of a late burst has played", async () => {
+    const h = harness({ webrtc: false });
+    const link = createVoiceLink(h.env);
+    const sent: { t: string }[] = [];
+    link.setSender((message) => sent.push(message));
+    link.setMic("t1", true);
+    await vi.waitFor(() => expect(sent.some((message) => message.t === "mic-state")).toBe(true));
+    const context = h.context();
+    // 1.7 s of sound that arrive at once.
+    for (let frame = 0; frame < 20; frame++) link.play(tone(2048));
+    context.currentTime = 1.5;
+    micFrames(context, 0.1);
+    expect(sent.filter((message) => message.t === "mic-pcm")).toHaveLength(0);
+    context.currentTime = 2.5;
     micFrames(context, 0.1);
     expect(sent.filter((message) => message.t === "mic-pcm")).toHaveLength(1);
     link.dispose();

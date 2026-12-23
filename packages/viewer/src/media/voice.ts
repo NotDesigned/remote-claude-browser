@@ -13,13 +13,18 @@
  * cannot be interrupted by voice then, but it no longer hears itself.
  */
 import type { TabId, Up } from "@mirror/protocol";
-import { VOICE_SAMPLE_RATE, decodeVoiceSamples, encodeVoiceSamples } from "@mirror/protocol";
+import {
+  VOICE_SAMPLE_RATE,
+  createVoiceQueue,
+  decodeVoiceSamples,
+  encodeVoiceSamples,
+} from "@mirror/protocol";
 
 const CAPTURE_FRAME_SAMPLES = 2048;
 /** Sound starts this far ahead, to ride out uneven arrival. */
 const PLAY_LEAD_S = 0.15;
-/** Further behind than this and catching up matters more than playing everything. */
-const PLAY_MAX_LAG_S = 0.8;
+/** Later than this and answering in time matters more than playing everything. */
+const PLAY_MAX_LAG_S = 2;
 /** Without the WebRTC path by then, the sound plays through Web Audio directly. */
 const LOOPBACK_TIMEOUT_MS = 5_000;
 /** Direct playback holds the microphone back this long after the sound, for the room's tail. */
@@ -183,7 +188,8 @@ export function createVoiceLink(env: VoiceEnv = browserEnv()): VoiceLink {
   let loopback: Loopback | null = null;
   let loopbackTimer: ReturnType<typeof setTimeout> | null = null;
   let element: HTMLAudioElement | null = null;
-  let nextPlayAt = 0;
+  /** On the clock of `context`, and made with it. */
+  let queue = createVoiceQueue(PLAY_LEAD_S, PLAY_MAX_LAG_S);
   let wantedTab: TabId | null = null;
   let stopCapture: (() => void) | null = null;
   let sessionTypeBefore: string | null = null;
@@ -268,6 +274,7 @@ export function createVoiceLink(env: VoiceEnv = browserEnv()): VoiceLink {
   const getContext = (): AudioContext => {
     if (context === null) {
       context = env.createContext();
+      queue = createVoiceQueue(PLAY_LEAD_S, PLAY_MAX_LAG_S);
       output = context.createGain();
       outbound = context.createMediaStreamDestination();
       output.connect(outbound);
@@ -283,7 +290,7 @@ export function createVoiceLink(env: VoiceEnv = browserEnv()): VoiceLink {
   const holdMic = (): boolean =>
     routeNow !== "webrtc" &&
     context !== null &&
-    context.currentTime < nextPlayAt + HALF_DUPLEX_TAIL_S;
+    context.currentTime < queue.endsAt() + HALF_DUPLEX_TAIL_S;
 
   const setSession = (type: string | null) => {
     const session = env.audioSession;
@@ -362,15 +369,14 @@ export function createVoiceLink(env: VoiceEnv = browserEnv()): VoiceLink {
       const player = getContext();
       if (routeNow === "pending") tryLoopback();
       const samples = decodeVoiceSamples(encoded);
-      const buffer = player.createBuffer(1, samples.length, VOICE_SAMPLE_RATE);
-      buffer.copyToChannel(samples, 0);
-      const source = player.createBufferSource();
-      source.buffer = buffer;
-      source.connect(output!);
-      const now = player.currentTime;
-      if (nextPlayAt < now || nextPlayAt > now + PLAY_MAX_LAG_S) nextPlayAt = now + PLAY_LEAD_S;
-      source.start(nextPlayAt);
-      nextPlayAt += buffer.duration;
+      queue.add(player.currentTime, samples, () => {
+        const buffer = player.createBuffer(1, samples.length, VOICE_SAMPLE_RATE);
+        buffer.copyToChannel(samples, 0);
+        const source = player.createBufferSource();
+        source.buffer = buffer;
+        source.connect(output!);
+        return source;
+      });
     },
     setMic(tab, on) {
       if (!on) {
@@ -397,7 +403,6 @@ export function createVoiceLink(env: VoiceEnv = browserEnv()): VoiceLink {
       context = null;
       output = null;
       outbound = null;
-      nextPlayAt = 0;
       routeNow = "pending";
     },
   };

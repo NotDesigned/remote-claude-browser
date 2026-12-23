@@ -194,7 +194,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends ffmpeg
           pnpm run test:rtc-media
-      - name: Test that Claude's voice does not come back as the microphone
+      - name: Test that Claude's voice is heard once and does not come back as the microphone
         run: pnpm run test:voice-echo
 
   # The composer-input smoke in each link condition. The configurations that run the whole smoke are

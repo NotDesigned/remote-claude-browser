@@ -449,6 +449,8 @@ export function createViewerHub(deps: ViewerHubDeps) {
     /** A page of the session started or stopped using its microphone, or sent sound. */
     onVoice(sid: string, tab: string, message: VoiceAgentMsg, account: VoiceTarget): void {
       if ("audio" in message) {
+        // Two sources at the same moment are how one sentence is heard twice.
+        if (message.from !== undefined) console.log(`voice: ${sid} heard from ${message.from}`);
         publish(sid, { t: "audio", tab, pcm: message.audio });
         return;
       }
