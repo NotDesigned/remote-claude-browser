@@ -4,7 +4,7 @@
  * renderer recovery, uploads, media). Started by the session registry; it reaches viewers only
  * through the publish and viewer callbacks it is given.
  */
-import type { Down } from "@mirror/protocol";
+import { viewportWithin, type Down } from "@mirror/protocol";
 import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -203,6 +203,12 @@ export async function createClientRuntime(
       return shown && { w: shown.clientWidth, h: shown.clientHeight };
     },
     confirmViewport: (_viewer, tab, { w, h }) => publish({ t: "view-ok", tab, w, h }),
+    onView: (view) => (record.view = view),
+  });
+  scoped.onAttached((target) => {
+    if (target.type !== "page" || record.view === undefined) return;
+    const { screen } = account.identity;
+    viewport.expect(target.targetId, viewportWithin(record.view, phone ? undefined : screen));
   });
   const pixelWindow =
     deps.displayGrabbable && scoped.sendBrowser

@@ -1,4 +1,5 @@
 /** Starting and ending this page's client session (see session-state.ts for the phases). */
+import type { ClientSessionRequest } from "@mirror/protocol";
 import { useEffect, useReducer, useRef } from "preact/hooks";
 import {
   ClientSessionError,
@@ -15,6 +16,13 @@ import { initialSession, sessionReducer, type SessionState } from "./session-sta
 
 /** How often a session this page lost its connection to is looked for. */
 const SESSION_CHECK_INTERVAL_MS = 5_000;
+
+/** The room for the session's pages, which is on the screen from the moment one is starting. */
+function pageRoom(): ClientSessionRequest["view"] {
+  const host = document.getElementById("mirror-host");
+  if (host === null || host.clientWidth === 0 || host.clientHeight === 0) return undefined;
+  return { w: host.clientWidth, h: host.clientHeight, dpr: window.devicePixelRatio || 1 };
+}
 
 export interface ClientSessionControl {
   state: SessionState;
@@ -77,7 +85,7 @@ export function useClientSession(): ClientSessionControl {
       try {
         const request = prepareClientSession(url, window.sessionStorage, replaceAddress);
         const session = await requestClientSession(
-          picked === null ? request : { ...request, account: picked },
+          picked === null ? request : { ...request, account: picked, view: pageRoom() },
           { signal: controller.signal },
         );
         if (!active || !mountedRef.current || controller.signal.aborted) return;

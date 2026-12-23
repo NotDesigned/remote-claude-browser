@@ -505,6 +505,11 @@ export class TabHub implements BudgetMember {
     return meta?.type === EventType.Meta && meta.data.width === w && meta.data.height === h;
   }
 
+  /** A new document's first snapshot is on its way, and will say what size the page has. */
+  awaitsDocument(): boolean {
+    return this.requests.open && !this.hasState();
+  }
+
   /** The live tree takes the recorder's resize events in; the legacy store keeps its Meta. */
   followsGeometry(): boolean {
     return this.treeState === "live" && this.streaming;

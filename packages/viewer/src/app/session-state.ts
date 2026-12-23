@@ -75,7 +75,7 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
     case "pick-needed":
       return patch(state, { phase: "picking" });
     case "picked":
-      return patch(state, { picked: action.account });
+      return patch(state, { picked: action.account, phase: "starting" });
     case "starting":
       return patch(state, { phase: "starting", error: null, endFailure: false });
     case "started":

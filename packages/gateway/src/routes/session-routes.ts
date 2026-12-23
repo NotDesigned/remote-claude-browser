@@ -2,6 +2,7 @@
  * A device's workspaces: open or resume one, switch its profile, end it, its appearance, opening
  * a CPA or remote-cc sign-in in it, the status bar's numbers, and the health check.
  */
+import { isViewport } from "@mirror/protocol";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { performance } from "node:perf_hooks";
 import type { CheckedRoute, Route } from "../api-route";
@@ -118,6 +119,7 @@ export function registerSessionRoutes(
                 throw new ClientSessionError(403, "CLIENT_FORBIDDEN", "浏览器不属于当前用户");
               await clientSessions.setProfile(owner, record.sid, profileId);
             }
+            if (isViewport(request.body?.view)) record.view = request.body.view;
             idleReaper.touch(record.sid);
             hub.broadcastStatus();
             return { record, existing, ...(await registry.beginLocked(record.sid)) };

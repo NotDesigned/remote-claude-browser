@@ -6,14 +6,24 @@
  * recorder, as its viewers do: once it has, the viewer is told and input unlocks. Any other hub needs
  * a viewport snapshot, and only an acknowledgement of the final viewport epoch unlocks that viewer.
  * Epochs opened for anything else (navigation, resync) never touch the geometry gate.
+ *
+ * A new tab is given its size before anybody asks (`expect`), while its site has not answered yet:
+ * a page that is starting has no time to take one, and kept a person's first clicks waiting for it.
  */
-import { EventType, type Down, type SnapshotReason, type TabId, type Up } from "@mirror/protocol";
+import {
+  EventType,
+  type Down,
+  type SnapshotReason,
+  type TabId,
+  type Up,
+  type Viewport,
+  isViewport,
+} from "@mirror/protocol";
 import type { CdpSend } from "../types";
 import { pageMetrics, type Screen } from "../browser/screen-metrics";
 
 const DEFAULT_DEBOUNCE_MS = 300;
 const DEFAULT_SNAPSHOT_RETRY_MS = 5_500;
-const MAX_VIEWPORT_DIMENSION = 10_000;
 /** How long the native window gets to resize the page before the per-tab override takes over. */
 const NATIVE_RESIZE_WAIT_MS = 400;
 /** Chromium answers the override before the page has taken it. */
@@ -24,7 +34,6 @@ const RECORDER_WAIT_MS = 500;
 const RECORDER_POLL_MS = 10;
 /** Classic scroll bars are not part of the size the page reports. */
 const SCROLLBAR_PX = 20;
-const MAX_DPR = 10;
 
 type SnapshotDown = Extract<Down, { t: "snapshot" }>;
 type ViewportSnapshot = Pick<SnapshotDown, "tab" | "epoch" | "reason"> &
@@ -32,7 +41,7 @@ type ViewportSnapshot = Pick<SnapshotDown, "tab" | "epoch" | "reason"> &
 export type ViewportMsg = Extract<Up, { t: "view" } | { t: "view-ack" }>;
 
 export interface ViewportHub {
-  viewport: { w: number; h: number; dpr: number } | null;
+  viewport: Viewport | null;
   epoch?: number;
   pixelZoom?: number;
   pixelGrabbing?: boolean;
@@ -40,6 +49,8 @@ export interface ViewportHub {
   hasGeometry?(w: number, h: number): boolean;
   /** Whether hasGeometry follows the recorder's resize events, so a new size needs no snapshot. */
   followsGeometry?(): boolean;
+  /** Whether a new document's first snapshot, with its size, is on its way. */
+  awaitsDocument?(): boolean;
 }
 
 export interface ViewportAgreementDeps {
@@ -65,6 +76,8 @@ export interface ViewportAgreementDeps {
    * this every `view` takes the full negotiation.
    */
   confirmViewport?(viewerId: string, tab: TabId, viewport: { w: number; h: number }): void;
+  /** The driver has this much room for its pages. */
+  onView?(view: Viewport): void;
   debounceMs?: number;
   /** Slightly longer than TabHub's default request timeout, then recurring until recovery. */
   snapshotRetryMs?: number;
@@ -76,13 +89,15 @@ export interface ViewportAgreement {
   readonly gate: ViewportInputGate;
   /** True when a valid message was accepted into the negotiation/gate. */
   handle(viewerId: string, msg: ViewportMsg): boolean;
+  /** Gives a tab that has just attached this size, unless its viewer asks for one first. */
+  expect(tabId: TabId, size: Viewport): void;
   /**
    * Call for each of a tab's snapshots, also one no viewer is shown, and before broadcasting, so a
    * same-turn ack sees the new gate state. Returns a replacement reason when a navigation/resync
    * snapshot also completes the pending viewport agreement.
    */
   noteSnapshot(snapshot: ViewportSnapshot): "viewport" | undefined;
-  viewportFor(tabId: TabId): { w: number; h: number; dpr: number } | undefined;
+  viewportFor(tabId: TabId): Viewport | undefined;
   /** Abandon a crashed document's negotiation and require a new viewport agreement. */
   resetTab(tabId: TabId): void;
   removeViewer(viewerId: string): void;
@@ -154,14 +169,14 @@ export class ViewportInputGate {
   }
 }
 
-interface RequestedViewport {
+interface RequestedViewport extends Viewport {
+  /** Whoever asked last; NOBODY for the size a tab opens at. */
   viewerId: string;
   revision: number;
   requestedAt: number;
-  w: number;
-  h: number;
-  dpr: number;
 }
+
+const NOBODY = "";
 
 interface TabNegotiation {
   desired: RequestedViewport;
@@ -202,51 +217,21 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
     handle(viewerId, msg) {
       if (disposed) return false;
       if (msg.t === "view-ack") return gate.acknowledge(viewerId, msg.tab, msg.epoch);
-      if (!deps.isDriver(viewerId) || !isValidViewport(msg)) return false;
-
-      // Only a burst of changes needs debouncing; a lone request applies at once.
-      const previous = tabs.get(msg.tab)?.lastViewAt;
-      const inBurst = previous !== undefined && now() - previous < debounceMs;
-      const desired: RequestedViewport = {
-        viewerId,
-        revision: ++nextRevision,
-        requestedAt: inBurst ? now() : now() - debounceMs,
-        w: msg.w,
-        h: msg.h,
-        dpr: msg.dpr,
-      };
-      const existing = tabs.get(msg.tab);
-      const settled =
-        !existing ||
-        (!existing.applying &&
-          !existing.inFlight &&
-          existing.debounceTimer === undefined &&
-          existing.desired.revision <= existing.appliedRevision);
-      // Asked again while it is being arranged, as on a return to a tab just left: what is under way
-      // answers this one too. Started over, it would refuse the size the viewer takes from it.
-      if (!settled && sameViewport(existing.desired, msg)) {
-        existing.desired.viewerId = viewerId;
-        return true;
-      }
-      const state = existing ?? {
-        desired,
-        lastViewAt: now(),
-        appliedRevision: 0,
-        applying: false,
-        inFlight: false,
-        geometryRetryUsed: false,
-        usedNativeDesktop: false,
-        nativeFallbackUsed: false,
-        reapplyOnRetry: false,
-      };
-      state.desired = desired;
-      state.lastViewAt = now();
-      tabs.set(msg.tab, state);
-      resetTabs.delete(msg.tab);
-      if (settled && applyUnchanged(msg, state)) return true;
-      if (!keepsInput(viewerId, msg)) gate.beginViewportChange(msg.tab);
-      scheduleApply(msg.tab, state);
+      if (!deps.isDriver(viewerId) || !isViewport(msg)) return false;
+      const { tab, w, h, dpr } = msg;
+      deps.onView?.({ w, h, dpr });
+      arrange(viewerId, tab, { w, h, dpr });
       return true;
+    },
+    expect(tabId, size) {
+      const sessionId = deps.sessionFor(tabId);
+      if (sessionId === undefined) return;
+      // It answers once it runs, and what its target was prepared with, a size too, came before.
+      void Promise.resolve(deps.pageSize?.(sessionId))
+        .then(() => {
+          if (!disposed && !tabs.has(tabId)) arrange(NOBODY, tabId, size);
+        })
+        .catch(() => undefined);
     },
     noteSnapshot(snapshot) {
       if (disposed || resetTabs.has(snapshot.tab)) return;
@@ -342,27 +327,83 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
    * its bars away: no line of the page breaks elsewhere, and input names the element it is for. A
    * viewer for whose input that does not hold (picture mode) sends none until it has the size.
    */
-  function keepsInput(viewerId: string, msg: Extract<ViewportMsg, { t: "view" }>): boolean {
-    const applied = deps.hubFor(msg.tab)?.viewport;
+  function keepsInput(viewerId: string, tabId: TabId, size: Viewport): boolean {
+    const applied = deps.hubFor(tabId)?.viewport;
     return (
       !!applied &&
-      applied.w === msg.w &&
-      applied.dpr === msg.dpr &&
-      gate.allowsInput(viewerId, msg.tab)
+      applied.w === size.w &&
+      applied.dpr === size.dpr &&
+      gate.allowsInput(viewerId, tabId)
     );
   }
 
+  function arrange(viewerId: string, tabId: TabId, size: Viewport): void {
+    const existing = tabs.get(tabId);
+    const settled =
+      !existing ||
+      (!existing.applying &&
+        !existing.inFlight &&
+        existing.debounceTimer === undefined &&
+        existing.desired.revision <= existing.appliedRevision);
+    // Asked again while it is being arranged, as on a return to a tab just left: what is under way
+    // answers this one too. Started over, it would refuse the size the viewer takes from it.
+    if (!settled && sameViewport(existing.desired, size)) {
+      existing.desired.viewerId = viewerId;
+      return;
+    }
+    // Only a burst of changes needs debouncing; a lone request applies at once.
+    const inBurst = existing !== undefined && now() - existing.lastViewAt < debounceMs;
+    const desired: RequestedViewport = {
+      ...size,
+      viewerId,
+      revision: ++nextRevision,
+      requestedAt: inBurst ? now() : now() - debounceMs,
+    };
+    const lastViewAt = viewerId === NOBODY ? Number.NEGATIVE_INFINITY : now();
+    const state = existing ?? {
+      desired,
+      lastViewAt,
+      appliedRevision: 0,
+      applying: false,
+      inFlight: false,
+      geometryRetryUsed: false,
+      usedNativeDesktop: false,
+      nativeFallbackUsed: false,
+      reapplyOnRetry: false,
+    };
+    state.desired = desired;
+    state.lastViewAt = lastViewAt;
+    tabs.set(tabId, state);
+    resetTabs.delete(tabId);
+    if (settled && applyUnchanged(tabId, state)) return;
+    if (!keepsInput(viewerId, tabId, size)) gate.beginViewportChange(tabId);
+    scheduleApply(tabId, state);
+  }
+
   /** An unchanged viewport needs no device override, no debounce and no extra full snapshot. */
-  function applyUnchanged(
-    msg: Extract<ViewportMsg, { t: "view" }>,
-    state: TabNegotiation,
-  ): boolean {
-    const hub = deps.hubFor(msg.tab);
-    const applied = hub?.viewport;
-    if (!hub || !deps.confirmViewport || !sameViewport(applied, msg)) return false;
-    if (!hub.hasGeometry?.(msg.w, msg.h)) return false;
-    confirm(msg.tab, hub, state);
+  function applyUnchanged(tabId: TabId, state: TabNegotiation): boolean {
+    const { desired } = state;
+    const hub = deps.hubFor(tabId);
+    if (!hub || !deps.confirmViewport || !sameViewport(hub.viewport, desired)) return false;
+    if (hub.hasGeometry?.(desired.w, desired.h)) {
+      confirm(tabId, hub, state);
+      return true;
+    }
+    if (hub.awaitsDocument?.() !== true) return false;
+    gate.beginViewportChange(tabId);
+    settleBySnapshot(tabId, state, hub);
     return true;
+  }
+
+  /** The page has been given the size: its next snapshot shows whether it took it. */
+  function settleBySnapshot(tabId: TabId, state: TabNegotiation, hub: ViewportHub): void {
+    state.appliedRevision = state.desired.revision;
+    state.inFlight = true;
+    state.nativeFallbackUsed = !state.usedNativeDesktop;
+    state.geometryRetryUsed = false;
+    state.reapplyOnRetry = false;
+    scheduleSnapshotRetry(tabId, state);
+    hub.requestSnapshot("viewport");
   }
 
   /** The hub's current state has the desired size: the driver goes on with the page it shows. */
@@ -370,7 +411,7 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
     const { viewerId, revision, w, h } = state.desired;
     state.appliedRevision = revision;
     gate.confirmGeometry(viewerId, tabId, hub.epoch ?? 0);
-    deps.confirmViewport?.(viewerId, tabId, { w, h });
+    if (viewerId !== NOBODY) deps.confirmViewport?.(viewerId, tabId, { w, h });
   }
 
   /** Whether the recorder's own report brings the hub to the size, so that no snapshot is needed. */
@@ -459,6 +500,7 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
       // Asked for another size meanwhile: that one is next, without a snapshot of this one.
       if (!current(tabId, state) || state.desired !== desired) return;
       hub.viewport = { w: desired.w, h: desired.h, dpr: desired.dpr };
+      state.usedNativeDesktop = useNativeDesktop;
       const followed = await follows(hub, desired);
       if (!current(tabId, state) || state.desired !== desired) return;
       if (followed) {
@@ -466,14 +508,7 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
         confirm(tabId, hub, state);
         return;
       }
-      state.appliedRevision = desired.revision;
-      state.inFlight = true;
-      state.usedNativeDesktop = useNativeDesktop;
-      state.nativeFallbackUsed = !useNativeDesktop;
-      state.geometryRetryUsed = false;
-      state.reapplyOnRetry = false;
-      scheduleSnapshotRetry(tabId, state);
-      hub.requestSnapshot("viewport");
+      settleBySnapshot(tabId, state, hub);
     } catch {
       if (!current(tabId, state)) return;
       // Keep input locked and retry the latest request. A detached tab simply has no session on
@@ -516,10 +551,7 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
   }
 }
 
-function sameViewport(
-  a: { w: number; h: number; dpr: number } | null | undefined,
-  b: { w: number; h: number; dpr: number },
-): boolean {
+function sameViewport(a: Viewport | null | undefined, b: Viewport): boolean {
   return !!a && a.w === b.w && a.h === b.h && a.dpr === b.dpr;
 }
 
@@ -538,18 +570,4 @@ function checkedDelay(name: string, value: number): number {
     throw new RangeError(`${name} must be a positive safe integer`);
   }
   return value;
-}
-
-function isValidViewport(msg: Extract<ViewportMsg, { t: "view" }>): boolean {
-  return (
-    Number.isSafeInteger(msg.w) &&
-    msg.w > 0 &&
-    msg.w <= MAX_VIEWPORT_DIMENSION &&
-    Number.isSafeInteger(msg.h) &&
-    msg.h > 0 &&
-    msg.h <= MAX_VIEWPORT_DIMENSION &&
-    Number.isFinite(msg.dpr) &&
-    msg.dpr > 0 &&
-    msg.dpr <= MAX_DPR
-  );
 }
