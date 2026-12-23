@@ -1,5 +1,11 @@
-// Claude's voice must not come back as the person's microphone. Two places could carry it back,
-// and this checks both in a real browser:
+// Claude's voice must be heard once, and must not come back as the person's microphone.
+//
+// Once: what the remote page plays carries marks (lib/voice-marks.mts) that are counted in what the
+// agent sends on ("page"), in what the page's microphone hears and in what the viewer plays
+// ("sound"). Each way a page can play a voice must be heard as often as the browser itself would
+// play it, and after a stall the frames that arrive at once must play one after another.
+//
+// Not back: two places could carry it back, and this checks both in a real browser:
 //
 // "server": the remote page's microphone is the agent's voice bridge (packages/agent/src/voice.ts;
 // the server image has no sound server and no sound device, so nothing else is in between). The
@@ -23,6 +29,9 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { chromium, webkit, type Browser, type Page } from "playwright";
+import { decodeVoiceSamples } from "../packages/protocol/src/index";
+// In the pages this name is a global of the same functions (`scripts.marks`).
+import * as Marks from "./lib/voice-marks.mts";
 
 const require = createRequire(resolve("packages/agent/package.json"));
 const esbuild = require("esbuild") as typeof import("esbuild");
@@ -46,13 +55,14 @@ async function bundle(entry: string, name: string): Promise<string> {
 const scripts = {
   agent: await bundle("packages/agent/src/voice.ts", "AgentVoice"),
   viewer: await bundle("packages/viewer/src/media/voice.ts", "ViewerVoice"),
+  marks: await bundle("scripts/lib/voice-marks.mts", "Marks"),
 };
 
 const server = createServer((request, response) => {
   const name = request.url?.slice(1) ?? "";
-  if (name === "agent.js" || name === "viewer.js") {
+  if (name === "agent.js" || name === "viewer.js" || name === "marks.js") {
     response.writeHead(200, { "content-type": "text/javascript" });
-    response.end(scripts[name === "agent.js" ? "agent" : "viewer"]);
+    response.end(scripts[name.slice(0, -3) as keyof typeof scripts]);
     return;
   }
   response.writeHead(200, { "content-type": "text/html" });
@@ -63,11 +73,307 @@ const port = (server.address() as { port: number }).port;
 const host = process.env.VOICE_SMOKE_HOST ?? "127.0.0.1";
 const origin = `http://${host === "127.0.0.1" ? "localhost" : host}:${port}`;
 
-async function load(page: Page, script: string) {
+async function load(page: Page, ...names: string[]) {
   await page.goto(`${origin}/`);
   // tsx keeps function names with a helper the page does not have.
   await page.evaluate("globalThis.__name = (fn) => fn");
-  await page.addScriptTag({ url: `${origin}/${script}` });
+  for (const name of names) await page.addScriptTag({ url: `${origin}/${name}` });
+}
+
+const heardIn = (frames: readonly string[], count: number) => {
+  const sounds = frames.map(decodeVoiceSamples);
+  const recording = new Float32Array(sounds.reduce((sum, sound) => sum + sound.length, 0));
+  let at = 0;
+  for (const sound of sounds) {
+    recording.set(sound, at);
+    at += sound.length;
+  }
+  return Marks.heardOrder(recording, count);
+};
+
+/**
+ * Each mark is heard this many times and in its order. A few may be missing: on a busy machine the
+ * recorder, or a path that is being replaced, skips a moment. None may be heard more often.
+ */
+function assertHeard(what: string, heard: readonly number[], times: number, count: number) {
+  const shown = `${what}: ${heard.join(" ") || "silence"}`;
+  assert.ok(
+    heard.every((id, index) => index === 0 || id >= heard[index - 1]!),
+    `in order, ${shown}`,
+  );
+  for (let id = 0; id < count; id++)
+    assert.ok(heard.filter((one) => one === id).length <= times, `at most ${times}×, ${shown}`);
+  const missing = Math.ceil(count / 20);
+  assert.ok(new Set(heard).size >= (times === 0 ? 0 : count - missing), `whole, ${shown}`);
+  if (times > 1) assert.ok(heard.length > count, `${times}×, ${shown}`);
+}
+
+const MARKS = 4;
+/** How often the browser itself would play the sound of each scene of pageSounds. */
+const PAGE_SOUNDS: Record<string, number> = {
+  "Web Audio": 1,
+  "Web Audio with its output off": 0,
+  "Web Audio, suspended": 0,
+  "Web Audio through a second output": 1,
+  "a file": 1,
+  "a file that starts by itself": 1,
+  "a file through Web Audio, by constructor": 1,
+  "a file through Web Audio, by method while it plays": 1,
+  "one element, a file after another": 1,
+  "a stream": 1,
+  "a stream after another": 1,
+  "a stream taken away": 0,
+  "Web Audio beside an element that never plays": 1,
+  "Web Audio beside a paused element": 1,
+  "Web Audio beside a muted element": 1,
+  "Web Audio with its output off beside an element": 1,
+  "Web Audio beside an element that plays too": 2,
+};
+
+/** Every way a page plays a sound: what the agent sends on is what the browser would play. */
+async function pageSounds(browser: Browser) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await load(page, "agent.js", "marks.js");
+  const scenes = await page.evaluate(async (count) => {
+    const { marks, mark, soundFile } = Marks;
+    const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+    let sent: { audio?: string; from?: string }[] = [];
+    (window as any).AgentVoice.installVoiceBridge(window, (message: any) => sent.push(message));
+    const sound = marks(count, 0.2);
+    const play = (on: AudioContext) => {
+      const source = on.createBufferSource();
+      source.buffer = on.createBuffer(1, sound.length, 24_000);
+      source.buffer.copyToChannel(sound, 0);
+      source.start(on.currentTime + 0.2);
+      return source;
+    };
+    /** The sound on a context's output and in a stream, for an element. */
+    const both = (options?: object) => {
+      const on = new AudioContext(options);
+      const stream = on.createMediaStreamDestination();
+      const source = play(on);
+      source.connect(on.destination);
+      source.connect(stream);
+      const element = new Audio();
+      element.srcObject = stream.stream;
+      return { on, element };
+    };
+    const file = (samples: Float32Array = sound) => {
+      const whole = new Float32Array(samples.length + 4_800);
+      whole.set(samples, 4_800);
+      return soundFile(whole);
+    };
+    const ended = (element: HTMLMediaElement) =>
+      new Promise((done) => element.addEventListener("ended", done));
+    const off = { sinkId: { type: "none" } };
+    const scenes: Record<string, () => unknown> = {
+      "Web Audio": () => {
+        const on = new AudioContext();
+        play(on).connect(on.destination);
+      },
+      "Web Audio with its output off": () => {
+        const on = new AudioContext(off as AudioContextOptions);
+        play(on).connect(on.destination);
+      },
+      "Web Audio, suspended": () => {
+        const on = new AudioContext();
+        play(on).connect(on.destination);
+        return on.suspend();
+      },
+      "Web Audio through a second output": () => {
+        const on = new AudioContext();
+        const right = on.createChannelMerger(2);
+        play(on).connect(right, 0, 1);
+        const split = on.createChannelSplitter(2);
+        right.connect(split);
+        split.connect(on.destination, 1);
+      },
+      "a file": () => new Audio(file()).play(),
+      "a file that starts by itself": () => {
+        const element = document.createElement("audio");
+        element.autoplay = true;
+        element.src = file();
+        document.body.append(element);
+      },
+      "a file through Web Audio, by constructor": () => {
+        const element = new Audio(file());
+        const on = new AudioContext();
+        new MediaElementAudioSourceNode(on, { mediaElement: element }).connect(on.destination);
+        return element.play();
+      },
+      "a file through Web Audio, by method while it plays": async () => {
+        const element = new Audio(file());
+        await element.play();
+        const on = new AudioContext();
+        on.createMediaElementSource(element).connect(on.destination);
+      },
+      "one element, a file after another": async () => {
+        const element = new Audio();
+        for (let id = 0; id < count; id++) {
+          element.src = file(mark(id));
+          const over = ended(element);
+          await element.play();
+          await over;
+        }
+      },
+      "a stream": () => both(off).element.play(),
+      "a stream after another": async () => {
+        const quiet = new AudioContext().createMediaStreamDestination();
+        const element = new Audio();
+        element.srcObject = quiet.stream;
+        await element.play();
+        const { element: next } = both(off);
+        element.srcObject = next.srcObject;
+        await element.play();
+        if (quiet.stream.getAudioTracks()[0]!.readyState !== "live")
+          throw new Error("the page's own track was stopped");
+      },
+      "a stream taken away": async () => {
+        const { element } = both(off);
+        await element.play();
+        element.srcObject = null;
+      },
+      "Web Audio beside an element that never plays": () => both(),
+      "Web Audio beside a paused element": async () => {
+        const { element } = both();
+        await element.play();
+        element.pause();
+      },
+      "Web Audio beside a muted element": () => {
+        const { element } = both();
+        element.muted = true;
+        return element.play();
+      },
+      "Web Audio with its output off beside an element": async () => {
+        const { on, element } = both();
+        await (on as AudioContext & { setSinkId(sink: object): Promise<void> }).setSinkId(
+          off.sinkId,
+        );
+        return element.play();
+      },
+      "Web Audio beside an element that plays too": () => both().element.play(),
+    };
+    const results: { name: string; frames: string[]; from: string[] }[] = [];
+    for (const [name, scene] of Object.entries(scenes)) {
+      sent = [];
+      await scene();
+      await sleep(count * 200 + 700);
+      results.push({
+        name,
+        frames: sent.flatMap(({ audio }) => audio ?? []),
+        from: sent.flatMap(({ from }) => from ?? []),
+      });
+    }
+    return results;
+  }, MARKS);
+  await context.close();
+  const heard = scenes.map(({ name, frames }) => ({ name, marks: heardIn(frames, MARKS) }));
+  for (const { name, marks } of heard) console.log(`page, ${name}: ${marks.join(" ")}`);
+  assert.deepEqual(
+    heard.map(({ name }) => name),
+    Object.keys(PAGE_SOUNDS),
+  );
+  for (const { name, marks } of heard) assertHeard(name, marks, PAGE_SOUNDS[name]!, MARKS);
+  // For the log: which sources there were, each kind once and the two together at the end.
+  assert.deepEqual(
+    scenes.flatMap(({ from }) => from),
+    ["context", "element", "context+element"],
+  );
+}
+
+/** 3 s of sound: a stall holds back 1.5 s of its frames, which then arrive at once. */
+const STALL = { marks: 30, everyS: 0.1, fromFrame: 10, frames: 18 };
+
+/** What the person says arrives after a stall: Claude's microphone hears it once, in order. */
+async function lateMicrophone(browser: Browser) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await load(page, "agent.js", "marks.js");
+  // The microphone is allowed to be 1 s late: a stall of half that of the viewer's.
+  const recording = await page.evaluate(async ({ marks: count, everyS, fromFrame }) => {
+    const { marks, frames, recordTrack } = Marks;
+    const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+    const bridge = (window as any).AgentVoice.installVoiceBridge(window, () => undefined);
+    const asked = navigator.mediaDevices.getUserMedia({ audio: true });
+    bridge.receive({ state: true });
+    const stop = recordTrack((await asked).getAudioTracks()[0]!);
+    await sleep(200);
+    const sound = frames(marks(count, everyS));
+    const started = performance.now();
+    for (const [index, pcm] of sound.entries()) {
+      const stalled = index >= fromFrame && index < fromFrame + 9;
+      const due = ((stalled ? fromFrame + 9 : index) * 2048) / 24;
+      await sleep(Math.max(0, started + due - performance.now()));
+      bridge.receive({ pcm });
+    }
+    await sleep(1500);
+    return stop();
+  }, STALL);
+  await context.close();
+  const heard = heardIn([recording], STALL.marks);
+  console.log("microphone after a stall:", heard.join(" "));
+  assertHeard("microphone", heard, 1, STALL.marks);
+}
+
+/** What the viewer plays, on either path, after a stall and while the path changes. */
+async function viewerSounds(browser: Browser, engine: string) {
+  for (const route of ["webrtc", "direct"]) {
+    const context = await browser.newContext(
+      engine === "chromium" ? { permissions: ["microphone"] } : {},
+    );
+    const page = await context.newPage();
+    await load(page, "marks.js", "viewer.js");
+    await page.mouse.click(5, 5);
+    const result = await page.evaluate(
+      async ({ stall, route }) => {
+        const { marks, frames, recordSpeaker } = Marks;
+        const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+        if (route === "direct") (window as any).RTCPeerConnection = undefined;
+        const link = (window as any).ViewerVoice.createVoiceLink();
+        const sound = frames(marks(stall.marks * 2, stall.everyS));
+        const stop = recordSpeaker();
+        const say = async (
+          part: string[],
+          stalls: boolean,
+          before: (index: number) => void = () => undefined,
+        ) => {
+          const started = performance.now();
+          for (const [index, pcm] of part.entries()) {
+            const last = stall.fromFrame + stall.frames;
+            const late = stalls && index >= stall.fromFrame && index < last;
+            const due = ((late ? last : index) * 2048) / 24;
+            await sleep(Math.max(0, started + due - performance.now()));
+            before(index);
+            link.play(pcm);
+          }
+          await sleep(2500);
+        };
+        link.setSender(() => undefined);
+        link.unlock();
+        link.setMic("t1", true);
+        for (let waited = 0; waited < 6000 && link.route() === "pending"; waited += 50)
+          await sleep(50);
+        const reached = link.route();
+        const half = Math.ceil(sound.length / 2);
+        await say(sound.slice(0, half), true);
+        // The connection is lost and back in the middle of the rest.
+        await say(sound.slice(half), false, (index) => {
+          if (index !== 12) return;
+          link.setSender(null);
+          link.setSender(() => undefined);
+        });
+        link.dispose();
+        return { reached, recording: stop() };
+      },
+      { stall: STALL, route },
+    );
+    await context.close();
+    const heard = heardIn([result.recording], STALL.marks * 2);
+    console.log(`sound (${engine}, ${route}), a stall and a reconnect: ${heard.join(" ")}`);
+    assert.equal(result.reached, route);
+    assertHeard(`sound, ${route}`, heard, 1, STALL.marks * 2);
+  }
 }
 
 /** The page plays a tone the way Claude speaks and records its own microphone meanwhile. */
@@ -321,13 +627,6 @@ async function viewerSide(browser: Browser, engine: string) {
 }
 
 const engine = process.env.VOICE_SMOKE_BROWSER ?? "chromium";
-/** On nobody's speaker: Chromium is muted, and WebKit, which has no such switch, finds no server. */
-const SILENT_ENV = {
-  ...process.env,
-  PULSE_SERVER: "unix:/nonexistent",
-  PIPEWIRE_REMOTE: "/nonexistent",
-  ALSA_CONFIG_PATH: "/dev/null",
-};
 const args = [
   "--mute-audio",
   "--use-fake-device-for-media-stream",
@@ -346,16 +645,19 @@ try {
         });
   try {
     await serverSide(chrome);
+    await pageSounds(chrome);
+    await lateMicrophone(chrome);
   } finally {
     await chrome.close();
   }
   if (process.env.VOICE_SMOKE_ONLY !== "server") {
     const viewer =
       engine === "webkit"
-        ? await webkit.launch({ env: SILENT_ENV })
+        ? await webkit.launch()
         : await chromium.launch({ executablePath: process.env.CHROME_PATH, args });
     try {
       await viewerSide(viewer, engine);
+      await viewerSounds(viewer, engine);
     } finally {
       await viewer.close();
     }

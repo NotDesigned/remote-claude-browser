@@ -27,7 +27,6 @@ const browser = await puppeteer.launch({
     "--mute-audio",
     "--autoplay-policy=no-user-gesture-required",
     // What the page plays is recorded in the page; nobody has to hear it.
-    "--mute-audio",
     ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []),
   ],
 });
