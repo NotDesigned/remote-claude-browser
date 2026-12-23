@@ -25,8 +25,9 @@ export interface RuntimeState {
   connection: GatewayConnectionState;
   inputReady: boolean;
   /**
-   * The tabs whose field sync failed, each with why, for the UI to show beside 「输入未同步」. A tab
-   * in step has no entry. A reason may be empty: test for undefined, not truthiness.
+   * The tabs whose page did not take a control's value, each with why, for the UI to show beside
+   * 「输入未同步」. A tab in step has no entry. A reason may be empty: test for undefined, not
+   * truthiness.
    */
   inputFailures: Record<TabId, string>;
   pageStates: Record<TabId, PageState>;

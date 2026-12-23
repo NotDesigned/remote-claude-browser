@@ -3,7 +3,8 @@
  * caret, selection handles, long-press menus, copy and paste, autocorrect, dictation and IME work
  * as in any field; what reaches the page is trusted keys and Input.insertText, each with an input
  * sequence number, never the field's whole text and never execCommand in the page. No other code
- * sends a text field's keys or text (hybridFieldElement in keys.ts says what one is).
+ * sends the keys or text of a text field here (hybridFieldElement in keys.ts says what one is); for
+ * one the replay does not show, a hidden keyboard does (px-ime.ts).
  *
  * Delivery. Each committed edit (an `input` outside a composition, a composition's end, a paste,
  * a cut, a drop, an autocorrect's replacement, a deletion of any extent) is the difference between
