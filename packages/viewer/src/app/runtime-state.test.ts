@@ -125,8 +125,15 @@ describe("mirror runtime state", () => {
   });
 
   it("shows the passkeys sites wait for until they end, or this viewer is not asked any more", () => {
-    const ask = (id: string, options = "{}") =>
-      ({ t: "passkey-ask", id, tab: "t1", kind: "create", options }) as PasskeyAskMessage;
+    const ask = (id: string, name = "me"): PasskeyAskMessage => ({
+      t: "passkey-ask",
+      id,
+      tab: "t1",
+      host: "claude.ai",
+      kind: "create",
+      name,
+      savable: true,
+    });
     const asked = run(
       start(),
       { type: "connection", state: "open" },
@@ -136,8 +143,8 @@ describe("mirror runtime state", () => {
     );
     const ids = (state: RuntimeState) => state.passkeyAsks.map(({ id }) => id);
     expect(ids(asked)).toEqual(["a", "b"]);
-    const again = run(asked, { type: "passkey-ask", message: ask("b", '{"rpId":"x"}') });
-    expect(again.passkeyAsks).toEqual([ask("a"), ask("b", '{"rpId":"x"}')]);
+    const again = run(asked, { type: "passkey-ask", message: ask("b", "you") });
+    expect(again.passkeyAsks).toEqual([ask("a"), ask("b", "you")]);
     expect(ids(run(asked, { type: "passkey-ask-end", id: "a" }))).toEqual(["b"]);
     expect(ids(run(asked, { type: "driver", viewerId: "v1" }))).toEqual(["a", "b"]);
     expect(ids(run(asked, { type: "driver", viewerId: "v2" }))).toEqual([]);

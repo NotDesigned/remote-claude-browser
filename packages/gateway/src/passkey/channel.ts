@@ -7,9 +7,10 @@
  * attached would take a request without the gateway hearing of it. An attached one is never stopped
  * for being idle; one that does not answer has crashed and is loaded again.
  */
-import { PASSKEY_MAX_JSON, type PasskeyError } from "@mirror/protocol";
 import type { BrowserHandle } from "../browser/launch";
 
+/** The longest request the gateway takes from a page, in characters. */
+export const MAX_REQUEST_LENGTH = 64 * 1024;
 /** The worker answers a quiet poll after this long. */
 const QUIET_MS = 10_000;
 /** How long the worker gets beyond that, and for everything else, before it counts as crashed. */
@@ -19,12 +20,14 @@ const RETRY_MS = 500;
 const MAX_RETRY_MS = 60_000;
 
 /** What a site gets instead of a passkey, in Chrome's words: a page can read them, and tell others. */
-export const REFUSALS: Record<PasskeyError, { name: string; message: string }> = {
+export const REFUSALS = {
+  /** The person declined, or nobody could be asked. */
   NotAllowedError: {
     name: "NotAllowedError",
     message:
       "The operation either timed out or was not allowed. See: https://www.w3.org/TR/webauthn-2/#sctn-privacy-considerations-client.",
   },
+  /** The profile already has a passkey of this account. */
   InvalidStateError: {
     name: "InvalidStateError",
     message:
@@ -34,8 +37,8 @@ export const REFUSALS: Record<PasskeyError, { name: string; message: string }> =
 
 /**
  * The extension's part. It says itself that there is an authenticator (isUvpaa), and no to a request
- * of a length no viewer is given: a page could fill the gateway's pipe with it. It tells of a
- * withdrawal only when the page aborts: the gateway watches for navigations and timeouts.
+ * that is too long: a page could fill the gateway's pipe with it. It tells of a withdrawal only when
+ * the page aborts: the gateway watches for navigations and timeouts.
  */
 export const PASSKEY_WORKER = `
 const proxy = chrome.webAuthenticationProxy;
@@ -49,7 +52,7 @@ proxy.onIsUvpaaRequest.addListener(({ requestId }) =>
   proxy.completeIsUvpaaRequest({ requestId, isUvpaa: true }),
 );
 const asked = (kind) => ({ requestId, requestDetailsJson }) => {
-  if (requestDetailsJson.length > ${PASSKEY_MAX_JSON})
+  if (requestDetailsJson.length > ${MAX_REQUEST_LENGTH})
     answerPasskey(kind, { requestId, error: ${JSON.stringify(REFUSALS.NotAllowedError)} });
   else tell({ request: requestId, kind, options: requestDetailsJson });
 };

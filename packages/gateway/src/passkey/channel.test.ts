@@ -1,7 +1,12 @@
 import vm from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PASSKEY_MAX_JSON } from "@mirror/protocol";
-import { openPasskeyChannel, PASSKEY_WORKER, REFUSALS, type PasskeyEvent } from "./channel";
+import {
+  MAX_REQUEST_LENGTH,
+  openPasskeyChannel,
+  PASSKEY_WORKER,
+  REFUSALS,
+  type PasskeyEvent,
+} from "./channel";
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => {
@@ -141,10 +146,10 @@ describe("the channel to the browser's extension", () => {
     expect(browser.events).toEqual([]);
   });
 
-  it("refuses what is too long for a viewer, which the gateway never hears of", async () => {
+  it("refuses what is too long, which the gateway never hears of", async () => {
     const browser = fakeBrowser();
     await settle();
-    const requestDetailsJson = "x".repeat(PASSKEY_MAX_JSON);
+    const requestDetailsJson = "x".repeat(MAX_REQUEST_LENGTH);
     browser.chrome("get", { requestId: 1, requestDetailsJson: `${requestDetailsJson}x` });
     browser.chrome("create", { requestId: 2, requestDetailsJson });
     await settle();

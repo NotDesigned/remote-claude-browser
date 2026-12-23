@@ -220,6 +220,11 @@
   display: grid;
   gap: var(--space-3);
 }
+.profile-detail > .command {
+  user-select: all;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .profile-detail > .icon-btn {
   position: absolute;
   top: 2px;

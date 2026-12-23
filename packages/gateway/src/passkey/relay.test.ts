@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Down, PasskeyAnswer, PasskeyAsk } from "@mirror/protocol";
+import type { Down, PasskeyAsk } from "@mirror/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FlatSessionEventMap } from "../browser/launch";
 import type { TargetRef } from "../types";
@@ -205,7 +205,6 @@ function gateway(keep = store) {
   };
 }
 
-const PROFILE = { by: "profile" } satisfies PasskeyAnswer;
 const responseOf = (page: { outcome: unknown }): string => {
   expect(page.outcome).toHaveProperty("responseJson");
   return (page.outcome as { responseJson: string }).responseJson;
@@ -220,7 +219,7 @@ async function withPasskey(keep = store) {
   browser.tab("s1", "T1", { origin: claude.origin });
   const page = browser.ask("create", options);
   await settle();
-  await gate.press("s1", PROFILE);
+  await gate.press("s1", true);
   return { gate, browser, registered: checkRegistration(options, responseOf(page)) };
 }
 
@@ -236,14 +235,13 @@ describe("a site that asks for a passkey", () => {
       t: "passkey-ask",
       id: expect.any(String) as string,
       tab: "T1",
-      origin: "https://claude.ai",
+      host: "claude.ai",
       kind: "create",
       name: "me@example.com",
       savable: true,
-      options: create,
     });
     expect(creating.outcome).toBeUndefined();
-    await gate.press("s1", PROFILE);
+    await gate.press("s1", true);
     const { id, publicKey } = checkRegistration(create, responseOf(creating));
     expect(gate.cards("s1")).toEqual([]);
     expect(store.list("default")).toEqual([
@@ -255,7 +253,7 @@ describe("a site that asks for a passkey", () => {
     await settle();
     const card = gate.card("s1");
     expect(savedOf(card)).toEqual([{ id, name: "me@example.com" }]);
-    await gate.press("s1", { by: "profile", credential: id });
+    await gate.press("s1", id);
     expect(checkAssertion(get, responseOf(signingIn), publicKey)).toMatchObject({
       id,
       user: "dXNlci0x",
@@ -263,39 +261,19 @@ describe("a site that asks for a passkey", () => {
     expect(gate.cards("s1")).toEqual([]);
   });
 
-  it("gets the device's own answer unchanged, and nothing is kept", async () => {
-    const gate = gateway();
-    const browser = gate.chrome("default");
-    browser.tab("s1", "T1", { origin: claude.origin });
-    const page = browser.ask("get", claude.get());
-    await settle();
-    const response = '{"id":"AQI","response":{"signature":"AA"} }';
-    await gate.press("s1", { by: "device", response });
-    expect(page.outcome).toEqual({ responseJson: response });
-    expect(store.list("default")).toEqual([]);
-  });
-
   it.each([
-    ["the person declines", { error: "NotAllowedError" }, NOT_ALLOWED],
-    ["the device has one already", { error: "InvalidStateError" }, ALREADY_THERE],
-    ["the device's response is none", { by: "device", response: "{}" }, NOT_ALLOWED],
-    ["the device's response is no JSON", { by: "device", response: "{" }, NOT_ALLOWED],
-    ["the answer has another form", { by: "cloud" }, NOT_ALLOWED],
-    ["the answer is nothing", undefined, NOT_ALLOWED],
-    ["the error is one no site may see", { error: "SecurityError" }, NOT_ALLOWED],
-    [
-      "the answer picks a passkey to create",
-      { by: "profile", credential: "A".repeat(43) },
-      NOT_ALLOWED,
-    ],
-  ])("hears in Chrome's own words that %s", async (_, answer, error) => {
+    ["the person declines", false],
+    ["the answer is no answer", { error: "SecurityError" }],
+    ["the answer is nothing", undefined],
+    ["the answer picks a passkey to create", "A".repeat(43)],
+  ])("is refused in Chrome's own words when %s", async (_, answer) => {
     const gate = gateway();
     const browser = gate.chrome("default");
     browser.tab("s1", "T1", { origin: claude.origin });
     const page = browser.ask("create", claude.create());
     await settle();
     await gate.press("s1", answer);
-    expect(page.outcome).toEqual({ error });
+    expect(page.outcome).toEqual({ error: NOT_ALLOWED });
     expect(gate.cards("s1")).toEqual([]);
     expect(store.list("default")).toEqual([]);
   });
@@ -313,7 +291,7 @@ describe("a site that asks for a passkey", () => {
     const page = browser.ask("create", claude.create({ ...fields }));
     await settle();
     expect(gate.card("s1")).toMatchObject({ savable: false });
-    await gate.press("s1", PROFILE);
+    await gate.press("s1", true);
     expect(page.outcome).toEqual({ error: NOT_ALLOWED });
     expect(store.list("default")).toEqual([]);
   });
@@ -324,7 +302,7 @@ describe("which saved passkeys fit", () => {
     const { gate, browser, registered } = await withPasskey();
     const page = browser.ask("create", claude.create({ exclude: ["AQI", registered.id] }));
     await settle();
-    await gate.press("s1", PROFILE);
+    await gate.press("s1", true);
     expect(page.outcome).toEqual({ error: ALREADY_THERE });
     expect(store.list("default").map(({ id }) => id)).toEqual([registered.id]);
   });
@@ -334,14 +312,14 @@ describe("which saved passkeys fit", () => {
     const page = browser.ask("get", claude.get({ allow: ["AQI"] }));
     await settle();
     expect(savedOf(gate.card("s1"))).toEqual([]);
-    await gate.press("s1", { by: "profile", credential: registered.id });
+    await gate.press("s1", registered.id);
     expect(page.outcome).toEqual({ error: NOT_ALLOWED });
 
     const named = browser.ask("get", claude.get({ allow: ["AQI", registered.id] }));
     await settle();
     expect(savedOf(gate.card("s1"))).toEqual([{ id: registered.id, name: "me@example.com" }]);
     // Which of them the person means has to be said.
-    await gate.press("s1", PROFILE);
+    await gate.press("s1", true);
     expect(named.outcome).toEqual({ error: NOT_ALLOWED });
   });
 
@@ -366,7 +344,7 @@ describe("which saved passkeys fit", () => {
     const page = browser.ask("get", claude.get());
     await settle();
     store.remove("default", registered.id);
-    await gate.press("s1", { by: "profile", credential: registered.id });
+    await gate.press("s1", registered.id);
     expect(page.outcome).toEqual({ error: NOT_ALLOWED });
   });
 
@@ -388,7 +366,7 @@ describe("which saved passkeys fit", () => {
       const options = claude.create({ exclude: [registered.id] });
       const creating = browser.ask("create", options);
       await settle();
-      await gate.press("s1", PROFILE);
+      await gate.press("s1", true);
       const { id } = checkRegistration(options, responseOf(creating));
       expect(after.list("default").map((passkey) => passkey.id)).toEqual([id]);
       after.close();
@@ -402,7 +380,7 @@ describe("which saved passkeys fit", () => {
     const other = claude.create({ user: "b3RoZXI", name: "other@example.com" });
     const creating = browser.ask("create", other);
     await settle();
-    await gate.press("s1", PROFILE);
+    await gate.press("s1", true);
     const second = checkRegistration(other, responseOf(creating)).id;
     expect(
       store
@@ -414,7 +392,7 @@ describe("which saved passkeys fit", () => {
     const again = claude.create();
     const renewing = browser.ask("create", again);
     await settle();
-    await gate.press("s1", PROFILE);
+    await gate.press("s1", true);
     const third = checkRegistration(again, responseOf(renewing)).id;
     expect(
       store
@@ -429,7 +407,7 @@ describe("which saved passkeys fit", () => {
     const page = browser.ask("create", claude.create());
     await settle();
     page.vanish();
-    await gate.press("s1", PROFILE);
+    await gate.press("s1", true);
     expect(browser.answers).toHaveLength(3);
     expect(store.list("default").map((passkey) => passkey.id)).toEqual([registered.id]);
   });
@@ -498,43 +476,43 @@ describe("who is asked", () => {
       });
       const page = browser.ask("get", options);
       await settle();
-      expect(gate.card("s1")).toMatchObject({ tab: "T1", origin: claude.origin });
-      await gate.press("s1", { by: "profile", credential: registered.id });
+      expect(gate.card("s1")).toMatchObject({ tab: "T1", host: "claude.ai" });
+      await gate.press("s1", registered.id);
       checkAssertion(options, responseOf(page), registered.publicKey, "https://shop.example");
     },
   );
 
   it("of two sessions on one browser, the one that shows the site", async () => {
-    const gate = gateway();
-    const browser = gate.chrome("default");
+    const { gate, browser, registered } = await withPasskey();
     browser.tab("s1", "T1", { origin: "https://example.com" });
     browser.tab("s2", "T2", { origin: claude.origin });
-    const page = browser.ask("get", claude.get());
+    const options = claude.get();
+    const page = browser.ask("get", options);
     await settle();
     expect(gate.cards("s1")).toEqual([]);
     const { id } = gate.card("s2");
     // Another session knows the id and answers all the same.
-    await gate.press("s1", { error: "NotAllowedError" }, id);
+    await gate.press("s1", false, id);
     expect(page.outcome).toBeUndefined();
     expect(gate.cards("s2")).toHaveLength(1);
-    await gate.press("s2", { by: "device", response: '{"response":{}}' });
-    expect(page.outcome).toEqual({ responseJson: '{"response":{}}' });
+    await gate.press("s2", registered.id);
+    checkAssertion(options, responseOf(page), registered.publicKey);
   });
 
   it("both when both show it: the first answer counts, and ends the other's card", async () => {
-    const gate = gateway();
-    const browser = gate.chrome("default");
-    browser.tab("s1", "T1", { origin: claude.origin });
+    const { gate, browser, registered } = await withPasskey();
     browser.tab("s2", "T2", { origin: claude.origin });
-    const page = browser.ask("get", claude.get());
+    const options = claude.get();
+    const page = browser.ask("get", options);
     await settle();
     const { id } = gate.card("s1");
     expect(gate.card("s2")).toMatchObject({ id, tab: "T2" });
-    await gate.press("s2", { by: "device", response: '{"response":{"by":2}}' });
+    await gate.press("s2", registered.id);
     expect(gate.cards("s1")).toEqual([]);
-    await gate.press("s1", { by: "device", response: '{"response":{"by":1}}' }, id);
-    expect(page.outcome).toEqual({ responseJson: '{"response":{"by":2}}' });
-    expect(browser.answers).toHaveLength(1);
+    await gate.press("s1", false, id);
+    checkAssertion(options, responseOf(page), registered.publicKey);
+    // The first made the passkey.
+    expect(browser.answers).toHaveLength(2);
   });
 
   it("nobody when the page went away meanwhile", async () => {
@@ -580,7 +558,7 @@ describe("a card", () => {
     gate.relay.resend("s1");
     expect(gate.shown("s1")).toBe(2);
     expect(gate.card("s1")).toEqual(card);
-    await gate.press("s1", PROFILE);
+    await gate.press("s1", true);
     expect(store.list("default")).toHaveLength(1);
     expect(page.outcome).toHaveProperty("responseJson");
     gate.relay.resend("s1");
@@ -594,16 +572,16 @@ describe("a card", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(page.outcome).toEqual({ error: NOT_ALLOWED });
     expect(gate.cards("s1")).toEqual([]);
-    await gate.press("s1", PROFILE, card.id);
+    await gate.press("s1", true, card.id);
     expect(browser.answers).toHaveLength(1);
     expect(store.list("default")).toEqual([]);
   });
 
   it("is answered once, however often the person presses", async () => {
     const { gate, browser, card } = await asked();
-    gate.relay.answer("s1", card.id, PROFILE);
-    gate.relay.answer("s1", card.id, PROFILE);
-    gate.relay.answer("s1", card.id, { error: "NotAllowedError" });
+    gate.relay.answer("s1", card.id, true);
+    gate.relay.answer("s1", card.id, true);
+    gate.relay.answer("s1", card.id, false);
     await settle();
     // Nor is it answered again when the site's time is over.
     await vi.advanceTimersByTimeAsync(180_000);
@@ -680,7 +658,7 @@ describe("a card", () => {
     browser.connection.close();
     store.removeProfile("default");
     expect(gate.cards("s1")).toEqual([]);
-    await gate.press("s1", PROFILE, card.id);
+    await gate.press("s1", true, card.id);
     expect(store.list("default")).toEqual([]);
     expect(browser.answers).toEqual([]);
     // The profile's next browser starts anew; Chrome numbers its requests from the beginning.
@@ -688,7 +666,7 @@ describe("a card", () => {
     next.tab("s1", "T1", { origin: claude.origin });
     const page = next.ask("create", claude.create());
     await settle();
-    await gate.press("s1", PROFILE);
+    await gate.press("s1", true);
     expect(page.outcome).toHaveProperty("responseJson");
   });
 

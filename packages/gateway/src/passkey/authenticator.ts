@@ -1,8 +1,7 @@
 /**
- * The authenticator behind the passkeys the gateway keeps, for a person whose own device cannot
- * answer: ES256, discoverable, no attestation, and an all-zero AAGUID, as it is no product and
- * does not pass for one. The press in the workbench is the person's presence, and the sign-in to
- * it their verification (docs/security.md).
+ * The authenticator behind the passkeys the gateway keeps: ES256, discoverable, no attestation, and
+ * an all-zero AAGUID, as it is no product and does not pass for one. The press in the workbench is
+ * the person's presence, and the sign-in to it their verification (docs/security.md).
  *
  * The request is Chrome's own JSON (requestDetailsJson): Chrome has already checked that the origin
  * may use the RP ID, and filled in what a site may leave out.

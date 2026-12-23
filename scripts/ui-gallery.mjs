@@ -13,7 +13,6 @@ import { fakeProfiles, profile } from "./lib/fake-profiles.mjs";
 import {
   filePick,
   passkeyAsk,
-  pretendBrowser,
   remotePage,
   serverStatus,
   serveSession,
@@ -896,46 +895,26 @@ await draw(
   },
 );
 
-await draw("session-passkey", inSession(), async ({ page, options, button, shot }) => {
+await draw("session-passkey", inSession(), async ({ page, options, shot }) => {
   let ask;
-  const show = async (kind, ...names) => {
+  const show = async (surface, kind, fields) => {
     if (ask) options.send({ t: "passkey-ask-end", id: ask.id });
-    const saved = names.map((name, index) => ({ id: String(index), name }));
-    options.send((ask = passkeyAsk(kind, "plan", kind === "get" ? { saved } : {})));
+    options.send((ask = passkeyAsk(kind, "plan", fields)));
     await page.locator("#passkey-card").waitFor();
     // Its buttons take no press at first.
     await page.locator("#passkey-card :disabled").first().waitFor({ state: "detached" });
+    await shot(`session-passkey-${surface}`);
   };
-  await ready(page);
-  // Only the configuration can answer: a phone, Firefox, a Mac.
-  await pretendBrowser(page, "Firefox", "Android");
-  await show("create");
-  await shot("session-passkey-create");
-  await show("get", "studio@example.com");
-  await shot("session-passkey-get");
-  await show("get");
-  await shot("session-passkey-get-none");
-  await pretendBrowser(page, "Google Chrome", "Linux");
-  await show("create");
-  await button("用这台设备");
-  await page.locator("#passkey-card .command").waitFor();
-  await shot("session-passkey-not-allowed");
-  // A computer that is allowed: its Chrome keeps the extension, and its own dialog opens.
-  await page.evaluate(() => {
-    const publicKey = { extensions: { remoteDesktopClientOverride: {} } };
-    PublicKeyCredential.parseCreationOptionsFromJSON = () => publicKey;
-    PublicKeyCredential.parseRequestOptionsFromJSON = () => publicKey;
-    navigator.credentials.get = () => new Promise(() => {});
-  });
-  await show("create");
-  await shot("session-passkey-create-device");
-  await show(
-    "get",
+  const [one, long] = [
     "studio@example.com",
     "一个名字很长的账号 a-very-long-account-name@mail.example.com",
-  );
-  await button("用这台设备");
-  await shot("session-passkey-waiting");
+  ].map((name) => ({ id: name, name }));
+  await ready(page);
+  await show("create", "create");
+  await show("create-other", "create", { savable: false });
+  await show("get", "get", { saved: [one] });
+  await show("get-several", "get", { saved: [one, long] });
+  await show("get-none", "get");
 });
 
 await browser.close();

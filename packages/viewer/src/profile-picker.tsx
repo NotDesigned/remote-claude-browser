@@ -23,6 +23,7 @@ import {
   setAccountPlatform,
   checkAccountExit,
 } from "./accounts";
+import { writeLocalClipboard } from "./chrome/clipboard";
 import { ExitHealthDetails } from "./exit-health";
 import { proxyApi } from "./network-api";
 import { useAsyncAction } from "./async-action";
@@ -31,7 +32,7 @@ import { failureMessage, usePolling } from "./polling";
 import { SavedPasskeyList } from "./passkey/saved-passkeys";
 import { ThemeMenuSection } from "./shell-bar";
 import { localArea, readItem, writeItem } from "./storage";
-import { Command, FormCard, FormEnd, Icon, LoadError, MoreMenu } from "./ui";
+import { FormCard, FormEnd, Icon, LoadError, MoreMenu } from "./ui";
 import { WorkspaceMenu, type WorkspaceMenuProps } from "./workspace-menu";
 
 /** The configuration this device opened last, highlighted on the next picker. */
@@ -249,16 +250,31 @@ function ExitCheck({ account, onStale }: { account: AccountInfo; onStale(): void
 }
 
 function RemoteCcCommands({ id }: { id: string }) {
+  const [copied, setCopied] = useState(false);
+  const command = `remote-cc rcb use ${id}`;
   return (
     <>
       <p class="hint">
         在项目目录里运行一次，之后只需 <code>remote-cc</code>：
       </p>
-      <Command>{`remote-cc rcb use ${id}`}</Command>
+      <code class="command">{command}</code>
       <p class="hint">
         第一次先用 <code>remote-cc account login --rcb {id}</code>{" "}
         登录，登录页会在这个配置的浏览器里打开。
       </p>
+      <div class="actions">
+        <button
+          type="button"
+          class="btn"
+          onClick={() =>
+            void writeLocalClipboard(command)
+              .then(() => setCopied(true))
+              .catch(() => {})
+          }
+        >
+          {copied ? "已复制" : "复制命令"}
+        </button>
+      </div>
     </>
   );
 }

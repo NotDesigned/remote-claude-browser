@@ -1,8 +1,7 @@
 /**
  * A site's side of WebAuthn for the tests: its request as Chrome hands it to the extension, and the
  * checks a site makes on what comes back. Its CBOR and authenticator data parsers are its own, so
- * a mistake in authenticator.ts cannot hide in a shared helper. Used by passkey.accept.ts too, which
- * runs outside vitest.
+ * a mistake in authenticator.ts cannot hide in a shared helper.
  */
 import assert from "node:assert/strict";
 import { createHash, createPublicKey, randomBytes, verify, type KeyObject } from "node:crypto";

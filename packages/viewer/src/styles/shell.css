@@ -574,10 +574,14 @@ body {
 }
 /* A site chooses the names in it, of any length. */
 #passkey-card {
-  min-width: min(340px, calc(100vw - 2 * var(--space-2)));
+  min-width: min(380px, calc(100vw - 2 * var(--space-2)));
   max-height: 60dvh;
   overflow-y: auto;
   overflow-wrap: anywhere;
+}
+#passkey-card .btn {
+  flex: initial;
+  white-space: normal;
 }
 
 /* Files: one going up, and the downloads, at the bottom left. */

@@ -8,23 +8,14 @@ import { createHash, createPublicKey, randomBytes, verify, type KeyObject } from
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
-/** What the site keeps of a passkey. */
-export interface SitePasskey {
-  id: string;
-  account: string;
-  publicKey: KeyObject;
-  signCount: number;
-  /** Whether it may be copied to a backup, which it says of itself for good. */
-  synced: boolean;
-}
-
 /** What came of one request, as the site's server learns it. */
 export interface Outcome {
-  kind: "create" | "get";
   /** How long the page waited for its browser. */
   ms: number;
-  /** The passkey made or signed in with, once every check passed. */
-  passkey?: SitePasskey;
+  /** The id of the passkey made or signed in with, once every check passed. */
+  passkey?: string;
+  /** The page around the one that asked, if that is another site's. */
+  topOrigin?: string;
   /** What the page got instead, as "<name>: <message>", or which check failed. */
   error?: string;
 }
@@ -32,17 +23,20 @@ export interface Outcome {
 /** The site's one account, and its user handle. */
 export const ACCOUNT = "ada@example.com";
 const USER = Buffer.from("user-1").toString("base64url");
+/** WebAuthn takes localhost without HTTPS, and no address: 127.0.0.1 is another site here. */
+const RP_ID = "localhost";
 /** Long enough that only the workbench or the page ends a request. */
 const TIMEOUT_MS = 120_000;
 
 /** The page says what a person would read of it; its server is told the same, and more. */
-const page = (elsewhere: string) => `<!doctype html><html lang="en"><meta charset="utf-8">
+const SHOP = (news: string) => `<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width"><title>Shop</title>
 <body style="font:16px/1.5 sans-serif;margin:24px"><h1>Shop</h1>
 <p><button id="create">Create a passkey</button> <button id="get">Sign in</button>
 <button id="stop">Stop waiting</button></p>
-<p><a href="${elsewhere}/">News</a> <a href="${elsewhere}/" target="_blank">News in a new tab</a></p>
-<p id="said">Welcome</p>
+<p><a href="${news}/">News</a> <a href="${news}/" target="_blank">News in a new tab</a>
+<a href="${news}/partner">Partner</a></p>
+<p id="said">Welcome</p><p id="sees"></p>
 <script>
   let waiting;
   async function ask(kind) {
@@ -65,6 +59,17 @@ const page = (elsewhere: string) => `<!doctype html><html lang="en"><meta charse
   document.getElementById("stop").onclick = () => waiting.abort();
   // The site's own idea to ask, with nobody pressing anything.
   new EventSource("/pushes").onmessage = () => ask("get");
+  (async () => {
+    const { userVerifyingPlatformAuthenticator, conditionalGet } =
+      await PublicKeyCredential.getClientCapabilities();
+    sees.textContent = JSON.stringify([
+      await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(),
+      userVerifyingPlatformAuthenticator,
+      await PublicKeyCredential.isConditionalMediationAvailable(),
+      conditionalGet,
+      typeof chrome.runtime,
+    ]);
+  })();
 </script>`;
 
 const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest();
@@ -80,11 +85,9 @@ const NO_ATTESTATION = Buffer.from(
 /** An ES256 key: {1: 2, 3: -7, -1: 1, -2: x, -3: y}. */
 const COSE_X = Buffer.from("a5010203262001215820", "hex");
 const COSE_Y = Buffer.from("225820", "hex");
-const UP = 0x01;
-const UV = 0x04;
-const BE = 0x08;
-const BS = 0x10;
-const AT = 0x40;
+/** The person was there and verified, and the key may be, and is, backed up. */
+const FLAGS = 0x01 | 0x04 | 0x08 | 0x10;
+const HAS_KEY = 0x40;
 
 interface CredentialJson {
   id: string;
@@ -93,60 +96,38 @@ interface CredentialJson {
   response: Record<string, unknown>;
 }
 
-/**
- * `origin` is where its page is, `rpId` the name its passkeys are for; when that is another site's,
- * this server is that one too and names `origin` in its list. `elsewhere` is an origin of another
- * site that leads to the same server; the two pages link to each other.
- */
-export async function relyingParty(origin: string, rpId: string, elsewhere: string) {
-  const passkeys = new Map<string, SitePasskey>();
+export async function relyingParty() {
+  const passkeys = new Map<string, KeyObject>();
   /** Challenges given out and not yet used. */
   const challenges = new Map<string, "create" | "get">();
   const outcomes: Outcome[] = [];
   const listeners = new Set<ServerResponse>();
 
-  const challenge = (kind: "create" | "get"): string => {
-    const value = randomBytes(32).toString("base64url");
-    challenges.set(value, kind);
-    return value;
-  };
-  const checkClientData = (kind: "create" | "get", data: Buffer): void => {
+  const checkClientData = (kind: "create" | "get", data: Buffer): string | undefined => {
     const client = JSON.parse(data.toString("utf8")) as Record<string, unknown>;
     assert.equal(client.type, `webauthn.${kind}`);
-    assert.equal(
-      challenges.get(String(client.challenge)),
-      kind,
-      "a challenge of this site, unused",
-    );
-    challenges.delete(String(client.challenge));
+    const challenge = String(client.challenge);
+    assert.equal(challenges.get(challenge), kind, "a challenge of this site, unused");
+    challenges.delete(challenge);
     assert.equal(client.origin, origin);
-    assert.equal(client.crossOrigin, false);
+    const topOrigin = client.topOrigin as string | undefined;
+    assert.equal(client.crossOrigin, topOrigin !== undefined);
+    return topOrigin;
   };
-  /** Everybody's first 37 bytes. */
-  const checkHead = (data: Buffer) => {
-    assert.equal(data.subarray(0, 32).toString("hex"), sha256(rpId).toString("hex"), "the RP ID");
-    const flags = data[32]!;
-    assert.equal(flags & UP, UP, "the person was there");
-    assert.equal(flags & UV, UV, "and verified");
-    if (flags & BS) assert.equal(flags & BE, BE, "only what may be backed up is");
-    return {
-      flags: flags & ~(UP | UV | BE | BS),
-      signCount: data.readUInt32BE(33),
-      synced: (flags & BE) !== 0,
-    };
+  /** Everybody's first 37 bytes: the RP ID, the flags and a signature counter that does not count. */
+  const checkHead = (data: Buffer, flags: number): void => {
+    const head = Buffer.concat([sha256(RP_ID), Buffer.from([flags]), Buffer.alloc(4)]);
+    assert.equal(data.subarray(0, 37).toString("hex"), head.toString("hex"));
   };
 
-  function register({ id, rawId, type, response }: CredentialJson): SitePasskey {
-    assert.equal(type, "public-key");
-    assert.equal(rawId, id);
-    checkClientData("create", bytes(response.clientDataJSON));
+  function register(id: string, response: CredentialJson["response"]): string | undefined {
+    const topOrigin = checkClientData("create", bytes(response.clientDataJSON));
     const attestation = bytes(response.attestationObject);
     const start = NO_ATTESTATION.length;
     assert.equal(attestation.subarray(0, start).toString("hex"), NO_ATTESTATION.toString("hex"));
     const data = attestation.subarray(start + 1);
     assert.equal(data.length, attestation[start], "the attestation ends with authData");
-    const { flags, ...head } = checkHead(data);
-    assert.equal(flags, AT, "a key and no extensions");
+    checkHead(data, FLAGS | HAS_KEY);
     const idEnd = 55 + data.readUInt16BE(53);
     assert.equal(data.subarray(55, idEnd).toString("base64url"), id);
     const key = data.subarray(idEnd);
@@ -162,39 +143,32 @@ export async function relyingParty(origin: string, rpId: string, elsewhere: stri
       y: key.subarray(y).toString("base64url"),
     };
     assert.equal(passkeys.has(id), false, "a passkey nobody has yet");
-    const publicKey = createPublicKey({ key: jwk, format: "jwk" });
-    const passkey = { id, account: ACCOUNT, publicKey, ...head };
-    passkeys.set(id, passkey);
-    return passkey;
+    passkeys.set(id, createPublicKey({ key: jwk, format: "jwk" }));
+    return topOrigin;
   }
 
-  function signIn({ id, rawId, type, response }: CredentialJson): SitePasskey {
-    assert.equal(type, "public-key");
-    assert.equal(rawId, id);
-    const passkey = passkeys.get(id);
-    assert.ok(passkey, "a passkey this site knows");
+  function signIn(id: string, response: CredentialJson["response"]): string | undefined {
+    const publicKey = passkeys.get(id);
+    assert.ok(publicKey, "a passkey this site knows");
     assert.equal(response.userHandle, USER);
     const client = bytes(response.clientDataJSON);
-    checkClientData("get", client);
+    const topOrigin = checkClientData("get", client);
     const data = bytes(response.authenticatorData);
-    const { flags, signCount, synced } = checkHead(data);
-    assert.equal(flags, 0);
-    assert.equal(synced, passkey.synced);
     assert.equal(data.length, 37);
-    // One that counts has to count up; 0 is one that does not.
-    if (signCount || passkey.signCount) assert.ok(signCount > passkey.signCount, "a cloned key");
-    passkey.signCount = signCount;
+    checkHead(data, FLAGS);
     const signed = Buffer.concat([data, sha256(client)]);
-    assert.ok(verify("sha256", signed, passkey.publicKey, bytes(response.signature)), "signature");
-    return passkey;
+    assert.ok(verify("sha256", signed, publicKey, bytes(response.signature)), "signature");
+    return topOrigin;
   }
 
   function options(kind: "create" | "get"): object {
-    const common = { challenge: challenge(kind), timeout: TIMEOUT_MS };
-    if (kind === "get") return { ...common, rpId, userVerification: "required" };
+    const challenge = randomBytes(32).toString("base64url");
+    challenges.set(challenge, kind);
+    const common = { challenge, timeout: TIMEOUT_MS };
+    if (kind === "get") return { ...common, rpId: RP_ID, userVerification: "required" };
     return {
       ...common,
-      rp: { id: rpId, name: "Shop" },
+      rp: { id: RP_ID, name: "Shop" },
       user: { id: USER, name: ACCOUNT, displayName: "Ada" },
       pubKeyCredParams: [{ type: "public-key", alg: -7 }],
       authenticatorSelection: { residentKey: "required", userVerification: "required" },
@@ -211,36 +185,36 @@ export async function relyingParty(origin: string, rpId: string, elsewhere: stri
       ms: number;
     };
     if (credential === undefined) {
-      outcomes.push({ kind, ms, error });
+      outcomes.push({ ms, error });
       return `No passkey: ${error!.slice(0, error!.indexOf(":"))}`;
     }
     try {
-      const passkey = kind === "create" ? register(credential) : signIn(credential);
-      outcomes.push({ kind, ms, passkey: { ...passkey } });
-      return kind === "create" ? "Passkey created" : `Signed in as ${passkey.account}`;
+      const { id, rawId, type, response } = credential;
+      assert.equal(type, "public-key");
+      assert.equal(rawId, id);
+      const topOrigin = kind === "create" ? register(id, response) : signIn(id, response);
+      outcomes.push({ ms, passkey: id, topOrigin });
+      return kind === "create" ? "Passkey created" : `Signed in as ${ACCOUNT}`;
     } catch (failure) {
-      outcomes.push({ kind, ms, error: `The site refuses it: ${(failure as Error).message}` });
+      outcomes.push({ ms, error: `The site refuses it: ${(failure as Error).message}` });
       return "This passkey is not right";
     }
   }
 
   const server = createServer(async (request: IncomingMessage, response) => {
-    const { pathname } = new URL(request.url!, origin);
+    const { host, pathname } = new URL(request.url!, `http://${request.headers.host}`);
     if (pathname === "/pushes") {
       response.writeHead(200, { "content-type": "text/event-stream" }).write("\n");
       listeners.add(response);
       response.on("close", () => listeners.delete(response));
       return;
     }
-    if (pathname === "/.well-known/webauthn") {
-      response.writeHead(200, { "content-type": "application/json" });
-      return void response.end(JSON.stringify({ origins: [origin] }));
-    }
     if (request.method === "GET") {
-      response.writeHead(pathname === "/" ? 200 : 404, { "content-type": "text/html" });
-      const news = `<!doctype html><title>News</title><p>Nothing new</p><a href="${origin}/">Shop</a>`;
+      response.writeHead(200, { "content-type": "text/html" });
+      if (host === new URL(origin).host) return void response.end(SHOP(elsewhere));
+      const frame = `<iframe src="${origin}/" allow="publickey-credentials-get" width="600" height="400"></iframe>`;
       return void response.end(
-        new URL(origin).host === request.headers.host ? page(elsewhere) : news,
+        `<!doctype html><title>News</title><p>Nothing new</p><a href="${origin}/">Shop</a>${pathname === "/partner" ? frame : ""}`,
       );
     }
     let body = "";
@@ -250,8 +224,13 @@ export async function relyingParty(origin: string, rpId: string, elsewhere: stri
     response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answer));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  const origin = `http://localhost:${port}`;
+  const elsewhere = `http://127.0.0.1:${port}`;
   return {
-    port: (server.address() as AddressInfo).port,
+    origin,
+    /** Another site: "News", and "Partner" with the site in a frame. They link to each other. */
+    elsewhere,
     outcomes,
     /** Its open pages ask to sign in, by themselves; how many there are. */
     push(): number {

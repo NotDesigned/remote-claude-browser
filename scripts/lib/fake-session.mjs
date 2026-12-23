@@ -51,43 +51,16 @@ export function filePick(tab) {
   };
 }
 
-/** A site asks for a passkey in `tab`: what the gateway sends (protocol's passkey.ts). */
-export function passkeyAsk(kind, tab, fields = {}) {
-  const origin = "https://claude.ai";
-  const options = {
-    challenge: "3q2-7w",
-    extensions: { remoteDesktopClientOverride: { origin, sameOriginWithAncestors: true } },
-    ...(kind === "create"
-      ? {
-          rp: { id: "claude.ai", name: "Claude" },
-          user: { id: "dXNlcg", name: "studio@example.com", displayName: "工作室" },
-          pubKeyCredParams: [{ type: "public-key", alg: -7 }],
-          authenticatorSelection: { residentKey: "required", userVerification: "preferred" },
-        }
-      : { rpId: "claude.ai" }),
-  };
-  return {
-    t: "passkey-ask",
-    id: `passkey-${++asks}`,
-    tab,
-    kind,
-    origin,
-    options: JSON.stringify(options),
-    ...(kind === "get" ? { saved: [] } : { name: "studio@example.com", savable: true }),
-    ...fields,
-  };
-}
-
-/** Lets `page` believe it runs in another browser: whether it can use its own passkeys depends on it. */
-export function pretendBrowser(page, brand, platform) {
-  return page.evaluate(
-    ([brand, platform]) => {
-      const value = { platform, brands: [{ brand, version: "161" }] };
-      Object.defineProperty(navigator, "userAgentData", { value, configurable: true });
-    },
-    [brand, platform],
-  );
-}
+/** A site asks for a passkey in `tab`: what the gateway sends. */
+export const passkeyAsk = (kind, tab, fields = {}) => ({
+  t: "passkey-ask",
+  id: `passkey-${++asks}`,
+  tab,
+  kind,
+  host: "claude.ai",
+  ...(kind === "create" ? { name: "studio@example.com", savable: true } : { saved: [] }),
+  ...fields,
+});
 
 /**
  * Greets a viewer of session `sid` and answers what it sends. `page` shows in the active one of

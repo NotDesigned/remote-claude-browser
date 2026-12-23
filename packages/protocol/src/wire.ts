@@ -356,8 +356,8 @@ export type Down =
   /** The request was answered elsewhere or gave up: its prompt goes away. */
   | { t: "notify-ask-end"; id: string }
   /**
-   * The page in `tab` asks for a passkey (see passkey.ts). Only to a viewer that drives that tab;
-   * one that connects while the request is open gets it again, with the same id.
+   * The page in `tab` asks for a passkey (see passkey.ts). Only to the viewer that drives it; one
+   * that connects while the request is open gets it again, with the same id.
    */
   | ({ t: "passkey-ask"; tab: TabId } & PasskeyAsk)
   /** The request was answered, withdrawn or out of time: its card goes away. */
@@ -509,7 +509,7 @@ export type Up =
   | { t: "notify-event"; id: string; type: NotifyEventType }
   /** The person's answer to a `notify-ask`; "default" when they closed it unanswered. */
   | { t: "notify-answer"; id: string; state: NotifyPermission }
-  /** The person's answer to a `passkey-ask`: untrusted, see readPasskeyAnswer. */
+  /** The person's answer to a `passkey-ask`. */
   | { t: "passkey-answer"; id: string; answer: PasskeyAnswer };
 
 /** What travels on the notification feed (see notify.ts), never on the WebSocket. */

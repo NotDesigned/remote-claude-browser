@@ -1,29 +1,17 @@
 /**
  * Decides who answers a site's passkey request: the person who drives a session whose tab in front
- * shows the asking origin, with their own device or with a passkey the gateway keeps for the
- * profile. Chrome names only the origin, never the tab, so with several such sessions on one
- * browser each is asked and the first answer counts. With none, the site hears no at once.
+ * shows the asking origin, with a passkey the gateway keeps for the profile. Chrome names only the
+ * origin, never the tab, so with several such sessions on one browser each is asked and the first
+ * answer counts. With none, the site hears no at once.
  *
  * Chrome keeps a request until it is completed, even after its page left; whatever ends an ask here
  * other than the page's own withdrawal completes it, in the words Chrome itself uses.
  */
-import {
-  readPasskeyAnswer,
-  type Down,
-  type PasskeyAnswer,
-  type PasskeyAsk,
-  type PasskeyError,
-} from "@mirror/protocol";
+import type { Down, PasskeyAsk } from "@mirror/protocol";
 import { randomUUID } from "node:crypto";
 import type { BrowserHandle } from "../browser/launch";
 import type { CdpSend, TargetRef } from "../types";
-import {
-  createPasskey,
-  readRequest,
-  signIn,
-  type Passkey,
-  type PasskeyRequest,
-} from "./authenticator";
+import { createPasskey, readRequest, signIn, type PasskeyRequest } from "./authenticator";
 import {
   REFUSALS,
   type PasskeyChannel,
@@ -94,47 +82,55 @@ export function createPasskeyRelay(deps: PasskeyRelayDeps) {
     clearTimeout(ask.timer);
     for (const sid of ask.places.keys()) deps.publish(sid, { t: "passkey-ask-end", id: ask.id });
   };
-  const refuse = async (ask: Pick<Ask, "complete">, name: PasskeyError): Promise<void> => {
+  const refuse = async (
+    ask: Pick<Ask, "complete">,
+    name: keyof typeof REFUSALS = "NotAllowedError",
+  ): Promise<void> => {
     await ask.complete({ error: REFUSALS[name] });
   };
   const giveUp = (ask: Ask): void => {
     end(ask);
-    void refuse(ask, "NotAllowedError");
+    void refuse(ask);
   };
-  /** Whether the site has it. A response Chrome cannot read must not leave the page waiting. */
-  const give = async (ask: Ask, responseJson: string): Promise<boolean> => {
+  const give = async (ask: Ask, responseJson: string): Promise<void> => {
     const refusal = await ask.complete({ responseJson });
-    if (refusal === null) return true;
-    deps.report("a passkey answer was not accepted", new Error(refusal));
-    await refuse(ask, "NotAllowedError");
-    return false;
+    if (refusal !== null) throw new Error(refusal);
   };
+  /** The profile's passkeys that the site takes. */
+  const fitting = (profile: string, { site, credentials }: PasskeyRequest) =>
+    store
+      .usable(profile, site)
+      .filter(({ id }) => credentials.length === 0 || credentials.includes(id));
 
-  async function respond(
-    ask: Ask,
-    { topOrigin }: Place,
-    answer: PasskeyAnswer | null,
-  ): Promise<void> {
-    const { profile, card } = ask;
+  /** `answer` is untrusted: whatever is not on the card is a no. */
+  async function respond(ask: Ask, { topOrigin }: Place, answer: unknown): Promise<void> {
+    const { profile } = ask;
     const request = { ...ask.request, topOrigin };
-    if (answer === null || "error" in answer)
-      return refuse(ask, answer?.error ?? "NotAllowedError");
-    if (answer.by === "device") return void (await give(ask, answer.response));
-    if (card.kind === "get") {
-      const offered = card.saved.find(({ id }) => id === answer.credential);
-      const passkey = store.usable(profile, request.site).find(({ id }) => id === offered?.id);
-      if (!passkey) return refuse(ask, "NotAllowedError");
-      return void (await give(ask, signIn(request, passkey)));
+    if (request.kind === "get") {
+      const passkey = fitting(profile, request).find(({ id }) => id === answer);
+      return passkey ? give(ask, signIn(request, passkey)) : refuse(ask);
     }
-    if (request.kind !== "create" || !request.savable || answer.credential !== undefined)
-      return refuse(ask, "NotAllowedError");
+    if (answer !== true || !request.savable) return refuse(ask);
     if (store.usable(profile, request.site).some(({ id }) => request.credentials.includes(id)))
       return refuse(ask, "InvalidStateError");
     // Kept before the site hears of it: a site must not hold a passkey nobody has.
     const { passkey, response } = createPasskey(request);
     store.add(profile, passkey);
-    if (await give(ask, response)) store.replaceOlder(profile, passkey);
-    else store.remove(profile, passkey.id);
+    try {
+      await give(ask, response);
+    } catch (error) {
+      store.remove(profile, passkey.id);
+      throw error;
+    }
+    store.replaceOlder(profile, passkey);
+  }
+
+  function cardFor(profile: string, id: string, request: PasskeyRequest): PasskeyAsk {
+    const { host } = new URL(request.origin);
+    if (request.kind === "create")
+      return { id, host, kind: "create", name: request.user.name, savable: request.savable };
+    const saved = fitting(profile, request).map(({ id, name }) => ({ id, name }));
+    return { id, host, kind: "get", saved };
   }
 
   function begin(
@@ -142,31 +138,22 @@ export function createPasskeyRelay(deps: PasskeyRelayDeps) {
     { request: number, kind, options }: SiteAsks,
     complete: Ask["complete"],
   ): void {
+    const id = randomUUID();
     let request: PasskeyRequest;
+    let card: PasskeyAsk;
     try {
       request = readRequest(kind, options);
+      card = cardFor(profile, id, request);
     } catch {
-      void refuse({ complete }, "NotAllowedError");
+      void refuse({ complete });
       return;
     }
-    const id = randomUUID();
-    const card = { id, origin: request.origin, options };
-    const fits = (passkey: Passkey) =>
-      request.credentials.length === 0 || request.credentials.includes(passkey.id);
-    const saved = () =>
-      store
-        .usable(profile, request.site)
-        .filter(fits)
-        .map(({ id, name }) => ({ id, name }));
     const ask: Ask = {
       id,
       profile,
       number,
       request,
-      card:
-        request.kind === "create"
-          ? { ...card, kind: "create", name: request.user.name, savable: request.savable }
-          : { ...card, kind: "get", saved: saved() },
+      card,
       places: new Map(),
       timer: setTimeout(() => giveUp(ask), request.timeoutMs).unref(),
       complete,
@@ -268,9 +255,9 @@ export function createPasskeyRelay(deps: PasskeyRelayDeps) {
       const place = ask?.places.get(sid);
       if (!ask || !place) return;
       end(ask);
-      respond(ask, place, readPasskeyAnswer(value)).catch((error: unknown) => {
+      respond(ask, place, value).catch((error: unknown) => {
         deps.report("passkey answer failed", error);
-        void refuse(ask, "NotAllowedError");
+        void refuse(ask);
       });
     },
   };

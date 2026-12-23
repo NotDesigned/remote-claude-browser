@@ -64,11 +64,10 @@ it("shows a passkey card to whoever drives the session, again when they come bac
     t: "passkey-ask",
     tab: "T1",
     id: "p1",
-    origin: "https://claude.ai",
+    host: "claude.ai",
     kind: "create",
     name: "me@example.com",
     savable: true,
-    options: "{}",
   };
   const answers: unknown[][] = [];
   const hub = createViewerHub({
@@ -123,9 +122,8 @@ it("shows a passkey card to whoever drives the session, again when they come bac
     expect(second.received).toContainEqual(card);
     expect(hub.sendDriver("s2", card)).toBe(false);
 
-    const answer = { error: "NotAllowedError" } as const;
-    second.socket.send(encodeMsg({ t: "passkey-answer", id: "p1", answer }));
-    await vi.waitFor(() => expect(answers).toEqual([["s1", "p1", answer]]));
+    second.socket.send(encodeMsg({ t: "passkey-answer", id: "p1", answer: true }));
+    await vi.waitFor(() => expect(answers).toEqual([["s1", "p1", true]]));
   } finally {
     await hub.close();
     server.close();
