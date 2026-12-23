@@ -1,16 +1,10 @@
 import type { FastifyInstance } from "fastify";
 import type { IncomingMessage } from "node:http";
-import type { FrontendUser } from "../auth/users";
+import type { ExitHealth, FrontendUser } from "@mirror/protocol";
+import type { CheckedRoute, Route } from "../api-route";
 import { messageAnswer, type ErrorStyle } from "../http-errors";
-import type { ExitHealth } from "./timezone";
 import { SubscriptionFormatError } from "./subscription";
-import {
-  MAX_SUBSCRIPTION_BYTES,
-  ProxyCatalogError,
-  type ProxyCatalog,
-  type ProxySourceInput,
-  type ProxySourceUpdate,
-} from "./catalog";
+import { MAX_SUBSCRIPTION_BYTES, ProxyCatalogError, type ProxyCatalog } from "./catalog";
 
 /**
  * Proxy routes answer `{ error: message, code }`. Unusable subscription text is the person's to
@@ -48,17 +42,20 @@ export function registerProxyRoutes(
       },
     },
   };
-  app.get("/api/proxy-sources", { config }, async (request, reply) =>
-    reply
-      .header("cache-control", "no-store")
-      .send({ sources: options.catalog.listSources(userFor(request.raw)) }),
+  app.get<Route<"GET /api/proxy-sources">>(
+    "/api/proxy-sources",
+    { config },
+    async (request, reply) =>
+      reply
+        .header("cache-control", "no-store")
+        .send({ sources: options.catalog.listSources(userFor(request.raw)) }),
   );
-  app.get("/api/proxies", { config }, async (request, reply) =>
+  app.get<Route<"GET /api/proxies">>("/api/proxies", { config }, async (request, reply) =>
     reply
       .header("cache-control", "no-store")
       .send({ proxies: options.catalog.listNodes(userFor(request.raw)) }),
   );
-  app.post<{ Params: { id: string } }>(
+  app.post<Route<"POST /api/proxies/:id/check">>(
     "/api/proxies/:id/check",
     { config },
     async (request, reply) => {
@@ -69,7 +66,7 @@ export function registerProxyRoutes(
       });
     },
   );
-  app.get<{ Params: { id: string } }>(
+  app.get<Route<"GET /api/proxy-sources/:id/usage">>(
     "/api/proxy-sources/:id/usage",
     { config },
     async (request, reply) =>
@@ -77,10 +74,14 @@ export function registerProxyRoutes(
         usage: options.catalog.sourceUsage(userFor(request.raw), request.params.id),
       }),
   );
-  app.post<{ Body: ProxySourceInput }>("/api/proxy-sources", sourceBody, async (request) => ({
-    source: await options.catalog.importSource(userFor(request.raw), request.body),
-  }));
-  app.patch<{ Params: { id: string }; Body: ProxySourceUpdate }>(
+  app.post<CheckedRoute<"POST /api/proxy-sources">>(
+    "/api/proxy-sources",
+    sourceBody,
+    async (request) => ({
+      source: await options.catalog.importSource(userFor(request.raw), request.body),
+    }),
+  );
+  app.patch<CheckedRoute<"PATCH /api/proxy-sources/:id">>(
     "/api/proxy-sources/:id",
     sourceBody,
     async (request) => ({
@@ -91,14 +92,14 @@ export function registerProxyRoutes(
       ),
     }),
   );
-  app.post<{ Params: { id: string } }>(
+  app.post<Route<"POST /api/proxy-sources/:id/refresh">>(
     "/api/proxy-sources/:id/refresh",
     { config },
     async (request) => ({
       source: await options.catalog.refreshSource(userFor(request.raw), request.params.id),
     }),
   );
-  app.delete<{ Params: { id: string } }>(
+  app.delete<Route<"DELETE /api/proxy-sources/:id">>(
     "/api/proxy-sources/:id",
     { config },
     async (request, reply) => {

@@ -82,20 +82,16 @@ describe("the requests index.html starts before the scripts arrive", () => {
     );
     vi.stubGlobal("window", { __mirrorBootRequests: requests });
     vi.stubGlobal("fetch", fetcher);
-    await apiFetch("/api/me", { method: "POST" });
-    await apiFetch("/api/client/session", {
-      method: "POST",
-      body: JSON.stringify({ clientKey: key, sid: "client-4" }),
-    });
+    await apiFetch("POST /api/me" as "GET /api/me");
+    await apiFetch("POST /api/client/session", { body: { clientKey: key, sid: "client-4" } });
     expect(fetcher).toHaveBeenCalledTimes(2);
-    const session = await apiFetch(
-      "/api/client/session",
-      { method: "POST", body: JSON.stringify({ clientKey: key, sid: "client-3" }) },
-      { signal: new AbortController().signal },
-    );
+    const session = await apiFetch("POST /api/client/session", {
+      body: { clientKey: key, sid: "client-3" },
+      signal: new AbortController().signal,
+    });
     await expect(session.json()).resolves.toEqual({ path: "/api/client/session" });
-    await expect(apiRequest("/api/me")).resolves.toEqual({ path: "/api/me" });
-    await expect(apiRequest("/api/me")).resolves.toEqual({ path: "again" });
+    await expect(apiRequest("GET /api/me")).resolves.toEqual({ path: "/api/me" });
+    await expect(apiRequest("GET /api/me")).resolves.toEqual({ path: "again" });
     expect(fetcher).toHaveBeenCalledTimes(3);
   });
 
@@ -103,7 +99,7 @@ describe("the requests index.html starts before the scripts arrive", () => {
     const pending = new Promise<Response>(() => {});
     vi.stubGlobal("window", { __mirrorBootRequests: { "GET /api/me": pending } });
     const controller = new AbortController();
-    const waiting = apiFetch("/api/me", {}, { signal: controller.signal });
+    const waiting = apiFetch("GET /api/me", { signal: controller.signal });
     controller.abort();
     await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
   });
@@ -116,6 +112,6 @@ describe("the requests index.html starts before the scripts arrive", () => {
       "fetch",
       vi.fn<typeof fetch>(async () => new Response('{"ok":1}', { status: 200, headers: json })),
     );
-    await expect(apiRequest("/api/me")).resolves.toEqual({ ok: 1 });
+    await expect(apiRequest("GET /api/me")).resolves.toEqual({ ok: 1 });
   });
 });

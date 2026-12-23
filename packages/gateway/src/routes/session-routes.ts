@@ -4,10 +4,13 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { performance } from "node:perf_hooks";
+import type { ClientSession } from "@mirror/protocol";
+import type { CheckedRoute, Route } from "../api-route";
 import { isClaudeTheme } from "../claude/theme";
 import { profileForbidden, type SessionAccess } from "../auth/session-access";
 import { isPhoneRequest } from "../browser/phone-identity";
 import { CpaError } from "../cpa/store";
+import { HttpError } from "../http-errors";
 import type { registerRemoteCcRoutes } from "../remote-cc/routes";
 import type { ClientRuntime } from "../session/client-runtime";
 import { ClientSessionError } from "../session/clients";
@@ -47,14 +50,14 @@ export function registerSessionRoutes(
   const { currentOwner, requireLiveOwner, userIdForOwner } = access;
   const requireSession = ctx.requireSession;
 
-  app.get<{ Querystring: { sid?: string } }>("/api/status", async (request, reply) => {
-    if (!currentOwner(request.raw)) return reply.code(401).send({ error: "请重新输入访问密码" });
+  app.get<Route<"GET /api/status">>("/api/status", async (request, reply) => {
+    if (!currentOwner(request.raw)) throw new HttpError(401, { error: "请重新输入访问密码" });
     const sid = request.query.sid;
     if (sid && !access.ownsSession(request.raw, sid))
-      return reply.code(403).send({ error: "这个会话不属于当前客户端" });
+      throw new HttpError(403, { error: "这个会话不属于当前客户端" });
     return reply.header("cache-control", "no-store").send(ctx.status(sid));
   });
-  app.post<{ Body: { clientKey?: unknown; sid?: unknown; account?: unknown } }>(
+  app.post<Route<"POST /api/client/session">>(
     "/api/client/session",
     { config: workspace.config },
     async (request, reply) => {
@@ -62,7 +65,7 @@ export function registerSessionRoutes(
       const timing = new Timing();
       const queued = performance.now();
       const result = await withTiming(timing, () =>
-        lock.run(async () => {
+        lock.run(async (): Promise<ClientSession> => {
           timing.add("queue", performance.now() - queued);
           const user = requireLiveOwner(request.raw, owner);
           const chosen = request.body?.account;
@@ -132,7 +135,7 @@ export function registerSessionRoutes(
     },
   );
   /** Moves a session to another profile. Its windows close; the viewer reconnects to new ones. */
-  app.post<{ Params: { sid: string }; Body: { account?: unknown } }>(
+  app.post<Route<"POST /api/client/session/:sid/account">>(
     "/api/client/session/:sid/account",
     { bodyLimit: 1024, config: workspace.config },
     async (request) => {
@@ -147,7 +150,7 @@ export function registerSessionRoutes(
       return { account: clientSessions.profileOf(request.params.sid) };
     },
   );
-  app.delete<{ Params: { sid: string } }>(
+  app.delete<Route<"DELETE /api/client/session/:sid">>(
     "/api/client/session/:sid",
     { config: workspace.config },
     async (request, reply) => {
@@ -159,7 +162,7 @@ export function registerSessionRoutes(
       return reply.code(204).send();
     },
   );
-  app.get<{ Params: { sid: string } }>(
+  app.get<Route<"GET /s/:sid/theme">>(
     "/s/:sid/theme",
     { preHandler: requireSession() },
     async (request) => ({
@@ -170,18 +173,18 @@ export function registerSessionRoutes(
           .catch(() => null)) ?? null,
     }),
   );
-  app.post<{ Params: { sid: string }; Body: { theme?: unknown; systemDark?: unknown } }>(
+  app.post<Route<"POST /s/:sid/theme">>(
     "/s/:sid/theme",
     { preHandler: requireSession(), bodyLimit: 1024 },
-    async (request, reply) => {
+    async (request) => {
       const { theme, systemDark } = request.body ?? {};
-      if (!isClaudeTheme(theme)) return reply.code(400).send({ error: "未知的外观" });
+      if (!isClaudeTheme(theme)) throw new HttpError(400, { error: "未知的外观" });
       const applied =
         (await registry.get(request.params.sid)?.theme.set(theme, systemDark === true)) ?? false;
       return { applied };
     },
   );
-  app.post<{ Params: { sid: string }; Body: { instanceId: string; state: string } }>(
+  app.post<CheckedRoute<"POST /api/client/session/:sid/cpa/oauth">>(
     "/api/client/session/:sid/cpa/oauth",
     {
       config: workspace.config,
@@ -226,7 +229,7 @@ export function registerSessionRoutes(
       });
     },
   );
-  app.post<{ Params: { sid: string; id: string } }>(
+  app.post<Route<"POST /api/client/session/:sid/remote-cc/logins/:id/open">>(
     "/api/client/session/:sid/remote-cc/logins/:id/open",
     { preHandler: requireSession(), bodyLimit: 1024, config: workspace.config },
     async (request) => {

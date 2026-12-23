@@ -1,6 +1,7 @@
 /** An administrator acting as another user: how it starts, and the line above everything after. */
+import type { FrontendUser } from "@mirror/protocol";
 import { useAsyncAction } from "./async-action";
-import { actAs, type FrontendUser } from "./users";
+import { actAs } from "./users";
 
 export function ActingBar({ user }: { user: FrontendUser }) {
   const { busy, error, run } = useAsyncAction();

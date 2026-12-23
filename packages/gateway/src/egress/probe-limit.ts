@@ -7,7 +7,7 @@ import { randomBytes } from "node:crypto";
 import { ProxyCatalogError } from "./catalog";
 import type { MihomoProxy } from "./mihomo";
 import type { createRuntimeClient } from "./runtime-client";
-import type { ExitHealth } from "./timezone";
+import type { ExitHealth } from "@mirror/protocol";
 
 export const MAX_EXIT_CHECKS_PER_USER = 2;
 export const MAX_EXIT_CHECKS = 8;

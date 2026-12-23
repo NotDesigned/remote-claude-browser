@@ -3,7 +3,15 @@
  * downloads, clipboard, voice and build-skew reloads. It reports everything the shell shows as
  * RuntimeActions; useMirrorRuntime keeps those in a reducer and starts one of these per session.
  */
-import type { Down, InputAckMsg, InputUp, ResumeCursor, TabId, Up } from "@mirror/protocol";
+import type {
+  ClientSlot,
+  Down,
+  InputAckMsg,
+  InputUp,
+  ResumeCursor,
+  TabId,
+  Up,
+} from "@mirror/protocol";
 import {
   CAP_LIVE_TREE,
   EventType,
@@ -17,13 +25,7 @@ import { apiRequest } from "../api";
 import { createDownloadNotices } from "../auto-download";
 import { createBuildSkew } from "../build-skew";
 import { createClipboardWriter } from "../chrome/clipboard";
-import type { DownloadEntry } from "../chrome/downloads";
-import {
-  clientGatewayUrl,
-  preferredPxQuality,
-  type ClientSession,
-  type ViewMode,
-} from "../client-session";
+import { clientGatewayUrl, preferredPxQuality, type ViewMode } from "../client-session";
 import { createServerClock } from "../clock";
 import { attachMirrorInput } from "../input";
 import { externalLink } from "../input/default-actions";
@@ -129,7 +131,7 @@ export interface InputLabHandle {
 export interface MirrorRuntimeOptions {
   host: HTMLElement;
   /** The client session; a fixture page has none. */
-  sid: ClientSession["sid"] | undefined;
+  sid: ClientSlot | undefined;
   /** Replay this recording instead of connecting. */
   fixturePath: string | null;
   /** The view the entry address or memory asks for, applied once tabs exist. */
@@ -442,15 +444,12 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       },
     });
     try {
-      const result = await apiRequest<Extract<Down, { t: "filepick" }> | undefined>(
-        `/s/${encodeURIComponent(sid)}/uploads/prepare`,
-        "POST",
-        { tab },
-        undefined,
-        { signal: request.signal },
-      );
+      const result = await apiRequest("POST /s/:sid/uploads/prepare", {
+        params: { sid },
+        body: { tab },
+        signal: request.signal,
+      });
       if (disposed || request.signal.aborted) return;
-      if (result === undefined) throw new Error("远端附件入口尚未就绪");
       uploads.handlePick(result, sid);
     } catch (error) {
       if (disposed || request.signal.aborted) return;
@@ -844,15 +843,12 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     buildSkew.observe(message.build);
     sessionId = message.sessionId;
     dispatch({ type: "hello", viewerId: message.viewerId, driver: message.role === "driver" });
-    void apiRequest<DownloadEntry[] | undefined>(
-      `/s/${encodeURIComponent(message.sessionId)}/downloads`,
-      "GET",
-      undefined,
-      undefined,
-      { signal: controller.signal },
-    )
+    void apiRequest("GET /s/:sid/downloads", {
+      params: { sid: message.sessionId },
+      signal: controller.signal,
+    })
       .then((entries) => {
-        if (!disposed && Array.isArray(entries)) downloads.listed(entries);
+        if (!disposed) downloads.listed(entries);
       })
       .catch(() => undefined);
   };

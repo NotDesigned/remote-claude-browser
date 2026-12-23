@@ -1,13 +1,15 @@
 /** Persisted service logins; a remembered device alone never grants another user's browser. */
 import type { FastifyInstance, FastifyReply, preHandlerAsyncHookHandler } from "fastify";
 import type { IncomingMessage } from "node:http";
+import type { FrontendUser } from "@mirror/protocol";
+import type { Route } from "../api-route";
 import { createAttemptLimiter } from "./attempt-limiter";
 import { clearCookie, readCookie, secureCookie } from "./cookies";
 import { renderGatePage } from "./gate-page";
 import { isOwnOrigin } from "./origin";
 import { SESSION_COOKIE } from "./middleware";
 import { OidcError, type Oidc } from "./oidc";
-import { USER_SESSION_TTL_MS, UserStoreError, type FrontendUser, type UserStore } from "./users";
+import { USER_SESSION_TTL_MS, UserStoreError, type UserStore } from "./users";
 
 export const USER_COOKIE = "__Host-mirror-user";
 const FORM_TYPE = "application/x-www-form-urlencoded";
@@ -265,7 +267,7 @@ export function createUserGate(options: {
           }
         });
       }
-      app.post("/logout", async (request, reply) => {
+      app.post<Route<"POST /logout">>("/logout", async (request, reply) => {
         const user = currentUser(request.raw);
         options.store.revokeSession(userSessionToken(request.raw));
         try {

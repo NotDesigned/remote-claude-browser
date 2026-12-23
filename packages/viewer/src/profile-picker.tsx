@@ -5,28 +5,30 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 
+import type {
+  AccountInfo,
+  AccountList,
+  BrowserPlatform,
+  ExitHealth,
+  ProxyNodeInfo,
+  ThemePreference,
+} from "@mirror/protocol";
 import {
   createAccount,
   deleteAccount,
   listAccounts,
   renameAccount,
   setDefaultAccount,
-  listProxyChoices,
   setAccountProxy,
   setAccountPlatform,
   checkAccountExit,
-  type ProxyChoice,
-  type AccountInfo,
-  type AccountList,
-  type BrowserPlatform,
 } from "./accounts";
 import { writeLocalClipboard } from "./chrome/clipboard";
 import { ExitHealthDetails } from "./exit-health";
-import { proxyApi, type ExitHealth } from "./network-api";
+import { proxyApi } from "./network-api";
 import { useAsyncAction } from "./async-action";
 import { createBackdropDismiss, useConfirm } from "./panel";
 import { failureMessage, usePolling } from "./polling";
-import type { ThemePreference } from "./app/use-theme";
 import { ThemeMenuSection } from "./shell-bar";
 import { localArea, readItem, writeItem } from "./storage";
 import { FormCard, FormEnd, Icon, LoadError, MoreMenu } from "./ui";
@@ -51,7 +53,7 @@ type Open =
   | { kind: "create" }
   | { kind: "check"; id: string; asked: number }
   | { kind: "details" | "remote-cc" | "rename"; id: string }
-  | { kind: "proxy"; id: string; choices: ProxyChoice[]; value: string }
+  | { kind: "proxy"; id: string; choices: ProxyNodeInfo[]; value: string }
   | { kind: "platform"; id: string; value: BrowserPlatform };
 
 /** A configuration opens only through an exit that still exists. */
@@ -82,7 +84,7 @@ function ProfileCard(props: {
 }) {
   const { account } = props;
   const exitRequired = lacksExit(account);
-  const signedIn = account.signedIn === true;
+  const signedIn = account.signedIn;
   const act = (action: CardAction) => () => props.onAction(action);
   return (
     <div class="profile-entry card" data-current={props.current} data-last={props.last}>
@@ -284,7 +286,7 @@ function Facts({ entries }: { entries: [string, string | undefined | false][] })
   );
 }
 
-function ExitOptions({ choices }: { choices: readonly ProxyChoice[] }) {
+function ExitOptions({ choices }: { choices: readonly ProxyNodeInfo[] }) {
   return (
     <>
       {choices.map((node) => (
@@ -312,7 +314,7 @@ export function ProfilePicker(props: {
 }) {
   // Every 5 s while the tab is visible; a failed poll shows until one succeeds. Actions change the
   // list in place until the next poll.
-  const polled = usePolling(() => listAccounts(null), 5000);
+  const polled = usePolling(() => listAccounts(), 5000);
   const loadError = polled.error;
   /** Null until the first poll answers. */
   const accounts = polled.data?.accounts ?? null;
@@ -329,7 +331,7 @@ export function ProfilePicker(props: {
   const [open, setOpen] = useState<Open | null>(null);
   const creating = open?.kind === "create";
   const [name, setName] = useState("");
-  const [creationProxies, setCreationProxies] = useState<ProxyChoice[] | null>(null);
+  const [creationProxies, setCreationProxies] = useState<ProxyNodeInfo[] | null>(null);
   const [creationProxyId, setCreationProxyId] = useState("");
   const [creationPlatform, setCreationPlatform] = useState<BrowserPlatform>("macos");
   const [proxyRefresh, setProxyRefresh] = useState(0);
@@ -340,10 +342,11 @@ export function ProfilePicker(props: {
     if (!creating || props.proxyManagerOpen) return;
     let active = true;
     setCreationProxies(null);
-    void listProxyChoices()
-      .then((available) => {
+    void proxyApi
+      .proxies()
+      .then(({ proxies }) => {
         if (!active) return;
-        const choices = available.filter(
+        const choices = proxies.filter(
           (node) => !props.requiredProxyId || node.id === props.requiredProxyId,
         );
         setCreationProxies(choices);
@@ -412,7 +415,7 @@ export function ProfilePicker(props: {
 
   const editProxy = (account: AccountInfo) =>
     run(async () => {
-      const choices = await listProxyChoices();
+      const { proxies: choices } = await proxyApi.proxies();
       setOpen({ kind: "proxy", id: account.id, choices, value: account.proxyId ?? "" });
     });
   const saveProxy = async (
@@ -437,7 +440,7 @@ export function ProfilePicker(props: {
           title: "更换网络出口？",
           message: warning,
           confirmLabel: "更换出口",
-          danger: account.proxyId !== null && account.proxyId !== undefined,
+          danger: account.proxyId !== null,
         }))
       )
         return;
@@ -500,7 +503,7 @@ export function ProfilePicker(props: {
     if (!canCreate || !creationProxy) return;
     await run(() => createAndOpen(creationProxy));
   };
-  const createAndOpen = async (creationProxy: ProxyChoice) => {
+  const createAndOpen = async (creationProxy: ProxyNodeInfo) => {
     setCreationProgress("正在检查出口…");
     let created = false;
     try {
@@ -650,7 +653,7 @@ export function ProfilePicker(props: {
               entries={[
                 ["系统", PLATFORM_LABELS[account.platform]],
                 ["出口", account.proxyName ?? "未设置出口"],
-                ["账号", account.signedIn === true && (account.email ?? undefined)],
+                ["账号", account.signedIn && (account.email ?? undefined)],
                 ["时区", account.timeZone],
                 ["启动时 IP", account.exitIp],
                 [

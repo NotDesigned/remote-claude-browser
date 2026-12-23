@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { open, readdir, rm, stat, type FileHandle } from "node:fs/promises";
 import { Readable } from "node:stream";
 
+import type { Route } from "./api-route";
 import type { BrowserHandle, BrowserSessionEventMap } from "./browser/launch";
 import { uniqueKey } from "./transfer-key";
 
@@ -294,7 +295,7 @@ export function registerDownloadRoutes(app: FastifyInstance, options: DownloadRo
     throw new TypeError("download route requires the SEC-2 session preHandler");
   }
 
-  app.get<{ Params: { sid: string } }>(
+  app.get<Route<"GET /s/:sid/downloads">>(
     "/s/:sid/downloads",
     { preHandler: options.preHandler },
     async (request, reply) =>
@@ -302,7 +303,7 @@ export function registerDownloadRoutes(app: FastifyInstance, options: DownloadRo
         .header("cache-control", "no-store")
         .send(options.managerFor(request.params.sid)?.list(request.params.sid) ?? []),
   );
-  app.delete<{ Params: { sid: string; id: string } }>(
+  app.delete<Route<"DELETE /s/:sid/downloads/:id">>(
     "/s/:sid/downloads/:id",
     { preHandler: options.preHandler },
     async (request, reply) => {

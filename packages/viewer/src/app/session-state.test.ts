@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { ClientSessionError, type ClientSession } from "../client-session";
+import type { ClientSession } from "@mirror/protocol";
+import { ClientSessionError } from "../client-session";
 import {
   initialSession,
   sessionReducer,
@@ -8,7 +9,12 @@ import {
   type SessionState,
 } from "./session-state";
 
-const session = { sid: "client-1", sharedAccount: true, label: "client" } as ClientSession;
+const session: ClientSession = {
+  sid: "client-1",
+  label: "client",
+  account: "default",
+  sharedAccount: true,
+};
 const failure = new ClientSessionError(503, "BUSY", "busy");
 const run = (state: SessionState, ...actions: SessionAction[]) =>
   actions.reduce(sessionReducer, state);

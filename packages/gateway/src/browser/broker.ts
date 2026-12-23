@@ -2,7 +2,7 @@ import { connect as connectSocket } from "node:net";
 import type { ConnectionTransport } from "puppeteer-core";
 import { chromiumLaunchArgs, connectBrowserTransport, type LaunchOpts } from "./launch";
 import { runtimeRequest } from "../egress/runtime-client";
-import type { ExitMetadata } from "../egress/timezone";
+import type { ExitMetadata } from "@mirror/protocol";
 import { recordPhases, timed } from "../timing";
 
 export async function pipeTransport(path: string): Promise<ConnectionTransport> {
