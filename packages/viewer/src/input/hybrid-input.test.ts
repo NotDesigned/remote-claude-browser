@@ -1103,6 +1103,17 @@ describe("hybrid input: the page's changes", () => {
       expect(t.log()).toEqual(["Ctrl+a", "ArrowLeft", ...Array(3).fill("ArrowRight"), "Backspace"]);
     });
 
+    it("and no more than that after Enter, for a login the page refused", () => {
+      const t = masked(3);
+      t.emit("keydown", { key: "Enter", code: "Enter" });
+      t.emit("keyup", { key: "Enter", code: "Enter" });
+      t.settle("", [3, 3]);
+      t.clear();
+      t.edit("deleteContentBackward", "*******", 2);
+      t.emit("keydown", { key: "Enter", code: "Enter" });
+      expect(t.log()).toEqual(["Backspace", "Enter"]);
+    });
+
     it("types a star over a masked character", () => {
       const t = masked(1, 2);
       t.type("*");

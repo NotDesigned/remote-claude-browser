@@ -224,6 +224,12 @@ jobs:
               SMOKE_RTT_MS=300 SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone pnpm run test:composer-input
               SMOKE_RTT_MS=300 SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=Phone,sends pnpm run test:composer-input
               SMOKE_RTT_MS=300 SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=Phone,after-enter pnpm run test:composer-input
+          # Without loss, where every hash and the page's caret after a paste are checked; and frames
+          # that stall for half a second at a time.
+          - name: "direct link, stalls"
+            run: |
+              COMPOSER_SMOKE_ONLY=Desktop pnpm run test:composer-input
+              SMOKE_RTT_MS=300 SMOKE_JITTER_MS=60 SMOKE_STALL_RATE=0.02 COMPOSER_SMOKE_ONLY=Desktop pnpm run test:composer-input
           - name: "selection, edits in the middle, live tree off"
             run: |
               COMPOSER_SMOKE_ONLY=select-all pnpm run test:composer-input
