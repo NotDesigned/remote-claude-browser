@@ -1,7 +1,7 @@
 import {
   EventType,
   IncrementalSource,
-  type ScrollAtEnd,
+  type ScrollPlace,
   type eventWithTime,
 } from "@mirror/protocol";
 
@@ -17,5 +17,5 @@ export function markScrollEnd(event: eventWithTime, nodeOf: (id: number) => Node
     node?.nodeType === 9 ? (node as Document).scrollingElement : node
   ) as Element | null;
   if (scroller !== null && scroller.scrollHeight - scroller.clientHeight - event.data.y <= 1)
-    (event.data as ScrollAtEnd).end = true;
+    (event.data as ScrollPlace).end = true;
 }

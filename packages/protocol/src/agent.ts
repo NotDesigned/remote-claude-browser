@@ -106,9 +106,12 @@ export const VALUE_INPUT_TYPES: ReadonlySet<string> = new Set([
   "week",
 ]);
 
-/** What the agent adds to the data of rrweb's scroll event: the scroller is as far down as it goes. */
-export interface ScrollAtEnd {
+/** What the agent adds to the data of rrweb's scroll event, for a replay with other heights. */
+export interface ScrollPlace {
+  /** The scroller is as far down as it goes. */
   end?: true;
+  /** What is above the view is still to come (PartOfChange): the top of node `id` is here in it. */
+  at?: { id: number; top: number };
 }
 
 /**

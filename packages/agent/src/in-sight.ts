@@ -5,9 +5,9 @@
  *
  * The parts are cut from rrweb's one change and keep its order, in which a node comes after what it
  * stands in and before. So the rest needs nothing new, and a node of the first part that stands
- * before one of the rest is given the next one there that is not. What is above the view may wait
- * only while its scroller is at its end: only there does the replay know its place without it, by
- * the scroll event that goes out with the first part (the page's own comes a frame later).
+ * before one of the rest is given the next one there that is not. With what is above the view still to
+ * come, the page's scroll position is no place in the replay: the scroll event that goes out with
+ * the first part says that the scroller is at its end, or where something in sight is.
  *
  * Asking where things are makes the browser lay the page out, as it would for its next frame.
  */
@@ -15,7 +15,7 @@ import {
   EventType,
   IncrementalSource,
   type PartOfChange,
-  type ScrollAtEnd,
+  type ScrollPlace,
   type eventWithTime,
 } from "@mirror/protocol";
 
@@ -105,7 +105,10 @@ export function inSightFirst(event: eventWithTime, options: InSightOptions): eve
   const more: PartOfChange = { more: true };
   const parts: eventWithTime[] = [{ ...event, data: { ...change, ...more, adds: first } }];
   for (let at = 0; at < scrollers.length; at++) {
-    const scroll = scrollOf(scrollers[at]!, event.timestamp, options);
+    const scrolled = scrollers[at]!;
+    // What the page did not add, and has all of its content above the view there, is where it was.
+    if (!scrolled.added && !scrolled.waitsAbove) continue;
+    const scroll = scrollOf(scrolled, event.timestamp, options.idOf, options.dom);
     if (scroll !== null) parts[parts.length] = scroll;
   }
   for (let from = 0; from < rest.length; from += PART_ADDS) {
@@ -128,8 +131,18 @@ interface Later {
   /** The add of node `id`, if it can wait. */
   waits(id: number | null): Add | null;
   count: number;
-  /** The scrollers whose place goes out with the first part. */
-  scrollers: Element[];
+  /** What is scrolled around the added nodes, or among them. */
+  scrollers: Scrolled[];
+}
+
+interface Scrolled {
+  scroller: Element;
+  /** It is one of the added nodes. */
+  added: boolean;
+  /** Something above the view in it can wait. */
+  waitsAbove: boolean;
+  /** Of what is in sight in it and goes first, what is nearest to its top. */
+  seen: { id: number; top: number } | null;
 }
 
 function findLater(adds: Add[], { nodeOf, dom = pageDom }: InSightOptions): Later {
@@ -151,52 +164,68 @@ function findLater(adds: Add[], { nodeOf, dom = pageDom }: InSightOptions): Late
     if (parentId >= lowest && parentId <= highest) sizes[parentId - lowest]! += size;
   }
 
-  const scrollers: Element[] = [];
-  const note = (scroller: Element) => {
-    for (let at = 0; at < scrollers.length; at++) if (scrollers[at] === scroller) return;
-    scrollers[scrollers.length] = scroller;
+  const scrollers: Scrolled[] = [];
+  const scrolledOf = (scroller: Element): Scrolled => {
+    for (let at = 0; at < scrollers.length; at++)
+      if (scrollers[at]!.scroller === scroller) return scrollers[at]!;
+    return (scrollers[scrollers.length] = {
+      scroller,
+      added: false,
+      waitsAbove: false,
+      seen: null,
+    });
   };
   let lastParent: Element | null = null;
-  let lastMayWait = false;
-  /** Whether what is above the view in `parent` can wait: the scroller it is in is at its end. */
-  const mayWaitAbove = (parent: Element) => {
-    if (parent === lastParent) return lastMayWait;
+  let lastAround: Scrolled | null = null;
+  /** The scroller that what is in `parent` moves with, if it has moved. */
+  const around = (parent: Element | null): Scrolled | null => {
+    if (parent === lastParent) return lastAround;
     lastParent = parent;
-    let scroller: Element | null = parent;
+    let scroller = parent;
     while (scroller !== null && dom.scrollTop(scroller) <= 0) scroller = dom.parent(scroller);
-    lastMayWait = scroller !== null && atEnd(scroller, dom);
-    if (scroller !== null && lastMayWait) note(scroller);
-    return lastMayWait;
+    return (lastAround = scroller && scrolledOf(scroller));
   };
   /** Whether it can wait, or goes, with the `size` nodes in it; null when these may differ. */
-  const canWait = (element: Element, size: number): boolean | null => {
+  const canWait = (element: Element, id: number, size: number): boolean | null => {
     const { top, bottom, height } = dom.box(element);
     const view = dom.viewHeight(element);
     // Without a box of its own, what is in it can be anywhere.
     if (height <= 0 || view <= 0) return null;
     if (top > 2 * view) return true;
     if (bottom < -view) {
-      const parent = dom.parent(element);
-      return parent !== null && mayWaitAbove(parent);
+      const scrolled = around(dom.parent(element));
+      if (scrolled !== null) scrolled.waitsAbove = true;
+      return scrolled !== null;
     }
-    return size < SMALL_SUBTREE && top >= -view && bottom <= 2 * view ? false : null;
+    if (size >= SMALL_SUBTREE || top < -view || bottom > 2 * view) return null;
+    if (top >= 0 && top < view) {
+      const scrolled = around(dom.parent(element));
+      if (scrolled !== null && !(scrolled.seen && scrolled.seen.top <= top))
+        scrolled.seen = { id, top };
+    }
+    return false;
   };
 
   let count = 0;
   for (let at = 0; at < adds.length; at++) {
     const { node, parentId } = adds[at]!;
-    const around = parentId >= lowest && parentId <= highest ? later[parentId - lowest]! : 0;
-    let waits: boolean | null = around === 0 ? null : around !== GOES;
+    const above = parentId >= lowest && parentId <= highest ? later[parentId - lowest]! : 0;
+    let waits: boolean | null = above === 0 ? null : above !== GOES;
     const size = sizes[node.id - lowest]!;
     if (waits === null && size >= MIN_SUBTREE) {
       const element = nodeOf(node.id) as Element | null;
       if (element?.nodeType === 1) {
-        waits = canWait(element, size);
-        if (waits !== true && dom.scrollTop(element) > 0) note(element);
+        waits = canWait(element, node.id, size);
+        if (waits !== true && dom.scrollTop(element) > 0) scrolledOf(element).added = true;
       }
     }
     if (waits === true) count += 1;
     if (waits !== null) later[node.id - lowest] = waits ? at + 1 : GOES;
+  }
+  // Without it the replay could not find its place.
+  for (let at = 0; at < scrollers.length; at++) {
+    const { scroller, waitsAbove, seen } = scrollers[at]!;
+    if (waitsAbove && seen === null && !atEnd(scroller, dom)) count = 0;
   }
   return {
     waits: (id) => {
@@ -213,18 +242,23 @@ const atEnd = (scroller: Element, dom: SightDom) =>
 
 /** Where a scroller is, as rrweb reports it: a document's own scroller by the document's id. */
 function scrollOf(
-  scroller: Element,
+  { scroller, waitsAbove, seen }: Scrolled,
   timestamp: number,
-  { idOf, dom = pageDom }: InSightOptions,
+  idOf: InSightOptions["idOf"],
+  dom = pageDom,
 ): eventWithTime | null {
   const document = scroller.ownerDocument;
-  const id = idOf(scroller === document.scrollingElement ? document : scroller);
+  const whole = scroller === document.scrollingElement;
+  const id = idOf(whole ? document : scroller);
   if (id < 0) return null;
-  const end: ScrollAtEnd = atEnd(scroller, dom) ? { end: true } : {};
+  const place: ScrollPlace = {};
+  if (atEnd(scroller, dom)) place.end = true;
+  else if (waitsAbove && seen !== null)
+    place.at = { id: seen.id, top: seen.top - (whole ? 0 : dom.box(scroller).top) };
   const { scrollLeft: x, scrollTop: y } = dom;
   return {
     type: EventType.IncrementalSnapshot,
     timestamp,
-    data: { source: IncrementalSource.Scroll, id, x: x(scroller), y: y(scroller), ...end },
+    data: { source: IncrementalSource.Scroll, id, x: x(scroller), y: y(scroller), ...place },
   };
 }

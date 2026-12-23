@@ -89,8 +89,9 @@ interface Fault {
   /**
    * "sent": a position went to the page with nobody scrolling. "apart": at the end the two sides
    * show other places. "pressed": a finger that stopped the glide pressed what was under it.
+   * "elsewhere": a conversation opened at another place than on the page.
    */
-  kind: "against" | "leap" | "after rest" | "sent" | "apart" | "pressed";
+  kind: "against" | "leap" | "after rest" | "sent" | "apart" | "pressed" | "elsewhere";
   at: number;
   /** Since the finger was lifted. */
   since: number;
@@ -211,6 +212,22 @@ function endedApart(here: Frame[], there: Frame[]): Fault[] {
   if (furthest - position < 2 && pageFurthest - pagePosition < 2) return [];
   const px = block === pageBlock ? top - pageTop : position - pagePosition;
   return Math.abs(px) <= APART_PX ? [] : [{ kind: "apart", at, since: 0, path: [Math.round(px)] }];
+}
+
+/** Whether the first frame of each conversation opened shows what the page's does. */
+function openedElsewhere(here: Frame[], there: Frame[], opened: string[]): Fault[] {
+  return opened.flatMap((name) => {
+    const [mine, theirs] = [here, there].map((frames) =>
+      frames.find(([, , , , block]) => block.startsWith(`${name}.`)),
+    );
+    assert(mine && theirs, `${name} was not seen`);
+    const [at, , , , block, top] = mine;
+    const [, , , , pageBlock, pageTop] = theirs;
+    const px = block === pageBlock ? top - pageTop : Infinity;
+    return Math.abs(px) <= APART_PX
+      ? []
+      : [{ kind: "elsewhere" as const, at, since: 0, path: [Math.round(px)] }];
+  });
 }
 
 // ------------------------------------------------------------------------------ the two sides
@@ -513,6 +530,8 @@ interface Scene {
   css?: string;
   /** The two sides cannot end at the same place, as the page scrolled away from a rebuilt view. */
   apart?: true;
+  /** The conversations it opens (chat.open). */
+  opened?: string[];
   /** Before anything is watched. */
   before?(run: Run): Promise<unknown>;
   act(run: Run): Promise<unknown>;
@@ -550,6 +569,33 @@ const resync = (page: Page) =>
     const { socket, tab } = (window as unknown as ProbeWindow).scrollProbe;
     socket.send(JSON.stringify({ t: "resync-req", tab, reason: "scroll smoke" }));
   });
+
+/** Opens conversations scrolled to `share` of them. */
+const opening = (share: number): Pick<Scene, "opened" | "before" | "act"> => ({
+  opened: ["open1", "open2"],
+  before: async ({ remote }) => {
+    await remote("chat.toEnd()");
+    await delay(1_500);
+  },
+  act: async ({ page, finger, remote }) => {
+    await remote(`chat.open(700, ${share})`);
+    await settle();
+    await remote(`chat.open(700, ${share})`);
+    await page.waitForFunction(
+      () =>
+        (window as unknown as ProbeWindow).scrollProbe
+          .replay()
+          ?.querySelector('[data-m^="open2."]'),
+      null,
+      { polling: "raf" },
+    );
+    for (const by of [-240, -300, -240]) {
+      await finger.swipe(THREAD, by, 160);
+      await delay(300);
+    }
+    await settle();
+  },
+});
 
 const SCENES: Record<string, Scene> = {
   // A long conversation at rest.
@@ -682,34 +728,11 @@ const SCENES: Record<string, Scene> = {
       await settle();
     },
   },
-  // Another conversation, of thousands of nodes: its end is there first and the rest after it. The
-  // person looks on, then scrolls up in the next one at once.
-  open: {
-    query: "turns=40",
-    judged: "thread",
-    before: async ({ remote }) => {
-      await remote("chat.toEnd()");
-      await delay(1_500);
-    },
-    act: async ({ page, finger, remote }) => {
-      await remote("chat.open(700)");
-      await settle();
-      await remote("chat.open(700)");
-      await page.waitForFunction(
-        () =>
-          (window as unknown as ProbeWindow).scrollProbe
-            .replay()
-            ?.querySelector('[data-m^="open2."]'),
-        null,
-        { polling: "raf" },
-      );
-      for (const by of [-240, -300, -240]) {
-        await finger.swipe(THREAD, by, 160);
-        await delay(300);
-      }
-      await settle();
-    },
-  },
+  // Another conversation, of thousands of nodes: what is in sight of it is there first and the rest
+  // after it. The person looks on, then scrolls up in the next one at once.
+  open: { ...opening(1), query: "turns=40", judged: "thread" },
+  // The same with one the page opens where it was left.
+  "open-middle": { ...opening(0.6), query: "turns=40", judged: "thread" },
   // Something above what is being read opens and closes, with the person at rest.
   "above-changes": {
     query: "turns=40",
@@ -1149,6 +1172,7 @@ try {
           ...findFaults(frames, finger.gestures, theirs.own, wheels),
           ...sentByNobody(seen.wire, finger.gestures),
           ...(scene.apart ? [] : endedApart(frames, theirs.frames[scene.judged] ?? [])),
+          ...openedElsewhere(frames, theirs.frames[scene.judged] ?? [], scene.opened ?? []),
           ...(theirs.pressed > 0
             ? [{ kind: "pressed" as const, at: now(), since: 0, path: [theirs.pressed] }]
             : []),

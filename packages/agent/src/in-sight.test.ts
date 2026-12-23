@@ -144,24 +144,24 @@ describe("inSightFirst", () => {
     expect(replay(parts)).toEqual(replay([event]));
   });
 
-  it("keeps what is above the view with it, unless the view is at the end", () => {
+  it("says where something in sight is when that is neither end", () => {
     const { event, parts, turnOf } = conversation(300, { scrollTop: 15_000, furthest: 29_500 });
     const turns = turnsIn(parts[0]!, turnOf);
-    expect([Math.min(...turns), Math.max(...turns)]).toEqual([0, 160]);
-    expect(dataOf(parts[1]!)).toMatchObject({ source: IncrementalSource.Scroll, y: 15_000 });
-    expect(dataOf(parts[1]!)).not.toHaveProperty("end");
+    expect([Math.min(...turns), Math.max(...turns)]).toEqual([144, 160]);
+    expect(dataOf(parts[1]!)).toEqual({
+      source: IncrementalSource.Scroll,
+      id: 100,
+      x: 0,
+      y: 15_000,
+      at: { id: 1_000 + 150 * NODES, top: 0 },
+    });
     expect(replay(parts)).toEqual(replay([event]));
   });
 
   it("leaves alone what is small, all in sight, or no change of the nodes", () => {
-    for (const [turns, scrollTop] of [
-      [40, 0],
-      [60, 4_800],
-    ] as const) {
-      const { event, parts } = conversation(turns, { scrollTop, furthest: 5_500 });
-      expect(parts).toHaveLength(1);
-      expect(parts[0]).toBe(event);
-    }
+    const { event, parts } = conversation(40, { scrollTop: 0, furthest: 3_500 });
+    expect(parts).toHaveLength(1);
+    expect(parts[0]).toBe(event);
     const other = { type: EventType.Load, timestamp: 1, data: {} } as eventWithTime;
     const options = { nodeOf: () => null, idOf: () => -1 };
     expect(inSightFirst(other, options)).toEqual([other]);

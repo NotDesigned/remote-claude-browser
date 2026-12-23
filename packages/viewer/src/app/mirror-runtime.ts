@@ -28,6 +28,7 @@ import { clientGatewayUrl, preferredPxQuality, type ViewMode } from "../client-s
 import { createServerClock } from "../clock";
 import { attachMirrorInput } from "../input";
 import { externalLink } from "../input/default-actions";
+import { isElement } from "../input/pointer";
 import { deepActiveElement, isTextEditable } from "../input/keys";
 import { createInputResync, type InputResync } from "../input/resync-input";
 import { createInputSequencer, type InputLabStats, type SettledAck } from "../input/input-seq";
@@ -305,6 +306,14 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     end(nodeId) {
       const scroller = replayScrollerElement(mirror.getReplayer(), nodeId);
       return scroller && scroller.scrollHeight - scroller.clientHeight;
+    },
+    showing(nodeId, at) {
+      const scroller = replayScrollerElement(mirror.getReplayer(), nodeId);
+      const node = replayNode(at.id);
+      if (scroller === null || !isElement(node)) return null;
+      const whole = scroller === scroller.ownerDocument.scrollingElement;
+      const from = whole ? 0 : scroller.getBoundingClientRect().top;
+      return scroller.scrollTop + node.getBoundingClientRect().top - from - at.top;
     },
     place(nodeId, x, y) {
       placed = nodeId;

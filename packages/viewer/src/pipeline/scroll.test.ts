@@ -36,6 +36,8 @@ function setup(at: Record<number, number> = {}, heights: Record<number, number> 
     position: (nodeId) => (where.has(nodeId) ? { x: 0, y: where.get(nodeId)! } : null),
     end: (nodeId) => heights[nodeId] ?? null,
     partial: () => coming.partial,
+    // Each of these nodes' tops is at 10 times its id.
+    showing: (_nodeId, at) => at.id * 10 - at.top,
     place(nodeId, _x, y) {
       where.set(nodeId, Math.min(y, heights[nodeId] ?? y));
       return true;
@@ -257,6 +259,20 @@ describe("the page's scroll", () => {
 });
 
 describe("a page that changes above what is in sight", () => {
+  it("shows of a part of it what the page has in sight, unless the person is scrolling there", () => {
+    const { filter, where, coming, scroll, wait } = setup({ 8: 0 });
+    coming.partial = true;
+    const event = scrollEvent(8, 0, 9_000);
+    Object.assign(event.data as object, { at: { id: 60, top: 25 } });
+    filter(event, { tab: "T1", nowMs: 0 });
+    expect(where.get(8)).toBe(575);
+    scroll(8, 500);
+    filter(event, { tab: "T1", nowMs: 0 });
+    coming.partial = false;
+    wait(5_000);
+    expect(where.get(8)).toBe(500);
+  });
+
   it("hears nothing of a place in a part of it, and then where that is in all of it", () => {
     const { filter, where, sent, coming, scroll, wait } = setup({ 8: 900 });
     coming.partial = true;
