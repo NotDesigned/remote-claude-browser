@@ -224,23 +224,10 @@ describe("LiveTree mutations", () => {
     expect(childIds(find(shown(tree), 4))).toEqual([5, 20, 7]);
   });
 
-  it("drops quietly what was added under a node removed in the same batch", () => {
-    const tree = seeded();
-    tree.apply(
-      mutation({
-        removes: [{ parentId: 4, id: 5 }],
-        adds: [add(5, el(20, "span")), add(20, text(21, "x"))],
-      }),
-    );
-    expect(tree.nodes.has(5)).toBe(false);
-    expect(tree.nodes.has(6)).toBe(false);
-    expect(tree.nodes.has(20)).toBe(false);
-    expect(tree.anomalies.orphanAdd).toBe(0);
-  });
-
   it("counts adds whose parent never arrives, and breaks past the limit", () => {
     const tree = seeded(basicPage(), { maxOrphans: 2 });
-    tree.apply(mutation({ adds: [add(999, el(20, "span"))] }));
+    // Without what is under them.
+    tree.apply(mutation({ adds: [add(999, el(20, "span")), add(20, text(21, "x"))] }));
     expect(tree.anomalies.orphanAdd).toBe(1);
     expect(tree.nodes.has(20)).toBe(false);
     // A next sibling that never arrives either.
@@ -520,7 +507,6 @@ describe("LiveTree shadow roots and frames", () => {
         ],
       }),
     );
-    // The inner frame's document arrives before its iframe exists in one test, after in another.
     tree.apply(
       mutation({ isAttachIframe: true, adds: [add(54, doc(55, [el(56, "html", {}, [])]))] }),
     );
@@ -538,13 +524,6 @@ describe("LiveTree shadow roots and frames", () => {
     tree.apply(mutation({ removes: [{ parentId: 4, id: 50 }] }));
     expect(tree.nodes.has(60)).toBe(false);
     expect(tree.frames.size).toBe(0);
-  });
-
-  it("attaches a document that arrived before its iframe", () => {
-    const tree = seeded();
-    tree.apply(mutation({ isAttachIframe: true, adds: [add(70, doc(71, [el(72, "html")]))] }));
-    tree.apply(mutation({ adds: [add(4, el(70, "iframe"))] }));
-    expect(tree.frames.get(70)?.id).toBe(71);
   });
 });
 

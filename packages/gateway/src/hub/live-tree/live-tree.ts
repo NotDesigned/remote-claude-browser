@@ -155,8 +155,6 @@ interface InputData {
 
 /** Bytes a node costs beyond its strings: object, map entry, arrays (calibrated by the bench). */
 export const NODE_OVERHEAD_BYTES = 200;
-/** Ids removed this many ago are forgotten; adds under them are then orphans, not removals. */
-const GRAVEYARD_LIMIT = 200_000;
 
 const isContainer = (node: TNode) =>
   node.type === NodeKind.Document || node.type === NodeKind.Element;
@@ -204,8 +202,6 @@ export class LiveTree {
   offset = { left: 0, top: 0 };
   /** iframe id -> its attached document. */
   readonly frames = new Map<number, TNode>();
-  /** Documents added before their iframe (the Replayer's newDocumentQueue), by iframe id. */
-  private readonly pendingDocs = new Map<number, AddedNode>();
   sidecar: SideEntry[] = [];
   private sidecarOwners = new Map<number, number>();
   /**
@@ -219,7 +215,6 @@ export class LiveTree {
   readonly canvas = new Map<number, eventWithTime[]>();
   selection: eventWithTime | null = null;
   readonly sticky = new Map<string, eventWithTime>();
-  private graveyard = new Set<number>();
   private orphans = 0;
   private readonly maxOrphans: number;
   private readonly maxCanvasCommands: number;
@@ -328,12 +323,11 @@ export class LiveTree {
   // ---- mutations (replay.js applyMutation) ----
 
   private applyMutation(d: MutationData): void {
-    const removedNow = new Set<number>();
     // replay.js ~12218: removes whose node is unknown are skipped (warnNodeNotFound).
     for (const mutation of d.removes ?? []) {
       const target = this.nodes.get(mutation.id);
       if (target === undefined) {
-        if (!this.graveyard.has(mutation.id)) this.anomalies.unknownTarget += 1;
+        this.anomalies.unknownTarget += 1;
         continue;
       }
       // ~12233: an unknown parent leaves the node where it is, still mapped.
@@ -342,29 +336,24 @@ export class LiveTree {
         this.anomalies.unknownTarget += 1;
         continue;
       }
-      // ~12240: parent.removeChild throws (and is only warned about) for a node that is not
-      // there. That happens when a node moves between a shadow root and the light DOM: each has
-      // its own observer, so the add under the new parent can come before the remove from the
-      // old one. The page has the node where it was added, and so does the tree.
+      // ~12240: parent.removeChild throws (and is only warned about) for a node that is not there.
       if (target[PARENT] !== parent) {
         this.anomalies.staleRemove += 1;
         continue;
       }
       this.contentChanged(parent);
       this.detach(target);
-      this.drop(target, removedNow);
+      this.drop(target);
     }
 
-    // ~12260: adds, with the queue for parents and next siblings that arrive later.
+    // ~12260: adds. The recorder sends each after what it stands in and before, once
+    // (live-tree.accept.ts). The queue and the moves are for a page that upsets it, with code that
+    // runs while it reads.
     let queue: AddedNode[] = [];
     let placed = 0;
     const appendNode = (mutation: AddedNode) => {
       const parent = this.nodes.get(mutation.parentId);
       if (parent === undefined) {
-        if (mutation.node.type === NodeKind.Document) {
-          this.pendingDocs.set(mutation.parentId, structuredClone(mutation));
-          return;
-        }
         queue.push(mutation);
         return;
       }
@@ -416,7 +405,7 @@ export class LiveTree {
       // ~12328: special cases for text under textarea and style, and doctype/html in documents.
       if (parent.type === NodeKind.Element && target.type === NodeKind.Text) {
         if (parent.tagName === "textarea") {
-          this.removeChildren(list, removedNow, (child) => child.type === NodeKind.Text);
+          this.removeChildren(list, (child) => child.type === NodeKind.Text);
         } else if (parent.tagName === "style") {
           this.materializeStyle(parent, target);
         }
@@ -424,7 +413,7 @@ export class LiveTree {
         if (target.type === NodeKind.DocumentType && list[0]?.type === NodeKind.DocumentType) {
           const old = list[0];
           this.detach(old);
-          this.drop(old, removedNow);
+          this.drop(old);
         }
         if (target.type === NodeKind.Element && target.tagName === "html") {
           const html = list.find(
@@ -432,7 +421,7 @@ export class LiveTree {
           );
           if (html !== undefined) {
             this.detach(html);
-            this.drop(html, removedNow);
+            this.drop(html);
           }
         }
       }
@@ -453,14 +442,6 @@ export class LiveTree {
       }
       placed += 1;
       if (parent.type === NodeKind.Element && parent.tagName === "style") this.prune(parent.id);
-      // ~12367: an iframe whose document arrived first.
-      if (isIframe(target)) {
-        const waiting = this.pendingDocs.get(target.id);
-        if (waiting !== undefined) {
-          this.pendingDocs.delete(target.id);
-          this.attachDocument(target, waiting.node);
-        }
-      }
     };
 
     for (const mutation of d.adds ?? []) appendNode(mutation);
@@ -480,15 +461,11 @@ export class LiveTree {
         iterateResolveTree(tree, appendNode);
       }
       if (placed === before && queue.length > 0) {
-        // Nothing placed this round: what is left never will be.
-        const underRemoved = queue.filter(
-          (mutation) =>
-            removedNow.has(mutation.parentId) ||
-            this.graveyard.has(mutation.parentId) ||
-            queue.some((other) => other.node.id === mutation.parentId),
+        // Nothing placed this round: what is left never will be, nor what is under it.
+        const lost = queue.filter(
+          (mutation) => !queue.some((other) => other.node.id === mutation.parentId),
         );
-        const orphans = queue.length - underRemoved.length;
-        if (orphans > 0) this.orphan(orphans);
+        this.orphan(lost.length);
         break;
       }
     }
@@ -501,8 +478,7 @@ export class LiveTree {
       seen.add(mutation.id);
       const target = this.nodes.get(mutation.id);
       if (target === undefined) {
-        if (!removedNow.has(mutation.id) && !this.graveyard.has(mutation.id))
-          this.anomalies.unknownTarget += 1;
+        this.anomalies.unknownTarget += 1;
         continue;
       }
       if (isContainer(target)) throw new TreeBroken("text-on-container");
@@ -514,8 +490,7 @@ export class LiveTree {
     for (const mutation of d.attributes ?? []) {
       const target = this.nodes.get(mutation.id);
       if (target === undefined) {
-        if (!removedNow.has(mutation.id) && !this.graveyard.has(mutation.id))
-          this.anomalies.unknownTarget += 1;
+        this.anomalies.unknownTarget += 1;
         continue;
       }
       if (target.type !== NodeKind.Element) throw new TreeBroken("attribute-on-non-element");
@@ -528,12 +503,12 @@ export class LiveTree {
           } else if (typeof value === "string") {
             if (name === "_cssText" && (target.tagName === "link" || target.tagName === "style")) {
               // ~12462: the Replayer builds the element again from its new text: its children go.
-              this.removeChildren(target.childNodes ?? [], removedNow);
+              this.removeChildren(target.childNodes ?? []);
               this.prune(target.id);
               attributes[name] = value;
             } else if (name === "value" && target.tagName === "textarea") {
               // ~12497: the text becomes the textarea's only (unmapped) child.
-              this.removeChildren(target.childNodes ?? [], removedNow);
+              this.removeChildren(target.childNodes ?? []);
               attributes[name] = value;
             } else if (name === "rr_shadowRoot") {
               target.isShadowHost = true;
@@ -566,21 +541,7 @@ export class LiveTree {
       this.detach(stale);
       this.drop(stale);
     }
-    const doc = this.adopt(node, iframe, false);
-    this.frames.set(iframe.id, doc);
-    // Frames inside it whose documents arrived first.
-    const visit = (current: TNode) => {
-      if (isIframe(current)) {
-        const waiting = this.pendingDocs.get(current.id);
-        if (waiting !== undefined) {
-          this.pendingDocs.delete(current.id);
-          this.attachDocument(current, waiting.node);
-        }
-      }
-      for (const child of current.childNodes ?? []) visit(child);
-      for (const child of current[SHADOW] ?? []) visit(child);
-    };
-    visit(doc);
+    this.frames.set(iframe.id, this.adopt(node, iframe, false));
   }
 
   /**
@@ -643,7 +604,6 @@ export class LiveTree {
     if (inShadow) node[IN_SHADOW] = true;
     if (this.nodes.has(node.id)) throw new TreeBroken("duplicate-id");
     this.nodes.set(node.id, node);
-    this.graveyard.delete(node.id);
     this.estBytes += nodeSize(node);
     if (source.childNodes !== undefined || isContainer(node)) {
       node.childNodes = [];
@@ -689,27 +649,21 @@ export class LiveTree {
    * Detaches and forgets each child in `list` (or each that `only` accepts), as a remove would.
    * Iterates a copy: detaching changes the list.
    */
-  private removeChildren(
-    list: readonly TNode[],
-    removed: Set<number>,
-    only?: (child: TNode) => boolean,
-  ): void {
+  private removeChildren(list: readonly TNode[], only?: (child: TNode) => boolean): void {
     for (const child of [...list]) {
       if (only !== undefined && !only(child)) continue;
       this.detach(child);
-      this.drop(child, removed);
+      this.drop(child);
     }
   }
 
   /** Forgets a detached subtree: its ids, its frames' documents and what refers to them. */
-  private drop(node: TNode, removed?: Set<number>): void {
+  private drop(node: TNode): void {
     const stack = [node];
     while (stack.length > 0) {
       const current = stack.pop()!;
       if (this.nodes.get(current.id) === current) {
         this.nodes.delete(current.id);
-        this.graveyard.add(current.id);
-        removed?.add(current.id);
         this.estBytes -= nodeSize(current);
         if (this.sidecarOwners.has(current.id)) this.prune(current.id);
         this.canvas.delete(current.id);
@@ -723,7 +677,6 @@ export class LiveTree {
         stack.push(doc);
       }
     }
-    if (this.graveyard.size > GRAVEYARD_LIMIT) this.graveyard = new Set();
   }
 
   /** A style element's sheet is rebuilt when its text changes: its rule edits are in the text. */
@@ -765,6 +718,7 @@ export class LiveTree {
   /** As rrweb-snapshot serializes form state (serializeElementNode). */
   private applyInput(data: InputData): "ok" | "ignored" {
     const node = this.nodes.get(data.id);
+    if (node === undefined) this.anomalies.unknownTarget += 1;
     if (node === undefined || node.type !== NodeKind.Element) return "ignored";
     const attributes = (node.attributes ??= {});
     this.resized(node, () => {

@@ -487,7 +487,7 @@ const WRITE_DOM = `(top, idOf) => {
     switch (node.nodeType) {
       case 1: {
         const tag = node.tagName.toLowerCase();
-        const out = { t: tag, id: idOf?.(node), a: {} };
+        const out = { t: tag, "#": idOf?.(node), a: {} };
         if (tag === "script" || tag === "noscript") return { t: "script", shown: node.ownerDocument.defaultView.getComputedStyle(node).display !== "none" };
         for (const { name, value } of node.attributes)
           if (!["style", "value", "checked", "selected", "spellcheck", "src", "srcdoc"].includes(name) && !name.startsWith("rr_")) out.a[name] = value;
@@ -557,7 +557,7 @@ window.__replayAndWrite = (json) => {
 
 /** Every place two written DOMs differ, as a path and what is there: a leaf or a list. */
 export function* differences(a: unknown, b: unknown, path = "$"): Generator<string> {
-  if (a === b || b === UNSEEN || path.endsWith(".id")) return;
+  if (a === b || (a !== undefined && b === UNSEEN) || path.endsWith(".#")) return;
   const lists = Array.isArray(a) && Array.isArray(b);
   const shown = (value: unknown) => JSON.stringify(value)?.slice(0, 300);
   if (
@@ -571,7 +571,7 @@ export function* differences(a: unknown, b: unknown, path = "$"): Generator<stri
     yield `${path}: ${shown(a)} != ${shown(b)}`;
     return;
   }
-  const at = "id" in a ? `${path}#${String(a.id)}` : path;
+  const at = "#" in a ? `${path}#${String(a["#"])}` : path;
   for (const key of new Set([...Object.keys(a), ...Object.keys(b)]))
     yield* differences(
       (a as Record<string, unknown>)[key],
