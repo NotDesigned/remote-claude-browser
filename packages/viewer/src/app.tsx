@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ActingBar } from "./acting";
 import { switchAccount } from "./accounts";
-import { AskCard } from "./ask-card";
+import { AskCard, useKeyboardReturn } from "./ask-card";
 import { TabStrip } from "./chrome/tabstrip";
 import { UrlBar } from "./chrome/urlbar";
 import { PX_QUALITY_STORAGE_KEY, preferredPxQuality } from "./client-session";
@@ -115,6 +115,8 @@ export function App() {
     (account) => account.id === accountList.current,
   );
   const asks = runtime.state.asks.filter(({ tab }) => tab === activeTab);
+  const pageStopped = asks.some(({ stopped }) => stopped);
+  useKeyboardReturn(pageStopped);
   const inputFailureReason = inputFailureReasonOf(runtime.state);
   const shellStatus = describeConnection({
     clientPhase,
@@ -272,13 +274,14 @@ export function App() {
             key={ask.id}
             ask={ask}
             profileName={currentProfile?.name}
-            onAnswer={(answer) => runtime.answerPage(ask.id, answer)}
+            onAnswer={(answer, mute) => runtime.answerPage(ask.id, answer, mute)}
           />
         ))}
       </div>
       <main
         id="mirror-host"
         data-input-ready={runtime.state.inputReady ? "true" : "false"}
+        inert={pageStopped}
         ref={hostRef}
       />
       <PageLoadFailed

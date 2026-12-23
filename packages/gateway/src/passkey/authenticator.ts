@@ -7,6 +7,7 @@
  * may use the RP ID, and filled in what a site may leave out.
  */
 import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
+import { plainText } from "../page-asks";
 
 const ES256 = -7;
 /** What WebAuthn recommends where the site states no timeout. */
@@ -68,9 +69,7 @@ interface OptionsJson {
   allowCredentials?: { id: string }[];
 }
 
-/** A site's text in the workbench's own: short, and nothing in it turns the words around it. */
-const plain = (text: string) =>
-  [...text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, "").trim()].slice(0, MAX_NAME).join("");
+const shortName = (text: string) => [...plainText(text).trim()].slice(0, MAX_NAME).join("");
 
 /** Throws for what Chrome never sends. */
 export function readRequest(kind: "create" | "get", options: string): PasskeyRequest {
@@ -92,7 +91,7 @@ export function readRequest(kind: "create" | "get", options: string): PasskeyReq
     credentials: ids(json.excludeCredentials),
     user: {
       id: json.user.id,
-      name: plain(json.user.name) || plain(json.user.displayName) || json.rp.id,
+      name: shortName(json.user.name) || shortName(json.user.displayName) || json.rp.id,
     },
     // It takes the algorithm, and not only what a person carries about, such as a security key.
     savable:

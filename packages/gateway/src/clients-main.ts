@@ -10,8 +10,8 @@
  * - session/client-runtime.ts: one workspace's browser
  * - browser/account-pool.ts: one Chrome per profile
  * - ws/viewer-hub.ts: viewers and their WebSocket messages
- * - page-asks.ts: the cards on which a person answers a page; passkey/relay.ts: a site's passkey
- *   request
+ * - page-asks.ts: the cards on which a person answers a page: a passkey request (passkey/relay.ts)
+ *   or a dialog (page-dialogs.ts)
  * - routes/*: the workbench HTTP routes; http-errors.ts answers their errors
  */
 import Fastify from "fastify";
@@ -310,6 +310,7 @@ export async function startClientGateway(
           sendViewer: (viewerId, sid, message) => hub.sendViewer(viewerId, sid, message),
           liveTree: liveTreeOptions,
           catchUpViewers: (sid, tab, tabHub) => hub.catchUpViewers(sid, tab, tabHub),
+          asks,
           pixelCapacity,
           grabSlots,
           displayGrabbable: settings.displayGrabbable,

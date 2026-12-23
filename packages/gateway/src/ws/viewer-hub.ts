@@ -176,7 +176,8 @@ export function createViewerHub(deps: ViewerHubDeps) {
       case "text":
       case "value":
       case "scroll":
-        if (runtime.recovery.isBlocked(message.tab)) runtime.acks.refuse(id, message);
+        if (runtime.recovery.isBlocked(message.tab) || runtime.dialogs.waits(message.tab))
+          runtime.acks.refuse(id, message);
         else await runtime.input(id, message);
         return;
       case "view":
@@ -204,6 +205,9 @@ export function createViewerHub(deps: ViewerHubDeps) {
         return;
       case "mode":
         if (runtime.recovery.isBlocked(message.tab)) return;
+        // Its size and its picture change once the page goes on, if both are still there then.
+        await runtime.dialogs.answered(message.tab);
+        if (!roles.isDriver(id) || !runtime.tabs.hubFor(message.tab)) return;
         await runtime.pixels.handle(message);
         publish(runtime.sid, { t: "px-capacity", available: pixelCapacity.available() });
         return;
@@ -219,7 +223,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
         // They come on the notification feed's POST route, never here.
         return;
       case "page-answer":
-        deps.asks?.answer(runtime.sid, message.id, message.answer);
+        deps.asks?.answer(runtime.sid, message.id, message.answer, message.mute === true);
         return;
       default:
         message satisfies never;
@@ -231,13 +235,11 @@ export function createViewerHub(deps: ViewerHubDeps) {
       switch (message.action) {
         case "newtab":
         case "activate":
-          return runtime.tabs.handle(message, () =>
-            stopPixels(runtime, message.action === "activate" ? message.tab : undefined),
-          );
+          return bringToFront(runtime, message);
         case "close":
           return runtime.tabs.handle(message);
         default:
-          return runtime.navigation.handle(message);
+          return runtime.dialogs.leave(message.tab).then(() => runtime.navigation.handle(message));
       }
     };
     // An address that does not load is an ordinary outcome, shown as a failed page, and so is a page
@@ -245,6 +247,15 @@ export function createViewerHub(deps: ViewerHubDeps) {
     // viewer's connection, which is how it would hear about either.
     await run().catch((error) => report("client navigation failed", error));
   }
+
+  /** Another tab, a new one or `message.tab`, takes the place of the one in front. */
+  const bringToFront = (runtime: ClientRuntime, message: Extract<Up, { t: "nav" }>) =>
+    runtime.tabs.handle(message, () => {
+      const tab = message.action === "activate" ? message.tab : undefined;
+      // First, as a page that waits for an answer would hold up what stops its picture.
+      runtime.dialogs.onFront(tab);
+      return stopPixels(runtime, tab);
+    });
 
   function catchUp(runtime: ClientRuntime, id: string, message: Extract<Up, { t: "resync-req" }>) {
     ws.fanout.flushSession(runtime.sid);
@@ -470,7 +481,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
       const runtime = registry.get(sid);
       const activate = { t: "nav", tab, action: "activate" } as const;
       if (!runtime || registry.isClosing(sid) || !reachesTab(runtime, activate)) return;
-      await runtime.tabs.handle(activate, () => stopPixels(runtime, tab));
+      await bringToFront(runtime, activate);
     },
     /** A tab of the session went away. */
     forgetTab(sid: string, tab: string): void {

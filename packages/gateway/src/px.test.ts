@@ -895,6 +895,44 @@ describe("createScreencast", () => {
     controller.dispose();
   });
 
+  it("stays in the picture view while the page waits for the answer to a dialog", async () => {
+    vi.useFakeTimers();
+    const browser = new MockBrowser();
+    let stopped = true;
+    browser.respond = (_session, method) =>
+      method !== "Page.captureScreenshot"
+        ? Promise.resolve({})
+        : stopped
+          ? new Promise(() => {})
+          : Promise.resolve({ data: "after-the-answer" });
+    const hub = recordedHub();
+    hub.viewport = { w: 400, h: 200, dpr: 1 };
+    const sent: Down[] = [];
+    let standsStill = false;
+    const controller = createScreencast({
+      browser,
+      hubFor: () => hub,
+      publish: (message) => sent.push(message),
+      standsStill: () => standsStill,
+      firstFrameTimeoutMs: 20,
+      commandTimeoutMs: 100,
+    });
+    browser.attach({ targetId: "tab-1", sessionId: "cdp-1", type: "page" });
+    await controller.handle({ t: "mode", tab: "tab-1", mode: "px" });
+    await vi.advanceTimersByTimeAsync(20);
+    // Its dialog opens during the capture.
+    standsStill = true;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(browser.calls.filter(({ method }) => method === "Page.captureScreenshot")).toHaveLength(
+      1,
+    );
+    standsStill = stopped = false;
+    await vi.advanceTimersByTimeAsync(20);
+    expect(sent.map((message) => message.t)).toEqual(["mode", "px"]);
+    expect(sent.at(-1)).toMatchObject({ data: "after-the-answer" });
+    controller.dispose();
+  });
+
   it("retries an empty repeated pixel request immediately and lets a native frame win the capture race", async () => {
     vi.useFakeTimers();
     let finishCapture!: (value: unknown) => void;

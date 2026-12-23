@@ -12,7 +12,10 @@ import type { BusyState } from "./idle-reaper";
  */
 export const PAGE_GENERATING_EXPRESSION = `(() => /(^|\\.)claude\\.ai$/.test(location.hostname) && !/^\\/code(\\/|$)/.test(location.pathname) && [...document.querySelectorAll('button')].some(e => e.getClientRects().length > 0 && /stop|停止/i.test((e.getAttribute('aria-label') || '') + ' ' + (e.getAttribute('data-testid') || ''))) && document.getElementsByTagName('*').length + ':' + (document.body ? document.body.textContent.length : 0))()`;
 
-type BusyRuntime = Pick<ClientRuntime, "account" | "browser" | "metadata" | "recovery" | "targets">;
+type BusyRuntime = Pick<
+  ClientRuntime,
+  "account" | "browser" | "dialogs" | "metadata" | "recovery" | "targets"
+>;
 
 /** Which pages closing would cut something short in; the idle reaper and the tab rester ask. */
 export function createBusyPages(deps: {
@@ -24,7 +27,7 @@ export function createBusyPages(deps: {
     const address = runtime.metadata.get(tab)?.url;
     if (address && deps.authorizing(runtime.account.id, address)) return true;
     const target = runtime.targets.get(tab);
-    if (!target || runtime.recovery.isBlocked(tab)) return false;
+    if (!target || runtime.recovery.isBlocked(tab) || runtime.dialogs.waits(tab)) return false;
     const generating = await evaluateInPage(
       runtime.browser.send,
       target.sessionId,

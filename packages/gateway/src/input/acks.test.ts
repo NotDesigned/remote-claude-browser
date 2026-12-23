@@ -42,7 +42,13 @@ function page(
       data: { node: { type: 0, id: 1, childNodes: [] }, initialOffset: { top: 0, left: 0 } },
     },
   });
-  const state = { text: "", fences: 0, behaviour: options.fence ?? "answer", closed: false };
+  const state = {
+    text: "",
+    fences: 0,
+    behaviour: options.fence ?? "answer",
+    closed: false,
+    stopped: false,
+  };
   const acks: Array<[string, InputAckMsg]> = [];
   const mutation = (): AgentMsg => ({
     kind: "rrweb",
@@ -108,6 +114,7 @@ function page(
   const scheduler = createAckScheduler({
     fence: (tab, n) => sendCmd(tab, { cmd: "fence", n }),
     hubFor: () => hub,
+    standsStill: () => state.stopped,
     sendTo: (viewerId, down) => acks.push([viewerId, down]),
     enqueue: relay.enqueue,
   });
@@ -376,6 +383,27 @@ describe("input acks", () => {
     expect(enqueued).toEqual(["fence"]);
     expect(sent.at(-1)).toMatchObject({ mode: "dispatch", final: true });
     expect(sent.at(-1)!.iseq).toBeGreaterThanOrEqual(12);
+  });
+
+  it("refuses at once what is typed at a page that stands still, and says what it holds after", async () => {
+    const { state, acks, relay, scheduler, text } = page();
+    void text("a");
+    await settle();
+    state.stopped = true;
+    relay.resetTab(TAB);
+    acks.length = 0;
+    for (const iseq of [2, 3])
+      scheduler.refuse("driver", { t: "text", tab: TAB, insert: "b", iseq });
+    await settle();
+    const refusal = { t: "input-ack", tab: TAB, iseq: 3, mode: "dispatch", failed: [2, 3] };
+    expect(acks).toEqual([["driver", refusal]]);
+    await settle(5_000);
+    expect(acks).toHaveLength(1);
+    state.stopped = false;
+    scheduler.resume(TAB);
+    await settle(0);
+    expect(acks.at(-1)![1]).toMatchObject({ iseq: 3, mode: "page", final: true, edit: { len: 1 } });
+    expect(acks).toHaveLength(2);
   });
 
   it("notes input refused before the relay after the input queued before it", async () => {

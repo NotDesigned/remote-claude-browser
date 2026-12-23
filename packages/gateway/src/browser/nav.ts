@@ -4,8 +4,8 @@
  *
  * Map `nav` Up msgs -> Page.navigate / getNavigationHistory + navigateToHistoryEntry /
  * Page.reload; emit `chrome` Down msgs from Page.frameNavigated / navigatedWithinDocument /
- * lifecycleEvent / frameStoppedLoading (loading spinner). navigatedWithinDocument (SPA routing) updates the bar
- * WITHOUT an epoch bump. Normalize user input (add scheme).
+ * lifecycleEvent / frameStoppedLoading (loading spinner). navigatedWithinDocument (SPA routing)
+ * updates the bar WITHOUT an epoch bump. Normalize user input (add scheme).
  */
 import type { Down, Up } from "@mirror/protocol";
 import type { Protocol } from "puppeteer-core";

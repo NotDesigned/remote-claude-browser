@@ -40,8 +40,10 @@
   pointer-events: none;
 }
 
-/* Only a switch that takes a while shows that the page in view is on its way out. */
-#mirror-host[data-switching] .mirror-stage {
+/* The page in view takes nothing now: it is on its way out, if the switch takes a while, or it
+   stands still until the person answers it. */
+#mirror-host[data-switching] .mirror-stage,
+#mirror-host[inert] > * {
   opacity: 0.55;
   transition: opacity var(--motion) var(--motion-delay);
 }

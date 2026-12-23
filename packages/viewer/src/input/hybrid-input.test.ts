@@ -133,14 +133,20 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
     emit("input", { inputType, isComposing: false });
   };
   /** The page acknowledges everything sent; its field `node` holds `text`, selected at `sel`. */
-  const settle = (text: string, sel: [number, number] = [text.length, text.length], node = 7) => {
+  const settle = (
+    text: string,
+    sel: [number, number] = [text.length, text.length],
+    node = 7,
+    len = text.length,
+  ) => {
     settledTo = stamped;
     const ack: SettledAck = {
       tab: "t",
       iseq: stamped,
       mode: "page",
       fenced: true,
-      edit: { node, len: text.length, hash: editHash(text), sel },
+      // A password's hash is never told.
+      edit: { node, len, hash: len === text.length ? editHash(text) : "", sel },
       final: true,
     };
     hybrid.settled(ack);
@@ -980,6 +986,25 @@ describe("hybrid input: the page's changes", () => {
     t.emit("input", { inputType: "insertReplacementText", isComposing: false });
     expect(t.log().filter((entry) => entry.startsWith("text:"))).toEqual(["text:*secret"]);
   });
+
+  it.each(["text", "password"])(
+    "shows what the page has when it refused what was typed: %s",
+    (type) => {
+      const t = setup({ tag: "input" });
+      t.field.type = type;
+      t.focus();
+      t.type("ab");
+      t.hybrid.pageValue(7, type === "password" ? "**" : "ab");
+      t.settle(type === "password" ? "" : "ab", [2, 2], 7, 2);
+      // A dialog of the page's comes up, and takes the focus from the field.
+      t.type("cd");
+      t.other.focus();
+      t.emit("focusout");
+      t.settle(type === "password" ? "" : "ab", [2, 2], 7, 2);
+      expect(t.read().text).toBe(type === "password" ? "**" : "ab");
+      expect(t.log()).toEqual(["char:a", "char:b", "char:c", "char:d"]);
+    },
+  );
 
   it("takes only a password's length from its masked value", () => {
     const t = setup({ tag: "input" });

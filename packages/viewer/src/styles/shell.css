@@ -583,6 +583,19 @@ body {
   flex: initial;
   white-space: normal;
 }
+/* The site's own words, set apart from the workbench's: they may say anything. */
+.ask-card blockquote {
+  max-height: 30dvh;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-left: 3px solid var(--line-strong);
+  background: var(--sunken);
+  font-size: var(--text-md);
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
 
 /* Files: one going up, and the downloads, at the bottom left. */
 #transfer-panels {

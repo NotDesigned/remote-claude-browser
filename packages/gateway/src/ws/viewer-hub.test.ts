@@ -123,7 +123,7 @@ it("shows what a page asks to whoever drives the session, again when they come b
     expect(hub.sendDriver("s2", card)).toBe(false);
 
     second.socket.send(encodeMsg({ t: "page-answer", id: "p1", answer: true }));
-    await vi.waitFor(() => expect(answers).toEqual([["s1", "p1", true]]));
+    await vi.waitFor(() => expect(answers).toEqual([["s1", "p1", true, false]]));
   } finally {
     await hub.close();
     server.close();

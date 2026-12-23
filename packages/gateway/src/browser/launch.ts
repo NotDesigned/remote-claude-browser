@@ -63,6 +63,8 @@ export interface FlatSessionEventMap {
   "Page.lifecycleEvent": Protocol.Page.LifecycleEventEvent;
   "Page.screencastFrame": Protocol.Page.ScreencastFrameEvent;
   "Page.fileChooserOpened": Protocol.Page.FileChooserOpenedEvent;
+  "Page.javascriptDialogOpening": Protocol.Page.JavascriptDialogOpeningEvent;
+  "Page.javascriptDialogClosed": Protocol.Page.JavascriptDialogClosedEvent;
 }
 
 /** Browser-domain notifications are deliberately separate from flat target-session events.
@@ -113,6 +115,8 @@ const SESSION_EVENTS = Object.keys({
   "Page.lifecycleEvent": true,
   "Page.screencastFrame": true,
   "Page.fileChooserOpened": true,
+  "Page.javascriptDialogOpening": true,
+  "Page.javascriptDialogClosed": true,
 } satisfies Record<keyof FlatSessionEventMap, true>) as (keyof FlatSessionEventMap)[];
 type SessionEventCallback = (sessionId: string, event: unknown) => void;
 

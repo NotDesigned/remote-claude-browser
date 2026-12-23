@@ -31,6 +31,7 @@ Remote Claude Browser（RCB）和 remote-cc 共用「术语」一节，两边逐
 | 超时与上限（登录有效期、会话宽限、每人离线保留、空闲关闭、休眠、每人配置数、内存准入、PID）                     | `docs/deployment.md`「资源与超时」                       |
 | 环境变量和构建参数                                                                                | `docs/configuration.md`                                  |
 | 浏览器配置、页面模式和画面模式、「设置出口」「检查出口」、当地时间、系统身份                      | `docs/usage.md`                                          |
+| 网页的对话框                                                                                      | `docs/usage.md`「网页的对话框」                          |
 | 通行密钥的使用                                                                                    | `docs/usage.md`「通行密钥」                              |
 | CPA 的使用、调用 Key、原生管理面板                                                                | `docs/usage.md`「CPA」                                   |
 | 启用 CPA、cpa-broker、CPA 卷                                                                      | `docs/deployment.md`「CPA」                              |

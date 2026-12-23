@@ -21,6 +21,8 @@ import { createViewportAgreement } from "../hub/viewport";
 import { createAckScheduler, type AckScheduler } from "../input/acks";
 import { createInsertText } from "../input/insert-text";
 import { createInputRelay } from "../input/relay";
+import type { PageAsks } from "../page-asks";
+import { createPageDialogs, type PageDialogs } from "../page-dialogs";
 import { createScreencast } from "../px";
 import type { createPixelCapacity } from "../px-capacity";
 import { grabEncoderForDisplay, jpegGrabForDisplay } from "../px-video";
@@ -47,6 +49,8 @@ export interface ClientRuntime {
   input: ReturnType<typeof createInputRelay>;
   /** Input acknowledgements for the driver (input/acks.ts). */
   acks: AckScheduler;
+  /** What its pages' own dialogs wait for (page-dialogs.ts). */
+  dialogs: PageDialogs;
   pixels: ReturnType<typeof createScreencast>;
   navigation: ReturnType<typeof createNavigationController>;
   recovery: ReturnType<typeof createRendererRecovery>;
@@ -67,6 +71,7 @@ export interface ClientRuntimeDeps {
   backlogged(sid: string): boolean;
   /** Sends to one viewer of the session; false when it is not (or no longer) one. */
   sendViewer(viewerId: string, sid: string, message: Down): boolean;
+  asks: Pick<PageAsks, "open">;
   pixelCapacity: ReturnType<typeof createPixelCapacity>;
   grabSlots: ReturnType<typeof createGrabSlots>;
   /** Whether the picture may come from the account's own X display. */
@@ -149,6 +154,16 @@ export async function createClientRuntime(
     ...(deps.catchUpViewers === undefined
       ? {}
       : { catchUp: (tab: string, hub: TabHub) => deps.catchUpViewers!(sid, tab, hub) }),
+    onFront: (tab) => dialogs.onFront(tab),
+  });
+  const dialogs = createPageDialogs({
+    sid,
+    browser: scoped,
+    targets,
+    tabs,
+    asks: deps.asks,
+    onStop: (tab) => input.resetTab(tab),
+    onResume: (tab) => acks.resume(tab),
   });
   const isDriver = (id: string) => deps.isDriver(id, sid);
   const phone = deps.sessions.get(sid)?.phone === true;
@@ -191,6 +206,7 @@ export async function createClientRuntime(
       : undefined;
   const acks = createAckScheduler({
     fence: (tab, n) => ownAgent.sendCmd(tab, { cmd: "fence", n }),
+    standsStill: (tab) => dialogs.waits(tab),
     hubFor: (tab) => tabs.hubFor(tab),
     sendTo: (viewerId, message) => {
       deps.sendViewer(viewerId, sid, message);
@@ -272,6 +288,7 @@ export async function createClientRuntime(
     acquirePixel: (tab) => pixelCapacity.acquire(sid, tab),
     releasePixel: (tab) => pixelCapacity.release(sid, tab),
     backlogged: () => deps.backlogged(sid),
+    standsStill: (tab) => dialogs.waits(tab),
     ...(account.zoomReady ? { browserZoom } : {}),
     unzoomable: (tab) => scoped.isTemporary(tab),
     mobile: phone,
@@ -312,6 +329,7 @@ export async function createClientRuntime(
   recovery = rendererRecovery;
   /** Stops the runtime's own parts, in this order, on every way it ends. */
   const disposeParts = () => {
+    dialogs.dispose();
     rendererRecovery.dispose();
     pixels.dispose();
     navigation.dispose();
@@ -346,6 +364,7 @@ export async function createClientRuntime(
     viewport,
     input,
     acks,
+    dialogs,
     pixels,
     navigation,
     recovery: rendererRecovery,

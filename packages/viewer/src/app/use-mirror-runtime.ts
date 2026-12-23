@@ -42,7 +42,7 @@ export interface MirrorRuntimeControl {
   /** Closed here: it stays closed, also after a reconnect. */
   dismissDownload(id: string): void;
   /** The answer to what a page asks (`page-ask`). */
-  answerPage(id: string, answer: PageAnswer): void;
+  answerPage(id: string, answer: PageAnswer, mute?: true): void;
   selectFiles(tab: TabId, input: HTMLInputElement): void;
   cancelFilePick(tab: TabId): void;
   cancelUpload(): void;
@@ -186,8 +186,8 @@ export function useMirrorRuntime(options: MirrorRuntimeHookOptions): MirrorRunti
       dismissedDownloadIdsRef.current.add(id);
       dispatch({ type: "dismiss-download", id });
     },
-    answerPage(id, answer) {
-      live()?.socket?.send({ t: "page-answer", id, answer });
+    answerPage(id, answer, mute) {
+      live()?.socket?.send({ t: "page-answer", id, answer, ...(mute ? { mute } : {}) });
       dispatch({ type: "page-ask-end", id });
     },
     selectFiles: (tab, input) => live()?.selectFiles(tab, input),

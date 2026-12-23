@@ -1,7 +1,7 @@
 /**
- * What pages wait for the person with, such as a passkey (passkey/relay.ts): a card in the
- * workbench of whoever drives a session that shows the page. A driver who connects while it is open
- * gets it too, and only the first answer counts.
+ * What pages wait for the person with, a passkey (passkey/relay.ts) or a dialog (page-dialogs.ts):
+ * a card in the workbench of whoever drives a session that shows the page. A driver who connects
+ * while it is open gets it too, and only the first answer counts.
  */
 import type { Down, PageAsk } from "@mirror/protocol";
 import { randomUUID } from "node:crypto";
@@ -20,7 +20,14 @@ export interface OpenAsk {
   end(sid?: string): void;
 }
 
+/** The first answer to a card, untrusted, once every card of it is gone. */
+type Answered = (sid: string, answer: unknown, mute: boolean) => void;
+
 export type PageAsks = ReturnType<typeof createPageAsks>;
+
+/** A line of a site's text on a card, without what could turn the words around it. */
+export const plainText = (text: string) =>
+  text.replaceAll("\t", " ").replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, "");
 
 export function createPageAsks({ sendDriver, publish }: PageAsksDeps) {
   interface Ask {
@@ -28,12 +35,11 @@ export function createPageAsks({ sendDriver, publish }: PageAsksDeps) {
     tabs: Map<string, string>;
     show(sid: string): boolean;
     end(sid?: string): void;
-    answered(sid: string, answer: unknown): void;
+    answered: Answered;
   }
   const asks = new Map<string, Ask>();
   return {
-    /** `answered` hears of the first answer, untrusted, once every card of it is gone. */
-    open(card: PageAsk, answered: (sid: string, answer: unknown) => void): OpenAsk {
+    open(card: PageAsk, answered: Answered): OpenAsk {
       const id = randomUUID();
       const tabs = new Map<string, string>();
       const show = (sid: string) =>
@@ -57,11 +63,11 @@ export function createPageAsks({ sendDriver, publish }: PageAsksDeps) {
       for (const ask of asks.values()) if (ask.tabs.has(sid)) ask.show(sid);
     },
     /** The answer of the session's driver, untrusted. */
-    answer(sid: string, id: string, answer: unknown): void {
+    answer(sid: string, id: string, answer: unknown, mute = false): void {
       const ask = asks.get(id);
       if (!ask?.tabs.has(sid)) return;
       ask.end();
-      ask.answered(sid, answer);
+      ask.answered(sid, answer, mute);
     },
   };
 }

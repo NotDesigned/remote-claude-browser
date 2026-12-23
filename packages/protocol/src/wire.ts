@@ -515,8 +515,8 @@ export type Up =
   | { t: "notify-event"; id: string; type: NotifyEventType }
   /** The person's answer to a `notify-ask`; "default" when they closed it unanswered. */
   | { t: "notify-answer"; id: string; state: NotifyPermission }
-  /** The person's answer to a `page-ask`. */
-  | { t: "page-answer"; id: string; answer: PageAnswer };
+  /** The person's answer to a `page-ask`; with `mute`, this page's next dialogs are not shown. */
+  | { t: "page-answer"; id: string; answer: PageAnswer; mute?: true };
 
 /** What travels on the notification feed (see notify.ts), never on the WebSocket. */
 export type NotifyDown = Extract<

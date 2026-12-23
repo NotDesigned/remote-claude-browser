@@ -56,6 +56,7 @@ describe("busy pages", () => {
       Object.keys(answers).map((id) => [id, { targetId: id, sessionId: id, type: "page" }]),
     );
     const blocked = new Set<string>();
+    const waiting = new Set<string>();
     const pages = createBusyPages({
       authorizing: (profile, address) => profile === "p" && address.startsWith("https://oauth."),
     });
@@ -63,22 +64,26 @@ describe("busy pages", () => {
     const runtime = {
       account: { id: "p" },
       browser: { send },
+      dialogs: { waits: (tab: string) => waiting.has(tab) },
       metadata,
       recovery: { isBlocked: (tab: string) => blocked.has(tab) },
       targets,
     } as unknown as Parameters<typeof pages.page>[0];
-    return { pages, runtime, send, blocked, metadata };
+    return { pages, runtime, send, blocked, waiting, metadata };
   }
 
-  it("counts a CPA authorization without asking the page, and never asks a crashed one", async () => {
-    const { pages, runtime, send, blocked, metadata } = setup({ a: "40:5" });
+  it("counts a CPA authorization without asking the page, and never asks one that cannot answer", async () => {
+    const { pages, runtime, send, blocked, waiting, metadata } = setup({ a: "40:5" });
     metadata.set("a", { url: "https://oauth.test/authorize" });
     expect(await pages.page(runtime, "a")).toBe(true);
     metadata.clear();
     blocked.add("a");
     expect(await pages.page(runtime, "a")).toBe(false);
-    expect(send).not.toHaveBeenCalled();
     blocked.clear();
+    waiting.add("a");
+    expect(await pages.page(runtime, "a")).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    waiting.clear();
     expect(await pages.page(runtime, "a")).toBe("40:5");
     expect(await pages.page(runtime, "gone")).toBe(false);
   });
