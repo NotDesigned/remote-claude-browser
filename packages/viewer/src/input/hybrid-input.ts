@@ -52,6 +52,7 @@ import { sameField, type RebuildRestoreHook } from "../rebuild-restore";
 import { menuOpenFor, SEND_BUTTON, SEND_CONTROLS, sendBlockedFor } from "./page-controls";
 import { domField, type HybridField } from "./hybrid-field";
 import {
+  brokenLines,
   commonEnds,
   holds,
   mapSel,
@@ -607,7 +608,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const lastKey = session.lastKey;
     session.lastKey = null;
     session.localSel = { anchor: next.anchor, head: next.head };
-    if (next.text === previous) return;
+    // Nothing goes to the page, and no acknowledgement comes: what it changed meanwhile shows now.
+    if (next.text === previous) return scheduleSync();
     if (options.tab() === null) return;
     if (marked !== null && before !== null && typedAtEnter(session, marked, before, next))
       dropMark();
@@ -635,7 +637,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         head: map(next.head),
       };
       // Nothing for the page: its own changes (clearing what was sent) are not held back.
-      if (target.text === session.model.text) return;
+      if (target.text === session.model.text) return scheduleSync();
     }
     if (!session.selKnown || !sameSel(from, session.model)) walk(session, from);
     const ops = planHybridEdit(
@@ -789,11 +791,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       anchor: inModel(session.localSel.anchor),
       head: inModel(session.localSel.head),
     };
-    // The line break Enter made in a field that does not send: the person goes on after it.
-    const broken = replaceSelection({ text: old, ...personSel }, "\n");
-    const broke = own !== null && page === broken.text;
+    const broken = brokenLines(old, page, personSel);
     // About to edit: the caret is where the person put it in what the field shows now.
-    const sel = keepCaret ? session.field.read() : broke ? broken : mapSel(old, page, personSel);
+    const sel = keepCaret ? session.field.read() : (broken ?? mapSel(old, page, personSel));
     let wanted: string | null = null;
     let caret = 0;
     const typed = own === null ? "" : own.local.slice(own.localEnd);
@@ -803,6 +803,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       caret = Math.max(0, Math.min(typed.length, session.localSel.head - m.localEnd));
       if (restore && typed.trim() !== "" && page !== typed) wanted = typed;
       dropMark();
+    } else if (own !== null && broken !== null) {
+      // Enter sent nothing: the text is the person's to edit again.
+      dropMark();
     } else if (own !== null) {
       // The page changed its field otherwise (a rewrite, or text this replay showed stale): its
       // text wins, and stays apart from what follows it. Edits that waited are dropped (they
@@ -810,9 +813,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       // Only what the person typed after Enter is theirs; the rest is the page's (its late
       // text included), and never typed again.
       const sent = typed !== "" && page.endsWith(typed) ? page.slice(0, -typed.length) : page;
-      // Not where Enter broke a line in the middle: the person goes on inside that text.
-      const apart = sent.trim() !== "" && !(broke && sel.head < page.length);
-      mark = apart ? { session, sent, localEnd: sent.length, local: page, state: "shown" } : null;
+      mark =
+        sent.trim() === ""
+          ? null
+          : { session, sent, localEnd: sent.length, local: page, state: "shown" };
     } else if (m !== null) mark = null;
     note(
       `${old.length}->${page.length} mark=${m === null ? "none" : own !== null ? "own" : "orphan"} restore=${restore} wanted=${wanted?.length ?? "-"}`,

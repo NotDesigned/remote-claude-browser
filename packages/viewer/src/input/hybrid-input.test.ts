@@ -650,6 +650,24 @@ describe("hybrid input: the page's changes", () => {
     expect(t.hybrid.pageValue(9, "x")).toBe(false);
   });
 
+  it("shows a change that came during a composition the person gave up", () => {
+    const t = setup();
+    t.focus();
+    t.type("a");
+    t.settle("a");
+    t.emit("compositionstart", { data: "" });
+    t.set("ani");
+    t.emit("input", { isComposing: true, inputType: "insertCompositionText" });
+    t.hybrid.pageValue(7, "a, and more");
+    t.advance(1);
+    expect(t.read().text).toBe("ani");
+    // Nothing goes to the page, so no acknowledgement of its comes.
+    t.set("a");
+    t.emit("compositionend", { data: "" });
+    t.advance(1);
+    expect(t.read().text).toBe("a, and more");
+  });
+
   it("shows a change the page makes by itself at once when nothing is outstanding", () => {
     const t = setup();
     t.focus();
@@ -770,6 +788,45 @@ describe("hybrid input: the page's changes", () => {
       expect(t.read().text).toBe("one\ntwo");
       // Where the page has its caret after a last line break is not reported.
       expect(t.log()).toEqual(["Ctrl+a", "ArrowRight", "char:t", "char:w", "char:o"]);
+    });
+
+    it("and in the lines before it, which Enter did not send", () => {
+      const t = setup();
+      t.focus();
+      t.type("on");
+      t.settle("on");
+      t.emit("keydown", { key: "Enter", code: "Enter" });
+      t.emit("keyup", { key: "Enter", code: "Enter" });
+      t.type("two");
+      t.hybrid.pageValue(7, "on\ntwo");
+      t.settle("on\ntwo");
+      t.set("on\ntwo", 2);
+      t.clear();
+      t.type("e");
+      expect(t.log()).toEqual([...Array(4).fill("ArrowLeft"), "char:e"]);
+      expect(t.hybrid.model()?.text).toBe("one\ntwo");
+    });
+
+    it("in an empty one, line after line", () => {
+      const t = setup();
+      t.focus();
+      enter(t, "\n", 1);
+      enter(t, "\n\n", 2);
+      expect(t.read()).toEqual({ text: "\n\n", anchor: 2, head: 2 });
+      t.type("x");
+      expect(t.log()).toEqual(["Ctrl+a", "ArrowRight", "char:x"]);
+    });
+
+    it("pressed twice before either has come back", () => {
+      const t = setup();
+      t.focus();
+      t.type("one");
+      t.emit("keydown", { key: "Enter", code: "Enter" });
+      t.emit("keyup", { key: "Enter", code: "Enter" });
+      enter(t, "one\n\n", 5);
+      expect(t.read()).toEqual({ text: "one\n\n", anchor: 5, head: 5 });
+      t.type("two");
+      expect(t.hybrid.model()?.text).toBe("one\n\ntwo");
     });
 
     it("in the middle of it", () => {

@@ -255,6 +255,22 @@ export function mapSel(before: string, after: string, sel: Sel): Sel {
   return { anchor: mapOffset(before, after, sel.anchor), head: mapOffset(before, after, sel.head) };
 }
 
+/**
+ * Where a selection of `before` is in `after` when all that changed is that Enter broke its lines,
+ * once or more: behind the breaks made in its place. Null when anything else changed.
+ */
+export function brokenLines(before: string, after: string, sel: Sel): Sel | null {
+  const { prefix, suffix } = commonEnds(before, after);
+  const rest = before.slice(hi(sel));
+  const at = after.length - rest.length;
+  if (at > lo(sel) && after === before.slice(0, lo(sel)).padEnd(at, "\n") + rest)
+    return { anchor: at, head: at };
+  return prefix + suffix === before.length &&
+    /^\n+$/.test(after.slice(prefix, -suffix || undefined))
+    ? mapSel(before, after, sel)
+    : null;
+}
+
 /** Text without its whitespace, which editors spread over blocks and spaces as they like. */
 export function compact(text: string): string {
   return text.replace(/[\s\u00a0]+/g, "");
