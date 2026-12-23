@@ -451,3 +451,74 @@ describe("snapshot command readiness", () => {
     ]);
   });
 });
+
+describe("the value command", () => {
+  /** A control of the page whose value its own setter changes, as `value` must. */
+  function control(tag: "input" | "select" | "textarea" | "div", type = "", value = "") {
+    vi.stubGlobal("Node", { ELEMENT_NODE: 1 });
+    class HTMLInputElement {}
+    class HTMLSelectElement {}
+    const events: string[] = [];
+    const sets: string[] = [];
+    const node = Object.assign(
+      new (tag === "input" ? HTMLInputElement : tag === "select" ? HTMLSelectElement : Object)(),
+      {
+        nodeType: 1,
+        isConnected: true,
+        type,
+        ownerDocument: { defaultView: { HTMLInputElement, HTMLSelectElement } },
+        dispatchEvent: (event: Event) => events.push(event.type),
+      },
+    );
+    for (const { prototype } of [HTMLInputElement, HTMLSelectElement])
+      Object.defineProperty(prototype, "value", {
+        get: () => value,
+        set: (next: string) => {
+          value = next;
+          sets.push(next);
+        },
+      });
+    const { handler, messages } = harness(new Map([[8, node as unknown as Node]]), null);
+    const send = (next: string) => {
+      handler({ cmd: "value", reqId: 1, nodeId: 8, value: next });
+      return messages.at(-1);
+    };
+    return { send, sets, events };
+  }
+
+  it("sets the controls whose value the viewer sends whole", () => {
+    for (const [tag, type] of [
+      ["select", "select-one"],
+      ["input", "number"],
+      ["input", "date"],
+      ["input", "range"],
+    ] as const) {
+      const { send, sets, events } = control(tag, type, "1");
+      expect(send("2")).toMatchObject({ ok: true });
+      expect(sets).toEqual(["2"]);
+      expect(events).toEqual(["input", "change"]);
+    }
+  });
+
+  it("types into no text field", () => {
+    for (const [tag, type] of [
+      ["input", "text"],
+      ["input", "search"],
+      ["input", "password"],
+      ["textarea", "textarea"],
+      ["div", ""],
+    ] as const) {
+      const { send, sets, events } = control(tag, type, "typed");
+      expect(send("x")).toMatchObject({ ok: false, err: "node is not a value control" });
+      expect(sets).toEqual([]);
+      expect(events).toEqual([]);
+    }
+  });
+
+  it("does not set again the value a control has, which wipes one not finished", () => {
+    // A date without its year reads as "" on both sides.
+    const { send, sets } = control("input", "date", "");
+    expect(send("")).toMatchObject({ ok: true });
+    expect(sets).toEqual([]);
+  });
+});

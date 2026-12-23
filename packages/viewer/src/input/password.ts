@@ -67,7 +67,11 @@ export function passwordText(control: HTMLInputElement) {
       if (was !== null) {
         const same = (at: number) => was.value.at(at) === now.value.at(at);
         while (prefix < Math.min(was.start, now.start) && same(prefix)) prefix++;
-        const after = Math.min(was.value.length - was.end, now.value.length - now.end);
+        // What followed the selection still does, unless a deletion took of it up to the caret. The
+        // caret alone does not tell: Chrome may put it past what it typed.
+        const rest = was.value.length - was.end;
+        const kept = now.value.length - rest >= was.start;
+        const after = kept ? rest : Math.min(rest, now.value.length - now.end);
         while (suffix < after && same(-suffix - 1)) suffix++;
       }
       text =

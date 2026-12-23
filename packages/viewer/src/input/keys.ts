@@ -6,7 +6,7 @@
  * itself (a number, a date) keeps its editing and caret defaults, and change capture (change.ts)
  * sends what no key made; browser/page shortcuts are contained. `text` is a paste outside any field.
  */
-import type { TabId } from "@mirror/protocol";
+import { VALUE_INPUT_TYPES, type TabId } from "@mirror/protocol";
 import { createForwardedInputClock, type ForwardedInputClock } from "./forwarded";
 import { isElement, type SendInput } from "./pointer";
 import { eventMods, isPasteShortcut, keyEventMessage, sendKeyPress } from "./encode";
@@ -383,23 +383,6 @@ export function collectSubtreeNodeIds(
   return ids;
 }
 
-/**
- * Inputs the browser edits with its own box, picker or spinner. Their value goes to the page whole
- * (change.ts): a number or a date has no selection a script can read, so an edit of one cannot be
- * told as keys.
- */
-const VALUE_INPUT_TYPES = [
-  "checkbox",
-  "color",
-  "date",
-  "datetime-local",
-  "month",
-  "number",
-  "radio",
-  "range",
-  "time",
-  "week",
-];
 const NON_TEXT_INPUT_TYPES = new Set([
   ...VALUE_INPUT_TYPES,
   "button",
@@ -415,9 +398,7 @@ export function isValueControl(element: Element): element is HTMLInputElement | 
   if (hybridFieldElement(element) !== null) return false;
   const tag = element.tagName.toLowerCase();
   if (tag === "select") return true;
-  return (
-    tag === "input" && VALUE_INPUT_TYPES.includes((element as HTMLInputElement).type.toLowerCase())
-  );
+  return tag === "input" && VALUE_INPUT_TYPES.has((element as HTMLInputElement).type.toLowerCase());
 }
 
 /**
