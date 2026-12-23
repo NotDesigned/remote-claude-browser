@@ -178,6 +178,27 @@ describe("input over lost connections", () => {
     expect(sent()).toEqual(["4 b"]);
   });
 
+  it("sends a finger's press as a mouse's when it goes out late, not when it goes at once", () => {
+    const sent: InputUp[] = [];
+    let open = true;
+    const sequencer = createInputSequencer({
+      send: (msg) => open && sent.push(msg) > 0,
+    });
+    const tap = { ...press("down"), pointerType: "touch" } as InputUp;
+    const push = (now: boolean) => sequencer.push({ msg: tap, now, epoch: 1, keep: true });
+    push(true);
+    open = false;
+    push(false);
+    open = true;
+    sequencer.resume({ T1: 0 });
+    sequencer.flush("T1", 1);
+    expect(sent.map((msg) => msg.t === "ptr" && [msg.iseq, msg.pointerType])).toEqual([
+      [1, "touch"],
+      [1, undefined],
+      [2, undefined],
+    ]);
+  });
+
   it("keeps a tab's input until that tab takes input again", () => {
     const { sequencer, sent, type, goOffline, comeBack } = setup();
     type(text("a"));

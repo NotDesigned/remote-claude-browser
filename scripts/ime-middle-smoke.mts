@@ -261,9 +261,11 @@ async function moved(who: Person, round: number, wrong: string[]) {
   await compose(who, "天气");
   const reloaded = round % 2 === 0;
   if (reloaded) await there(who, "void location.reload()");
-  // Eleven minutes on, as after a phone's nap.
+  // Half an hour on, as after a phone's nap.
   else
-    await viewer.page.evaluate(() => void ((now) => (Date.now = () => now() + 660_000))(Date.now));
+    await viewer.page.evaluate(
+      () => void ((now) => (Date.now = () => now() + 31 * 60_000))(Date.now),
+    );
   await viewer.page.getByRole("button", { name: "输入未同步" }).waitFor({ timeout: 20_000 });
   await viewer.shows(`moved${round}`);
   await settled(who);

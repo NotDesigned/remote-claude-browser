@@ -136,8 +136,11 @@ interface TabInput {
   lostAt: number | undefined;
 }
 
-/** Someone who has not typed for this long has moved on, and so may the page's field have. */
-export const MAX_IDLE_MS = 10 * 60_000;
+/**
+ * Someone who has not typed for this long has moved on. The gateway closes a page nobody watches
+ * after as long by default (MIRROR_IDLE_GRACE_MS), so it seldom comes to this.
+ */
+export const MAX_IDLE_MS = 30 * 60_000;
 /** Acks held for a tab whose replay is not live are given up as dispatch only past this many. */
 const MAX_HELD = 64;
 const RTT_SAMPLES = 256;
