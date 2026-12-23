@@ -66,9 +66,9 @@ const CHROME_ARGS = [
   // Nobody is at this browser to click: Claude's sound starts without a gesture here, and the
   // viewer's own browser applies its own rule.
   "--autoplay-policy=no-user-gesture-required",
-  // This host is short of memory rather than of JavaScript speed, and new windows are rare
-  // enough not to need a renderer waiting for them.
-  "--js-flags=--optimize-for-size",
+  // New windows are rare enough not to need a renderer waiting for them. Nothing else trades speed
+  // for memory: V8's --optimize-for-size saved 9 MB of a page at rest, and spent as much processor
+  // time again on collecting garbage 1 MB at a time.
   "--disable-features=SpareRendererForSitePerProcess",
   // Sessions share the profile now, so a restart would otherwise offer to restore them.
   "--hide-crash-restore-bubble",
