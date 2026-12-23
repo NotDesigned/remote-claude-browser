@@ -4,7 +4,6 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { performance } from "node:perf_hooks";
-import type { ClientSession } from "@mirror/protocol";
 import type { CheckedRoute, Route } from "../api-route";
 import { isClaudeTheme } from "../claude/theme";
 import { profileForbidden, type SessionAccess } from "../auth/session-access";
@@ -50,6 +49,12 @@ export function registerSessionRoutes(
   const { currentOwner, requireLiveOwner, userIdForOwner } = access;
   const requireSession = ctx.requireSession;
 
+  /** A new session whose browser did not start is given up. */
+  const rollBack = (owner: string, sid: string): Promise<void> =>
+    registry
+      .releaseLocked(owner, sid)
+      .catch((error: unknown) => report("new workspace rollback failed", error));
+
   app.get<Route<"GET /api/status">>("/api/status", async (request, reply) => {
     if (!currentOwner(request.raw)) throw new HttpError(401, { error: "请重新输入访问密码" });
     const sid = request.query.sid;
@@ -64,8 +69,8 @@ export function registerSessionRoutes(
       const owner = workspace.owner(request, 401, "请重新输入访问密码");
       const timing = new Timing();
       const queued = performance.now();
-      const result = await withTiming(timing, () =>
-        lock.run(async (): Promise<ClientSession> => {
+      const { record, existing, started } = await withTiming(timing, () =>
+        lock.run(async () => {
           timing.add("queue", performance.now() - queued);
           const user = requireLiveOwner(request.raw, owner);
           const chosen = request.body?.account;
@@ -115,23 +120,33 @@ export function registerSessionRoutes(
             }
             idleReaper.touch(record.sid);
             hub.broadcastStatus();
-            await registry.ensureLocked(record.sid);
-            return {
-              ...clientSessions.describe(record.sid),
-              account: clientSessions.profileOf(record.sid),
-              sharedAccount: true,
-            };
+            return { record, existing, ...(await registry.beginLocked(record.sid)) };
           } catch (error) {
-            if (!existing)
-              await registry
-                .releaseLocked(owner, record.sid)
-                .catch((cleanupError) => report("new workspace rollback failed", cleanupError));
+            if (!existing) await rollBack(owner, record.sid);
             throw error;
           }
         }),
       );
+      try {
+        // Outside the lock, which others need while a browser starts.
+        await started;
+      } catch (error) {
+        if (!existing)
+          await lock.run(async () => {
+            // Unless the same page has asked again meanwhile.
+            if (clientSessions.get(record.sid) === record && !registry.isStarted(record.sid))
+              await rollBack(owner, record.sid);
+          });
+        throw error;
+      }
+      if (clientSessions.get(record.sid) !== record)
+        throw new ClientSessionError(409, "CLIENT_CLOSING", "会话正在结束");
       reply.header("server-timing", timing.header());
-      return result;
+      return {
+        ...clientSessions.describe(record.sid),
+        account: clientSessions.profileOf(record.sid),
+        sharedAccount: true,
+      };
     },
   );
   /** Moves a session to another profile. Its windows close; the viewer reconnects to new ones. */

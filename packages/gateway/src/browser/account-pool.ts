@@ -299,7 +299,8 @@ export function createAccountPool(deps: AccountPoolDeps) {
             "PROFILE_UNSUPPORTED",
             "连接外部浏览器时只能用一个账号",
           );
-        if (!deps.e2e && (await deps.memoryShort(ACCOUNT_MEMORY_BYTES)))
+        // Those starting beside it do not show in what is used yet.
+        if (!deps.e2e && (await deps.memoryShort(ACCOUNT_MEMORY_BYTES * (opening.size + 1))))
           throw new ClientSessionError(
             503,
             "PROFILE_RESOURCES",
