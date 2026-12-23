@@ -4,6 +4,7 @@
   "AutofillAddressEnabled": false,
   "AutofillCreditCardEnabled": false,
   "TranslateEnabled": false,
+  "SpellcheckEnabled": false,
   "DefaultNotificationsSetting": 2,
   "DefaultBrowserSettingEnabled": false,
   "BrowserSignin": 0

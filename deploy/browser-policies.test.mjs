@@ -13,6 +13,8 @@ test("the browser never offers to save a password or other details", async () =>
   assert.equal(policies.AutofillAddressEnabled, false);
   assert.equal(policies.AutofillCreditCardEnabled, false);
   assert.equal(policies.TranslateEnabled, false);
+  // Its red lines would show in picture mode, and its dictionary comes from outside.
+  assert.equal(policies.SpellcheckEnabled, false);
   assert.equal(policies.DefaultNotificationsSetting, 2);
   assert.equal(policies.DefaultBrowserSettingEnabled, false);
   assert.equal(policies.BrowserSignin, 0);

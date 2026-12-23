@@ -1624,7 +1624,7 @@ describe("multi-user management routes", () => {
         send: (cookie?: string) =>
           app.inject({
             method: verb as "GET",
-            url: url.replace(/:\w+/g, "x").replace("*", "x"),
+            url: url.replace(/:\w+|\*/g, "x"),
             headers: { origin: ORIGIN, ...(cookie ? { cookie } : {}) },
             ...(verb === "GET" || verb === "HEAD" ? {} : { payload: validBody(schema?.body) }),
           }),

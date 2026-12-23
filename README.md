@@ -55,8 +55,7 @@ flowchart LR
 git clone https://github.com/NotDesigned/remote-claude-browser.git
 cd remote-claude-browser
 sudo scripts/install-apparmor.sh   # Docker 不使用 AppArmor 时它什么都不做
-COMPOSE_FILE=compose.yml:compose.runtime.yml ./scripts/bootstrap.sh
-echo 'COMPOSE_FILE=compose.yml:compose.runtime.yml' >> .env
+./scripts/bootstrap.sh
 ```
 
 `install-apparmor.sh` 在 Ubuntu、Debian 这类 Docker 使用 AppArmor 的宿主机上加载服务端的配置文件。`bootstrap.sh` 生成 `.env`（随机密码和密钥），构建并启动服务，等健康检查通过后打印访问地址和初始密码。第二行命令把 `compose.runtime.yml` 记进 `.env`，以后的 `docker compose` 命令都会带上它；没有它，任何浏览器配置都打不开。

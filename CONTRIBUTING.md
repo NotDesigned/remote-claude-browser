@@ -59,6 +59,8 @@ CI（`.github/workflows/ci.yml`）运行每一项测试；不在 CI 里的列在
 
 浏览器测试使用 `CHROME_PATH` 指定的 Chrome，没有设置时找本机的 Chrome。
 
+改了界面，运行 `pnpm gallery`，看 `artifacts/gallery/`：每个界面的浅色和深色、桌面和手机截图。
+
 ## 改动准则
 
 - 保留语义 DOM 路径，不要换成纯画面的远程桌面。

@@ -1,208 +1,47 @@
 // Local fixture only: checks the assembled viewer without using a website account.
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
-import { chromium, webkit } from "playwright";
-import { readJson, sendJson, serveViewerFile, viewerDist } from "./viewer-dist.mjs";
-import { artifactPath } from "./lib/artifacts.mjs";
+import { screenshot } from "./lib/artifacts.mjs";
+import { launchBrowser } from "./lib/chrome.mjs";
 import { confirmDialogs } from "./confirm-dialog.mjs";
+import { fakeNetwork } from "./lib/fake-network.mjs";
+import { fakeProfiles, profile } from "./lib/fake-profiles.mjs";
+import { READER, startWorkbench } from "./lib/workbench.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use scripts/limited-run.sh");
-const root = viewerDist();
-const accounts = [
-  {
-    id: "default",
-    name: "默认配置",
-    platform: "linux",
-    browserEngine: "chromium",
-    running: false,
-    sessions: 0,
-    onlineSessions: 0,
-    signedIn: false,
-    email: null,
-    proxyId: null,
-    proxyName: null,
-  },
-  {
-    id: "p-0123456789",
-    name: "工作",
-    platform: "windows",
-    browserEngine: "aliasmode",
-    running: true,
-    sessions: 1,
-    onlineSessions: 1,
-    signedIn: true,
-    email: null,
-    proxyId: "proxy-private",
-    proxyName: "私有出口",
-  },
-];
-const proxies = [
-  { id: "proxy-shared", name: "共享出口", visibility: "shared" },
-  { id: "proxy-private", name: "私有出口", visibility: "private" },
-];
-const proxyChanges = [];
-const platformChanges = [];
-const platformCapabilities = {
-  platforms: ["macos", "windows", "linux"],
-  defaultPlatform: "macos",
-};
-const creations = [];
-const proxyChecks = [];
-const admissions = [];
-const switches = [];
-const renames = [];
-const defaultChanges = [];
-const deletions = [];
-let exitCheckFailure = false;
-let createExitFailure = false;
-const sessionAccounts = new Map();
-let current = "default";
-let currentClientKey;
-let defaultAccount = "default";
-const engine = process.env.PROFILE_PICKER_BROWSER ?? "chromium";
-const errors = [];
-const server = createServer(async (req, res) => {
-  try {
-    const url = new URL(req.url, "http://fixture.test");
-    if (url.pathname === "/api/me")
-      return sendJson(res, {
-        user: { id: "fixture", username: "reader", role: "user", enabled: true, createdAt: 1 },
-      });
-    if (url.pathname === "/api/accounts" && req.method === "POST") {
-      const { name, proxyId, platform } = await readJson(req);
-      const proxy = proxies.find((item) => item.id === proxyId);
-      if (!proxy) return sendJson(res, { error: "请选择出口节点" }, 400);
-      creations.push({ name, proxyId, platform });
-      const account = {
-        id: "p-9876543210",
-        name,
-        platform,
-        browserEngine: "aliasmode",
-        running: false,
-        sessions: 0,
-        onlineSessions: 0,
-        signedIn: false,
-        email: null,
-        proxyId,
-        proxyName: proxy.name,
-      };
-      accounts.push(account);
-      return sendJson(res, account);
-    }
-    if (url.pathname === "/api/proxies") return sendJson(res, { proxies });
-    if (url.pathname === "/api/proxy-sources") return sendJson(res, { sources: [] });
-    if (/^\/api\/proxies\/[^/]+\/check$/.test(url.pathname) && req.method === "POST") {
-      proxyChecks.push(url.pathname.split("/")[3]);
-      return sendJson(res, {
-        health: createExitFailure
-          ? { status: "error", checkedAt: Date.now(), error: "代理连接失败，请检查节点" }
-          : {
-              status: "healthy",
-              checkedAt: Date.now(),
-              exitIp: "203.0.113.20",
-              timeZone: "Asia/Tokyo",
-            },
-      });
-    }
-    if (/^\/api\/accounts\/[^/]+\/exit\/check$/.test(url.pathname) && req.method === "POST") {
-      const account = accounts.find((item) => item.id === url.pathname.split("/")[3]);
-      return sendJson(res, {
-        scope: account.running ? "browser" : "node",
-        health: exitCheckFailure
-          ? { status: "error", checkedAt: Date.now(), error: "代理连接失败，请检查节点" }
-          : {
-              status: "healthy",
-              exitIp: "203.0.113.20",
-              checkedAt: Date.now(),
-              timeZone: "Asia/Tokyo",
-              browserTimeZone: account.running ? "America/New_York" : undefined,
-            },
-      });
-    }
-    if (/^\/api\/accounts\/[^/]+\/proxy$/.test(url.pathname) && req.method === "PATCH") {
-      const { proxyId } = await readJson(req);
-      const account = accounts.find((item) => item.id === url.pathname.split("/")[3]);
-      account.proxyId = proxyId;
-      account.proxyName = proxies.find((item) => item.id === proxyId)?.name ?? null;
-      proxyChanges.push({ id: account.id, proxyId });
-      return sendJson(res, account);
-    }
-    if (/^\/api\/accounts\/[^/]+\/platform$/.test(url.pathname) && req.method === "PATCH") {
-      const { platform } = await readJson(req);
-      const account = accounts.find((item) => item.id === url.pathname.split("/")[3]);
-      account.platform = platform;
-      account.browserEngine = "aliasmode";
-      platformChanges.push({ id: account.id, platform });
-      return sendJson(res, { platform });
-    }
-    if (url.pathname.startsWith("/api/accounts/") && req.method === "PATCH") {
-      const { name } = await readJson(req);
-      const account = accounts.find(
-        (item) => item.id === url.pathname.slice("/api/accounts/".length),
-      );
-      account.name = name.trim().replace(/\s+/g, " ");
-      renames.push({ id: account.id, name: account.name });
-      return sendJson(res, account);
-    }
-    if (/^\/api\/accounts\/[^/]+\/default$/.test(url.pathname) && req.method === "POST") {
-      defaultAccount = url.pathname.split("/")[3];
-      defaultChanges.push(defaultAccount);
-      return sendJson(res, { account: defaultAccount });
-    }
-    if (url.pathname.startsWith("/api/accounts/") && req.method === "DELETE") {
-      const id = url.pathname.slice("/api/accounts/".length);
-      if (id === defaultAccount) return sendJson(res, { error: "默认配置不能删除" }, 409);
-      accounts.splice(
-        accounts.findIndex((account) => account.id === id),
-        1,
-      );
-      deletions.push(id);
-      return res.writeHead(204).end();
-    }
-    if (url.pathname === "/api/accounts")
-      return sendJson(res, {
-        ...platformCapabilities,
-        accounts: [...accounts].sort(
-          (a, b) => Number(b.id === defaultAccount) - Number(a.id === defaultAccount),
-        ),
-        current: url.searchParams.has("sid") ? current : null,
-        default: defaultAccount,
-      });
-    if (url.pathname === "/api/client/session/client-1/account") {
-      const body = await readJson(req);
-      current = body.account;
-      sessionAccounts.set(currentClientKey, current);
-      switches.push(body);
-      return sendJson(res, { account: current });
-    }
-    if (url.pathname === "/api/client/session") {
-      admissions.push(await readJson(req));
-      const request = admissions.at(-1);
-      currentClientKey = request.clientKey;
-      current = sessionAccounts.get(currentClientKey) ?? request.account ?? defaultAccount;
-      sessionAccounts.set(currentClientKey, current);
-      return sendJson(res, {
-        sid: "client-1",
-        label: "Fixture",
-        sharedAccount: true,
-      });
-    }
-    if (url.pathname.endsWith("/theme")) return sendJson(res, { theme: "auto", applied: true });
-    if (url.pathname.endsWith("/downloads")) return sendJson(res, []);
-    if (url.pathname === "/logout") return res.writeHead(204).end();
-    if (url.pathname === "/gate")
-      return res.writeHead(200, { "content-type": "text/html" }).end("<h1>登录</h1>");
-    if (url.pathname.startsWith("/api/")) return sendJson(res, {}, 404);
-    await serveViewerFile(root, url.pathname, res);
-  } catch (error) {
-    if (error.code === "ENOENT") res.writeHead(404).end();
-    else {
-      errors.push(String(error));
-      res.writeHead(500).end();
-    }
-  }
+const network = fakeNetwork({
+  proxies: [
+    { id: "proxy-shared", name: "共享出口", visibility: "shared", ownerId: READER.id },
+    { id: "proxy-private", name: "私有出口", visibility: "private", ownerId: READER.id },
+  ],
 });
-server.on("upgrade", (_request, socket) => socket.destroy());
+const profiles = fakeProfiles({
+  accounts: [
+    profile("default", "默认配置", { platform: "linux", browserEngine: "chromium" }),
+    profile("p-0123456789", "工作", {
+      running: true,
+      sessions: 1,
+      onlineSessions: 1,
+      signedIn: true,
+      proxyId: "proxy-private",
+    }),
+  ],
+  proxies: network.proxies,
+  defaultPlatform: "macos",
+});
+const {
+  accounts,
+  admissions,
+  creations,
+  defaultChanges,
+  deletions,
+  platformChanges,
+  proxyChanges,
+  renames,
+  switches,
+} = profiles;
+const engine = process.env.PROFILE_PICKER_BROWSER ?? "chromium";
+const FAILED_CHECK = { status: "error", error: "代理连接失败，请检查节点" };
+const errors = [];
 
 async function openCardMenu(page, name, touch = false) {
   const trigger = page.getByRole("button", { name: `管理「${name}」`, exact: true });
@@ -216,7 +55,15 @@ async function checkExitHealth(page, touch = false) {
   const before = admissions.length;
   const press = (button) => (touch ? button.tap() : button.click());
   for (const failed of [true, false]) {
-    exitCheckFailure = failed;
+    profiles.exitHealth = ({ running }) =>
+      failed
+        ? FAILED_CHECK
+        : {
+            status: "healthy",
+            exitIp: "203.0.113.20",
+            timeZone: "Asia/Tokyo",
+            browserTimeZone: running ? "America/New_York" : undefined,
+          };
     await openCardMenu(page, account.name, touch);
     await press(page.getByRole("button", { name: "检查出口", exact: true }));
     const detail = page.locator(".profile-exit-health");
@@ -461,14 +308,12 @@ async function checkPlatformSelection(page, touch = false) {
 }
 
 const watchdog = setTimeout(() => process.exit(124), 120_000);
+let workbench;
 let browser;
 try {
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  const origin = `http://127.0.0.1:${server.address().port}`;
-  browser =
-    engine === "webkit"
-      ? await webkit.launch()
-      : await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true });
+  workbench = await startWorkbench({ services: [profiles.serve, network.serve] });
+  const { origin } = workbench;
+  browser = await launchBrowser(engine);
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
   page.on("pageerror", (error) =>
@@ -578,23 +423,13 @@ try {
   await page.waitForFunction(
     () => document.querySelector("button.profile-card .profile-name")?.textContent === "工作",
   );
-  assert.equal(defaultAccount, "p-0123456789");
+  assert.equal(profiles.defaultAccount, "p-0123456789");
   await openCardMenu(page, "默认配置");
   await page.getByRole("button", { name: "设「默认配置」为默认", exact: true }).click();
   await page.waitForFunction(
     () => document.querySelector("button.profile-card .profile-name")?.textContent === "默认配置",
   );
-  accounts.push({
-    id: "p-2222222222",
-    name: "可删除配置",
-    platform: "windows",
-    browserEngine: "aliasmode",
-    running: false,
-    sessions: 0,
-    onlineSessions: 0,
-    signedIn: false,
-    email: null,
-  });
+  accounts.push(profile("p-2222222222", "可删除配置"));
   await page
     .getByRole("button", { name: "管理「可删除配置」", exact: true })
     .waitFor({ timeout: 10_000 });
@@ -627,13 +462,13 @@ try {
   accounts[1].signedIn = true;
   accounts[1].email = "work@example.com";
   await page.getByText("work@example.com", { exact: true }).waitFor({ timeout: 10_000 });
-  await page.screenshot({ path: artifactPath("profile-picker-light.png") });
+  await screenshot(page, "profile-picker-light.png");
   await page.getByRole("button", { name: "菜单", exact: true }).click();
   await page.getByRole("button", { name: "深色", exact: true }).click();
   await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
-  await page.screenshot({ path: artifactPath("profile-picker-menu-dark.png") });
+  await screenshot(page, "profile-picker-menu-dark.png");
   await page.keyboard.press("Escape");
-  await page.screenshot({ path: artifactPath("profile-picker-dark.png") });
+  await screenshot(page, "profile-picker-dark.png");
   await page.getByRole("button", { name: "新建浏览器配置" }).click();
   await page.getByLabel("浏览器配置名称").fill("临时配置");
   await page.getByRole("button", { name: "取消", exact: true }).click();
@@ -668,7 +503,7 @@ try {
   await rename.getByRole("button", { name: "保存", exact: true }).click();
   await page.getByRole("button", { name: "管理「当前工作配置」", exact: true }).waitFor();
   await page.getByText("当前使用", { exact: true }).waitFor();
-  assert.equal(current, "p-0123456789");
+  assert.equal(profiles.current, "p-0123456789");
   assert.equal(admissions.length, beforeBack);
   assert.equal(switches.length, 0);
   await openCardMenu(page, "当前工作配置");
@@ -763,7 +598,8 @@ try {
     creations: creations.length,
     patches: proxyChanges.length,
   };
-  createExitFailure = true;
+  const checked = network.exitHealth;
+  network.exitHealth = () => FAILED_CHECK;
   await createSubmit.click();
   await page.getByRole("alert").filter({ hasText: "代理连接失败，请检查节点" }).waitFor();
   assert.equal(
@@ -781,7 +617,7 @@ try {
     "macos",
     "failed exit check retains the selected system",
   );
-  createExitFailure = false;
+  network.exitHealth = checked;
   const created = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname === "/api/client/session" &&
@@ -804,7 +640,10 @@ try {
     beforeCreate.patches,
     "creation binds the selected exit in the same request",
   );
-  assert.deepEqual(proxyChecks.slice(-2), ["proxy-private", "proxy-private"]);
+  assert.deepEqual(
+    network.operations.filter((item) => item.type === "proxy-check").map((item) => item.id),
+    ["proxy-private", "proxy-private"],
+  );
   assert.notEqual(admissions.at(-1).clientKey, key);
   await page.getByRole("button", { name: "菜单", exact: true }).click();
   await page.getByRole("button", { name: "浏览器配置", exact: true }).click();
@@ -866,23 +705,12 @@ try {
     width: node.clientWidth,
   }));
   assert.ok(layout.scroll <= layout.width + 1, JSON.stringify(layout));
-  await phone.screenshot({ path: artifactPath("profile-picker-phone.png") });
+  await screenshot(phone, "profile-picker-phone.png");
   const targets = await phone
     .locator(".profile-tools button")
     .evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height));
   assert.ok(targets.every((height) => height >= 44));
-  for (let i = 0; i < 5; i++)
-    accounts.push({
-      id: `p-fixture-${i}`,
-      name: `配置 ${i + 4}`,
-      platform: "windows",
-      browserEngine: "aliasmode",
-      running: false,
-      sessions: 0,
-      onlineSessions: 0,
-      signedIn: false,
-      email: null,
-    });
+  for (let i = 0; i < 5; i++) accounts.push(profile(`p-fixture-${i}`, `配置 ${i + 4}`));
   accounts[1].name = "工作配置".repeat(10);
   await phone.setViewportSize({ width: 320, height: 568 });
   await phone.getByText("配置 8", { exact: true }).waitFor({ timeout: 10_000 });
@@ -935,7 +763,7 @@ try {
   await phone.waitForFunction(
     () => document.querySelector("button.profile-card .profile-name")?.textContent === "新工作",
   );
-  assert.equal(defaultAccount, "p-9876543210");
+  assert.equal(profiles.defaultAccount, "p-9876543210");
   await openCardMenu(phone, "新工作", true);
   await phone.getByRole("button", { name: "重命名「新工作」", exact: true }).waitFor();
   assert.equal(
@@ -1022,7 +850,7 @@ try {
     createLayout.selectFont >= 16 && createLayout.controls.every((height) => height >= 44),
     JSON.stringify(createLayout),
   );
-  await phone.screenshot({ path: artifactPath(`profile-create-${engine}-phone.png`) });
+  await screenshot(phone, `profile-create-${engine}-phone.png`);
   await phone.getByRole("button", { name: "取消", exact: true }).tap();
   const phoneSession = phone.waitForResponse(
     (response) => new URL(response.url()).pathname === "/api/client/session",
@@ -1054,13 +882,11 @@ try {
       .evaluate((node) => node.scrollWidth <= node.clientWidth + 1),
     true,
   );
-  await phone.screenshot({
-    path: artifactPath(`exit-required-profile-picker-${engine}-phone-switch.png`),
-  });
+  await screenshot(phone, `exit-required-profile-picker-${engine}-phone-switch.png`);
   await phone.getByRole("button", { name: "菜单", exact: true }).tap();
   await phone.getByRole("button", { name: "退出登录", exact: true }).tap();
   await phone.waitForURL(origin + "/gate");
-  assert.deepEqual(errors, []);
+  assert.deepEqual([...errors, ...workbench.errors], []);
   console.log(
     JSON.stringify({
       localFixtureOnly: true,
@@ -1100,7 +926,6 @@ try {
   );
 } finally {
   await browser?.close();
-  server.closeAllConnections();
-  await new Promise((done) => server.close(done));
+  await workbench?.close();
   clearTimeout(watchdog);
 }

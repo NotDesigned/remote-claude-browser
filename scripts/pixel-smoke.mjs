@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { chromium } from "playwright";
 import { serveViewer } from "./lib/viewer-server.mjs";
-import { artifactPath, writeArtifact } from "./lib/artifacts.mjs";
+import { screenshot, writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 import { watchdog } from "./lib/wait.mts";
 
@@ -294,7 +294,7 @@ try {
   );
   assert.equal(await page.locator("#mirror-host canvas").count(), 0);
   checks.returnToDomRenegotiates = true;
-  await page.locator("#shell-status").screenshot({ path: artifactPath("toolbar-fixture.png") });
+  await screenshot(page.locator("#shell-status"), "toolbar-fixture.png");
   await writeArtifact(
     "pixel-smoke.json",
     JSON.stringify({ fixtureOnly: true, checks }, null, 2) + "\n",

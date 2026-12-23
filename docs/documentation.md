@@ -2,7 +2,7 @@
 
 > 读者：改代码或改文档的人（维护者、贡献者、写文档的 agent）
 
-Remote Claude Browser（RCB）和 remote-cc 共用「规则」「例外」「术语」三节，两边逐字相同，同一天改；其余各节按仓库写。
+Remote Claude Browser（RCB）和 remote-cc 共用「术语」一节，两边逐字相同，同一天改；其余各节按仓库写。
 
 文档检查（RCB 的 `pnpm docs:check`，remote-cc 的 `go test ./internal/docs`）在 CI 里运行，覆盖链接和锚点、孤立文件、读者行、长度、禁用词、版本历史和临时标记，以及文中的变量、文件、命令和界面标签是否存在。下面是要人判断的部分。
 
@@ -98,7 +98,7 @@ remote-cc 一侧提供下面这些锚点，本仓库链接 remote-cc 的主题�
 | 系统身份             | 系统身份；操作是「设置系统」                                                                                                                      | persona                             | 指纹身份                                                                       |
 | 浏览器内核           | 内核（AliasMode）                                                                                                                                 | engine                              | 指纹浏览器                                                                     |
 | 部署者               | 部署者：有服务器和数据卷权限的人                                                                                                                  | deployer                            | 运维者、operator                                                               |
-| remote-cc 的两端     | 电脑（运行 remote-cc 的那台）、服务器（运行网关和容器）                                                                                           | local machine、server               | A、B、本机（用于泛指时）                                                       |
+| remote-cc 的两端     | 电脑（运行 remote-cc 的那台）、服务器（运行网关和容器）                                                                                           | this computer、server               | A、B、本机（用于泛指时）                                                       |
 | remote-cc 的两种主机 | 容器（命令里写作 `HOST`：`server setup` 或 `device join` 写好的 ssh 别名）、宿主机（命令里写作 `SERVER`：以 root 或 sudo 账号连接的 Docker 主机） | HOST、SERVER                        | 混用 host、主机、服务器指代这两者                                              |
 | remote-cc 服务器用户 | 服务器用户，对应容器 `rcc-<用户名>`                                                                                                               | user                                | 账号                                                                           |
 | Claude 登录身份      | Claude 账号（`--account`）                                                                                                                        | account                             | 用户                                                                           |
