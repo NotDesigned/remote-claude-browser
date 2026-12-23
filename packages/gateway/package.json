@@ -1,6 +1,6 @@
 {
   "name": "@mirror/gateway",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "CDP, auth, asset proxy, and WebSocket gateway for Remote Browser",
   "private": true,
   "license": "Apache-2.0",
