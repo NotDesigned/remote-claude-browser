@@ -23,6 +23,8 @@ const PNG = Buffer.from(
 );
 /** What the site makes the image depend on. */
 const IMAGES = ["plain", "own-document", "cookie", "same-site", "once", "once-slow"] as const;
+/** What the frame's policy lets its page show, but not its scripts load: from a third site. */
+const ELSEWHERE = ["elsewhere.png", "icons.ttf"];
 
 const requests: string[] = [];
 const server = createServer((request, response) => {
@@ -40,7 +42,12 @@ const server = createServer((request, response) => {
     );
   }
   if (name === "frame") {
+    const third = `http://127.0.0.2:${address.port}`;
     response.setHeader("set-cookie", "own=1; Secure; SameSite=None; Partitioned; Path=/");
+    response.setHeader(
+      "content-security-policy",
+      `default-src 'none'; img-src 'self' blob: ${third}; font-src ${third}; connect-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'`,
+    );
     return void response.setHeader("content-type", "text/html").end(
       `<title>frame</title>${IMAGES.map((image) => `<img src="${image}.png?${randomUUID()}">`).join("")}
        <img id="object"><script>
@@ -48,6 +55,11 @@ const server = createServer((request, response) => {
            .then((blob) => { document.getElementById("object").src = URL.createObjectURL(blob); });
        </script>`,
     );
+  }
+  if (ELSEWHERE.includes(name)) {
+    const font = name.endsWith(".ttf");
+    response.setHeader("access-control-allow-origin", "*");
+    return void response.setHeader("content-type", font ? "font/ttf" : "image/png").end(PNG);
   }
   const seen = requests.filter((item) => item === url.pathname + url.search).length;
   const given: Record<string, boolean> = {
@@ -123,9 +135,10 @@ async function main(): Promise<void> {
     }
     assert.equal(found.length, 2, "the frames did not load");
 
+    const third = `http://127.0.0.2:${new URL(top).port}`;
     for (const { url: documentUrl, images } of found)
       await Promise.all(
-        images.map(async (url) => {
+        [...images, ...ELSEWHERE.map((name) => `${third}/${name}`)].map(async (url) => {
           const name = `${new URL(url).pathname} in ${new URL(documentUrl).search || "the plain frame"}`;
           const ref = { url, sessionId: "session", tabId: page.targetId, documentUrl };
           const asset = await fetcher.fetch({ ref }).catch((error: Error) => {
@@ -133,7 +146,8 @@ async function main(): Promise<void> {
           });
           const chunks: Buffer[] = [];
           for await (const chunk of asset.body) chunks.push(Buffer.from(chunk as Buffer));
-          assert.equal(asset.headers["content-type"], "image/png", name);
+          const type = url.endsWith(".ttf") ? "font/ttf" : "image/png";
+          assert.equal(asset.headers["content-type"], type, name);
           assert.deepEqual(Buffer.concat(chunks), PNG, name);
         }),
       );
@@ -156,9 +170,8 @@ async function main(): Promise<void> {
     server.close();
     await rm(profile, { recursive: true, force: true });
   }
-  console.log(
-    `assets of frames: ${IMAGES.length + 1} pictures in each of 2 frames of another site`,
-  );
+  const count = IMAGES.length + 1 + ELSEWHERE.length;
+  console.log(`assets of frames: ${count} files in each of 2 frames of another site`);
 }
 
 await main();

@@ -366,7 +366,7 @@ async function runMode(
           method === "Network.loadNetworkResource"
             ? Promise.reject(new Error("refused"))
             : browser.send(session, method, params),
-        sessionsFor: () => [page.sessionId],
+        sessionsFor: () => ({ page: page.sessionId, others: [] }),
         directDispatcher: () => new Agent(),
       });
       const ref = {
