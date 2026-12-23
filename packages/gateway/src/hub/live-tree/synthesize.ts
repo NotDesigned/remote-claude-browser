@@ -1,8 +1,8 @@
 /**
  * The live tree written out as an ordinary rrweb snapshot: [Meta, FullSnapshot of the top
  * document (frames without their documents), one attach-iframe Mutation per frame document,
- * outer frames first, then the residual events: sheet edits in order, frame scrolls, canvas
- * pictures, the selection, sticky custom events]. Every timestamp is the last ingested one.
+ * outer frames first, then the residual events: sheet edits in order, scrolls, canvas pictures,
+ * the selection, sticky custom events]. Every timestamp is the last ingested one.
  *
  * Each call builds a fresh object graph, so nothing a viewer is sent shares an object with the
  * tree, which keeps changing. Large stylesheets of the top document travel by hash, as in a page
@@ -77,7 +77,8 @@ export function synthesizeFresh(tree: LiveTree): Synthesized {
   const timestamp = tree.lastTimestamp;
   const sheets = new Map<string, string>();
   const frames: TNode[] = [];
-  const node = writeNode(tree.root, { sheets, frames });
+  const scrolled: TNode[] = [];
+  const node = writeNode(tree.root, { sheets, frames, scrolled });
   const meta = {
     type: EventType.Meta,
     timestamp,
@@ -94,7 +95,7 @@ export function synthesizeFresh(tree: LiveTree): Synthesized {
     const doc = tree.frames.get(iframe.id);
     if (doc === undefined) return;
     const nested: TNode[] = [];
-    events.push(attachEvent(iframe.id, writeNode(doc, { frames: nested }), timestamp));
+    events.push(attachEvent(iframe.id, writeNode(doc, { frames: nested, scrolled }), timestamp));
     for (const inner of nested) attach(inner);
   };
   for (const iframe of frames) attach(iframe);
@@ -136,6 +137,9 @@ export function synthesizeFresh(tree: LiveTree): Synthesized {
     }
     events.push(event);
   }
+  // The snapshot scrolled these before the sheet edits above gave the page its layout.
+  if (tree.sidecar.length > 0)
+    for (const { id, attributes } of scrolled) events.push(scrollEvent(id, attributes!, timestamp));
   for (const event of tree.frameScrolls.values()) events.push(restamp(event, timestamp));
   for (const list of tree.canvas.values())
     for (const event of list) events.push(restamp(event, timestamp));
@@ -159,6 +163,15 @@ function attachEvent(iframeId: number, doc: unknown, timestamp: number): eventWi
   } as unknown as eventWithTime;
 }
 
+function scrollEvent(
+  id: number,
+  { rr_scrollLeft: x = 0, rr_scrollTop: y = 0 }: NonNullable<TNode["attributes"]>,
+  timestamp: number,
+): eventWithTime {
+  const data = { source: IncrementalSource.Scroll, id, x, y };
+  return { type: EventType.IncrementalSnapshot, timestamp, data } as eventWithTime;
+}
+
 /** A shallow copy with the synthesized timestamp; its data is shared, and never written. */
 function restamp(event: eventWithTime, timestamp: number): eventWithTime {
   return { ...event, timestamp } as eventWithTime;
@@ -169,6 +182,8 @@ interface WriteContext {
   sheets?: Map<string, string>;
   /** Collects the iframes met, in document order. */
   frames: TNode[];
+  /** Collects the elements that are scrolled. */
+  scrolled?: TNode[];
 }
 
 type Out = Record<string, unknown>;
@@ -197,11 +212,9 @@ function writeNode(node: TNode, context: WriteContext): Out {
       delete attributes[SHEET_TEXT_ATTRIBUTE];
       attributes[SHEET_REF_ATTRIBUTE] = cachedHash(node, css, context.sheets);
     }
-    // A select without options has no value, whatever input last said (the page's snapshot
-    // reads select.value, which is then "").
-    if (node.tagName === "select" && attributes.value !== undefined && !hasOption(node))
-      delete attributes.value;
     out.attributes = attributes;
+    if (attributes.rr_scrollLeft !== undefined || attributes.rr_scrollTop !== undefined)
+      context.scrolled?.push(node);
   }
   if (
     context.sheets &&
@@ -228,14 +241,6 @@ function writeNode(node: TNode, context: WriteContext): Out {
     out.childNodes = children;
   }
   return out;
-}
-
-function hasOption(node: TNode): boolean {
-  for (const child of node.childNodes ?? []) {
-    if (child.type !== NodeKind.Element) continue;
-    if (child.tagName === "option" || hasOption(child)) return true;
-  }
-  return false;
 }
 
 function cachedHash(node: TNode, text: string, sheets: Map<string, string>): string {
