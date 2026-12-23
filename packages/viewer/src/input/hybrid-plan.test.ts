@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import {
+  brokenLines,
   commonEnds,
   compact,
   holds,
@@ -329,5 +330,26 @@ describe("page changes and Enter", () => {
     expect(holds("hello\u00a0world", "hello world")).toBe(true);
     // A line break typed after Enter is put back as text, never as Shift+Enter.
     expect(restoreOps("", null, "\n", 1)).toEqual([{ t: "insert", text: "\n" }]);
+  });
+});
+
+describe("lines Enter broke in the page's field", () => {
+  it.each([
+    ["at the end", "one|", "one\n|"],
+    ["twice", "one|", "one\n\n|"],
+    ["before another break", "one|\ntwo", "one\n|\ntwo"],
+    ["in the middle", "one|two", "one\n|two"],
+    ["over a selection", "o[ne]two", "o\n|two"],
+    ["behind the caret since", "one|two", "o\nne|two"],
+    ["ahead of it", "|one", "|one\n"],
+  ])("keeps the caret where the person goes on: %s", (_name, before, after) => {
+    const { text, ...sel } = field(before);
+    const { text: page, ...wanted } = field(after);
+    expect(brokenLines(text, page, sel)).toEqual(wanted);
+  });
+
+  it("knows any other change", () => {
+    for (const page of ["", "one", "one\nx", "on\n", "one two"])
+      expect(brokenLines("one|", page, { anchor: 3, head: 3 })).toBeNull();
   });
 });

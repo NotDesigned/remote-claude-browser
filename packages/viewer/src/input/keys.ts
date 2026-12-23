@@ -39,7 +39,7 @@ export interface KeyCaptureOptions {
   routeTyping?(event: KeyboardEvent): boolean;
 }
 
-/** Explicitly local browser/mirror shortcuts. They never reach the remote page. */
+/** Explicitly local browser/mirror shortcuts: outside a text field they never reach the page. */
 export const LOCAL_SHORTCUTS = new Set(["c", "f"]);
 
 export function isLocalShortcut(
@@ -242,11 +242,8 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
       options.flushComposing?.(target, true);
     }
     send(keyEventMessage(options.tab, kind, event));
-    // A key that types nothing on the remote (mobile soft-keyboard "Unidentified"/keyCode-229
-    // placeholders resolve to text "" -> no-op dispatch) must NOT poison the forwarded-key clock;
-    // otherwise it suppresses change.ts's value-sync — the ONLY lane that carries mobile text to
-    // the remote — for every keystroke, so nothing ever reaches the field. Real character keys
-    // (event.key.length === 1) and true-IME keys (isComposing, bailed above) are unaffected.
+    // A soft keyboard's "Unidentified" types nothing in the page: a number or date edited with one
+    // reaches the page by its value alone (change.ts), which a marked clock would hold back.
     if (
       kind === "down" &&
       target !== undefined &&

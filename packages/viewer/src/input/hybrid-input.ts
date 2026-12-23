@@ -3,7 +3,8 @@
  * caret, selection handles, long-press menus, copy and paste, autocorrect, dictation and IME work
  * as in any field; what reaches the page is trusted keys and Input.insertText, each with an input
  * sequence number, never the field's whole text and never execCommand in the page. No other code
- * sends a text field's keys or text (hybridFieldElement in keys.ts says what one is).
+ * sends the keys or text of a text field here (hybridFieldElement in keys.ts says what one is); for
+ * one the replay does not show, a hidden keyboard does (px-ime.ts).
  *
  * Delivery. Each committed edit (an `input` outside a composition, a composition's end, a paste,
  * a cut, a drop, an autocorrect's replacement, a deletion of any extent) is the difference between
@@ -19,7 +20,7 @@
  *
  * Convergence. While the page has not acknowledged everything sent, its changes to the field are
  * held back: a text input's or textarea's replay value is taken over only here (pageValue), an
- * editing host's mutations by the echo filter (pipeline/echo.ts) in ack mode. Once every input is
+ * editing host's mutations by the echo filter (pipeline/echo.ts). Once every input is
  * acknowledged and the person is not mid-edit, the page's field is the truth: what it changed by
  * itself (cleared after sending, an input rule, autocomplete) is shown, the caret mapped through
  * the change, and the model becomes the page's text.
@@ -37,7 +38,7 @@ import {
   type TabId,
   type InputUp,
 } from "@mirror/protocol";
-import { eventMods, keyEventMessage, keyMessage, sendKeyPress } from "./encode";
+import { eventMods, isPasteShortcut, keyEventMessage, keyMessage, sendKeyPress } from "./encode";
 import {
   CARET_KEYS,
   collectSubtreeNodeIds,
@@ -52,6 +53,7 @@ import { sameField, type RebuildRestoreHook } from "../rebuild-restore";
 import { menuOpenFor, SEND_BUTTON, SEND_CONTROLS, sendBlockedFor } from "./page-controls";
 import { domField, type HybridField } from "./hybrid-field";
 import {
+  brokenLines,
   commonEnds,
   holds,
   mapSel,
@@ -116,7 +118,7 @@ export function createHybridLab(): HybridLab {
 }
 
 export interface HybridInputOptions {
-  /** Hybrid input is this tab's mode and this viewer drives. */
+  /** This viewer drives. */
   active(): boolean;
   tab(): TabId | null;
   /** Sends one input message; false when it was not sent. */
@@ -129,7 +131,8 @@ export interface HybridInputOptions {
   /** The echo filter, which holds back the page's changes to an editing host while it is typed in. */
   echo?: {
     input(focus: EditableFocus): void;
-    keyDown(event: KeyboardEvent, focus: EditableFocus | null): void;
+    /** Enter went out, and may have sent the field. */
+    sent(focus: EditableFocus): void;
   };
   /** Asks for the page's copy of the focused editing host (the mirror's editable patch). */
   reconcile?(nodeId?: number): boolean;
@@ -174,10 +177,9 @@ export interface HybridInput {
    * The text the page's field holds, as the page's: what was typed after sending (maybe nothing),
    * carried into the field the page mounted in place of the one it sent from (focus-follow.ts).
    * Never sent. An editing host waits for its replay to show it (pending), however much of it
-   * shows yet, and what is typed meanwhile goes to the page only. False when this is not a field
-   * hybrid input edits.
+   * shows yet, and what is typed meanwhile goes to the page only.
    */
-  carry(target: Element, text: string): boolean;
+  carry(target: Element, text: string): void;
   /**
    * The page put `target` in place of `gone` while `gone` still waited for the page's text (carry):
    * what was typed into the page's field since the last Enter is the page's text of `target` now,
@@ -257,7 +259,7 @@ interface EnterMark {
 
 /** Keys a page menu attached to the field takes while it is open. */
 const MENU_KEYS = new Set(["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"]);
-const NATIVE_SHORTCUTS = new Set(["a", "c", "x", "v", "z", "y"]);
+const NATIVE_SHORTCUTS = new Set(["a", "c", "insert", "x", "z", "y"]);
 const MODIFIER_KEYS = new Set([
   "Shift",
   "Control",
@@ -607,7 +609,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const lastKey = session.lastKey;
     session.lastKey = null;
     session.localSel = { anchor: next.anchor, head: next.head };
-    if (next.text === previous) return;
+    // Nothing goes to the page, and no acknowledgement comes: what it changed meanwhile shows now.
+    if (next.text === previous) return scheduleSync();
     if (options.tab() === null) return;
     if (marked !== null && before !== null && typedAtEnter(session, marked, before, next))
       dropMark();
@@ -635,7 +638,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         head: map(next.head),
       };
       // Nothing for the page: its own changes (clearing what was sent) are not held back.
-      if (target.text === session.model.text) return;
+      if (target.text === session.model.text) return scheduleSync();
     }
     if (!session.selKnown || !sameSel(from, session.model)) walk(session, from);
     const ops = planHybridEdit(
@@ -789,11 +792,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       anchor: inModel(session.localSel.anchor),
       head: inModel(session.localSel.head),
     };
-    // The line break Enter made in a field that does not send: the person goes on after it.
-    const broken = replaceSelection({ text: old, ...personSel }, "\n");
-    const broke = own !== null && page === broken.text;
+    const broken = brokenLines(old, page, personSel);
     // About to edit: the caret is where the person put it in what the field shows now.
-    const sel = keepCaret ? session.field.read() : broke ? broken : mapSel(old, page, personSel);
+    const sel = keepCaret ? session.field.read() : (broken ?? mapSel(old, page, personSel));
     let wanted: string | null = null;
     let caret = 0;
     const typed = own === null ? "" : own.local.slice(own.localEnd);
@@ -803,6 +804,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       caret = Math.max(0, Math.min(typed.length, session.localSel.head - m.localEnd));
       if (restore && typed.trim() !== "" && page !== typed) wanted = typed;
       dropMark();
+    } else if (own !== null && broken !== null) {
+      // Enter sent nothing: the text is the person's to edit again.
+      dropMark();
     } else if (own !== null) {
       // The page changed its field otherwise (a rewrite, or text this replay showed stale): its
       // text wins, and stays apart from what follows it. Edits that waited are dropped (they
@@ -810,9 +814,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       // Only what the person typed after Enter is theirs; the rest is the page's (its late
       // text included), and never typed again.
       const sent = typed !== "" && page.endsWith(typed) ? page.slice(0, -typed.length) : page;
-      // Not where Enter broke a line in the middle: the person goes on inside that text.
-      const apart = sent.trim() !== "" && !(broke && sel.head < page.length);
-      mark = apart ? { session, sent, localEnd: sent.length, local: page, state: "shown" } : null;
+      mark =
+        sent.trim() === ""
+          ? null
+          : { session, sent, localEnd: sent.length, local: page, state: "shown" };
     } else if (m !== null) mark = null;
     note(
       `${old.length}->${page.length} mark=${m === null ? "none" : own !== null ? "own" : "orphan"} restore=${restore} wanted=${wanted?.length ?? "-"}`,
@@ -985,17 +990,13 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       session.selKnown = false;
       return;
     }
-    if ((mods & Mod.Shift) === 0) markSent(session);
+    if ((mods & Mod.Shift) !== 0) return;
+    markSent(session);
     // What the page's field holds after this Enter starts here (a pending field shows none of it).
-    if (session.pending && (mods & Mod.Shift) === 0)
-      session.pendingFrom = session.model.text.length;
-    if (session.field.kind === "editable")
-      options.echo?.keyDown(
-        { key: "Enter", shiftKey: (mods & Mod.Shift) !== 0, isComposing: false } as KeyboardEvent,
-        editableFocus(session),
-      );
+    if (session.pending) session.pendingFrom = session.model.text.length;
+    if (session.field.kind === "editable") options.echo?.sent(editableFocus(session));
     // After the echo filter noted what Enter may have sent: it knows the page's clear by it.
-    if ((mods & Mod.Shift) === 0) clearSent(session);
+    clearSent(session);
   };
 
   /**
@@ -1232,6 +1233,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       event.key === "Delete" ||
       CARET_KEYS.has(event.key) ||
       MODIFIER_KEYS.has(event.key) ||
+      isPasteShortcut(event) ||
       (shortcut && !event.altKey && NATIVE_SHORTCUTS.has(event.key.toLowerCase()))
     )
       return;
@@ -1608,14 +1610,12 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       commit(current, true);
     },
     carry(target, text) {
-      if (!active()) return false;
-      const session = sessionAt(target);
-      if (session === null || session.composing) return false;
+      const session = active() ? sessionAt(target) : null;
+      if (session === null || session.composing) return;
       // Nothing typed since, every input acknowledged: the replay shows the page's field already.
-      if (text === "" && idle()) return true;
+      if (text === "" && idle()) return;
       pageHolds(session, text);
       note(`carried ${text.length}`);
-      return true;
     },
     handOver(gone, target) {
       if (!active()) return false;
