@@ -25,11 +25,16 @@ const PAGE = (name: string) => `<!doctype html><html lang="en"><meta charset="ut
 <meta name="viewport" content="width=device-width"><title>${name}</title>
 <body style="font:16px/2 sans-serif;margin:24px"><h1>${name}</h1>
 <form id="order"><input id="note" aria-label="Note" autocomplete="off"></form>
+<div id="draft" role="textbox" aria-label="Draft" contenteditable></div>
+<form method="post" action="/news?slow">
+<button onclick="setTimeout(() => alert('Paid'), 300)">Pay</button></form>
 <button onclick="say(alert('Saved.\\nThank you!'))">Alert</button>
 <button onclick="say(confirm('Delete it?'))">Confirm</button>
 <button onclick="say(prompt('Your name?', 'Ada'))">Prompt</button>
 <button onclick="for (let n = 1; ; n++) alert('Again ' + n)">Loop</button>
 <button onclick="say(window.open('about:blank').confirm('From a window'))">Window</button>
+<button onclick="setInterval(() => confirm('Still there?'), 0)">Pester</button>
+<button onclick="say(document.body.appendChild(document.createElement('iframe')).contentWindow.prompt('Password?'))">Inner</button>
 <button onclick="say('pressed')">Press</button>
 <button onclick="onbeforeunload = (event) => event.preventDefault(); say('unsaved')">Edit</button>
 <button onclick="leaveSlowly()">Slowly on</button>
@@ -40,6 +45,12 @@ const PAGE = (name: string) => `<!doctype html><html lang="en"><meta charset="ut
   const tell = (text) => navigator.sendBeacon("/told", "${name} " + text);
   const say = (value) => { said.textContent = String(value); tell(value) };
   note.oninput = () => tell("note " + note.value);
+  draft.oninput = () => tell("draft " + draft.textContent);
+  draft.onkeydown = (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    say("draft " + confirm("Send it?"));
+  };
   order.onsubmit = (event) => { event.preventDefault(); alert("Sent"); say("sent " + note.value) };
   // Busy, so that what is typed meanwhile comes all at once, then gone in an instant.
   const leaveSlowly = () => {
@@ -76,10 +87,10 @@ const site = createServer((request, response) => {
       () =>
         response.end(
           pathname === "/partner"
-            ? `<title>Partner</title><iframe width="800" height="600" src="http://${elsewhere}/"></iframe>`
+            ? `${PAGE("Partner")}<iframe width="800" height="600" src="http://${elsewhere}/"></iframe>`
             : PAGE(pathname === "/news" ? "News" : "Shop"),
         ),
-      search ? 15 : 0,
+      search === "?slow" ? 1_500 : search ? 15 : 0,
     );
   }
 });
@@ -136,7 +147,8 @@ async function visitor(owner: string, options: BrowserContextOptions = {}) {
     /** In the site. */
     button: (name: string) => press(remote.getByRole("button", { name, exact: true })),
     link: (name: string) => press(remote.getByRole("link", { name, exact: true })),
-    shows: (name: "Shop" | "News") => heading.getByText(name, { exact: true }).waitFor(),
+    shows: (name: "Shop" | "News" | "Partner") =>
+      heading.getByText(name, { exact: true }).waitFor(),
     /** In the workbench's bars. */
     toolbar: (name: string) => press(page.getByRole("button", { name, exact: true })),
     async goTo(path: string) {
@@ -145,6 +157,8 @@ async function visitor(owner: string, options: BrowserContextOptions = {}) {
     },
     tab: (name: string) => press(page.getByRole("tab", { name, exact: true }).first()),
     asked: (title: string) => card.getByText(title, { exact: true }).waitFor(),
+    /** How many cards there were. */
+    asks: () => who.heard.filter(({ t }) => t === "page-ask").length,
     answer: (name: string) => press(card.getByRole("button", { name, exact: true })),
     noCard: () => card.waitFor({ state: "detached" }),
     /** The keyboard is on the card, once it takes a press. */
@@ -209,15 +223,37 @@ try {
   await hears("Shop true");
   await ada.toolbar("Close about:blank");
   await ada.shows("Shop");
+  // A frame that a page writes itself has no address, and does not pass for the page.
+  await ada.button("Inner");
+  await ada.asked(`${host} 里嵌入的内容要你填写`);
+  await ada.answer("取消");
+  await hears("Shop null");
+  passed("each kind shows who asks and what, and the page gets the answer");
+
+  // ---------------------------------------------------------------- a frame of another site
   await ada.link("Partner");
-  const frame = ada.remote.frameLocator("iframe");
-  await ada.press(frame.getByRole("button", { name: "Confirm" }));
+  await ada.shows("Partner");
+  const inFrame = (name: string) =>
+    ada.press(ada.remote.frameLocator("iframe").getByRole("button", { name, exact: true }));
+  await inFrame("Confirm");
   await ada.asked(`${elsewhere} 要你确认`);
   await ada.answer("确定");
   await hears("Shop true");
-  await ada.toolbar("Back");
+  // Its page asks as well: Chromium closes the first and takes no answer to the second.
+  await inFrame("Confirm");
+  await ada.asked(`${elsewhere} 要你确认`);
+  push("Partner", "confirm");
+  await hears("Shop false");
+  await hears("Partner false");
+  await ada.noCard();
+  await ada.works("Partner");
+  // By itself it gets no answer: were it removed meanwhile, the whole browser would crash.
+  await delay(5_100);
+  push("Shop", "confirm");
+  await hearsAtOnce("Shop false");
+  await ada.goTo("/");
   await ada.shows("Shop");
-  passed("each kind shows who asks and what, and the page gets the answer");
+  passed("a frame of another site asks in its own name, and leaves its page alive");
 
   // ---------------------------------------------------------------- a page that stands still
   await ada.press(ada.note);
@@ -234,6 +270,17 @@ try {
   await ada.page.keyboard.type(" two");
   await hears("Shop note one two");
   assert.ok(!told.some((text) => /[XYZ]/.test(text)), told.join("\n"));
+  // In rich text as well, which lets go of the keyboard under the card.
+  await ada.press(ada.remote.getByLabel("Draft"));
+  await ada.page.keyboard.type("three");
+  await hears("Shop draft three");
+  await ada.page.keyboard.press("Enter");
+  await ada.answer("确定");
+  await ada.noCard();
+  assert.equal(await ada.remote.locator("#draft:focus").count(), 1);
+  await hears("Shop draft true");
+  await ada.page.keyboard.type(" four");
+  await hears("Shop draft three four");
   passed("what is typed at a page that asks never reaches it, and typing goes on after it");
 
   // ---------------------------------------------------------------- leaving it
@@ -250,6 +297,16 @@ try {
     await ada.page.locator("#tabstrip .spinner").waitFor({ state: "detached" });
     await ada.works();
   }
+  // The toolbar's own question takes the place of the link's.
+  await ada.link("News");
+  await ada.asked(LEAVING);
+  const before = ada.asks();
+  await ada.toolbar("Reload");
+  await until("the next question", () => ada.asks() > before);
+  await ada.answer("离开");
+  await ada.reads("Welcome");
+  await ada.works();
+  await ada.button("Edit");
   await ada.link("News");
   await ada.answer("离开");
   await ada.shows("News");
@@ -269,6 +326,15 @@ try {
   await ada.goTo("/news");
   await ada.shows("News");
   await ada.noCard();
+  await ada.works("News");
+  await ada.toolbar("Back");
+  await ada.shows("Shop");
+  // Chromium cannot bring the next page to a dialog, so what this one says is read on that one.
+  await ada.button("Pay");
+  await ada.asked(SAYS);
+  assert.equal(await ada.inert(), false);
+  await ada.shows("News");
+  await ada.answer("确定");
   await ada.works("News");
   passed("a page is left when the person says so, and the toolbar works while it asks");
 
@@ -333,6 +399,17 @@ try {
   await ada.reads("Welcome");
   await ada.noCard();
   await ada.works();
+  // One that asks from a timer has a dialog open whenever the next page comes.
+  for (const leave of [() => ada.toolbar("Reload"), () => ada.goTo("/news?slow")]) {
+    await ada.button("Pester");
+    await ada.asked(ASKS);
+    await leave();
+    await ada.reads("Welcome");
+    await ada.noCard();
+    await ada.works((await ada.address.inputValue()).includes("news") ? "News" : "Shop");
+  }
+  await ada.goTo("/");
+  await ada.shows("Shop");
   passed("a page that asks without end can be told to stop, or left");
 
   // ---------------------------------------------------------------- the person is away
