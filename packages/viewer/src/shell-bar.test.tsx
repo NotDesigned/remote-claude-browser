@@ -52,7 +52,6 @@ const diagnostics: DiagnosticsProps = {
       storm: true,
     },
   },
-  speedBps: 2048,
   peakSpeedBps: 4096,
 };
 
@@ -107,7 +106,7 @@ describe("the 「连接」 popover", () => {
     expect(text).toContain("已连接");
     expect(text).toContain("页面已同步");
     expect(text).toContain("网络往返42 ms");
-    expect(text).toContain("全链路输入后显示");
+    expect(text).toContain("全链路—");
     expect(text).toContain("速度2 KB/s");
     expect(text).not.toContain("帧率");
     expect(buttons(nodes)).toEqual([]);

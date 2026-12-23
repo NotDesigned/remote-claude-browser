@@ -365,7 +365,7 @@ export function ConnectionDetails({
           </div>
           <div title="全链路：从你输入到远程页面的变化在这里显示出来；只计停顿后的第一次输入，取最近 20 次的中位数">
             <dt>全链路</dt>
-            <dd>{chainMs === null ? "输入后显示" : `${chainMs} ms`}</dd>
+            <dd>{chainMs === null ? "—" : `${chainMs} ms`}</dd>
           </div>
           <div>
             <dt>速度</dt>
