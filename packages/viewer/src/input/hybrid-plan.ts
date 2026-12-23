@@ -81,11 +81,17 @@ function arrows(text: string, from: number, to: number, shift: boolean): HybridO
 const isHigh = (code: number) => code >= 0xd800 && code <= 0xdbff;
 const isLow = (code: number) => code >= 0xdc00 && code <= 0xdfff;
 
-/** The common prefix and suffix of a and b, never splitting a surrogate pair. */
-export function commonEnds(a: string, b: string): { prefix: number; suffix: number } {
+/**
+ * The common prefix (no longer than `most`) and suffix of a and b, never splitting a surrogate pair.
+ */
+export function commonEnds(
+  a: string,
+  b: string,
+  most = Infinity,
+): { prefix: number; suffix: number } {
   const max = Math.min(a.length, b.length);
   let prefix = 0;
-  while (prefix < max && a.charCodeAt(prefix) === b.charCodeAt(prefix)) prefix++;
+  while (prefix < Math.min(max, most) && a.charCodeAt(prefix) === b.charCodeAt(prefix)) prefix++;
   // The prefix is the same in both: ending on a high half splits a pair.
   if (prefix > 0 && isHigh(a.charCodeAt(prefix - 1))) prefix--;
   let suffix = 0;
@@ -181,7 +187,8 @@ function keyedEdit(
   shiftEnter: boolean,
 ): HybridOp[] | null {
   const [start, end] = [lo(prev), hi(prev)];
-  const { prefix, suffix } = commonEnds(prev.text, next.text);
+  // Up to the caret: a character typed before one like it is not taken for typed after that one.
+  const { prefix, suffix } = commonEnds(prev.text, next.text, start);
   const kept = prev.text.length - suffix;
   if (start !== end && (prefix < start || kept > end)) return null;
   const from = Math.min(prefix, start);
