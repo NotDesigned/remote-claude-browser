@@ -72,6 +72,8 @@ async function checkExitHealth(page, touch = false) {
       await detail.getByText("203.0.113.20", { exact: true }).waitFor();
       if (account.running) await detail.getByText(/出口时区已变化/).waitFor();
     }
+    await press(detail.getByRole("button", { name: "关闭详情", exact: true }));
+    await detail.waitFor({ state: "hidden" });
   }
   assert.equal(admissions.length, before, "exit checks must not allocate browser sessions");
 }
@@ -324,7 +326,11 @@ try {
   assert.equal(admissions.length, 0, "choosing a configuration must not allocate a session");
   await checkExitHealth(page);
   assert.equal(await page.locator("#shell-bar").isVisible(), false);
-  await page.getByText("待绑定", { exact: true }).waitFor();
+  // What a configuration without an exit needs is beside it, in sight.
+  await page.getByRole("button", { name: "为「默认配置」设置出口", exact: true }).click();
+  await page.getByLabel("「默认配置」的网络出口", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator("form.profile-proxy-editor").waitFor({ state: "hidden" });
   assert.equal(await page.getByRole("button", { name: /默认配置.*未登录/ }).isDisabled(), true);
   assert.equal(await page.getByRole("button", { name: "管理「默认配置」" }).isEnabled(), true);
   await openCardMenu(page, "默认配置");

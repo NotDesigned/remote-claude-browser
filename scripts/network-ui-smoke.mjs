@@ -153,7 +153,8 @@ try {
           .locator(".map-exit")
           .getByText(proxyId === "proxy-shared" ? "共享出口" : "私有出口", { exact: true })
           .waitFor();
-      else await page.getByText("待绑定", { exact: true }).waitFor();
+      else
+        await page.getByRole("button", { name: "为「默认配置」设置出口", exact: true }).waitFor();
       assert.equal(await profileCard.isDisabled(), proxyId === "");
     }
     assert.equal(sessions.length, sessionsBeforeExit);

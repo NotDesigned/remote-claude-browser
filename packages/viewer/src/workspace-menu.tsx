@@ -99,7 +99,7 @@ export function WorkspaceMenu(props: WorkspaceMenuProps & { children?: Component
   return (
     <div class="workspace-menu" ref={root}>
       <button
-        class="icon-btn workspace-menu-trigger"
+        class="btn quiet workspace-menu-trigger"
         type="button"
         ref={trigger}
         aria-label="菜单"
@@ -108,7 +108,8 @@ export function WorkspaceMenu(props: WorkspaceMenuProps & { children?: Component
         aria-controls={open ? "workspace-menu-panel" : undefined}
         onClick={() => setOpen(!open)}
       >
-        <Icon name="more" />
+        {props.user.username}
+        <Icon name="down" />
       </button>
       {open && (
         <div
