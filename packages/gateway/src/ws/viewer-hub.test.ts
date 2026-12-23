@@ -66,6 +66,8 @@ it("shows a passkey card to whoever drives the session, again when they come bac
     id: "p1",
     origin: "https://claude.ai",
     kind: "create",
+    name: "me@example.com",
+    savable: true,
     options: "{}",
   };
   const answers: unknown[][] = [];

@@ -67,12 +67,17 @@ export function PasskeyCard({
         </strong>
         <span class="hint">
           {create
-            ? `账号：${(JSON.parse(ask.options) as { user: { name: string } }).user.name}`
+            ? `账号：${ask.name}`
             : saved.length > 0
               ? `「${profileName}」里保存的：`
               : `「${profileName}」里没有能用的通行密钥${instead}`}
         </span>
       </p>
+      {create && !ask.savable && (
+        <p class="hint">
+          这个网站要的通行密钥不能保存到「{profileName}」{instead}
+        </p>
+      )}
       {saved.length > 0 && (
         <ul class="list">
           {saved.map(({ id, name }) => (
@@ -112,7 +117,7 @@ export function PasskeyCard({
             {waiting ? "在这台设备上确认…" : "用这台设备"}
           </button>
         )}
-        {create && (
+        {create && ask.savable && (
           <button
             type="button"
             class={button(device === null)}

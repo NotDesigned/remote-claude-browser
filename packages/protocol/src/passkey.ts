@@ -12,15 +12,12 @@
 /** The longest `options` and `response`, in characters. */
 export const PASSKEY_MAX_JSON = 64 * 1024;
 
-/** A passkey the gateway keeps: its credential id, 32 bytes in base64url. */
-export const PASSKEY_ID = /^[A-Za-z0-9_-]{43}$/;
-
 /** A passkey kept for a browser profile, as its owner sees it. The key stays in the gateway. */
 export interface SavedPasskey {
   id: string;
   /** The RP ID, such as `claude.ai`. */
   site: string;
-  /** The account, as the site named it. */
+  /** The account, as the site calls it: short, and fit to stand in the workbench's own text. */
   name: string;
   /** Milliseconds since the epoch. */
   createdAt: number;
@@ -31,9 +28,13 @@ export interface SavedPasskeys {
   passkeys: SavedPasskey[];
 }
 
-/** What a site asks. `saved`: the profile's passkeys it would accept. */
+/**
+ * What a site asks: a new passkey for the account `name`, which the profile could keep if `savable`,
+ * or one there is, of which the profile has `saved`.
+ */
 export type PasskeyAsk = { id: string; origin: string; options: string } & (
-  { kind: "create" } | { kind: "get"; saved: Pick<SavedPasskey, "id" | "name">[] }
+  | { kind: "create"; name: string; savable: boolean }
+  | { kind: "get"; saved: Pick<SavedPasskey, "id" | "name">[] }
 );
 
 /**
@@ -48,28 +49,17 @@ export type PasskeyAnswer =
   | { by: "profile"; credential?: string }
   | { error: PasskeyError };
 
-/** Untrusted input: a well-formed, bounded answer, or null. Chrome checks a response's fields. */
+/** Untrusted input: an answer of the right shape and size, or null. Chrome reads the response. */
 export function readPasskeyAnswer(value: unknown): PasskeyAnswer | null {
   if (typeof value !== "object" || value === null) return null;
   const { by, response, credential, error } = value as Record<string, unknown>;
-  if (by === "device") return isJsonObject(response) ? { by, response } : null;
-  if (by === "profile") {
-    if (credential === undefined) return { by };
-    return typeof credential === "string" && PASSKEY_ID.test(credential)
-      ? { by, credential }
+  if (by === "device")
+    return typeof response === "string" && response.length <= PASSKEY_MAX_JSON
+      ? { by, response }
       : null;
-  }
+  if (by === "profile")
+    return credential === undefined || typeof credential === "string" ? { by, credential } : null;
   return by === undefined && (error === "NotAllowedError" || error === "InvalidStateError")
     ? { error }
     : null;
-}
-
-function isJsonObject(value: unknown): value is string {
-  if (typeof value !== "string" || value.length > PASSKEY_MAX_JSON) return false;
-  try {
-    const parsed: unknown = JSON.parse(value);
-    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed);
-  } catch {
-    return false;
-  }
 }

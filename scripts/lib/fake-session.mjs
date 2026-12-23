@@ -51,7 +51,7 @@ export function filePick(tab) {
   };
 }
 
-/** A site asks for a passkey in `tab`, as Chrome hands its request over (protocol's passkey.ts). */
+/** A site asks for a passkey in `tab`: what the gateway sends (protocol's passkey.ts). */
 export function passkeyAsk(kind, tab, fields = {}) {
   const origin = "https://claude.ai";
   const options = {
@@ -73,7 +73,7 @@ export function passkeyAsk(kind, tab, fields = {}) {
     kind,
     origin,
     options: JSON.stringify(options),
-    ...(kind === "get" ? { saved: [] } : {}),
+    ...(kind === "get" ? { saved: [] } : { name: "studio@example.com", savable: true }),
     ...fields,
   };
 }

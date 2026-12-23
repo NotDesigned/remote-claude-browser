@@ -278,12 +278,14 @@ async function checkPasskeys(page, viewButton) {
     { by: "profile" },
   );
 
-  // Whose site it is stands at the end of the host.
+  // Whose site it is stands at the end of the host; what cannot be kept is not offered to be.
   const long = `accounts.google.com.${"a".repeat(60)}.${"b".repeat(60)}.evil.test`;
-  const elsewhere = passkeyAsk("create", tab, { origin: `https://${long}` });
+  const elsewhere = passkeyAsk("create", tab, { origin: `https://${long}`, savable: false });
   send(elsewhere);
   await card.getByText(`${long} 想创建通行密钥`).waitFor();
   assert.equal(await card.evaluate((element) => element.scrollWidth - element.clientWidth), 0);
+  assert.deepEqual(await card.getByRole("button").allInnerTexts(), ["取消"]);
+  await card.getByText("不能保存到「测试浏览器」，请换一种方式。").waitFor();
   send({ t: "passkey-ask-end", id: elsewhere.id });
   await card.waitFor({ state: "detached" });
 

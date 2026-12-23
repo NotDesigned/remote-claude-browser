@@ -24,16 +24,14 @@ import {
   type Passkey,
   type PasskeyRequest,
 } from "./authenticator";
-import type { PasskeyChannel, PasskeyListener, PasskeyResult, SiteAsks } from "./channel";
+import {
+  REFUSALS,
+  type PasskeyChannel,
+  type PasskeyListener,
+  type PasskeyResult,
+  type SiteAsks,
+} from "./channel";
 import type { PasskeyStore } from "./store";
-
-/** Chrome's own texts: a page can read them, and would notice others. */
-const MESSAGES: Record<PasskeyError, string> = {
-  NotAllowedError:
-    "The operation either timed out or was not allowed. See: https://www.w3.org/TR/webauthn-2/#sctn-privacy-considerations-client.",
-  InvalidStateError:
-    "The user attempted to register an authenticator that contains one of the credentials already registered with the relying party.",
-};
 
 /** A session's windows, as far as asking needs them. */
 interface Workspace {
@@ -59,6 +57,14 @@ interface AskingFrame {
   frame: string;
 }
 
+/** The tab in front of a session where a site may be asking from. */
+interface Place {
+  tab: string;
+  /** The page's own origin, once the page has said it. */
+  topOrigin?: string;
+  frames: AskingFrame[];
+}
+
 interface Ask {
   id: string;
   profile: string;
@@ -67,8 +73,8 @@ interface Ask {
   request: PasskeyRequest;
   /** What the viewer is shown, but for its tab. */
   card: PasskeyAsk;
-  /** Where the site may be asking from, by session. */
-  places: Map<string, { tab: string; frames: AskingFrame[] }>;
+  /** By session. */
+  places: Map<string, Place>;
   timer: NodeJS.Timeout;
   complete(result: PasskeyResult): Promise<string | null>;
 }
@@ -89,7 +95,7 @@ export function createPasskeyRelay(deps: PasskeyRelayDeps) {
     for (const sid of ask.places.keys()) deps.publish(sid, { t: "passkey-ask-end", id: ask.id });
   };
   const refuse = async (ask: Pick<Ask, "complete">, name: PasskeyError): Promise<void> => {
-    await ask.complete({ error: { name, message: MESSAGES[name] } });
+    await ask.complete({ error: REFUSALS[name] });
   };
   const giveUp = (ask: Ask): void => {
     end(ask);
@@ -104,8 +110,13 @@ export function createPasskeyRelay(deps: PasskeyRelayDeps) {
     return false;
   };
 
-  async function respond(ask: Ask, answer: PasskeyAnswer | null): Promise<void> {
-    const { profile, request, card } = ask;
+  async function respond(
+    ask: Ask,
+    { topOrigin }: Place,
+    answer: PasskeyAnswer | null,
+  ): Promise<void> {
+    const { profile, card } = ask;
+    const request = { ...ask.request, topOrigin };
     if (answer === null || "error" in answer)
       return refuse(ask, answer?.error ?? "NotAllowedError");
     if (answer.by === "device") return void (await give(ask, answer.response));
@@ -115,7 +126,7 @@ export function createPasskeyRelay(deps: PasskeyRelayDeps) {
       if (!passkey) return refuse(ask, "NotAllowedError");
       return void (await give(ask, signIn(request, passkey)));
     }
-    if (request.kind !== "create" || !request.es256 || answer.credential !== undefined)
+    if (request.kind !== "create" || !request.savable || answer.credential !== undefined)
       return refuse(ask, "NotAllowedError");
     if (store.usable(profile, request.site).some(({ id }) => request.credentials.includes(id)))
       return refuse(ask, "InvalidStateError");
@@ -152,7 +163,10 @@ export function createPasskeyRelay(deps: PasskeyRelayDeps) {
       profile,
       number,
       request,
-      card: kind === "create" ? { ...card, kind } : { ...card, kind, saved: saved() },
+      card:
+        request.kind === "create"
+          ? { ...card, kind: "create", name: request.user.name, savable: request.savable }
+          : { ...card, kind: "get", saved: saved() },
       places: new Map(),
       timer: setTimeout(() => giveUp(ask), request.timeoutMs).unref(),
       complete,
@@ -166,19 +180,20 @@ export function createPasskeyRelay(deps: PasskeyRelayDeps) {
     let shown = false;
     const look = async (
       { sid, browser }: Workspace,
-      tab: string,
+      place: Place,
       { sessionId, targetId }: TargetRef,
     ) => {
       const { frameTree } = (await browser.send(sessionId, "Page.getFrameTree")) as {
         frameTree: FrameTree;
       };
+      if (targetId === place.tab) place.topOrigin = frameTree.frame.securityOrigin;
       const frames = framesOf(frameTree)
         .filter(({ securityOrigin }) => securityOrigin === ask.request.origin)
         .map(({ id }) => ({ target: targetId, frame: id }));
       if (frames.length === 0 || !asks.has(ask.id)) return;
-      const place = ask.places.get(sid);
-      if (place) return void place.frames.push(...frames);
-      ask.places.set(sid, { tab, frames });
+      place.frames.push(...frames);
+      if (ask.places.has(sid)) return;
+      ask.places.set(sid, place);
       if (show(sid, ask)) shown = true;
     };
     await Promise.allSettled(
@@ -186,9 +201,10 @@ export function createPasskeyRelay(deps: PasskeyRelayDeps) {
         const tab = workspace.tabs.activeTabId;
         // Requests of a temporary tab do not reach the extension, so this one is another page's.
         if (tab === undefined || workspace.browser.isTemporary(tab)) return [];
+        const place: Place = { tab, frames: [] };
         return [...workspace.targets.values()]
           .filter((target) => pageOf(target, workspace.targets) === tab)
-          .map((target) => look(workspace, tab, target));
+          .map((target) => look(workspace, place, target));
       }),
     );
     if (!shown && asks.has(ask.id)) giveUp(ask);
@@ -249,9 +265,10 @@ export function createPasskeyRelay(deps: PasskeyRelayDeps) {
     /** The answer of the session's driver, untrusted. Only the first to an open ask counts. */
     answer(sid: string, id: string, value: unknown): void {
       const ask = asks.get(id);
-      if (!ask?.places.has(sid)) return;
+      const place = ask?.places.get(sid);
+      if (!ask || !place) return;
       end(ask);
-      respond(ask, readPasskeyAnswer(value)).catch((error: unknown) => {
+      respond(ask, place, readPasskeyAnswer(value)).catch((error: unknown) => {
         deps.report("passkey answer failed", error);
         void refuse(ask, "NotAllowedError");
       });

@@ -7,7 +7,6 @@
  * The request is Chrome's own JSON (requestDetailsJson): Chrome has already checked that the origin
  * may use the RP ID, and filled in what a site may leave out.
  */
-import { PASSKEY_MAX_JSON } from "@mirror/protocol";
 import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
 
 const ES256 = -7;
@@ -23,6 +22,8 @@ interface SiteRequest {
   origin: string;
   /** Asked by a frame that is not of its page's origin. */
   crossOrigin: boolean;
+  /** That page's origin. Chrome does not say it. */
+  topOrigin?: string;
   challenge: string;
   /** The RP ID. */
   site: string;
@@ -34,8 +35,8 @@ interface SiteRequest {
 export interface CreateRequest extends SiteRequest {
   kind: "create";
   user: { id: string; name: string };
-  /** Whether the site takes the algorithm this authenticator has. */
-  es256: boolean;
+  /** Whether a passkey of this authenticator is one the site takes. */
+  savable: boolean;
   credProps: boolean;
 }
 
@@ -60,16 +61,20 @@ interface OptionsJson {
     remoteDesktopClientOverride: { origin: string; sameOriginWithAncestors: boolean };
   };
   rp: { id: string };
-  user: { id: string; name: string };
+  user: { id: string; name: string; displayName: string };
   pubKeyCredParams: { alg: number }[];
+  authenticatorSelection?: { authenticatorAttachment?: "platform" | "cross-platform" };
   excludeCredentials?: { id: string }[];
   rpId: string;
   allowCredentials?: { id: string }[];
 }
 
-/** Throws for what Chrome never sends, and for more than a viewer is given. */
+/** A site's text in the workbench's own: short, and nothing in it turns the words around it. */
+const plain = (text: string) =>
+  [...text.replace(/[\p{Cc}\p{Bidi_Control}]/gu, "").trim()].slice(0, MAX_NAME).join("");
+
+/** Throws for what Chrome never sends. */
 export function readRequest(kind: "create" | "get", options: string): PasskeyRequest {
-  if (options.length > PASSKEY_MAX_JSON) throw new Error("The passkey request is too long");
   const json = JSON.parse(options) as OptionsJson;
   const { origin, sameOriginWithAncestors } = json.extensions.remoteDesktopClientOverride;
   const request = {
@@ -86,8 +91,14 @@ export function readRequest(kind: "create" | "get", options: string): PasskeyReq
     kind,
     site: json.rp.id,
     credentials: ids(json.excludeCredentials),
-    user: { id: json.user.id, name: json.user.name },
-    es256: json.pubKeyCredParams.some(({ alg }) => alg === ES256),
+    user: {
+      id: json.user.id,
+      name: plain(json.user.name) || plain(json.user.displayName) || json.rp.id,
+    },
+    // It takes the algorithm, and not only what a person carries about, such as a security key.
+    savable:
+      json.pubKeyCredParams.some(({ alg }) => alg === ES256) &&
+      json.authenticatorSelection?.authenticatorAttachment !== "cross-platform",
     credProps: json.extensions.credProps === true,
   };
 }
@@ -124,7 +135,7 @@ export function createPasskey(request: CreateRequest): { passkey: Passkey; respo
   const passkey: Passkey = {
     id: id.toString("base64url"),
     site: request.site,
-    name: [...request.user.name].slice(0, MAX_NAME).join(""),
+    name: request.user.name,
     user: request.user.id,
     privateKey,
   };
@@ -165,8 +176,13 @@ const sha256 = (data: string | Buffer) => createHash("sha256").update(data).dige
 const authenticatorHead = (site: string, flags: number) =>
   Buffer.concat([sha256(site), Buffer.from([flags]), Buffer.alloc(4)]);
 
-const clientData = (type: string, { challenge, origin, crossOrigin }: SiteRequest) =>
-  Buffer.from(JSON.stringify({ type, challenge, origin, crossOrigin }));
+const clientData = (
+  type: string,
+  { challenge, origin, crossOrigin, topOrigin }: SiteRequest,
+): Buffer => {
+  const client = { type, challenge, origin, crossOrigin, ...(crossOrigin && { topOrigin }) };
+  return Buffer.from(JSON.stringify(client));
+};
 
 function credential(
   id: string,

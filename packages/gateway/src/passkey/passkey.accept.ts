@@ -5,7 +5,9 @@
  * Run from the repository root (CHROME_PATH names the browser), as part of test:accept:
  *   pnpm -F @mirror/gateway exec tsx src/passkey/passkey.accept.ts
  *
- * What the site gets is checked as a site would, with the parser of webauthn.test-util.ts.
+ * What the site gets is checked as a site would, with the parser of webauthn.test-util.ts. Here is
+ * what only a whole gateway shows; who is asked and what ends a card is in relay.test.ts, and the
+ * way through the workbench in scripts/passkey-smoke.mts.
  */
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -15,7 +17,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Down, PasskeyAnswer, SavedPasskeys, Up } from "@mirror/protocol";
 import WebSocket from "ws";
-import { createPasskey, readRequest, signIn, type CreateRequest } from "./authenticator";
 import { checkAssertion, checkRegistration } from "./webauthn.test-util";
 
 const TIMEOUT_MS = 30_000;
@@ -35,19 +36,14 @@ async function until<T>(description: string, read: () => T | undefined | false):
 // ------------------------------------------------------------------ the site
 /** `ask` runs in the page: what it returns is the credential's JSON, or the error's text. */
 const SITE = `<!doctype html><title>site</title><script>
-  const bytes = (id) => Uint8Array.fromBase64(id, { alphabet: "base64url" });
-  const named = (ids = []) => ids.map((id) => ({ type: "public-key", id: bytes(id) }));
-  async function ask(kind, { ids, user = 1, abortAfter } = {}) {
+  async function ask(kind) {
     const challenge = crypto.getRandomValues(new Uint8Array(32));
-    const abort = new AbortController();
-    if (abortAfter) setTimeout(() => abort.abort(), abortAfter);
     try {
       const credential = kind === "create"
-        ? await navigator.credentials.create({ signal: abort.signal, publicKey: {
-            challenge, rp: { name: "Site" }, user: { id: new Uint8Array([user]), name: "user-" + user, displayName: "" },
-            pubKeyCredParams: [{ type: "public-key", alg: -7 }], excludeCredentials: named(ids),
-            extensions: { credProps: true } } })
-        : await navigator.credentials.get({ signal: abort.signal, publicKey: { challenge, allowCredentials: named(ids) } });
+        ? await navigator.credentials.create({ publicKey: {
+            challenge, rp: { name: "Site" }, user: { id: new Uint8Array([1]), name: "user-1", displayName: "" },
+            pubKeyCredParams: [{ type: "public-key", alg: -7 }], extensions: { credProps: true } } })
+        : await navigator.credentials.get({ publicKey: { challenge } });
       const { clientExtensionResults: results } = credential.toJSON();
       if (JSON.stringify(credential.getClientExtensionResults()) !== JSON.stringify(results)) return "extension results differ";
       return JSON.stringify(credential);
@@ -57,7 +53,7 @@ const SITE = `<!doctype html><title>site</title><script>
   }
   // A frame does as its page says, and answers it.
   addEventListener("message", async ({ data, source }) => {
-    if (data.ask) source.postMessage({ asked: await ask(...data.ask) }, "*");
+    if (data.ask) source.postMessage({ asked: await ask(data.ask) }, "*");
   });
 </script>`;
 const site = createServer((request, response) => {
@@ -180,24 +176,16 @@ class Device {
     this.send({ t: "nav", tab: this.tab, action: "go", url });
     await this.at(new URL(url).pathname + new URL(url).search);
   }
-  evaluate = async <T>(expression: string, tab = this.tab): Promise<T> =>
+  evaluate = async <T>(expression: string): Promise<T> =>
     (
       await api<{ value: T }>(this.owner, "POST", "/__e2e/evaluate", {
         sid: this.sid,
-        tab,
+        tab: this.tab,
         expression,
       })
     ).value;
-  /** The page asks; `result` is what it gets, once it gets it. */
-  ask(kind: "create" | "get", options: object = {}, tab?: string) {
-    const asking = { result: undefined as string | undefined, done: Promise.resolve("") };
-    asking.done = this.evaluate<string>(`ask("${kind}", ${JSON.stringify(options)})`, tab).then(
-      (result) => (asking.result = result),
-      // A page that is gone hears nothing.
-      (error: Error) => (asking.result = `gone: ${error.message}`),
-    );
-    return asking;
-  }
+  /** The page asks: what it gets. */
+  ask = (kind: "create" | "get") => this.evaluate<string>(`ask("${kind}")`);
   card = (): Promise<Ask> => until(`a card for ${this.owner}`, () => [...this.cards.values()][0]);
   answer(id: string, answer: PasskeyAnswer): void {
     this.send({ t: "passkey-answer", id, answer });
@@ -227,14 +215,13 @@ try {
     })()`),
     [true, false, true, false, "undefined"],
   );
-  const creating = a.ask("create", { user: 1 });
+  const creating = a.ask("create");
   const createCard = await a.card();
   assert.equal(createCard.tab, a.tab);
   assert.equal(createCard.origin, SITE_ORIGIN);
   assert.equal(createCard.kind, "create");
-  assert.equal(creating.result, undefined);
   a.answer(createCard.id, PROFILE);
-  const passkey = checkRegistration(createCard.options, await creating.done);
+  const passkey = checkRegistration(createCard.options, await creating);
   await a.noCard();
   const [kept, ...others] = await savedIn("default");
   assert.deepEqual(others, []);
@@ -244,103 +231,31 @@ try {
   );
   check("a site gets a passkey kept for the profile");
 
-  const useSaved = async (device: Device, options: object = {}) => {
-    const signingIn = device.ask("get", options);
+  const useSaved = async (device: Device) => {
+    const signingIn = device.ask("get");
     const card = await device.card();
     assert.deepEqual(card.kind === "get" && card.saved, [{ id: passkey.id, name: "user-1" }]);
     device.answer(card.id, { by: "profile", credential: passkey.id });
-    const { user } = checkAssertion(card.options, await signingIn.done, passkey.publicKey);
-    assert.equal(user, Buffer.from([1]).toString("base64url"));
+    checkAssertion(card.options, await signingIn, passkey.publicKey);
     await device.noCard();
   };
   await useSaved(a);
-  await useSaved(a, { ids: ["AQI", passkey.id] });
-  check("and signs in with it, named by the site or not");
-
-  // The person's own device answers: here the same authenticator, whose passkey nobody keeps.
-  const onDevice = a.ask("create", { user: 4 });
-  const deviceCard = await a.card();
-  const made = createPasskey(readRequest("create", deviceCard.options) as CreateRequest);
-  a.answer(deviceCard.id, { by: "device", response: made.response });
-  assert.equal(checkRegistration(deviceCard.options, await onDevice.done).id, made.passkey.id);
-  const byDevice = a.ask("get", { ids: [made.passkey.id] });
-  const byDeviceCard = await a.card();
-  assert.deepEqual(byDeviceCard.kind === "get" && byDeviceCard.saved, []);
-  const response = signIn(readRequest("get", byDeviceCard.options), made.passkey);
-  a.answer(byDeviceCard.id, { by: "device", response });
-  const { publicKey } = checkRegistration(deviceCard.options, made.response);
-  checkAssertion(byDeviceCard.options, await byDevice.done, publicKey);
-  await a.noCard();
-  assert.equal((await savedIn("default")).length, 1);
-  check("a device's own passkey passes through, and is not kept");
-
-  // ---------------------------------------------------------------- no for an answer
-  const excluded = a.ask("create", { user: 1, ids: [passkey.id] });
-  a.answer((await a.card()).id, PROFILE);
-  assert.match(await excluded.done, /^InvalidStateError: The user attempted to register/);
-  await a.noCard();
-  const foreign = a.ask("get", { ids: ["AQI"] });
-  const foreignCard = await a.card();
-  assert.deepEqual(foreignCard.kind === "get" && foreignCard.saved, []);
-  a.answer(foreignCard.id, { by: "device", response: '{"id":"AQI","type":"public-key"}' });
-  assert.equal(await foreign.done, NOT_ALLOWED);
-  await a.noCard();
-  const declined = a.ask("get");
-  const declinedCard = await a.card();
-  a.answer(declinedCard.id, { error: "NotAllowedError" });
-  a.answer(declinedCard.id, { by: "profile", credential: passkey.id });
-  assert.equal(await declined.done, NOT_ALLOWED);
-  await a.noCard();
-  check("an excluded account, a garbled device response and a declined card end the request");
-
-  // ---------------------------------------------------------------- what ends a card
-  const aborted = a.ask("get", { abortAfter: 300 });
-  await a.card();
-  assert.match(await aborted.done, /^AbortError/);
-  await a.noCard();
-  const left = a.ask("get");
-  await a.card();
-  await a.go(`${SITE_ORIGIN}/next`);
-  await a.noCard();
-  assert.match(await left.done, /^gone/);
-  await useSaved(a);
-  const first = a.tab;
-  a.send({ t: "nav", tab: "", action: "newtab", url: `${OTHER_ORIGIN}/front` });
-  await a.at("/front");
-  const shown = a.shown.length;
-  assert.equal(await a.ask("get", {}, first).done, NOT_ALLOWED);
-  await a.go(`${SITE_ORIGIN}/second`);
-  const second = a.tab;
-  const closing = a.ask("get");
-  await a.card();
-  a.send({ t: "nav", tab: second, action: "close" });
-  await a.noCard();
-  assert.match(await closing.done, /^gone/);
-  assert.equal(a.shown.length, shown + 1);
-  await a.at("/next");
-  await useSaved(a);
-  check(
-    "a withdrawal, a navigation and a closed tab end a card; a tab in the background gets none",
-  );
+  check("and signs in with it");
 
   // ---------------------------------------------------------------- a frame of another site
   await a.go(`${OTHER_ORIGIN}/page?frame=${encodeURIComponent(`${SITE_ORIGIN}/inner`)}`);
   const inFrame = a.evaluate<string>(`new Promise((resolve) => {
     addEventListener("message", ({ data }) => data.asked && resolve(data.asked));
-    const tell = () => frames[0].postMessage({ ask: ["get"] }, "*");
+    const tell = () => frames[0].postMessage({ ask: "get" }, "*");
     document.readyState === "complete" ? tell() : addEventListener("load", tell);
   })`);
   const frameCard = await a.card();
   assert.equal(frameCard.origin, SITE_ORIGIN);
   assert.equal(frameCard.tab, a.tab);
   a.answer(frameCard.id, { by: "profile", credential: passkey.id });
-  const { credential } = checkAssertion(frameCard.options, await inFrame, passkey.publicKey);
-  const client = JSON.parse(
-    Buffer.from(credential.response.clientDataJSON as string, "base64url").toString(),
-  ) as { crossOrigin: boolean };
-  assert.equal(client.crossOrigin, true);
+  checkAssertion(frameCard.options, await inFrame, passkey.publicKey, OTHER_ORIGIN);
   await a.noCard();
-  check("a frame of another site signs in through the page it is in");
+  check("a frame of another site signs in through the page it is in, and hears of that page");
 
   // ---------------------------------------------------------------- two sessions, one browser
   const b = await Device.open("b");
@@ -355,7 +270,7 @@ try {
   a.answer(ofA.id, { by: "profile", credential: passkey.id });
   await b.noCard();
   b.answer(ofB.id, { error: "NotAllowedError" });
-  checkAssertion(ofB.options, await both.done, passkey.publicKey);
+  checkAssertion(ofB.options, await both, passkey.publicKey);
   await a.noCard();
   check("of two sessions on one browser, those that show the site are asked; one answer counts");
 
@@ -367,9 +282,9 @@ try {
   await a.connect();
   assert.equal((await a.card()).id, id);
   a.answer(id, { by: "profile", credential: passkey.id });
-  assert.match(await waiting.done, /^\{/);
+  assert.match(await waiting, /^\{/);
   await a.disconnect();
-  assert.equal(await a.ask("get").done, NOT_ALLOWED);
+  assert.equal(await a.ask("get"), NOT_ALLOWED);
   check("a viewer that comes back gets its card again; without one a site is refused at once");
 
   // ---------------------------------------------------------------- a profile that goes
@@ -377,11 +292,13 @@ try {
     name: "temporary",
   });
   const c = await Device.open("c", profile);
-  const doomed = c.ask("create", { user: 2 });
+  const doomed = c.ask("create");
   c.answer((await c.card()).id, PROFILE);
-  assert.match(await doomed.done, /^\{/);
+  assert.match(await doomed, /^\{/);
   assert.equal((await savedIn(profile)).length, 1);
-  void c.ask("create", { user: 3 });
+  c.ask("create").catch(() => {
+    // Its page goes with the profile.
+  });
   await c.card();
   const { default: fallback } = await api<{ default: string }>("c", "GET", "/api/accounts");
   assert.notEqual(fallback, profile);
@@ -398,13 +315,7 @@ try {
   a = await Device.open("a");
   await a.go(`${SITE_ORIGIN}/again`);
   await useSaved(a);
-  await api("a", "DELETE", `/api/accounts/default/passkeys/${passkey.id}`);
-  const nothing = a.ask("get");
-  const last = await a.card();
-  assert.deepEqual(last.kind === "get" && last.saved, []);
-  a.answer(last.id, { error: "NotAllowedError" });
-  assert.equal(await nothing.done, NOT_ALLOWED);
-  check("the passkey is there after a restart of gateway and browser, until it is deleted");
+  check("the passkey is there after a restart of gateway and browser");
 } finally {
   await gateway.stop();
   site.closeAllConnections();

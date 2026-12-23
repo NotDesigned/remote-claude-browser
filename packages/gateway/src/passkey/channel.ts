@@ -7,6 +7,7 @@
  * attached would take a request without the gateway hearing of it. An attached one is never stopped
  * for being idle; one that does not answer has crashed and is loaded again.
  */
+import { PASSKEY_MAX_JSON, type PasskeyError } from "@mirror/protocol";
 import type { BrowserHandle } from "../browser/launch";
 
 /** The worker answers a quiet poll after this long. */
@@ -17,8 +18,23 @@ const ANSWER_MS = 5_000;
 const RETRY_MS = 500;
 const MAX_RETRY_MS = 60_000;
 
+/** What a site gets instead of a passkey, in Chrome's words: a page can read them, and tell others. */
+export const REFUSALS: Record<PasskeyError, { name: string; message: string }> = {
+  NotAllowedError: {
+    name: "NotAllowedError",
+    message:
+      "The operation either timed out or was not allowed. See: https://www.w3.org/TR/webauthn-2/#sctn-privacy-considerations-client.",
+  },
+  InvalidStateError: {
+    name: "InvalidStateError",
+    message:
+      "The user attempted to register an authenticator that contains one of the credentials already registered with the relying party.",
+  },
+};
+
 /**
- * The extension's part. It says itself that there is an authenticator (isUvpaa), and tells of a
+ * The extension's part. It says itself that there is an authenticator (isUvpaa), and no to a request
+ * of a length no viewer is given: a page could fill the gateway's pipe with it. It tells of a
  * withdrawal only when the page aborts: the gateway watches for navigations and timeouts.
  */
 export const PASSKEY_WORKER = `
@@ -32,12 +48,13 @@ const tell = (event) => {
 proxy.onIsUvpaaRequest.addListener(({ requestId }) =>
   proxy.completeIsUvpaaRequest({ requestId, isUvpaa: true }),
 );
-proxy.onCreateRequest.addListener(({ requestId, requestDetailsJson }) =>
-  tell({ request: requestId, kind: "create", options: requestDetailsJson }),
-);
-proxy.onGetRequest.addListener(({ requestId, requestDetailsJson }) =>
-  tell({ request: requestId, kind: "get", options: requestDetailsJson }),
-);
+const asked = (kind) => ({ requestId, requestDetailsJson }) => {
+  if (requestDetailsJson.length > ${PASSKEY_MAX_JSON})
+    answerPasskey(kind, { requestId, error: ${JSON.stringify(REFUSALS.NotAllowedError)} });
+  else tell({ request: requestId, kind, options: requestDetailsJson });
+};
+proxy.onCreateRequest.addListener(asked("create"));
+proxy.onGetRequest.addListener(asked("get"));
 proxy.onRequestCanceled.addListener((requestId) => tell({ canceled: requestId }));
 // Defined once Chrome hands requests over: until then the gateway does not count it as started.
 void proxy.attach().then(() => {

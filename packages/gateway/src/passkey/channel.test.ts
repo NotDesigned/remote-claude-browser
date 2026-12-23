@@ -1,6 +1,7 @@
 import vm from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openPasskeyChannel, PASSKEY_WORKER, type PasskeyEvent } from "./channel";
+import { PASSKEY_MAX_JSON } from "@mirror/protocol";
+import { openPasskeyChannel, PASSKEY_WORKER, REFUSALS, type PasskeyEvent } from "./channel";
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => {
@@ -138,6 +139,17 @@ describe("the channel to the browser's extension", () => {
     await settle();
     expect(browser.completed).toEqual([["uvpaa", { requestId: 1, isUvpaa: true }]]);
     expect(browser.events).toEqual([]);
+  });
+
+  it("refuses what is too long for a viewer, which the gateway never hears of", async () => {
+    const browser = fakeBrowser();
+    await settle();
+    const requestDetailsJson = "x".repeat(PASSKEY_MAX_JSON);
+    browser.chrome("get", { requestId: 1, requestDetailsJson: `${requestDetailsJson}x` });
+    browser.chrome("create", { requestId: 2, requestDetailsJson });
+    await settle();
+    expect(browser.completed).toEqual([["get", { requestId: 1, error: REFUSALS.NotAllowedError }]]);
+    expect(browser.events.map((event) => "request" in event && event.request)).toEqual([2]);
   });
 
   it("answers the page, or says why Chrome did not take the answer", async () => {

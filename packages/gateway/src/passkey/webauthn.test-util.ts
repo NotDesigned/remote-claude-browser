@@ -97,9 +97,21 @@ export function testSite(origin = "https://claude.ai", site = new URL(origin).ho
     origin,
     site,
     create(
-      options: { user?: string; name?: string; exclude?: string[]; [field: string]: unknown } = {},
+      options: {
+        user?: string;
+        name?: string;
+        displayName?: string;
+        exclude?: string[];
+        [field: string]: unknown;
+      } = {},
     ): string {
-      const { user = "dXNlci0x", name = "me@example.com", exclude = [], ...rest } = options;
+      const {
+        user = "dXNlci0x",
+        name = "me@example.com",
+        displayName = "Me",
+        exclude = [],
+        ...rest
+      } = options;
       return JSON.stringify({
         attestation: "none",
         challenge: challenge(),
@@ -110,7 +122,7 @@ export function testSite(origin = "https://claude.ai", site = new URL(origin).ho
           { alg: -257, type: "public-key" },
         ],
         rp: { id: site, name: "Test site" },
-        user: { displayName: "Me", id: user, name },
+        user: { displayName, id: user, name },
         ...rest,
       });
     },
@@ -136,14 +148,12 @@ interface Asked {
   extensions: { remoteDesktopClientOverride: { origin: string; sameOriginWithAncestors: boolean } };
 }
 
-function checkClientData(client: Buffer, type: string, asked: Asked): void {
+/** `topOrigin` is the page's, for a frame of another site. Chrome writes the fields in this order. */
+function checkClientData(client: Buffer, type: string, asked: Asked, topOrigin?: string): void {
   const { origin, sameOriginWithAncestors } = asked.extensions.remoteDesktopClientOverride;
-  assert.deepEqual(JSON.parse(client.toString("utf8")), {
-    type,
-    challenge: asked.challenge,
-    origin,
-    crossOrigin: !sameOriginWithAncestors,
-  });
+  const { challenge } = asked;
+  const expected = { type, challenge, origin, crossOrigin: !sameOriginWithAncestors, topOrigin };
+  assert.equal(client.toString("utf8"), JSON.stringify(expected));
 }
 
 /** Checks a registration as a site does (WebAuthn 7.1) and gives what the site then keeps. */
@@ -177,14 +187,19 @@ export function checkRegistration(options: string, response: string) {
 }
 
 /** Checks a sign-in as a site does (WebAuthn 7.2), with the key it kept. */
-export function checkAssertion(options: string, response: string, publicKey: KeyObject) {
+export function checkAssertion(
+  options: string,
+  response: string,
+  publicKey: KeyObject,
+  topOrigin?: string,
+) {
   const asked = JSON.parse(options) as Asked;
   const credential = JSON.parse(response) as Record<string, any>;
   assert.equal(credential.type, "public-key");
   assert.equal(credential.rawId, credential.id);
   const sent = credential.response as Record<string, any>;
   const client = bytesOf(sent.clientDataJSON);
-  checkClientData(client, "webauthn.get", asked);
+  checkClientData(client, "webauthn.get", asked, topOrigin);
   const raw = bytesOf(sent.authenticatorData);
   const data = readAuthenticatorData(raw);
   assert.equal(data.rpIdHash, sha256(asked.rpId!).toString("hex"));

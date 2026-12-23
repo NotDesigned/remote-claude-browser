@@ -6,21 +6,12 @@ import type { Down, PasskeyAnswer, PasskeyAsk } from "@mirror/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FlatSessionEventMap } from "../browser/launch";
 import type { TargetRef } from "../types";
-import type { PasskeyListener, PasskeyResult } from "./channel";
+import { REFUSALS, type PasskeyListener, type PasskeyResult } from "./channel";
 import { createPasskeyRelay } from "./relay";
 import { createPasskeyStore, type PasskeyStore } from "./store";
 import { checkAssertion, checkRegistration, testSite } from "./webauthn.test-util";
 
-const NOT_ALLOWED = {
-  name: "NotAllowedError",
-  message:
-    "The operation either timed out or was not allowed. See: https://www.w3.org/TR/webauthn-2/#sctn-privacy-considerations-client.",
-};
-const ALREADY_THERE = {
-  name: "InvalidStateError",
-  message:
-    "The user attempted to register an authenticator that contains one of the credentials already registered with the relying party.",
-};
+const { NotAllowedError: NOT_ALLOWED, InvalidStateError: ALREADY_THERE } = REFUSALS;
 const claude = testSite("https://claude.ai");
 const settle = () => vi.advanceTimersByTimeAsync(0);
 
@@ -107,8 +98,8 @@ function gateway(keep = store) {
             answers.push(result);
             const finish = open.get(request);
             if (!finish) return "Error: Invalid requestId";
-            // Chrome reads the response's fields, not only whether it is JSON.
-            if ("responseJson" in result && !("response" in JSON.parse(result.responseJson)))
+            // Chrome refuses what it cannot read.
+            if ("responseJson" in result && !result.responseJson.includes('"response":'))
               return "Error: Invalid responseJson";
             open.delete(request);
             finish(result);
@@ -247,6 +238,8 @@ describe("a site that asks for a passkey", () => {
       tab: "T1",
       origin: "https://claude.ai",
       kind: "create",
+      name: "me@example.com",
+      savable: true,
       options: create,
     });
     expect(creating.outcome).toBeUndefined();
@@ -307,12 +300,19 @@ describe("a site that asks for a passkey", () => {
     expect(store.list("default")).toEqual([]);
   });
 
-  it("gets nothing kept when it takes no ES256", async () => {
+  it.each<[string, object]>([
+    ["no ES256", { pubKeyCredParams: [{ alg: -257 }] }],
+    [
+      "security keys alone",
+      { authenticatorSelection: { authenticatorAttachment: "cross-platform" } },
+    ],
+  ])("is offered nothing kept for the profile when it takes %s", async (_, fields) => {
     const gate = gateway();
     const browser = gate.chrome("default");
     browser.tab("s1", "T1", { origin: claude.origin });
-    const page = browser.ask("create", claude.create({ pubKeyCredParams: [{ alg: -257 }] }));
+    const page = browser.ask("create", claude.create({ ...fields }));
     await settle();
+    expect(gate.card("s1")).toMatchObject({ savable: false });
     await gate.press("s1", PROFILE);
     expect(page.outcome).toEqual({ error: NOT_ALLOWED });
     expect(store.list("default")).toEqual([]);
@@ -459,19 +459,14 @@ describe("who is asked", () => {
     expect(gate.shown("s1")).toBe(0);
   });
 
-  it("nobody when no viewer is connected, nor for a request past the size limit", async () => {
+  it("nobody when no viewer is connected", async () => {
     const gate = gateway();
     const browser = gate.chrome("default");
     browser.tab("s1", "T1", { origin: claude.origin });
-    const long = browser.ask("get", claude.get({ padding: "x".repeat(70_000) }));
     gate.viewers.delete("s1");
     const unseen = browser.ask("get", claude.get());
     await settle();
-    expect([long.outcome, unseen.outcome]).toEqual([
-      { error: NOT_ALLOWED },
-      { error: NOT_ALLOWED },
-    ]);
-    expect(gate.shown("s1")).toBe(0);
+    expect(unseen.outcome).toEqual({ error: NOT_ALLOWED });
   });
 
   it.each<[string, (browser: ReturnType<ReturnType<typeof gateway>["chrome"]>) => void]>([
@@ -491,14 +486,23 @@ describe("who is asked", () => {
         b.frame("s1", "F2", "F1", { origin: claude.origin });
       },
     ],
-  ])("the driver of the tab whose frame asks, %s", async (_, prepare) => {
-    const gate = gateway();
-    const browser = gate.chrome("default");
-    prepare(browser);
-    void browser.ask("get", claude.get());
-    await settle();
-    expect(gate.card("s1")).toMatchObject({ tab: "T1", origin: claude.origin });
-  });
+  ])(
+    "the driver of the tab whose frame asks, %s; the site hears of the page",
+    async (_, prepare) => {
+      const { gate, browser, registered } = await withPasskey();
+      prepare(browser);
+      const options = claude.get({
+        extensions: {
+          remoteDesktopClientOverride: { origin: claude.origin, sameOriginWithAncestors: false },
+        },
+      });
+      const page = browser.ask("get", options);
+      await settle();
+      expect(gate.card("s1")).toMatchObject({ tab: "T1", origin: claude.origin });
+      await gate.press("s1", { by: "profile", credential: registered.id });
+      checkAssertion(options, responseOf(page), registered.publicKey, "https://shop.example");
+    },
+  );
 
   it("of two sessions on one browser, the one that shows the site", async () => {
     const gate = gateway();
