@@ -69,6 +69,7 @@ import { createRebuildRestoreHooks } from "../rebuild-restore";
 import { createResyncController } from "../resync";
 import type { LinkTarget } from "../shell-bar";
 import { sessionArea } from "../storage";
+import { failureMessage } from "../polling";
 import { createFileUploadRelay, type FileUploadRelay } from "../uploads";
 import { connectGateway, type GatewayMessage, type GatewaySocket } from "../ws";
 import type { RuntimeAction } from "./runtime-state";
@@ -160,6 +161,8 @@ export interface MirrorRuntime {
   presentation: ReturnType<typeof createPresentation>;
   inputResync: InputResync;
   uploads: FileUploadRelay;
+  /** Files from the local picker: for the page's request or, where that has failed, a new one. */
+  selectFiles(tab: TabId, input: HTMLInputElement): void;
   /** Stops staging a pasted file, if one is on its way. */
   abortUploadRequest(): void;
   /** Stops everything; safe to call more than once. */
@@ -259,7 +262,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       const root = mirror.getReplayer()?.iframe.contentDocument;
       return root?.getSelection()?.toString() ?? "";
     },
-    onPasteFiles: (files) => void uploadPastedFiles(activeTab(), files),
+    onPasteFiles: (files) => uploadPastedFiles(activeTab(), files),
     ...(inputLabOn ? { lab: proxyLab } : {}),
   });
   // Selecting with a finger in a replay field: handles and the 剪切 / 复制 / 粘贴 / 全选 bar.
@@ -305,7 +308,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       keyDown: (event, focus) => echo.keyDown(event, focus),
     },
     reconcile: reconcileEditor,
-    onPasteFiles: (files) => void uploadPastedFiles(activeTab(), files),
+    onPasteFiles: (files) => uploadPastedFiles(activeTab(), files),
     ...(inputLabOn ? { lab: hybridLab } : {}),
   });
   // A phone's soft keyboard over the field being typed in: move the replay up above it.
@@ -417,9 +420,13 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   // Pasted images become attachments of the remote page: stage the files, then open the
   // remote attachment input. Its `filepick` (also published over the socket) pairs with them.
   // Like typing, only the driver of a tab it can type in pastes, and only once the session is known.
-  const uploadPastedFiles = async (tab: TabId | null, files: File[]): Promise<void> => {
+  const uploadPastedFiles = (tab: TabId | null, files: File[]) => {
+    if (tab !== null && presentation.canInput(tab, "dom")) void uploadFiles(tab, files);
+  };
+  const uploadFiles = async (tab: TabId, files: File[]): Promise<void> => {
     const sid = sessionId;
-    if (tab === null || !presentation.canInput(tab, "dom") || sid === null) return;
+    if (sid === null || files.length === 0) return;
+    const name = files[0]!.name;
     uploadRequest?.abort();
     const request = new AbortController();
     uploadRequest = request;
@@ -432,7 +439,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         multiple: files.length > 1,
         loaded: 0,
         total: 0,
-        name: `正在把粘贴的${files.length > 1 ? ` ${files.length} 个文件` : "图片"}作为附件传到远端…`,
+        name,
       },
     });
     try {
@@ -454,10 +461,11 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         state: {
           tab,
           phase: "error",
-          multiple: false,
+          multiple: files.length > 1,
           loaded: 0,
           total: 0,
-          name: `粘贴的附件未能上传：${error instanceof Error ? error.message : "请重试"}`,
+          name,
+          error: failureMessage(error, "上传失败，请重试。"),
         },
       });
     } finally {
@@ -639,7 +647,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
           mirrorPickerOpenedAt = Date.now();
         },
         onFilePickerCanceled: (tab) => uploads.cancelPick(tab),
-        onPasteFiles: (tab, files) => void uploadPastedFiles(tab, files),
+        onPasteFiles: uploadPastedFiles,
         scrollFilter: scroll,
       });
       return () => {
@@ -776,6 +784,12 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     presentation,
     inputResync,
     uploads,
+    selectFiles(tab, input) {
+      if (uploads.waiting(tab)) return uploads.select(tab, input);
+      const files = Array.from(input.files ?? []);
+      input.value = "";
+      if (presentation.isDriver()) void uploadFiles(tab, files);
+    },
     abortUploadRequest: () => uploadRequest?.abort(),
     dispose() {
       if (disposed) return;

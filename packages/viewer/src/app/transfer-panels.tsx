@@ -2,7 +2,7 @@
 import type { TabId } from "@mirror/protocol";
 import { useEffect, useState, type MutableRef } from "preact/hooks";
 import { apiRequest } from "../api";
-import { DownloadTray, type DownloadEntry } from "../chrome/downloads";
+import { DownloadTray, TransferRow, type DownloadEntry } from "../chrome/downloads";
 import type { UploadState } from "../uploads";
 
 export interface TransferPanelsProps {
@@ -18,8 +18,8 @@ export interface TransferPanelsProps {
   onDismissDownload(id: string): void;
 }
 
-/** How long an upload runs before it offers 取消上传: a quick one shows nothing but the bar. */
-export const UPLOAD_CANCEL_DELAY_MS = 1500;
+/** An upload done sooner than this, such as a pasted picture, shows nothing of itself. */
+const UPLOAD_CARD_DELAY_MS = 500;
 
 export function TransferPanels({
   fileInputRef,
@@ -32,14 +32,15 @@ export function TransferPanels({
   onDismissDownload,
 }: TransferPanelsProps) {
   const [downloadError, setDownloadError] = useState<string | null>(null);
-  const uploading = uploadState?.phase === "uploading";
-  const [cancellable, setCancellable] = useState(false);
+  const phase = uploadState?.phase;
+  // One card from the choice of a file to its arrival; once in sight, it stays.
+  const [cardShown, setCardShown] = useState(false);
   useEffect(() => {
-    setCancellable(false);
-    if (!uploading) return;
-    const timer = setTimeout(() => setCancellable(true), UPLOAD_CANCEL_DELAY_MS);
+    if (phase !== "uploading") return setCardShown(phase === "picking" || phase === "error");
+    const timer = setTimeout(() => setCardShown(true), UPLOAD_CARD_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [uploading]);
+  }, [phase]);
+  const choose = () => fileInputRef.current?.click();
   return (
     <aside id="transfer-panels" aria-label="文件与剪贴板">
       <input
@@ -56,60 +57,56 @@ export function TransferPanels({
           if (uploadState !== null) onCancelFilePick(uploadState.tab);
         }}
       />
-      {/* Uploading: a thin bar along the bottom edge, over everything, taking no room. */}
-      {uploadState?.phase === "uploading" && (
-        <div
-          id="upload-progress"
-          role="progressbar"
-          aria-label={uploadState.name || "正在上传附件"}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={
-            uploadState.total > 0
-              ? Math.round((uploadState.loaded / uploadState.total) * 100)
-              : undefined
-          }
-          data-indeterminate={uploadState.total > 0 ? undefined : "true"}
-        >
-          <span
-            style={
-              uploadState.total > 0
-                ? { width: `${(uploadState.loaded / uploadState.total) * 100}%` }
-                : undefined
-            }
-          />
-        </div>
-      )}
-      {/* A long upload can be stopped: a small pill just above the bar, not a panel. */}
-      {uploading && cancellable && (
-        <button id="upload-cancel" class="btn" type="button" onClick={onCancelUpload}>
-          取消上传
-        </button>
-      )}
-      {/* Only what needs the person: a tap to open the picker, or a failure. */}
-      {uploadState !== null &&
-        (uploadState.phase === "picking" || uploadState.phase === "error") && (
-          <section id="upload-panel" class="floating" role="status">
-            <span>{uploadState.name}</span>
-            {uploadState.phase === "picking" && (
-              <small class="hint">单文件 ≤100 MB，单批 ≤500 MB</small>
-            )}
-            <div class="actions">
-              {uploadState.phase === "picking" && (
-                <button
-                  type="button"
-                  class="btn primary"
-                  onClick={() => fileInputRef.current?.click()}
-                >
+      {uploadState !== null && cardShown && (
+        <section id="upload-panel" class="floating" aria-label="上传文件">
+          {phase === "picking" && (
+            <>
+              <p role="status">
+                请选择本机文件 <span class="hint">单文件 ≤100 MB，单批 ≤500 MB</span>
+              </p>
+              <div class="actions">
+                <button type="button" class="btn primary" onClick={choose}>
                   选择本机文件
                 </button>
-              )}
-              <button type="button" class="btn quiet" onClick={onCancelUpload}>
-                {uploadState.phase === "picking" ? "取消上传" : "关闭"}
+                <button type="button" class="btn quiet" onClick={onCancelUpload}>
+                  取消上传
+                </button>
+              </div>
+            </>
+          )}
+          {phase === "uploading" && (
+            <div class="section-head">
+              <TransferRow
+                id="upload-progress"
+                name={uploadState.name}
+                label={`正在上传 ${uploadState.name}`}
+                done={uploadState.loaded}
+                total={uploadState.total}
+                unknown="正在准备…"
+              />
+              <button id="upload-cancel" class="btn quiet" type="button" onClick={onCancelUpload}>
+                取消上传
               </button>
             </div>
-          </section>
-        )}
+          )}
+          {phase === "error" && (
+            <>
+              {uploadState.name && <span class="transfer-name">{uploadState.name}</span>}
+              <p class="message" data-tone="bad" role="alert">
+                {uploadState.error}
+              </p>
+              <div class="actions">
+                <button type="button" class="btn primary" onClick={choose}>
+                  重新选择文件
+                </button>
+                <button type="button" class="btn quiet" onClick={onCancelUpload}>
+                  关闭
+                </button>
+              </div>
+            </>
+          )}
+        </section>
+      )}
       <DownloadTray
         downloads={downloads}
         error={downloadError}

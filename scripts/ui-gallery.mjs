@@ -799,8 +799,7 @@ await draw("session-upload", uploads, async ({ page, options, button, shot }) =>
   await ask();
   await shot("session-upload");
   await choose(24 * 1024 ** 2);
-  await page.getByRole("button", { name: "取消上传" }).waitFor();
-  await page.locator('#upload-progress[aria-valuenow]:not([aria-valuenow="0"])').waitFor();
+  await page.locator('#upload-progress[value]:not([value="0"])').waitFor();
   await shot("session-uploading");
   await button("取消上传");
   await ask();

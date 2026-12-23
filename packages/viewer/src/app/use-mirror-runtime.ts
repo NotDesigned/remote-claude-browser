@@ -183,7 +183,7 @@ export function useMirrorRuntime(options: MirrorRuntimeHookOptions): MirrorRunti
       dismissedDownloadIdsRef.current.add(id);
       dispatch({ type: "dismiss-download", id });
     },
-    selectFiles: (tab, input) => live()?.uploads.select(tab, input),
+    selectFiles: (tab, input) => live()?.selectFiles(tab, input),
     cancelFilePick: (tab) => live()?.uploads.cancelPick(tab),
     cancelUpload() {
       const runtime = live();

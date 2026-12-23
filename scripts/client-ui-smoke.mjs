@@ -137,6 +137,7 @@ async function serve(url, request, response) {
       await new Promise((done) => setTimeout(done, 6000));
       if (response.destroyed || request.socket.destroyed) return canceledUploads.push(name);
     }
+    if (name.startsWith("坏")) return response.writeHead(500).end();
     uploadedFiles.push({ sid, name, text: Buffer.concat(chunks).toString("utf8") });
     return response.writeHead(204).end();
   }
@@ -176,7 +177,14 @@ function connected(socket, url) {
 }
 
 /** The picker opens by itself soon after a click, and asks for a tap once that click is too old. */
-async function pickerReady(page) {
+async function askForFiles(page) {
+  await page.evaluate(() =>
+    fetch("/s/client-1/uploads/prepare", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ tab: "fixture-client-1" }),
+    }),
+  );
   const deadline = Date.now() + 5_000;
   while (
     !chooserOpened &&
@@ -401,14 +409,7 @@ try {
   await viewButton("dom").click();
   await ready(firstPage, "client-1");
   assert.equal(await firstPage.evaluate(() => window.__samePage), true);
-  await firstPage.evaluate(() =>
-    fetch("/s/client-1/uploads/prepare", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ tab: "fixture-client-1" }),
-    }),
-  );
-  await pickerReady(firstPage);
+  await askForFiles(firstPage);
   const uploadsBeforeDom = uploadedFiles.length;
   await firstPage.locator("#local-file-picker").setInputFiles([
     { name: "DOM附件一.txt", mimeType: "text/plain", buffer: Buffer.from("附件一") },
@@ -422,14 +423,7 @@ try {
   assert.equal(uploadedFiles.at(-1).text, "附件二");
   await viewButton("px").click();
   await firstPage.locator('#shell-bar [data-view-mode="px"][data-current="true"]').waitFor();
-  await firstPage.evaluate(() =>
-    fetch("/s/client-1/uploads/prepare", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ tab: "fixture-client-1" }),
-    }),
-  );
-  await pickerReady(firstPage);
+  await askForFiles(firstPage);
   const uploadsBeforePx = uploadedFiles.length;
   await firstPage.locator("#local-file-picker").setInputFiles({
     name: "图像附件.txt",
@@ -439,24 +433,18 @@ try {
   await waitForUploads(uploadsBeforePx + 1);
   await firstPage.locator("#upload-panel").waitFor({ state: "hidden" });
   assert.equal(uploadedFiles.at(-1).text, "图像模式中文附件");
-  // A quick upload shows only the bar; one that takes a while offers 取消上传, which stops it.
-  await firstPage.evaluate(() =>
-    fetch("/s/client-1/uploads/prepare", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ tab: "fixture-client-1" }),
-    }),
-  );
-  await pickerReady(firstPage);
+  // The card that asked for the file goes on to show its upload, with 取消上传, which stops it.
+  await askForFiles(firstPage);
   const uploadsBeforeCancel = uploadedFiles.length;
   await firstPage.locator("#local-file-picker").setInputFiles({
     name: "慢附件.txt",
     mimeType: "text/plain",
     buffer: Buffer.from("取消"),
   });
-  await firstPage.locator("#upload-progress").waitFor();
-  assert.equal(await firstPage.locator("#upload-cancel").count(), 0, "no cancel at once");
-  await firstPage.getByRole("button", { name: "取消上传" }).click({ timeout: 4000 });
+  const uploadCard = firstPage.locator("#upload-panel");
+  await uploadCard.locator("#upload-progress").waitFor();
+  await uploadCard.getByText("慢附件.txt", { exact: true }).waitFor();
+  await uploadCard.getByRole("button", { name: "取消上传" }).click({ timeout: 4000 });
   await firstPage.locator("#upload-progress").waitFor({ state: "hidden" });
   await firstPage.locator("#upload-cancel").waitFor({ state: "hidden" });
   for (const deadline = Date.now() + 10_000; canceledUploads.length === 0;) {
@@ -465,6 +453,30 @@ try {
   }
   assert.equal(uploadedFiles.length, uploadsBeforeCancel);
   checks.slowUploadCanBeCanceled = true;
+  // After a failure another file is one press away: the page is asked for its attachment input again.
+  const choose = async (name) => {
+    const chooser = firstPage.waitForEvent("filechooser");
+    await uploadCard.getByRole("button", { name: "重新选择文件" }).click();
+    await (
+      await chooser
+    ).setFiles({ name, mimeType: "text/plain", buffer: Buffer.from("再来一次") });
+  };
+  await askForFiles(firstPage);
+  await firstPage.locator("#local-file-picker").setInputFiles({
+    name: "坏附件.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("失败"),
+  });
+  await uploadCard.getByRole("alert").waitFor();
+  assert.doesNotMatch(await uploadCard.innerText(), /HTTP|500/);
+  await choose("坏附件 2.txt");
+  await uploadCard.getByText("坏附件 2.txt", { exact: true }).waitFor();
+  await uploadCard.getByRole("alert").waitFor();
+  await choose("好附件.txt");
+  await waitForUploads(uploadsBeforeCancel + 1);
+  assert.equal(uploadedFiles.at(-1).name, "好附件.txt");
+  await uploadCard.waitFor({ state: "hidden" });
+  checks.failedUploadCanBeRepeated = true;
   await viewButton("dom").click();
   await firstPage.locator('#shell-bar [data-view-mode="dom"][data-current="true"]').waitFor();
   checks.domAndPixelAttachmentUploads = true;
@@ -483,7 +495,7 @@ try {
   );
   assert.match(await thirdPage.locator("#client-session-overlay").innerText(), /服务器内存不足/);
   const ownedLinks = await thirdPage
-    .locator(".owned-client-sessions a")
+    .locator(".client-session-actions a")
     .evaluateAll((links) => links.map((link) => link.getAttribute("href")).sort());
   assert.deepEqual(ownedLinks, ["/?sid=client-1", "/?sid=client-2"]);
   const thirdKey = creates.at(-1).clientKey;
