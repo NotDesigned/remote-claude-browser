@@ -164,7 +164,8 @@
 :is(.actions, .section-head, .menu-account) > .btn.quiet:first-child {
   margin-left: calc(-1 * var(--space-3) - 1px);
 }
-:is(.actions, .section-head, .menu-account) > .btn.quiet:last-child {
+:is(.actions, .section-head, .menu-account) > .btn.quiet:last-child,
+.workspace-menu-trigger {
   margin-right: calc(-1 * var(--space-3) - 1px);
 }
 :is(.dialog-heading, .section-head, li > .actions) > .icon-btn:last-child,
@@ -459,10 +460,6 @@
   background: var(--warn-bg);
   color: var(--warn-ink);
 }
-/* Nothing is kept: a temporary tab, and the button that opens one. */
-.dashed {
-  border-style: dashed;
-}
 .badge.dashed {
   border-color: currentColor;
   background: transparent;
@@ -566,6 +563,10 @@ progress {
   background: var(--surface);
   color: var(--ink);
 }
+/* Not there yet, or not kept: 新建, 设置出口, a temporary tab and the buttons that open one. */
+.dashed {
+  border-style: dashed;
+}
 /* What opens in its place among other things, such as a form in place of the row it changes. */
 .card.stack {
   padding: var(--space-4);
@@ -613,10 +614,6 @@ progress {
     inset: 0;
     z-index: var(--layer-popover);
   }
-  .sheet {
-    overflow: auto;
-    background: var(--surface);
-  }
   :is(.popover, .sheet) {
     position: fixed;
     inset: auto 0 0;
@@ -627,6 +624,11 @@ progress {
     border-width: 1px 0 0;
     border-radius: var(--radius-lg) var(--radius-lg) 0 0;
     box-shadow: var(--shadow-sheet);
+  }
+  .sheet {
+    overflow: auto;
+    padding-inline: var(--space-4);
+    background: var(--surface);
   }
 }
 
@@ -664,7 +666,9 @@ progress {
 .dialog :is(h2, h3, h4, p) {
   margin: 0;
 }
-.dialog h2 {
+.dialog h2,
+.sheet > h2 {
+  margin: 0;
   font-size: var(--text-lg);
   font-weight: 600;
 }

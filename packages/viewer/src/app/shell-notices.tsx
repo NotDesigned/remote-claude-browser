@@ -123,7 +123,11 @@ export function PageLoadFailed({
         </>
       )}
       {oauth !== "submitted" && (
-        <button type="button" class="btn" onClick={() => onReload(chrome.tab)}>
+        <button
+          type="button"
+          class={oauth ? "btn" : "btn primary"}
+          onClick={() => onReload(chrome.tab)}
+        >
           重新加载
         </button>
       )}

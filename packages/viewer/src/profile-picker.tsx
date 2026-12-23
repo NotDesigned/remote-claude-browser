@@ -768,7 +768,7 @@ export function ProfilePicker(props: {
                   ) : (
                     <button
                       type="button"
-                      class="card map-exit unset"
+                      class="card map-exit dashed"
                       aria-label={`为「${first.name}」设置出口`}
                       disabled={busy}
                       onClick={() => act("proxy", first)}
@@ -878,7 +878,12 @@ export function ProfilePicker(props: {
             </FormEnd>
           </FormCard>
         ) : visible.length > 0 ? (
-          <button type="button" class="card profile-new" disabled={busy} onClick={startCreating}>
+          <button
+            type="button"
+            class="card profile-new dashed"
+            disabled={busy}
+            onClick={startCreating}
+          >
             <Icon name="plus" />
             新建浏览器配置
           </button>
