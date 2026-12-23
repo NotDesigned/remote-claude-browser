@@ -94,8 +94,7 @@
   };
   /** Whether all of the conversation that the last route opened is there. */
   const whole = (doc) =>
-    doc.querySelectorAll("#thread *").length >=
-    Number(doc.querySelector("#end").dataset.elements);
+    doc.querySelectorAll("#thread *").length >= Number(doc.querySelector("#end").dataset.elements);
   /** What counts as each action's answer: its marker, or true, once the replay shows it. */
   const answers = {
     label: (doc) => MARKER.exec(doc.querySelector("#title .label")?.textContent ?? "")?.[0],
