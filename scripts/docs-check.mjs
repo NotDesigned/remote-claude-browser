@@ -312,7 +312,7 @@ for (const file of checked) {
     "NODE_ENV",
     "VIEWER_DIST_ROOT",
   ];
-  const isTest = (name) => /\.(test|accept)\.|harness/.test(name);
+  const isTest = (name) => /\.(test|test-util|accept)\.|harness/.test(name);
   for (const file of walk("packages/gateway/src", (name) => !isTest(name)))
     for (const match of read(file).matchAll(
       /\benv\??\.([A-Z][A-Z0-9_]+)\b|"(MIRROR_[A-Z0-9_]+)"/g,
