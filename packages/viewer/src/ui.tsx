@@ -1,5 +1,6 @@
 /** The parts the surfaces share. Their looks, and those of plain buttons and fields: styles/ui.css. */
 import type { ComponentChildren } from "preact";
+import { useLayoutEffect, useRef } from "preact/hooks";
 import type { Polling } from "./polling";
 
 /** Something could not be read: what went wrong, and another try. */
@@ -51,6 +52,66 @@ export function Loading({ children }: { children: ComponentChildren }) {
       <span class="spinner" aria-hidden="true" />
       {children}
     </p>
+  );
+}
+
+/**
+ * A form that a press opened, in its place among other things. The first field is what comes next;
+ * a form that is simply there (no `onCancel`) leaves the focus alone.
+ */
+export function FormCard(props: {
+  title: string;
+  onSubmit(): void;
+  onCancel?(): void;
+  children: ComponentChildren;
+}) {
+  const root = useRef<HTMLFormElement>(null);
+  useLayoutEffect(() => {
+    if (props.onCancel) root.current!.querySelector<HTMLElement>("input")?.focus();
+  }, []);
+  return (
+    <form
+      class="card stack"
+      ref={root}
+      onSubmit={(event) => {
+        event.preventDefault();
+        props.onSubmit();
+      }}
+    >
+      <h3>{props.title}</h3>
+      {props.children}
+    </form>
+  );
+}
+
+/** The end of a form: what went wrong, and what can be done. */
+export function FormEnd(props: {
+  error?: string | null;
+  submit: string;
+  busy: boolean;
+  disabled?: boolean;
+  onCancel?(): void;
+  children?: ComponentChildren;
+}) {
+  return (
+    <>
+      {props.error && (
+        <p class="message" data-tone="bad" role="alert">
+          {props.error}
+        </p>
+      )}
+      <div class="actions">
+        <button type="submit" class="btn primary" disabled={props.busy || props.disabled}>
+          {props.submit}
+        </button>
+        {props.children}
+        {props.onCancel && (
+          <button type="button" class="btn quiet" disabled={props.busy} onClick={props.onCancel}>
+            取消
+          </button>
+        )}
+      </div>
+    </>
   );
 }
 

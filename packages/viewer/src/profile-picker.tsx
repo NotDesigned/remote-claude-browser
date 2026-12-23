@@ -30,7 +30,7 @@ import { failureMessage, usePolling } from "./polling";
 import type { ThemePreference } from "./app/use-theme";
 import { ThemeMenuSection } from "./shell-bar";
 import { localArea, readItem, writeItem } from "./storage";
-import { Icon, LoadError } from "./ui";
+import { FormEnd, Icon, LoadError } from "./ui";
 import { WorkspaceMenu, type WorkspaceMenuProps } from "./workspace-menu";
 
 /** The configuration this device opened last, highlighted on the next picker. */
@@ -238,35 +238,6 @@ function CardDetail(props: {
         )}
       </Root>
     </div>
-  );
-}
-
-/** The end of a form: what went wrong, and what can be done. */
-function FormEnd(props: {
-  error: string | null;
-  submit: string;
-  busy: boolean;
-  disabled?: boolean;
-  onCancel(): void;
-  children?: ComponentChildren;
-}) {
-  return (
-    <>
-      {props.error && (
-        <p class="message" data-tone="bad" role="alert">
-          {props.error}
-        </p>
-      )}
-      <div class="actions">
-        <button type="submit" class="btn primary" disabled={props.busy || props.disabled}>
-          {props.submit}
-        </button>
-        {props.children}
-        <button type="button" class="btn quiet" disabled={props.busy} onClick={props.onCancel}>
-          取消
-        </button>
-      </div>
-    </>
   );
 }
 
@@ -858,7 +829,7 @@ export function ProfilePicker(props: {
         )}
         {creating ? (
           <form
-            class="card profile-editor"
+            class="card stack"
             onSubmit={create}
             onKeyDown={(event) => {
               if (event.key === "Escape") close();

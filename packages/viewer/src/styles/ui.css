@@ -160,7 +160,7 @@
   margin-right: calc(-1 * var(--space-3) - 1px);
 }
 :is(.dialog-heading, .section-head, li > .actions) > .icon-btn:last-child {
-  margin-right: calc(var(--space-1) - var(--control) / 2);
+  margin-right: max(-1 * var(--space-4), var(--space-1) - var(--control) / 2);
 }
 
 /* One of a few choices. */
@@ -225,6 +225,7 @@
   color: var(--muted);
   font-family: inherit;
   font-size: var(--text-md);
+  line-height: 1.5;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -555,6 +556,13 @@ progress {
   border-radius: var(--radius-lg);
   background: var(--surface);
   color: var(--ink);
+}
+/* What opens in its place among other things, such as a form in place of the row it changes. */
+.card.stack {
+  padding: var(--space-4);
+}
+.list > li > .card {
+  flex: 1 0 100%;
 }
 .floating {
   box-sizing: border-box;

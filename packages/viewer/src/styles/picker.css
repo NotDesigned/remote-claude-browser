@@ -46,11 +46,6 @@
   font-weight: 600;
   letter-spacing: -0.01em;
 }
-.profile-editor {
-  display: grid;
-  gap: var(--space-3);
-  padding: var(--space-4);
-}
 
 /* The map: what a card opens is below it, so what is above never moves. */
 .profile-map {
