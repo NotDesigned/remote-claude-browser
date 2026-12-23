@@ -8,6 +8,24 @@
 
 ### 新增
 
+无
+
+### 变更
+
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.7.0] - 2026-12-23
+
+### 新增
+
 - `scripts/bootstrap.sh` 自动把 `COMPOSE_FILE` 写进 `.env`，`.env.example` 列出全部变量。
 - 每个版本的 GitHub Release 由工作流从本文件生成，镜像全部发布后才出现。
 - 管理员可以在「管理后台」的用户列表里点「以此身份进入」，用该用户的浏览器配置、会话、CPA 和收件箱排查问题；期间页面顶部一直显示正在以谁的身份操作，点「退出」回到自己的账号。
@@ -26,7 +44,12 @@
 - 工作台所有界面统一了样式：按钮、输入框、列表、提示、菜单和对话框只有一种外观，浅色和深色一致，文字对比度都达到 4.5:1。
 - 手机上，面板占满屏幕，菜单从底部弹出，顶栏和地址栏的按钮加大；标签页较多时可以左右滑动，不再和「新建标签页」重叠。
 - 面板内容较长时，操作结果的提示始终可见；切换页签时面板位置不再跳动。
-- 「检查出口」的结果和「在 remote-cc 中使用」的命令在对应的浏览器配置卡片里展开。
+- 浏览器配置「⋯」菜单里各项操作的内容，都在这张卡片的分隔线下展开；手机上从底部弹出。
+- 登录页与工作台样式相同，也有深色外观；提示出现时表单不再移动。
+- 「管理后台」的用户是一个列表，新建和编辑在原处展开；资源用量带进度条；数据每 5 秒自动更新，不再需要「刷新」。
+- 「收件箱」的地址、复制和其他操作合成一行，打开的邮件占满面板。
+- 上传和下载用同一种卡片显示进度；上传失败时写明文件和原因。
+- 断线、切换标签页时页面中间的提示改为中文。
 - 网页请求发送通知时，提示显示在地址栏下方，不再遮住地址栏。
 
 安全：
@@ -862,7 +885,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.18...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.18...v0.7.0
 [0.6.18]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.17...v0.6.18
 [0.6.17]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.16...v0.6.17
 [0.6.16]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.15...v0.6.16
