@@ -1,7 +1,13 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { editHash, type Up } from "@mirror/protocol";
-import { createHybridInput, createHybridLab, ENGAGED_MS, RELEASE_MS } from "./hybrid-input";
+import {
+  createHybridInput,
+  createHybridLab,
+  ENGAGED_MS,
+  MUTATION_CHECK_MS,
+  RELEASE_MS,
+} from "./hybrid-input";
 import { editableFieldText, type HybridField } from "./hybrid-field";
 import type { FieldState, Sel } from "./hybrid-plan";
 import type { SettledAck } from "./input-seq";
@@ -62,6 +68,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
     lastStamped: () => stamped,
     outstanding: () => stamped - settledTo,
     getNodeId: (node) => (node === (field as never) ? 7 : -1),
+    nodeFor: (id) => (id === 7 ? (field as never) : null),
     echo: {
       input: (focus) => echoed.push(focus.nodeId),
       keyDown: () => undefined,
@@ -983,6 +990,22 @@ describe("hybrid input: editing hosts", () => {
     t.settle("a—");
     expect(t.hybrid.model()).toMatchObject({ text: "a—", anchor: 2 });
     expect(t.read()).toEqual({ text: "a—", anchor: 2, head: 2 });
+  });
+
+  it("asks for the page's copy when it changes the editor a button may have sent from", async () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("abc");
+    t.settle("abc");
+    t.doc.emit(fakeEvent("mousedown", { target: t.doc.createElement("button") }));
+    t.doc.activeElement = null;
+    t.emit("focusout");
+    await Promise.resolve();
+    const asked = t.reconciles.length;
+    // Its late clear, which this replay may not have been able to apply.
+    t.hybrid.pageMutation([7]);
+    t.advance(MUTATION_CHECK_MS);
+    expect(t.reconciles).toHaveLength(asked + 1);
   });
 
   it("asks for the page's copy when its text differs once everything is acknowledged", () => {

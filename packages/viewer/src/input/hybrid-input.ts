@@ -74,12 +74,8 @@ export const DISPATCH_WAIT_MS = 500;
 export const RELEASE_MS = 5_000;
 /** A page change of the editing host while the person is not editing it: its copy this soon after. */
 export const MUTATION_CHECK_MS = 300;
-/** While text may have been sent, the page's copy of the editor is checked this often. */
-export const POLL_MS = 1_000;
 /** Decisions the inputlab keeps, newest last. */
 const LAB_CHANGES = 200;
-/** Shift+Enter's line break comes this soon after its key. */
-const SHIFT_ENTER_MS = 1_000;
 
 export interface HybridLab {
   edits: number;
@@ -304,7 +300,6 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   let mutationTimer: unknown = null;
   /** A page change of the editor came while its check was waiting: check once more after. */
   let mutationAgain = false;
-  let pollTimer: unknown = null;
   /** Recorder ids seen inside the editing host being edited (its page changes name them). */
   let hostIds = new Set<number>();
   /** A patch was asked for to see whether edits of the sent text that waited can go. */
@@ -316,7 +311,6 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   let touching = false;
   /** When the page's own change to the field was last shown here. */
   let lastPageAt = Number.NEGATIVE_INFINITY;
-  let shiftEnterAt = Number.NEGATIVE_INFINITY;
   let selectionTimer: unknown = null;
   let syncTimer: unknown = null;
   /** The newest final ack the page fenced, for the field's selection. */
@@ -713,23 +707,6 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   /** The editing host whose convergence is watched: the one being edited, else the one sent. */
   const watched = (): Session | null =>
     current ?? (mark !== null && mark.session.field.element.isConnected ? mark.session : null);
-  /**
-   * While text may have been sent (a mark), the page's copy of the editor is checked every
-   * POLL_MS once nothing is outstanding: its clear may not show here by itself.
-   */
-  const schedulePoll = () => {
-    if (pollTimer !== null) return;
-    pollTimer = setTimer(() => {
-      pollTimer = null;
-      const session = watched();
-      if (mark === null || session === null || session.field.kind !== "editable") return;
-      if (idle()) {
-        const asked = verify(session);
-        note(`poll: reconcile ${asked}`);
-      }
-      schedulePoll();
-    }, POLL_MS);
-  };
   /** Where the page's focus was after everything sent; undefined while that is not known. */
   const pageFocus = () => {
     const tab = options.tab();
@@ -1068,7 +1045,6 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       state: "shown",
     };
     scheduleRelease();
-    schedulePoll();
   };
 
   /**
@@ -1215,7 +1191,6 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (event.shiftKey && !shortcut && !event.altKey && !session.field.singleLine) {
         // A line break, made here natively and sent as Shift+Enter.
         session.lastKey = { key: { key: "Enter", shift: true }, event };
-        shiftEnterAt = now();
         return;
       }
       event.preventDefault();
@@ -1275,8 +1250,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       !event.isComposing &&
       !session.composing
     ) {
-      if (now() - shiftEnterAt < SHIFT_ENTER_MS && !session.field.singleLine) {
-        shiftEnterAt = Number.NEGATIVE_INFINITY;
+      // Of the key just pressed: only Shift+Enter is kept as one that types a line break.
+      if (session.lastKey?.key.key === "Enter") {
         captureBefore(session);
         holdTyping(session);
         return;
@@ -1458,7 +1433,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       remoteFocusId = focus === null || !focus.editable ? null : focus.id;
     },
     pageMutation(ids) {
-      const session = current;
+      const session = watched();
       if (!active()) return;
       if (session === null || session.field.kind !== "editable") {
         note(`page mutation: no session`);
@@ -1480,7 +1455,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       let tries = 0;
       const check = () => {
         mutationTimer = null;
-        if (current !== session) return;
+        if (watched() !== session) return;
         // Asked for once every input is acknowledged and the person is not mid-edit.
         if (!idle()) {
           if (++tries < 20) mutationTimer = setTimer(check, MUTATION_CHECK_MS);
@@ -1689,7 +1664,6 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       disposed = true;
       if (selectionTimer !== null) clearTimer(selectionTimer);
       if (syncTimer !== null) clearTimer(syncTimer);
-      if (pollTimer !== null) clearTimer(pollTimer);
       if (mutationTimer !== null) clearTimer(mutationTimer);
       dropMark();
       current = null;
