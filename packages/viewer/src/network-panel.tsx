@@ -65,8 +65,6 @@ export function NetworkPanel({
       onClose={onClose}
       titleId="network-panel-title"
       title="网络与接入"
-      description="管理可用节点、独立 CPA 授权和 remote-cc 连接。"
-      descriptionId="network-panel-description"
       closeLabel="关闭网络与接入"
     >
       <div

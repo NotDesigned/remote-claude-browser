@@ -8,6 +8,8 @@
   --bg: #faf9f5;
   --surface: #ffffff;
   --sunken: #f5f4ed;
+  /* The pressed one of a few choices, on their sunken track. */
+  --chosen: #ffffff;
   /* Laid over whatever is underneath, so a hover looks the same on every surface. */
   --hover: rgb(31 30 29 / 6%);
   --line: rgb(31 30 29 / 14%);
@@ -94,6 +96,7 @@
   --bg: #262624;
   --surface: #30302e;
   --sunken: #1f1e1d;
+  --chosen: #4a4946;
   --hover: rgb(222 220 209 / 8%);
   --line: rgb(222 220 209 / 14%);
   --line-strong: rgb(222 220 209 / 26%);

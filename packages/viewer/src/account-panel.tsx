@@ -2,25 +2,22 @@ import { useEffect, useState } from "preact/hooks";
 import { GATE_PATH } from "./api";
 import { useAsyncAction } from "./async-action";
 import { Panel, useConfirm } from "./panel";
-import { Loading, Notices, Row } from "./ui";
+import { LoadError, Loading, Notices, Row } from "./ui";
 import {
   changeMyPassword,
   endMyBrowserSession,
   myBrowserSessions,
-  type FrontendUser,
   type MyBrowserSession,
   myAccount,
   type MyAccount,
 } from "./users";
 
 export function AccountPanel({
-  user,
   currentSid,
   onClose,
   onSessionEnded,
   initialNotice,
 }: {
-  user: FrontendUser;
   currentSid?: string;
   onClose(): void;
   onSessionEnded(sid: string): void;
@@ -87,8 +84,6 @@ export function AccountPanel({
       onClose={onClose}
       titleId="account-panel-title"
       title="我的账号"
-      description={`${user.username} · ${user.role === "admin" ? "管理员" : "普通用户"}`}
-      descriptionId="account-panel-description"
       closeLabel="关闭我的账号"
     >
       <div class="dialog-body">
@@ -110,9 +105,7 @@ export function AccountPanel({
               刷新
             </button>
           </div>
-          <p class="hint">
-            包括你在其他设备打开的会话。同一配置共享网站登录；结束会话不会退出网站账号。
-          </p>
+          <p class="hint">包括其他设备上的会话。结束会话不会退出网站账号。</p>
           {sessions === null ? (
             <Loading>正在加载会话…</Loading>
           ) : sessions.length === 0 ? (
@@ -155,16 +148,10 @@ export function AccountPanel({
         )}
         {typeof account === "object" && "failed" in account && (
           <div class="section">
-            <p class="message" data-tone="bad" role="alert">
-              <span>无法读取账号信息：{account.failed}</span>
-              <button
-                type="button"
-                class="btn"
-                onClick={() => setAccountAttempt((value) => value + 1)}
-              >
-                重试
-              </button>
-            </p>
+            <LoadError
+              error={`无法读取账号信息：${account.failed}`}
+              onRetry={() => setAccountAttempt((value) => value + 1)}
+            />
           </div>
         )}
         {loaded?.sso && (
@@ -193,9 +180,7 @@ export function AccountPanel({
         {loaded && !loaded.hasPassword ? (
           <section class="section" aria-labelledby="account-password-title">
             <h3 id="account-password-title">密码</h3>
-            <p class="hint">
-              这个账户通过单点登录创建，没有本地密码。需要用户名和密码登录时，请管理员为你设置密码。
-            </p>
+            <p class="hint">通过单点登录创建，没有本地密码。需要时请管理员设置。</p>
           </section>
         ) : loaded ? (
           <form
@@ -209,10 +194,7 @@ export function AccountPanel({
             }}
           >
             <h3>修改密码</h3>
-            <p class="hint">
-              修改后所有设备需要重新登录工作台，浏览器内的网站登录和 remote-cc
-              连接不变。要撤销连接，请在「网络与接入」→「remote-cc」中点「断开」。
-            </p>
+            <p class="hint">修改后所有设备需要重新登录工作台，网站登录和 remote-cc 连接不变。</p>
             <label class="field">
               当前密码
               <input

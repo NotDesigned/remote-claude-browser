@@ -274,8 +274,6 @@ export function AdminPanel({
       onClose={onClose}
       titleId="user-panel-title"
       title="管理后台"
-      description="管理用户、会话与服务资源。浏览器资料按用户隔离。"
-      descriptionId="user-panel-description"
       closeLabel="关闭管理后台"
     >
       <nav class="tabs" aria-label="管理栏目">

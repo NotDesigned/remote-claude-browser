@@ -148,6 +148,20 @@
   align-items: center;
   gap: var(--space-2);
 }
+/* What cannot be undone stands apart from the everyday actions, at the far edge. */
+.actions > .btn.quiet.danger:not(:first-child) {
+  margin-left: auto;
+}
+/* A button without an edge lines up by its words or its mark, where it starts or ends a row. */
+:is(.actions, .section-head, .menu-account) > .btn.quiet:first-child {
+  margin-left: calc(-1 * var(--space-3) - 1px);
+}
+:is(.actions, .section-head, .menu-account) > .btn.quiet:last-child {
+  margin-right: calc(-1 * var(--space-3) - 1px);
+}
+:is(.dialog-heading, .section-head, li > .actions) > .icon-btn:last-child {
+  margin-right: calc(var(--space-1) - var(--control) / 2);
+}
 
 /* One of a few choices. */
 .segmented {
@@ -181,7 +195,7 @@
   color: var(--ink);
 }
 .segmented > button[aria-pressed="true"] {
-  background: var(--surface);
+  background: var(--chosen);
   color: var(--ink);
   box-shadow: var(--shadow-raised);
 }
@@ -311,9 +325,11 @@
 .row > .stack {
   margin-top: var(--space-2);
 }
-/* Several actions, or a narrow column: below, the same for every row. */
-.list.stacked > li > .actions {
-  flex-basis: 100%;
+/* On a phone what cannot be undone still finds the far edge. */
+@media (max-width: 760px) {
+  .list > li > .actions:has(> .danger:not(:first-child)) {
+    flex-basis: 100%;
+  }
 }
 
 /* Names and values. */
@@ -478,6 +494,14 @@
   }
 }
 
+/* How much of something is done, or used. */
+progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  accent-color: var(--accent);
+}
+
 /* Messages */
 .message {
   margin: 0;
@@ -554,9 +578,19 @@
   padding-top: var(--space-2);
   border-top: 1px solid var(--line);
 }
-/* On a phone a menu is a sheet at the bottom, within reach of the thumb. */
+/* On a phone a menu is a sheet at the bottom, within reach of the thumb. So is what it opens
+   (.sheet), whose layer keeps a press beside it from what is dimmed below. */
 @media (max-width: 760px) {
-  .popover {
+  .sheet-layer {
+    position: fixed;
+    inset: 0;
+    z-index: var(--layer-popover);
+  }
+  .sheet {
+    overflow: auto;
+    background: var(--surface);
+  }
+  :is(.popover, .sheet) {
     position: fixed;
     inset: auto 0 0;
     width: auto;
@@ -617,18 +651,10 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  padding: var(--space-4) var(--space-4) var(--space-3) var(--space-5);
+  padding: var(--space-3) var(--space-5);
 }
 .dialog-heading:not(:has(+ .tabs)) {
   border-bottom: 1px solid var(--line);
-}
-.dialog-heading > div {
-  min-width: 0;
-}
-.dialog-heading .hint {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .dialog-body {
   min-height: 0;
@@ -658,15 +684,9 @@
   justify-content: space-between;
   gap: var(--space-2);
 }
-/* A button without an edge lines up by its words. */
+/* A button without an edge adds no height to a title's line. */
 .section-head > .btn.quiet {
   margin-block: calc(-1 * var(--space-2));
-}
-.section-head > .btn.quiet:first-child {
-  margin-left: calc(-1 * var(--space-3));
-}
-:is(.section-head, .menu-account, .list > li > .actions) > .btn.quiet:last-child {
-  margin-right: calc(-1 * var(--space-3));
 }
 .confirm {
   z-index: var(--layer-confirm);
@@ -698,8 +718,7 @@
     border-radius: 0;
   }
   .dialog-heading {
-    padding: max(var(--space-3), env(safe-area-inset-top, 0px)) var(--space-2) var(--space-2)
-      var(--space-4);
+    padding: max(var(--space-2), env(safe-area-inset-top, 0px)) var(--space-4) var(--space-2);
   }
   .tabs {
     gap: var(--space-4);
@@ -722,9 +741,14 @@
   outline-offset: 2px;
 }
 /* They take focus as a whole; what is inside shows it. */
-.popover:focus,
-.dialog:focus {
+:is(.popover, .sheet, .dialog):focus {
   outline: none;
+}
+/* What stands in for a second column. */
+@media (min-width: 761px) {
+  .phone-only.phone-only {
+    display: none;
+  }
 }
 .sr-only {
   position: absolute;

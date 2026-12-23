@@ -119,7 +119,7 @@ describe.each(["light", "dark"])("the %s theme", (theme) => {
   );
   // Text, and every surface it is written on.
   const PAIRS: [string, string[]][] = [
-    ["ink", ["bg", "surface", "sunken", "accent-soft"]],
+    ["ink", ["bg", "surface", "sunken", "chosen", "accent-soft"]],
     ["muted", ["bg", "surface", "sunken", "accent-soft"]],
     ["faint", ["bg", "surface", "sunken"]],
     ["accent-strong", ["bg", "surface"]],

@@ -1,18 +1,35 @@
 /** The parts the surfaces share. Their looks, and those of plain buttons and fields: styles/ui.css. */
 import type { ComponentChildren } from "preact";
+import type { Polling } from "./polling";
+
+/** Something could not be read: what went wrong, and another try. */
+export function LoadError(props: { error: string; onRetry(): void }) {
+  return (
+    <p class="message" data-tone="bad" role="alert">
+      <span>{props.error}</span>
+      <button type="button" class="btn" onClick={props.onRetry}>
+        重试
+      </button>
+    </p>
+  );
+}
 
 /** What the last actions did, in sight while the panel scrolls under it; a failure shows once. */
 export function Notices({
   errors,
+  polled,
   notice,
 }: {
   errors: readonly (string | null | undefined)[];
+  /** What the panel keeps reading. */
+  polled?: Pick<Polling<unknown>, "error" | "refresh">;
   notice?: string | null;
 }) {
   const shown = [...new Set(errors.filter((error) => !!error))];
-  if (shown.length === 0 && !notice) return null;
+  if (shown.length === 0 && !polled?.error && !notice) return null;
   return (
     <div class="notices">
+      {polled?.error && <LoadError error={polled.error} onRetry={() => void polled.refresh()} />}
       {shown.map((error) => (
         <p key={error} class="message" data-tone="bad" role="alert">
           {error}
