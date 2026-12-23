@@ -3,16 +3,23 @@ import {
   type Down,
   type PxQuality,
   type TabId,
-  type Up,
+  type SocketUp,
 } from "@mirror/protocol";
 import type { ViewMode } from "./client-session";
-import { extractSnapshotViewport, fitViewportScale, type Mirror } from "./mirror";
+import {
+  extractSnapshotViewport,
+  fitViewportScale,
+  type Mirror,
+  type MirrorMessage,
+} from "./mirror";
 import { createPxView, type PxView } from "./pxview";
 import { videoOption } from "./px-video";
 import type { GatewayConnectionState } from "./ws";
 import { deepActiveElement, isTextEditable } from "./input/keys";
 import { followsFocusByItself } from "./input/focus-follow";
 
+/** A size that still changes, as while a window is dragged, is not sent until it held this long. */
+const RESIZE_SETTLE_MS = 100;
 /** How often a driver asks again for a size the remote page drifted from. */
 export const VIEWPORT_DRIFT_INTERVAL_MS = 2_000;
 
@@ -55,31 +62,31 @@ export function editingIn(host: HTMLElement): boolean {
 }
 
 type Snapshot = Extract<Down, { t: "snapshot" }>;
-type Viewport = Extract<Up, { t: "view" }>;
-type DomUpdate = Extract<Down, { t: "snapshot" | "delta" | "resync" | "caught-up" | "subtree" }>;
+type Viewport = Extract<SocketUp, { t: "view" }>;
+/** The messages that say what is shown and whether it takes input. */
+export type PresentationMessage =
+  | MirrorMessage
+  | Extract<Down, { t: "tabs" | "mode" | "px" | "vid" | "vid-cfg" | "view-ok" | "tab-state" }>;
+/** Part of the page's own stream, for page mode's replay of one tab. */
+type DomUpdate = Extract<
+  MirrorMessage,
+  { t: "snapshot" | "delta" | "resync" | "caught-up" | "subtree" }
+>;
 
 interface PresentationOptions {
   host: HTMLElement;
   mirror: Mirror;
-  send(message: Up): void;
+  send(message: SocketUp): void;
   entryTab: TabId | null;
   entryMode: ViewMode | null;
   preferredQuality(): PxQuality;
+  /** Another tab is about to be shown: input to this one can still be sent. */
+  onLeaveTab(): void;
   onTab(tab: TabId): void;
   onViewMode(mode: ViewMode): void;
   onTabMode(tab: TabId, mode: ViewMode): void;
   onInputReady(ready: boolean): void;
   onPaint(): void;
-}
-
-function isDomUpdate(message: Down): message is DomUpdate {
-  return (
-    message.t === "snapshot" ||
-    message.t === "delta" ||
-    message.t === "resync" ||
-    message.t === "caught-up" ||
-    message.t === "subtree"
-  );
 }
 
 /** One remote tab and one input agreement own the display, independent of the shell UI. */
@@ -159,6 +166,7 @@ export function createPresentation(options: PresentationOptions) {
 
   const follow = (next: TabId) => {
     if (tab === next) return;
+    if (tab !== null) options.onLeaveTab();
     releaseHeld(true);
     tab = next;
     viewport = undefined;
@@ -236,6 +244,16 @@ export function createPresentation(options: PresentationOptions) {
     }
   };
 
+  const domUpdate = (message: DomUpdate) => {
+    // Select provisionally when the join snapshot arrives before the tab list.
+    if (tab === null && message.t === "snapshot") follow(message.tab);
+    if (tab !== null && message.tab !== tab) return;
+    if (modeFor(message.tab) === "px") {
+      if (message.t === "snapshot") snapshotApplied(message);
+    } else if (held?.tab === message.tab) held.updates.push(message);
+    else mirror.handle(message);
+  };
+
   return {
     canInput,
     isDriver: () => driver,
@@ -259,7 +277,7 @@ export function createPresentation(options: PresentationOptions) {
     },
     resized() {
       mirror.refreshViewportLayout();
-      scheduleViewport(300);
+      scheduleViewport(RESIZE_SETTLE_MS);
     },
     resumeParam() {
       if (tab === null || modeFor(tab) === "px") return null;
@@ -280,19 +298,15 @@ export function createPresentation(options: PresentationOptions) {
       if (tab !== null) entryMode ??= modes.get(tab) ?? null;
       if (tab === null || modeFor(tab) !== "px") mirror.connectionLost();
     },
-    handle(message: Down) {
-      if (isDomUpdate(message)) {
-        // Select provisionally when the join snapshot arrives before the tab list.
-        if (tab === null && message.t === "snapshot") follow(message.tab);
-        if (tab !== null && message.tab !== tab) return;
-        if (modeFor(message.tab) === "px") {
-          if (message.t === "snapshot") snapshotApplied(message);
-        } else if (held?.tab === message.tab) held.updates.push(message);
-        else mirror.handle(message);
-        return;
-      }
-
+    handle(message: PresentationMessage) {
       switch (message.t) {
+        case "snapshot":
+        case "delta":
+        case "resync":
+        case "caught-up":
+        case "subtree":
+          domUpdate(message);
+          break;
         case "hello": {
           mirror.handle(message);
           viewportLimit = message.viewportLimit;
@@ -381,6 +395,8 @@ export function createPresentation(options: PresentationOptions) {
         case "pong":
           mirror.handle(message);
           break;
+        default:
+          message satisfies never;
       }
     },
     dispose() {

@@ -46,10 +46,9 @@ export function oidcSettingsFromEnv(
   if (!issuer) return undefined;
   const clientId = env.MIRROR_OIDC_CLIENT_ID?.trim();
   const clientSecret = env.MIRROR_OIDC_CLIENT_SECRET?.trim();
-  const origin = publicOrigin?.replace(/\/+$/, "");
   if (!clientId || !clientSecret)
     throw new Error("MIRROR_OIDC_ISSUER needs MIRROR_OIDC_CLIENT_ID and MIRROR_OIDC_CLIENT_SECRET");
-  if (!origin && !env.MIRROR_OIDC_REDIRECT_URI)
+  if (!publicOrigin && !env.MIRROR_OIDC_REDIRECT_URI)
     throw new Error("MIRROR_OIDC_ISSUER needs MIRROR_PUBLIC_ORIGIN (or MIRROR_OIDC_REDIRECT_URI)");
   const days = (name: string, fallback: number) => {
     // Compose passes unset variables as "": treat that as unset.
@@ -62,7 +61,7 @@ export function oidcSettingsFromEnv(
     issuer,
     clientId,
     clientSecret,
-    redirectUri: env.MIRROR_OIDC_REDIRECT_URI?.trim() || `${origin}/gate/oidc/callback`,
+    redirectUri: env.MIRROR_OIDC_REDIRECT_URI?.trim() || `${publicOrigin}/gate/oidc/callback`,
     scopes: env.MIRROR_OIDC_SCOPES?.trim() || "openid profile email",
     label: env.MIRROR_OIDC_LABEL?.trim() || "使用单点登录",
     adminGroup: env.MIRROR_OIDC_ADMIN_GROUP?.trim() || undefined,

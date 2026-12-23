@@ -13,8 +13,8 @@ import {
   resolveSheetRefs,
   SESSION_ENDED_CODE,
   VIEWER_REPLACED_CODE,
-  type Down,
-  type Up,
+  type SocketDown,
+  type SocketUp,
 } from "@mirror/protocol";
 import { forgetAllSheets, forgetSheet, loadStoredSheets, storeSheet } from "./sheet-store";
 
@@ -45,9 +45,12 @@ function rememberSheet(hash: string, text: string): void {
   }
 }
 
+/** What the socket passes on: everything but stylesheets, which it keeps and resolves itself. */
+export type GatewayMessage = Exclude<SocketDown, { t: "css" }>;
+
 export interface GatewaySocket {
   /** False when the message could not be sent: the socket is connecting, closed or gone. */
-  send(msg: Up): boolean;
+  send(msg: SocketUp): boolean;
   close(): void;
   /** The page is on screen again: find out now whether the connection is still alive. */
   probe(): void;
@@ -85,7 +88,6 @@ export interface GatewaySocketOptions {
   onRttSample?(rttMs: number): void;
   /** Download speed since the previous ping, measured on the wire by the gateway. */
   onSpeedSample?(bytesPerSecond: number): void;
-  rttIntervalMs?: number;
   now?: () => number;
   /** Identifies this page instance across reconnects; it grants no access permissions. */
   connectionKey?: string;
@@ -96,7 +98,7 @@ export interface GatewaySocketOptions {
    * The message as it goes on the wire, called only for a message that is sent: input sequence
    * numbers (input/input-seq.ts) must have no gaps.
    */
-  stamp?(msg: Up): Up;
+  stamp?(msg: SocketUp): SocketUp;
 }
 
 const OPEN = 1;
@@ -120,17 +122,13 @@ export const STABLE_MS = 10_000;
 
 export function connectGateway(
   url: string,
-  onDown: (msg: Down) => void,
+  onDown: (msg: GatewayMessage) => void,
   options: GatewaySocketOptions = {},
 ): GatewaySocket {
   const makeSocket: (socketUrl: string) => WebSocketLike =
     options.socketFactory ??
     ((socketUrl: string) => new WebSocket(socketUrl) as unknown as WebSocketLike);
   const reconnectDelayMs = options.reconnectDelayMs ?? 500;
-  const rttIntervalMs = options.rttIntervalMs ?? RTT_INTERVAL_MS;
-  if (!Number.isSafeInteger(rttIntervalMs) || rttIntervalMs < 1) {
-    throw new RangeError("rttIntervalMs must be a positive safe integer");
-  }
   const now = options.now ?? Date.now;
   const socketUrl = new URL(url);
   socketUrl.searchParams.set(
@@ -213,7 +211,7 @@ export function connectGateway(
   const tick = () => {
     const at = now();
     // A page frozen in the background runs this before the messages that came meanwhile.
-    if (at - lastTickAt > 2 * rttIntervalMs) quietSince = null;
+    if (at - lastTickAt > 2 * RTT_INTERVAL_MS) quietSince = null;
     lastTickAt = at;
     ping();
   };
@@ -246,9 +244,9 @@ export function connectGateway(
       hasOpened = true;
       openedAt = now();
       stopMonitoring();
-      options.onStateChange?.("open", reconnected);
       lastTickAt = now();
-      rttTimer = setInterval(tick, rttIntervalMs);
+      rttTimer = setInterval(tick, RTT_INTERVAL_MS);
+      options.onStateChange?.("open", reconnected);
     };
 
     current.onmessage = (event) => {
@@ -389,7 +387,7 @@ export function connectGateway(
   };
 }
 
-function pixelFrame(buffer: ArrayBuffer): Down {
+function pixelFrame(buffer: ArrayBuffer): GatewayMessage {
   const video = decodeVidBinary(buffer);
   if (video !== null) return video;
   const frame = decodePxBinary(buffer);

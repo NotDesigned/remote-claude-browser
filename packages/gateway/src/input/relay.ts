@@ -2,6 +2,10 @@
  * Gateway input dispatch: the driving viewer's pointer, key, text, value and scroll input, sent to
  * the page through CDP or its agent, one tab's input at a time in the order it came.
  *
+ * Chromium takes a tab's mouse events in the order they are sent, and answers each once the page has
+ * handled it. The next mouse event does not wait for that answer: on a busy page a press would
+ * otherwise wait for the hover before it, and its release for the press. Everything else does wait.
+ *
  * DOM pointer coordinates are resolved against the live recorder mirror. Each lookup waits for the
  * page's main thread, so a node of the top document is asked for its rect at once and only a node
  * of another frame is resolved through the frames first. A hover reuses a rect for a moment. Once a
@@ -29,6 +33,7 @@ import {
   type WheelPointResult,
 } from "@mirror/protocol";
 import { resolveNode, type FrameHop, type ResolveNodeDeps } from "../browser/resolvenode";
+import { withDeadline } from "../deadline";
 import type { AgentLink, CdpSend } from "../types";
 import { describeKey } from "./keymap";
 import { createScrollAnnouncer, insideViewport, isWheelPoint } from "./scroll-announce";
@@ -131,8 +136,6 @@ export type InputRelay = ((viewerId: string, msg: InputMsg) => Promise<boolean>)
   valueStatusMessages(): Extract<Down, { t: "input-status" }>[];
   /** Runs `task` in the tab's queue, after the input queued before it and before any after. */
   enqueue(tabId: string, task: () => Promise<void>): void;
-  /** No input of the tab is waiting for its turn or being dispatched. */
-  isIdle(tabId: string): boolean;
 };
 
 /** Why a field sync failed, in words the person can act on. Never quotes page content. */
@@ -160,6 +163,53 @@ function reportFailure(what: string, error: unknown): void {
   console.warn(`input: ${message}`);
 }
 
+/** What the relay keeps for one tab; a reset starts it anew, and input holding the old one stops. */
+interface TabInput {
+  readonly tab: string;
+  /** The latest hover, wheel or scroll still waiting its turn; the next of its kind merges in. */
+  waiting?: { viewerId: string; msg: InputMsg; result: Promise<boolean> } | undefined;
+  /**
+   * The last press, in the page and in the viewer; "dropped" when it was not made in the page, and
+   * its drag and release are then dropped with it.
+   */
+  press?: { x: number; y: number; vx: number; vy: number } | "dropped" | undefined;
+  touch?: Point | undefined;
+  /**
+   * What lets go of a button or finger pressed in Chromium and not released yet: it stays down
+   * until told otherwise, whatever happens to the page.
+   */
+  release?: { sessionId: string; method: string; params: Record<string, unknown> } | undefined;
+  /** Why the last field sync failed, and the field it was for. */
+  failedValue?: { reason: string; node: number } | undefined;
+  /** Rects a hover may use again, by node. */
+  readonly rects: Map<number, { at: number; value: ResolvedRect }>;
+  rectFallbacks: number;
+  /** The newest input, once the page has handled it and those before it. */
+  handled?: Promise<unknown>;
+}
+
+/**
+ * What a hover, wheel or scroll still waiting becomes with the next one, or null when they stay
+ * apart. Each wheel event waits for the page, and a trackpad sends far more of them than a busy
+ * page can take: they are added together rather than left to scroll for seconds on.
+ */
+function merged(waiting: InputMsg, next: InputMsg): InputMsg | null {
+  if (waiting.t === "scroll" && next.t === "scroll")
+    return waiting.nodeId === next.nodeId ? next : null;
+  if (waiting.t !== "ptr" || next.t !== "ptr" || waiting.kind !== next.kind) return null;
+  if (next.kind !== "wheel") return next;
+  if (waiting.mods !== next.mods) return null;
+  return {
+    ...next,
+    dx: (waiting.dx ?? 0) + (next.dx ?? 0),
+    dy: (waiting.dy ?? 0) + (next.dy ?? 0),
+  };
+}
+
+const isHover = (msg: InputMsg) => msg.t === "ptr" && msg.kind === "move" && msg.buttons === 0;
+const isMouse = (msg: InputMsg) =>
+  msg.t === "ptr" && msg.kind !== "wheel" && msg.pointerType !== "touch";
+
 export function createInputRelay(deps: InputRelayDeps): InputRelay {
   const rectTimeoutMs = deps.rectTimeoutMs ?? DEFAULT_RECT_TIMEOUT_MS;
   if (!Number.isSafeInteger(rectTimeoutMs) || rectTimeoutMs < 1) {
@@ -168,59 +218,23 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
 
   // WebSocket callbacks may overlap. Serialize per tab so a fast `up` can never overtake a
   // slower `down` rect round-trip (the same ordering requirement applies to raw key pairs).
-  const tabTails = new Map<string, Promise<void>>();
-  // The latest hover, wheel or scroll still waiting its turn; the next of its kind merges into it.
-  const pendingMoves = new Map<
-    string,
-    {
-      viewerId: string;
-      msg: InputMsg;
-      result: Promise<boolean>;
-    }
-  >();
-  const generations = new Map<string, number>();
-  const rectFallbacks = new Map<string, number>();
-  /** Tab -> why its last field sync failed, and the field it was for. */
-  const failedValues = new Map<string, { reason: string; node: number }>();
-  const valueStatus = (tab: string, failed: boolean, reason?: string, node = -1) => {
-    if (!failed) {
-      if (!failedValues.delete(tab)) return;
-      deps.onValueStatus?.(tab, false);
-      return;
-    }
-    const why = reason ?? "远端页面未接受这次输入";
-    const previous = failedValues.get(tab);
-    failedValues.set(tab, { reason: why, node });
-    if (previous?.reason === why) return;
-    deps.onValueStatus?.(tab, true, why);
+  const tails = new Map<string, Promise<void>>();
+  const tabs = new Map<string, TabInput>();
+  const stateFor = (tab: string): TabInput => {
+    let state = tabs.get(tab);
+    if (state === undefined) tabs.set(tab, (state = { tab, rects: new Map(), rectFallbacks: 0 }));
+    return state;
   };
-  const rectCache = new Map<string, { at: number; value: ResolvedRect }>();
-  /** Where the held button was pressed, in the page and in the viewer. */
-  const presses = new Map<string, { x: number; y: number; vx: number; vy: number }>();
-  /** Tabs whose last press was dropped: its drag and release are dropped with it. */
-  const droppedPresses = new Set<string>();
-  const touchPositions = new Map<string, Point>();
-  /** A mouse button this relay pressed in Chromium and has not released yet. */
-  const heldButtons = new Map<
-    string,
-    { sessionId: string; x: number; y: number; button: string }
-  >();
-  /** Chromium keeps a pressed button down until told otherwise, whatever happens to the page. */
-  const releaseHeld = (tabId: string): void => {
-    const held = heldButtons.get(tabId);
-    if (held === undefined) return;
-    heldButtons.delete(tabId);
-    void deps
-      .send(held.sessionId, "Input.dispatchMouseEvent", {
-        type: "mouseReleased",
-        x: held.x,
-        y: held.y,
-        button: held.button,
-        buttons: 0,
-        clickCount: 1,
-        modifiers: 0,
-      })
-      .catch(() => undefined);
+  const valueSynced = (state: TabInput) => {
+    if (state.failedValue === undefined) return;
+    state.failedValue = undefined;
+    deps.onValueStatus?.(state.tab, false);
+  };
+  const valueFailed = (state: TabInput, error: unknown, node: number) => {
+    const reason = valueFailureReason(error);
+    const previous = state.failedValue?.reason;
+    state.failedValue = { reason, node };
+    if (previous !== reason) deps.onValueStatus?.(state.tab, true, reason);
   };
   const resolverDeps: ResolveNodeDeps = {
     agentLink: deps.agentLink,
@@ -234,123 +248,98 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       ? createScrollAnnouncer({ send: deps.send, locate: locateWheel })
       : undefined;
 
-  const relay = ((viewerId, msg) => {
-    const generation = generations.get(msg.tab) ?? 0;
-    const hover = msg.t === "ptr" && msg.kind === "move" && msg.buttons === 0;
-    const wheel = msg.t === "ptr" && msg.kind === "wheel";
-    const scroll = msg.t === "scroll";
-    const pendingMove = pendingMoves.get(msg.tab);
-    const pending = pendingMove?.viewerId === viewerId ? pendingMove.msg : undefined;
-    if (hover && pending?.t === "ptr" && pending.kind === "move") {
-      pendingMove!.msg = msg;
-      return pendingMove!.result;
-    }
-    if (scroll && pending?.t === "scroll" && pending.nodeId === msg.nodeId) {
-      pendingMove!.msg = msg;
-      return pendingMove!.result;
-    }
-    // Each wheel event waits for the page. A trackpad sends far more of them than a busy page can
-    // take, so ones still waiting are added together rather than left to scroll for seconds on.
-    if (wheel && pending?.t === "ptr" && pending.kind === "wheel" && pending.mods === msg.mods) {
-      pendingMove!.msg = {
-        ...msg,
-        dx: (pending.dx ?? 0) + (msg.dx ?? 0),
-        dy: (pending.dy ?? 0) + (msg.dy ?? 0),
-      };
-      return pendingMove!.result;
-    }
-    // A click, drag or editor update is a barrier. Later moves and scrolls stay after that barrier.
-    pendingMoves.delete(msg.tab);
-    const prior = tabTails.get(msg.tab) ?? Promise.resolve();
-    let move: ReturnType<typeof pendingMoves.get>;
-    queued.set(msg.tab, (queued.get(msg.tab) ?? 0) + 1);
-    const result = prior.then(async () => {
-      if (move && pendingMoves.get(msg.tab) === move) pendingMoves.delete(msg.tab);
-      // A merged hover, wheel or scroll is the newest message, and carries the newest iseq.
-      const current = move?.msg ?? msg;
-      let ok = false;
-      try {
-        const allowed =
-          deps.beforeDispatch === undefined
-            ? true
-            : await deps.beforeDispatch(viewerId, current).catch(() => true);
-        ok = allowed === false ? false : await dispatch(viewerId, current, generation);
-        return ok;
-      } finally {
-        const left = (queued.get(msg.tab) ?? 1) - 1;
-        if (left > 0) queued.set(msg.tab, left);
-        else queued.delete(msg.tab);
-        deps.onDispatched?.(viewerId, current, ok);
-      }
-    });
-    if (hover || wheel || scroll) {
-      move = { viewerId, msg, result };
-      pendingMoves.set(msg.tab, move);
-    }
-    chain(msg.tab, result);
-    return result;
-  }) as InputRelay;
-  /** Inputs of each tab queued or being dispatched. */
-  const queued = new Map<string, number>();
   const chain = (tabId: string, run: Promise<unknown>) => {
     const tail = run.then(
       () => undefined,
       () => undefined,
     );
-    tabTails.set(tabId, tail);
+    tails.set(tabId, tail);
     void tail.finally(() => {
-      if (tabTails.get(tabId) === tail) tabTails.delete(tabId);
+      if (tails.get(tabId) === tail) tails.delete(tabId);
     });
   };
+  const relay = ((viewerId, msg) => {
+    const state = stateFor(msg.tab);
+    const mergeable =
+      isHover(msg) || msg.t === "scroll" || (msg.t === "ptr" && msg.kind === "wheel");
+    if (mergeable && state.waiting?.viewerId === viewerId) {
+      const next = merged(state.waiting.msg, msg);
+      if (next !== null) {
+        state.waiting.msg = next;
+        return state.waiting.result;
+      }
+    }
+    let move: TabInput["waiting"];
+    const before = state.handled;
+    /** The input is on its way to the page, and the next may follow. */
+    let sent!: () => void;
+    const turn = new Promise<void>((done) => (sent = done));
+    const result = (tails.get(msg.tab) ?? Promise.resolve()).then(async () => {
+      if (!isMouse(msg)) await before;
+      if (move !== undefined && state.waiting === move) state.waiting = undefined;
+      // A merged hover, wheel or scroll is the newest message, and carries the newest iseq.
+      const current = move?.msg ?? msg;
+      let ok = false;
+      try {
+        const allowed = await deps.beforeDispatch?.(viewerId, current).catch(() => true);
+        ok = allowed !== false && (await dispatch(viewerId, current, state, sent));
+        return ok;
+      } finally {
+        await before;
+        deps.onDispatched?.(viewerId, current, ok);
+        sent();
+      }
+    });
+    // Anything else is a barrier: later moves and scrolls stay after it.
+    state.waiting = move = mergeable ? { viewerId, msg, result } : undefined;
+    state.handled = result.catch(() => undefined);
+    chain(msg.tab, turn);
+    return result;
+  }) as InputRelay;
   relay.enqueue = (tabId, task) => {
-    chain(tabId, (tabTails.get(tabId) ?? Promise.resolve()).then(task));
+    const before = tabs.get(tabId)?.handled;
+    chain(tabId, (tails.get(tabId) ?? Promise.resolve()).then(() => before).then(task));
   };
-  relay.isIdle = (tabId) => !queued.has(tabId);
   relay.resetTab = (tabId) => {
-    // The release queued behind the press is dropped with the rest: send it now.
-    releaseHeld(tabId);
-    pendingMoves.delete(tabId);
-    valueStatus(tabId, false);
-    generations.set(tabId, (generations.get(tabId) ?? 0) + 1);
-    tabTails.delete(tabId);
-    for (const key of rectCache.keys()) if (key.startsWith(`${tabId}:`)) rectCache.delete(key);
-    presses.delete(tabId);
-    droppedPresses.delete(tabId);
-    touchPositions.delete(tabId);
+    const state = tabs.get(tabId);
+    tabs.delete(tabId);
+    tails.delete(tabId);
+    if (state !== undefined) {
+      // The release queued behind the press is dropped with the rest.
+      letGo(state);
+      valueSynced(state);
+    }
     deps.onReset?.(tabId);
   };
   relay.forgetTab = (tabId) => {
     relay.resetTab(tabId);
-    // Inputs still resolving compare their generation; with none kept they find no session for
-    // the closed tab and stop there.
-    generations.delete(tabId);
-    rectFallbacks.delete(tabId);
-    failedValues.delete(tabId);
     deps.onForget?.(tabId);
   };
-  relay.trackedTabs = () =>
-    new Set([
-      ...generations.keys(),
-      ...rectFallbacks.keys(),
-      ...failedValues.keys(),
-      ...[...rectCache.keys()].map((key) => key.slice(0, key.lastIndexOf(":"))),
-    ]).size;
-  relay.rectFallbacksFor = (tabId) => rectFallbacks.get(tabId) ?? 0;
+  relay.trackedTabs = () => tabs.size;
+  relay.rectFallbacksFor = (tabId) => tabs.get(tabId)?.rectFallbacks ?? 0;
   relay.valueStatusMessages = () =>
-    [...failedValues].map(([tab, { reason }]) => ({
-      t: "input-status",
-      tab,
-      failed: true,
-      reason,
-    }));
+    [...tabs.values()].flatMap(({ tab, failedValue }) =>
+      failedValue === undefined
+        ? []
+        : [{ t: "input-status", tab, failed: true, reason: failedValue.reason }],
+    );
   return relay;
+
+  /** Releases what Chromium still holds down, when the viewer's own release will not come. */
+  function letGo(state: TabInput): void {
+    if (state.release === undefined) return;
+    const { sessionId, method, params } = state.release;
+    state.release = undefined;
+    void deps.send(sessionId, method, params).catch(() => undefined);
+  }
 
   /** The page's caret around a multi-line insert (`caret-tail`); a failure only leaves it be. */
   async function caretTail(tab: string, phase: "mark" | "restore"): Promise<void> {
     try {
-      const response = await withTimeout(
+      const response = await withDeadline(
         deps.agentLink.sendCmd(tab, { cmd: "caret-tail", phase }),
         CARET_TAIL_TIMEOUT_MS,
+        "caret-tail command timed out",
       );
       if (!response.ok) reportFailure(`caret-tail ${phase}`, response.err);
     } catch (error) {
@@ -358,18 +347,21 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     }
   }
 
-  function enterBlocked(msg: Extract<InputMsg, { t: "key" }>): boolean {
-    const failed = failedValues.get(msg.tab);
+  function enterBlocked(state: TabInput, msg: Extract<InputMsg, { t: "key" }>): boolean {
+    const failed = state.failedValue;
     if (failed === undefined) return false;
     const node = (msg.expect as { node?: unknown } | undefined)?.node;
-    return typeof node !== "number" || failed.node < 0 || node === failed.node;
+    return typeof node !== "number" || node === failed.node;
   }
 
-  async function dispatch(viewerId: string, msg: InputMsg, generation: number): Promise<boolean> {
+  async function dispatch(
+    viewerId: string,
+    msg: InputMsg,
+    state: TabInput,
+    sent: () => void,
+  ): Promise<boolean> {
     const valid = () =>
-      (generations.get(msg.tab) ?? 0) === generation &&
-      deps.isDriver(viewerId) &&
-      deps.allowsInput(viewerId, msg.tab);
+      tabs.get(msg.tab) === state && deps.isDriver(viewerId) && deps.allowsInput(viewerId, msg.tab);
     if (!valid()) return false;
     // While the remote field may hold different text from what the person sees, Enter would
     // submit that stale text, so it stays blocked until a field sync succeeds. Clicks are let
@@ -378,16 +370,16 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     // Only the field that failed is stale: an Enter that says which field it submits (`expect`,
     // single-writer input sends its text as keys, never as a value) goes when that is another one,
     // such as a text field after a select or checkbox the page refused.
-    if (msg.t === "key" && msg.key === "Enter" && enterBlocked(msg)) return false;
+    if (msg.t === "key" && msg.key === "Enter" && enterBlocked(state, msg)) return false;
 
     const sessionId = deps.sessionFor(msg.tab);
     if (sessionId === undefined) return false;
-    deps.noteInput(msg.tab, msg.t === "ptr" && msg.kind === "move" && msg.buttons === 0);
+    deps.noteInput(msg.tab, isHover(msg));
 
     try {
       switch (msg.t) {
         case "ptr":
-          return await dispatchPointer(sessionId, msg, valid);
+          return await dispatchPointer(state, sessionId, msg, valid, sent);
         case "key":
           await dispatchKey(sessionId, msg);
           return true;
@@ -405,7 +397,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
           try {
             resolved = await resolveNode(resolverDeps, msg.tab, msg.nodeId);
           } catch (error) {
-            if (await typeIntoReplacement(sessionId, msg, error, valid)) return true;
+            if (await typeIntoReplacement(state, sessionId, msg, error, valid)) return true;
             throw error;
           }
           if (!valid()) return false;
@@ -426,14 +418,13 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
             resolved.frameId,
           );
           if (!valid()) return false;
-          if (!response.ok && (await typeIntoReplacement(sessionId, msg, response.err, valid)))
+          if (
+            !response.ok &&
+            (await typeIntoReplacement(state, sessionId, msg, response.err, valid))
+          )
             return true;
-          valueStatus(
-            msg.tab,
-            !response.ok,
-            response.ok ? undefined : valueFailureReason(response.err),
-            msg.nodeId,
-          );
+          if (response.ok) valueSynced(state);
+          else valueFailed(state, response.err, msg.nodeId);
           return response.ok;
         }
         case "scroll": {
@@ -445,22 +436,22 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
           if (!valid()) return false;
           // Protocol nodeId 0 is the top-level window sentinel, not an rrweb mirror node. Any other
           // node is first tried in the top document, which is where nearly all of them are.
-          let response = await withTimeout(
+          let response = await withDeadline(
             deps.agentLink.sendCmd(msg.tab, { ...command, nodeId: msg.nodeId }),
             SCROLL_TIMEOUT_MS,
-            "scroll",
+            "scroll command timed out",
           );
           if (!response.ok && response.err === NODE_IN_FRAME_ERROR) {
             const resolved = await resolveNode(resolverDeps, msg.tab, msg.nodeId);
             if (!valid()) return false;
-            response = await withTimeout(
+            response = await withDeadline(
               deps.agentLink.sendCmd(
                 resolved.targetId,
                 { ...command, nodeId: resolved.localId },
                 resolved.frameId,
               ),
               SCROLL_TIMEOUT_MS,
-              "scroll",
+              "scroll command timed out",
             );
           }
           if (!response.ok) reportFailure("scroll was dropped", response.err);
@@ -469,8 +460,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       }
     } catch (error) {
       reportFailure(`${msg.t} was dropped`, error);
-      if (msg.t === "value" && valid())
-        valueStatus(msg.tab, true, valueFailureReason(error), msg.nodeId);
+      if (msg.t === "value" && valid()) valueFailed(state, error, msg.nodeId);
       // Navigation/detach can invalidate a session between authorization and dispatch. Input is
       // ephemeral; dropping that event is safer than turning a transient race into a WS failure.
       return false;
@@ -484,6 +474,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
    * being lost. Anything else stays a failed sync.
    */
   async function typeIntoReplacement(
+    state: TabInput,
     sessionId: string,
     msg: Extract<InputMsg, { t: "value" }>,
     error: unknown,
@@ -494,18 +485,20 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     const added = appendedText(msg.base, msg.value);
     if (added === null || !valid()) return false;
     await deps.send(sessionId, "Input.insertText", { text: added });
-    valueStatus(msg.tab, false);
+    valueSynced(state);
     return true;
   }
 
   async function dispatchPointer(
+    state: TabInput,
     sessionId: string,
     msg: Extract<InputMsg, { t: "ptr" }>,
     valid: () => boolean,
+    sent: () => void,
   ): Promise<boolean> {
     // A finger has no hover; the viewer's pre-press move only positions a mouse.
     if (msg.pointerType === "touch" && msg.kind === "move" && msg.buttons === 0) return true;
-    const point = await resolvePoint(msg);
+    const point = await resolvePoint(state, msg);
     if (point === null || !valid()) return false;
     const { x, y } = point;
     if (msg.nodeId === -1 && (await deps.nativePointer?.(msg, { x, y }))) return true;
@@ -513,8 +506,9 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     if (msg.pointerType === "touch" && msg.kind !== "wheel") {
       const touch = { touchPoints: [{ x, y, id: 0 }], modifiers: msg.mods };
       if (msg.kind === "up") {
-        const previous = touchPositions.get(msg.tab);
-        touchPositions.delete(msg.tab);
+        const previous = state.touch;
+        state.touch = undefined;
+        state.release = undefined;
         // touchEnd carries no points, so its changedTouches use the last move's location.
         if (previous && (previous.x !== x || previous.y !== y)) {
           await deps.send(sessionId, "Input.dispatchTouchEvent", { ...touch, type: "touchMove" });
@@ -526,7 +520,15 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
           modifiers: msg.mods,
         });
       } else {
-        touchPositions.set(msg.tab, { x, y });
+        state.touch = { x, y };
+        if (msg.kind === "down") {
+          // Canceled, not ended, which a page would take for a tap.
+          state.release = {
+            sessionId,
+            method: "Input.dispatchTouchEvent",
+            params: { type: "touchCancel", touchPoints: [], modifiers: 0 },
+          };
+        }
         await deps.send(sessionId, "Input.dispatchTouchEvent", {
           ...touch,
           type: msg.kind === "down" ? "touchStart" : "touchMove",
@@ -540,16 +542,17 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       modifiers: msg.mods,
       buttons: msg.buttons,
     };
+    const mouse = async (params: Record<string, unknown>) => {
+      const answer = deps.send(sessionId, "Input.dispatchMouseEvent", { ...common, ...params });
+      sent();
+      await answer;
+      return true;
+    };
 
     switch (msg.kind) {
       case "move":
-        await deps.send(sessionId, "Input.dispatchMouseEvent", {
-          ...common,
-          type: "mouseMoved",
-          // Chromium ends a drag, such as selecting text, on a move without its button.
-          button: heldButton(msg.buttons),
-        });
-        return true;
+        // Chromium ends a drag, such as selecting text, on a move without its button.
+        return mouse({ type: "mouseMoved", button: heldButton(msg.buttons) });
       case "wheel":
         await deps.send(sessionId, "Input.dispatchMouseEvent", {
           ...common,
@@ -561,51 +564,59 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
         return true;
       case "down":
       case "up":
-        if (msg.kind === "up") heldButtons.delete(msg.tab);
-        await deps.send(sessionId, "Input.dispatchMouseEvent", {
-          ...common,
+        // Noted before it is sent: a reset meanwhile then releases it, and nothing else would.
+        state.release =
+          msg.kind === "up"
+            ? undefined
+            : {
+                sessionId,
+                method: "Input.dispatchMouseEvent",
+                params: {
+                  type: "mouseReleased",
+                  x,
+                  y,
+                  button: mouseButton(msg.button),
+                  buttons: 0,
+                  clickCount: 1,
+                  modifiers: 0,
+                },
+              };
+        await mouse({
           type: msg.kind === "down" ? "mousePressed" : "mouseReleased",
           button: mouseButton(msg.button),
           clickCount: msg.clicks ?? 1,
         });
-        if (msg.kind === "down") {
-          heldButtons.set(msg.tab, { sessionId, x, y, button: mouseButton(msg.button) });
-          // Reset while the press was on its way: its release will never come through here.
-          if (!valid()) releaseHeld(msg.tab);
-        }
+        // Input was locked meanwhile (a new size, another driver): the viewer's release is refused.
+        if (msg.kind === "down" && !valid()) letGo(state);
         return true;
     }
   }
 
   /** Where the pointer goes in the page, or null when it is dropped. */
-  async function resolvePoint(msg: Extract<InputMsg, { t: "ptr" }>): Promise<Point | null> {
-    const fallback = clampToViewport(msg.tab, finiteOr(msg.vx, 0), finiteOr(msg.vy, 0));
+  async function resolvePoint(
+    state: TabInput,
+    msg: Extract<InputMsg, { t: "ptr" }>,
+  ): Promise<Point | null> {
+    const vx = finiteOr(msg.vx, 0);
+    const vy = finiteOr(msg.vy, 0);
+    const fallback = clampToViewport(msg.tab, vx, vy);
     // Pixel input has no recorder node. Avoid a doomed resolve/rect bridge round-trip while
     // retaining the same coordinate sanitation and dispatch authorization as DOM input.
     if (msg.nodeId === -1) return fallback;
-    const press = presses.get(msg.tab);
-    if (msg.kind === "down" || msg.kind === "up") presses.delete(msg.tab);
-    const pressed = msg.kind === "up" || (msg.kind === "move" && msg.buttons !== 0);
-    if (msg.kind === "down") droppedPresses.delete(msg.tab);
-    else if (pressed && droppedPresses.has(msg.tab)) {
-      // What was pressed was never pressed in the page: no drag and no release there either.
-      if (msg.kind === "up") droppedPresses.delete(msg.tab);
-      return null;
-    }
-    const vx = finiteOr(msg.vx, 0);
-    const vy = finiteOr(msg.vy, 0);
-    if (press !== undefined && pressed)
+    const { press } = state;
+    if (msg.kind === "down" || msg.kind === "up") state.press = undefined;
+    if (press !== undefined && (msg.kind === "up" || (msg.kind === "move" && msg.buttons !== 0))) {
+      if (press === "dropped") return null;
       return clampToViewport(msg.tab, press.x + vx - press.vx, press.y + vy - press.vy);
-    const point = await nodePoint(msg, fallback);
-    if (msg.kind === "down") {
-      if (point === null) droppedPresses.add(msg.tab);
-      else presses.set(msg.tab, { ...point, vx, vy });
     }
+    const point = await nodePoint(state, msg, fallback);
+    if (msg.kind === "down") state.press = point === null ? "dropped" : { ...point, vx, vy };
     return point;
   }
 
   /** The node's point, else the first of its anchors' in the page; null drops the input. */
   async function nodePoint(
+    state: TabInput,
     msg: Extract<InputMsg, { t: "ptr" }>,
     fallback: Point,
   ): Promise<Point | null> {
@@ -621,7 +632,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       if (!Number.isSafeInteger(target.nodeId) || target.nodeId < 0) continue;
       let resolvedRect: ResolvedRect;
       try {
-        resolvedRect = await placeRect(msg, target.nodeId);
+        resolvedRect = await placeRect(state, msg, target.nodeId);
       } catch (error) {
         failure = error;
         continue;
@@ -630,7 +641,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       if (point !== null) return point;
       failure = new Error("node is not shown in the page's viewport");
     }
-    rectFallbacks.set(msg.tab, (rectFallbacks.get(msg.tab) ?? 0) + 1);
+    state.rectFallbacks += 1;
     if (msg.kind === "wheel") {
       reportFailure("wheel fell back to viewport coordinates", failure);
       return fallback;
@@ -641,15 +652,16 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
 
   /** A node's rect for a pointer; a press or release asks once more when the page was busy. */
   async function placeRect(
+    state: TabInput,
     msg: Extract<InputMsg, { t: "ptr" }>,
     nodeId: number,
   ): Promise<ResolvedRect> {
     try {
-      return await resolveRect(msg.tab, nodeId, msg.kind === "move");
+      return await resolveRect(state, nodeId, msg.kind === "move");
     } catch (error) {
       if ((msg.kind !== "down" && msg.kind !== "up") || !/timed out/.test(String(error)))
         throw error;
-      return resolveRect(msg.tab, nodeId, false, Math.max(rectTimeoutMs, PRESS_RECT_TIMEOUT_MS));
+      return resolveRect(state, nodeId, false, Math.max(rectTimeoutMs, PRESS_RECT_TIMEOUT_MS));
     }
   }
 
@@ -685,62 +697,54 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
   }
 
   async function resolveRect(
-    tabId: string,
+    { tab, rects }: TabInput,
     nodeId: number,
-    cacheable = false,
+    cacheable: boolean,
     timeoutMs = rectTimeoutMs,
   ): Promise<ResolvedRect> {
-    const cacheKey = `${tabId}:${nodeId}`;
-    const cached = rectCache.get(cacheKey);
-    if (cacheable && cached !== undefined && Date.now() - cached.at < RECT_CACHE_MS)
-      return cached.value;
+    const now = Date.now();
+    const cached = rects.get(nodeId);
+    if (cacheable && cached !== undefined && now - cached.at < RECT_CACHE_MS) return cached.value;
     // Entries are only good for a moment; once there are many, the stale ones go.
-    if (rectCache.size > RECT_CACHE_SWEEP)
-      for (const [key, entry] of rectCache)
-        if (Date.now() - entry.at >= RECT_CACHE_MS) rectCache.delete(key);
-    const direct = await withTimeout(
-      deps.agentLink.sendCmd(tabId, { cmd: "rect", nodeId }),
-      timeoutMs,
-    );
-    if (direct.ok && isRectResult(direct.data)) {
-      const value = { rect: direct.data };
-      if (cacheable) rectCache.set(cacheKey, { at: Date.now(), value });
-      return value;
-    }
+    if (rects.size > RECT_CACHE_SWEEP)
+      for (const [node, { at }] of rects) if (now - at >= RECT_CACHE_MS) rects.delete(node);
+    const value = await locateRect(tab, nodeId, timeoutMs);
+    if (cacheable) rects.set(nodeId, { at: Date.now(), value });
+    return value;
+  }
+
+  async function locateRect(
+    tabId: string,
+    nodeId: number,
+    timeoutMs: number,
+  ): Promise<ResolvedRect> {
+    const rectOf = (targetId: string, localId: number, frameId?: string) =>
+      withDeadline(
+        deps.agentLink.sendCmd(targetId, { cmd: "rect", nodeId: localId }, frameId),
+        timeoutMs,
+        "rect command timed out",
+      );
+    const direct = await rectOf(tabId, nodeId);
+    if (direct.ok && isRectResult(direct.data)) return { rect: direct.data };
     if (direct.ok || direct.err !== NODE_IN_FRAME_ERROR)
       throw new Error(direct.err ?? "rect command failed");
     const resolved = await resolveNode(resolverDeps, tabId, nodeId);
-    const response = await withTimeout(
-      deps.agentLink.sendCmd(
-        resolved.targetId,
-        {
-          cmd: "rect",
-          nodeId: resolved.localId,
-        },
-        resolved.frameId,
-      ),
-      timeoutMs,
-    );
-    if (!response.ok || !isRectResult(response.data)) {
+    const response = await rectOf(resolved.targetId, resolved.localId, resolved.frameId);
+    if (!response.ok || !isRectResult(response.data))
       throw new Error(response.err ?? "rect command failed");
-    }
-    if (resolved.frameHops.length === 0) {
-      const value = { rect: response.data };
-      if (cacheable) rectCache.set(cacheKey, { at: Date.now(), value });
-      return value;
-    }
-
-    const iframeRects = await frameRects(resolved.frameHops);
-    const value = composeRemoteRect(response.data, resolved.frameHops, iframeRects);
-    if (cacheable) rectCache.set(cacheKey, { at: Date.now(), value });
-    return value;
+    if (resolved.frameHops.length === 0) return { rect: response.data };
+    return composeRemoteRect(
+      response.data,
+      resolved.frameHops,
+      await frameRects(resolved.frameHops),
+    );
   }
 
   /** The rect of each frame element on the way to a node inside out-of-process frames. */
   async function frameRects(frameHops: readonly FrameHop[]): Promise<RectResult[]> {
     const iframeRects: RectResult[] = [];
     for (const hop of frameHops) {
-      const iframeResponse = await withTimeout(
+      const iframeResponse = await withDeadline(
         deps.agentLink.sendCmd(
           hop.targetId,
           {
@@ -750,6 +754,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
           hop.frameId,
         ),
         rectTimeoutMs,
+        "rect command timed out",
       );
       if (!iframeResponse.ok || !isRectResult(iframeResponse.data)) {
         throw new Error(iframeResponse.err ?? "iframe rect command failed");
@@ -770,10 +775,10 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     y: number,
   ): Promise<WheelPointResult | undefined> {
     const ask = (targetId: string, localId: number, frameId?: string) =>
-      withTimeout(
+      withDeadline(
         deps.agentLink.sendCmd(targetId, { cmd: "wheelpoint", nodeId: localId, y }, frameId),
         rectTimeoutMs,
-        "wheelpoint",
+        "wheelpoint command timed out",
       );
     const direct = await ask(tabId, nodeId);
     let point: unknown = direct.data;
@@ -987,17 +992,6 @@ function finiteOr(value: number | undefined, fallback: number): number {
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
-}
-
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, what = "rect"): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${what} command timed out`)), timeoutMs);
-    timer.unref?.();
-  });
-  return Promise.race([promise, timeout]).finally(() => {
-    if (timer !== undefined) clearTimeout(timer);
-  });
 }
 
 /** The text `value` adds at the end of `base`, or null when it changes anything else. */

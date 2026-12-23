@@ -94,10 +94,14 @@ export function createAssetCache(
 
   const blobDir = join(dir, "sha256");
   const tempDir = join(dir, "tmp");
-  const ready = Promise.all([
-    mkdir(blobDir, { recursive: true }),
-    mkdir(tempDir, { recursive: true }),
-  ]);
+  // The index is only in memory, and an earlier process's tokens open nothing now: what it left
+  // would stay on the disk for good, outside the size limit.
+  const ready = Promise.all(
+    [blobDir, tempDir].map(async (path) => {
+      await rm(path, { recursive: true, force: true });
+      await mkdir(path, { recursive: true });
+    }),
+  );
   const blobs = new Map<string, BlobEntry>();
   /** Insertion order is recency: a hit or a store moves its key to the end. */
   const keys = new Map<string, KeyEntry>();
@@ -244,7 +248,7 @@ export function createAssetCache(
         hash.update(bytes);
         const stream = await open();
         if (!stream || stream.write(bytes)) return;
-        await Promise.race([once(stream, "drain"), once(stream, "close")]);
+        await drained(stream);
       };
       const finish = async () => {
         if (done || !wanted()) return discard();
@@ -335,6 +339,22 @@ export function createAssetCache(
     totalBytes -= blob.size;
     for (const key of blob.keys) keys.delete(key);
   }
+}
+
+/**
+ * Resolves when the stream takes more bytes, or never will. Both listeners go at once: a large
+ * body waits here for almost every chunk.
+ */
+function drained(stream: WriteStream): Promise<void> {
+  return new Promise((resolve) => {
+    const settle = () => {
+      stream.off("drain", settle);
+      stream.off("close", settle);
+      resolve();
+    };
+    stream.on("drain", settle);
+    stream.on("close", settle);
+  });
 }
 
 function cloneHeaders(

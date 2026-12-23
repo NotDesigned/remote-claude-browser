@@ -11,6 +11,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { openPrivateDatabase } from "../storage/sqlite";
+import { CodedError } from "../http-errors";
 
 export type RemoteCcTokenKind = "client" | "host";
 export interface RemoteCcToken {
@@ -22,15 +23,7 @@ export interface RemoteCcToken {
   createdAt: number;
   lastUsedAt: number | null;
 }
-export class RemoteCcError extends Error {
-  constructor(
-    readonly statusCode: number,
-    readonly code: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
+export class RemoteCcError extends CodedError {}
 
 export const TOKEN_PREFIX: Record<RemoteCcTokenKind, string> = { client: "rcck_", host: "rcch_" };
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");

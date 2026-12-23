@@ -418,3 +418,75 @@ it("announces every revocation of a user's logins, once committed", async () => 
   expect(store.session(token)).toBeNull();
   expect(revoked).toHaveLength(6);
 });
+
+it("lets only an administrator's login act as another user, for as long as both are in place", async () => {
+  const store = await memoryStore();
+  const admin = store.bootstrapAdmin;
+  const boss = await store.createUser({ username: "boss", password: PASSWORD, role: "admin" });
+  const alice = await store.createUser({ username: "alice", password: PASSWORD });
+  const bob = await store.createUser({ username: "bob", password: PASSWORD });
+  const { token } = store.issueSession(boss.id);
+  const seen = () => {
+    const user = store.session(token);
+    return user && [user.username, user.actedBy];
+  };
+
+  expect(() => store.actAs(store.issueSession(alice.id).token, bob.id)).toThrow("需要管理员权限");
+  expect(() => store.actAs("not-a-token", bob.id)).toThrow("请重新登录");
+  for (const unknown of ["nobody", undefined, 7])
+    expect(() => store.actAs(token, unknown)).toThrow("没有这个用户");
+
+  const other = store.issueSession(boss.id).token;
+  store.actAs(token, alice.id);
+  expect(seen()).toEqual(["alice", "boss"]);
+  expect(store.session(other)).toEqual(boss);
+  // Starting again replaces whom, although alice herself is no administrator.
+  store.actAs(token, bob.id);
+  expect(seen()).toEqual(["bob", "boss"]);
+  store.actAs(token, null);
+  expect(seen()).toEqual(["boss", undefined]);
+
+  store.actAs(token, alice.id);
+  await store.updateUser(alice.id, { enabled: false });
+  expect(seen()).toEqual(["boss", undefined]);
+  await store.updateUser(alice.id, { enabled: true });
+  expect(seen()).toEqual(["boss", undefined]);
+  store.actAs(token, bob.id);
+  store.deleteUser(bob.id);
+  expect(seen()).toEqual(["boss", undefined]);
+
+  store.actAs(token, admin.id);
+  await store.updateUser(boss.id, { role: "user" });
+  expect(seen()).toBeNull();
+  const demoted = store.issueSession(boss.id).token;
+  expect(() => store.actAs(demoted, alice.id)).toThrow("需要管理员权限");
+});
+
+it("keeps the logins of a store created before one could act as another user", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "users-acting-"));
+  directories.push(dir);
+  const file = join(dir, "users.sqlite");
+  const store = await createUserStore({ file, bootstrapPassword: PASSWORD });
+  const { token, user } = store.issueSession(store.bootstrapAdmin.id);
+  const alice = await store.createUser({ username: "alice", password: PASSWORD });
+  store.close();
+  const legacy = new DatabaseSync(file);
+  // SQLite cannot drop a column with a foreign key, so the table is made again as it was.
+  legacy.exec(`
+    CREATE TABLE old (
+      token_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+    INSERT INTO old SELECT token_hash, user_id, created_at, expires_at FROM auth_sessions;
+    DROP TABLE auth_sessions;
+    ALTER TABLE old RENAME TO auth_sessions;
+  `);
+  legacy.close();
+  const migrated = await createUserStore({ file });
+  stores.push(migrated);
+  expect(migrated.session(token)).toEqual(user);
+  migrated.actAs(token, alice.id);
+  expect(migrated.session(token)?.username).toBe("alice");
+});

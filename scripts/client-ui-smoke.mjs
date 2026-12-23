@@ -1,20 +1,18 @@
 // Isolated, local-only bootstrap fixture. Never attaches to B or the authenticated browser.
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
-import { createRequire } from "node:module";
-import { chromium } from "playwright";
-import { readJson, sendJson, serveViewerFile, viewerDist } from "./viewer-dist.mjs";
-import { artifactPath, writeArtifact } from "./lib/artifacts.mjs";
-import { chromePath } from "./lib/chrome.mjs";
+import { readJson, sendJson } from "./viewer-dist.mjs";
+import { screenshot, writeArtifact } from "./lib/artifacts.mjs";
+import { launchBrowser } from "./lib/chrome.mjs";
+import { fakeNetwork } from "./lib/fake-network.mjs";
+import { fakeProfiles, profile } from "./lib/fake-profiles.mjs";
+import { filePick, remotePage, serverStatus, serveSession } from "./lib/fake-session.mjs";
+import { startWorkbench } from "./lib/workbench.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use scripts/limited-run.sh");
 const watchdog = setTimeout(() => {
   console.error("Client UI fixture timed out");
   process.exit(124);
 }, 120000);
-const require = createRequire(new URL("../packages/gateway/package.json", import.meta.url));
-const { WebSocketServer } = require("ws");
-const root = viewerDist();
 const events = [];
 const creates = [];
 const connections = [];
@@ -31,20 +29,15 @@ const waitForUploads = async (count) => {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 };
-const nativeStreams = new Set();
-let uploadSerial = 0;
 let chooserOpened = false;
-let completedFixtureDownload = false;
+let workbench;
 let browser;
 let context;
 let firstPage;
 let failure;
 let holdFirstCreate = true;
-let holdNextDelete = false;
-let heldDelete;
 let statusTimer;
 let statusSampledAt = 0;
-let cpuPercent = 30;
 let memoryPressure = false;
 
 function deferred() {
@@ -56,16 +49,14 @@ function deferred() {
 }
 const firstCreateObserved = deferred();
 const firstCreateGate = deferred();
-const deleteObserved = deferred();
 const note = (kind, data = {}) => {
   const entry = { seq: events.length + 1, kind, ...data };
   events.push(entry);
   return entry;
 };
 
-function statusSample() {
-  return {
-    t: "server-status",
+const statusSample = () =>
+  serverStatus({
     sampledAt: (statusSampledAt = Math.max(Date.now(), statusSampledAt + 1)),
     clientsOnline: new Set(
       connections
@@ -73,341 +64,127 @@ function statusSample() {
         .map((entry) => entry.sid),
     ).size,
     clientsAllocated: slots.size,
-    pixelsActive: 0,
-    pixelsMax: null,
-    cpuPercent,
+    cpuPercent: 30,
     cpuCount: 2,
     memoryUsedBytes: 1.2 * 1024 ** 3,
     memoryTotalBytes: 1.9 * 1024 ** 3,
     browserMemoryBytes: (memoryPressure ? 3.8 : 0.8) * 1024 ** 3,
     browserMemoryLimitBytes: 4 * 1024 ** 3,
-  };
+  });
+/** To every viewer. */
+function broadcast(message) {
+  const text = JSON.stringify(message);
+  for (const socket of workbench.sockets) if (socket.readyState === 1) socket.send(text);
 }
-function broadcastStatus() {
-  const message = JSON.stringify(statusSample());
-  for (const socket of wss.clients) if (socket.readyState === 1) socket.send(message);
+const broadcastStatus = () => broadcast(statusSample());
+
+/** Sessions, their uploads and the server's status: what this smoke is about. */
+async function serve(url, request, response) {
+  if (url.pathname === "/api/status" && request.method === "GET")
+    return sendJson(response, statusSample());
+  if (url.pathname === "/api/client/session" && request.method === "POST") {
+    const body = await readJson(request, { maxBytes: 16384 });
+    assert.match(body.clientKey, /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i);
+    assert.match(request.headers.cookie ?? "", /fixture-device=one-context/);
+    const record = note("create-request", { clientKey: body.clientKey, sid: body.sid ?? null });
+    creates.push(record);
+    if (holdFirstCreate) {
+      holdFirstCreate = false;
+      firstCreateObserved.release(record);
+      await firstCreateGate.promise;
+    }
+    let session = [...slots.values()].find((slot) => slot.clientKey === body.clientKey);
+    if (!session && body.sid) session = slots.get(body.sid);
+    if (!session) {
+      if (memoryPressure) {
+        note("memory-response", { clientKey: body.clientKey });
+        const ownedSessions = [...slots.values()].map(({ sid, label }) => ({ sid, label }));
+        return sendJson(response, { code: "CLIENT_RESOURCES", ownedSessions }, 503);
+      }
+      let slot = 1;
+      while (slots.has(`client-${slot}`)) slot++;
+      const sid = `client-${slot}`;
+      session = { sid, label: `独立会话 ${slot}`, clientKey: body.clientKey };
+      slots.set(sid, session);
+    }
+    note("create-response", { sid: session.sid, clientKey: body.clientKey });
+    return sendJson(response, { sid: session.sid, label: session.label, sharedAccount: true });
+  }
+  if (url.pathname.startsWith("/api/client/session/") && request.method === "DELETE") {
+    const sid = url.pathname.split("/").at(-1);
+    assert(slots.has(sid), "DELETE must name an allocated fixture session");
+    slots.delete(sid);
+    note("delete-response", { sid });
+    return response.writeHead(204, { "cache-control": "no-store" }).end();
+  }
+  const [, sid, path] = /^\/s\/(client-[12])\/(.*)$/.exec(url.pathname) ?? [];
+  if (path === "uploads/prepare" && request.method === "POST") {
+    const { tab } = await readJson(request, { maxBytes: 16384 });
+    assert.equal(tab, `fixture-${sid}`);
+    const pick = filePick(tab);
+    for (const connection of connections)
+      if (connection.sid === sid && !connection.closed) connection.send(pick);
+    return sendJson(response, pick);
+  }
+  if (path?.startsWith("u/")) {
+    if (request.method === "DELETE") return response.writeHead(204).end();
+    assert.equal(request.method, "POST");
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const name = decodeURIComponent(request.headers["x-mirror-file-name"]);
+    // A slow upload, which the page offers to cancel; a canceled one is never stored.
+    if (name.startsWith("慢")) {
+      await new Promise((done) => setTimeout(done, 6000));
+      if (response.destroyed || request.socket.destroyed) return canceledUploads.push(name);
+    }
+    if (name.startsWith("坏")) return response.writeHead(500).end();
+    uploadedFiles.push({ sid, name, text: Buffer.concat(chunks).toString("utf8") });
+    return response.writeHead(204).end();
+  }
 }
 
-const server = createServer(async (request, response) => {
-  try {
-    const url = new URL(request.url, "http://fixture.test");
-    if (url.pathname === "/api/accounts" && request.method === "GET") {
-      sendJson(response, {
-        default: "default",
-        platforms: ["windows", "macos", "linux"],
-        defaultPlatform: "windows",
-        current: url.searchParams.has("sid") ? "default" : null,
-        accounts: [
-          {
-            id: "default",
-            platform: "windows",
-            browserEngine: "aliasmode",
-            name: "测试浏览器",
-            running: slots.size > 0,
-            sessions: slots.size,
-            proxyId: "fixture-proxy",
-            proxyName: "测试出口",
-          },
-        ],
-      });
-      return;
-    }
-    if (url.pathname === "/api/status" && request.method === "GET") {
-      note("status-request");
-      sendJson(response, statusSample());
-      return;
-    }
-    if (url.pathname === "/api/client/session" && request.method === "POST") {
-      const body = await readJson(request, { maxBytes: 16384 });
-      assert.match(body.clientKey, /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i);
-      assert.match(request.headers.cookie ?? "", /fixture-device=one-context/);
-      const record = note("create-request", { clientKey: body.clientKey, sid: body.sid ?? null });
-      creates.push(record);
-      if (holdFirstCreate) {
-        holdFirstCreate = false;
-        firstCreateObserved.release(record);
-        await firstCreateGate.promise;
-      }
-      let session = [...slots.values()].find((slot) => slot.clientKey === body.clientKey);
-      if (!session && body.sid) session = slots.get(body.sid);
-      if (!session) {
-        if (memoryPressure) {
-          note("memory-response", { clientKey: body.clientKey });
-          sendJson(
-            response,
-            {
-              code: "CLIENT_RESOURCES",
-              ownedSessions: [...slots.values()].map(({ sid, label }) => ({ sid, label })),
-            },
-            503,
-          );
-          return;
-        }
-        let slot = 1;
-        while (slots.has(`client-${slot}`)) slot++;
-        const sid = `client-${slot}`;
-        session = { sid, label: `独立会话 ${slot}`, clientKey: body.clientKey };
-        slots.set(sid, session);
-      }
-      note("create-response", { sid: session.sid, clientKey: body.clientKey });
-      sendJson(response, {
-        sid: session.sid,
-        label: session.label,
-        sharedAccount: true,
-      });
-      return;
-    }
-    if (url.pathname.startsWith("/api/client/session/") && request.method === "DELETE") {
-      const sid = decodeURIComponent(url.pathname.split("/").at(-1));
-      assert(slots.has(sid), "DELETE must name an allocated fixture session");
-      const record = note("delete-request", { sid });
-      if (holdNextDelete) {
-        holdNextDelete = false;
-        heldDelete = deferred();
-        deleteObserved.release(record);
-        await heldDelete.promise;
-      }
-      slots.delete(sid);
-      note("delete-response", { sid });
-      response.writeHead(204, { "cache-control": "no-store" }).end();
-      return;
-    }
-    const scoped = /^\/s\/(client-[12])\/(.*)$/.exec(url.pathname);
-    if (scoped) {
-      const sid = scoped[1],
-        path = scoped[2],
-        tab = `fixture-${sid}`;
-      if (path === "uploads/prepare" && request.method === "POST") {
-        const body = await readJson(request, { maxBytes: 16384 });
-        assert.equal(body.tab, tab);
-        const pick = {
-          t: "filepick",
-          tab,
-          key: `fixture-upload-${++uploadSerial}`,
-          multiple: true,
-          maxFiles: 20,
-          maxFileBytes: 104857600,
-          maxTotalBytes: 524288000,
-        };
-        for (const connection of connections)
-          if (connection.sid === sid && !connection.closed && connection.socket.readyState === 1)
-            connection.socket.send(JSON.stringify(pick));
-        sendJson(response, pick);
-        return;
-      }
-      if (path.startsWith("u/")) {
-        if (request.method === "DELETE") {
-          response.writeHead(204).end();
-          return;
-        }
-        assert.equal(request.method, "POST");
-        const chunks = [];
-        for await (const chunk of request) chunks.push(chunk);
-        const name = decodeURIComponent(request.headers["x-mirror-file-name"]);
-        // A slow upload, which the page offers to cancel; a canceled one is never stored.
-        if (name.startsWith("慢")) {
-          await new Promise((done) => setTimeout(done, 6000));
-          if (response.destroyed || request.socket.destroyed) {
-            canceledUploads.push(name);
-            return;
-          }
-        }
-        uploadedFiles.push({ sid, name, text: Buffer.concat(chunks).toString("utf8") });
-        response.writeHead(204).end();
-        return;
-      }
-      if (path === "downloads") {
-        sendJson(
-          response,
-          completedFixtureDownload
-            ? [
-                {
-                  t: "download",
-                  id: "fixture-download",
-                  name: "结果.txt",
-                  recv: 7,
-                  total: 7,
-                  state: "done",
-                  href: `/s/${sid}/d/fixture-result`,
-                },
-              ]
-            : [],
-        );
-        return;
-      }
-      if (path === "d/fixture-result") {
-        response
-          .writeHead(200, {
-            "content-type": "application/octet-stream",
-            "content-disposition": 'attachment; filename="result.txt"',
-          })
-          .end("fixture");
-        return;
-      }
-    }
-    // Decoded before serveViewerFile resolves it, so its guard sees the decoded path.
-    await serveViewerFile(
-      root,
-      decodeURIComponent(url.pathname),
-      response,
-      url.pathname === "/"
-        ? { "set-cookie": "fixture-device=one-context; Path=/; HttpOnly; SameSite=Lax" }
-        : {},
-    );
-  } catch (error) {
-    if (error?.code === "ENOENT") response.writeHead(404).end();
-    else {
-      note("fixture-error", { message: String(error) });
-      if (!response.headersSent) sendJson(response, { code: "FIXTURE_ERROR" }, 500);
-      else response.end();
-    }
-  }
-});
-const wss = new WebSocketServer({ noServer: true });
-server.on("upgrade", (request, socket, head) => {
-  const url = new URL(request.url, "http://fixture.test");
+function accepts(url) {
   const sid = url.searchParams.get("sid");
-  note("ws-upgrade", { sid, url: request.url });
-  if (url.pathname !== "/ws" || !slots.has(sid)) {
-    socket.destroy();
-    return;
-  }
-  wss.handleUpgrade(request, socket, head, (client) => wss.emit("connection", client, request));
-});
-
-function remoteDocument(label) {
-  return {
-    type: 0,
-    id: 1,
-    childNodes: [
-      { type: 1, id: 2, name: "html", publicId: "", systemId: "" },
-      {
-        type: 2,
-        id: 3,
-        tagName: "html",
-        attributes: {},
-        childNodes: [
-          { type: 2, id: 4, tagName: "head", attributes: {}, childNodes: [] },
-          {
-            type: 2,
-            id: 5,
-            tagName: "body",
-            attributes: {
-              style:
-                "margin:0;padding:36px;box-sizing:border-box;background:#fafbf8;color:#3e5542;font-family:system-ui,sans-serif",
-            },
-            childNodes: [
-              {
-                type: 2,
-                id: 6,
-                tagName: "h1",
-                attributes: { style: "font-size:22px;font-weight:500" },
-                childNodes: [{ type: 3, id: 7, textContent: `${label} · 本地验收页面` }],
-              },
-              {
-                type: 2,
-                id: 8,
-                tagName: "p",
-                attributes: { style: "font-size:14px;color:#7b8974;line-height:1.8" },
-                childNodes: [
-                  {
-                    type: 3,
-                    id: 9,
-                    textContent:
-                      "这是受控页面，仅验证会话启动与工具栏。没有连接服务器 B 或 Claude。",
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      },
-    ],
-  };
+  note("ws-upgrade", { sid, url: String(url) });
+  return slots.has(sid);
 }
 
-wss.on("connection", (socket, request) => {
-  const sid = new URL(request.url, "http://fixture.test").searchParams.get("sid");
-  const session = slots.get(sid);
-  const closed = deferred();
-  for (const existing of connections) {
-    if (existing.sid === sid && !existing.closed && existing.socket.readyState === 1) {
+const PAGE = "https://claude.fixture.invalid/new";
+function connected(socket, url) {
+  const sid = url.searchParams.get("sid");
+  const { label } = slots.get(sid);
+  for (const existing of connections)
+    if (existing.sid === sid && !existing.closed && existing.socket.readyState === 1)
       existing.socket.close(4009, "Session opened in another page");
-    }
-  }
-  const record = {
-    ...note("ws-open", { sid }),
-    socket,
-    closed: false,
-    closePromise: closed.promise,
-  };
+  const record = { ...note("ws-open", { sid }), socket, closed: false };
   connections.push(record);
-  const tab = `fixture-${sid}`;
-  let width = 1200,
-    height = 700,
-    epoch = 0,
-    sequence = 0;
-  const send = (message) => socket.readyState === 1 && socket.send(JSON.stringify(message));
-  const snapshot = (reason) => {
-    const timestamp = Date.now();
-    send({
-      t: "snapshot",
-      tab,
-      epoch: ++epoch,
-      seq: ++sequence,
-      reason,
-      data: [
-        { type: 4, timestamp, data: { href: "https://claude.fixture.invalid/new", width, height } },
-        {
-          type: 2,
-          timestamp,
-          data: { node: remoteDocument(session.label), initialOffset: { top: 0, left: 0 } },
-        },
-      ],
-    });
-  };
-  const viewerId = `${sid}-viewer`;
-  send({ t: "hello", viewerId, role: "driver", sessionId: sid, serverTs: Date.now() });
-  send({ t: "presence", viewers: [{ id: viewerId, name: "本机" }] });
+  record.send = serveSession(socket, {
+    sid,
+    tabs: [{ id: `fixture-${sid}`, title: label, url: PAGE, active: true }],
+    page: remotePage(
+      "margin:0;padding:36px;box-sizing:border-box;background:#fafbf8;color:#3e5542;font-family:system-ui,sans-serif",
+      ["h1", { style: "font-size:22px;font-weight:500" }, `${label} · 本地验收页面`],
+      ["p", {}, "这是受控页面，仅验证会话启动与工具栏。没有连接服务器 B 或 Claude。"],
+    ),
+    onView: ({ w, h }) => views.push({ sid, w, h }),
+  });
   broadcastStatus();
-  send({
-    t: "tabs",
-    tabs: [
-      { id: tab, title: session.label, url: "https://claude.fixture.invalid/new", active: true },
-    ],
-  });
-  send({
-    t: "chrome",
-    tab,
-    url: "https://claude.fixture.invalid/new",
-    loading: false,
-    canBack: false,
-    canFwd: false,
-  });
-  snapshot("nav");
-  socket.on("message", (raw) => {
-    const message = JSON.parse(String(raw));
-    if (message.t === "mode") send({ t: "mode", tab, mode: message.mode });
-    if (message.t === "ping")
-      send({ t: "pong", id: message.id, sentTs: message.sentTs, serverTs: Date.now() });
-    if (message.t === "view") {
-      views.push({ sid, w: message.w, h: message.h });
-      width = message.w;
-      height = message.h;
-      snapshot("viewport");
-    }
-    if (message.t === "resync-req") snapshot("resync");
-  });
   socket.on("close", () => {
     record.closed = true;
     note("ws-close", { sid });
-    closed.release();
     broadcastStatus();
   });
-});
+}
 
 /** The picker opens by itself soon after a click, and asks for a tap once that click is too old. */
-async function pickerReady(page) {
+async function askForFiles(page) {
+  await page.evaluate(() =>
+    fetch("/s/client-1/uploads/prepare", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ tab: "fixture-client-1" }),
+    }),
+  );
   const deadline = Date.now() + 5_000;
   while (
     !chooserOpened &&
@@ -464,11 +241,17 @@ async function captureHeader(page, name, viewport) {
         ),
         document.querySelector("#shell-menu-toggle"),
         document.querySelector("#shell-status"),
+        ...document.querySelectorAll("#new-tab, #new-temp-tab, #urlbar button"),
       ].map((element) => {
         const rect = box(element);
         const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-        const id = element.dataset.viewMode ?? element.id;
-        return { id, ...rect, hit: hit !== null && (hit === element || element.contains(hit)) };
+        const id = element.dataset.viewMode ?? (element.id || element.ariaLabel);
+        return {
+          id,
+          ...rect,
+          inHeader: header.contains(element),
+          hit: hit !== null && (hit === element || element.contains(hit)),
+        };
       }),
     };
   });
@@ -483,22 +266,33 @@ async function captureHeader(page, name, viewport) {
       `${name}: ${control.id} clips horizontally`,
     );
     assert(
-      control.y >= layout.header.y - 1 && control.bottom <= layout.header.bottom + 1,
+      !control.inHeader ||
+        (control.y >= layout.header.y - 1 && control.bottom <= layout.header.bottom + 1),
       `${name}: ${control.id} clips vertically`,
+    );
+    assert(
+      viewport.width > 760 || (control.width >= 40 && control.height >= 40),
+      `${name}: ${control.id} is too small for a finger`,
     );
     assert(control.hit, `${name}: ${control.id} is covered by another control`);
   }
-  await page.screenshot({ path: artifactPath(`client-ui-${name}.png`) });
+  await screenshot(page, `client-ui-${name}.png`);
 }
 
 try {
-  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
-  statusTimer = setInterval(broadcastStatus, 3_000);
-  const origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch({
-    executablePath: chromePath(),
-    headless: true,
+  const profiles = fakeProfiles({
+    accounts: [profile("default", "测试浏览器", { proxyId: "fixture-proxy" })],
+    proxies: [{ id: "fixture-proxy", name: "测试出口" }],
   });
+  workbench = await startWorkbench({
+    services: [serve, profiles.serve, fakeNetwork().serve],
+    pageHeaders: { "set-cookie": "fixture-device=one-context; Path=/; HttpOnly; SameSite=Lax" },
+    accepts,
+    connected,
+  });
+  const { origin } = workbench;
+  statusTimer = setInterval(broadcastStatus, 3_000);
+  browser = await launchBrowser();
   context = await browser.newContext({ viewport: { width: 1360, height: 900 } });
   // These checks exercise the DOM view, which is also the default.
   await context.addInitScript(() => {
@@ -593,12 +387,7 @@ try {
   await address.fill("https://example.com/正在编辑");
   connections
     .find((entry) => entry.sid === "client-1" && !entry.closed)
-    .socket.send(
-      JSON.stringify({
-        t: "tabs",
-        tabs: [{ id: "fixture-client-1", title, url: remoteUrl, active: true }],
-      }),
-    );
+    .send({ t: "tabs", tabs: [{ id: "fixture-client-1", title, url: remoteUrl, active: true }] });
   await firstPage.waitForFunction((title) => document.title === title, title);
   const tabTitle = firstPage.locator('.browser-tab[data-active="true"] .tab-title');
   assert.equal(await tabTitle.textContent(), title);
@@ -620,14 +409,7 @@ try {
   await viewButton("dom").click();
   await ready(firstPage, "client-1");
   assert.equal(await firstPage.evaluate(() => window.__samePage), true);
-  await firstPage.evaluate(() =>
-    fetch("/s/client-1/uploads/prepare", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ tab: "fixture-client-1" }),
-    }),
-  );
-  await pickerReady(firstPage);
+  await askForFiles(firstPage);
   const uploadsBeforeDom = uploadedFiles.length;
   await firstPage.locator("#local-file-picker").setInputFiles([
     { name: "DOM附件一.txt", mimeType: "text/plain", buffer: Buffer.from("附件一") },
@@ -641,14 +423,7 @@ try {
   assert.equal(uploadedFiles.at(-1).text, "附件二");
   await viewButton("px").click();
   await firstPage.locator('#shell-bar [data-view-mode="px"][data-current="true"]').waitFor();
-  await firstPage.evaluate(() =>
-    fetch("/s/client-1/uploads/prepare", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ tab: "fixture-client-1" }),
-    }),
-  );
-  await pickerReady(firstPage);
+  await askForFiles(firstPage);
   const uploadsBeforePx = uploadedFiles.length;
   await firstPage.locator("#local-file-picker").setInputFiles({
     name: "图像附件.txt",
@@ -658,24 +433,18 @@ try {
   await waitForUploads(uploadsBeforePx + 1);
   await firstPage.locator("#upload-panel").waitFor({ state: "hidden" });
   assert.equal(uploadedFiles.at(-1).text, "图像模式中文附件");
-  // A quick upload shows only the bar; one that takes a while offers 取消上传, which stops it.
-  await firstPage.evaluate(() =>
-    fetch("/s/client-1/uploads/prepare", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ tab: "fixture-client-1" }),
-    }),
-  );
-  await pickerReady(firstPage);
+  // The card that asked for the file goes on to show its upload, with 取消上传, which stops it.
+  await askForFiles(firstPage);
   const uploadsBeforeCancel = uploadedFiles.length;
   await firstPage.locator("#local-file-picker").setInputFiles({
     name: "慢附件.txt",
     mimeType: "text/plain",
     buffer: Buffer.from("取消"),
   });
-  await firstPage.locator("#upload-progress").waitFor();
-  assert.equal(await firstPage.locator("#upload-cancel").count(), 0, "no cancel at once");
-  await firstPage.getByRole("button", { name: "取消上传" }).click({ timeout: 4000 });
+  const uploadCard = firstPage.locator("#upload-panel");
+  await uploadCard.locator("#upload-progress").waitFor();
+  await uploadCard.getByText("慢附件.txt", { exact: true }).waitFor();
+  await uploadCard.getByRole("button", { name: "取消上传" }).click({ timeout: 4000 });
   await firstPage.locator("#upload-progress").waitFor({ state: "hidden" });
   await firstPage.locator("#upload-cancel").waitFor({ state: "hidden" });
   for (const deadline = Date.now() + 10_000; canceledUploads.length === 0;) {
@@ -684,6 +453,30 @@ try {
   }
   assert.equal(uploadedFiles.length, uploadsBeforeCancel);
   checks.slowUploadCanBeCanceled = true;
+  // After a failure another file is one press away: the page is asked for its attachment input again.
+  const choose = async (name) => {
+    const chooser = firstPage.waitForEvent("filechooser");
+    await uploadCard.getByRole("button", { name: "重新选择文件" }).click();
+    await (
+      await chooser
+    ).setFiles({ name, mimeType: "text/plain", buffer: Buffer.from("再来一次") });
+  };
+  await askForFiles(firstPage);
+  await firstPage.locator("#local-file-picker").setInputFiles({
+    name: "坏附件.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("失败"),
+  });
+  await uploadCard.getByRole("alert").waitFor();
+  assert.doesNotMatch(await uploadCard.innerText(), /HTTP|500/);
+  await choose("坏附件 2.txt");
+  await uploadCard.getByText("坏附件 2.txt", { exact: true }).waitFor();
+  await uploadCard.getByRole("alert").waitFor();
+  await choose("好附件.txt");
+  await waitForUploads(uploadsBeforeCancel + 1);
+  assert.equal(uploadedFiles.at(-1).name, "好附件.txt");
+  await uploadCard.waitFor({ state: "hidden" });
+  checks.failedUploadCanBeRepeated = true;
   await viewButton("dom").click();
   await firstPage.locator('#shell-bar [data-view-mode="dom"][data-current="true"]').waitFor();
   checks.domAndPixelAttachmentUploads = true;
@@ -702,7 +495,7 @@ try {
   );
   assert.match(await thirdPage.locator("#client-session-overlay").innerText(), /服务器内存不足/);
   const ownedLinks = await thirdPage
-    .locator(".owned-client-sessions a")
+    .locator(".client-session-actions a")
     .evaluateAll((links) => links.map((link) => link.getAttribute("href")).sort());
   assert.deepEqual(ownedLinks, ["/?sid=client-1", "/?sid=client-2"]);
   const thirdKey = creates.at(-1).clientKey;
@@ -805,10 +598,7 @@ try {
   const headerHeight = await firstPage
     .locator("#shell-bar")
     .evaluate((header) => header.getBoundingClientRect().height);
-  for (const socket of wss.clients) {
-    if (socket.readyState === 1)
-      socket.send(JSON.stringify({ t: "px-capacity", available: false }));
-  }
+  broadcast({ t: "px-capacity", available: false });
   await firstPage.waitForFunction(
     () => document.querySelector('#shell-bar [data-view-mode="px"]')?.disabled === true,
   );
@@ -818,9 +608,7 @@ try {
       .evaluate((header) => header.getBoundingClientRect().height),
     headerHeight,
   );
-  for (const socket of wss.clients) {
-    if (socket.readyState === 1) socket.send(JSON.stringify({ t: "px-capacity", available: true }));
-  }
+  broadcast({ t: "px-capacity", available: true });
   await firstPage.waitForFunction(
     () => document.querySelector('#shell-bar [data-view-mode="px"]')?.disabled === false,
   );
@@ -838,16 +626,13 @@ try {
   await viewButton("px").click();
   await firstPage.locator('#shell-bar [data-view-mode="dom"][data-current="true"]').waitFor();
   // With 画面 unavailable, a tap explains instead of doing nothing.
-  for (const socket of wss.clients)
-    if (socket.readyState === 1)
-      socket.send(JSON.stringify({ t: "px-capacity", available: false }));
+  broadcast({ t: "px-capacity", available: false });
   await firstPage.waitForFunction(
     () => document.querySelector('#shell-bar [data-view-mode="px"]')?.disabled === true,
   );
   await viewButton("dom").click();
   await firstPage.locator(".shell-view-notice").getByText("画面暂时不可用，请稍后再试").waitFor();
-  for (const socket of wss.clients)
-    if (socket.readyState === 1) socket.send(JSON.stringify({ t: "px-capacity", available: true }));
+  broadcast({ t: "px-capacity", available: true });
   await firstPage.waitForFunction(
     () => document.querySelector('#shell-bar [data-view-mode="px"]')?.disabled === false,
   );
@@ -918,21 +703,17 @@ try {
   assert.equal(connections.filter((entry) => entry.sid === "client-1" && !entry.closed).length, 1);
   checks.replacedPageTearsDownWithoutReclaiming = true;
   assert.deepEqual(pageErrors, []);
-  assert.equal(events.filter((event) => event.kind === "fixture-error").length, 0);
+  assert.deepEqual(workbench.errors, []);
 } catch (error) {
   failure = error;
   if (firstPage && !firstPage.isClosed()) {
-    await firstPage.screenshot({ path: artifactPath("client-ui-failure.png") }).catch(() => {});
+    await screenshot(firstPage, "client-ui-failure.png").catch(() => {});
   }
 } finally {
   if (statusTimer) clearInterval(statusTimer);
   firstCreateGate.release();
-  heldDelete?.release();
   await browser?.close().catch(() => {});
-  for (const socket of wss.clients) socket.terminate();
-  await new Promise((resolveClose) => wss.close(resolveClose));
-  server.closeAllConnections();
-  await new Promise((resolveClose) => server.close(resolveClose));
+  await workbench?.close();
   clearTimeout(watchdog);
   const report = {
     fixtureOnly: true,

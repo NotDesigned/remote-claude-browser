@@ -10,7 +10,7 @@ it("computes recurring pong RTT and feeds the live server clock", () => {
   const samples: number[] = [];
   const received: unknown[] = [];
   const sent: string[] = [];
-  const clock = createServerClock({ now: () => now, bufferMs: 300 });
+  const clock = createServerClock(() => now);
   const socket = {
     readyState: 1,
     onopen: null as (() => void) | null,
@@ -23,7 +23,7 @@ it("computes recurring pong RTT and feeds the live server clock", () => {
     "ws://example.test/ws",
     (message) => {
       received.push(message);
-      if (message.t === "pong") clock.observeServerTime(message.serverTs, now);
+      if (message.t === "pong") clock.observeServerTime(message.serverTs);
     },
     {
       now: () => now,
@@ -48,7 +48,6 @@ it("computes recurring pong RTT and feeds the live server clock", () => {
 
   expect(samples).toEqual([42]);
   expect(received).toEqual([{ t: "pong", id: 1, sentTs: 1_000, serverTs: 1_021 }]);
-  expect(clock.liveBufferMs()).toBe(300);
   expect(clock.estimatedServerNow()).toBe(1_042);
 
   vi.advanceTimersByTime(RTT_INTERVAL_MS);

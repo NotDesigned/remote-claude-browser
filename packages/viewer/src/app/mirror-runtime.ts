@@ -3,15 +3,7 @@
  * downloads, clipboard, voice and build-skew reloads. It reports everything the shell shows as
  * RuntimeActions; useMirrorRuntime keeps those in a reducer and starts one of these per session.
  */
-import type {
-  AgentMsg,
-  Down,
-  eventWithTime,
-  InputAckMsg,
-  ResumeCursor,
-  TabId,
-  Up,
-} from "@mirror/protocol";
+import type { Down, InputAckMsg, InputUp, ResumeCursor, TabId, Up } from "@mirror/protocol";
 import {
   CAP_LIVE_TREE,
   EventType,
@@ -22,7 +14,7 @@ import {
   editHash,
 } from "@mirror/protocol";
 import { apiRequest } from "../api";
-import { DOWNLOAD_NOTICE_MS, startClientDownload } from "../auto-download";
+import { createDownloadNotices } from "../auto-download";
 import { createBuildSkew } from "../build-skew";
 import { createClipboardWriter } from "../chrome/clipboard";
 import type { DownloadEntry } from "../chrome/downloads";
@@ -32,7 +24,7 @@ import {
   type ClientSession,
   type ViewMode,
 } from "../client-session";
-import { createServerClock, DEFAULT_LIVE_BUFFER_MS } from "../clock";
+import { createServerClock } from "../clock";
 import { attachMirrorInput } from "../input";
 import { externalLink } from "../input/default-actions";
 import { deepActiveElement, isTextEditable } from "../input/keys";
@@ -56,9 +48,10 @@ import { createKeyboardReveal } from "../input/keyboard-reveal";
 import { frameTransform } from "../input/caret";
 import { createSelectionUi } from "../input/selection-ui";
 import { pointerPosition } from "../input/pointer";
+import { FIXTURE_TAB, replayFixture } from "./fixture-replay";
 import { inputModeOverride, resolveInputMode, type InputMode } from "./input-mode";
 import type { VoiceLink } from "../media/voice";
-import { createMirror, type Mirror } from "../mirror";
+import { createMirror } from "../mirror";
 import { EventPipeline } from "../pipeline";
 import { createEchoFilter, localFieldText } from "../pipeline/echo";
 import {
@@ -76,15 +69,14 @@ import { createRebuildRestoreHooks } from "../rebuild-restore";
 import { createResyncController } from "../resync";
 import type { LinkTarget } from "../shell-bar";
 import { sessionArea } from "../storage";
+import { failureMessage } from "../polling";
 import { createFileUploadRelay, type FileUploadRelay } from "../uploads";
-import { connectGateway, type GatewaySocket } from "../ws";
+import { connectGateway, type GatewayMessage, type GatewaySocket } from "../ws";
 import type { RuntimeAction } from "./runtime-state";
 import { viewStorage } from "./view-storage";
 
 /** How long after a click on a mirror file input the page's file request belongs to that click. */
 const MIRROR_PICKER_WINDOW_MS = 5_000;
-/** The tab a fixture replay shows. */
-export const FIXTURE_TAB = "fixture-tab";
 /** Acks and stamps the inputlab keeps for smokes to read, newest last. */
 const INPUT_LAB_LOG = 4_000;
 
@@ -134,36 +126,6 @@ export interface InputLabHandle {
   };
 }
 
-async function replayFixture(path: string, mirror: Mirror, signal?: AbortSignal): Promise<void> {
-  const response = await fetch(path, { signal });
-  if (!response.ok) throw new Error(`fixture request failed: ${response.status}`);
-  const messages = (await response.json()) as AgentMsg[];
-  if (signal?.aborted) return;
-  const events = messages.flatMap((message): eventWithTime[] =>
-    message.kind === "rrweb" ? [message.e] : [],
-  );
-  const snapshotEnd = events.findIndex((event) => event.type === EventType.FullSnapshot);
-  if (snapshotEnd < 0) throw new Error("fixture has no FullSnapshot");
-  const tab = FIXTURE_TAB;
-  mirror.handle({
-    t: "snapshot",
-    tab,
-    epoch: 1,
-    seq: snapshotEnd + 1,
-    data: events.slice(0, snapshotEnd + 1),
-  });
-  const tail = events.slice(snapshotEnd + 1);
-  if (tail.length > 0) {
-    mirror.handle({
-      t: "delta",
-      tab,
-      epoch: 1,
-      seq: snapshotEnd + 2,
-      data: tail,
-    });
-  }
-}
-
 export interface MirrorRuntimeOptions {
   host: HTMLElement;
   /** The client session; a fixture page has none. */
@@ -194,11 +156,13 @@ export interface MirrorRuntimeOptions {
 }
 
 export interface MirrorRuntime {
-  disposed: boolean;
-  socket: GatewaySocket | null;
+  readonly disposed: boolean;
+  readonly socket: GatewaySocket | null;
   presentation: ReturnType<typeof createPresentation>;
   inputResync: InputResync;
   uploads: FileUploadRelay;
+  /** Files from the local picker: for the page's request or, where that has failed, a new one. */
+  selectFiles(tab: TabId, input: HTMLInputElement): void;
   /** Stops staging a pasted file, if one is on its way. */
   abortUploadRequest(): void;
   /** Stops everything; safe to call more than once. */
@@ -206,37 +170,22 @@ export interface MirrorRuntime {
 }
 
 export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime {
-  const { host, dispatch, fixturePath, dismissedDownloads } = options;
+  const { host, fixturePath } = options;
   let disposed = false;
+  /** Once stopped, what is still on its way changes nothing shown. */
+  const dispatch = (action: RuntimeAction) => {
+    if (!disposed) options.dispatch(action);
+  };
   const controller = new AbortController();
   let socket: GatewaySocket | null = null;
   let sessionId: string | null = null;
   let uploadRequest: AbortController | null = null;
   const pageUrls = new Map<TabId, string>();
-  const autoStarted = new Set<string>();
-  const shownDownloads = new Set<string>();
-  const showDownload = (id: string) => {
-    if (disposed || shownDownloads.has(id)) return;
-    shownDownloads.add(id);
-    dispatch({ type: "shown-downloads", ids: new Set(shownDownloads) });
-  };
-  const dismissDownloadSoon = (id: string) => {
-    const timer = setTimeout(() => {
-      if (disposed) return;
-      dismissedDownloads.add(id);
-      dispatch({ type: "dismiss-download", id });
-    }, DOWNLOAD_NOTICE_MS);
-    downloadTimers.add(timer);
-  };
-  const downloadTimers = new Set<ReturnType<typeof setTimeout>>();
+  const downloads = createDownloadNotices({ dismissed: options.dismissedDownloads, dispatch });
   const clipboard = createClipboardWriter({
-    onCopied: () => {
-      if (!disposed) dispatch({ type: "clipboard-error", message: null });
-    },
-    onError: () => {
-      if (!disposed)
-        dispatch({ type: "clipboard-error", message: "复制失败，请允许浏览器访问剪贴板" });
-    },
+    onCopied: () => dispatch({ type: "clipboard-error", message: null }),
+    onError: () =>
+      dispatch({ type: "clipboard-error", message: "复制失败，请允许浏览器访问剪贴板" }),
   });
   // A page from before a deploy reloads into the new build when that interrupts nothing.
   const buildSkew = createBuildSkew({
@@ -246,17 +195,14 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       return active !== null && active !== document.body && isTextEditable(active);
     },
     reload: () => window.location.reload(),
-    onStale: (stale) => {
-      if (!disposed) dispatch({ type: "build-stale", stale });
-    },
+    onStale: (stale) => dispatch({ type: "build-stale", stale }),
     storage: sessionArea(),
   });
   /** Text typed this recently may not have reached the page yet. */
   const EDITABLE_TYPING_MS = 400;
   const inputLabOn = new URLSearchParams(window.location.search).get("inputlab") === "1";
   const sequencer = createInputSequencer({
-    // Acks settle once the replay in view has played everything they cover.
-    mark: (tab, played) => mirror.mark(tab, played),
+    inView: (tab) => mirror.getActiveTab() === tab && mirror.getReplayer() !== null,
   });
   const pictureLatency = createPictureLatencyProbe({
     now: () => performance.now(),
@@ -278,10 +224,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   const replayNode = (id: number) => mirror.getReplayer()?.getMirror().getNode(id) ?? null;
   const replayNodeId = (node: Node) => mirror.getReplayer()?.getMirror().getId(node) ?? -1;
   /** Input reaches the page only from the driver, in a tab it can type in (presentation.canInput). */
-  const sendDomInput = (message: Up): boolean =>
-    "tab" in message && presentation.canInput(message.tab, "dom")
-      ? (socket?.send(message) ?? false)
-      : false;
+  const sendDomInput = (message: InputUp): boolean =>
+    presentation.canInput(message.tab, "dom") ? (socket?.send(message) ?? false) : false;
   /**
    * Asks for the page's copy of the focused editor (mirror.reconcileEditable). False when this
    * viewer cannot type in the active tab, so there is nothing to reconcile.
@@ -317,7 +261,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       const root = mirror.getReplayer()?.iframe.contentDocument;
       return root?.getSelection()?.toString() ?? "";
     },
-    onPasteFiles: (files) => void uploadPastedFiles(activeTab(), files),
+    onPasteFiles: (files) => uploadPastedFiles(activeTab(), files),
     ...(inputLabOn ? { lab: proxyLab } : {}),
   });
   // Selecting with a finger in a replay field: handles and the 剪切 / 复制 / 粘贴 / 全选 bar.
@@ -363,7 +307,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       keyDown: (event, focus) => echo.keyDown(event, focus),
     },
     reconcile: reconcileEditor,
-    onPasteFiles: (files) => void uploadPastedFiles(activeTab(), files),
+    onPasteFiles: (files) => uploadPastedFiles(activeTab(), files),
     ...(inputLabOn ? { lab: hybridLab } : {}),
   });
   // A phone's soft keyboard over the field being typed in: move the replay up above it.
@@ -453,7 +397,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     // A finished upload needs no notice: the page shows the attachment itself.
     onState: (state) => {
       uploading = state?.phase === "uploading" || state?.phase === "picking";
-      if (!disposed) dispatch({ type: "upload", state: state?.phase === "done" ? null : state });
+      dispatch({ type: "upload", state: state?.phase === "done" ? null : state });
     },
     openPicker: (multiple) => {
       if (Date.now() - mirrorPickerOpenedAt < MIRROR_PICKER_WINDOW_MS) return true;
@@ -475,9 +419,13 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   // Pasted images become attachments of the remote page: stage the files, then open the
   // remote attachment input. Its `filepick` (also published over the socket) pairs with them.
   // Like typing, only the driver of a tab it can type in pastes, and only once the session is known.
-  const uploadPastedFiles = async (tab: TabId | null, files: File[]): Promise<void> => {
+  const uploadPastedFiles = (tab: TabId | null, files: File[]) => {
+    if (tab !== null && presentation.canInput(tab, "dom")) void uploadFiles(tab, files);
+  };
+  const uploadFiles = async (tab: TabId, files: File[]): Promise<void> => {
     const sid = sessionId;
-    if (tab === null || !presentation.canInput(tab, "dom") || sid === null) return;
+    if (sid === null || files.length === 0) return;
+    const name = files[0]!.name;
     uploadRequest?.abort();
     const request = new AbortController();
     uploadRequest = request;
@@ -490,7 +438,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         multiple: files.length > 1,
         loaded: 0,
         total: 0,
-        name: `正在把粘贴的${files.length > 1 ? ` ${files.length} 个文件` : "图片"}作为附件传到远端…`,
+        name,
       },
     });
     try {
@@ -512,10 +460,11 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         state: {
           tab,
           phase: "error",
-          multiple: false,
+          multiple: files.length > 1,
           loaded: 0,
           total: 0,
-          name: `粘贴的附件未能上传：${error instanceof Error ? error.message : "请重试"}`,
+          name,
+          error: failureMessage(error, "上传失败，请重试。"),
         },
       });
     } finally {
@@ -538,20 +487,17 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     .onReset(echo.reset)
     .onReset(scroll.reset);
   const restoreHooks = createRebuildRestoreHooks().use(echo.restoreHook);
-  const clock = createServerClock({ bufferMs: DEFAULT_LIVE_BUFFER_MS });
+  const clock = createServerClock();
   let lastRtt: number | null = null;
   const latency = createLatencyProbe({
     now: () => performance.now(),
     serverNow: clock.estimatedServerNow,
     rtt: () => lastRtt,
-    mark: (tab, played) => mirror.mark(tab, played),
+    nextFrame: (shown) => void requestAnimationFrame(shown),
   });
   const resync = createResyncController({
     send: (message) => socket?.send(message) ?? false,
-    onStateChange(state) {
-      if (disposed) return;
-      dispatch({ type: "resync", state });
-    },
+    onStateChange: (state) => dispatch({ type: "resync", state }),
   });
   /** The gateway keeps each tab's current DOM (hello.caps tree1). */
   let liveTree = false;
@@ -567,12 +513,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   const mirror = createMirror({
     container: host,
     pipeline,
-    clock,
     // Each hidden tab costs this browser its page's memory, which a phone has least of.
     parkedTabs: /\bMobi/.test(navigator.userAgent) ? 1 : 2,
-    onBufferApplied: (buffer) => {
-      if (!disposed) dispatch({ type: "buffer", ms: buffer });
-    },
     restoreHooks,
     rtc: {
       // A site's video has no other way here. Canvases are few on these pages, and blank is fine.
@@ -702,7 +644,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
           mirrorPickerOpenedAt = Date.now();
         },
         onFilePickerCanceled: (tab) => uploads.cancelPick(tab),
-        onPasteFiles: (tab, files) => void uploadPastedFiles(tab, files),
+        onPasteFiles: uploadPastedFiles,
         scrollFilter: scroll,
       });
       return () => {
@@ -721,15 +663,16 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     entryTab: new URLSearchParams(window.location.search).get("tab"),
     entryMode: options.entryMode,
     preferredQuality: () => preferredPxQuality(viewStorage()),
-    onTab: (tab) => {
+    onLeaveTab: () => {
       proxyInput.flush();
       hybridInput.flush();
-      dispatch({ type: "active-tab", tab });
     },
+    onTab: (tab) => dispatch({ type: "active-tab", tab }),
     onViewMode: (mode) => dispatch({ type: "view-mode", mode }),
     onTabMode: (tab, mode) => dispatch({ type: "tab-mode", tab, mode }),
     onInputReady: (ready) => {
-      if (options.isMounted()) dispatch({ type: "input-ready", ready });
+      // Said once more as the runtime stops, when nothing takes input any longer.
+      if (options.isMounted()) options.dispatch({ type: "input-ready", ready });
     },
     onPaint: () => {
       paintedFrames++;
@@ -829,26 +772,35 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   window.addEventListener("resize", presentation.resized);
 
   const runtime: MirrorRuntime = {
-    disposed: false,
-    socket: null,
+    get disposed() {
+      return disposed;
+    },
+    get socket() {
+      return socket;
+    },
     presentation,
     inputResync,
     uploads,
+    selectFiles(tab, input) {
+      if (uploads.waiting(tab)) return uploads.select(tab, input);
+      const files = Array.from(input.files ?? []);
+      input.value = "";
+      if (presentation.isDriver()) void uploadFiles(tab, files);
+    },
     abortUploadRequest: () => uploadRequest?.abort(),
     dispose() {
       if (disposed) return;
       disposed = true;
-      runtime.disposed = true;
       clearInterval(frameRateTimer);
       controller.abort();
-      for (const timer of downloadTimers) clearTimeout(timer);
+      downloads.dispose();
       socket?.close();
+      socket = null;
       resizeObserver.disconnect();
       keyboardReveal.dispose();
       document.removeEventListener("input", revealOnInput, true);
       document.removeEventListener("keyup", revealOnInput, true);
       window.removeEventListener("resize", presentation.resized);
-      runtime.socket = null;
       options.voice()?.setSender(null);
       presentation.dispose();
       selectionUi.dispose();
@@ -862,8 +814,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       buildSkew.dispose();
       uploads.dispose();
       uploadRequest?.abort();
-      dispatch({ type: "upload", state: null });
-      if (options.isMounted()) dispatch({ type: "pixel-available", available: true });
+      options.dispatch({ type: "upload", state: null });
+      if (options.isMounted()) options.dispatch({ type: "pixel-available", available: true });
     },
   };
   options.onCreated(runtime);
@@ -879,95 +831,71 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     return runtime;
   }
 
-  const receive = (message: Down) => {
-    if (disposed) return;
-    const voice = options.voice();
-    if (message.t === "audio") {
-      voice?.play(message.pcm);
-      return;
-    }
-    if (message.t === "mic") {
-      voice?.setMic(message.tab, message.on);
-      return;
-    }
-    if (message.t === "input-ack") {
-      if (inputLabOn) {
-        inputLab.acks.push(message);
-        if (inputLab.acks.length > INPUT_LAB_LOG) inputLab.acks.shift();
-      }
-      sequencer.onAck(message);
-      return;
-    }
-    if (message.t === "input-status") {
-      dispatch({
-        type: "input-status",
-        tab: message.tab,
-        failed: message.failed,
-        reason: message.reason,
-      });
-      inputResync.status(message.tab, message.failed);
-      return;
-    }
-    if (message.t === "cpa-oauth") {
-      dispatch({ type: "oauth", tab: message.tab, status: message.status });
-      return;
-    }
-    if (message.t === "server-status") {
-      dispatch({ type: "server-status", value: message, now: Date.now() });
-      return;
-    }
-    if (message.t === "px-capacity")
-      dispatch({ type: "pixel-available", available: message.available });
-    if (message.t === "px-stats") {
-      gatewayFrames = {
-        capture: message.captureFps,
-        encode: message.encodeFps,
-        drop: message.dropFps,
-      };
-      return;
-    }
+  const onHello = (message: Extract<Down, { t: "hello" }>) => {
     // A new connection numbers its input from 1 again, and says whether acks are on.
-    if (message.t === "hello") {
-      sequencer.hello(message.caps);
-      liveTree = message.caps?.includes(CAP_LIVE_TREE) ?? false;
-      // The inputlab keeps one connection's acks: their numbers start again with it.
-      inputLab.acks.length = 0;
-      inputLab.settled.length = 0;
-    }
+    sequencer.hello(message.caps);
+    liveTree = message.caps?.includes(CAP_LIVE_TREE) ?? false;
+    // The inputlab keeps one connection's acks: their numbers start again with it.
+    inputLab.acks.length = 0;
+    inputLab.settled.length = 0;
     presentation.handle(message);
-    if (message.t === "delta") latency.received(message);
-    if ((message.t === "vid" && message.repeat !== true) || message.t === "px")
-      pictureLatency.received(message.tab);
-    if (message.t === "hello") {
-      // What this page still holds, for a connection that has just begun.
-      sendHeld(mirror.heldCursors());
-      buildSkew.observe(message.build);
-      sessionId = message.sessionId;
-      dispatch({ type: "hello", viewerId: message.viewerId, driver: message.role === "driver" });
-      void apiRequest<DownloadEntry[] | undefined>(
-        `/s/${encodeURIComponent(message.sessionId)}/downloads`,
-        "GET",
-        undefined,
-        undefined,
-        { signal: controller.signal },
-      )
-        .then((response) => {
-          if (disposed || !Array.isArray(response)) return;
-          // Closed here before a reconnect: it stays closed.
-          const listed = response.filter((entry) => !dismissedDownloads.has(entry.id));
-          dispatch({ type: "downloads", downloads: listed });
-          // Finished before this page connected: offer the link briefly, never re-download.
-          for (const entry of listed) {
-            autoStarted.add(entry.id);
-            showDownload(entry.id);
-            if (entry.state !== "active") dismissDownloadSoon(entry.id);
-          }
-        })
-        .catch(() => undefined);
-    }
-    if (message.t === "driver") {
-      dispatch({ type: "driver", viewerId: message.viewerId });
-      if (!presentation.isDriver()) {
+    // What this page still holds, for a connection that has just begun.
+    sendHeld(mirror.heldCursors());
+    buildSkew.observe(message.build);
+    sessionId = message.sessionId;
+    dispatch({ type: "hello", viewerId: message.viewerId, driver: message.role === "driver" });
+    void apiRequest<DownloadEntry[] | undefined>(
+      `/s/${encodeURIComponent(message.sessionId)}/downloads`,
+      "GET",
+      undefined,
+      undefined,
+      { signal: controller.signal },
+    )
+      .then((entries) => {
+        if (!disposed && Array.isArray(entries)) downloads.listed(entries);
+      })
+      .catch(() => undefined);
+  };
+  const receive = (message: GatewayMessage) => {
+    if (disposed) return;
+    if ("serverTs" in message && message.serverTs !== undefined)
+      clock.observeServerTime(message.serverTs);
+    switch (message.t) {
+      case "hello":
+        onHello(message);
+        break;
+      case "snapshot":
+      case "resync":
+      case "caught-up":
+      case "subtree":
+      case "mode":
+      case "vid-cfg":
+      case "view-ok":
+      case "rtc-sig":
+      case "pong":
+        presentation.handle(message);
+        break;
+      case "delta":
+        latency.received(message);
+        presentation.handle(message);
+        break;
+      case "vid":
+      case "px":
+        presentation.handle(message);
+        if (message.t === "px" || message.repeat !== true) pictureLatency.received(message.tab);
+        break;
+      case "tabs":
+        presentation.handle(message);
+        dispatch({ type: "tabs", tabs: message.tabs });
+        break;
+      case "tab-state":
+        presentation.handle(message);
+        dispatch({ type: "page-state", tab: message.tab, state: message.state });
+        break;
+      case "driver":
+        presentation.handle(message);
+        dispatch({ type: "driver", viewerId: message.viewerId });
+        if (presentation.isDriver()) break;
         // Another viewer drives now: this one types nothing and predicts nothing.
         proxyInput.flush();
         proxyInput.blur();
@@ -975,36 +903,63 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         predictOverlay.clear();
         uploads.clear();
         uploadRequest?.abort();
-      }
-    }
-    if (message.t === "presence") dispatch({ type: "presence", viewers: message.viewers });
-    if (message.t === "clip") {
-      clipboard.write(message.text);
-    }
-    if (message.t === "chrome") {
-      pageUrls.set(message.tab, message.url);
-      dispatch({ type: "chrome", message });
-    }
-    if (message.t === "tab-state")
-      dispatch({ type: "page-state", tab: message.tab, state: message.state });
-    if (message.t === "tabs") dispatch({ type: "tabs", tabs: message.tabs });
-    if (message.t === "download" && !dismissedDownloads.has(message.id)) {
-      dispatch({ type: "download", message });
-      // The link works from the start: the browser saves the file as it arrives, and shows that.
-      if (message.href && !autoStarted.has(message.id)) {
-        autoStarted.add(message.id);
-        startClientDownload(message.href, message.name);
-      }
-      if (message.state === "canceled") showDownload(message.id);
-      if (message.state === "done") {
-        // A phone's browser may refuse a save nobody tapped for, so it keeps the button.
-        if (/\bMobi/.test(navigator.userAgent)) showDownload(message.id);
-        if (shownDownloads.has(message.id)) dismissDownloadSoon(message.id);
-        else dispatch({ type: "dismiss-download", id: message.id });
-      }
-    }
-    if (message.t === "filepick" && presentation.isDriver() && sessionId !== null) {
-      uploads.handlePick(message, sessionId);
+        break;
+      case "chrome":
+        pageUrls.set(message.tab, message.url);
+        dispatch({ type: "chrome", message });
+        break;
+      case "audio":
+        options.voice()?.play(message.pcm);
+        break;
+      case "mic":
+        options.voice()?.setMic(message.tab, message.on);
+        break;
+      case "input-ack":
+        if (inputLabOn) {
+          inputLab.acks.push(message);
+          if (inputLab.acks.length > INPUT_LAB_LOG) inputLab.acks.shift();
+        }
+        sequencer.onAck(message);
+        break;
+      case "input-status":
+        dispatch({
+          type: "input-status",
+          tab: message.tab,
+          failed: message.failed,
+          reason: message.reason,
+        });
+        inputResync.status(message.tab, message.failed);
+        break;
+      case "cpa-oauth":
+        dispatch({ type: "oauth", tab: message.tab, status: message.status });
+        break;
+      case "server-status":
+        dispatch({ type: "server-status", value: message, now: Date.now() });
+        break;
+      case "px-capacity":
+        dispatch({ type: "pixel-available", available: message.available });
+        break;
+      case "px-stats":
+        gatewayFrames = {
+          capture: message.captureFps,
+          encode: message.encodeFps,
+          drop: message.dropFps,
+        };
+        break;
+      case "presence":
+        dispatch({ type: "presence", viewers: message.viewers });
+        break;
+      case "clip":
+        clipboard.write(message.text);
+        break;
+      case "download":
+        downloads.updated(message);
+        break;
+      case "filepick":
+        if (presentation.isDriver() && sessionId !== null) uploads.handlePick(message, sessionId);
+        break;
+      default:
+        message satisfies never;
     }
   };
 
@@ -1012,15 +967,11 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     visible: !document.hidden,
     connectionKey: options.connectionKey,
     onRttSample(sample) {
-      if (disposed) return;
-      mirror.observeRtt(sample);
+      clock.observeRtt(sample);
       lastRtt = sample;
       dispatch({ type: "rtt", ms: sample });
     },
-    onSpeedSample(sample) {
-      if (disposed) return;
-      dispatch({ type: "speed", bps: sample });
-    },
+    onSpeedSample: (sample) => dispatch({ type: "speed", bps: sample }),
     resumeParam: presentation.resumeParam,
     stamp: (message) => {
       const stamped = sequencer.stamp(message);
@@ -1043,7 +994,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       }
       if (state === "replaced") {
         runtime.dispose();
-        dispatch({ type: "reset", connection: "replaced" });
+        options.dispatch({ type: "reset", connection: "replaced" });
         options.onReplaced();
         return;
       }
@@ -1054,7 +1005,6 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       if (!disposed) console.warn("mirror: undecodable gateway message", error);
     },
   });
-  runtime.socket = socket;
   options.voice()?.setSender((message) => socket?.send(message));
   return runtime;
 }

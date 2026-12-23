@@ -4,9 +4,9 @@
  */
 export function RemoteCcGuide({ origin }: { origin: string }) {
   return (
-    <section class="network-card remote-cc-guide" aria-labelledby="remote-cc-guide-title">
+    <section class="section guide" aria-labelledby="remote-cc-guide-title">
       <h3 id="remote-cc-guide-title">使用说明</h3>
-      <p class="network-muted">
+      <p class="hint">
         remote-cc 让 Claude Code
         在服务器的容器里运行，界面在你电脑的终端里，命令和文件都在你的电脑上。 命令里的{" "}
         <code>&lt;服务器&gt;-cc</code> 是你电脑上的服务器别名，用 <code>remote-cc host list</code>{" "}
@@ -15,69 +15,69 @@ export function RemoteCcGuide({ origin }: { origin: string }) {
 
       <details>
         <summary>第一次使用：从安装到运行</summary>
-        <ol class="remote-cc-guide-steps">
+        <ol>
           <li>
             <strong>安装 remote-cc</strong>（在你的电脑上）
-            <p class="network-muted">Windows（PowerShell）：</p>
-            <pre>
+            <p class="hint">Windows（PowerShell）：</p>
+            <pre class="command">
               {"irm https://raw.githubusercontent.com/NotDesigned/remote-cc/main/install.ps1 | iex"}
             </pre>
-            <p class="network-muted">macOS、Linux：</p>
-            <pre>
+            <p class="hint">macOS、Linux：</p>
+            <pre class="command">
               {
                 "curl -fsSL https://raw.githubusercontent.com/NotDesigned/remote-cc/main/install.sh | sh"
               }
             </pre>
-            <p class="network-muted">
+            <p class="hint">
               以后升级用 <code>remote-cc update</code>。
             </p>
           </li>
           <li>
             <strong>拿到服务器上的账号</strong>
-            <p class="network-muted">
+            <p class="hint">
               用别人的服务器：请服务器管理员为你添加用户，他会得到一条一次性邀请码，私下发给你：
             </p>
-            <pre>{"remote-cc server user add root@<服务器> <你的用户名>   # 管理员执行"}</pre>
-            <p class="network-muted">你在自己电脑上用邀请码加入：</p>
-            <pre>{"remote-cc device join <邀请码>"}</pre>
-            <p class="network-muted">
+            <pre class="command">
+              {"remote-cc server user add root@<服务器> <你的用户名>   # 管理员执行"}
+            </pre>
+            <p class="hint">你在自己电脑上用邀请码加入：</p>
+            <pre class="command">{"remote-cc device join <邀请码>"}</pre>
+            <p class="hint">
               自己有服务器（root 或 sudo 账号）：一条命令部署，你就是第一个用户，电脑也一并配好：
             </p>
-            <pre>{"remote-cc server setup root@<服务器>"}</pre>
+            <pre class="command">{"remote-cc server setup root@<服务器>"}</pre>
           </li>
           <li>
             <strong>出口主机</strong>（每台服务器只需一次，由管理员完成）
-            <p class="network-muted">
+            <p class="hint">
               服务器管理员在服务器上部署出口主机，它让 Claude Code 经浏览器配置的节点出网：
             </p>
-            <pre>{`remote-cc server egress --rcb ${origin} root@<服务器>`}</pre>
-            <p class="network-muted">然后工作台管理员在本页「出口主机」下批准它（核对连接码）。</p>
+            <pre class="command">{`remote-cc server egress --rcb ${origin} root@<服务器>`}</pre>
+            <p class="hint">然后工作台管理员在本页「出口主机」下批准它（核对连接码）。</p>
           </li>
           <li>
             <strong>把电脑连到工作台</strong>
-            <pre>{`remote-cc rcb login ${origin}`}</pre>
-            <p class="network-muted">
+            <pre class="command">{`remote-cc rcb login ${origin}`}</pre>
+            <p class="hint">
               终端显示连接码和链接。打开链接，或在上方「批准连接」输入连接码；确认连接码和终端里的一致后批准。
             </p>
           </li>
           <li>
             <strong>在项目目录里选一个浏览器配置</strong>
-            <pre>{"cd 你的项目\nremote-cc rcb use"}</pre>
-            <p class="network-muted">
-              按序号选一个配置。以后这个目录和它的子目录都默认用这个配置和服务器。
-            </p>
+            <pre class="command">{"cd 你的项目\nremote-cc rcb use"}</pre>
+            <p class="hint">按序号选一个配置。以后这个目录和它的子目录都默认用这个配置和服务器。</p>
           </li>
           <li>
             <strong>第一次：登录这个配置的 Claude 账号</strong>
-            <pre>{"remote-cc account login"}</pre>
-            <p class="network-muted">
+            <pre class="command">{"remote-cc account login"}</pre>
+            <p class="hint">
               登录页会在这个配置的浏览器里打开（没有自动打开时，在上方「等待完成的 Claude Code
               登录」里点「打开授权页」），点「授权」即可，授权码会自动交回终端。
             </p>
           </li>
           <li>
             <strong>开始使用</strong>
-            <pre>
+            <pre class="command">
               {
                 "remote-cc                 # 启动 Claude Code\nremote-cc -- --continue   # 继续这个目录上次的对话"
               }
@@ -88,10 +88,10 @@ export function RemoteCcGuide({ origin }: { origin: string }) {
 
       <details>
         <summary>换一台新电脑</summary>
-        <ul class="remote-cc-guide-list">
+        <ul>
           <li>
             在已经能用的电脑上生成邀请码，到新电脑上加入（不用找管理员）：
-            <pre>
+            <pre class="command">
               {
                 "remote-cc device invite <服务器>-cc   # 在旧电脑上\nremote-cc device join <邀请码>        # 在新电脑上"
               }
@@ -112,7 +112,7 @@ export function RemoteCcGuide({ origin }: { origin: string }) {
 
       <details>
         <summary>切换配置、服务器和账号</summary>
-        <ul class="remote-cc-guide-list">
+        <ul>
           <li>
             查看配置和序号：<code>remote-cc rcb profiles</code>。只这一次换用别的配置：
             <code>remote-cc --rcb 2</code>；也可以写配置名称、邮箱或 id 中的一段，例如{" "}
@@ -134,7 +134,7 @@ export function RemoteCcGuide({ origin }: { origin: string }) {
 
       <details>
         <summary>常见问题</summary>
-        <dl class="remote-cc-guide-faq">
+        <dl>
           <dt>批准请求里的连接码和终端里的不一样，或者不是我发起的</dt>
           <dd>点「拒绝」。只批准你自己刚刚发起、连接码一致的请求。</dd>
           <dt>remote-cc 报「连接已失效，请重新连接」</dt>

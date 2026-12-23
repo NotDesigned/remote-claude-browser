@@ -1,0 +1,63 @@
+/* The sign-in page. Its colours, sizes and parts are the workbench's own (tokens.css and ui.css of
+   packages/viewer, which gate-page.ts puts before this); here is only how they are arranged. */
+body {
+  display: grid;
+  /* The form stands still; what is said under it extends it downwards. */
+  justify-items: center;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 26svh var(--space-4) var(--space-5);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+.login {
+  width: min(100%, 360px);
+  padding: var(--space-5);
+}
+.login,
+.login > form {
+  display: grid;
+  gap: var(--space-4);
+}
+.login h1 {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.password {
+  position: relative;
+}
+.password > input {
+  padding-right: var(--control);
+}
+.field input[aria-invalid="true"]:not(:focus-visible) {
+  border-color: var(--bad);
+}
+.reveal {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+.reveal:not([aria-pressed="true"]) .eye-slash {
+  display: none;
+}
+/* Between the two ways in. */
+.divider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.divider::before,
+.divider::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--line);
+}

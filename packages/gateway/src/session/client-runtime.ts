@@ -70,6 +70,12 @@ export interface ClientRuntimeDeps {
   grabSlots: ReturnType<typeof createGrabSlots>;
   /** Whether the picture may come from the account's own X display. */
   displayGrabbable: boolean;
+  /** The gateway's own X display, for an account without one. */
+  display: string;
+  /** Whether videos in page mode play over WebRTC. */
+  rtc: boolean;
+  /** The first page of a workspace that has none to restore. */
+  startUrl: string;
   /** A top-level page of the workspace committed a navigation. */
   onNavigated(account: Account, sid: string, message: { tab: string; url: string }): void;
   /** A tab of the workspace went away (closed, or its target detached). */
@@ -265,7 +271,7 @@ export async function createClientRuntime(
   });
   const { pixelCapacity, grabSlots } = deps;
   // Slots are counted per display: each profile's Chrome has its own (browser/display.ts).
-  const grabDisplay = account.display?.env.DISPLAY ?? process.env.DISPLAY ?? "";
+  const grabDisplay = account.display?.env.DISPLAY ?? deps.display;
   const pixels = createScreencast({
     browser: scoped,
     hubFor: (tab) => tabs.hubFor(tab),
@@ -363,7 +369,7 @@ export async function createClientRuntime(
       }
     },
   };
-  if (process.env.MIRROR_DISABLE_RTC !== "1")
+  if (deps.rtc)
     runtime.rtc = createRtcSignalRelay({
       send: scoped.send,
       callBridge: (session, method, args) => callAgentBridge(browser, session, method, args),
@@ -386,7 +392,7 @@ export async function createClientRuntime(
             t: "nav",
             tab: "",
             action: "newtab",
-            url: process.env.MIRROR_START_URL ?? "https://claude.ai/",
+            url: deps.startUrl,
           }),
         );
       else {

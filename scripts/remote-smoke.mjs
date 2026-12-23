@@ -1,7 +1,7 @@
 /** Tests the deployed A -> B path on a controlled data: page, before account login. */
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
-import { artifactPath, writeArtifact } from "./lib/artifacts.mjs";
+import { screenshot, writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 import { readProbeCredentials } from "./probe-session.mjs";
 
@@ -81,7 +81,7 @@ try {
     { timeout: 15000 },
   );
   result.checks.chineseInputAndRemoteClick = true;
-  await page.screenshot({ path: artifactPath("dom-smoke.png") });
+  await screenshot(page, "dom-smoke.png");
   await context.setOffline(true);
   await new Promise((resolve) => setTimeout(resolve, 800));
   await context.setOffline(false);
@@ -96,7 +96,7 @@ try {
   await page.getByRole("textbox", { name: "Address", exact: true }).fill("https://claude.ai/");
   await page.getByRole("textbox", { name: "Address", exact: true }).press("Enter");
   await new Promise((resolve) => setTimeout(resolve, 7000));
-  await page.screenshot({ path: artifactPath("login-ready.png") });
+  await screenshot(page, "login-ready.png");
   result.remoteAddress = await page
     .getByRole("textbox", { name: "Address", exact: true })
     .inputValue();
@@ -108,7 +108,7 @@ try {
   await writeArtifact("remote-smoke.json", JSON.stringify(result, null, 2) + "\n");
   console.log(JSON.stringify(result, null, 2));
 } catch (error) {
-  await page.screenshot({ path: artifactPath("remote-smoke-failure.png") });
+  await screenshot(page, "remote-smoke-failure.png");
   console.error(
     JSON.stringify(
       {

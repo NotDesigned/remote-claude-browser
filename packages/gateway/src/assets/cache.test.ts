@@ -27,6 +27,23 @@ describe("asset disk cache", () => {
     expect(await readFile(second!.path, "utf8")).toBe("same bytes");
   });
 
+  it("waits for a slow disk any number of times without piling up listeners", async () => {
+    const warnings: Error[] = [];
+    const collect = (warning: Error) => void warnings.push(warning);
+    process.on("warning", collect);
+    try {
+      const cache = createAssetCache(await tempDir());
+      // Every chunk is past the file stream's high-water mark, so every write waits for a drain.
+      const chunk = Buffer.alloc(256 * 1024, "x");
+      const stored = await cache.put("large", Readable.from(Array(40).fill(chunk)), metadata);
+      expect(stored!.size).toBe(40 * chunk.length);
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      process.off("warning", collect);
+    }
+    expect(warnings).toEqual([]);
+  });
+
   it("evicts the least-recently-used blob while retaining a touched entry", async () => {
     const cache = createAssetCache(await tempDir(), 6);
     await cache.put("a", Readable.from(["aaa"]), metadata);
@@ -67,6 +84,15 @@ describe("asset disk cache", () => {
     tee.end("ij");
     expect(await passed).toBe("abcdefghij");
     expect(await cache.get("big")).toBeUndefined();
+  });
+
+  it("removes what an earlier process left, which no key leads to any more", async () => {
+    const dir = await tempDir();
+    const old = await createAssetCache(dir).put("old", Readable.from(["old bytes"]), metadata);
+    const cache = createAssetCache(dir);
+    const next = await cache.put("next", Readable.from(["next"]), metadata);
+    expect(await readdir(join(dir, "sha256"))).toEqual([next!.digest]);
+    expect(old!.digest).not.toBe(next!.digest);
   });
 
   it("removes the temporary file when the reader goes away before the end", async () => {

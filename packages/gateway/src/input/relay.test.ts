@@ -27,6 +27,9 @@ function harness(
     rect?: (call: number) => Promise<CmdRes>;
     driver?: string;
     allowed?: boolean;
+    allows?: () => boolean;
+    /** Runs while Chromium takes a mouse press. */
+    pressed?: () => void;
     session?: string;
     rectTimeoutMs?: number;
     value?: () => Promise<CmdRes>;
@@ -34,6 +37,8 @@ function harness(
     wheelpoint?: (command: Extract<AgentCmdInput, { cmd: "wheelpoint" }>) => Promise<CmdRes>;
     caretTail?: () => Promise<CmdRes>;
     cdpError?: (method: string) => Error | undefined;
+    /** Holds back Chromium's answer to a command. */
+    cdpAnswer?: (params: Record<string, unknown> | undefined) => Promise<unknown> | undefined;
     remotePlatform?: () => "mac" | "other";
     hooks?: Pick<
       Parameters<typeof createInputRelay>[0],
@@ -77,8 +82,10 @@ function harness(
   };
   const send: CdpSend = async (sessionId, method, params) => {
     cdp.push({ sessionId, method, ...(params === undefined ? {} : { params }) });
+    if (params?.type === "mousePressed") options.pressed?.();
     const error = options.cdpError?.(method);
     if (error !== undefined) throw error;
+    await options.cdpAnswer?.(params);
     return {};
   };
   const relay = createInputRelay({
@@ -86,7 +93,7 @@ function harness(
     send,
     sessionFor: () => options.session ?? "session-1",
     isDriver: (viewerId) => viewerId === (options.driver ?? "driver"),
-    allowsInput: () => options.allowed ?? true,
+    allowsInput: () => options.allows?.() ?? options.allowed ?? true,
     noteInput: (tabId, hover) => notes.push(hover ? `${tabId}:hover` : tabId),
     viewportFor: () => ({ w: 640, h: 480 }),
     rectTimeoutMs: options.rectTimeoutMs ?? 10,
@@ -154,7 +161,7 @@ describe("InputRelay acknowledgement hooks", () => {
     expect(h.cdp.map((entry) => entry.method)).toEqual(["Input.insertText"]);
   });
 
-  it("serializes queued tasks with input, and knows when nothing is queued", async () => {
+  it("serializes queued tasks with input", async () => {
     let release!: (value: CmdRes) => void;
     const h = harness({
       rect: () =>
@@ -164,13 +171,11 @@ describe("InputRelay acknowledgement hooks", () => {
       rectTimeoutMs: 1000,
     });
     const order: string[] = [];
-    expect(h.relay.isIdle("tab-1")).toBe(true);
     const click = h.relay("driver", pointer("down"));
     h.relay.enqueue("tab-1", async () => {
       order.push(`task after ${h.cdp.length} input`);
     });
     const typed = h.relay("driver", { t: "text", tab: "tab-1", insert: "a" });
-    expect(h.relay.isIdle("tab-1")).toBe(false);
     await vi.waitFor(() => expect(h.rectCalls()).toBe(1));
     release({ reqId: 1, ok: true, data: { x: 10, y: 20, w: 100, h: 80, visible: true } });
     await Promise.all([click, typed]);
@@ -179,7 +184,6 @@ describe("InputRelay acknowledgement hooks", () => {
       "Input.dispatchMouseEvent",
       "Input.insertText",
     ]);
-    expect(h.relay.isIdle("tab-1")).toBe(true);
   });
 
   it("tells the acknowledgements when a tab's input is discarded", () => {
@@ -274,6 +278,43 @@ describe("InputRelay", () => {
       "mouseMoved",
     ]);
   });
+  it("sends a press and its release while the page is busy with the hover before them", async () => {
+    const answers: (() => void)[] = [];
+    const reported: [string, boolean][] = [];
+    const h = harness({
+      cdpAnswer: (params) =>
+        String(params?.type).startsWith("mouse")
+          ? new Promise<void>((answered) => answers.push(answered))
+          : undefined,
+      hooks: {
+        onDispatched: (_viewer, msg, ok) => reported.push([msg.t === "ptr" ? msg.kind : msg.t, ok]),
+      },
+    });
+    const all = [
+      h.relay("driver", { ...pointer("move"), buttons: 0 }),
+      h.relay("driver", pointer("down")),
+      h.relay("driver", pointer("up")),
+      h.relay("driver", { t: "text", tab: "tab-1", insert: "x" }),
+    ];
+    const sent = () => h.cdp.map((entry) => entry.params?.type ?? entry.method);
+    await vi.waitFor(() => expect(sent()).toEqual(["mouseMoved", "mousePressed", "mouseReleased"]));
+    // Chromium's answers are reported in the order of the input, and text waits for them all.
+    answers[2]!();
+    answers[1]!();
+    await new Promise((done) => setTimeout(done, 5));
+    expect(reported).toEqual([]);
+    expect(sent()).toHaveLength(3);
+    answers[0]!();
+    await Promise.all(all);
+    expect(sent().at(-1)).toBe("Input.insertText");
+    expect(reported).toEqual([
+      ["move", true],
+      ["down", true],
+      ["up", true],
+      ["text", true],
+    ]);
+  });
+
   it("blocks sending stale text after a failed value update and recovers after synchronization", async () => {
     let failed = true;
     const h = harness({ value: async () => ({ reqId: 1, ok: !failed }) });
@@ -579,7 +620,6 @@ describe("InputRelay", () => {
     for (let index = 0; index < 50; index++) {
       const tab = `closed-${index}`;
       expect(await h.relay("driver", { ...pointer("move"), tab, buttons: 0 })).toBe(true);
-      h.relay.resetTab(tab);
     }
     expect(h.relay.trackedTabs()).toBe(50);
     for (let index = 0; index < 50; index++) h.relay.forgetTab(`closed-${index}`);
@@ -606,10 +646,42 @@ describe("InputRelay", () => {
     expect(h.cdp).toHaveLength(sent);
   });
 
+  it("releases the button itself when the viewer's input was locked while the press was on its way", async () => {
+    let answered!: (response: CmdRes) => void;
+    const lock = { value: false };
+    const h = harness({
+      rect: () => new Promise((resolve) => (answered = resolve)),
+      pressed: () => void (lock.value = true),
+      allows: () => !lock.value,
+    });
+    const press = h.relay("driver", pointer("down"));
+    await vi.waitFor(() => expect(answered).toBeDefined());
+    answered({ reqId: 1, ok: true, data: { x: 10, y: 20, w: 100, h: 80, visible: true } });
+    await press;
+    // The viewer's own release is refused now, so nothing else would let go.
+    await expect(h.relay("driver", pointer("up"))).resolves.toBe(false);
+    expect(h.cdp.map(({ params }) => params?.type)).toEqual(["mousePressed", "mouseReleased"]);
+  });
+
   it("releases nothing on reset once the press has been released", async () => {
     const h = harness();
     await h.relay("driver", pointer("down"));
     await h.relay("driver", pointer("up"));
+    const sent = h.cdp.length;
+    h.relay.resetTab("tab-1");
+    expect(h.cdp).toHaveLength(sent);
+  });
+
+  it("lifts a finger Chromium holds when the tab is reset before it is lifted", async () => {
+    const h = harness();
+    await h.relay("driver", { ...pointer("down"), pointerType: "touch" });
+    h.relay.resetTab("tab-1");
+    // Canceled, not ended: the page must not take it for a tap. Until then Chromium tells the page
+    // of no other touch, so the next one would be lost.
+    expect(h.cdp.at(-1)).toMatchObject({
+      method: "Input.dispatchTouchEvent",
+      params: { type: "touchCancel", touchPoints: [] },
+    });
     const sent = h.cdp.length;
     h.relay.resetTab("tab-1");
     expect(h.cdp).toHaveLength(sent);

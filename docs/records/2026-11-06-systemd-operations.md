@@ -112,7 +112,7 @@ pnpm test:remote
 
 `bash scripts/limited-run.sh pnpm exec tsx scripts/two-client-smoke.mts` 使用一个临时 Chrome 和两个客户端，验证输入、视口、模式、弹窗、下载、剪贴板、跨会话拒绝、重连及已结束会话编号复用，不连接正式 Claude。前端会话流程另由 `scripts/client-ui-smoke.mjs` 验证。
 
-部署脚本在 A 构建并打包，将版本化运行目录放入 B 的 `/opt/claude-browser/releases/`，更新 `current` 链接并重启服务。HTTPS 站点配置参考 [deploy/remote/Caddyfile](../../deploy/remote/Caddyfile)，应合并到现有 Caddy 配置。
+部署脚本在 A 构建并打包，将版本化运行目录放入 B 的 `/opt/claude-browser/releases/`，更新 `current` 链接并重启服务。HTTPS 站点配置参考 [deploy/remote/Caddyfile](https://github.com/NotDesigned/remote-claude-browser/blob/v0.6.14/deploy/remote/Caddyfile)，应合并到现有 Caddy 配置。
 
 ## 状态与排查
 
@@ -128,7 +128,7 @@ ssh <server> 'systemctl status claude-browser claude-display --no-pager'
 ssh <server> 'journalctl -u claude-browser -n 30 --no-pager'
 ```
 
-资源配置位于 [deploy/remote](../../deploy/remote)。达到额度后任务会变慢或失败，应查看服务状态与日志，不要通过移除额度重试。
+资源配置位于 [deploy/remote](https://github.com/NotDesigned/remote-claude-browser/tree/v0.6.14/deploy/remote)。达到额度后任务会变慢或失败，应查看服务状态与日志，不要通过移除额度重试。
 
 ## 验证状态与授权
 

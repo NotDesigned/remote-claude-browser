@@ -5,6 +5,7 @@
  */
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Down, TabId, Up } from "@mirror/protocol";
+import { Icon } from "../ui";
 
 type ChromeState = Extract<Down, { t: "chrome" }>;
 type NavAction = Extract<Up, { t: "nav" }>["action"];
@@ -38,36 +39,33 @@ export function UrlBar({ tab, chrome, fallbackUrl = "", send }: UrlBarProps) {
     <nav id="urlbar" aria-label="Browser navigation">
       <button
         type="button"
+        className="icon-btn"
         aria-label="Back"
         title="后退"
         disabled={tab === null || !chrome?.canBack}
         onClick={() => navigate("back")}
       >
-        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
-          <path d="m14 6-6 6 6 6" />
-        </svg>
+        <Icon name="back" />
       </button>
       <button
         type="button"
+        className="icon-btn"
         aria-label="Forward"
         title="前进"
         disabled={tab === null || !chrome?.canFwd}
         onClick={() => navigate("fwd")}
       >
-        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
-          <path d="m10 6 6 6-6 6" />
-        </svg>
+        <Icon name="forward" />
       </button>
       <button
         type="button"
+        className="icon-btn"
         aria-label="Reload"
         title="刷新页面"
         disabled={tab === null}
         onClick={() => navigate("reload")}
       >
-        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
-          <path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6" />
-        </svg>
+        <Icon name="reload" />
       </button>
       <form
         onSubmit={(event) => {
@@ -79,16 +77,9 @@ export function UrlBar({ tab, chrome, fallbackUrl = "", send }: UrlBarProps) {
         }}
       >
         <span className="address-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" focusable="false">
-            <circle cx="12" cy="12" r="9" />
-            <path d="M3 12h18M12 3c4 4 4 14 0 18-4-4-4-14 0-18Z" />
-          </svg>
+          <Icon name="globe" />
         </span>
-        <span
-          className="loading-indicator"
-          data-loading={chrome?.loading || undefined}
-          aria-hidden="true"
-        />
+        {chrome?.loading && <span className="spinner" aria-hidden="true" />}
         <input
           aria-label="Address"
           type="text"

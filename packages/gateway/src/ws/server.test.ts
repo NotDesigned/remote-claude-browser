@@ -85,7 +85,7 @@ afterEach(() => vi.useRealTimers());
 
 describe("session-scoped WebSocket fanout", () => {
   it("isolates every message type to its session", () => {
-    const fanout = new Fanout(30, undefined, false);
+    const fanout = new Fanout(30, false);
     const a = peer();
     const sameSession = peer();
     const b = peer();
@@ -149,7 +149,7 @@ describe("session-scoped WebSocket fanout", () => {
 
   it("keeps same-tab delta batches separate and flushes only the joining session", () => {
     vi.useFakeTimers();
-    const fanout = new Fanout(30, undefined, false);
+    const fanout = new Fanout(30, false);
     const a = peer();
     const b = peer();
     fanout.addViewer(a.viewer, "a");
@@ -176,7 +176,7 @@ describe("session-scoped WebSocket fanout", () => {
 
   it("flushes only the recovering viewer's session when its backpressure drains", () => {
     vi.useFakeTimers();
-    const fanout = new Fanout(30, undefined, false);
+    const fanout = new Fanout(30, false);
     const slow = peer();
     const fast = peer();
     const b = peer();
@@ -203,7 +203,7 @@ describe("session-scoped WebSocket fanout", () => {
 
   it("flushes tab control messages only against their own session's pending delta", () => {
     vi.useFakeTimers();
-    const fanout = new Fanout(30, undefined, false);
+    const fanout = new Fanout(30, false);
     const a = peer();
     const b = peer();
     fanout.addViewer(a.viewer, "a");
@@ -412,7 +412,7 @@ describe("session-scoped WebSocket upgrades", () => {
 
   it("catches one viewer up from a hub's cached state without repeating it later", () => {
     const hub = readyHub("a");
-    const fanout = new Fanout(30, undefined, true);
+    const fanout = new Fanout(30, true);
     const own = peer();
     const other = peer();
     fanout.addViewer(own.viewer, "a");
@@ -434,6 +434,7 @@ describe("session-scoped WebSocket upgrades", () => {
     expect(other.socket.messages).toEqual([]);
     // The live broadcast of that same delta reaches the other viewer, not this one again.
     fanout.publishToSession("a", live);
+    fanout.flushAll();
     expect(own.socket.messages).toHaveLength(2);
     expect(other.socket.messages).toEqual([live]);
     hub.invalidateDocument();

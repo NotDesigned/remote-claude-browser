@@ -46,8 +46,10 @@
  * viewer stalled for STALL_CLOSE_MS (30 s), or whose backlog passes HARD_CAP_BYTES (64 MiB), is
  * closed and reconnects. Slow viewers cost O(1) memory and never hold back the others.
  */
-import type { NotifyEventType, NotifyPermission } from "./notify";
+import { REMOTE_FOCUS_EVENT } from "./focus";
+import type { NotifyContent, NotifyEventType, NotifyPermission, NotifyPolicy } from "./notify";
 import type { eventWithTime } from "./rrweb";
+import { WORKING_MARK_ANIMATION } from "./working-mark";
 
 /** A tab is identified by its CDP targetId. */
 export type TabId = string;
@@ -170,12 +172,9 @@ export const CAP_LIVE_TREE = "tree1";
  * Custom events whose latest one is part of a page's state: a synthesized snapshot carries the
  * latest of each (per payload id for the working mark).
  */
-export const STICKY_CUSTOM_TAGS: readonly string[] = [
-  "mirror:focus", // REMOTE_FOCUS_EVENT (focus.ts)
-  "mirror:working-mark-animation", // WORKING_MARK_ANIMATION (working-mark.ts)
-];
+export const STICKY_CUSTOM_TAGS: readonly string[] = [REMOTE_FOCUS_EVENT, WORKING_MARK_ANIMATION];
 
-/** At most this many tabs in a `held` message (as many as resume cursors). */
+/** At most this many tabs in a `held` message, and resume cursors on a reconnect. */
 export const MAX_HELD_TABS = 8;
 
 /** An `input-ack` lists at most this many refused inputs. */
@@ -189,23 +188,27 @@ export const VIEWER_REPLACED_CODE = 4009;
 export const SESSION_ENDED_CODE = 4010;
 
 /** Sent only to the viewer whose input it covers. */
-export interface InputAckMsg {
+export type InputAckMsg = {
   t: "input-ack";
   tab: TabId;
   /** Cumulative: every input of this viewer and tab with iseq <= this was dispatched or refused. */
   iseq: number;
-  /** page: fenced in the page's stream; dispatch: no fence (old agent or timeout). */
-  mode: "page" | "dispatch";
-  /** Only for mode "page": the input's effects are in the stream up to `seq` of `epoch`. */
-  epoch?: number;
-  seq?: number;
-  /** Only for mode "page"; null means no focused editable. */
-  edit?: EditState | null;
   /** Inputs in (previous ack, iseq] that were refused or failed; at most MAX_ACK_FAILED. */
   failed?: number[];
   /** The quiet fence after a burst: no newer input was waiting when it was taken. */
   final?: true;
-}
+} & (
+  | {
+      /** Fenced in the page's stream: the input's effects are in it up to `seq` of `epoch`. */
+      mode: "page";
+      epoch: number;
+      seq: number;
+      /** Null means no focused editable. */
+      edit: EditState | null;
+    }
+  /** No fence (old agent or timeout). */
+  | { mode: "dispatch" }
+);
 
 /** Gateway -> viewer. */
 export interface ServerStatusMsg {
@@ -389,19 +392,7 @@ export type Down =
    * `id` is the gateway's; text is already cut to the caps; `icon` is a same-origin asset path
    * or a data URL.
    */
-  | {
-      t: "notify";
-      id: string;
-      tab: TabId;
-      origin: string;
-      title: string;
-      body: string;
-      icon?: string;
-      tag?: string;
-      silent?: boolean;
-      requireInteraction?: boolean;
-      renotify?: boolean;
-    }
+  | ({ t: "notify"; id: string; tab: TabId; origin: string; body: string } & NotifyContent)
   /** This viewer's input up to `iseq` was handled (see InputAckMsg). */
   | InputAckMsg
   /** The page closed the notification, or it was replaced. */
@@ -512,8 +503,9 @@ export type Up =
       /** With `newtab`: open it in the session's temporary browser context (see TabMeta.temp). */
       temp?: boolean;
     }
+  | { t: "mode"; tab: TabId; mode: "dom"; quality?: undefined; video?: undefined }
   /** `video` says this browser can decode H.264 frames, which replace JPEG frames. */
-  | { t: "mode"; tab: TabId; mode: "dom" | "px"; quality?: PxQuality; video?: boolean }
+  | { t: "mode"; tab: TabId; mode: "px"; quality?: PxQuality; video?: boolean }
   /** The video decoder lost its place and needs a new stream from a keyframe. */
   | { t: "vid-key"; tab: TabId }
   /**
@@ -548,77 +540,99 @@ export type Up =
    * This device's notification settings for the session's profile (NotifyPolicy). Sent on the
    * notification feed's POST route, like the two below, never on the WebSocket.
    */
-  | {
+  | ({
       t: "notify-permission";
-      state: NotifyPermission;
-      origins: Record<string, "granted" | "denied">;
       /** The page's own random id, also on its feed (`?device=`): one say per open workbench. */
       device?: string;
-    }
+    } & NotifyPolicy)
   /** What happened to a notification this device was given. */
   | { t: "notify-event"; id: string; type: NotifyEventType }
   /** The person's answer to a `notify-ask`; "default" when they closed it unanswered. */
   | { t: "notify-answer"; id: string; state: NotifyPermission };
 
-const DOWN_TAGS: ReadonlySet<string> = new Set([
-  "hello",
-  "pong",
-  "tabs",
-  "chrome",
-  "tab-state",
-  "snapshot",
-  "delta",
-  "resync",
-  "input-status",
-  "cpa-oauth",
-  "mode",
-  "px-capacity",
-  "server-status",
-  "view-ok",
-  "css",
-  "vid-cfg",
-  "px-stats",
-  "px",
-  "rtc-sig",
-  "audio",
-  "mic",
-  "download",
-  "filepick",
-  "driver",
-  "clip",
-  "presence",
-  "notify",
-  "notify-close",
-  "notify-ask",
-  "notify-ask-end",
-  "input-ack",
-  "caught-up",
-  "subtree",
-]);
+/** What travels on the notification feed (see notify.ts), never on the WebSocket. */
+export type NotifyDown = Extract<
+  Down,
+  { t: "notify" } | { t: "notify-close" } | { t: "notify-ask" } | { t: "notify-ask-end" }
+>;
+/** What a viewer posts on the feed's route, never on the WebSocket. */
+export type NotifyUp = Extract<
+  Up,
+  { t: "notify-permission" } | { t: "notify-event" } | { t: "notify-answer" }
+>;
+/** What travels on the WebSocket. */
+export type SocketDown = Exclude<Down, NotifyDown>;
+export type SocketUp = Exclude<Up, NotifyUp>;
 
-const UP_TAGS: ReadonlySet<string> = new Set([
-  "ping",
-  "view",
-  "view-ack",
-  "ptr",
-  "key",
-  "text",
-  "value",
-  "scroll",
-  "nav",
-  "mode",
-  "px-ack",
-  "vid-key",
-  "resync-req",
-  "held",
-  "driver-transfer",
-  "rtc-sig",
-  "mic-pcm",
-  "mic-state",
-  "notify-permission",
-  "notify-event",
-  "notify-answer",
-]);
+/** The tags of `M`: one missing from the table, or one too many, does not compile. */
+const tagsOf = <M extends { t: string }>(table: Record<M["t"], true>): ReadonlySet<string> =>
+  new Set(Object.keys(table));
+
+const NOTIFY_DOWN_TAGS = tagsOf<NotifyDown>({
+  notify: true,
+  "notify-close": true,
+  "notify-ask": true,
+  "notify-ask-end": true,
+});
+
+/** `vid` is missing: it only travels as a binary frame (encodeVidBinary). */
+const SOCKET_DOWN_TAGS = tagsOf<Exclude<SocketDown, { t: "vid" }>>({
+  hello: true,
+  pong: true,
+  tabs: true,
+  chrome: true,
+  "tab-state": true,
+  snapshot: true,
+  delta: true,
+  resync: true,
+  "input-status": true,
+  "cpa-oauth": true,
+  mode: true,
+  "px-capacity": true,
+  "server-status": true,
+  "view-ok": true,
+  css: true,
+  "vid-cfg": true,
+  "px-stats": true,
+  px: true,
+  "rtc-sig": true,
+  audio: true,
+  mic: true,
+  download: true,
+  filepick: true,
+  driver: true,
+  clip: true,
+  presence: true,
+  "input-ack": true,
+  "caught-up": true,
+  subtree: true,
+});
+
+const DOWN_TAGS: ReadonlySet<string> = new Set([...SOCKET_DOWN_TAGS, ...NOTIFY_DOWN_TAGS]);
+
+const UP_TAGS = tagsOf<Up>({
+  ping: true,
+  view: true,
+  "view-ack": true,
+  ptr: true,
+  key: true,
+  text: true,
+  value: true,
+  scroll: true,
+  nav: true,
+  mode: true,
+  "px-ack": true,
+  "vid-key": true,
+  "resync-req": true,
+  held: true,
+  "driver-transfer": true,
+  "rtc-sig": true,
+  "mic-pcm": true,
+  "mic-state": true,
+  "notify-permission": true,
+  "notify-event": true,
+  "notify-answer": true,
+});
 
 /** The viewer messages that are input: they carry `iseq` and are acknowledged. */
 export type InputUp = Extract<
@@ -626,7 +640,7 @@ export type InputUp = Extract<
   { t: "ptr" } | { t: "key" } | { t: "text" } | { t: "value" } | { t: "scroll" }
 >;
 
-const INPUT_TAGS: ReadonlySet<string> = new Set(["ptr", "key", "text", "value", "scroll"]);
+const INPUT_TAGS = tagsOf<InputUp>({ ptr: true, key: true, text: true, value: true, scroll: true });
 
 export function isInputUp(msg: Up): msg is InputUp {
   return INPUT_TAGS.has(msg.t);
@@ -653,8 +667,8 @@ export function encodeMsg(msg: Down | Up): string {
   return JSON.stringify(msg);
 }
 
-/** `tags` null accepts any tag, leaving the caller to decide about ones it does not know. */
-function decode(raw: string, tags: ReadonlySet<string> | null, dir: string): unknown {
+/** The envelope of a message, whatever its tag. Throws on anything that is not one. */
+function envelope(raw: string, dir: string): { t: string } {
   let obj: unknown;
   try {
     obj = JSON.parse(raw);
@@ -664,37 +678,47 @@ function decode(raw: string, tags: ReadonlySet<string> | null, dir: string): unk
   if (typeof obj !== "object" || obj === null || typeof (obj as { t?: unknown }).t !== "string") {
     throw new Error(`${dir}: missing tag`);
   }
-  const t = (obj as { t: string }).t;
-  if (tags !== null && !tags.has(t)) throw new Error(`${dir}: unknown tag "${t}"`);
+  return obj as { t: string };
+}
+
+function decode(raw: string, tags: ReadonlySet<string>, dir: string): unknown {
+  const obj = envelope(raw, dir);
+  if (!tags.has(obj.t)) throw new Error(`${dir}: unknown tag "${obj.t}"`);
   return obj;
 }
 
-/** Viewer side: decode a gateway message. Throws on unknown/garbled input. */
+/**
+ * A well-formed message of a type this build does not know is null: during a deploy, a newer
+ * gateway may already send what an open page cannot use, and the other way round. Garbage throws.
+ */
+function decodeKnown(raw: string, tags: ReadonlySet<string>, dir: string): unknown {
+  const obj = envelope(raw, dir);
+  return tags.has(obj.t) ? obj : null;
+}
+
+/** Decodes any gateway message. Throws on an unknown one. */
 export function decodeDown(raw: string): Down {
   return decode(raw, DOWN_TAGS, "Down") as Down;
 }
 
-/** Gateway side: decode a viewer message. Throws on unknown/garbled input. */
+/** Decodes any viewer message. Throws on an unknown one. */
 export function decodeUp(raw: string): Up {
   return decode(raw, UP_TAGS, "Up") as Up;
 }
 
-/**
- * Like decodeDown, but a well-formed message of a type this build does not know is null: during
- * a deploy, a newer gateway may already send what an open page cannot use. Garbage still throws.
- */
-export function tryDecodeDown(raw: string): Down | null {
-  return decodeKnown(raw, DOWN_TAGS, "Down") as Down | null;
+/** Viewer side: a WebSocket text frame, or null for a type unknown here. */
+export function tryDecodeDown(raw: string): SocketDown | null {
+  return decodeKnown(raw, SOCKET_DOWN_TAGS, "Down") as SocketDown | null;
 }
 
-/** Like decodeUp, but null for a well-formed message of a type this build does not know. */
+/** Viewer side: a message of the notification feed, or null for a type unknown here. */
+export function tryDecodeNotify(raw: string): NotifyDown | null {
+  return decodeKnown(raw, NOTIFY_DOWN_TAGS, "Notify") as NotifyDown | null;
+}
+
+/** Gateway side: a viewer message, or null for a type unknown here. */
 export function tryDecodeUp(raw: string): Up | null {
   return decodeKnown(raw, UP_TAGS, "Up") as Up | null;
-}
-
-function decodeKnown(raw: string, tags: ReadonlySet<string>, dir: string): unknown {
-  const obj = decode(raw, null, dir);
-  return tags.has((obj as { t: string }).t) ? obj : null;
 }
 
 /** Where a viewer's replay stands for one tab: the next sequence number it expects. */
@@ -704,15 +728,12 @@ export interface ResumeCursor {
   nextSeq: number;
 }
 
-const MAX_RESUME_CURSORS = 8;
 const MAX_RESUME_PARAM_LENGTH = 2048;
 
 /** WebSocket URL parameter carrying resume cursors across a reconnect. */
 export function encodeResumeCursors(cursors: readonly ResumeCursor[]): string {
   return JSON.stringify(
-    cursors
-      .slice(0, MAX_RESUME_CURSORS)
-      .map((cursor) => [cursor.tab, cursor.epoch, cursor.nextSeq]),
+    cursors.slice(0, MAX_HELD_TABS).map((cursor) => [cursor.tab, cursor.epoch, cursor.nextSeq]),
   );
 }
 
@@ -731,12 +752,12 @@ export function decodeResumeCursors(raw: string | null | undefined): ResumeCurso
 
 /**
  * [tab, epoch, nextSeq] triples from untrusted input (a resume parameter, a `held` message):
- * well-formed entries only, at most MAX_RESUME_CURSORS of them.
+ * well-formed entries only, at most MAX_HELD_TABS of them.
  */
 export function decodeCursorTriples(value: unknown): ResumeCursor[] {
   if (!Array.isArray(value)) return [];
   const cursors: ResumeCursor[] = [];
-  for (const entry of value.slice(0, MAX_RESUME_CURSORS)) {
+  for (const entry of value.slice(0, MAX_HELD_TABS)) {
     if (!Array.isArray(entry) || entry.length !== 3) continue;
     const [tab, epoch, nextSeq] = entry as unknown[];
     if (

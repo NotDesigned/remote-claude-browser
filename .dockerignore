@@ -22,7 +22,6 @@ local
 examples
 assets
 deploy/apparmor
-deploy/windows
 compose*.yml
 .prettier*
 deploy/remote

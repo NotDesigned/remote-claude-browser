@@ -1,12 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import vm from "node:vm";
 
 import {
   BUSY_PROBE_INTERVAL_MS,
   createIdleReaper,
   MAX_BUSY_OFFLINE_MS,
   OVER_LIMIT_MIN_OFFLINE_MS,
-  PAGE_GENERATING_EXPRESSION,
   PRESSURE_MIN_OFFLINE_MS,
   STALLED_GENERATION_MS,
   type BusyState,
@@ -462,51 +460,5 @@ describe("offline sessions kept per user", () => {
     expect(h.released()).toEqual(["b"]);
     await h.reaper.sweep();
     expect(h.released()).toEqual(["b"]);
-  });
-});
-
-describe("PAGE_GENERATING_EXPRESSION", () => {
-  const button = {
-    getClientRects: () => [{}],
-    getAttribute: (name: string) => (name === "aria-label" ? "Stop response" : null),
-  };
-  const generating = (
-    pathname: string,
-    buttons: unknown[] = [button],
-    hostname = "claude.ai",
-    page = { elements: 40, text: "Hello" },
-  ) =>
-    vm.runInNewContext(PAGE_GENERATING_EXPRESSION, {
-      location: { pathname, hostname },
-      document: {
-        querySelectorAll: () => buttons,
-        getElementsByTagName: () => ({ length: page.elements }),
-        body: { textContent: page.text },
-      },
-    }) as string | false;
-
-  it("holds a page writing a reply but not a Claude Code page", () => {
-    expect(generating("/chat/abc")).toBe("40:5");
-    expect(generating("/chat/abc", [])).toBe(false);
-    expect(generating("/code")).toBe(false);
-    expect(generating("/code/session_abc")).toBe(false);
-    expect(generating("/codex")).toBe("40:5");
-  });
-
-  it("fingerprints the page so a reply that streams in can be told from a stuck one", () => {
-    const before = generating("/chat/abc", [button], "claude.ai", { elements: 40, text: "Hel" });
-    const after = generating("/chat/abc", [button], "claude.ai", { elements: 40, text: "Hello" });
-    expect(before).not.toBe(after);
-    expect(generating("/chat/abc", [button], "claude.ai", { elements: 41, text: "Hel" })).not.toBe(
-      before,
-    );
-  });
-
-  it("looks only at claude.ai, where a stop button means a reply in progress", () => {
-    expect(generating("/chat/abc", [button], "www.claude.ai")).toBeTruthy();
-    // A video site's stop button, or a lookalike host, is no reason to keep a workspace.
-    expect(generating("/watch", [button], "video.example")).toBe(false);
-    expect(generating("/chat/abc", [button], "notclaude.ai")).toBe(false);
-    expect(generating("/chat/abc", [button], "claude.ai.example")).toBe(false);
   });
 });

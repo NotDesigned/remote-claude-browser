@@ -24,7 +24,7 @@ describe("a mail's links", () => {
 
   it("open in the profile, or in a temporary window, each from its own button", () => {
     const onOpen = vi.fn();
-    const tree = MailLinkList({ links: [link], connected: true, onOpen });
+    const tree = MailLinkList({ links: [link], onOpen });
     const [own, temporary] = buttons(tree);
     expect(own?.props.children).toBe("在远程浏览器打开");
     expect(temporary?.props.children).toBe("在临时窗口打开");
@@ -35,8 +35,12 @@ describe("a mail's links", () => {
   });
 
   it("are not opened while no remote browser is connected", () => {
-    const tree = MailLinkList({ links: [link], connected: false, onOpen: vi.fn() });
-    expect(buttons(tree).map((button) => button.props.disabled)).toEqual([true, true]);
+    const onChooseBrowser = vi.fn();
+    const tree = MailLinkList({ links: [link], onChooseBrowser });
+    const [choose, ...others] = buttons(tree);
+    expect(choose?.props.children).toBe("先选择远程浏览器");
+    expect(choose?.props.onClick).toBe(onChooseBrowser);
+    expect(others).toEqual([]);
   });
 });
 

@@ -154,6 +154,19 @@ export function createPixelWindow(deps: PixelWindowDeps): PixelWindow {
     { windowId: number; saved: Bounds; id?: string; left: number; width: number; height: number }
   >();
 
+  /** Each window's last placing or restoring: one that ends a picture waits for its start. */
+  const turns = new Map<string, Promise<unknown>>();
+  const inTurn = (targetId: string, move: () => Promise<void>): Promise<void> => {
+    const moved = (turns.get(targetId) ?? Promise.resolve()).then(move);
+    const turn = moved
+      .catch(() => undefined)
+      .then(() => {
+        if (turns.get(targetId) === turn) turns.delete(targetId);
+      });
+    turns.set(targetId, turn);
+    return moved;
+  };
+
   /** X applies a move a moment after the browser reports it. */
   const locate = async (
     left: number,
@@ -232,31 +245,32 @@ export function createPixelWindow(deps: PixelWindowDeps): PixelWindow {
       await input(args);
       return true;
     },
-    async place(targetId, left, width, height) {
-      let entry = placed.get(targetId);
-      if (!entry) {
-        const { windowId, bounds } = (await deps.sendBrowser("Browser.getWindowForTarget", {
-          targetId,
-        })) as { windowId: number; bounds: Bounds };
-        entry = { windowId, saved: bounds, left, width, height };
-        placed.set(targetId, entry);
-      }
-      const { windowId } = entry;
-      await deps.sendBrowser("Browser.setContentsSize", { windowId, width, height });
-      const { bounds } = (await deps.sendBrowser("Browser.getWindowBounds", { windowId })) as {
-        bounds: Required<Bounds>;
-      };
-      const top = -(bounds.height - height);
-      await deps.sendBrowser("Browser.setWindowBounds", {
-        windowId,
-        bounds: { left, top },
-      });
-      entry.id = await locate(left, bounds.width, bounds.height, top);
-      entry.left = left;
-      entry.width = width;
-      entry.height = height;
-      await raiseWindow(entry.id);
-    },
+    place: (targetId, left, width, height) =>
+      inTurn(targetId, async () => {
+        let entry = placed.get(targetId);
+        if (!entry) {
+          const { windowId, bounds } = (await deps.sendBrowser("Browser.getWindowForTarget", {
+            targetId,
+          })) as { windowId: number; bounds: Bounds };
+          entry = { windowId, saved: bounds, left, width, height };
+          placed.set(targetId, entry);
+        }
+        const { windowId } = entry;
+        await deps.sendBrowser("Browser.setContentsSize", { windowId, width, height });
+        const { bounds } = (await deps.sendBrowser("Browser.getWindowBounds", { windowId })) as {
+          bounds: Required<Bounds>;
+        };
+        const top = -(bounds.height - height);
+        await deps.sendBrowser("Browser.setWindowBounds", {
+          windowId,
+          bounds: { left, top },
+        });
+        entry.id = await locate(left, bounds.width, bounds.height, top);
+        entry.left = left;
+        entry.width = width;
+        entry.height = height;
+        await raiseWindow(entry.id);
+      }),
     async keepOnTop(targetId) {
       const entry = placed.get(targetId);
       if (!entry?.id) return;
@@ -275,21 +289,22 @@ export function createPixelWindow(deps: PixelWindowDeps): PixelWindow {
         );
       if (covered) await raiseWindow(entry.id);
     },
-    async restore(targetId) {
-      const entry = placed.get(targetId);
-      if (!entry) return;
-      placed.delete(targetId);
-      nativePresses.delete(targetId);
-      wheelRemainders.delete(targetId);
-      await deps.sendBrowser("Browser.setWindowBounds", {
-        windowId: entry.windowId,
-        bounds: {
-          left: entry.saved.left,
-          top: entry.saved.top,
-          width: entry.saved.width,
-          height: entry.saved.height,
-        },
-      });
-    },
+    restore: (targetId) =>
+      inTurn(targetId, async () => {
+        const entry = placed.get(targetId);
+        if (!entry) return;
+        placed.delete(targetId);
+        nativePresses.delete(targetId);
+        wheelRemainders.delete(targetId);
+        await deps.sendBrowser("Browser.setWindowBounds", {
+          windowId: entry.windowId,
+          bounds: {
+            left: entry.saved.left,
+            top: entry.saved.top,
+            width: entry.saved.width,
+            height: entry.saved.height,
+          },
+        });
+      }),
   };
 }

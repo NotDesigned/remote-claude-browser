@@ -89,7 +89,7 @@
 | --------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `MIRROR_CANVAS_SITES` | 人机验证服务 | 页面模式会采样哪些网站的 canvas，逗号分隔；`none` 表示一个都不采样。空表示只采样 hCaptcha、reCAPTCHA、Cloudflare 和 Arkose 的验证页（`protocol/src/agent.ts`） |
 | `MIRROR_INPUT_ACKS`      | `shadow`                          | 页面模式的输入确认。`off` 不发确认；`shadow` 发确认，工作台只统计（见[排查 · 输入未同步](troubleshooting.md#输入未同步)）；`on` 工作台按确认判断远程输入框是否跟上，不再按固定的约 1 秒。其他值时网关拒绝启动 |
-| `MIRROR_PROXY_INPUT`     | `hybrid` | 页面模式的输入方式。`off` 用原来的方式；`on` 默认用单写者输入（输入框获得焦点后，打字先进入工作台本地的输入层，再以可信的按键和文字送到远程页面，回放里的输入框不在本地编辑），并允许单个标签页用 `?input=hybrid` 改用混合输入（直接在回放里的输入框里编辑，每次编辑以可信的按键和文字送到远程页面，见[架构](architecture.md#页面模式和资源)）；`hybrid` 默认用混合输入，仍允许 `?input=proxy`。需要输入确认：`on` 或 `hybrid` 和 `MIRROR_INPUT_ACKS=off` 一起设置时，或取其他值时，网关拒绝启动；混合输入总按确认判断（相当于 `MIRROR_INPUT_ACKS=on`）。排查时可在工作台地址后加 `?input=legacy`，只让这个标签页用原来的方式（`?input=auto` 取消；地址参数不会打开网关没有开启的方式）；`?inputlab=1` 显示诊断 |
+| `MIRROR_PROXY_INPUT`     | `hybrid` | 页面模式的默认输入方式（三种方式见[架构](architecture.md#页面模式和资源)）：`hybrid` 混合输入，`on` 单写者输入，`off` 原来的方式。前两种需要输入确认，和 `MIRROR_INPUT_ACKS=off` 一起设置时，或取其他值时，网关拒绝启动；混合输入总按确认判断（相当于 `MIRROR_INPUT_ACKS=on`）。单个标签页怎样换用别的方式见[排查 · 文字未送达](troubleshooting.md#文字未送达) |
 | `MIRROR_LIVE_TREE`       | `1`                               | 网关是否为每个标签页保存当前的页面（实时树），从它补齐新加入、重连、切回标签页和出错的查看端。`0` 改回快照加有上限的变化记录，变化记录装满后要网页重拍整页快照。其他值时网关拒绝启动 |
 
 ### 单点登录（OIDC）
@@ -163,13 +163,10 @@
 | `MIRROR_AGENT_HARDENING` | 开启                              | `0` 退回旧的采集脚本：替换的内置函数带 `__rrweb_original__` 标记、采集时临时插入隐藏 iframe、跨域 frame 的消息用固定名字、向上滚动时派发非可信的滚轮事件，rrweb 自己采集字体（canvas 见 `MIRROR_CANVAS_SNAPSHOTS`）。只在排查新行为引起的问题时使用。见[威胁模型 · 页面能否察觉](security.md#页面能否察觉) |
 | `MIRROR_ASSET_DIRECT_FALLBACK` | `range`                     | 浏览器取不到网页资源时，网关能否改用自己的网络下载（网站能从 TLS 特征看出不是浏览器）。`range` 只有分段请求（音视频拖动）由网关下载，其他返回 502；`off` 分段请求也不下载；`all` 旧行为，取不到就由网关下载。其他值网关拒绝启动。各种情况的次数见管理页概览接口的 `assetLanes` |
 
-`cpa-broker` 服务的 `environment` 里还有这些，一般不用改：
+`cpa-broker` 服务的 `environment` 里还有这一项，一般不用改：
 
 | 变量                     | 默认                     | 说明 |
 | ------------------------ | ------------------------ | ---- |
-| `CPA_BROKER_EGRESS`      | `server:8781`            | CPA 实例的 `runtime-egress:8781` 转到的地址：服务端在 `CPA_RUNTIME_NETWORK` 上经认证的代理 |
-| `CPA_BROKER_SOCKET_GID`  | `10001`                  | `cpa-broker` 的 Unix socket 所属的组，也就是网关进程的组 |
-| `CPA_DOCKER_SOCKET`      | `/var/run/docker.sock`   | 容器内 Docker socket 的路径 |
 | `CPA_BROKER_CONTAINER`   | 容器的主机名             | `cpa-broker` 自己的容器，它要把这个容器接入各个实例的网络。只在给它设置了 `hostname` 时才需要 |
 
 Compose 把密码和签名密钥作为容器的环境变量传入。能查看容器或控制 Docker 守护进程的人都能读到它们，而控制 Docker 守护进程本身就等于宿主机的 root。

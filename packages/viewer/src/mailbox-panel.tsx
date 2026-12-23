@@ -3,7 +3,8 @@ import { useAsyncAction } from "./async-action";
 import { writeLocalClipboard } from "./chrome/clipboard";
 import { TEMPORARY_WINDOW_HINT } from "./chrome/tabstrip";
 import { Panel, useConfirm } from "./panel";
-import { usePolling } from "./polling";
+import { failureMessage, usePolling } from "./polling";
+import { FormCard, FormEnd, Icon, Loading, MoreMenu, Notices, Segmented } from "./ui";
 import {
   mailboxApi,
   mailboxLabel,
@@ -17,11 +18,13 @@ import {
   MailHtmlView,
   stripBidiControls,
 } from "./mail-view";
-import "./user-panel.css";
-import "./mailbox-panel.css";
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" });
 const MAX_MAIL_LINKS = 20;
+const BODY_VIEWS = [
+  ["html", "排版视图"],
+  ["text", "纯文本"],
+] as const;
 
 /** Pulls unique HTTP(S) links out of plain-text mail without turning them into local anchors. */
 export function extractMailLinks(text: string): string[] {
@@ -68,48 +71,196 @@ export function extractMailLinks(text: string): string[] {
 export function MailLinkList({
   links,
   browserProfileName,
-  connected,
   onOpen,
+  onChooseBrowser,
 }: {
   links: readonly string[];
   browserProfileName?: string;
-  connected: boolean;
-  onOpen(url: string, temporary?: boolean): void;
+  /** Absent while no remote browser is connected. */
+  onOpen?(url: string, temporary?: boolean): void;
+  onChooseBrowser?(): void;
 }) {
   return (
-    <div class="mailbox-links" role="region" aria-label="邮件内链接">
-      <p class="user-panel-muted mailbox-links-hint">
-        {connected
-          ? `为避免暴露本机网络地址，请通过远程浏览器${browserProfileName ? `（${browserProfileName}）` : ""}打开邮件链接。登录链接在已登录的浏览器里打不开时，可改用「在临时窗口打开」：`
-          : "当前未连接远程浏览器；请勿复制到本机浏览器打开邮件链接。"}
-      </p>
-      <ul class="mailbox-link-list">
+    <div class="stack" role="region" aria-label="邮件内链接">
+      {onOpen ? (
+        <p class="hint">
+          链接在远程浏览器{browserProfileName && `（${browserProfileName}）`}
+          里打开；登录链接打不开时，可改用「在临时窗口打开」。
+        </p>
+      ) : (
+        <div class="section-head">
+          <p class="hint">这些链接在远程浏览器里打开，请勿复制到本机浏览器。</p>
+          {onChooseBrowser && (
+            <button type="button" class="btn" onClick={onChooseBrowser}>
+              先选择远程浏览器
+            </button>
+          )}
+        </div>
+      )}
+      <ul class="list">
         {links.map((url) => (
-          <li key={url} class="mailbox-link-item">
+          <li key={url}>
             <code class="mailbox-link-url">{stripBidiControls(url)}</code>
-            <span class="mailbox-link-actions">
-              <button
-                type="button"
-                class="user-panel-save"
-                disabled={!connected}
-                onClick={() => onOpen(url)}
-              >
-                在远程浏览器打开
-              </button>
-              <button
-                type="button"
-                class="mailbox-link-temporary"
-                disabled={!connected}
-                title={TEMPORARY_WINDOW_HINT}
-                onClick={() => onOpen(url, true)}
-              >
-                在临时窗口打开
-              </button>
-            </span>
+            {onOpen && (
+              <span class="actions">
+                <button type="button" class="btn" onClick={() => onOpen(url)}>
+                  在远程浏览器打开
+                </button>
+                <button
+                  type="button"
+                  class="btn dashed"
+                  title={TEMPORARY_WINDOW_HINT}
+                  onClick={() => onOpen(url, true)}
+                >
+                  在临时窗口打开
+                </button>
+              </span>
+            )}
           </li>
         ))}
       </ul>
     </div>
+  );
+}
+
+function CreateAddress(props: {
+  domains: readonly string[];
+  defaultDomain: string | undefined;
+  busy: boolean;
+  onCreate(details: Parameters<typeof mailboxApi.create>[0]): void;
+  onCancel(): void;
+}) {
+  const { busy } = props;
+  const [domain, setDomain] = useState(props.defaultDomain);
+  const [localPart, setLocalPart] = useState("");
+  const [label, setLabel] = useState("");
+  return (
+    <FormCard
+      title="新建地址"
+      onSubmit={() => props.onCreate({ label, domain, ...(localPart && { localPart }) })}
+      onCancel={props.onCancel}
+    >
+      <label class="field">
+        地址名称（选填）
+        <input
+          placeholder="留空生成双词地址"
+          title="使用英文字母、数字和中间的连字符"
+          pattern="[A-Za-z0-9](?:[A-Za-z0-9\-]{0,62}[A-Za-z0-9])?"
+          maxLength={64}
+          value={localPart}
+          disabled={busy}
+          autoCapitalize="none"
+          spellcheck={false}
+          onInput={(event) => setLocalPart(event.currentTarget.value)}
+        />
+      </label>
+      {props.domains.length > 1 && (
+        <label class="field">
+          收件域名
+          <select
+            value={domain}
+            disabled={busy}
+            onChange={(event) => setDomain(event.currentTarget.value)}
+          >
+            {props.domains.map((item) => (
+              <option key={item} value={item}>
+                {item}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {localPart && (
+        <p class="mailbox-address hint">
+          {localPart.toLowerCase()}@{domain}
+        </p>
+      )}
+      <label class="field">
+        地址备注（选填）
+        <input
+          maxLength={80}
+          placeholder="工作浏览器"
+          value={label}
+          disabled={busy}
+          onInput={(event) => setLabel(event.currentTarget.value)}
+        />
+      </label>
+      <FormEnd busy={busy} submit={busy ? "正在创建…" : "创建地址"} onCancel={props.onCancel} />
+    </FormCard>
+  );
+}
+
+/** An address that already receives mail elsewhere: the code sent there proves whose it is. */
+function ClaimAddress(props: {
+  /** The address the code went to. */
+  sentTo: string;
+  domain: string | undefined;
+  busy: boolean;
+  onSend(address: string): void;
+  onConfirm(code: string): void;
+  onChangeAddress(): void;
+  onCancel(): void;
+}) {
+  const { sentTo, busy } = props;
+  const [value, setValue] = useState("");
+  return (
+    <FormCard
+      title="添加已有地址"
+      onSubmit={() => (sentTo ? props.onConfirm(value) : props.onSend(value))}
+      onCancel={props.onCancel}
+    >
+      {sentTo ? (
+        <>
+          <p class="mailbox-address hint" role="status">
+            在原邮箱或 Resend 收件页查看发往 {sentTo} 的 8 位验证码。
+          </p>
+          <label class="field">
+            验证码
+            <input
+              value={value}
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              pattern="[0-9]{8}"
+              maxLength={8}
+              disabled={busy}
+              required
+              onInput={(event) => setValue(event.currentTarget.value)}
+            />
+          </label>
+        </>
+      ) : (
+        <label class="field">
+          已有邮箱地址
+          <input
+            value={value}
+            type="email"
+            autoComplete="email"
+            placeholder={`name@${props.domain}`}
+            maxLength={254}
+            disabled={busy}
+            required
+            onInput={(event) => setValue(event.currentTarget.value)}
+          />
+        </label>
+      )}
+      <FormEnd busy={busy} submit={sentTo ? "确认绑定" : "发送验证码"} onCancel={props.onCancel}>
+        {sentTo && (
+          <>
+            <button
+              type="button"
+              class="btn quiet"
+              disabled={busy}
+              onClick={() => props.onSend(sentTo)}
+            >
+              重发验证码
+            </button>
+            <button type="button" class="btn quiet" disabled={busy} onClick={props.onChangeAddress}>
+              修改地址
+            </button>
+          </>
+        )}
+      </FormEnd>
+    </FormCard>
   );
 }
 
@@ -137,16 +288,13 @@ export function MailboxPanel({
   const [addressId, setAddressId] = useState("");
   const [addressForm, setAddressForm] = useState<"create" | "claim">();
   const [claimAddress, setClaimAddress] = useState("");
-  const [localPart, setLocalPart] = useState("");
-  const [selectedDomain, setSelectedDomain] = useState("");
   const { busy, error, setError, run } = useAsyncAction();
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [selectedMessage, setSelectedMessage] = useState<MailboxMessage>();
   const [contents, setContents] = useState<MailboxContents>();
   const [bodyView, setBodyView] = useState<"html" | "text">("html");
   const address = mailboxes?.addresses.find((item) => item.id === addressId);
-  const domains = mailboxes?.domains ?? [];
-  const domain = selectedDomain || mailboxes?.domain;
 
   // Every 5 s while an address is chosen; a failed poll shows until one succeeds.
   const polled = usePolling(() => mailboxApi.messages(addressId), 5_000, {
@@ -191,22 +339,17 @@ export function MailboxPanel({
     setCopied(false);
     setError(null);
   };
-  useEffect(() => {
-    let active = true;
-    void mailboxApi.addresses().then(
-      (result) => {
-        if (!active) return;
-        setMailboxes(result);
-        setAddressId(result.addresses[0]?.id ?? "");
-      },
-      (failure: Error) => {
-        if (active) setError(failure.message);
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, []);
+  const load = async () => {
+    setLoadError(null);
+    try {
+      const result = await mailboxApi.addresses();
+      setMailboxes(result);
+      setAddressId(result.addresses[0]?.id ?? "");
+    } catch (failure) {
+      setLoadError(failureMessage(failure));
+    }
+  };
+  useEffect(() => void load(), []);
   useEffect(() => {
     if (!selectedMessage) return;
     let active = true;
@@ -258,6 +401,15 @@ export function MailboxPanel({
     });
   };
 
+  const startCreating = () => {
+    setError(null);
+    setAddressForm("create");
+  };
+  const startClaiming = () => {
+    setError(null);
+    setClaimAddress(mailboxes?.pendingClaim ?? "");
+    setAddressForm("claim");
+  };
   const sendClaimCode = (target: string) =>
     run(async () => {
       const { address } = await mailboxApi.startClaim(target);
@@ -265,380 +417,229 @@ export function MailboxPanel({
       setMailboxes((current) => ({ ...current!, pendingClaim: address }));
     });
 
+  const openUrl =
+    onOpenUrlInBrowser &&
+    ((url: string, temporary = false) =>
+      onOpenUrlInBrowser(url, temporary ? { temporary: true } : undefined));
+  /** A link in the letter itself; without a remote browser, the way to one. */
+  const activateMailUrl = async (url: string) => {
+    if (openUrl) openUrl(url);
+    else if (
+      await confirm({
+        title: "先选择远程浏览器？",
+        message: "邮件里的链接只在远程浏览器里打开，以免暴露本机网络地址。",
+        confirmLabel: "选择远程浏览器",
+      })
+    )
+      onChooseBrowser?.();
+  };
+  const showHtml = Boolean(contents?.html) && bodyView === "html";
+  const links = contents
+    ? [
+        ...new Set([
+          ...extractSanitizedHtmlLinks(contents.html),
+          ...extractMailLinks(contents.text),
+        ]),
+      ].slice(0, MAX_MAIL_LINKS)
+    : [];
+
   return (
-    <Panel
-      variant="user"
-      class="mailbox-panel"
-      onClose={onClose}
-      titleId="mailbox-title"
-      title="收件箱"
-      closeLabel="关闭收件箱"
-    >
-      {error && (
-        <p class="user-panel-message user-panel-error" role="alert">
-          {error}
-        </p>
-      )}
-      {polled.error && polled.error !== error && (
-        <p class="user-panel-message user-panel-error" role="alert">
-          {polled.error}
-        </p>
-      )}
-      {!mailboxes && !error && (
-        <p class="user-panel-form user-panel-muted" role="status">
-          正在读取收件地址…
-        </p>
-      )}
-      {mailboxes && (
-        <>
-          {!mailboxes.enabled && (
-            <p class="user-panel-form user-panel-muted">管理员尚未启用域名收件。</p>
-          )}
-          {(mailboxes.enabled || address) && (
-            <section class="user-panel-form mailbox-addresses">
-              {address && (
-                <>
-                  <label>
-                    收件地址
-                    <select
-                      value={addressId}
-                      disabled={busy}
-                      onChange={(event) => selectAddress(event.currentTarget.value)}
-                    >
-                      {mailboxes.addresses.map((item) => (
-                        <option key={item.id} value={item.id}>
-                          {mailboxLabel(item)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <p class="mailbox-address">{address.address}</p>
-                </>
-              )}
-              {addressForm === "create" ? (
-                <form
-                  class="mailbox-create"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const label = String(new FormData(event.currentTarget).get("label"));
-                    void run(async () => {
-                      const { address } = await mailboxApi.create({
-                        label,
-                        domain,
-                        ...(localPart && { localPart }),
-                      });
-                      addAddress(address);
-                    });
-                  }}
+    <Panel onClose={onClose} titleId="mailbox-title" title="收件箱" closeLabel="关闭收件箱">
+      <div class="dialog-body">
+        <Notices
+          errors={[error]}
+          polled={loadError ? { error: loadError, refresh: load } : polled}
+        />
+        {!mailboxes && !loadError && (
+          <div class="section">
+            <Loading>正在读取收件地址…</Loading>
+          </div>
+        )}
+        {mailboxes && !mailboxes.enabled && (
+          <div class="section">
+            <p class="hint">管理员尚未启用域名收件。</p>
+          </div>
+        )}
+        {mailboxes && (mailboxes.enabled || address) && !selectedMessage && (
+          <section class="section" aria-label="地址">
+            {addressForm === "create" ? (
+              <CreateAddress
+                domains={mailboxes.domains ?? []}
+                defaultDomain={mailboxes.domain}
+                busy={busy}
+                onCreate={(details) =>
+                  void run(async () => addAddress((await mailboxApi.create(details)).address))
+                }
+                onCancel={() => setAddressForm(undefined)}
+              />
+            ) : addressForm === "claim" ? (
+              <ClaimAddress
+                key={claimAddress}
+                sentTo={claimAddress}
+                domain={mailboxes.domain}
+                busy={busy}
+                onSend={(target) => void sendClaimCode(target)}
+                onConfirm={(code) =>
+                  void run(async () =>
+                    addAddress((await mailboxApi.confirmClaim(claimAddress, code)).address),
+                  )
+                }
+                onChangeAddress={() => setClaimAddress("")}
+                onCancel={() => setAddressForm(undefined)}
+              />
+            ) : address ? (
+              <div class="field-row mailbox-row">
+                <div class="field">
+                  <select
+                    aria-label="收件地址"
+                    value={addressId}
+                    disabled={busy}
+                    onChange={(event) => selectAddress(event.currentTarget.value)}
+                  >
+                    {mailboxes.addresses.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {mailboxLabel(item)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  class="icon-btn"
+                  aria-label={copied ? "已复制" : "复制地址"}
+                  title={copied ? "已复制" : "复制地址"}
+                  onClick={() =>
+                    void writeLocalClipboard(address.address).then(
+                      () => setCopied(true),
+                      (failure: Error) => setError(failure.message),
+                    )
+                  }
                 >
-                  {domains.length > 1 && (
-                    <label>
-                      收件域名
-                      <select
-                        value={domain}
-                        disabled={busy}
-                        onChange={(event) => setSelectedDomain(event.currentTarget.value)}
-                      >
-                        {domains.map((item) => (
-                          <option key={item} value={item}>
-                            {item}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
-                  <label>
-                    地址名称（选填）
-                    <input
-                      name="localPart"
-                      placeholder="留空生成双词地址"
-                      title="使用英文字母、数字和中间的连字符"
-                      pattern="[A-Za-z0-9](?:[A-Za-z0-9\-]{0,62}[A-Za-z0-9])?"
-                      maxLength={64}
-                      value={localPart}
-                      disabled={busy}
-                      autoCapitalize="none"
-                      spellcheck={false}
-                      onInput={(event) => setLocalPart(event.currentTarget.value)}
-                    />
-                  </label>
-                  {localPart && (
-                    <p class="mailbox-address user-panel-muted">
-                      {localPart.toLowerCase()}@{domain}
-                    </p>
-                  )}
-                  <label>
-                    地址备注（选填）
-                    <input name="label" maxLength={80} placeholder="工作浏览器" disabled={busy} />
-                  </label>
-                  <div class="user-panel-actions">
-                    <button type="submit" class="user-panel-save" disabled={busy}>
-                      {busy ? "正在创建…" : "创建地址"}
-                    </button>
-                    <button type="button" disabled={busy} onClick={() => setAddressForm(undefined)}>
-                      取消
-                    </button>
-                  </div>
-                </form>
-              ) : addressForm === "claim" ? (
-                <form
-                  class="mailbox-create"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const fields = new FormData(event.currentTarget);
-                    if (!claimAddress) {
-                      void sendClaimCode(String(fields.get("address")));
-                      return;
-                    }
-                    void run(async () => {
-                      const { address } = await mailboxApi.confirmClaim(
-                        claimAddress,
-                        String(fields.get("code")),
-                      );
-                      addAddress(address);
-                    });
-                  }}
-                >
-                  {claimAddress ? (
-                    <>
-                      <p class="mailbox-address user-panel-muted" role="status">
-                        在原邮箱或 Resend 收件页查看发往 {claimAddress} 的 8 位验证码。
-                      </p>
-                      <label>
-                        验证码
-                        <input
-                          name="code"
-                          inputMode="numeric"
-                          autoComplete="one-time-code"
-                          pattern="[0-9]{8}"
-                          maxLength={8}
-                          disabled={busy}
-                          required
-                        />
-                      </label>
-                    </>
-                  ) : (
-                    <label>
-                      已有邮箱地址
-                      <input
-                        name="address"
-                        type="email"
-                        autoComplete="email"
-                        placeholder={`name@${domain}`}
-                        maxLength={254}
-                        disabled={busy}
-                        required
-                      />
-                    </label>
-                  )}
-                  <div class="user-panel-actions">
-                    <button type="submit" class="user-panel-save" disabled={busy}>
-                      {claimAddress ? "确认绑定" : "发送验证码"}
-                    </button>
-                    {claimAddress && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void sendClaimCode(claimAddress)}
-                        >
-                          重发验证码
-                        </button>
-                        <button type="button" disabled={busy} onClick={() => setClaimAddress("")}>
-                          修改地址
-                        </button>
-                      </>
-                    )}
-                    <button type="button" disabled={busy} onClick={() => setAddressForm(undefined)}>
-                      取消
-                    </button>
-                  </div>
-                </form>
-              ) : (
-                <div class="user-panel-actions">
-                  {mailboxes.enabled && (
-                    <button
-                      type="button"
-                      class="user-panel-save"
-                      disabled={busy}
-                      onClick={() => {
-                        setLocalPart("");
-                        setAddressForm("create");
-                      }}
-                    >
-                      新建地址
-                    </button>
-                  )}
+                  <Icon name={copied ? "check" : "copy"} />
+                </button>
+                <MoreMenu
+                  label="管理收件地址"
+                  menuLabel="收件地址操作"
+                  disabled={busy}
+                  items={[
+                    mailboxes.enabled && { text: "新建地址", onPick: startCreating },
+                    mailboxes.canClaim && { text: "添加已有地址", onPick: startClaiming },
+                    { text: "删除地址", danger: true, onPick: () => void deleteAddress() },
+                  ]}
+                />
+              </div>
+            ) : (
+              <div class="first-use">
+                <p class="hint">还没有收件地址，新建一个用来注册和验证网站。</p>
+                <div class="actions">
+                  <button type="button" class="btn primary" disabled={busy} onClick={startCreating}>
+                    新建地址
+                  </button>
                   {mailboxes.canClaim && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => {
-                        setError(null);
-                        setClaimAddress(mailboxes.pendingClaim ?? "");
-                        setAddressForm("claim");
-                      }}
-                    >
+                    <button type="button" class="btn" disabled={busy} onClick={startClaiming}>
                       添加已有地址
                     </button>
                   )}
-                  {address && (
-                    <button type="button" disabled={busy} onClick={() => void deleteAddress()}>
-                      删除地址
-                    </button>
-                  )}
-                  {address && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void writeLocalClipboard(address.address).then(
-                          () => setCopied(true),
-                          (failure: Error) => setError(failure.message),
-                        )
-                      }
-                    >
-                      {copied ? "已复制" : "复制地址"}
-                    </button>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+        {address && (
+          <section class="section" aria-label="邮件">
+            {selectedMessage ? (
+              <>
+                <div class="section-head">
+                  <button type="button" class="btn quiet" onClick={() => openMessage(undefined)}>
+                    <Icon name="back" />
+                    返回邮件列表
+                  </button>
+                  {contents?.html && (
+                    <Segmented
+                      label="邮件显示方式"
+                      value={bodyView}
+                      options={BODY_VIEWS}
+                      onChange={(view) => setBodyView(view)}
+                    />
                   )}
                 </div>
-              )}
-            </section>
-          )}
-        </>
-      )}
-      {address && (
-        <section class="user-panel-form mailbox-messages" aria-label="邮件">
-          {selectedMessage ? (
-            <>
-              <div class="user-panel-actions mailbox-message-toolbar">
-                <button type="button" onClick={() => openMessage(undefined)}>
-                  返回邮件列表
-                </button>
-                {contents?.html && (
-                  <div class="mailbox-view-switch" role="group" aria-label="邮件显示方式">
-                    <button
-                      type="button"
-                      class={bodyView === "html" ? "user-panel-save" : undefined}
-                      aria-pressed={bodyView === "html"}
-                      onClick={() => setBodyView("html")}
-                    >
-                      排版视图
-                    </button>
-                    <button
-                      type="button"
-                      class={bodyView === "text" ? "user-panel-save" : undefined}
-                      aria-pressed={bodyView === "text"}
-                      onClick={() => setBodyView("text")}
-                    >
-                      纯文本
-                    </button>
-                  </div>
+                <div class="row">
+                  <h3 ref={messageHeading} tabIndex={-1}>
+                    {stripBidiControls(contents?.subject ?? selectedMessage.subject) || "无主题"}
+                  </h3>
+                  <p class="hint">
+                    {stripBidiControls(contents?.from ?? selectedMessage.from)} ·{" "}
+                    {dateTime.format(selectedMessage.receivedAt)}
+                  </p>
+                </div>
+                {contents?.authenticated === false && (
+                  <p class="message" data-tone="bad" role="alert">
+                    发件人域名未通过身份验证（DMARC），请警惕伪造发件人或钓鱼链接。
+                  </p>
                 )}
-              </div>
-              <h3 ref={messageHeading} tabIndex={-1}>
-                {stripBidiControls(contents?.subject ?? selectedMessage.subject) || "无主题"}
-              </h3>
-              <p class="user-panel-muted">
-                {stripBidiControls(contents?.from ?? selectedMessage.from)} ·{" "}
-                {dateTime.format(selectedMessage.receivedAt)}
-              </p>
-              {contents?.authenticated === false && (
-                <p class="user-panel-message user-panel-error mailbox-auth-warning" role="alert">
-                  发件人域名未通过身份验证（DMARC），请警惕伪造发件人或钓鱼链接。
-                </p>
-              )}
-              {contents ? (
-                <>
-                  {(() => {
-                    const showHtml = Boolean(contents.html) && bodyView === "html";
-                    const links = [
-                      ...new Set([
-                        ...extractSanitizedHtmlLinks(contents.html),
-                        ...extractMailLinks(contents.text),
-                      ]),
-                    ].slice(0, MAX_MAIL_LINKS);
-                    const activateMailUrl = (url: string, temporary = false) => {
-                      if (!onOpenUrlInBrowser) {
-                        setError("当前未连接远程浏览器；请先选择远程浏览器后再打开邮件链接。");
-                        return;
-                      }
-                      onOpenUrlInBrowser(url, temporary ? { temporary: true } : undefined);
-                    };
-                    return (
-                      <>
-                        {showHtml && (
-                          <p class="user-panel-muted mailbox-privacy-note">
-                            已屏蔽外部图片以防追踪；点击邮件内按钮或链接将在远程浏览器打开。
-                          </p>
-                        )}
-                        {!onOpenUrlInBrowser && links.length > 0 && onChooseBrowser && (
-                          <div class="user-panel-actions">
-                            <button
-                              type="button"
-                              class="user-panel-save"
-                              onClick={() => onChooseBrowser()}
-                            >
-                              先选择远程浏览器
-                            </button>
-                          </div>
-                        )}
-                        {showHtml ? (
-                          <MailHtmlView html={contents.html!} onActivateLink={activateMailUrl} />
-                        ) : (
-                          <pre class="mailbox-body">{contents.text || "邮件没有正文。"}</pre>
-                        )}
-                        {links.length > 0 && (
-                          <MailLinkList
-                            links={links}
-                            browserProfileName={browserProfileName}
-                            connected={Boolean(onOpenUrlInBrowser)}
-                            onOpen={activateMailUrl}
-                          />
-                        )}
-                      </>
-                    );
-                  })()}
-                </>
-              ) : (
-                <p class="user-panel-muted" role="status">
-                  正在读取邮件…
-                </p>
-              )}
-            </>
-          ) : (
-            <>
-              <h3 ref={listHeading} tabIndex={-1}>
-                邮件
-              </h3>
-              {messages?.length ? (
-                <ul class="mailbox-list">
-                  {messages.map((message) => (
-                    <li key={message.id}>
-                      <button
-                        type="button"
-                        data-message-id={message.id}
-                        onClick={() => {
-                          setContents(undefined);
-                          openMessage(message);
-                        }}
-                      >
-                        <strong>{stripBidiControls(message.subject) || "无主题"}</strong>
-                        <span class="user-panel-muted">
-                          {stripBidiControls(message.from)} · {dateTime.format(message.receivedAt)}
-                        </span>
-                      </button>
-                    </li>
+                {!contents && <Loading>正在读取邮件…</Loading>}
+                {contents &&
+                  (showHtml ? (
+                    <>
+                      <MailHtmlView
+                        html={contents.html!}
+                        onActivateLink={(url) => void activateMailUrl(url)}
+                      />
+                      <p class="hint">已屏蔽外部图片以防追踪。</p>
+                    </>
+                  ) : (
+                    <pre class="mailbox-body">{contents.text || "邮件没有正文。"}</pre>
                   ))}
-                </ul>
-              ) : (
-                <p class="user-panel-muted" role="status">
-                  {messages ? "还没有邮件。" : "正在读取邮件…"}
-                </p>
-              )}
-            </>
-          )}
-        </section>
-      )}
+                {links.length > 0 && (
+                  <MailLinkList
+                    links={links}
+                    browserProfileName={browserProfileName}
+                    onOpen={openUrl}
+                    onChooseBrowser={onChooseBrowser}
+                  />
+                )}
+              </>
+            ) : (
+              <>
+                <h3 ref={listHeading} tabIndex={-1}>
+                  邮件
+                </h3>
+                {messages === undefined ? (
+                  <Loading>正在读取邮件…</Loading>
+                ) : messages.length === 0 ? (
+                  <p class="empty" role="status">
+                    还没有邮件。
+                  </p>
+                ) : (
+                  <ul class="mailbox-list">
+                    {messages.map((message) => (
+                      <li key={message.id}>
+                        <button
+                          type="button"
+                          class="item"
+                          data-message-id={message.id}
+                          onClick={() => {
+                            setContents(undefined);
+                            openMessage(message);
+                          }}
+                        >
+                          <span class="row-title">
+                            <strong>{stripBidiControls(message.subject) || "无主题"}</strong>
+                          </span>
+                          <span class="hint">
+                            {stripBidiControls(message.from)} ·{" "}
+                            {dateTime.format(message.receivedAt)}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </>
+            )}
+          </section>
+        )}
+      </div>
       {dialog}
     </Panel>
   );

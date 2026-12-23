@@ -12,7 +12,7 @@ export interface RingEntry {
 }
 
 export class DeltaRing {
-  private entries: RingEntry[] = [];
+  private entries: (RingEntry | undefined)[] = [];
   /** Index of the oldest entry still held: eviction moves it instead of shifting the array. */
   private head = 0;
   /** Bytes of the entries it holds. */
@@ -39,6 +39,8 @@ export class DeltaRing {
     this.bytes += entry.bytes;
     while (this.size > this.maxEvents || (this.bytes > this.maxBytes && this.size > 1)) {
       const oldest = this.entries[this.head]!;
+      // The array is copied only now and then: what left the ring must not stay in memory with it.
+      this.entries[this.head] = undefined;
       this.head += 1;
       this.bytes -= oldest.bytes;
       this.startSeq = oldest.seq + 1;
@@ -60,6 +62,6 @@ export class DeltaRing {
 
   /** The events from `nextSeq` on; the caller has checked that it is in [startSeq, last + 1]. */
   from(nextSeq: number): eventWithTime[] {
-    return this.entries.slice(this.head + (nextSeq - this.startSeq)).map((entry) => entry.event);
+    return this.entries.slice(this.head + (nextSeq - this.startSeq)).map((entry) => entry!.event);
   }
 }

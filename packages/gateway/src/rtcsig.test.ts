@@ -37,6 +37,47 @@ function receiverExpression(peer: string, lane: string, payload: unknown): strin
 }
 
 describe("canvas rtc-sig relay", () => {
+  it("opens no lane for a viewer that left while its previous one was closing", async () => {
+    const h = harness();
+    for (const callback of h.attached)
+      callback({ targetId: "tab-a", sessionId: "cdp-a", type: "page" });
+    const open = (lane: string) =>
+      h.relay.handleViewer("viewer-1", {
+        t: "rtc-sig",
+        tab: "tab-a",
+        lane,
+        payload: { type: "canvas", id: 1 },
+      });
+    await open("first");
+    let closed!: () => void;
+    h.send.mockImplementationOnce(() => new Promise((resolve) => (closed = () => resolve({}))));
+    const second = open("second");
+    h.relay.removeViewer("viewer-1");
+    closed();
+    await expect(second).resolves.toBe(false);
+    const expressions = h.send.mock.calls.map((call) =>
+      String(
+        (call as unknown[])[2] && ((call as unknown[])[2] as { expression: string }).expression,
+      ),
+    );
+    expect(expressions.filter((text) => text.includes('"second"'))).toEqual([]);
+  });
+
+  it("asks for every video of a new lane while the previous one closes", async () => {
+    const h = harness();
+    for (const callback of h.attached)
+      callback({ targetId: "tab-a", sessionId: "cdp-a", type: "page" });
+    const ask = (lane: string, id: number) =>
+      h.relay.handleViewer("viewer-1", {
+        t: "rtc-sig",
+        tab: "tab-a",
+        lane,
+        payload: { type: "canvas", id },
+      });
+    await ask("first", 1);
+    await expect(Promise.all([ask("second", 7), ask("second", 8)])).resolves.toEqual([true, true]);
+  });
+
   it("targets one authenticated viewer and tab in both directions", async () => {
     const h = harness();
     const first: TargetRef = { targetId: "tab-a", sessionId: "cdp-a", type: "page" };

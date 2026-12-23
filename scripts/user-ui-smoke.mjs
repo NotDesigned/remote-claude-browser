@@ -1,288 +1,102 @@
 // Local mock service only: exercises user management without touching any live account.
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
-import { chromium, webkit } from "playwright";
-import { readJson, sendJson, serveViewerFile, viewerDist } from "./viewer-dist.mjs";
-import { artifactPath, writeArtifact } from "./lib/artifacts.mjs";
-import { chromePath } from "./lib/chrome.mjs";
+import { screenshot, writeArtifact } from "./lib/artifacts.mjs";
+import { launchBrowser } from "./lib/chrome.mjs";
 import { confirmDialogs } from "./confirm-dialog.mjs";
+import { fakeNetwork } from "./lib/fake-network.mjs";
+import { fakeProfiles, profile } from "./lib/fake-profiles.mjs";
+import { fakeUsers } from "./lib/fake-users.mjs";
+import { ADMIN as admin, READER as regular, startWorkbench } from "./lib/workbench.mjs";
 const engine = process.env.USER_UI_BROWSER ?? "chromium";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use scripts/limited-run.sh");
 const watchdog = setTimeout(() => process.exit(124), 120000);
-const root = viewerDist();
-const admin = {
-  id: "fixture-admin",
-  username: "admin",
-  role: "admin",
-  enabled: true,
-  maxSessions: null,
-  keepOffline: null,
-  createdAt: 1,
-};
-const regular = {
-  id: "fixture-user",
-  username: "reader",
-  role: "user",
-  enabled: true,
-  maxSessions: null,
-  keepOffline: null,
-  createdAt: 2,
-};
-const users = new Map([admin, regular].map((user) => [user.id, { ...user }]));
 const mailDomain = "fixture.test";
 const secondMailDomain = "inbox.example.test";
 const existingAddress = "existing@fixture.test";
-const mailboxes = new Map();
-let pendingMailbox;
+const people = fakeUsers({
+  domains: [mailDomain, secondMailDomain],
+  sessions: [
+    {
+      sid: "client-1",
+      label: "当前设备会话",
+      profileId: "default",
+      profileName: "默认配置",
+      currentDevice: true,
+      online: true,
+      createdAt: 1,
+    },
+    {
+      sid: "client-2",
+      label: "手机上的会话",
+      profileId: "work",
+      profileName: "工作配置",
+      currentDevice: false,
+      online: false,
+      createdAt: 2,
+    },
+  ],
+  otherSessions: [
+    {
+      sid: "client-admin-test",
+      label: "待结束的会话",
+      profileId: "default",
+      profileName: "默认配置",
+      online: false,
+      createdAt: 3,
+    },
+  ],
+});
+const { users, mailboxes, sessions: browserSessions } = people;
+const profiles = fakeProfiles({
+  accounts: [profile("default", "默认配置", { running: true, sessions: 1, onlineSessions: 1 })],
+});
 const checks = {};
 const pageErrors = [];
-let lastPasswordChanged = false;
-let lastChangeKeys = [];
-let userSerial = 0;
-let browserAdmissions = 0;
-let adminSessionEnded = false;
-let accountPasswordChanged = false;
-const browserSessions = [
-  {
-    sid: "client-1",
-    label: "当前设备会话",
-    profileId: "default",
-    profileName: "默认配置",
-    currentDevice: true,
-    online: true,
-    createdAt: 1,
-  },
-  {
-    sid: "client-2",
-    label: "手机上的会话",
-    profileId: "work",
-    profileName: "工作配置",
-    currentDevice: false,
-    online: false,
-    createdAt: 2,
-  },
-];
-const server = createServer(async (request, response) => {
-  try {
-    const url = new URL(request.url, "http://fixture.test");
-    const current = request.headers.cookie?.includes("fixture-role=user") ? regular : admin;
-    if (url.pathname === "/api/me") return sendJson(response, { user: current });
-    if (url.pathname === "/api/me/sessions")
-      return sendJson(response, { sessions: browserSessions });
-    if (url.pathname.startsWith("/api/me/sessions/") && request.method === "DELETE") {
-      const sid = url.pathname.split("/").at(-1);
-      browserSessions.splice(
-        browserSessions.findIndex((session) => session.sid === sid),
-        1,
-      );
-      return response.writeHead(204).end();
-    }
-    if (url.pathname === "/api/me/password") {
-      const value = await readJson(request);
-      if (value.currentPassword !== "fixture-current-password")
-        return sendJson(response, { error: "当前密码不正确" }, 400);
-      accountPasswordChanged = value.password === "fixture-personal-password";
-      return response.writeHead(204).end();
-    }
-    const mailboxesMatch = /^\/api\/(?:me|users\/([^/]+))\/mailboxes$/.exec(url.pathname);
-    if (mailboxesMatch) {
-      const [, userId] = mailboxesMatch;
-      if (userId && current.role !== "admin")
-        return sendJson(response, { error: "需要管理员权限" }, 403);
-      const owner = userId ?? current.id;
-      const addresses = mailboxes.get(owner) ?? [];
-      if (request.method === "GET")
-        return sendJson(response, {
-          enabled: true,
-          addresses,
-          domain: mailDomain,
-          domains: [mailDomain, secondMailDomain],
-          canClaim: true,
-          pendingClaim: pendingMailbox,
-        });
-      const body = await readJson(request);
-      const domain = body.domain ?? mailDomain;
-      const address = {
-        id: `address-${addresses.length}`,
-        address: userId
-          ? body.address
-          : `${body.localPart ? body.localPart.toLowerCase() : "amber-dawn"}@${domain}`,
-        label: body.label ?? "",
-        createdAt: 1,
-      };
-      mailboxes.set(owner, [...addresses, address]);
-      return sendJson(response, { address }, 201);
-    }
-    if (url.pathname === "/api/me/mailboxes/claims") {
-      pendingMailbox = (await readJson(request)).address;
-      return sendJson(response, { address: pendingMailbox });
-    }
-    if (url.pathname === "/api/me/mailboxes/claims/confirm") {
-      const body = await readJson(request);
-      if (body.address !== pendingMailbox || body.code !== "12345678")
-        return sendJson(response, { error: "验证码不正确" }, 400);
-      const addresses = mailboxes.get(current.id) ?? [];
-      const address = {
-        id: `address-${addresses.length}`,
-        address: pendingMailbox,
-        label: "",
-        createdAt: 1,
-      };
-      pendingMailbox = undefined;
-      mailboxes.set(current.id, [...addresses, address]);
-      return sendJson(response, { address }, 201);
-    }
-    if (/^\/api\/me\/mailboxes\/[^/]+\/messages$/.test(url.pathname))
-      return sendJson(response, { messages: [] });
-    if (url.pathname === "/logout") return response.writeHead(204).end();
-    if (url.pathname === "/gate")
-      return response.writeHead(200, { "content-type": "text/html" }).end("<h1>登录</h1>");
-    if (url.pathname === "/api/admin/overview") {
-      if (current.role !== "admin") return sendJson(response, { error: "需要管理员权限" }, 403);
-      return sendJson(response, {
-        keepOfflineDefault: 3,
-        users: [...users.values()].map((user) => ({
-          ...user,
-          profileCount: 1,
-          sessionCount: user.id === admin.id ? browserSessions.length : 0,
-          onlineSessions:
-            user.id === admin.id ? browserSessions.filter((session) => session.online).length : 0,
-        })),
-        sessions: [
-          ...browserSessions,
-          ...(adminSessionEnded
-            ? []
-            : [
-                {
-                  sid: "client-admin-test",
-                  label: "待结束的会话",
-                  profileId: "default",
-                  profileName: "默认配置",
-                  online: false,
-                  running: false,
-                  createdAt: 3,
-                },
-              ]),
-        ].map((session) => ({
-          ...session,
-          userId: admin.id,
-          username: admin.username,
-          running: session.online,
-        })),
-        runningProfiles: 1,
-        resources: {
-          sampledAt: Date.now(),
-          cpuPercent: 12,
-          cpuCount: 8,
-          memoryUsedBytes: 8 * 1024 ** 3,
-          memoryTotalBytes: 48 * 1024 ** 3,
-          browserMemoryBytes: 2 * 1024 ** 3,
-          browserMemoryLimitBytes: 12 * 1024 ** 3,
-        },
-      });
-    }
-    if (url.pathname.startsWith("/api/admin/sessions/") && request.method === "DELETE") {
-      if (current.role !== "admin") return sendJson(response, { error: "需要管理员权限" }, 403);
-      if (url.pathname.endsWith("/client-admin-test")) {
-        adminSessionEnded = true;
-        return response.writeHead(204).end();
-      }
-      const index = browserSessions.findIndex(
-        (session) => session.sid === url.pathname.split("/").at(-1),
-      );
-      if (index < 0) return sendJson(response, { error: "会话已结束" }, 404);
-      browserSessions.splice(index, 1);
-      return response.writeHead(204).end();
-    }
-    if (url.pathname === "/api/users" || url.pathname.startsWith("/api/users/")) {
-      if (current.role !== "admin") return sendJson(response, { error: "没有管理用户的权限" }, 403);
-      if (request.method === "GET") return sendJson(response, { users: [...users.values()] });
-      const id = decodeURIComponent(url.pathname.slice("/api/users/".length));
-      if (request.method === "DELETE") {
-        users.delete(id);
-        return response.writeHead(204).end();
-      }
-      const body = await readJson(request);
-      if ([...users.values()].some((user) => user.username === body.username && user.id !== id))
-        return sendJson(response, { error: "用户名已存在" }, 409);
-      lastPasswordChanged = typeof body.password === "string" && body.password.length > 0;
-      lastChangeKeys = Object.keys(body).sort();
-      const { password: discardedPassword, ...changes } = body;
-      const saved =
-        request.method === "POST"
-          ? {
-              id: `fixture-created-${++userSerial}`,
-              username: body.username,
-              role: body.role,
-              enabled: true,
-              maxSessions: body.maxSessions ?? null,
-              keepOffline: body.keepOffline ?? null,
-              createdAt: Date.now(),
-            }
-          : { ...users.get(id), ...changes };
-      users.set(saved.id, saved);
-      return sendJson(response, saved);
-    }
-    if (url.pathname === "/api/client/session") {
-      browserAdmissions++;
-      return sendJson(response, {
-        sid: "client-1",
-        label: "Fixture",
-        sharedAccount: true,
-      });
-    }
-    if (url.pathname === "/api/accounts")
-      return sendJson(response, {
-        current: "default",
-        default: "default",
-        platforms: ["windows", "macos", "linux"],
-        defaultPlatform: "windows",
-        accounts: [
-          {
-            id: "default",
-            name: "默认配置",
-            running: true,
-            sessions: 1,
-            onlineSessions: 1,
-            platform: "windows",
-            browserEngine: "aliasmode",
-          },
-        ],
-      });
-    if (url.pathname.endsWith("/theme"))
-      return sendJson(response, { theme: "auto", applied: true });
-    if (url.pathname.endsWith("/downloads")) return sendJson(response, []);
-    if (url.pathname.startsWith("/api/"))
-      return sendJson(response, { error: "Fixture endpoint missing" }, 404);
-    await serveViewerFile(root, url.pathname, response);
-  } catch (error) {
-    if (error.code === "ENOENT") response.writeHead(404).end();
-    else {
-      pageErrors.push(String(error));
-      sendJson(response, { error: "Fixture failure" }, 500);
-    }
-  }
-});
-server.on("upgrade", (_request, socket) => socket.destroy());
+/** Whether a panel, and the part of it that scrolls, fit their width. */
+const fitsWidth = (panel) =>
+  panel.evaluate((element) =>
+    [element, ...element.querySelectorAll(".dialog-body")].every(
+      (part) => part.scrollWidth <= part.clientWidth + 1,
+    ),
+  );
+/** Enters as reader from his row, sees the line everywhere, and returns. */
+async function actAsReader(page, panel, press, name) {
+  const { width } = page.viewportSize();
+  await press(panel.getByRole("button", { name: "以「reader」的身份进入", exact: true }));
+  const bar = page.locator("#acting-bar");
+  await bar.getByText("正在以 reader 的身份操作", { exact: true }).waitFor();
+  // On the picker its menu stays below the line, and is the user's.
+  await press(page.getByRole("button", { name: "菜单", exact: true }));
+  assert.equal(await page.getByRole("button", { name: "管理后台", exact: true }).count(), 0);
+  await page.keyboard.press("Escape");
+  await screenshot(page, `acting-picker-${name}.png`);
+  await page.goto(`${workbench.origin}/?sid=client-1`);
+  await page.locator("#mirror-host").waitFor();
+  await bar.waitFor();
+  const [line, shell] = await Promise.all([
+    bar.boundingBox(),
+    page.locator("#shell-bar").boundingBox(),
+  ]);
+  assert.ok(line.y === 0 && line.width === width && shell.y === line.height);
+  assert.equal(
+    await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight),
+    true,
+  );
+  await screenshot(page, `acting-session-${name}.png`);
+  await press(bar.getByRole("button", { name: "退出", exact: true }));
+  await bar.waitFor({ state: "hidden" });
+  await press(page.getByRole("button", { name: "菜单", exact: true }));
+  await page.getByRole("button", { name: "管理后台", exact: true }).waitFor();
+}
+let workbench;
 let browser;
 try {
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  const origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await (engine === "webkit" ? webkit : chromium).launch({
-    headless: true,
-    ...(engine === "chromium"
-      ? {
-          executablePath: chromePath(),
-          args: [
-            "--no-sandbox",
-            "--disable-dev-shm-usage",
-            "--disable-gpu",
-            "--renderer-process-limit=1",
-          ],
-        }
-      : {}),
+  workbench = await startWorkbench({
+    services: [people.serve, profiles.serve, fakeNetwork().serve],
   });
+  const { origin } = workbench;
+  browser = await launchBrowser(engine);
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
   page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -290,9 +104,14 @@ try {
   await page.goto(origin);
   await page.getByRole("button", { name: "菜单", exact: true }).click();
   await page.getByRole("button", { name: "管理后台", exact: true }).waitFor();
-  await page.screenshot({ path: artifactPath("menu-desktop.png") });
+  await screenshot(page, "menu-desktop.png");
   await page.getByRole("button", { name: "管理后台", exact: true }).click();
   const panel = page.getByRole("dialog", { name: "管理后台", exact: true });
+  // A form opens when asked for, one at a time, and closes with what it has done.
+  assert.equal(await panel.locator("form").count(), 0);
+  const edit = (name) =>
+    panel.getByRole("button", { name: `编辑用户「${name}」`, exact: true }).click();
+  await panel.getByRole("button", { name: "新建用户", exact: true }).click();
   await panel.getByLabel("用户名", { exact: true }).fill("fixture-reader");
   await panel.getByLabel("初始密码", { exact: true }).fill("fixture-only-password");
   await Promise.all([
@@ -305,30 +124,35 @@ try {
   const createdId = [...users.values()].find((user) => user.username === "fixture-reader").id;
   assert.equal(users.get(createdId).role, "user");
   checks.adminCreate = true;
+  await edit("fixture-reader");
   await panel.getByLabel("会话上限（留空不限）", { exact: true }).fill("3");
   await panel.getByRole("button", { name: "保存更改", exact: true }).click();
   await panel.getByText("更改已保存。", { exact: true }).waitFor();
   assert.equal(users.get(createdId).maxSessions, 3);
-  assert.deepEqual(lastChangeKeys, ["maxSessions"]);
+  assert.deepEqual(people.lastChange, ["maxSessions"]);
+  await edit("fixture-reader");
   await panel.getByLabel("会话上限（留空不限）", { exact: true }).fill("");
   await panel.getByRole("button", { name: "保存更改", exact: true }).click();
   await panel.getByText("更改已保存。", { exact: true }).waitFor();
   assert.equal(users.get(createdId).maxSessions, null);
   checks.sessionLimitAndUnlimited = true;
 
+  await edit("fixture-reader");
   await panel.getByText("默认 3 个", { exact: false }).waitFor();
   await panel.getByLabel("离线保留（留空用默认）", { exact: true }).fill("1");
   await panel.getByRole("button", { name: "保存更改", exact: true }).click();
   await panel.getByText("更改已保存。", { exact: true }).waitFor();
   assert.equal(users.get(createdId).keepOffline, 1);
-  assert.deepEqual(lastChangeKeys, ["keepOffline"]);
+  assert.deepEqual(people.lastChange, ["keepOffline"]);
   await panel.getByText("离线保留 1", { exact: false }).waitFor();
+  await edit("fixture-reader");
   await panel.getByLabel("离线保留（留空用默认）", { exact: true }).fill("");
   await panel.getByRole("button", { name: "保存更改", exact: true }).click();
   await panel.getByText("更改已保存。", { exact: true }).waitFor();
   assert.equal(users.get(createdId).keepOffline, null);
   checks.offlineKeepAndDefault = true;
 
+  await edit("fixture-reader");
   await panel.getByLabel("用户名", { exact: true }).fill("fixture-renamed");
   await panel.getByLabel("新密码（留空则保持）", { exact: true }).fill("fixture-new-password");
   await Promise.all([
@@ -337,8 +161,8 @@ try {
   ]);
   await panel.getByText("更改已保存。", { exact: true }).waitFor();
   assert.equal(users.get(createdId).username, "fixture-renamed");
-  assert.equal(lastPasswordChanged, true);
-  assert.deepEqual(lastChangeKeys, ["password", "username"]);
+  assert.deepEqual(people.lastChange, ["password", "username"]);
+  await edit("fixture-renamed");
   assert.equal(await panel.getByLabel("新密码（留空则保持）", { exact: true }).inputValue(), "");
   checks.adminRenameAndPasswordReset = true;
   await panel.getByLabel("启用账号", { exact: true }).uncheck();
@@ -346,18 +170,24 @@ try {
     page.waitForResponse((response) => response.request().method() === "PATCH"),
     panel.getByRole("button", { name: "保存更改", exact: true }).click(),
   ]);
-  await panel.getByRole("button", { name: /fixture-renamed.*已停用/ }).waitFor();
+  await panel
+    .getByRole("listitem")
+    .filter({ hasText: /fixture-renamed.*已停用/ })
+    .waitFor();
   assert.equal(users.get(createdId).enabled, false);
-  assert.equal(lastPasswordChanged, false, "an empty reset field must not change the password");
-  assert.deepEqual(lastChangeKeys, ["enabled"]);
+  assert.deepEqual(
+    people.lastChange,
+    ["enabled"],
+    "an empty reset field must not change the password",
+  );
   checks.adminDisable = true;
-  await panel.getByRole("button", { name: "＋ 新建用户", exact: true }).click();
+  await panel.getByRole("button", { name: "新建用户", exact: true }).click();
   await panel.getByLabel("用户名", { exact: true }).fill("admin");
   await panel.getByLabel("初始密码", { exact: true }).fill("fixture-only-password");
   await panel.getByRole("button", { name: "创建用户", exact: true }).click();
   await panel.getByRole("alert").filter({ hasText: "用户名已存在" }).waitFor();
   checks.apiFailureFeedback = true;
-  await panel.getByRole("button", { name: /fixture-renamed.*已停用/ }).click();
+  await edit("fixture-renamed");
   await Promise.all([
     page.waitForResponse((response) => response.request().method() === "DELETE"),
     panel.getByRole("button", { name: "删除用户与数据", exact: true }).click(),
@@ -370,14 +200,14 @@ try {
   await panel.getByRole("button", { name: "会话", exact: true }).click();
   await panel.getByLabel("所属用户", { exact: true }).selectOption(admin.id);
   await panel.getByText("admin · 手机上的会话", { exact: true }).waitFor();
-  const ending = panel.locator(".admin-session-list li").filter({ hasText: "待结束的会话" });
+  const ending = panel.getByRole("listitem").filter({ hasText: "待结束的会话" });
   await ending.getByRole("button", { name: "结束会话", exact: true }).click();
   await ending.waitFor({ state: "hidden" });
-  assert.equal(adminSessionEnded, true);
+  assert.deepEqual(people.otherSessions, []);
   checks.adminEndSession = true;
   checks.adminOverviewAndSessionFilter = true;
   await panel.getByRole("button", { name: "用户", exact: true }).click();
-  await panel.getByRole("button", { name: /^reader.*普通用户/ }).click();
+  await edit("reader");
   await panel.getByLabel("已有邮箱地址", { exact: true }).fill(existingAddress);
   await panel.getByRole("button", { name: "分配地址", exact: true }).click();
   await panel.getByText(existingAddress, { exact: true }).waitFor();
@@ -402,6 +232,11 @@ try {
     true,
   );
   checks.modalFocusRestored = true;
+  await page.getByRole("button", { name: "菜单", exact: true }).click();
+  await page.getByRole("button", { name: "管理后台", exact: true }).click();
+  assert.equal(await panel.getByRole("button", { name: "以「admin」的身份进入" }).count(), 0);
+  await actAsReader(page, panel, (button) => button.click(), "desktop");
+  checks.adminActsAsUser = true;
   await context.close();
   const mobile = await browser.newContext({
     viewport: { width: 320, height: 568 },
@@ -413,10 +248,10 @@ try {
   await phone.goto(origin);
   await phone.getByRole("button", { name: "菜单", exact: true }).tap();
   await phone.getByRole("button", { name: "管理后台", exact: true }).waitFor();
-  await phone.screenshot({ path: artifactPath("menu-phone.png") });
+  await screenshot(phone, "menu-phone.png");
   await phone.getByRole("button", { name: "管理后台", exact: true }).tap();
   const phonePanel = phone.getByRole("dialog", { name: "管理后台", exact: true });
-  await phonePanel.getByLabel("用户名", { exact: true }).tap();
+  await phonePanel.getByRole("button", { name: "新建用户", exact: true }).tap();
   await phonePanel.getByLabel("用户名", { exact: true }).fill("手机用户");
   const layout = await phonePanel.evaluate((element) => {
     const box = element.getBoundingClientRect();
@@ -424,25 +259,23 @@ try {
       left: box.left,
       right: box.right,
       viewport: innerWidth,
-      scrollWidth: element.scrollWidth,
-      clientWidth: element.clientWidth,
     };
   });
   assert.ok(layout.left >= 0 && layout.right <= layout.viewport + 1);
-  assert.ok(layout.scrollWidth <= layout.clientWidth + 1);
+  assert.ok(await fitsWidth(phonePanel));
   assert.equal(await phonePanel.getByLabel("用户名", { exact: true }).inputValue(), "手机用户");
   await phonePanel.getByRole("button", { name: "资源", exact: true }).tap();
   await phonePanel.getByText("2.0 GB / 12.0 GB", { exact: true }).waitFor();
-  assert.ok(await phonePanel.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
-  await phone.screenshot({ path: artifactPath(`admin-resources-${engine}-phone.png`) });
+  assert.ok(await fitsWidth(phonePanel));
+  await screenshot(phone, `admin-resources-${engine}-phone.png`);
   await phonePanel.getByRole("button", { name: "会话", exact: true }).tap();
   await phonePanel.getByLabel("所属用户", { exact: true }).selectOption(admin.id);
-  assert.ok(await phonePanel.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
+  assert.ok(await fitsWidth(phonePanel));
   await phonePanel.getByRole("button", { name: "用户", exact: true }).tap();
   assert.equal(await phonePanel.getByLabel("用户名", { exact: true }).inputValue(), "手机用户");
-  await phonePanel.getByRole("button", { name: /^reader.*普通用户/ }).tap();
+  await phonePanel.getByRole("button", { name: "编辑用户「reader」", exact: true }).tap();
   await phonePanel.getByText(existingAddress, { exact: true }).waitFor();
-  assert.ok(await phonePanel.evaluate((element) => element.scrollWidth <= element.clientWidth + 1));
+  assert.ok(await fitsWidth(phonePanel));
   await phonePanel.getByRole("button", { name: "关闭管理后台", exact: true }).tap();
   checks.phoneTouchAndLayout = true;
 
@@ -450,13 +283,15 @@ try {
   await phone.getByRole("button", { name: "我的账号", exact: true }).tap();
   const phoneAccount = phone.getByRole("dialog", { name: "我的账号", exact: true });
   await phoneAccount.getByText("工作配置 · 休眠 · 其他设备", { exact: true }).waitFor();
-  assert.equal(
-    await phoneAccount.evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
-    true,
-  );
+  assert.ok(await fitsWidth(phoneAccount));
   await phoneAccount.getByLabel("新密码", { exact: true }).fill("fixture-mobile-password");
   await phoneAccount.getByRole("button", { name: "关闭我的账号", exact: true }).tap();
   checks.phoneAccountLayout = true;
+  await phone.getByRole("button", { name: "菜单", exact: true }).tap();
+  await phone.getByRole("button", { name: "管理后台", exact: true }).tap();
+  assert.ok(await fitsWidth(phonePanel));
+  await actAsReader(phone, phonePanel, (button) => button.tap(), "phone");
+  checks.phoneAdminActsAsUser = true;
   await mobile.close();
   const ordinary = await browser.newContext();
   await ordinary.addCookies([{ name: "fixture-role", value: "user", url: origin }]);
@@ -474,24 +309,36 @@ try {
   checks.regularUserNoAdminEntry = true;
   await reader.getByRole("button", { name: "收件箱", exact: true }).click();
   const inbox = reader.getByRole("dialog", { name: "收件箱", exact: true });
-  const mailboxAddress = inbox.locator(".mailbox-address");
-  await mailboxAddress.filter({ hasText: existingAddress }).waitFor();
-  await inbox.getByRole("button", { name: "新建地址", exact: true }).click();
+  const chosen = (address) =>
+    inbox
+      .getByLabel("收件地址", { exact: true })
+      .locator("option:checked", { hasText: address })
+      .waitFor({ state: "attached" });
+  const manage = async (action) => {
+    await inbox.getByRole("button", { name: "管理收件地址", exact: true }).click();
+    await inbox.getByRole("button", { name: action, exact: true }).click();
+  };
+  await chosen(existingAddress);
+  // Escape closes the menu, not the panel it is in.
+  await inbox.getByRole("button", { name: "管理收件地址", exact: true }).click();
+  await reader.keyboard.press("Escape");
+  await inbox.getByRole("button", { name: "删除地址", exact: true }).waitFor({ state: "hidden" });
+  assert.equal(await inbox.isVisible(), true);
+  await manage("新建地址");
   const domain = inbox.getByRole("combobox", { name: "收件域名", exact: true });
   assert.equal(await domain.inputValue(), mailDomain);
   await domain.selectOption(secondMailDomain);
   await inbox.getByLabel("地址名称（选填）", { exact: true }).fill("Mixed-Case");
   const customAddress = `mixed-case@${secondMailDomain}`;
-  await mailboxAddress.filter({ hasText: customAddress }).waitFor();
+  await inbox.getByText(customAddress, { exact: true }).waitFor();
   await inbox.getByRole("button", { name: "创建地址", exact: true }).click();
-  await inbox.getByRole("button", { name: "新建地址", exact: true }).waitFor();
-  await mailboxAddress.filter({ hasText: customAddress }).waitFor();
+  await chosen(customAddress);
   assert.equal(mailboxes.get(regular.id)[1].address, customAddress);
-  await inbox.getByRole("button", { name: "新建地址", exact: true }).click();
+  await manage("新建地址");
   await domain.selectOption(mailDomain);
   await inbox.getByRole("button", { name: "创建地址", exact: true }).click();
-  await mailboxAddress.filter({ hasText: "amber-dawn@fixture.test" }).waitFor();
-  await inbox.getByRole("button", { name: "添加已有地址", exact: true }).click();
+  await chosen("amber-dawn@fixture.test");
+  await manage("添加已有地址");
   const claimedAddress = `alice@${secondMailDomain}`;
   await inbox.getByLabel("已有邮箱地址", { exact: true }).fill(claimedAddress);
   await inbox.getByRole("button", { name: "发送验证码", exact: true }).click();
@@ -501,8 +348,7 @@ try {
   await inbox.getByRole("alert").getByText("验证码不正确").waitFor();
   await code.fill("12345678");
   await inbox.getByRole("button", { name: "确认绑定", exact: true }).click();
-  await inbox.getByRole("button", { name: "添加已有地址", exact: true }).waitFor();
-  await mailboxAddress.filter({ hasText: claimedAddress }).waitFor();
+  await chosen(claimedAddress);
   assert.equal(mailboxes.get(regular.id).at(-1).address, claimedAddress);
   checks.existingMailboxVerification = true;
   await inbox.getByRole("button", { name: "关闭收件箱", exact: true }).click();
@@ -526,7 +372,7 @@ try {
   await account.getByLabel("当前密码", { exact: true }).fill("fixture-current-password");
   await account.getByRole("button", { name: "修改密码并重新登录", exact: true }).click();
   await reader.waitForURL(origin + "/gate");
-  assert.equal(accountPasswordChanged, true);
+  assert.equal(people.password, "fixture-personal-password");
   assert.equal(
     await reader.evaluate(() =>
       JSON.stringify([Object.values(localStorage), Object.values(sessionStorage)]).includes(
@@ -542,25 +388,30 @@ try {
   await reader.waitForURL(origin + "/gate");
   checks.logoutReturnsToLogin = true;
   await ordinary.close();
-  assert.deepEqual(pageErrors, []);
-  assert.equal(browserAdmissions, 0, "management is available without opening a browser");
+  assert.deepEqual([...pageErrors, ...workbench.errors], []);
+  // Acting opened one session on each device; nothing else did.
+  assert.equal(profiles.admissions.length, 2, "management is available without opening a browser");
   checks.managementWithoutBrowser = true;
   const recoveryContext = await browser.newContext();
   const recovery = await recoveryContext.newPage();
   recovery.on("pageerror", (error) => pageErrors.push(error.message));
   await recovery.goto(origin + "/?sid=client-1");
   await recovery.locator("#client-session-overlay").waitFor({ state: "hidden" });
-  assert.equal(browserAdmissions, 1);
+  assert.equal(profiles.admissions.length, 3);
   browserSessions.length = 0;
   await recovery
     .locator('#client-session-overlay[data-phase="closed"]')
     .waitFor({ timeout: 15_000 });
   await recovery.reload();
   await recovery.locator('#client-session-overlay[data-phase="closed"]').waitFor();
-  assert.equal(browserAdmissions, 1, "ending a session must not silently allocate another");
+  assert.equal(
+    profiles.admissions.length,
+    3,
+    "ending a session must not silently allocate another",
+  );
   checks.endedSessionStaysClosed = true;
   await recoveryContext.close();
-  assert.deepEqual(pageErrors, []);
+  assert.deepEqual([...pageErrors, ...workbench.errors], []);
   const result = { localMockOnly: true, checks, phoneLayout: layout };
   await writeArtifact("user-ui-smoke.json", JSON.stringify(result, null, 2) + "\n", {
     mode: 0o600,
@@ -568,6 +419,6 @@ try {
   console.log(JSON.stringify(result, null, 2));
 } finally {
   await browser?.close();
-  await new Promise((done) => server.close(done));
+  await workbench?.close();
   clearTimeout(watchdog);
 }

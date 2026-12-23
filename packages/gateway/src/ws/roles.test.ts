@@ -1,7 +1,7 @@
-import { decodeDown, type Down, type Up } from "@mirror/protocol";
+import { decodeDown, type Down } from "@mirror/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { createViewportAgreement } from "../hub/viewport";
-import { createRoleManager, type RoleSender } from "./roles";
+import { createRoleManager, type RoleSender, type RoutedUp } from "./roles";
 import { ackCaps } from "../input/acks";
 
 function collector(): { messages: Down[]; send: RoleSender } {
@@ -15,7 +15,7 @@ function collector(): { messages: Down[]; send: RoleSender } {
   };
 }
 
-const key: Up = { t: "key", tab: "t1", kind: "down", key: "a", code: "KeyA", mods: 0 };
+const key: RoutedUp = { t: "key", tab: "t1", kind: "down", key: "a", code: "KeyA", mods: 0 };
 
 describe("SEC-2 roles", () => {
   it("drops a viewer-role connection's input server-side", async () => {
@@ -34,7 +34,7 @@ describe("SEC-2 roles", () => {
     const roles = createRoleManager();
     roles.connect({ sessionId: "s1", inviteRole: "viewer", viewerId: "viewer", ...output });
     const forward = vi.fn();
-    const rtc: Up = {
+    const rtc: RoutedUp = {
       t: "rtc-sig",
       tab: "t1",
       lane: "replayer-generation-1",
@@ -125,7 +125,7 @@ describe("SEC-2 roles", () => {
       });
       roles.connect({ sessionId: "s1", inviteRole: "driver", viewerId: "a", ...driver });
       roles.connect({ sessionId: "s1", inviteRole: "viewer", viewerId: "b", ...viewer });
-      const targetView: Up = { t: "view", tab: "t1", w: 900, h: 700, dpr: 2 };
+      const targetView: RoutedUp = { t: "view", tab: "t1", w: 900, h: 700, dpr: 2 };
       expect(await roles.routeUp("b", targetView, vi.fn())).toBe("dropped");
 
       expect(await roles.routeUp("a", { t: "driver-transfer", to: "b" }, vi.fn())).toBe("handled");

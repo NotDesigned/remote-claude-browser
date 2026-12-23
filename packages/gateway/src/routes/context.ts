@@ -49,8 +49,8 @@ export interface GatewayContext {
   idleKeepDefault: number;
   /** The system identities a new profile may take; the first is the default. */
   platforms: readonly BrowserPlatform[];
-  requirePlatform(value: unknown): BrowserPlatform;
-  profileSystem(id: string): { platform: BrowserPlatform; browserEngine: string };
+  /** Whether a profile broker gives profiles their own exits. */
+  runtimeEnabled: boolean;
   /** Checks a node's exit through a throwaway process. */
   checkProxy(user: FrontendUser, nodeId: string): Promise<ExitHealth>;
   /** Bounds the exit checks running at once, per user and in all. */

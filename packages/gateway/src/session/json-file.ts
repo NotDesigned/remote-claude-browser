@@ -25,3 +25,24 @@ export function jsonFileWriter(file?: string): (data: () => unknown) => Promise<
     return tail;
   };
 }
+
+/**
+ * Sets fields of a record and saves them. When saving fails the record is as it was, so memory
+ * never claims more than the file holds and the same change can be made again.
+ */
+export async function saveFields<T extends object>(
+  record: T,
+  changes: Partial<T>,
+  persist: () => Promise<void>,
+): Promise<void> {
+  const previous = Object.fromEntries(
+    Object.keys(changes).map((key) => [key, record[key as keyof T]]),
+  ) as Partial<T>;
+  Object.assign(record, changes);
+  try {
+    await persist();
+  } catch (error) {
+    Object.assign(record, previous);
+    throw error;
+  }
+}

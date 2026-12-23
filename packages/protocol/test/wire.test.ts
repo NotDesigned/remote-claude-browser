@@ -7,6 +7,7 @@ import {
   encodePxBinary,
   Mod,
   tryDecodeDown,
+  tryDecodeNotify,
   tryDecodeUp,
   type Down,
   type Up,
@@ -150,6 +151,14 @@ describe("wire envelope", () => {
     expect(tryDecodeUp(encodeMsg({ t: "px-ack", tab: "T1" }))).toEqual({ t: "px-ack", tab: "T1" });
     expect(() => tryDecodeDown("not json")).toThrow(/not JSON/);
     expect(() => tryDecodeUp("42")).toThrow(/missing tag/);
+  });
+
+  it("keeps the notification feed's messages off the WebSocket, and the other way round", () => {
+    const ask = encodeMsg({ t: "notify-ask", id: "a1", tab: "T1", origin: "https://x.test" });
+    expect(tryDecodeNotify(ask)).toMatchObject({ t: "notify-ask", id: "a1" });
+    expect(tryDecodeDown(ask)).toBeNull();
+    expect(tryDecodeNotify(encodeMsg({ t: "resync", tab: "T1" }))).toBeNull();
+    expect(() => tryDecodeNotify(": ping")).toThrow(/not JSON/);
   });
 
   it("uses CDP modifier encoding", () => {

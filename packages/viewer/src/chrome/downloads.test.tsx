@@ -94,7 +94,7 @@ describe("downloads panel", () => {
     });
     const tree = DownloadTray({ downloads, onDismiss });
     const dismiss = descendants(tree).find(
-      (node) => node.type === "button" && node.props.class === "download-dismiss",
+      (node) => node.type === "button" && node.props["aria-label"] === "Dismiss archive.zip",
     );
 
     (dismiss?.props.onClick as () => void)();

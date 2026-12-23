@@ -26,19 +26,16 @@ function setup() {
   let local = 0;
   // The server clock runs 1_000_000 ms ahead of this device's.
   const offset = 1_000_000;
-  const played: ((played: boolean) => void)[] = [];
+  const frames: (() => void)[] = [];
   const probe = createLatencyProbe({
     now: () => local,
     serverNow: () => local + offset,
     rtt: () => 80,
-    mark: (_tab, callback) => {
-      played.push(callback);
-      return true;
-    },
+    nextFrame: (shown) => void frames.push(shown),
   });
   return {
     probe,
-    played,
+    frames,
     offset,
     at: (value: number) => {
       local = value;
@@ -58,16 +55,16 @@ describe("latency probe", () => {
   });
 
   it("splits an input's way to the screen into its parts", () => {
-    const { probe, played, offset, at } = setup();
+    const { probe, frames, offset, at } = setup();
     at(1_000);
     probe.sent(keyDown as never);
     // The input reached the gateway at +40 (half the round trip); the page changed at +70 and
-    // the gateway sent the change at +75; it arrived at 120 and was played at 135.
+    // the gateway sent the change at +75; it arrived at 120 and the frame at 135 shows it.
     at(1_120);
     probe.received(delta(1_070 + offset, IncrementalSource.Mutation, 1_075 + offset));
-    expect(played).toHaveLength(1);
+    expect(frames).toHaveLength(1);
     at(1_135);
-    played[0]!(true);
+    frames[0]!();
     expect(probe.breakdown()).toEqual({
       count: 1,
       total: 135,
@@ -79,43 +76,43 @@ describe("latency probe", () => {
   });
 
   it("times only the first input after a pause: typing on would take the last key's change", () => {
-    const { probe, played, offset, at } = setup();
+    const { probe, frames, offset, at } = setup();
     at(1_000);
     probe.sent(keyDown as never);
     at(1_100);
     probe.received(delta(1_070 + offset));
-    played[0]!(true);
+    frames[0]!();
     at(1_200);
     probe.sent(keyDown as never); // 100 ms after the last key: not timed.
     at(1_300);
     probe.received(delta(1_280 + offset));
-    expect(played).toHaveLength(1);
+    expect(frames).toHaveLength(1);
     at(1_450);
     probe.sent(keyDown as never); // Still typing (300 ms of quiet counts from the last key).
     at(1_550);
     probe.received(delta(1_530 + offset));
-    expect(played).toHaveLength(1);
+    expect(frames).toHaveLength(1);
     at(2_000);
     probe.sent(keyDown as never);
     at(2_100);
     probe.received(delta(2_070 + offset));
-    expect(played).toHaveLength(2);
+    expect(frames).toHaveLength(2);
   });
 
   it("ignores a page change from before the input could reach the page, and other tabs", () => {
-    const { probe, played, offset, at } = setup();
+    const { probe, frames, offset, at } = setup();
     at(1_000);
     probe.sent(keyDown as never);
     probe.received(delta(500 + offset));
     // Sent at 1_000 and 40 ms on the way: a change at 1_010 was something else.
     probe.received(delta(1_010 + offset));
     probe.received({ ...delta(1_070 + offset), tab: "b" });
-    expect(played).toHaveLength(0);
+    expect(frames).toHaveLength(0);
     expect(probe.breakdown()).toBeNull();
   });
 
   it("gives a probe up when more input goes out before the page answers", () => {
-    const { probe, played, offset, at } = setup();
+    const { probe, frames, offset, at } = setup();
     // A press that changes nothing (the caret placed), then a key 200 ms later.
     at(1_000);
     probe.sent({ t: "ptr", tab: "a", kind: "down", x: 1, y: 1 } as never);
@@ -123,18 +120,18 @@ describe("latency probe", () => {
     probe.sent(keyDown as never);
     at(1_300);
     probe.received(delta(1_260 + offset)); // The key's change, not the press's.
-    expect(played).toHaveLength(0);
+    expect(frames).toHaveLength(0);
     expect(probe.breakdown()).toBeNull();
   });
 
   it("times one input at a time, and gives one up that nothing answered", () => {
-    const { probe, played, offset, at } = setup();
+    const { probe, frames, offset, at } = setup();
     at(1_000);
     probe.sent(keyDown as never);
     at(1_100);
     probe.received(delta(1_050 + offset));
     at(1_110);
-    played[0]!(true);
+    frames[0]!();
     expect(probe.breakdown()?.total).toBe(110);
 
     at(2_000);
@@ -144,23 +141,17 @@ describe("latency probe", () => {
     at(2_000 + PROBE_TIMEOUT_MS + 60);
     probe.received(delta(2_000 + PROBE_TIMEOUT_MS + 50 + offset));
     at(2_000 + PROBE_TIMEOUT_MS + 70);
-    played[1]!(true);
+    frames[1]!();
     expect(probe.breakdown()).toMatchObject({ count: 2 });
   });
 
-  it("leaves the gateway part unknown without sentAt, and a replay that was set aside out", () => {
-    const { probe, played, offset, at } = setup();
-    at(0);
-    probe.sent(keyDown as never);
-    at(100);
-    probe.received(delta(60 + offset));
-    played[0]!(false);
-    expect(probe.breakdown()).toBeNull();
+  it("leaves the gateway part unknown without sentAt", () => {
+    const { probe, frames, offset, at } = setup();
     at(500);
     probe.sent(keyDown as never);
     at(600);
     probe.received(delta(560 + offset));
-    played[1]!(true);
+    frames[0]!();
     expect(probe.breakdown()).toMatchObject({ count: 1, record: null });
   });
 });

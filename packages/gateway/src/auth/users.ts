@@ -3,6 +3,7 @@
  */
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import { openPrivateDatabase } from "../storage/sqlite";
+import { CodedError } from "../http-errors";
 
 export type UserRole = "admin" | "user";
 
@@ -15,6 +16,8 @@ export interface FrontendUser {
   maxSessions?: number | null;
   /** Offline sessions kept running at once; null follows MIRROR_IDLE_KEEP_PER_USER. */
   keepOffline?: number | null;
+  /** The administrator whose login this is, while it acts as this user. */
+  actedBy?: string;
 }
 
 export interface UserSession {
@@ -73,16 +76,7 @@ export interface UserStoreOptions {
   now?: () => number;
 }
 
-export class UserStoreError extends Error {
-  constructor(
-    public readonly statusCode: number,
-    public readonly code: string,
-    message: string,
-  ) {
-    super(message);
-    this.name = "UserStoreError";
-  }
-}
+export class UserStoreError extends CodedError {}
 
 export const USER_SESSION_TTL_MS = 60 * 24 * 60 * 60 * 1000;
 const SCRYPT_OPTIONS = { N: 16_384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
@@ -107,10 +101,15 @@ export interface UserStore {
   authenticate(username: unknown, password: unknown): Promise<FrontendUser | null>;
   issueSession(userId: string, ttlMs?: number): UserSession;
   session(token: unknown): FrontendUser | null;
+  /**
+   * Makes an administrator's login act as another enabled user, or as itself again (null). From
+   * then on session() answers with that user. Returns whose login it is.
+   */
+  actAs(token: unknown, userId: unknown): FrontendUser;
   revokeSession(token: unknown): void;
   /**
-   * Called synchronously after logins of userId were revoked: logout, password, role or
-   * enabled change, or deletion. Returns an unsubscribe function.
+   * Called synchronously after logins of userId were revoked (logout, password, role or enabled
+   * change, or deletion) or one began or stopped acting. Returns an unsubscribe function.
    */
   onLoginsRevoked(listener: (userId: string) => void): () => void;
   listUsers(): FrontendUser[];
@@ -158,7 +157,8 @@ export async function createUserStore(options: UserStoreOptions): Promise<UserSt
         token_hash TEXT PRIMARY KEY,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         created_at INTEGER NOT NULL,
-        expires_at INTEGER NOT NULL
+        expires_at INTEGER NOT NULL,
+        acts_as TEXT REFERENCES users(id) ON DELETE SET NULL
       );
       CREATE INDEX IF NOT EXISTS auth_sessions_user ON auth_sessions(user_id);
       CREATE INDEX IF NOT EXISTS auth_sessions_expiry ON auth_sessions(expires_at);
@@ -206,6 +206,15 @@ export async function createUserStore(options: UserStoreOptions): Promise<UserSt
     )
       db.exec(
         "ALTER TABLE users ADD COLUMN keep_offline INTEGER CHECK (keep_offline IS NULL OR keep_offline >= 0)",
+      );
+    if (
+      !db
+        .prepare("PRAGMA table_info(auth_sessions)")
+        .all()
+        .some((column) => column.name === "acts_as")
+    )
+      db.exec(
+        "ALTER TABLE auth_sessions ADD COLUMN acts_as TEXT REFERENCES users(id) ON DELETE SET NULL",
       );
 
     // Dummy verification follows the same scrypt path for an unknown username.
@@ -255,6 +264,25 @@ export async function createUserStore(options: UserStoreOptions): Promise<UserSt
           console.error("login revocation listener failed:", error);
         }
       }
+    };
+    /** A live login and whose it is, whoever it acts as; an expired or disabled one is deleted. */
+    const loginRow = (token: unknown) => {
+      if (typeof token !== "string" || !TOKEN_PATTERN.test(token)) return null;
+      const digest = tokenHash(token);
+      const found = db
+        .prepare(
+          `
+        SELECT users.*, auth_sessions.expires_at, auth_sessions.acts_as FROM auth_sessions
+        JOIN users ON users.id = auth_sessions.user_id WHERE token_hash = ?
+      `,
+        )
+        .get(digest) as (UserRow & { expires_at: number; acts_as: string | null }) | undefined;
+      if (!found) return null;
+      if (found.enabled !== 1 || found.expires_at <= now()) {
+        db.prepare("DELETE FROM auth_sessions WHERE token_hash = ?").run(digest);
+        return null;
+      }
+      return { ...found, digest };
     };
 
     const store: UserStore = {
@@ -315,22 +343,29 @@ export async function createUserStore(options: UserStoreOptions): Promise<UserSt
         return { user: publicUser(user), token, expiresAt };
       },
       session(token) {
-        if (typeof token !== "string" || !TOKEN_PATTERN.test(token)) return null;
-        const digest = tokenHash(token);
-        const found = db
-          .prepare(
-            `
-          SELECT users.*, auth_sessions.expires_at FROM auth_sessions
-          JOIN users ON users.id = auth_sessions.user_id WHERE token_hash = ?
-        `,
-          )
-          .get(digest) as (UserRow & { expires_at: number }) | undefined;
-        if (!found) return null;
-        if (found.enabled !== 1 || found.expires_at <= now()) {
-          db.prepare("DELETE FROM auth_sessions WHERE token_hash = ?").run(digest);
-          return null;
+        const login = loginRow(token);
+        if (!login) return null;
+        const actsAs =
+          login.acts_as !== null && login.role === "admin" ? rowById(login.acts_as) : undefined;
+        return actsAs?.enabled === 1
+          ? { ...publicUser(actsAs), actedBy: login.username }
+          : publicUser(login);
+      },
+      actAs(token, userId) {
+        const login = loginRow(token);
+        if (!login) throw new UserStoreError(401, "LOGIN_REQUIRED", "请重新登录");
+        if (userId !== null) {
+          if (login.role !== "admin")
+            throw new UserStoreError(403, "ADMIN_REQUIRED", "需要管理员权限");
+          if (typeof userId !== "string" || rowById(userId)?.enabled !== 1)
+            throw new UserStoreError(404, "USER_UNKNOWN", "没有这个用户，或已停用");
         }
-        return publicUser(found);
+        db.prepare("UPDATE auth_sessions SET acts_as = ? WHERE token_hash = ?").run(
+          userId === login.id ? null : (userId as string | null),
+          login.digest,
+        );
+        loginsRevoked(login.id);
+        return publicUser(login);
       },
       revokeSession(token) {
         if (typeof token !== "string" || !TOKEN_PATTERN.test(token)) return;
@@ -472,6 +507,8 @@ export async function createUserStore(options: UserStoreOptions): Promise<UserSt
               db.prepare("DELETE FROM auth_sessions WHERE user_id = ?").run(id);
               revoked = true;
             }
+            if (!enabled)
+              db.prepare("UPDATE auth_sessions SET acts_as = NULL WHERE acts_as = ?").run(id);
             return publicUser(requireUser(id));
           });
           if (revoked) loginsRevoked(id);

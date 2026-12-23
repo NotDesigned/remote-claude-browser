@@ -9,13 +9,13 @@
 // with and without the soft keyboard open) or a desktop (mouse). Each tap must click Edit once
 // and never the toggle.
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
 import { chromium, type BrowserContext } from "playwright";
 import { type AgentMsg, type Up } from "../packages/protocol/src/index";
 import { TabHub } from "../packages/gateway/src/hub/tabhub";
 import { createInputRelay, type InputMsg } from "../packages/gateway/src/input/relay";
-import { serveViewerFile, viewerDist } from "./viewer-dist.mjs";
+import { serveViewer } from "./lib/viewer-server.mjs";
 import { chromePath } from "./lib/chrome.mjs";
+import { watchdog } from "./lib/wait.mts";
 import {
   INPUT_TYPES,
   WebSocketServer,
@@ -26,7 +26,6 @@ import {
 } from "./lib/fixture-mirror.mts";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use limited-run.sh");
-const root = viewerDist();
 
 const lorem =
   "Here is a longer message so that its lines wrap a few times on a phone, and its height depends on the line height the replay chooses for it.";
@@ -66,24 +65,12 @@ const pane=document.getElementById('pane');pane.scrollTop=pane.scrollHeight;
 </script></body></html>`;
 const remoteUrl = "https://claude.ai/code/tap-target-fixture";
 
-const server = createServer(async (request, response) => {
-  const path = new URL(request.url!, "http://fixture").pathname;
-  if (path === "/api/client/session") {
-    response
-      .writeHead(200, { "content-type": "application/json" })
-      .end(JSON.stringify({ sid: "client-1", label: "Tap QA", sharedAccount: true }));
-    return;
-  }
-  // Any failure to read a file is a 404 here.
-  await serveViewerFile(root, path, response).catch(() => response.writeHead(404).end());
-});
-await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+const { server, origin } = await serveViewer("Tap QA");
 const browser = await chromium.launch({
   executablePath: chromePath(),
   headless: true,
 });
-const watchdog = setTimeout(() => process.exit(124), 270_000);
+const timer = watchdog(270_000);
 
 interface Device {
   label: string;
@@ -130,7 +117,7 @@ async function scenario(device: Device, keyboard: boolean): Promise<void> {
   const pointers: Up[] = [];
   let viewport = { w: device.width, h: device.height };
   /** What the replay has not been sent yet, while it is a moment behind the page. */
-  let held: string[] | null = null;
+  let held = null as string[] | null;
   /** Rect answers still to come late, as from a page busy rendering. */
   let slowRects = 0;
   const remote = await browser.newPage({
@@ -307,6 +294,21 @@ async function scenario(device: Device, keyboard: boolean): Promise<void> {
       await remote.mouse.move(1, 1);
       await settle();
     }
+    // The replay shows a change as it arrives. It waits for no clock and no frame, which a
+    // workbench in a background tab does not even get.
+    await page.evaluate(() => {
+      window.requestAnimationFrame = () => 0;
+    });
+    await remote.evaluate(() => document.body.setAttribute("data-late", "shown"));
+    await page
+      .waitForFunction(
+        () =>
+          document.querySelector<HTMLIFrameElement>("#mirror-host iframe")?.contentDocument?.body
+            .dataset.late === "shown",
+        null,
+        { polling: 50, timeout: 3_000 },
+      )
+      .catch(() => failures.push(`${label}: the replay waited for a frame to show a change`));
   } finally {
     server.off("upgrade", upgrade);
     for (const socket of wss.clients) socket.terminate();
@@ -323,7 +325,7 @@ try {
     if (device.phone) await scenario(device, true);
   }
 } finally {
-  clearTimeout(watchdog);
+  clearTimeout(timer);
   await browser.close();
   server.close();
 }
@@ -331,4 +333,6 @@ if (failures.length > 0) {
   for (const failure of failures) console.error(`FAIL ${failure}`);
   process.exit(1);
 }
-console.log("tap-target: Edit clicked once per tap, the toggle never, on phone and desktop");
+console.log(
+  "tap-target: Edit clicked once per tap, the toggle never, on phone and desktop, and changes shown as they arrive",
+);

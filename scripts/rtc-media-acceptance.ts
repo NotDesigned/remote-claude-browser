@@ -573,18 +573,10 @@ async function main(): Promise<void> {
     // DOM clicks still reach the source media and rrweb mutations keep flowing while paused.
     const mirrorVideo = driver.frameLocator("#mirror-host iframe").locator("#media");
     const waitForStableViewportAgreement = () =>
-      waitFor("stable viewport agreement before input", () => {
-        let lastView = -1;
-        for (let index = 0; index < wireDebug.length; index += 1) {
-          const message = wireDebug[index]!;
-          if (message.t === "view" && message.tab === initial.tab) lastView = index;
-        }
-        if (lastView < 0) return undefined;
-        const observedAt = wireDebug[lastView]!.__observedAt;
-        const acknowledged = wireDebug
-          .slice(lastView + 1)
-          .some((message) => message.t === "view-ack" && message.tab === initial.tab);
-        return acknowledged && typeof observedAt === "number" && Date.now() - observedAt >= 1_500
+      waitFor("stable viewport agreement before input", async () => {
+        const view = wireDebug.findLast(({ t, tab }) => t === "view" && tab === initial.tab);
+        const ready = await driver.locator("#mirror-host").getAttribute("data-input-ready");
+        return ready === "true" && Date.now() - Number(view?.__observedAt) >= 1_500
           ? true
           : undefined;
       });

@@ -44,6 +44,29 @@ it("shows the person why their subscription text is unusable", async () => {
   });
 });
 
+it("refuses a request without a readable body as the caller's mistake", async () => {
+  const unreachable = async () => {
+    throw new TypeError("read a field of nothing");
+  };
+  const app = fixture({ importSource: unreachable, updateSource: unreachable });
+  for (const [method, url] of [
+    ["POST", "/api/proxy-sources"],
+    ["PATCH", "/api/proxy-sources/source-1"],
+  ] as const)
+    for (const payload of [undefined, "null", "[]", '{"content":{}}'])
+      expect(
+        (
+          await app.inject({
+            method,
+            url,
+            ...(payload === undefined
+              ? {}
+              : { payload, headers: { "content-type": "application/json" } }),
+          })
+        ).statusCode,
+      ).toBe(400);
+});
+
 it("keeps the catalog's own errors and hides unexpected ones", async () => {
   const app = fixture({
     listSources: () => {

@@ -1,8 +1,9 @@
 import Fastify from "fastify";
-import { readFile, rm } from "node:fs/promises";
+import { readFile, rm, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mkdtemp } from "node:fs/promises";
+import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { mintInvite } from "./auth/invite";
@@ -288,6 +289,46 @@ describe("upload flow", () => {
       backendNodeId: 91,
     });
     await app.close();
+  });
+
+  it("reports a batch canceled while the page was taking it, and keeps none of its files", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mirror-upload-test-"));
+    tempDirs.push(root);
+    const browser = new UploadBrowser();
+    browser.attach(pageTarget());
+    const uploadDir = join(root, "uploads");
+    const published: unknown[] = [];
+    const manager = await createUploadManager({
+      sessionId: "s1",
+      browser,
+      uploadDir,
+      publish: (message) => published.push(message),
+      createKey: () => "canceled-key",
+    });
+    managers.push(manager);
+    browser.emit("Page.fileChooserOpened", "page-session", {
+      frameId: "main-frame",
+      mode: "selectSingle",
+      backendNodeId: 77,
+    });
+    await waitForFilePick(published);
+    const answer = browser.send.getMockImplementation()!;
+    let taken!: () => void;
+    browser.send.mockImplementation(async (session, method, params) => {
+      if (method === "DOM.setFileInputFiles") await new Promise<void>((done) => (taken = done));
+      return answer(session, method, params);
+    });
+    const uploading = manager.upload(
+      "canceled-key",
+      { index: 0, count: 1, size: 4, totalSize: 4, name: "a.txt", mime: "" },
+      Readable.from([Buffer.from("body")]),
+    );
+    const refused = expect(uploading).rejects.toMatchObject({ statusCode: 404 });
+    await vi.waitFor(() => expect(taken).toBeDefined());
+    manager.cancel("canceled-key");
+    taken();
+    await refused;
+    expect(await readdir(uploadDir)).toEqual([]);
   });
 
   it("times out an unclaimed chooser by resolving its backend node and emitting cancel", async () => {

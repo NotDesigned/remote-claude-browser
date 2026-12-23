@@ -1,7 +1,7 @@
 import { Readable } from "node:stream";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import type { AssetFetchResponse } from "./fetch";
-import { rewriteCssText } from "./rewrite";
+import { rewriteCssText } from "./css-urls";
 import { assetPath, type AssetRef } from "./token";
 
 /** A fetched stylesheet is another resource graph, not opaque terminal bytes.
@@ -47,7 +47,7 @@ export async function rewriteFetchedStylesheet(
     response.body.destroy();
   }
   const charset = /charset\s*=\s*["']?([^;\s"']+)/i.exec(contentType)?.[1] ?? "utf-8";
-  const css = new TextDecoder(charset).decode(Buffer.concat(chunks));
+  const css = decoderFor(charset).decode(Buffer.concat(chunks));
   const body = Buffer.from(rewriteCssText(css, (url) => assetPath({ ...ref, url }, key), ref.url));
   const headers: AssetFetchResponse["headers"] = {
     ...response.headers,
@@ -56,4 +56,13 @@ export async function rewriteFetchedStylesheet(
   };
   for (const name of ["content-encoding", "etag", "content-md5", "digest"]) delete headers[name];
   return { ...response, headers, body: Readable.from([body]) };
+}
+
+/** A label no encoding has is ignored, as a browser does. */
+function decoderFor(charset: string): TextDecoder {
+  try {
+    return new TextDecoder(charset);
+  } catch {
+    return new TextDecoder();
+  }
 }

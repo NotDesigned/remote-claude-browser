@@ -4,6 +4,7 @@
  * Renders the tab list and forwards browser navigation actions.
  */
 import type { Down, TabId, TabMeta, Up } from "@mirror/protocol";
+import { Icon } from "../ui";
 
 type ChromeState = Extract<Down, { t: "chrome" }>;
 type TabNav = Extract<Up, { t: "nav" }>;
@@ -61,13 +62,9 @@ export function TabStrip({ tabs, chromeByTab = {}, send, onActivate }: TabStripP
                   title={hint}
                   onClick={() => onActivate(tab.id)}
                 >
+                  {loading && <span className="spinner" aria-label="Loading" title="网页加载中" />}
                   {tab.favicon === undefined ? (
-                    <span className="tab-favicon-placeholder" aria-hidden="true">
-                      <svg viewBox="0 0 24 24" fill="none" focusable="false">
-                        <circle cx="12" cy="12" r="9" />
-                        <path d="M3 12h18M12 3c4 4 4 14 0 18-4-4-4-14 0-18Z" />
-                      </svg>
-                    </span>
+                    <Icon name="globe" />
                   ) : (
                     <img
                       className="tab-favicon"
@@ -84,16 +81,11 @@ export function TabStrip({ tabs, chromeByTab = {}, send, onActivate }: TabStripP
                     />
                   )}
                   {temp && (
-                    <span className="tab-temp-badge" aria-hidden="true">
+                    <span className="badge dashed tab-temp-badge" aria-hidden="true">
                       临时
                     </span>
                   )}
                   <span className="tab-title">{label}</span>
-                  <span
-                    className="tab-loading"
-                    aria-label={loading ? "Loading" : undefined}
-                    title="网页加载中"
-                  />
                 </button>
                 <button
                   className="tab-close"
@@ -102,9 +94,7 @@ export function TabStrip({ tabs, chromeByTab = {}, send, onActivate }: TabStripP
                   title={`关闭 ${label}`}
                   onClick={() => send({ t: "nav", tab: tab.id, action: "close" })}
                 >
-                  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
-                    <path d="m7 7 10 10M17 7 7 17" />
-                  </svg>
+                  <Icon name="close" />
                 </button>
               </div>
             );
@@ -112,6 +102,7 @@ export function TabStrip({ tabs, chromeByTab = {}, send, onActivate }: TabStripP
         </div>
         <button
           id="new-tab"
+          className="icon-btn"
           type="button"
           aria-label="New tab"
           title="新建标签页"
@@ -119,12 +110,11 @@ export function TabStrip({ tabs, chromeByTab = {}, send, onActivate }: TabStripP
             send({ t: "nav", tab: activeTab?.id ?? "", action: "newtab", url: NEW_TAB_URL })
           }
         >
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
-            <path d="M12 5v14M5 12h14" />
-          </svg>
+          <Icon name="plus" />
         </button>
         <button
           id="new-temp-tab"
+          className="icon-btn"
           type="button"
           aria-label="新建临时标签页"
           title={`新建临时标签页（${TEMPORARY_WINDOW_HINT}）`}
@@ -138,7 +128,7 @@ export function TabStrip({ tabs, chromeByTab = {}, send, onActivate }: TabStripP
             })
           }
         >
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
+          <svg className="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
             <rect x="4" y="4" width="16" height="16" rx="3" stroke-dasharray="3 2.4" />
             <path d="M12 8.5v7M8.5 12h7" />
           </svg>

@@ -18,46 +18,48 @@ function title({ phase, endFailure }: SessionState): string {
 }
 
 function detail({ phase, error }: SessionState): string | undefined {
-  if (phase === "replaced") return "当前页面已停止连接和输入，可在另一页面继续，或另开独立会话。";
-  if (phase === "closed") return "当前页面已停止连接。点击重新开启后，才会再次申请会话。";
-  if (phase === "ending") return "已停止本页面的输入和连接，正在释放会话资源。";
+  if (phase === "replaced") return "可以在那里继续，或另开一个。";
   if (phase === "error") return error?.message;
-  return "正在连接当前用户的独立浏览器。首次打开可能需要一些时间。";
+  return undefined;
 }
 
 export function ClientSessionOverlay({ session: state, onRetry }: ClientSessionOverlayProps) {
   const { phase, error, endFailure, picked, session } = state;
+  const reason = detail(state);
+  const failure = phase === "error" ? error : null;
+  const owned = failure?.ownedSessions ?? [];
+  // Trying the same again is the last thing to do where something else would help.
+  const otherWay = owned.length > 0 || failure?.status === 401 || failure?.code === "EXIT_REQUIRED";
   return (
     <section
       id="client-session-overlay"
-      class="client-session-overlay"
+      class="page-cover"
       data-phase={phase}
       aria-labelledby="client-session-title"
     >
-      <div class="client-session-card">
-        <span class="session-eyebrow">独立浏览器</span>
-        {/* Only what happened is announced, not the policy text and the buttons below it. */}
+      <div class="floating client-session-card">
+        {/* Only what happened is announced, not the buttons below it. */}
         <div role={phase === "error" || phase === "replaced" ? "alert" : "status"}>
-          <h1 id="client-session-title">{title(state)}</h1>
-          <p>{detail(state)}</p>
+          <h1 id="client-session-title">
+            {(phase === "starting" || phase === "ending") && (
+              <span class="spinner" aria-hidden="true" />
+            )}
+            {title(state)}
+          </h1>
+          {reason && <p class="hint">{reason}</p>}
         </div>
-        <p class="session-policy">
-          不同用户的浏览器数据互相隔离。同一浏览器配置下的会话共享网站登录。离线约 60
-          秒后释放远程窗口；返回时重新打开启动页，未发送草稿不保留。正在生成时暂缓释放。
-        </p>
-        {phase === "error" && error !== null && error.ownedSessions.length > 0 && (
-          <div class="owned-client-sessions">
-            <p>返回本设备已有的会话：</p>
-            {error.ownedSessions.map((owned) => (
-              <a key={owned.sid} href={clientReturnUrl(owned.sid)}>
-                {owned.label}
-              </a>
-            ))}
-          </div>
-        )}
-        <div class="client-session-actions">
+        <div class="actions client-session-actions">
+          {owned.map(({ sid, label }) => (
+            <a
+              class={owned.length === 1 ? "btn primary" : "btn"}
+              key={sid}
+              href={clientReturnUrl(sid)}
+            >
+              返回{label}
+            </a>
+          ))}
           {phase === "replaced" && (
-            <a class="session-primary-action" href="/?new=1" target="_blank" rel="noopener">
+            <a class="btn primary" href="/?new=1" target="_blank" rel="noopener">
               另开独立会话
             </a>
           )}
@@ -65,32 +67,41 @@ export function ClientSessionOverlay({ session: state, onRetry }: ClientSessionO
             <button
               id="client-session-reopen"
               type="button"
-              class="session-primary-action"
+              class="btn primary"
               onClick={() => window.location.assign("/?new=1")}
             >
               重新开启会话
             </button>
           )}
+          {failure?.status === 401 && (
+            <a class="btn primary" href={gateUrl(window.location)}>
+              重新登录
+            </a>
+          )}
+          {failure?.code === "EXIT_REQUIRED" && (
+            <a class="btn primary" href="/?new=1">
+              重新选择配置并设置出口
+            </a>
+          )}
           {phase === "error" && (
             <button
               id="client-session-retry"
               type="button"
-              class="session-primary-action"
+              class={otherWay ? "btn quiet" : "btn primary"}
               onClick={onRetry}
             >
               {endFailure ? "重试结束" : "重试"}
             </button>
           )}
-          {phase === "error" && error?.status === 401 && (
-            <a href={gateUrl(window.location)}>重新登录</a>
+          {phase === "error" && !endFailure && !otherWay && picked !== null && (
+            <a class="btn" href="/?new=1">
+              重新选择配置
+            </a>
           )}
-          {phase === "error" &&
-            !endFailure &&
-            (picked !== null || error?.code === "EXIT_REQUIRED") && (
-              <a href="/?new=1">重新选择配置并设置出口</a>
-            )}
           {phase === "error" && endFailure && session !== null && (
-            <a href={clientReturnUrl(session.sid)}>返回当前会话</a>
+            <a class="btn" href={clientReturnUrl(session.sid)}>
+              返回当前会话
+            </a>
           )}
         </div>
       </div>

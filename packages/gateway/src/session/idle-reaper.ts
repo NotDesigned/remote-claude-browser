@@ -1,14 +1,4 @@
 /**
- * Whether Claude is writing a reply into a page, which closing the page would cut short: false,
- * or a fingerprint of the page's DOM (element count and text length) that changes while the reply
- * streams in, so a stop button that stays up over a page that no longer changes can be told
- * apart. Only claude.ai counts: any other site may well have a visible "stop" button forever.
- * Claude Code shows the same button, but its work runs on another machine and goes on without
- * the page.
- */
-export const PAGE_GENERATING_EXPRESSION = `(() => /(^|\\.)claude\\.ai$/.test(location.hostname) && !/^\\/code(\\/|$)/.test(location.pathname) && [...document.querySelectorAll('button')].some(e => e.getClientRects().length > 0 && /stop|停止/i.test((e.getAttribute('aria-label') || '') + ' ' + (e.getAttribute('data-testid') || ''))) && document.getElementsByTagName('*').length + ':' + (document.body ? document.body.textContent.length : 0))()`;
-
-/**
  * A page that reports generating but whose DOM has not changed at all for this long is stuck, not
  * writing: a streaming reply changes the page every few seconds, and even a long tool call or
  * research step updates its progress well within ten minutes.

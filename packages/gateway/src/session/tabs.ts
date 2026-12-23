@@ -122,6 +122,8 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
   const targetInfo = new Map<string, BrowserTargetInfo>();
   const backgroundTabs = new Set<string>();
   const asleep = new Map<string, AsleepTab>();
+  /** Asleep tabs whose page is being opened again: the target that takes their place. */
+  const waking = new Map<string, Promise<string>>();
   /** When each awake tab last stopped being the one shown (or opened behind it). */
   const backgroundSince = new Map<string, number>();
   const now = opts.now ?? Date.now;
@@ -399,6 +401,9 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
   };
 
   const close = async (tabId: string): Promise<void> => {
+    // Closed while it opens again: the page that took its place is the tab to close.
+    const opening = waking.get(tabId);
+    if (opening !== undefined) return close(await opening);
     if (asleep.has(tabId)) {
       asleep.delete(tabId);
       order.splice(order.indexOf(tabId), 1);
@@ -422,11 +427,16 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     if (neighbor !== undefined) await activate(neighbor);
   };
 
-  /** Opens an asleep tab's address again in its place, in front unless `background`. */
-  const wake = async (tabId: string, background = false): Promise<string> => {
-    const sleeping = asleep.get(tabId);
-    if (sleeping === undefined) throw new Error(`unknown tab ${tabId}`);
-    return create(sleeping.url, background, false, tabId);
+  /** Opens an asleep tab's address again in its place, in front; once, however often it is asked. */
+  const wake = (tabId: string): Promise<string> => {
+    let opening = waking.get(tabId);
+    if (opening === undefined) {
+      opening = create(asleep.get(tabId)!.url, false, false, tabId).finally(() =>
+        waking.delete(tabId),
+      );
+      waking.set(tabId, opening);
+    }
+    return opening;
   };
 
   const create = async (
@@ -541,12 +551,11 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     const state = tabs.get(target.targetId);
     if (state?.target.sessionId !== target.sessionId) return;
     const { neighbor } = remove(target.targetId);
-    if (tabs.size === 0) void create(undefined).catch(report);
     if (neighbor !== undefined) {
       // A window that closes itself, as one that only starts a download does, returns to its opener.
       const opener = state.target.openerTabId;
       void activate(opener !== undefined && tabs.has(opener) ? opener : neighbor).catch(report);
-    }
+    } else if (tabs.size === 0) void create(undefined).catch(report);
   });
 
   opts.browser.onAttached((target) => {

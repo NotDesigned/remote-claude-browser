@@ -6,7 +6,7 @@ import type { FrontendUser } from "../auth/users";
 import { codeAnswer, type ErrorStyle } from "../http-errors";
 import { ASSET_CONTENT_SECURITY_POLICY } from "../assets/route";
 import { SECURITY_HEADERS } from "../security-headers";
-import { cpaManagementPath } from "./routes";
+import { callerGone, cpaManagementPath } from "./routes";
 import { CpaError } from "./store";
 import type { CpaRuntime } from "./runtime";
 
@@ -149,6 +149,7 @@ export function registerCpaManagementRoutes(
           path,
           headers,
           body: request.body,
+          signal: callerGone(reply),
         });
         reply.code(response.statusCode ?? 502).header("cache-control", "no-store");
         for (const name of [

@@ -1,21 +1,20 @@
-/** Connection diagnostics, folded into the 「连接」 popover under 「诊断」. */
+/** What the 「连接」 popover does not say itself, folded into it under 「诊断」. */
 import type { LatencyBreakdown } from "./latency-probe";
 import type { Down, TabId } from "@mirror/protocol";
 import type { GatewayConnectionState } from "./ws";
 import type { ResyncTabState } from "./resync";
 import type { InputLabStats } from "./input/input-seq";
+import { Icon } from "./ui";
 
 type Tab = Extract<Down, { t: "tabs" }>["tabs"][number];
 
 export interface DiagnosticsProps {
   connection: GatewayConnectionState;
   rttMs: number | null;
-  bufferMs: number;
   activeTab: TabId | null;
   tabs: readonly Tab[];
   modeByTab: Readonly<Record<TabId, "dom" | "px" | undefined>>;
   resyncByTab: Readonly<Record<TabId, ResyncTabState | undefined>>;
-  speedBps: number | null;
   peakSpeedBps: number | null;
   frames?: FrameRates | null;
   /** Input-ack measurements; shown only with ?inputlab=1 in the address. */
@@ -52,12 +51,10 @@ export function resyncStormTabs(
 export function Diagnostics({
   connection,
   rttMs,
-  bufferMs,
   activeTab,
   tabs,
   modeByTab,
   resyncByTab,
-  speedBps,
   peakSpeedBps,
   frames,
   inputLab,
@@ -77,17 +74,6 @@ export function Diagnostics({
   ]);
   const roundedRtt = rttMs === null ? null : Math.round(rttMs);
   const pixelMode = activeTab !== null && modeByTab[activeTab] === "px";
-  const connectionLabel =
-    connection === "open"
-      ? "已连接"
-      : connection === "connecting"
-        ? "连接中…"
-        : connection === "replaced"
-          ? "已由另一页面接管"
-          : connection === "ended"
-            ? "会话已结束"
-            : "正在重新连接…";
-
   return (
     <details
       id="resync-hud"
@@ -98,34 +84,22 @@ export function Diagnostics({
       data-resync-total={String(totalResyncs)}
       data-rtt-ms={roundedRtt === null ? "" : String(roundedRtt)}
     >
-      <summary>
-        <span>诊断</span>
-        {stormTabs.length > 0 && <strong class="status-storm-pill">同步较多</strong>}
-        <svg
-          class="status-chevron"
-          viewBox="0 0 16 16"
-          fill="none"
-          aria-hidden="true"
-          focusable="false"
-        >
-          <path d="m4 6 4 4 4-4" />
-        </svg>
+      <summary class="status-heading">
+        诊断
+        {stormTabs.length > 0 && (
+          <span class="badge" data-tone="warn">
+            同步较多
+          </span>
+        )}
+        <Icon name="down" />
       </summary>
-      <dl class="status-diagnostics-metrics">
-        <div>
-          <dt>连接状态</dt>
-          <dd>{connectionLabel}</dd>
-        </div>
-        <div title="网络往返延迟（RTT），不包含页面处理、回放缓冲和图像绘制耗时">
-          <dt>网络往返 RTT</dt>
-          <dd>{roundedRtt === null ? "测量中…" : `${roundedRtt} ms`}</dd>
-        </div>
-        <div title="从输入到远程页面的反应在这里显示出来，最近几次输入的中位数">
-          <dt>全链路</dt>
-          <dd>{latency === null ? "输入后显示" : `${latency.total} ms（${latency.count} 次）`}</dd>
-        </div>
+      <dl class="status-metrics">
         {latency && (
           <>
+            <div title="从输入到远程页面的反应在这里显示出来，最近几次输入的中位数，下面是它的各段">
+              <dt>全链路</dt>
+              <dd>{`${latency.total} ms（${latency.count} 次）`}</dd>
+            </div>
             <div
               title={
                 pixelMode
@@ -152,14 +126,6 @@ export function Diagnostics({
             </div>
           </>
         )}
-        <div>
-          <dt>DOM 回放缓冲</dt>
-          <dd>{pixelMode ? "图像模式不使用" : `${Math.round(bufferMs)} ms`}</dd>
-        </div>
-        <div>
-          <dt>当前速度</dt>
-          <dd>{speedBps === null ? "测量中…" : formatSpeed(speedBps)}</dd>
-        </div>
         <div>
           <dt>最高速度</dt>
           <dd>{formatSpeed(peakSpeedBps)}</dd>
@@ -216,30 +182,30 @@ export function Diagnostics({
         )}
       </dl>
 
-      <div class="status-diagnostics-tabs">
-        <h3>页面状态</h3>
+      <section aria-labelledby="status-tabs-title">
+        <h3 class="status-heading" id="status-tabs-title">
+          页面状态
+        </h3>
         {tabIds.size === 0 ? (
-          <p>等待网页加载…</p>
+          <p class="hint">等待网页加载…</p>
         ) : (
-          <ul>
+          <ul class="list">
             {[...tabIds].map((tabId) => {
               const tab = tabById.get(tabId);
               const resync = stateByTab.get(tabId);
               return (
                 <li key={tabId} data-active={tabId === activeTab ? "true" : "false"}>
-                  <span class="status-tab-title" title={tab?.url ?? tabId}>
+                  <span class="row" title={tab?.url ?? tabId}>
                     {tab?.title || tabId}
                   </span>
-                  <span class="status-tab-mode" data-mode={modeByTab[tabId] ?? "dom"}>
-                    {modeByTab[tabId] === "px" ? "图像" : "文字 DOM"}
-                  </span>
-                  <span class="status-tab-resyncs">{resync?.totalResyncs ?? 0} 次同步</span>
+                  <span class="badge">{modeByTab[tabId] === "px" ? "图像" : "文字 DOM"}</span>
+                  <span class="hint">{resync?.totalResyncs ?? 0} 次同步</span>
                 </li>
               );
             })}
           </ul>
         )}
-      </div>
+      </section>
     </details>
   );
 }

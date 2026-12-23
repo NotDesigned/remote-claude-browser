@@ -49,6 +49,23 @@
         window.__mirrorBootRequests = requests;
       })();
     </script>
+    <script>
+      // The theme before the first paint, as src/app/use-theme.ts keeps it afterwards. The sign-in
+      // page has the same script, so nothing flashes between the two.
+      (function () {
+        var system = matchMedia("(prefers-color-scheme: dark)");
+        var show = function () {
+          var chosen = null;
+          try {
+            chosen = localStorage.getItem("mirror.theme");
+          } catch (error) {}
+          if (chosen !== "light" && chosen !== "dark") chosen = system.matches ? "dark" : "light";
+          document.documentElement.dataset.theme = chosen;
+        };
+        show();
+        system.addEventListener("change", show);
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -1,5 +1,6 @@
 import { request, type IncomingHttpHeaders, type IncomingMessage } from "node:http";
 import { Readable } from "node:stream";
+import { ignoreLateSocketErrors } from "../net/late-errors";
 import { CpaError, type CpaInstance } from "./store";
 
 export interface CpaRequest {
@@ -7,12 +8,15 @@ export interface CpaRequest {
   path: string;
   headers?: IncomingHttpHeaders;
   body?: Readable | Buffer | string;
+  /** Ends the request, and an answer still on its way. */
+  signal?: AbortSignal;
 }
+type InstanceStatus = "running" | "stopped" | "missing";
 export interface CpaDriver {
   ensure(instance: CpaInstance, proxyUrl: string): Promise<void>;
   stop(instance: CpaInstance): Promise<void>;
   remove(instance: CpaInstance): Promise<void>;
-  status(instance: CpaInstance): Promise<"running" | "stopped" | "missing">;
+  status(instance: CpaInstance): Promise<InstanceStatus>;
   request(instance: CpaInstance, input: CpaRequest): Promise<IncomingMessage>;
 }
 
@@ -32,44 +36,71 @@ export async function responseJson(response: IncomingMessage): Promise<Record<st
   return JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
 }
 
-export function createCpaBrokerDriver(socketPath: string): CpaDriver {
+/**
+ * How long the broker may take over each of its own steps. They run one at a time, and stopping a
+ * user's instance also holds the workspace lock, so one that never answers must not be waited for.
+ */
+const BROKER_TIMEOUT_MS = {
+  /** May create or replace the container, then waits up to 30 s for it to be ready. */
+  ensure: 180_000,
+  stop: 60_000,
+  remove: 60_000,
+  status: 10_000,
+};
+
+export function createCpaBrokerDriver(
+  socketPath: string,
+  {
+    timeoutMs = (step) => BROKER_TIMEOUT_MS[step],
+  }: {
+    timeoutMs?(step: keyof typeof BROKER_TIMEOUT_MS): number;
+  } = {},
+): CpaDriver {
   const send = (path: string, input: Omit<CpaRequest, "path">): Promise<IncomingMessage> =>
     new Promise((resolve, reject) => {
-      const req = request(
-        { socketPath, path, method: input.method, headers: input.headers },
-        resolve,
-      );
-      req.once("error", () => reject(new CpaError(503, "CPA_BROKER", "CPA 运行服务暂不可用")));
-      if (input.body instanceof Readable) {
-        input.body.once("error", (error) => req.destroy(error));
-        input.body.pipe(req);
-      } else req.end(input.body);
+      const { method, headers, signal, body } = input;
+      const req = request({ socketPath, path, method, headers, signal }, resolve);
+      ignoreLateSocketErrors(req);
+      req.on("error", () => reject(new CpaError(503, "CPA_BROKER", "CPA 运行服务暂不可用")));
+      if (body instanceof Readable) {
+        body.once("error", (error) => req.destroy(error));
+        body.pipe(req);
+      } else req.end(body);
     });
-  const action = async (instance: CpaInstance, name: string, body?: unknown) =>
+  const own = async (
+    step: keyof typeof BROKER_TIMEOUT_MS,
+    method: string,
+    path: string,
+    body?: unknown,
+  ) =>
     responseJson(
-      await send(`/instances/${instance.id}/${name}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body ?? {}),
+      await send(`/instances/${path}`, {
+        method,
+        signal: AbortSignal.timeout(timeoutMs(step)),
+        ...(body === undefined
+          ? {}
+          : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
       }),
     );
   return {
     async ensure(instance, proxyUrl) {
-      await action(instance, "ensure", {
+      await own("ensure", "POST", `${instance.id}/ensure`, {
         apiKey: instance.apiKey,
         managementKey: instance.managementKey,
         proxyUrl,
       });
     },
     async stop(instance) {
-      await action(instance, "stop");
+      await own("stop", "POST", `${instance.id}/stop`, {});
     },
     async remove(instance) {
-      await responseJson(await send(`/instances/${instance.id}`, { method: "DELETE" }));
+      await own("remove", "DELETE", instance.id);
     },
     async status(instance) {
-      const result = await responseJson(await send(`/instances/${instance.id}`, { method: "GET" }));
-      return result.status as "running" | "stopped" | "missing";
+      const { status } = await own("status", "GET", instance.id);
+      if (status !== "running" && status !== "stopped" && status !== "missing")
+        throw new CpaError(502, "CPA_RESPONSE", "CPA 运行服务返回了未知状态");
+      return status;
     },
     request(instance, input) {
       return send(

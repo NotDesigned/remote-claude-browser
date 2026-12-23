@@ -4,7 +4,7 @@ import { CpaPanel } from "./network-cpa-panel";
 import { RemoteCcPanel } from "./network-remote-cc-panel";
 import type { CpaBrowserAuthorization } from "./network-api";
 import { Panel } from "./panel";
-import "./network-panel.css";
+import { Notices } from "./ui";
 
 export type NetworkTab = "proxies" | "cpa" | "remote-cc";
 
@@ -60,17 +60,15 @@ export function NetworkPanel({
 }) {
   return (
     <Panel
-      variant="network"
+      wide
       open={open}
       onClose={onClose}
       titleId="network-panel-title"
       title="网络与接入"
-      description="管理可用节点、独立 CPA 授权和 remote-cc 连接。"
-      descriptionId="network-panel-description"
       closeLabel="关闭网络与接入"
     >
       <div
-        class="network-tabs"
+        class="tabs"
         role="tablist"
         aria-label="网络与接入"
         onKeyDown={(event) => {
@@ -98,6 +96,7 @@ export function NetworkPanel({
       </div>
       <div
         id="network-proxies-panel"
+        class="dialog-body"
         role="tabpanel"
         aria-labelledby="network-proxies-tab"
         hidden={tab !== "proxies"}
@@ -106,15 +105,12 @@ export function NetworkPanel({
       </div>
       <div
         id="network-cpa-panel"
+        class="dialog-body"
         role="tabpanel"
         aria-labelledby="network-cpa-tab"
         hidden={tab !== "cpa"}
       >
-        {error && (
-          <p class="network-message network-error network-panel-error" role="alert">
-            {error}
-          </p>
-        )}
+        <Notices errors={[error]} />
         <CpaPanel
           open={open && tab === "cpa"}
           user={user}
@@ -126,6 +122,7 @@ export function NetworkPanel({
       </div>
       <div
         id="network-remote-cc-panel"
+        class="dialog-body"
         role="tabpanel"
         aria-labelledby="network-remote-cc-tab"
         hidden={tab !== "remote-cc"}

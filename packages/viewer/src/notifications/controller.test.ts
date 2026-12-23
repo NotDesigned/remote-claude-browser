@@ -270,6 +270,19 @@ describe("notification controller", () => {
     ]);
   });
 
+  it("reports nothing to the page after it was replaced while the browser was asking", async () => {
+    const { controller, saved, states } = setup({
+      permission: "default",
+      settings: { enabled: false, origins: claude },
+    });
+    const enabling = controller.setEnabled(true);
+    controller.dispose();
+    await enabling;
+    // The choice counts for the profile it was made for; the page shows another one's by now.
+    expect(saved).toEqual([{ enabled: true, origins: claude }]);
+    expect(states).toEqual([]);
+  });
+
   it("notices a permission changed in the browser's settings", async () => {
     const { controller, posted, setPermission } = setup();
     setPermission("denied");

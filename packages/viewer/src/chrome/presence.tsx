@@ -24,18 +24,16 @@ export function Presence({ viewers, viewerId, driverId, send }: PresenceProps) {
             data-driver={viewer.id === driverId ? "true" : "false"}
             title={viewer.id}
           >
-            <span class="presence-name">
-              {viewer.name}
-              {viewer.id === viewerId ? "（你）" : ""}
-            </span>
-            {viewer.id === driverId && <span class="presence-driver">正在操作</span>}
+            {viewer.name}
+            {viewer.id === viewerId ? "（你）" : ""}
+            {viewer.id === driverId && <span class="badge">正在操作</span>}
           </li>
         ))}
       </ul>
       {viewerId !== null && !isDriver && (
         <button
           type="button"
-          class="request-driver"
+          class="btn"
           onClick={() => send({ t: "driver-transfer", to: viewerId })}
         >
           请求操作权

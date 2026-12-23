@@ -12,10 +12,10 @@ import { createScreencast } from "../packages/gateway/src/px";
 import type { Down } from "../packages/protocol/src/index";
 import { writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
-import { waitFor as waitUntil } from "./lib/wait.mts";
+import { waitFor as waitUntil, watchdog } from "./lib/wait.mts";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use limited-run.sh");
-const watchdog = setTimeout(() => process.exit(124), 120000);
+const timer = watchdog(120_000);
 const profile = await mkdtemp(join(tmpdir(), "renderer-recovery-fixture-"));
 const browser = await launchBrowser({
   executablePath: chromePath(),
@@ -108,7 +108,13 @@ try {
   });
   await pixels.handle({ t: "mode", tab, mode: "px" });
   await waitFor(
-    () => messages.some((message) => message.t === "px" && jpegWidth(message.data) === 2560),
+    () =>
+      messages.some(
+        (message) =>
+          message.t === "px" &&
+          typeof message.data === "string" &&
+          jpegWidth(message.data) === 2560,
+      ),
     "full 2560px pixel frame from recovered renderer",
   );
   await pixels.handle({ t: "mode", tab, mode: "dom" });
@@ -136,7 +142,7 @@ try {
   await Promise.race([browser.close(), new Promise<void>((resolve) => setTimeout(resolve, 5000))]);
   if (browser.isAlive?.()) await browser.kill?.();
   await rm(profile, { recursive: true, force: true });
-  clearTimeout(watchdog);
+  clearTimeout(timer);
 }
 
 function jpegWidth(base64: string): number {

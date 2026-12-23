@@ -4,6 +4,7 @@
  * each keep their own state; this file wires them to the shell's components.
  */
 import { useEffect, useRef, useState } from "preact/hooks";
+import { ActingBar } from "./acting";
 import { switchAccount } from "./accounts";
 import { TabStrip } from "./chrome/tabstrip";
 import { UrlBar } from "./chrome/urlbar";
@@ -26,9 +27,6 @@ import { viewStorage } from "./app/view-storage";
 import { WorkspacePanels } from "./app/workspace-panels";
 import { NotificationPrompts } from "./notifications/notify-ui";
 import { useNotifications } from "./notifications/use-notifications";
-import "@rrweb/replay/dist/style.css";
-import "./app.css";
-import "./shell.css";
 
 export function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -143,7 +141,7 @@ export function App() {
       }
     : undefined;
 
-  return (
+  const shell = (
     <div
       id="shell"
       data-theme={theme.theme}
@@ -181,12 +179,10 @@ export function App() {
             ? {
                 connection,
                 rttMs: runtime.state.rttMs,
-                bufferMs: runtime.state.bufferMs,
                 activeTab,
                 tabs,
                 modeByTab,
                 resyncByTab: runtime.state.resyncByTab,
-                speedBps: runtime.state.speedBps,
                 peakSpeedBps: runtime.state.peakSpeedBps,
                 frames: frameRates,
                 inputLab: runtime.state.inputLab,
@@ -343,5 +339,11 @@ export function App() {
         onDismissDownload={runtime.dismissDownload}
       />
     </div>
+  );
+  return (
+    <>
+      {user?.actedBy && <ActingBar user={user} />}
+      {shell}
+    </>
   );
 }

@@ -74,6 +74,17 @@ if [ "$(id -u)" = 0 ]; then
   trap terminate_gateway TERM INT
   setpriv --reuid=browser --regid=browser --clear-groups --inh-caps=-all "$0" "$@" &
   gateway_pid=$!
+  # Every browser ends with the runtime and none can open without it, so its death stops the
+  # container, and the restart policy brings both back. The shell's wait below reaps it.
+  runtime_watch=
+  if [ -n "$runtime_pid" ]; then
+    (
+      while kill -0 "$runtime_pid" 2>/dev/null; do sleep 1; done
+      echo 'Profile network runtime stopped: stopping the server so that both start again.' >&2
+      kill -TERM $$
+    ) &
+    runtime_watch=$!
+  fi
   while :; do
     gateway_exit=0
     wait "$gateway_pid" || gateway_exit=$?
@@ -87,6 +98,7 @@ if [ "$(id -u)" = 0 ]; then
   done
   pkill -KILL -u "$browser_uid" 2>/dev/null || true
   if [ -n "$runtime_pid" ]; then
+    kill -TERM "$runtime_watch" 2>/dev/null || true
     kill -TERM "$runtime_pid" 2>/dev/null || true
     wait "$runtime_pid" 2>/dev/null || true
   fi

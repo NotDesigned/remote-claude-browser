@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { RemoteCcGuide } from "./remote-cc-guide";
 import { useAsyncAction } from "./async-action";
 import { useConfirm } from "./panel";
+import { Notices, Row } from "./ui";
 import { createSharedPoll, useSharedPoll } from "./polling";
 import {
   remoteCcApi,
@@ -167,43 +168,29 @@ export function RemoteCcPanel({
       setNotice(`已取消「${login.profileName ?? login.profileId}」的 Claude Code 登录。`);
       await reload();
     });
+  const approvable = request?.kind === "client" || user.role === "admin";
   const agent = request ? shortUserAgent(request.userAgent) : null;
   return (
-    <div class="network-section" aria-busy={busy}>
-      <p class="network-muted">
-        remote-cc 在服务器上运行 Claude Code，命令和文件留在你的电脑上。用 <code>--rcb 配置</code>{" "}
-        启动时，它使用这个浏览器配置的 Claude
-        账号，全部网络流量经该配置的节点出去，和网页版同一个出口。第一次用，看下方「使用说明」。
-      </p>
-      {error && (
-        <p class="network-message network-error" role="alert">
-          {error}
-        </p>
-      )}
-      {polled.error && polled.error !== error && (
-        <p class="network-message network-error" role="alert">
-          {polled.error}
-        </p>
-      )}
-      {notice && (
-        <p class="network-message" role="status">
-          {notice}
-        </p>
-      )}
-      <section class="network-card network-form" aria-labelledby="remote-cc-connect-title">
+    <div aria-busy={busy}>
+      <Notices
+        errors={[error]}
+        polled={{ error: polled.error, refresh: remoteCcLogins.refresh }}
+        notice={notice}
+      />
+      <section class="section" aria-labelledby="remote-cc-connect-title">
         <h3 id="remote-cc-connect-title">批准连接</h3>
-        <p class="network-muted">
+        <p class="hint">
           在电脑上运行 <code>remote-cc rcb login {window.location.origin}</code>
           ，终端会显示一个连接码和链接。打开链接，或在这里输入连接码。
         </p>
         <form
-          class="network-key-form"
+          class="field-row"
           onSubmit={(event) => {
             event.preventDefault();
             lookup(code);
           }}
         >
-          <label>
+          <label class="field">
             连接码
             <input
               id="remote-cc-code"
@@ -219,57 +206,57 @@ export function RemoteCcPanel({
               }}
             />
           </label>
-          <button type="submit" disabled={busy || !code.trim()}>
+          <button type="submit" class="btn" disabled={busy || !code.trim()}>
             查看
           </button>
         </form>
         {fromLink && code && !request && (
-          <p class="network-muted">
-            连接码已从链接填入。先确认它与你终端里显示的连接码一致，再点「查看」。
-          </p>
+          <p class="hint">连接码已从链接填入。先确认它与你终端里显示的连接码一致，再点「查看」。</p>
         )}
         {request && (
-          <div class="network-issued-key" role="status">
-            <p>
-              <strong>{KIND_LABEL[request.kind]}</strong>「{request.name}」请求连接到你的账户。
-            </p>
-            <p class="network-message network-error">
-              只有在你刚刚亲自运行了登录命令、并且终端里的连接码与 <code>{request.userCode}</code>{" "}
-              完全一致时才批准。别人发来的链接或连接码，请拒绝。
-            </p>
-            <p class="network-muted">
-              来源 IP：<code>{request.ip ?? "未知"}</code>
-            </p>
-            <p class="network-muted">
-              客户端：
-              <code title={request.userAgent ?? undefined}>{agent ?? "未知"}</code>
-            </p>
-            <p class="network-muted">
-              发起时间：{formatAge(request.createdAt, now)}（
-              {new Date(request.createdAt).toLocaleTimeString()}）
-            </p>
-            <p class="network-muted">
+          <div class="card stack" role="status">
+            <h4>
+              {KIND_LABEL[request.kind]}「{request.name}」请求连接到你的账户
+            </h4>
+            <code class="connect-code">{request.userCode}</code>
+            <dl class="facts">
+              <div>
+                <dt>来源 IP</dt>
+                <dd>
+                  <code>{request.ip ?? "未知"}</code>
+                </dd>
+              </div>
+              <div>
+                <dt>客户端</dt>
+                <dd>
+                  <code title={request.userAgent ?? undefined}>{agent ?? "未知"}</code>
+                </dd>
+              </div>
+              <div>
+                <dt>发起时间</dt>
+                <dd>
+                  {formatAge(request.createdAt, now)}（
+                  {new Date(request.createdAt).toLocaleTimeString()}）
+                </dd>
+              </div>
+            </dl>
+            <p class="hint">
               {request.kind === "client"
-                ? "批准后，这台电脑可以读取你的浏览器配置（Claude 邮箱、节点、出口），并以它们的身份启动 Claude Code。"
-                : user.role === "admin"
-                  ? "批准后，这台出口主机可以为会话取得节点配置，包括节点凭据。只批准你自己的服务器。"
+                ? "与你终端显示的一致才批准；批准后，这台电脑能以你的浏览器配置启动 Claude Code。"
+                : approvable
+                  ? "与你终端显示的一致才批准；批准后，它能取得节点配置和节点凭据。"
                   : "出口主机只能由管理员批准。"}
             </p>
-            <div class="network-actions">
+            <div class="actions">
               <button
                 type="button"
-                class="network-primary"
-                disabled={busy || (request.kind === "host" && user.role !== "admin")}
+                class="btn primary"
+                disabled={busy || !approvable}
                 onClick={() => void decide(true)}
               >
                 批准
               </button>
-              <button
-                type="button"
-                class="network-danger"
-                disabled={busy}
-                onClick={() => void decide(false)}
-              >
+              <button type="button" class="btn" disabled={busy} onClick={() => void decide(false)}>
                 拒绝
               </button>
             </div>
@@ -277,49 +264,51 @@ export function RemoteCcPanel({
         )}
       </section>
       {logins.length > 0 && (
-        <section class="network-card" aria-labelledby="remote-cc-logins-title">
+        <section class="section" aria-labelledby="remote-cc-logins-title">
           <h3 id="remote-cc-logins-title">等待完成的 Claude Code 登录</h3>
-          <ul class="network-list">
+          <ul class="list">
             {logins.map((login) => (
-              <li key={login.id}>
-                <div class="network-item-heading">
-                  <strong>{login.profileName ?? login.profileId}</strong>
-                </div>
-                <p class="network-muted">发起的电脑：{login.tokenName ?? "未知"}</p>
-                <p class="network-muted">
+              <Row
+                key={login.id}
+                title={login.profileName ?? login.profileId}
+                actions={
+                  <>
+                    {browserSessionId && (
+                      <button
+                        type="button"
+                        class="btn primary"
+                        disabled={busy}
+                        onClick={() =>
+                          void run(async () => {
+                            await remoteCcApi.openLogin(browserSessionId, login.id);
+                            setNotice(
+                              "授权页已在当前浏览器的新标签页打开，关闭这个面板后点「授权」。",
+                            );
+                          })
+                        }
+                      >
+                        {login.status === "waiting" ? "在当前浏览器打开授权页" : "重新打开授权页"}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      class="btn quiet danger"
+                      disabled={busy}
+                      aria-label={`取消「${login.profileName ?? login.profileId}」的登录`}
+                      onClick={() => void cancelLogin(login)}
+                    >
+                      取消
+                    </button>
+                  </>
+                }
+              >
+                <p class="hint">发起的电脑：{login.tokenName ?? "未知"}</p>
+                <p class="hint">
                   {login.status === "waiting"
                     ? "在这个配置的浏览器里点「打开授权页」，再在新标签页里点「授权」。"
                     : "授权页已打开，在那个标签页里点「授权」即可，授权码会自动回到终端。"}
                 </p>
-                <div class="network-actions">
-                  {browserSessionId && (
-                    <button
-                      type="button"
-                      class="network-primary"
-                      disabled={busy}
-                      onClick={() =>
-                        void run(async () => {
-                          await remoteCcApi.openLogin(browserSessionId, login.id);
-                          setNotice(
-                            "授权页已在当前浏览器的新标签页打开，关闭这个面板后点「授权」。",
-                          );
-                        })
-                      }
-                    >
-                      {login.status === "waiting" ? "在当前浏览器打开授权页" : "重新打开授权页"}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    class="network-danger"
-                    disabled={busy}
-                    aria-label={`取消「${login.profileName ?? login.profileId}」的登录`}
-                    onClick={() => void cancelLogin(login)}
-                  >
-                    取消
-                  </button>
-                </div>
-              </li>
+              </Row>
             ))}
           </ul>
         </section>
@@ -328,26 +317,20 @@ export function RemoteCcPanel({
         const own = tokens.filter((token) => token.kind === kind);
         if (own.length === 0) return null;
         return (
-          <section class="network-card" aria-labelledby={`remote-cc-${kind}-title`} key={kind}>
+          <section class="section" aria-labelledby={`remote-cc-${kind}-title`} key={kind}>
             <h3 id={`remote-cc-${kind}-title`}>
               {kind === "client" ? "已连接的电脑" : "出口主机"}
             </h3>
-            <ul class="network-list">
+            <ul class="list">
               {own.map((token) => (
-                <li key={token.id}>
-                  <div class="network-item-heading">
-                    <strong>{token.name}</strong>
-                    <code>{token.prefix}…</code>
-                  </div>
-                  <p class="network-muted">
-                    {token.lastUsedAt
-                      ? `最近使用：${new Date(token.lastUsedAt).toLocaleString()}`
-                      : "尚未使用"}
-                  </p>
-                  <div class="network-actions">
+                <Row
+                  key={token.id}
+                  title={token.name}
+                  mark={<code class="hint">{token.prefix}…</code>}
+                  actions={
                     <button
                       type="button"
-                      class="network-danger"
+                      class="btn quiet danger"
                       disabled={busy}
                       aria-label={`断开「${token.name}」`}
                       onClick={async () => {
@@ -367,8 +350,14 @@ export function RemoteCcPanel({
                     >
                       断开
                     </button>
-                  </div>
-                </li>
+                  }
+                >
+                  <p class="hint">
+                    {token.lastUsedAt
+                      ? `最近使用：${new Date(token.lastUsedAt).toLocaleString()}`
+                      : "尚未使用"}
+                  </p>
+                </Row>
               ))}
             </ul>
           </section>
@@ -399,7 +388,7 @@ export function RemoteCcLoginBanner({ sid, profileId }: { sid: string; profileId
   const login = logins.find((item) => item.profileId === profileId && item.status !== "done");
   if (!login) return null;
   return (
-    <div class="shell-banner remote-cc-login-banner" role="status">
+    <div class="message shell-banner" role="status">
       <span>
         {error ??
           (opened === login.id
@@ -408,6 +397,7 @@ export function RemoteCcLoginBanner({ sid, profileId }: { sid: string; profileId
       </span>
       <button
         type="button"
+        class="btn"
         onClick={() => {
           setError(null);
           void remoteCcApi.openLogin(sid, login.id).then(

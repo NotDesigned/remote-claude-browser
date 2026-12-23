@@ -38,7 +38,6 @@ const status = (change: Partial<Parameters<typeof describeConnection>[0]> = {}) 
 const diagnostics: DiagnosticsProps = {
   connection: "open",
   rttMs: 42,
-  bufferMs: 90,
   activeTab: "tab-a",
   tabs: [],
   modeByTab: {},
@@ -52,7 +51,6 @@ const diagnostics: DiagnosticsProps = {
       storm: true,
     },
   },
-  speedBps: 2048,
   peakSpeedBps: 4096,
 };
 
@@ -107,7 +105,7 @@ describe("the 「连接」 popover", () => {
     expect(text).toContain("已连接");
     expect(text).toContain("页面已同步");
     expect(text).toContain("网络往返42 ms");
-    expect(text).toContain("全链路输入后显示");
+    expect(text).toContain("全链路—");
     expect(text).toContain("速度2 KB/s");
     expect(text).not.toContain("帧率");
     expect(buttons(nodes)).toEqual([]);
@@ -184,7 +182,7 @@ describe("the 「连接」 popover", () => {
   it("folds the diagnostics into a closed 「诊断」 section", () => {
     const { nodes } = details({ diagnostics });
     const section = nodes.find((node) => (node.type as unknown) === Diagnostics);
-    expect(section?.props).toMatchObject({ rttMs: 42, bufferMs: 90 });
+    expect(section?.props).toMatchObject({ rttMs: 42 });
     expect(Diagnostics(diagnostics).props.open).toBeUndefined();
     expect(details().nodes.some((node) => (node.type as unknown) === Diagnostics)).toBe(false);
   });

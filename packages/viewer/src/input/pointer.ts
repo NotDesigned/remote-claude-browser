@@ -6,13 +6,21 @@
  * rrweb id via replayer.getMirror().getId(el) + its rect; send node-relative rx/ry in [0,1], the
  * replay's vx/vy (used by the gateway only for a wheel) and, with a press, its small ancestors
  * (pointerAnchors). getId returns -1 for nodes rrweb didn't serialize — walk up to the
- * nearest serialized ancestor. mousemove throttled 30Hz leading+trailing (hover menus need it).
+ * nearest serialized ancestor. mousemove throttled leading+trailing (hover menus need it).
  * Re-attach after every resync rebuild (the iframe is new). Selection/copy/Ctrl-F stay local.
  */
-import type { PointerAnchor, TabId, Up } from "@mirror/protocol";
+import type { PointerAnchor, TabId, InputUp, Up } from "@mirror/protocol";
 import { pointerMessage } from "./encode";
 
-export type SendInput = (message: Up) => void;
+/**
+ * Pointer moves go to the page at most this often, about once a frame, as a mouse's own do. A hover
+ * effect (a menu item lighting up) only starts once the page sees the pointer there, and the
+ * change then has the whole way back to come. A drag follows as closely, as a selection ends where
+ * the page last saw the pointer.
+ */
+export const MOVE_INTERVAL_MS = 16;
+
+export type SendInput = (message: InputUp) => void;
 
 export interface TouchMouseFilter {
   touch(point: Pick<Touch, "clientX" | "clientY"> & { target?: EventTarget | null }): void;
@@ -227,7 +235,7 @@ export function attachPointerCapture(options: PointerCaptureOptions): () => void
   const onMouseMove = (event: MouseEvent) => {
     if (!event.isTrusted || options.ignoreMouse?.(event)) return;
     const elapsed = now() - lastMoveAt;
-    if (elapsed >= 33) {
+    if (elapsed >= MOVE_INTERVAL_MS) {
       if (trailingTimer !== null) cancel(trailingTimer);
       trailingTimer = null;
       trailingMove = null;
@@ -236,7 +244,7 @@ export function attachPointerCapture(options: PointerCaptureOptions): () => void
       return;
     }
     trailingMove = event;
-    if (trailingTimer === null) trailingTimer = schedule(flushMove, Math.max(0, 33 - elapsed));
+    if (trailingTimer === null) trailingTimer = schedule(flushMove, MOVE_INTERVAL_MS - elapsed);
   };
   const onMouseDown = (event: MouseEvent) => {
     if (event.isTrusted && !options.ignoreMouse?.(event)) {

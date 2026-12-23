@@ -1,5 +1,6 @@
 import { ApiError, apiRequest } from "./api";
 import type { ServerStatusMsg } from "@mirror/protocol";
+import { removePrefixed, sessionArea } from "./storage";
 /** Frontend identities. Browser-site credentials stay inside each user's Chrome profile. */
 export type UserRole = "admin" | "user";
 
@@ -7,6 +8,8 @@ export interface FrontendUser {
   id: string;
   username: string;
   role: UserRole;
+  /** The administrator signed in here, while acting as this user. */
+  actedBy?: string;
 }
 
 export interface ManagedUser extends FrontendUser {
@@ -41,16 +44,15 @@ export async function currentUser(fetcher?: typeof fetch): Promise<FrontendUser>
   return (await apiRequest<{ user: FrontendUser }>("/api/me", "GET", undefined, fetcher)).user;
 }
 
-export function createUser(
-  details: {
-    username: string;
-    password: string;
-    role: UserRole;
-    maxSessions?: number | null;
-    keepOffline?: number | null;
-  },
-  fetcher?: typeof fetch,
-): Promise<ManagedUser> {
+export interface NewUser {
+  username: string;
+  password: string;
+  role: UserRole;
+  maxSessions?: number | null;
+  keepOffline?: number | null;
+}
+
+export function createUser(details: NewUser, fetcher?: typeof fetch): Promise<ManagedUser> {
   return apiRequest("/api/users", "POST", details, fetcher);
 }
 
@@ -73,6 +75,14 @@ export async function logout(fetcher?: typeof fetch): Promise<void> {
       if (!(error instanceof ApiError && error.status === 401)) throw error;
     },
   );
+}
+
+/** Acts as another user, or as oneself again (null), from a fresh page. */
+export async function actAs(userId: string | null): Promise<void> {
+  if (userId === null) await apiRequest("/api/me/acting", "DELETE");
+  else await apiRequest("/api/admin/acting", "POST", { userId });
+  removePrefixed(sessionArea(), "mirror-cpa-");
+  window.location.assign("/?new=1");
 }
 
 export interface AdminSession {

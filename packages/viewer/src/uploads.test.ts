@@ -154,7 +154,7 @@ describe("viewer file upload relay", () => {
 
     await vi.waitFor(() => expect(errors).toHaveLength(1));
     expect(request).toHaveBeenCalledWith("/s/session-1/u/upload-key", { method: "DELETE" });
-    expect(String(errors[0])).toContain("size limit");
+    expect(String(errors[0])).toContain("大小上限");
     relay.dispose();
   });
   it("aborts a running request and cancels its remote key when control is cleared", async () => {

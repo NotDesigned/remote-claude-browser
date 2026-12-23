@@ -12,7 +12,7 @@ import {
   type RuntimeState,
 } from "./runtime-state";
 
-const start = () => initialRuntime("dom", 120);
+const start = () => initialRuntime("dom");
 const run = (state: RuntimeState, ...actions: RuntimeAction[]) =>
   actions.reduce(runtimeReducer, state);
 const download = (id: string, state: DownloadEntry["state"] = "active") =>
@@ -21,11 +21,10 @@ const status = (sampledAt: number) => ({ t: "server-status", sampledAt }) as Ser
 
 describe("mirror runtime state", () => {
   it("starts empty, in the requested view", () => {
-    const state = initialRuntime("px", 250);
+    const state = initialRuntime("px");
     expect(state).toMatchObject({
       connection: "connecting",
       viewMode: "px",
-      bufferMs: 250,
       activeTab: null,
       tabs: [],
       pixelAvailable: true,

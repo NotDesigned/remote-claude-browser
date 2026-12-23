@@ -70,6 +70,31 @@ describe("ViewportInputGate", () => {
 });
 
 describe("ViewportAgreement", () => {
+  it("stops waiting for the snapshot of a tab that has closed", async () => {
+    vi.useFakeTimers();
+    const hub: ViewportHub = { viewport: null, requestSnapshot: () => undefined };
+    let open = true;
+    const agreement = createViewportAgreement({
+      send: async () => ({}),
+      sessionFor: () => (open ? "session-1" : undefined),
+      hubFor: () => (open ? hub : undefined),
+      isDriver: () => true,
+      debounceMs: 5,
+      snapshotRetryMs: 50,
+    });
+    try {
+      agreement.handle("driver", { t: "view", tab: "t1", w: 800, h: 600, dpr: 1 });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(vi.getTimerCount()).toBe(1);
+      open = false;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      agreement.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["viewport", "nav", "resync"] as const)(
     "recovers an old-size snapshot with matching %s geometry",
     async (reason) => {
@@ -418,6 +443,57 @@ describe("ViewportAgreement", () => {
       expect(send).toHaveBeenCalledOnce();
       expect(requestSnapshot).toHaveBeenCalledWith("viewport");
       agreement.dispose();
+    });
+  });
+
+  describe("a hub that follows the page's size", () => {
+    const resize = async (recorded: boolean) => {
+      vi.useFakeTimers();
+      try {
+        const requestSnapshot = vi.fn();
+        const confirmViewport = vi.fn();
+        let shown = { w: 1280, h: 720 };
+        const hub: ViewportHub = {
+          viewport: { w: 1280, h: 720, dpr: 1 },
+          epoch: 4,
+          requestSnapshot,
+          followsGeometry: () => true,
+          hasGeometry: (w, h) => shown.w === w && shown.h === h,
+        };
+        const agreement = createViewportAgreement({
+          send: async () => {
+            if (recorded) setTimeout(() => (shown = { w: 1000, h: 700 }), 60);
+            return {};
+          },
+          sessionFor: () => "session-1",
+          hubFor: () => hub,
+          isDriver: () => true,
+          confirmViewport,
+        });
+        agreement.handle("driver", { t: "view", tab: "t1", w: 1000, h: 700, dpr: 1 });
+        await vi.advanceTimersByTimeAsync(40);
+        expect(agreement.gate.allowsInput("driver", "t1")).toBe(false);
+        expect(confirmViewport).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1_000);
+        agreement.dispose();
+        return { agreement, requestSnapshot, confirmViewport };
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+
+    it("agrees once the recorder reported the new size, without a snapshot", async () => {
+      const { agreement, requestSnapshot, confirmViewport } = await resize(true);
+      expect(requestSnapshot).not.toHaveBeenCalled();
+      expect(confirmViewport).toHaveBeenCalledWith("driver", "t1", { w: 1000, h: 700 });
+      expect(agreement.gate.allowsInput("driver", "t1")).toBe(true);
+    });
+
+    it("asks for a snapshot when the recorder does not report it", async () => {
+      const { agreement, requestSnapshot, confirmViewport } = await resize(false);
+      expect(requestSnapshot).toHaveBeenCalledWith("viewport");
+      expect(confirmViewport).not.toHaveBeenCalled();
+      expect(agreement.gate.allowsInput("driver", "t1")).toBe(false);
     });
   });
 

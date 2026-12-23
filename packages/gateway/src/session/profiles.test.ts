@@ -190,7 +190,7 @@ describe("accounts", () => {
       createdAt: second.createdAt,
       timeZone: "Asia/Taipei",
     });
-    await reopened.setTimeZone(DEFAULT_PROFILE, undefined);
+    await reopened.setExitMetadata(DEFAULT_PROFILE, undefined);
     expect((await createProfileStore({ file })).get(DEFAULT_PROFILE)).toEqual({
       id: DEFAULT_PROFILE,
       name: "默认账号",
@@ -268,5 +268,20 @@ describe("accounts", () => {
       signedIn: false,
     });
     expect((await createProfileStore({ file })).get(DEFAULT_PROFILE)?.unavailable).not.toBe(true);
+  });
+
+  it("saves a login again that could not be saved before", async () => {
+    dir = await mkdtemp(join(tmpdir(), "profile-login-failure-"));
+    const file = join(dir, "data", "accounts.json");
+    const store = await createProfileStore({ file });
+    await rm(join(dir, "data"), { recursive: true });
+    await writeFile(join(dir, "data"), "blocks the data directory");
+    const login = { email: "work@example.com", signedIn: true };
+    await expect(store.setLogin(DEFAULT_PROFILE, login)).rejects.toThrow();
+    expect(store.get(DEFAULT_PROFILE)?.email).toBeUndefined();
+    await rm(join(dir, "data"));
+    // The tracker sees the same login at its next check.
+    await store.setLogin(DEFAULT_PROFILE, login);
+    expect((await createProfileStore({ file })).get(DEFAULT_PROFILE)).toMatchObject(login);
   });
 });

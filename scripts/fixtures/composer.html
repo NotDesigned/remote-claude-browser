@@ -1,0 +1,380 @@
+<!doctype html>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Composer</title>
+<style>
+  body {
+    margin: 0;
+    font: 16px sans-serif;
+  }
+  #bar {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    padding: 8px;
+    background: #eee;
+  }
+  .ProseMirror {
+    min-height: 40px;
+    border: 1px solid #888;
+    padding: 6px;
+    background: #fff;
+    white-space: pre-wrap;
+  }
+  .ProseMirror p {
+    margin: 0;
+  }
+  .is-empty::before {
+    content: attr(data-placeholder);
+    color: #999;
+    float: left;
+    height: 0;
+  }
+  #thread {
+    padding: 8px 8px 120px;
+    max-height: 45vh;
+    overflow: auto;
+  }
+  #scroller {
+    max-height: 120px;
+    overflow-y: auto;
+  }
+</style>
+<input id="secret" type="password" autocomplete="off" style="margin: 8px" />
+<div id="thread"></div>
+<textarea id="plain" rows="3" style="width: 90%; margin: 8px"></textarea>
+<div id="bar"><div id="scroller"></div></div>
+<!-- prosemirror-composer.js -->
+<script>
+  // Every keyboard and input event the page gets, with isTrusted: the gate counts them.
+  window.inputLog = [];
+  window.untrustedEvents = 0;
+  // execCommand edits a field without a key: hybrid and single-writer input must never use it.
+  window.execCommands = 0;
+  const nativeExecCommand = Document.prototype.execCommand;
+  Document.prototype.execCommand = function (...args) {
+    window.execCommands += 1;
+    return nativeExecCommand.apply(this, args);
+  };
+  for (const type of [
+    "keydown",
+    "keypress",
+    "beforeinput",
+    "input",
+    "compositionstart",
+    "compositionupdate",
+    "compositionend",
+    "keyup",
+  ])
+    document.addEventListener(
+      type,
+      (event) => {
+        if (!event.isTrusted) window.untrustedEvents += 1;
+        const target = event.target;
+        const field =
+          target && target.closest ? target.closest("#composer, #plain, #secret") : null;
+        window.inputLog.push({
+          type: event.type,
+          isTrusted: event.isTrusted,
+          inputType: event.inputType,
+          data: event.data,
+          key: event.key,
+          keyCode: event.keyCode,
+          target: field ? field.id : "other",
+        });
+        if (window.inputLog.length > 20000) window.inputLog.shift();
+      },
+      true,
+    );
+  const thread = document.getElementById("thread");
+  // A conversation already on the page, as a real one has: what a whole snapshot carries.
+  for (let turn = 0; turn < 120; turn++) {
+    const earlier = document.createElement("p");
+    earlier.className = "earlier";
+    earlier.textContent =
+      "An earlier turn of this conversation, number " +
+      turn +
+      ", with a few lines of text in it so that the page weighs what a real one does.";
+    thread.append(earlier);
+  }
+  window.sentMessages = [];
+  const send = (text) => {
+    window.sentMessages.push(text);
+    const msg = document.createElement("p");
+    msg.className = "sent";
+    msg.textContent = text;
+    thread.append(msg);
+    const reply = document.createElement("p");
+    thread.append(reply);
+    let words = 0;
+    const timer = setInterval(() => {
+      reply.append(" word" + words);
+      if (++words > 40) clearInterval(timer);
+    }, 30);
+  };
+  // As claude.ai's: the editor sits in a box of limited height that scrolls when the text is longer.
+  let view = PMComposer.mount(document.getElementById("scroller"), { onSend: send });
+  window.composerView = view;
+  // Where the composer's box was put, each time it scrolled (the paste scenario).
+  window.scrollLog = [];
+  document.getElementById("scroller").addEventListener("scroll", (event) => {
+    window.scrollLog.push([Math.round(performance.now()), Math.round(event.target.scrollTop)]);
+  });
+  // A slow page: with window.slowPage set, text typed in (an IME's commit, a paste) is applied by
+  // the editor 400 ms late, as a page busy with its own work does.
+  window.slowPage = false;
+  document.getElementById("bar").addEventListener(
+    "beforeinput",
+    (event) => {
+      if (!window.slowPage || event.inputType !== "insertText" || !event.data) return;
+      event.preventDefault();
+      const text = event.data;
+      setTimeout(() => view.dispatch(view.state.tr.insertText(text)), 400);
+    },
+    true,
+  );
+  // claude.ai may clear its composer only after the message went out (a network round trip):
+  // with window.clearDelay set, Enter, Ctrl/Cmd+Enter and the send button send now and clear later.
+  window.clearDelay = null;
+  const sendLater = () => {
+    const text = view.state.doc.textBetween(0, view.state.doc.content.size, "\n");
+    if (text.trim() === "") return;
+    send(text);
+    setTimeout(
+      () => view.dispatch(view.state.tr.delete(0, view.state.doc.content.size)),
+      window.clearDelay ?? 0,
+    );
+  };
+  // A page that mounts a new composer in place of the one Enter sent from, and focuses it (as a chat
+  // does when its first message starts a conversation): with window.remountOnSend set.
+  window.remountOnSend = false;
+  document.getElementById("bar").addEventListener(
+    "keydown",
+    (event) => {
+      if (!window.remountOnSend || event.key !== "Enter" || event.shiftKey || event.isComposing)
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      const text = view.state.doc.textBetween(0, view.state.doc.content.size, "\n");
+      if (text.trim() === "") return;
+      send(text);
+      view.destroy();
+      view = PMComposer.mount(document.getElementById("scroller"), { onSend: send });
+      window.composerView = view;
+      view.focus();
+    },
+    true,
+  );
+  document.getElementById("bar").addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+      if (window.clearDelay === null && !event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      event.stopPropagation();
+      sendLater();
+    },
+    true,
+  );
+  const button = document.createElement("button");
+  button.id = "send";
+  button.type = "button";
+  button.textContent = "Send";
+  button.addEventListener("mousedown", (event) => event.preventDefault());
+  button.addEventListener("click", () => sendLater());
+  document.getElementById("bar").append(button);
+  // Dictation as claude.ai's: the mic button starts a recognition session that types what it hears
+  // into the composer by itself. The page's own focus, key, input or selection change in the
+  // composer ends it, as one the person makes would: window.voice.stoppedBy says which. As it
+  // starts, window.voice.mode has the page leave focus on the button ("plain"), put it back into
+  // the composer ("refocus"), focus the composer anew with each piece it types ("focus"), make the
+  // composer read-only while it listens ("readonly"), or mount the composer anew with its text and
+  // focus it ("remount").
+  window.voice = {
+    running: false,
+    mode: "plain",
+    stoppedBy: null,
+    words: 0,
+    sessions: 0,
+    history: [],
+  };
+  let voiceSelf = false;
+  let voiceTimer = null;
+  let voiceArmedAt = 0;
+  const selectionKey = () => {
+    const s = document.getSelection();
+    return s
+      ? [
+          s.anchorNode && s.anchorNode.nodeName,
+          s.anchorOffset,
+          s.focusNode && s.focusNode.nodeName,
+          s.focusOffset,
+          s.anchorNode && s.anchorNode.textContent,
+        ].join("|")
+      : "";
+  };
+  let voiceSelection = "";
+  const voiceStop = (reason) => {
+    if (!window.voice.running) return;
+    window.voice.running = false;
+    window.voice.stoppedBy = reason;
+    window.voice.history.push("stopped by " + reason);
+    clearInterval(voiceTimer);
+    if (window.voice.mode === "readonly") view.setProps({ editable: () => true });
+  };
+  const voiceWatch = (event) => {
+    if (!window.voice.running || voiceSelf || performance.now() < voiceArmedAt) return;
+    if (event.type === "selectionchange") {
+      if (selectionKey() === voiceSelection) return;
+    } else if (event.type === "focusin" || event.type === "focusout") {
+      // Pressing the page's own controls moves focus to them: the person's press, not a stop.
+      const controls = [mic, mute];
+      if (controls.includes(event.target) || controls.includes(event.relatedTarget)) return;
+    }
+    const target =
+      event.target && event.target.closest
+        ? event.target.closest("#composer, #mic, #mute, #send")
+        : null;
+    voiceStop(
+      event.type + " on " + (target ? target.id : event.target === document ? "document" : "other"),
+    );
+  };
+  for (const type of [
+    "focusin",
+    "focusout",
+    "keydown",
+    "keyup",
+    "beforeinput",
+    "input",
+    "compositionstart",
+    "paste",
+    "selectionchange",
+  ])
+    document.addEventListener(type, voiceWatch, true);
+  const mic = document.createElement("button");
+  mic.id = "mic";
+  mic.type = "button";
+  mic.textContent = "Mic";
+  mic.addEventListener("click", () => {
+    if (window.voice.running) {
+      voiceStop("mic");
+      return;
+    }
+    window.voice.running = true;
+    window.voice.history.push("started");
+    window.voice.stoppedBy = null;
+    window.voice.words = 0;
+    window.voice.sessions += 1;
+    voiceSelf = true;
+    const mode = window.voice.mode;
+    // As the session starts, after the press: the focus report of the press goes out first.
+    if (mode === "refocus")
+      setTimeout(() => {
+        voiceSelf = true;
+        view.focus();
+        voiceSelf = false;
+        voiceSelection = selectionKey();
+      }, 120);
+    if (mode === "readonly") view.setProps({ editable: () => false });
+    if (mode === "remount") {
+      const text = view.state.doc.textBetween(0, view.state.doc.content.size, "\n");
+      view.destroy();
+      view = PMComposer.mount(document.getElementById("scroller"), { onSend: send });
+      window.composerView = view;
+      view.dispatch(view.state.tr.insertText(text, 1));
+      view.focus();
+    }
+    voiceSelf = false;
+    voiceSelection = selectionKey();
+    // What the press itself does (its focus change, its click) is over before listening starts.
+    voiceArmedAt = performance.now() + 150;
+    voiceTimer = setInterval(() => {
+      voiceSelf = true;
+      const end = view.state.doc.content.size - 1;
+      // "focus" mode: the page focuses its composer with each piece it types (blurring it first).
+      if (mode === "focus") {
+        document.activeElement && document.activeElement.blur && document.activeElement.blur();
+        view.focus();
+      }
+      view.dispatch(view.state.tr.insertText(" heard" + window.voice.words, end));
+      window.voice.words += 1;
+      voiceSelf = false;
+      // The editor puts its own selection where it inserted (when it has focus) as it updates.
+      voiceSelection = selectionKey();
+    }, 250);
+  });
+  document.getElementById("bar").append(mic);
+  // A control of the listening page (mute, say): pressing it leaves focus where it is.
+  const mute = document.createElement("button");
+  mute.id = "mute";
+  mute.type = "button";
+  mute.textContent = "Mute";
+  mute.addEventListener("mousedown", (event) => event.preventDefault());
+  mute.addEventListener("click", () => (window.voice.muted = !window.voice.muted));
+  document.getElementById("bar").append(mute);
+  // A slash-command menu, as claude.ai's: "/" at the start of a line opens a listbox above the
+  // composer; Up and Down move the active option, Enter or Tab puts it in place of what was typed
+  // after "/", Escape closes it. The page's own keys only: the viewer must send them.
+  const slash = document.createElement("div");
+  slash.id = "slash";
+  slash.setAttribute("role", "listbox");
+  slash.style.cssText = "display:none;background:#fff;border:1px solid #888;padding:2px";
+  document.getElementById("bar").prepend(slash);
+  const commands = ["alpha", "beta", "gamma"];
+  window.slashMenu = { open: false, active: 0, closedAt: null, keys: [] };
+  const slashQuery = () => {
+    const $from = view.state.selection.$from;
+    const before = $from.parent.textBetween(0, $from.parentOffset, "\n");
+    return /^\/\w*$/.test(before) ? before : null;
+  };
+  const renderSlash = () => {
+    const menu = window.slashMenu;
+    slash.style.display = menu.open ? "block" : "none";
+    slash.replaceChildren(
+      ...commands.map((command, index) => {
+        const option = document.createElement("div");
+        option.id = "slash-" + command;
+        option.setAttribute("role", "option");
+        option.setAttribute("aria-selected", String(index === menu.active));
+        option.style.background = index === menu.active ? "#cce" : "";
+        option.textContent = "/" + command;
+        return option;
+      }),
+    );
+  };
+  const updateSlash = () => {
+    const query = slashQuery();
+    const menu = window.slashMenu;
+    const open = query !== null && menu.closedAt !== query;
+    if (open && !menu.open) menu.active = 0;
+    if (query === null) menu.closedAt = null;
+    menu.open = open;
+    renderSlash();
+  };
+  document.getElementById("bar").addEventListener("input", () => setTimeout(updateSlash, 0), true);
+  document.getElementById("bar").addEventListener(
+    "keydown",
+    (event) => {
+      const menu = window.slashMenu;
+      if (!menu.open) return;
+      const handled = ["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"];
+      if (!handled.includes(event.key)) return;
+      menu.keys.push(event.key + (event.isTrusted ? "" : ":untrusted"));
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "ArrowDown") menu.active = (menu.active + 1) % commands.length;
+      else if (event.key === "ArrowUp")
+        menu.active = (menu.active + commands.length - 1) % commands.length;
+      else if (event.key === "Escape") menu.closedAt = slashQuery();
+      else {
+        const $from = view.state.selection.$from;
+        const start = $from.pos - $from.parentOffset;
+        view.dispatch(view.state.tr.insertText(commands[menu.active] + " ", start, $from.pos));
+      }
+      updateSlash();
+    },
+    true,
+  );
+  document.getElementById("composer").focus();
+</script>

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { FrontendUser } from "./users";
 import { useAsyncAction } from "./async-action";
 import { useConfirm } from "./panel";
+import { failureMessage } from "./polling";
+import { FormCard, FormEnd, Loading, Notices, Row } from "./ui";
 import { ExitHealthDetails } from "./exit-health";
 import {
   proxyApi,
@@ -24,18 +26,121 @@ function lostNodesMessage({ name, lost }: ProxySourceChange): string | null {
   return `「${name}」里已没有「${shown}」${more}。绑定它们的 ${bound.join("、")}失去出口，请重新选择节点。`;
 }
 
+/** Imports a source, or changes one: its nodes stay unless something is put in their place. */
+function SourceForm(props: {
+  source?: ProxySourceInfo;
+  admin: boolean;
+  busy: boolean;
+  onSave(input: ProxySourceInput): void;
+  onCancel?(): void;
+}) {
+  const { source, busy } = props;
+  const [name, setName] = useState(source?.name ?? "");
+  const [visibility, setVisibility] = useState(source?.visibility ?? "private");
+  const [subscription, setSubscription] = useState(source?.subscription ?? false);
+  const [content, setContent] = useState("");
+  const [url, setUrl] = useState("");
+  return (
+    <FormCard
+      title={source ? `编辑「${source.name}」` : "导入代理来源"}
+      onSubmit={() =>
+        props.onSave({
+          name: name.trim(),
+          visibility,
+          ...(subscription ? url.trim() && { url: url.trim() } : content.trim() && { content }),
+        })
+      }
+      onCancel={props.onCancel}
+    >
+      <div class="columns">
+        <div class="stack">
+          <label class="field">
+            来源名称
+            <input
+              value={name}
+              maxLength={80}
+              required
+              disabled={busy}
+              onInput={(event) => setName(event.currentTarget.value)}
+            />
+          </label>
+          {props.admin && (
+            <label class="field">
+              可见范围
+              <select
+                value={visibility}
+                disabled={busy}
+                onChange={(event) =>
+                  setVisibility(event.currentTarget.value as ProxySourceInput["visibility"])
+                }
+              >
+                <option value="private">私有</option>
+                <option value="shared">共享</option>
+              </select>
+            </label>
+          )}
+          {visibility === "private" && <p class="hint">只有所有者和管理员能用其中的节点。</p>}
+          {!source && (
+            <label class="field">
+              导入方式
+              <select
+                value={subscription ? "url" : "content"}
+                disabled={busy}
+                onChange={(event) => setSubscription(event.currentTarget.value === "url")}
+              >
+                <option value="content">粘贴 YAML 或节点链接</option>
+                <option value="url">订阅 URL</option>
+              </select>
+            </label>
+          )}
+        </div>
+        {subscription ? (
+          <label class="field">
+            {source ? "替换订阅 URL（留空保留）" : "订阅 URL"}
+            <input
+              type="url"
+              value={url}
+              required={!source}
+              disabled={busy}
+              spellcheck={false}
+              placeholder="https://…"
+              onInput={(event) => setUrl(event.currentTarget.value)}
+            />
+          </label>
+        ) : (
+          <label class="field">
+            {source ? "替换节点内容（留空保留）" : "节点内容"}
+            <textarea
+              rows={6}
+              value={content}
+              required={!source}
+              disabled={busy}
+              spellcheck={false}
+              placeholder="Mihomo YAML 或每行一个节点链接"
+              onInput={(event) => setContent(event.currentTarget.value)}
+            />
+          </label>
+        )}
+      </div>
+      <FormEnd
+        busy={busy}
+        disabled={name.trim() === ""}
+        submit={busy ? "处理中…" : source ? "保存来源" : "导入来源"}
+        onCancel={props.onCancel}
+      />
+    </FormCard>
+  );
+}
+
 export function ProxyPanel({ user, open }: { user: FrontendUser; open: boolean }) {
   const [sources, setSources] = useState<ProxySourceInfo[]>([]);
   const [proxies, setProxies] = useState<ProxyInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const { busy, error, notice, setError, setNotice, run } = useAsyncAction();
   const { confirm, dialog } = useConfirm();
-  const [editing, setEditing] = useState<ProxySourceInfo | null>(null);
-  const [name, setName] = useState("");
-  const [visibility, setVisibility] = useState<ProxySourceInput["visibility"]>("private");
-  const [mode, setMode] = useState<"content" | "url">("content");
-  const [content, setContent] = useState("");
-  const [url, setUrl] = useState("");
+  const [loadError, setLoadError] = useState<string | null>(null);
+  /** The one form open: a new source, or the source of this id. */
+  const [form, setForm] = useState<{ source?: string } | null>(null);
   const [health, setHealth] = useState<Record<string, ExitHealth>>({});
 
   // Only the newest load may fill the lists: an older one can finish after it.
@@ -48,29 +153,15 @@ export function ProxyPanel({ user, open }: { user: FrontendUser; open: boolean }
     setProxies(nodes.proxies);
     setHealth({});
   };
-  // Loaded each time the tab is shown, not at page start: a failure then is retried on reopening.
-  useEffect(() => {
-    if (!open) return;
-    let active = true;
-    setError(null);
-    void reload()
-      .catch((reason: Error) => {
-        if (active) setError(reason.message);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [open]);
-  const reset = () => {
-    setEditing(null);
-    setName("");
-    setContent("");
-    setUrl("");
-    setVisibility("private");
+  const load = async () => {
+    setLoadError(null);
+    await reload().catch((failure) => setLoadError(failureMessage(failure)));
+    setLoading(false);
   };
+  // Loaded each time the tab is shown, not at page start.
+  useEffect(() => {
+    if (open) void load();
+  }, [open]);
   const ownerLabel = (source: ProxySourceInfo) =>
     source.ownerId === user.id ? "你" : (source.ownerName ?? "已删除用户");
   const confirmChange = async (
@@ -99,259 +190,171 @@ export function ProxyPanel({ user, open }: { user: FrontendUser; open: boolean }
       danger: action === "delete",
     });
   };
-  const save = (event: Event) => {
-    event.preventDefault();
+  const save = (input: ProxySourceInput, source?: ProxySourceInfo) =>
     void run(async () => {
       let lost: string | null = null;
-      if (editing) {
+      if (source) {
         if (
-          (visibility !== editing.visibility || content.trim() || url.trim()) &&
-          !(await confirmChange(editing, "update"))
+          (input.visibility !== source.visibility || input.content || input.url) &&
+          !(await confirmChange(source, "update"))
         )
           return;
-        const { source } = await proxyApi.update(editing.id, {
-          name: name.trim(),
-          visibility,
-          ...(content.trim() ? { content } : {}),
-          ...(url.trim() ? { url: url.trim() } : {}),
-        });
-        lost = lostNodesMessage(source);
-      } else
-        await proxyApi.create({
-          name: name.trim(),
-          visibility,
-          ...(mode === "url" ? { url: url.trim() } : { content }),
-        });
-      reset();
+        lost = lostNodesMessage((await proxyApi.update(source.id, input)).source);
+      } else await proxyApi.create(input);
+      setForm(null);
       await reload();
-      setNotice(editing ? "来源已更新。" : "代理来源已导入。");
+      setNotice(source ? "来源已更新。" : "代理来源已导入。");
       setError(lost);
     });
+
+  const check = async (id: string) => {
+    setHealth((all) => ({ ...all, [id]: { status: "checking" } }));
+    try {
+      const result = await proxyApi.check(id);
+      setHealth((all) => ({ ...all, [id]: result.health }));
+    } catch (failure) {
+      setHealth((all) => ({
+        ...all,
+        [id]: { status: "error", checkedAt: Date.now(), error: (failure as Error).message },
+      }));
+    }
   };
 
+  const sourceForm = (source?: ProxySourceInfo, onCancel?: () => void) => (
+    <SourceForm
+      key={source?.id ?? "new"}
+      source={source}
+      admin={user.role === "admin"}
+      busy={busy}
+      onSave={(input) => save(input, source)}
+      onCancel={onCancel}
+    />
+  );
+  const close = () => setForm(null);
+  const loaded = !loading && !loadError;
+
   return (
-    <div class="network-section" aria-busy={busy || loading}>
-      <p class="network-muted">
-        私有来源仅所有者和管理员可使用、管理；共享来源由管理员管理，所有用户可使用。浏览器配置和 CPA
-        授权可分别选择节点。
-      </p>
-      {error && (
-        <p class="network-message network-error" role="alert">
-          {error}
-        </p>
-      )}
-      {notice && (
-        <p class="network-message" role="status">
-          {notice}
-        </p>
-      )}
-      <div class="network-columns">
-        <section class="network-card" aria-labelledby="proxy-sources-title">
-          <div class="network-card-heading">
-            <h3 id="proxy-sources-title">代理来源</h3>
-            <button type="button" disabled={busy} onClick={() => void run(reload)}>
-              刷新列表
-            </button>
-          </div>
-          {loading && (
-            <p class="network-muted" role="status">
-              正在加载代理来源…
-            </p>
-          )}
-          {!loading && sources.length === 0 && (
-            <p class="network-muted">还没有代理来源，先导入节点或订阅。</p>
-          )}
-          <ul class="network-list">
-            {sources.map((source) => (
-              <li key={source.id}>
-                <div class="network-item-heading">
-                  <strong>{source.name}</strong>
-                  <span class="network-badge">
-                    {source.visibility === "shared" ? "共享" : "私有"}
-                  </span>
-                </div>
-                <p class="network-muted">
-                  所有者：{ownerLabel(source)} · {source.nodeCount} 个节点
-                  {source.subscription ? " · 订阅" : " · 手动导入"}
-                </p>
-                {source.canManage && (
-                  <div class="network-actions">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      aria-label={`编辑来源「${source.name}」`}
-                      onClick={() => {
-                        setEditing(source);
-                        setName(source.name);
-                        setVisibility(source.visibility);
-                        setContent("");
-                        setUrl("");
-                        setError(null);
-                      }}
-                    >
-                      编辑
-                    </button>
-                    {source.subscription && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        aria-label={`刷新订阅「${source.name}」`}
-                        onClick={() =>
-                          void run(async () => {
-                            if (!(await confirmChange(source, "refresh"))) return;
-                            const changed = await proxyApi.refresh(source.id);
-                            await reload();
-                            setNotice("订阅已刷新。");
-                            setError(lostNodesMessage(changed.source));
-                          })
-                        }
-                      >
-                        刷新订阅
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      class="network-danger"
-                      disabled={busy}
-                      aria-label={`删除来源「${source.name}」`}
-                      onClick={() =>
-                        void run(async () => {
-                          if (!(await confirmChange(source, "delete"))) return;
-                          await proxyApi.remove(source.id);
-                          if (editing?.id === source.id) reset();
-                          await reload();
-                          setNotice("来源已删除。");
-                        })
-                      }
-                    >
-                      删除
-                    </button>
-                  </div>
-                )}
-              </li>
-            ))}
-          </ul>
-        </section>
-        <form class="network-card network-form" onSubmit={save}>
-          <h3>{editing ? `编辑「${editing.name}」` : "导入代理来源"}</h3>
-          <label>
-            来源名称
-            <input
-              value={name}
-              maxLength={80}
-              required
-              disabled={busy}
-              onInput={(event) => setName(event.currentTarget.value)}
-            />
-          </label>
-          <label>
-            可见范围
-            <select
-              value={visibility}
-              disabled={busy}
-              onChange={(event) =>
-                setVisibility(event.currentTarget.value as ProxySourceInput["visibility"])
-              }
-            >
-              <option value="private">私有</option>
-              {user.role === "admin" && <option value="shared">共享</option>}
-            </select>
-          </label>
-          {!editing && (
-            <label>
-              导入方式
-              <select
-                value={mode}
-                disabled={busy}
-                onChange={(event) => setMode(event.currentTarget.value as "content" | "url")}
-              >
-                <option value="content">粘贴 YAML 或节点链接</option>
-                <option value="url">订阅 URL</option>
-              </select>
-            </label>
-          )}
-          {(editing ? editing.subscription : mode === "url") ? (
-            <label>
-              {editing ? "替换订阅 URL（留空保留）" : "订阅 URL"}
-              <input
-                type="url"
-                value={url}
-                required={!editing}
-                disabled={busy}
-                spellcheck={false}
-                placeholder="https://…"
-                onInput={(event) => setUrl(event.currentTarget.value)}
-              />
-            </label>
-          ) : (
-            <label>
-              {editing ? "替换节点内容（留空保留）" : "节点内容"}
-              <textarea
-                rows={7}
-                value={content}
-                required={!editing}
-                disabled={busy}
-                spellcheck={false}
-                placeholder="Mihomo YAML 或每行一个节点链接"
-                onInput={(event) => setContent(event.currentTarget.value)}
-              />
-            </label>
-          )}
-          {editing?.subscription && <p class="network-muted">填写新地址并保存后，立即更新节点。</p>}
-          <div class="network-actions">
-            <button class="network-primary" type="submit" disabled={busy || name.trim() === ""}>
-              {busy ? "处理中…" : editing ? "保存来源" : "导入来源"}
-            </button>
-            {editing && (
-              <button type="button" disabled={busy} onClick={reset}>
-                取消编辑
+    <div aria-busy={busy || loading}>
+      <Notices errors={[error]} polled={{ error: loadError, refresh: load }} notice={notice} />
+      <section class="section" aria-label="代理来源">
+        {sources.length > 0 && (
+          <div class="section-head">
+            <h3>代理来源</h3>
+            {!form && (
+              <button type="button" class="btn" disabled={busy} onClick={() => setForm({})}>
+                导入
               </button>
             )}
           </div>
-        </form>
-      </div>
-      <section class="network-card" aria-labelledby="proxy-nodes-title">
-        <h3 id="proxy-nodes-title">可用节点 · {proxies.length}</h3>
-        <ul class="network-node-list">
-          {proxies.map((proxy) => {
-            const source = sources.find((source) => source.id === proxy.sourceId);
-            return (
-              <li key={proxy.id}>
-                <div>
-                  <strong>{proxy.name}</strong>
-                  <p class="network-muted">
-                    {proxy.type} · {source?.name}
-                    {source && ` · ${ownerLabel(source)}`}
-                  </p>
-                  <ExitHealthDetails health={health[proxy.id]} />
-                </div>
-                <button
-                  type="button"
-                  disabled={busy || health[proxy.id]?.status === "checking"}
-                  onClick={async () => {
-                    setHealth((all) => ({ ...all, [proxy.id]: { status: "checking" } }));
-                    try {
-                      const result = await proxyApi.check(proxy.id);
-                      setHealth((all) => ({ ...all, [proxy.id]: result.health }));
-                    } catch (failure) {
-                      setHealth((all) => ({
-                        ...all,
-                        [proxy.id]: {
-                          status: "error",
-                          checkedAt: Date.now(),
-                          error: (failure as Error).message,
-                        },
-                      }));
-                    }
-                  }}
-                >
-                  检查出口
-                </button>
-              </li>
-            );
-          })}
+        )}
+        {loading && <Loading>正在加载代理来源…</Loading>}
+        {form && !form.source
+          ? sourceForm(undefined, close)
+          : loaded && sources.length === 0 && sourceForm()}
+        <ul class="list">
+          {sources.map((source) =>
+            form?.source === source.id ? (
+              <li key={source.id}>{sourceForm(source, close)}</li>
+            ) : (
+              <Row
+                key={source.id}
+                title={source.name}
+                mark={<span class="badge">{source.visibility === "shared" ? "共享" : "私有"}</span>}
+                actions={
+                  source.canManage && (
+                    <>
+                      <button
+                        type="button"
+                        class="btn"
+                        disabled={busy}
+                        aria-label={`编辑来源「${source.name}」`}
+                        onClick={() => {
+                          setForm({ source: source.id });
+                          setError(null);
+                        }}
+                      >
+                        编辑
+                      </button>
+                      {source.subscription && (
+                        <button
+                          type="button"
+                          class="btn"
+                          disabled={busy}
+                          aria-label={`刷新订阅「${source.name}」`}
+                          onClick={() =>
+                            void run(async () => {
+                              if (!(await confirmChange(source, "refresh"))) return;
+                              const changed = await proxyApi.refresh(source.id);
+                              await reload();
+                              setNotice("订阅已刷新。");
+                              setError(lostNodesMessage(changed.source));
+                            })
+                          }
+                        >
+                          刷新订阅
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        class="btn quiet danger"
+                        disabled={busy}
+                        aria-label={`删除来源「${source.name}」`}
+                        onClick={() =>
+                          void run(async () => {
+                            if (!(await confirmChange(source, "delete"))) return;
+                            await proxyApi.remove(source.id);
+                            await reload();
+                            setNotice("来源已删除。");
+                          })
+                        }
+                      >
+                        删除
+                      </button>
+                    </>
+                  )
+                }
+              >
+                <p class="hint">
+                  {[
+                    `${source.nodeCount} 个节点`,
+                    source.subscription ? "订阅" : "手动导入",
+                    source.ownerId !== user.id && `所有者：${ownerLabel(source)}`,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+              </Row>
+            ),
+          )}
         </ul>
       </section>
+      {proxies.length > 0 && (
+        <section class="section" aria-labelledby="proxy-nodes-title">
+          <h3 id="proxy-nodes-title">可用节点 · {proxies.length}</h3>
+          <ul class="list">
+            {proxies.map((proxy) => (
+              <Row
+                key={proxy.id}
+                title={proxy.name}
+                mark={<span class="badge">{proxy.type}</span>}
+                actions={
+                  <button
+                    type="button"
+                    class="btn"
+                    disabled={busy || health[proxy.id]?.status === "checking"}
+                    onClick={() => void check(proxy.id)}
+                  >
+                    检查出口
+                  </button>
+                }
+              >
+                <p class="hint">{sources.find(({ id }) => id === proxy.sourceId)?.name}</p>
+                <ExitHealthDetails health={health[proxy.id]} />
+              </Row>
+            ))}
+          </ul>
+        </section>
+      )}
       {dialog}
     </div>
   );

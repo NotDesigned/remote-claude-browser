@@ -2,20 +2,87 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { access, mkdir, chmod, chown, writeFile, rm, readFile, realpath } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  chmod,
+  chown,
+  writeFile,
+  rename,
+  rm,
+  readFile,
+  realpath,
+} from "node:fs/promises";
 import { constants } from "node:fs";
 import { createServer as httpServer, request as httpRequest } from "node:http";
 import { createServer as socketServer, connect as connectSocket } from "node:net";
 import { join, resolve } from "node:path";
+import { pipeline } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { detectExitMetadata, ExitTimeZoneError } from "../packages/gateway/src/egress/timezone.ts";
 import { ALIASMODE_PATH } from "../packages/gateway/src/browser/engine.ts";
+
+/**
+ * @typedef {import("node:child_process").ChildProcess} ChildProcess
+ * @typedef {import("node:http").IncomingMessage} IncomingMessage
+ * @typedef {import("../packages/gateway/src/egress/mihomo.ts").MihomoProxy} MihomoProxy
+ * @typedef {import("../packages/gateway/src/egress/timezone.ts").ExitHealth} ExitHealth
+ * @typedef {import("../packages/gateway/src/egress/timezone.ts").ExitMetadata} ExitMetadata
+ * @typedef {import("../packages/gateway/src/egress/runtime-client.ts")} RuntimeClientModule
+ * @typedef {ReturnType<RuntimeClientModule["createRuntimeClient"]>} RuntimeClient
+ * @typedef {ReturnType<typeof networkIdentity>} NetworkInfo
+ * @typedef {ReturnType<typeof validateBrowserOptions>} BrowserOptions
+ */
+
+/**
+ * The exit a network should have, kept while its processes come and go.
+ * @typedef {object} Target
+ * @property {MihomoProxy} node
+ * @property {string} configHash
+ * @property {number} attempts Restarts since it last ran for a while.
+ * @property {ExitHealth} health
+ * @property {NodeJS.Timeout} [timer] The next restart.
+ */
+
+/**
+ * A running exit: a network namespace and the Mihomo in it.
+ * @typedef {object} Network
+ * @property {string} id "node-<id>" for an exit of its own, "browser-<id>" for a browser's.
+ * @property {NetworkInfo} info
+ * @property {string} dir
+ * @property {ChildProcess} child
+ * @property {string} token
+ * @property {number} port
+ * @property {Target} target
+ * @property {string | undefined} dohTemplate
+ * @property {number} forwardingBy
+ * @property {string} proxyUrl
+ * @property {string} externalProxyUrl
+ * @property {Record<string, number>} [phases]
+ * @property {Promise<ExitMetadata>} [exitMetadata] The exit's lookup, once asked for.
+ * @property {Promise<ExitMetadata>} [checking] The same lookup, while under way.
+ * @property {Promise<ExitMetadata>} [prepared] The lookup prepareBrowser began.
+ */
+
+/**
+ * @typedef {object} Browser
+ * @property {string} id
+ * @property {ChildProcess} child
+ * @property {import("node:net").Server} server The socket the gateway drives Chromium through.
+ * @property {string} socketPath
+ * @property {import("node:net").Socket} [connection]
+ * @property {string} timeZone
+ * @property {Map<string, HostLookup>} lookups
+ *
+ * @typedef {{ pending: ReturnType<RuntimeClient["resolveBrowser"]>, expiresAt: number }} HostLookup
+ */
 
 const exec = promisify(execFile);
 const UID = 10001;
 const ID = /^[a-zA-Z0-9-]{1,64}$/;
 const ENV_KEYS = new Set(["DISPLAY", "XAUTHORITY", "FONTCONFIG_FILE", "XDG_CONFIG_HOME"]);
 
+/** @param {string} id */
 export function networkIdentity(id, offset = 0) {
   if (!ID.test(id)) throw new Error("Invalid runtime id");
   const hash = createHash("sha256").update(id).digest();
@@ -35,7 +102,10 @@ export function networkIdentity(id, offset = 0) {
   };
 }
 
-/** An IANA zone name as the exit lookup reports it, or undefined. It ends up in a path and env. */
+/**
+ * An IANA zone name as the exit lookup reports it, or undefined. It ends up in a path and env.
+ * @param {unknown} value
+ */
 export function validTimeZone(value) {
   if (typeof value !== "string" || !/^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*$/.test(value))
     return undefined;
@@ -48,6 +118,7 @@ export function validTimeZone(value) {
   }
 }
 
+/** @param {{ userDataDir: string, args: string[], engine?: string, env?: Record<string, unknown> }} options */
 export function validateBrowserOptions(options, dataRoot = "/data") {
   const dir = resolve(options.userDataDir);
   if (!dir.startsWith(resolve(dataRoot) + "/")) throw new Error("Profile must be in /data");
@@ -55,38 +126,130 @@ export function validateBrowserOptions(options, dataRoot = "/data") {
     throw new Error("Invalid Chromium arguments");
   const engine = options.engine ?? "chromium";
   if (engine !== "chromium" && engine !== "aliasmode") throw new Error("Invalid browser engine");
+  /** @type {Record<string, string>} */
   const env = {};
   for (const [key, value] of Object.entries(options.env ?? {})) {
     if (!ENV_KEYS.has(key) || typeof value !== "string")
       throw new Error("Invalid browser environment");
+    // browser-filesystem.sh creates this path below the browser's root, as root.
+    if (key === "XAUTHORITY" && resolve(value) !== value)
+      throw new Error("Invalid display authority");
     env[key] = value;
   }
   return { userDataDir: dir, engine, args: options.args, env };
 }
 
+/** @param {ChildProcess} child */
+const hasExited = (child) => child.exitCode !== null || child.signalCode !== null;
+
+/**
+ * Starts a program in a namespace, as a process group of its own. When it cannot be started (no
+ * processes or descriptors left) it counts as exited: Node sets exitCode and emits "error", which
+ * would end the broker if nothing listened.
+ * @param {string} namespace
+ * @param {string[]} command
+ * @param {import("node:child_process").SpawnOptions} options
+ */
+function spawnInNamespace(namespace, command, options) {
+  const child = spawn("ip", ["netns", "exec", namespace, ...command], {
+    ...options,
+    detached: true,
+  });
+  child.on("error", () => {});
+  return child;
+}
+
+/**
+ * Runs a Node program as the browser's user in a namespace. The argument is only ever data.
+ * @param {string} namespace
+ * @param {string} program
+ * @param {string} argument
+ * @param {number} timeout
+ */
+async function nodeAsBrowser(namespace, program, argument, timeout) {
+  const { stdout } = await exec(
+    "ip",
+    [
+      ...["netns", "exec", namespace],
+      ...["setpriv", `--reuid=${UID}`, `--regid=${UID}`, "--clear-groups"],
+      // Pages choose the hostname to look up, and "--eval=..." is a valid host: without the
+      // separator Node would take it as an option and run it.
+      ...[process.execPath, "-e", program, "--", argument],
+    ],
+    { timeout, env: { PATH: process.env.PATH, LANG: "C.UTF-8" } },
+  );
+  return stdout;
+}
+
+const exitStoppedError = () => new ExitTimeZoneError("EXIT_STOPPED", "出口进程已停止，请重新打开");
+/** @type {(child: ChildProcess) => Promise<never>} Rejects once a running exit's process has ended. */
+const exitStopped = (child) =>
+  new Promise((_, reject) => child.once("exit", () => reject(exitStoppedError())));
+
+/** Milliseconds each step took; phase(name) ends the step that the previous call began. */
+function stopwatch() {
+  /** @type {Record<string, number>} */
+  const phases = {};
+  let start = performance.now();
+  return {
+    phases,
+    /** @param {string} name */
+    phase(name) {
+      const now = performance.now();
+      phases[name] = Math.round((now - start) * 10) / 10;
+      start = now;
+    },
+  };
+}
+
+/** @param {IncomingMessage} request */
+async function jsonBody(request) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of request) {
+    length += chunk.length;
+    if (length > 262144) throw new Error("Runtime request too large");
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString());
+}
+
+/** @param {ChildProcess | undefined} child */
 async function stopProcess(child) {
-  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
+  if (!child?.pid || hasExited(child)) return;
   const exited = new Promise((done) => child.once("exit", done));
   try {
     process.kill(-child.pid, "SIGTERM");
-  } catch (error) {
+  } catch (/** @type {any} */ error) {
     if (error.code !== "ESRCH") throw error;
   }
+  const { pid } = child;
   const timer = setTimeout(() => {
     try {
-      process.kill(-child.pid, "SIGKILL");
+      process.kill(-pid, "SIGKILL");
     } catch {}
   }, 2000);
   await exited;
   clearTimeout(timer);
 }
 
+/**
+ * Chromium's debugging pipe: it reads commands from its descriptor 3 and answers on 4.
+ * @param {ChildProcess} child
+ */
+const debuggingPipe = (child) => ({
+  input: /** @type {import("node:net").Socket} */ (child.stdio[3]),
+  output: /** @type {import("node:net").Socket} */ (child.stdio[4]),
+});
+
+/** @param {ChildProcess} child */
 async function closeChromium(child) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (hasExited(child)) return;
   const exited = new Promise((done) => child.once("exit", done));
   // Browser.close acknowledges before Chromium has flushed its profile. Keep the pipe alive
   // and let the process finish instead of terminating its storage services with the gateway.
-  if (!child.stdio[3].destroyed) child.stdio[3].write('{"id":-1,"method":"Browser.close"}\0');
+  const { input } = debuggingPipe(child);
+  if (!input.destroyed) input.write('{"id":-1,"method":"Browser.close"}\0');
   let timer;
   await Promise.race([
     exited,
@@ -98,14 +261,20 @@ async function closeChromium(child) {
   await stopProcess(child);
 }
 
+/**
+ * @param {import("node:net").Server} server
+ * @param {string | import("node:net").ListenOptions} target
+ */
 async function listen(server, target) {
-  await new Promise((done, fail) => {
-    server.once("error", fail);
-    server.listen(target, () => {
-      server.off("error", fail);
-      done();
-    });
-  });
+  await /** @type {Promise<void>} */ (
+    new Promise((done, fail) => {
+      server.once("error", fail);
+      server.listen(target, () => {
+        server.off("error", fail);
+        done();
+      });
+    })
+  );
 }
 
 /** How long a start waits for Mihomo's TUN to carry the browser's traffic. */
@@ -138,37 +307,35 @@ const TUN_READY_PROBE = [
 /**
  * Waits until the namespace's TUN carries the browser's traffic. Best effort: false when it was
  * not seen within TUN_READY_MS, and the start goes on, as it did before this check.
+ * @param {string} namespace
  */
 async function waitTun(namespace) {
   try {
-    await exec(
-      "ip",
-      [
-        "netns",
-        "exec",
-        namespace,
-        "setpriv",
-        `--reuid=${UID}`,
-        `--regid=${UID}`,
-        "--clear-groups",
-        process.execPath,
-        "-e",
-        TUN_READY_PROBE,
-        String(TUN_READY_MS),
-      ],
-      { timeout: TUN_READY_MS + 3000, env: { PATH: process.env.PATH, LANG: "C.UTF-8" } },
-    );
+    await nodeAsBrowser(namespace, TUN_READY_PROBE, String(TUN_READY_MS), TUN_READY_MS + 3000);
     return true;
   } catch {
     return false;
   }
 }
 
+const HOST_LOOKUP = `require("node:dns").lookup(
+  process.argv[1],
+  { all: true, verbatim: true },
+  (error, addresses) => {
+    if (error) process.exit(1);
+    process.stdout.write(JSON.stringify(addresses));
+  },
+);`;
+
+/**
+ * @param {string} host
+ * @param {number} port
+ * @param {ChildProcess} child
+ */
 async function waitPort(host, port, child) {
   const deadline = Date.now() + 12000;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null || child.signalCode !== null)
-      throw new Error("Mihomo exited during startup");
+    if (hasExited(child)) throw new Error("Mihomo exited during startup");
     const ready = await new Promise((done) => {
       const socket = connectSocket({ host, port });
       socket.setTimeout(100);
@@ -189,6 +356,41 @@ async function waitPort(host, port, child) {
   throw new Error("Mihomo startup timed out");
 }
 
+/**
+ * The key behind the CPA proxy's tokens, created on first use. It appears whole or not at all, and
+ * an empty file (the host lost power while an earlier version wrote it) counts as missing.
+ * @param {string} path
+ */
+export async function persistentSecret(path) {
+  const saved = await readFile(path, "utf8").catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+    return "";
+  });
+  if (saved) return saved;
+  const secret = randomBytes(32).toString("hex");
+  await writeFile(`${path}.new`, secret, { mode: 0o600, flush: true });
+  await rename(`${path}.new`, path);
+  return secret;
+}
+
+/**
+ * @param {object} options
+ * @param {string} options.secret
+ * @param {typeof import("../packages/gateway/src/egress/mihomo.ts").createMihomoConfig} options.createConfig
+ * @param {(value: any) => MihomoProxy} [options.validateNode]
+ * @param {string} [options.geoUrl]
+ * @param {string} [options.socketPath]
+ * @param {string} [options.runtimeRoot]
+ * @param {string} [options.networkScript]
+ * @param {string} [options.filesystemScript]
+ * @param {string} [options.mihomoPath]
+ * @param {string} [options.chromePath]
+ * @param {number} [options.proxyPort]
+ * @param {string} [options.proxyHost]
+ * @param {number} [options.uid]
+ * @param {typeof networkIdentity} [options.identity]
+ * @param {string} [options.dataRoot]
+ */
 export async function startProfileBroker({
   socketPath = process.env.MIRROR_RUNTIME_SOCKET ?? "/run/remote-browser/runtime.sock",
   runtimeRoot = "/run/remote-browser",
@@ -206,18 +408,35 @@ export async function startProfileBroker({
   uid = UID,
   identity = networkIdentity,
   dataRoot = "/data",
-} = {}) {
+}) {
   if (!secret) throw new Error("Runtime secret required");
   await mkdir(runtimeRoot, { recursive: true, mode: 0o755 });
+  /** @type {Map<string, Network>} */
   const networks = new Map();
+  /** @type {Map<string, string>} */
   const reservations = new Map();
+  /** @type {Map<string, Promise<unknown>>} */
   const pending = new Map();
+  /** @type {Map<string, Target>} */
   const desired = new Map();
+  // One profile has one Chromium: a start waits for the close before it, and a close for the start
+  // it cancels, so that two never have the same profile directory open.
+  /** @type {Map<string, Browser>} */
   const browsers = new Map();
+  /** @type {Map<string, Promise<unknown>>} */
+  const startingBrowsers = new Map();
+  /** @type {Map<string, Promise<void>>} */
   const closingBrowsers = new Map();
+  /** @type {Map<string, Network>} */
   const tokens = new Map();
   let stopping = false;
-  // Serialize start/change/delete per ID. Cleanup must never wait on its own operation.
+  /**
+   * Serialize start/change/delete per ID. Cleanup must never wait on its own operation.
+   * @template T
+   * @param {string} id
+   * @param {() => Promise<T>} operation
+   * @returns {Promise<T>}
+   */
   const enqueue = (id, operation) => {
     const next = (pending.get(id) ?? Promise.resolve()).catch(() => {}).then(operation);
     pending.set(id, next);
@@ -227,6 +446,7 @@ export async function startProfileBroker({
     void next.then(finished, finished);
     return next;
   };
+  /** @type {(action: "start" | "route" | "stop", info: NetworkInfo) => Promise<unknown>} */
   const network = (action, info) =>
     exec("sh", [
       networkScript,
@@ -240,16 +460,19 @@ export async function startProfileBroker({
       info.peerIp6,
       info.subnet6,
     ]);
+  /** @param {string} id */
   const destroyNetwork = async (id) => {
     const item = networks.get(id);
     if (!item) return;
-    networks.delete(id);
     tokens.delete(item.token);
     await stopProcess(item.child);
     await network("stop", item.info);
-    reservations.delete(item.info.subnet);
     await rm(item.dir, { recursive: true, force: true });
+    // Only now: a removal that failed half-way is taken up again by the next start or removal.
+    reservations.delete(item.info.subnet);
+    networks.delete(id);
   };
+  /** @param {string} id */
   const removeNetwork = (id) => {
     clearTimeout(desired.get(id)?.timer);
     desired.delete(id);
@@ -257,6 +480,7 @@ export async function startProfileBroker({
     if (item) tokens.delete(item.token);
     return enqueue(id, () => destroyNetwork(id));
   };
+  /** @type {(id: string, target: Target) => void} */
   const scheduleRecovery = (id, target) => {
     if (stopping || desired.get(id) !== target || target.timer) return;
     if (target.attempts >= 3) {
@@ -287,18 +511,14 @@ export async function startProfileBroker({
   };
   // Right after a restart the first exit check can fail while the node path settles; without
   // retries the exit would stay in error although it works.
+  /** @param {Network} item */
   const checkAfterRestart = async (item) => {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         await metadataForNetwork(item, attempt > 0);
         return;
-      } catch (error) {
-        if (
-          networks.get(item.id) !== item ||
-          item.child.exitCode !== null ||
-          item.child.signalCode !== null
-        )
-          return;
+      } catch (/** @type {any} */ error) {
+        if (networks.get(item.id) !== item || hasExited(item.child)) return;
         console.error(
           `egress ${item.id}: exit check after restart failed (${error?.code ?? error?.name ?? "error"})`,
         );
@@ -306,7 +526,8 @@ export async function startProfileBroker({
       }
     }
   };
-  const ensureNetwork = (id, node) => {
+  /** @type {(id: string, node: MihomoProxy) => Promise<Network>} */
+  const ensureNetwork = async (id, node) => {
     if (stopping) throw new Error("Runtime is stopping");
     node = validateNode(node);
     const configHash = createHash("sha256").update(JSON.stringify(node)).digest("hex");
@@ -324,17 +545,12 @@ export async function startProfileBroker({
     }
     return enqueue(id, () => startNetwork(id, target));
   };
+  /** @type {(id: string, target: Target) => Promise<Network>} */
   const startNetwork = async (id, target) => {
     if (stopping || desired.get(id) !== target) throw new Error("Egress start cancelled");
-    const { node, configHash } = target;
+    const { node } = target;
     const existing = networks.get(id);
-    if (
-      existing &&
-      existing.configHash === configHash &&
-      existing.child.exitCode === null &&
-      existing.child.signalCode === null
-    )
-      return existing;
+    if (existing?.target === target && !hasExited(existing.child)) return existing;
     if (existing) await destroyNetwork(id);
     let info = identity(id);
     const port = 8780;
@@ -345,16 +561,10 @@ export async function startProfileBroker({
     }
     reservations.set(info.subnet, id);
     const dir = join(runtimeRoot, info.name);
-    await mkdir(dir, { recursive: true, mode: 0o700 });
     let child;
-    const phases = {};
-    let phaseStart = performance.now();
-    const phase = (name) => {
-      const now = performance.now();
-      phases[name] = Math.round((now - phaseStart) * 10) / 10;
-      phaseStart = now;
-    };
+    const { phases, phase } = stopwatch();
     try {
+      await mkdir(dir, { recursive: true, mode: 0o700 });
       await network("start", info);
       phase("netns");
       const config = createConfig(node, {
@@ -371,11 +581,9 @@ export async function startProfileBroker({
       });
       await writeFile(join(dir, "config.json"), JSON.stringify(config), { mode: 0o600 });
       // Mihomo owns the TUN. Only browser UID10001 is policy-routed into it.
-      child = spawn(
-        "ip",
-        ["netns", "exec", info.name, mihomoPath, "-d", dir, "-f", join(dir, "config.json")],
-        { detached: true, stdio: "ignore" },
-      );
+      child = spawnInNamespace(info.name, [mihomoPath, "-d", dir, "-f", join(dir, "config.json")], {
+        stdio: "ignore",
+      });
       await waitPort(info.peerIp, port, child);
       phase("mihomo");
       await network("route", info);
@@ -385,15 +593,14 @@ export async function startProfileBroker({
         console.error(`Mihomo's TUN in ${info.name} was not seen ready in ${TUN_READY_MS} ms`);
       phase("tun");
       if (stopping || desired.get(id) !== target) throw new Error("Egress start cancelled");
-      if (child.exitCode !== null || child.signalCode !== null)
-        throw new Error("Mihomo exited during startup");
+      if (hasExited(child)) throw new Error("Mihomo exited during startup");
       const token = createHmac("sha256", secret).update(id).digest("hex");
+      /** @type {Network} */
       const result = {
         id,
         info,
         dir,
         child,
-        configHash,
         token,
         port,
         target,
@@ -420,7 +627,7 @@ export async function startProfileBroker({
         if (id.startsWith("browser-")) {
           // Reuse the gateway's Chrome health recovery; a dead exit must not leave a live,
           // permanently disconnected browser with no way to reopen its network runtime.
-          void closeBrowser(id.slice("browser-".length));
+          closeAfterFailure(id.slice("browser-".length));
         } else {
           // A stable run earns a new retry budget; repeated short-lived crashes are bounded.
           if (Date.now() - startedAt >= 60_000) target.attempts = 0;
@@ -430,35 +637,52 @@ export async function startProfileBroker({
       return result;
     } catch (error) {
       await stopProcess(child);
-      await network("stop", info);
-      reservations.delete(info.subnet);
-      await rm(dir, { recursive: true, force: true });
+      try {
+        await network("stop", info);
+      } finally {
+        reservations.delete(info.subnet);
+        // It holds the node's credentials.
+        await rm(dir, { recursive: true, force: true });
+      }
       throw error;
     }
   };
-  const closeBrowser = async (id) => {
+  /** @type {(id: string) => Promise<void>} Closes a browser and its network, or cancels its start. */
+  const closeBrowser = (id) => {
     const closing = closingBrowsers.get(id);
     if (closing) return closing;
-    const item = browsers.get(id);
-    if (!item) return removeNetwork(`browser-${id}`);
-    browsers.delete(id);
     const cleanup = (async () => {
-      item.connection?.destroy();
-      item.server.close();
-      await closeChromium(item.child);
-      await rm(item.socketPath, { force: true });
+      const start = startingBrowsers.get(id);
+      if (start) {
+        // Without its network the start gives up, and closes the browser it launched.
+        await removeNetwork(`browser-${id}`);
+        await start.catch(() => {});
+      }
+      const item = browsers.get(id);
+      if (item) {
+        browsers.delete(id);
+        item.connection?.destroy();
+        await discardChromium(item);
+      }
       await removeNetwork(`browser-${id}`);
-    })();
+    })().finally(() => closingBrowsers.delete(id));
     closingBrowsers.set(id, cleanup);
-    try {
-      await cleanup;
-    } finally {
-      closingBrowsers.delete(id);
-    }
+    return cleanup;
   };
+  /** @param {string} id A browser that ended, or whose exit did: nobody waits for this cleanup. */
+  const closeAfterFailure = (id) => {
+    closeBrowser(id).catch((error) =>
+      console.error(`browser ${id}: cleanup failed (${error?.code ?? error?.name ?? "error"})`),
+    );
+  };
+  /** @param {string} id */
+  const closed = async (id) => {
+    let closing;
+    while ((closing = closingBrowsers.get(id))) await closing.catch(() => {});
+  };
+  /** @type {(item: Network, fresh?: boolean) => Promise<ExitMetadata>} */
   const metadataForNetwork = (item, fresh = false) => {
-    if (item.child.exitCode !== null || item.child.signalCode !== null)
-      return Promise.reject(new ExitTimeZoneError("EXIT_STOPPED", "出口进程已停止，请重新打开"));
+    if (hasExited(item.child)) return Promise.reject(exitStoppedError());
     if (fresh && !item.checking) item.exitMetadata = undefined;
     if (!item.exitMetadata) {
       item.target.health = { status: "checking" };
@@ -472,8 +696,7 @@ export async function startProfileBroker({
           if (
             networks.get(item.id) !== item ||
             desired.get(item.id) !== item.target ||
-            item.child.exitCode !== null ||
-            item.child.signalCode !== null
+            hasExited(item.child)
           )
             throw new ExitTimeZoneError("EXIT_CHANGED", "出口在检查期间已变化，请重新检查");
           item.target.health = { status: "healthy", ...metadata };
@@ -482,11 +705,7 @@ export async function startProfileBroker({
         .catch((error) => {
           item.exitMetadata = undefined;
           // A failing probe must not overwrite an in-progress recovery or a new configuration.
-          if (
-            networks.get(item.id) === item &&
-            item.child.exitCode === null &&
-            item.child.signalCode === null
-          )
+          if (networks.get(item.id) === item && !hasExited(item.child))
             item.target.health = {
               status: "error",
               checkedAt: Date.now(),
@@ -501,15 +720,18 @@ export async function startProfileBroker({
     }
     return item.exitMetadata;
   };
-  /** Starts Chromium in the profile's namespaces with the given zone; registers nothing. */
-  const launchChromium = async (egress, options, timeZone) => {
+  /**
+   * Starts Chromium in the profile's namespaces with the given zone; registers nothing.
+   * @param {string} id
+   * @param {Network} egress
+   * @param {BrowserOptions} options
+   * @param {string} timeZone
+   */
+  const launchChromium = async (id, egress, options, timeZone) => {
     const cdpPath = join(runtimeRoot, `${egress.info.name}.cdp`);
-    const child = spawn(
-      "ip",
+    const child = spawnInNamespace(
+      egress.info.name,
       [
-        "netns",
-        "exec",
-        egress.info.name,
         filesystemScript,
         join(egress.dir, "root"),
         options.userDataDir,
@@ -520,7 +742,6 @@ export async function startProfileBroker({
         "--remote-debugging-pipe",
       ],
       {
-        detached: true,
         env: {
           PATH: process.env.PATH,
           HOME: process.env.HOME ?? "/tmp/home",
@@ -538,25 +759,27 @@ export async function startProfileBroker({
         ],
       },
     );
+    const { input, output } = debuggingPipe(child);
+    input.on("error", () => {});
+    const server = socketServer((connection) => {
+      if (item.connection) return connection.destroy();
+      item.connection = connection;
+      connection.pipe(input, { end: false });
+      output.pipe(connection);
+      connection.on("error", () => {});
+      connection.once("close", () => closeIfCurrent(item));
+    });
+    /** @type {Browser} */
     const item = {
+      id,
       child,
+      server,
       socketPath: cdpPath,
-      connection: undefined,
-      server: undefined,
       timeZone,
       lookups: new Map(),
     };
-    child.stdio[3].on("error", () => {});
-    item.server = socketServer((connection) => {
-      if (item.connection) return connection.destroy();
-      item.connection = connection;
-      connection.pipe(child.stdio[3], { end: false });
-      child.stdio[4].pipe(connection);
-      connection.on("error", () => {});
-      connection.once("close", () => void closeBrowser(item.id));
-    });
     try {
-      await listen(item.server, cdpPath);
+      await listen(server, cdpPath);
       await chmod(cdpPath, 0o600);
       await chown(cdpPath, uid, uid);
     } catch (error) {
@@ -565,6 +788,11 @@ export async function startProfileBroker({
     }
     return item;
   };
+  /** @param {Browser} item */
+  const closeIfCurrent = (item) => {
+    if (browsers.get(item.id) === item) closeAfterFailure(item.id);
+  };
+  /** @param {Browser} item */
   const discardChromium = async (item) => {
     item.server.close();
     await closeChromium(item.child);
@@ -573,11 +801,11 @@ export async function startProfileBroker({
   /**
    * The profile's network and its exit lookup, started ahead of the browser: the gateway calls this
    * while it prepares the browser's display, and the browser start then finds both under way.
+   * @type {(id: string, body: { node: MihomoProxy }) => Promise<void>}
    */
   const prepareBrowser = async (id, body) => {
-    if (!ID.test(id)) throw new Error("Invalid browser id");
-    await closingBrowsers.get(id);
-    if (browsers.has(id)) return { ok: true };
+    await closed(id);
+    if (browsers.has(id)) return;
     const egress = await ensureNetwork(`browser-${id}`, body.node);
     if (!egress.prepared && !egress.exitMetadata) {
       const lookup = metadataForNetwork(egress);
@@ -585,12 +813,27 @@ export async function startProfileBroker({
       lookup.catch(() => {});
       egress.prepared = lookup;
     }
-    return { ok: true };
   };
+  /**
+   * @typedef {object} BrowserStart
+   * @property {MihomoProxy} node
+   * @property {Parameters<typeof validateBrowserOptions>[0]} options
+   * @property {string} [timeZone] The zone the exit had last time.
+   */
+  /** @param {string} id @param {BrowserStart} body */
   const startBrowser = async (id, body) => {
-    if (!ID.test(id)) throw new Error("Invalid browser id");
-    await closingBrowsers.get(id);
-    if (browsers.has(id)) throw new Error("Browser already running");
+    await closed(id);
+    if (browsers.has(id) || startingBrowsers.has(id)) throw new Error("Browser already running");
+    const start = launchBrowser(id, body);
+    startingBrowsers.set(id, start);
+    try {
+      return await start;
+    } finally {
+      startingBrowsers.delete(id);
+    }
+  };
+  /** @param {string} id @param {BrowserStart} body */
+  const launchBrowser = async (id, body) => {
     const options = validateBrowserOptions(body.options, dataRoot);
     const hint = validTimeZone(body.timeZone);
     // browser-filesystem.sh enforces this on the open directory; this only fails early and clearly.
@@ -602,13 +845,7 @@ export async function startProfileBroker({
           code: "BROWSER_ENGINE_MISSING",
         });
       });
-    let phaseStart = performance.now();
-    const phases = {};
-    const phase = (name) => {
-      const now = performance.now();
-      phases[name] = Math.round((now - phaseStart) * 10) / 10;
-      phaseStart = now;
-    };
+    const { phases, phase } = stopwatch();
     const egress = await ensureNetwork(`browser-${id}`, body.node);
     phase("egress");
     if (egress.phases) {
@@ -619,13 +856,14 @@ export async function startProfileBroker({
     egress.prepared = undefined;
     // With the zone this profile's exit had last time, the browser starts while the lookup confirms
     // it. A browser started on a zone the lookup does not confirm is closed before anyone sees it.
-    let launching = hint === undefined ? undefined : launchChromium(egress, options, hint);
+    let launching = hint === undefined ? undefined : launchChromium(id, egress, options, hint);
     launching?.catch(() => {});
     let item;
     try {
       let exitMetadata;
       try {
-        exitMetadata = await lookup;
+        // A lookup through a stopped exit would go on trying until its deadline.
+        exitMetadata = await Promise.race([lookup, exitStopped(egress.child)]);
       } finally {
         phase("exit");
       }
@@ -636,20 +874,18 @@ export async function startProfileBroker({
         item = undefined;
       }
       phases.early = item ? 1 : 0;
-      item ??= await launchChromium(egress, options, exitMetadata.timeZone);
+      item ??= await launchChromium(id, egress, options, exitMetadata.timeZone);
       phase("spawn");
       if (
         stopping ||
         desired.get(egress.id) !== egress.target ||
-        egress.child.exitCode !== null ||
-        egress.child.signalCode !== null ||
-        item.child.exitCode !== null ||
-        item.child.signalCode !== null
+        hasExited(egress.child) ||
+        hasExited(item.child)
       )
         throw new Error("Browser start cancelled");
-      item.id = id;
       browsers.set(id, item);
-      item.child.once("exit", () => void closeBrowser(id));
+      const browser = item;
+      item.child.once("exit", () => closeIfCurrent(browser));
       return { socketPath: item.socketPath, proxyUrl: egress.proxyUrl, ...exitMetadata, phases };
     } catch (error) {
       item ??= await launching?.catch(() => undefined);
@@ -658,9 +894,11 @@ export async function startProfileBroker({
       throw error;
     }
   };
+  /** @param {IncomingMessage} request */
   const authorized = (request) => {
-    const match = /^Basic (.+)$/i.exec(request.headers["proxy-authorization"] ?? "");
-    return match && tokens.get(Buffer.from(match[1], "base64").toString().split(":", 1)[0]);
+    const [, credentials = ""] =
+      /^Basic (.+)$/i.exec(request.headers["proxy-authorization"] ?? "") ?? [];
+    return tokens.get(Buffer.from(credentials, "base64").toString().split(":", 1)[0] ?? "");
   };
   // CPA containers have only an internal network; this authenticated proxy is their sole exit.
   const proxy = httpServer((request, response) => {
@@ -681,18 +919,22 @@ export async function startProfileBroker({
         headers,
       },
       (incoming) => {
-        response.writeHead(incoming.statusCode, incoming.headers);
-        incoming.pipe(response);
+        response.writeHead(incoming.statusCode ?? 502, incoming.headers);
+        // Unlike pipe(), this ends a response whose upstream broke off.
+        pipeline(incoming, response, () => {});
       },
     );
     upstream.on("error", () => {
       if (!response.headersSent) response.writeHead(502);
       response.end();
     });
-    request.on("aborted", () => upstream.destroy());
+    response.once("close", () => upstream.destroy());
     request.pipe(upstream);
   });
   proxy.on("connect", (request, socket, head) => {
+    // First of all: a client that resets the connection, even while it is refused, would
+    // otherwise end the broker.
+    socket.on("error", () => socket.destroy());
     const item = authorized(request);
     if (!item) {
       socket.end("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n");
@@ -704,130 +946,103 @@ export async function startProfileBroker({
       socket.pipe(upstream);
       upstream.pipe(socket);
     });
-    socket.on("error", () => upstream.destroy());
     upstream.on("error", () => socket.destroy());
     socket.on("close", () => upstream.destroy());
     upstream.on("close", () => socket.destroy());
   });
   await listen(proxy, { host: "0.0.0.0", port: proxyPort });
   await rm(socketPath, { force: true });
+  /** @type {(networkId: string) => ExitHealth} */
+  const healthOf = (networkId) => desired.get(networkId)?.health ?? { status: "unchecked" };
+  /** @type {(networkId: string) => Promise<ExitHealth>} */
+  const checkNetwork = async (networkId) => {
+    const item = networks.get(networkId);
+    if (!item)
+      return { status: "error", checkedAt: Date.now(), error: "出口未运行，请重新打开后重试" };
+    await metadataForNetwork(item, true).catch(() => {});
+    return healthOf(networkId);
+  };
+  /** @type {(id: string, health: ExitHealth) => ExitHealth} */
+  const withBrowserZone = (id, health) => {
+    const browser = browsers.get(id);
+    return browser ? { ...health, browserTimeZone: browser.timeZone } : health;
+  };
+  /** @type {RuntimeClient["resolveBrowser"]} */
+  const resolveHost = async (id, hostname) => {
+    const browser = browsers.get(id);
+    const egress = networks.get(`browser-${id}`);
+    if (!browser || !egress || !hostname) throw new Error("Browser resolver unavailable");
+    let lookup = browser.lookups.get(hostname);
+    if (!lookup || Date.now() >= lookup.expiresAt) {
+      const pending = nodeAsBrowser(egress.info.name, HOST_LOOKUP, hostname, 5000).then(JSON.parse);
+      const entry = (lookup = { pending, expiresAt: Date.now() + 30_000 });
+      browser.lookups.set(hostname, entry);
+      pending.catch(() => {
+        if (browser.lookups.get(hostname) === entry) browser.lookups.delete(hostname);
+      });
+    }
+    return lookup.pending;
+  };
+  /**
+   * What the gateway's client (egress/runtime-client.ts) calls, checked against its types.
+   * @satisfies {RuntimeClient}
+   */
+  const runtime = {
+    startEgress: async (id, node) => {
+      const { proxyUrl, externalProxyUrl } = await ensureNetwork(`node-${id}`, node);
+      return { proxyUrl, externalProxyUrl };
+    },
+    stopEgress: (id) => removeNetwork(`node-${id}`),
+    timeZoneForEgress: async (id) => {
+      const item = networks.get(`node-${id}`);
+      if (!item) throw new Error("Egress network is not running");
+      return metadataForNetwork(item);
+    },
+    egressStatus: async (id) => healthOf(`node-${id}`),
+    checkEgress: (id) => checkNetwork(`node-${id}`),
+    checkBrowser: async (id) => withBrowserZone(id, await checkNetwork(`browser-${id}`)),
+    resolveBrowser: resolveHost,
+  };
+  /** @type {Record<string, (id: string, request: IncomingMessage, url: URL) => Promise<unknown>>} */
+  const routes = {
+    "POST /egress/start": async (id, request) =>
+      runtime.startEgress(id, (await jsonBody(request)).node),
+    "DELETE /egress": (id) => runtime.stopEgress(id),
+    "POST /egress/timezone": (id) => runtime.timeZoneForEgress(id),
+    "GET /egress/status": (id) => runtime.egressStatus(id),
+    "POST /egress/check": (id) => runtime.checkEgress(id),
+    "POST /browsers/prepare": async (id, request) => prepareBrowser(id, await jsonBody(request)),
+    "POST /browsers/start": async (id, request) => startBrowser(id, await jsonBody(request)),
+    "DELETE /browsers": (id) => closeBrowser(id),
+    "GET /browsers/status": async (id) => withBrowserZone(id, healthOf(`browser-${id}`)),
+    "POST /browsers/check": (id) => runtime.checkBrowser(id),
+    "GET /browsers/resolve": (id, _request, url) =>
+      runtime.resolveBrowser(id, url.searchParams.get("hostname") ?? ""),
+  };
   const api = httpServer(async (request, response) => {
     try {
-      const url = new URL(request.url, "http://runtime");
-      const match =
-        /^\/(egress|browsers)\/([a-zA-Z0-9-]{1,64})(\/(?:start|prepare|timezone|status|check|resolve))?$/.exec(
-          url.pathname,
-        );
-      if (!match) {
+      const url = new URL(request.url ?? "", "http://runtime");
+      const [, type, id = "", action = ""] =
+        /^\/(egress|browsers)\/([a-zA-Z0-9-]{1,64})(\/[a-z]+)?$/.exec(url.pathname) ?? [];
+      const route = routes[`${request.method} /${type}${action}`];
+      if (!route) {
         response.writeHead(404);
         response.end();
         return;
       }
-      const [, type, id, action] = match;
-      let result;
-      if (request.method === "POST" && action === "/start") {
-        const chunks = [];
-        let length = 0;
-        for await (const chunk of request) {
-          length += chunk.length;
-          if (length > 262144) throw new Error("Runtime request too large");
-          chunks.push(chunk);
-        }
-        const body = JSON.parse(Buffer.concat(chunks).toString());
-        if (type === "egress") {
-          const item = await ensureNetwork(`node-${id}`, body.node);
-          result = { proxyUrl: item.proxyUrl, externalProxyUrl: item.externalProxyUrl };
-        } else result = await startBrowser(id, body);
-      } else if (request.method === "POST" && type === "browsers" && action === "/prepare") {
-        const chunks = [];
-        let length = 0;
-        for await (const chunk of request) {
-          length += chunk.length;
-          if (length > 262144) throw new Error("Runtime request too large");
-          chunks.push(chunk);
-        }
-        result = await prepareBrowser(id, JSON.parse(Buffer.concat(chunks).toString()));
-      } else if (request.method === "GET" && type === "browsers" && action === "/resolve") {
-        const browser = browsers.get(id);
-        const egress = networks.get(`browser-${id}`);
-        const hostname = url.searchParams.get("hostname");
-        if (!browser || !egress || !hostname) throw new Error("Browser resolver unavailable");
-        let lookup = browser.lookups.get(hostname);
-        if (!lookup || Date.now() >= lookup.expiresAt) {
-          const pending = exec(
-            "ip",
-            [
-              "netns",
-              "exec",
-              egress.info.name,
-              "setpriv",
-              "--reuid=10001",
-              "--regid=10001",
-              "--clear-groups",
-              process.execPath,
-              "-e",
-              'require("node:dns").lookup(process.argv[1],{all:true,verbatim:true},(error,addresses)=>{if(error)process.exit(1);process.stdout.write(JSON.stringify(addresses))})',
-              // Pages choose this name, and "--eval=..." is a valid host: without the separator
-              // Node would take it as an option and run it.
-              "--",
-              hostname,
-            ],
-            { timeout: 5000, env: { PATH: process.env.PATH, LANG: "C.UTF-8" } },
-          ).then(({ stdout }) => JSON.parse(stdout));
-          lookup = { pending, expiresAt: Date.now() + 30_000 };
-          browser.lookups.set(hostname, lookup);
-          void pending.catch(() => {
-            if (browser.lookups.get(hostname) === lookup) browser.lookups.delete(hostname);
-          });
-        }
-        result = await lookup.pending;
-      } else if (request.method === "POST" && type === "egress" && action === "/timezone") {
-        const item = networks.get(`node-${id}`);
-        if (!item) throw new Error("Egress network is not running");
-        result = await metadataForNetwork(item);
-      } else if (
-        (request.method === "GET" && action === "/status") ||
-        (request.method === "POST" && action === "/check")
-      ) {
-        const networkId = `${type === "egress" ? "node" : "browser"}-${id}`;
-        const item = networks.get(networkId);
-        if (action === "/check") {
-          if (!item) {
-            result = {
-              status: "error",
-              checkedAt: Date.now(),
-              error: "出口未运行，请重新打开后重试",
-            };
-          } else await metadataForNetwork(item, true).catch(() => {});
-        }
-        result ??= desired.get(networkId)?.health ?? { status: "unchecked" };
-        const browser = type === "browsers" && browsers.get(id);
-        if (browser) result = { ...result, browserTimeZone: browser.timeZone };
-      } else if (request.method === "DELETE" && !action) {
-        if (type === "egress") await removeNetwork(`node-${id}`);
-        else await closeBrowser(id);
-        result = { ok: true };
-      } else {
-        response.writeHead(405);
-        response.end();
-        return;
-      }
+      const result = (await route(id, request, url)) ?? { ok: true };
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify(result));
-    } catch (error) {
+    } catch (/** @type {any} */ error) {
       // Config errors may contain credentials. Keep broker failures free of request contents.
       const timeZoneError = error instanceof ExitTimeZoneError;
-      const engineError = error.code === "BROWSER_ENGINE_MISSING";
-      response.writeHead(timeZoneError || engineError ? 503 : 500, {
-        "content-type": "application/json",
-      });
+      const known = timeZoneError || error.code === "BROWSER_ENGINE_MISSING";
+      response.writeHead(known ? 503 : 500, { "content-type": "application/json" });
       response.end(
         JSON.stringify(
-          timeZoneError
+          known
             ? { error: error.message, code: error.code }
-            : engineError
-              ? { error: error.message, code: error.code }
-              : { error: "Browser network runtime failed" },
+            : { error: "Browser network runtime failed" },
         ),
       );
       // An exit error's message is the gateway's own text (an HTTP status at most), which tells a
@@ -850,10 +1065,11 @@ export async function startProfileBroker({
       tokens.clear();
       api.close();
       proxy.close();
-      for (const id of [...browsers.keys()]) await closeBrowser(id);
-      await Promise.all([...closingBrowsers.values()]);
+      for (const id of [...browsers.keys(), ...startingBrowsers.keys()])
+        void closeBrowser(id).catch(() => {});
+      await Promise.allSettled([...closingBrowsers.values()]);
       await Promise.allSettled([...pending.values()]);
-      for (const id of [...networks.keys()]) await removeNetwork(id);
+      await Promise.allSettled([...networks.keys()].map(removeNetwork));
       await rm(socketPath, { force: true });
     },
   };
@@ -862,18 +1078,9 @@ export async function startProfileBroker({
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const { createMihomoConfig } = await import("../packages/gateway/src/egress/mihomo.ts");
   const { validateProxy } = await import("../packages/gateway/src/egress/subscription.ts");
-  const secretFile = "/data/runtime/secret";
-  let secret;
-  try {
-    secret = await readFile(secretFile, "utf8");
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-    secret = randomBytes(32).toString("hex");
-    await writeFile(secretFile, secret, { mode: 0o600 });
-  }
   const broker = await startProfileBroker({
     createConfig: createMihomoConfig,
-    secret,
+    secret: await persistentSecret("/data/runtime/secret"),
     validateNode: validateProxy,
     // Tests point the exit's address and time zone lookup at a local fixture.
     geoUrl: process.env.MIRROR_EXIT_LOOKUP_URL || undefined,

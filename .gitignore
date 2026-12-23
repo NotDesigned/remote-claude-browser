@@ -15,9 +15,12 @@ remote-browser-oss-agent-final.md
 # Validation output may contain production screenshots, conversation URLs and host details.
 artifacts/
 
+# Agents' settings, skills and nested worktrees. Prettier, ESLint, knip and docs:check skip them too.
+.claude/
+.worktrees/
+
 # This deployment's own notes and settings.
 /requirement.md
-deploy/remote/local.env
 client/ssh/
 
 # This machine's private deployment overrides.

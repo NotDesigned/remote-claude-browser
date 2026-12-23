@@ -1,7 +1,7 @@
 /**
  * Recorder browser acceptance: run the built IIFE in a plain page with a stub binding.
  * `--write-fixture` also writes this run's messages to packages/viewer/fixtures/wikipedia.agentmsgs.json,
- * which the viewer's p0-viewer acceptance and the gateway's live-tree test read.
+ * which the gateway's live-tree test reads.
  */
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";

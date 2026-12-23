@@ -305,6 +305,99 @@ describe("proxy directory", () => {
     ).rejects.toMatchObject({ statusCode: 400 });
   });
 
+  it("lets others change their sources while one subscription is slow to answer", async () => {
+    let answer!: (response: Response) => void;
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ proxies: [node("A")] }))
+      .mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    const { store } = await fixture({ fetcher });
+    const slow = await store.importSource(alice, {
+      name: "slow",
+      visibility: "private",
+      url: "https://subscription.example/slow",
+    });
+    const own = await store.importSource(bob, {
+      name: "Bob",
+      visibility: "private",
+      content: content(node("Bob")),
+    });
+    const refreshing = store.refreshSource(alice, slow.id);
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+    await store.removeSource(bob, own.id);
+    expect(store.listSources(bob)).toEqual([]);
+    answer(Response.json({ proxies: [node("A", "rotated")] }));
+    await refreshing;
+    expect(store.getNodeConfig(alice, store.listNodes(alice)[0]!.id).password).toBe("rotated");
+  });
+
+  it("does not put back a source removed, or nodes of an address replaced, while it was read", async () => {
+    let answer!: (response: Response) => void;
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ proxies: [node("A")] }))
+      .mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    const { store } = await fixture({ fetcher });
+    const source = await store.importSource(alice, {
+      name: "source",
+      visibility: "private",
+      url: "https://subscription.example/old",
+    });
+    const refreshing = store.refreshSource(alice, source.id);
+    refreshing.catch(() => {});
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+    const answerOld = answer;
+    const updating = store.updateSource(alice, source.id, {
+      url: "https://subscription.example/new",
+    });
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
+    answer(Response.json({ proxies: [node("A", "new")] }));
+    await updating;
+    answerOld(Response.json({ proxies: [node("A", "old")] }));
+    await expect(refreshing).rejects.toMatchObject({ statusCode: 409 });
+    expect(store.getNodeConfig(alice, store.listNodes(alice)[0]!.id).password).toBe("new");
+
+    const again = store.refreshSource(alice, source.id);
+    again.catch(() => {});
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(4));
+    await store.removeSource(alice, source.id);
+    answer(Response.json({ proxies: [node("A")] }));
+    await expect(again).rejects.toMatchObject({ statusCode: 404 });
+    expect(store.listSources(alice)).toEqual([]);
+  });
+
+  it("does not overwrite nodes pasted into a source while its subscription was read", async () => {
+    let answer!: (response: Response) => void;
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ proxies: [node("A")] }))
+      .mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    const { store } = await fixture({ fetcher });
+    const source = await store.importSource(alice, {
+      name: "source",
+      visibility: "private",
+      url: "https://subscription.example/list",
+    });
+    const refreshing = store.refreshSource(alice, source.id);
+    refreshing.catch(() => {});
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+    await store.updateSource(alice, source.id, { content: content(node("A", "pasted")) });
+    answer(Response.json({ proxies: [node("A", "subscribed")] }));
+    await expect(refreshing).rejects.toMatchObject({
+      statusCode: 409,
+      code: "PROXY_SOURCE_CHANGED",
+    });
+    expect(store.getNodeConfig(alice, store.listNodes(alice)[0]!.id).password).toBe("pasted");
+
+    // A new name is no reason to refuse what was read.
+    const again = store.refreshSource(alice, source.id);
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
+    await store.updateSource(alice, source.id, { name: "renamed" });
+    answer(Response.json({ proxies: [node("A", "subscribed")] }));
+    expect((await again).name).toBe("renamed");
+    expect(store.getNodeConfig(alice, store.listNodes(alice)[0]!.id).password).toBe("subscribed");
+  });
+
   it("replaces a subscription URL and refreshes its nodes while retaining matching bindings", async () => {
     const fetcher = vi
       .fn<typeof fetch>()

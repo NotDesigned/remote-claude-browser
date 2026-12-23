@@ -8,7 +8,7 @@ import { mintInvite } from "./auth/invite";
 import { SESSION_COOKIE } from "./auth/middleware";
 import { cookieSessionPreHandler } from "./auth/session-prehandler.test-util";
 import type { BrowserHandle, BrowserSessionEventMap, FlatSessionEventMap } from "./browser/launch";
-import { createDownloadManager, registerDownloadRoutes } from "./downloads";
+import { createDownloadManager, followDownload, registerDownloadRoutes } from "./downloads";
 import type { TargetRef } from "./types";
 
 const KEY = Buffer.from("download-route-test-key");
@@ -414,6 +414,43 @@ describe("download flow", () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it("does not take a request for the headers alone as a delivery", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+      try {
+        const { root, app, headers, progress, manager } = await setup();
+        await writeFile(join(root, "guid-s"), "body");
+        progress("completed", 4, 4);
+        const head = await app.inject({
+          method: "HEAD",
+          url: "/s/client-1/d/streamed-key",
+          headers,
+        });
+        expect(head.statusCode).toBe(200);
+        expect(head.headers["content-length"]).toBe("4");
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(manager.claim("streamed-key", "client-1")).toBeDefined();
+        await app.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("finishes a slower transfer after a faster one's file has been removed", async () => {
+      const { root, manager, progress } = await setup();
+      const claim = manager.claim("streamed-key", "client-1")!;
+      await writeFile(join(root, "guid-s"), "body");
+      const slow = followDownload(claim);
+      expect(String((await slow.next()).value)).toBe("body");
+      progress("completed", 4, 4);
+      // The other transfer has delivered the file, and its retry window is over.
+      vi.useFakeTimers();
+      manager.delivered("streamed-key", "client-1");
+      vi.advanceTimersByTime(10_000);
+      vi.useRealTimers();
+      expect(manager.claim("streamed-key", "client-1")).toBeUndefined();
+      expect(await slow.next()).toEqual({ done: true, value: undefined });
     });
 
     it("fails the transfer when the download is canceled, so a partial file is not taken as whole", async () => {

@@ -27,8 +27,8 @@ import { ackCaps, inputAckConfig, proxyInputConfig } from "../input/acks";
 import type { PixelCapacity } from "../px-capacity";
 import type { ClientRuntime } from "../session/client-runtime";
 import type { ClientSessions, SessionRuntimeRegistry } from "../session/runtime-registry";
-import { createRoleManager } from "./roles";
-import { createWsServer } from "./server";
+import { createRoleManager, type RoutedUp } from "./roles";
+import { createWsServer, type ViewerUp } from "./server";
 import type { ViewerConn, ViewerConnOpts } from "./viewerconn";
 
 /** Frames wait before encoding beyond this, since a viewer cannot skip one once it is encoded. */
@@ -158,7 +158,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
    * Whether a message names no tab, or one of this session's. An asleep tab has no target behind
    * it; the tab strip can still activate or close it.
    */
-  const reachesTab = (runtime: ClientRuntime, message: Up): boolean =>
+  const reachesTab = (runtime: ClientRuntime, message: ViewerUp): boolean =>
     !("tab" in message) ||
     message.tab === "" ||
     runtime.browser.ownsTarget(message.tab) ||
@@ -167,81 +167,99 @@ export function createViewerHub(deps: ViewerHubDeps) {
       runtime.tabs.isAsleep(message.tab));
 
   /** One viewer message for the session's browser, once its role allowed it. */
-  async function handle(runtime: ClientRuntime, id: string, message: Up) {
-    if ((isInputUp(message) || message.t === "mode") && runtime.recovery.isBlocked(message.tab)) {
-      if (isInputUp(message)) runtime.acks?.refuse(id, message);
-      return;
-    }
-    if (message.t === "view" || message.t === "view-ack") {
-      runtime.viewport.handle(id, message);
-      // A viewer that has just come back needs to know the page is still listening.
-      if (message.t === "view" && micTabs.has(message.tab))
-        publish(runtime.sid, { t: "mic", tab: message.tab, on: true });
-      return;
-    }
-    if (message.t === "mic-pcm") {
-      sendVoice(runtime.account, message.tab, { pcm: message.pcm });
-      return;
-    }
-    if (message.t === "mic-state") {
-      if (!message.ok) micTabs.delete(message.tab);
-      sendVoice(runtime.account, message.tab, { state: message.ok });
-      return;
-    }
-    if (message.t === "held") {
-      viewers.get(id)?.viewer.setHeld(decodeCursorTriples(message.tabs));
-      return;
-    }
-    if (message.t === "resync-req") {
-      ws.fanout.flushSession(runtime.sid);
-      const hub = runtime.tabs.hubFor(message.tab);
-      const viewer = viewers.get(id)?.viewer;
-      // With the live tree, any viewer's resync is its own: answered from the gateway's state,
-      // never by asking the page for a snapshot that every viewer would rebuild from.
-      if (deps.liveTree && hub !== undefined && hub.treeState !== "off" && viewer !== undefined) {
-        // An editor's (naming its node) is built from what this viewer was sent: the tab's deltas
-        // keep going to it while the catch-up waits.
-        const node = resyncNode(message.node);
-        viewer.requestCatchUp(message.tab, treeCatchUp(viewer, hub, node), node !== undefined);
+  async function handle(runtime: ClientRuntime, id: string, message: RoutedUp) {
+    switch (message.t) {
+      case "ptr":
+      case "key":
+      case "text":
+      case "value":
+      case "scroll":
+        if (runtime.recovery.isBlocked(message.tab)) runtime.acks?.refuse(id, message);
+        else await runtime.input(id, message);
         return;
-      }
-      // This viewer's typing echo went its own way; the stream itself is fine, so the cached
-      // state answers it without making every viewer rebuild from a new page snapshot.
-      if (message.reason === LOCAL_RESYNC_REASON && hub !== undefined && viewer !== undefined) {
-        viewer.requestCatchUp(message.tab, () => hub.joinPayload(), true);
+      case "view":
+      case "view-ack":
+        runtime.viewport.handle(id, message);
+        // A viewer that has just come back needs to know the page is still listening.
+        if (message.t === "view" && micTabs.has(message.tab))
+          publish(runtime.sid, { t: "mic", tab: message.tab, on: true });
         return;
-      }
-      hub?.requestSnapshot("resync");
-      return;
+      case "mic-pcm":
+        sendVoice(runtime.account, message.tab, { pcm: message.pcm });
+        return;
+      case "mic-state":
+        if (!message.ok) micTabs.delete(message.tab);
+        sendVoice(runtime.account, message.tab, { state: message.ok });
+        return;
+      case "held":
+        viewers.get(id)?.viewer.setHeld(decodeCursorTriples(message.tabs));
+        return;
+      case "resync-req":
+        catchUp(runtime, id, message);
+        return;
+      case "vid-key":
+        runtime.pixels.requestKeyframe(message.tab);
+        return;
+      case "mode":
+        if (runtime.recovery.isBlocked(message.tab)) return;
+        await runtime.pixels.handle(message);
+        publish(runtime.sid, { t: "px-capacity", available: pixelCapacity.available() });
+        return;
+      case "rtc-sig":
+        await runtime.rtc?.handleViewer(id, message);
+        return;
+      case "nav":
+        await navigate(runtime, message);
+        return;
+      case "notify-permission":
+      case "notify-event":
+      case "notify-answer":
+        // They come on the notification feed's POST route, never here.
+        return;
+      default:
+        message satisfies never;
     }
-    if (message.t === "vid-key") {
-      runtime.pixels.requestKeyframe(message.tab);
-      return;
-    }
-    if (message.t === "mode") {
-      await runtime.pixels.handle(message);
-      publish(runtime.sid, { t: "px-capacity", available: pixelCapacity.available() });
-      return;
-    }
-    if (message.t === "rtc-sig") {
-      await runtime.rtc?.handleViewer(id, message);
-      return;
-    }
-    if (message.t === "nav") {
-      if (message.action === "newtab" || message.action === "activate")
+  }
+
+  async function navigate(runtime: ClientRuntime, message: Extract<Up, { t: "nav" }>) {
+    switch (message.action) {
+      case "newtab":
+      case "activate":
         await stopPixels(runtime, message.action === "activate" ? message.tab : undefined);
-      if (["newtab", "close", "activate"].includes(message.action)) {
         await runtime.tabs.handle(message);
-      } else {
+        return;
+      case "close":
+        await runtime.tabs.handle(message);
+        return;
+      default:
         // An address that does not load is an ordinary outcome, shown as a failed page. Letting this
         // propagate would close the viewer's connection, which is how it would hear about that page.
         await runtime.navigation
           .handle(message)
           .catch((error) => report("client navigation failed", error));
-      }
+    }
+  }
+
+  function catchUp(runtime: ClientRuntime, id: string, message: Extract<Up, { t: "resync-req" }>) {
+    ws.fanout.flushSession(runtime.sid);
+    const hub = runtime.tabs.hubFor(message.tab);
+    const viewer = viewers.get(id)?.viewer;
+    // With the live tree, any viewer's resync is its own: answered from the gateway's state,
+    // never by asking the page for a snapshot that every viewer would rebuild from.
+    if (deps.liveTree && hub !== undefined && hub.treeState !== "off" && viewer !== undefined) {
+      // An editor's (naming its node) is built from what this viewer was sent: the tab's deltas
+      // keep going to it while the catch-up waits.
+      const node = resyncNode(message.node);
+      viewer.requestCatchUp(message.tab, treeCatchUp(viewer, hub, node), node !== undefined);
       return;
     }
-    if (isInputUp(message)) await runtime.input(id, message);
+    // This viewer's typing echo went its own way; the stream itself is fine, so the cached
+    // state answers it without making every viewer rebuild from a new page snapshot.
+    if (message.reason === LOCAL_RESYNC_REASON && hub !== undefined && viewer !== undefined) {
+      viewer.requestCatchUp(message.tab, () => hub.joinPayload(), true);
+      return;
+    }
+    hub?.requestSnapshot("resync");
   }
 
   const ws = createWsServer({
@@ -430,11 +448,6 @@ export function createViewerHub(deps: ViewerHubDeps) {
       // Its windows are about to close; a new runtime's pages announce their microphone again.
       for (const [tab, owner] of micTabs) if (owner === sid) micTabs.delete(tab);
       ws.closeSession(sid, ended ? SESSION_ENDED_CODE : undefined);
-      for (const [id, connection] of viewers)
-        if (connection.sid === sid) {
-          roles.disconnect(id);
-          viewers.delete(id);
-        }
       deps.onPresence?.(sid);
     },
     /** Brings a tab of the session to the front, as the tab strip does. */
@@ -462,15 +475,9 @@ export function createViewerHub(deps: ViewerHubDeps) {
       for (const connection of viewers.values())
         if (connection.userId === userId) ws.closeSession(connection.sid);
     },
-    /** Closes the sessions of a user's viewers whose login no longer holds. */
-    closeRevoked(userId: string): void {
-      for (const connection of [...viewers.values()])
-        if (connection.userId === userId && !connection.authorized())
-          ws.closeSession(connection.sid);
-    },
     /** Closes the sessions of every viewer whose login no longer holds. */
     closeUnauthorized(): void {
-      for (const connection of viewers.values())
+      for (const connection of [...viewers.values()])
         if (!connection.authorized()) ws.closeSession(connection.sid);
     },
     close: () => ws.close(),

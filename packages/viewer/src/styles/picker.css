@@ -1,0 +1,287 @@
+/* The configuration picker: configurations on the left, the exits they use on the right. */
+.profile-picker {
+  position: absolute;
+  inset: 0;
+  z-index: var(--layer-picker);
+  box-sizing: border-box;
+  overflow-y: auto;
+  padding: max(var(--space-4), env(safe-area-inset-top, 0px))
+    max(var(--space-4), env(safe-area-inset-right, 0px))
+    max(var(--space-6), env(safe-area-inset-bottom, 0px))
+    max(var(--space-4), env(safe-area-inset-left, 0px));
+  background: var(--bg);
+}
+.profile-topbar,
+.profile-panel {
+  width: min(780px, 100%);
+  margin-inline: auto;
+}
+.profile-topbar {
+  display: flex;
+  justify-content: flex-end;
+}
+.profile-tools {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.profile-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  padding-top: clamp(var(--space-2), 5vh, var(--space-7));
+}
+.profile-panel > header {
+  display: grid;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+.profile-panel h1 {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+/* The map: what a card opens is below it, so what is above never moves. */
+.profile-map {
+  --wire-gap: clamp(24px, 10vw, 108px);
+  --wire: var(--line-strong);
+  /* The middle of a card's own two lines, whatever is open below them. */
+  --wire-top: 34px;
+  display: grid;
+  gap: var(--space-3);
+}
+.map-head,
+.map-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  column-gap: var(--wire-gap);
+}
+.map-head {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.map-members {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  min-width: 0;
+}
+.map-member,
+.map-exit {
+  position: relative;
+}
+/* The first card's line leads to the exit; each card below joins it, past the cards between. */
+.map-group[data-bound="true"] :is(.map-member, .map-exit)::before,
+.map-group[data-bound="true"] .map-member::after {
+  content: "";
+  position: absolute;
+  top: var(--wire-top);
+  box-sizing: border-box;
+  width: calc(var(--wire-gap) / 2 + 1px);
+  border: 0 solid;
+  border-color: var(--wire) var(--trunk, var(--wire));
+  pointer-events: none;
+}
+.map-group[data-bound="true"] .map-exit::before {
+  right: 100%;
+  margin-top: -1px;
+  border-top-width: 1px;
+}
+.map-group[data-bound="true"] .map-member::after {
+  left: 100%;
+  border-bottom-width: 1px;
+}
+.map-group[data-bound="true"] .map-member + .map-member::after {
+  top: calc(-1 * var(--space-3));
+  height: calc(var(--space-3) + var(--wire-top) + 1px);
+  border-right-width: 1px;
+}
+.map-group[data-bound="true"] .map-member:not(:last-child)::before {
+  bottom: 0;
+  left: calc(100% + var(--wire-gap) / 2);
+  border-left-width: 1px;
+}
+/* One card's whole way to its exit: its own line, up past the cards above it, and across. */
+.map-group[data-highlight="true"],
+.map-member[data-highlight="true"]::after,
+.map-group:has([data-highlight="true"]) .map-exit {
+  --wire: var(--accent);
+}
+.map-member:has(~ [data-highlight="true"]) {
+  --trunk: var(--accent);
+}
+.map-exit {
+  align-self: start;
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  min-height: calc(2 * var(--wire-top));
+  align-content: center;
+  padding: var(--space-3) var(--space-4);
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: border-color var(--motion);
+}
+.map-exit strong {
+  font-weight: 600;
+}
+.map-exit.dashed,
+.profile-new {
+  background: transparent;
+}
+.profile-entry[data-last="true"] {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--line-strong));
+}
+.map-exit:hover:enabled,
+.map-exit[aria-pressed="true"],
+.map-group:has([data-highlight="true"]) .map-exit,
+.map-member[data-highlight="true"] > .profile-entry,
+.map-group[data-highlight="true"] .profile-entry,
+.profile-entry[data-current="true"],
+.profile-entry:has(> .profile-card:hover:enabled) {
+  border-color: var(--accent);
+}
+
+/* One configuration: the card opens it, ⋯ manages it, and what was asked about it unfolds. */
+.profile-entry {
+  position: relative;
+  transition: border-color var(--motion);
+}
+.profile-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+  align-content: center;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 66px;
+  padding: var(--space-3) calc(var(--control) + var(--space-1)) var(--space-3) var(--space-4);
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.profile-card:disabled {
+  cursor: default;
+}
+.profile-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.profile-login {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--space-2);
+  /* Below the ⋯, up to the card's own edge. */
+  margin-right: calc(-1 * var(--control) + var(--space-3));
+  color: var(--muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.profile-login > .dot {
+  margin-left: 1px;
+}
+/* An address too long for its line breaks inside, beside its dot. */
+.profile-login > :nth-child(2) {
+  max-width: calc(100% - var(--space-5));
+}
+.profile-login[data-tone="bad"] > :nth-child(2) {
+  color: var(--bad);
+}
+/* What a press does, said by the card under the pointer. */
+.profile-open {
+  position: absolute;
+  right: var(--space-4);
+  bottom: var(--space-3);
+  color: var(--accent-strong);
+  font-size: var(--text-sm);
+  opacity: 0;
+  transition: opacity var(--motion);
+}
+.profile-card:is(:hover, :focus-visible):enabled > .profile-open {
+  opacity: 1;
+}
+.profile-entry > .more-menu {
+  position: absolute;
+  /* Centred on the card's first line. */
+  top: calc(22px - var(--control) / 2);
+  right: var(--space-1);
+}
+.profile-detail {
+  display: grid;
+  gap: var(--space-3);
+}
+.profile-detail > .command {
+  user-select: all;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.profile-detail > .icon-btn {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+}
+.profile-new {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 56px;
+  padding: var(--space-3) var(--space-4);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--motion);
+}
+.profile-new:hover:enabled {
+  background: var(--hover);
+}
+.profile-new > .icon {
+  color: var(--muted);
+}
+.profile-skeleton {
+  height: 66px;
+  border-color: var(--line);
+  animation: skeleton var(--motion-loop) ease-in-out infinite alternate;
+}
+@keyframes skeleton {
+  to {
+    opacity: 0.45;
+  }
+}
+/* Below its button, and below its card; on a phone both are sheets at the bottom (ui.css). */
+@media (min-width: 761px) {
+  .profile-detail {
+    position: relative;
+    padding: var(--space-4);
+    border-top: 1px solid var(--line);
+  }
+  .profile-detail > .icon-btn {
+    top: var(--space-2);
+  }
+  .workspace-menu .popover {
+    top: calc(100% + var(--space-1));
+    right: 0;
+    width: 280px;
+    max-height: calc(100dvh - 100px);
+  }
+}
+@media (max-width: 760px) {
+  .map-exit {
+    padding-inline: var(--space-3);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .profile-skeleton {
+    animation: none;
+  }
+}

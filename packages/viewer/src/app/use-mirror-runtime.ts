@@ -1,5 +1,5 @@
 /** The running mirror as the shell sees it: one reducer state and the actions the shell takes. */
-import type { PxQuality, ServerStatusMsg, TabId, Up } from "@mirror/protocol";
+import type { PxQuality, ServerStatusMsg, TabId, SocketUp } from "@mirror/protocol";
 import { useEffect, useReducer, useRef, type MutableRef } from "preact/hooks";
 import {
   preferredViewMode,
@@ -7,7 +7,6 @@ import {
   type ClientSession,
   type ViewMode,
 } from "../client-session";
-import { DEFAULT_LIVE_BUFFER_MS } from "../clock";
 import { createVoiceLink, type VoiceLink } from "../media/voice";
 import type { LinkTarget } from "../shell-bar";
 import type { GatewayConnectionState } from "../ws";
@@ -30,7 +29,7 @@ export interface MirrorRuntimeHookOptions {
 
 export interface MirrorRuntimeControl {
   state: RuntimeState;
-  send(message: Up): void;
+  send(message: SocketUp): void;
   activate(tab: TabId): void;
   reconnect(): void;
   /** Sends the active tab's field value again; false when there is nothing to send. */
@@ -59,7 +58,7 @@ export function useMirrorRuntime(options: MirrorRuntimeHookOptions): MirrorRunti
       viewMode =
         requested === "dom" || requested === "px" ? requested : preferredViewMode(viewStorage());
     }
-    return initialRuntime(viewMode, DEFAULT_LIVE_BUFFER_MS);
+    return initialRuntime(viewMode);
   });
   // The view the entry URL or memory asks for applies once tabs exist.
   const pendingModeRef = useRef<ViewMode | null>(state.viewMode);
@@ -183,7 +182,7 @@ export function useMirrorRuntime(options: MirrorRuntimeHookOptions): MirrorRunti
       dismissedDownloadIdsRef.current.add(id);
       dispatch({ type: "dismiss-download", id });
     },
-    selectFiles: (tab, input) => live()?.uploads.select(tab, input),
+    selectFiles: (tab, input) => live()?.selectFiles(tab, input),
     cancelFilePick: (tab) => live()?.uploads.cancelPick(tab),
     cancelUpload() {
       const runtime = live();

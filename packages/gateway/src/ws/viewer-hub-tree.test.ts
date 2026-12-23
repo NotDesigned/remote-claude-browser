@@ -110,6 +110,8 @@ interface Harness {
   needs: string[];
   /** Navigation messages that reached the session's tabs. */
   navigated: Up[];
+  /** The login of every viewer changes whom it is for. */
+  loseAccess(): void;
   connect(): Promise<{ socket: WebSocket; received: Down[]; send(up: Up): void }>;
   close(): Promise<void>;
 }
@@ -144,6 +146,7 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
     pixels: { modeFor: () => "dom", handle: async () => undefined },
     account: { identity: { screen: undefined } },
   };
+  let owns = true;
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const viewerHub = createViewerHub({
@@ -152,7 +155,7 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
     publicOrigin: undefined,
     access: {
       sessionGrant: () => ({ runtime }),
-      ownsSession: () => true,
+      ownsSession: () => owns,
       currentUser: () => ({ id: "u1" }),
     } as unknown as ViewerHubDeps["access"],
     upgradeSignedIn: () => true,
@@ -183,6 +186,7 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
     hubs,
     needs,
     navigated,
+    loseAccess: () => void (owns = false),
     async connect() {
       const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?sid=s1&connectionKey=k${++clock}`, {
         headers: { origin: `http://127.0.0.1:${port}` },
@@ -228,6 +232,17 @@ afterEach(async () => {
   await open?.close();
   open = undefined;
   resetPageSyncMetrics();
+});
+
+it("closes the viewers whose login no longer holds their session", async () => {
+  open = await harness();
+  const viewer = await open.connect();
+  const closed = new Promise((resolve) => viewer.socket.once("close", resolve));
+  open.viewerHub.closeUnauthorized();
+  expect(viewer.socket.readyState).toBe(WebSocket.OPEN);
+  open.loseAccess();
+  open.viewerHub.closeUnauthorized();
+  await closed;
 });
 
 describe("which tabs a viewer's message reaches", () => {

@@ -75,6 +75,24 @@ export function placeCaretFromEnd(editor: HTMLElement, fromEnd: number): void {
   selection.setBaseAndExtent(first, 0, first, 0);
 }
 
+/** Typing goes on at the end of the text, never in the middle of it. */
+export function caretToEnd(field: HTMLElement): void {
+  if ("setSelectionRange" in field) {
+    const control = field as HTMLInputElement | HTMLTextAreaElement;
+    const length = control.value?.length ?? 0;
+    try {
+      control.setSelectionRange(length, length);
+    } catch {
+      // Some input types have no selection.
+    }
+    return;
+  }
+  const selection = field.ownerDocument.getSelection?.();
+  if (!selection) return;
+  selection.selectAllChildren(field);
+  selection.collapseToEnd();
+}
+
 const MULTILINE_INSERTS = new Set(["insertText", "insertReplacementText", "insertFromPaste"]);
 
 function insertedText(event: InputEvent): string {

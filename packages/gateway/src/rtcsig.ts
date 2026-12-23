@@ -213,6 +213,10 @@ export function createRtcSignalRelay(options: RtcSignalRelayOptions): RtcSignalR
       if (previous !== undefined && previous !== message.lane) {
         if (payloadType === "signal") return false;
         await evaluate(target, viewerId, previous, { type: "close" }).catch(report);
+        // The viewer or the page may have gone meanwhile, or a newer lane opened.
+        const open = lanesByViewer.get(viewerId)?.get(message.tab);
+        if ((open !== previous && open !== message.lane) || pageByTab.get(message.tab) !== target)
+          return false;
       }
       lanes.set(message.tab, message.lane);
       lanesByViewer.set(viewerId, lanes);

@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
-import { jsonFileWriter } from "./json-file";
+import { jsonFileWriter, saveFields } from "./json-file";
+import { CodedError } from "../http-errors";
 
 export type ClientSlot = `client-${number}`;
 
@@ -22,15 +23,7 @@ export interface ClientRecord {
   /** The account it uses, when not the default one. */
   profile?: string;
 }
-export class ClientSessionError extends Error {
-  constructor(
-    public readonly statusCode: number,
-    public readonly code: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
+export class ClientSessionError extends CodedError {}
 
 /** Stable device ownership is separate from the workspace selected in a browser tab. */
 export async function createClientSessions(options: { file?: string; now?: () => number } = {}) {
@@ -139,28 +132,15 @@ export async function createClientSessions(options: { file?: string; now?: () =>
         throw new ClientSessionError(403, "CLIENT_FORBIDDEN", "这个独立会话不属于当前客户端");
       if (!PROFILE_ID.test(profile))
         throw new ClientSessionError(404, "PROFILE_UNKNOWN", "没有这个账号");
-      const record = records.get(sid as ClientSlot)!;
-      const previous = record.profile;
-      if (profile === "default") delete record.profile;
-      else record.profile = profile;
-      try {
-        await persist();
-      } catch (error) {
-        if (previous === undefined) delete record.profile;
-        else record.profile = previous;
-        throw error;
-      }
+      await saveFields(
+        records.get(sid as ClientSlot)!,
+        { profile: profile === "default" ? undefined : profile },
+        persist,
+      );
     },
     async setSleeping(record: ClientRecord, sleeping: boolean) {
-      const previous = record.sleepingSince;
-      if (sleeping === (previous !== undefined)) return;
-      record.sleepingSince = sleeping ? now() : undefined;
-      try {
-        await persist();
-      } catch (error) {
-        record.sleepingSince = previous;
-        throw error;
-      }
+      if (sleeping === (record.sleepingSince !== undefined)) return;
+      await saveFields(record, { sleepingSince: sleeping ? now() : undefined }, persist);
     },
     async release(owner: string, sid: string) {
       if (!owns(owner, sid))

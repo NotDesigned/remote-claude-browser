@@ -90,6 +90,8 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
   const runtimes = new Map<string, R>();
   const pending = new Map<string, Promise<R>>();
   const closing = new Set<string>();
+  /** Stopped, but with windows that would not close. */
+  const stuck = new Set<string>();
   const sleepingWindows = new Map<string, SleepingWindows>();
 
   /** Closes a session's windows. Only teardown calls it, with the session marked closing. */
@@ -107,9 +109,9 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
    *
    * Its viewers are cut off and its windows closed even when the caller's `beforeStop` fails (that
    * failure is rethrown afterwards). When closing the windows fails and the caller does not take
-   * the failure (`onStopError`), the runtime stays registered: its windows may still be open, so
-   * the next start reuses it instead of opening a second set on the same scope, and the idle reaper
-   * or shutdown tries to close it again.
+   * the failure (`onStopError`), the runtime stays registered as stuck: its parts are stopped but
+   * its windows may still be open, so the next start closes them before it opens a second set on
+   * the same scope, and the idle reaper or shutdown tries to close it again.
    */
   async function teardown(sid: string, options: TeardownOptions = {}): Promise<void> {
     closing.add(sid);
@@ -138,7 +140,8 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
       if (stopped) {
         runtimes.delete(sid);
         pending.delete(sid);
-      }
+        stuck.delete(sid);
+      } else stuck.add(sid);
       closing.delete(sid);
       deps.onChange();
     }
@@ -162,6 +165,22 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
     return true;
   }
 
+  /**
+   * Starts the sleep clock of sessions without a browser (one is also without after its start
+   * failed or its Chrome died), and releases those asleep for too long.
+   */
+  async function settleSleepingLocked(onError: (error: unknown) => void): Promise<void> {
+    for (const record of deps.sessions.all()) {
+      if (pending.has(record.sid)) continue;
+      try {
+        if (record.sleepingSince === undefined) await deps.sessions.setSleeping(record, true);
+        else await expireSleepingLocked(record);
+      } catch (error) {
+        onError(error);
+      }
+    }
+  }
+
   async function ensureLocked(sid: string): Promise<R> {
     if (deps.isStopping()) throw new ClientSessionError(503, "SERVICE_STOPPING", "服务正在重启");
     if (closing.has(sid))
@@ -169,6 +188,7 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
     const record = deps.sessions.get(sid);
     if (!record || !deps.mayRun(record) || (await expireSleepingLocked(record)))
       throw new ClientSessionError(403, "CLIENT_FORBIDDEN", "这个会话不属于当前用户");
+    if (stuck.has(sid)) await teardown(sid);
     let started = pending.get(sid);
     if (!started) {
       started = deps
@@ -190,12 +210,13 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
     return started;
   }
 
+  const isLive = (sid: string) => runtimes.has(sid) && !closing.has(sid) && !stuck.has(sid);
   return {
     get: (sid: string) => runtimes.get(sid),
     has: (sid: string) => runtimes.has(sid),
     isClosing: (sid: string) => closing.has(sid),
     /** Running and not being ended. */
-    isLive: (sid: string) => runtimes.has(sid) && !closing.has(sid),
+    isLive,
     /** Started or starting: the idle reaper watches these. */
     isStarted: (sid: string) => pending.has(sid),
     get size() {
@@ -206,7 +227,7 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
     /** The profile's live browsers, by session. */
     liveForProfile(profileId: string): [string, R][] {
       return [...runtimes].filter(
-        ([sid, runtime]) => runtime.account.id === profileId && !closing.has(sid),
+        ([sid, runtime]) => runtime.account.id === profileId && isLive(sid),
       );
     },
     /** Whether any session is using the profile's browser, or about to. */
@@ -219,9 +240,15 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
     ensure: (sid: string) => deps.lock.run(() => ensureLocked(sid)),
     ensureLocked,
     teardown,
-    release: (owner: string, sid: string) => deps.lock.run(() => releaseLocked(owner, sid)),
     releaseLocked,
+    /** Ends every session of an owner; one that cannot be ended is reported and the rest go on. */
+    releaseOwner: (owner: string, onError: (error: unknown) => void) =>
+      deps.lock.run(async () => {
+        for (const record of deps.sessions.all())
+          if (record.owner === owner) await releaseLocked(owner, record.sid).catch(onError);
+      }),
     expireSleepingLocked,
+    settleSleepingLocked,
     /** Moves a session to another profile. Its windows close; its viewers reconnect to new ones. */
     async switchProfileLocked(owner: string, sid: string, profileId: string): Promise<void> {
       if (closing.has(sid)) throw new ClientSessionError(409, "CLIENT_CLOSING", "会话正在结束");
@@ -263,6 +290,7 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
       for (const runtime of runtimes.values()) await runtime.stop().catch(report);
       runtimes.clear();
       pending.clear();
+      stuck.clear();
     },
   };
 }

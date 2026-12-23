@@ -1,0 +1,612 @@
+/* The frame around the remote page: bars, their menus, and what is shown over the page. */
+html,
+body,
+#root,
+#shell {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+body {
+  background: var(--bg);
+}
+
+/* Everything on the page, under the line that says somebody acts as this user. */
+#root {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+}
+#acting-bar {
+  flex: none;
+  padding-block: var(--space-1);
+  border-radius: 0;
+  font-family: var(--font-sans);
+}
+
+/* A column whose middle part is the mirrored page. */
+#shell {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  /* Said once: left to the fonts, Latin and Chinese values beside each other sit at two heights. */
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  /* The platform's blue tap flash clashes with the palette; buttons have their own pressed state. */
+  -webkit-tap-highlight-color: transparent;
+}
+#shell > * {
+  flex: none;
+}
+#shell > #mirror-host {
+  flex: 1 1 auto;
+}
+#shell > [hidden] {
+  display: none;
+}
+/* Nothing of a session means anything until a configuration is open. */
+#shell[data-picking="true"] > :not(.profile-picker, .backdrop) {
+  display: none;
+}
+
+/* Top bar */
+#shell-bar {
+  position: relative;
+  /* Its menus open over the address bar and the page. */
+  z-index: var(--layer-popover);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+  box-sizing: border-box;
+  height: var(--shellbar-height);
+  padding: 0 var(--space-2);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.shell-views {
+  position: relative;
+}
+.shell-views > button {
+  min-width: 56px;
+  min-height: calc(var(--bar-control) - 4px);
+}
+/* Below the view button, briefly: the other view cannot be shown now. */
+.shell-view-notice {
+  position: absolute;
+  top: calc(100% + var(--space-2));
+  left: 0;
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  pointer-events: none;
+}
+#shell-bar .icon-btn,
+#urlbar .icon-btn {
+  width: var(--bar-control);
+  height: var(--bar-control);
+}
+.shell-bar-end {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+#shell-clock {
+  margin-right: var(--space-1);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* Something in the popover deserves a look: memory is short, or pages keep re-synchronising. */
+#shell-status[data-warn] > .dot {
+  outline: 3px solid color-mix(in srgb, var(--busy) 38%, transparent);
+}
+@media (max-width: 960px) {
+  /* Where tabs need the room, the 「连接」 popover still shows it. */
+  #shell-clock {
+    display: none;
+  }
+}
+
+/* Tabs */
+.tabstrip-tabs,
+.tabstrip-tabs > [role="tablist"] {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+/* The tabs scroll; the buttons after them stay in place. */
+.tabstrip-tabs > [role="tablist"] {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.browser-tab {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  box-sizing: border-box;
+  width: 220px;
+  min-width: 104px;
+  height: var(--bar-control);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  color: var(--muted);
+  transition: background-color var(--motion);
+}
+.browser-tab:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.browser-tab[data-active="true"] {
+  border-color: var(--line);
+  background: var(--bg);
+  color: var(--ink);
+}
+.browser-tab[data-temp="true"] {
+  border-style: dashed;
+  border-color: var(--line-strong);
+}
+.tab-activate {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+  padding: 0 0 0 var(--space-2);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+/* An asleep tab: its page is closed until it is opened again. */
+.browser-tab[data-asleep="true"]:not([data-active="true"]) .tab-activate {
+  color: var(--faint);
+}
+.tab-title {
+  overflow: hidden;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tab-activate > :is(.icon, .tab-favicon) {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+/* The spinner takes the icon's place. */
+.tab-activate > .spinner {
+  margin: 0 2px;
+}
+.tab-activate > .spinner + * {
+  display: none;
+}
+.tab-close {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-right: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.tab-close > .icon {
+  width: 14px;
+  height: 14px;
+}
+.tab-close:hover {
+  background: var(--hover);
+}
+/* A phone's tab is too narrow for a finger-sized × of its own: the press may start beside it. */
+@media (pointer: coarse) {
+  .tab-close::after {
+    content: "";
+    position: absolute;
+    inset: calc(-1 * var(--space-2)) calc(-1 * var(--space-1)) calc(-1 * var(--space-2))
+      calc(-1 * var(--space-3));
+  }
+}
+
+/* Address bar */
+#urlbar {
+  display: grid;
+  grid-template-columns: repeat(3, auto) minmax(0, 1fr);
+  align-items: center;
+  gap: 2px;
+  box-sizing: border-box;
+  height: var(--urlbar-height);
+  padding: 0 var(--space-2);
+  border-bottom: 1px solid var(--line);
+}
+#urlbar form {
+  position: relative;
+  min-width: 0;
+  margin-left: var(--space-1);
+}
+.address-icon,
+#urlbar .spinner {
+  position: absolute;
+  top: 50%;
+  left: var(--space-2);
+  translate: 0 -50%;
+  color: var(--faint);
+  pointer-events: none;
+}
+.address-icon {
+  display: flex;
+}
+.address-icon > .icon {
+  width: 16px;
+  height: 16px;
+}
+#urlbar .spinner {
+  right: var(--space-3);
+  left: auto;
+}
+#urlbar input {
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--bar-control);
+  padding: 0 var(--space-6);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  outline: none;
+  background: var(--sunken);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--text-field);
+  text-overflow: ellipsis;
+}
+#urlbar input:hover {
+  border-color: var(--line);
+}
+#urlbar input:focus {
+  border-color: var(--focus);
+  background: var(--surface);
+  box-shadow: var(--focus-ring);
+}
+#urlbar input::placeholder {
+  color: var(--faint);
+  opacity: 1;
+}
+
+/* The bar's two popovers: 「连接」 and ⋯ */
+@media (min-width: 761px) {
+  #shell-menu,
+  #shell-connection {
+    top: calc(100% + var(--space-1));
+    right: var(--space-2);
+    width: 340px;
+    max-height: calc(100dvh - var(--shellbar-height) - var(--space-4));
+  }
+}
+#shell-connection {
+  padding-inline: var(--space-4);
+}
+.menu-section {
+  display: grid;
+  gap: var(--space-2);
+  padding-inline: var(--space-3);
+  font-size: var(--text-sm);
+}
+.menu-account {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-2);
+  padding-inline: var(--space-3);
+}
+.menu-account > .message {
+  flex-basis: 100%;
+}
+
+.status-state {
+  padding-block: var(--space-1);
+}
+.status-state h2 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+#shell-connection > .status-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(80px, 1fr));
+  gap: var(--space-2);
+  margin-bottom: 0;
+}
+#shell-connection > .actions,
+#shell-connection > .message {
+  margin-top: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 0;
+}
+.status-metrics :is(dt, dd) {
+  margin: 0;
+}
+.status-metrics dt {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.status-metrics dd {
+  overflow: hidden;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.status-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+.status-heading > :last-child:not(.icon) {
+  overflow: hidden;
+  color: var(--ink);
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.status-diagnostics summary {
+  min-height: var(--bar-control);
+  margin: 0;
+  list-style: none;
+  cursor: pointer;
+}
+.status-diagnostics summary::-webkit-details-marker {
+  display: none;
+}
+.status-diagnostics summary > .icon {
+  width: 16px;
+  height: 16px;
+  margin-left: auto;
+  transition: rotate var(--motion);
+}
+.status-diagnostics[open] summary > .icon {
+  rotate: 180deg;
+}
+.status-diagnostics > .status-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3) var(--space-4);
+  margin: var(--space-2) 0 var(--space-4);
+}
+.status-diagnostics ul {
+  max-height: 150px;
+  overflow-y: auto;
+}
+.status-diagnostics li[data-active="true"] .row {
+  font-weight: 600;
+}
+.status-diagnostics .list > li {
+  flex-wrap: nowrap;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+  border: 0;
+  font-size: var(--text-xs);
+}
+.status-diagnostics li > .hint {
+  white-space: nowrap;
+}
+.status-diagnostics .row {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  #shell-bar {
+    gap: var(--space-1);
+    padding: 0 var(--space-1);
+  }
+  .shell-bar-end,
+  .tabstrip-tabs {
+    gap: 0;
+  }
+  /* One button: the current view, with a swap mark; a tap switches (shell-bar.tsx). */
+  .shell-views {
+    padding: 0;
+  }
+  .shell-views > button {
+    min-height: var(--bar-control);
+  }
+  .shell-views > button[data-current="false"] {
+    display: none;
+  }
+  .shell-views > button[data-current="true"]::after {
+    content: "⇄";
+    margin-left: var(--space-1);
+    color: var(--muted);
+    font-size: var(--text-xs);
+  }
+  .shell-views > button[data-switch-blocked="true"]::after {
+    opacity: 0.35;
+  }
+  .browser-tab {
+    min-width: 100px;
+  }
+  #urlbar {
+    gap: 0;
+    padding: 0 var(--space-1);
+  }
+}
+
+/*
+ * Banners: over the page rather than above it, since taking height would resize the remote page.
+ * Only a banner with a button takes a press.
+ */
+#shell-banners {
+  position: relative;
+  z-index: var(--layer-notice);
+  height: 0;
+}
+.shell-banner {
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--accent-soft);
+  pointer-events: none;
+}
+.shell-banner:has(> .btn) {
+  justify-content: flex-start;
+  pointer-events: auto;
+}
+
+/* Over the mirror, which still holds the page before this one: an error page cannot be recorded. */
+.page-cover {
+  position: absolute;
+  inset: 0;
+  z-index: var(--layer-page);
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: var(--space-3);
+  box-sizing: border-box;
+  padding: var(--space-4);
+  overflow: auto;
+  background: var(--bg);
+}
+#page-load-failed {
+  text-align: center;
+}
+.page-cover :is(h1, h2) {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+#client-session-overlay {
+  top: var(--shellbar-height);
+}
+.client-session-card {
+  display: grid;
+  gap: var(--space-4);
+  width: min(100%, 460px);
+  padding: var(--space-5);
+}
+.client-session-card h1 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.client-session-card h1 + .hint {
+  margin-top: var(--space-1);
+}
+.client-session-actions:empty {
+  display: none;
+}
+
+/* Who else looks at a fixture page. */
+#presence-chrome,
+#presence-chrome ul {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Page notices (media/video.ts), over the page's top right. */
+#viewer-hud-layer {
+  position: absolute;
+  top: calc(var(--shellbar-height) + var(--urlbar-height) + var(--space-2));
+  right: var(--space-2);
+  z-index: var(--layer-notice);
+  max-width: min(360px, calc(100vw - 2 * var(--space-3)));
+}
+
+/* A page asks to send notifications: under the address bar, where a browser asks. */
+#notify-prompt {
+  position: fixed;
+  top: calc(var(--shellbar-height) + var(--urlbar-height) + var(--space-2));
+  right: var(--space-2);
+  z-index: var(--layer-popover);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  max-width: min(480px, calc(100vw - 2 * var(--space-2)));
+  padding: var(--space-3);
+}
+#notify-prompt > p {
+  flex: 1 1 200px;
+  margin: 0;
+}
+#notify-prompt > p > .hint {
+  display: block;
+}
+
+/* Files: one going up, and the downloads, at the bottom left. */
+#transfer-panels {
+  position: fixed;
+  bottom: var(--space-3);
+  left: var(--space-3);
+  z-index: var(--layer-notice);
+  display: grid;
+  gap: var(--space-2);
+  width: min(400px, calc(100vw - 2 * var(--space-3)));
+}
+#transfer-panels > [aria-hidden="true"] {
+  display: none;
+}
+#upload-panel > p {
+  margin: 0;
+}
+#upload-panel,
+.download-tray {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+}
+.download-tray {
+  max-height: 50dvh;
+  overflow-y: auto;
+}
+.download-tray h2 {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+:is(.download-entry, #upload-panel > .section-head) > .row {
+  flex-basis: 120px;
+  gap: var(--space-1);
+}
+.transfer-name {
+  overflow: hidden;
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.transfer-status {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
