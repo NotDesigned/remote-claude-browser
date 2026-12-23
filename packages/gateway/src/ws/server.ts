@@ -35,6 +35,8 @@ export const DEFAULT_BATCH_MS = 16;
  * second back for a whole batch.
  */
 const FIRST_BATCH_MS = 1;
+/** From this many characters on, a change neither waits for others nor is written out with them. */
+const LARGE_DELTA_CHARS = 32 * 1024;
 /** How often each viewer connection is pinged, which also keeps a tunnel from idling it out. */
 export const KEEPALIVE_MS = 30_000;
 const KEEPALIVE_MISSES = 2;
@@ -112,7 +114,11 @@ export class Fanout {
   }
 
   private publishScoped(sessionId: string, msg: Down): void {
-    if (msg.t !== "delta" || msg.data.length === 0) {
+    const waits =
+      msg.t === "delta" &&
+      msg.data.length > 0 &&
+      (serializedDown(msg)?.length ?? 0) < LARGE_DELTA_CHARS;
+    if (!waits) {
       if ("tab" in msg) this.flushTab(sessionId, msg.tab);
       this.broadcastNow(sessionId, msg);
       return;

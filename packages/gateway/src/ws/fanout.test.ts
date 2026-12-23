@@ -111,6 +111,31 @@ describe("fan-out to viewers", () => {
     fanout.close();
   });
 
+  it("sends a large change by itself at once, after what came before it", () => {
+    const hub = readyHub();
+    const fanout = new Fanout(30);
+    const socket = new MockSocket();
+    fanout.addViewer(new ViewerConn(socket, () => hub.joinPayload()), "s");
+    publishEvent(hub, fanout, 10);
+    vi.advanceTimersByTime(1);
+    socket.take();
+
+    const large = event(EventType.IncrementalSnapshot, 12);
+    Object.assign(large.data, { more: "x".repeat(40_000) });
+    publishEvent(hub, fanout, 11);
+    for (const next of [large, large])
+      for (const msg of hub.ingest(rrweb(next))) fanout.publishToSession("s", msg);
+    publishEvent(hub, fanout, 13);
+    expect(socket.take()).toMatchObject([
+      { t: "delta", seq: 3, data: [{ timestamp: 11 }] },
+      { t: "delta", seq: 4, data: [{ timestamp: 12 }] },
+      { t: "delta", seq: 5, data: [{ timestamp: 12 }] },
+    ]);
+    vi.advanceTimersByTime(30);
+    expect(socket.take()).toMatchObject([{ t: "delta", seq: 6, data: [{ timestamp: 13 }] }]);
+    fanout.close();
+  });
+
   it("batches contiguous deltas for 30ms and broadcasts one byte-identical serialization", () => {
     const hub = readyHub();
     const fanout = new Fanout(30, false);
