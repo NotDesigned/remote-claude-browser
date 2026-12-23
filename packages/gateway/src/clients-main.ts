@@ -437,9 +437,9 @@ export async function startClientGateway(
     send: (sessionId, method, params) => accounts.send(sessionId, method, params),
     sessionsFor: ({ sessionId, tabId, documentUrl }) => {
       const runtime = registry.get(sessionId);
-      if (!runtime) return [];
+      if (!runtime) return;
       const { targets, metadata, account } = runtime;
-      if (tabId !== ANY_SESSION_TAB && account.pool.ownerOf(tabId) !== sessionId) return [];
+      if (tabId !== ANY_SESSION_TAB && account.pool.ownerOf(tabId) !== sessionId) return;
       return assetSessions([...targets.values()], {
         ...(tabId === ANY_SESSION_TAB ? {} : { tabId }),
         shows: (targetId) => metadata.get(targetId)?.url === documentUrl,
