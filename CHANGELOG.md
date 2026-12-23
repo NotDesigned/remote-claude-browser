@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.8.1] - 2026-12-23
+
+### 新增
+
+无
+
+### 变更
+
 - 修复：页面模式下，嵌在页面里的内容（例如 claude.ai 的 artifact）的图片和图表能正常显示；以前有些图片显示为裂图，只有画面模式正常。
 - 修复：点回之前输入过的输入框后马上打字，文字不再插到错误的位置。
 - 修复：页面重建后在密码框里继续输入，不再把遮盖用的星号输入到网页。
@@ -974,7 +992,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.0...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.3...v0.8.0
 [0.7.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.1...v0.7.2
