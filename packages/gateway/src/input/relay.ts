@@ -2,6 +2,10 @@
  * Gateway input dispatch: the driving viewer's pointer, key, text, value and scroll input, sent to
  * the page through CDP or its agent, one tab's input at a time in the order it came.
  *
+ * Chromium takes a tab's mouse events in the order they are sent, and answers each once the page has
+ * handled it. The next mouse event does not wait for that answer: on a busy page a press would
+ * otherwise wait for the hover before it, and its release for the press. Everything else does wait.
+ *
  * DOM pointer coordinates are resolved against the live recorder mirror. Each lookup waits for the
  * page's main thread, so a node of the top document is asked for its rect at once and only a node
  * of another frame is resolved through the frames first. A hover reuses a rect for a moment. Once a
@@ -180,6 +184,8 @@ interface TabInput {
   /** Rects a hover may use again, by node. */
   readonly rects: Map<number, { at: number; value: ResolvedRect }>;
   rectFallbacks: number;
+  /** The newest input, once the page has handled it and those before it. */
+  handled?: Promise<unknown>;
 }
 
 /**
@@ -201,6 +207,8 @@ function merged(waiting: InputMsg, next: InputMsg): InputMsg | null {
 }
 
 const isHover = (msg: InputMsg) => msg.t === "ptr" && msg.kind === "move" && msg.buttons === 0;
+const isMouse = (msg: InputMsg) =>
+  msg.t === "ptr" && msg.kind !== "wheel" && msg.pointerType !== "touch";
 
 export function createInputRelay(deps: InputRelayDeps): InputRelay {
   const rectTimeoutMs = deps.rectTimeoutMs ?? DEFAULT_RECT_TIMEOUT_MS;
@@ -262,26 +270,35 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       }
     }
     let move: TabInput["waiting"];
+    const before = state.handled;
+    /** The input is on its way to the page, and the next may follow. */
+    let sent!: () => void;
+    const turn = new Promise<void>((done) => (sent = done));
     const result = (tails.get(msg.tab) ?? Promise.resolve()).then(async () => {
+      if (!isMouse(msg)) await before;
       if (move !== undefined && state.waiting === move) state.waiting = undefined;
       // A merged hover, wheel or scroll is the newest message, and carries the newest iseq.
       const current = move?.msg ?? msg;
       let ok = false;
       try {
         const allowed = await deps.beforeDispatch?.(viewerId, current).catch(() => true);
-        ok = allowed !== false && (await dispatch(viewerId, current, state));
+        ok = allowed !== false && (await dispatch(viewerId, current, state, sent));
         return ok;
       } finally {
+        await before;
         deps.onDispatched?.(viewerId, current, ok);
+        sent();
       }
     });
     // Anything else is a barrier: later moves and scrolls stay after it.
     state.waiting = move = mergeable ? { viewerId, msg, result } : undefined;
-    chain(msg.tab, result);
+    state.handled = result.catch(() => undefined);
+    chain(msg.tab, turn);
     return result;
   }) as InputRelay;
   relay.enqueue = (tabId, task) => {
-    chain(tabId, (tails.get(tabId) ?? Promise.resolve()).then(task));
+    const before = tabs.get(tabId)?.handled;
+    chain(tabId, (tails.get(tabId) ?? Promise.resolve()).then(() => before).then(task));
   };
   relay.resetTab = (tabId) => {
     const state = tabs.get(tabId);
@@ -333,7 +350,12 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     return typeof node !== "number" || node === failed.node;
   }
 
-  async function dispatch(viewerId: string, msg: InputMsg, state: TabInput): Promise<boolean> {
+  async function dispatch(
+    viewerId: string,
+    msg: InputMsg,
+    state: TabInput,
+    sent: () => void,
+  ): Promise<boolean> {
     const valid = () =>
       tabs.get(msg.tab) === state && deps.isDriver(viewerId) && deps.allowsInput(viewerId, msg.tab);
     if (!valid()) return false;
@@ -353,7 +375,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     try {
       switch (msg.t) {
         case "ptr":
-          return await dispatchPointer(state, sessionId, msg, valid);
+          return await dispatchPointer(state, sessionId, msg, valid, sent);
         case "key":
           await dispatchKey(sessionId, msg);
           return true;
@@ -468,6 +490,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     sessionId: string,
     msg: Extract<InputMsg, { t: "ptr" }>,
     valid: () => boolean,
+    sent: () => void,
   ): Promise<boolean> {
     // A finger has no hover; the viewer's pre-press move only positions a mouse.
     if (msg.pointerType === "touch" && msg.kind === "move" && msg.buttons === 0) return true;
@@ -515,16 +538,17 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       modifiers: msg.mods,
       buttons: msg.buttons,
     };
+    const mouse = async (params: Record<string, unknown>) => {
+      const answer = deps.send(sessionId, "Input.dispatchMouseEvent", { ...common, ...params });
+      sent();
+      await answer;
+      return true;
+    };
 
     switch (msg.kind) {
       case "move":
-        await deps.send(sessionId, "Input.dispatchMouseEvent", {
-          ...common,
-          type: "mouseMoved",
-          // Chromium ends a drag, such as selecting text, on a move without its button.
-          button: heldButton(msg.buttons),
-        });
-        return true;
+        // Chromium ends a drag, such as selecting text, on a move without its button.
+        return mouse({ type: "mouseMoved", button: heldButton(msg.buttons) });
       case "wheel":
         await deps.send(sessionId, "Input.dispatchMouseEvent", {
           ...common,
@@ -553,13 +577,11 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
                   modifiers: 0,
                 },
               };
-        await deps.send(sessionId, "Input.dispatchMouseEvent", {
-          ...common,
+        return mouse({
           type: msg.kind === "down" ? "mousePressed" : "mouseReleased",
           button: mouseButton(msg.button),
           clickCount: msg.clicks ?? 1,
         });
-        return true;
     }
   }
 
