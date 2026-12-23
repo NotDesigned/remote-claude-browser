@@ -216,6 +216,9 @@ export function createViewerHub(deps: ViewerHubDeps) {
       case "notify-answer":
         // They come on the notification feed's POST route, never here.
         return;
+      case "passkey-answer":
+        // Nothing asks yet: the gateway's half of passkeys takes it from here.
+        return;
       default:
         message satisfies never;
     }
