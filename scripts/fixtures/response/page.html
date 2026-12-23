@@ -1,0 +1,379 @@
+<!doctype html>
+<!--
+  The page scripts/response-bench.mts drives: a chat in the shape of claude.ai's, with made-up
+  content, built by script to ?nodes=<n> nodes. What is meant to be like the real page:
+
+  - about 250 bytes of recorded data a node: long utility class lists, nested wrappers, a toolbar of
+    icon buttons for each turn (a real conversation of 41 708 nodes made a snapshot of 12.5 MB);
+  - code blocks with scroll-driven CSS animations, and a status mark with script animations for
+    every reply, only the newest of which runs;
+  - a menu as Radix opens it: in a portal, placed by reading its layout, with the rest of the page
+    hidden from assistive technology and closed to the pointer;
+  - a route change that puts a conversation of the same size in the main column in one go, as
+    React commits it.
+
+  Every change that answers an action carries that action's marker, "rb~<n>~", so that it can be
+  found in what the recorder sends. window.bench is the bench's own access to the page.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Conversation</title>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body class="bg-bg-100 text-text-100">
+    <div id="root" class="flex min-h-full"></div>
+    <script>
+      (() => {
+        const now = () => performance.timeOrigin + performance.now();
+        const params = new URLSearchParams(location.search);
+        const target = Number(params.get("nodes") ?? 4000);
+        const tab = params.get("tab") ?? "a";
+        let made = 0;
+        let seed = 1;
+        const random = () => {
+          seed = (seed * 1103515245 + 12345) % 2147483648;
+          return seed / 2147483648;
+        };
+        const words = (
+          "the model reads a file then writes a patch and runs the tests again while the " +
+          "gateway keeps each tab current so a viewer that joins late sees the same page"
+        ).split(" ");
+        const sentence = (n) =>
+          Array.from({ length: n }, () => words[Math.floor(random() * words.length)]).join(" ");
+        const groups =
+          "px py mt gap text border rounded ring shadow leading tracking transition hover:bg focus:ring".split(
+            " ",
+          );
+        /** A list of utility classes, all of which /app.css has rules for. */
+        const utilities = (n) =>
+          Array.from(
+            { length: n },
+            () => `${groups[Math.floor(random() * groups.length)]}-${Math.floor(random() * 180)}`,
+          ).join(" ");
+
+        /** An element: attributes from an object, children from strings and nodes. */
+        const h = (name, attributes, ...children) => {
+          const element = name.startsWith("svg:")
+            ? document.createElementNS("http://www.w3.org/2000/svg", name.slice(4))
+            : document.createElement(name);
+          made += 1;
+          for (const [key, value] of Object.entries(attributes ?? {}))
+            element.setAttribute(key, value);
+          for (const child of children) {
+            if (typeof child === "string") made += 1;
+            element.append(child);
+          }
+          return element;
+        };
+        const icon = () =>
+          h(
+            "svg:svg",
+            { width: "20", height: "20", viewBox: "0 0 20 20", fill: "currentColor" },
+            h("svg:path", {
+              d: "M10 3a.5.5 0 0 1 .5.5v6h6a.5.5 0 0 1 0 1h-6v6a.5.5 0 0 1-1 0v-6h-6a.5.5 0 0 1 0-1h6v-6A.5.5 0 0 1 10 3Z",
+            }),
+          );
+        const iconButton = (label) =>
+          h(
+            "button",
+            { type: "button", "aria-label": label, class: `icon-button ${utilities(7)}` },
+            h("div", { class: `flex ${utilities(3)}` }, icon()),
+          );
+        const code = () => {
+          const lines = Array.from({ length: 8 }, (_, line) =>
+            h(
+              "span",
+              { class: "line" },
+              h("span", { class: "token keyword" }, "const "),
+              h("span", { class: "token" }, `value${line}`),
+              h("span", { class: "token operator" }, " = "),
+              h(
+                "span",
+                { class: line % 2 ? "token string" : "token number" },
+                line % 2 ? '"text"' : String(line * 7),
+              ),
+              h("span", { class: "token" }, ";\n"),
+            ),
+          );
+          return h(
+            "div",
+            { class: `code-box ${utilities(8)}` },
+            h("div", { class: `flex ${utilities(5)}` }, "typescript", iconButton("Copy code")),
+            h(
+              "div",
+              { class: "code-scroll" },
+              h("pre", { class: "code-block" }, h("code", {}, ...lines)),
+            ),
+          );
+        };
+        const user = () =>
+          h(
+            "div",
+            { class: `group turn ${utilities(5)}`, "data-testid": "user-message-row" },
+            h(
+              "div",
+              { class: `bubble ${utilities(9)}` },
+              h(
+                "div",
+                { "data-testid": "user-message", class: utilities(4) },
+                h("p", { class: `whitespace-pre-wrap ${utilities(2)}` }, sentence(14)),
+              ),
+            ),
+            h("div", { class: `toolbar ${utilities(6)}` }, iconButton("Retry"), iconButton("Edit")),
+          );
+        /** Script animations, for as long as the element is there; only a running mark moves. */
+        const animateMark = (mark, running) => {
+          const animation = mark.animate([{ opacity: 0.4 }, { opacity: 1 }], {
+            duration: 900,
+            iterations: Infinity,
+          });
+          if (!running) animation.pause();
+        };
+        const reply = (index) =>
+          h(
+            "div",
+            { class: `group turn ${utilities(5)}`, "data-testid": "assistant-message-row" },
+            h(
+              "div",
+              { class: `flex ${utilities(4)}`, "data-testid": "TurnStatusClayMark" },
+              h("b", { class: "mark" }),
+            ),
+            h(
+              "div",
+              { class: `reply ${utilities(8)}` },
+              h(
+                "div",
+                { class: `grid ${utilities(3)}` },
+                h(
+                  "p",
+                  { class: utilities(5) },
+                  `${sentence(18)} `,
+                  h("strong", { class: utilities(2) }, sentence(2)),
+                  ` ${sentence(9)}`,
+                ),
+                h(
+                  "p",
+                  { class: utilities(5) },
+                  `${sentence(10)} `,
+                  h("code", { class: `inline-code ${utilities(4)}` }, "pnpm test"),
+                  ` ${sentence(12)}`,
+                ),
+                h(
+                  "ul",
+                  { class: utilities(6) },
+                  ...[1, 2, 3].map(() => h("li", { class: utilities(4) }, sentence(8))),
+                ),
+                ...(index % 3 === 0 ? [code()] : []),
+              ),
+            ),
+            h(
+              "div",
+              { class: `toolbar ${utilities(6)}` },
+              ...["Copy", "Like", "Dislike", "Retry"].map(iconButton),
+            ),
+          );
+
+        // ---------------------------------------------------------------- what the bench reads
+        let marks = 0;
+        const bench = {
+          /** What the page did for each action: when its event came in, and its handler's time. */
+          log: [],
+          /** [start, duration] of the main thread's tasks over 50 ms. */
+          tasks: [],
+          ready: false,
+          nodes: 0,
+        };
+        window.bench = bench;
+        new PerformanceObserver((list) => {
+          for (const { startTime, duration } of list.getEntries())
+            bench.tasks.push([performance.timeOrigin + startTime, duration]);
+        }).observe({ type: "longtask" });
+        /** Runs an action's handler with the marker its change has to carry. */
+        const answer = (event, change) => {
+          const start = now();
+          const marker = `rb~${++marks}~`;
+          change(marker);
+          bench.log.push({
+            marker,
+            event: performance.timeOrigin + event.timeStamp,
+            start,
+            end: now(),
+          });
+        };
+
+        // ---------------------------------------------------------------- the menu
+        const root = document.getElementById("root");
+        let menu;
+        const closeMenu = () => {
+          if (menu === undefined) return;
+          menu.remove();
+          menu = undefined;
+          root.removeAttribute("aria-hidden");
+          document.body.style.pointerEvents = "";
+          document.querySelector("#title").setAttribute("aria-expanded", "false");
+        };
+        const openMenu = (event) =>
+          answer(event, (marker) => {
+            closeMenu();
+            const button = document.querySelector("#title");
+            button.setAttribute("aria-expanded", "true");
+            button.querySelector(".label").textContent = `Renamed ${marker}`;
+            menu = h(
+              "div",
+              { id: "menu", role: "menu", class: `menu ${utilities(8)}` },
+              ...["Star", "Rename", "Add to project", "Share", "Export", "Delete"].map((name) =>
+                h(
+                  "div",
+                  { role: "menuitem", class: `flex ${utilities(7)}` },
+                  icon(),
+                  h("span", { class: utilities(2) }, name),
+                ),
+              ),
+            );
+            document.body.append(menu);
+            root.setAttribute("aria-hidden", "true");
+            document.body.style.pointerEvents = "none";
+            const { left, bottom } = button.getBoundingClientRect();
+            const { width } = menu.getBoundingClientRect();
+            const x = Math.min(left, innerWidth - width - 8);
+            menu.style.transform = `translate(${Math.round(x)}px, ${Math.round(bottom + 4)}px)`;
+          });
+
+        // ---------------------------------------------------------------- the main column
+        const column = (route, marker) => {
+          seed = route * 7919 + 1;
+          const before = made;
+          const label = h("span", { class: "label" }, `Conversation ${route}`);
+          const title = h(
+            "button",
+            {
+              id: "title",
+              type: "button",
+              "aria-haspopup": "menu",
+              "aria-expanded": "false",
+              class: `title ${utilities(8)}`,
+            },
+            label,
+            icon(),
+          );
+          title.addEventListener("click", openMenu);
+          const thread = h("div", { id: "thread", class: `thread ${utilities(6)}` });
+          const scroller = h("div", { id: "scroller", class: `scroller ${utilities(4)}` }, thread);
+          const toBottom = h("div", { class: "to-bottom" }, iconButton("Scroll to bottom"));
+          const composer = h(
+            "div",
+            { id: "composer", contenteditable: "true", role: "textbox", class: "composer" },
+            h("p", {}, h("br")),
+          );
+          scroller.addEventListener("scroll", () => {
+            const { scrollTop, scrollHeight, clientHeight } = scroller;
+            toBottom.dataset.at = String(Math.round(scrollTop));
+            toBottom.classList.toggle("shown", scrollHeight - clientHeight - scrollTop > 60);
+          });
+          const element = h(
+            "div",
+            { class: `column ${utilities(5)}` },
+            h("header", { class: `flex ${utilities(5)}` }, title),
+            scroller,
+            h("div", { class: `dock ${utilities(5)}` }, toBottom, composer),
+            h("div", { id: "end", "data-end": marker }),
+          );
+          for (let index = 0; made - before < target - sideNodes; index += 1) {
+            thread.append(user(), reply(index));
+          }
+          return { element, scroller, thread, composer };
+        };
+        const show = (main, route, marker) => {
+          const built = column(route, marker);
+          main.replaceChildren(built.element);
+          const all = built.thread.querySelectorAll(".mark");
+          for (const [index, mark] of all.entries()) animateMark(mark, index === all.length - 1);
+          built.scroller.scrollTop = built.scroller.scrollHeight;
+          built.composer.focus({ preventScroll: true });
+          return built;
+        };
+
+        // ---------------------------------------------------------------- the side list
+        let current;
+        const main = h("main", { id: "main", class: "main" });
+        const item = (route) => {
+          const actions = h("span", { class: "actions" });
+          const link = h(
+            "a",
+            { href: `/chat/${route}`, class: `item ${utilities(8)}`, "data-route": String(route) },
+            h("span", { class: `item-title ${utilities(4)}` }, `Conversation ${route}`),
+            actions,
+          );
+          link.addEventListener("click", (event) => {
+            event.preventDefault();
+            answer(event, (marker) => {
+              closeMenu();
+              history.pushState({}, "", `/chat/${route}${location.search}`);
+              document.title = `Conversation ${route}`;
+              document.querySelector(".item.current")?.classList.remove("current");
+              link.classList.add("current");
+              current = show(main, route, marker);
+            });
+          });
+          link.addEventListener("mouseenter", (event) =>
+            answer(event, (marker) => {
+              const button = iconButton("More options");
+              button.dataset.tip = marker;
+              actions.replaceChildren(button);
+            }),
+          );
+          link.addEventListener("mouseleave", () => actions.replaceChildren());
+          return h("li", { class: utilities(2) }, link);
+        };
+        root.append(
+          h(
+            "nav",
+            { id: "side", class: `side ${utilities(5)}` },
+            h("ul", { class: utilities(3) }, ...Array.from({ length: 30 }, (_, n) => item(n + 1))),
+          ),
+          main,
+        );
+        const sideNodes = made;
+        current = show(main, 100, "");
+        document.documentElement.dataset.tab = tab;
+        document.title = `Conversation ${tab}`;
+
+        // ---------------------------------------------------------------- a reply that streams in
+        let streaming;
+        bench.closeMenu = closeMenu;
+        bench.stream = (on) => {
+          clearInterval(streaming?.timer);
+          streaming?.turn.remove();
+          streaming = undefined;
+          if (!on) return;
+          const paragraph = () => h("p", { class: utilities(5) });
+          let text = paragraph();
+          const body = h("div", { class: `grid ${utilities(3)}` }, text);
+          const mark = h("b", { class: "mark" });
+          const turn = h(
+            "div",
+            { class: `group turn ${utilities(5)}` },
+            h("div", { "data-testid": "TurnStatusClayMark" }, mark),
+            h("div", { class: `reply ${utilities(8)}` }, body),
+          );
+          current.thread.append(turn);
+          animateMark(mark, true);
+          let count = 0;
+          const timer = setInterval(() => {
+            count += 1;
+            if (count % 40 === 0) body.append((text = paragraph()));
+            if (count % 100 === 0) body.append(code());
+            text.append(h("span", { class: "word" }, `${words[count % words.length]} `));
+            current.scroller.scrollTop = current.scroller.scrollHeight;
+          }, 33);
+          streaming = { timer, turn };
+        };
+        const walker = document.createTreeWalker(document, NodeFilter.SHOW_ALL);
+        while (walker.nextNode()) bench.nodes += 1;
+        bench.ready = true;
+      })();
+    </script>
+  </body>
+</html>
