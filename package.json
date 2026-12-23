@@ -55,6 +55,7 @@
     "test:tab-switch": "bash scripts/limited-run.sh tsx scripts/tab-switch-smoke.mts",
     "test:tap-target": "bash scripts/limited-run.sh tsx scripts/tap-target-smoke.mts",
     "test:passkey": "bash scripts/limited-run.sh tsx scripts/passkey-smoke.mts",
+    "test:page-dialogs": "bash scripts/limited-run.sh tsx scripts/page-dialogs-smoke.mts",
     "test:two-client": "bash scripts/limited-run.sh tsx scripts/two-client-smoke.mts",
     "test:renderer-recovery": "bash scripts/limited-run.sh tsx scripts/renderer-recovery-smoke.mts",
     "test:client-ui": "bash scripts/limited-run.sh node scripts/client-ui-smoke.mjs",

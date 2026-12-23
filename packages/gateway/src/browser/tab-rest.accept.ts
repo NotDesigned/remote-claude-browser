@@ -5,8 +5,8 @@
  * Run from the repository root (CHROME_PATH names the browser):
  *   pnpm run test:tab-rest
  *
- * It checks that resting a background tab closes its page and frees its renderer while the tab
- * keeps its place, address and title; that activating it opens the address again in that place,
+ * It checks that resting a background tab closes its page, without the question that the page has
+ * before it is left, and frees its renderer while the tab keeps its place, address and title; that activating it opens the address again in that place,
  * recorded and mirrored; and that a tab added asleep (a slept session coming back) opens only when
  * activated.
  */
@@ -46,7 +46,8 @@ function fixture(seen: string[]): Server {
     seen.push(path);
     response.setHeader("Cache-Control", "no-store");
     response.setHeader("Content-Type", "text/html; charset=utf-8");
-    response.end(`<!doctype html><title>Page ${path}</title><main>fixture-page ${path}</main>`);
+    response.end(`<!doctype html><title>Page ${path}</title><main>fixture-page ${path}</main>
+<script>onbeforeunload = (event) => event.preventDefault()</script>`);
   });
 }
 
@@ -104,8 +105,26 @@ async function main(): Promise<void> {
     ).processInfo.flatMap(({ type, id }) => (type === "renderer" ? [id] : []));
 
   try {
+    const questions: unknown[] = [];
+    scope.onSessionEvent("Page.javascriptDialogOpening", (_, question) => questions.push(question));
     const shown = await open("/shown");
     const resting = await open("/resting");
+    // Only a page that somebody has used may ask.
+    const { sessionId } = scope.targets().find(({ targetId }) => targetId === resting)!;
+    await waitFor("the resting page to be used", async () => {
+      for (const type of ["mousePressed", "mouseReleased"])
+        await scope.send(sessionId, "Input.dispatchMouseEvent", {
+          type,
+          x: 5,
+          y: 5,
+          button: "left",
+          clickCount: 1,
+        });
+      const { result } = (await scope.send(sessionId, "Runtime.evaluate", {
+        expression: "navigator.userActivation.hasBeenActive",
+      })) as { result: { value: boolean } };
+      return result.value;
+    });
     await tabs.handle({ t: "nav", tab: shown, action: "activate" });
     // Titles arrive with the target's metadata.
     await waitFor("the resting tab's title", async () =>
@@ -125,6 +144,7 @@ async function main(): Promise<void> {
       const now = await renderers();
       return before.some((id) => !now.includes(id));
     });
+    assert.deepEqual(questions, []);
     assert.deepEqual(
       (await tabs.tabsMessage()).tabs.map(({ id, title, url, active, asleep }) => ({
         id,

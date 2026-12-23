@@ -198,8 +198,8 @@ async function askForFiles(page) {
   chooserOpened = false;
 }
 
-/** A site asks for a passkey: each answer the card offers reaches the gateway, once. */
-async function checkPasskeys(page, viewButton) {
+/** A page asks the person: each answer the card offers reaches the gateway, once. */
+async function checkAsks(page, viewButton) {
   const { send } = connections.findLast((entry) => entry.sid === "client-1" && !entry.closed);
   const tab = "fixture-client-1";
   const card = page.locator(".ask-card");
@@ -257,6 +257,17 @@ async function checkPasskeys(page, viewButton) {
   await card.getByText("不能保存到「测试浏览器」").waitFor();
   assert.deepEqual(await card.getByRole("button").allInnerTexts(), ["知道了"]);
   await end(elsewhere);
+
+  // A site's own words, of any length, leave the buttons in reach.
+  const wordy = pageAsk("confirm", tab, { message: `${"w".repeat(500)}\n`.repeat(4) });
+  send(wordy);
+  await card.getByRole("button", { name: "确定" }).waitFor();
+  assert.equal(await card.evaluate((element) => element.scrollWidth - element.clientWidth), 0);
+  const { y: bottom, height: buttonHeight } = await card
+    .getByRole("button", { name: "取消" })
+    .boundingBox();
+  assert(bottom + buttonHeight < page.viewportSize().height, "the buttons are out of the screen");
+  await end(wordy);
 
   // A tab in the background asks nobody.
   send(pageAsk("passkey-create", "another-tab"));
@@ -606,7 +617,7 @@ try {
   await viewButton("dom").click();
   await firstPage.locator('#shell-bar [data-view-mode="dom"][data-current="true"]').waitFor();
   checks.domAndPixelAttachmentUploads = true;
-  await checkPasskeys(firstPage, viewButton);
+  await checkAsks(firstPage, viewButton);
   checks.askAnswersReachTheGateway = true;
   checks.refreshReusesSession = true;
   checks.actualModeNavigation = true;

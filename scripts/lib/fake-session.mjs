@@ -54,6 +54,10 @@ export function filePick(tab) {
 const ASKS = {
   "passkey-create": { name: "studio@example.com", savable: true },
   "passkey-get": { saved: [] },
+  alert: { message: "Your changes were saved.", stopped: true },
+  confirm: { message: "Delete “Quarterly plan”? This can’t be undone.", stopped: true },
+  prompt: { message: "Rename this chat", value: "Quarterly plan", stopped: true },
+  beforeunload: { stopped: true },
 };
 /** The page of `tab` waits for the person: what the gateway sends. */
 export const pageAsk = (kind, tab, fields = {}) => ({
