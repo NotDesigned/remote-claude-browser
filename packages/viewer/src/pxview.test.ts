@@ -1,7 +1,8 @@
 // @vitest-environment node
 import type { Up } from "@mirror/protocol";
 import { describe, expect, it, vi } from "vitest";
-import { createPxView, PX_MOVE_INTERVAL_MS } from "./pxview";
+import { MOVE_INTERVAL_MS } from "./input/pointer";
+import { createPxView } from "./pxview";
 
 type Listener = (event: never) => void;
 
@@ -260,7 +261,7 @@ describe("selecting text in the picture", () => {
       vi.advanceTimersByTime(5);
       container.canvas.fire("mousemove", mouse({ clientX: 150, buttons: 0 }));
       expect(kinds(sent)).toEqual([["move", 200]]);
-      vi.advanceTimersByTime(PX_MOVE_INTERVAL_MS);
+      vi.advanceTimersByTime(MOVE_INTERVAL_MS);
       expect(kinds(sent)).toEqual([
         ["move", 200],
         ["move", 280],

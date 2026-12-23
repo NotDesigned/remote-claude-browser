@@ -6,8 +6,7 @@
  * and take that as its answer, so only the first input after QUIET_BEFORE_MS is timed. The first
  * page change after it (an rrweb mutation or input event recorded once the input could have
  * reached the server, on the server clock) is taken as its answer: its timestamp is when the page
- * changed, the delta's `sentAt` when the gateway sent it, and a marker after it in the replay says
- * when it was played here. Something else on the page can change first (a streaming reply), which
+ * changed, the delta's `sentAt` when the gateway sent it, and the next frame here shows it. Something else on the page can change first (a streaming reply), which
  * makes a sample shorter than the input's own; the median of recent samples keeps that from
  * showing much.
  *
@@ -17,7 +16,7 @@
  *   which is the gateway dispatching it into Chrome and the page reacting;
  * - record: from the page changing to the gateway sending it (recorder, live tree, batching);
  * - network: the round trip, half of it each way;
- * - replay: from the delta arriving to its being played here.
+ * - replay: from the delta arriving to the frame that shows it.
  */
 import { EventType, IncrementalSource, type Down, type TabId, type Up } from "@mirror/protocol";
 
@@ -53,8 +52,8 @@ export interface LatencyProbeOptions {
   serverNow: () => number;
   /** The current network round trip, or null before one was measured. */
   rtt: () => number | null;
-  /** Calls back once everything the tab's replay has been given so far was played (true). */
-  mark(tab: TabId, played: (played: boolean) => void): boolean;
+  /** Calls back in the next frame, which shows what the replay was given before it. */
+  nextFrame(shown: () => void): void;
 }
 
 interface Probe {
@@ -122,7 +121,7 @@ export function createLatencyProbe(options: LatencyProbeOptions) {
       // would otherwise take the answer to a later key).
       probe = quiet ? { tab: message.tab, sentAt: at, sentServer: options.serverNow() } : null;
     },
-    /** A delta, once the mirror has been given it. */
+    /** A delta, as it arrives: the replay is given it in the same task. */
     received(message: Extract<Down, { t: "delta" }>) {
       const current = probe;
       if (current === null || message.tab !== current.tab) return;
@@ -137,14 +136,13 @@ export function createLatencyProbe(options: LatencyProbeOptions) {
       if (changedAt === null) return;
       probe = null;
       const gatewaySent = typeof message.sentAt === "number" ? message.sentAt : null;
-      options.mark(message.tab, (played) => {
-        if (!played) return;
-        const playedAt = options.now();
+      options.nextFrame(() => {
+        const shownAt = options.now();
         samples.push({
-          total: playedAt - current.sentAt,
+          total: shownAt - current.sentAt,
           page: rtt === null ? null : changedAt - (current.sentServer + rtt / 2),
           record: gatewaySent === null ? null : gatewaySent - changedAt,
-          replay: playedAt - receivedAt,
+          replay: shownAt - receivedAt,
         });
         if (samples.length > LATENCY_SAMPLES) samples.shift();
       });

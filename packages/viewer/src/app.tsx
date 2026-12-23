@@ -179,7 +179,6 @@ export function App() {
             ? {
                 connection,
                 rttMs: runtime.state.rttMs,
-                bufferMs: runtime.state.bufferMs,
                 activeTab,
                 tabs,
                 modeByTab,

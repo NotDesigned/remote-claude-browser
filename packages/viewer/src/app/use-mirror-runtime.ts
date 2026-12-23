@@ -7,7 +7,6 @@ import {
   type ClientSession,
   type ViewMode,
 } from "../client-session";
-import { DEFAULT_LIVE_BUFFER_MS } from "../clock";
 import { createVoiceLink, type VoiceLink } from "../media/voice";
 import type { LinkTarget } from "../shell-bar";
 import type { GatewayConnectionState } from "../ws";
@@ -59,7 +58,7 @@ export function useMirrorRuntime(options: MirrorRuntimeHookOptions): MirrorRunti
       viewMode =
         requested === "dom" || requested === "px" ? requested : preferredViewMode(viewStorage());
     }
-    return initialRuntime(viewMode, DEFAULT_LIVE_BUFFER_MS);
+    return initialRuntime(viewMode);
   });
   // The view the entry URL or memory asks for applies once tabs exist.
   const pendingModeRef = useRef<ViewMode | null>(state.viewMode);

@@ -10,7 +10,7 @@ import { createVideoStream, videoOption, type VideoStream } from "./px-video";
 import { GRID_COLUMNS, changedTiles, type TileGrid } from "./px-tiles";
 import type { Down, TabId, SocketUp } from "@mirror/protocol";
 import { attachPxKeyboard } from "./px-ime";
-import { createTouchMouseFilter } from "./input/pointer";
+import { createTouchMouseFilter, MOVE_INTERVAL_MS } from "./input/pointer";
 import { pointerMessage, type PointerFields, type PointerMessage } from "./input/encode";
 
 type ModeMessage = Extract<Down, { t: "mode" }>;
@@ -316,14 +316,6 @@ function decodePxFrame(
   return cancel;
 }
 
-/**
- * Pointer moves go to the page at most this often, about once a frame. A hover effect (a menu
- * item lighting up) only starts once the page sees the pointer there, and the picture of it then
- * has the whole way back to come: at the 50 ms hovering had, it often started a frame or three
- * late. A drag follows as closely, as a selection ends where the page last saw the pointer.
- */
-export const PX_MOVE_INTERVAL_MS = 16;
-
 interface PxInputOptions {
   canvas: HTMLCanvasElement;
   tab: TabId;
@@ -374,9 +366,8 @@ function attachPxInput(options: PxInputOptions): () => void {
   };
   const onMove = (event: MouseEvent) => {
     if (!event.isTrusted || mouseFilter.ignore(event)) return;
-    const interval = PX_MOVE_INTERVAL_MS;
     const elapsed = now() - lastMoveAt;
-    if (elapsed >= interval) {
+    if (elapsed >= MOVE_INTERVAL_MS) {
       if (timer !== null) cancel(timer);
       timer = null;
       trailing = null;
@@ -384,7 +375,7 @@ function attachPxInput(options: PxInputOptions): () => void {
       sendPointer(event, "move");
     } else {
       trailing = event;
-      if (timer === null) timer = schedule(flushMove, Math.max(0, interval - elapsed));
+      if (timer === null) timer = schedule(flushMove, MOVE_INTERVAL_MS - elapsed);
     }
   };
   const onDown = (event: MouseEvent) => {

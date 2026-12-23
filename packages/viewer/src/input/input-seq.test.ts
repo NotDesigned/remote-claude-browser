@@ -25,15 +25,10 @@ const pageAck = (iseq: number, seq: number, extra: Partial<InputAckMsg> = {}): I
 
 function setup(caps: string[] = [CAP_INPUT_ACKS]) {
   let time = 0;
-  const marks: Array<{ tab: string; played: (played: boolean) => void }> = [];
-  let live = true;
+  let inView = true;
   const sequencer = createInputSequencer({
     now: () => time,
-    mark(tab, played) {
-      if (!live) return false;
-      marks.push({ tab, played });
-      return true;
-    },
+    inView: () => inView,
   });
   const settled: SettledAck[] = [];
   sequencer.subscribe((ack) => settled.push(ack));
@@ -41,9 +36,8 @@ function setup(caps: string[] = [CAP_INPUT_ACKS]) {
   return {
     sequencer,
     settled,
-    marks,
     advance: (ms: number) => (time += ms),
-    setLive: (value: boolean) => (live = value),
+    setInView: (value: boolean) => (inView = value),
   };
 }
 
@@ -108,21 +102,17 @@ describe("input sequence numbers", () => {
 });
 
 describe("acknowledgements", () => {
-  it("settles an ack only once the replay has applied its stream position and played past it", () => {
-    const { sequencer, settled, marks, advance } = setup();
+  it("settles an ack only once the replay has applied its stream position", () => {
+    const { sequencer, settled, advance } = setup();
     sequencer.stamp(key());
     sequencer.stamp(key());
     sequencer.applied("T1", 1, 5);
     advance(40);
     // The page's effects are in the stream up to seq 5; the replay has only up to 4.
     sequencer.onAck(pageAck(2, 5, { final: true }));
-    expect(marks).toHaveLength(0);
     expect(settled).toHaveLength(0);
     expect(sequencer.outstanding("T1")).toBe(2);
     sequencer.applied("T1", 1, 6);
-    expect(marks).toHaveLength(1);
-    expect(settled).toHaveLength(0);
-    marks[0]!.played(true);
     expect(settled).toEqual([
       {
         tab: "T1",
@@ -154,59 +144,53 @@ describe("acknowledgements", () => {
   });
 
   it("keeps acks in order: a dispatch ack waits behind a page ack still held", () => {
-    const { sequencer, settled, marks } = setup();
+    const { sequencer, settled } = setup();
     for (let index = 0; index < 3; index++) sequencer.stamp(key());
     sequencer.applied("T1", 1, 2);
     sequencer.onAck(pageAck(2, 4));
     sequencer.onAck({ t: "input-ack", tab: "T1", iseq: 3, mode: "dispatch" });
     expect(settled).toHaveLength(0);
     sequencer.applied("T1", 1, 5);
-    marks[0]!.played(true);
     expect(settled.map((ack) => [ack.iseq, ack.mode])).toEqual([
       [2, "page"],
       [3, "dispatch"],
     ]);
   });
 
-  it("marks every ack the replay has applied at once, and settles them in order", () => {
-    const { sequencer, settled, marks } = setup();
+  it("settles every ack the replay has reached, in order, and no later one", () => {
+    const { sequencer, settled } = setup();
     for (let index = 0; index < 3; index++) sequencer.stamp(key());
     sequencer.applied("T1", 1, 2);
     sequencer.onAck(pageAck(1, 3));
     sequencer.onAck(pageAck(2, 4));
     sequencer.onAck(pageAck(3, 9));
     sequencer.applied("T1", 1, 6);
-    // Both acks the replay has: two markers, not one after the other.
-    expect(marks).toHaveLength(2);
-    marks[1]!.played(true);
-    expect(settled).toHaveLength(0);
-    marks[0]!.played(true);
     expect(settled.map((ack) => ack.iseq)).toEqual([1, 2]);
     sequencer.applied("T1", 1, 10);
-    expect(marks).toHaveLength(3);
+    expect(settled.map((ack) => ack.iseq)).toEqual([1, 2, 3]);
   });
 
-  it("settles as dispatch only when the replay is replaced before it plays the marker", () => {
-    const { sequencer, settled, marks, setLive } = setup();
+  it("settles as dispatch only when the page is replaced first, or is not the one in view", () => {
+    const { sequencer, settled, setInView } = setup();
     sequencer.stamp(key());
-    sequencer.applied("T1", 1, 4);
+    sequencer.applied("T1", 1, 3);
     sequencer.onAck(pageAck(1, 3));
-    marks[0]!.played(false);
+    expect(settled).toHaveLength(0);
+    sequencer.applied("T1", 2, 1);
     expect(settled[0]).toMatchObject({ iseq: 1, mode: "dispatch" });
-    // No live replay of the tab at all.
     sequencer.stamp(key());
-    setLive(false);
+    sequencer.applied("T1", 1, 9);
+    setInView(false);
     sequencer.onAck(pageAck(2, 3));
     expect(settled[1]).toMatchObject({ iseq: 2, mode: "dispatch", fenced: true });
   });
 
   it("says when a refused input was a whole-field sync", () => {
-    const { sequencer, settled, marks } = setup();
+    const { sequencer, settled } = setup();
     sequencer.stamp(key());
     sequencer.stamp({ t: "value", tab: "T1", nodeId: 7, value: "abc", commit: false });
     sequencer.applied("T1", 1, 9);
     sequencer.onAck(pageAck(2, 3, { failed: [2] }));
-    marks[0]!.played(true);
     expect(settled[0]).toMatchObject({ failed: [2], failedValue: true });
   });
 
@@ -221,18 +205,18 @@ describe("acknowledgements", () => {
   });
 
   it("gives up what is outstanding when the connection goes", () => {
-    const { sequencer, settled, marks } = setup();
+    const { sequencer, settled } = setup();
     sequencer.stamp(key());
     sequencer.stamp(key());
-    sequencer.applied("T1", 1, 9);
+    sequencer.applied("T1", 1, 3);
     sequencer.onAck(pageAck(1, 3));
     sequencer.connectionLost();
     expect(settled.map((ack) => [ack.iseq, ack.mode])).toEqual([
       [1, "dispatch"],
       [2, "dispatch"],
     ]);
-    // The old connection's marker settles nothing more.
-    marks[0]!.played(true);
+    // The replay catching up settles nothing more of the old connection.
+    sequencer.applied("T1", 1, 9);
     expect(settled).toHaveLength(2);
     expect(sequencer.enabled()).toBe(false);
     expect(sequencer.outstanding("T1")).toBe(0);

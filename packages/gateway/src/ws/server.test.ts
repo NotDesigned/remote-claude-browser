@@ -434,6 +434,7 @@ describe("session-scoped WebSocket upgrades", () => {
     expect(other.socket.messages).toEqual([]);
     // The live broadcast of that same delta reaches the other viewer, not this one again.
     fanout.publishToSession("a", live);
+    fanout.flushAll();
     expect(own.socket.messages).toHaveLength(2);
     expect(other.socket.messages).toEqual([live]);
     hub.invalidateDocument();

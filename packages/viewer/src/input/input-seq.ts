@@ -9,10 +9,9 @@
  * and selection, never its text).
  *
  * An ack means nothing to this page until its replay shows that far. It is held until the mirror
- * has applied stream position `seq` of the same epoch; then a marker goes into the Replayer after
- * those events, and the ack settles when the Replayer plays the marker, so whoever acts on it
- * compares the page's hash with a replay that really has the page's changes. An ack of another
- * epoch, or one the gateway could not fence (`mode: "dispatch"`), settles as dispatch only: the
+ * has applied stream position `seq` of the same epoch, so whoever acts on it compares the page's
+ * hash with a replay that really has the page's changes. An ack of another epoch, of a tab not in
+ * view, or one the gateway could not fence (`mode: "dispatch"`), settles as dispatch only: the
  * input was handled, nothing more is known.
  */
 import {
@@ -67,12 +66,8 @@ export type InputLabCounter =
 
 export interface InputSequencerOptions {
   now?: () => number;
-  /**
-   * Puts a marker after everything the tab's live replay has been given and calls back when the
-   * Replayer plays it (true), or when that Replayer is gone first (false). False when the tab has
-   * no live replay.
-   */
-  mark?(tab: TabId, played: (played: boolean) => void): boolean;
+  /** The tab's live replay is the page in view. */
+  inView?(tab: TabId): boolean;
 }
 
 export interface InputSequencer {
@@ -125,12 +120,9 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
     { stamped: number; settled: number; sentAt: Map<number, number>; values: Set<number> }
   >();
   /** Per tab: acks waiting for the replay, in the order they came. */
-  /** `done`: settled once it reaches the head; true when its marker played. */
-  const held = new Map<TabId, Array<{ ack: InputAckMsg; marking: boolean; done?: boolean }>>();
+  const held = new Map<TabId, InputAckMsg[]>();
   const applied = new Map<TabId, { epoch: number; nextSeq: number }>();
   const listeners = new Set<(settled: SettledAck) => void>();
-  /** Bumped per connection: markers of an earlier one settle nothing. */
-  let connection = 0;
   let smoothedRtt: number | null = null;
   const rttSamples: number[] = [];
   const counters = {
@@ -189,55 +181,24 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
     for (const listener of [...listeners]) listener(settled);
   };
 
-  /**
-   * Starts a marker for every ack the replay has applied, and settles acks in the order they came
-   * as their markers play: markers of acks that came together play in one frame, not one by one.
-   */
+  /** Settles, in the order they came, the acks whose place in the stream the replay has reached. */
   const drain = (tab: TabId) => {
-    const queue = held.get(tab);
-    if (queue === undefined) return;
-    const settleDone = () => {
-      while (queue.length > 0 && queue[0]!.done !== undefined) {
-        const head = queue.shift()!;
-        settle(head.ack, head.done!);
-      }
-    };
-    settleDone();
-    for (const entry of queue) {
-      if (entry.done !== undefined || entry.marking) continue;
-      const { ack } = entry;
-      if (ack.mode !== "page" || ack.seq === undefined || ack.epoch === undefined) {
-        entry.done = false;
-        continue;
-      }
+    const queue = held.get(tab) ?? [];
+    for (let ack = queue[0]; ack !== undefined; ack = queue[0]) {
       const shown = applied.get(tab);
-      if (shown === undefined || shown.epoch !== ack.epoch) {
-        // Another document, or none shown: the page's report is about something not on screen.
-        entry.done = false;
-        continue;
-      }
-      // Later acks are further on in the stream: they wait too.
-      if (shown.nextSeq <= ack.seq) break;
-      entry.marking = true;
-      const current = connection;
-      const marked =
-        options.mark?.(tab, (played) => {
-          if (current !== connection || entry.done !== undefined) return;
-          entry.done = played;
-          drain(tab);
-        }) ?? false;
-      if (!marked && entry.done === undefined) entry.done = options.mark === undefined;
+      // Of another document, or none shown, the page's report is about something not on screen.
+      const until = ack.mode === "page" && shown?.epoch === ack.epoch ? ack.seq : undefined;
+      const reached = until !== undefined && shown !== undefined && shown.nextSeq > until;
+      // Later acks are further on in the stream: they wait too, but not forever.
+      if (until !== undefined && !reached && queue.length <= MAX_HELD) return;
+      queue.shift();
+      settle(ack, reached && options.inView?.(tab) !== false);
     }
-    // A tab whose replay is not live does not keep acks forever.
-    while (queue.length > MAX_HELD && queue[0]!.done === undefined) queue[0]!.done = false;
-    settleDone();
   };
 
   const dropAll = () => {
-    connection += 1;
     for (const [tab, queue] of held) {
-      const pending = queue.splice(0);
-      for (const { ack } of pending) settle(ack, false);
+      for (const ack of queue.splice(0)) settle(ack, false);
       held.delete(tab);
     }
     // Inputs sent and never acknowledged are given up.
@@ -294,7 +255,7 @@ export function createInputSequencer(options: InputSequencerOptions = {}): Input
         queue = [];
         held.set(ack.tab, queue);
       }
-      queue.push({ ack, marking: false });
+      queue.push(ack);
       drain(ack.tab);
     },
     applied(tab, epoch, nextSeq) {

@@ -29,6 +29,12 @@ import { serializedDown, type TabHub } from "../hub/tabhub";
 import { ViewerConn, type ReplayCursor, type ViewerConnOpts } from "./viewerconn";
 
 export const DEFAULT_BATCH_MS = 16;
+/**
+ * How long the first change after a quiet moment waits for those of the same moment. One pointer
+ * move changes what it leaves and what it enters: sent at once, the first alone would hold the
+ * second back for a whole batch.
+ */
+const FIRST_BATCH_MS = 1;
 /** How often each viewer connection is pinged, which also keeps a tunnel from idling it out. */
 export const KEEPALIVE_MS = 30_000;
 const KEEPALIVE_MISSES = 2;
@@ -46,6 +52,7 @@ const DELTA_SEND_TIMES_SWEEP = 256;
 interface PendingDelta {
   sessionId: string;
   msg: Extract<Down, { t: "delta" }>;
+  alone: boolean;
   timer: NodeJS.Timeout;
 }
 
@@ -58,7 +65,7 @@ export class Fanout {
 
   constructor(
     private readonly batchMs = DEFAULT_BATCH_MS,
-    private readonly sendFirstAtOnce = true,
+    private readonly sendFirstSoon = true,
   ) {
     if (!Number.isSafeInteger(batchMs) || batchMs < 1) {
       throw new RangeError("batchMs must be a positive safe integer");
@@ -118,25 +125,22 @@ export class Fanout {
       pending.msg.epoch === msg.epoch &&
       msg.seq === pending.msg.seq + pending.msg.data.length
     ) {
+      // A lone delta stays the hub's own object, which is already serialized.
+      if (pending.alone) pending.msg = { ...pending.msg, data: [...pending.msg.data] };
+      pending.alone = false;
       pending.msg.data.push(...msg.data);
       return;
     }
 
     this.flushTab(sessionId, msg.tab);
-    // A change after a quiet moment goes out at once; only a burst waits to travel together.
     const sinceLastSend = Date.now() - (this.lastDeltaSentAt.get(key) ?? 0);
-    if (this.sendFirstAtOnce && sinceLastSend >= this.batchMs) {
-      this.noteDeltaSent(key);
-      this.broadcastNow(sessionId, msg);
-      return;
-    }
-    const batched: Extract<Down, { t: "delta" }> = { ...msg, data: [...msg.data] };
+    const quietWait = this.sendFirstSoon ? FIRST_BATCH_MS : this.batchMs;
     const timer = setTimeout(
       () => this.flushTab(sessionId, msg.tab),
-      sinceLastSend >= this.batchMs ? this.batchMs : this.batchMs - sinceLastSend,
+      sinceLastSend >= this.batchMs ? quietWait : this.batchMs - sinceLastSend,
     );
     timer.unref();
-    this.pending.set(key, { sessionId, msg: batched, timer });
+    this.pending.set(key, { sessionId, msg, alone: true, timer });
   }
 
   flushAll(): void {

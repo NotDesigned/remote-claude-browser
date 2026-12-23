@@ -12,6 +12,7 @@
 //   SMOKE_LOSS_RATE   chance per frame that a packet of it is lost. TCP delivers in order, so a
 //                     loss is not a missing frame but a head-of-line stall of its direction until
 //                     the retransmission, one RTO of max(200 ms, 2 RTT) plus jitter later.
+import { connect, createServer, type Socket } from "node:net";
 
 export interface SlowLinkConfig {
   rttMs: number;
@@ -120,6 +121,149 @@ export function slowSocket(
       up.stop();
     },
   };
+}
+
+/** One WebSocket message on its way through slowProxy, as it is on the wire (compressed). */
+export interface WireMessage {
+  /** Its frames with their headers. */
+  bytes: number;
+  /** When its last byte came in, and when that went out again, on performance's clock. */
+  arrived: number;
+  left: number;
+}
+
+/** Counts the messages of one direction of a WebSocket, whose control frames it leaves out. */
+function messageMeter(onMessage: (bytes: number) => void) {
+  let header: number[] = [];
+  let payload = 0;
+  let message = 0;
+  const headerLength = () => {
+    const [, second = 0] = header;
+    const extended = (second & 0x7f) === 126 ? 2 : (second & 0x7f) === 127 ? 8 : 0;
+    return 2 + extended + (second & 0x80 ? 4 : 0);
+  };
+  const payloadLength = () => {
+    const short = header[1]! & 0x7f;
+    if (short < 126) return short;
+    const digits = header.slice(2, short === 126 ? 4 : 10);
+    return digits.reduce((sum, digit) => sum * 256 + digit, 0);
+  };
+  const frameEnded = () => {
+    const [first = 0] = header;
+    header = [];
+    if ((first & 0x0f) >= 8) return;
+    if ((first & 0x80) === 0) return;
+    onMessage(message);
+    message = 0;
+  };
+  return (chunk: Buffer) => {
+    for (let at = 0; at < chunk.length;) {
+      if (payload > 0) {
+        const taken = Math.min(payload, chunk.length - at);
+        payload -= taken;
+        at += taken;
+        if (payload === 0) frameEnded();
+        continue;
+      }
+      header.push(chunk[at++]!);
+      if (header.length < 2 || header.length < headerLength()) continue;
+      payload = payloadLength();
+      if ((header[0]! & 0x0f) < 8) message += header.length + payload;
+      if (payload === 0) frameEnded();
+    }
+  };
+}
+
+export interface SlowProxy {
+  port: number;
+  /** The link of connections made from now on. */
+  config: SlowLinkConfig;
+  /** The messages of the newest WebSocket, from the viewer and to it. */
+  up: WireMessage[];
+  down: WireMessage[];
+  stop(): Promise<void>;
+}
+
+/**
+ * The slow link as a TCP proxy in front of a whole gateway process, which keeps the gateway's own
+ * compression and tells what each WebSocket message costs on the wire.
+ */
+export async function slowProxy(
+  target: number,
+  config: SlowLinkConfig,
+  random: () => number = Math.random,
+): Promise<SlowProxy> {
+  const open = new Set<Socket>();
+  const proxy = { config, up: [], down: [] } as unknown as SlowProxy;
+  const relay = (
+    from: Socket,
+    to: Socket,
+    /** After the request, or its answer, that opens a WebSocket: where its messages go. */
+    upgraded: (head: string) => WireMessage[] | undefined,
+  ) => {
+    const link = lane(proxy.config, random);
+    let head: Buffer | undefined = Buffer.alloc(0);
+    let finished: number[] = [];
+    let messages: WireMessage[] = [];
+    let measure: ((chunk: Buffer) => void) | undefined;
+    from.on("data", (chunk: Buffer) => {
+      const arrived = performance.now();
+      let rest: Buffer = chunk;
+      if (head !== undefined) {
+        head = Buffer.concat([head, chunk]);
+        const end = head.indexOf("\r\n\r\n");
+        if (end >= 0) {
+          const found = upgraded(head.toString("latin1", 0, end));
+          if (found !== undefined) {
+            messages = found;
+            measure = messageMeter((bytes) => finished.push(bytes));
+          }
+          rest = head.subarray(end + 4);
+          head = undefined;
+        }
+      }
+      if (head === undefined) measure?.(rest);
+      const ended = finished;
+      finished = [];
+      link.pass(() => {
+        if (to.writable) to.write(chunk);
+        const left = performance.now();
+        for (const bytes of ended) messages.push({ bytes, arrived, left });
+      });
+    });
+    from.on("end", () => link.pass(() => to.end()));
+    from.on("close", () => {
+      open.delete(from);
+      if (!from.readableEnded) {
+        link.stop();
+        to.destroy();
+      }
+    });
+    from.on("error", () => to.destroy());
+  };
+  const server = createServer((viewer) => {
+    const gateway = connect(target, "127.0.0.1");
+    let websocket = false;
+    for (const socket of [viewer, gateway]) {
+      socket.setNoDelay(true);
+      open.add(socket);
+    }
+    relay(viewer, gateway, (head) => {
+      websocket = /^upgrade: *websocket/im.test(head);
+      return websocket ? (proxy.up = []) : undefined;
+    });
+    relay(gateway, viewer, () => (websocket ? (proxy.down = []) : undefined));
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  proxy.port = (server.address() as { port: number }).port;
+  proxy.stop = async () => {
+    for (const socket of open) socket.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  };
+  return proxy;
 }
 
 export function describeLink(config: SlowLinkConfig): string {

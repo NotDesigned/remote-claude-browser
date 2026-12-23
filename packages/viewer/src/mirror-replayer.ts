@@ -12,7 +12,6 @@ import {
   type TabId,
   MIRROR_RECORD_CLASSES,
 } from "@mirror/protocol";
-import type { ServerClock } from "./clock";
 import type { EventPipeline } from "./pipeline";
 import type { RebuildRestoreHooks, RebuildRestorePoint, RestoreContext } from "./rebuild-restore";
 import {
@@ -235,14 +234,12 @@ export interface BuildLiveOptions {
   viewport: LiveState["viewport"];
   document: Document;
   pipeline: EventPipeline;
-  clock: ServerClock;
   now(): number;
   rtc: MirrorRtcOptions | undefined;
   restoreHooks: RebuildRestoreHooks;
   restorePoint: RebuildRestorePoint | null;
   /** The restore point was never applied (the build failed first). */
   onRestoreUnused(restorePoint: RebuildRestorePoint): void;
-  onBufferApplied?(bufferMs: number): void;
   /**
    * Called with the Replayer before it casts anything, for listeners that must see the snapshot
    * being built; what it returns is called when the generation ends.
@@ -257,7 +254,7 @@ export type BuildResult =
 
 /** Builds a live Replayer generation from a snapshot. */
 export function buildLive(options: BuildLiveOptions): BuildResult {
-  const { message, mount, pipeline, clock } = options;
+  const { message, mount, pipeline } = options;
   const initialEvents: eventWithTime[] = [];
   const initialCanvas: eventWithTime[] = [];
   let replayer: Replayer | null = null;
@@ -347,17 +344,15 @@ export function buildLive(options: BuildLiveOptions): BuildResult {
     replayer.enableInteract();
     enforceReplayCursorPassthrough(replayer.iframe);
 
-    // Cast the snapshot synchronously before entering live mode. Buffered deltas then land
-    // immediately if old, while live-tail events retain the configured jitter window.
-    if (initialEvents.length > 0) {
-      const firstTs = initialEvents[0]!.timestamp;
-      const lastTs = initialEvents[initialEvents.length - 1]!.timestamp;
-      replayer.play(Math.max(0, lastTs - firstTs + 1));
+    // Cast the snapshot synchronously before entering live mode, which then plays each event as it
+    // is given (patches/@rrweb__replay): older than the snapshot only counts as fast-forward.
+    const lastTs = initialEvents.at(-1)?.timestamp;
+    if (lastTs !== undefined) {
+      replayer.play(Math.max(0, lastTs - initialEvents[0]!.timestamp + 1));
       mediaRestore.captureAfterSynchronousCast();
       replayer.pause();
     }
-    replayer.startLive(clock.liveBaseline());
-    options.onBufferApplied?.(clock.liveBufferMs());
+    replayer.startLive(lastTs);
     mediaRestore.restoreAfterStartLive();
     restore.apply();
   } catch (cause) {

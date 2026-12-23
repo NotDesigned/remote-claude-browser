@@ -294,6 +294,21 @@ async function scenario(device: Device, keyboard: boolean): Promise<void> {
       await remote.mouse.move(1, 1);
       await settle();
     }
+    // The replay shows a change as it arrives. It waits for no clock and no frame, which a
+    // workbench in a background tab does not even get.
+    await page.evaluate(() => {
+      window.requestAnimationFrame = () => 0;
+    });
+    await remote.evaluate(() => document.body.setAttribute("data-late", "shown"));
+    await page
+      .waitForFunction(
+        () =>
+          document.querySelector<HTMLIFrameElement>("#mirror-host iframe")?.contentDocument?.body
+            .dataset.late === "shown",
+        null,
+        { polling: 50, timeout: 3_000 },
+      )
+      .catch(() => failures.push(`${label}: the replay waited for a frame to show a change`));
   } finally {
     server.off("upgrade", upgrade);
     for (const socket of wss.clients) socket.terminate();
@@ -318,4 +333,6 @@ if (failures.length > 0) {
   for (const failure of failures) console.error(`FAIL ${failure}`);
   process.exit(1);
 }
-console.log("tap-target: Edit clicked once per tap, the toggle never, on phone and desktop");
+console.log(
+  "tap-target: Edit clicked once per tap, the toggle never, on phone and desktop, and changes shown as they arrive",
+);

@@ -38,7 +38,6 @@ const status = (change: Partial<Parameters<typeof describeConnection>[0]> = {}) 
 const diagnostics: DiagnosticsProps = {
   connection: "open",
   rttMs: 42,
-  bufferMs: 90,
   activeTab: "tab-a",
   tabs: [],
   modeByTab: {},
@@ -184,7 +183,7 @@ describe("the 「连接」 popover", () => {
   it("folds the diagnostics into a closed 「诊断」 section", () => {
     const { nodes } = details({ diagnostics });
     const section = nodes.find((node) => (node.type as unknown) === Diagnostics);
-    expect(section?.props).toMatchObject({ rttMs: 42, bufferMs: 90 });
+    expect(section?.props).toMatchObject({ rttMs: 42 });
     expect(Diagnostics(diagnostics).props.open).toBeUndefined();
     expect(details().nodes.some((node) => (node.type as unknown) === Diagnostics)).toBe(false);
   });

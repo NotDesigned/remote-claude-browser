@@ -149,6 +149,7 @@ describe("delta batching state", () => {
     }
     expect(fanout.trackedDeltaTabs).toBeLessThanOrEqual(257);
     fanout.publishToSession("other", delta("open"));
+    vi.advanceTimersByTime(1);
     fanout.forgetSession("s");
     expect(fanout.trackedDeltaTabs).toBe(1);
     fanout.forgetSession("other");

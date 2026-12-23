@@ -37,6 +37,8 @@ function harness(
     wheelpoint?: (command: Extract<AgentCmdInput, { cmd: "wheelpoint" }>) => Promise<CmdRes>;
     caretTail?: () => Promise<CmdRes>;
     cdpError?: (method: string) => Error | undefined;
+    /** Holds back Chromium's answer to a command. */
+    cdpAnswer?: (params: Record<string, unknown> | undefined) => Promise<unknown> | undefined;
     remotePlatform?: () => "mac" | "other";
     hooks?: Pick<
       Parameters<typeof createInputRelay>[0],
@@ -83,6 +85,7 @@ function harness(
     if (params?.type === "mousePressed") options.pressed?.();
     const error = options.cdpError?.(method);
     if (error !== undefined) throw error;
+    await options.cdpAnswer?.(params);
     return {};
   };
   const relay = createInputRelay({
@@ -275,6 +278,43 @@ describe("InputRelay", () => {
       "mouseMoved",
     ]);
   });
+  it("sends a press and its release while the page is busy with the hover before them", async () => {
+    const answers: (() => void)[] = [];
+    const reported: [string, boolean][] = [];
+    const h = harness({
+      cdpAnswer: (params) =>
+        String(params?.type).startsWith("mouse")
+          ? new Promise<void>((answered) => answers.push(answered))
+          : undefined,
+      hooks: {
+        onDispatched: (_viewer, msg, ok) => reported.push([msg.t === "ptr" ? msg.kind : msg.t, ok]),
+      },
+    });
+    const all = [
+      h.relay("driver", { ...pointer("move"), buttons: 0 }),
+      h.relay("driver", pointer("down")),
+      h.relay("driver", pointer("up")),
+      h.relay("driver", { t: "text", tab: "tab-1", insert: "x" }),
+    ];
+    const sent = () => h.cdp.map((entry) => entry.params?.type ?? entry.method);
+    await vi.waitFor(() => expect(sent()).toEqual(["mouseMoved", "mousePressed", "mouseReleased"]));
+    // Chromium's answers are reported in the order of the input, and text waits for them all.
+    answers[2]!();
+    answers[1]!();
+    await new Promise((done) => setTimeout(done, 5));
+    expect(reported).toEqual([]);
+    expect(sent()).toHaveLength(3);
+    answers[0]!();
+    await Promise.all(all);
+    expect(sent().at(-1)).toBe("Input.insertText");
+    expect(reported).toEqual([
+      ["move", true],
+      ["down", true],
+      ["up", true],
+      ["text", true],
+    ]);
+  });
+
   it("blocks sending stale text after a failed value update and recovers after synchronization", async () => {
     let failed = true;
     const h = harness({ value: async () => ({ reqId: 1, ok: !failed }) });

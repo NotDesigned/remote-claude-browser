@@ -24,7 +24,7 @@ import {
   type ClientSession,
   type ViewMode,
 } from "../client-session";
-import { createServerClock, DEFAULT_LIVE_BUFFER_MS } from "../clock";
+import { createServerClock } from "../clock";
 import { attachMirrorInput } from "../input";
 import { externalLink } from "../input/default-actions";
 import { deepActiveElement, isTextEditable } from "../input/keys";
@@ -199,8 +199,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   const EDITABLE_TYPING_MS = 400;
   const inputLabOn = new URLSearchParams(window.location.search).get("inputlab") === "1";
   const sequencer = createInputSequencer({
-    // Acks settle once the replay in view has played everything they cover.
-    mark: (tab, played) => mirror.mark(tab, played),
+    inView: (tab) => mirror.getActiveTab() === tab && mirror.getReplayer() !== null,
   });
   const pictureLatency = createPictureLatencyProbe({
     now: () => performance.now(),
@@ -480,13 +479,13 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     .onReset(echo.reset)
     .onReset(scroll.reset);
   const restoreHooks = createRebuildRestoreHooks().use(echo.restoreHook);
-  const clock = createServerClock({ bufferMs: DEFAULT_LIVE_BUFFER_MS });
+  const clock = createServerClock();
   let lastRtt: number | null = null;
   const latency = createLatencyProbe({
     now: () => performance.now(),
     serverNow: clock.estimatedServerNow,
     rtt: () => lastRtt,
-    mark: (tab, played) => mirror.mark(tab, played),
+    nextFrame: (shown) => void requestAnimationFrame(shown),
   });
   const resync = createResyncController({
     send: (message) => socket?.send(message) ?? false,
@@ -506,10 +505,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   const mirror = createMirror({
     container: host,
     pipeline,
-    clock,
     // Each hidden tab costs this browser its page's memory, which a phone has least of.
     parkedTabs: /\bMobi/.test(navigator.userAgent) ? 1 : 2,
-    onBufferApplied: (buffer) => dispatch({ type: "buffer", ms: buffer }),
     restoreHooks,
     rtc: {
       // A site's video has no other way here. Canvases are few on these pages, and blank is fine.
@@ -847,6 +844,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   };
   const receive = (message: GatewayMessage) => {
     if (disposed) return;
+    if ("serverTs" in message && message.serverTs !== undefined)
+      clock.observeServerTime(message.serverTs);
     switch (message.t) {
       case "hello":
         onHello(message);
@@ -863,8 +862,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         presentation.handle(message);
         break;
       case "delta":
-        presentation.handle(message);
         latency.received(message);
+        presentation.handle(message);
         break;
       case "vid":
       case "px":
@@ -954,7 +953,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     visible: !document.hidden,
     connectionKey: options.connectionKey,
     onRttSample(sample) {
-      mirror.observeRtt(sample);
+      clock.observeRtt(sample);
       lastRtt = sample;
       dispatch({ type: "rtt", ms: sample });
     },

@@ -26,8 +26,6 @@ export interface EditorCatchUpOptions {
   page(): LiveState | null;
   /** This page is still the one in view. */
   inView(live: LiveState): boolean;
-  /** Calls back once the replay has played everything it was given (mirror.ts markApplied). */
-  markApplied(live: LiveState, played: (played: boolean) => void): boolean;
   /** Asks for the editor's content; false when it could not be sent. */
   request(tab: TabId, reason: string, nodeId: number): boolean;
   rebuild(snapshot: Extract<Answer, { t: "snapshot" }>): void;
@@ -165,33 +163,29 @@ export function createEditorCatchUp(options: EditorCatchUpOptions): EditorCatchU
         else options.recover(`${asked.reason}: subtree out of step`);
         return true;
       }
-      // The rest of the page is the same in both, once the replay has applied all of it.
-      const marked = options.markApplied(live, (played) => {
-        if (!played || !options.inView(live)) return;
-        if (options.busy()) {
-          // Text typed since is not in the catch-up: taking it now would take those keys away.
-          if (asked.retries >= EDITABLE_PATCH_RETRIES && !options.patient())
-            options.recover(asked.reason);
-          else
-            setTimeout(() => {
-              if (options.inView(live)) reconcile(asked.reason, asked.nodeId, asked.retries + 1);
-            }, EDITABLE_PATCH_RETRY_MS);
-          return;
-        }
-        const patched = patchEditable({
-          replayer: live.replayer,
-          nodeId: asked.nodeId,
-          events: message.data,
-          host: options.container,
-        });
-        if (!patched) {
-          rebuildWhenIdle(live, `${asked.reason}: editor not patched`);
-          return;
-        }
-        options.patched();
-        if (asked.again === true && options.inView(live)) reconcile(asked.reason, asked.nodeId);
+      // The rest of the page is the same in both: the replay has applied all it was given.
+      if (options.busy()) {
+        // Text typed since is not in the catch-up: taking it now would take those keys away.
+        if (asked.retries >= EDITABLE_PATCH_RETRIES && !options.patient())
+          options.recover(asked.reason);
+        else
+          setTimeout(() => {
+            if (options.inView(live)) reconcile(asked.reason, asked.nodeId, asked.retries + 1);
+          }, EDITABLE_PATCH_RETRY_MS);
+        return true;
+      }
+      const patched = patchEditable({
+        replayer: live.replayer,
+        nodeId: asked.nodeId,
+        events: message.data,
+        host: options.container,
       });
-      if (!marked) options.recover(`${asked.reason}: replay took no marker`);
+      if (!patched) {
+        rebuildWhenIdle(live, `${asked.reason}: editor not patched`);
+        return true;
+      }
+      options.patched();
+      if (asked.again === true && options.inView(live)) reconcile(asked.reason, asked.nodeId);
       return true;
     },
     cancel,

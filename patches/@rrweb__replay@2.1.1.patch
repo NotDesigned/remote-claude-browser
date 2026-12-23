@@ -1,17 +1,32 @@
 diff --git a/dist/replay.cjs b/dist/replay.cjs
-index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..36bb38aae331778b7fa19a401738485ac06938f4 100644
+index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..c8e0f29faff5f26ce65933caa9ed48e7db988b0c 100644
 --- a/dist/replay.cjs
 +++ b/dist/replay.cjs
-@@ -10594,6 +10594,8 @@ function createPlayerService(context, { getCastFn, applyEventsSynchronously, emi
+@@ -10594,18 +10594,12 @@ function createPlayerService(context, { getCastFn, applyEventsSynchronously, emi
                }
                events.splice(insertionIndex, 0, event);
              }
 +            // Live replay never looks back, and a long session would otherwise keep every event.
 +            if (events.length > 4000) events.splice(2, events.length - 2000);
              const isSync = event.timestamp < baselineTime;
-             const castFn = getCastFn(event, isSync);
-             if (isSync) {
-@@ -11102,6 +11104,14 @@ const defaultMouseTailConfig = {
+-            const castFn = getCastFn(event, isSync);
+-            if (isSync) {
+-              castFn();
+-            } else if (timer.isActive()) {
+-              timer.addAction({
+-                doAction: () => {
+-                  castFn();
+-                },
+-                delay: event.delay
+-              });
+-            }
++            // A live event is shown as soon as it is here: the stream is in order, and holding an
++            // event until a clock says its time has come only makes the page answer later.
++            if (isSync || timer.isActive()) getCastFn(event, isSync)();
+           }
+           return { ...ctx, events };
+         })
+@@ -11102,6 +11096,14 @@ const defaultMouseTailConfig = {
  function indicatesTouchDevice(e2) {
    return e2.type == EventType.IncrementalSnapshot && (e2.data.source == IncrementalSource.TouchMove || e2.data.source == IncrementalSource.MouseInteraction && e2.data.type == MouseInteractions.TouchStart);
  }
@@ -26,7 +41,18 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..36bb38aae331778b7fa19a401738485a
  class Replayer {
    constructor(events, config) {
      __publicField(this, "wrapper");
-@@ -11703,6 +11713,7 @@ class Replayer {
+@@ -11610,9 +11612,7 @@ class Replayer {
+     if (indicatesTouchDevice(event)) {
+       this.mouse.classList.add("touch-device");
+     }
+-    void Promise.resolve().then(
+-      () => this.service.send({ type: "ADD_EVENT", payload: { event } })
+-    );
++    this.service.send({ type: "ADD_EVENT", payload: { event } });
+   }
+   enableInteract() {
+     this.iframe.setAttribute("scrolling", "auto");
+@@ -11703,6 +11703,7 @@ class Replayer {
      this.mirror.reset();
      rebuild(event.data.node, {
        doc: this.iframe.contentDocument,
@@ -34,7 +60,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..36bb38aae331778b7fa19a401738485a
        afterAppend,
        cache: this.cache,
        mirror: this.mirror,
-@@ -11771,6 +11782,11 @@ class Replayer {
+@@ -11771,6 +11772,11 @@ class Replayer {
      const mirror2 = this.usingVirtualDom ? this.virtualDom.mirror : this.mirror;
      const collectedIframes = [];
      const collectedDialogs = /* @__PURE__ */ new Set();
@@ -46,7 +72,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..36bb38aae331778b7fa19a401738485a
      const afterAppend = (builtNode, id) => {
        if (builtNode.nodeName === "DIALOG")
          collectedDialogs.add(builtNode);
-@@ -11807,6 +11823,20 @@ class Replayer {
+@@ -11807,6 +11813,20 @@ class Replayer {
          (m) => m !== mutationInQueue
        );
      }
@@ -68,19 +94,34 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..36bb38aae331778b7fa19a401738485a
    }
    collectIframeAndAttachDocument(collected, builtNode) {
 diff --git a/dist/replay.js b/dist/replay.js
-index 55c239020841f7a3340d0caeffeea1fc82a34771..855b0c86574d0840d762da4376d31679c0d77696 100644
+index 55c239020841f7a3340d0caeffeea1fc82a34771..3f1245fcd5ef654a5f180ac698da67482aad5f24 100644
 --- a/dist/replay.js
 +++ b/dist/replay.js
-@@ -10592,6 +10592,8 @@ function createPlayerService(context, { getCastFn, applyEventsSynchronously, emi
+@@ -10592,18 +10592,12 @@ function createPlayerService(context, { getCastFn, applyEventsSynchronously, emi
                }
                events.splice(insertionIndex, 0, event);
              }
 +            // Live replay never looks back, and a long session would otherwise keep every event.
 +            if (events.length > 4000) events.splice(2, events.length - 2000);
              const isSync = event.timestamp < baselineTime;
-             const castFn = getCastFn(event, isSync);
-             if (isSync) {
-@@ -11100,6 +11102,14 @@ const defaultMouseTailConfig = {
+-            const castFn = getCastFn(event, isSync);
+-            if (isSync) {
+-              castFn();
+-            } else if (timer.isActive()) {
+-              timer.addAction({
+-                doAction: () => {
+-                  castFn();
+-                },
+-                delay: event.delay
+-              });
+-            }
++            // A live event is shown as soon as it is here: the stream is in order, and holding an
++            // event until a clock says its time has come only makes the page answer later.
++            if (isSync || timer.isActive()) getCastFn(event, isSync)();
+           }
+           return { ...ctx, events };
+         })
+@@ -11100,6 +11094,14 @@ const defaultMouseTailConfig = {
  function indicatesTouchDevice(e2) {
    return e2.type == EventType.IncrementalSnapshot && (e2.data.source == IncrementalSource.TouchMove || e2.data.source == IncrementalSource.MouseInteraction && e2.data.type == MouseInteractions.TouchStart);
  }
@@ -95,7 +136,18 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..855b0c86574d0840d762da4376d31679
  class Replayer {
    constructor(events, config) {
      __publicField(this, "wrapper");
-@@ -11701,6 +11711,7 @@ class Replayer {
+@@ -11608,9 +11610,7 @@ class Replayer {
+     if (indicatesTouchDevice(event)) {
+       this.mouse.classList.add("touch-device");
+     }
+-    void Promise.resolve().then(
+-      () => this.service.send({ type: "ADD_EVENT", payload: { event } })
+-    );
++    this.service.send({ type: "ADD_EVENT", payload: { event } });
+   }
+   enableInteract() {
+     this.iframe.setAttribute("scrolling", "auto");
+@@ -11701,6 +11701,7 @@ class Replayer {
      this.mirror.reset();
      rebuild(event.data.node, {
        doc: this.iframe.contentDocument,
@@ -103,7 +155,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..855b0c86574d0840d762da4376d31679
        afterAppend,
        cache: this.cache,
        mirror: this.mirror,
-@@ -11769,6 +11780,11 @@ class Replayer {
+@@ -11769,6 +11770,11 @@ class Replayer {
      const mirror2 = this.usingVirtualDom ? this.virtualDom.mirror : this.mirror;
      const collectedIframes = [];
      const collectedDialogs = /* @__PURE__ */ new Set();
@@ -115,7 +167,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..855b0c86574d0840d762da4376d31679
      const afterAppend = (builtNode, id) => {
        if (builtNode.nodeName === "DIALOG")
          collectedDialogs.add(builtNode);
-@@ -11805,6 +11821,20 @@ class Replayer {
+@@ -11805,6 +11811,20 @@ class Replayer {
          (m) => m !== mutationInQueue
        );
      }

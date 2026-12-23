@@ -19,7 +19,6 @@ import {
   type ResumeCursor,
   type TabId,
 } from "@mirror/protocol";
-import { createServerClock, type ServerClock } from "./clock";
 import type { EventPipeline } from "./pipeline";
 import {
   createRebuildRestoreHooks,
@@ -58,8 +57,6 @@ export const RECONNECT_SNAPSHOT_WAIT_MS = 5_000;
  * can be lost (a socket that was connecting), and so can the gateway's answer.
  */
 export const SNAPSHOT_OVERDUE_MS = 10_000;
-/** The replay's own marker (markApplied): the Replayer has played everything given before it. */
-const APPLIED_MARK = "mirror:applied";
 
 /** The messages the mirror follows (presentation.ts hands them on). */
 export type MirrorMessage = Extract<
@@ -102,17 +99,10 @@ export interface Mirror {
   getActiveTab(): TabId | null;
   getIframe(): HTMLIFrameElement | null;
   getReplayer(): Replayer | null;
-  observeRtt(rttMs: number): void;
   /** Recompute how the remote viewport fits after the viewer changes size. */
   refreshViewportLayout(): void;
   /** Lets go of hidden pages of tabs that no longer exist. */
   keepTabs(tabs: readonly TabId[]): void;
-  /**
-   * Puts a marker after everything the tab's live replay has been given; `played` is called with
-   * true when the Replayer plays it, or false when that Replayer is set aside first. False when
-   * the tab has no live replay.
-   */
-  mark(tab: TabId, played: (played: boolean) => void): boolean;
   /** Tear down the Replayer and its iframe. */
   teardown(): void;
 }
@@ -122,7 +112,6 @@ export interface MirrorOpts {
   pipeline: EventPipeline;
   requestResync(tab: TabId, reason: string): void;
   now?: () => number;
-  clock?: ServerClock;
   /** Shared with the typing echo (pipeline/echo.ts), so its pending edits survive a rebuild. */
   restoreHooks?: RebuildRestoreHooks;
   /** The input listeners live inside this Replayer's iframe: attached again to each new one. */
@@ -155,8 +144,6 @@ export interface MirrorOpts {
    * applied, or a snapshot shown); input acks wait for this (input/input-seq.ts).
    */
   onApplied?(tab: TabId, epoch: number, nextSeq: number): void;
-  /** Report the buffer actually installed in this Replayer, rather than a future target. */
-  onBufferApplied?(bufferMs: number): void;
   /** WebRTC is created and destroyed with each Replayer generation. */
   rtc?: MirrorRtcOptions;
   /** How many tabs left behind stay built, hidden, so that returning to them is immediate. */
@@ -165,7 +152,6 @@ export interface MirrorOpts {
 
 export function createMirror(opts: MirrorOpts): Mirror {
   const now = opts.now ?? Date.now;
-  const clock = opts.clock ?? createServerClock({ now });
   const restoreHooks = opts.restoreHooks ?? createRebuildRestoreHooks();
   /** The stream state (see mirror-sync.ts) and the page in view. */
   const sync: SyncState = {
@@ -184,54 +170,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
   let isDriver = true;
   let viewportLimit: Extract<Down, { t: "hello" }>["viewportLimit"];
 
-  /** Markers not yet played, by the replay they are in (markApplied). */
-  const marks = new WeakMap<LiveState, Map<number, (played: boolean) => void>>();
-  let appliedMarks = 0;
-  /** The timestamp of the last event each replay was given, for markers that follow it. */
-  const lastTimestamp = new WeakMap<LiveState, number>();
-  const abandonMarks = (live: LiveState) => {
-    const pending = marks.get(live);
-    if (pending === undefined) return;
-    const abandoned = [...pending.values()];
-    pending.clear();
-    for (const played of abandoned) played(false);
-  };
-  /**
-   * Puts a marker after everything the replay has been given: `played(true)` when the Replayer
-   * plays it, `played(false)` when that Replayer is set aside first. False when it took none.
-   */
-  const markApplied = (live: LiveState, played: (played: boolean) => void): boolean => {
-    let pending = marks.get(live);
-    if (pending === undefined) {
-      const callbacks = new Map<number, (played: boolean) => void>();
-      marks.set(live, (pending = callbacks));
-      const onMark = (event: eventWithTime) => {
-        if (event.type !== EventType.Custom || event.data.tag !== APPLIED_MARK) return;
-        const id = event.data.payload as number;
-        const callback = callbacks.get(id);
-        callbacks.delete(id);
-        callback?.(true);
-      };
-      live.replayer.on("custom-event", onMark as never);
-    }
-    const id = ++appliedMarks;
-    pending.set(id, played);
-    try {
-      live.replayer.addEvent({
-        type: EventType.Custom,
-        timestamp: lastTimestamp.get(live) ?? 0,
-        data: { tag: APPLIED_MARK, payload: id },
-      } as eventWithTime);
-    } catch {
-      pending.delete(id);
-      return false;
-    }
-    return true;
-  };
-  const destroyLive = (live: LiveState) => {
-    abandonMarks(live);
-    destroyGeneration(opts.rtc, live);
-  };
+  const destroyLive = (live: LiveState) => destroyGeneration(opts.rtc, live);
   const heldCursors = (): ResumeCursor[] => {
     const held = parked.cursors();
     if (state !== null && !state.needsSnapshot && !held.some((cursor) => cursor.tab === state!.tab))
@@ -316,7 +255,6 @@ export function createMirror(opts: MirrorOpts): Mirror {
       destroyLive(live);
       return;
     }
-    abandonMarks(live);
     live.detachInteraction();
     live.detachInteraction = () => {};
     parked.park(live);
@@ -408,10 +346,6 @@ export function createMirror(opts: MirrorOpts): Mirror {
     opts.container.dataset.mirrorState = "live";
     applyViewportLayout();
     opts.onSnapshotApplied?.(message);
-    lastTimestamp.set(
-      live,
-      Math.max(lastTimestamp.get(live) ?? 0, message.data.at(-1)?.timestamp ?? 0),
-    );
     opts.onApplied?.(live.tab, live.epoch, live.nextSeq);
   };
 
@@ -423,7 +357,6 @@ export function createMirror(opts: MirrorOpts): Mirror {
     try {
       const processed = opts.pipeline.run(event, { tab: live.tab, nowMs: now() });
       if (processed !== null) live.replayer.addEvent(processed);
-      lastTimestamp.set(live, Math.max(lastTimestamp.get(live) ?? 0, event.timestamp));
       return true;
     } catch (cause) {
       const detail = cause instanceof Error ? cause.message : String(cause);
@@ -466,7 +399,6 @@ export function createMirror(opts: MirrorOpts): Mirror {
       viewport,
       document: opts.container.ownerDocument,
       pipeline: opts.pipeline,
-      clock,
       now,
       rtc: opts.rtc,
       restoreHooks,
@@ -474,7 +406,6 @@ export function createMirror(opts: MirrorOpts): Mirror {
       onRestoreUnused: (point) => {
         pendingRestore = point;
       },
-      onBufferApplied: opts.onBufferApplied,
       ...(opts.watchReplayer === undefined
         ? {}
         : { watchReplayer: (replayer: Replayer) => opts.watchReplayer!(message.tab, replayer) }),
@@ -534,7 +465,6 @@ export function createMirror(opts: MirrorOpts): Mirror {
         ? state
         : null,
     inView: (live) => state === live && sync.activeTab === live.tab,
-    markApplied,
     request: (tab, reason, nodeId) => {
       if (opts.requestCatchUp !== undefined) return opts.requestCatchUp(tab, reason, nodeId);
       opts.requestResync(tab, reason);
@@ -622,8 +552,6 @@ export function createMirror(opts: MirrorOpts): Mirror {
 
   return {
     handle(msg) {
-      if ("serverTs" in msg && typeof msg.serverTs === "number")
-        clock.observeServerTime(msg.serverTs, now());
       switch (msg.t) {
         case "hello":
           viewerId = msg.viewerId;
@@ -763,14 +691,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
     getActiveTab: () => sync.activeTab,
     getIframe: () => state?.replayer.iframe ?? null,
     getReplayer: () => state?.replayer ?? null,
-    observeRtt: (rttMs) => clock.observeRtt(rttMs),
     refreshViewportLayout: applyViewportLayout,
     keepTabs: (tabs) => parked.keep(tabs),
-    mark(tab, played) {
-      const live = state;
-      if (live === null || live.tab !== tab || sync.activeTab !== tab) return false;
-      return markApplied(live, played);
-    },
     teardown() {
       editor.reset();
       clearReconnectTimer();

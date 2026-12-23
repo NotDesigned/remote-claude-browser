@@ -11,7 +11,6 @@ type Tab = Extract<Down, { t: "tabs" }>["tabs"][number];
 export interface DiagnosticsProps {
   connection: GatewayConnectionState;
   rttMs: number | null;
-  bufferMs: number;
   activeTab: TabId | null;
   tabs: readonly Tab[];
   modeByTab: Readonly<Record<TabId, "dom" | "px" | undefined>>;
@@ -53,7 +52,6 @@ export function resyncStormTabs(
 export function Diagnostics({
   connection,
   rttMs,
-  bufferMs,
   activeTab,
   tabs,
   modeByTab,
@@ -149,10 +147,6 @@ export function Diagnostics({
             </div>
           </>
         )}
-        <div>
-          <dt>DOM 回放缓冲</dt>
-          <dd>{pixelMode ? "图像模式不使用" : `${Math.round(bufferMs)} ms`}</dd>
-        </div>
         <div>
           <dt>当前速度</dt>
           <dd>{speedBps === null ? "测量中…" : formatSpeed(speedBps)}</dd>
