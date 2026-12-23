@@ -2,7 +2,7 @@
  * Live acceptance for background tabs put to sleep: a real Chromium, the client scope, the tab
  * lifecycle and the recorder, as a session runs them.
  *
- * Run from the repository root (CHROME_PATH names the browser; set DISPLAY for a headful run):
+ * Run from the repository root (CHROME_PATH names the browser):
  *   pnpm run test:tab-rest
  *
  * It checks that resting a background tab closes its page and frees its renderer while the tab
@@ -60,7 +60,7 @@ async function main(): Promise<void> {
   const base = `http://127.0.0.1:${address.port}`;
   const browser = await launchBrowser({
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}),
-    headful: Boolean(process.env.DISPLAY),
+    headful: false,
     userDataDir: profile,
   });
   const agent = createAgentLink(browser);

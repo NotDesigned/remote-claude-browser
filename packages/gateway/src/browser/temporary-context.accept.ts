@@ -2,7 +2,7 @@
  * Live acceptance for temporary tabs: a real Chromium, the client scope, the tab lifecycle and
  * the recorder, as a session runs them.
  *
- * Run from the repository root (CHROME_PATH names the browser; set DISPLAY for a headful run):
+ * Run from the repository root (CHROME_PATH names the browser):
  *   pnpm run test:temporary-tabs
  *
  * It checks that a temporary tab is recorded and mirrored like any other, sends what the profile's
@@ -88,7 +88,7 @@ async function main(): Promise<void> {
   const base = `http://127.0.0.1:${port}`;
   const browser = await launchBrowser({
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}),
-    headful: Boolean(process.env.DISPLAY),
+    headful: false,
     userDataDir: profile,
   });
   const agent = createAgentLink(browser);

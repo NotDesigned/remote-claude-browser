@@ -72,7 +72,7 @@ async function main(): Promise<void> {
   const top = `http://localhost:${(server.address() as { port: number }).port}/top`;
   const browser = await launchBrowser({
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}),
-    headful: Boolean(process.env.DISPLAY),
+    headful: false,
     userDataDir: profile,
   });
   const targets = new Map<string, TargetRef>();
