@@ -138,7 +138,11 @@ export async function createClientRuntime(
     sessionId: sid,
     assetTokenKey: assetKey,
     publish,
-    onSnapshot: (snapshot) => recovery?.noteSnapshot(snapshot.tab),
+    onSnapshot: (snapshot) => {
+      const reason = viewport.noteSnapshot(snapshot);
+      if (reason !== undefined) snapshot.reason = reason;
+      recovery?.noteSnapshot(snapshot.tab);
+    },
     onError: (error) => report("client tab failed", error),
     liveTree: deps.liveTree ?? false,
     ...(deps.catchUpViewers === undefined

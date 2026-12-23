@@ -110,6 +110,8 @@ interface Harness {
   needs: string[];
   /** Navigation messages that reached the session's tabs. */
   navigated: Up[];
+  /** Tab switches refused on the way there. */
+  refused: Up[];
   /** The login of every viewer changes whom it is for. */
   loseAccess(): void;
   connect(): Promise<{ socket: WebSocket; received: Down[]; send(up: Up): void }>;
@@ -120,6 +122,7 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
   const hubs = [readyHub("T1", liveTree), readyHub("T2", liveTree)];
   const needs: string[] = [];
   const navigated: Up[] = [];
+  const refused: Up[] = [];
   for (const hub of hubs) hub.onNeedSnapshot((reason) => void needs.push(`${hub.tabId}:${reason}`));
   const runtime = {
     sid: "s1",
@@ -129,7 +132,8 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
       activeTabId: "T1",
       tabsMessage: async () => ({ t: "tabs" as const, tabs: [] }),
       handle: async (message: Up) => void navigated.push(message),
-      isAsleep: (tab: string) => tab === "asleep-1",
+      refuse: (message: Up) => void refused.push(message),
+      standsForTab: (tab: string) => tab === "asleep-1",
     },
     browser: { ownsTarget: (tab: string) => hubs.some((hub) => hub.tabId === tab) },
     recovery: { isBlocked: () => false, status: () => [] },
@@ -186,6 +190,7 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
     hubs,
     needs,
     navigated,
+    refused,
     loseAccess: () => void (owns = false),
     async connect() {
       const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?sid=s1&connectionKey=k${++clock}`, {
@@ -260,6 +265,8 @@ describe("which tabs a viewer's message reaches", () => {
       { t: "nav", tab: "asleep-1", action: "close" },
       { t: "nav", tab: "T2", action: "activate" },
     ]);
+    // Refused, and answered: the viewer already shows that tab, and waits for the list after it.
+    expect(open.refused).toEqual([{ t: "nav", tab: "another-session", action: "activate" }]);
     viewer.socket.close();
   });
 });

@@ -18,9 +18,8 @@
  * kept for keys already listed). It never prints what a page shows or what was typed.
  */
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
@@ -35,6 +34,7 @@ import type { TargetRef } from "../types";
 import { createAgentLink } from "./agentlink";
 import { callAgentBridge, callFrameAgent } from "./bridge";
 import { launchBrowser, type BrowserHandle } from "./launch";
+import { ownDisplay } from "./own-display.test-util";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../../../..");
@@ -75,35 +75,6 @@ async function waitFor<T>(description: string, read: () => T | undefined | Promi
 }
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
-
-async function startXvfb(): Promise<ChildProcess | undefined> {
-  if (process.env.DISPLAY) return undefined;
-  const displayNumber = 300 + (process.pid % 200);
-  const display = `:${displayNumber}`;
-  const child = spawn("Xvfb", [display, "-screen", "0", "1280x900x24", "-nolisten", "tcp"], {
-    stdio: "ignore",
-  });
-  const failed = await new Promise<boolean>((done) => {
-    child.once("error", () => done(true));
-    void waitFor("Xvfb", async () => {
-      try {
-        await access(`/tmp/.X11-unix/X${displayNumber}`);
-        return true;
-      } catch {
-        return undefined;
-      }
-    }).then(
-      () => done(false),
-      () => done(true),
-    );
-  });
-  if (failed) {
-    child.kill("SIGTERM");
-    return undefined;
-  }
-  process.env.DISPLAY = display;
-  return child;
-}
 
 async function chromePath(): Promise<string> {
   for (const candidate of [process.env.CLAUDE_TEST_CHROME, process.env.CHROME_PATH])
@@ -585,8 +556,9 @@ async function main(): Promise<void> {
   const child = fixtureServer(log);
   const topPort = await listen(top);
   const childPort = await listen(child);
-  const xvfb = await startXvfb();
-  const headful = process.env.DISPLAY !== undefined && process.env.STEALTH_HEADLESS !== "1";
+  const display =
+    process.env.STEALTH_HEADLESS === "1" ? undefined : await ownDisplay().catch(() => undefined);
+  const headful = display !== undefined;
   const executablePath = await chromePath();
   const errors: string[] = [];
   try {
@@ -607,7 +579,7 @@ async function main(): Promise<void> {
   } finally {
     await closeServer(top);
     await closeServer(child);
-    xvfb?.kill("SIGTERM");
+    display?.close();
   }
   const seconds = ((Date.now() - started) / 1000).toFixed(1);
   if (errors.length > 0) {

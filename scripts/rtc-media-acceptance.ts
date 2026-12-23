@@ -6,13 +6,14 @@
  * require-trusted-types-for 'script'.
  */
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type BrowserContext, type Page } from "playwright";
+import { ownDisplay } from "../packages/gateway/src/browser/own-display.test-util";
 import { chromePath } from "./lib/chrome.mjs";
 import { freePort, startE2EGateway } from "./lib/e2e-gateway.mts";
 import { delay, waitFor as waitForValue } from "./lib/wait.mts";
@@ -72,29 +73,6 @@ function waitFor<T>(
   timeoutMs = STEP_TIMEOUT_MS,
 ): Promise<T> {
   return waitForValue(description, read, { timeoutMs, pollMs: POLL_MS });
-}
-
-async function startXvfb(): Promise<ChildProcess | undefined> {
-  if (process.env.DISPLAY) return undefined;
-  const displayNumber = 900 + (process.pid % 90);
-  const display = `:${displayNumber}`;
-  const child = spawn("Xvfb", [display, "-screen", "0", "1440x1000x24", "-nolisten", "tcp"], {
-    stdio: "ignore",
-  });
-  await waitFor(
-    "Xvfb display",
-    async () => {
-      try {
-        await access(`/tmp/.X11-unix/X${displayNumber}`);
-        return true;
-      } catch {
-        return undefined;
-      }
-    },
-    START_TIMEOUT_MS,
-  );
-  process.env.DISPLAY = display;
-  return child;
 }
 
 async function run(command: string, args: string[]): Promise<void> {
@@ -468,7 +446,7 @@ async function waitForLiveTrack(page: Page, minimumCreated = 1): Promise<RtcDiag
 async function main(): Promise<void> {
   const temp = await mkdtemp(join(tmpdir(), "mirror-rtc-media-"));
   const clip = join(temp, "moving.webm");
-  const xvfb = await startXvfb();
+  const display = await ownDisplay();
   console.log("rtc-media: generating moving VP8 fixture");
   await makeVideo(clip);
   const fixture = await startFixture(clip);
@@ -779,7 +757,7 @@ async function main(): Promise<void> {
     await browser?.close().catch(() => undefined);
     await gateway.stop();
     await closeServer(fixture.server);
-    xvfb?.kill("SIGTERM");
+    display.close();
     await rm(temp, { force: true, recursive: true });
   }
 }

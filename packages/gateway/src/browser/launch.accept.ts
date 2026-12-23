@@ -5,14 +5,14 @@
  *   pnpm -F @mirror/gateway exec tsx src/browser/launch.accept.ts
  */
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
-import { access, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { TargetRef } from "../types";
 import { launchBrowser } from "./launch";
+import { ownDisplay } from "./own-display.test-util";
 
 const TIMEOUT_MS = 20_000;
 
@@ -26,27 +26,6 @@ async function waitFor(
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   throw new Error(`Timed out waiting for ${description}`);
-}
-
-async function startXvfb(): Promise<ChildProcess | undefined> {
-  if (process.env.DISPLAY) return undefined;
-
-  const displayNumber = 100 + (process.pid % 500);
-  const display = `:${displayNumber}`;
-  const child = spawn("Xvfb", [display, "-screen", "0", "1280x800x24", "-nolisten", "tcp"], {
-    stdio: "ignore",
-  });
-  const socket = `/tmp/.X11-unix/X${displayNumber}`;
-  await waitFor("Xvfb display", async () => {
-    try {
-      await access(socket);
-      return true;
-    } catch {
-      return false;
-    }
-  });
-  process.env.DISPLAY = display;
-  return child;
 }
 
 function fixtureServer(): Server {
@@ -110,7 +89,7 @@ async function closeServer(server: Server): Promise<void> {
 
 async function main(): Promise<void> {
   const profile = await mkdtemp(join(tmpdir(), "mirror-p0-launch-"));
-  const xvfb = await startXvfb();
+  const display = await ownDisplay();
   const server = fixtureServer();
   const port = await listen(server);
   const browser = await launchBrowser({
@@ -247,7 +226,7 @@ async function main(): Promise<void> {
   } finally {
     await browser.close();
     await closeServer(server);
-    xvfb?.kill("SIGTERM");
+    display.close();
     await rm(profile, { force: true, recursive: true });
   }
 }

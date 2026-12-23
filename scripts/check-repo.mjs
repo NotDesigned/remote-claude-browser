@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// What must agree across the repository: versions, the changelog, the notices, what CI runs, and who
-// may hold the Docker socket. Documentation has its own check (docs-check.mjs), imports theirs
+// What must agree across the repository: versions, the changelog, the notices, what CI runs, who may
+// hold the Docker socket, and where tests open windows. Documentation has its own check (docs-check.mjs), imports theirs
 // (eslint.config.mjs, knip.json).
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -117,9 +117,31 @@ for (const file of files.filter((file) => /(^|\/)compose[^/]*\.ya?ml$/.test(file
     if (service.includes("docker.sock") && !service.startsWith("  cpa-broker:"))
       problems.push(`${file}: only cpa-broker may mount the Docker socket`);
 
+// ------------------------------------------------------------------ nobody's desktop
+// A test's windows open on a display of its own (own-display.test-util.ts), never on the one it was started from.
+const OWN_DISPLAY = "packages/gateway/src/browser/own-display.test-util.ts";
+/** These run in a container, on a display that they start there. */
+const IN_CONTAINER = ["scripts/browser-filesystem-smoke.mjs", "scripts/profile-egress-smoke.mjs"];
+for (const file of files.filter(
+  (file) =>
+    /^(scripts\/.*\.(ts|mts|mjs)|packages\/(.*\.accept\.ts|[^/]+\/test\/.*))$/.test(file) &&
+    ![...IN_CONTAINER, "scripts/check-repo.mjs"].includes(file),
+)) {
+  const source = read(file);
+  if (/\benv\.DISPLAY\b|"Xvfb"/.test(source))
+    problems.push(`${file}: a test takes its display from ${OWN_DISPLAY}`);
+  if (
+    /headless: (?!true)|headful: true|CHROME_HEADFUL: "1"/.test(source) &&
+    !source.includes("ownDisplay(")
+  )
+    problems.push(`${file}: opens a window without ownDisplay(), on the desktop of who runs it`);
+}
+
 if (problems.length) {
   console.error(problems.join("\n"));
   console.error(`\ncheck:repo: ${problems.length} problem(s)`);
   process.exit(1);
 }
-console.log("check:repo: versions, changelog, notices, CI coverage and the Docker socket OK");
+console.log(
+  "check:repo: versions, changelog, notices, CI coverage, the Docker socket and test displays OK",
+);

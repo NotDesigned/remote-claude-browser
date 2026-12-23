@@ -214,7 +214,11 @@ export type Down =
    * `sent` counts every byte the gateway wrote to this connection, after compression.
    */
   | { t: "pong"; id: number; sentTs: number; serverTs: number; sent?: number }
-  | { t: "tabs"; tabs: TabMeta[] }
+  /**
+   * `answered` is the `number` of the last `nav` activation dealt with, whatever came of it. A viewer
+   * that has asked for a tab since then still has its list to come; this one is from before.
+   */
+  | { t: "tabs"; tabs: TabMeta[]; answered?: number }
   | {
       t: "chrome";
       tab: TabId;
@@ -454,6 +458,8 @@ export type Up =
       url?: string;
       /** With `newtab`: open it in the session's temporary browser context (see TabMeta.temp). */
       temp?: boolean;
+      /** With `activate`: grows with each, across pages and connections (see `tabs`). */
+      number?: number;
     }
   | { t: "mode"; tab: TabId; mode: "dom"; quality?: undefined; video?: undefined }
   /** `video` says this browser can decode H.264 frames, which replace JPEG frames. */

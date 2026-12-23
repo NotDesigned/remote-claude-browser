@@ -446,6 +446,34 @@ describe("ViewportAgreement", () => {
     });
   });
 
+  it("keeps the arrangement under way when the same size is asked for again", async () => {
+    vi.useFakeTimers();
+    try {
+      const requestSnapshot = vi.fn();
+      const agreement = createViewportAgreement({
+        send: async () => ({}),
+        sessionFor: () => "session-1",
+        hubFor: () => ({ viewport: null, requestSnapshot }),
+        isDriver: () => true,
+      });
+      const view = { t: "view", tab: "t1", w: 800, h: 600, dpr: 1 } as const;
+      agreement.handle("driver", view);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(requestSnapshot).toHaveBeenCalledTimes(1);
+      // Back on the tab, or back on the line, before its snapshot came.
+      agreement.handle("again", view);
+      expect(agreement.gate.allowsInput("again", "t1")).toBe(false);
+      agreement.noteSnapshot(snapshot(3, "viewport"));
+      expect(agreement.handle("again", { t: "view-ack", tab: "t1", epoch: 3 })).toBe(true);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(agreement.gate.allowsInput("again", "t1")).toBe(true);
+      expect(requestSnapshot).toHaveBeenCalledTimes(1);
+      agreement.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   describe("a hub that follows the page's size", () => {
     const resize = async (recorded: boolean) => {
       vi.useFakeTimers();

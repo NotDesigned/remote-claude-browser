@@ -393,8 +393,66 @@ try {
   assert.equal(await tabTitle.textContent(), title);
   assert.ok((await tabTitle.boundingBox()).width >= 20, "tab title has visible width");
   assert.equal(await address.inputValue(), "https://example.com/正在编辑");
+  // Selected whole to be typed over, the address may still move with its page, or give way to another
+  // tab's: what is typed then replaces it all the same, and goes to the tab the strip names.
+  const viewer = connections.find((entry) => entry.sid === "client-1" && !entry.closed);
+  const moved = (tab, url) =>
+    viewer.send({ t: "chrome", tab, url, loading: true, canBack: false, canFwd: false });
+  const shownTabs = (active) => ({
+    t: "tabs",
+    tabs: ["fixture-client-1", "fixture-other"].map((id) => ({
+      id,
+      title: id,
+      url: `https://${id}.test/`,
+      active: id === active,
+    })),
+  });
+  await address.press("Escape");
+  await address.blur();
+  moved("fixture-client-1", "https://example.com/before");
+  await firstPage.waitForFunction(
+    () => document.querySelector("#urlbar input").value === "https://example.com/before",
+  );
+  await address.selectText();
+  moved("fixture-client-1", "https://example.com/after");
+  await firstPage.waitForFunction(
+    () => document.querySelector("#urlbar input").value === "https://example.com/after",
+  );
+  await firstPage.keyboard.insertText("https://example.com/typed");
+  assert.equal(await address.inputValue(), "https://example.com/typed");
+  await address.blur();
+  // Watching before the list goes out: the address the bar has the moment the strip names the tab.
+  await firstPage.evaluate(() => {
+    const watch = new MutationObserver(() => {
+      if (!document.querySelector('.browser-tab[data-active] [title*="fixture-other"]')) return;
+      watch.disconnect();
+      window.__addressAtSwitch = document.querySelector("#urlbar input").value;
+    });
+    watch.observe(document.querySelector("#tabstrip"), {
+      subtree: true,
+      attributes: true,
+      childList: true,
+    });
+  });
+  viewer.send(shownTabs("fixture-other"));
+  await firstPage.waitForFunction(() => window.__addressAtSwitch !== undefined);
+  assert.equal(
+    await firstPage.evaluate(() => window.__addressAtSwitch),
+    "https://fixture-other.test/",
+  );
+  viewer.send(shownTabs("fixture-client-1"));
+  viewer.send({
+    ...shownTabs("fixture-client-1"),
+    tabs: shownTabs("fixture-client-1").tabs.slice(0, 1),
+  });
+  moved("fixture-client-1", remoteUrl);
+  await firstPage.waitForFunction(
+    (url) => document.querySelector("#urlbar input").value === url,
+    remoteUrl,
+  );
   await address.fill(remoteUrl);
   await address.blur();
+  checks.addressTypedOverWhileItMoves = true;
   assert.equal(await firstPage.locator(".address-site-title").count(), 0);
   checks.websiteTitleUpdatesWithoutReplacingAddressDraft = true;
   const viewButton = (mode) => firstPage.locator(`#shell-bar [data-view-mode="${mode}"]`);
