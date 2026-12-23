@@ -12,11 +12,11 @@
  * MIRROR_LIVE_TREE_VERIFY, to check the tree); never because the ring filled up.
  *
  * Without it (the legacy store): latest [Meta, FullSnapshot] + ordered delta buffer since it.
- * A new docId, a viewport change or a lost stream fires needSnapshot at once -> on arrival: new
- * epoch, clear buffer, broadcast fresh snapshot. A buffer overflow (maxDeltaEvents or
- * maxDeltaBytes) only drops the history: connected viewers keep streaming, and the next join
- * asks the page. A document whose tree cannot be kept (too large, too slow, broken twice) uses
- * it too.
+ * A new document's recorder begins with a snapshot; a viewport change or a lost stream fires
+ * needSnapshot at once -> on arrival: new epoch, clear buffer, broadcast fresh snapshot. A buffer
+ * overflow (maxDeltaEvents or maxDeltaBytes) only drops the history: connected viewers keep
+ * streaming, and the next join asks the page. A document whose tree cannot be kept (too large,
+ * too slow, broken twice) uses it too.
  *
  * Epochs come from one process-wide allocator that starts at a random point. A tab whose CDP
  * session is replaced gets a new hub; its epochs must never repeat an old hub's, or a viewer's
@@ -282,7 +282,7 @@ export class TabHub implements BudgetMember {
       this.invalidateDocument();
       this.docId = msg.docId;
       this.hasDocument = true;
-      this.requestSnapshot("nav");
+      this.requests.expect("nav", "nav");
       if (owesViewport) this.requestSnapshot("viewport");
       return [];
     }

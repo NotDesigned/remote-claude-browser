@@ -843,7 +843,8 @@ describe("createTabLifecycle", () => {
       attachments = 1;
       browser.attach({ targetId: "tab", sessionId: "cdp-1", type: "page" });
       streams[0]!.push(hello(1));
-      await vi.advanceTimersByTimeAsync(0);
+      // The recorder's own first snapshot does not come, and it is asked for one.
+      await vi.advanceTimersByTimeAsync(5_250);
       expect(commands).toEqual(["tab"]);
       const oldHub = lifecycle.hubFor("tab")!;
 
@@ -860,7 +861,7 @@ describe("createTabLifecycle", () => {
       // A removed tab's hub stops as well.
       failing = true;
       streams[1]!.push(hello(2));
-      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(5_250);
       expect(commands).toEqual(["tab"]);
       const second = lifecycle.hubFor("tab")!;
       browser.attach({ targetId: "other", sessionId: "cdp-other", type: "page" });
