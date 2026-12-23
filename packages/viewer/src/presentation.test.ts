@@ -33,7 +33,8 @@ function fixture(entryTab: string | null = null) {
     clientWidth: 1280,
     clientHeight: 800,
     inert: false,
-    ownerDocument: { defaultView: { devicePixelRatio: 1 } },
+    contains: () => false,
+    ownerDocument: { defaultView: { devicePixelRatio: 1 }, activeElement: null as unknown },
   };
   const mirror = {
     handle: vi.fn(),
@@ -53,6 +54,7 @@ function fixture(entryTab: string | null = null) {
   } satisfies Mirror;
   const send = vi.fn<(message: Up) => void>();
   const onLeaveTab = vi.fn<() => void>();
+  const onInputReady = vi.fn<(ready: boolean) => void>();
   const controller = createPresentation({
     host: host as unknown as HTMLElement,
     mirror,
@@ -64,7 +66,7 @@ function fixture(entryTab: string | null = null) {
     onTab: vi.fn(),
     onTabMode: vi.fn(),
     onViewMode: vi.fn(),
-    onInputReady: vi.fn(),
+    onInputReady,
     onPaint: vi.fn(),
   });
   const hello = (role: "driver" | "viewer" = "driver", resumed?: string[]) =>
@@ -74,7 +76,7 @@ function fixture(entryTab: string | null = null) {
   controller.handle(tabs("a"));
   vi.runOnlyPendingTimers();
   const sent = () => send.mock.calls.map(([message]) => message);
-  return { host, mirror, controller, send, hello, sent, onLeaveTab };
+  return { host, mirror, controller, send, hello, sent, onLeaveTab, onInputReady };
 }
 
 afterEach(() => vi.useRealTimers());
@@ -187,6 +189,19 @@ describe("viewer presentation", () => {
     expect(controller.canInput("a", "dom")).toBe(true);
   });
 
+  it("says that the tab shown again takes input, for what waited in it", () => {
+    const { controller, onInputReady } = fixture();
+    controller.snapshotApplied(snapshot());
+    controller.activate("b");
+    vi.runOnlyPendingTimers();
+    controller.snapshotApplied(snapshot("b"));
+    expect(controller.canInput("b", "dom")).toBe(true);
+    onInputReady.mockClear();
+    controller.activate("a");
+    expect(controller.canInput("a", "dom")).toBe(true);
+    expect(onInputReady.mock.calls).toEqual([[true]]);
+  });
+
   it("waits for a new agreement on returning to a tab whose old one no longer holds", () => {
     const changes: Array<(ctx: ReturnType<typeof fixture>) => void> = [
       ({ host }) => void (host.clientWidth = 900),
@@ -289,6 +304,68 @@ describe("viewer presentation", () => {
     expect(send).toHaveBeenCalledExactlyOnceWith({ t: "view", tab: "a", w: 900, h: 800, dpr: 1 });
   });
 
+  it("has input wait for the connection and the size, unless another viewer drives", () => {
+    const { controller, hello } = fixture();
+    expect(controller.inputGoes("a", "dom")).toBe("later");
+    controller.snapshotApplied(snapshot());
+    expect(controller.inputGoes("a", "dom")).toBe("now");
+    expect(controller.inputGoes("b", "dom")).toBe("nowhere");
+    expect(controller.inputGoes("a", "px")).toBe("nowhere");
+    controller.connectionChanged("closed", true);
+    expect(controller.isDriver()).toBe(true);
+    expect(controller.inputGoes("a", "dom")).toBe("later");
+    controller.connectionChanged("open", true);
+    expect(controller.inputGoes("a", "dom")).toBe("later");
+    hello("viewer", ["a"]);
+    expect(controller.inputGoes("a", "dom")).toBe("nowhere");
+    hello("driver", ["a"]);
+    controller.connectionChanged("replaced", true);
+    expect(controller.inputGoes("a", "dom")).toBe("nowhere");
+  });
+
+  it("sends no size, and takes no input, before the gateway greets again", () => {
+    const { controller, host, send } = fixture();
+    controller.snapshotApplied(snapshot());
+    controller.connectionChanged("closed", true);
+    send.mockClear();
+    host.clientWidth = 900;
+    controller.resized();
+    controller.handle(tabs("b"));
+    controller.handle(tabs("a"));
+    vi.runOnlyPendingTimers();
+    expect(send).not.toHaveBeenCalled();
+    expect(controller.canInput("a", "dom")).toBe(false);
+  });
+
+  it("leaves the field being typed in its focus while the connection is lost, and no other page", () => {
+    const { controller, host } = fixture();
+    const lose = () => {
+      controller.snapshotApplied(snapshot());
+      expect(host.inert).toBe(false);
+      controller.connectionChanged("closed", true);
+      return host.inert;
+    };
+    expect(lose()).toBe(true);
+    controller.connectionChanged("open", true);
+    controller.handle({ t: "hello", viewerId: "me", role: "driver", sessionId: "fixture" });
+    vi.runOnlyPendingTimers();
+    // A field of the replay, on a desktop too.
+    host.ownerDocument.activeElement = { tagName: "TEXTAREA", ownerDocument: {} };
+    expect(lose()).toBe(false);
+    // Too much waits: typing stops until the page takes input again.
+    controller.stopTyping();
+    expect(host.inert).toBe(true);
+    controller.connectionChanged("open", true);
+    controller.handle({
+      t: "hello",
+      viewerId: "me",
+      role: "driver",
+      sessionId: "fixture",
+      resumed: ["a"],
+    });
+    expect(host.inert).toBe(false);
+  });
+
   it("consumes the entry tab once and follows the server's current tab after reconnect", () => {
     const { controller, hello, send, sent } = fixture("b");
     expect(sent()[0]).toEqual({ t: "nav", tab: "b", action: "activate" });
@@ -367,7 +444,7 @@ describe("editing on a phone", () => {
   });
 
   it("defers the keyboard's height-only resize while a field of the replay has focus", () => {
-    const { controller, host, send } = fixture();
+    const { controller, host, send, hello } = fixture();
     controller.snapshotApplied(snapshot());
     expect(controller.canInput("a", "dom")).toBe(true);
     const doc = host.ownerDocument as Record<string, unknown>;
@@ -384,6 +461,14 @@ describe("editing on a phone", () => {
     expect(send).not.toHaveBeenCalled();
     expect(controller.canInput("a", "dom")).toBe(true);
     expect(host.inert).toBe(false);
+    // The connection is lost and comes back with the keyboard still up.
+    controller.connectionChanged("closed", true);
+    expect(host.inert).toBe(false);
+    controller.connectionChanged("open", true);
+    hello("driver", ["a"]);
+    expect(controller.canInput("a", "dom")).toBe(true);
+    vi.advanceTimersByTime(5_000);
+    expect(send).not.toHaveBeenCalled();
     // The keyboard closes: the page already has this size, so there is nothing to report.
     host.clientHeight = 800;
     vi.advanceTimersByTime(2_000);

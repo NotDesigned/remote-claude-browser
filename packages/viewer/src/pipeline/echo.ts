@@ -23,7 +23,8 @@
  * this replay's field holds after it has applied everything before the ack: equal, and the two are
  * provably in step, so what was held back is dropped; different, and the reconcile is asked for at
  * once. An ack that covers Enter with the page's field empty, while this one still shows text, is
- * the page having sent and cleared it. ACK_LIVENESS_MS is only a ceiling for acks that never come.
+ * the page having sent and cleared it. ACK_LIVENESS_MS is only a ceiling for a final ack that never
+ * comes, as nothing was sent; input that was is waited for, also over a lost connection.
  * A final ack the gateway could not fence (a page that did not answer in time) says nothing about
  * the page's field: the filter then goes by the time since the last key (DECAY_MS) until a fenced
  * ack comes again.
@@ -95,7 +96,9 @@ const RECONCILE_RETRY_MS = 1_000;
 const RECONCILE_RETRIES = 30;
 /** How long after Enter the page taking the editor's text away counts as it sending that text. */
 const SENT_CLEAR_MS = 5_000;
-/** Ack mode: a field typed into is let go after this long without its final ack. */
+/**
+ * Ack mode: a field typed into is let go after this long without its final ack, once every input is
+ * acknowledged (nothing may have been sent for what was typed). */
 export const ACK_LIVENESS_MS = 3_000;
 /** Acks kept while an IME composes; the newest matter. */
 const MAX_ACKS_DURING_COMPOSITION = 16;
@@ -186,11 +189,14 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
   const ackMode = () => acks?.enabled() === true && !timersFallback;
   /** Acks settled while an IME composed, acted on once it ends. */
   const duringComposition: SettledAck[] = [];
+  /** Input is on its way, or waits for a lost connection: its acknowledgement comes, however late. */
+  const unacknowledged = () => ackMode() && acks!.outstanding() > 0;
   /** Whether a field's echoes are still held back. */
   const active = (state: EditingState, at: number) =>
     ackMode()
-      ? at - state.lastKeyTs < ACK_LIVENESS_MS * 2 &&
-        (state.awaiting === true || (acks?.outstanding() ?? 0) > 0)
+      ? unacknowledged() ||
+        options.composing?.() === true ||
+        (state.awaiting === true && at - state.lastKeyTs < ACK_LIVENESS_MS * 2)
       : at - state.lastKeyTs < DECAY_MS;
   /** When a field was last typed into, or a key went down in one. */
   let lastTyped = Number.NEGATIVE_INFINITY;
@@ -322,7 +328,11 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
         const current = nodes.get(nodeId);
         if (current !== state) return;
         // Nothing is written into a field while an IME composes in it.
-        if (now() - current.lastKeyTs < ACK_LIVENESS_MS || options.composing?.() === true) {
+        if (
+          now() - current.lastKeyTs < ACK_LIVENESS_MS ||
+          unacknowledged() ||
+          options.composing?.() === true
+        ) {
           armDecay(nodeId, current);
           return;
         }

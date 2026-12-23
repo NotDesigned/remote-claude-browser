@@ -30,6 +30,8 @@ export interface RuntimeState {
    * truthiness.
    */
   inputFailures: Record<TabId, string>;
+  /** The tabs in which something typed was given up: the page never got it. */
+  inputLost: Record<TabId, true>;
   pageStates: Record<TabId, PageState>;
   activeTab: TabId | null;
   tabs: TabList;
@@ -64,6 +66,7 @@ export type RuntimeAction =
   | { type: "connection"; state: GatewayConnectionState }
   | { type: "input-ready"; ready: boolean }
   | { type: "input-status"; tab: TabId; failed: boolean; reason?: string }
+  | { type: "input-lost"; tab: TabId; lost: boolean }
   | { type: "oauth"; tab: TabId; status: OAuthCallback }
   | { type: "server-status"; value: ServerStatusMsg; now: number }
   | { type: "pixel-available"; available: boolean }
@@ -98,6 +101,7 @@ export function initialRuntime(viewMode: ViewMode): RuntimeState {
     connection: "connecting",
     inputReady: false,
     inputFailures: {},
+    inputLost: {},
     pageStates: {},
     activeTab: null,
     tabs: [],
@@ -136,6 +140,14 @@ export function runtimeReducer(state: RuntimeState, action: RuntimeAction): Runt
       if (action.failed) inputFailures[action.tab] = action.reason ?? "远端页面未接受这次输入";
       else delete inputFailures[action.tab];
       return { ...state, inputFailures };
+    }
+    case "input-lost": {
+      if (action.lost === (state.inputLost[action.tab] ?? false)) return state;
+      const { [action.tab]: _, ...inputLost } = state.inputLost;
+      return {
+        ...state,
+        inputLost: action.lost ? { ...inputLost, [action.tab]: true } : inputLost,
+      };
     }
     case "oauth":
       return {
@@ -221,6 +233,7 @@ export function runtimeReducer(state: RuntimeState, action: RuntimeAction): Runt
         pageStates: {},
         chromeByTab: {},
         inputFailures: {},
+        inputLost: {},
         oauthCallbacks: {},
       });
   }

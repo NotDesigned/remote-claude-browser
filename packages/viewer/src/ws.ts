@@ -2,7 +2,8 @@
  * Reconnecting typed WebSocket client.
  *
  * Reconnects offer the current replay cursor; the gateway resumes it or supplies a fresh snapshot.
- * Input and acknowledgements belong to the connection that produced them and are never queued.
+ * Nothing is queued here: what cannot be sent is refused, and input waits in input/input-seq.ts,
+ * whose cursors every connection carries.
  */
 import {
   MAX_KNOWN_SHEETS,
@@ -93,12 +94,9 @@ export interface GatewaySocketOptions {
   connectionKey?: string;
   /** Encoded resume cursors for the next (re)connect, or null to request a full rebuild. */
   resumeParam?: () => string | null;
+  /** Encoded cursors of the page's own input, for every connection. */
+  inputParam?: () => string;
   visible?: boolean;
-  /**
-   * The message as it goes on the wire, called only for a message that is sent: input sequence
-   * numbers (input/input-seq.ts) must have no gaps.
-   */
-  stamp?(msg: SocketUp): SocketUp;
 }
 
 const OPEN = 1;
@@ -228,6 +226,7 @@ export function connectGateway(
     const resume = hasOpened ? (options.resumeParam?.() ?? null) : null;
     if (resume === null) socketUrl.searchParams.delete("resume");
     else socketUrl.searchParams.set("resume", resume);
+    if (options.inputParam) socketUrl.searchParams.set("input", options.inputParam());
     socketUrl.searchParams.set("sheets", [...knownSheets.keys()].join(","));
     lastSent = null;
     const current = makeSocket(socketUrl.href);
@@ -338,7 +337,7 @@ export function connectGateway(
   return {
     send(msg) {
       if (disposed || socket?.readyState !== OPEN) return false;
-      socket.send(encodeMsg(options.stamp?.(msg) ?? msg));
+      socket.send(encodeMsg(msg));
       return true;
     },
     probe() {

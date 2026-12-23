@@ -2,6 +2,8 @@
  * What the page shows around a text field, read from the replay: an open menu that takes the
  * field's keys, and the controls that send what the field holds or stop a reply.
  */
+import { hybridFieldElement } from "./keys";
+import { isElement } from "./pointer";
 
 /** How far from the field a visible listbox or menu still belongs to it, in CSS pixels. */
 const MENU_REACH_PX = 400;
@@ -33,6 +35,17 @@ export const SEND_CONTROLS = "button,[role=button],input[type=submit],input[type
 /** A control that says it sends (claude.ai: `chat-input-send`, "Send message"). */
 export const SEND_BUTTON =
   'button[type=submit],input[type=submit],[data-testid*="send" i],[aria-label*="send" i],[aria-label*="发送"]';
+/**
+ * Whether what is typed depends on a press on `node`: on a text field it takes the page's focus
+ * there, on a send control it parts what was typed before it from what comes after.
+ */
+export function pressServesTyping(node: Node | null): boolean {
+  const element = isElement(node) ? node : (node?.parentElement ?? null);
+  return (
+    element !== null &&
+    (hybridFieldElement(element) !== null || element.closest(SEND_BUTTON) !== null)
+  );
+}
 /** A control that stops a reply being written (claude.ai/code: `code-prompt-stop`, "Stop"). */
 const STOP_BUTTON =
   '[data-testid*="stop" i],[aria-label="Stop" i],[aria-label*="stop generating" i],[aria-label*="stop response" i],[aria-label*="停止"]';

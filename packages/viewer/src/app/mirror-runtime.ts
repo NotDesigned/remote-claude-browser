@@ -9,6 +9,7 @@ import type {
   InputAckMsg,
   InputUp,
   ResumeCursor,
+  SocketUp,
   TabId,
   Up,
 } from "@mirror/protocol";
@@ -19,6 +20,9 @@ import {
   LOCAL_RESYNC_REASON,
   MAX_HELD_TABS,
   editHash,
+  encodeResumeCursors,
+  isAckedInput,
+  isInputUp,
 } from "@mirror/protocol";
 import { apiRequest } from "../api";
 import { createDownloadNotices } from "../auto-download";
@@ -38,6 +42,7 @@ import {
   type HybridLab,
 } from "../input/hybrid-input";
 import { createKeyboardReveal, focusedCaretLine } from "../input/keyboard-reveal";
+import { pressServesTyping } from "../input/page-controls";
 import { FIXTURE_TAB, replayFixture } from "./fixture-replay";
 import type { VoiceLink } from "../media/voice";
 import { createMirror } from "../mirror";
@@ -66,8 +71,13 @@ import { viewStorage } from "./view-storage";
 
 /** How long after a click on a mirror file input the page's file request belongs to that click. */
 const MIRROR_PICKER_WINDOW_MS = 5_000;
-/** Acks and stamps the inputlab keeps for smokes to read, newest last. */
+/** Acks the inputlab keeps for smokes to read, newest last. */
 const INPUT_LAB_LOG = 4_000;
+/**
+ * Past this many inputs waiting for the connection (a thousand letters, or many more by an IME) the
+ * page takes no more typing until it is back.
+ */
+const MAX_WAITING_INPUTS = 2_000;
 
 /** What `window.__mirrorInputLab` offers with ?inputlab=1 (smokes and the HUD read it). */
 export interface InputLabHandle {
@@ -78,7 +88,7 @@ export interface InputLabHandle {
   acks: InputAckMsg[];
   /** Every ack as it settled, after the replay applied it. */
   settled: Array<SettledAck & { at: number; localHash?: string }>;
-  /** The newest iseq sent per tab on this connection. */
+  /** The newest iseq given to the tab's input. */
   lastStamped(tab: TabId): number;
   outstanding(tab: TabId): number;
   /**
@@ -176,8 +186,21 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   /** Text typed this recently may not have reached the page yet. */
   const EDITABLE_TYPING_MS = 400;
   const inputLabOn = new URLSearchParams(window.location.search).get("inputlab") === "1";
+  /** One message on the wire; false without a connection to take it. */
+  const transmit = (message: SocketUp): boolean => {
+    if (socket?.send(message) !== true) return false;
+    latency.sent(message);
+    pictureLatency.sent(message);
+    return true;
+  };
   const sequencer = createInputSequencer({
+    send: transmit,
     inView: (tab) => mirror.getActiveTab() === tab && mirror.getReplayer() !== null,
+    onLost(tab, lost) {
+      dispatch({ type: "input-lost", tab, lost });
+      // Its fields show what was typed: they are built anew from what the page has.
+      if (lost && tab === activeTab()) resync.request(tab, "input given up");
+    },
   });
   const pictureLatency = createPictureLatencyProbe({
     now: () => performance.now(),
@@ -187,15 +210,31 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   const isDriver = () => presentation.isDriver();
   const replayNode = (id: number) => mirror.getReplayer()?.getMirror().getNode(id) ?? null;
   const replayNodeId = (node: Node) => mirror.getReplayer()?.getMirror().getId(node) ?? -1;
+  /** The press under way serves typing, and so does its release. */
+  let typingPress = false;
   /**
-   * Input reaches the page only from the driver, in a tab it can type in (presentation.canInput).
+   * Input goes to the page only from the driver, in the tab and mode in view, and waits there for
+   * the connection and the size (presentation.inputGoes). A hover, a scroll or a press on anything
+   * typing does not depend on is only worth something now: the page may have moved on by then.
    * What names a node says which document's it is.
    */
-  const sendDomInput = (message: InputUp): boolean =>
-    presentation.canInput(message.tab, "dom")
-      ? (socket?.send("nodeId" in message ? { ...message, epoch: mirror.getEpoch() } : message) ??
-        false)
-      : false;
+  const sendDomInput = (input: InputUp): boolean => {
+    const goes = presentation.inputGoes(input.tab, "dom");
+    if (goes === "nowhere") return false;
+    const epoch = mirror.getEpoch();
+    const msg = "nodeId" in input ? { ...input, epoch } : input;
+    if (!isAckedInput(msg)) return goes === "now" && transmit(msg);
+    if (msg.t === "ptr" && msg.kind === "down")
+      typingPress = pressServesTyping(replayNode(msg.nodeId));
+    const kept = sequencer.push({
+      msg,
+      now: goes === "now",
+      epoch,
+      keep: msg.t !== "ptr" || typingPress,
+    });
+    if (sequencer.waiting(msg.tab) >= MAX_WAITING_INPUTS) presentation.stopTyping();
+    return kept;
+  };
   /**
    * Asks for the page's copy of the focused editor (mirror.reconcileEditable). False when this
    * viewer cannot type in the active tab, so there is nothing to reconcile.
@@ -519,7 +558,11 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   const presentation = createPresentation({
     host,
     mirror,
-    send: (message) => socket?.send(message),
+    // The picture's input: a point in it, or a key for it, is only good now.
+    send: (message) =>
+      isInputUp(message) && isAckedInput(message)
+        ? sequencer.push({ msg: message, now: true, epoch: undefined, keep: false })
+        : transmit(message),
     entryTab: new URLSearchParams(window.location.search).get("tab"),
     entryMode: options.entryMode,
     preferredQuality: () => preferredPxQuality(viewStorage()),
@@ -528,6 +571,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     onViewMode: (mode) => dispatch({ type: "view-mode", mode }),
     onTabMode: (tab, mode) => dispatch({ type: "tab-mode", tab, mode }),
     onInputReady: (ready) => {
+      const tab = activeTab();
+      if (ready && tab !== null) sequencer.flush(tab, mirror.getEpoch());
       // Said once more as the runtime stops, when nothing takes input any longer.
       if (options.isMounted()) options.dispatch({ type: "input-ready", ready });
     },
@@ -656,11 +701,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   }
 
   const onHello = (message: Extract<Down, { t: "hello" }>) => {
-    sequencer.reset();
     liveTree = message.caps?.includes(CAP_LIVE_TREE) ?? false;
-    // The inputlab keeps one connection's acks: their numbers start again with it.
-    inputLab.acks.length = 0;
-    inputLab.settled.length = 0;
+    sequencer.resume(message.taken);
     presentation.handle(message);
     // What this page still holds, for a connection that has just begun.
     sendHeld(mirror.heldCursors());
@@ -790,15 +832,15 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     },
     onSpeedSample: (sample) => dispatch({ type: "speed", bps: sample }),
     resumeParam: presentation.resumeParam,
-    stamp: (message) => {
-      const stamped = sequencer.stamp(message);
-      latency.sent(stamped);
-      pictureLatency.sent(stamped);
-      return stamped;
+    inputParam: () => {
+      const tab = activeTab();
+      const epoch = mirror.getEpoch();
+      return encodeResumeCursors(
+        sequencer.cursors(tab === null || epoch === undefined ? null : { tab, epoch }),
+      );
     },
     onStateChange(state, reconnected) {
       if (disposed) return;
-      if (state !== "open") sequencer.reset();
       dispatch({ type: "connection", state });
       presentation.connectionChanged(state, reconnected);
       if (state === "ended") {

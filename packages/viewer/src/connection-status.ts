@@ -9,6 +9,7 @@ export type ConnectionKind =
   | "connected"
   | "syncing"
   | "input-unsynced"
+  | "input-lost"
   | "connecting"
   | "reconnecting"
   | "starting"
@@ -31,6 +32,8 @@ export function describeConnection(input: {
   inputUnsynced: boolean;
   /** The gateway's short reason, while input is not synced. */
   inputFailureReason?: string;
+  /** Something typed was given up after a lost connection. */
+  inputLost?: boolean;
   inputReady: boolean;
 }): ConnectionStatus {
   const { clientPhase, connection } = input;
@@ -64,14 +67,14 @@ export function describeConnection(input: {
       kind: "connecting",
       text: "连接中",
       tone: "busy",
-      reason: "正在连接远程浏览器，连上之前输入不会发送。",
+      reason: "正在连接远程浏览器，连上后才能操作；正在输入的文字会在连上后补发。",
     };
   if (connection !== "open")
     return {
       kind: "reconnecting",
       text: "重新连接中",
       tone: "busy",
-      reason: "与服务器的连接断开了，正在自动重试；连上之前输入不会发送。",
+      reason: "与服务器的连接断开了，正在自动重试；正在输入的文字可以接着打，连上后补发。",
     };
   if (input.inputUnsynced)
     return {
@@ -81,6 +84,14 @@ export function describeConnection(input: {
       reason:
         "远程页面没有接受你在下拉框、数字或日期这类控件里设置的值，在这个控件里按回车暂时不会发送；会自动重试，也可以点「重新同步」。" +
         (input.inputFailureReason ? `原因：${input.inputFailureReason}` : ""),
+    };
+  if (input.inputLost === true)
+    return {
+      kind: "input-lost",
+      text: "输入未同步",
+      tone: "bad",
+      reason:
+        "断线前后输入的内容有一部分没有发到远程页面：页面已经换了，或断开太久。输入框里显示的是远程页面现有的内容，请检查后重新输入。",
     };
   if (!input.inputReady)
     return {
