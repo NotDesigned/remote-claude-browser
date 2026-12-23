@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { GATE_PATH } from "./api";
 import { useAsyncAction } from "./async-action";
 import { Panel, useConfirm } from "./panel";
+import { usePolling } from "./polling";
 import { LoadError, Loading, Notices, Row } from "./ui";
 import {
   changeMyPassword,
@@ -25,10 +26,11 @@ export function AccountPanel({
   initialNotice?: string;
 }) {
   const { confirm, dialog } = useConfirm();
-  const [sessions, setSessions] = useState<MyBrowserSession[] | null>(null);
+  const polled = usePolling(myBrowserSessions, 5000);
+  const sessions = polled.data;
   const [currentPassword, setCurrentPassword] = useState("");
   const [password, setPassword] = useState("");
-  const { busy, error, notice, setError, setNotice, run } = useAsyncAction(initialNotice ?? null);
+  const { busy, error, notice, setNotice, run } = useAsyncAction(initialNotice ?? null);
   // What sign-in methods the account has decides which password section shows: wait for it.
   const [account, setAccount] = useState<MyAccount | "loading" | { failed: string }>("loading");
   const [accountAttempt, setAccountAttempt] = useState(0);
@@ -47,19 +49,6 @@ export function AccountPanel({
       active = false;
     };
   }, [accountAttempt]);
-  useEffect(() => {
-    let active = true;
-    void myBrowserSessions()
-      .then((result) => {
-        if (active) setSessions(result);
-      })
-      .catch((failure) => {
-        if (active) setError((failure as Error).message);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
   const endSession = async (session: MyBrowserSession) => {
     if (
       busy ||
@@ -73,7 +62,7 @@ export function AccountPanel({
       return;
     await run(async () => {
       await endMyBrowserSession(session.sid);
-      setSessions((items) => items!.filter((item) => item.sid !== session.sid));
+      await polled.refresh();
       setNotice("会话已结束，浏览器配置已保留。");
       onSessionEnded(session.sid);
     });
@@ -87,27 +76,12 @@ export function AccountPanel({
       closeLabel="关闭我的账号"
     >
       <div class="dialog-body">
-        <Notices errors={[error]} notice={notice} />
+        <Notices errors={[error]} polled={polled} notice={notice} />
         <section class="section" aria-labelledby="account-sessions-title">
-          <div class="section-head">
-            <h3 id="account-sessions-title">我的浏览器会话</h3>
-            <button
-              type="button"
-              class="btn quiet"
-              disabled={busy}
-              onClick={() => {
-                setError(null);
-                void myBrowserSessions()
-                  .then(setSessions)
-                  .catch((failure) => setError((failure as Error).message));
-              }}
-            >
-              刷新
-            </button>
-          </div>
+          <h3 id="account-sessions-title">我的浏览器会话</h3>
           <p class="hint">包括其他设备上的会话。结束会话不会退出网站账号。</p>
-          {sessions === null ? (
-            <Loading>正在加载会话…</Loading>
+          {sessions === undefined ? (
+            !polled.error && <Loading>正在加载会话…</Loading>
           ) : sessions.length === 0 ? (
             <p class="empty">暂无浏览器会话。</p>
           ) : (

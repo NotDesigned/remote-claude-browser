@@ -229,13 +229,43 @@ export function CpaPanel({
           : null;
   const pending = oauth?.proxyId === selectedOAuthProxy ? oauth : null;
   const sameExit = browserSessionId !== undefined && browserProxyId === pending?.proxyId;
+  const createInstance = (
+    <div class="actions">
+      {!own && (
+        <button
+          type="button"
+          class={instances.length > 0 ? "btn" : "btn primary"}
+          disabled={busy || loading}
+          onClick={() => create("user")}
+        >
+          创建我的 CPA 实例
+        </button>
+      )}
+      {user.role === "admin" && !shared && (
+        <button
+          type="button"
+          class="btn"
+          disabled={busy || loading}
+          onClick={() => create("shared")}
+        >
+          创建共享 CPA 实例
+        </button>
+      )}
+    </div>
+  );
   return (
     <div aria-busy={busy || loading}>
       <Notices errors={[error]} polled={{ error: loadError, refresh: load }} notice={notice} />
       <section class="section" aria-label="CPA 实例">
         {loading && <Loading>正在读取 CPA 实例…</Loading>}
-        <div class="section-head">
-          {instances.length > 0 ? (
+        {!loading && instances.length === 0 && !loadError && (
+          <div class="first-use">
+            <p class="hint">CPA 实例把 Claude 授权接成 API，和浏览器里的网站登录互相独立。</p>
+            {createInstance}
+          </div>
+        )}
+        {instances.length > 0 && (
+          <div class="section-head">
             <nav class="segmented" aria-label="CPA 实例">
               {instances.map((item) => (
                 <button
@@ -253,34 +283,9 @@ export function CpaPanel({
                 </button>
               ))}
             </nav>
-          ) : (
-            !loading && (
-              <p class="hint">CPA 实例把 Claude 授权接成 API，和浏览器里的网站登录互相独立。</p>
-            )
-          )}
-          <div class="actions">
-            {!own && (
-              <button
-                type="button"
-                class={instances.length > 0 ? "btn" : "btn primary"}
-                disabled={busy || loading}
-                onClick={() => create("user")}
-              >
-                创建我的 CPA 实例
-              </button>
-            )}
-            {user.role === "admin" && !shared && (
-              <button
-                type="button"
-                class="btn"
-                disabled={busy || loading}
-                onClick={() => create("shared")}
-              >
-                创建共享 CPA 实例
-              </button>
-            )}
+            {createInstance}
           </div>
-        </div>
+        )}
         {instance && state && (
           <div class="section-head">
             <div class="row" role="status">
