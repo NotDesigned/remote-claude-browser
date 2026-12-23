@@ -164,7 +164,6 @@ export function createReturnedDocumentCheck(): (
   return (event, framesFound) => {
     if (event.type === EventType.FullSnapshot) {
       attached.clear();
-      frames.clear();
       for (const id of framesFound?.[0] ?? []) frames.add(id);
       return false;
     }

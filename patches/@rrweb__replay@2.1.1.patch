@@ -1,5 +1,5 @@
 diff --git a/dist/replay.cjs b/dist/replay.cjs
-index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..53e38eb2d1376f73aa454ffc6f43f899516ec3da 100644
+index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..2966c243bcadb57fe4f3b4167d82ead1ccbcd756 100644
 --- a/dist/replay.cjs
 +++ b/dist/replay.cjs
 @@ -45,11 +45,10 @@ class Mirror {
@@ -37,7 +37,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..53e38eb2d1376f73aa454ffc6f43f899
  }
 +// A select shows its first option, unless the page has one that shows none.
 +function selectNone(node2, n2) {
-+  if (n2.tagName === "select" && n2.attributes.value === "" && !node2.querySelector("option[selected]")) node2.selectedIndex = -1;
++  if (n2.tagName === "select" && n2.attributes.value === "" && ![...node2.options].some((option) => option.hasAttribute("selected"))) node2.selectedIndex = -1;
 +}
  function visit(mirror2, onVisit) {
    function walk(node2) {
@@ -240,7 +240,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..53e38eb2d1376f73aa454ffc6f43f899
          targetHost2.shadowRoot.adoptedStyleSheets = stylesToAdopt;
        else if (targetHost2.nodeName === "#document")
 diff --git a/dist/replay.js b/dist/replay.js
-index 55c239020841f7a3340d0caeffeea1fc82a34771..acb3b052fa84cee259ea56ea8e8a5639dc92ce29 100644
+index 55c239020841f7a3340d0caeffeea1fc82a34771..46268192e8539f0cbee5dd2aaedb17831ecb8283 100644
 --- a/dist/replay.js
 +++ b/dist/replay.js
 @@ -43,11 +43,10 @@ class Mirror {
@@ -278,7 +278,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..acb3b052fa84cee259ea56ea8e8a5639
  }
 +// A select shows its first option, unless the page has one that shows none.
 +function selectNone(node2, n2) {
-+  if (n2.tagName === "select" && n2.attributes.value === "" && !node2.querySelector("option[selected]")) node2.selectedIndex = -1;
++  if (n2.tagName === "select" && n2.attributes.value === "" && ![...node2.options].some((option) => option.hasAttribute("selected"))) node2.selectedIndex = -1;
 +}
  function visit(mirror2, onVisit) {
    function walk(node2) {

@@ -47,7 +47,7 @@ index b143dd4af725e383dee82b164275c6c78cfbd5c7..29599d3051a695ac8c2abd7410e7558c
 +
  export { }
 diff --git a/dist/record.js b/dist/record.js
-index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d8fbdc215 100644
+index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..278b099081546428b6a6fe7cae95ae24598acc51 100644
 --- a/dist/record.js
 +++ b/dist/record.js
 @@ -96,6 +96,60 @@ const testableMethods = {
@@ -193,17 +193,27 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
      if (typeof wrapped === "function") {
        wrapped.prototype = wrapped.prototype || {};
        Object.defineProperties(wrapped, {
-@@ -373,6 +461,9 @@ function isCSSImportRule(rule) {
+@@ -373,6 +461,19 @@ function isCSSImportRule(rule) {
  function isCSSStyleRule(rule) {
    return "selectorText" in rule;
  }
 +// The document of each same-origin frame that the viewer was last given, with its root element:
 +// document.open keeps the one and not the other.
 +const frameDocuments = /* @__PURE__ */ new WeakMap();
++// What undoes the listening in each shadow root and frame document that the viewer has: kept longer,
++// it keeps the root or the document too.
++const listeners = /* @__PURE__ */ new Map();
++function leave(node) {
++  const handlers = listeners.get(node);
++  if (!handlers) return;
++  listeners.delete(node);
++  // A document that has left its frame has taken them along, and its window is another one's by now.
++  if (node.defaultView !== null) handlers.forEach((handler) => handler());
++}
  class Mirror {
    constructor() {
      __publicField(this, "idNodeMap", /* @__PURE__ */ new Map());
-@@ -398,11 +489,11 @@ class Mirror {
+@@ -398,11 +499,12 @@ class Mirror {
    removeNodeFromMap(n) {
      const id = this.getId(n);
      this.idNodeMap.delete(id);
@@ -212,15 +222,16 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
 -        (childNode) => this.removeNodeFromMap(childNode)
 -      );
 -    }
++    leave(n);
 +    for (let child = firstChild(n); child; child = nextSibling(child)) this.removeNodeFromMap(child);
 +    // The viewer drops these with the node.
-+    if (hasShadowRoot(n))
-+      for (let child = firstChild(index.shadowRoot(n)); child; child = nextSibling(child)) this.removeNodeFromMap(child);
++    const root = index.shadowRoot(n);
++    if (root) this.removeNodeFromMap(root);
 +    if (frameDocuments.has(n)) this.removeNodeFromMap(frameDocuments.get(n).doc);
    }
    has(id) {
      return this.idNodeMap.has(id);
-@@ -461,7 +552,7 @@ function is2DCanvasBlank(canvas) {
+@@ -461,7 +563,7 @@ function is2DCanvasBlank(canvas) {
    for (let x = 0; x < canvas.width; x += chunkSize) {
      for (let y = 0; y < canvas.height; y += chunkSize) {
        const getImageData = ctx.getImageData;
@@ -229,7 +240,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
        const pixelBuffer = new Uint32Array(
          // eslint-disable-next-line @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access
          originalGetImageData.call(
-@@ -839,6 +930,13 @@ function needMaskingText(node, maskTextClass, maskTextSelector, checkAncestors)
+@@ -839,6 +941,13 @@ function needMaskingText(node, maskTextClass, maskTextSelector, checkAncestors)
    }
    return false;
  }
@@ -243,16 +254,29 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
  function onceIframeLoaded(iframeEl, listener, iframeLoadTimeout) {
    const win = iframeEl.contentWindow;
    if (!win) {
-@@ -858,7 +956,7 @@ function onceIframeLoaded(iframeEl, listener, iframeLoadTimeout) {
+@@ -851,26 +960,35 @@ function onceIframeLoaded(iframeEl, listener, iframeLoadTimeout) {
+   } catch (error) {
+     return;
+   }
+-  if (readyState !== "complete") {
++  // Once it is parsed it can be sent, and what still loads in it follows.
++  if (readyState === "loading") {
+     const timer = setTimeout(() => {
+       if (!fired) {
+         listener();
          fired = true;
        }
      }, iframeLoadTimeout);
 -    iframeEl.addEventListener("load", () => {
-+    onIframeLoadEvent(iframeEl, () => {
++    const parsed = () => {
        clearTimeout(timer);
        fired = true;
        listener();
-@@ -867,10 +965,16 @@ function onceIframeLoaded(iframeEl, listener, iframeLoadTimeout) {
+-    });
++    };
++    on("DOMContentLoaded", parsed, win.document);
++    onIframeLoadEvent(iframeEl, parsed);
+     return;
    }
    const blankUrl = "about:blank";
    if (win.location.href !== blankUrl || iframeEl.src === blankUrl || iframeEl.src === "") {
@@ -263,7 +287,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
 +    return setTimeout(() => {
 +      const now = iframeEl.contentDocument;
 +      if (now === doc) listener();
-+      // Another document is loading: it is sent when it is all there, not the part there is by now.
++      // Another document is there by now, and maybe a part of it only.
 +      else if (now && now.readyState !== "complete") onceIframeLoaded(iframeEl, listener, iframeLoadTimeout);
 +    }, 0);
    }
@@ -272,7 +296,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
  }
  function onceStylesheetLoaded(link, listener, styleSheetLoadTimeout) {
    let fired = false;
-@@ -1021,15 +1125,18 @@ function serializeElementNode(n, options) {
+@@ -1021,15 +1139,18 @@ function serializeElementNode(n, options) {
    const needBlock = _isBlockedElement(n, blockClass, blockSelector);
    const tagName = getValidTagName(n);
    let attributes = {};
@@ -298,7 +322,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
        );
      }
    }
-@@ -1061,7 +1168,9 @@ function serializeElementNode(n, options) {
+@@ -1061,7 +1182,9 @@ function serializeElementNode(n, options) {
    if (["input", "textarea", "select"].includes(tagName)) {
      const value = n.value;
      const checked = n.checked;
@@ -309,7 +333,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
        attributes.value = maskInputValue({
          element: n,
          type: getInputType(n),
-@@ -1072,6 +1181,8 @@ function serializeElementNode(n, options) {
+@@ -1072,6 +1195,8 @@ function serializeElementNode(n, options) {
        });
      } else if (checked) {
        attributes.checked = checked;
@@ -318,7 +342,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
      }
    }
    if (tagName === "option") {
-@@ -1283,7 +1394,8 @@ function serializeNodeWithId(n, options) {
+@@ -1283,7 +1408,8 @@ function serializeNodeWithId(n, options) {
    } = options;
    let { needsMask } = options;
    let { preserveWhiteSpace = true } = options;
@@ -328,7 +352,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
      const checkAncestors = needsMask === void 0;
      needsMask = needMaskingText(
        n,
-@@ -1367,7 +1479,7 @@ function serializeNodeWithId(n, options) {
+@@ -1367,7 +1493,7 @@ function serializeNodeWithId(n, options) {
        keepIframeSrcFn,
        cssCaptured: false
      };
@@ -337,7 +361,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
      else {
        if (serializedNode.type === NodeType.Element && serializedNode.attributes._cssText !== void 0 && typeof serializedNode.attributes._cssText === "string") {
          bypassOptions.cssCaptured = true;
-@@ -1398,7 +1510,13 @@ function serializeNodeWithId(n, options) {
+@@ -1398,7 +1524,13 @@ function serializeNodeWithId(n, options) {
      onceIframeLoaded(
        n,
        () => {
@@ -351,16 +375,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
          if (iframeDoc && onIframeLoad) {
            const serializedIframeNode = serializeNodeWithId(iframeDoc, {
              doc: iframeDoc,
-@@ -1440,7 +1558,7 @@ function serializeNodeWithId(n, options) {
-     onceStylesheetLoaded(
-       n,
-       () => {
--        if (onStylesheetLoad) {
-+        if (onStylesheetLoad && mirror2.has(mirror2.getId(n))) {
-           const serializedLinkNode = serializeNodeWithId(n, {
-             doc,
-             mirror: mirror2,
-@@ -1672,6 +1790,23 @@ function throttle(func, wait, options = {}) {
+@@ -1672,6 +1804,23 @@ function throttle(func, wait, options = {}) {
  }
  function hookSetter(target, key, d, isRevoked, win = window) {
    const original = win.Object.getOwnPropertyDescriptor(target, key);
@@ -384,16 +399,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
    win.Object.defineProperty(
      target,
      key,
-@@ -1743,7 +1878,7 @@ function isIgnored(n, mirror2, slimDOMOptions) {
- }
- function isAncestorRemoved(target, mirror2) {
-   if (isShadowRoot(target)) {
--    return false;
-+    return isAncestorRemoved(index.host(target), mirror2);
-   }
-   const id = mirror2.getId(target);
-   if (!mirror2.has(id)) {
-@@ -1926,6 +2061,8 @@ class DoubleLinkedList {
+@@ -1926,6 +2075,8 @@ class DoubleLinkedList {
      this.length--;
    }
  }
@@ -402,7 +408,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
  const moveKey = (id, parentId) => `${id}@${parentId}`;
  class MutationBuffer {
    constructor() {
-@@ -1935,8 +2072,8 @@ class MutationBuffer {
+@@ -1935,8 +2086,8 @@ class MutationBuffer {
      __publicField(this, "attributes", []);
      __publicField(this, "attributeMap", /* @__PURE__ */ new WeakMap());
      __publicField(this, "removes", []);
@@ -413,7 +419,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
      /**
       * the browser MutationObserver emits multiple mutations after
       * a delay for performance reasons, making tracing added nodes hard
-@@ -1956,8 +2093,6 @@ class MutationBuffer {
+@@ -1956,8 +2107,6 @@ class MutationBuffer {
       */
      __publicField(this, "addedSet", /* @__PURE__ */ new Set());
      __publicField(this, "movedSet", /* @__PURE__ */ new Set());
@@ -422,7 +428,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
      __publicField(this, "mutationCb");
      __publicField(this, "blockClass");
      __publicField(this, "blockSelector");
-@@ -1972,13 +2107,11 @@ class MutationBuffer {
+@@ -1972,13 +2121,11 @@ class MutationBuffer {
      __publicField(this, "inlineImages");
      __publicField(this, "slimDOMOptions");
      __publicField(this, "dataURLOptions");
@@ -436,7 +442,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
      __publicField(this, "unattachedDoc");
      __publicField(this, "processMutations", (mutations) => {
        mutations.forEach(this.processMutation);
-@@ -1991,74 +2124,85 @@ class MutationBuffer {
+@@ -1991,74 +2138,84 @@ class MutationBuffer {
        const adds = [];
        const addedIds = /* @__PURE__ */ new Set();
        const addList = new DoubleLinkedList();
@@ -482,10 +488,12 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
 +              currentN
 +            );
 +          }
++          if (hasShadowRoot(currentN)) {
++            this.shadowDomManager.addShadowRoot(index.shadowRoot(currentN));
++          }
 +        },
 +        onIframeLoad: (iframe, childSn) => {
 +          this.iframeManager.attachIframe(iframe, childSn);
-+          this.shadowDomManager.observeAttachShadow(iframe);
 +        },
 +        onStylesheetLoad: (link, childSn) => {
 +          this.stylesheetManager.attachLinkElement(link, childSn);
@@ -569,14 +577,11 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
 +        serializeOptions.cssCaptured = cssCaptured;
 +        const sn = serializeNodeWithId(n, serializeOptions);
          if (sn) {
-+          if (sn.attributes && sn.attributes.value !== void 0 || sn.tagName === "input") lastInputValueMap.delete(n);
-+          if (hasShadowRoot(n)) {
-+            this.shadowDomManager.addShadowRoot(index.shadowRoot(n), index.ownerDocument(n));
-+          }
++          lastInputValueMap.delete(n);
            adds.push({
              parentId,
              nextId,
-@@ -2067,30 +2211,17 @@ class MutationBuffer {
+@@ -2067,30 +2224,19 @@ class MutationBuffer {
            addedIds.add(sn.id);
          }
        };
@@ -599,6 +604,8 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
 -        }
 -      }
 +      for (const n of this.removedSet) this.mirror.removeNodeFromMap(n);
++      // The viewer drops what is in a node with it.
++      const removes = this.removes.filter(({ parentId }) => this.mirror.has(parentId));
 +      // Whatever way it went, a node that is in the page now and not in the viewer is added.
 +      for (const n of this.movedSet) pushAdd(n);
 +      for (const n of this.addedSet) pushAdd(n);
@@ -614,7 +621,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
            if (parentId !== -1 && nextId !== -1) {
              node = candidate;
            }
-@@ -2101,8 +2232,8 @@ class MutationBuffer {
+@@ -2101,8 +2247,8 @@ class MutationBuffer {
              const _node = tailNode;
              tailNode = tailNode.previous;
              if (_node) {
@@ -625,7 +632,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
                if (nextId === -1) continue;
                else if (parentId !== -1) {
                  node = _node;
-@@ -2112,8 +2243,8 @@ class MutationBuffer {
+@@ -2112,8 +2258,8 @@ class MutationBuffer {
                  const parent = index.parentNode(unhandledNode);
                  if (parent && parent.nodeType === Node.DOCUMENT_FRAGMENT_NODE) {
                    const shadowHost = index.host(parent);
@@ -636,7 +643,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
                      node = _node;
                      break;
                    }
-@@ -2130,7 +2261,7 @@ class MutationBuffer {
+@@ -2130,7 +2276,7 @@ class MutationBuffer {
          }
          candidate = node.previous;
          addList.removeNode(node.value);
@@ -645,32 +652,38 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
        }
        const payload = {
          texts: this.texts.map((text) => {
-@@ -2163,19 +2294,12 @@ class MutationBuffer {
-         removes: this.removes,
+@@ -2160,22 +2306,22 @@ class MutationBuffer {
+             attributes
+           };
+         }).filter((attribute) => !addedIds.has(attribute.id)).filter((attribute) => this.mirror.has(attribute.id)),
+-        removes: this.removes,
++        removes,
          adds
        };
 -      if (!payload.texts.length && !payload.attributes.length && !payload.removes.length && !payload.adds.length) {
 -        return;
+-      }
 +      const { fields } = this;
-+      this.forget();
-+      if (payload.texts.length || payload.attributes.length || payload.removes.length || payload.adds.length) {
-+        this.mutationCb(payload);
-       }
--      this.texts = [];
--      this.attributes = [];
--      this.attributeMap = /* @__PURE__ */ new WeakMap();
--      this.removes = [];
--      this.addedSet = /* @__PURE__ */ new Set();
--      this.movedSet = /* @__PURE__ */ new Set();
+       this.texts = [];
+       this.attributes = [];
+       this.attributeMap = /* @__PURE__ */ new WeakMap();
+       this.removes = [];
++      this.removedSet = /* @__PURE__ */ new Set();
++      this.fields = /* @__PURE__ */ new Set();
+       this.addedSet = /* @__PURE__ */ new Set();
+       this.movedSet = /* @__PURE__ */ new Set();
 -      this.droppedSet = /* @__PURE__ */ new Set();
 -      this.removesSubTreeCache = /* @__PURE__ */ new Set();
 -      this.movedMap = {};
 -      this.mutationCb(payload);
++      if (payload.texts.length || payload.attributes.length || payload.removes.length || payload.adds.length) {
++        this.mutationCb(payload);
++      }
 +      for (const target of fields) this.shared.recordField({ target, isTrusted: false });
      });
      __publicField(this, "genTextAreaValueMutation", (textarea) => {
        let item = this.attributeMap.get(textarea);
-@@ -2189,16 +2313,14 @@ class MutationBuffer {
+@@ -2189,16 +2335,14 @@ class MutationBuffer {
          this.attributes.push(item);
          this.attributeMap.set(textarea, item);
        }
@@ -690,7 +703,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
          maskInputFn: this.maskInputFn
        });
      });
-@@ -2225,8 +2347,15 @@ class MutationBuffer {
+@@ -2225,8 +2369,18 @@ class MutationBuffer {
          }
          case "attributes": {
            const target = m.target;
@@ -703,11 +716,14 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
 +            this.fields.add(target);
 +            if (attributeName === "checked") value = target.checked ? "" : null;
 +            else if (target.type !== "checkbox" && target.type !== "radio") value = target.value;
++          } else if (target.tagName === "INPUT") {
++            // Of another type, or with other limits, a field can show something else than was last said.
++            lastInputValueMap.delete(target);
 +          } else if (target.tagName === "OPTION" && attributeName === "selected") this.fields.add(target);
            if (attributeName === "value") {
              const type = getInputType(target);
              value = maskInputValue({
-@@ -2264,7 +2393,7 @@ class MutationBuffer {
+@@ -2264,7 +2418,7 @@ class MutationBuffer {
            }
            if (!ignoreAttribute(target.tagName, attributeName)) {
              item.attributes[attributeName] = transformAttribute(
@@ -716,7 +732,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
                toLowerCase(target.tagName),
                toLowerCase(attributeName),
                value
-@@ -2274,7 +2403,7 @@ class MutationBuffer {
+@@ -2274,7 +2428,7 @@ class MutationBuffer {
                  try {
                    this.unattachedDoc = document.implementation.createHTMLDocument();
                  } catch (e) {
@@ -725,7 +741,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
                  }
                }
                const old = this.unattachedDoc.createElement("span");
-@@ -2316,29 +2445,25 @@ class MutationBuffer {
+@@ -2316,29 +2470,23 @@ class MutationBuffer {
              this.genTextAreaValueMutation(m.target);
              return;
            }
@@ -748,22 +764,26 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
 -            else if (this.movedSet.has(n) && this.movedMap[moveKey(nodeId, parentId)]) {
 -              deepDelete(this.movedSet, n);
 -            } else {
+-              this.removes.push({
+-                parentId,
+-                id: nodeId,
+-                isShadow: isShadowRoot(m.target) && isNativeShadowDom(m.target) ? true : void 0
+-              });
+-              processRemoves(n, this.removesSubTreeCache);
+-            }
+-            this.mapRemoves.push(n);
 +            // Only the first time does the node leave the place the viewer has it in.
 +            if (!this.mirror.has(nodeId) || this.removedSet.has(n)) return;
 +            this.removedSet.add(n);
-+            if (!isAncestorRemoved(m.target, this.mirror)) {
-               this.removes.push({
-                 parentId,
-                 id: nodeId,
-                 isShadow: isShadowRoot(m.target) && isNativeShadowDom(m.target) ? true : void 0
-               });
--              processRemoves(n, this.removesSubTreeCache);
-             }
--            this.mapRemoves.push(n);
++            this.removes.push({
++              parentId,
++              id: nodeId,
++              isShadow: isShadowRoot(m.target) && isNativeShadowDom(m.target) ? true : void 0
++            });
            });
            break;
          }
-@@ -2347,32 +2472,20 @@ class MutationBuffer {
+@@ -2347,32 +2495,20 @@ class MutationBuffer {
      /**
       * Make sure you check if `n`'s parent is blocked before calling this function
       * */
@@ -799,7 +819,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
          }
        }
      });
-@@ -2393,17 +2506,36 @@ class MutationBuffer {
+@@ -2393,17 +2529,25 @@ class MutationBuffer {
        "inlineImages",
        "slimDOMOptions",
        "dataURLOptions",
@@ -815,50 +835,19 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
        this[key] = options[key];
      });
    }
-+  // A root with nothing in it hides what its host showed, and no change of the page says so.
++  // Also with nothing in it, a root hides what its host showed, and no change of the page says so.
 +  hide(host) {
-+    this.flush();
-+    if (!this.mirror.has(this.mirror.getId(host)) || index.shadowRoot(host).firstChild) return;
-+    this.processMutations([{ type: "childList", target: index.parentNode(host), addedNodes: [host], removedNodes: [host] }]);
++    this.attributes.push({ node: host, attributes: { rr_shadowRoot: "" } });
++    nextTask(this.emit);
 +  }
 +  flush() {
 +    const mutations = reflectApply(takeRecords, this.observer, []);
 +    if (mutations.length > 0) this.processMutations(mutations);
 +  }
-+  forget() {
-+    this.texts = [];
-+    this.attributes = [];
-+    this.attributeMap = /* @__PURE__ */ new WeakMap();
-+    this.removes = [];
-+    this.removedSet = /* @__PURE__ */ new Set();
-+    this.fields = /* @__PURE__ */ new Set();
-+    this.addedSet = /* @__PURE__ */ new Set();
-+    this.movedSet = /* @__PURE__ */ new Set();
-+  }
    freeze() {
      this.frozen = true;
      this.canvasManager.freeze();
-@@ -2423,7 +2555,9 @@ class MutationBuffer {
-   unlock() {
-     this.locked = false;
-     this.canvasManager.unlock();
--    this.emit();
-+    // The snapshot just taken holds every change until now.
-+    reflectApply(takeRecords, this.observer, []);
-+    this.forget();
-   }
-   reset() {
-     this.shadowDomManager.reset();
-@@ -2440,7 +2574,7 @@ function processRemoves(n, cache) {
-     const next = queue.pop();
-     if (cache.has(next)) continue;
-     cache.add(next);
--    index.childNodes(next).forEach((n2) => queue.push(n2));
-+    for (let n2 = firstChild(next); n2; n2 = nextSibling(n2)) queue.push(n2);
-   }
-   return;
- }
-@@ -2505,14 +2639,21 @@ function getEventTarget(event) {
+@@ -2505,14 +2649,21 @@ function getEventTarget(event) {
    }
    return event && event.target;
  }
@@ -887,7 +876,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
    observer.observe(rootEl, {
      attributes: true,
      attributeOldValue: true,
-@@ -2689,13 +2830,12 @@ function initScrollObserver({
+@@ -2689,13 +2840,12 @@ function initScrollObserver({
    blockSelector,
    sampling
  }) {
@@ -907,7 +896,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
          const id = mirror2.getId(target);
          if (target === doc && doc.defaultView) {
            const scrollLeftTop = getWindowScroll(doc.defaultView);
-@@ -2711,11 +2851,16 @@ function initScrollObserver({
+@@ -2711,11 +2861,16 @@ function initScrollObserver({
              y: target.scrollTop
            });
          }
@@ -928,19 +917,24 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
  }
  function initViewportResizeObserver({ viewportResizeCb }, { win }) {
    let lastH = -1;
-@@ -2740,7 +2885,10 @@ function initViewportResizeObserver({ viewportResizeCb }, { win }) {
+@@ -2740,6 +2895,16 @@ function initViewportResizeObserver({ viewportResizeCb }, { win }) {
    return on("resize", updateDimension, win);
  }
  const INPUT_TAGS = ["INPUT", "TEXTAREA", "SELECT"];
--const lastInputValueMap = /* @__PURE__ */ new WeakMap();
-+// Asked of the form itself, `elements` can be a field of that name.
-+const formFields = typeof HTMLFormElement === "function" ? Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "elements").get : null;
-+// What was last said of a field, unless a snapshot or an add has said something since.
-+let lastInputValueMap = /* @__PURE__ */ new WeakMap();
++const formElements = typeof HTMLFormElement === "function" ? Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "elements").get : null;
++// Asked of the form itself: `elements` can be a field of that name. A page can send the event to
++// anything, and hears of no error.
++function formFields(form) {
++  try {
++    return reflectApply(formElements, form, []);
++  } catch {
++    return [];
++  }
++}
+ const lastInputValueMap = /* @__PURE__ */ new WeakMap();
  function initInputObserver({
    inputCb,
-   doc,
-@@ -2752,21 +2900,25 @@ function initInputObserver({
+@@ -2752,15 +2917,16 @@ function initInputObserver({
    maskInputOptions,
    maskInputFn,
    sampling,
@@ -961,16 +955,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
      if (!target || !tagName || INPUT_TAGS.indexOf(tagName) < 0 || isBlocked(target, blockClass, blockSelector, true)) {
        return;
      }
-     if (target.classList.contains(ignoreClass) || ignoreSelector && target.matches(ignoreSelector)) {
-       return;
-     }
-+    // What the page changed before this is sent before it: options that come or go after a select was
-+    // set to show none have it show one.
-+    mutationBuffers.forEach((buffer) => buffer.flush());
-     let text = target.value;
-     let isChecked = false;
-     const type = getInputType(target) || "";
-@@ -2782,38 +2934,49 @@ function initInputObserver({
+@@ -2782,44 +2948,63 @@ function initInputObserver({
          maskInputFn
        });
      }
@@ -1021,15 +1006,58 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
      (eventName) => on(eventName, callbackWrapper(eventHandler), doc)
    );
 +  // A form resets its fields after the event, and says no more about it.
-+  handlers.push(
-+    on("reset", (event) => nextTask(callbackWrapper(() => {
-+      for (const field of formFields.call(event.target)) eventHandler({ target: field, isTrusted: false });
-+    })), doc)
-+  );
++  shared.recordReset = ({ target }) => nextTask(callbackWrapper(() => {
++    for (const field of formFields(target)) eventHandler({ target: field, isTrusted: false });
++  }));
++  handlers.push(on("reset", shared.recordReset, doc));
    const currentWindow = doc.defaultView;
    if (!currentWindow) {
      return () => {
-@@ -2913,10 +3076,13 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
+       handlers.forEach((h) => h());
+     };
+   }
++  if (currentWindow !== window) handlers.push(...hookFields(currentWindow, shared));
++  return callbackWrapper(() => {
++    handlers.forEach((h) => h());
++  });
++}
++// In the recorder's own window before any script of the page: React keeps the setter it finds when it
++// puts a field in.
++function hookFields(currentWindow, shared) {
++  const handlers = [];
+   const propertyDescriptor = currentWindow.Object.getOwnPropertyDescriptor(
+     currentWindow.HTMLInputElement.prototype,
+     "value"
+@@ -2841,7 +3026,7 @@ function initInputObserver({
+           p[1],
+           {
+             set() {
+-              callbackWrapper(eventHandler)({
++              shared.recordField && shared.recordField({
+                 target: this,
+                 isTrusted: false
+                 // userTriggered to false as this could well be programmatic
+@@ -2854,9 +3039,7 @@ function initInputObserver({
+       )
+     );
+   }
+-  return callbackWrapper(() => {
+-    handlers.forEach((h) => h());
+-  });
++  return handlers;
+ }
+ function getNestedCSSRulePositions(rule) {
+   const positions = [];
+@@ -2882,6 +3065,8 @@ function getIdAndStyleId(sheet, mirror2, styleMirror) {
+   if (!sheet) return {};
+   if (sheet.ownerNode) id = mirror2.getId(sheet.ownerNode);
+   else styleId = styleMirror.getId(sheet);
++  // It comes to the viewer with the sheet as it is then.
++  if (id !== void 0 && !mirror2.has(id)) return {};
+   return {
+     styleId,
+     id
+@@ -2913,10 +3098,13 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
        }
      )
    });
@@ -1044,7 +1072,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
    const deleteRule = win.CSSStyleSheet.prototype.deleteRule;
    win.CSSStyleSheet.prototype.deleteRule = new Proxy(deleteRule, {
      apply: callbackWrapper(
-@@ -2938,9 +3104,12 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
+@@ -2938,9 +3126,12 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
        }
      )
    });
@@ -1058,7 +1086,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
    let replace;
    if (win.CSSStyleSheet.prototype.replace) {
      replace = win.CSSStyleSheet.prototype.replace;
-@@ -2964,6 +3133,7 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
+@@ -2964,6 +3155,7 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
          }
        )
      });
@@ -1066,7 +1094,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
    }
    let replaceSync;
    if (win.CSSStyleSheet.prototype.replaceSync) {
-@@ -2988,6 +3158,7 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
+@@ -2988,6 +3180,7 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
          }
        )
      });
@@ -1074,7 +1102,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
    }
    const supportedNestedCSSRuleTypes = {};
    if (canMonkeyPatchNestedCSSRule("CSSGroupingRule")) {
-@@ -3068,6 +3239,8 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
+@@ -3068,6 +3261,8 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
          )
        }
      );
@@ -1083,7 +1111,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
    });
    return callbackWrapper(() => {
      win.CSSStyleSheet.prototype.insertRule = insertRule;
-@@ -3080,6 +3253,65 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
+@@ -3080,6 +3275,65 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
      });
    });
  }
@@ -1149,7 +1177,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
  function initAdoptedStyleSheetObserver({
    mirror: mirror2,
    stylesheetManager
-@@ -3096,6 +3328,15 @@ function initAdoptedStyleSheetObserver({
+@@ -3096,6 +3350,15 @@ function initAdoptedStyleSheetObserver({
    if (hostId === null || hostId === -1 || !patchTarget || !originalPropertyDescriptor)
      return () => {
      };
@@ -1165,7 +1193,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
    Object.defineProperty(host2, "adoptedStyleSheets", {
      configurable: originalPropertyDescriptor.configurable,
      enumerable: originalPropertyDescriptor.enumerable,
-@@ -3163,6 +3404,7 @@ function initStyleDeclarationObserver({
+@@ -3163,6 +3426,7 @@ function initStyleDeclarationObserver({
        }
      )
    });
@@ -1173,7 +1201,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
    const removeProperty = win.CSSStyleDeclaration.prototype.removeProperty;
    win.CSSStyleDeclaration.prototype.removeProperty = new Proxy(removeProperty, {
      apply: callbackWrapper(
-@@ -3192,6 +3434,7 @@ function initStyleDeclarationObserver({
+@@ -3192,6 +3456,7 @@ function initStyleDeclarationObserver({
        }
      )
    });
@@ -1181,11 +1209,28 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
    return callbackWrapper(() => {
      win.CSSStyleDeclaration.prototype.setProperty = setProperty;
      win.CSSStyleDeclaration.prototype.removeProperty = removeProperty;
-@@ -3568,6 +3811,24 @@ class CrossOriginIframeMirror {
+@@ -3307,7 +3572,7 @@ function initSelectionObserver(param) {
+     selectionCb({ ranges });
+   });
+   updateSelection();
+-  return on("selectionchange", updateSelection);
++  return on("selectionchange", updateSelection, doc);
+ }
+ function initCustomElementObserver({
+   doc,
+@@ -3479,8 +3744,6 @@ function initObservers(o, hooks = {}) {
+     );
+   }
+   return callbackWrapper(() => {
+-    mutationBuffers.forEach((b) => b.reset());
+-    mutationObserver == null ? void 0 : mutationObserver.disconnect();
+     cleanupMutationIframe();
+     mousemoveHandler();
+     mouseInteractionHandler();
+@@ -3568,6 +3831,23 @@ class CrossOriginIframeMirror {
      return remoteIdToIdMap;
    }
  }
-+const handledIframeMessages = new WeakSet();
 +/** Hardening: a child's message carries its payload under the session's key, and nothing else. */
 +function keyedIframeMessage(message) {
 +  const data = message.data;
@@ -1206,14 +1251,16 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
  class IframeManager {
    constructor(options) {
      __publicField(this, "iframes", /* @__PURE__ */ new WeakMap());
-@@ -3591,12 +3852,14 @@ class IframeManager {
+@@ -3591,12 +3871,16 @@ class IframeManager {
        )
      );
      this.mirror = options.mirror;
 +    activeIframeManager = this;
++    // One and the same: a window that is given it again has it once.
++    this.handleMessage = this.handleMessage.bind(this);
      if (this.recordCrossOriginIframes) {
 -      window.addEventListener("message", this.handleMessage.bind(this));
-+      window.addEventListener("message", this.handleMessage.bind(this), Boolean(hardening.messageKey));
++      window.addEventListener("message", this.handleMessage, Boolean(hardening.messageKey));
      }
    }
    addIframe(iframeEl) {
@@ -1223,17 +1270,28 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
      if (iframeEl.contentWindow)
        this.crossOriginIframeMap.set(iframeEl.contentWindow, iframeEl);
    }
-@@ -3605,6 +3868,9 @@ class IframeManager {
+@@ -3605,6 +3889,11 @@ class IframeManager {
    }
    attachIframe(iframeEl, childSn) {
      var _a2, _b;
 +    const doc = iframeEl.contentDocument, last = frameDocuments.get(iframeEl);
 +    if (last && last.doc !== doc) this.mirror.removeNodeFromMap(last.doc);
++    // One written anew (document.open) has lost its listeners.
++    else if (last && last.html !== doc.documentElement) leave(doc);
 +    frameDocuments.set(iframeEl, { doc, html: doc.documentElement });
      this.mutationCb({
        adds: [
          {
-@@ -3631,17 +3897,29 @@ class IframeManager {
+@@ -3621,7 +3910,7 @@ class IframeManager {
+     if (this.recordCrossOriginIframes)
+       (_a2 = iframeEl.contentWindow) == null ? void 0 : _a2.addEventListener(
+         "message",
+-        this.handleMessage.bind(this)
++        this.handleMessage
+       );
+     (_b = this.loadListener) == null ? void 0 : _b.call(this, iframeEl);
+     if (iframeEl.contentDocument && iframeEl.contentDocument.adoptedStyleSheets && iframeEl.contentDocument.adoptedStyleSheets.length > 0)
+@@ -3631,17 +3920,27 @@ class IframeManager {
        );
    }
    handleMessage(message) {
@@ -1245,10 +1303,8 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
      if (crossOriginMessageEvent.data.type !== "rrweb" || // To filter out the rrweb messages which are forwarded by some sites.
      crossOriginMessageEvent.origin !== crossOriginMessageEvent.data.origin)
        return;
-+    // Every re-attach and every restarted recorder adds a listener, and transforming the same
-+    // event again remaps its ids in place. Only the current recorder handles a message, once.
-+    if (activeIframeManager !== this || handledIframeMessages.has(message)) return;
-+    handledIframeMessages.add(message);
++    // One that was started again has a listener of its own.
++    if (activeIframeManager !== this) return;
      const iframeSourceWindow = message.source;
      if (!iframeSourceWindow) return;
      const iframeEl = this.crossOriginIframeMap.get(message.source);
@@ -1266,7 +1322,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
      );
      if (transformedEvent)
        this.wrappedEmit(
-@@ -3649,11 +3927,13 @@ class IframeManager {
+@@ -3649,11 +3948,13 @@ class IframeManager {
          crossOriginMessageEvent.data.isCheckout
        );
    }
@@ -1282,7 +1338,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
          this.crossOriginIframeStyleMirror.reset(iframeEl);
          this.replaceIdOnNode(e.data.node, iframeEl);
          const rootId = e.data.node.id;
-@@ -3734,7 +4014,7 @@ class IframeManager {
+@@ -3734,7 +4035,7 @@ class IframeManager {
            case IncrementalSource.Scroll:
            case IncrementalSource.CanvasMutation:
            case IncrementalSource.Input: {
@@ -1291,11 +1347,31 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
              return e;
            }
            case IncrementalSource.StyleSheetRule:
-@@ -3824,17 +4104,15 @@ class ShadowDomManager {
+@@ -3804,7 +4105,6 @@ class IframeManager {
+ }
+ class ShadowDomManager {
+   constructor(options) {
+-    __publicField(this, "shadowDoms", /* @__PURE__ */ new WeakSet());
+     __publicField(this, "mutationCb");
+     __publicField(this, "scrollCb");
+     __publicField(this, "bypassOptions");
+@@ -3818,24 +4118,25 @@ class ShadowDomManager {
+   }
+   init() {
+     this.reset();
+-    this.patchAttachShadow(Element, document);
++    this.restoreHandlers.push(this.patchAttachShadow(Element, document));
+   }
+   addShadowRoot(shadowRoot2, doc) {
      if (!isNativeShadowDom(shadowRoot2)) return;
-     if (this.shadowDoms.has(shadowRoot2)) return;
-     this.shadowDoms.add(shadowRoot2);
+-    if (this.shadowDoms.has(shadowRoot2)) return;
+-    this.shadowDoms.add(shadowRoot2);
 -    const [observer] = initMutationObserver(
++    if (listeners.has(shadowRoot2)) return;
++    const { shared } = this.bypassOptions;
++    // The event does not leave the root.
++    const handlers = [on("reset", (event) => shared.recordReset(event), shadowRoot2)];
++    listeners.set(shadowRoot2, handlers);
 +    initMutationObserver(
        {
          ...this.bypassOptions,
@@ -1307,10 +1383,12 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
        shadowRoot2
      );
 -    this.restoreHandlers.push(() => observer.disconnect());
-     this.restoreHandlers.push(
+-    this.restoreHandlers.push(
++    handlers.push(
        initScrollObserver({
          ...this.bypassOptions,
-@@ -3845,7 +4123,7 @@ class ShadowDomManager {
+         scrollCb: this.scrollCb,
+@@ -3845,13 +4146,13 @@ class ShadowDomManager {
          mirror: this.mirror
        })
      );
@@ -1319,7 +1397,14 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
        if (shadowRoot2.adoptedStyleSheets && shadowRoot2.adoptedStyleSheets.length > 0)
          this.bypassOptions.stylesheetManager.adoptStyleSheets(
            shadowRoot2.adoptedStyleSheets,
-@@ -3860,7 +4138,7 @@ class ShadowDomManager {
+           this.mirror.getId(index.host(shadowRoot2))
+         );
+-      this.restoreHandlers.push(
++      handlers.push(
+         initAdoptedStyleSheetObserver(
+           {
+             mirror: this.mirror,
+@@ -3860,14 +4161,13 @@ class ShadowDomManager {
            shadowRoot2
          )
        );
@@ -1328,7 +1413,22 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
    }
    /**
     * Monkey patch 'attachShadow' of an IFrameElement to observe newly added shadow doms.
-@@ -3883,13 +4161,16 @@ class ShadowDomManager {
+    */
+   observeAttachShadow(iframeElement) {
+-    if (!iframeElement.contentWindow || !iframeElement.contentDocument) return;
+-    this.patchAttachShadow(
++    return this.patchAttachShadow(
+       iframeElement.contentWindow.Element,
+       iframeElement.contentDocument
+     );
+@@ -3877,20 +4177,22 @@ class ShadowDomManager {
+    */
+   patchAttachShadow(element, doc) {
+     const manager = this;
+-    this.restoreHandlers.push(
+-      patch(
++    return patch(
+         element.prototype,
          "attachShadow",
          function(original) {
            return function(option) {
@@ -1336,19 +1436,41 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
 +            const sRoot = reflectApply(original, this, arguments);
              const shadowRootEl = index.shadowRoot(this);
 -            if (shadowRootEl && inDom(this))
-+            if (shadowRootEl && inDom(this)) {
-               manager.addShadowRoot(shadowRootEl, doc);
-+              if (hardenedQueueMicrotask) hardenedQueueMicrotask(callbackWrapper(() => mutationBuffers[mutationBuffers.length - 1].hide(this)));
+-              manager.addShadowRoot(shadowRootEl, doc);
++            // A host the viewer does not have yet is added with its root.
++            if (shadowRootEl && manager.mirror.has(manager.mirror.getId(this))) {
++              manager.addShadowRoot(shadowRootEl);
++              mutationBuffers.forEach((buffer) => buffer.hide(this));
 +            }
              return sRoot;
            };
 -        }
+-      )
 +        },
 +        doc && doc.defaultView || void 0
-       )
      );
    }
-@@ -4644,6 +4925,17 @@ function record(options = {}) {
+   reset() {
+@@ -3901,7 +4203,7 @@ class ShadowDomManager {
+       }
+     });
+     this.restoreHandlers = [];
+-    this.shadowDoms = /* @__PURE__ */ new WeakSet();
++    listeners.forEach((_, node) => leave(node));
+   }
+ }
+ var chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+@@ -4476,7 +4778,8 @@ class StylesheetManager {
+     this.trackStylesheetInLinkElement(linkEl);
+   }
+   adoptStyleSheets(sheets, hostId) {
+-    if (sheets.length === 0) return;
++    // It comes to the viewer with its sheets.
++    if (!mirror.has(hostId)) return;
+     const adoptedStyleSheetData = {
+       id: hostId,
+       styleIds: []
+@@ -4644,6 +4947,17 @@ function record(options = {}) {
      }
      if (inEmittingFrame) {
        emit == null ? void 0 : emit(eventProcessor(e), isCheckout);
@@ -1366,17 +1488,16 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
      } else if (passEmitsToParent) {
        const message = {
          type: "rrweb",
-@@ -4717,7 +5009,8 @@ function record(options = {}) {
+@@ -4717,7 +5031,7 @@ function record(options = {}) {
          crossOriginIframeStyleMirror: iframeManager.crossOriginIframeStyleMirror
        });
    }
 -  const processedNodeManager = new ProcessedNodeManager();
-+  const shared = { recordField: () => {
-+  } };
++  const shared = {};
    canvasManager = new CanvasManager({
      recordCanvas,
      mutationCb: wrappedCanvasMutationEmit,
-@@ -4749,7 +5042,7 @@ function record(options = {}) {
+@@ -4749,7 +5063,7 @@ function record(options = {}) {
        stylesheetManager,
        canvasManager,
        keepIframeSrcFn,
@@ -1385,17 +1506,38 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
      },
      mirror
    });
-@@ -4771,6 +5064,9 @@ function record(options = {}) {
+@@ -4769,8 +5083,12 @@ function record(options = {}) {
+       isCheckout
+     );
      stylesheetManager.reset();
-     shadowDomManager.init();
+-    shadowDomManager.init();
++    // Each root is met again in the snapshot, and says its sheets. A frame's document that is in the
++    // page is listened to already.
++    listeners.forEach((_, node) => node.defaultView || leave(node));
      mutationBuffers.forEach((buf) => buf.lock());
 +    // The viewer starts again from this snapshot: until a frame's document is sent again, it has none.
 +    mirror.idNodeMap.clear();
-+    lastInputValueMap = /* @__PURE__ */ new WeakMap();
      const node = snapshot(document, {
        mirror,
        blockClass,
-@@ -4932,7 +5228,7 @@ function record(options = {}) {
+@@ -4798,7 +5116,6 @@ function record(options = {}) {
+       },
+       onIframeLoad: (iframe, childSn) => {
+         iframeManager.attachIframe(iframe, childSn);
+-        shadowDomManager.observeAttachShadow(iframe);
+       },
+       onStylesheetLoad: (linkEl, childSn) => {
+         stylesheetManager.attachLinkElement(linkEl, childSn);
+@@ -4826,7 +5143,7 @@ function record(options = {}) {
+       );
+   };
+   try {
+-    const handlers = [];
++    const handlers = hookFields(window, shared);
+     const observe = (doc) => {
+       var _a2;
+       return callbackWrapper(initObservers)(
+@@ -4932,7 +5249,7 @@ function record(options = {}) {
            iframeManager,
            stylesheetManager,
            shadowDomManager,
@@ -1404,32 +1546,27 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..35493918e163a8c47bb23b284dc3ae9d
            canvasManager,
            ignoreCSSAttributes,
            plugins: ((_a2 = plugins == null ? void 0 : plugins.filter((p) => p.observer)) == null ? void 0 : _a2.map((p) => ({
-@@ -4950,9 +5246,15 @@ function record(options = {}) {
-         hooks
-       );
+@@ -4952,7 +5269,8 @@ function record(options = {}) {
      };
-+    // A snapshot sends a frame's document again, which is observed already. One written anew
-+    // (document.open) has lost its listeners.
-+    const observed = /* @__PURE__ */ new WeakMap();
      iframeManager.addLoadListener((iframeEl) => {
        try {
 -        handlers.push(observe(iframeEl.contentDocument));
 +        const doc = iframeEl.contentDocument;
-+        if (observed.get(doc) === doc.documentElement) return;
-+        observed.set(doc, doc.documentElement);
-+        handlers.push(observe(doc));
++        if (!listeners.has(doc)) listeners.set(doc, [observe(doc), shadowDomManager.observeAttachShadow(iframeEl)]);
        } catch (error) {
          console.warn(error);
        }
-@@ -4999,7 +5301,6 @@ function record(options = {}) {
+@@ -4999,7 +5317,8 @@ function record(options = {}) {
            }
          }
        });
 -      processedNodeManager.destroy();
++      mutationBuffers.forEach((b) => b.reset());
++      shared.observer && shared.observer.disconnect();
        recording = false;
        unregisterErrorHandler();
      };
-@@ -5030,6 +5331,7 @@ record.takeFullSnapshot = (isCheckout) => {
+@@ -5030,6 +5349,7 @@ record.takeFullSnapshot = (isCheckout) => {
  };
  record.mirror = mirror;
  export {

@@ -10,7 +10,8 @@
  *  - a Replayer given the page's own snapshot, which the tree has to equal node for node (the ids
  *    are what input is sent to).
  * The stream has to be one that both follow to the letter: no change of a node they were not given,
- * no node added twice, no document of a frame sent twice. Nothing is excused.
+ * no node added twice, no document of a frame sent twice. Nothing is excused. Nor may the page notice:
+ * it hears of no error, and nothing of what is gone is kept.
  *
  * Run from the repository root:
  *   pnpm -F @mirror/gateway exec tsx src/hub/live-tree.accept.ts
@@ -210,8 +211,21 @@ const CASES: { name: string; html?: string; changes: string[] }[] = [
     ],
   },
   {
+    name: "a node moved twice at once",
+    html: "<b>1</b><i>2</i>",
+    changes: [`main.append($("b")); main.prepend($("b"));`],
+  },
+  {
     name: "a node moved out of a shadow root, and changed there",
     changes: [`main.append(host.shadowRoot.firstChild)`, `$("p").append("changed")`],
+  },
+  {
+    name: "a component taken out, and then what was in it",
+    html: "<div></div>",
+    changes: [
+      `$("div").attachShadow({ mode: "open" }).innerHTML = "<i>one</i>"`,
+      `const div = $("div"); div.remove(); div.shadowRoot.firstChild.remove();`,
+    ],
   },
   {
     name: "a node changed and put back in a shadow root out of the page",
@@ -226,6 +240,117 @@ const CASES: { name: string; html?: string; changes: string[] }[] = [
     name: "a shadow root with nothing in it over what its host showed",
     html: "<div>light</div>",
     changes: [`$("div").attachShadow({ mode: "open" })`],
+  },
+  {
+    name: "a shadow root filled a moment later, over something scrolled",
+    html: '<div><p style="height:60px;overflow:auto"><b style="display:block;height:400px"></b></p></div>',
+    changes: [
+      `$("p").scrollTop = 250`,
+      `const root = $("div").attachShadow({ mode: "open" });
+       Promise.resolve().then(() => root.append(document.createElement("slot")));`,
+    ],
+  },
+  {
+    name: "a component with a sheet put before another",
+    html: "<div></div><div></div>",
+    changes: [
+      `for (const div of main.children) {
+         div.attachShadow({ mode: "open" }).innerHTML = "<p>styled</p>";
+         div.shadowRoot.adoptedStyleSheets = adopt(document, "p{color:red}");
+       }`,
+      `for (const div of main.children) div.shadowRoot.adoptedStyleSheets[0].insertRule("b{color:red}")`,
+      `$("div").before($("div + div"))`,
+    ],
+  },
+  {
+    name: "a component with a sheet put in and taken out again",
+    changes: [
+      `const div = document.createElement("div");
+       div.attachShadow({ mode: "open" }).innerHTML = "<p>styled</p>";
+       div.shadowRoot.adoptedStyleSheets = adopt(document, "p{color:red}");
+       main.append(div); Promise.resolve().then(() => div.remove());`,
+    ],
+  },
+  {
+    name: "a sheet adopted and given up",
+    changes: [
+      `document.adoptedStyleSheets = adopt(document, "p{color:red}")`,
+      `document.adoptedStyleSheets = []`,
+    ],
+  },
+  {
+    name: "a frame with a sheet moved, and in a page with one, in what gets a shadow root",
+    html: "<div></div>",
+    changes: [
+      `document.adoptedStyleSheets = adopt(document, "p{color:red}")`,
+      `$("div").append(frame)`,
+      `frame.contentDocument.adoptedStyleSheets = adopt(frame.contentDocument, "p{color:blue}")`,
+      `frame.contentDocument.adoptedStyleSheets[0].insertRule("b{color:red}")`,
+      `$("div").attachShadow({ mode: "open" })`,
+      `$("div").shadowRoot.append(document.createElement("slot"))`,
+      `document.body.moveBefore(frame, null); document.adoptedStyleSheets = [];`,
+    ],
+  },
+  {
+    name: "a sheet that two components of a frame of another site share, without the first",
+    changes: [
+      `document.adoptedStyleSheets = adopt(document, "p{color:red}")`,
+      `cross.contentWindow.postMessage({ op: "run", script: \`
+         const sheet = new CSSStyleSheet();
+         sheet.replaceSync("p{color:blue}");
+         for (const id of ["a", "b"]) {
+           const div = document.body.appendChild(document.createElement("div"));
+           div.id = id;
+           div.attachShadow({ mode: "open" }).innerHTML = "<p>shared</p>";
+           div.shadowRoot.adoptedStyleSheets = [sheet];
+         }\` }, "*")`,
+      `cross.contentWindow.postMessage({ op: "run", script: "a.remove()" }, "*")`,
+      `document.adoptedStyleSheets = []`,
+    ],
+  },
+  {
+    name: "a frame's document with a sheet exchanged for one without",
+    changes: [
+      `frame.contentDocument.adoptedStyleSheets = adopt(frame.contentDocument, "p{color:red}")`,
+      `frame.srcdoc = "<p>plain</p>"`,
+    ],
+  },
+  {
+    name: "sheets of a frame changed while its document waits to be sent after a snapshot",
+    changes: [
+      `frame.contentDocument.open(); frame.contentDocument.write("<style>p{color:red}</style><p>written");`,
+      SNAPSHOT,
+      `const { contentDocument: doc } = frame;
+       doc.querySelector("style").sheet.insertRule("b{color:red}");
+       doc.adoptedStyleSheets = adopt(doc, "p{color:blue}");`,
+      `frame.contentDocument.close()`,
+    ],
+  },
+  {
+    name: "a component in a frame put in",
+    changes: [
+      `main.innerHTML = '<iframe srcdoc="<div></div><script>document.body.firstChild.attachShadow({ mode: &quot;open&quot; }).innerHTML = &quot;<p>one</p>&quot;</script>"></iframe>'`,
+      `$("iframe").contentDocument.querySelector("div").shadowRoot.firstChild.textContent = "two"`,
+    ],
+  },
+  {
+    name: "a frame put in with a picture that is slow",
+    changes: [
+      `main.innerHTML = '<iframe srcdoc="<p>new</p><img src=/slow.png>"></iframe>'`,
+      `$("iframe").contentDocument.querySelector("p").textContent = "changed"`,
+    ],
+  },
+  {
+    name: "a change made while a snapshot reads the page",
+    html: "<b>taken out</b><p></p><input>",
+    changes: [
+      `Object.defineProperty($("input"), "value", { configurable: true, get() {
+         delete this.value;
+         $("b").remove(); $("p").append("put in");
+         return this.value;
+       } })`,
+      SNAPSHOT,
+    ],
   },
   {
     name: "a picture of a sprite exchanged for another",
@@ -247,8 +372,10 @@ const CASES: { name: string; html?: string; changes: string[] }[] = [
     name: "a frame's document written anew by a script",
     changes: [
       `const { contentDocument: doc } = frame;
-       doc.open(); doc.write("<p>written</p><input>"); doc.close();`,
-      `frame.contentDocument.querySelector("input").value = "typed"`,
+       doc.open(); doc.write("<p>written</p><input><input>"); doc.close();`,
+      `const input = frame.contentDocument.querySelector("input"); input.value = "set";
+       // As a person types: no script sets the value.
+       input.nextSibling.setRangeText("typed"); input.nextSibling.dispatchEvent(new Event("input", { bubbles: true }));`,
     ],
   },
   {
@@ -271,12 +398,24 @@ const CASES: { name: string; html?: string; changes: string[] }[] = [
     ],
   },
   {
-    name: "a frame put where nothing shows it, and back",
-    html: "<iframe></iframe>",
+    name: "a frame's own functions, over a snapshot of the page and in another document",
     changes: [
-      `const area = document.createElement("textarea"); area.append($("iframe")); main.append(area);`,
-      `$("iframe").srcdoc = "<p>shown</p>"`,
-      `main.append($("iframe"))`,
+      `globalThis.setterOf = () => Object.getOwnPropertyDescriptor(frame.contentWindow.HTMLInputElement.prototype, "value").set;
+       globalThis.setter = setterOf();`,
+      SNAPSHOT,
+      `if (setterOf() !== setter) throw new Error("exchanged"); frame.srcdoc = "<p>another</p>";`,
+      `const { CSSStyleSheet, Function: Own } = frame.contentWindow;
+       if (!(CSSStyleSheet.prototype.insertRule instanceof Own)) throw new Error("of the document before");`,
+    ],
+  },
+  {
+    name: "frames put where nothing shows them, and back",
+    html: "<textarea></textarea><iframe></iframe>",
+    changes: [
+      `$("textarea").append($("iframe")); $("textarea").moveBefore(cross, null);`,
+      SNAPSHOT,
+      `$("iframe").srcdoc = "<p>shown</p>"; cross.contentWindow.postMessage({ op: "mutate", n: 5 }, "*");`,
+      `main.append($("iframe")); document.body.moveBefore(cross, null);`,
     ],
   },
   {
@@ -321,9 +460,37 @@ const CASES: { name: string; html?: string; changes: string[] }[] = [
     ],
   },
   {
+    name: "a field set again to what it was before it was away, and before it was of another type",
+    html: "<input><input>",
+    changes: [
+      `for (const input of main.children) input.value = "typed"`,
+      `globalThis.away = $("input"); away.remove(); $("input").type = "number";`,
+      `away.value = "other"; $("input").type = "text";`,
+      `main.prepend(away)`,
+      `for (const input of main.children) input.value = "typed"`,
+    ],
+  },
+  {
     name: "a form reset",
     html: "<form><input></form>",
     changes: [`$("input").value = "typed"`, `$("form").reset()`],
+  },
+  {
+    name: "a form reset in a shadow root",
+    changes: [
+      `host.shadowRoot.innerHTML = '<form><input value="default"></form>'`,
+      `host.shadowRoot.querySelector("input").value = "typed"`,
+      `host.shadowRoot.querySelector("form").reset()`,
+    ],
+  },
+  {
+    name: "a reset of something that is no form",
+    changes: [`for (const on of [window, document, main]) on.dispatchEvent(new Event("reset"))`],
+  },
+  {
+    name: "a box ticked by a setter from before the page was loaded",
+    html: '<input type="checkbox">',
+    changes: [`setChecked.call($("input"), true)`],
   },
   {
     name: "a field set again to what it was before a reset and a snapshot",
@@ -351,11 +518,29 @@ const CASES: { name: string; html?: string; changes: string[] }[] = [
     ],
   },
   {
-    name: "an option chosen and then taken out",
-    html: "<select><option>one</option><option>two</option><option>three</option></select>",
+    name: "an option chosen and then taken out, also of a group",
+    html:
+      "<select><option>one</option><option>two</option><option>three</option></select>" +
+      '<select><optgroup label="g"><option>one</option><option>two</option><option>three</option></optgroup></select>',
     changes: [
-      `$("select").value = "three"`,
-      `const two = $("option + option"); two.selected = true; two.remove();`,
+      `for (const select of main.children) select.value = "three"`,
+      `for (const two of main.querySelectorAll("option + option:not(:last-child)")) { two.selected = true; two.remove(); }`,
+    ],
+  },
+  {
+    name: "an option that is no longer the default",
+    html: "<select><option>one</option><option selected>two</option></select>",
+    changes: [
+      `$("select").append(new Option("three"))`,
+      `$("[selected]").removeAttribute("selected")`,
+    ],
+  },
+  {
+    name: "a select in a select",
+    html: "<select><option>one</option></select>",
+    changes: [
+      `const inner = document.createElement("select"); inner.append(new Option("two")); $("select").append(inner);`,
+      `$("select").selectedIndex = -1`,
     ],
   },
   {
@@ -401,6 +586,8 @@ async function cases(tab: RecordedTab, harness: ReplayHarness, url: string): Pro
       if (change === SNAPSHOT) await tab.pageSnapshot(0);
       else await run(change);
     }
+    const thrown = await tab.evaluate<string[]>("errors.splice(0)");
+    assert.deepEqual(thrown, [], `${name}: errors the page hears of`);
     await follower.checkpoint(name);
   }
   return `${CASES.length} cases`;
@@ -428,6 +615,39 @@ async function wholeAdd(tab: RecordedTab, harness: ReplayHarness, url: string): 
   const first = events.findIndex((event) => event.type === EventType.Meta);
   assert.equal(await harness.changes(events.slice(first, at + 1)), 1, "added piece by piece");
   return "a thread of 500 nodes: one change of the replayed page";
+}
+
+/** Neither frames and components that come and go nor snapshots leave anything in the page. */
+async function comeAndGo(tab: RecordedTab, url: string): Promise<string> {
+  await tab.navigate(url);
+  const { sessionId } = tab.target;
+  const count = async () => {
+    await sleep(500);
+    await tab.browser.send(sessionId, "HeapProfiler.collectGarbage", {});
+    const counters = await tab.browser.send(sessionId, "Memory.getDOMCounters", {});
+    return counters as Record<string, number>;
+  };
+  const counts = [await count()];
+  await tab.evaluate(`(async () => {
+    const main = document.querySelector("main");
+    for (let i = 0; i < 20; i++) {
+      main.innerHTML = '<iframe srcdoc="<p>frame</p>"></iframe><div></div>';
+      main.lastChild.attachShadow({ mode: "open" }).innerHTML = "<p>root</p>".repeat(10);
+      await new Promise((done) => setTimeout(done, 50));
+      main.firstChild.srcdoc = "<p>another</p>";
+      await new Promise((done) => setTimeout(done, 50));
+    }
+    main.replaceChildren();
+  })()`);
+  counts.push(await count());
+  for (let i = 0; i < 20; i++) await tab.pageSnapshot(20);
+  counts.push(await count());
+  // The last of each may still be held.
+  for (const [what, some] of Object.entries({ documents: 5, nodes: 100, jsEventListeners: 10 })) {
+    const kept = counts.map((all) => all[what]!);
+    assert(Math.max(...kept) < kept[0]! + some, `${what} are kept: ${kept.join(", ")}`);
+  }
+  return "frames, components and snapshots that come and go: nothing kept";
 }
 
 async function fuzz(
@@ -461,6 +681,7 @@ async function main(): Promise<void> {
         await scripted(tab, harness, `${server.origin}/long?cross=${server.crossOrigin}`),
       );
       console.log(await wholeAdd(tab, harness, `${server.origin}/fuzz`));
+      console.log(await comeAndGo(tab, `${server.origin}/cases?cross=${server.crossOrigin}`));
     }
     const seeds =
       only !== undefined

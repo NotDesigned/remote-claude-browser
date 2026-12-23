@@ -88,8 +88,6 @@
   "perf.longtask:ms": "metric",
   "shadow.composed": "the closed-root shim really opens closed roots",
   "stack.shape": "wrappers add stack frames; out of scope (AGENTS.md)",
-  "timer.gap:attachShadow": "hardening off: removed when the agent hardening is on",
-  "timer.gap:attachShadow@child": "hardening off: removed when the agent hardening is on",
   "timer.gap:value": "hardening off: removed when the agent hardening is on",
   "timer.gap:value@child": "hardening off: removed when the agent hardening is on",
   "trust.value": "value controls are still set from inside the page",

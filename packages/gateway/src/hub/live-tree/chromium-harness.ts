@@ -24,6 +24,7 @@ let n = 0;
 addEventListener("message", (event) => {
   const data = event.data || {};
   if (data.op === "settled") event.ports[0].postMessage(0);
+  if (data.op === "run") new Function(data.script)();
   if (data.op !== "mutate") return;
   for (let i = 0; i < (data.n || 1); i++) {
     n += 1;
@@ -67,6 +68,9 @@ const WORDS = ["alpha", "beta", "gamma", "delta", "", " ", "x y", "<&>", "tab\\t
 const PROPS = ["color", "margin-top", "padding-left", "display", "--v", "border-top-width", "opacity"];
 const VALUES = { color: ["red", "rgb(1, 2, 3)"], "margin-top": ["1px", "2em"], "padding-left": ["0px", "3px"], display: ["block", "none", "inline"], "--v": ["1", "a b"], "border-top-width": ["2px"], opacity: ["0.5", "1"] };
 const away = [];
+// A sheet works only in the document it is made for.
+const sheets = new Map();
+const sheetFor = (doc) => sheets.get(doc) ?? sheets.set(doc, new doc.defaultView.CSSStyleSheet()).get(doc);
 // The next operations choose among what is in the frames too: once these are loaded, a seed makes the
 // same page every time.
 window.__settled = async (all) => {
@@ -118,6 +122,12 @@ window.__fuzz = (seed, count) => {
     // A part of the page wrapped in something new, inside something that moves as well.
     () => { const moved = pick(removable().filter(holds)); const wrap = make(moved.ownerDocument); if (!holds(wrap)) return; moved.append(wrap); wrap.append(pick(removable().filter((e) => e.ownerDocument === moved.ownerDocument && !e.contains(wrap)))); put(moved); },
     () => { const e = pick(containers()); const root = e.shadowRoot ?? e.attachShadow({ mode: "open" }); if (rnd() < 0.7) root.append(make(e.ownerDocument)); },
+    // A component that is filled a moment later.
+    () => { const e = pick(containers().filter((c) => !c.shadowRoot)); const root = e.attachShadow({ mode: "open" }); queueMicrotask(() => root.append(e.ownerDocument.createElement("slot"))); },
+    () => { const { shadowRoot: root, ownerDocument: doc } = pick(elements().filter((e) => e.shadowRoot)); root.adoptedStyleSheets = rnd() < 0.8 ? [sheetFor(doc)] : []; },
+    () => { const doc = pick(elements()).ownerDocument; if (doc !== document) doc.adoptedStyleSheets = rnd() < 0.8 ? [sheetFor(doc)] : []; },
+    () => pick([...sheets.values()]).insertRule(".w" + step + "{color:red}", 0),
+    () => document.body.moveBefore(pick(fields("IFRAME")), null),
     () => { const parent = pick(containers()); parent.append(parent.ownerDocument.createComment(pick(WORDS))); },
     // Form state, and the defaults behind it.
     () => pick(fields("INPUT")).setAttribute("value", pick(WORDS)),
@@ -235,6 +245,14 @@ document.body.dataset.ready = "yes";
 const CASES_HTML = `<!doctype html><meta charset="utf-8"><title>cases</title><main></main><div id="host"></div>
 <iframe id="frame" srcdoc="<p>in the frame</p>"></iframe><iframe id="cross"></iframe>
 <script>
+// What reaches the page's own error reporting.
+window.errors = [];
+addEventListener("error", (event) => errors.push(event.message));
+// A setter kept, and used, before the page is loaded, as React does.
+document.createElement("input").value = "set";
+window.setChecked = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "checked").set;
+// A sheet of its own for a component of any document.
+window.adopt = (doc, css) => { const sheet = new doc.defaultView.CSSStyleSheet(); sheet.replaceSync(css); return [sheet]; };
 document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = "<p>in the root</p>";
 document.getElementById("cross").src = new URLSearchParams(location.search).get("cross") + "/conversation-frame.html?site=cross";
 document.body.dataset.ready = "yes";
@@ -261,6 +279,8 @@ export async function startFixtureServer(): Promise<FixtureServer> {
     else if (path === "/fuzz") send("text/html", FUZZ_HTML);
     else if (path === "/cases") send("text/html", CASES_HTML);
     else if (path === "/conversation-frame.html") send("text/html", FRAME_HTML);
+    // A picture that is on its way for as long as the page is open.
+    else if (path === "/slow.png") return;
     else if (path === "/prosemirror-composer.js") send("text/javascript", composer);
     else {
       response.statusCode = 404;

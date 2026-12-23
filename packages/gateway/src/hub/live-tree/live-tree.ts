@@ -785,7 +785,8 @@ export class LiveTree {
 
   private select(node: TNode, options: readonly number[]): void {
     for (const child of node.childNodes ?? []) {
-      if (child.type !== NodeKind.Element) continue;
+      // A select in a select has options of its own.
+      if (child.type !== NodeKind.Element || child.tagName === "select") continue;
       if (child.tagName !== "option") this.select(child, options);
       else if (options.includes(child.id)) (child.attributes ??= {}).selected = true;
       else delete child.attributes?.selected;
@@ -833,6 +834,10 @@ export class LiveTree {
 
   private addSidecar(event: eventWithTime, data: Record<string, unknown>): void {
     const owner = typeof data.id === "number" ? data.id : undefined;
+    if (owner !== undefined && !this.nodes.has(owner)) {
+      this.anomalies.unknownTarget += 1;
+      return;
+    }
     const styleId = typeof data.styleId === "number" ? data.styleId : undefined;
     // A constructed (adopted) sheet is shared by id: the recorder sends its rules once, with the
     // first adopter, then later adopters reference the id with no rules. Keep each definition so a
