@@ -32,6 +32,7 @@ function setup(at: Record<number, number> = {}, heights: Record<number, number> 
     }) as unknown as typeof setTimeout,
     clearTimer: ((id: number) => timers.delete(id)) as unknown as typeof clearTimeout,
     position: (nodeId) => (where.has(nodeId) ? { x: 0, y: where.get(nodeId)! } : null),
+    end: (nodeId) => heights[nodeId] ?? null,
     place(nodeId, _x, y) {
       where.set(nodeId, Math.min(y, heights[nodeId] ?? y));
       return true;
@@ -60,7 +61,11 @@ function setup(at: Record<number, number> = {}, heights: Record<number, number> 
       filter.localScroll("T1", nodeId, 0, y);
     },
     /** The page reports a position; what the replay is left to do. */
-    page: (id: number, y: number) => filter(scrollEvent(id, 0, y), { tab: "T1", nowMs: clock.now }),
+    page(id: number, y: number, end?: true) {
+      const event = scrollEvent(id, 0, y);
+      Object.assign(event.data, end && { end });
+      return filter(event, { tab: "T1", nowMs: clock.now });
+    },
   };
 }
 
@@ -101,6 +106,15 @@ describe("the person's scroll", () => {
     expect(where.get(8)).toBe(1_600);
     wait(5_000);
     expect(where.get(8)).toBe(1_600);
+  });
+
+  it("is not undone by where the page was before, which is not known at first", () => {
+    const { where, scroll, wait, page } = setup({ 8: 1_000 });
+    scroll(8, 1_200);
+    wait(700);
+    page(8, 1_000);
+    wait(5_000);
+    expect(where.get(8)).toBe(1_200);
   });
 
   it("is what the page comes to, wherever it was going when it had not heard of it", () => {
@@ -193,6 +207,23 @@ describe("the page's scroll", () => {
     expect(sent).toEqual([]);
     filter.localScroll("T1", 8, 0, 3_800);
     expect(sent).toEqual([{ nodeId: 8, y: 3_800 }]);
+  });
+
+  it("goes to the end here when the page is at its end", () => {
+    const { where, scroll, wait, page } = setup({ 8: 0 }, { 8: 1_200 });
+    page(8, 1_000, true);
+    expect(where.get(8)).toBe(1_200);
+    // The person goes up, and back to the end: the page gets there at a smaller number.
+    scroll(8, 900);
+    wait(300);
+    page(8, 900);
+    scroll(8, 1_200);
+    wait(300);
+    page(8, 1_000, true);
+    wait(5_000);
+    expect(where.get(8)).toBe(1_200);
+    page(8, 1_024, true);
+    expect(where.get(8)).toBe(1_200);
   });
 
   it("holds back nothing of the person's where it moved nothing", () => {

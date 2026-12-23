@@ -301,6 +301,10 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   const scroll = createScrollFilter({
     send: sendDomInput,
     position: (nodeId) => replayScrollPosition(mirror.getReplayer(), nodeId),
+    end(nodeId) {
+      const scroller = replayScrollerElement(mirror.getReplayer(), nodeId);
+      return scroller && scroller.scrollHeight - scroller.clientHeight;
+    },
     place(nodeId, x, y) {
       placed = nodeId;
       const scroller = replayScrollerElement(mirror.getReplayer(), nodeId);

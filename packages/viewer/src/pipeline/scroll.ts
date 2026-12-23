@@ -12,6 +12,7 @@ import {
   EventType,
   IncrementalSource,
   type eventWithTime,
+  type ScrollAtEnd,
   type TabId,
   type Up,
 } from "@mirror/protocol";
@@ -88,6 +89,8 @@ export interface ScrollFilterOptions {
   clearTimer?: typeof clearTimeout;
   /** Where a scroller of the page in view is now, if known. */
   position?(nodeId: number): Position | null;
+  /** How far down that scroller goes here. */
+  end?(nodeId: number): number | null;
   /** Puts a scroller of the page in view there, without an animation; false when there is none. */
   place(nodeId: number, x: number, y: number): boolean;
 }
@@ -119,7 +122,16 @@ export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
     last = at,
   ) => {
     const before = sentAt === null ? undefined : awaited.get(nodeId);
-    const known = before?.tab === tab ? [at, before.from, before.to] : [at];
+    // Not known yet, it may pass anything on its way.
+    const known =
+      sentAt === null
+        ? [at]
+        : before?.tab === tab
+          ? [at, before.from, before.to]
+          : [
+              { x: -Infinity, y: -Infinity },
+              { x: Infinity, y: Infinity },
+            ];
     const [xs, ys] = [known.map(({ x }) => x), known.map(({ y }) => y)];
     const from = { x: Math.min(...xs), y: Math.min(...ys) };
     const to = { x: Math.max(...xs), y: Math.max(...ys) };
@@ -193,16 +205,19 @@ export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
     const data = event.data;
     if (data.source !== IncrementalSource.Scroll) return event;
     const nodeId = documentScrollNodes.get(data.id)?.nodeId ?? data.id;
-    if (isEcho(ctx.tab, nodeId, data.x, data.y)) return null;
+    // The page's end is the end here, whatever the number.
+    const end = (data as ScrollAtEnd).end === true ? options.end?.(nodeId) : null;
+    const { x, y } = { x: data.x, y: end ?? data.y };
+    if (isEcho(ctx.tab, nodeId, x, y)) return null;
     // The page's own. It moves on from there to what it is still to get.
     const sent = awaits(ctx.tab, nodeId);
-    pageAt(ctx.tab, nodeId, { x: data.x, y: data.y }, sent?.sentAt, sent?.last);
+    pageAt(ctx.tab, nodeId, { x, y }, sent?.sentAt, sent?.last);
     if (heldFor(ctx.tab, nodeId) > 0) {
-      placeLater(ctx.tab, nodeId, data.x, data.y);
+      placeLater(ctx.tab, nodeId, x, y);
       return null;
     }
     forgetSnap(nodeId);
-    return place(nodeId, data.x, data.y) ? null : event;
+    return place(nodeId, x, y) ? null : event;
   }) as ScrollFilter;
 
   const stateOf = (tab: TabId, nodeId: number): UserScrollState => {
