@@ -76,6 +76,8 @@ export function createFileUploadRelay(options: FileUploadRelayOptions = {}): Fil
   const picks = new Map<TabId, PendingPick>();
   const selections = new Map<TabId, Selection>();
   const active = new Map<AbortController, PendingPick>();
+  /** The requests seen: each comes over the socket, and as the answer to who asked for it. */
+  const taken = new Set<string>();
   let disposed = false;
 
   /** Tells the remote page that no file comes for this request. */
@@ -150,11 +152,8 @@ export function createFileUploadRelay(options: FileUploadRelayOptions = {}): Fil
       if (disposed) return;
       validatePick(message);
       if (sessionId.trim() === "") throw new TypeError("sessionId must not be empty");
-      if (
-        picks.get(message.tab)?.message.key === message.key ||
-        [...active.values()].some((pick) => pick.message.key === message.key)
-      )
-        return;
+      if (taken.has(message.key)) return;
+      taken.add(message.key);
       for (const [controller, previous] of active) {
         if (previous.message.tab === message.tab) {
           controller.abort();
