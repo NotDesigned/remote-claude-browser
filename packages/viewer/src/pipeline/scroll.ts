@@ -61,6 +61,9 @@ export const SCROLL_MATCH_EPSILON_PX = 3;
 /** How long the scroll event of a position written here may take to come. */
 const WRITTEN_MS = 2_000;
 
+/** Further down than any page goes, which stops it at its end. */
+const PAST_END_PX = 10_000_000;
+
 export interface ScrollFilter extends Stage {
   localScroll(tab: TabId, nodeId: number, x: number, y: number): void;
   /**
@@ -70,6 +73,13 @@ export interface ScrollFilter extends Stage {
   expectReplayScroll(nodeId: number, x: number, y: number): void;
   /** The page's changes left the scroller at another position here, which is nobody's scroll. */
   kept(tab: TabId, nodeId: number, x: number, y: number): void;
+  /** The replay got its new size before the page did, and kept the scroller at its end. */
+  keptEnd(tab: TabId, nodeId: number): void;
+  /**
+   * The page has that size too. One that does not keep to its end by itself is still where it was,
+   * with everything in sight here further down there: it goes to its end as well.
+   */
+  pageResized(tab: TabId): void;
   /** rrweb names a document's own scroller by the document, the wire by `nodeId`. */
   registerDocumentScroll(eventNodeId: number, nodeId: number): () => void;
   /** Something of the tab's page is still moving from the person's scroll. */
@@ -105,6 +115,8 @@ export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
   const written = new Map<number, Position & { until: number }>();
   const documentScrollNodes = new Map<number, { nodeId: number; token: object }>();
   const pendingServerSnaps = new Map<number, PendingServerSnap>();
+  /** Scrollers kept at their end here that the page is still to be told of. */
+  const keptEnds = new Map<number, TabId>();
   let scrolled: { tab: TabId; nodeId: number } | null = null;
 
   const near = (a: Position, x: number, y: number) =>
@@ -278,6 +290,23 @@ export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
       report(tab, nodeId, x, y);
   };
 
+  filter.keptEnd = (tab, nodeId) => {
+    keptEnds.set(nodeId, tab);
+  };
+
+  filter.pageResized = (tab) => {
+    for (const [nodeId, of] of keptEnds) {
+      const at = options.position?.(nodeId);
+      const end = options.end?.(nodeId);
+      if (of !== tab || !at || end == null) continue;
+      // Not to the number here: with an answer coming in, that can be further up in the page by now.
+      if (near(at, at.x, end)) options.send({ t: "scroll", tab, nodeId, x: at.x, y: PAST_END_PX });
+      // The person has scrolled since, where the page could not go yet.
+      else report(tab, nodeId, at.x, at.y);
+    }
+    keptEnds.clear();
+  };
+
   filter.registerDocumentScroll = (eventNodeId, nodeId) => {
     const token = {};
     documentScrollNodes.set(eventNodeId, { nodeId, token });
@@ -306,6 +335,7 @@ export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
       scrolled = null;
     }
     for (const pending of pendingServerSnaps.values()) cancel(pending.timer);
+    keptEnds.clear();
     written.clear();
     documentScrollNodes.clear();
     pendingServerSnaps.clear();
@@ -430,7 +460,7 @@ export function replayScrollerElement(
 }
 
 /** A scroller of a replayed page, as the wire names it, and how far it is scrolled. */
-function replayScroller(
+export function replayScroller(
   replayer: Pick<Replayer, "iframe" | "getMirror">,
   node: Node,
 ): { nodeId: number; read(): { x: number; y: number } } | null {

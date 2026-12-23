@@ -3,32 +3,30 @@ import { useLayoutEffect, useRef } from "preact/hooks";
 const FOCUSABLE =
   'button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex="0"]';
 
-/** Where focus goes when the control that opened a dialog is gone: the ⋯ menu that leads there. */
-const FOCUS_FALLBACK = "#shell-menu-toggle, .workspace-menu-trigger";
+/**
+ * Where focus goes when the control that opened a dialog is gone: the ⋯ menu that leads there, or
+ * the ball that menu is behind (chrome/bars.tsx).
+ */
+const FOCUS_FALLBACK = ["#shell-menu-toggle", ".workspace-menu-trigger", "#ball > button"];
+const inSight = (element: Element) => element.getClientRects().length > 0;
 
 /** Open dialogs, innermost last: only the innermost one answers Escape and Tab. */
 const openDialogs: object[] = [];
 
 export function focusableIn(root: ParentNode): HTMLElement[] {
-  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-    (element) => element.getClientRects().length > 0,
-  );
+  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(inSight);
 }
 
 /**
- * Moves focus to `element`, or to the ⋯ trigger when it has left the page. The page itself
- * (body) counts as gone: it is where focus falls when the control that had it was removed, such
- * as a ⋯ menu item that closed its menu and opened a panel.
+ * Moves focus to `element`, or to the ⋯ trigger when it is out of sight or has left the page. The
+ * page itself (body) counts as gone: it is where focus falls when the control that had it was
+ * removed, such as a ⋯ menu item that closed its menu and opened a panel.
  */
 export function restoreFocus(element: Element | null): void {
-  const target =
-    element instanceof HTMLElement &&
-    element.isConnected &&
-    element !== document.body &&
-    element !== document.documentElement
-      ? element
-      : document.querySelector<HTMLElement>(FOCUS_FALLBACK);
-  target?.focus();
+  const own = element === document.body || element === document.documentElement ? null : element;
+  [own, ...FOCUS_FALLBACK.map((selector) => document.querySelector(selector))]
+    .find((target): target is HTMLElement => target instanceof HTMLElement && inSight(target))
+    ?.focus();
 }
 
 /** While a menu is open, Escape and Tab are its own, not those of the dialog it is in. */

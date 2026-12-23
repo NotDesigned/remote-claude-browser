@@ -4,7 +4,7 @@
  *
  * Map `nav` Up msgs -> Page.navigate / getNavigationHistory + navigateToHistoryEntry /
  * Page.reload; emit `chrome` Down msgs from Page.frameNavigated / navigatedWithinDocument /
- * lifecycleEvent (loading spinner). navigatedWithinDocument (SPA routing) updates the bar
+ * lifecycleEvent and frameStoppedLoading (loading spinner). navigatedWithinDocument (SPA routing) updates the bar
  * WITHOUT an epoch bump. Normalize user input (add scheme).
  */
 import type { Down, Up } from "@mirror/protocol";
@@ -230,6 +230,18 @@ export function createNavigationController(
         if (event.frameId !== state.mainFrameId) return;
         state.loading = event.name === "init";
         await refreshHistory(state).catch(() => undefined);
+        emitState(state);
+      });
+    }),
+    browser.onSessionEvent("Page.frameStoppedLoading", (sessionId, event) => {
+      const state = pagesBySession.get(sessionId);
+      if (state === undefined) return;
+      enqueue(state, async () => {
+        // A page that loaded has said so. This was a navigation that led to none: a download, an
+        // empty answer, or one given up. The page that was there stays, and so does its address.
+        if (event.frameId !== state.mainFrameId || !state.loading) return;
+        state.loading = false;
+        await refreshHistory(state, true).catch(() => undefined);
         emitState(state);
       });
     }),

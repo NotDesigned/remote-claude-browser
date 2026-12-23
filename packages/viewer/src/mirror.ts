@@ -102,6 +102,11 @@ export interface Mirror {
   getReplayer(): Replayer | null;
   /** Recompute how the remote viewport fits after the viewer changes size. */
   refreshViewportLayout(): void;
+  /**
+   * Lays the page in view out at this size now. The remote page, which is told of it, follows: until
+   * then nobody sees a page of the old size in a box of the new one.
+   */
+  resizeAhead(width: number, height: number): void;
   /** Lets go of hidden pages of tabs that no longer exist. */
   keepTabs(tabs: readonly TabId[]): void;
   /** Tear down the Replayer and its iframe. */
@@ -119,8 +124,11 @@ export interface MirrorOpts {
   attachInteraction?(tab: TabId, replayer: Replayer): () => void;
   /** Sees each Replayer from before its snapshot is cast until it is destroyed. */
   watchReplayer?(tab: TabId, replayer: Replayer): () => void;
-  /** Called before some of the page's changes are applied, and what it returns after them. */
-  applying?(tab: TabId, replayer: Replayer): () => void;
+  /**
+   * Called before some of the page's changes are applied, and what it returns after them.
+   * `resize`: another size of the page is among them, or is all there is of them, ahead of the page.
+   */
+  applying?(tab: TabId, replayer: Replayer, resize?: "ahead" | "page"): () => void;
   onSnapshotApplied?(snapshot: Snapshot): void;
   /** The page in view reported a new viewport size between snapshots. */
   onViewportResized?(tab: TabId, size: { w: number; h: number }): void;
@@ -435,7 +443,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
         return;
       case "apply": {
         const live = state!;
-        const applied = opts.applying?.(live.tab, live.replayer);
+        const resize = plan.data.some((event) => viewportResize(event)) ? "page" : undefined;
+        const applied = opts.applying?.(live.tab, live.replayer, resize);
         for (const event of plan.data) {
           if (!addEvent(live, event)) return;
           const size = viewportResize(event);
@@ -692,6 +701,14 @@ export function createMirror(opts: MirrorOpts): Mirror {
     getIframe: () => state?.replayer.iframe ?? null,
     getReplayer: () => state?.replayer ?? null,
     refreshViewportLayout: applyViewportLayout,
+    resizeAhead(width, height) {
+      if (state === null) return;
+      const { iframe } = state.replayer;
+      const settle = opts.applying?.(state.tab, state.replayer, "ahead");
+      iframe.setAttribute("width", String(width));
+      iframe.setAttribute("height", String(height));
+      settle?.();
+    },
     keepTabs: (tabs) => parked.keep(tabs),
     teardown() {
       editor.reset();

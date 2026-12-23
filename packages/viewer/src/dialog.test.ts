@@ -4,7 +4,10 @@ import { restoreFocus } from "./dialog";
 
 class FakeElement {
   focused = 0;
-  constructor(public isConnected = true) {}
+  constructor(private inSight = true) {}
+  getClientRects() {
+    return this.inSight ? [{}] : [];
+  }
   focus() {
     this.focused++;
   }
@@ -13,18 +16,24 @@ class FakeElement {
 describe("restoreFocus", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  function page() {
+  /** `folded`: the bar with the ⋯ trigger is put away behind the ball. */
+  function page(folded = false) {
     const body = new FakeElement();
     const documentElement = new FakeElement();
-    const trigger = new FakeElement();
+    const trigger = new FakeElement(!folded);
+    const ball = new FakeElement(folded);
     vi.stubGlobal("HTMLElement", FakeElement);
     vi.stubGlobal("document", {
       body,
       documentElement,
       querySelector: (selector: string) =>
-        selector.includes("#shell-menu-toggle") ? trigger : null,
+        selector.includes("#shell-menu-toggle")
+          ? trigger
+          : selector.includes("#ball")
+            ? ball
+            : null,
     });
-    return { body, documentElement, trigger };
+    return { body, documentElement, trigger, ball };
   }
 
   it("returns focus to the control that opened the dialog", () => {
@@ -44,5 +53,11 @@ describe("restoreFocus", () => {
     restoreFocus(null);
     expect(body.focused).toBe(0);
     expect(trigger.focused).toBe(4);
+  });
+
+  it("goes to the ball when the ⋯ trigger that opened it is put away behind that", () => {
+    const { trigger, ball } = page(true);
+    restoreFocus(trigger as unknown as Element);
+    expect([trigger.focused, ball.focused]).toEqual([0, 1]);
   });
 });

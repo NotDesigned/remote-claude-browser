@@ -58,6 +58,7 @@ export interface FlatSessionEventMap {
   "Runtime.bindingCalled": Protocol.Runtime.BindingCalledEvent;
   "Page.frameNavigated": Protocol.Page.FrameNavigatedEvent;
   "Page.frameStartedNavigating": Protocol.Page.FrameStartedNavigatingEvent;
+  "Page.frameStoppedLoading": Protocol.Page.FrameStoppedLoadingEvent;
   "Page.navigatedWithinDocument": Protocol.Page.NavigatedWithinDocumentEvent;
   "Page.lifecycleEvent": Protocol.Page.LifecycleEventEvent;
   "Page.screencastFrame": Protocol.Page.ScreencastFrameEvent;
@@ -107,6 +108,7 @@ const SESSION_EVENTS = Object.keys({
   "Runtime.bindingCalled": true,
   "Page.frameNavigated": true,
   "Page.frameStartedNavigating": true,
+  "Page.frameStoppedLoading": true,
   "Page.navigatedWithinDocument": true,
   "Page.lifecycleEvent": true,
   "Page.screencastFrame": true,
