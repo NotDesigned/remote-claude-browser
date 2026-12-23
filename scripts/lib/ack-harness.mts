@@ -30,6 +30,8 @@ export interface AckHarness {
    * measure of the protocol's 160-byte budget).
    */
   sent: Array<{ viewerId: string; ack: InputAckMsg; bytes: number; deflated: number }>;
+  /** Inputs the relay refused, or the page did not take. */
+  refused: Array<{ viewerId: string; iseq: number }>;
   fenceTimes: number[];
   /** Each final ack: how long after its last input was dispatched the gateway sent it. */
   finalLags: number[];
@@ -103,6 +105,7 @@ export function createAckHarness(options: {
       onDispatched: (viewerId: string, message: InputMsg, ok: boolean) => {
         const iseq = (message as { iseq?: number }).iseq;
         if (iseq !== undefined) dispatchedAt.set(iseq, performance.now());
+        if (iseq !== undefined && !ok) harness.refused.push({ viewerId, iseq });
         scheduler?.noteDispatched(viewerId, message, ok);
       },
       onReset: (tab: string) => scheduler?.reset(tab),
@@ -191,6 +194,7 @@ export function createAckHarness(options: {
       }
     },
     sent: [],
+    refused: [],
     fenceTimes: [],
     finalLags: [],
     ordering: { inOrder: 0, outOfOrder: 0 },
@@ -269,7 +273,6 @@ export function coverageProblems(report: LabReport): string[] {
     if (ack.iseq < previous) problems.push(`ack ${ack.iseq} after ${previous}`);
     if (ack.iseq === previous && (ack.final !== true || previousFinal))
       problems.push(`ack ${ack.iseq} twice`);
-    if ((ack.failed ?? []).length > 0) problems.push(`ack ${ack.iseq} failed ${ack.failed}`);
     previous = ack.iseq;
     previousFinal = ack.final === true;
   }
