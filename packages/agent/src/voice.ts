@@ -6,7 +6,12 @@
  * its own connection, where a shared system sound device would mix them together. Whole-tab capture
  * was the alternative, but Chromium shows a sharing bar with it, which changes the page's height.
  */
-import { VOICE_SAMPLE_RATE, decodeVoiceSamples, encodeVoiceSamples } from "@mirror/protocol";
+import {
+  VOICE_SAMPLE_RATE,
+  createVoiceQueue,
+  decodeVoiceSamples,
+  encodeVoiceSamples,
+} from "@mirror/protocol";
 import {
   apply,
   setAdd,
@@ -27,7 +32,7 @@ const SILENT_FRAMES_KEPT = 4;
 const MIC_ANSWER_TIMEOUT_MS = 60_000;
 /** Scheduling ahead of the clock absorbs uneven arrival. */
 const MIC_LEAD_S = 0.06;
-const MIC_MAX_LAG_S = 0.4;
+const MIC_MAX_LAG_S = 1;
 
 export type VoiceOut = { audio: string } | { mic: boolean };
 
@@ -230,7 +235,7 @@ export function installVoiceBridge(
   const micStatuses = new Set<PermissionStatus>();
   const maskedDevices = new WeakSet<object>();
   let devicePrototypeHooked = false;
-  let nextMicAt = 0;
+  const micQueue = createVoiceQueue(MIC_LEAD_S, MIC_MAX_LAG_S);
 
   const hookDeviceInfoPrototype = (): void => {
     if (devicePrototypeHooked) return;
@@ -526,15 +531,14 @@ export function installVoiceBridge(
       if (typeof message.pcm !== "string" || !micOpen) return;
       const context = getHub();
       const samples = decodeVoiceSamples(message.pcm);
-      const buffer = context.createBuffer(1, samples.length, VOICE_SAMPLE_RATE);
-      buffer.copyToChannel(samples, 0);
-      const source = context.createBufferSource();
-      source.buffer = buffer;
-      connectNode(source, micOut);
-      const now = context.currentTime;
-      if (nextMicAt < now || nextMicAt > now + MIC_MAX_LAG_S) nextMicAt = now + MIC_LEAD_S;
-      source.start(nextMicAt);
-      nextMicAt += buffer.duration;
+      micQueue.add(context.currentTime, samples, () => {
+        const buffer = context.createBuffer(1, samples.length, VOICE_SAMPLE_RATE);
+        buffer.copyToChannel(samples, 0);
+        const source = context.createBufferSource();
+        source.buffer = buffer;
+        connectNode(source, micOut);
+        return source;
+      });
     },
   };
 }
