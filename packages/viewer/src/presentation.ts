@@ -18,6 +18,8 @@ import type { GatewayConnectionState } from "./ws";
 import { deepActiveElement, isTextEditable } from "./input/keys";
 import { followsFocusByItself } from "./input/focus-follow";
 
+/** A size that still changes, as while a window is dragged, is not sent until it held this long. */
+const RESIZE_SETTLE_MS = 100;
 /** How often a driver asks again for a size the remote page drifted from. */
 export const VIEWPORT_DRIFT_INTERVAL_MS = 2_000;
 
@@ -275,7 +277,7 @@ export function createPresentation(options: PresentationOptions) {
     },
     resized() {
       mirror.refreshViewportLayout();
-      scheduleViewport(300);
+      scheduleViewport(RESIZE_SETTLE_MS);
     },
     resumeParam() {
       if (tab === null || modeFor(tab) === "px") return null;
