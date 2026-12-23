@@ -539,17 +539,23 @@ async function continuous({ label, page, remote, mirrored, cdp }: Mirror): Promi
 
 /** Several messages in a row, typing on straight after each send. */
 async function rounds({ label, page, remote, mirrored, type, compose }: Mirror): Promise<void> {
-  const rounds: Array<{ parts: Array<string | [string, string]>; expected: string }> = [
+  // null: Shift+Enter.
+  const rounds: Array<{ parts: Array<string | [string, string] | null>; expected: string }> = [
     { parts: ["first message goes out once"], expected: "first message goes out once" },
     { parts: ["second -- with a dash"], expected: "second — with a dash" },
     { parts: ["**bold** then more"], expected: "bold then more" },
     { parts: ["pinyin ", ["nihao", "你好"], " done"], expected: "pinyin 你好 done" },
     { parts: ["fifth straight after"], expected: "fifth straight after" },
+    { parts: ["line", null, ["nihao", "你好"]], expected: "line\n你好" },
   ];
   const expected: string[] = [];
   for (const [index, round] of rounds.entries()) {
     for (const part of round.parts)
-      await (typeof part === "string" ? type(part) : compose(part[0], part[1]));
+      await (part === null
+        ? page.keyboard.press("Shift+Enter")
+        : typeof part === "string"
+          ? type(part)
+          : compose(part[0], part[1]));
     if (index === 0) {
       // The page takes its placeholder class off once there is text; the replay must follow
       // while the field is still focused, or the placeholder shows over the typed text.
@@ -942,9 +948,9 @@ async function paste(mirror: Mirror): Promise<void> {
         there.max > 200,
         `${label} paste ${step}: the page's box does not scroll (${where})`,
       );
-      // Over a lossy link Chrome's caret after a multi-line insert on a phone can stay some lines
-      // short on the page (the record's known gaps); what is typed next is checked.
-      if (link.lossRate > 0 && there.fromEnd !== 0)
+      // Over a link that stalls, Chrome's caret after a multi-line insert on a phone can stay some
+      // lines short on the page (the record's known gaps); what is typed next is checked.
+      if ((link.lossRate > 0 || link.stallRate > 0) && there.fromEnd !== 0)
         console.log(`${label} paste ${step}: the page's caret is ${there.fromEnd} from the end`);
       else assert.equal(there.fromEnd, 0, `${label} paste ${step}: the page's caret (${where})`);
       assert.equal(here.fromEnd, 0, `${label} paste ${step}: the caret here (${where})`);
@@ -1269,7 +1275,9 @@ async function textarea({ label, page, remote, mirrored, type }: Mirror): Promis
   await mirrored.locator("#plain").click();
   await page.waitForTimeout(300);
   const typed: string[] = [];
-  for (const burst of ["first burst", " and a second", " then a third, with a comma", " fourth"]) {
+  // Enter breaks the line here; what is typed once the break has come back goes after it.
+  const bursts = ["first burst", " and a second", " then a third, with a comma", "\n", "a line"];
+  for (const burst of bursts) {
     await type(burst, 15);
     typed.push(burst);
     await page.waitForTimeout(500);
@@ -1332,6 +1340,7 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
     [],
     `${label} ${name}: inputs not acknowledged once`,
   );
+  assert.deepEqual(acks.refused.slice(0, 5), [], `${label} ${name}: inputs refused`);
   assert.equal(report.stats.dispatchOnlyAcks, 0, `${label} ${name}: acks without a fence`);
 
   assert.deepEqual(

@@ -83,7 +83,7 @@ export interface InputLabHandle {
   outstanding(tab: TabId): number;
   /**
    * Every typing echo window as it closed: how long after the field's last key, and what closed
-   * it (an ack, the ack mode's liveness ceiling, or the decay timer).
+   * it (an ack, the ceiling for one that does not come, or the decay timer).
    */
   windows: Array<{
     tab: TabId | null;
@@ -216,10 +216,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     outstanding: sequencer.outstanding,
     getNodeId: replayNodeId,
     nodeFor: replayNode,
-    echo: {
-      input: (focus) => echo.input(focus),
-      keyDown: (event, focus) => echo.keyDown(event, focus),
-    },
+    echo: { input: (focus) => echo.input(focus), sent: (focus) => echo.sent(focus) },
     reconcile: reconcileEditor,
     onPasteFiles: (files) => uploadPastedFiles(activeTab(), files),
     ...(inputLabOn ? { lab: hybridLab } : {}),
