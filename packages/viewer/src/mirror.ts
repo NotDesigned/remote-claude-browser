@@ -135,6 +135,12 @@ export interface MirrorOpts {
    * catch-up, and a rebuild for it, wait, or its field would be taken away from under them.
    */
   editableBusy?(): boolean;
+  /**
+   * The IME's composition open in the page in view. While `open`, a new snapshot of the page waits,
+   * and so does all that follows it: a rebuild would end the composition and lose its text. Before a
+   * rebuild it is `sent` as it stands, for one that was left open.
+   */
+  composition?: { open(): boolean; send(): void };
   /** An editor was brought back in step in place: what held it apart is settled. */
   onEditablePatched?(): void;
   /**
@@ -164,6 +170,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
   /** Asks again for a snapshot that is pending for too long. */
   let overdueTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingRestore: RebuildRestorePoint | null = null;
+  /** A snapshot that waits for a composition to end (opts.composition), and what came after it. */
+  let held: MirrorMessage[] | null = null;
   let viewerId: string | null = null;
   let isDriver = true;
   let viewportLimit: Extract<Down, { t: "hello" }>["viewportLimit"];
@@ -364,6 +372,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
   const rebuild = (message: Snapshot) => {
     // scripts/perf-load.mjs reads these from the page's performance timeline.
     const rebuildStart = performance.now();
+    held = null;
     editor.reset();
     endTabSwitch();
     if (message.reason === "nav" || (state !== null && state.tab !== message.tab)) {
@@ -471,11 +480,37 @@ export function createMirror(opts: MirrorOpts): Mirror {
       if (sync.activeTab !== null) requestFreshSnapshot(sync.activeTab, reason);
     },
     busy: () => opts.editableBusy?.() === true,
+    composing: () => opts.composition?.open() === true,
     patched: () => opts.onEditablePatched?.(),
   });
 
+  /**
+   * Whether a snapshot of the page in view, in the document it shows, waits for the composition
+   * open there. One of another document does not: what is composed has no place in it.
+   */
+  const holds = (message: Snapshot): boolean => {
+    const live = state;
+    if (live?.tab !== message.tab || live.epoch !== message.epoch) return false;
+    if (opts.composition?.open() !== true) return false;
+    awaitSnapshot(message.tab);
+    // It is here: nothing is overdue.
+    clearReconnectTimer();
+    clearOverdueTimer();
+    held = [message];
+    editor.holdRebuild(live, () => {
+      const [snapshot, ...rest] = held ?? [];
+      held = null;
+      if (snapshot?.t !== "snapshot") return;
+      opts.composition?.send();
+      rebuild(snapshot);
+      for (const later of rest) mirror.handle(later);
+    });
+    return true;
+  };
+
   const selectTab = (tab: TabId) => {
     if (tab === sync.activeTab) return;
+    held = null;
     editor.cancel();
     sync.activeTab = tab;
     pendingRestore = null;
@@ -546,8 +581,12 @@ export function createMirror(opts: MirrorOpts): Mirror {
 
   renderStatus("正在等待页面…");
 
-  return {
+  const mirror: Mirror = {
     handle(msg) {
+      if (held !== null && ["delta", "caught-up", "subtree", "resync"].includes(msg.t)) {
+        held.push(msg);
+        return;
+      }
       switch (msg.t) {
         case "hello":
           viewerId = msg.viewerId;
@@ -571,7 +610,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
               commitSnapshot(state!, msg);
               break;
             case "rebuild":
-              rebuild(msg);
+              if (!holds(msg)) rebuild(msg);
               break;
             case "ignore":
               break;
@@ -638,6 +677,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
     },
     reconcileEditable: editor.reconcile,
     connectionLost() {
+      held = null;
       editor.cancel();
       clearReconnectTimer();
       parked.dropAll();
@@ -690,6 +730,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
     refreshViewportLayout: applyViewportLayout,
     keepTabs: (tabs) => parked.keep(tabs),
     teardown() {
+      held = null;
       editor.reset();
       clearReconnectTimer();
       clearOverdueTimer();
@@ -702,6 +743,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
       sync.activeTab = null;
     },
   };
+  return mirror;
 }
 
 export function fitViewportScale(

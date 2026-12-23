@@ -78,6 +78,11 @@ const INPUT_LAB_LOG = 4_000;
  * page takes no more typing until it is back.
  */
 const MAX_WAITING_INPUTS = 2_000;
+/**
+ * A composition unchanged for this long is one the person left open, as a phone's keyboard keeps the
+ * last word composing: the page they read is not held back for it any longer.
+ */
+const COMPOSITION_REST_MS = 10_000;
 
 /** What `window.__mirrorInputLab` offers with ?inputlab=1 (smokes and the HUD read it). */
 export interface InputLabHandle {
@@ -276,10 +281,10 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   document.addEventListener("input", revealOnInput, true);
   document.addEventListener("keyup", revealOnInput, true);
   let replayAppliedFrame: number | null = null;
-  /** An IME composition is open in the replay (see attachInteraction). */
-  let composing = false;
+  /** When the IME composition open in the replay last changed; null without one (attachInteraction). */
+  let composedAt: number | null = null;
   const echo = createEchoFilter({
-    composing: () => composing,
+    composing: () => composedAt !== null,
     onWindowClosed: (closed) => {
       if (!inputLabOn) return;
       inputLab.windows.push({ ...closed, tab: activeTab(), at: performance.now() });
@@ -481,6 +486,10 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
           hybridInput.replayApplied();
         });
     },
+    composition: {
+      open: () => composedAt !== null && performance.now() - composedAt < COMPOSITION_REST_MS,
+      send: hybridInput.flush,
+    },
     onEditablePatched: () => {
       echo.settled();
       hybridInput.patched();
@@ -492,10 +501,10 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       const unlock = () => options.voice()?.unlock();
       frame?.addEventListener("pointerdown", unlock, true);
       frame?.addEventListener("keydown", unlock, true);
-      const compositionStart = () => (composing = true);
+      const compositionChange = () => (composedAt = performance.now());
       const compositionEnd = () => {
-        if (!composing) return;
-        composing = false;
+        if (composedAt === null) return;
+        composedAt = null;
         echo.compositionEnded();
       };
       // Some IMEs never send compositionend: input that is not part of a composition ends it all
@@ -503,14 +512,16 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       const inputEvent = (event: Event) => {
         if ((event as InputEvent).isComposing === false) compositionEnd();
       };
-      frame?.addEventListener("compositionstart", compositionStart, true);
+      frame?.addEventListener("compositionstart", compositionChange, true);
+      frame?.addEventListener("compositionupdate", compositionChange, true);
       frame?.addEventListener("compositionend", compositionEnd, true);
       frame?.addEventListener("input", inputEvent, true);
       // A parked page gets its interaction again each time it is shown: these must not pile up.
       const unlockCleanup = () => {
         frame?.removeEventListener("pointerdown", unlock, true);
         frame?.removeEventListener("keydown", unlock, true);
-        frame?.removeEventListener("compositionstart", compositionStart, true);
+        frame?.removeEventListener("compositionstart", compositionChange, true);
+        frame?.removeEventListener("compositionupdate", compositionChange, true);
         frame?.removeEventListener("compositionend", compositionEnd, true);
         frame?.removeEventListener("input", inputEvent, true);
         compositionEnd();
