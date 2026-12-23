@@ -44,16 +44,15 @@ export async function currentUser(fetcher?: typeof fetch): Promise<FrontendUser>
   return (await apiRequest<{ user: FrontendUser }>("/api/me", "GET", undefined, fetcher)).user;
 }
 
-export function createUser(
-  details: {
-    username: string;
-    password: string;
-    role: UserRole;
-    maxSessions?: number | null;
-    keepOffline?: number | null;
-  },
-  fetcher?: typeof fetch,
-): Promise<ManagedUser> {
+export interface NewUser {
+  username: string;
+  password: string;
+  role: UserRole;
+  maxSessions?: number | null;
+  keepOffline?: number | null;
+}
+
+export function createUser(details: NewUser, fetcher?: typeof fetch): Promise<ManagedUser> {
   return apiRequest("/api/users", "POST", details, fetcher);
 }
 

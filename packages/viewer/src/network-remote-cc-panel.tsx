@@ -168,17 +168,15 @@ export function RemoteCcPanel({
       setNotice(`已取消「${login.profileName ?? login.profileId}」的 Claude Code 登录。`);
       await reload();
     });
+  const approvable = request?.kind === "client" || user.role === "admin";
   const agent = request ? shortUserAgent(request.userAgent) : null;
   return (
     <div aria-busy={busy}>
-      <Notices errors={[error, polled.error]} notice={notice} />
-      <div class="section">
-        <p class="hint">
-          remote-cc 在服务器上运行 Claude Code，命令和文件留在你的电脑上。用 <code>--rcb 配置</code>{" "}
-          启动时，它使用这个浏览器配置的 Claude
-          账号，全部网络流量经该配置的节点出去，和网页版同一个出口。第一次用，看下方「使用说明」。
-        </p>
-      </div>
+      <Notices
+        errors={[error]}
+        polled={{ error: polled.error, refresh: remoteCcLogins.refresh }}
+        notice={notice}
+      />
       <section class="section" aria-labelledby="remote-cc-connect-title">
         <h3 id="remote-cc-connect-title">批准连接</h3>
         <p class="hint">
@@ -216,10 +214,11 @@ export function RemoteCcPanel({
           <p class="hint">连接码已从链接填入。先确认它与你终端里显示的连接码一致，再点「查看」。</p>
         )}
         {request && (
-          <div class="stack notable" role="status">
-            <p>
-              <strong>{KIND_LABEL[request.kind]}</strong>「{request.name}」请求连接到你的账户。
-            </p>
+          <div class="card stack" role="status">
+            <h4>
+              {KIND_LABEL[request.kind]}「{request.name}」请求连接到你的账户
+            </h4>
+            <code class="connect-code">{request.userCode}</code>
             <dl class="facts">
               <div>
                 <dt>来源 IP</dt>
@@ -243,30 +242,21 @@ export function RemoteCcPanel({
             </dl>
             <p class="hint">
               {request.kind === "client"
-                ? "批准后，这台电脑可以读取你的浏览器配置（Claude 邮箱、节点、出口），并以它们的身份启动 Claude Code。"
-                : user.role === "admin"
-                  ? "批准后，这台出口主机可以为会话取得节点配置，包括节点凭据。只批准你自己的服务器。"
+                ? "与你终端显示的一致才批准；批准后，这台电脑能以你的浏览器配置启动 Claude Code。"
+                : approvable
+                  ? "与你终端显示的一致才批准；批准后，它能取得节点配置和节点凭据。"
                   : "出口主机只能由管理员批准。"}
-            </p>
-            <p class="message" data-tone="warn">
-              只有在你刚刚亲自运行了登录命令、并且终端里的连接码与 <code>{request.userCode}</code>{" "}
-              完全一致时才批准。别人发来的链接或连接码，请拒绝。
             </p>
             <div class="actions">
               <button
                 type="button"
                 class="btn primary"
-                disabled={busy || (request.kind === "host" && user.role !== "admin")}
+                disabled={busy || !approvable}
                 onClick={() => void decide(true)}
               >
                 批准
               </button>
-              <button
-                type="button"
-                class="btn danger"
-                disabled={busy}
-                onClick={() => void decide(false)}
-              >
+              <button type="button" class="btn" disabled={busy} onClick={() => void decide(false)}>
                 拒绝
               </button>
             </div>

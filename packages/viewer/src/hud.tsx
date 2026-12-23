@@ -1,4 +1,4 @@
-/** Connection diagnostics, folded into the 「连接」 popover under 「诊断」. */
+/** What the 「连接」 popover does not say itself, folded into it under 「诊断」. */
 import type { LatencyBreakdown } from "./latency-probe";
 import type { Down, TabId } from "@mirror/protocol";
 import type { GatewayConnectionState } from "./ws";
@@ -15,7 +15,6 @@ export interface DiagnosticsProps {
   tabs: readonly Tab[];
   modeByTab: Readonly<Record<TabId, "dom" | "px" | undefined>>;
   resyncByTab: Readonly<Record<TabId, ResyncTabState | undefined>>;
-  speedBps: number | null;
   peakSpeedBps: number | null;
   frames?: FrameRates | null;
   /** Input-ack measurements; shown only with ?inputlab=1 in the address. */
@@ -56,7 +55,6 @@ export function Diagnostics({
   tabs,
   modeByTab,
   resyncByTab,
-  speedBps,
   peakSpeedBps,
   frames,
   inputLab,
@@ -76,17 +74,6 @@ export function Diagnostics({
   ]);
   const roundedRtt = rttMs === null ? null : Math.round(rttMs);
   const pixelMode = activeTab !== null && modeByTab[activeTab] === "px";
-  const connectionLabel =
-    connection === "open"
-      ? "已连接"
-      : connection === "connecting"
-        ? "连接中…"
-        : connection === "replaced"
-          ? "已由另一页面接管"
-          : connection === "ended"
-            ? "会话已结束"
-            : "正在重新连接…";
-
   return (
     <details
       id="resync-hud"
@@ -107,20 +94,12 @@ export function Diagnostics({
         <Icon name="down" />
       </summary>
       <dl class="status-metrics">
-        <div>
-          <dt>连接状态</dt>
-          <dd>{connectionLabel}</dd>
-        </div>
-        <div title="网络往返延迟（RTT），不包含页面处理、回放缓冲和图像绘制耗时">
-          <dt>网络往返 RTT</dt>
-          <dd>{roundedRtt === null ? "测量中…" : `${roundedRtt} ms`}</dd>
-        </div>
-        <div title="从输入到远程页面的反应在这里显示出来，最近几次输入的中位数">
-          <dt>全链路</dt>
-          <dd>{latency === null ? "输入后显示" : `${latency.total} ms（${latency.count} 次）`}</dd>
-        </div>
         {latency && (
           <>
+            <div title="从输入到远程页面的反应在这里显示出来，最近几次输入的中位数，下面是它的各段">
+              <dt>全链路</dt>
+              <dd>{`${latency.total} ms（${latency.count} 次）`}</dd>
+            </div>
             <div
               title={
                 pixelMode
@@ -147,10 +126,6 @@ export function Diagnostics({
             </div>
           </>
         )}
-        <div>
-          <dt>当前速度</dt>
-          <dd>{speedBps === null ? "测量中…" : formatSpeed(speedBps)}</dd>
-        </div>
         <div>
           <dt>最高速度</dt>
           <dd>{formatSpeed(peakSpeedBps)}</dd>

@@ -153,7 +153,8 @@ try {
           .locator(".map-exit")
           .getByText(proxyId === "proxy-shared" ? "共享出口" : "私有出口", { exact: true })
           .waitFor();
-      else await page.getByText("待绑定", { exact: true }).waitFor();
+      else
+        await page.getByRole("button", { name: "为「默认配置」设置出口", exact: true }).waitFor();
       assert.equal(await profileCard.isDisabled(), proxyId === "");
     }
     assert.equal(sessions.length, sessionsBeforeExit);
@@ -167,6 +168,9 @@ try {
     const panel = page.getByRole("dialog", { name: "网络与接入", exact: true });
     assert.equal(await page.locator('#shell[data-picking="true"]').count(), 1);
     assert.equal(await panel.isVisible(), true);
+    assert.equal(await panel.getByLabel("来源名称", { exact: true }).count(), 0);
+    const openImport = () => click(panel.getByRole("button", { name: "导入", exact: true }));
+    await openImport();
     if (!mobile) {
       // Arrow keys move between the tabs; a text drag that ends on the backdrop keeps it open.
       const proxiesTab = page.getByRole("tab", { name: "代理来源", exact: true });
@@ -203,8 +207,10 @@ try {
       .getByLabel("替换节点内容（留空保留）", { exact: true })
       .fill("socks5://updated-secret@proxy.example:1080");
     await click(panel.getByRole("button", { name: "保存来源", exact: true }));
-    await panel.getByRole("heading", { name: "导入代理来源", exact: true }).waitFor();
+    await panel.getByText("来源已更新。", { exact: true }).waitFor();
+    assert.equal(await panel.getByLabel("来源名称", { exact: true }).count(), 0);
     assert.match(dialogs.at(-1), /2 个浏览器配置、1 个 CPA 授权/);
+    await openImport();
     await panel.getByLabel("来源名称", { exact: true }).fill(sourceName + "订阅");
     await panel.getByLabel("导入方式").selectOption("url");
     await panel
@@ -305,7 +311,8 @@ try {
       true,
     );
     const proxyUpdates = operations.filter((item) => item.type === "cpa-credentials-proxy").length;
-    await click(panel.getByRole("button", { name: "刷新实例", exact: true }));
+    await click(panel.getByRole("button", { name: "检查出口", exact: true }));
+    await panel.getByText(/^出口检查已完成/).waitFor();
     await legacyProxy.waitFor();
     assert.equal(credentials.get(ownInstance.id)[0].proxyId, null);
     assert.equal(
@@ -348,7 +355,7 @@ try {
     await panel.getByText("legacy@example.com", { exact: true }).waitFor({ state: "hidden" });
     await oauthProxy.selectOption("proxy-private");
     await click(panel.getByRole("button", { name: "生成 Claude 授权链接", exact: true }));
-    await panel.getByRole("button", { name: "在远程浏览器中打开授权页", exact: true }).waitFor();
+    await panel.getByRole("button", { name: "选择同出口浏览器", exact: true }).waitFor();
     assert.deepEqual(operations.at(-1), {
       type: "cpa-oauth",
       id: ownInstance.id,
@@ -438,6 +445,10 @@ try {
       left: node.getBoundingClientRect().left,
       right: node.getBoundingClientRect().right,
       viewport: innerWidth,
+      // What reaches past the panel's own edge.
+      tooWide: [...node.querySelectorAll("*")]
+        .filter((part) => part.getBoundingClientRect().right > node.getBoundingClientRect().right)
+        .map((part) => part.outerHTML.slice(0, 120)),
       fits: [node, ...node.querySelectorAll(".dialog-body")].every(
         (part) => part.scrollWidth <= part.clientWidth + 1,
       ),
@@ -448,7 +459,10 @@ try {
         .filter((button) => button.getClientRects().length)
         .map((button) => button.getBoundingClientRect().height),
     }));
-    assert.ok(layout.left >= 0 && layout.right <= layout.viewport + 1 && layout.fits);
+    assert.ok(
+      layout.left >= 0 && layout.right <= layout.viewport + 1 && layout.fits,
+      layout.tooWide.join("\n"),
+    );
     // A finger needs 44px; a pointer gets the compact controls (--control in tokens.css).
     assert.ok(layout.buttons.every((height) => height >= (mobile ? 44 : 32)));
     if (mobile) assert.ok(layout.inputs.every((size) => size >= 16));
@@ -477,17 +491,20 @@ try {
     await click(page.getByRole("button", { name: "菜单", exact: true }));
     await click(page.getByRole("button", { name: "浏览器配置", exact: true }));
     await page.getByRole("button", { name: "返回会话", exact: true }).waitFor();
-    const toolbarLayout = await page.locator(".profile-topbar").evaluate((node) => ({
-      left: node.getBoundingClientRect().left,
-      right: node.getBoundingClientRect().right,
-      viewport: innerWidth,
-      width: node.clientWidth,
-      scroll: node.scrollWidth,
-    }));
+    // Its words end on the content's edge, so a button may reach past the bar, never off the page.
+    const toolbarLayout = await page.locator(".profile-topbar").evaluate((node) => {
+      const boxes = [node, ...node.querySelectorAll("*")].map((part) =>
+        part.getBoundingClientRect(),
+      );
+      return {
+        left: Math.min(...boxes.map((box) => box.left)),
+        right: Math.max(...boxes.map((box) => box.right)),
+        viewport: innerWidth,
+      };
+    });
     assert.ok(
-      toolbarLayout.left >= 0 &&
-        toolbarLayout.right <= toolbarLayout.viewport + 1 &&
-        toolbarLayout.scroll <= toolbarLayout.width + 1,
+      toolbarLayout.left >= 0 && toolbarLayout.right <= toolbarLayout.viewport,
+      JSON.stringify(toolbarLayout),
     );
     await click(page.getByRole("button", { name: "菜单", exact: true }));
     await click(page.getByRole("button", { name: "网络与接入", exact: true }));
@@ -496,7 +513,7 @@ try {
     await click(panel.getByRole("tab", { name: "CPA 授权与 Key", exact: true }));
     const inheritedOAuthProxy = panel.getByLabel("授权使用的代理");
     await inheritedOAuthProxy.waitFor();
-    await panel.getByText("默认使用当前浏览器配置的出口，可单独更改。", { exact: true }).waitFor();
+    await panel.getByText("先启动实例。", { exact: true }).waitFor();
     assert.equal(
       await inheritedOAuthProxy.inputValue(),
       "proxy-private",
@@ -508,6 +525,7 @@ try {
     );
     await click(panel.getByRole("button", { name: "启动实例", exact: true }));
     await panel.getByRole("button", { name: "停止实例", exact: true }).waitFor();
+    await panel.getByText("默认使用当前浏览器配置的出口，可单独更改。", { exact: true }).waitFor();
     await inheritedOAuthProxy.scrollIntoViewIfNeeded();
     await screenshot(page, `cpa-inherited-proxy-${engine}-${mobile ? "phone" : "desktop"}.png`);
     await inheritedOAuthProxy.selectOption("proxy-shared");
@@ -516,7 +534,7 @@ try {
         new URL(response.url()).pathname === "/api/cpa/instances" &&
         response.request().method() === "GET",
     );
-    await click(panel.getByRole("button", { name: "刷新实例", exact: true }));
+    await click(panel.getByRole("button", { name: "检查出口", exact: true }));
     await refreshed;
     assert.equal(
       await inheritedOAuthProxy.inputValue(),
@@ -524,15 +542,14 @@ try {
       "a rerender must preserve the manual override",
     );
     await click(panel.getByRole("button", { name: "生成 Claude 授权链接", exact: true }));
-    await panel.getByRole("button", { name: "在远程浏览器中打开授权页", exact: true }).waitFor();
+    await panel.getByRole("button", { name: "选择同出口浏览器", exact: true }).waitFor();
     assert.deepEqual(operations.filter((item) => item.type === "cpa-oauth").at(-1).input, {
       provider: "claude",
       proxyId: "proxy-shared",
     });
     const remoteOpen = panel.getByRole("button", { name: "在远程浏览器中打开授权页", exact: true });
-    assert.equal(await remoteOpen.isDisabled(), true, "different browser exit must block opening");
+    assert.equal(await remoteOpen.count(), 0, "different browser exit must block opening");
     await inheritedOAuthProxy.selectOption("proxy-private");
-    await remoteOpen.waitFor({ state: "hidden" });
     await click(panel.getByRole("button", { name: "生成 Claude 授权链接", exact: true }));
     await remoteOpen.waitFor();
     assert.equal(await remoteOpen.isDisabled(), false);

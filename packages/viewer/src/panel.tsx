@@ -34,8 +34,6 @@ export interface PanelProps {
   wide?: boolean;
   titleId: string;
   title: ComponentChildren;
-  description?: ComponentChildren;
-  descriptionId?: string;
   closeLabel: string;
   children?: ComponentChildren;
 }
@@ -61,17 +59,9 @@ export function Panel(props: PanelProps) {
         role="dialog"
         aria-modal="true"
         aria-labelledby={props.titleId}
-        aria-describedby={props.description ? props.descriptionId : undefined}
       >
         <header class="dialog-heading">
-          <div>
-            <h2 id={props.titleId}>{props.title}</h2>
-            {props.description && (
-              <p id={props.descriptionId} class="hint">
-                {props.description}
-              </p>
-            )}
-          </div>
+          <h2 id={props.titleId}>{props.title}</h2>
           <button
             type="button"
             class="icon-btn"

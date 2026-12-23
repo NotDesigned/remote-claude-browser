@@ -31,6 +31,13 @@ export function restoreFocus(element: Element | null): void {
   target?.focus();
 }
 
+/** While a menu is open, Escape and Tab are its own, not those of the dialog it is in. */
+export function holdDialogs(): () => void {
+  const token = {};
+  openDialogs.push(token);
+  return () => void openDialogs.splice(openDialogs.indexOf(token), 1);
+}
+
 /** Shared focus and keyboard behavior for workbench dialogs. */
 export function useDialog(open: boolean, onClose: () => void) {
   const panel = useRef<HTMLElement>(null);

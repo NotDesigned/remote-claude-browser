@@ -1,3 +1,5 @@
+import { holdDialogs } from "./dialog";
+
 /**
  * Close-on-outside-press for menus and popovers.
  *
@@ -49,12 +51,14 @@ export function dismissOnOutsideOrEscape(
   close: () => void,
   onEscape: (event: KeyboardEvent) => void,
 ): () => void {
+  const releaseDialogs = holdDialogs();
   const stopOutside = onOutsidePress(isInside, close);
   const onKey = (event: KeyboardEvent) => {
     if (event.key === "Escape") onEscape(event);
   };
   document.addEventListener("keydown", onKey);
   return () => {
+    releaseDialogs();
     stopOutside();
     document.removeEventListener("keydown", onKey);
   };

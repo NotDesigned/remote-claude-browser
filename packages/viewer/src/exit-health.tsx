@@ -3,7 +3,7 @@ import { Loading } from "./ui";
 
 /** The last check of an exit: whether it works, where it comes out, and when it was asked. */
 export function ExitHealthDetails({ health }: { health?: ExitHealth }) {
-  if (!health || health.status === "unchecked") return <p class="hint">尚未检查出口</p>;
+  if (!health || health.status === "unchecked") return null;
   if (health.status === "checking") return <Loading>正在检查出口…</Loading>;
   const place = [health.exitCity, health.exitCountry, health.timeZone].filter(Boolean).join(" · ");
   return (

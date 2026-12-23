@@ -183,7 +183,6 @@ export function App() {
                 tabs,
                 modeByTab,
                 resyncByTab: runtime.state.resyncByTab,
-                speedBps: runtime.state.speedBps,
                 peakSpeedBps: runtime.state.peakSpeedBps,
                 frames: frameRates,
                 inputLab: runtime.state.inputLab,

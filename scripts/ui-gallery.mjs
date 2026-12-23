@@ -434,35 +434,40 @@ await draw("picker", used, async ({ page, options, press, button, shot }) => {
   await shot("picker");
   await button("菜单");
   await shot("menu");
-  await button("菜单");
+  await page.keyboard.press("Escape");
   await manage("研究");
   await shot("picker-card-menu");
   await button("查看详情");
   await shot("picker-details");
+  await button("关闭详情");
   await press(page.locator(".map-exit").first());
-  await shot("picker-exit-details");
-  await page.reload();
+  await shot("picker-exit-shared");
   options.profiles.exitHealth = () => ({ ...TOKYO, browserTimeZone: "Asia/Taipei" });
   await manage("工作", "检查出口");
   await page.getByText("出口可用").waitFor();
+  await shot("picker-exit-check");
+  await button("关闭详情");
   options.profiles.exitHealth = () => ({ status: "error", error: "代理连接失败，请检查节点" });
   await manage("客户演示", "检查出口");
   await page.getByText("代理连接失败").waitFor();
-  await shot("picker-exit-check");
-  await page.reload();
+  await shot("picker-exit-check-failed");
+  await button("关闭详情");
   await manage("研究", "在 remote-cc 中使用");
   await shot("picker-remote-cc");
-  await page.reload();
+  await button("关闭详情");
   await manage("研究", "重命名「研究」");
   await shot("picker-rename");
+  await button("取消");
   await manage("研究", "设置出口");
   await shot("picker-exit");
   await page.getByLabel("「研究」的网络出口").selectOption("singapore");
   await button("保存出口");
   await shot("confirm");
   await button("取消", page.getByRole("alertdialog"));
+  await button("取消");
   await manage("研究", "设置系统");
   await shot("picker-system");
+  await button("取消");
   await button("新建浏览器配置");
   await page.getByLabel("浏览器配置名称").fill("写作");
   await page.getByLabel("系统身份").selectOption("windows");
@@ -541,13 +546,16 @@ await draw(
   },
 );
 
-await draw("admin", used, async ({ page, open, button, press, shot }) => {
+await draw("admin", used, async ({ page, open, button, shot }) => {
   const panel = await open("管理后台");
   await panel.getByText("chenmo", { exact: true }).waitFor();
   await shot("admin-users");
-  await press(panel.getByRole("button", { name: /^chenmo/ }));
+  await button("编辑用户「chenmo」", panel);
   await panel.getByText("chenmo@mail.example.com").waitFor();
   await shot("admin-users-edit");
+  await button("取消", panel);
+  await button("新建用户", panel);
+  await shot("admin-users-create");
   await button("会话", panel);
   await shot("admin-sessions");
   await button("资源", panel);
@@ -555,7 +563,6 @@ await draw("admin", used, async ({ page, open, button, press, shot }) => {
   await page.route("**/api/admin/overview", (route) =>
     route.fulfill({ status: 503, json: { error: "服务器暂时没有回应，请稍后再试。" } }),
   );
-  await button("刷新", panel);
   await panel.getByRole("alert").waitFor();
   await shot("admin-failed");
 });
@@ -566,17 +573,22 @@ await draw("admin-empty", fresh, async ({ open, button, shot }) => {
   await shot("admin-sessions-empty");
 });
 
-await draw("inbox", used, async ({ open, button, press, shot }) => {
+await draw("inbox", used, async ({ page, open, button, press, shot }) => {
   const panel = await open("收件箱");
   await panel.getByText("十二月的收据").waitFor();
   await shot("inbox");
+  await button("管理收件地址");
+  await shot("inbox-menu");
+  await page.keyboard.press("Escape");
   await press(panel.getByRole("button", { name: /安静的界面/ }));
   await panel.getByRole("region", { name: "邮件内链接" }).waitFor();
   await shot("inbox-mail");
   await button("返回邮件列表");
+  await button("管理收件地址");
   await button("新建地址");
   await shot("inbox-create");
   await button("取消", panel);
+  await button("管理收件地址");
   await button("添加已有地址");
   await panel.getByLabel("已有邮箱地址").fill("old-address@example.org");
   await button("发送验证码");
@@ -794,8 +806,7 @@ await draw("session-upload", uploads, async ({ page, options, button, shot }) =>
   await ask();
   await shot("session-upload");
   await choose(24 * 1024 ** 2);
-  await page.getByRole("button", { name: "取消上传" }).waitFor();
-  await page.locator('#upload-progress[aria-valuenow]:not([aria-valuenow="0"])').waitFor();
+  await page.locator('#upload-progress[value]:not([value="0"])').waitFor();
   await shot("session-uploading");
   await button("取消上传");
   await ask();

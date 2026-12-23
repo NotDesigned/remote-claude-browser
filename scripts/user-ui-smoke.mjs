@@ -60,10 +60,10 @@ const fitsWidth = (panel) =>
       (part) => part.scrollWidth <= part.clientWidth + 1,
     ),
   );
-/** Enters as reader from his details, sees the line everywhere, and returns. */
+/** Enters as reader from his row, sees the line everywhere, and returns. */
 async function actAsReader(page, panel, press, name) {
   const { width } = page.viewportSize();
-  await press(panel.getByRole("button", { name: "以此用户身份进入", exact: true }));
+  await press(panel.getByRole("button", { name: "以「reader」的身份进入", exact: true }));
   const bar = page.locator("#acting-bar");
   await bar.getByText("正在以 reader 的身份操作", { exact: true }).waitFor();
   // On the picker its menu stays below the line, and is the user's.
@@ -107,6 +107,11 @@ try {
   await screenshot(page, "menu-desktop.png");
   await page.getByRole("button", { name: "管理后台", exact: true }).click();
   const panel = page.getByRole("dialog", { name: "管理后台", exact: true });
+  // A form opens when asked for, one at a time, and closes with what it has done.
+  assert.equal(await panel.locator("form").count(), 0);
+  const edit = (name) =>
+    panel.getByRole("button", { name: `编辑用户「${name}」`, exact: true }).click();
+  await panel.getByRole("button", { name: "新建用户", exact: true }).click();
   await panel.getByLabel("用户名", { exact: true }).fill("fixture-reader");
   await panel.getByLabel("初始密码", { exact: true }).fill("fixture-only-password");
   await Promise.all([
@@ -119,17 +124,20 @@ try {
   const createdId = [...users.values()].find((user) => user.username === "fixture-reader").id;
   assert.equal(users.get(createdId).role, "user");
   checks.adminCreate = true;
+  await edit("fixture-reader");
   await panel.getByLabel("会话上限（留空不限）", { exact: true }).fill("3");
   await panel.getByRole("button", { name: "保存更改", exact: true }).click();
   await panel.getByText("更改已保存。", { exact: true }).waitFor();
   assert.equal(users.get(createdId).maxSessions, 3);
   assert.deepEqual(people.lastChange, ["maxSessions"]);
+  await edit("fixture-reader");
   await panel.getByLabel("会话上限（留空不限）", { exact: true }).fill("");
   await panel.getByRole("button", { name: "保存更改", exact: true }).click();
   await panel.getByText("更改已保存。", { exact: true }).waitFor();
   assert.equal(users.get(createdId).maxSessions, null);
   checks.sessionLimitAndUnlimited = true;
 
+  await edit("fixture-reader");
   await panel.getByText("默认 3 个", { exact: false }).waitFor();
   await panel.getByLabel("离线保留（留空用默认）", { exact: true }).fill("1");
   await panel.getByRole("button", { name: "保存更改", exact: true }).click();
@@ -137,12 +145,14 @@ try {
   assert.equal(users.get(createdId).keepOffline, 1);
   assert.deepEqual(people.lastChange, ["keepOffline"]);
   await panel.getByText("离线保留 1", { exact: false }).waitFor();
+  await edit("fixture-reader");
   await panel.getByLabel("离线保留（留空用默认）", { exact: true }).fill("");
   await panel.getByRole("button", { name: "保存更改", exact: true }).click();
   await panel.getByText("更改已保存。", { exact: true }).waitFor();
   assert.equal(users.get(createdId).keepOffline, null);
   checks.offlineKeepAndDefault = true;
 
+  await edit("fixture-reader");
   await panel.getByLabel("用户名", { exact: true }).fill("fixture-renamed");
   await panel.getByLabel("新密码（留空则保持）", { exact: true }).fill("fixture-new-password");
   await Promise.all([
@@ -152,6 +162,7 @@ try {
   await panel.getByText("更改已保存。", { exact: true }).waitFor();
   assert.equal(users.get(createdId).username, "fixture-renamed");
   assert.deepEqual(people.lastChange, ["password", "username"]);
+  await edit("fixture-renamed");
   assert.equal(await panel.getByLabel("新密码（留空则保持）", { exact: true }).inputValue(), "");
   checks.adminRenameAndPasswordReset = true;
   await panel.getByLabel("启用账号", { exact: true }).uncheck();
@@ -159,7 +170,10 @@ try {
     page.waitForResponse((response) => response.request().method() === "PATCH"),
     panel.getByRole("button", { name: "保存更改", exact: true }).click(),
   ]);
-  await panel.getByRole("button", { name: /fixture-renamed.*已停用/ }).waitFor();
+  await panel
+    .getByRole("listitem")
+    .filter({ hasText: /fixture-renamed.*已停用/ })
+    .waitFor();
   assert.equal(users.get(createdId).enabled, false);
   assert.deepEqual(
     people.lastChange,
@@ -167,13 +181,13 @@ try {
     "an empty reset field must not change the password",
   );
   checks.adminDisable = true;
-  await panel.getByRole("button", { name: "＋ 新建用户", exact: true }).click();
+  await panel.getByRole("button", { name: "新建用户", exact: true }).click();
   await panel.getByLabel("用户名", { exact: true }).fill("admin");
   await panel.getByLabel("初始密码", { exact: true }).fill("fixture-only-password");
   await panel.getByRole("button", { name: "创建用户", exact: true }).click();
   await panel.getByRole("alert").filter({ hasText: "用户名已存在" }).waitFor();
   checks.apiFailureFeedback = true;
-  await panel.getByRole("button", { name: /fixture-renamed.*已停用/ }).click();
+  await edit("fixture-renamed");
   await Promise.all([
     page.waitForResponse((response) => response.request().method() === "DELETE"),
     panel.getByRole("button", { name: "删除用户与数据", exact: true }).click(),
@@ -193,7 +207,7 @@ try {
   checks.adminEndSession = true;
   checks.adminOverviewAndSessionFilter = true;
   await panel.getByRole("button", { name: "用户", exact: true }).click();
-  await panel.getByRole("button", { name: /^reader.*普通用户/ }).click();
+  await edit("reader");
   await panel.getByLabel("已有邮箱地址", { exact: true }).fill(existingAddress);
   await panel.getByRole("button", { name: "分配地址", exact: true }).click();
   await panel.getByText(existingAddress, { exact: true }).waitFor();
@@ -220,8 +234,7 @@ try {
   checks.modalFocusRestored = true;
   await page.getByRole("button", { name: "菜单", exact: true }).click();
   await page.getByRole("button", { name: "管理后台", exact: true }).click();
-  assert.equal(await panel.getByRole("button", { name: "以此用户身份进入" }).count(), 0);
-  await panel.getByRole("button", { name: /^reader.*普通用户/ }).click();
+  assert.equal(await panel.getByRole("button", { name: "以「admin」的身份进入" }).count(), 0);
   await actAsReader(page, panel, (button) => button.click(), "desktop");
   checks.adminActsAsUser = true;
   await context.close();
@@ -238,7 +251,7 @@ try {
   await screenshot(phone, "menu-phone.png");
   await phone.getByRole("button", { name: "管理后台", exact: true }).tap();
   const phonePanel = phone.getByRole("dialog", { name: "管理后台", exact: true });
-  await phonePanel.getByLabel("用户名", { exact: true }).tap();
+  await phonePanel.getByRole("button", { name: "新建用户", exact: true }).tap();
   await phonePanel.getByLabel("用户名", { exact: true }).fill("手机用户");
   const layout = await phonePanel.evaluate((element) => {
     const box = element.getBoundingClientRect();
@@ -260,7 +273,7 @@ try {
   assert.ok(await fitsWidth(phonePanel));
   await phonePanel.getByRole("button", { name: "用户", exact: true }).tap();
   assert.equal(await phonePanel.getByLabel("用户名", { exact: true }).inputValue(), "手机用户");
-  await phonePanel.getByRole("button", { name: /^reader.*普通用户/ }).tap();
+  await phonePanel.getByRole("button", { name: "编辑用户「reader」", exact: true }).tap();
   await phonePanel.getByText(existingAddress, { exact: true }).waitFor();
   assert.ok(await fitsWidth(phonePanel));
   await phonePanel.getByRole("button", { name: "关闭管理后台", exact: true }).tap();
@@ -276,7 +289,6 @@ try {
   checks.phoneAccountLayout = true;
   await phone.getByRole("button", { name: "菜单", exact: true }).tap();
   await phone.getByRole("button", { name: "管理后台", exact: true }).tap();
-  await phonePanel.getByRole("button", { name: /^reader.*普通用户/ }).tap();
   assert.ok(await fitsWidth(phonePanel));
   await actAsReader(phone, phonePanel, (button) => button.tap(), "phone");
   checks.phoneAdminActsAsUser = true;
@@ -297,24 +309,36 @@ try {
   checks.regularUserNoAdminEntry = true;
   await reader.getByRole("button", { name: "收件箱", exact: true }).click();
   const inbox = reader.getByRole("dialog", { name: "收件箱", exact: true });
-  const mailboxAddress = inbox.locator(".mailbox-address");
-  await mailboxAddress.filter({ hasText: existingAddress }).waitFor();
-  await inbox.getByRole("button", { name: "新建地址", exact: true }).click();
+  const chosen = (address) =>
+    inbox
+      .getByLabel("收件地址", { exact: true })
+      .locator("option:checked", { hasText: address })
+      .waitFor({ state: "attached" });
+  const manage = async (action) => {
+    await inbox.getByRole("button", { name: "管理收件地址", exact: true }).click();
+    await inbox.getByRole("button", { name: action, exact: true }).click();
+  };
+  await chosen(existingAddress);
+  // Escape closes the menu, not the panel it is in.
+  await inbox.getByRole("button", { name: "管理收件地址", exact: true }).click();
+  await reader.keyboard.press("Escape");
+  await inbox.getByRole("button", { name: "删除地址", exact: true }).waitFor({ state: "hidden" });
+  assert.equal(await inbox.isVisible(), true);
+  await manage("新建地址");
   const domain = inbox.getByRole("combobox", { name: "收件域名", exact: true });
   assert.equal(await domain.inputValue(), mailDomain);
   await domain.selectOption(secondMailDomain);
   await inbox.getByLabel("地址名称（选填）", { exact: true }).fill("Mixed-Case");
   const customAddress = `mixed-case@${secondMailDomain}`;
-  await mailboxAddress.filter({ hasText: customAddress }).waitFor();
+  await inbox.getByText(customAddress, { exact: true }).waitFor();
   await inbox.getByRole("button", { name: "创建地址", exact: true }).click();
-  await inbox.getByRole("button", { name: "新建地址", exact: true }).waitFor();
-  await mailboxAddress.filter({ hasText: customAddress }).waitFor();
+  await chosen(customAddress);
   assert.equal(mailboxes.get(regular.id)[1].address, customAddress);
-  await inbox.getByRole("button", { name: "新建地址", exact: true }).click();
+  await manage("新建地址");
   await domain.selectOption(mailDomain);
   await inbox.getByRole("button", { name: "创建地址", exact: true }).click();
-  await mailboxAddress.filter({ hasText: "amber-dawn@fixture.test" }).waitFor();
-  await inbox.getByRole("button", { name: "添加已有地址", exact: true }).click();
+  await chosen("amber-dawn@fixture.test");
+  await manage("添加已有地址");
   const claimedAddress = `alice@${secondMailDomain}`;
   await inbox.getByLabel("已有邮箱地址", { exact: true }).fill(claimedAddress);
   await inbox.getByRole("button", { name: "发送验证码", exact: true }).click();
@@ -324,8 +348,7 @@ try {
   await inbox.getByRole("alert").getByText("验证码不正确").waitFor();
   await code.fill("12345678");
   await inbox.getByRole("button", { name: "确认绑定", exact: true }).click();
-  await inbox.getByRole("button", { name: "添加已有地址", exact: true }).waitFor();
-  await mailboxAddress.filter({ hasText: claimedAddress }).waitFor();
+  await chosen(claimedAddress);
   assert.equal(mailboxes.get(regular.id).at(-1).address, claimedAddress);
   checks.existingMailboxVerification = true;
   await inbox.getByRole("button", { name: "关闭收件箱", exact: true }).click();

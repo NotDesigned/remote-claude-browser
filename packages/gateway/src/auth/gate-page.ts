@@ -25,7 +25,7 @@ export function renderGatePage(error?: string, oidcLabel?: string): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,${ICON}">
-<title>登录</title>
+<title>登录 · 远程 Claude</title>
 <script>
 // The same as in the workbench's index.html (packages/viewer/src/app/use-theme.test.ts).
 (function () {
@@ -45,7 +45,7 @@ export function renderGatePage(error?: string, oidcLabel?: string): string {
 <style>${STYLE}</style>
 </head><body>
 <main class="card login">
-  <h1>登录</h1>
+  <h1>远程 Claude</h1>
   <form method="post" action="/gate">
     <div class="field">
       <label for="access-username">用户名</label>

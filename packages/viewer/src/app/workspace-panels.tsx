@@ -72,7 +72,6 @@ export function WorkspacePanels({
       {panels.open === "account" && (
         <AccountPanel
           key={user.id}
-          user={user}
           currentSid={currentSid}
           onClose={() => dispatchPanels({ type: "close", panel: "account" })}
           initialNotice={accountLinked ? "单点登录账号已绑定。" : undefined}

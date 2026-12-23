@@ -99,7 +99,7 @@ export function WorkspaceMenu(props: WorkspaceMenuProps & { children?: Component
   return (
     <div class="workspace-menu" ref={root}>
       <button
-        class="icon-btn workspace-menu-trigger"
+        class="btn quiet workspace-menu-trigger"
         type="button"
         ref={trigger}
         aria-label="菜单"
@@ -108,19 +108,27 @@ export function WorkspaceMenu(props: WorkspaceMenuProps & { children?: Component
         aria-controls={open ? "workspace-menu-panel" : undefined}
         onClick={() => setOpen(!open)}
       >
-        <Icon name="more" />
+        {props.user.username}
+        <Icon name="down" />
       </button>
       {open && (
         <div
-          id="workspace-menu-panel"
-          class="floating popover"
-          ref={panel}
-          role="dialog"
-          aria-label="菜单"
+          class="sheet-layer"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setOpen(false);
+          }}
         >
-          <WorkspaceNav {...props} onDone={close} />
-          {props.children}
-          <WorkspaceAccount {...props} />
+          <div
+            id="workspace-menu-panel"
+            class="floating popover"
+            ref={panel}
+            role="dialog"
+            aria-label="菜单"
+          >
+            <WorkspaceNav {...props} onDone={close} />
+            {props.children}
+            <WorkspaceAccount {...props} />
+          </div>
         </div>
       )}
     </div>

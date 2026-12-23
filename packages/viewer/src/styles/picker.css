@@ -43,16 +43,13 @@
   font-weight: 600;
   letter-spacing: -0.01em;
 }
-.profile-editor {
-  display: grid;
-  gap: var(--space-3);
-  padding: var(--space-4);
-}
 
-/* The map. A wire joins each configuration to the middle of its group, and that to the exit. */
+/* The map: what a card opens is below it, so what is above never moves. */
 .profile-map {
   --wire-gap: clamp(24px, 10vw, 108px);
   --wire: var(--line-strong);
+  /* The middle of a card's own two lines, whatever is open below them. */
+  --wire-top: 34px;
   display: grid;
   gap: var(--space-3);
 }
@@ -76,46 +73,52 @@
 .map-exit {
   position: relative;
 }
-.map-group[data-bound="true"] .map-member::after,
-.map-exit::before {
+/* The first card's line leads to the exit; each card below joins it, past the cards between. */
+.map-group[data-bound="true"] :is(.map-member, .map-exit)::before,
+.map-group[data-bound="true"] .map-member::after {
   content: "";
   position: absolute;
-  top: 50%;
+  top: var(--wire-top);
+  box-sizing: border-box;
   width: calc(var(--wire-gap) / 2 + 1px);
-  border-top: 1px solid var(--wire);
+  border: 0 solid;
+  border-color: var(--wire) var(--trunk, var(--wire));
   pointer-events: none;
 }
-.map-member::after {
-  left: 100%;
-}
-.map-exit::before {
+.map-group[data-bound="true"] .map-exit::before {
   right: 100%;
+  margin-top: -1px;
+  border-top-width: 1px;
 }
-.map-group[data-bound="true"] .map-member:not(:only-child)::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: calc(-1 * var(--space-3));
+.map-group[data-bound="true"] .map-member::after {
+  left: 100%;
+  border-bottom-width: 1px;
+}
+.map-group[data-bound="true"] .map-member + .map-member::after {
+  top: calc(-1 * var(--space-3));
+  height: calc(var(--space-3) + var(--wire-top) + 1px);
+  border-right-width: 1px;
+}
+.map-group[data-bound="true"] .map-member:not(:last-child)::before {
+  bottom: 0;
   left: calc(100% + var(--wire-gap) / 2);
-  border-left: 1px solid var(--wire);
-  pointer-events: none;
+  border-left-width: 1px;
 }
-.map-group[data-bound="true"] .map-member:first-child:not(:only-child)::before {
-  top: 50%;
-}
-.map-group[data-bound="true"] .map-member:last-child:not(:only-child)::before {
-  bottom: 50%;
-}
+/* One card's whole way to its exit: its own line, up past the cards above it, and across. */
 .map-group[data-highlight="true"],
-.map-member[data-highlight="true"] {
+.map-member[data-highlight="true"]::after,
+.map-group:has([data-highlight="true"]) .map-exit {
   --wire: var(--accent);
 }
+.map-member:has(~ [data-highlight="true"]) {
+  --trunk: var(--accent);
+}
 .map-exit {
-  align-self: center;
+  align-self: start;
   display: grid;
   gap: 2px;
   min-width: 0;
-  min-height: 68px;
+  min-height: calc(2 * var(--wire-top));
   align-content: center;
   padding: var(--space-3) var(--space-4);
   font: inherit;
@@ -127,11 +130,16 @@
 .map-exit strong {
   font-weight: 600;
 }
+.map-exit.dashed,
+.profile-new {
+  background: transparent;
+}
 .profile-entry[data-last="true"] {
   border-color: color-mix(in srgb, var(--accent) 50%, var(--line-strong));
 }
 .map-exit:hover:enabled,
-.map-exit:is([aria-pressed="true"], [data-linked="true"]),
+.map-exit[aria-pressed="true"],
+.map-group:has([data-highlight="true"]) .map-exit,
 .map-member[data-highlight="true"] > .profile-entry,
 .map-group[data-highlight="true"] .profile-entry,
 .profile-entry[data-current="true"],
@@ -164,31 +172,45 @@
 .profile-card:disabled {
   cursor: default;
 }
-.profile-card:disabled .profile-name {
-  color: var(--muted);
-}
 .profile-name {
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 .profile-login {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px var(--space-2);
+  /* Below the ⋯, up to the card's own edge. */
+  margin-right: calc(-1 * var(--control) + var(--space-3));
   color: var(--muted);
   font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
-.profile-login-text {
-  flex: 0 1 auto;
-  max-width: calc(100% - var(--space-4));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.profile-login > .dot {
+  margin-left: 1px;
 }
-.profile-login[data-tone="bad"] > .profile-login-text {
+/* An address too long for its line breaks inside, beside its dot. */
+.profile-login > :nth-child(2) {
+  max-width: calc(100% - var(--space-5));
+}
+.profile-login[data-tone="bad"] > :nth-child(2) {
   color: var(--bad);
 }
-.profile-menu-toggle {
+/* What a press does, said by the card under the pointer. */
+.profile-open {
+  position: absolute;
+  right: var(--space-4);
+  bottom: var(--space-3);
+  color: var(--accent-strong);
+  font-size: var(--text-sm);
+  opacity: 0;
+  transition: opacity var(--motion);
+}
+.profile-card:is(:hover, :focus-visible):enabled > .profile-open {
+  opacity: 1;
+}
+.profile-entry > .more-menu {
   position: absolute;
   /* Centred on the card's first line. */
   top: calc(22px - var(--control) / 2);
@@ -196,28 +218,17 @@
 }
 .profile-detail {
   display: grid;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
-  border-top: 1px solid var(--line);
+  gap: var(--space-3);
 }
 .profile-detail > .command {
   user-select: all;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
-.map-detail {
-  position: sticky;
-  bottom: var(--space-3);
-  z-index: var(--layer-raised);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-2) var(--space-4);
-  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
-}
-.map-detail > div {
-  display: grid;
-  gap: var(--space-1);
-  min-width: 0;
+.profile-detail > .icon-btn {
+  position: absolute;
+  top: 2px;
+  right: 2px;
 }
 .profile-new {
   display: flex;
@@ -225,8 +236,6 @@
   gap: var(--space-3);
   min-height: 56px;
   padding: var(--space-3) var(--space-4);
-  border-style: dashed;
-  background: transparent;
   color: var(--ink);
   font: inherit;
   font-weight: 600;
@@ -249,24 +258,24 @@
     opacity: 0.45;
   }
 }
-/* Below its button; on a phone a menu is a sheet at the bottom (ui.css). */
+/* Below its button, and below its card; on a phone both are sheets at the bottom (ui.css). */
 @media (min-width: 761px) {
-  .workspace-menu > .popover {
+  .profile-detail {
+    position: relative;
+    padding: var(--space-4);
+    border-top: 1px solid var(--line);
+  }
+  .profile-detail > .icon-btn {
+    top: var(--space-2);
+  }
+  .workspace-menu .popover {
     top: calc(100% + var(--space-1));
     right: 0;
     width: 280px;
     max-height: calc(100dvh - 100px);
   }
-  .profile-entry > .popover {
-    top: calc(var(--control) + var(--space-2));
-    right: var(--space-1);
-    min-width: 180px;
-  }
 }
 @media (max-width: 760px) {
-  .profile-login {
-    flex-wrap: wrap;
-  }
   .map-exit {
     padding-inline: var(--space-3);
   }

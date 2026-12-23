@@ -72,6 +72,8 @@ async function checkExitHealth(page, touch = false) {
       await detail.getByText("203.0.113.20", { exact: true }).waitFor();
       if (account.running) await detail.getByText(/出口时区已变化/).waitFor();
     }
+    await press(detail.getByRole("button", { name: "关闭详情", exact: true }));
+    await detail.waitFor({ state: "hidden" });
   }
   assert.equal(admissions.length, before, "exit checks must not allocate browser sessions");
 }
@@ -324,7 +326,11 @@ try {
   assert.equal(admissions.length, 0, "choosing a configuration must not allocate a session");
   await checkExitHealth(page);
   assert.equal(await page.locator("#shell-bar").isVisible(), false);
-  await page.getByText("待绑定", { exact: true }).waitFor();
+  // What a configuration without an exit needs is beside it, in sight.
+  await page.getByRole("button", { name: "为「默认配置」设置出口", exact: true }).click();
+  await page.getByLabel("「默认配置」的网络出口", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator("form.profile-proxy-editor").waitFor({ state: "hidden" });
   assert.equal(await page.getByRole("button", { name: /默认配置.*未登录/ }).isDisabled(), true);
   assert.equal(await page.getByRole("button", { name: "管理「默认配置」" }).isEnabled(), true);
   await openCardMenu(page, "默认配置");
@@ -332,10 +338,10 @@ try {
   assert.equal(admissions.length, 0);
   assert.equal(switches.length, 0);
   await page.keyboard.press("Escape");
-  await page.locator(".profile-actions").waitFor({ state: "hidden" });
+  await page.locator(".more-menu .popover").waitFor({ state: "hidden" });
   await openCardMenu(page, "默认配置");
   await page.getByRole("heading", { name: "选择浏览器配置" }).click();
-  await page.locator(".profile-actions").waitFor({ state: "hidden" });
+  await page.locator(".more-menu .popover").waitFor({ state: "hidden" });
   await openCardMenu(page, "默认配置");
   await page.getByRole("button", { name: "重命名「默认配置」", exact: true }).click();
   const rename = page.locator("form.profile-rename-form");
@@ -418,7 +424,7 @@ try {
   );
   assert.equal(await page.getByRole("button", { name: "删除「工作」", exact: true }).count(), 0);
   await page.keyboard.press("Escape");
-  await page.locator(".profile-actions").waitFor({ state: "hidden" });
+  await page.locator(".more-menu .popover").waitFor({ state: "hidden" });
   await page.reload();
   await page.waitForFunction(
     () => document.querySelector("button.profile-card .profile-name")?.textContent === "工作",
@@ -746,7 +752,7 @@ try {
   assert.equal(admissions.length, beforePhoneRename.admissions);
   assert.equal(switches.length, beforePhoneRename.switches);
   await openCardMenu(phone, "新工作", true);
-  const menuLayout = await phone.locator(".profile-actions").evaluate((menu) => ({
+  const menuLayout = await phone.locator(".more-menu .popover").evaluate((menu) => ({
     left: menu.getBoundingClientRect().left,
     right: menu.getBoundingClientRect().right,
     viewport: innerWidth,
@@ -772,7 +778,19 @@ try {
   );
   assert.equal(await phone.getByRole("button", { name: "删除「新工作」", exact: true }).count(), 0);
   await phone.keyboard.press("Escape");
-  await phone.locator(".profile-actions").waitFor({ state: "hidden" });
+  await phone.locator(".more-menu .popover").waitFor({ state: "hidden" });
+  // A press beside the menu's sheet closes it, and does not open the card dimmed under it.
+  const small = phone.viewportSize();
+  await phone.setViewportSize({ width: small.width, height: 1000 });
+  await openCardMenu(phone, "新工作", true);
+  const dimmed = await phone.locator("button.profile-card:enabled").first().boundingBox();
+  const sheet = await phone.locator(".more-menu .popover").boundingBox();
+  assert.ok(dimmed.y + 20 < sheet.y, "the first card stays in sight above the sheet");
+  await phone.touchscreen.tap(dimmed.x + 40, dimmed.y + 20);
+  await phone.locator(".more-menu .popover").waitFor({ state: "hidden" });
+  await phone.waitForTimeout(300);
+  assert.equal(admissions.length, beforePhoneRename.admissions);
+  await phone.setViewportSize(small);
   await phone.reload();
   await phone.waitForFunction(
     () => document.querySelector("button.profile-card .profile-name")?.textContent === "新工作",
