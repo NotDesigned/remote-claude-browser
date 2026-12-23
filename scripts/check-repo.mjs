@@ -10,6 +10,8 @@ import { changelogProblems, released } from "./lib/changelog.mjs";
 process.chdir(fileURLToPath(new URL("..", import.meta.url)));
 const problems = [];
 const read = (file) => readFileSync(file, "utf8");
+/** Without YAML and shell comments. */
+const uncommented = (file) => read(file).replace(/(^|\s)#.*$/gm, "$1");
 const manifest = JSON.parse(read("package.json"));
 const files = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard"], {
   encoding: "utf8",
@@ -59,7 +61,7 @@ const NOT_IN_CI = {
 };
 {
   // The workflow, and the package scripts and shell scripts it leads to.
-  let reached = read(".github/workflows/ci.yml");
+  let reached = uncommented(".github/workflows/ci.yml");
   const followed = new Set();
   const names = Object.keys(manifest.scripts);
   const runs = (name) => new RegExp(`pnpm (run )?${name}(?![\\w:-])`).test(reached);
@@ -73,7 +75,7 @@ const NOT_IN_CI = {
     for (const [file] of reached.matchAll(/scripts\/[\w-]+\.sh/g))
       if (!followed.has(file)) {
         followed.add(file);
-        reached += `\n${read(file)}`;
+        reached += `\n${uncommented(file)}`;
       }
   }
   const globs = [...reached.matchAll(/[\w./-]*\*[\w./*-]*/g)].map(
@@ -83,11 +85,14 @@ const NOT_IN_CI = {
   const excluded = names.filter((name) => NOT_IN_CI[name]).map((name) => manifest.scripts[name]);
   const ran = (file) =>
     excluded.some((command) => command.includes(file)) ||
-    reached.includes(file.replace("packages/gateway/src/", "").replace(/\.accept\.ts$/, "")) ||
+    // pnpm -F @mirror/gateway runs in that package's folder.
+    reached.includes(file.replace("packages/gateway/", "")) ||
     globs.some((glob) => glob.test(file));
 
   const checks = [
-    ...names.filter((name) => /^(test|smoke|check|probe|lint|gallery)|:check$/.test(name)),
+    ...names.filter((name) =>
+      /^(test|smoke|check|probe|lint|gallery|build|typecheck|audit)|:check$/.test(name),
+    ),
     // packages/*/src/**/*.test.ts are vitest's, which finds them by itself.
     ...files.filter(
       (file) =>
@@ -108,8 +113,8 @@ const NOT_IN_CI = {
 // ------------------------------------------------------------------ the Docker socket
 // Holding it is root on the host: only cpa-broker, which takes no Docker parameters, does.
 for (const file of files.filter((file) => /(^|\/)compose[^/]*\.ya?ml$/.test(file)))
-  for (const service of read(file).split(/^(?= {2}\S)/m))
-    if (service.includes("docker.sock:") && !service.startsWith("  cpa-broker:"))
+  for (const service of uncommented(file).split(/^(?= {2}\S)/m))
+    if (service.includes("docker.sock") && !service.startsWith("  cpa-broker:"))
       problems.push(`${file}: only cpa-broker may mount the Docker socket`);
 
 if (problems.length) {

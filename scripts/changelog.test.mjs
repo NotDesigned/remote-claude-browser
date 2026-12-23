@@ -55,3 +55,17 @@ test("the release notes hold what changed and the images, not the empty sections
   );
   assert.doesNotMatch(notes, /变更|移除/);
 });
+
+test("the release notes link into the repository at that version", () => {
+  const links = "- 见[升级](docs/deployment.md#升级)、[说明](https://example.com/a)。";
+  const notes = releaseNotes(
+    release(changelog.replace("- 新功能。", links), "0.3.0", "2026-03-01"),
+    "0.3.0",
+    [],
+  );
+  assert.ok(
+    notes.includes(
+      `- 见[升级](${URL}/blob/v0.3.0/docs/deployment.md#升级)、[说明](https://example.com/a)。`,
+    ),
+  );
+});

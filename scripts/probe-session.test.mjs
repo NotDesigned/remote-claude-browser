@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { createProbeSession, readProbeCredentials } from "./probe-session.mjs";
 
 test("probe credentials honor overrides and retain complete file passwords", async () => {
@@ -104,4 +106,18 @@ test("a failed admission revokes its new login without touching any existing ses
     calls.map((url) => new URL(url).pathname),
     ["/gate", "/api/client/session", "/logout"],
   );
+});
+
+test("pnpm test:remote signs in nowhere until it is told where", () => {
+  const { status, stderr } = spawnSync(
+    process.execPath,
+    [fileURLToPath(new URL("remote-smoke.mjs", import.meta.url))],
+    {
+      encoding: "utf8",
+      // Without credentials it stops before the browser, whatever origin it picks.
+      env: { CLAUDE_LIMITED_TASK: "1", MIRROR_PROBE_USERNAME: "", MIRROR_PROBE_PASSWORD: "" },
+    },
+  );
+  assert.equal(status, 1);
+  assert.match(stderr, /Set SMOKE_ORIGIN/);
 });

@@ -73,6 +73,18 @@ function prose(text, { labels = true } = {}) {
   return out;
 }
 
+/** What a document shows as code: its fenced lines and its code spans. */
+function snippets(file) {
+  const code = [];
+  let fenced = false;
+  for (const line of read(file).split("\n")) {
+    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+    else if (fenced) code.push(line);
+    else for (const match of line.matchAll(/`([^`\n]*)`/g)) code.push(match[1]);
+  }
+  return code;
+}
+
 // ------------------------------------------------------------------ anchors and links
 /** GitHub's heading slug. */
 function slug(heading) {
@@ -310,6 +322,18 @@ for (const file of checked) {
         fail(config, `${name} (${file}) is not in a table`);
     }
 
+  // A variable any document names is in a table. Its first word tells it from other constants;
+  // `MIRROR_OIDC_ALLOWED_*` stands for several.
+  const known = [...documented, ...other, ...WIRING];
+  const families = new Set([...documented].map((name) => name.split("_")[0]));
+  for (const file of checked.filter(isCurrent))
+    for (const snippet of snippets(file))
+      for (const [, name, family, all] of snippet.matchAll(
+        /(?<![\w./-])(([A-Z]+)_[A-Z0-9_]+)(\*?)/g,
+      ))
+        if (families.has(family) && !known.some((k) => (all ? k.startsWith(name) : k === name)))
+          fail(file, `no variable ${name}${all} in ${config}`);
+
   // Variables outside the .env sections must still exist somewhere in the code.
   const sources = ["packages", "deploy", "client"].flatMap((dir) =>
     walk(
@@ -349,20 +373,12 @@ for (const file of checked) {
   const scripts = new Set(Object.keys(JSON.parse(read("package.json")).scripts));
   const BUILTIN =
     /^(?:add|audit|bin|config|create|dlx|exec|fetch|help|i|import|init|install|licenses|link|list|ls|outdated|pack|patch|prune|publish|rebuild|remove|rm|root|store|unlink|up|update|why)$/;
-  for (const file of checked.filter(isCurrent)) {
-    const code = [];
-    let fenced = false;
-    for (const line of read(file).split("\n")) {
-      if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
-      else if (fenced) code.push(line);
-      else for (const match of line.matchAll(/`([^`\n]*)`/g)) code.push(match[1]);
-    }
-    for (const snippet of code)
+  for (const file of checked.filter(isCurrent))
+    for (const snippet of snippets(file))
       for (const [, run, name] of snippet.matchAll(/(?<![\w./@-])pnpm\s+(run\s+)?([^\s;&|]+)/g)) {
         if (name.startsWith("-") || (!run && BUILTIN.test(name) && !scripts.has(name))) continue;
         if (!scripts.has(name)) fail(file, `pnpm ${name}: no such script in package.json`);
       }
-  }
 }
 
 // ------------------------------------------------------------------ interface labels

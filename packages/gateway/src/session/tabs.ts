@@ -178,7 +178,12 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     },
   );
 
-  const watchTitle = async (state: TabState): Promise<void> => {
+  const watchTitle = (state: TabState) =>
+    observeTitle(state).catch((error: unknown) => {
+      // The page went on meanwhile: its next document is watched in its turn (frameNavigated).
+      if (!/Cannot find (execution )?context/.test(String(error))) report(error);
+    });
+  const observeTitle = async (state: TabState): Promise<void> => {
     const session = state.target.sessionId;
     const tree = (await opts.browser.send(session, "Page.getFrameTree")) as {
       frameTree?: { frame?: { id?: string } };
@@ -212,7 +217,7 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     (sessionId, event) => {
       if (disposed || event.frame.parentId !== undefined) return;
       const state = [...tabs.values()].find((item) => item.target.sessionId === sessionId);
-      if (state) void watchTitle(state).catch(report);
+      if (state) void watchTitle(state);
     },
   );
 
@@ -580,7 +585,7 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
       });
     const state = { target, hub };
     tabs.set(target.targetId, state);
-    void watchTitle(state).catch(report);
+    void watchTitle(state);
     if (!order.includes(target.targetId)) order.push(target.targetId);
     activeTabId ??= target.targetId;
     // A page's new window comes to the front, as it would in any browser.
