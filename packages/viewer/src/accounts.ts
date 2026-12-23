@@ -45,5 +45,10 @@ export const setAccountPlatform = (id: string, platform: BrowserPlatform, fetche
 export const checkAccountExit = (id: string) =>
   apiRequest("POST /api/accounts/:id/exit/check", { params: { id } });
 
+export const listPasskeys = (id: string) =>
+  apiRequest("GET /api/accounts/:id/passkeys", { params: { id } });
+export const deletePasskey = (id: string, passkey: string) =>
+  apiRequest("DELETE /api/accounts/:id/passkeys/:passkey", { params: { id, passkey } });
+
 export const switchAccount = (sid: string, account: string) =>
   apiRequest("POST /api/client/session/:sid/account", { params: { sid }, body: { account } });

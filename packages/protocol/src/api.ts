@@ -7,6 +7,7 @@
  * Not here: file transfers and the notification feed, which are not JSON calls, and the routes
  * remote-cc itself calls (docs/remote-cc.md).
  */
+import type { SavedPasskey } from "./passkey";
 import type { Down, ServerStatusMsg } from "./wire";
 
 export interface Api {
@@ -56,6 +57,8 @@ export interface Api {
   "POST /api/accounts/:id/exit/check": {
     reply: { scope: "browser" | "node"; health: ExitHealth };
   };
+  "GET /api/accounts/:id/passkeys": { reply: { passkeys: SavedPasskey[] } };
+  "DELETE /api/accounts/:id/passkeys/:passkey": { reply: void };
 
   "GET /api/status": { query?: { sid?: string }; reply: ServerStatusMsg };
   "POST /api/client/session": { body: ClientSessionRequest; reply: ClientSession };

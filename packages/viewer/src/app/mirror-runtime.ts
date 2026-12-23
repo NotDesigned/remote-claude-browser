@@ -775,6 +775,12 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       case "filepick":
         if (presentation.isDriver() && sessionId !== null) uploads.handlePick(message, sessionId);
         break;
+      case "passkey-ask":
+        dispatch({ type: "passkey-ask", message });
+        break;
+      case "passkey-ask-end":
+        dispatch({ type: "passkey-ask-end", id: message.id });
+        break;
       default:
         message satisfies never;
     }

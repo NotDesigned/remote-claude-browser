@@ -19,6 +19,7 @@ export type TabList = Extract<Down, { t: "tabs" }>["tabs"];
 export type ChromeMessage = Extract<Down, { t: "chrome" }>;
 export type Viewers = Extract<Down, { t: "presence" }>["viewers"];
 export type PageState = Extract<Down, { t: "tab-state" }>["state"];
+export type PasskeyAskMessage = Extract<Down, { t: "passkey-ask" }>;
 export type OAuthCallback = Extract<Down, { t: "cpa-oauth" }>["status"];
 
 export interface RuntimeState {
@@ -55,6 +56,8 @@ export interface RuntimeState {
   /** Downloads offered in the tray; the others save without a notice. */
   shownDownloadIds: ReadonlySet<string>;
   uploadState: UploadState | null;
+  /** The passkeys sites wait for, oldest first. */
+  passkeyAsks: readonly PasskeyAskMessage[];
   chromeByTab: Record<TabId, ChromeMessage | undefined>;
   oauthCallbacks: Record<TabId, OAuthCallback>;
   serverStatus: ReceivedServerStatus | null;
@@ -79,6 +82,8 @@ export type RuntimeAction =
   | { type: "dismiss-download"; id: string }
   | { type: "shown-downloads"; ids: ReadonlySet<string> }
   | { type: "upload"; state: UploadState | null }
+  | { type: "passkey-ask"; message: PasskeyAskMessage }
+  | { type: "passkey-ask-end"; id: string }
   | { type: "resync"; state: ResyncTabState }
   | { type: "rtt"; ms: number }
   | { type: "latency"; breakdown: LatencyBreakdown | null }
@@ -92,6 +97,8 @@ export type RuntimeAction =
   | { type: "tab-mode"; tab: TabId; mode: ViewMode }
   /** The mirror stopped (session over, or taken by another page): nothing of it stays shown. */
   | { type: "reset"; connection: GatewayConnectionState };
+
+const NO_ASKS: RuntimeState["passkeyAsks"] = [];
 
 export function initialRuntime(viewMode: ViewMode): RuntimeState {
   return {
@@ -119,6 +126,7 @@ export function initialRuntime(viewMode: ViewMode): RuntimeState {
     downloads: [],
     shownDownloadIds: new Set(),
     uploadState: null,
+    passkeyAsks: NO_ASKS,
     chromeByTab: {},
     oauthCallbacks: {},
     serverStatus: null,
@@ -128,7 +136,11 @@ export function initialRuntime(viewMode: ViewMode): RuntimeState {
 export function runtimeReducer(state: RuntimeState, action: RuntimeAction): RuntimeState {
   switch (action.type) {
     case "connection":
-      return patch(state, { connection: action.state });
+      // The gateway asks again on the next connection.
+      return patch(state, {
+        connection: action.state,
+        passkeyAsks: action.state === "open" ? state.passkeyAsks : NO_ASKS,
+      });
     case "input-ready":
       return patch(state, { inputReady: action.ready });
     case "input-status": {
@@ -159,7 +171,11 @@ export function runtimeReducer(state: RuntimeState, action: RuntimeAction): Runt
         driverId: action.driver ? action.viewerId : state.driverId,
       };
     case "driver":
-      return patch(state, { driverId: action.viewerId });
+      // Whoever drives is asked.
+      return patch(state, {
+        driverId: action.viewerId,
+        passkeyAsks: action.viewerId === state.viewerId ? state.passkeyAsks : NO_ASKS,
+      });
     case "presence":
       return patch(state, { viewers: action.viewers });
     case "chrome":
@@ -181,6 +197,15 @@ export function runtimeReducer(state: RuntimeState, action: RuntimeAction): Runt
       return patch(state, { shownDownloadIds: action.ids });
     case "upload":
       return patch(state, { uploadState: action.state });
+    case "passkey-ask": {
+      const others = state.passkeyAsks.filter(({ id }) => id !== action.message.id);
+      return { ...state, passkeyAsks: [...others, action.message] };
+    }
+    case "passkey-ask-end":
+      return {
+        ...state,
+        passkeyAsks: state.passkeyAsks.filter(({ id }) => id !== action.id),
+      };
     case "resync":
       return { ...state, resyncByTab: { ...state.resyncByTab, [action.state.tab]: action.state } };
     case "rtt":
@@ -216,6 +241,7 @@ export function runtimeReducer(state: RuntimeState, action: RuntimeAction): Runt
         viewerId: null,
         driverId: null,
         downloads: [],
+        passkeyAsks: NO_ASKS,
         modeByTab: {},
         resyncByTab: {},
         pageStates: {},

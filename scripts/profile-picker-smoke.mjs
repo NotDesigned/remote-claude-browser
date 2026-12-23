@@ -27,6 +27,13 @@ const profiles = fakeProfiles({
   ],
   proxies: network.proxies,
   defaultPlatform: "macos",
+  passkeys: ["claude.ai", "example.com"].map((site, index) => ({
+    profile: "p-0123456789",
+    id: String(index).repeat(43),
+    site,
+    name: "studio@example.com",
+    createdAt: Date.UTC(2026, 11, 20 + index),
+  })),
 });
 const {
   accounts,
@@ -76,6 +83,43 @@ async function checkExitHealth(page, touch = false) {
     await detail.waitFor({ state: "hidden" });
   }
   assert.equal(admissions.length, before, "exit checks must not allocate browser sessions");
+}
+/** What sites saved in a configuration: listed, and each deleted only after a question. */
+async function checkPasskeys(page, touch = false) {
+  const press = (button) => (touch ? button.tap() : button.click());
+  const confirms = await confirmDialogs(page);
+  const open = async (name) => {
+    await openCardMenu(page, name, touch);
+    await press(page.getByRole("button", { name: "通行密钥", exact: true }));
+    return page.getByRole("region", { name: "通行密钥", exact: true });
+  };
+  const close = async (detail) => {
+    await press(detail.getByRole("button", { name: "关闭详情", exact: true }));
+    await detail.waitFor({ state: "hidden" });
+  };
+  const none = await open("默认配置");
+  await none.getByText("还没有通行密钥").waitFor();
+  await close(none);
+  const [first] = profiles.passkeys;
+  const left = profiles.passkeys.length;
+  const list = await open("工作");
+  const remove = list.getByRole("button", {
+    name: `删除 ${first.site} 的「${first.name}」`,
+    exact: true,
+  });
+  await remove.waitFor();
+  assert.equal(await list.getByRole("listitem").count(), left);
+  for (const accept of [false, true]) {
+    confirms.once((dialog) => (accept ? dialog.accept() : dialog.dismiss()));
+    const shown = confirms.messages.length;
+    await press(remove);
+    await confirms.waitForCount(shown + 1);
+    assert.match(confirms.messages.at(-1), new RegExp(`删除 ${first.site} 的通行密钥`));
+    if (accept) await remove.waitFor({ state: "detached" });
+    else assert.equal(await remove.isVisible(), true);
+    assert.equal(profiles.passkeys.length, left - Number(accept));
+  }
+  await close(list);
 }
 async function checkExitWarnings(page, touch = false) {
   const account = accounts.find((entry) => entry.id === "p-0123456789");
@@ -325,6 +369,7 @@ try {
   await page.getByRole("heading", { name: "选择浏览器配置" }).waitFor();
   assert.equal(admissions.length, 0, "choosing a configuration must not allocate a session");
   await checkExitHealth(page);
+  await checkPasskeys(page);
   assert.equal(await page.locator("#shell-bar").isVisible(), false);
   // What a configuration without an exit needs is beside it, in sight.
   await page.getByRole("button", { name: "为「默认配置」设置出口", exact: true }).click();
@@ -703,6 +748,7 @@ try {
   await checkExitWarnings(phone, true);
   await checkPlatformSelection(phone, true);
   await checkExitHealth(phone, true);
+  await checkPasskeys(phone, true);
   accounts[1].email = "a-very-long-email-address-to-check-mobile-layout@example.com";
   await phone.getByText(accounts[1].email, { exact: true }).waitFor({ timeout: 10_000 });
   const layout = await phone.locator(".profile-picker").evaluate((node) => ({

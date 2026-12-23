@@ -47,6 +47,7 @@
  */
 import { REMOTE_FOCUS_EVENT } from "./focus";
 import type { NotifyContent, NotifyEventType, NotifyPermission, NotifyPolicy } from "./notify";
+import type { PasskeyAnswer, PasskeyAsk } from "./passkey";
 import type { eventWithTime } from "./rrweb";
 import { WORKING_MARK_ANIMATION } from "./working-mark";
 
@@ -352,7 +353,14 @@ export type Down =
   /** A page asks to send notifications; the viewer asks the person (`id` names the request). */
   | { t: "notify-ask"; id: string; tab: TabId; origin: string }
   /** The request was answered elsewhere or gave up: its prompt goes away. */
-  | { t: "notify-ask-end"; id: string };
+  | { t: "notify-ask-end"; id: string }
+  /**
+   * The page in `tab` asks for a passkey (see passkey.ts). Only to the viewer that drives it; one
+   * that connects while the request is open gets it again, with the same id.
+   */
+  | ({ t: "passkey-ask"; tab: TabId } & PasskeyAsk)
+  /** The request was answered, withdrawn or out of time: its card goes away. */
+  | { t: "passkey-ask-end"; id: string };
 
 /** A node a press may fall back to, with the press's position within it ([0,1]). */
 export interface PointerAnchor {
@@ -501,7 +509,9 @@ export type Up =
   /** What happened to a notification this device was given. */
   | { t: "notify-event"; id: string; type: NotifyEventType }
   /** The person's answer to a `notify-ask`; "default" when they closed it unanswered. */
-  | { t: "notify-answer"; id: string; state: NotifyPermission };
+  | { t: "notify-answer"; id: string; state: NotifyPermission }
+  /** The person's answer to a `passkey-ask`. */
+  | { t: "passkey-answer"; id: string; answer: PasskeyAnswer };
 
 /** What travels on the notification feed (see notify.ts), never on the WebSocket. */
 export type NotifyDown = Extract<
@@ -559,6 +569,8 @@ const SOCKET_DOWN_TAGS = tagsOf<Exclude<SocketDown, { t: "vid" }>>({
   "input-ack": true,
   "caught-up": true,
   subtree: true,
+  "passkey-ask": true,
+  "passkey-ask-end": true,
 });
 
 const DOWN_TAGS: ReadonlySet<string> = new Set([...SOCKET_DOWN_TAGS, ...NOTIFY_DOWN_TAGS]);
@@ -585,6 +597,7 @@ const UP_TAGS = tagsOf<Up>({
   "notify-permission": true,
   "notify-event": true,
   "notify-answer": true,
+  "passkey-answer": true,
 });
 
 /** The viewer messages that are input: they carry `iseq` and are acknowledged. */

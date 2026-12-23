@@ -59,16 +59,20 @@ describe("local Chromium environment", () => {
 });
 
 describe("attached targets", () => {
-  /** A root CDP session whose events the test emits; child sessions are not watched. */
-  async function fakeBrowser() {
+  /** A root CDP session whose events the test emits; `answers` is what it replies, by method. */
+  async function fakeBrowser(answers: Record<string, unknown> = {}) {
     const listeners = new Map<string, ((event: unknown) => void)[]>();
+    const sent: [string, unknown][] = [];
     const root = {
       id: () => "root",
       on(method: string, callback: (event: unknown) => void) {
         listeners.set(method, [...(listeners.get(method) ?? []), callback]);
       },
-      send: async () => ({}),
-      connection: () => ({ session: () => undefined }),
+      send: async (method: string, params?: unknown) => {
+        sent.push([method, params]);
+        return answers[method] ?? {};
+      },
+      connection: () => ({ session: () => root }),
     };
     const browser = {
       target: () => ({ createCDPSession: async () => root as unknown as CDPSession }),
@@ -95,8 +99,45 @@ describe("attached targets", () => {
       handle.onAttached((target) => known.push(target));
       return known;
     };
-    return { attach, detach, attached, detached, current };
+    return { attach, detach, attached, detached, current, handle, emit, sent };
   }
+
+  it("keeps the worker of its own extension attached and lets every other worker go", async () => {
+    const worker = (targetId: string, extension: string) => ({
+      targetId,
+      type: "service_worker",
+      url: `chrome-extension://${extension}/worker.js`,
+      title: "",
+      attached: false,
+    });
+    const answers: Record<string, unknown> = {
+      "Target.getTargets": { targetInfos: [worker("foreign", "other")] },
+      "Target.attachToTarget": { sessionId: "own-session" },
+    };
+    const { handle, emit, sent, attached } = await fakeBrowser(answers);
+    expect(await handle.attachExtension!("own")).toBeUndefined();
+
+    answers["Target.getTargets"] = {
+      targetInfos: [worker("foreign", "other"), worker("mine", "own")],
+    };
+    expect(await handle.attachExtension!("own")).toBe("own-session");
+    expect(sent).toContainEqual(["Target.attachToTarget", { targetId: "mine", flatten: true }]);
+    emit("Target.attachedToTarget", {
+      sessionId: "own-session",
+      targetInfo: worker("mine", "own"),
+      waitingForDebugger: false,
+    });
+    emit("Target.attachedToTarget", {
+      sessionId: "foreign-session",
+      targetInfo: worker("foreign", "other"),
+      waitingForDebugger: true,
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(sent.filter(([method]) => method === "Target.detachFromTarget")).toEqual([
+      ["Target.detachFromTarget", { sessionId: "foreign-session" }],
+    ]);
+    expect(attached).toEqual([]);
+  });
 
   it("replaces a process-swapped target and ignores its old session's late detach", async () => {
     const { attach, detach, attached, detached, current } = await fakeBrowser();

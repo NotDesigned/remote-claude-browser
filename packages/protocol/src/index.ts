@@ -15,5 +15,6 @@ export * from "./editable";
 export * from "./sheets";
 export * from "./voice";
 export * from "./notify";
+export * from "./passkey";
 export * from "./working-mark";
 export * from "./focus";

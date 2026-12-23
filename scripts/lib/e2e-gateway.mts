@@ -1,4 +1,4 @@
-// A real gateway process for the smokes that drive one end to end (two-client, rtc-media).
+// A real gateway process for the smokes that drive one end to end (two-client, passkey, rtc-media).
 //
 // It runs in E2E mode (MIRROR_E2E=1, which turns access control off) and so only ever on
 // 127.0.0.1, with NODE_ENV=test: the gateway refuses E2E mode under NODE_ENV=production. It never

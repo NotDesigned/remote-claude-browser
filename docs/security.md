@@ -32,6 +32,16 @@ Remote Claude Browser（RCB）面向一小群互相信任的使用者。它不�
 
 工作台的用户和网站上的账号无关。管理员和部署者是被信任的：管理员能重置用户密码，也能[以任何启用的用户的身份进入](admin.md#以用户身份进入)，部署者能读取持久数据。
 
+### 保存的通行密钥
+
+网站要通行密钥时，网关可以为这个浏览器配置保存一个，私钥在服务端：
+
+- **能打开这个配置的人就能用它登录网站，和配置里的 Cookie 一样**：用户自己的每台设备，以他的身份进入的管理员，以及能读取数据卷和 `.env` 的部署者。它不是独立于工作台登录的第二重验证。
+- 每次使用都要有人在工作台里按一下，网页自己触发不了；提示刚出现的半秒里按钮按不动，网页不能借一次双击替人回答。网关告诉网站「用户在场并且已验证」：在场指这一下，已验证指他登录了工作台，没有检查指纹或 PIN。它不冒充任何产品（没有证明，AAGUID 全零），并如实标明这个密钥有备份。
+- 私钥用 AES-256-GCM 加密后存进 `passkeys.sqlite`，加密的密钥由 `MIRROR_AUTH_SECRET` 派生，所以只拿到数据卷或它的备份用不了；网站和账号名没有加密。浏览器进程看不到这个文件，私钥不写进日志，也不发给查看端。
+- 换了 `MIRROR_AUTH_SECRET`，之前保存的就不能再用，也不再列出，网站那边要重新创建；换回原来的值又能用。
+- 删除浏览器配置或用户时一起删除。删掉的不留在数据库文件里，但还在之前的备份里。
+
 ### 重建的 DOM 是惰性的，没有经过净化
 
 回放 iframe 设置了 `allow-same-origin` 和 `allow-scripts` 以便交互，但它继承的 CSP 是 `script-src 'none'`，网站的 JavaScript 和内联事件处理器都不会执行。沙箱不允许表单、弹窗、顶层导航和直接下载，会触发导航或请求的本地默认行为被取消。
@@ -105,6 +115,7 @@ remote-cc 的令牌只能通过工作台里的一次批准取得，属于批准�
 - rrweb 在页面加载完（`load`）才开始记录，那时才替换输入框取值、样式表方法等内置函数。页面如果在 `<head>` 里先存下这些函数，之后再比较，会发现换了一个。只有 `adoptedStyleSheets` 的两个 setter 已改为在页面脚本运行前就装好（`nat.swap` 检测项）。
 - 同源子 frame 由上层 frame 记录。上层开始记录它时，会在子 frame 里换上自己的 `Function.prototype.toString`（为了让装进子 frame 的包装函数也显示为原生函数），子 frame 先存下的 `toString` 和之后的不是同一个。
 - 跨 frame 同步消息的名字每个标签页一个，同一标签页里的所有 frame（包括第三方 frame）都能看到；同一个第三方 frame 在这个标签页里先后出现在两个网站上，看到的是同一个名字。关掉标签页后就不再使用。
+- 远程浏览器没有自己的认证器，网关让它像装了远程桌面扩展的 Chrome 一样回答：`isUserVerifyingPlatformAuthenticatorAvailable()` 为 true，`isConditionalMediationAvailable()` 为 false（不能在自动填充里选通行密钥），`getClientCapabilities()` 也这样说。普通的 Chrome 不会同时给出这两个答案，网页能由此看出装了这类扩展。没有人可问时，网站几毫秒内就被拒绝，比人取消快。
 - 首次接入一个已经加载完的页面时，采集脚本在页面自己的脚本之后才运行：页面先替换过的内置函数，采集脚本取到的就是替换后的，页面先在 `window` 上注册的捕获阶段监听器也会先于采集脚本收到跨 frame 消息。页面之后每次导航都从文档开头注入，不受影响。
 - rrweb 自己替换的样式表和样式声明方法（`CSSStyleSheet` 的 `insertRule`、`deleteRule`、`replace`、`replaceSync`，分组规则的 `insertRule`、`deleteRule`，`CSSStyleDeclaration` 的 `setProperty`、`removeProperty`）仍是页面里的裸 `Proxy`：`Object.setPrototypeOf(fn, fn)` 不会像原生函数那样抛出循环原型错误，页面放在 `Object.prototype` 上的 `get` 等同名函数也会被当作它们的陷阱调用。`FontFace` 已不受这两点影响。
 - 采集脚本工作时仍会调用一些页面可以事后替换的内置函数，页面替换后能看到这些调用：rrweb 记录变化时自己调用的 `Function.prototype.call` 等；快照为网页用脚本添加的字体写样式规则时用的字符串、正则和 `URL`；每条发出的消息分块时调用的字符串和数组方法（`String.prototype.slice` 等，`this` 是整条消息）；canvas 采样时找 canvas、量尺寸用的 DOM 方法（`querySelectorAll`、`getBoundingClientRect` 等）；替换函数里的 `instanceof` 和 `Promise.prototype.then`；剪贴板的替换函数（`navigator.clipboard` 的读写）和复制、剪切时取剪贴板数据和选区用的 DOM、数组和字符串方法；只在 claude.ai 上安装的语音部分，其替换函数接上音频上下文、媒体元素和麦克风时调用的 Web Audio、媒体和数组方法（例如读取 `AudioNode` 的 `context`）。和网关之间的私有事件、`JSON.stringify`，`FontFace`、`document.fonts.add`、网页通知和 closed shadow root 的替换函数，以及常被读取的 getter（shadow root、权限状态、媒体设备和轨道），调用的内置函数和集合的方法都用页面脚本运行前取好的原生函数；这些事件的初始化参数没有原型。
@@ -121,7 +132,7 @@ remote-cc 的令牌只能通过工作台里的一次批准取得，属于批准�
 - 持久的浏览器配置里保存着高价值的 Cookie 和凭据。
 - 不声称能抵御恶意的已登录使用者或跨用户的浏览器漏洞利用。
 - 内存准入不提供按用户的资源配额，也没有分布式限速。
-- 轮换 `MIRROR_AUTH_SECRET` 不会撤销数据库里的登录令牌。
+- 轮换 `MIRROR_AUTH_SECRET` 不会撤销数据库里的登录令牌，但会让[保存的通行密钥](#保存的通行密钥)不能再用。
 
 ## 部署检查
 
