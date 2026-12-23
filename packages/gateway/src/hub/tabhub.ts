@@ -498,6 +498,11 @@ export class TabHub implements BudgetMember {
     return meta?.type === EventType.Meta && meta.data.width === w && meta.data.height === h;
   }
 
+  /** The live tree takes the recorder's resize events in; the legacy store keeps its Meta. */
+  followsGeometry(): boolean {
+    return this.treeState === "live" && this.streaming;
+  }
+
   /** When the page last reported anything, which is how long it has been sitting idle. */
   get lastActivityAt(): number {
     return this.lastActivity;
