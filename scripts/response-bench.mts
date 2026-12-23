@@ -16,7 +16,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { chromium } from "playwright";
+import { chromium, type Page } from "playwright";
 import { percentile } from "./lib/ack-harness.mts";
 import { writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
@@ -175,6 +175,21 @@ interface ViewerProbe {
 }
 type Bench = Window & { bench: ViewerProbe };
 
+/**
+ * Playwright has Chromium report each WebSocket message to it, contents and all, from the viewer's
+ * main thread: a large delta was painted 70 ms late for that. No public option turns it off.
+ */
+async function muteNetworkReports(page: Page) {
+  const { _connection: connection } = page as unknown as {
+    _connection: {
+      toImpl(page: Page): {
+        delegate: { _mainFrameSession: { _client: { send(method: string): Promise<unknown> } } };
+      };
+    };
+  };
+  await connection.toImpl(page).delegate._mainFrameSession._client.send("Network.disable");
+}
+
 async function scenarioRun(nodes: number, rtt: number, result: Result) {
   link.config = { rttMs: rtt, jitterMs: 0, stallRate: 0, lossRate: 0 };
   const context = await browser.newContext({
@@ -242,6 +257,7 @@ async function scenarioRun(nodes: number, rtt: number, result: Result) {
   const url = (tab: string) => `${fixtureOrigin}/chat/100?nodes=${nodes}&tab=${tab}`;
   await send({ t: "nav", tab: first, action: "go", url: url("a") });
   await shows("a");
+  await muteNetworkReports(page);
   const only = new Set(list(args.only!));
 
   /** Runs one action and reads its way through the gateway and the page off the probes. */
