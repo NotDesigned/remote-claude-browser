@@ -1,10 +1,10 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { decodeDown, encodeMsg, type Down } from "@mirror/protocol";
+import { VIEWER_REPLACED_CODE, decodeDown, encodeMsg, type Down } from "@mirror/protocol";
 import { expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import type { VoiceTarget } from "../browser/account-pool";
-import { createViewerHub, type ViewerHubDeps } from "./viewer-hub";
+import { createViewerHub, type ViewerHub, type ViewerHubDeps } from "./viewer-hub";
 
 it("forgets which tabs use the microphone when they close or their session stops", async () => {
   const server = createServer();
@@ -47,7 +47,10 @@ it("forgets which tabs use the microphone when they close or their session stops
   }
 });
 
-it("shows a passkey card to whoever drives the session, again when they come back", async () => {
+/** A hub over one session, s1, that anyone may open; viewers connect to it over real sockets. */
+async function oneSession(
+  overrides: (hub: () => ViewerHub) => Partial<ViewerHubDeps> = () => ({}),
+) {
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
@@ -60,17 +63,7 @@ it("shows a passkey card to whoever drives the session, again when they come bac
     pixels: { modeFor: () => "dom" },
     account: { identity: { screen: undefined } },
   };
-  const card: Down = {
-    t: "passkey-ask",
-    tab: "T1",
-    id: "p1",
-    host: "claude.ai",
-    kind: "create",
-    name: "me@example.com",
-    savable: true,
-  };
-  const answers: unknown[][] = [];
-  const hub = createViewerHub({
+  const hub: ViewerHub = createViewerHub({
     server,
     e2e: true,
     publicOrigin: undefined,
@@ -93,23 +86,46 @@ it("shows a passkey card to whoever drives the session, again when they come bac
     } as unknown as ViewerHubDeps["pixelCapacity"],
     status: () => ({ t: "server-status" }) as unknown as ReturnType<ViewerHubDeps["status"]>,
     touch: () => undefined,
-    passkeys: {
-      resend: (sid) => void hub.sendDriver(sid, card),
-      answer: (...answer) => void answers.push(answer),
-    },
     build: () => undefined,
     isStopping: () => false,
     report: () => undefined,
+    ...overrides(() => hub),
   });
-  const connect = async (key: string) => {
-    const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?sid=s1&connectionKey=${key}`, {
-      headers: { origin: `http://127.0.0.1:${port}` },
-    });
-    const received: Down[] = [];
-    socket.on("message", (data) => received.push(decodeDown(data.toString())));
-    await vi.waitFor(() => expect(received.map(({ t }) => t)).toContain("tabs"));
-    return { socket, received };
+  return {
+    hub,
+    async connect(key: string) {
+      const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?sid=s1&connectionKey=${key}`, {
+        headers: { origin: `http://127.0.0.1:${port}` },
+      });
+      const received: Down[] = [];
+      socket.on("message", (data) => received.push(decodeDown(data.toString())));
+      await vi.waitFor(() => expect(received.map(({ t }) => t)).toContain("tabs"));
+      return { socket, received };
+    },
+    async close() {
+      await hub.close();
+      server.close();
+    },
   };
+}
+
+it("shows a passkey card to whoever drives the session, again when they come back", async () => {
+  const card: Down = {
+    t: "passkey-ask",
+    tab: "T1",
+    id: "p1",
+    host: "claude.ai",
+    kind: "create",
+    name: "me@example.com",
+    savable: true,
+  };
+  const answers: unknown[][] = [];
+  const { hub, connect, close } = await oneSession((hub) => ({
+    passkeys: {
+      resend: (sid) => void hub().sendDriver(sid, card),
+      answer: (...answer) => void answers.push(answer),
+    },
+  }));
   try {
     expect(hub.sendDriver("s1", card)).toBe(false);
     const first = await connect("a");
@@ -125,7 +141,30 @@ it("shows a passkey card to whoever drives the session, again when they come bac
     second.socket.send(encodeMsg({ t: "passkey-answer", id: "p1", answer: true }));
     await vi.waitFor(() => expect(answers).toEqual([["s1", "p1", true]]));
   } finally {
-    await hub.close();
-    server.close();
+    await close();
+  }
+});
+
+it("plays the page's sound on one device: the one that opened the session last", async () => {
+  const { hub, connect, close } = await oneSession();
+  const account = { browser: {}, sessionTargets: new Map() } as unknown as VoiceTarget;
+  const heardBy = (viewer: { received: Down[] }) =>
+    viewer.received.flatMap((message) => (message.t === "audio" ? [message.pcm] : []));
+  try {
+    const phone = await connect("phone");
+    hub.onVoice("s1", "T1", { audio: "AAAA" }, account);
+    await vi.waitFor(() => expect(heardBy(phone)).toEqual(["AAAA"]));
+    const replaced = new Promise((resolve) => phone.socket.once("close", resolve));
+    const computer = await connect("computer");
+    expect(await replaced).toBe(VIEWER_REPLACED_CODE);
+    hub.onVoice("s1", "T1", { audio: "BBBB" }, account);
+    await vi.waitFor(() => expect(heardBy(computer)).toEqual(["BBBB"]));
+    // The page that was replaced comes back by itself, as one does: it is turned away.
+    await expect(connect("phone")).rejects.toThrow();
+    hub.onVoice("s1", "T1", { audio: "CCCC" }, account);
+    await vi.waitFor(() => expect(heardBy(computer)).toEqual(["BBBB", "CCCC"]));
+    expect(heardBy(phone)).toEqual(["AAAA"]);
+  } finally {
+    await close();
   }
 });
