@@ -35,6 +35,7 @@
     "test:profiles-ui": "bash scripts/limited-run.sh node scripts/profile-picker-smoke.mjs",
     "test:profiles-webkit": "bash scripts/limited-run.sh env PROFILE_PICKER_BROWSER=webkit node scripts/profile-picker-smoke.mjs",
     "test:network-ui": "bash scripts/limited-run.sh node scripts/network-ui-smoke.mjs",
+    "gallery": "bash scripts/limited-run.sh tsx scripts/ui-gallery.mjs",
     "test:remote": "bash scripts/limited-run.sh node scripts/remote-smoke.mjs",
     "format": "bash scripts/limited-run.sh prettier --write .",
     "format:check": "bash scripts/limited-run.sh prettier --check .",

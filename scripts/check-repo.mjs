@@ -53,6 +53,7 @@ for (const [file, version] of [
 const NOT_IN_CI = {
   "check:fingerprint": "asks live fingerprinting sites, through a running server's exit",
   "check:host": "inspects the deployer's own host",
+  gallery: "takes pictures for a person to look at",
   "test:profiles-webkit": "needs Playwright's WebKit; test:profiles-ui covers the same in Chrome",
   "test:remote": "drives a deployed server, while nobody uses it",
 };
@@ -86,7 +87,7 @@ const NOT_IN_CI = {
     globs.some((glob) => glob.test(file));
 
   const checks = [
-    ...names.filter((name) => /^(test|smoke|check|probe|lint)|:check$/.test(name)),
+    ...names.filter((name) => /^(test|smoke|check|probe|lint|gallery)|:check$/.test(name)),
     // packages/*/src/**/*.test.ts are vitest's, which finds them by itself.
     ...files.filter(
       (file) =>

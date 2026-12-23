@@ -1,392 +1,98 @@
 // Local fixture only: exercises proxy and CPA management without importing real secrets.
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
-import { chromium, webkit } from "playwright";
-import { readJson, sendJson, serveViewerFile, viewerDist } from "./viewer-dist.mjs";
-import { artifactPath, writeArtifact } from "./lib/artifacts.mjs";
+import { screenshot, writeArtifact } from "./lib/artifacts.mjs";
+import { launchBrowser } from "./lib/chrome.mjs";
 import { confirmDialogs } from "./confirm-dialog.mjs";
+import { fakeNetwork } from "./lib/fake-network.mjs";
+import { fakeProfiles } from "./lib/fake-profiles.mjs";
+import { startWorkbench } from "./lib/workbench.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use scripts/limited-run.sh");
-const root = viewerDist();
 const engine = process.env.NETWORK_UI_BROWSER ?? "chromium";
-const sources = [
-  {
-    id: "source-shared",
-    name: "共享节点",
-    visibility: "shared",
-    ownerId: "admin",
-    ownerName: "admin",
-    nodeCount: 1,
-    subscription: false,
-    updatedAt: 1,
-  },
-];
-const proxies = [
-  {
-    id: "proxy-shared",
-    sourceId: "source-shared",
-    name: "共享出口",
-    type: "socks5",
-    visibility: "shared",
-    ownerId: "admin",
-  },
-];
-proxies.push(
-  {
-    id: "proxy-private",
-    sourceId: "source-private",
-    name: "私有出口",
-    type: "socks5",
-    visibility: "private",
-    ownerId: "reader",
-  },
-  {
-    id: "proxy-admin",
-    sourceId: "source-admin",
-    name: "管理员出口",
-    type: "socks5",
-    visibility: "private",
-    ownerId: "admin",
-  },
-);
-const instances = [
-  {
-    id: "cpa-shared",
-    ownerId: null,
-    scope: "shared",
-    desiredState: "running",
-    status: "running",
-    authorization: "empty",
-    egress: "unchecked",
-    authorizing: false,
-    createdAt: 1,
-  },
-];
-const credentials = new Map();
-const oauthProxies = new Map();
-const keys = new Map([
-  [
-    "cpa-shared",
-    [
-      {
-        id: "shared-reader-key",
-        instanceId: "cpa-shared",
-        userId: "reader",
-        username: "reader",
-        name: "已有个人调用",
-        prefix: "rcpa_reader",
-        createdAt: 1,
-      },
-    ],
+const network = fakeNetwork({
+  sources: [
+    {
+      id: "source-shared",
+      name: "共享节点",
+      visibility: "shared",
+      ownerId: "admin",
+      ownerName: "admin",
+      nodeCount: 1,
+      subscription: false,
+      updatedAt: 1,
+    },
   ],
-]);
-const operations = [];
-const errors = [];
-let profileProxyId = null;
-const sessions = [];
-let serial = 0;
-const server = createServer(async (request, response) => {
-  try {
-    const url = new URL(request.url, "http://fixture.test");
-    const user = request.headers.cookie?.includes("fixture-role=user")
-      ? { id: "reader", username: "reader", role: "user" }
-      : { id: "admin", username: "admin", role: "admin" };
-    const manage = (item) => user.role === "admin" || item.ownerId === user.id;
-    const manageCpa = (item) =>
-      item.ownerId === user.id || (item.scope === "shared" && user.role === "admin");
-    const visibleProxy = (id) =>
-      typeof id === "string" &&
-      proxies.some((item) => item.id === id && (item.visibility === "shared" || manage(item)));
-    if (url.pathname === "/api/me") return sendJson(response, { user });
-    if (url.pathname === "/api/accounts")
-      return sendJson(response, {
-        accounts: [
-          {
-            id: "default",
-            platform: "windows",
-            browserEngine: "aliasmode",
-            name: "默认配置",
-            running: false,
-            sessions: 0,
-            onlineSessions: 0,
-            signedIn: false,
-            proxyId: profileProxyId,
-            proxyName: proxies.find((item) => item.id === profileProxyId)?.name ?? null,
-          },
-        ],
-        current: url.searchParams.has("sid") ? "default" : null,
-        default: "default",
-        platforms: ["windows", "macos", "linux"],
-        defaultPlatform: "windows",
-      });
-    if (url.pathname === "/api/accounts/default/proxy" && request.method === "PATCH") {
-      const input = await readJson(request, { allowEmpty: true });
-      profileProxyId = input.proxyId;
-      operations.push({ type: "profile-proxy", input });
-      return sendJson(response, { id: "default", proxyId: profileProxyId });
-    }
-    if (url.pathname === "/api/client/session" && request.method === "POST") {
-      sessions.push(await readJson(request, { allowEmpty: true }));
-      return sendJson(response, {
-        sid: "client-1",
-        label: "Fixture",
-        sharedAccount: true,
-      });
-    }
-    if (/^\/api\/client\/session\/[^/]+\/cpa\/oauth$/.test(url.pathname)) {
-      const input = await readJson(request, { allowEmpty: true });
-      operations.push({ type: "oauth-open-remote", input });
-      return sendJson(response, { ok: true });
-    }
-    if (url.pathname.endsWith("/theme"))
-      return sendJson(response, { theme: "auto", applied: true });
-    if (url.pathname.endsWith("/downloads")) return sendJson(response, []);
-    if (url.pathname === "/api/proxies")
-      return sendJson(response, {
-        proxies: proxies.filter((item) => item.visibility === "shared" || manage(item)),
-      });
-    if (/^\/api\/proxies\/[^/]+\/check$/.test(url.pathname) && request.method === "POST")
-      return sendJson(response, {
-        health: {
-          status: "healthy",
-          exitIp: "203.0.113.30",
-          timeZone: "Asia/Tokyo",
-          checkedAt: Date.now(),
-        },
-      });
-    if (url.pathname === "/api/proxy-sources") {
-      if (request.method === "GET")
-        return sendJson(response, {
-          sources: sources
-            .filter((item) => item.visibility === "shared" || manage(item))
-            .map((item) => ({ ...item, canManage: manage(item) })),
-        });
-      const input = await readJson(request, { allowEmpty: true });
-      operations.push({ type: "source-create", input });
-      const source = {
-        id: `source-${++serial}`,
-        name: input.name,
-        visibility: input.visibility,
-        ownerId: user.id,
-        ownerName: user.username,
-        nodeCount: 1,
-        subscription: !!input.url,
-        updatedAt: Date.now(),
-      };
-      sources.push(source);
-      return sendJson(response, { source: { ...source, canManage: true } });
-    }
-    if (url.pathname.startsWith("/api/proxy-sources/")) {
-      const id = url.pathname.split("/")[3];
-      const source = sources.find((item) => item.id === id);
-      if (!manage(source)) return sendJson(response, { error: "没有管理来源的权限" }, 403);
-      if (url.pathname.endsWith("/usage"))
-        return sendJson(response, { usage: { profiles: 2, credentials: 1 } });
-      operations.push({
-        type:
-          request.method === "DELETE"
-            ? "source-delete"
-            : url.pathname.endsWith("/refresh")
-              ? "source-refresh"
-              : "source-update",
-        id,
-      });
-      if (request.method === "DELETE") {
-        sources.splice(sources.indexOf(source), 1);
-        return response.writeHead(204).end();
-      }
-      if (request.method === "PATCH") {
-        const input = await readJson(request, { allowEmpty: true });
-        operations.at(-1).input = input;
-        const { url: subscriptionUrl, content: _content, ...metadata } = input;
-        Object.assign(source, metadata);
-        if (subscriptionUrl) source.subscription = true;
-      }
-      // The refreshed subscription no longer has a node in use.
-      const lost = url.pathname.endsWith("/refresh")
-        ? { lost: { nodes: ["家宽 1"], profiles: 2, credentials: 1 } }
-        : {};
-      return sendJson(response, { source: { ...source, canManage: true, ...lost } });
-    }
-    if (url.pathname === "/api/cpa/instances") {
-      if (request.method === "GET")
-        return sendJson(response, {
-          instances: instances
-            .filter((item) => item.scope === "shared" || item.ownerId === user.id)
-            .map((item) => ({ ...item, canManage: manageCpa(item) })),
-        });
-      const input = await readJson(request, { allowEmpty: true });
-      const instance = {
-        id: `cpa-${++serial}`,
-        ownerId: user.id,
-        scope: input.scope,
-        desiredState: "stopped",
-        status: "stopped",
-        authorization: "needs-binding",
-        egress: "unchecked",
-        authorizing: false,
-        createdAt: Date.now(),
-      };
-      instances.push(instance);
-      credentials.set(instance.id, [
+  proxies: [
+    {
+      id: "proxy-shared",
+      sourceId: "source-shared",
+      name: "共享出口",
+      type: "socks5",
+      visibility: "shared",
+      ownerId: "admin",
+    },
+    {
+      id: "proxy-private",
+      sourceId: "source-private",
+      name: "私有出口",
+      type: "socks5",
+      visibility: "private",
+      ownerId: "reader",
+    },
+    {
+      id: "proxy-admin",
+      sourceId: "source-admin",
+      name: "管理员出口",
+      type: "socks5",
+      visibility: "private",
+      ownerId: "admin",
+    },
+  ],
+  instances: [
+    {
+      id: "cpa-shared",
+      ownerId: null,
+      scope: "shared",
+      desiredState: "running",
+      status: "running",
+      authorization: "empty",
+      egress: "unchecked",
+      authorizing: false,
+      createdAt: 1,
+    },
+  ],
+  keys: new Map([
+    [
+      "cpa-shared",
+      [
         {
-          name: "legacy-claude.json",
-          provider: "claude",
-          email: "legacy@example.com",
-          disabled: true,
-          needsBinding: true,
-          unavailable: false,
-          proxyId: null,
+          id: "shared-reader-key",
+          instanceId: "cpa-shared",
+          userId: "reader",
+          username: "reader",
+          name: "已有个人调用",
+          prefix: "rcpa_reader",
+          createdAt: 1,
         },
-      ]);
-      keys.set(instance.id, []);
-      return sendJson(response, { instance: { ...instance, canManage: true } });
-    }
-    if (url.pathname.startsWith("/api/cpa/instances/")) {
-      const [, , , , id, action, detail] = url.pathname.split("/");
-      const instance = instances.find((item) => item.id === id);
-      if (!(manageCpa(instance) || (action === "keys" && instance.scope === "shared")))
-        return sendJson(response, { error: "CPA_FORBIDDEN", message: "没有管理此实例的权限" }, 403);
-      const input =
-        request.method === "GET" || request.method === "DELETE"
-          ? {}
-          : await readJson(request, { allowEmpty: true });
-      operations.push({ type: `cpa-${action}${detail ? "-" + detail : ""}`, id, input });
-      if (action === "start" || action === "stop") {
-        instance.status = action === "start" ? "running" : "stopped";
-        instance.desiredState = instance.status;
-        return sendJson(response, { instance: { ...instance, canManage: true } });
-      }
-      if (action === "check") {
-        const health = {
-          status: "healthy",
-          exitIp: "203.0.113.40",
-          timeZone: "Asia/Tokyo",
-          checkedAt: Date.now(),
-        };
-        for (const credential of credentials.get(id) ?? [])
-          if (credential.proxyId)
-            Object.assign(credential, { timeZone: health.timeZone, exitHealth: health });
-        instance.egress = "healthy";
-        return sendJson(response, { instance: { ...instance, canManage: true } });
-      }
-      if (action === "credentials") {
-        const saved = credentials.get(id) ?? [];
-        if (request.method === "GET") return sendJson(response, { credentials: saved });
-        if (request.method === "DELETE") {
-          credentials.set(
-            id,
-            saved.filter((item) => item.name !== url.searchParams.get("name")),
-          );
-          return sendJson(response, { ok: true });
-        }
-        if (detail === "proxy" && !visibleProxy(input.proxyId))
-          return sendJson(response, { error: "CPA_EXIT_REQUIRED", message: "请选择代理节点" }, 400);
-        Object.assign(
-          saved.find((item) => item.name === input.name),
-          detail === "status"
-            ? { disabled: input.disabled }
-            : { proxyId: input.proxyId, needsBinding: false, timeZone: "Asia/Tokyo" },
-        );
-        return sendJson(response, { ok: true });
-      }
-      if (action === "oauth") {
-        if (!detail && request.method === "GET")
-          return sendJson(response, {
-            sessions: instance.authorizing
-              ? [
-                  {
-                    url: "https://example.com/fixture-oauth",
-                    state: "fixture-state",
-                    proxyId: oauthProxies.get(id),
-                  },
-                ]
-              : [],
-          });
-        if (detail === "cancel") {
-          instance.authorizing = false;
-          return sendJson(response, { instance: { ...instance, canManage: true } });
-        }
-        if (detail === "callback") {
-          credentials.set(id, [
-            {
-              name: "fixture-claude.json",
-              provider: "claude",
-              email: "fixture@example.com",
-              disabled: false,
-              unavailable: false,
-              proxyId: oauthProxies.get(id),
-              needsBinding: false,
-              timeZone: "Asia/Tokyo",
-            },
-          ]);
-          return sendJson(response, { ok: true });
-        }
-        if (detail === "status") {
-          instance.authorizing = false;
-          instance.authorization = "ready";
-          return sendJson(response, { status: "ok" });
-        }
-        if (!visibleProxy(input.proxyId))
-          return sendJson(response, { error: "CPA_EXIT_REQUIRED", message: "请选择代理节点" }, 400);
-        oauthProxies.set(id, input.proxyId);
-        instance.authorizing = true;
-        return sendJson(response, {
-          url: "https://example.com/fixture-oauth",
-          state: "fixture-state",
-          status: "ok",
-        });
-      }
-      if (action === "keys") {
-        const saved = keys.get(id) ?? [];
-        if (request.method === "GET")
-          return sendJson(response, {
-            keys: saved.filter((item) => user.role === "admin" || item.userId === user.id),
-          });
-        if (request.method === "DELETE") {
-          keys.set(
-            id,
-            saved.filter((item) => item.id !== detail),
-          );
-          return sendJson(response, { ok: true });
-        }
-        const key = {
-          id: `key-${++serial}`,
-          instanceId: id,
-          userId: user.id,
-          username: user.username,
-          name: input.name,
-          prefix: "rcpa_fixture",
-          createdAt: Date.now(),
-        };
-        saved.push(key);
-        keys.set(id, saved);
-        return sendJson(response, { key: { ...key, token: "rcpa_fixture-once-only-token" } });
-      }
-    }
-    if (url.pathname.startsWith("/api/")) return sendJson(response, {}, 404);
-    await serveViewerFile(root, url.pathname, response);
-  } catch (error) {
-    if (error.code === "ENOENT") response.writeHead(404).end();
-    else {
-      errors.push(String(error));
-      sendJson(response, { error: "Fixture failure" }, 500);
-    }
-  }
+      ],
+    ],
+  ]),
 });
-server.on("upgrade", (_request, socket) => socket.destroy());
+const { instances, credentials, keys, operations } = network;
+const profiles = fakeProfiles({ proxies: network.proxies });
+const [account] = profiles.accounts;
+const { admissions: sessions, proxyChanges } = profiles;
+const errors = [];
 const watchdog = setTimeout(() => process.exit(124), 120_000);
+let workbench;
 let browser;
 try {
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  const origin = `http://127.0.0.1:${server.address().port}`;
-  browser =
-    engine === "webkit"
-      ? await webkit.launch()
-      : await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true });
+  workbench = await startWorkbench({ services: [profiles.serve, network.serve] });
+  const { origin } = workbench;
+  browser = await launchBrowser(engine);
   const checks = [];
   for (const mobile of [false, true]) {
-    profileProxyId = null;
+    account.proxyId = null;
     const context = await browser.newContext(
       mobile
         ? { viewport: { width: 320, height: 568 }, isMobile: true, hasTouch: true }
@@ -407,9 +113,7 @@ try {
     const profileCard = page.getByRole("button", { name: /默认配置.*未登录/ });
     await profileCard.waitFor();
     assert.equal(await profileCard.isDisabled(), true);
-    await page.screenshot({
-      path: artifactPath(`exit-required-picker-${engine}-${mobile ? "phone" : "desktop"}.png`),
-    });
+    await screenshot(page, `exit-required-picker-${engine}-${mobile ? "phone" : "desktop"}.png`);
     for (const proxyId of ["proxy-shared", "proxy-private", ""]) {
       await click(page.getByRole("button", { name: "管理「默认配置」", exact: true }));
       await click(page.getByRole("button", { name: "设置出口", exact: true }));
@@ -422,9 +126,10 @@ try {
         "未选择出口（禁止打开）",
       );
       if (proxyId === "proxy-shared")
-        await page.screenshot({
-          path: artifactPath(`exit-required-editor-${engine}-${mobile ? "phone" : "desktop"}.png`),
-        });
+        await screenshot(
+          page,
+          `exit-required-editor-${engine}-${mobile ? "phone" : "desktop"}.png`,
+        );
       const choices = await select
         .locator("option")
         .evaluateAll((options) => options.map((option) => option.value));
@@ -436,16 +141,13 @@ try {
       );
       if (mobile) assert.ok(!choices.includes("proxy-admin"));
       await select.selectOption(proxyId);
-      const previousProxy = profileProxyId;
+      const previousProxy = account.proxyId;
       const dialogsBeforeSave = dialogs.length;
       await click(editor.getByRole("button", { name: "保存出口", exact: true }));
       await editor.waitFor({ state: "hidden" });
       assert.equal(dialogs.length - dialogsBeforeSave, previousProxy ? 1 : 0);
       if (previousProxy) assert.match(dialogs.at(-1), /IP.*风控/);
-      assert.deepEqual(operations.at(-1), {
-        type: "profile-proxy",
-        input: { proxyId: proxyId || null },
-      });
+      assert.deepEqual(proxyChanges.at(-1), { id: "default", proxyId: proxyId || null });
       if (proxyId)
         await page
           .locator(".map-exit")
@@ -456,7 +158,7 @@ try {
     }
     assert.equal(sessions.length, sessionsBeforeExit);
     // A configured default profile is not a current browser session.
-    profileProxyId = "proxy-shared";
+    account.proxyId = "proxy-shared";
     await page.reload();
     await page.locator(".map-exit").getByText("共享出口", { exact: true }).waitFor();
     await click(page.getByRole("button", { name: "菜单", exact: true }));
@@ -632,9 +334,7 @@ try {
     );
     assert.equal(credentials.get(ownInstance.id)[0].proxyId, null);
     await oauthProxy.scrollIntoViewIfNeeded();
-    await page.screenshot({
-      path: artifactPath(`cpa-explicit-proxy-${engine}-${mobile ? "phone" : "desktop"}.png`),
-    });
+    await screenshot(page, `cpa-explicit-proxy-${engine}-${mobile ? "phone" : "desktop"}.png`);
     await legacyProxy.selectOption("proxy-shared");
     await panel.getByText("凭据出口和时区已更新。", { exact: true }).waitFor();
     assert.equal(
@@ -758,9 +458,7 @@ try {
     assert.ok(
       !storage.includes("fixture-secret") && !storage.includes("rcpa_fixture-once-only-token"),
     );
-    await page.screenshot({
-      path: artifactPath(`network-panel-${engine}-${mobile ? "phone" : "desktop"}.png`),
-    });
+    await screenshot(page, `network-panel-${engine}-${mobile ? "phone" : "desktop"}.png`);
     await click(panel.getByRole("button", { name: "关闭网络与接入", exact: true }));
     await panel.waitFor({ state: "hidden" });
     await click(page.getByRole("button", { name: "管理「默认配置」", exact: true }));
@@ -811,9 +509,7 @@ try {
     await click(panel.getByRole("button", { name: "启动实例", exact: true }));
     await panel.getByRole("button", { name: "停止实例", exact: true }).waitFor();
     await inheritedOAuthProxy.scrollIntoViewIfNeeded();
-    await page.screenshot({
-      path: artifactPath(`cpa-inherited-proxy-${engine}-${mobile ? "phone" : "desktop"}.png`),
-    });
+    await screenshot(page, `cpa-inherited-proxy-${engine}-${mobile ? "phone" : "desktop"}.png`);
     await inheritedOAuthProxy.selectOption("proxy-shared");
     const refreshed = page.waitForResponse(
       (response) =>
@@ -935,7 +631,7 @@ try {
     checks.push({ lateInstanceResponseDiscarded: true });
     await context.close();
   }
-  assert.deepEqual(errors, []);
+  assert.deepEqual([...errors, ...workbench.errors], []);
   await writeArtifact(
     `network-ui-smoke-${engine}.json`,
     JSON.stringify({ engine, localFixtureOnly: true, checks }, null, 2),
@@ -943,7 +639,6 @@ try {
   console.log(JSON.stringify({ engine, localFixtureOnly: true, checks }));
 } finally {
   await browser?.close();
-  server.closeAllConnections();
-  await new Promise((done) => server.close(done));
+  await workbench?.close();
   clearTimeout(watchdog);
 }
