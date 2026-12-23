@@ -8,6 +8,24 @@
 
 ### 新增
 
+无
+
+### 变更
+
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.10.0] - 2026-12-23
+
+### 新增
+
 - 「⋯」菜单新增「收起顶栏」（电脑上也可以按 `Ctrl+Shift+\`）：标签栏和地址栏收成一个悬浮球，整个窗口都留给网页，页面和画面两种模式都能用。点悬浮球可以切换、关闭、新建标签页，打开网址，后退、前进、刷新，切换「页面」「画面」和打开菜单；拖动可以换位置，是否收起和位置记在这台设备上。Android 的 Chrome 会同时进入全屏；iPhone 要从主屏幕的图标打开工作台，才没有 Safari 自己的地址栏。
 - 用键盘时，在网页里按 F6 可以到顶栏。
 - 网页弹出的消息、确认、填写框和离开前的提醒现在显示在工作台里，可以直接回答，页面和画面两种模式都一样；以前遇到它们，标签页会一直没有反应，直到刷新。网页接连弹出时，可以选「不再显示它的对话框」。
@@ -1108,7 +1126,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.9.2...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.9.2...v0.10.0
 [0.9.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.3...v0.9.0
