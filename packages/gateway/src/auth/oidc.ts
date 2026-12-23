@@ -6,7 +6,8 @@
  */
 import { randomBytes } from "node:crypto";
 import * as client from "openid-client";
-import type { FrontendUser, UserRole, UserStore } from "./users";
+import type { FrontendUser, UserRole } from "@mirror/protocol";
+import type { UserStore } from "./users";
 import { UserStoreError } from "./users";
 
 export interface OidcSettings {

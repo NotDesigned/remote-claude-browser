@@ -1,17 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import type {
+  MailboxAddress,
+  Mailboxes,
+  MailboxMessage,
+  MailboxMessageSummary,
+} from "@mirror/protocol";
 import { useAsyncAction } from "./async-action";
 import { writeLocalClipboard } from "./chrome/clipboard";
 import { TEMPORARY_WINDOW_HINT } from "./chrome/tabstrip";
 import { Panel, useConfirm } from "./panel";
 import { failureMessage, usePolling } from "./polling";
 import { FormCard, FormEnd, Icon, Loading, MoreMenu, Notices, Segmented } from "./ui";
-import {
-  mailboxApi,
-  mailboxLabel,
-  type MailboxAddress,
-  type MailboxContents,
-  type MailboxMessage,
-} from "./mailboxes";
+import { mailboxApi, mailboxLabel } from "./mailboxes";
 import {
   extractSanitizedHtmlLinks,
   isPrivateMailHostname,
@@ -284,15 +284,15 @@ export function MailboxPanel({
   onChooseBrowser,
 }: MailboxPanelProps) {
   const { confirm, dialog } = useConfirm();
-  const [mailboxes, setMailboxes] = useState<Awaited<ReturnType<typeof mailboxApi.addresses>>>();
+  const [mailboxes, setMailboxes] = useState<Mailboxes>();
   const [addressId, setAddressId] = useState("");
   const [addressForm, setAddressForm] = useState<"create" | "claim">();
   const [claimAddress, setClaimAddress] = useState("");
   const { busy, error, setError, run } = useAsyncAction();
   const [loadError, setLoadError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [selectedMessage, setSelectedMessage] = useState<MailboxMessage>();
-  const [contents, setContents] = useState<MailboxContents>();
+  const [selectedMessage, setSelectedMessage] = useState<MailboxMessageSummary>();
+  const [contents, setContents] = useState<MailboxMessage>();
   const [bodyView, setBodyView] = useState<"html" | "text">("html");
   const address = mailboxes?.addresses.find((item) => item.id === addressId);
 
@@ -301,7 +301,7 @@ export function MailboxPanel({
     enabled: addressId !== "",
     key: addressId,
   });
-  const messages: MailboxMessage[] | undefined = polled.data?.messages;
+  const messages: MailboxMessageSummary[] | undefined = polled.data?.messages;
   // Opening a message replaces the list (and the button pressed); returning brings it back.
   const messageHeading = useRef<HTMLHeadingElement>(null);
   const listHeading = useRef<HTMLHeadingElement>(null);
@@ -323,7 +323,7 @@ export function MailboxPanel({
           );
     (button ?? listHeading.current)?.focus();
   }, [selectedMessage]);
-  const openMessage = (message: MailboxMessage | undefined) => {
+  const openMessage = (message: MailboxMessageSummary | undefined) => {
     if (message) {
       returnTo.current = message.id;
       setBodyView("html");
@@ -464,7 +464,7 @@ export function MailboxPanel({
           <section class="section" aria-label="地址">
             {addressForm === "create" ? (
               <CreateAddress
-                domains={mailboxes.domains ?? []}
+                domains={mailboxes.domains}
                 defaultDomain={mailboxes.domain}
                 busy={busy}
                 onCreate={(details) =>

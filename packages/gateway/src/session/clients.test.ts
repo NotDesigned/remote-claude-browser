@@ -2,7 +2,8 @@ import { describe, it, expect } from "vitest";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createClientSessions, isClientSlot } from "./clients";
+import { isClientSlot } from "@mirror/protocol";
+import { createClientSessions } from "./clients";
 
 describe("session identifiers", () => {
   it("rejects malformed and unsafe slot identifiers", () => {

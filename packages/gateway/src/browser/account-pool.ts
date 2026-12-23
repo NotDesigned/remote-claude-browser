@@ -4,15 +4,13 @@
  * session belong to which workspace. Accounts close when their Chrome dies or nobody used them for
  * a while; the session registry decides what happens to their workspaces.
  */
-import type { Down } from "@mirror/protocol";
+import type { Down, ExitMetadata, FrontendUser, ThemePreference } from "@mirror/protocol";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { FrontendUser } from "../auth/users";
 import { createClaudeLoginTracker } from "../claude/signed-in";
-import { createThemeCopies, type ClaudeTheme } from "../claude/theme";
+import { createThemeCopies } from "../claude/theme";
 import { createDownloadManager } from "../downloads";
 import type { ProxyCatalog } from "../egress/catalog";
-import type { ExitMetadata } from "../egress/timezone";
 import { ClientSessionError } from "../session/clients";
 import { DEFAULT_PROFILE, type createProfileStore } from "../session/profiles";
 import type { TargetRef } from "../types";
@@ -99,7 +97,7 @@ export interface AccountPoolDeps {
   isClosing(sid: string): boolean;
   /** The running workspaces on the account. */
   workspacesOn(accountId: string): Iterable<WorkspacePages>;
-  themeOf(sid: string): ClaudeTheme;
+  themeOf(sid: string): ThemePreference;
   publish(sid: string, message: Down): void;
   /** A page started or stopped using the microphone, or sent sound. */
   onVoice(sid: string, tab: string, message: VoiceAgentMsg, account: VoiceTarget): void;

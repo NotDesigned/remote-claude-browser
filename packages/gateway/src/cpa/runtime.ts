@@ -1,5 +1,4 @@
-import type { ExitHealth as CpaExitHealth } from "../egress/timezone";
-import type { FrontendUser } from "../auth/users";
+import type { CpaCredential, CpaInstanceInfo, ExitHealth, FrontendUser } from "@mirror/protocol";
 import { every, type Periodic } from "../periodic";
 import { createLifecycleLock } from "../session/lifecycle-lock";
 import { responseJson, type CpaDriver, type CpaRequest } from "./broker-client";
@@ -20,7 +19,7 @@ export interface CpaProxy {
   name: string;
   url: string;
   timeZone: string;
-  health: CpaExitHealth;
+  health: ExitHealth;
 }
 export interface CpaRuntimeOptions {
   store: CpaStore;
@@ -31,7 +30,7 @@ export interface CpaRuntimeOptions {
     instance: CpaInstance,
   ): Promise<CpaProxy>;
   checkProxyForUser(user: FrontendUser, proxyId: string, instance: CpaInstance): Promise<CpaProxy>;
-  proxyStatusForInstance(instance: CpaInstance, proxyId: string): Promise<CpaExitHealth>;
+  proxyStatusForInstance(instance: CpaInstance, proxyId: string): Promise<ExitHealth>;
   userEnabled(id: string): boolean;
   userName(id: string): string | undefined;
 }
@@ -55,17 +54,14 @@ const proxyNode = (proxyId: string): string => {
 };
 
 /** One saved authorization of an instance, as its management API lists it. */
-interface CpaCredential {
-  name: string;
+interface SavedCredential extends Pick<CpaCredential, "name" | "disabled" | "unavailable"> {
   id: unknown;
-  disabled: boolean;
-  unavailable: boolean;
   /** What the pages show of it, passed on as CPA gave it. */
-  shown: Record<"provider" | "email" | "label" | "status" | "createdAt" | "updatedAt", unknown>;
+  shown: Pick<CpaCredential, "provider" | "email" | "label" | "status" | "createdAt" | "updatedAt">;
 }
-function parseCredentials({ files }: Record<string, unknown>): CpaCredential[] {
+function parseCredentials({ files }: Record<string, unknown>): SavedCredential[] {
   if (!Array.isArray(files)) throw new CpaError(502, "CPA_RESPONSE", "CPA 没有返回凭据列表");
-  return (files as Record<string, unknown>[]).map((entry) => ({
+  return (files as (Record<string, unknown> & SavedCredential["shown"])[]).map((entry) => ({
     name: String(entry.name),
     id: entry.id,
     disabled: entry.disabled === true,
@@ -87,7 +83,7 @@ const SYNC_INTERVAL_MS = 3000;
 export function createCpaRuntime(options: CpaRuntimeOptions) {
   const { store, driver } = options;
   const lifecycle = createLifecycleLock();
-  const proxyStates = new Map<string, { health: CpaExitHealth }>();
+  const proxyStates = new Map<string, { health: ExitHealth }>();
   const credentialTimeZones = new Map<string, string>();
   /**
    * Credentials whose last exit change failed. CPA may have made it all the same, so one of these
@@ -191,7 +187,7 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
     credentialTimeZones.set(key, proxy.timeZone);
   };
   /** The state of the exit a credential is shown on, unless it may be on another one. */
-  const credentialHealth = (id: string, name: string): CpaExitHealth =>
+  const credentialHealth = (id: string, name: string): ExitHealth =>
     unsettled.has(`${id}:${name}`)
       ? { status: "error", error: "出口切换未得到确认，正在恢复到已保存的节点" }
       : (proxyStates.get(`${id}:${binding(id, name)}`)?.health ?? { status: "unchecked" });
@@ -206,7 +202,7 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
     )) {
       if (!boundExit(proxyId)) continue;
       const key = `${value.id}:${proxyId}`;
-      let health: CpaExitHealth;
+      let health: ExitHealth;
       try {
         health = await options.proxyStatusForInstance(value, proxyId);
       } catch {
@@ -217,8 +213,8 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
   };
   const publicInstance = async (value: CpaInstance, user: FrontendUser) => {
     const status = await driver.status(value);
-    let authorization: "unknown" | "empty" | "needs-binding" | "unavailable" | "ready" = "unknown";
-    let egress: CpaExitHealth["status"] = "unchecked";
+    let authorization: CpaInstanceInfo["authorization"] = "unknown";
+    let egress: CpaInstanceInfo["egress"] = "unchecked";
     if (status === "running" && value.desiredState === "running") {
       try {
         const entries = await credentials(value);
@@ -283,7 +279,7 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
       status:
         result.status === "ok" && store.pendingOAuth(value.id).some((item) => item.state === state)
           ? "wait"
-          : result.status,
+          : (result.status as "wait" | "ok" | "error"),
       ...(result.status === "error" ? { error: "登录失败或已过期，请重新登录" } : {}),
     };
   };
@@ -648,7 +644,7 @@ export function createCpaRuntime(options: CpaRuntimeOptions) {
         if (typeof result.state !== "string" || typeof result.url !== "string")
           throw new CpaError(502, "CPA_OAUTH", "CPA 没有返回登录链接");
         store.recordOAuth(id, result.state, "claude", proxy.id, result.url);
-        return { status: "ok", url: result.url, state: result.state };
+        return { status: "ok" as const, url: result.url, state: result.state };
       });
     },
     cancelOAuth(user: FrontendUser, id: string) {

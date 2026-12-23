@@ -1,17 +1,8 @@
 import { readFile } from "node:fs/promises";
+import { isClientSlot, type ClientSessionLabel, type ClientSlot } from "@mirror/protocol";
 import { jsonFileWriter, saveFields } from "./json-file";
 import { CodedError } from "../http-errors";
 
-export type ClientSlot = `client-${number}`;
-
-/** Session identifiers remain stable across reconnects and gateway restarts. */
-export function isClientSlot(value: unknown): value is ClientSlot {
-  return (
-    typeof value === "string" &&
-    /^client-[1-9]\d*$/.test(value) &&
-    Number.isSafeInteger(Number(value.slice("client-".length)))
-  );
-}
 export interface ClientRecord {
   sid: ClientSlot;
   owner: string;
@@ -53,7 +44,7 @@ export async function createClientSessions(options: { file?: string; now?: () =>
   }
   const owns = (owner: string | undefined, sid: string) =>
     !!owner && records.get(sid as ClientSlot)?.owner === owner;
-  const describe = (sid: ClientSlot) => ({
+  const describe = (sid: ClientSlot): ClientSessionLabel => ({
     sid,
     label: `独立会话 ${sid.slice("client-".length)}`,
   });

@@ -7,7 +7,8 @@
  *   callback code goes back to remote-cc.
  */
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { RemoteCcError, type RemoteCcTokenKind } from "./store";
+import type { RemoteCcDeviceRequest, RemoteCcTokenKind } from "@mirror/protocol";
+import { RemoteCcError } from "./store";
 
 // ---------------------------------------------------------------- device approvals
 
@@ -17,17 +18,7 @@ export const DEVICE_TTL_MS = 10 * 60_000;
 const MAX_PENDING_DEVICES = 200;
 export const MAX_PENDING_DEVICES_PER_IP = 5;
 
-export interface DeviceRequest {
-  userCode: string;
-  kind: RemoteCcTokenKind;
-  name: string;
-  createdAt: number;
-  expiresAt: number;
-  /** Where the request came from, so the approver can tell it is their own machine. */
-  ip: string | null;
-  userAgent: string | null;
-}
-interface DeviceRecord extends DeviceRequest {
+interface DeviceRecord extends RemoteCcDeviceRequest {
   deviceDigest: string;
   status: "pending" | "approved" | "denied";
   token?: string;
@@ -98,7 +89,7 @@ export function createDeviceFlows(options: { now?: () => number } = {}) {
       byDevice.set(record.deviceDigest, record);
       return { deviceCode, userCode, expiresAt: record.expiresAt };
     },
-    lookup(userCode: string): DeviceRequest {
+    lookup(userCode: string): RemoteCcDeviceRequest {
       const record = pending(userCode);
       const { kind, name, createdAt, expiresAt, ip, userAgent } = record;
       return {

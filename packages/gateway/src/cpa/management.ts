@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import type { IncomingMessage } from "node:http";
-import type { FrontendUser } from "../auth/users";
+import type { FrontendUser } from "@mirror/protocol";
 import { codeAnswer, type ErrorStyle } from "../http-errors";
 import { ASSET_CONTENT_SECURITY_POLICY } from "../assets/route";
 import { SECURITY_HEADERS } from "../security-headers";

@@ -5,12 +5,16 @@
  * objects are staged until the gateway's authoritative fileChooserOpened key arrives (or vice
  * versa), and each bounded file is streamed as one raw, same-origin request in selection order.
  */
-import type { Down, TabId } from "@mirror/protocol";
+import {
+  MAX_UPLOAD_NAME_LENGTH,
+  MAX_UPLOAD_TYPE_LENGTH,
+  type Down,
+  type TabId,
+  type UploadHeaders,
+} from "@mirror/protocol";
 
 /** A file request or files staged wait this long for the other half. */
 const STAGE_TIMEOUT_MS = 2 * 60 * 1_000;
-const MAX_ENCODED_NAME_LENGTH = 2_048;
-const MAX_MIME_LENGTH = 256;
 const UPLOAD_FAILED = "上传失败，请重试。";
 
 type FilePick = Extract<Down, { t: "filepick" }>;
@@ -251,11 +255,11 @@ async function uploadBatch(
     if (!Number.isSafeInteger(totalSize) || totalSize > message.maxTotalBytes) {
       throw new Error("所选文件超过一次上传的大小上限。");
     }
-    if (encodeURIComponent(file.name).length > MAX_ENCODED_NAME_LENGTH) {
+    if (encodeURIComponent(file.name).length > MAX_UPLOAD_NAME_LENGTH) {
       progress(0, 0, file.name);
       throw new Error("文件名太长。");
     }
-    if (file.type.length > MAX_MIME_LENGTH || /[^\x20-\x7e]/.test(file.type)) {
+    if (file.type.length > MAX_UPLOAD_TYPE_LENGTH || /[^\x20-\x7e]/.test(file.type)) {
       progress(0, 0, file.name);
       throw new Error("文件的类型无效。");
     }
@@ -277,7 +281,7 @@ async function uploadBatch(
         "x-mirror-total-size": String(totalSize),
         "x-mirror-file-name": encodeURIComponent(file.name),
         "x-mirror-file-type": encodeURIComponent(file.type),
-      },
+      } satisfies UploadHeaders & Record<string, string>,
       body: file,
       signal,
     });

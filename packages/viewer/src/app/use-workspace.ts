@@ -3,12 +3,13 @@
  * a panel on arrival, and a CPA authorization waiting for its browser.
  */
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { listAccounts, type AccountList } from "../accounts";
+import type { AccountList, FrontendUser } from "@mirror/protocol";
+import { listAccounts } from "../accounts";
 import { GATE_PATH } from "../api";
 import { cpaApi, isCpaBrowserAuthorization, type CpaBrowserAuthorization } from "../network-api";
 import { takeRemoteCcLink } from "../network-remote-cc-panel";
 import { readJson, removeItem, removePrefixed, sessionArea, writeJson } from "../storage";
-import { currentUser, logout, type FrontendUser } from "../users";
+import { currentUser, logout } from "../users";
 import { replaceAddress } from "./address";
 import type { PanelAction } from "./panels";
 

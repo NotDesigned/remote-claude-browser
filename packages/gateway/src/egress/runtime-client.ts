@@ -2,7 +2,7 @@ import { request } from "node:http";
 import { ignoreLateSocketErrors } from "../net/late-errors";
 import { ClientSessionError } from "../session/clients";
 import type { MihomoProxy } from "./mihomo";
-import type { ExitHealth, ExitMetadata } from "./timezone";
+import type { ExitHealth, ExitMetadata } from "@mirror/protocol";
 
 export interface RuntimeEgress {
   proxyUrl: string;

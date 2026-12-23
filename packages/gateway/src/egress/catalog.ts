@@ -1,7 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Agent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from "undici";
-import type { FrontendUser } from "../auth/users";
+import type {
+  FrontendUser,
+  ProxyNodeInfo,
+  ProxySourceChange,
+  ProxySourceInfo,
+  ProxySourceInput,
+  ProxySourceUsage,
+  ProxyVisibility,
+} from "@mirror/protocol";
 import type { MihomoProxy } from "./mihomo";
 import { parseSubscription } from "./subscription";
 import { createPublicOnlyAgent } from "../net/public-target";
@@ -9,26 +17,6 @@ import { jsonFileWriter } from "../session/json-file";
 import { CodedError } from "../http-errors";
 
 export class ProxyCatalogError extends CodedError {}
-export type ProxyVisibility = "shared" | "private";
-export interface ProxySourceInfo {
-  id: string;
-  name: string;
-  visibility: ProxyVisibility;
-  ownerId: string;
-  ownerName: string | null;
-  nodeCount: number;
-  subscription: boolean;
-  canManage: boolean;
-  updatedAt: number;
-}
-export interface ProxyNodeInfo {
-  id: string;
-  sourceId: string;
-  name: string;
-  type: MihomoProxy["type"];
-  visibility: ProxyVisibility;
-  ownerId: string;
-}
 interface ProxyNode {
   id: string;
   config: MihomoProxy;
@@ -42,34 +30,11 @@ interface ProxySource {
   nodes: ProxyNode[];
   updatedAt: number;
 }
-export interface ProxySourceInput {
-  name: string;
-  visibility: ProxyVisibility;
-  content?: string;
-  url?: string;
-}
-export interface ProxySourceUpdate {
-  name?: string;
-  visibility?: ProxyVisibility;
-  content?: string;
-  url?: string;
-}
 export interface ResolvedProxy {
   id: string;
   name: string;
   url: string;
 }
-export interface ProxySourceUsage {
-  profiles: number;
-  credentials: number;
-}
-/** Nodes in use that a new version of their source no longer has, and what was bound to them. */
-export interface LostNodes extends ProxySourceUsage {
-  /** Their names. */
-  nodes: string[];
-}
-/** A changed source, with the nodes in use it lost, if any. */
-export type ProxySourceChange = ProxySourceInfo & { lost?: LostNodes };
 export interface ProxyCatalogOptions {
   file: string;
   usernameFor(id: string): string | undefined;
@@ -225,11 +190,13 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
       return usage.profiles + usage.credentials > 0;
     });
     if (!inUse.length) return info(user, after);
-    const lost: LostNodes = {
-      nodes: inUse.map((node) => node.config.name),
-      ...options.usageForNodes(inUse.map((node) => node.id)),
+    return {
+      ...info(user, after),
+      lost: {
+        nodes: inUse.map((node) => node.config.name),
+        ...options.usageForNodes(inUse.map((node) => node.id)),
+      },
     };
-    return { ...info(user, after), lost };
   };
   const loadSubscription = async (value: string) => {
     let url: URL;
@@ -360,7 +327,7 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
     async updateSource(
       user: FrontendUser,
       id: string,
-      input: ProxySourceUpdate,
+      input: Partial<ProxySourceInput>,
     ): Promise<ProxySourceChange> {
       const revise = (current: ProxySource): ProxySource => {
         const source = {

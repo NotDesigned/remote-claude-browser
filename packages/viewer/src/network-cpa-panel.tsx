@@ -1,22 +1,20 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import type {
+  CpaCredential,
+  CpaInstanceInfo,
+  CpaKeyInfo,
+  CpaPendingOAuth,
+  FrontendUser,
+  ProxyNodeInfo,
+} from "@mirror/protocol";
 import { writeLocalClipboard } from "./chrome/clipboard";
 import { ExitHealthDetails } from "./exit-health";
-import type { FrontendUser } from "./users";
 import { useAsyncAction } from "./async-action";
 import { useConfirm } from "./panel";
 import { failureMessage } from "./polling";
 import { Loading, Notices, Row } from "./ui";
 import { readItem, removeItem, sessionArea, writeItem } from "./storage";
-import {
-  cpaApi,
-  proxyApi,
-  type CpaCredential,
-  type CpaInstance,
-  type CpaKey,
-  type CpaPendingOAuth,
-  type CpaBrowserAuthorization,
-  type ProxyInfo,
-} from "./network-api";
+import { cpaApi, proxyApi, type CpaBrowserAuthorization } from "./network-api";
 
 const INSTANCE_STATUS = { stopped: "已停止", missing: "未就绪" } as const;
 const AUTHORIZATION = {
@@ -34,7 +32,7 @@ const EGRESS = {
 } as const;
 
 /** The state of an instance: a colour, and what there is to know. */
-function instanceState({ status, authorization = "unknown", egress = "unchecked" }: CpaInstance) {
+function instanceState({ status, authorization, egress }: CpaInstanceInfo) {
   if (status !== "running") return { tone: undefined, text: INSTANCE_STATUS[status] };
   const tone =
     egress === "error" || authorization === "unavailable"
@@ -54,7 +52,7 @@ function ProxySelect({
   placeholder,
   onChange,
 }: {
-  proxies: ProxyInfo[];
+  proxies: ProxyNodeInfo[];
   value: string;
   disabled: boolean;
   label: string;
@@ -100,11 +98,11 @@ export function CpaPanel({
   onOpenBrowser(): void;
   onChooseBrowser(authorization: CpaBrowserAuthorization): void;
 }) {
-  const [instances, setInstances] = useState<CpaInstance[]>([]);
+  const [instances, setInstances] = useState<CpaInstanceInfo[]>([]);
   const [selected, setSelected] = useState("");
-  const [proxies, setProxies] = useState<ProxyInfo[]>([]);
+  const [proxies, setProxies] = useState<ProxyNodeInfo[]>([]);
   const [credentials, setCredentials] = useState<CpaCredential[]>([]);
-  const [keys, setKeys] = useState<CpaKey[]>([]);
+  const [keys, setKeys] = useState<CpaKeyInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const { busy, error, notice, setError, setNotice, run } = useAsyncAction();
@@ -115,7 +113,7 @@ export function CpaPanel({
   const [oauthProxy, setOAuthProxy] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [keyName, setKeyName] = useState("");
-  const [issuedKey, setIssuedKey] = useState<(CpaKey & { token: string }) | null>(null);
+  const [issuedKey, setIssuedKey] = useState<(CpaKeyInfo & { token: string }) | null>(null);
   useLayoutEffect(() => {
     if (!open) setIssuedKey(null);
   }, [open, issuedKey]);
@@ -146,7 +144,7 @@ export function CpaPanel({
     );
     return result.instances;
   };
-  const reloadDetails = async (item: CpaInstance) => {
+  const reloadDetails = async (item: CpaInstanceInfo) => {
     const request = ++detailRequest.current;
     const [savedKeys, savedCredentials, pending] = await Promise.all([
       cpaApi.keys(item.id),
@@ -195,7 +193,7 @@ export function CpaPanel({
       detailRequest.current++;
     };
   }, [selected, instance?.status]);
-  const create = (scope: CpaInstance["scope"]) =>
+  const create = (scope: CpaInstanceInfo["scope"]) =>
     void run(async () => {
       const result = await cpaApi.create(scope);
       await reloadInstances();

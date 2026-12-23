@@ -10,19 +10,10 @@
  * Only SHA-256 digests of tokens are stored; a token is handed out once.
  */
 import { createHash, randomBytes } from "node:crypto";
+import type { RemoteCcToken, RemoteCcTokenKind } from "@mirror/protocol";
 import { openPrivateDatabase } from "../storage/sqlite";
 import { CodedError } from "../http-errors";
 
-export type RemoteCcTokenKind = "client" | "host";
-export interface RemoteCcToken {
-  id: string;
-  userId: string;
-  kind: RemoteCcTokenKind;
-  name: string;
-  prefix: string;
-  createdAt: number;
-  lastUsedAt: number | null;
-}
 export class RemoteCcError extends CodedError {}
 
 export const TOKEN_PREFIX: Record<RemoteCcTokenKind, string> = { client: "rcck_", host: "rcch_" };

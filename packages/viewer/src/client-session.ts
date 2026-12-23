@@ -1,31 +1,21 @@
+import {
+  isClientSlot,
+  type ClientSession,
+  type ClientSessionLabel,
+  type ClientSessionRequest,
+  type ClientSlot,
+  type PxQuality,
+} from "@mirror/protocol";
 import { apiFetch, readJsonBody } from "./api";
-import type { PxQuality } from "@mirror/protocol";
+
 export const CLIENT_KEY_STORAGE_KEY = "mirror.client-session.key";
-
-export type ClientSessionId = `client-${number}`;
-
-export interface OwnedClientSession {
-  sid: ClientSessionId;
-  label: string;
-}
-
-export interface ClientSession extends OwnedClientSession {
-  sharedAccount: true;
-}
-
-export interface ClientSessionRequest {
-  clientKey: string;
-  sid?: string;
-  /** The browser configuration a new session starts with. */
-  account?: string;
-}
 
 export class ClientSessionError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
     message: string,
-    readonly ownedSessions: readonly OwnedClientSession[] = [],
+    readonly ownedSessions: readonly ClientSessionLabel[] = [],
   ) {
     super(message);
     this.name = "ClientSessionError";
@@ -92,14 +82,9 @@ export async function requestClientSession(
 ): Promise<ClientSession> {
   let response: Response;
   try {
-    response = await requestApi(
-      "/api/client/session",
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(request),
-      },
-      options,
+    response = await answered(
+      apiFetch("POST /api/client/session", { body: request, ...options }),
+      options.signal,
     );
   } catch (error) {
     // A saved link can outlive its recycled slot. Ask only for our own key after that rejection.
@@ -116,41 +101,29 @@ export async function requestClientSession(
     }
     throw error;
   }
-  const value: unknown = await response.json().catch(() => null);
-  if (
-    !isRecord(value) ||
-    !isSid(value.sid) ||
-    typeof value.label !== "string" ||
-    value.label.length === 0 ||
-    value.sharedAccount !== true
-  ) {
+  const session = (await response.json().catch(() => null)) as Partial<ClientSession> | null;
+  if (!isClientSlot(session?.sid) || !session.label || session.sharedAccount !== true)
     throw new ClientSessionError(502, "CLIENT_RESPONSE", "会话服务响应异常，请稍后重试。");
-  }
-  return {
-    sid: value.sid,
-    label: value.label,
-    sharedAccount: true,
-  };
+  return session as ClientSession;
 }
 
 export async function endClientSession(
-  sid: ClientSessionId,
+  sid: ClientSlot,
   options: ClientRequestOptions = {},
 ): Promise<void> {
-  await requestApi(`/api/client/session/${encodeURIComponent(sid)}`, { method: "DELETE" }, options);
+  await answered(
+    apiFetch("DELETE /api/client/session/:sid", { params: { sid }, ...options }),
+    options.signal,
+  );
 }
 
-async function requestApi(
-  path: string,
-  init: RequestInit,
-  options: ClientRequestOptions,
-): Promise<Response> {
+/** A successful answer; anything else throws what the person can do about it. */
+async function answered(request: Promise<Response>, signal?: AbortSignal): Promise<Response> {
   let response: Response;
   try {
-    // The shared client: same-origin, uncached, and a 401 goes back to the gate.
-    response = await apiFetch(path, init, options);
+    response = await request;
   } catch (error) {
-    if (options.signal?.aborted) throw error;
+    if (signal?.aborted) throw error;
     throw new ClientSessionError(0, "CLIENT_NETWORK", "暂时无法连接会话服务，请检查网络后重试。");
   }
   if (response.ok) return response;
@@ -158,8 +131,9 @@ async function requestApi(
   const code = isRecord(body) && typeof body.code === "string" ? body.code : "CLIENT_REQUEST";
   const ownedSessions =
     isRecord(body) && Array.isArray(body.ownedSessions)
-      ? body.ownedSessions.flatMap((item): OwnedClientSession[] => {
-          if (!isRecord(item) || !isSid(item.sid) || typeof item.label !== "string") return [];
+      ? body.ownedSessions.flatMap((item): ClientSessionLabel[] => {
+          if (!isRecord(item) || !isClientSlot(item.sid) || typeof item.label !== "string")
+            return [];
           return [{ sid: item.sid, label: item.label }];
         })
       : [];
@@ -178,23 +152,15 @@ async function requestApi(
   throw new ClientSessionError(response.status, code, message, ownedSessions);
 }
 
-export function clientGatewayUrl(pageUrl: string, sid?: ClientSessionId): string {
+export function clientGatewayUrl(pageUrl: string, sid?: ClientSlot): string {
   const url = new URL("/ws", pageUrl);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   if (sid !== undefined) url.searchParams.set("sid", sid);
   return url.href;
 }
 
-export function clientReturnUrl(sid: ClientSessionId): string {
+export function clientReturnUrl(sid: ClientSlot): string {
   return `/?${new URLSearchParams({ sid })}`;
-}
-
-function isSid(value: unknown): value is ClientSessionId {
-  return (
-    typeof value === "string" &&
-    /^client-[1-9]\d*$/.test(value) &&
-    Number.isSafeInteger(Number(value.slice("client-".length)))
-  );
 }
 
 function isUuid(value: string): boolean {

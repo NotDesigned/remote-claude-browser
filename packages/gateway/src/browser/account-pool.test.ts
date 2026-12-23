@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FrontendUser } from "../auth/users";
+import type { FrontendUser } from "@mirror/protocol";
 import { createProfileStore, type ProfileRecord } from "../session/profiles";
 import type { TargetRef } from "../types";
 import {
@@ -52,6 +52,8 @@ const user = (id: string): FrontendUser => ({
   role: "user",
   enabled: true,
   createdAt: 0,
+  maxSessions: null,
+  keepOffline: null,
 });
 
 function deps(
