@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, includeIgnoreFile } from "eslint/config";
 import tseslint from "typescript-eslint";
 
-const TESTS = ["**/*.test.*", "**/*.accept.ts", "**/*harness*"];
+const TESTS = ["**/*.test.*", "**/*.test-util.ts", "**/*.accept.ts", "**/*harness*"];
 
 /**
  * Pages can detect a debugger that enables these CDP domains, so production code never does. A

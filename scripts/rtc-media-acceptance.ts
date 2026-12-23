@@ -6,14 +6,14 @@
  * require-trusted-types-for 'script'.
  */
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type BrowserContext, type Page } from "playwright";
-import { ownDisplay } from "../packages/gateway/src/browser/own-display";
+import { ownDisplay } from "../packages/gateway/src/browser/own-display.test-util";
 import { chromePath } from "./lib/chrome.mjs";
 import { freePort, startE2EGateway } from "./lib/e2e-gateway.mts";
 import { delay, waitFor as waitForValue } from "./lib/wait.mts";
