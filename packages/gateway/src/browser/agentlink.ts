@@ -152,7 +152,8 @@ function asVoiceAgentMsg(msg: AgentMsg): VoiceAgentMsg | null {
   const value = msg as unknown as Partial<Record<"kind" | "audio" | "from" | "mic", unknown>>;
   if (value.kind !== "voice") return null;
   if (typeof value.audio === "string")
-    return typeof value.from === "string"
+    // It is written to the log, and a page's world is not to be trusted with that.
+    return typeof value.from === "string" && /^[a-z+]{1,99}$/.test(value.from)
       ? { audio: value.audio, from: value.from }
       : { audio: value.audio };
   return typeof value.mic === "boolean" ? { mic: value.mic } : null;
