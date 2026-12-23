@@ -22,7 +22,8 @@ function setup() {
   const applied: number[] = [];
   let frames: (() => void)[] = [];
   const parts = createChangeParts({
-    apply: ({ seq }) => void applied.push(seq),
+    // Those from 100 on are for another tab.
+    apply: ({ seq }) => seq < 100 && applied.push(seq) > 0,
     nextFrame: (shown) => void frames.push(shown),
   });
   return {
@@ -52,6 +53,14 @@ describe("the parts of a large change", () => {
     expect([applied, parts.unfinished()]).toEqual([[1, 2, 3, 4, 5], false]);
     parts.take(delta(6, part(false)));
     expect(applied).toHaveLength(6);
+  });
+
+  it("are of the page in view", () => {
+    const { parts, applied } = setup();
+    parts.take(delta(100, part()));
+    expect(parts.unfinished()).toBe(false);
+    parts.take(delta(1, part(false)));
+    expect(applied).toEqual([1]);
   });
 
   it("wait for no frame that was already shown", () => {

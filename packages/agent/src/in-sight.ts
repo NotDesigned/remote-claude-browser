@@ -18,6 +18,7 @@ import {
   type ScrollPlace,
   type eventWithTime,
 } from "@mirror/protocol";
+import { apply } from "./captured";
 
 type Mutation = Extract<
   Extract<eventWithTime, { type: EventType.IncrementalSnapshot }>["data"],
@@ -40,33 +41,45 @@ const SMALL_SUBTREE = 200;
 export interface SightDom {
   /** Its box, in its window's viewport. */
   box(element: Element): { top: number; bottom: number; height: number };
-  /** The height of its window. */
-  viewHeight(element: Element): number;
   scrollTop(element: Element): number;
   scrollLeft(element: Element): number;
   scrollHeight(element: Element): number;
   clientHeight(element: Element): number;
   parent(element: Element): Element | null;
+  document(element: Element): Document;
+  /** The height of its window, 0 without one. */
+  viewHeight(document: Document): number;
+  /** What scrolls when the document does. */
+  rootScroller(document: Document): Element | null;
 }
 
-/** Taken when the agent starts: a page that wraps them later does not see the agent ask. */
-const native = <T>(name: string) => {
-  const descriptor =
-    typeof Element === "undefined"
-      ? undefined
-      : Object.getOwnPropertyDescriptor(Element.prototype, name);
-  const read = (descriptor?.get ?? descriptor?.value) as () => T;
-  const { apply } = Reflect;
-  return (element: Element): T => apply(read, element, []);
+/**
+ * Reads through what the browser has at `name` when the agent starts: a page that wraps it later does
+ * not see the agent ask.
+ */
+const native = <From, T>(owner: object | undefined, name: string) => {
+  const found = owner && Object.getOwnPropertyDescriptor(owner, name);
+  const read = (found?.get ?? found?.value) as () => T;
+  return (of: From): T => apply(read, of, []);
 };
+const ofElement = typeof Element === "undefined" ? undefined : Element.prototype;
+const ofNode = typeof Node === "undefined" ? undefined : Node.prototype;
+const ofDocument = typeof Document === "undefined" ? undefined : Document.prototype;
+const windowOf = native<Document, Window | null>(ofDocument, "defaultView");
+const heightOf = native<Window, number>(globalThis, "innerHeight");
 const pageDom: SightDom = {
-  box: native<DOMRect>("getBoundingClientRect"),
-  viewHeight: (element) => element.ownerDocument.defaultView?.innerHeight ?? 0,
-  scrollTop: native<number>("scrollTop"),
-  scrollLeft: native<number>("scrollLeft"),
-  scrollHeight: native<number>("scrollHeight"),
-  clientHeight: native<number>("clientHeight"),
-  parent: (element) => element.parentElement,
+  box: native<Element, DOMRect>(ofElement, "getBoundingClientRect"),
+  scrollTop: native<Element, number>(ofElement, "scrollTop"),
+  scrollLeft: native<Element, number>(ofElement, "scrollLeft"),
+  scrollHeight: native<Element, number>(ofElement, "scrollHeight"),
+  clientHeight: native<Element, number>(ofElement, "clientHeight"),
+  parent: native<Element, Element | null>(ofNode, "parentElement"),
+  document: native<Element, Document>(ofNode, "ownerDocument"),
+  viewHeight: (document) => {
+    const view = windowOf(document);
+    return view === null ? 0 : heightOf(view);
+  },
+  rootScroller: native<Document, Element | null>(ofDocument, "scrollingElement"),
 };
 const Sizes = Int32Array;
 const GOES = -1;
@@ -80,6 +93,15 @@ export interface InSightOptions {
 
 /** `event`, or its parts in the order they go out, with the scroll events between them. */
 export function inSightFirst(event: eventWithTime, options: InSightOptions): eventWithTime[] {
+  try {
+    return partsOf(event, options);
+  } catch {
+    // Whatever is odd about the page, its change has to go out.
+    return [event];
+  }
+}
+
+function partsOf(event: eventWithTime, options: InSightOptions): eventWithTime[] {
   if (event.type !== EventType.IncrementalSnapshot) return [event];
   if (event.data.source !== IncrementalSource.Mutation) return [event];
   const change = event.data;
@@ -188,7 +210,7 @@ function findLater(adds: Add[], { nodeOf, dom = pageDom }: InSightOptions): Late
   /** Whether it can wait, or goes, with the `size` nodes in it; null when these may differ. */
   const canWait = (element: Element, id: number, size: number): boolean | null => {
     const { top, bottom, height } = dom.box(element);
-    const view = dom.viewHeight(element);
+    const view = dom.viewHeight(dom.document(element));
     // Without a box of its own, what is in it can be anywhere.
     if (height <= 0 || view <= 0) return null;
     if (top > 2 * view) return true;
@@ -247,8 +269,8 @@ function scrollOf(
   idOf: InSightOptions["idOf"],
   dom = pageDom,
 ): eventWithTime | null {
-  const document = scroller.ownerDocument;
-  const whole = scroller === document.scrollingElement;
+  const document = dom.document(scroller);
+  const whole = scroller === dom.rootScroller(document);
   const id = idOf(whole ? document : scroller);
   if (id < 0) return null;
   const place: ScrollPlace = {};

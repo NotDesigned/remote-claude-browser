@@ -434,24 +434,25 @@ export function createMirror(opts: MirrorOpts): Mirror {
     performance.measure("mirror-rebuild", { start: rebuildStart, detail: message.tab });
   };
 
-  const applyDelta = (message: Delta) => {
+  /** Whether the page in view took it. */
+  const applyDelta = (message: Delta): boolean => {
     const { plan, catchUp } = planDelta(sync, state, message);
     sync.catchUp = catchUp;
     switch (plan.kind) {
       case "ignore":
-        return;
+        return false;
       case "resync-unshown":
         if (sync.activeTab === null) sync.activeTab = message.tab;
         requestFreshSnapshot(message.tab, plan.reason);
-        return;
+        return false;
       case "resync":
         requestFreshSnapshot(message.tab, plan.reason);
-        return;
+        return false;
       case "apply": {
         const live = state!;
         const applied = opts.applying?.(live.tab, live.replayer, parts.unfinished());
         for (const event of plan.data) {
-          if (!addEvent(live, event)) return;
+          if (!addEvent(live, event)) return false;
           const size = viewportResize(event);
           if (size !== null && state === live) {
             // The replay resizes its frame; the fit and the size agreement follow it.
@@ -463,6 +464,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
         applied?.();
         live.nextSeq = plan.seq + plan.data.length;
         opts.onApplied?.(live.tab, live.epoch, live.nextSeq);
+        return true;
       }
     }
   };

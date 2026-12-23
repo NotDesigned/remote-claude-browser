@@ -28,7 +28,8 @@ export interface ChangeParts {
 }
 
 export function createChangeParts(options: {
-  apply(delta: Delta): void;
+  /** Whether the page in view took it. */
+  apply(delta: Delta): boolean;
   /** Calls back once the browser has shown what is there now. */
   nextFrame(shown: () => void): void;
 }): ChangeParts {
@@ -41,7 +42,7 @@ export function createChangeParts(options: {
   /** What is not the next part, such as the scroll that goes with the first, needs no frame. */
   const mayGo = (delta: Delta) => shown || !unfinished || !delta.data.some(isMutation);
   const apply = (delta: Delta) => {
-    options.apply(delta);
+    if (!options.apply(delta)) return;
     const last = delta.data.filter(isMutation).at(-1);
     if (last === undefined) return;
     unfinished = (last.data as PartOfChange).more === true;

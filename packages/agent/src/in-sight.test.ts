@@ -56,17 +56,14 @@ function conversation(turns: number, scrolled: { scrollTop: number; furthest: nu
     },
   } as unknown as eventWithTime;
 
-  const elements = new Map(
-    [...boxes.keys()].map((id) => [
-      id,
-      { nodeType: 1, id, ownerDocument: { scrollingElement: null } },
-    ]),
-  );
+  const elements = new Map([...boxes.keys()].map((id) => [id, { nodeType: 1, id }]));
   const element = (id: number) => elements.get(id) ?? null;
   const box = (node: unknown) => boxes.get((node as { id: number }).id)!;
   const dom: SightDom = {
     box: (node) => ({ ...box(node), bottom: box(node).top + box(node).height }),
+    document: () => ({}) as Document,
     viewHeight: () => VIEW,
+    rootScroller: () => null,
     scrollTop: (node) => box(node).scrollTop ?? 0,
     scrollLeft: () => 0,
     scrollHeight: (node) => VIEW + (box(node).furthest ?? 0),
