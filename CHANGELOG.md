@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.7.3] - 2026-12-23
+
+### 新增
+
+无
+
+### 变更
+
 - 修复：达到会话上限时，页面说明已达到上限并提示先结束不用的会话，以前只提示「请稍后重试」。
 
 ### 移除
@@ -923,7 +941,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.2...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.3...HEAD
+[0.7.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.6.18...v0.7.0
