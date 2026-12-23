@@ -2,7 +2,9 @@
 // and the site checks what it gets. Everything is real but for the site (lib/relying-party.mts): a
 // gateway of its own with its Chromium, and the built workbench in a second one.
 //
-// REMOTE_CHROME_PATH is the gateway's Chromium when that is not the person's (CHROME_PATH).
+// REMOTE_CHROME_PATH is the gateway's Chromium when that is not the person's (CHROME_PATH). For the
+// kernel of production, a script that adds --fingerprint=1 --fingerprint-platform=macos and a
+// screen as large as the window: as Windows, it runs an extension only from a C: drive.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
