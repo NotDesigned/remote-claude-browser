@@ -1,11 +1,11 @@
 /**
  * Gateway viewport agreement.
  *
- * Driver `view` messages lock input immediately, debounce bursts for 300ms and apply Chromium device
- * metrics. A hub with a live tree learns the new size from the recorder, as its viewers do: once it
- * has, the viewer is told and input unlocks. Any other hub needs a viewport snapshot, and only an
- * acknowledgement of the final viewport epoch unlocks that viewer. Epochs opened for anything else (navigation, resync) never touch the
- * geometry gate.
+ * Driver `view` messages lock input immediately (unless only the height changes), debounce bursts for
+ * 300ms and apply Chromium device metrics. A hub with a live tree learns the new size from the
+ * recorder, as its viewers do: once it has, the viewer is told and input unlocks. Any other hub needs
+ * a viewport snapshot, and only an acknowledgement of the final viewport epoch unlocks that viewer.
+ * Epochs opened for anything else (navigation, resync) never touch the geometry gate.
  */
 import { EventType, type Down, type SnapshotReason, type TabId, type Up } from "@mirror/protocol";
 import type { CdpSend } from "../types";
@@ -244,7 +244,7 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
       tabs.set(msg.tab, state);
       resetTabs.delete(msg.tab);
       if (settled && applyUnchanged(msg, state)) return true;
-      gate.beginViewportChange(msg.tab);
+      if (!keepsInput(viewerId, msg)) gate.beginViewportChange(msg.tab);
       scheduleApply(msg.tab, state);
       return true;
     },
@@ -336,6 +336,21 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
       resetTabs.clear();
     },
   };
+
+  /**
+   * A driver who can type goes on typing while only the height changes, as when the workbench puts
+   * its bars away: no line of the page breaks elsewhere, and input names the element it is for. A
+   * viewer for whose input that does not hold (picture mode) sends none until it has the size.
+   */
+  function keepsInput(viewerId: string, msg: Extract<ViewportMsg, { t: "view" }>): boolean {
+    const applied = deps.hubFor(msg.tab)?.viewport;
+    return (
+      !!applied &&
+      applied.w === msg.w &&
+      applied.dpr === msg.dpr &&
+      gate.allowsInput(viewerId, msg.tab)
+    );
+  }
 
   /** An unchanged viewport needs no device override, no debounce and no extra full snapshot. */
   function applyUnchanged(
