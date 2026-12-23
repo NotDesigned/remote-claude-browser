@@ -27,6 +27,7 @@ import { viewStorage } from "./app/view-storage";
 import { WorkspacePanels } from "./app/workspace-panels";
 import { NotificationPrompts } from "./notifications/notify-ui";
 import { useNotifications } from "./notifications/use-notifications";
+import { PasskeyCard } from "./passkey/passkey-card";
 
 export function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -113,6 +114,7 @@ export function App() {
   const currentProfile = accountList?.accounts.find(
     (account) => account.id === accountList.current,
   );
+  const passkeyAsk = runtime.state.passkeyAsks.find(({ tab }) => tab === activeTab);
   const inputFailureReason = inputFailureReasonOf(runtime.state);
   const shellStatus = describeConnection({
     clientPhase,
@@ -264,7 +266,17 @@ export function App() {
               }
         }
       />
-      <NotificationPrompts control={notifications} />
+      <div id="page-asks">
+        <NotificationPrompts control={notifications} />
+        {passkeyAsk && (
+          <PasskeyCard
+            key={passkeyAsk.id}
+            ask={passkeyAsk}
+            profileName={currentProfile?.name}
+            onAnswer={(answer) => runtime.answerPasskey(passkeyAsk.id, answer)}
+          />
+        )}
+      </div>
       <main
         id="mirror-host"
         data-input-ready={runtime.state.inputReady ? "true" : "false"}

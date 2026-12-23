@@ -5,11 +5,9 @@
  * the page exactly as a 2x display does (same layout, same devicePixelRatio) while the screencast
  * sees twice the pixels. Zoom normally belongs to a site across the whole profile, which would
  * reshape every other session's page. Only an extension can limit it to one tab, and CDP has no
- * command for that, so the page's title carries the request to a small extension.
+ * command for that, so the page's title carries the request to our extension (extension.ts).
  */
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 
 /** Chromium's zoom steps. */
 export const ZOOM_LEVELS = [1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3] as const;
@@ -27,6 +25,7 @@ export function zoomLevelFor(dpr: number, w: number, h: number): number {
   return chosen;
 }
 
+/** The extension's part. */
 export const ZOOM_EXTENSION_WORKER = `chrome.tabs.onUpdated.addListener((tab, change) => {
   const found = /^${TITLE_PREFIX}([0-9.]+):/.exec(change.title ?? "");
   if (!found) return;
@@ -39,28 +38,6 @@ export const ZOOM_EXTENSION_WORKER = `chrome.tabs.onUpdated.addListener((tab, ch
 
 export function isZoomTitle(title: string): boolean {
   return title.startsWith(TITLE_PREFIX);
-}
-
-/** Rejects where the browser cannot load one, as on a remote browser. */
-export async function installZoomExtension(
-  browser: { sendBrowser?: (method: string, params?: Record<string, unknown>) => Promise<unknown> },
-  directory: string,
-  browserDirectory = directory,
-): Promise<void> {
-  if (!browser.sendBrowser) throw new Error("This browser has no root session");
-  await mkdir(directory, { recursive: true });
-  await writeFile(
-    join(directory, "manifest.json"),
-    JSON.stringify({
-      manifest_version: 3,
-      name: "Mirror picture zoom",
-      version: "1",
-      permissions: ["tabs"],
-      background: { service_worker: "worker.js" },
-    }),
-  );
-  await writeFile(join(directory, "worker.js"), ZOOM_EXTENSION_WORKER);
-  await browser.sendBrowser("Extensions.loadUnpacked", { path: browserDirectory });
 }
 
 export interface BrowserZoomDeps {

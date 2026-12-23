@@ -51,6 +51,7 @@ import {
   rrwebParentMessage,
   setStitchKey,
 } from "./stitch";
+import { markScrollEnd } from "./scroll-end";
 
 /**
  * The session's config: a const of the closure createAgentBundle (build.mjs) puts around this
@@ -282,6 +283,7 @@ const UNRECORDED_POINTER = {
           eventProcessor: (event) => {
             const framesFound = captureDocumentContext(event, mirrorNode);
             acknowledgeAttachedDocument(event, mirrorNode);
+            markScrollEnd(event, mirrorNode);
             // rrweb processes this initial snapshot in both top-level and cross-origin child
             // recorders. Waiting snapshot commands resume in a microtask, after rrweb finishes the
             // current startup call stack and flips its internal recording flag.

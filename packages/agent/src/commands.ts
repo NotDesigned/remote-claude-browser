@@ -246,7 +246,7 @@ function announceScrollUp(scroller: Element, y: number): void {
       const above = y - scroller.scrollTop;
       if (above <= 0.5 || above > WHEEL_MAX_PX + 1) return;
       release();
-      scroller.scrollTop = y;
+      scroller.scrollTo({ left: scroller.scrollLeft, top: y, behavior: "instant" });
     };
     wheelHolds.set(scroller, release);
     target.addEventListener("scrollend", onEnd, true);
@@ -381,10 +381,12 @@ export function createCommandHandler(
           return;
         }
         case "scroll": {
+          // "instant": a page's `scroll-behavior: smooth` would answer each position with an
+          // animation, whose steps come back as positions nobody asked for.
           if (cmd.nodeId === 0) {
             const root = document.scrollingElement;
             if (root !== null) announceScrollUp(root, cmd.y);
-            window.scrollTo(cmd.x, cmd.y);
+            window.scrollTo({ left: cmd.x, top: cmd.y, behavior: "instant" });
           } else {
             const node = getMirrorNode(nodeMirror, cmd.nodeId);
             if (!isElement(node)) {
@@ -397,7 +399,7 @@ export function createCommandHandler(
               return;
             }
             announceScrollUp(node, cmd.y);
-            node.scrollTo(cmd.x, cmd.y);
+            node.scrollTo({ left: cmd.x, top: cmd.y, behavior: "instant" });
           }
           emitter.emit({ kind: "cmdres", reqId: cmd.reqId, ok: true });
           return;

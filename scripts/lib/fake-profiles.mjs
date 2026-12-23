@@ -23,9 +23,12 @@ export function fakeProfiles({
   accounts = [profile("default", "默认配置")],
   proxies = [],
   defaultPlatform = "windows",
+  passkeys = [],
 } = {}) {
   const profiles = {
     accounts,
+    /** What sites saved: SavedPasskey, each with the `profile` it is in. */
+    passkeys,
     defaultAccount: "default",
     /** The configuration of the session in use. */
     current: "default",
@@ -93,6 +96,11 @@ export function fakeProfiles({
     const [, id, action = ""] = /^\/api\/accounts\/([^/]+)(\/.+)?$/.exec(pathname) ?? [];
     const account = accounts.find((item) => item.id === id);
     if (!account) return;
+    const saved = passkeys.findIndex((item) => action === `/passkeys/${item.id}`);
+    if (saved >= 0 && request.method === "DELETE") {
+      passkeys.splice(saved, 1);
+      return response.writeHead(204).end();
+    }
     switch (`${request.method} ${action}`) {
       case "POST /exit/check":
         return sendJson(response, {
@@ -111,6 +119,12 @@ export function fakeProfiles({
         profiles.platformChanges.push({ id, platform });
         return sendJson(response, { platform });
       }
+      case "GET /passkeys":
+        return sendJson(response, {
+          passkeys: passkeys
+            .filter((item) => item.profile === id)
+            .map(({ profile: _, ...passkey }) => passkey),
+        });
       case "PATCH ": {
         const { name } = await readJson(request);
         account.name = name.trim().replace(/\s+/g, " ");

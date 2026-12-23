@@ -69,3 +69,41 @@ test("private CDP bridge preserves messages across chunks, Unicode and adjacent 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("one long CDP message takes little more time than the same bytes in short ones", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mirror-pipe-test-"));
+  const path = join(dir, "cdp.sock");
+  const server = createServer();
+  await new Promise<void>((done) => server.listen(path, done));
+  const connected = new Promise<import("node:net").Socket>((done) =>
+    server.once("connection", done),
+  );
+  const transport = await pipeTransport(path);
+  const peer = await connected;
+  try {
+    const megabytes = 16;
+    const timeFor = async (messages: number) => {
+      const length = (megabytes / messages) * 2 ** 20;
+      const bytes = Buffer.from(`${"x".repeat(length)}\0`.repeat(messages));
+      const from = performance.now();
+      const received = new Promise<void>((done) => {
+        let left = messages;
+        transport.onmessage = (message) => {
+          expect(message.length).toBe(length);
+          if (--left === 0) done();
+        };
+      });
+      peer.write(bytes);
+      await received;
+      return performance.now() - from;
+    };
+    const short = await timeFor(megabytes);
+    // Searched again with every chunk, it would take 16 times as long.
+    expect(await timeFor(1)).toBeLessThan(6 * short + 100);
+  } finally {
+    transport.close();
+    peer.destroy();
+    server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

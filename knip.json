@@ -19,7 +19,7 @@
       "entry": [
         "scripts/*.{mjs,mts,ts}",
         "scripts/fixtures/*.entry.mjs",
-        "scripts/lib/gateway-probe.mjs",
+        "scripts/lib/{fixture-names,gateway-probe}.mjs",
         "deploy/*.mjs"
       ],
       "project": ["{scripts,deploy,examples}/**/*.{mjs,mts,ts}"],

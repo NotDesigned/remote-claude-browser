@@ -1,5 +1,12 @@
 /** The running mirror as the shell sees it: one reducer state and the actions the shell takes. */
-import type { ClientSlot, PxQuality, ServerStatusMsg, TabId, SocketUp } from "@mirror/protocol";
+import type {
+  ClientSlot,
+  PasskeyAnswer,
+  PxQuality,
+  ServerStatusMsg,
+  SocketUp,
+  TabId,
+} from "@mirror/protocol";
 import { useEffect, useReducer, useRef, type MutableRef } from "preact/hooks";
 import { preferredViewMode, rememberViewMode, type ViewMode } from "../client-session";
 import { createVoiceLink, type VoiceLink } from "../media/voice";
@@ -34,6 +41,7 @@ export interface MirrorRuntimeControl {
   receiveServerStatus(value: ServerStatusMsg): void;
   /** Closed here: it stays closed, also after a reconnect. */
   dismissDownload(id: string): void;
+  answerPasskey(id: string, answer: PasskeyAnswer): void;
   selectFiles(tab: TabId, input: HTMLInputElement): void;
   cancelFilePick(tab: TabId): void;
   cancelUpload(): void;
@@ -176,6 +184,10 @@ export function useMirrorRuntime(options: MirrorRuntimeHookOptions): MirrorRunti
     dismissDownload(id) {
       dismissedDownloadIdsRef.current.add(id);
       dispatch({ type: "dismiss-download", id });
+    },
+    answerPasskey(id, answer) {
+      live()?.socket?.send({ t: "passkey-answer", id, answer });
+      dispatch({ type: "passkey-ask-end", id });
     },
     selectFiles: (tab, input) => live()?.selectFiles(tab, input),
     cancelFilePick: (tab) => live()?.uploads.cancelPick(tab),

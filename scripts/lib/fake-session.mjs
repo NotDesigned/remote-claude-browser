@@ -37,13 +37,13 @@ export function remotePage(style, ...children) {
   };
 }
 
-let picks = 0;
+let asks = 0;
 /** The page of `tab` wants files: what the gateway sends, and answers to uploads/prepare. */
 export function filePick(tab) {
   return {
     t: "filepick",
     tab,
-    key: `fixture-upload-${++picks}`,
+    key: `fixture-upload-${++asks}`,
     multiple: true,
     maxFiles: 20,
     maxFileBytes: 104857600,
@@ -51,12 +51,26 @@ export function filePick(tab) {
   };
 }
 
+/** A site asks for a passkey in `tab`: what the gateway sends. */
+export const passkeyAsk = (kind, tab, fields = {}) => ({
+  t: "passkey-ask",
+  id: `passkey-${++asks}`,
+  tab,
+  kind,
+  host: "claude.ai",
+  ...(kind === "create" ? { name: "studio@example.com", savable: true } : { saved: [] }),
+  ...fields,
+});
+
 /**
  * Greets a viewer of session `sid` and answers what it sends. `page` shows in the active one of
  * `tabs`; what `picture()` returns, an image as a data URL, in picture mode. Returns what sends it a
- * message.
+ * message. `onMessage` sees what the viewer says.
  */
-export function serveSession(socket, { sid, tabs, page, picture, onView = () => {} }) {
+export function serveSession(
+  socket,
+  { sid, tabs, page, picture, onView = () => {}, onMessage = () => {} },
+) {
   const { id: tab, url } = tabs.find((item) => item.active);
   let width = 1200,
     height = 700,
@@ -85,6 +99,7 @@ export function serveSession(socket, { sid, tabs, page, picture, onView = () => 
   snapshot("nav");
   socket.on("message", (raw) => {
     const message = JSON.parse(String(raw));
+    onMessage(message);
     if (message.t === "mode") {
       send({ t: "mode", tab, mode: message.mode });
       if (message.mode === "px" && picture)

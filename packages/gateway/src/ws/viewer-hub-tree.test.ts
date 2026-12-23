@@ -114,6 +114,8 @@ interface Harness {
   navigated: Up[];
   /** Input that reached the relay. */
   typed: InputMsg[];
+  /** Tab switches refused on the way there. */
+  refused: Up[];
   /** The login of every viewer changes whom it is for. */
   loseAccess(): void;
   /** A page of its own, unless `query` has its connection key. */
@@ -132,6 +134,7 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
     sendTo: (id, ack) => void viewerHub.sendViewer(id, "s1", ack),
     enqueue: (_tab, task) => void task(),
   });
+  const refused: Up[] = [];
   for (const hub of hubs) hub.onNeedSnapshot((reason) => void needs.push(`${hub.tabId}:${reason}`));
   const runtime = {
     sid: "s1",
@@ -141,7 +144,8 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
       activeTabId: "T1",
       tabsMessage: async () => ({ t: "tabs" as const, tabs: [] }),
       handle: async (message: Up) => void navigated.push(message),
-      isAsleep: (tab: string) => tab === "asleep-1",
+      refuse: (message: Up) => void refused.push(message),
+      standsForTab: (tab: string) => tab === "asleep-1",
     },
     browser: { ownsTarget: (tab: string) => hubs.some((hub) => hub.tabId === tab) },
     recovery: { isBlocked: () => false, status: () => [] },
@@ -203,6 +207,7 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
     needs,
     navigated,
     typed,
+    refused,
     loseAccess: () => void (owns = false),
     async connect(query = `connectionKey=k${++clock}`) {
       const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?sid=s1&${query}`, {
@@ -277,6 +282,8 @@ describe("which tabs a viewer's message reaches", () => {
       { t: "nav", tab: "asleep-1", action: "close" },
       { t: "nav", tab: "T2", action: "activate" },
     ]);
+    // Refused, and answered: the viewer already shows that tab, and waits for the list after it.
+    expect(open.refused).toEqual([{ t: "nav", tab: "another-session", action: "activate" }]);
     viewer.socket.close();
   });
 });

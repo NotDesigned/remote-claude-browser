@@ -26,6 +26,7 @@ export function createProfileActions(
     | "access"
     | "registry"
     | "accounts"
+    | "passkeyStore"
     | "exits"
     | "lock"
     | "report"
@@ -78,6 +79,7 @@ export function createProfileActions(
     async deleteLocked(id: string): Promise<void> {
       await accounts.closeProfile(id, true);
       await rm(accounts.accountDir(id), { recursive: true, force: true });
+      ctx.passkeyStore.removeProfile(id);
       await accountStore.remove(id);
       userStore.unassignProfile(id);
     },

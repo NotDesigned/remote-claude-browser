@@ -1,0 +1,91 @@
+// Where the scrollers of a page are, frame by frame: runs in the fixture's own page and frame
+// (scripts/fixtures/scroll/*.html) and in the workbench (scripts/scroll-smoke.mts), whose replay
+// shows the same elements. `window.scrollProbe` is the smoke's access to it.
+//
+// What counts is what a person sees move: `moved` is how far the blocks ([data-m]) in sight went up
+// (down is negative) since the frame before, whatever the scroll position says. A frame is read
+// once it is painted: what a script puts right before that is seen by nobody.
+(() => {
+  const now = () => performance.timeOrigin + performance.now();
+  const probe = {
+    now,
+    /** [name, { frames, selector, axis }]: the frames to go through, and the scroller in there. */
+    watched: [],
+    /** name -> [at, position, furthest position, moved, block in sight, its top][] */
+    frames: {},
+    /** Scrolls written by a script of this page: { at, name, from, to, sees }. */
+    own: [],
+    /** Clicks this page got. */
+    pressed: 0,
+  };
+  window.scrollProbe = probe;
+
+  const last = new Map();
+  /** The document a scroller is in, or null while a frame on the way there is missing. */
+  probe.documentOf = (path, root = document) => {
+    let doc = root;
+    for (const frame of path) doc = doc?.querySelector(frame)?.contentDocument ?? null;
+    return doc;
+  };
+  const read = (name, { path, selector, axis = "y" }, root) => {
+    const doc = probe.documentOf(path, root);
+    const scroller = selector === null ? doc?.scrollingElement : doc?.querySelector(selector);
+    if (!scroller) return;
+    const sideways = axis === "x";
+    const position = sideways ? scroller.scrollLeft : scroller.scrollTop;
+    const furthest = sideways
+      ? scroller.scrollWidth - scroller.clientWidth
+      : scroller.scrollHeight - scroller.clientHeight;
+    const before = last.get(name);
+    const seen = new Map();
+    let moved = before === undefined ? 0 : position - before.position;
+    let block = "";
+    let top = 0;
+    if (!sideways) {
+      const box =
+        selector === null
+          ? { top: 0, bottom: doc.defaultView.innerHeight }
+          : scroller.getBoundingClientRect();
+      const shifts = [];
+      for (const element of scroller.querySelectorAll("[data-m]")) {
+        const at = element.getBoundingClientRect();
+        const known = before?.seen.get(element.dataset.m);
+        if (known !== undefined) shifts.push(known - (at.top - box.top));
+        if (at.bottom <= box.top || at.top >= box.bottom) continue;
+        if (seen.size === 0) [block, top] = [element.dataset.m, at.top - box.top];
+        seen.set(element.dataset.m, at.top - box.top);
+      }
+      if (shifts.length > 0) moved = shifts.sort((a, b) => a - b)[shifts.length >> 1];
+    }
+    last.set(name, { position, seen });
+    const round = (value) => Math.round(value * 10) / 10;
+    (probe.frames[name] ??= []).push([
+      round(now()),
+      round(position),
+      round(furthest),
+      round(moved),
+      block,
+      round(top),
+    ]);
+  };
+  /** Starts anew. `root` gives the document to look in, which a rebuild replaces. */
+  probe.start = (watched, root = () => document) => {
+    probe.watched = watched;
+    probe.frames = {};
+    probe.own = [];
+    probe.pressed = 0;
+    last.clear();
+    if (probe.running) return;
+    probe.running = true;
+    const painted = new MessageChannel();
+    painted.port1.onmessage = () => {
+      const doc = root();
+      if (doc !== null) for (const [name, at] of probe.watched) read(name, at, doc);
+    };
+    const frame = () => {
+      painted.port2.postMessage(0);
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  };
+})();

@@ -77,8 +77,9 @@ export interface ViewportAgreement {
   /** True when a valid message was accepted into the negotiation/gate. */
   handle(viewerId: string, msg: ViewportMsg): boolean;
   /**
-   * Call before broadcasting so a same-turn ack sees the new gate state. Returns a replacement
-   * reason when a navigation/resync snapshot also completes the pending viewport agreement.
+   * Call for each of a tab's snapshots, also one no viewer is shown, and before broadcasting, so a
+   * same-turn ack sees the new gate state. Returns a replacement reason when a navigation/resync
+   * snapshot also completes the pending viewport agreement.
    */
   noteSnapshot(snapshot: ViewportSnapshot): "viewport" | undefined;
   viewportFor(tabId: TabId): { w: number; h: number; dpr: number } | undefined;
@@ -221,6 +222,12 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
           !existing.inFlight &&
           existing.debounceTimer === undefined &&
           existing.desired.revision <= existing.appliedRevision);
+      // Asked again while it is being arranged, as on a return to a tab just left: what is under way
+      // answers this one too. Started over, it would refuse the size the viewer takes from it.
+      if (!settled && sameViewport(existing.desired, msg)) {
+        existing.desired.viewerId = viewerId;
+        return true;
+      }
       const state = existing ?? {
         desired,
         lastViewAt: now(),

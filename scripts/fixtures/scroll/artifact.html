@@ -1,0 +1,110 @@
+<!doctype html>
+<!--
+  The artifact scripts/scroll-smoke.mts scrolls, in a sandboxed frame from another site: a document
+  longer than the frame, with images that say no size of their own, and a box that scrolls by itself.
+
+  ?smooth=1      its style sheet asks for smooth scrolling, as many artifacts' do
+  ?images=<ms>   how long the server holds each image back
+  ?missing=1     every other image is a blob of this page's, which no other browser can load
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Artifact</title>
+    <script src="/probe.js"></script>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 16px;
+        font:
+          16px/24px Arial,
+          sans-serif;
+      }
+      .smooth {
+        scroll-behavior: smooth;
+      }
+      p {
+        margin: 0 0 12px;
+      }
+      img {
+        display: block;
+        max-width: 100%;
+        margin-bottom: 12px;
+      }
+      #panel {
+        height: 320px;
+        overflow-y: auto;
+        border: 1px solid #aaa;
+        margin-bottom: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <script>
+      (() => {
+        const params = new URLSearchParams(location.search);
+        const hold = params.get("images");
+        const missing = params.get("missing") === "1";
+        if (params.get("smooth") === "1") document.documentElement.className = "smooth";
+        const { now } = scrollProbe;
+        const svg = (height) =>
+          `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="${height}"><rect width="300" height="${height}" fill="#8ac"/></svg>`;
+        const line = (n) => `${n} An artifact says something here that takes a line or two. `;
+        const say = (parent, id, times) => {
+          const p = document.createElement("p");
+          p.dataset.m = id;
+          p.textContent = line(id).repeat(times);
+          parent.append(p);
+        };
+        for (let part = 0; part < 24; part += 1) {
+          say(document.body, `a${part}.0`, 1 + (part % 3));
+          say(document.body, `a${part}.1`, 1 + ((part + 1) % 4));
+          if (hold !== null && part % 3 === 1) {
+            const image = document.createElement("img");
+            const height = 120 + (part % 5) * 40;
+            image.src =
+              missing && part % 6 === 1
+                ? URL.createObjectURL(new Blob([svg(height)], { type: "image/svg+xml" }))
+                : `/image.svg?height=${height}&hold=${hold}&part=${part}&of=${encodeURIComponent(params.get("run") ?? "")}`;
+            document.body.append(image);
+          }
+          if (part === 8) {
+            const panel = document.createElement("div");
+            panel.id = "panel";
+            document.body.append(panel);
+            for (let row = 0; row < 40; row += 1) say(panel, `p${row}`, 1 + (row % 2));
+          }
+        }
+        const root = document.scrollingElement;
+        addEventListener("message", ({ data }) => {
+          if (data === "watch")
+            scrollProbe.start([
+              ["artifact", { path: [], selector: null }],
+              ["panel", { path: [], selector: "#panel" }],
+            ]);
+          if (data === "font")
+            document.fonts.add(new FontFace("Late", "url(/late.woff2)", { display: "swap" }));
+          if (data === "collect")
+            parent.postMessage({ frames: scrollProbe.frames, own: scrollProbe.own }, "*");
+          if (data?.show !== undefined)
+            document
+              .querySelector(data.show)
+              .scrollIntoView({ block: "center", behavior: "instant" });
+          if (data?.jump !== undefined) {
+            const from = root.scrollTop;
+            const to = Math.max(
+              0,
+              Math.min(root.scrollHeight - innerHeight, data.to ?? from + data.jump),
+            );
+            scrollProbe.own.push({ at: now(), name: "jump", from, to, sees: true });
+            scrollTo({ top: to, behavior: data.behavior ?? "instant" });
+          }
+        });
+      })();
+    </script>
+  </body>
+</html>

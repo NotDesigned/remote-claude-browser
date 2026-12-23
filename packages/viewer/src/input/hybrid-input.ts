@@ -242,7 +242,8 @@ interface Session {
  * text it held (`sent`, the model's text then) is kept apart. What is typed after it is sent as
  * usual; an edit of the sent text itself waits (`deferred`): if the page cleared the field, it
  * edits a message that is gone and is dropped, else it is sent once the page is known to have
- * kept the text (RELEASE_MS, or the next Enter).
+ * kept the text (it broke a line, or RELEASE_MS passed; in a single-line field, a form's, once it
+ * acknowledged Enter), or before what the person does next (settleWaiting).
  */
 interface EnterMark {
   session: Session;
@@ -699,6 +700,29 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     session.dirty = true;
     commit(session, true);
   };
+  /** Edits that waited are given up, and the field shows what the page was sent. */
+  const dropWaiting = (session: Session) => {
+    const m = markOf(session);
+    if (m?.state !== "deferred") return;
+    dropMark();
+    const typed = m.local.slice(m.localEnd);
+    const caret =
+      session.model.text.length -
+      typed.length +
+      Math.max(0, Math.min(typed.length, session.localSel.head - m.localEnd));
+    session.field.write(session.model.text, { anchor: caret, head: caret });
+    session.localSel = { anchor: caret, head: caret };
+  };
+  /**
+   * What the person does next is about what they see: before Enter, a press elsewhere or a key the
+   * page handles, edits that waited go first. Where the page is not known to hold the text still
+   * they are dropped, never sent to a field that may hold something else by now.
+   */
+  const settleWaiting = (session: Session) => {
+    if (markOf(session)?.state !== "deferred") return;
+    if (idle() && pageText(session) === session.model.text) release(session);
+    else dropWaiting(session);
+  };
   const scheduleRelease = () => {
     if (releaseTimer !== null) clearTimer(releaseTimer);
     releaseTimer = setTimer(() => {
@@ -938,7 +962,12 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         session.localSel = pageSel;
       }
     }
-    if (markOf(session) !== null || pageSel === null) return;
+    if (markOf(session) !== null) {
+      // A form's field, which Enter submits and leaves as it is.
+      if (session.field.singleLine) release(session);
+      return;
+    }
+    if (pageSel === null) return;
     if (session.selKnown && sameSel(pageSel, session.model)) return;
     session.model = { ...session.model, ...pageSel };
     session.selKnown = true;
@@ -964,6 +993,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
    */
   const forwardKey = (session: Session, event: KeyboardEvent, keepsCaret: boolean): boolean => {
     commit(session, true);
+    settleWaiting(session);
     syncSelection(session);
     const tab = options.tab();
     if (tab === null) return false;
@@ -976,35 +1006,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   /** Enter (or Ctrl/Cmd+Enter): after every edit before it, with what the field shows. */
   const sendEnter = (session: Session, mods: number, event: KeyboardEvent | null) => {
     const menu = menuOpenFor(session.field.element);
-    // What the person sees is what Enter sends: edits that waited go first.
-    if (mark !== null) {
-      const m = mark;
-      // Cleared here: what was typed since is committed through it, behind the earlier text, and
-      // the mark this Enter makes takes over (markSent).
-      if (m.state === "cleared" && m.session === session) {
-        // Kept.
-      } else if (
-        m.session === session &&
-        m.state === "deferred" &&
-        idle() &&
-        pageText(session) === session.model.text
-      )
-        release(session);
-      else {
-        // Not known to be the page's text still: edits of it are dropped, never sent to a field
-        // that may hold something else by now. The field shows what the page was sent.
-        dropMark();
-        if (m.session === session && m.state === "deferred") {
-          const typed = m.local.slice(m.localEnd);
-          const caret =
-            session.model.text.length -
-            typed.length +
-            Math.max(0, Math.min(typed.length, session.localSel.head - m.localEnd));
-          session.field.write(session.model.text, { anchor: caret, head: caret });
-          session.localSel = { anchor: caret, head: caret };
-        }
-      }
-    }
+    settleWaiting(session);
+    // Cleared here: what was typed since is committed through it, behind the earlier text, and the
+    // mark this Enter makes takes over (markSent).
+    if (markOf(session)?.state !== "cleared") dropMark();
     commit(session, true);
     syncSelection(session);
     const tab = options.tab();
@@ -1185,6 +1190,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const session = current;
     if (session === null) return;
     commit(session, true);
+    // Typed only where the page has its focus still: it may have taken focus away by itself.
+    if (remoteFocusId === nodeId(session)) settleWaiting(session);
+    else dropWaiting(session);
     session.composing = false;
     current = null;
   };
@@ -1416,6 +1424,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const session = current;
     // What the person typed before the press is part of what it sends.
     commit(session, true);
+    settleWaiting(session);
     if (session.composing) return;
     // Only a control that says it sends empties the field here; any other press may send it.
     const sends = event.target.closest(SEND_BUTTON) !== null;
@@ -1639,6 +1648,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     flush() {
       if (!active() || current === null) return;
       commit(current, true);
+      settleWaiting(current);
     },
     carry(target, text) {
       const session = active() ? sessionAt(target) : null;

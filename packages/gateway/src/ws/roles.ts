@@ -102,6 +102,7 @@ const DRIVER_ONLY: Record<ViewerUp["t"], boolean> = {
   nav: true,
   mode: true,
   "vid-key": true,
+  "passkey-answer": true,
   // routeUp checks this one itself.
   "driver-transfer": true,
   // Each viewer's own: its media lane, its catch-ups, the replays it holds.

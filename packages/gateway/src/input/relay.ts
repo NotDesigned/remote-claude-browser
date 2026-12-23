@@ -119,6 +119,8 @@ export interface InputRelayDeps {
    * shortcuts to Meta, anything else to Ctrl. Select all is sent with the page's own modifier.
    */
   remotePlatform?(tabId: string): "mac" | "other";
+  /** The pages run as on a phone. */
+  phone?: boolean;
 }
 
 /** The viewer messages this relay dispatches: the protocol's input messages. */
@@ -795,6 +797,9 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     let iframeClip: Bounds | undefined;
     if (!direct.ok) {
       if (direct.err !== NODE_IN_FRAME_ERROR) return undefined;
+      // A phone does not wheel, and a frame of another site does not take touches as its page does.
+      // The wheel's scroll would come after the exact position and go past it.
+      if (deps.phone === true) return undefined;
       const resolved = await resolveNode(resolverDeps, tabId, nodeId);
       const response = await ask(resolved.targetId, resolved.localId, resolved.frameId);
       if (!response.ok || !isWheelPoint(response.data)) return undefined;

@@ -107,8 +107,10 @@ export function createPresentation(options: PresentationOptions) {
   const agreed = new Map<TabId, Viewport>();
   let viewportLimit: Extract<Down, { t: "hello" }>["viewportLimit"];
   let resizeTimer: ReturnType<typeof setTimeout> | undefined;
-  /** The tabs this viewer activated, in order, that no tab list has shown active yet. */
-  let activating: { tabs: TabId[]; until: number } | undefined;
+  /** Counts this viewer's clicks on tabs; from the clock, so that a reloaded page goes on counting. */
+  let clicks = Date.now();
+  /** The last of them, until a tab list answers it: a list from before must not take it back. */
+  let clicked: number | undefined;
   let pixels: PxView | undefined;
   let held: { tab: TabId; updates: DomUpdate[]; timer: ReturnType<typeof setTimeout> } | undefined;
   host.inert = true;
@@ -204,11 +206,9 @@ export function createPresentation(options: PresentationOptions) {
   };
 
   const activate = (target: TabId) => {
-    const now = Date.now();
-    const before = activating && now < activating.until ? activating.tabs : [];
-    activating = { tabs: [...before, target], until: now + 2_000 };
+    clicked = ++clicks;
     follow(target);
-    send({ t: "nav", tab: target, action: "activate" });
+    send({ t: "nav", tab: target, action: "activate", number: clicked });
   };
 
   const sendMode = (target: TabId, mode: ViewMode, quality: PxQuality) => {
@@ -325,7 +325,6 @@ export function createPresentation(options: PresentationOptions) {
       inputReady(false);
       clearTimeout(resizeTimer);
       if (state !== "closed") return;
-      activating = undefined;
       releaseHeld(false);
       if (tab !== null) entryMode ??= modes.get(tab) ?? null;
       if (tab === null || modeFor(tab) !== "px") mirror.connectionLost();
@@ -351,6 +350,8 @@ export function createPresentation(options: PresentationOptions) {
             mirror.connectionRestored(resumed);
           reconnecting = false;
           connected = true;
+          // What the last connection was asked for, this one does not answer.
+          clicked = undefined;
           viewerId = message.viewerId;
           driver = message.role === "driver";
           if (!resumed || !driver) viewport = undefined;
@@ -372,17 +373,13 @@ export function createPresentation(options: PresentationOptions) {
         }
         case "tabs": {
           mirror.keepTabs(message.tabs.map(({ id }) => id));
+          // The page kept of a tab put to sleep is still shown at once, but there is none behind it.
+          for (const { id, asleep } of message.tabs) if (asleep) agreed.delete(id);
           const active = message.tabs.find((candidate) => candidate.active);
           if (!active) break;
-          if (activating && Date.now() < activating.until) {
-            const [next] = activating.tabs;
-            // Sent before the gateway came to it. (A tab woken from sleep comes back under a new id:
-            // the one asked for is gone.)
-            if (active.id !== next && message.tabs.some(({ id }) => id === next)) break;
-            activating.tabs.shift();
-            if (activating.tabs.length > 0) break;
-          }
-          activating = undefined;
+          // A gateway that does not number them (from before this build) is taken at its word.
+          if (clicked !== undefined && (message.answered ?? clicked) !== clicked) break;
+          clicked = undefined;
           const requestedTab = message.tabs.find(({ id }) => id === entryTab)?.id ?? active.id;
           const requestedMode = entryMode;
           entryTab = null;
