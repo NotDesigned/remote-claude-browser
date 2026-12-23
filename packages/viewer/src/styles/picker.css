@@ -1,6 +1,6 @@
 /* The configuration picker: configurations on the left, the exits they use on the right. */
 .profile-picker {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: var(--layer-picker);
   box-sizing: border-box;

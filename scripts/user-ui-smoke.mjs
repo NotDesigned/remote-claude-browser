@@ -60,6 +60,35 @@ const fitsWidth = (panel) =>
       (part) => part.scrollWidth <= part.clientWidth + 1,
     ),
   );
+/** Enters as reader from his details, sees the line everywhere, and returns. */
+async function actAsReader(page, panel, press, name) {
+  const { width } = page.viewportSize();
+  await press(panel.getByRole("button", { name: "以此用户身份进入", exact: true }));
+  const bar = page.locator("#acting-bar");
+  await bar.getByText("正在以 reader 的身份操作", { exact: true }).waitFor();
+  // On the picker its menu stays below the line, and is the user's.
+  await press(page.getByRole("button", { name: "菜单", exact: true }));
+  assert.equal(await page.getByRole("button", { name: "管理后台", exact: true }).count(), 0);
+  await page.keyboard.press("Escape");
+  await screenshot(page, `acting-picker-${name}.png`);
+  await page.goto(`${workbench.origin}/?sid=client-1`);
+  await page.locator("#mirror-host").waitFor();
+  await bar.waitFor();
+  const [line, shell] = await Promise.all([
+    bar.boundingBox(),
+    page.locator("#shell-bar").boundingBox(),
+  ]);
+  assert.ok(line.y === 0 && line.width === width && shell.y === line.height);
+  assert.equal(
+    await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight),
+    true,
+  );
+  await screenshot(page, `acting-session-${name}.png`);
+  await press(bar.getByRole("button", { name: "退出", exact: true }));
+  await bar.waitFor({ state: "hidden" });
+  await press(page.getByRole("button", { name: "菜单", exact: true }));
+  await page.getByRole("button", { name: "管理后台", exact: true }).waitFor();
+}
 let workbench;
 let browser;
 try {
@@ -189,6 +218,12 @@ try {
     true,
   );
   checks.modalFocusRestored = true;
+  await page.getByRole("button", { name: "菜单", exact: true }).click();
+  await page.getByRole("button", { name: "管理后台", exact: true }).click();
+  assert.equal(await panel.getByRole("button", { name: "以此用户身份进入" }).count(), 0);
+  await panel.getByRole("button", { name: /^reader.*普通用户/ }).click();
+  await actAsReader(page, panel, (button) => button.click(), "desktop");
+  checks.adminActsAsUser = true;
   await context.close();
   const mobile = await browser.newContext({
     viewport: { width: 320, height: 568 },
@@ -239,6 +274,12 @@ try {
   await phoneAccount.getByLabel("新密码", { exact: true }).fill("fixture-mobile-password");
   await phoneAccount.getByRole("button", { name: "关闭我的账号", exact: true }).tap();
   checks.phoneAccountLayout = true;
+  await phone.getByRole("button", { name: "菜单", exact: true }).tap();
+  await phone.getByRole("button", { name: "管理后台", exact: true }).tap();
+  await phonePanel.getByRole("button", { name: /^reader.*普通用户/ }).tap();
+  assert.ok(await fitsWidth(phonePanel));
+  await actAsReader(phone, phonePanel, (button) => button.tap(), "phone");
+  checks.phoneAdminActsAsUser = true;
   await mobile.close();
   const ordinary = await browser.newContext();
   await ordinary.addCookies([{ name: "fixture-role", value: "user", url: origin }]);
@@ -325,14 +366,15 @@ try {
   checks.logoutReturnsToLogin = true;
   await ordinary.close();
   assert.deepEqual([...pageErrors, ...workbench.errors], []);
-  assert.equal(profiles.admissions.length, 0, "management is available without opening a browser");
+  // Acting opened one session on each device; nothing else did.
+  assert.equal(profiles.admissions.length, 2, "management is available without opening a browser");
   checks.managementWithoutBrowser = true;
   const recoveryContext = await browser.newContext();
   const recovery = await recoveryContext.newPage();
   recovery.on("pageerror", (error) => pageErrors.push(error.message));
   await recovery.goto(origin + "/?sid=client-1");
   await recovery.locator("#client-session-overlay").waitFor({ state: "hidden" });
-  assert.equal(profiles.admissions.length, 1);
+  assert.equal(profiles.admissions.length, 3);
   browserSessions.length = 0;
   await recovery
     .locator('#client-session-overlay[data-phase="closed"]')
@@ -341,7 +383,7 @@ try {
   await recovery.locator('#client-session-overlay[data-phase="closed"]').waitFor();
   assert.equal(
     profiles.admissions.length,
-    1,
+    3,
     "ending a session must not silently allocate another",
   );
   checks.endedSessionStaysClosed = true;

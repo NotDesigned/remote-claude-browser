@@ -11,12 +11,25 @@ body {
   background: var(--bg);
 }
 
+/* Everything on the page, under the line that says somebody acts as this user. */
+#root {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+}
+#acting-bar {
+  flex: none;
+  padding-block: var(--space-1);
+  border-radius: 0;
+  font-family: var(--font-sans);
+}
+
 /* A column whose middle part is the mirrored page. */
 #shell {
   position: relative;
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
-  height: 100dvh;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
