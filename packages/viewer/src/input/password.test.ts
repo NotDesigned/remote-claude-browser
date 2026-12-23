@@ -24,6 +24,9 @@ describe("editing a password known only to the remote browser", () => {
     ["replace selection", [1, 3], "*x*", [2, 2], "Ax!"],
     ["literal star over a masked character", [1, 2], "****", [2, 2], "A*9!"],
     ["paste over all", [0, 4], "New1!", [5, 5], "New1!"],
+    // Chrome counts a password's caret in characters here, and one for a line break it dropped.
+    ["emoji", [1, 1], "*😀***", [4, 4], "A😀b9!"],
+    ["paste ending in a line break", [0, 2], "xy**", [3, 3], "xy9!"],
   ] as const)(
     "tells the unknown characters apart on %s",
     (_name, selection, value, caret, expected) => {
