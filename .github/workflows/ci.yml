@@ -181,8 +181,10 @@ jobs:
         run: pnpm run test:client-ui
       - name: Test two clients on one gateway (ownership and isolation)
         run: pnpm run test:two-client
-      - name: Test typing that races the page's answers, over a slow link
-        run: pnpm run test:input-races
+      - name: Test typing that races the page's answers, or outlives its connection, over a slow link
+        run: |
+          pnpm run test:input-races
+          pnpm run test:ime-middle
       - name: Test video and sound over WebRTC
         run: |
           sudo apt-get update -qq
