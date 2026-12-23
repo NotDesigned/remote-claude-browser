@@ -157,7 +157,7 @@ export function createPageDialogs(deps: PageDialogsDeps) {
   /** Nobody is asked, but what an alert says stays to be seen. */
   const note = (page: Page, open: Opening): void => {
     if (open.type !== "alert" || over || page.muted || page.said || page.leaving?.wanted) return;
-    const card = deps.asks.open(cardOf(open), () => delete page.said);
+    const card = deps.asks.open(cardOf(page, open), () => delete page.said);
     page.said = { card, leaving: page.leaving !== undefined };
     card.show(deps.sid, page.tab);
   };
@@ -203,7 +203,7 @@ export function createPageDialogs(deps: PageDialogsDeps) {
     if (!silent(page, open) && tabs.activeTabId !== page.tab) await tabs.settled();
     if (page.open !== open) return;
     if (silent(page, open) || tabs.activeTabId !== page.tab || left === page.tab) return pass(page);
-    const card = cardOf(open, page.inARow >= ENOUGH_IN_A_ROW);
+    const card = cardOf(page, open, page.inARow >= ENOUGH_IN_A_ROW);
     const asked = deps.asks.open({ ...card, stopped: true }, (_sid, value, mute) => {
       page.muted ||= mute;
       answer(page, value);
@@ -329,15 +329,18 @@ export function createPageDialogs(deps: PageDialogsDeps) {
     return hostOf(deps.addressOf(tab) ?? "");
   }
   /** What its card says, `again` if it is one of several in a row. */
-  function cardOf(open: Opening, again = false): PageAsk {
-    const { type, url, message, defaultPrompt } = open;
+  function cardOf(page: Page, open: Opening, again = false): PageAsk {
+    const { type, url, frameId, message, defaultPrompt } = open;
     const host = hostOf(url);
     if (type === "beforeunload") return { host, kind: type };
     const lines = message.split(/\r\n?|\n/).map(plainText);
     const shown = [...lines.slice(0, MAX_LINES).join("\n").trim()];
     const text = shown.slice(0, MAX_MESSAGE).join("");
     const card = {
-      host,
+      // A frame that a page writes itself has no address, and must not pass for the page.
+      ...(host || frameId === page.tab
+        ? { host }
+        : { host: hostOfPage(page), embedded: true as const }),
       message: shown.length > MAX_MESSAGE || lines.length > MAX_LINES ? `${text}…` : text,
       ...(again ? { again } : {}),
     };

@@ -917,6 +917,7 @@ await draw("session-ask", inSession(), async ({ page, options, shot }) => {
   await show("confirm", "confirm");
   await show("confirm-again", "confirm", { again: true });
   await show("prompt", "prompt");
+  await show("prompt-embedded", "prompt", { embedded: true });
   await show("leave", "beforeunload");
 });
 

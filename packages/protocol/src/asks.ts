@@ -15,6 +15,8 @@ import type { SavedPasskey } from "./passkey";
 export type PageAsk = {
   /** Who asks: the host of the page, or of the frame in it; empty where there is none. */
   host: string;
+  /** It is a frame without an address of its own, in a page of this host. */
+  embedded?: true;
   /** Until it is answered the page stands still: nothing in it changes, and it takes no input. */
   stopped?: true;
 } & (

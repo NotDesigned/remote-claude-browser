@@ -15,7 +15,8 @@ interface Words {
 }
 
 function wordsFor(ask: PageAsk, profileName: string): Words {
-  const who = ask.host ? `${ask.host} ` : "这个网页";
+  const site = ask.host ? `${ask.host} ` : "这个网页";
+  const who = ask.embedded ? `${site}里嵌入的内容` : site;
   switch (ask.kind) {
     case "passkey-create": {
       const title = `${who}想创建通行密钥`;
@@ -57,7 +58,7 @@ function wordsFor(ask: PageAsk, profileName: string): Words {
       return { title: `${who}要你填写`, ways: [[true, "确定"]], decline: "取消" };
     case "beforeunload":
       return {
-        title: ask.host ? `要离开 ${who}吗？` : "要离开这个网页吗？",
+        title: `要离开${ask.host && " "}${who}吗？`,
         hint: "你在这个网页上做的修改可能没有保存。",
         ways: [[true, "离开"]],
         decline: "留下",

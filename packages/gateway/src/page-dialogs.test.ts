@@ -218,6 +218,18 @@ describe("a dialog of the page in front", () => {
     const s = session();
     await s.opens({ type: "confirm", url });
     expect(s.card().host).toBe(host);
+    expect(s.card()).not.toHaveProperty("embedded");
+  });
+
+  it.each([
+    ["https://pay.example/x", { host: "pay.example" }],
+    ["about:srcdoc", { host: "claude.ai", embedded: true }],
+    ["data:text/html,x", { host: "claude.ai", embedded: true }],
+  ])("a frame asks in no other name than its own: %j", async (url, who) => {
+    const s = session();
+    s.dialogs.used("T1");
+    await s.opens({ type: "prompt", url, frameId: "F1" });
+    expect(s.card()).toMatchObject(who);
   });
 
   it.each([
