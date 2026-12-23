@@ -39,7 +39,10 @@ function harness(
     /** Holds back Chromium's answer to a command. */
     cdpAnswer?: (params: Record<string, unknown> | undefined) => Promise<unknown> | undefined;
     remotePlatform?: () => "mac" | "other";
-    hooks?: Pick<Parameters<typeof createInputRelay>[0], "onDispatched" | "onReset">;
+    hooks?: Pick<
+      Parameters<typeof createInputRelay>[0],
+      "onDispatched" | "onReset" | "focusedField"
+    >;
   } = {},
 ) {
   const cdp: { sessionId: string; method: string; params?: Record<string, unknown> }[] = [];
@@ -519,6 +522,59 @@ describe("InputRelay", () => {
       expect(h.commands).toEqual([]);
       expect(h.cdp).toEqual([]);
     }
+  });
+
+  it("does what the driver sent also when its connection is gone by then, and lets go after it", async () => {
+    let answered!: (response: CmdRes) => void;
+    const options = {
+      driver: "driver",
+      rect: () => new Promise<CmdRes>((resolve) => (answered = resolve)),
+    };
+    const h = harness(options);
+    const sent = [
+      h.relay("driver", pointer("down")),
+      h.relay("driver", { t: "text", tab: "tab-1", insert: "a" }),
+    ];
+    options.driver = "nobody";
+    h.relay.viewerLeft("tab-1");
+    await expect(
+      Promise.race([h.relay("driver", { t: "text", tab: "tab-1", insert: "late" }), "waits"]),
+    ).resolves.toBe("waits");
+    answered({ reqId: 1, ok: true, data: { x: 10, y: 20, w: 100, h: 80, visible: true } });
+    expect(await Promise.all(sent)).toEqual([true, true]);
+    await vi.waitFor(() => expect(h.cdp).toHaveLength(3));
+    expect(h.cdp.map(({ params }) => params?.type ?? params?.text)).toEqual([
+      "mousePressed",
+      "a",
+      "mouseReleased",
+    ]);
+  });
+
+  it("takes the page's caret back to where an input belongs, when the page moved it", async () => {
+    const field = { node: 9, len: 4, hash: "4text", sel: [4, 4] as [number, number] };
+    const h = harness({ hooks: { focusedField: async () => field } });
+    const caret = { node: 9, hash: "4text", at: 1, from: "start", presses: 1 } as const;
+    const text: InputMsg = { t: "text", tab: "tab-1", insert: "x", caret };
+    const pressed = () => {
+      const keys = h.cdp
+        .filter(({ params }) => params?.type !== "keyUp")
+        .map(({ params }) => params?.key ?? params?.text);
+      h.cdp.length = 0;
+      return keys;
+    };
+    await h.relay("driver", text);
+    expect(pressed()).toEqual(["a", "ArrowLeft", "ArrowRight", "x"]);
+    await h.relay("driver", { ...text, caret: { ...caret, at: 3, from: "end" } });
+    expect(pressed()).toEqual(["a", "ArrowRight", "ArrowLeft", "x"]);
+
+    // It is there; or it is another text or field, in which the offset says nothing.
+    field.sel = [1, 1];
+    await h.relay("driver", text);
+    expect(pressed()).toEqual(["x"]);
+    field.sel = [4, 4];
+    await h.relay("driver", { ...text, caret: { ...caret, hash: "other" } });
+    await h.relay("driver", { ...text, caret: { ...caret, node: 8 } });
+    expect(pressed()).toEqual(["x", "x"]);
   });
 
   it("drops resolving and queued inputs from a crashed document after recovery", async () => {

@@ -25,7 +25,9 @@ import {
   MAX_KEY_TEXT,
   Mod,
   NODE_IN_FRAME_ERROR,
+  type CaretPlace,
   type Down,
+  type EditState,
   type InputUp,
   type RectResult,
   type Up,
@@ -64,13 +66,19 @@ export interface InputRelayDeps {
   callFrame?: ResolveNodeDeps["callFrame"];
   /** Live targetId -> CDP sessionId, which changes when an out-of-process frame swaps process. */
   sessionFor(targetId: string): string | undefined;
-  /** Role state is injected by the WS/roles composition; non-drivers are always rejected. */
+  /**
+   * Role state is injected by the WS/roles composition; a non-driver's input is always rejected.
+   * This and allowsInput are asked as an input comes in: what the driver sent is done in its turn,
+   * also when its connection is gone by then.
+   */
   isDriver(viewerId: string): boolean;
   /**
    * The viewport epoch gate: false for a viewer whose last view-ack is not of the tab's current
    * viewport epoch, whose input is then dropped.
    */
   allowsInput(viewerId: string, tabId: string): boolean;
+  /** What the page's focused field holds now; undefined when the page does not say. */
+  focusedField?(tabId: string): Promise<EditState | null | undefined>;
   /** Whether a viewer's page of this epoch is still the tab's document (TabHub.showsDocument). */
   showsDocument?(tabId: string, epoch: number): boolean;
   /**
@@ -120,6 +128,8 @@ export type InputMsg = InputUp;
 export type InputRelay = ((viewerId: string, msg: InputMsg) => Promise<boolean>) & {
   /** Discard queued and resolving inputs belonging to a dead renderer. */
   resetTab(tabId: string): void;
+  /** No viewer is left: once its input is done, what that still holds down is let go. */
+  viewerLeft(tabId: string): void;
   /** The tab is gone: drop everything kept for it, after discarding its inputs. */
   forgetTab(tabId: string): void;
   /** Tabs with any state kept (tests). */
@@ -257,8 +267,9 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
   };
   const relay = ((viewerId, msg) => {
     const state = stateFor(msg.tab);
+    const allowed = deps.isDriver(viewerId) && deps.allowsInput(viewerId, msg.tab);
     const mergeable =
-      isHover(msg) || msg.t === "scroll" || (msg.t === "ptr" && msg.kind === "wheel");
+      allowed && (isHover(msg) || msg.t === "scroll" || (msg.t === "ptr" && msg.kind === "wheel"));
     if (mergeable && state.waiting?.viewerId === viewerId) {
       const next = merged(state.waiting.msg, msg);
       if (next !== null) {
@@ -280,7 +291,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       const current = move?.msg ?? msg;
       let ok = false;
       try {
-        ok = await dispatch(viewerId, current, state, sent);
+        ok = allowed && (await dispatch(viewerId, current, state, sent));
         return ok;
       } finally {
         await before;
@@ -309,6 +320,13 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     }
     deps.onReset?.(tabId);
   };
+  relay.viewerLeft = (tabId) =>
+    relay.enqueue(tabId, async () => {
+      const state = tabs.get(tabId);
+      if (state === undefined) return;
+      letGo(state);
+      valueSynced(state);
+    });
   relay.forgetTab = (tabId) => {
     relay.resetTab(tabId);
     deps.onForget?.(tabId);
@@ -362,8 +380,10 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     state: TabInput,
     sent: () => void,
   ): Promise<boolean> {
+    // A point in the picture is only good at the size it was made for.
+    const picture = msg.t === "ptr" && msg.nodeId === -1;
     const valid = () =>
-      tabs.get(msg.tab) === state && deps.isDriver(viewerId) && deps.allowsInput(viewerId, msg.tab);
+      tabs.get(msg.tab) === state && (!picture || deps.allowsInput(viewerId, msg.tab));
     if (!valid()) return false;
     // While a control's value (a select, a number, a date) may differ from what the person sees,
     // Enter would submit the stale one, so it stays blocked until a value gets through. Clicks are
@@ -377,9 +397,13 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     deps.noteInput(msg.tab, isHover(msg));
 
     try {
+      if ((msg.t === "key" || msg.t === "text") && msg.caret !== undefined) {
+        await placeCaret(msg.tab, sessionId, msg.caret);
+        if (!valid()) return false;
+      }
       switch (msg.t) {
         case "ptr":
-          return await dispatchPointer(state, sessionId, msg, valid, sent);
+          return await dispatchPointer(viewerId, state, sessionId, msg, valid, sent);
         case "key":
           await dispatchKey(sessionId, msg);
           return true;
@@ -454,7 +478,25 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     }
   }
 
+  /** Takes the page's caret back to where the viewer knows it, if the page moved it in that text. */
+  async function placeCaret(tab: string, sessionId: string, place: CaretPlace): Promise<void> {
+    const field = await deps.focusedField?.(tab);
+    if (!field || field.node !== place.node || field.hash !== place.hash) return;
+    if (field.sel.every((at) => at === place.at)) return;
+    const start = place.from === "start";
+    const [outward, inward] = start ? ["ArrowLeft", "ArrowRight"] : ["ArrowRight", "ArrowLeft"];
+    const press = async (key: string, code: string, mods = 0) => {
+      for (const kind of ["down", "up"] as const)
+        await dispatchKey(sessionId, { t: "key", tab, kind, key, code, mods });
+    };
+    await press("a", "KeyA", Mod.Ctrl);
+    await press(outward!, outward!);
+    for (let count = 0; count < place.presses && count < field.len; count++)
+      await press(inward!, inward!);
+  }
+
   async function dispatchPointer(
+    viewerId: string,
     state: TabInput,
     sessionId: string,
     msg: Extract<InputMsg, { t: "ptr" }>,
@@ -551,8 +593,9 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
           button: mouseButton(msg.button),
           clickCount: msg.clicks ?? 1,
         });
-        // Input was locked meanwhile (a new size, another driver): the viewer's release is refused.
-        if (msg.kind === "down" && !valid()) letGo(state);
+        // Input was locked meanwhile (a new size): the viewer's release is refused.
+        if (msg.kind === "down" && deps.isDriver(viewerId) && !deps.allowsInput(viewerId, msg.tab))
+          letGo(state);
         return true;
     }
   }

@@ -18,7 +18,7 @@ import { delay } from "./wait.mts";
 
 export interface AckHarness {
   /** Spread into createInputRelay's deps. */
-  relayDeps: Pick<InputRelayDeps, "onDispatched" | "onReset" | "onForget">;
+  relayDeps: Pick<InputRelayDeps, "onDispatched" | "onReset" | "onForget" | "focusedField">;
   /** Once the relay exists. */
   attach(relay: { enqueue(tab: string, task: () => Promise<void>): void }): void;
   /** Where acks for a viewer go (its connection, through the slow link). */
@@ -110,6 +110,7 @@ export function createAckHarness(options: {
       },
       onReset: (tab: string) => scheduler?.reset(tab),
       onForget: (tab: string) => scheduler?.forget(tab),
+      focusedField: async (tab: string) => scheduler?.focusedField(tab),
     },
     attach(relay) {
       scheduler = createAckScheduler({

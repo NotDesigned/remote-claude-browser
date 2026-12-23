@@ -14,6 +14,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { TreeBudget } from "../hub/live-tree/budget";
 import { pageSyncMetrics, resetPageSyncMetrics } from "../hub/live-tree/metrics";
 import { TabHub, type LiveTreeOptions } from "../hub/tabhub";
+import { createAckScheduler } from "../input/acks";
+import type { InputMsg } from "../input/relay";
 import { createViewerHub, type ViewerHubDeps } from "./viewer-hub";
 
 const TREE: LiveTreeOptions = {
@@ -110,9 +112,12 @@ interface Harness {
   needs: string[];
   /** Navigation messages that reached the session's tabs. */
   navigated: Up[];
+  /** Input that reached the relay. */
+  typed: InputMsg[];
   /** The login of every viewer changes whom it is for. */
   loseAccess(): void;
-  connect(): Promise<{ socket: WebSocket; received: Down[]; send(up: Up): void }>;
+  /** A page of its own, unless `query` has its connection key. */
+  connect(query?: string): Promise<{ socket: WebSocket; received: Down[]; send(up: Up): void }>;
   close(): Promise<void>;
 }
 
@@ -120,6 +125,13 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
   const hubs = [readyHub("T1", liveTree), readyHub("T2", liveTree)];
   const needs: string[] = [];
   const navigated: Up[] = [];
+  const typed: InputMsg[] = [];
+  const acks = createAckScheduler({
+    fence: async () => ({ reqId: 0, ok: false }),
+    hubFor: (tab) => hubs.find((hub) => hub.tabId === tab),
+    sendTo: (id, ack) => void viewerHub.sendViewer(id, "s1", ack),
+    enqueue: (_tab, task) => void task(),
+  });
   for (const hub of hubs) hub.onNeedSnapshot((reason) => void needs.push(`${hub.tabId}:${reason}`));
   const runtime = {
     sid: "s1",
@@ -139,10 +151,14 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
       removeViewer: () => undefined,
       noteSnapshot: () => undefined,
     },
-    input: Object.assign(async () => undefined, {
-      valueStatusMessages: () => [],
-      resetTab: () => undefined,
-    }),
+    input: Object.assign(
+      async (id: string, message: InputMsg) => {
+        typed.push(message);
+        acks.noteDispatched(id, message, true);
+      },
+      { valueStatusMessages: () => [], viewerLeft: () => undefined },
+    ),
+    acks,
     pixels: { modeFor: () => "dom", handle: async () => undefined },
     account: { identity: { screen: undefined } },
   };
@@ -186,9 +202,10 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
     hubs,
     needs,
     navigated,
+    typed,
     loseAccess: () => void (owns = false),
-    async connect() {
-      const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?sid=s1&connectionKey=k${++clock}`, {
+    async connect(query = `connectionKey=k${++clock}`) {
+      const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?sid=s1&${query}`, {
         headers: { origin: `http://127.0.0.1:${port}` },
       });
       const received: Down[] = [];
@@ -261,6 +278,50 @@ describe("which tabs a viewer's message reaches", () => {
       { t: "nav", tab: "T2", action: "activate" },
     ]);
     viewer.socket.close();
+  });
+});
+
+describe("a page that connects again", () => {
+  const type = (iseq: number): Up => ({ t: "text", tab: "T1", insert: `${iseq}`, iseq });
+  const hello = (viewer: { received: Down[] }) =>
+    viewer.received.find((down) => down.t === "hello");
+  const again = (epoch: number, nextSeq: number) =>
+    `connectionKey=page&input=${encodeURIComponent(JSON.stringify([["T1", epoch, nextSeq]]))}`;
+
+  it("hears how far its input came, and an acknowledgement of it", async () => {
+    open = await harness();
+    const { epoch } = open.hubs[0]!;
+    const first = await open.connect("connectionKey=page&input=[]");
+    expect(hello(first)).not.toHaveProperty("taken");
+    first.send(type(1));
+    first.send(type(2));
+    await until(() => open!.typed.length === 2);
+    first.socket.terminate();
+    const second = await open.connect(again(epoch, 2));
+    expect(hello(second)).toMatchObject({ taken: { T1: 2 } });
+    // Sent again all the same, it is not done again.
+    second.send(type(2));
+    second.send(type(3));
+    await until(() => open!.typed.length === 3);
+    expect(open.typed.map((message) => message.t === "text" && message.insert)).toEqual([
+      "1",
+      "2",
+      "3",
+    ]);
+    const acked = () => second.received.flatMap((down) => (down.t === "input-ack" ? [down] : []));
+    await until(() => acked().some((ack) => ack.final === true));
+    expect(acked().at(-1)).toMatchObject({ tab: "T1", iseq: 3 });
+  });
+
+  it("numbers from 1 again when it is a page of before, which sends no input cursors", async () => {
+    open = await harness();
+    for (let count = 1; count <= 2; count++) {
+      const viewer = await open.connect("connectionKey=page");
+      expect(hello(viewer)).not.toHaveProperty("taken");
+      viewer.send(type(1));
+      await until(() => open!.typed.length === count);
+      viewer.socket.terminate();
+    }
   });
 });
 

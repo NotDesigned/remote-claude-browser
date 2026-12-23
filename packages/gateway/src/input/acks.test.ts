@@ -14,6 +14,7 @@ import { createInputRelay, type InputMsg } from "./relay";
 
 const TAB = "tab-1";
 const DOC = 7;
+const EPOCH = 5;
 
 type FenceBehaviour = "answer" | "legacy" | "silent" | "lost-in-stream";
 
@@ -26,7 +27,7 @@ function page(
     fail?: (msg: InputMsg) => boolean;
   } = {},
 ) {
-  const hub = new TabHub({ sessionId: "s", tabId: TAB, nextEpoch: () => 5 });
+  const hub = new TabHub({ sessionId: "s", tabId: TAB, nextEpoch: () => EPOCH });
   hub.ingest({ kind: "hello", docId: DOC, url: "https://x/", isTop: true, ts: 0 });
   hub.ingest({
     kind: "rrweb",
@@ -107,7 +108,7 @@ function page(
   });
   const scheduler = createAckScheduler({
     fence: (tab, n) => sendCmd(tab, { cmd: "fence", n }),
-    hubFor: () => hub,
+    hubFor: (tab) => (tab === TAB && !state.closed ? hub : undefined),
     sendTo: (viewerId, down) => acks.push([viewerId, down]),
     enqueue: relay.enqueue,
   });
@@ -455,6 +456,102 @@ describe("input acks", () => {
       iseq: 3,
       final: true,
     });
+  });
+});
+
+describe("a page's input over its connections", () => {
+  /** A page that connects again and again, and types on whatever connection it has. */
+  function connecting(options: Parameters<typeof page>[0] = {}) {
+    let connection = 0;
+    const p = page({ ...options, isDriver: (viewerId) => viewerId === `viewer-${connection}` });
+    const connect = (key: string | undefined = "page", nextSeq = 1, epoch = EPOCH, tab = TAB) =>
+      p.scheduler.greet(`viewer-${++connection}`, key, [{ tab, epoch, nextSeq }]);
+    const type = (iseq: number) => {
+      const viewerId = `viewer-${connection}`;
+      const message: InputMsg = { t: "text", tab: TAB, insert: String(iseq), iseq };
+      if (p.scheduler.take(viewerId, message)) void p.relay(viewerId, message);
+    };
+    return { ...p, connect, type };
+  }
+
+  it("says nothing on the first, and then how far it came: what was lost on the way is not in it", async () => {
+    const { connect, type, state } = connecting();
+    expect(connect()).toBeUndefined();
+    type(1);
+    type(2);
+    // 3 and 4 went into a connection that was gone.
+    expect(connect("page", 1)).toEqual({ [TAB]: 2 });
+    type(3);
+    type(4);
+    // And once more, before anything was typed on this one.
+    expect(connect("page", 3)).toEqual({ [TAB]: 4 });
+    expect(connect("page", 3)).toEqual({ [TAB]: 4 });
+    await settle();
+    expect(state.text).toBe("1234");
+  });
+
+  it("does what came in on a lost connection, and acknowledges it on the next", async () => {
+    const { connect, type, state, acks } = connecting({ dispatchMs: () => 100 });
+    connect();
+    for (let iseq = 1; iseq <= 3; iseq++) type(iseq);
+    await settle(150);
+    expect(state.text).toBe("1");
+    expect(connect("page", 1)).toEqual({ [TAB]: 3 });
+    type(4);
+    await settle(1_000);
+    expect(state.text).toBe("1234");
+    expect(acks.filter(([viewer]) => viewer === "viewer-2").at(-1)![1]).toMatchObject({
+      iseq: 4,
+      mode: "page",
+      final: true,
+      edit: { hash: editHash("1234") },
+    });
+  });
+
+  it("acknowledges it also when nothing more is typed, and not when the page has heard of it", async () => {
+    const { connect, type, acks } = connecting();
+    connect();
+    type(1);
+    connect("page", 1);
+    await settle();
+    expect(acks.at(-1)).toMatchObject(["viewer-2", { iseq: 1, final: true }]);
+    const heard = acks.length;
+    connect("page", 2);
+    await settle();
+    expect(acks).toHaveLength(heard);
+  });
+
+  it("does nothing twice that is sent twice", async () => {
+    const { connect, type, state } = connecting();
+    connect();
+    type(1);
+    type(1);
+    connect("page", 1);
+    type(1);
+    type(2);
+    await settle();
+    expect(state.text).toBe("12");
+  });
+
+  it("names no tab that shows another document by now, or that is closed", async () => {
+    const { connect, type, state } = connecting();
+    connect();
+    type(1);
+    await settle();
+    expect(connect("page", 1, EPOCH - 1)).toEqual({});
+    expect(connect("page", 1, EPOCH, "tab-2")).toEqual({});
+    state.closed = true;
+    expect(connect("page", 1)).toEqual({});
+  });
+
+  it("does not know a page after another one had the session, or of before pages said who they are", () => {
+    const { connect, type } = connecting();
+    connect("one");
+    type(1);
+    expect(connect("two")).toBeUndefined();
+    expect(connect("one", 1)).toBeUndefined();
+    connect(undefined);
+    expect(connect("one", 1)).toBeUndefined();
   });
 });
 

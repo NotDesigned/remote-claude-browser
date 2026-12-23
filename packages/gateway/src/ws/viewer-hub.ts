@@ -6,6 +6,7 @@
 import {
   CAP_LIVE_TREE,
   decodeCursorTriples,
+  decodeResumeCursors,
   encodeMsg,
   isInputUp,
   LOCAL_RESYNC_REASON,
@@ -135,8 +136,9 @@ export function createViewerHub(deps: ViewerHubDeps) {
       if (runtime && change.viewport) runtime.viewport.handle(change.to, change.viewport);
     },
   });
-  const sidFromRequest = (request: IncomingMessage) =>
-    new URL(request.url ?? "/", "http://local").searchParams.get("sid") ?? undefined;
+  const paramsOf = (request: IncomingMessage) =>
+    new URL(request.url ?? "/", "http://local").searchParams;
+  const sidFromRequest = (request: IncomingMessage) => paramsOf(request).get("sid") ?? undefined;
 
   function publish(sid: string, message: Down) {
     if (deps.isStopping() || registry.isClosing(sid)) return;
@@ -310,6 +312,10 @@ export function createViewerHub(deps: ViewerHubDeps) {
         runtime.viewport.gate.inheritAgreement(id, cursor.tab),
       );
       const resumed = accepted.map((cursor) => cursor.tab);
+      const params = paramsOf(request);
+      const input = params.get("input");
+      const page = input === null ? null : params.get("connectionKey");
+      const taken = runtime.acks.greet(id, page ?? undefined, decodeResumeCursors(input));
       roles.connect({
         sessionId: sid,
         inviteRole: "driver",
@@ -317,6 +323,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
         send: (message, serialized) => viewer.send(message, serialized),
         viewportLimit: deps.sessions.get(sid)?.phone ? undefined : runtime.account.identity.screen,
         resumed,
+        taken,
       });
       const mode = {
         t: "mode",
@@ -346,7 +353,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
       runtime?.viewport.removeViewer(id);
       runtime?.rtc?.removeViewer(id);
       if (runtime && !hasViewer(sid)) {
-        for (const hub of runtime.tabs.hubs()) runtime.input.resetTab(hub.tabId);
+        for (const hub of runtime.tabs.hubs()) runtime.input.viewerLeft(hub.tabId);
         void stopPixels(runtime).catch((error) => report("disconnected pixel cleanup", error));
       }
       broadcastStatus();
@@ -357,7 +364,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
         connection = id ? viewers.get(id) : undefined;
       if (!id || !connection || !connection.authorized() || registry.isClosing(sid)) return;
       const runtime = registry.get(sid);
-      if (!runtime) return;
+      if (!runtime || (isInputUp(message) && !runtime.acks.take(id, message))) return;
       // A valid driver is still forbidden from naming another client's CDP target. Input that never
       // reaches the relay is still answered, as refused, in the tab's queue: an ack must not cover
       // input still queued before it.

@@ -110,6 +110,19 @@ export interface EditState {
   sel: [number, number];
 }
 
+/**
+ * Where the page's caret is taken to be as an input is made: at offset `at` of the text that hashes
+ * to `hash`, `presses` arrow presses in from the nearer end. A page moves its caret without a word
+ * when it writes its editor again; the gateway then takes it back there before the input.
+ */
+export interface CaretPlace {
+  node: number;
+  hash: string;
+  at: number;
+  from: "start" | "end";
+  presses: number;
+}
+
 /** The most code units a `key` message's `text` may carry (one grapheme, as a key types it). */
 export const MAX_KEY_TEXT = 8;
 
@@ -202,6 +215,13 @@ export type Down =
       build?: string;
       /** What this gateway does beyond the base protocol, such as CAP_LIVE_TREE. */
       caps?: string[];
+      /**
+       * The last `iseq` it took of this page's input to each tab the page asked about (the
+       * connection's `input` cursors), over its earlier connections: what comes after it is sent
+       * again. A tab not named shows another document by now, and without this the gateway does not
+       * know the page (its first connection, or one restarted): nothing is sent again there.
+       */
+      taken?: Record<TabId, number>;
     }
   /**
    * Application-level RTT echo (browser JS cannot observe WebSocket control-frame pong timing).
@@ -395,7 +415,10 @@ export type Up =
       dx?: number;
       dy?: number;
       clicks?: 1 | 2 | 3;
-      /** Input sequence number, per connection and tab from 1. */
+      /**
+       * Input sequence number, per tab from 1. It goes on across a page's connections when they
+       * carry `input` cursors; an older viewer's starts again with each.
+       */
       iseq?: number;
       /**
        * The epoch of the page this was made on, here and in `value` and `scroll`: `nodeId` is that
@@ -417,6 +440,7 @@ export type Up =
        * back its own Enter and no other field's.
        */
       expect?: { node: number };
+      caret?: CaretPlace;
       /**
        * keyDown only: the text this key typed here (at most MAX_KEY_TEXT code units), typed as
        * is instead of through the US layout. Older gateways ignore it.
@@ -424,7 +448,7 @@ export type Up =
       text?: string;
     }
   /** Text inserted in one piece (an IME commit, a paste, a keyboard's word) -> Input.insertText. */
-  | { t: "text"; tab: TabId; insert: string; iseq?: number }
+  | { t: "text"; tab: TabId; insert: string; iseq?: number; caret?: CaretPlace }
   /** The value of a control the browser edits itself (a select, a number, a date, a slider). */
   | {
       t: "value";
@@ -668,7 +692,10 @@ export function tryDecodeUp(raw: string): Up | null {
   return decodeKnown(raw, UP_TAGS, "Up") as Up | null;
 }
 
-/** Where a viewer's replay stands for one tab: the next sequence number it expects. */
+/**
+ * Where a viewer stands for one tab: the next sequence number its replay expects or, in the
+ * connection's `input` parameter, the first of its own input, made on `epoch`, not acknowledged yet.
+ */
 export interface ResumeCursor {
   tab: TabId;
   epoch: number;
@@ -677,7 +704,7 @@ export interface ResumeCursor {
 
 const MAX_RESUME_PARAM_LENGTH = 2048;
 
-/** WebSocket URL parameter carrying resume cursors across a reconnect. */
+/** WebSocket URL parameter carrying cursors across a reconnect. */
 export function encodeResumeCursors(cursors: readonly ResumeCursor[]): string {
   return JSON.stringify(
     cursors.slice(0, MAX_HELD_TABS).map((cursor) => [cursor.tab, cursor.epoch, cursor.nextSeq]),
