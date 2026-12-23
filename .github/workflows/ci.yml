@@ -202,14 +202,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: "lossy link"
+          - name: "lossy link, live tree verified"
             shard: "1/2"
             run: |
-              SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 pnpm run test:composer-input
-          - name: "lossy link"
+              MIRROR_LIVE_TREE_VERIFY=1 SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 pnpm run test:composer-input
+          - name: "lossy link, live tree verified"
             shard: "2/2"
             run: |
-              SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 pnpm run test:composer-input
+              MIRROR_LIVE_TREE_VERIFY=1 SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 pnpm run test:composer-input
           - name: "phones at 300 ms"
             shard: "1/2"
             run: |
@@ -222,13 +222,15 @@ jobs:
               SMOKE_RTT_MS=300 SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone pnpm run test:composer-input
               SMOKE_RTT_MS=300 SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=Phone,sends pnpm run test:composer-input
               SMOKE_RTT_MS=300 SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=Phone,after-enter pnpm run test:composer-input
-          - name: "selection and edits in the middle"
+          - name: "selection, edits in the middle, live tree off"
             run: |
               COMPOSER_SMOKE_ONLY=select-all pnpm run test:composer-input
+              COMPOSER_SMOKE_ONLY=Desktop,select-all-mac pnpm run test:composer-input
               SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone,phone-select pnpm run test:composer-input
               SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 COMPOSER_SMOKE_ONLY=slash-menu pnpm run test:composer-input
               SMOKE_RTT_MS=300 COMPOSER_SMOKE_ONLY=Desktop,midedit pnpm run test:composer-input
               SMOKE_RTT_MS=300 SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone,midedit pnpm run test:composer-input
+              MIRROR_LIVE_TREE=0 COMPOSER_SMOKE_ONLY=rounds pnpm run test:composer-input
     env:
       CHROME_PATH: /usr/bin/google-chrome
       COMPOSER_SMOKE_SHARD: ${{ matrix.shard }}
