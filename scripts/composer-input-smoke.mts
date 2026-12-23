@@ -1340,6 +1340,7 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
     [],
     `${label} ${name}: inputs not acknowledged once`,
   );
+  assert.deepEqual(acks.refused.slice(0, 5), [], `${label} ${name}: inputs refused`);
   assert.equal(report.stats.dispatchOnlyAcks, 0, `${label} ${name}: acks without a fence`);
 
   assert.deepEqual(

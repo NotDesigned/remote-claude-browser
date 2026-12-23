@@ -36,7 +36,6 @@
  * Input.dispatchKeyEvent; a keyDown may carry the text it typed here (`text`, which older gateways
  * ignore). The `text` message (-> Input.insertText) carries text inserted in one piece: IME
  * commits, pastes and a soft keyboard's words.
- * Local echo is a viewer-side prediction layer, not a different server path.
  *
  * ## backpressure
  * Per viewer (the gateway's ws/viewerconn.ts): past STALL_BYTES (8 MiB) of socket backlog the
@@ -130,9 +129,6 @@ export const STICKY_CUSTOM_TAGS: readonly string[] = [REMOTE_FOCUS_EVENT, WORKIN
 /** At most this many tabs in a `held` message, and resume cursors on a reconnect. */
 export const MAX_HELD_TABS = 8;
 
-/** An `input-ack` lists at most this many refused inputs. */
-export const MAX_ACK_FAILED = 32;
-
 /**
  * WebSocket close codes after which a viewer does not reconnect: another page of the same client
  * took the session over, or the session ended for good.
@@ -146,8 +142,6 @@ export type InputAckMsg = {
   tab: TabId;
   /** Cumulative: every input of this viewer and tab with iseq <= this was dispatched or refused. */
   iseq: number;
-  /** Inputs in (previous ack, iseq] that were refused or failed; at most MAX_ACK_FAILED. */
-  failed?: number[];
   /** The quiet fence after a burst: no newer input was waiting when it was taken. */
   final?: true;
 } & (
@@ -273,9 +267,10 @@ export type Down =
       data: eventWithTime[];
     }
   /**
-   * Whether the tab's last field sync failed. While it has, the gateway drops Enter (it would
-   * submit stale text); clicks still pass. `reason` is short user-facing Chinese text, never page
-   * content; older gateways omit it. Sent again to each viewer after `hello`.
+   * Whether the page did not take the last value set in one of the tab's controls. While it has
+   * not, the gateway drops Enter pressed in that control or outside any field (it would submit the
+   * old value). `reason` is short user-facing Chinese text, never page content; older gateways omit
+   * it. Sent again to each viewer after `hello`.
    */
   | { t: "input-status"; tab: TabId; failed: boolean; reason?: string }
   | { t: "cpa-oauth"; tab: TabId; status: "submitted" | "error" }

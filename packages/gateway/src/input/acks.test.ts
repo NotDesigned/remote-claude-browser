@@ -231,27 +231,7 @@ describe("input acks", () => {
       }
       expect(sequence.at(-1)!.iseq).toBe(count);
       expect(sequence.at(-1)!.final).toBe(true);
-      // Every refused input is named once, by the ack that first covers it.
-      const named = sequence.flatMap((ack) => ack.failed ?? []);
-      expect(named.sort((a, b) => a - b)).toEqual([...failing].sort((a, b) => a - b));
-      let covered = 0;
-      for (const ack of sequence) {
-        for (const failed of ack.failed ?? []) {
-          expect(failed).toBeGreaterThan(covered);
-          expect(failed).toBeLessThanOrEqual(ack.iseq);
-        }
-        covered = ack.iseq;
-      }
     }
-  });
-
-  it("names the inputs the page did not take", async () => {
-    const { acks, text } = page({ fail: (msg) => (msg as { iseq: number }).iseq === 2 });
-    void text("a");
-    void text("b");
-    void text("c");
-    await settle();
-    expect(acks.map(([, ack]) => ack.failed)).toEqual([[2]]);
   });
 
   it("acknowledges dispatch only, and stops fencing, when the agent knows no fence", async () => {
@@ -391,11 +371,10 @@ describe("input acks", () => {
     expect(acks.filter(([, ack]) => ack.iseq >= 3)).toEqual([]);
     await settle(1_000);
     expect(acks.at(-1)![1]).toMatchObject({ iseq: 3, final: true });
-    expect(acks.flatMap(([, ack]) => ack.failed ?? [])).toEqual([3]);
   });
 
-  it("reports a refusal that comes after a later input was acknowledged", async () => {
-    const { acks, scheduler, text } = page();
+  it("answers nothing more to a refusal that comes after a later input was acknowledged", async () => {
+    const { acks, scheduler, state, text } = page();
     void text("a");
     void text("b");
     await settle();
@@ -406,13 +385,9 @@ describe("input acks", () => {
       { t: "value", tab: TAB, nodeId: 9, value: "a", iseq: 1 },
       false,
     );
-    expect(acks.at(-1)![1]).toEqual({
-      t: "input-ack",
-      tab: TAB,
-      iseq: 2,
-      mode: "dispatch",
-      failed: [1],
-    });
+    await settle();
+    expect(acks).toHaveLength(1);
+    expect(state.fences).toBe(1);
   });
 
   it("forgets a closed tab, and fences nothing for input still on its way to it", async () => {
@@ -459,10 +434,7 @@ describe("input acks", () => {
     ).toEqual([["driver", 3, true]]);
     // The spectator hears that its input was refused, and nothing is fenced for it.
     expect(acks.filter(([viewer]) => viewer === "spectator")).toEqual([
-      [
-        "spectator",
-        { t: "input-ack", tab: TAB, iseq: 2, mode: "dispatch", failed: [2], final: true },
-      ],
+      ["spectator", { t: "input-ack", tab: TAB, iseq: 2, mode: "dispatch", final: true }],
     ]);
   });
 

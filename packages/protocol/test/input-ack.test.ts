@@ -30,7 +30,6 @@ describe("input acknowledgements on the wire", () => {
       epoch: 7,
       seq: 33,
       edit: { node: 9, len: 5, hash: editHash("hello"), sel: [5, 5] },
-      failed: [11],
       final: true,
     };
     expect(decodeDown(encodeMsg(ack))).toEqual(ack);
