@@ -97,11 +97,6 @@ export interface InputRelayDeps {
    * A coalesced hover, wheel or scroll is reported once, as the newest message it became.
    */
   onDispatched?(viewerId: string, msg: InputMsg, ok: boolean): void;
-  /**
-   * Runs in the tab's queue right before the input is dispatched (the submit guard); false
-   * refuses the input.
-   */
-  beforeDispatch?(viewerId: string, msg: InputMsg): Promise<boolean | void>;
   /** The tab's queued input was discarded (resetTab, forgetTab). */
   onReset?(tabId: string): void;
   /** The tab is gone (forgetTab), after onReset. */
@@ -280,8 +275,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       const current = move?.msg ?? msg;
       let ok = false;
       try {
-        const allowed = await deps.beforeDispatch?.(viewerId, current).catch(() => true);
-        ok = allowed !== false && (await dispatch(viewerId, current, state, sent));
+        ok = await dispatch(viewerId, current, state, sent);
         return ok;
       } finally {
         await before;
@@ -349,8 +343,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
   function enterBlocked(state: TabInput, msg: Extract<InputMsg, { t: "key" }>): boolean {
     const failed = state.failedValue;
     if (failed === undefined) return false;
-    const node = (msg.expect as { node?: unknown } | undefined)?.node;
-    return typeof node !== "number" || node === failed.node;
+    return msg.expect?.node === undefined || msg.expect.node === failed.node;
   }
 
   async function dispatch(

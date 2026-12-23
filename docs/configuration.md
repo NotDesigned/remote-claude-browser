@@ -88,8 +88,6 @@
 | 变量                  | 默认         | 说明                                                                                                                                                           |
 | --------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `MIRROR_CANVAS_SITES` | 人机验证服务 | 页面模式会采样哪些网站的 canvas，逗号分隔；`none` 表示一个都不采样。空表示只采样 hCaptcha、reCAPTCHA、Cloudflare 和 Arkose 的验证页（`protocol/src/agent.ts`） |
-| `MIRROR_INPUT_ACKS`      | `shadow`                          | 页面模式的输入确认。`off` 不发确认；`shadow` 发确认，工作台只统计（见[排查 · 输入未同步](troubleshooting.md#输入未同步)）；`on` 工作台按确认判断远程输入框是否跟上，不再按固定的约 1 秒。其他值时网关拒绝启动 |
-| `MIRROR_PROXY_INPUT`     | `hybrid` | 页面模式的默认输入方式（三种方式见[架构](architecture.md#页面模式和资源)）：`hybrid` 混合输入，`on` 单写者输入，`off` 原来的方式。前两种需要输入确认，和 `MIRROR_INPUT_ACKS=off` 一起设置时，或取其他值时，网关拒绝启动；混合输入总按确认判断（相当于 `MIRROR_INPUT_ACKS=on`）。单个标签页怎样换用别的方式见[排查 · 文字未送达](troubleshooting.md#文字未送达) |
 | `MIRROR_LIVE_TREE`       | `1`                               | 网关是否为每个标签页保存当前的页面（实时树），从它补齐新加入、重连、切回标签页和出错的查看端。`0` 改回快照加有上限的变化记录，变化记录装满后要网页重拍整页快照。其他值时网关拒绝启动 |
 
 ### 单点登录（OIDC）
@@ -147,7 +145,6 @@
 | `MIRROR_ACCOUNTS_DIR`                     | `<数据目录>/profile-accounts`     | 默认配置以外的浏览器配置存放 Chrome 资料的目录                                                                                                                     |
 | `MIRROR_PROXY_SUBSCRIPTION_ALLOW_PRIVATE` | 不设置                            | `1` 允许订阅地址指向私有、回环、链路本地和其他保留地址。不设置时，导入和刷新订阅只连接公网地址（`net/public-target.ts`），任何登录的用户都不能借订阅让网关访问内网 |
 | `MIRROR_CANVAS_SNAPSHOTS` | `0`（`compose.yml`）             | 诊断用，只在 `MIRROR_AGENT_HARDENING=0` 时起作用。不为 `0` 时，首次接入时已经加载完的页面由 rrweb 自己用 Worker 采集它的全部 canvas，这样的页面不再按 `MIRROR_CANVAS_SITES` 采样；页面还在加载时不会启动这个 Worker，所以其他页面照常按 `MIRROR_CANVAS_SITES` 采样。`0` 时和开启加固时一样，canvas 只按 `MIRROR_CANVAS_SITES` 采样 |
-| `MIRROR_SUBMIT_GUARD`    | `shadow`                          | 按回车前核对远程输入框的文字和工作台显示的是否一致。`off` 不核对；`shadow` 只统计结果（日志 `submit guard:`）；`on` 不一致时不发送回车（尚未默认开启）。其他值时网关拒绝启动 |
 | `MIRROR_LIVE_TREE_RING_EVENTS` | `2000`                      | 每个标签页留多少个最近的增量，用来只补发查看端缺的部分；更早的查看端改发合成的快照 |
 | `MIRROR_LIVE_TREE_RING_BYTES` | `2097152`（2 MiB）           | 同上，按字节计的上限 |
 | `MIRROR_LIVE_TREE_TAB_MAX_NODES` | `400000`                  | 一个文档的实时树超过这么多节点时，这个文档改用快照加变化记录 |
@@ -158,6 +155,7 @@
 | `MIRROR_LIVE_TREE_LOG`  | 开启                              | `0` 不再输出以 `live-tree:` 开头的实时树调试日志。这些日志只含标签页和节点的 id、数量和种类，不含页面内容（`hub/live-tree/metrics.ts`） |
 | `MIRROR_FFMPEG`          | `ffmpeg`                          | 画面模式截取显示用的 ffmpeg 程序 |
 | `MIRROR_DIAGNOSTIC_STDERR` | 不设置                          | `1` 把 Chromium 的标准错误输出写进服务端日志，排查浏览器启动失败时用；日志会变多 |
+| `MIRROR_INPUT_ACKS`、`MIRROR_PROXY_INPUT`、`MIRROR_SUBMIT_GUARD` | 不设置 | 不起作用，可以删掉：页面模式只有一种输入方式。设置了时网关照常启动，在日志里各提示一次 |
 | `MIRROR_EXIT_LOOKUP_URL` | `https://ipwho.is/`               | 检查出口时，经节点查询出口地址和时区的服务。测试用来指向本地的替身，一般不用改 |
 | `MIRROR_ASSET_MAX_BYTES` | `67108864`（64 MB）               | 经代理的单个网页资源的字节上限，超过即中断且不写入磁盘缓存。见[部署 · 资源与超时](deployment.md#资源与超时) |
 | `MIRROR_AGENT_HARDENING` | 开启                              | `0` 退回旧的采集脚本：替换的内置函数带 `__rrweb_original__` 标记、采集时临时插入隐藏 iframe、跨域 frame 的消息用固定名字、向上滚动时派发非可信的滚轮事件，rrweb 自己采集字体（canvas 见 `MIRROR_CANVAS_SNAPSHOTS`）。只在排查新行为引起的问题时使用。见[威胁模型 · 页面能否察觉](security.md#页面能否察觉) |

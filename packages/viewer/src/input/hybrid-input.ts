@@ -41,7 +41,6 @@ import { eventMods, keyEventMessage, keyMessage, sendKeyPress } from "./encode";
 import {
   CARET_KEYS,
   collectSubtreeNodeIds,
-  editExpect,
   hybridFieldElement,
   isImePlaceholderKey,
   pastedFiles,
@@ -926,9 +925,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     syncSelection(session);
     const tab = options.tab();
     if (tab === null) return;
-    const expect = editExpect(session.field.element, options.getNodeId);
     const down = keyMessage(tab, "down", "Enter", "Enter", mods);
-    options.send(expect === null ? down : { ...down, expect });
+    const node = nodeId(session);
+    options.send(node < 0 ? down : { ...down, expect: { node } });
     if (event !== null) forwarded.set(event.code || event.key, event);
     else options.send(keyMessage(tab, "up", "Enter", "Enter", mods));
     if (lab) lab.enters += 1;

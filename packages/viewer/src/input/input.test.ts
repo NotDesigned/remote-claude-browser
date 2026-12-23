@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { decodeUp, editHash, encodeMsg, type Up } from "@mirror/protocol";
+import { decodeUp, encodeMsg, type Up } from "@mirror/protocol";
 import { attachChangeCapture } from "./change";
 import { attachDefaultActionContainment, externalLink } from "./default-actions";
 import { createForwardedInputClock } from "./forwarded";
@@ -803,8 +803,8 @@ describe("P1 input capture", () => {
         key: "Enter",
         code: "Enter",
         mods: 0,
-        // What the field showed, for the gateway's submit guard.
-        expect: { node: 47, len: 5, hash: editHash("56789"), head: editHash("567") },
+        // The field it was pressed in, whose refused value would hold it back.
+        expect: { node: 47 },
       },
     ]);
     expect(timers.pending()).toBe(0);

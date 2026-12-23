@@ -1,7 +1,6 @@
 // One temporary Chrome with real recorder, replay, touch events, and gateway input dispatch.
-// Input acks run as the gateway runs them (MIRROR_INPUT_ACKS, "on" unless set), optionally over a
-// slow link (scripts/lib/slow-link.mts), and the last connection's inputs must each be
-// acknowledged once, in order, none refused.
+// Input acks run as the gateway runs them, optionally over a slow link (scripts/lib/slow-link.mts),
+// and the last connection's inputs must each be acknowledged once, in order, none refused.
 import assert from "node:assert/strict";
 import { chromium, webkit } from "playwright";
 import {
@@ -27,12 +26,7 @@ import {
   recordPage,
 } from "./lib/fixture-mirror.mts";
 import { describeLink, slowLinkConfig, slowSocket, type SlowSocket } from "./lib/slow-link.mts";
-import {
-  coverageProblems,
-  createAckHarness,
-  readLabScript,
-  smokeAckMode,
-} from "./lib/ack-harness.mts";
+import { coverageProblems, createAckHarness, readLabScript } from "./lib/ack-harness.mts";
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use limited-run.sh");
 const baseline = process.env.MOBILE_TOUCH_BASELINE === "1";
 const webkitViewer = process.env.MOBILE_TOUCH_ENGINE === "webkit";
@@ -70,12 +64,11 @@ const browser = await chromium.launch({
 let viewerBrowser = browser;
 const wss = new WebSocketServer({ server, path: "/ws" });
 const link = slowLinkConfig();
-const ackMode = smokeAckMode();
-console.log(`mobile-input: ${describeLink(link)}, MIRROR_INPUT_ACKS=${ackMode}`);
+console.log(`mobile-input: ${describeLink(link)}`);
 const sockets = new Set<{ raw: any; slow: SlowSocket }>();
 // The hub keeps the live tree unless MIRROR_LIVE_TREE=0, as the gateway does. Unlike the
-// gateway's, this hello offers only the ack caps, not tree1: the viewer asks for whole resyncs,
-// which are answered from the hub's state.
+// gateway's, this hello does not offer tree1: the viewer asks for whole resyncs, which are answered
+// from the hub's state.
 const liveTree = smokeLiveTree();
 const hub = new TabHub({ sessionId: "client-1", tabId: "mobile", liveTree });
 const received: Up[] = [];
@@ -127,7 +120,7 @@ try {
   });
   await remoteCdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
   hub.onNeedSnapshot(() => sendCmd("mobile", { cmd: "snapshot" }));
-  acks = createAckHarness({ mode: ackMode, hub: () => hub, sendCmd });
+  acks = createAckHarness({ hub: () => hub, sendCmd });
   const relay = createInputRelay({
     ...acks.relayDeps,
     agentLink: { async *msgs() {}, sendCmd },
@@ -165,7 +158,6 @@ try {
     const send = (text: string) => socket.send(text);
     greetViewer(send, {
       viewerId,
-      caps: acks!.caps,
       tab: "mobile",
       title: "Mobile fixture",
       url: remoteUrl,
@@ -632,24 +624,18 @@ try {
   await page.waitForTimeout(1_000);
   await acks!.settle();
   const lab = await page.evaluate(readLabScript, "mobile");
-  const ackProblems = ackMode === "off" ? [] : coverageProblems(lab);
-  if (ackMode === "off") checks.noAcksWhenOff = lab.acks.length === 0 && lab.stamped === 0;
-  else {
-    checks.inputAcksCoverEveryInputOnce = ackProblems.length === 0;
-    checks.inputAcksOnlyToTheirViewer = acks!.sent.every((entry) =>
-      entry.viewerId.startsWith("mobile-viewer-"),
-    );
-  }
+  const ackProblems = coverageProblems(lab);
+  checks.inputAcksCoverEveryInputOnce = ackProblems.length === 0;
+  checks.inputAcksOnlyToTheirViewer = acks!.sent.every((entry) =>
+    entry.viewerId.startsWith("mobile-viewer-"),
+  );
   const ackResult = {
-    mode: ackMode,
     link: describeLink(link),
     stamped: lab.stamped,
     acks: lab.acks.length,
     problems: ackProblems.slice(0, 5),
     dispatchOnly: lab.stats.dispatchOnlyAcks,
-    decayWhileOutstanding: lab.stats.decayWhileOutstanding,
     ackRtt: [lab.stats.ackRttP50, lab.stats.ackRttP95],
-    guard: acks!.guard,
   };
   console.log(`acks ${JSON.stringify(ackResult)}`);
   const result = {

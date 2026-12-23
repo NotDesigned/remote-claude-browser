@@ -269,7 +269,13 @@ describe("viewer hub with the live tree", () => {
     open = await harness();
     const viewer = await open.connect();
     const hello = viewer.received.find((down) => down.t === "hello");
-    expect(hello?.t === "hello" && hello.caps).toContain("tree1");
+    // The others have a page opened before the upgrade type with hybrid input, and wait for acks.
+    expect(hello?.t === "hello" && hello.caps).toEqual([
+      "ack1",
+      "hybridin1",
+      "hybriddef1",
+      "tree1",
+    ]);
     const before = viewer.received.length;
     const epoch = open.hubs[0]!.epoch;
     viewer.send({ t: "resync-req", tab: "T1", reason: "seq gap: expected 3, got 5" });

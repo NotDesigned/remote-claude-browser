@@ -255,7 +255,6 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         const tab = activeTab();
         return tab === null ? 0 : sequencer.lastStamped(tab);
       },
-      count: sequencer.count,
     },
     // The reason asks the gateway to answer this page alone from its cached state, not every
     // viewer from a new page snapshot; the mirror takes only the focused editor from it.
@@ -428,7 +427,6 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     onHeldChange: (cursors) => sendHeld(cursors),
     editableBusy: () =>
       echo.typingWithin(EDITABLE_TYPING_MS) || (isDriver() && !hybridInput.idle()),
-    editablePatchPatient: isDriver,
     onApplied: (tab, epoch, nextSeq) => {
       sequencer.applied(tab, epoch, nextSeq);
       // The field may have grown a line, or the page moved it.
@@ -553,7 +551,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   };
   sequencer.subscribe((settled) => {
     if (settled.tab === activeTab()) hybridInput.settled(settled);
-    // Shadow measurement: at a burst's final ack, does this replay's field hash as the page's?
+    if (!inputLabOn) return;
+    // At a burst's final ack, does this replay's field hash as the page's?
     let localHash: string | undefined;
     const edit = settled.edit;
     if (settled.final && edit && edit.node >= 0 && edit.hash !== "") {
@@ -563,14 +562,12 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         sequencer.count(localHash === edit.hash ? "hashMatchAtFinal" : "hashMismatchAtFinal");
       }
     }
-    if (inputLabOn) {
-      inputLab.settled.push({
-        ...settled,
-        at: performance.now(),
-        ...(localHash ? { localHash } : {}),
-      });
-      if (inputLab.settled.length > INPUT_LAB_LOG) inputLab.settled.shift();
-    }
+    inputLab.settled.push({
+      ...settled,
+      at: performance.now(),
+      ...(localHash ? { localHash } : {}),
+    });
+    if (inputLab.settled.length > INPUT_LAB_LOG) inputLab.settled.shift();
   });
   if (inputLabOn)
     (window as Window & { __mirrorInputLab?: InputLabHandle }).__mirrorInputLab = inputLab;
@@ -584,8 +581,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     else if (sampledFrames) dispatch({ type: "frame-rates", rates: null });
     sampledFrames = sample;
     paintedFrames = 0;
-    if (inputLabOn && sequencer.enabled())
-      dispatch({ type: "input-lab", stats: sequencer.stats() });
+    if (inputLabOn) dispatch({ type: "input-lab", stats: sequencer.stats() });
     const breakdown = sample ? pictureLatency.breakdown() : latency.breakdown();
     if (breakdown !== lastBreakdown) dispatch({ type: "latency", breakdown });
     lastBreakdown = breakdown;
@@ -652,8 +648,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   }
 
   const onHello = (message: Extract<Down, { t: "hello" }>) => {
-    // A new connection numbers its input from 1 again, and says whether acks are on.
-    sequencer.hello(message.caps);
+    sequencer.reset();
     liveTree = message.caps?.includes(CAP_LIVE_TREE) ?? false;
     // The inputlab keeps one connection's acks: their numbers start again with it.
     inputLab.acks.length = 0;
@@ -798,7 +793,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     },
     onStateChange(state, reconnected) {
       if (disposed) return;
-      if (state !== "open") sequencer.connectionLost();
+      if (state !== "open") sequencer.reset();
       dispatch({ type: "connection", state });
       presentation.connectionChanged(state, reconnected);
       if (state === "ended") {

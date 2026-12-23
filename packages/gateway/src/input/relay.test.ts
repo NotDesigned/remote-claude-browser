@@ -40,10 +40,7 @@ function harness(
     /** Holds back Chromium's answer to a command. */
     cdpAnswer?: (params: Record<string, unknown> | undefined) => Promise<unknown> | undefined;
     remotePlatform?: () => "mac" | "other";
-    hooks?: Pick<
-      Parameters<typeof createInputRelay>[0],
-      "onDispatched" | "beforeDispatch" | "onReset"
-    >;
+    hooks?: Pick<Parameters<typeof createInputRelay>[0], "onDispatched" | "onReset">;
   } = {},
 ) {
   const cdp: { sessionId: string; method: string; params?: Record<string, unknown> }[] = [];
@@ -136,29 +133,6 @@ describe("InputRelay acknowledgement hooks", () => {
       ["driver", 4, true],
       ["spectator", 5, false],
     ]);
-  });
-
-  it("runs the guard in the queue right before dispatch, and false refuses the input", async () => {
-    const order: string[] = [];
-    const reported: boolean[] = [];
-    const h = harness({
-      hooks: {
-        beforeDispatch: async (_viewer, msg) => {
-          order.push(`guard ${msg.t}`);
-          return msg.t !== "key";
-        },
-        onDispatched: (_viewer, _msg, ok) => reported.push(ok),
-      },
-    });
-    const enter = { t: "key", tab: "tab-1", kind: "down", key: "Enter", code: "Enter", mods: 0 };
-    const results = await Promise.all([
-      h.relay("driver", { t: "text", tab: "tab-1", insert: "a" }),
-      h.relay("driver", enter as InputMsg),
-    ]);
-    expect(results).toEqual([true, false]);
-    expect(order).toEqual(["guard text", "guard key"]);
-    expect(reported).toEqual([true, false]);
-    expect(h.cdp.map((entry) => entry.method)).toEqual(["Input.insertText"]);
   });
 
   it("serializes queued tasks with input", async () => {
@@ -361,7 +335,7 @@ describe("InputRelay", () => {
       key: "Enter",
       code: "Enter",
       mods: 0,
-      expect: { node, len: 5, hash: "00000000", head: "00000000" },
+      expect: { node },
     });
     expect(await h.relay("driver", select)).toBe(false);
     // The composer (node 42) was typed into with keys: its Enter is not stale.

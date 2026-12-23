@@ -6,15 +6,7 @@
  * itself (a number, a date) keeps its editing and caret defaults, and change capture (change.ts)
  * sends what no key made; browser/page shortcuts are contained. `text` is a paste outside any field.
  */
-import {
-  expectHead,
-  Mod,
-  editHash,
-  editableText,
-  normalizeEditableText,
-  type EditExpect,
-  type TabId,
-} from "@mirror/protocol";
+import { Mod, type TabId } from "@mirror/protocol";
 import { createForwardedInputClock, type ForwardedInputClock } from "./forwarded";
 import { isElement, type SendInput } from "./pointer";
 import { eventMods, isPasteShortcut, keyEventMessage, sendKeyPress } from "./encode";
@@ -184,14 +176,13 @@ export function attachKeyCapture(options: KeyCaptureOptions): () => void {
   const now = options.now ?? Date.now;
   const forwardedClock = options.forwardedClock ?? createForwardedInputClock();
   let focused: EditableFocus | null = null;
-  // Enter says what the field showed when it went down, for the gateway's submit guard; the
-  // socket drops it again for a gateway without input acks.
+  // Enter says which control it was pressed in: one whose value the page refused holds it back.
   const send: SendInput = (message) => {
     if (message.t !== "key" || message.kind !== "down" || message.key !== "Enter")
       return options.send(message);
     const active = deepActiveElement(options.focusRoot ?? options.doc);
-    const expect = active === null ? null : editExpect(active, options.getNodeId);
-    options.send(expect === null ? message : { ...message, expect });
+    const node = active !== null && isValueEchoField(active) ? options.getNodeId(active) : -1;
+    options.send(node < 0 ? message : { ...message, expect: { node } });
   };
   let enterDown = false;
   const composingKeyUps = new Set<string>();
@@ -351,36 +342,6 @@ export function quietKeyboardCorrections(target: EventTarget | null): void {
   if (input.getAttribute("autocapitalize") !== "off") input.setAttribute("autocapitalize", "off");
   if (input.getAttribute("autocorrect") !== "off") input.setAttribute("autocorrect", "off");
   if (input.getAttribute("spellcheck") !== "false") input.setAttribute("spellcheck", "false");
-}
-
-/**
- * What a mirror field shows, as the submit guard compares it with the page's field: its rrweb id
- * (the editing host's, for rich editors), the length and editHash of its normalized text, and the
- * hash of all but its last expectTail(len) code units. A password shows a mask here, not its text:
- * its hash is "", which the guard skips. Null outside a text field.
- */
-export function editExpect(element: Element, getNodeId: (node: Node) => number): EditExpect | null {
-  let field: HTMLElement;
-  let raw: string;
-  if (isValueEchoField(element)) {
-    field = element;
-    raw = typeof element.value === "string" ? element.value : "";
-  } else {
-    const host = editingHostOf(element);
-    if (host === null) return null;
-    field = host;
-    raw = editableText(host);
-  }
-  const node = getNodeId(field);
-  if (node < 0) return null;
-  if (isPasswordField(field)) return { node, len: raw.length, hash: "", head: "" };
-  const text = normalizeEditableText(raw);
-  return {
-    node,
-    len: text.length,
-    hash: editHash(text),
-    head: expectHead(text),
-  };
 }
 
 /** Return the real focused element, descending through same-origin active iframe elements. */

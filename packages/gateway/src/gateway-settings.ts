@@ -2,7 +2,6 @@ import { oidcSettingsFromEnv } from "./auth/oidc";
 import { assetLimitsFromEnv } from "./assets/limits";
 import { configuredBrowserEngine } from "./browser/engine";
 import { processLiveTreeConfig } from "./hub/live-tree/config";
-import { inputAckConfig, proxyInputConfig } from "./input/acks";
 import { assertProductionSafe } from "./production-guard";
 import { gatewayHost, trustedProxies, viewerRoot } from "./serving";
 import { idleKeepPerUser, sessionIdleGraceMs, tabRestMs } from "./session/resource-policy";
@@ -15,6 +14,9 @@ function address(env: NodeJS.ProcessEnv, name: string, example: string): string 
   return value || undefined;
 }
 
+/** Variables of earlier releases, which chose what is no longer a choice (docs/configuration.md). */
+const REMOVED = ["MIRROR_INPUT_ACKS", "MIRROR_PROXY_INPUT", "MIRROR_SUBMIT_GUARD"];
+
 /**
  * The environment variables of the gateway's application layer, read and checked in one place. It
  * opens nothing, so a malformed or unsafe value stops the gateway before it has touched a database,
@@ -22,9 +24,8 @@ function address(env: NodeJS.ProcessEnv, name: string, example: string): string 
  */
 export function gatewaySettings(env: NodeJS.ProcessEnv = process.env) {
   assertProductionSafe(env);
-  // Read again where they are used; an unknown mode stops the gateway here, not at first input.
-  inputAckConfig(env);
-  proxyInputConfig(env);
+  for (const name of REMOVED)
+    if (env[name]) console.warn(`${name} no longer has an effect and can be removed`);
   const e2e = env.MIRROR_E2E === "1";
   const port = Number(env.GATEWAY_PORT ?? 3000);
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535)

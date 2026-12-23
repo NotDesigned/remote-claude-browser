@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { editHash, type Up } from "@mirror/protocol";
+import { type Up } from "@mirror/protocol";
 import { attachKeyCapture } from "./keys";
 import { attachTouchCapture, type TouchCaptureOptions } from "./touch";
 
@@ -387,8 +387,7 @@ describe("mobile input capture", () => {
         key: "Enter",
         code: "Enter",
         mods: 0,
-        // A soft keyboard's Return also says what the field showed (submit guard).
-        expect: { node: 30, len: 0, hash: editHash(""), head: editHash("") },
+        expect: { node: 30 },
       },
       { t: "key", tab: "T1", kind: "up", key: "Enter", code: "Enter", mods: 0 },
     ]);

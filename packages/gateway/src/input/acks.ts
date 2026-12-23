@@ -29,12 +29,9 @@
 import {
   MAX_ACK_FAILED,
   UNKNOWN_FENCE_ERROR,
-  expectHead,
-  expectTail,
   isAckedInput,
   isIseq,
   type CmdRes,
-  type EditExpect,
   type InputAckMsg,
 } from "@mirror/protocol";
 import { withDeadline } from "../deadline";
@@ -52,92 +49,24 @@ export const FENCE_TIMEOUT_MS = 1_000;
 /** Closed tabs remembered, so input still on its way to one starts nothing for it. */
 const FORGOTTEN_TABS = 256;
 
-export type InputAcksMode = "off" | "shadow" | "on";
-export type SubmitGuardMode = "off" | "shadow" | "on";
-export type GuardClass = "match" | "rewrite" | "stale" | "focus" | "timeout";
-
-/** The modes an environment variable names; anything else is a configuration error. */
-export function parseAckMode(name: string, raw: string | undefined, fallback: InputAcksMode) {
-  if (raw === undefined || raw === "") return fallback;
-  if (raw === "off" || raw === "shadow" || raw === "on") return raw;
-  throw new Error(`${name} must be off, shadow or on`);
-}
-
-/**
- * MIRROR_INPUT_ACKS and MIRROR_SUBMIT_GUARD, both "shadow" unless set. Read at startup, which
- * refuses a value it does not know.
- */
-export function inputAckConfig(env: Record<string, string | undefined> = process.env): {
-  acks: InputAcksMode;
-  guard: SubmitGuardMode;
-} {
-  return {
-    acks: parseAckMode("MIRROR_INPUT_ACKS", env.MIRROR_INPUT_ACKS, "shadow"),
-    guard: parseAckMode("MIRROR_SUBMIT_GUARD", env.MIRROR_SUBMIT_GUARD, "shadow"),
-  };
-}
-
-export type ProxyInputMode = "off" | "on" | "hybrid";
-
-/**
- * MIRROR_PROXY_INPUT: how page-mode tabs type, "off" unless set. "off" is the legacy way; "on"
- * makes single-writer input (`proxyin1`) the default and offers hybrid input (`hybridin1`) to tabs
- * that ask for it (`?input=hybrid`); "hybrid" makes hybrid input the default (`hybriddef1`) and
- * still offers single-writer input to tabs that ask (`?input=proxy`). Both need input acks, so
- * "on" or "hybrid" with MIRROR_INPUT_ACKS=off is refused at startup, as is a value it does not
- * know.
- */
-export function proxyInputConfig(
-  env: Record<string, string | undefined> = process.env,
-): ProxyInputMode {
-  const raw = env.MIRROR_PROXY_INPUT;
-  const mode = raw === undefined || raw === "" ? "off" : raw;
-  if (mode !== "off" && mode !== "on" && mode !== "hybrid")
-    throw new Error("MIRROR_PROXY_INPUT must be off, on or hybrid");
-  if (mode !== "off" && inputAckConfig(env).acks === "off")
-    throw new Error(
-      `MIRROR_PROXY_INPUT=${mode} needs input acks: MIRROR_INPUT_ACKS must not be off`,
-    );
-  return mode;
-}
-
-/**
- * `hello.caps` for a gateway running acks in this mode, and the input modes it offers: single-writer
- * and hybrid input with "on" or "hybrid" (only with acks), hybrid as the default with "hybrid".
- */
-export function ackCaps(mode: InputAcksMode, proxy: ProxyInputMode = "off"): string[] {
-  const caps = mode === "off" ? [] : mode === "shadow" ? ["ack1"] : ["ack1", "ackecho1"];
-  if (mode === "off" || proxy === "off") return caps;
-  return proxy === "hybrid"
-    ? [...caps, "proxyin1", "hybridin1", "hybriddef1"]
-    : [...caps, "proxyin1", "hybridin1"];
-}
-
 export interface AckHub {
   readonly docId: number;
   whenFenced(n: number, timeoutMs: number): Promise<FenceResult | "timeout">;
 }
 
 export interface AckSchedulerDeps {
-  /** Sends `{cmd:"fence", n, text}` to the tab's page. */
-  fence(tab: string, n: number, text?: boolean): Promise<CmdRes>;
+  /** Sends `{cmd:"fence", n}` to the tab's page. */
+  fence(tab: string, n: number): Promise<CmdRes>;
   hubFor(tab: string): AckHub | undefined;
   /** To one viewer only; nothing happens when it has left. */
   sendTo(viewerId: string, down: InputAckMsg): void;
   /** The relay's tab queue (InputRelay.enqueue). */
   enqueue(tab: string, task: () => Promise<void>): void;
-  /** The submit guard; "off" when not given. */
-  guard?: SubmitGuardMode;
   now?: () => number;
   setTimer?: (callback: () => void, delayMs: number) => unknown;
   clearTimer?: (timer: unknown) => void;
   /** How long each fence took, from sending it to its place in the stream (diagnostics). */
   onFenceTime?(ms: number): void;
-  /**
-   * Each submit-guard decision, as its class only; `detail`, for a verdict other than match, is
-   * what the check saw, in numbers (guardDetail).
-   */
-  onGuard?(tab: string, kind: GuardClass, refused: boolean, detail?: string): void;
 }
 
 interface TabState {
@@ -163,8 +92,6 @@ interface TabState {
 export interface AckScheduler {
   /** Relay hook: an input's dispatch settled. */
   noteDispatched(viewerId: string, msg: InputMsg, ok: boolean): void;
-  /** Relay hook: the submit guard, for an Enter that carries `expect`. */
-  beforeDispatch(viewerId: string, msg: InputMsg): Promise<boolean>;
   /**
    * Input refused before it reached the relay: it is noted in the tab's queue, after the input
    * queued before it.
@@ -174,53 +101,8 @@ export interface AckScheduler {
   reset(tab: string): void;
   /** Relay hook: the tab is gone; nothing more is fenced or kept for it. */
   forget(tab: string): void;
-  /** Counts of submit-guard classes since start (diagnostics). */
-  guardCounts(): Record<GuardClass, number>;
   /** Fences sent since start (diagnostics). */
   fenceCount(): number;
-}
-
-/**
- * The submit guard's verdict on what the page's field holds against what the viewer showed when
- * Enter was pressed.
- */
-export function classifySubmit(expect: EditExpect, fence: FenceResult | "timeout"): GuardClass {
-  if (fence === "timeout") return "timeout";
-  const edit = fence.edit;
-  if (edit === null || edit.node !== expect.node) return "focus";
-  if (edit.hash === expect.hash) return "match";
-  const text = fence.text;
-  // Only the tail may differ, and a text keeps a head (expectTail is at most half of it): with
-  // none, any short text the page holds would pass as a rewrite of what was shown.
-  const tail = expectTail(expect.len);
-  if (
-    text !== undefined &&
-    expect.len - tail > 0 &&
-    Math.abs(edit.len - expect.len) <= tail &&
-    expectHead(text, expect.len) === expect.head
-  )
-    return "rewrite";
-  return "stale";
-}
-
-/**
- * What a submit check other than a match saw, in numbers only, never the text: the field's
- * length here and on the page, and whether the page's text begins as the field here did. Tells a
- * field here still holding sent text (longer here, beginning differs) from a page that rewrote
- * some of it (same length; the beginning differs only for a rewrite near the start).
- */
-export function guardDetail(
-  expect: EditExpect,
-  fence: FenceResult | "timeout",
-): string | undefined {
-  if (fence === "timeout" || fence.edit === null) return undefined;
-  const head =
-    fence.text === undefined
-      ? "unknown"
-      : expectHead(fence.text, expect.len) === expect.head
-        ? "same"
-        : "differs";
-  return `here ${expect.len} page ${fence.edit.len} head ${head}`;
 }
 
 export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
@@ -233,7 +115,6 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
       return timer;
     });
   const clearTimer = deps.clearTimer ?? ((timer: unknown) => clearTimeout(timer as never));
-  const guardMode = deps.guard ?? "off";
   const tabs = new Map<string, TabState>();
   const nextFence = new Map<string, number>();
   /** Tabs that have closed: input still on its way to them gets a stray ack. */
@@ -243,13 +124,6 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
     string,
     { viewerId: string; tab: string; iseq: number; failed: number[]; timer: unknown }
   >();
-  const guardCounts: Record<GuardClass, number> = {
-    match: 0,
-    rewrite: 0,
-    stale: 0,
-    focus: 0,
-    timeout: 0,
-  };
   let fences = 0;
 
   const fenceNumber = (tab: string) => {
@@ -259,8 +133,8 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
   };
 
   /** The page's answer to a fence; one that fails or comes too late is not ok. */
-  const askFence = (tab: string, n: number, text?: boolean): Promise<CmdRes> =>
-    withDeadline(deps.fence(tab, n, text), FENCE_TIMEOUT_MS, "fence timed out").catch(() => ({
+  const askFence = (tab: string, n: number): Promise<CmdRes> =>
+    withDeadline(deps.fence(tab, n), FENCE_TIMEOUT_MS, "fence timed out").catch(() => ({
       reqId: 0,
       ok: false,
     }));
@@ -453,57 +327,6 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
       deps.enqueue(msg.tab, async () => scheduler.noteDispatched(viewerId, msg, false));
     },
 
-    async beforeDispatch(_viewerId, msg) {
-      if (guardMode === "off" || msg.t !== "key" || msg.kind !== "down" || msg.key !== "Enter")
-        return true;
-      const expect = msg.expect;
-      if (expect === undefined || typeof expect !== "object") return true;
-      // A password reports no hash: nothing to compare.
-      if (expect.hash === "") return true;
-      const state = tabs.get(msg.tab);
-      if (state !== undefined && agentFor(msg.tab, state) === "legacy") return true;
-      const n = fenceNumber(msg.tab);
-      fences += 1;
-      // One deadline for the page's answer and its place in the stream together.
-      const deadline = now() + FENCE_TIMEOUT_MS;
-      // Sent now, before Enter: the page reads its field when the command runs.
-      const asked = askFence(msg.tab, n, true);
-      let seen: FenceResult | "timeout" = "timeout";
-      const judged = (async (): Promise<GuardClass | null> => {
-        const reply = await asked;
-        if (reply.err === UNKNOWN_FENCE_ERROR) {
-          if (state !== undefined) state.agent = "legacy";
-          return null;
-        }
-        const hub = reply.ok ? deps.hubFor(msg.tab) : undefined;
-        const fence =
-          (await hub?.whenFenced(n, Math.max(0, deadline - now()))) ?? ("timeout" as const);
-        // Its own password-like report: the page's field has no hash to compare either.
-        if (fence !== "timeout" && fence.edit !== null && fence.edit.hash === "") return null;
-        seen = fence;
-        return classifySubmit(expect, fence);
-      })();
-      const record = (kind: GuardClass | null, refused: boolean) => {
-        if (kind === null) return;
-        guardCounts[kind] += 1;
-        deps.onGuard?.(
-          msg.tab,
-          kind,
-          refused,
-          kind === "match" ? undefined : guardDetail(expect, seen),
-        );
-      };
-      // Shadow only counts: Enter goes at once, and the verdict is counted when it comes.
-      if (guardMode === "shadow") {
-        void judged.then((kind) => record(kind, false)).catch(() => undefined);
-        return true;
-      }
-      const kind = await judged;
-      const refused = kind !== null && kind !== "match" && kind !== "rewrite";
-      record(kind, refused);
-      return !refused;
-    },
-
     reset(tab) {
       const state = tabs.get(tab);
       if (state === undefined) return;
@@ -526,7 +349,6 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
       if (forgotten.size > FORGOTTEN_TABS) forgotten.delete(forgotten.values().next().value!);
     },
 
-    guardCounts: () => ({ ...guardCounts }),
     fenceCount: () => fences,
   };
   return scheduler;

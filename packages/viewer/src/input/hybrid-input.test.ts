@@ -464,7 +464,7 @@ describe("hybrid input: delivery", () => {
     expect(t.log()).toEqual(["Ctrl+a", "ArrowRight", "char:!"]);
   });
 
-  it("sends Enter after the edits before it, with what the field shows", () => {
+  it("sends Enter after the edits before it, naming the field it was pressed in", () => {
     const t = setup();
     t.focus();
     t.type("hi");
@@ -472,7 +472,7 @@ describe("hybrid input: delivery", () => {
     expect(enter.defaultPrevented).toBe(true);
     const down = t.sent.at(-1) as Extract<Up, { t: "key" }>;
     expect(down).toMatchObject({ key: "Enter", kind: "down" });
-    expect(down.expect).toMatchObject({ node: 7, len: 2, hash: editHash("hi") });
+    expect(down.expect).toEqual({ node: 7 });
     t.emit("keyup", { key: "Enter", code: "Enter" });
     expect(t.sent.at(-1)).toMatchObject({ key: "Enter", kind: "up" });
   });

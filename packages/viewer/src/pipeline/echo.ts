@@ -17,16 +17,16 @@
  * sent message in the composer while the next one was typed after it; the reconcile is asked for
  * as soon as that change arrives.
  *
- * With input acks (`acks`, a gateway with `ackecho1`), "typing settles" is no longer a guess from
- * a timer: a field stays held while any input is unacknowledged, until the final ack after its
- * last input has settled (input/input-seq.ts). A final ack the gateway could not fence (an agent
- * from before fences, a page that did not answer) says nothing about the page's field: the filter
- * then goes back to the timers until a fenced ack comes again. That ack carries the hash of what the page's field
- * holds, compared with what this replay's field holds after it has applied everything before the
- * ack: equal, and the two are provably in step, so what was held back is dropped; different, and
- * the reconcile is asked for at once. An ack that covers Enter with the page's field empty, while
- * this one still shows text, is the page having sent and cleared it. The decay timer stays only as
- * a ceiling (ACK_LIVENESS_MS) for acks that never come.
+ * While this viewer drives, input acks (`acks`) say when typing has settled: a field stays held
+ * while any input is unacknowledged, until the final ack after its last input has settled
+ * (input/input-seq.ts). That ack carries the hash of what the page's field holds, compared with what
+ * this replay's field holds after it has applied everything before the ack: equal, and the two are
+ * provably in step, so what was held back is dropped; different, and the reconcile is asked for at
+ * once. An ack that covers Enter with the page's field empty, while this one still shows text, is
+ * the page having sent and cleared it. ACK_LIVENESS_MS is only a ceiling for acks that never come.
+ * A final ack the gateway could not fence (a page that did not answer in time) says nothing about
+ * the page's field: the filter then goes by the time since the last key (DECAY_MS) until a fenced
+ * ack comes again.
  */
 import {
   EventType,
@@ -37,7 +37,7 @@ import {
   type eventWithTime,
 } from "@mirror/protocol";
 import { compact } from "../input/hybrid-plan";
-import type { InputLabCounter, SettledAck } from "../input/input-seq";
+import type { SettledAck } from "../input/input-seq";
 import {
   deepActiveElement,
   isContenteditableEchoField,
@@ -102,15 +102,13 @@ const MAX_ACKS_DURING_COMPOSITION = 16;
 
 /** The input acks the filter follows, for the tab in view (input/input-seq.ts). */
 export interface EchoAcks {
-  /** The gateway has `ackecho1`: acks decide the editing window. */
+  /** This viewer drives: acks decide the editing window. */
   enabled(): boolean;
   subscribe(listener: (settled: SettledAck) => void): () => void;
   /** Inputs sent and not yet settled. */
   outstanding(): number;
   /** The newest iseq sent. */
   lastStamped(): number;
-  /** Shadow measurement (inputlab). */
-  count?(counter: InputLabCounter): void;
 }
 
 export interface EchoFilter extends Stage {
@@ -342,8 +340,6 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
         armDecay(nodeId, current);
         return;
       }
-      // The page has not answered for everything typed yet: shadow measurement of acks.
-      if ((acks?.outstanding() ?? 0) > 0) acks?.count?.("decayWhileOutstanding");
       options.onWindowClosed?.({ nodeId, ms: now() - current.lastKeyTs, how: "decay" });
       reconcile(nodeId);
     }, remaining);

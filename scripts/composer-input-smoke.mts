@@ -6,9 +6,9 @@
 // soft keyboard's Return with no key event, the send button, Ctrl+Enter, a page that clears after a
 // round trip, a Backspace or an autocorrect just after sending): nothing may stay in either one.
 //
-// Input acks (MIRROR_INPUT_ACKS, "on" unless set) run as the gateway runs them, and the viewer's
-// inputlab is checked: every input acknowledged once and in order, none refused, the page's field
-// hash matching the replay's at the end of each burst, and the ack's round trip. A slow link
+// Input acks run as the gateway runs them, and the viewer's inputlab is checked: every input
+// acknowledged once and in order, none refused, the page's field hash matching the replay's at the
+// end of each burst, and the ack's round trip. A slow link
 // (scripts/lib/slow-link.mts: SMOKE_RTT_MS, SMOKE_JITTER_MS, SMOKE_STALL_RATE) can sit between
 // the gateway and the viewers. "slow-page" has the page apply IME text 400 ms late; "textarea"
 // checks that a burst's last value is in the stream before its ack; "paste" pastes 60 lines into
@@ -63,7 +63,6 @@ import {
 import { encodeDownOnce, TabHub } from "../packages/gateway/src/hub/tabhub";
 import { pageSyncMetrics } from "../packages/gateway/src/hub/live-tree/metrics";
 import { createInputRelay, type InputMsg } from "../packages/gateway/src/input/relay";
-import { ackCaps } from "../packages/gateway/src/input/acks";
 import { ViewerConn } from "../packages/gateway/src/ws/viewerconn";
 import { serveViewer } from "./lib/viewer-server.mjs";
 import { chromePath } from "./lib/chrome.mjs";
@@ -83,7 +82,6 @@ import {
   createAckHarness,
   percentile,
   readLabScript,
-  smokeAckMode,
   type AckHarness,
 } from "./lib/ack-harness.mts";
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use limited-run.sh");
@@ -104,7 +102,6 @@ const browser = await chromium.launch({
 });
 const wss = new WebSocketServer({ server, path: "/ws" });
 const link = slowLinkConfig();
-const ackMode = smokeAckMode();
 const device = process.env.SMOKE_DEVICE ?? "";
 if (!["", "desktop", "iphone", "pixel"].includes(device))
   throw new Error("SMOKE_DEVICE must be desktop, iphone or pixel");
@@ -120,10 +117,8 @@ const contextFor = (softKeyboard: boolean): BrowserContextOptions => {
     : { viewport: { width: 1100, height: 800 } };
 };
 const liveTree = smokeLiveTree();
-// The caps the gateway's hello carries in this configuration (ws/viewer-hub.ts).
-const helloCaps = [...ackCaps(ackMode, "hybrid"), ...(liveTree ? [CAP_LIVE_TREE] : [])];
 console.log(
-  `composer-input: ${describeLink(link)}, MIRROR_INPUT_ACKS=${ackMode}${
+  `composer-input: ${describeLink(link)}${
     device ? `, ${device}` : ""
   }, MIRROR_LIVE_TREE=${liveTree ? 1 : 0}`,
 );
@@ -201,7 +196,6 @@ async function run(
   });
   hub.onNeedSnapshot(() => sendCmd("composer", { cmd: "snapshot" }));
   const acks = createAckHarness({
-    mode: ackMode,
     hub: () => hub,
     sendCmd,
     pageText: () =>
@@ -278,7 +272,7 @@ async function run(
     // The tab's state goes through the viewer's connection, as on the gateway.
     greetViewer(send, {
       viewerId: "viewer",
-      caps: helloCaps,
+      caps: liveTree ? [CAP_LIVE_TREE] : [],
       tab: "composer",
       title: "Composer",
       url: remoteUrl,
@@ -1290,34 +1284,26 @@ async function textarea({ label, page, remote, mirrored, type }: Mirror): Promis
   console.log(`${label}: a plain textarea follows bursts of typing.`);
 }
 
-/** The ack checks for one run (nothing to check with MIRROR_INPUT_ACKS=off but that none came). */
+/** The ack checks for one run. */
 async function checkAcks(label: string, name: string, page: Page, acks: AckHarness) {
   await page.waitForTimeout(500);
   await acks.settle();
   const report = await page.evaluate(readLabScript, "composer");
-  if (acks.mode === "off") {
-    assert.equal(report.acks.length, 0, `${label} ${name}: acks came with MIRROR_INPUT_ACKS=off`);
-    assert.equal(report.stamped, 0, `${label} ${name}: input was stamped without ack1`);
-    return;
-  }
   const finals = report.settled.filter((settled) => settled.final);
   const compared = finals.filter((settled) => settled.localHash !== undefined && settled.edit);
   const matched = compared.filter((settled) => settled.localHash === settled.edit!.hash).length;
   // From the last key into a field to its echo window closing, as the viewer's echo filter saw it.
   const windowMs = report.windows.map((closed) => closed.ms);
-  const guardFences = Object.values(acks.guard).reduce((sum, count) => sum + count, 0);
-  const inputFences = (acks.scheduler()?.fenceCount() ?? 0) - guardFences;
+  const fences = acks.scheduler()?.fenceCount() ?? 0;
   const result = {
     label,
     run: name,
     link: describeLink(link),
-    mode: acks.mode,
     stamped: report.stamped,
     acks: acks.sent.length,
-    fences: acks.scheduler()?.fenceCount() ?? 0,
+    fences,
     finals: finals.length,
-    guardFences,
-    fencesPerBurst: finals.length === 0 ? null : Number((inputFences / finals.length).toFixed(2)),
+    fencesPerBurst: finals.length === 0 ? null : Number((fences / finals.length).toFixed(2)),
     maxAckBytes: Math.max(0, ...acks.sent.map((entry) => entry.bytes)),
     maxAckDeflated: Math.max(0, ...acks.sent.map((entry) => entry.deflated)),
     pageHash: `${acks.pageHash.match}/${acks.pageHash.match + acks.pageHash.mismatch}`,
@@ -1335,9 +1321,7 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
       .map((settled) => [settled.iseq, settled.final, Math.round(settled.rtt!)]),
     fenceP95: percentile(acks.fenceTimes, 0.95),
     finalLags: acks.finalLags.map(Math.round),
-    guard: acks.guard,
     dispatchOnly: report.stats.dispatchOnlyAcks,
-    decayWhileOutstanding: report.stats.decayWhileOutstanding,
     ackRtt: [report.stats.ackRttP50, report.stats.ackRttP95],
     latency: report.latency,
   };
@@ -1373,7 +1357,7 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
   if (result.fencesPerBurst !== null && !name.startsWith("selectAll"))
     assert.ok(
       result.fencesPerBurst <= 2,
-      `${label} ${name}: ${result.fencesPerBurst} fences per burst (${inputFences} for ${finals.length})`,
+      `${label} ${name}: ${result.fencesPerBurst} fences per burst (${fences} for ${finals.length})`,
     );
   // The replay's own field, at each burst's final ack, hashes as the page's in the textarea, where
   // the page changes nothing itself. In the composer the page clears what Enter sent and rewrites
@@ -2718,6 +2702,8 @@ const leftOut: Record<string, string | false> = {
   // The page's own typing into a focused composer is answered with whole snapshots without the
   // live tree, which the ack checks count against a run: dictation runs with it, as deployed.
   voice: !liveTree && "voice runs only with the live tree, and MIRROR_LIVE_TREE=0 here",
+  // Without it, a composer the page mounts anew is caught up on with a whole snapshot, too.
+  remount: !liveTree && "remount runs only with the live tree, and MIRROR_LIVE_TREE=0 here",
 };
 const allRuns: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> = [
   ["Desktop", false, rounds, "rounds"],

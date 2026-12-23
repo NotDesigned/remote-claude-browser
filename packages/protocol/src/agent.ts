@@ -46,9 +46,9 @@ export type AgentMsg =
   /**
    * The answer to a `fence`, emitted after every effect of earlier input reached the recorder: it
    * travels in the ordered stream like `rrweb`, so everything before it in the stream happened
-   * first. `text` (submit-guard fences only) never leaves the gateway.
+   * first.
    */
-  | { kind: "fence"; docId: number; n: number; edit: EditState | null; text?: string }
+  | { kind: "fence"; docId: number; n: number; edit: EditState | null }
   | ({ kind: "cmdres" } & CmdRes);
 
 /**
@@ -84,8 +84,8 @@ export type AgentCmd =
    * and in view (Chrome leaves it some lines up). An agent from before answers ok:false.
    */
   | { cmd: "caret-tail"; reqId: number; phase: "mark" | "restore" }
-  /** Emit a `fence` message once earlier input has settled; `text` only for the submit guard. */
-  | { cmd: "fence"; reqId: number; n: number; text?: boolean }
+  /** Emit a `fence` message once earlier input has settled. */
+  | { cmd: "fence"; reqId: number; n: number }
   | { cmd: "ping"; reqId: number }; // liveness
 
 /** What an agent from before fences answers one with. */

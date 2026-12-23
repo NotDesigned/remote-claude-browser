@@ -179,7 +179,7 @@ describe("the page clearing an editor after Enter sent its text", () => {
 });
 
 describe.each([
-  { mode: "legacy", ackMode: false },
+  { mode: "timers", ackMode: false },
   { mode: "ack", ackMode: true },
 ])("the composer cleared after Enter while the next message is typed ($mode)", ({ ackMode }) => {
   function ackSetup(extra: { composing?: () => boolean } = {}) {

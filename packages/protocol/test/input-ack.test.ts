@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  CAP_ACK_ECHO,
-  CAP_INPUT_ACKS,
-  CAP_PROXY_INPUT,
   MAX_KEY_TEXT,
   decodeDown,
   decodeUp,
@@ -10,7 +7,6 @@ import {
   editableText,
   editHash,
   encodeMsg,
-  expectTail,
   isAckedInput,
   isInputUp,
   isIseq,
@@ -89,7 +85,7 @@ describe("input acknowledgements on the wire", () => {
         code: "Enter",
         mods: 0,
         iseq: 2,
-        expect: { node: 4, len: 2, hash: editHash("hi"), head: editHash("") },
+        expect: { node: 4 },
       },
       { t: "text", tab: "T", insert: "x", iseq: 3 },
       { t: "value", tab: "T", nodeId: 4, value: "x", iseq: 4 },
@@ -128,14 +124,6 @@ describe("input acknowledgements on the wire", () => {
     expect(isAckedInput({ t: "ping", id: 1, sentTs: 0 })).toBe(false);
   });
 
-  it("lets the page rewrite at most half of a short text at Enter", () => {
-    expect(expectTail(0)).toBe(0);
-    expect(expectTail(3)).toBe(1);
-    expect(expectTail(20)).toBe(10);
-    expect(expectTail(32)).toBe(16);
-    expect(expectTail(500)).toBe(16);
-  });
-
   it("accepts only positive safe integers as iseq", () => {
     expect(isIseq(1)).toBe(true);
     expect(isIseq(2 ** 40)).toBe(true);
@@ -143,22 +131,11 @@ describe("input acknowledgements on the wire", () => {
       expect(isIseq(bad)).toBe(false);
   });
 
-  it("names the capabilities and the old agent's answer", () => {
-    expect(CAP_INPUT_ACKS).toBe("ack1");
-    expect(CAP_ACK_ECHO).toBe("ackecho1");
+  it("names the old agent's answer", () => {
     expect(UNKNOWN_FENCE_ERROR).toBe("unknown command: fence");
-    const hello: Down = {
-      t: "hello",
-      viewerId: "v",
-      role: "driver",
-      sessionId: "s",
-      caps: [CAP_INPUT_ACKS, CAP_ACK_ECHO],
-    };
-    expect(decodeDown(encodeMsg(hello))).toEqual(hello);
   });
 
-  it("names single-writer input and carries a key's typed text", () => {
-    expect(CAP_PROXY_INPUT).toBe("proxyin1");
+  it("carries a key's typed text", () => {
     expect(MAX_KEY_TEXT).toBe(8);
     const key: Up = {
       t: "key",
@@ -174,7 +151,7 @@ describe("input acknowledgements on the wire", () => {
   });
 
   it("round-trips the fence command and message", () => {
-    const command: AgentCmd = { cmd: "fence", reqId: 3, n: 9, text: true };
+    const command: AgentCmd = { cmd: "fence", reqId: 3, n: 9 };
     expect(JSON.parse(JSON.stringify(command))).toEqual(command);
     const message: AgentMsg = {
       kind: "fence",

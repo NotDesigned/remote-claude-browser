@@ -700,7 +700,6 @@ function fakeAcks(enabled: boolean) {
   const listeners = new Set<(settled: SettledAck) => void>();
   let stamped = 0;
   let settledIseq = 0;
-  const count = vi.fn();
   return {
     acks: {
       enabled: () => enabled,
@@ -710,9 +709,7 @@ function fakeAcks(enabled: boolean) {
       },
       outstanding: () => stamped - settledIseq,
       lastStamped: () => stamped,
-      count,
     },
-    count,
     /** One input message went out. */
     send: () => ++stamped,
     settle(ack: Partial<SettledAck> & { iseq: number }) {
@@ -820,7 +817,7 @@ function clockTimers(ackMode: boolean) {
 }
 
 describe.each([
-  { mode: "legacy", ackMode: false },
+  { mode: "timers", ackMode: false },
   { mode: "ack", ackMode: true },
 ])("echo window ($mode)", ({ ackMode }) => {
   it("lets a slow page's late text through without writing stale text back", () => {
@@ -997,7 +994,7 @@ describe.each([
     expect(reconcile).toHaveBeenCalledOnce();
   });
 
-  it("holds the field while input is unacknowledged, whatever the time, and counts the old bug", () => {
+  it("holds the field while input is unacknowledged, whatever the time", () => {
     const clock = clockTimers(ackMode);
     const acks = fakeAcks(ackMode);
     const echo = createEchoFilter({ now: clock.now, ...clock.options, acks: acks.acks });
@@ -1010,11 +1007,7 @@ describe.each([
     clock.to(1_400);
     expect(echo.typingWithin(400)).toBe(ackMode);
     const passed = echo(inputEvent(9, ""), clock.to(1_500));
-    if (ackMode) expect(passed).toBeNull();
-    else {
-      expect(passed).not.toBeNull();
-      expect(acks.count).toHaveBeenCalledWith("decayWhileOutstanding");
-    }
+    expect(passed === null).toBe(ackMode);
   });
 });
 
