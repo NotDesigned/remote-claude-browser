@@ -288,12 +288,8 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     tabs.delete(tabId);
     tails.delete(tabId);
     if (state !== undefined) {
-      // The release queued behind the press is dropped with the rest: send it now.
-      if (state.release !== undefined) {
-        const { sessionId, method, params } = state.release;
-        state.release = undefined;
-        void deps.send(sessionId, method, params).catch(() => undefined);
-      }
+      // The release queued behind the press is dropped with the rest.
+      letGo(state);
       valueSynced(state);
     }
     deps.onReset?.(tabId);
@@ -311,6 +307,14 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
         : [{ t: "input-status", tab, failed: true, reason: failedValue.reason }],
     );
   return relay;
+
+  /** Releases what Chromium still holds down, when the viewer's own release will not come. */
+  function letGo(state: TabInput): void {
+    if (state.release === undefined) return;
+    const { sessionId, method, params } = state.release;
+    state.release = undefined;
+    void deps.send(sessionId, method, params).catch(() => undefined);
+  }
 
   /** The page's caret around a multi-line insert (`caret-tail`); a failure only leaves it be. */
   async function caretTail(tab: string, phase: "mark" | "restore"): Promise<void> {
@@ -559,6 +563,8 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
           button: mouseButton(msg.button),
           clickCount: msg.clicks ?? 1,
         });
+        // Input was locked meanwhile (a new size, another driver): the viewer's release is refused.
+        if (msg.kind === "down" && !valid()) letGo(state);
         return true;
     }
   }

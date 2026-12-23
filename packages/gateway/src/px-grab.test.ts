@@ -324,6 +324,20 @@ describe("screen grab", () => {
     controller.dispose();
   });
 
+  it("leaves the window restored after a crash reset during the zoom", async () => {
+    const { controller, window, page } = setup({ dpr: 2 });
+    page.zoomLags = true;
+    const order: string[] = [];
+    window.place.mockImplementation(async () => void order.push("place"));
+    window.restore.mockImplementation(async () => void order.push("restore"));
+    void controller.handle({ ...PX, quality: "sharp" });
+    await vi.advanceTimersByTimeAsync(100);
+    controller.reset("tab-1");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(order.at(-1)).toBe("restore");
+    controller.dispose();
+  });
+
   it("still reads the display for other tabs after one closed while it was starting", async () => {
     const { controller, window, encoders, started, attach, detach } = setup();
     attach("tab-2");

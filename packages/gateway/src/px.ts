@@ -643,6 +643,8 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     await place(wanted);
     if (state.grab !== grab) return;
     await syncZoom(state, wanted);
+    // A crash reset has put the window back already.
+    if (state.grab !== grab) return;
     const zoom = state.hub.pixelZoom;
     if (zoom !== wanted) await place(zoom);
     if (state.grab !== grab) return;

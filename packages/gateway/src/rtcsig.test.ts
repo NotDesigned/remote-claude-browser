@@ -63,6 +63,21 @@ describe("canvas rtc-sig relay", () => {
     expect(expressions.filter((text) => text.includes('"second"'))).toEqual([]);
   });
 
+  it("asks for every video of a new lane while the previous one closes", async () => {
+    const h = harness();
+    for (const callback of h.attached)
+      callback({ targetId: "tab-a", sessionId: "cdp-a", type: "page" });
+    const ask = (lane: string, id: number) =>
+      h.relay.handleViewer("viewer-1", {
+        t: "rtc-sig",
+        tab: "tab-a",
+        lane,
+        payload: { type: "canvas", id },
+      });
+    await ask("first", 1);
+    await expect(Promise.all([ask("second", 7), ask("second", 8)])).resolves.toEqual([true, true]);
+  });
+
   it("targets one authenticated viewer and tab in both directions", async () => {
     const h = harness();
     const first: TargetRef = { targetId: "tab-a", sessionId: "cdp-a", type: "page" };

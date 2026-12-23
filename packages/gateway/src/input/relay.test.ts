@@ -27,6 +27,9 @@ function harness(
     rect?: (call: number) => Promise<CmdRes>;
     driver?: string;
     allowed?: boolean;
+    allows?: () => boolean;
+    /** Runs while Chromium takes a mouse press. */
+    pressed?: () => void;
     session?: string;
     rectTimeoutMs?: number;
     value?: () => Promise<CmdRes>;
@@ -77,6 +80,7 @@ function harness(
   };
   const send: CdpSend = async (sessionId, method, params) => {
     cdp.push({ sessionId, method, ...(params === undefined ? {} : { params }) });
+    if (params?.type === "mousePressed") options.pressed?.();
     const error = options.cdpError?.(method);
     if (error !== undefined) throw error;
     return {};
@@ -86,7 +90,7 @@ function harness(
     send,
     sessionFor: () => options.session ?? "session-1",
     isDriver: (viewerId) => viewerId === (options.driver ?? "driver"),
-    allowsInput: () => options.allowed ?? true,
+    allowsInput: () => options.allows?.() ?? options.allowed ?? true,
     noteInput: (tabId, hover) => notes.push(hover ? `${tabId}:hover` : tabId),
     viewportFor: () => ({ w: 640, h: 480 }),
     rectTimeoutMs: options.rectTimeoutMs ?? 10,
@@ -600,6 +604,23 @@ describe("InputRelay", () => {
     // Nothing is held any more: another reset releases nothing.
     h.relay.resetTab("tab-1");
     expect(h.cdp).toHaveLength(sent);
+  });
+
+  it("releases the button itself when the viewer's input was locked while the press was on its way", async () => {
+    let answered!: (response: CmdRes) => void;
+    const lock = { value: false };
+    const h = harness({
+      rect: () => new Promise((resolve) => (answered = resolve)),
+      pressed: () => void (lock.value = true),
+      allows: () => !lock.value,
+    });
+    const press = h.relay("driver", pointer("down"));
+    await vi.waitFor(() => expect(answered).toBeDefined());
+    answered({ reqId: 1, ok: true, data: { x: 10, y: 20, w: 100, h: 80, visible: true } });
+    await press;
+    // The viewer's own release is refused now, so nothing else would let go.
+    await expect(h.relay("driver", pointer("up"))).resolves.toBe(false);
+    expect(h.cdp.map(({ params }) => params?.type)).toEqual(["mousePressed", "mouseReleased"]);
   });
 
   it("releases nothing on reset once the press has been released", async () => {
