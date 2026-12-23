@@ -15,7 +15,7 @@
  */
 import { encodeWithInlineSheets, sheetsOf } from "../hub/snapshot-sheets";
 import { serializedDown } from "../hub/tabhub";
-import { encodeMsg, type Down, type ResumeCursor, type TabId } from "@mirror/protocol";
+import { decodeDown, encodeMsg, type Down, type ResumeCursor, type TabId } from "@mirror/protocol";
 
 export const STALL_BYTES = 8 * 1024 * 1024;
 export const RESUME_BYTES = 1 * 1024 * 1024;
@@ -49,6 +49,11 @@ export interface ViewerConnOpts {
   now?: () => number;
   /** Stylesheet hashes this client already holds; undefined when it wants them inline. */
   knownSheets?: Iterable<string>;
+  /**
+   * A page opened before the upgrade (0.9.1 and earlier) reads no ids as steps (node-ids.ts). Until
+   * it is reloaded, what has some is read and written again for it.
+   */
+  plainIds?: boolean;
   catchUpIntervalMs?: number;
   stallCloseMs?: number;
 }
@@ -77,6 +82,7 @@ export class ViewerConn {
   private readonly drainPollMs: number;
   private drainTimer: NodeJS.Timeout | null = null;
   private readonly knownSheets: Set<string> | undefined;
+  private readonly plainIds: boolean;
   private stalled = false;
   private disposed = false;
   private beforeResync: (() => void) | undefined;
@@ -106,6 +112,7 @@ export class ViewerConn {
     this.now = opts.now ?? Date.now;
     this.catchUpIntervalMs = opts.catchUpIntervalMs ?? CATCH_UP_INTERVAL_MS;
     this.stallCloseMs = opts.stallCloseMs ?? STALL_CLOSE_MS;
+    this.plainIds = opts.plainIds ?? false;
     this.knownSheets = opts.knownSheets ? new Set(opts.knownSheets) : undefined;
   }
 
@@ -351,7 +358,12 @@ export class ViewerConn {
   }
 
   private write(serialized: Serialized): void {
-    if (typeof serialized === "string") this.socket.send(serialized);
+    if (typeof serialized === "string")
+      this.socket.send(
+        this.plainIds && serialized.includes('"steps":1')
+          ? JSON.stringify(decodeDown(serialized))
+          : serialized,
+      );
     else this.socket.send(serialized, { compress: false, binary: true });
   }
 

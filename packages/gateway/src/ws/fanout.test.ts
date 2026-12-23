@@ -120,8 +120,11 @@ describe("fan-out to viewers", () => {
     vi.advanceTimersByTime(1);
     socket.take();
 
-    const large = event(EventType.IncrementalSnapshot, 12);
-    Object.assign(large.data, { more: "x".repeat(40_000) });
+    const large = {
+      type: EventType.Custom,
+      timestamp: 12,
+      data: { tag: "large", payload: "x".repeat(40_000) },
+    } satisfies eventWithTime;
     publishEvent(hub, fanout, 11);
     for (const next of [large, large])
       for (const msg of hub.ingest(rrweb(next))) fanout.publishToSession("s", msg);

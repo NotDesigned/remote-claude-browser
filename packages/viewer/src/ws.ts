@@ -10,6 +10,7 @@ import {
   decodePxBinary,
   decodeVidBinary,
   encodeMsg,
+  IDS_AS_STEPS,
   resolveSheetRefs,
   SESSION_ENDED_CODE,
   VIEWER_REPLACED_CODE,
@@ -135,6 +136,7 @@ export function connectGateway(
     "connectionKey",
     options.connectionKey ?? globalThis.crypto.randomUUID(),
   );
+  socketUrl.searchParams.set("ids", IDS_AS_STEPS);
   let socket: WebSocketLike | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let connectTimer: ReturnType<typeof setTimeout> | null = null;

@@ -50,6 +50,7 @@ import type { NotifyContent, NotifyEventType, NotifyPermission, NotifyPolicy } f
 import type { PasskeyAnswer, PasskeyAsk } from "./passkey";
 import type { eventWithTime } from "./rrweb";
 import { WORKING_MARK_ANIMATION } from "./working-mark";
+import { withoutSteps, withSteps } from "./node-ids";
 
 /** A tab is identified by its CDP targetId. */
 export type TabId = string;
@@ -126,6 +127,9 @@ export const CAP_LIVE_TREE = "tree1";
  * latest of each (per payload id for the working mark).
  */
 export const STICKY_CUSTOM_TAGS: readonly string[] = [REMOTE_FOCUS_EVENT, WORKING_MARK_ANIMATION];
+
+/** The `ids` a viewer's connection asks for when it reads node ids as steps (node-ids.ts). */
+export const IDS_AS_STEPS = "steps";
 
 /** At most this many tabs in a `held` message, and resume cursors on a reconnect. */
 export const MAX_HELD_TABS = 8;
@@ -630,7 +634,14 @@ export function isIseq(value: unknown): value is number {
 
 /** Single serialization choke point (future CBOR switch lives here). */
 export function encodeMsg(msg: Down | Up): string {
-  return JSON.stringify(msg);
+  switch (msg.t) {
+    case "delta":
+    case "snapshot":
+    case "subtree":
+      return JSON.stringify({ ...msg, data: msg.data.map(withSteps) });
+    default:
+      return JSON.stringify(msg);
+  }
 }
 
 /** The envelope of a message, whatever its tag. Throws on anything that is not one. */
@@ -662,9 +673,16 @@ function decodeKnown(raw: string, tags: ReadonlySet<string>, dir: string): unkno
   return tags.has(obj.t) ? obj : null;
 }
 
+/** The page's events in a message as encodeMsg was given them. */
+function withEvents<T extends Down | null>(message: T): T {
+  if (message !== null && "data" in message && Array.isArray(message.data))
+    message.data = message.data.map(withoutSteps);
+  return message;
+}
+
 /** Decodes any gateway message. Throws on an unknown one. */
 export function decodeDown(raw: string): Down {
-  return decode(raw, DOWN_TAGS, "Down") as Down;
+  return withEvents(decode(raw, DOWN_TAGS, "Down") as Down);
 }
 
 /** Decodes any viewer message. Throws on an unknown one. */
@@ -674,7 +692,7 @@ export function decodeUp(raw: string): Up {
 
 /** Viewer side: a WebSocket text frame, or null for a type unknown here. */
 export function tryDecodeDown(raw: string): SocketDown | null {
-  return decodeKnown(raw, SOCKET_DOWN_TAGS, "Down") as SocketDown | null;
+  return withEvents(decodeKnown(raw, SOCKET_DOWN_TAGS, "Down") as SocketDown | null);
 }
 
 /** Viewer side: a message of the notification feed, or null for a type unknown here. */

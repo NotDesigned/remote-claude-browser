@@ -14,6 +14,7 @@ import {
   encodeMsg,
   encodePxBinary,
   encodeVidBinary,
+  IDS_AS_STEPS,
   MAX_KNOWN_SHEETS,
   SHEET_HASH,
   VIEWER_REPLACED_CODE,
@@ -437,6 +438,7 @@ export function createWsServer(opts: WsServerOpts): WsServer {
     };
     const viewer = new ViewerConn(socket, joinPayload, {
       ...opts.viewerConn,
+      plainIds: params.get("ids") !== IDS_AS_STEPS,
       knownSheets: knownSheetsFor(params),
     });
     links.set(viewer, { socket, sessionId, key });
