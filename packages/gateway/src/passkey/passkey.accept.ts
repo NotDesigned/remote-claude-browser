@@ -213,9 +213,19 @@ try {
   let a = await Device.open("a");
 
   // ---------------------------------------------------------------- made, and signed in with
-  assert.equal(
-    await a.evaluate("PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()"),
-    true,
+  // All that a page sees of the extension (docs/security.md).
+  assert.deepEqual(
+    await a.evaluate(`(async () => {
+      const all = await PublicKeyCredential.getClientCapabilities();
+      return [
+        await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(),
+        await PublicKeyCredential.isConditionalMediationAvailable(),
+        all.userVerifyingPlatformAuthenticator,
+        all.conditionalGet,
+        typeof chrome.runtime,
+      ];
+    })()`),
+    [true, false, true, false, "undefined"],
   );
   const creating = a.ask("create", { user: 1 });
   const createCard = await a.card();

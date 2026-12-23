@@ -42,7 +42,7 @@ Remote Claude Browser（RCB）面向一小群互相信任的使用者。它不�
 - 换了 `MIRROR_AUTH_SECRET`，之前保存的就不能再用：它们仍在列表里，可以删除，网站那边要重新创建；换回原来的值又能用。
 - 删除浏览器配置或用户时一起删除。删除只作用于这里，网站仍记着这个账号有过它，要在网站的设置里另外移除。
 
-用自己的设备回答，要先在那台电脑上用 Chrome 的策略 `WebAuthenticationRemoteDesktopAllowedOrigins` 允许工作台的来源。这个来源从此可以替任何网站向那台电脑要通行密钥，每次仍由系统的提示框问人；所以只为自己信任的工作台设置。
+用自己的设备回答，要先在那台电脑上用 Chrome 的策略 `WebAuthenticationRemoteDesktopAllowedOrigins` 允许工作台的来源，[有的电脑设不了](usage.md#允许这台电脑)。这个来源从此可以替任何网站向那台电脑要通行密钥，每次仍由系统的提示框问人；所以只为自己信任的工作台设置。那台电脑不联系网站：没有允许时工作台不去问它，因为 Chrome 会先绕过配置的出口直接向网站核对。
 
 ### 重建的 DOM 是惰性的，没有经过净化
 
@@ -118,7 +118,7 @@ remote-cc 的令牌只能通过工作台里的一次批准取得，属于批准�
 - rrweb 在页面加载完（`load`）才开始记录，那时才替换输入框取值、样式表方法等内置函数。页面如果在 `<head>` 里先存下这些函数，之后再比较，会发现换了一个。只有 `adoptedStyleSheets` 的两个 setter 已改为在页面脚本运行前就装好（`nat.swap` 检测项）。
 - 同源子 frame 由上层 frame 记录。上层开始记录它时，会在子 frame 里换上自己的 `Function.prototype.toString`（为了让装进子 frame 的包装函数也显示为原生函数），子 frame 先存下的 `toString` 和之后的不是同一个。
 - 跨 frame 同步消息的名字每个标签页一个，同一标签页里的所有 frame（包括第三方 frame）都能看到；同一个第三方 frame 在这个标签页里先后出现在两个网站上，看到的是同一个名字。关掉标签页后就不再使用。
-- 远程浏览器没有自己的认证器，网关让它像装了远程桌面扩展的 Chrome 一样回答：`isUserVerifyingPlatformAuthenticatorAvailable()` 为 true，`isConditionalMediationAvailable()` 为 false（不能在自动填充里选通行密钥）。没有人可问时，网站几毫秒内就被拒绝，比人取消快。
+- 远程浏览器没有自己的认证器，网关让它像装了远程桌面扩展的 Chrome 一样回答：`isUserVerifyingPlatformAuthenticatorAvailable()` 为 true，`isConditionalMediationAvailable()` 为 false（不能在自动填充里选通行密钥），`getClientCapabilities()` 也这样说。普通的 Chrome 不会同时给出这两个答案，网页能由此看出装了这类扩展。没有人可问时，网站几毫秒内就被拒绝，比人取消快。
 - 首次接入一个已经加载完的页面时，采集脚本在页面自己的脚本之后才运行：页面先替换过的内置函数，采集脚本取到的就是替换后的，页面先在 `window` 上注册的捕获阶段监听器也会先于采集脚本收到跨 frame 消息。页面之后每次导航都从文档开头注入，不受影响。
 - rrweb 自己替换的样式表和样式声明方法（`CSSStyleSheet` 的 `insertRule`、`deleteRule`、`replace`、`replaceSync`，分组规则的 `insertRule`、`deleteRule`，`CSSStyleDeclaration` 的 `setProperty`、`removeProperty`）仍是页面里的裸 `Proxy`：`Object.setPrototypeOf(fn, fn)` 不会像原生函数那样抛出循环原型错误，页面放在 `Object.prototype` 上的 `get` 等同名函数也会被当作它们的陷阱调用。`FontFace` 已不受这两点影响。
 - 采集脚本工作时仍会调用一些页面可以事后替换的内置函数，页面替换后能看到这些调用：rrweb 记录变化时自己调用的 `Function.prototype.call` 等；快照为网页用脚本添加的字体写样式规则时用的字符串、正则和 `URL`；每条发出的消息分块时调用的字符串和数组方法（`String.prototype.slice` 等，`this` 是整条消息）；canvas 采样时找 canvas、量尺寸用的 DOM 方法（`querySelectorAll`、`getBoundingClientRect` 等）；替换函数里的 `instanceof` 和 `Promise.prototype.then`；剪贴板的替换函数（`navigator.clipboard` 的读写）和复制、剪切时取剪贴板数据和选区用的 DOM、数组和字符串方法；只在 claude.ai 上安装的语音部分，其替换函数接上音频上下文、媒体元素和麦克风时调用的 Web Audio、媒体和数组方法（例如读取 `AudioNode` 的 `context`）。和网关之间的私有事件、`JSON.stringify`，`FontFace`、`document.fonts.add`、网页通知和 closed shadow root 的替换函数，以及常被读取的 getter（shadow root、权限状态、媒体设备和轨道），调用的内置函数和集合的方法都用页面脚本运行前取好的原生函数；这些事件的初始化参数没有原型。
