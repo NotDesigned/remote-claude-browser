@@ -861,7 +861,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     onStateChange(state, reconnected) {
       if (disposed) return;
       if (state !== "open") sequencer.reset();
-      dispatch({ type: "connection", state });
+      // The attempts to come back are part of one wait: said each time, they would blink.
+      if (state !== "connecting" || !reconnected) dispatch({ type: "connection", state });
       presentation.connectionChanged(state, reconnected);
       if (state === "ended") {
         options.onEnded();

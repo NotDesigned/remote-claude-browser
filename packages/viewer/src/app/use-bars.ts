@@ -77,11 +77,17 @@ export function restingPlace(ball: Box, rail: Box): BallPlace {
   };
 }
 
+/** The tab in view, in #bars. */
+export const CURRENT_TAB = "[data-active] > .tab-activate";
+
 export const BARS_KEY = "Ctrl+Shift+\\";
 export const isBarsKey = (
   event: Pick<KeyboardEvent, "code" | "ctrlKey" | "shiftKey" | "altKey" | "metaKey">,
 ): boolean =>
   event.code === "Backslash" && event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey;
+
+const isPlain = (event: KeyboardEvent, key: string): boolean =>
+  event.key === key && !event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey;
 
 /**
  * Android's browser gives up its own bars too, if a press asks for it. A page on an iPhone cannot
@@ -125,24 +131,41 @@ export function useBars(options: {
     else void first.then(put);
   };
 
+  /** Keys that were the bars' own as they went down: the page is not told of their release either. */
+  const taken = useRef(new Set<string>());
   /** True for a key that is the bars' own. */
+  const onKeyDown = (key: KeyboardEvent, bars: HTMLElement): boolean => {
+    const held = document.activeElement;
+    if (options.available && isBarsKey(key)) {
+      if (!key.repeat) putAway(!away);
+      return true;
+    }
+    // The key that goes from one part of a program to the next. From the bars on it is the browser's.
+    if (options.available && isPlain(key, "F6")) {
+      if (held !== document.body && !held?.closest("#mirror-host")) return false;
+      if (away && !open) bars.querySelector<HTMLElement>("#ball > button")!.click();
+      else (bars.querySelector<HTMLElement>(CURRENT_TAB) ?? bars.querySelector("button"))!.focus();
+      return true;
+    }
+    // What was opened from the panel takes the first Escape itself, and an input method its own.
+    if (!open || key.isComposing || !isPlain(key, "Escape")) return false;
+    if (bars.querySelector(".popover") !== null) return false;
+    if (bars.contains(held)) bars.querySelector("button")!.focus();
+    setOpen(false);
+    return true;
+  };
   const onInput = (event: Event): boolean => {
     const bars = document.getElementById("bars");
+    if (bars === null) return false;
     if (event.type === "pointerdown") {
-      if (!bars?.contains(event.target as Node)) setOpen(false);
+      if (!bars.contains(event.target as Node)) setOpen(false);
       return false;
     }
     const key = event as KeyboardEvent;
-    if (options.available && isBarsKey(key)) {
-      if (key.type === "keydown" && !key.repeat) putAway(!away);
-      return true;
-    }
-    // What was opened from the panel takes the first Escape itself.
-    if (key.type !== "keydown" || key.key !== "Escape") return false;
-    if (!open || bars === null || bars.querySelector(".popover") !== null) return false;
-    bars.querySelector("button")!.focus();
-    setOpen(false);
-    return false;
+    if (key.type === "keyup") return taken.current.delete(key.code);
+    const own = onKeyDown(key, bars);
+    if (own) taken.current.add(key.code);
+    return own;
   };
   const latest = useRef(onInput);
   latest.current = onInput;

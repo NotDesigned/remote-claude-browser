@@ -101,14 +101,22 @@ describe("the style sheets", () => {
   });
 });
 
-/** WCAG relative luminance of `#rrggbb`. */
-function luminance(hex: string): number {
-  const [r, g, b] = [1, 3, 5].map((at) => {
-    const value = Number.parseInt(hex.slice(at, at + 2), 16) / 255;
+type Rgb = number[];
+const rgb = (hex: string): Rgb =>
+  [1, 3, 5].map((at) => Number.parseInt(hex.slice(at, at + 2), 16) / 255);
+
+/** WCAG relative luminance. */
+function luminance(colour: Rgb): number {
+  const [r, g, b] = colour.map((value) => {
     return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
   });
   return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
 }
+
+const contrast = (a: Rgb, b: Rgb): number => {
+  const [dark, light] = [a, b].map(luminance).sort((a, b) => a - b);
+  return (light! + 0.05) / (dark! + 0.05);
+};
 
 describe.each(["light", "dark"])("the %s theme", (theme) => {
   const colours = Object.fromEntries(
@@ -131,10 +139,17 @@ describe.each(["light", "dark"])("the %s theme", (theme) => {
   it.each(PAIRS.flatMap(([text, on]) => on.map((surface) => [text, surface])))(
     "has %s readable on %s",
     (text, surface) => {
-      const [dark, light] = [colours[text]!, colours[surface]!]
-        .map(luminance)
-        .sort((a, b) => a - b);
-      expect((light! + 0.05) / (dark! + 0.05)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(rgb(colours[text]!), rgb(colours[surface]!))).toBeGreaterThanOrEqual(4.5);
     },
   );
+
+  // It is the only way back to the bars, and lies over pages of any colour.
+  it("leaves the unused ball visible over a page", () => {
+    const rest = Number(/--ball-rest:\s*([\d.]+)/.exec(tokens)![1]);
+    for (const page of ["#ffffff", colours.bg!, "#000000"].map(rgb)) {
+      const seen = (colour: string) =>
+        rgb(colour).map((value, at) => rest * value + (1 - rest) * page[at]!);
+      expect(contrast(seen(colours.muted!), seen(colours.surface!))).toBeGreaterThanOrEqual(3);
+    }
+  });
 });

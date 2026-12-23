@@ -657,7 +657,14 @@ kbd {
  */
 [data-bars="away"] > #bars {
   --rail: max(var(--control), var(--visible-height) - var(--ball-above) - var(--ball-below));
-  --ball-top: calc(var(--ball-down) * (var(--rail) - var(--control)));
+  /* How far the cards at the window's ends reach into it (#page-asks, #transfer-panels). */
+  --asks: max(0px, var(--asks-height, 0px) + 2 * var(--space-2) - var(--ball-above));
+  --files: max(0px, var(--files-height, 0px) + var(--space-3) + var(--space-2) - var(--ball-below));
+  --ball-top: clamp(
+    var(--asks),
+    var(--ball-down) * (var(--rail) - var(--control)),
+    var(--rail) - var(--control) - var(--files)
+  );
   --panel-edge: calc(var(--rail) - var(--ball-top) + var(--space-2));
   --panel-room: calc(var(--ball-above) + var(--ball-top) - 2 * var(--space-2));
   position: fixed;
@@ -671,6 +678,24 @@ kbd {
 [data-bars="away"] > #bars[data-half="upper"] {
   --panel-edge: calc(var(--ball-top) + var(--control) + var(--space-2));
   --panel-room: calc(var(--rail) - var(--panel-edge) + var(--ball-below) - var(--space-2));
+}
+/* Where the window is wide each of them is at one side of it. */
+@media (min-width: 761px) {
+  [data-bars="away"] > #bars[data-side="left"] {
+    --asks: 0px;
+  }
+  [data-bars="away"] > #bars[data-side="right"] {
+    --files: 0px;
+  }
+}
+/* With little of it in sight, as over a phone's keyboard, the panel stands beside the ball, over the
+   whole height. */
+[data-bars="away"] > #bars[data-short] {
+  --panel-edge: calc(var(--ball-above) + var(--rail) + var(--space-2) - var(--visible-height));
+  --panel-room: calc(var(--visible-height) - 2 * var(--space-2));
+}
+[data-bars="away"] > #bars[data-short][data-half="upper"] {
+  --panel-edge: calc(var(--space-2) - var(--ball-above));
 }
 #bars[data-open] {
   z-index: var(--layer-popover);
@@ -716,7 +741,7 @@ kbd {
   touch-action: none;
   user-select: none;
   -webkit-touch-callout: none;
-  opacity: 0.6;
+  opacity: var(--ball-rest);
   translate: var(--ball-tuck);
   transition:
     opacity var(--motion-rest),
@@ -725,8 +750,10 @@ kbd {
 [data-side="left"] > #ball > button {
   right: auto;
   left: 0;
-  flex-direction: row-reverse;
   translate: calc(-1 * var(--ball-tuck));
+}
+[data-side="left"] > #ball .icon {
+  order: -1;
 }
 #ball[data-awake] > button,
 #ball > button:is(:hover, :focus-visible, :active) {
@@ -740,6 +767,9 @@ kbd {
 #ball > button:has(> .dot) {
   padding: 0 var(--space-3) 0 var(--space-4);
 }
+[data-side="left"] > #ball > button:has(> .dot) {
+  padding: 0 var(--space-4) 0 var(--space-3);
+}
 /* Something is on its way: a page, or a file. */
 #ball > [data-busy]::before {
   content: "";
@@ -749,14 +779,7 @@ kbd {
   border: 2px solid transparent;
   border-top-color: var(--accent);
   border-radius: var(--radius-full);
-  animation:
-    spin var(--motion-loop) linear infinite,
-    ball-busy var(--motion) var(--motion-delay) backwards;
-}
-@keyframes ball-busy {
-  from {
-    opacity: 0;
-  }
+  animation: spin var(--motion-loop) linear infinite;
 }
 @media (prefers-reduced-motion: reduce) {
   #ball > [data-busy]::before {
@@ -812,19 +835,15 @@ kbd {
     transform: scale(0.94);
   }
 }
-/* A phone on its side has no room above the ball: the panel stands beside it, over the whole height. */
-@media (max-height: 480px) {
-  [data-bars="away"] > #bars {
-    --panel-edge: calc(var(--space-2) - var(--ball-below));
-    --panel-room: calc(var(--visible-height) - 2 * var(--space-2));
-  }
-  [data-bars="away"] > #bars[data-half="upper"] {
-    --panel-edge: calc(var(--space-2) - var(--ball-above));
-    --panel-room: calc(var(--visible-height) - 2 * var(--space-2));
-  }
-  [data-bars="away"] > #bars > #bars-panel {
-    margin-inline: calc(var(--control) + var(--space-2));
-  }
+[data-bars="away"] > #bars[data-short] > #bars-panel {
+  width: min(352px, 100% - 2 * var(--ball-inset) - var(--control) - var(--space-2));
+  max-height: var(--panel-room);
+  margin-inline: calc(var(--control) + var(--space-2));
+  scroll-padding: var(--space-2);
+}
+/* What opens beside it must not be cut off. */
+[data-bars="away"] > #bars[data-short] > #bars-panel:not(:has(.popover)) {
+  overflow: hidden auto;
 }
 /* The same bars, folded: the views; the tabs, one below the other; what opens another one, and the
    buttons of the bar; the address. */
@@ -857,9 +876,20 @@ kbd {
   grid-column: 1 / -1;
   align-items: stretch;
   gap: 2px;
-  /* What is left beside the other rows; else more than fit show half of one. */
-  max-height: min(5.5 * var(--control), var(--panel-room) - 4 * var(--control));
+  /* What is left beside the other rows, up to five. Half of the next one says that there are more. */
+  --row: calc(var(--control) + 2px);
+  --rows: clamp(
+    var(--row),
+    var(--panel-room) - 4 * var(--control) - var(--control) / 2,
+    5 * var(--row)
+  );
+  max-height: calc(var(--rows) + var(--control) / 2);
   overflow: hidden auto;
+}
+@supports (width: round(down, 1px, 1px)) {
+  [data-bars="away"] .tabstrip-tabs > [role="tablist"] {
+    max-height: calc(round(down, var(--rows), var(--row)) + var(--control) / 2);
+  }
 }
 [data-bars="away"] .browser-tab {
   flex: none;

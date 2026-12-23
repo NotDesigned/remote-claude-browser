@@ -3,7 +3,7 @@
   A chat in the shape of claude.ai's, with made-up content, for the bars' smoke and its pictures
   (scripts/bars-smoke.mts): a sidebar where there is room, a conversation that stays at its end while
   window.following, and a composer with a send button at the bottom. ?title= names it, and
-  window.presses, window.sizes and window.sent say what reached it.
+  window.presses, window.keys, window.sizes and window.sent say what reached it.
 -->
 <html lang="zh-CN">
   <head>
@@ -14,8 +14,10 @@
       document.title = new URLSearchParams(location.search).get("title") ?? document.title;
       window.sent = 0;
       window.presses = [];
+      window.keys = [];
       window.sizes = [];
       window.following = true;
+      addEventListener("keydown", ({ key }) => keys.push(key), true);
       addEventListener("resize", () => sizes.push(innerHeight));
       addEventListener("click", ({ target }) => presses.push(target.id || target.className), true);
     </script>

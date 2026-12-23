@@ -36,15 +36,26 @@ const DEVICES: Record<
 };
 
 const chat = await readFile("scripts/fixtures/chat.html");
-/** A page that scrolls as a whole, and stays where it is when its window changes. */
+/** A page that scrolls as a whole, and stays where it is when its window changes. ?name names it. */
 const article = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>last</title><body>${"<p>山里的天气变得很快，要带一件薄外套和足够的水。</p>".repeat(90)}
+  <body><a id="file" href="/file">下载行程表</a>${"<p>山里的天气变得很快，要带一件薄外套和足够的水。</p>".repeat(90)}
   <button id="last">返回目录</button><script>
+    document.title = location.search.slice(1);
     window.presses = [];
     addEventListener("click", ({ target }) => presses.push(target.id || target.className), true);
   </script>`;
 const site = createServer(async (request, response) => {
-  if (request.url === "/article")
+  if (request.url === "/file") {
+    response.writeHead(200, {
+      "content-type": "application/octet-stream",
+      "content-disposition": "attachment; filename=trip.bin",
+    });
+    // With less than this the browser waits to see what it is.
+    response.write("x".repeat(65_536));
+    await delay(2_000);
+    return void response.end();
+  }
+  if (request.url?.startsWith("/article"))
     return void response
       .writeHead(200, { "content-type": "text/html; charset=utf-8" })
       .end(article);
@@ -155,6 +166,7 @@ async function person(name: string) {
     there,
     reaches,
     ready,
+    cdp,
     ball,
     panel,
     remote: page.frameLocator("#mirror-host .mirror-stage:not([data-parked]) iframe"),
@@ -171,11 +183,44 @@ async function person(name: string) {
       else await me.press("#shell-menu-toggle");
       await me.press(away ? "#bars-show" : "#bars-put-away");
     },
+    /** Opens an address in the tab in view, or a new one. */
+    async visit(path: string, title: string, action = "go") {
+      await page.evaluate((nav) => (window as any).lastSocket.send(JSON.stringify(nav)), {
+        t: "nav",
+        tab: await page.evaluate(() => (window as any).activeTab),
+        action,
+        url: new URL(path, address()).href,
+      });
+      await page.waitForFunction((title) => document.title === title, title);
+      await ready();
+    },
+    /** What the soft keyboard leaves of the window; null once it is closed again. */
+    async leave(height: number | null) {
+      await page.evaluate((height) => {
+        const visual = window.visualViewport!;
+        if (height === null) delete (visual as any).height;
+        else Object.defineProperty(visual, "height", { value: height, configurable: true });
+        visual.dispatchEvent(new Event("resize"));
+      }, height);
+      await delay(300);
+    },
     async open() {
       await (phone ? ball.tap() : ball.click());
       await panel.and(page.getByRole("dialog", { name: "顶栏" })).waitFor();
     },
     closed: () => panel.waitFor({ state: "hidden" }),
+    /** The panel in what is in sight, `height` px high, with the tabs and beside the ball. */
+    async fits(height: number) {
+      const [open, last, at] = await Promise.all(
+        [panel, panel.locator(".browser-tab").last(), ball].map((part) => part.boundingBox()),
+      );
+      const what = `${name}: ${JSON.stringify([open, last, at])} in ${height}`;
+      const inside = (part: typeof open) => part!.y >= 0 && part!.y + part!.height <= height;
+      assert(inside(open) && inside(at), what);
+      assert(last!.y >= open!.y && last!.y + last!.height <= open!.y + open!.height, what);
+      const beside = at!.x >= open!.x + open!.width || at!.x + at!.width <= open!.x;
+      assert(beside || at!.y >= open!.y + open!.height || at!.y + at!.height <= open!.y, what);
+    },
     /** From the ball to there, by a finger or by the mouse. */
     async drag(x: number, y: number) {
       const box = (await page.locator("#ball").boundingBox())!;
@@ -318,13 +363,7 @@ async function useThem(me: Person) {
   await me.reaches("a press beside the panel", "presses.length", before + 1);
 
   // The page opens a tab; the person goes back to the first, and to an address in it.
-  await page.evaluate(
-    ([url, tab]) =>
-      (window as any).lastSocket.send(JSON.stringify({ t: "nav", tab, action: "newtab", url })),
-    [address(`?title=${encodeURIComponent("读书笔记")}`), ""],
-  );
-  await page.waitForFunction(() => document.title === "读书笔记");
-  await me.ready();
+  await me.visit(`/chat?title=${encodeURIComponent("读书笔记")}`, "读书笔记", "newtab");
   await me.open();
   assert.equal(await panel.getByRole("tab").count(), 2);
   const first = panel.getByRole("tab", { name: "周末去爬山的计划" });
@@ -360,12 +399,44 @@ async function useThem(me: Person) {
   await me.closed();
   assert(await ball.evaluate((button) => button === document.activeElement));
   if (phone) return;
+  const current = panel.getByRole("tab", { selected: true });
+  const reached = () => current.evaluate((tab) => tab === document.activeElement);
   await page.keyboard.press("Enter");
   await panel.waitFor();
-  const current = panel.getByRole("tab", { selected: true });
-  assert(await current.evaluate((tab) => tab === document.activeElement), "keys go on from there");
+  assert(await reached(), "keys go on from there");
+  // An input method takes its own Escape, and one in the page closes the panel and nothing else.
+  await panel.getByLabel("Address").focus();
+  const compose = (text: string) =>
+    me.cdp.send("Input.imeSetComposition", {
+      text,
+      selectionStart: text.length,
+      selectionEnd: text.length,
+    });
+  await compose("ni");
+  await page.keyboard.press("Escape");
+  assert(await panel.isVisible(), "a composition given up");
+  await compose("");
+  const field = me.remote.locator("#field");
+  await field.focus();
   await page.keyboard.press("Escape");
   await me.closed();
+  await page.keyboard.type("!");
+  await me.reaches("the keys after it", "keys", ["!"]);
+  // From the page a key leads to them, put away or not.
+  await page.keyboard.press("F6");
+  await panel.waitFor();
+  assert(await reached(), "from the page to the ball's panel");
+  await page.keyboard.press("Escape");
+  await me.closed();
+  await field.focus();
+  await me.toggle();
+  await page.locator("#ball").waitFor({ state: "detached" });
+  await page.keyboard.press("F6");
+  assert(await reached(), "from the page to the bars");
+  await me.toggle();
+  await ball.waitFor();
+  assert(await ball.evaluate((button) => button === document.activeElement), "and not lost");
+  await me.reaches("nothing of those keys", "keys", ["!"]);
   const { y } = (await page.locator("#ball").boundingBox())!;
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press("ArrowLeft");
@@ -424,24 +495,18 @@ async function moveIt(me: Person) {
   assert.deepEqual(await page.locator("#ball").boundingBox(), high, `${name}: the ball's place`);
   assert.equal(await page.getByText("顶栏在这里").count(), 0, `${name}: said once`);
   if (me.phone) {
-    // Over the soft keyboard, which covers the lower part of the window.
-    await me.drag(viewport.width - 5, viewport.height - 5);
-    await page.evaluate(() => {
-      const visual = window.visualViewport!;
-      Object.defineProperty(visual, "height", { value: 508, configurable: true });
-      visual.dispatchEvent(new Event("resize"));
-    });
-    await delay(300);
-    const { y, height } = (await page.locator("#ball").boundingBox())!;
-    assert(y + height < 508, `${name}: the ball is over the keyboard`);
-    await me.open();
-    const open = (await panel.boundingBox())!;
-    assert(open.y >= 0 && open.y + open.height < 508, `${name}: and so is what it opens`);
-    await me.press("#ball > button");
-    await page.evaluate(() => {
-      delete (window.visualViewport as any).height;
-      window.visualViewport!.dispatchEvent(new Event("resize"));
-    });
+    // Over the soft keyboard, which covers the lower part of the window, wherever the ball was.
+    for (const share of [1, 0.5, 0.1]) {
+      await me.drag(viewport.width - 5, viewport.height * share);
+      for (const left of [508, 411, 383, 330]) {
+        await me.leave(left);
+        await me.open();
+        await me.fits(left);
+        if (left === 383 && share === 1) await me.shot("over-the-keyboard");
+        await me.press("#ball > button");
+      }
+      await me.leave(null);
+    }
   }
   if (me.phone) {
     // On its side there is less room than the panel wants.
@@ -449,11 +514,16 @@ async function moveIt(me: Person) {
     await me.ready();
     await me.open();
     await me.shot("on-its-side");
-    const [open, tab, at] = await Promise.all(
-      [panel, panel.getByRole("tab").last(), ball].map((part) => part.boundingBox()),
-    );
-    assert(open!.y >= 0 && open!.y + open!.height <= viewport.width, `${name}: on its side`);
-    assert(tab!.y >= open!.y && at!.x >= open!.x + open!.width, `${name}: the tabs, and the ball`);
+    await me.fits(viewport.width);
+    // The keyboard comes for the address, which stays in sight.
+    await panel.getByLabel("Address").tap();
+    for (const left of [200, 170, 140]) {
+      await me.leave(left);
+      const { y, height } = (await panel.getByLabel("Address").boundingBox())!;
+      assert(y >= 0 && y + height <= left, `${name}: the address at ${y}, over ${left}`);
+    }
+    await me.shot("on-its-side-address");
+    await me.leave(null);
     await me.press("#ball > button");
     await page.setViewportSize(viewport);
     await me.ready();
@@ -471,8 +541,12 @@ async function loseIt(me: Person) {
     (window as any).offline = true;
     (window as any).lastSocket.close();
   });
-  await page.getByRole("button", { name: /^顶栏，(重新)?连接中/ }).waitFor();
+  await page.getByRole("button", { name: "顶栏，重新连接中" }).waitFor();
   await me.shot("lost");
+  // The attempts in between are part of the same wait.
+  await watch(page, `document.querySelector("#ball > button").ariaLabel`);
+  await delay(3_000);
+  assert.deepEqual(await seen(page), ["顶栏，重新连接中"], `${name}: one word for one loss`);
   await me.open();
   await me.press("#shell-status");
   await page.evaluate(() => ((window as any).offline = false));
@@ -484,9 +558,43 @@ async function loseIt(me: Person) {
   assert.equal(await me.away(), "away", `${name}: away, connected or not`);
 }
 
+/** More tabs than the panel shows. */
+async function manyTabs(me: Person) {
+  const { page, name, phone, panel } = me;
+  const list = panel.getByRole("tablist");
+  /** How much of each is in sight. */
+  const rows = () =>
+    list.evaluate((list) => {
+      const { top, bottom } = list.getBoundingClientRect();
+      return [...list.children].map((row) => {
+        const box = row.getBoundingClientRect();
+        return (Math.min(box.bottom, bottom) - Math.max(box.top, top)) / box.height;
+      });
+    });
+  const tabs = page.locator(".browser-tab");
+  const before = await tabs.count();
+  const more = Array.from({ length: 8 - before }, (_, at) => `更多 ${at}`);
+  for (const title of more) await me.visit(`/chat?title=${title}`, title, "newtab");
+  await me.open();
+  assert.equal((await rows()).at(-1), 1, `${name}: the current tab, whole`);
+  await me.shot("many-tabs");
+  await list.evaluate((list) => (list.scrollTop = 0));
+  const cut = (await rows()).find((share) => share < 1)!;
+  assert(cut > 0.4 && cut < 0.6, `${name}: ${cut} of the next tab says that there are more`);
+  for (const title of more) {
+    const close = panel.getByRole("button", { name: `Close ${title}` });
+    await (phone ? close.tap() : close.click());
+    await close.waitFor({ state: "detached" });
+  }
+  assert.equal(await tabs.count(), before);
+  assert(await panel.isVisible(), `${name}: closing tabs leaves the panel open`);
+  await me.press("#ball > button");
+  await me.ready();
+}
+
 /** In picture mode, where the picture is all there is of the page. */
 async function inPictures(me: Person) {
-  const { page, name, phone, viewport, bars } = me;
+  const { page, name, phone, viewport, bars, panel } = me;
   const canvas = page.locator("#mirror-host canvas");
   await me.open();
   await me.press(phone ? '[data-view-mode="dom"]' : '[data-view-mode="px"]');
@@ -508,6 +616,13 @@ async function inPictures(me: Person) {
   };
   await fills(viewport.height);
   await me.shot("picture");
+  if (!phone) {
+    await me.pressAt(700, 100);
+    await page.keyboard.press("F6");
+    await panel.waitFor();
+    await page.keyboard.press("Escape");
+    await me.closed();
+  }
   // The picture before the change keeps its shape and its lower end until the next one is here.
   await watch(
     page,
@@ -558,16 +673,12 @@ async function show(me: Person) {
 
 /** At its end a page stays there as the bars come back, one that keeps itself there or not. */
 async function pressTheLast(me: Person) {
-  const { page, name, viewport, bars, remote } = me;
-  const field = page.getByLabel("Address");
+  const { viewport, bars, remote } = me;
   for (const [path, last, scroller] of [
-    ["/chat?title=end", "copy", "chat"],
-    ["/article", "last", "document.scrollingElement"],
+    ["/chat?title=copy", "copy", "chat"],
+    ["/article?last", "last", "document.scrollingElement"],
   ] as const) {
-    await field.fill(new URL(path, address()).href);
-    await field.press("Enter");
-    await page.waitForFunction((title) => document.title === title, last === "copy" ? "end" : last);
-    await me.ready();
+    await me.visit(path, last);
     await me.there("window.following = false");
     await me.toggle();
     await me.reaches("the whole window", "innerHeight", viewport.height);
@@ -592,6 +703,41 @@ async function pressTheLast(me: Person) {
   }
 }
 
+/** A file from a link, of which the ball says that it comes, and cards where the ball rests. */
+async function withCards(me: Person) {
+  const { page, name, phone, viewport, ball } = me;
+  await me.visit("/article?files", "files");
+  await me.toggle();
+  const link = me.remote.locator("#file");
+  await (phone ? link.tap() : link.click());
+  await page.getByRole("button", { name: "顶栏，正在下载" }).waitFor();
+  await me.shot("download");
+  await page.locator("#ball > [data-busy]").waitFor({ state: "detached" });
+  await delay(600);
+  assert.equal(await ball.getAttribute("aria-label"), "顶栏", `${name}: the page did not go`);
+  if (phone) {
+    // Its card lies where the ball may rest, which goes over it. (A computer has saved the file.)
+    const card = (await page.locator("#transfer-panels").boundingBox())!;
+    assert(card.height > 40, `${name}: the file's card`);
+    const low = await me.drag(viewport.width - 5, viewport.height - 5);
+    assert(low.y + low.height <= card.y, `${name}: over it: ${JSON.stringify([low, card])}`);
+    await me.shot("files");
+  }
+  // A question of the site comes where the ball is, which makes room, and goes back after it.
+  const high = await me.drag(viewport.width - 5, 5);
+  await me.there("void Notification.requestPermission()");
+  await page.locator("#notify-prompt").waitFor();
+  await delay(300);
+  const question = (await page.locator("#notify-prompt").boundingBox())!;
+  const below = (await page.locator("#ball").boundingBox())!;
+  assert(below.y >= question.y + question.height, `${name}: ${JSON.stringify([below, question])}`);
+  await me.shot("question");
+  await me.press('[data-notify-answer="deny"]');
+  await page.locator("#notify-prompt").waitFor({ state: "detached" });
+  await delay(300);
+  assert.deepEqual(await page.locator("#ball").boundingBox(), high);
+}
+
 try {
   await gateway.ready(60_000);
   const only = process.env.BARS_SMOKE_ONLY;
@@ -604,11 +750,13 @@ try {
         putAway,
         readOn,
         useThem,
+        manyTabs,
         moveIt,
         loseIt,
         inPictures,
         show,
         pressTheLast,
+        withCards,
       ];
       const steps = process.env.BARS_SMOKE_STEPS?.split(",");
       for (const step of all) {

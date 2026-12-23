@@ -4,7 +4,7 @@
  */
 import type { ComponentChildren, RefObject } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { BARS_KEY, restingPlace, type BarsControl } from "../app/use-bars";
+import { BARS_KEY, CURRENT_TAB, restingPlace, type BarsControl } from "../app/use-bars";
 import type { ConnectionStatus } from "../connection-status";
 import { visibleArea } from "../input/keyboard-reveal";
 import { Icon } from "../ui";
@@ -13,7 +13,16 @@ import { Icon } from "../ui";
 const DRAG_PX = 6;
 /** A connection that is back sooner, as after a look at another app, was never away. */
 const LASTING_MS = 900;
+/** A page or a file that is here sooner was not on its way. */
+const BUSY_MS = 250;
+/** With less of the window in sight, a ball in its middle has no room for a tab and a half over it. */
+const SHORT_PX = 616;
 const NOTE_MS = 5_000;
+/** A question of the page, and files: the height of their cards. */
+const CARDS: Record<string, string> = {
+  "page-asks": "--asks-height",
+  "transfer-panels": "--files-height",
+};
 /** How far an arrow key moves the ball, of the stretch it may rest on. */
 const STEP = 0.1;
 
@@ -42,8 +51,8 @@ export function Bars({ bars, status, busy, children }: BarsProps) {
   useLayoutEffect(() => {
     if (!open) return;
     const surface = panel.current!;
-    const current = surface.querySelector<HTMLElement>("[data-active] > .tab-activate");
-    current?.scrollIntoView({ block: "nearest" });
+    const current = surface.querySelector<HTMLElement>(CURRENT_TAB);
+    current?.parentElement!.scrollIntoView({ block: "nearest" });
     // Put out of sight as it was typed in, the address is still scrolled to its end, past what it shows.
     surface.querySelector("input")!.scrollLeft = 0;
     // A finger leaves the focus where it is, and with it the soft keyboard.
@@ -57,17 +66,36 @@ export function Bars({ bars, status, busy, children }: BarsProps) {
       ball.current!.focus();
   }, [away, open]);
 
+  const height = visible.bottom - visible.top;
+  // The address, as the soft keyboard it opens takes the window's lower part.
+  useLayoutEffect(() => {
+    const held = document.activeElement;
+    if (open && panel.current!.contains(held)) held!.scrollIntoView({ block: "nearest" });
+  }, [height]);
+  // Cards at the ends of the window, which the ball keeps off.
+  useEffect(() => {
+    if (!away) return;
+    const { style } = root.current!;
+    const observer = new ResizeObserver((entries) => {
+      for (const { target, contentRect } of entries)
+        style.setProperty(CARDS[target.id]!, `${contentRect.height}px`);
+    });
+    for (const id in CARDS) observer.observe(document.getElementById(id)!);
+    return () => observer.disconnect();
+  }, [away]);
+
   return (
     <div
       id="bars"
       ref={root}
       data-open={open || undefined}
+      data-short={height < SHORT_PX || undefined}
       data-side={side}
       data-half={down < 0.5 ? "upper" : "lower"}
       style={{
         "--ball-down": down,
         "--visible-top": `${visible.top}px`,
-        "--visible-height": `${visible.bottom - visible.top}px`,
+        "--visible-height": `${height}px`,
       }}
     >
       {away && (
@@ -152,6 +180,7 @@ function Ball(props: {
   )
     ? status.text
     : null;
+  const working = useLasting(busy !== null, BUSY_MS);
   const [note, setNote] = useState(bars.fresh);
   useEffect(() => {
     const timer = setTimeout(() => setNote(false), NOTE_MS);
@@ -180,7 +209,7 @@ function Ball(props: {
     <div
       id="ball"
       ref={holder}
-      data-awake={open || drag !== null || note || word !== null || undefined}
+      data-awake={open || drag !== null || note || working || word !== null || undefined}
       data-dragging={drag !== null || undefined}
       style={{ translate: drag === null ? "" : `${drag.x}px ${drag.y}px` }}
     >
@@ -189,9 +218,9 @@ function Ball(props: {
         type="button"
         class="floating"
         data-tone={word === null ? undefined : status.tone}
-        data-busy={(busy !== null && word === null) || undefined}
-        aria-label={["顶栏", word, busy].filter(Boolean).join("，")}
-        title="打开顶栏，拖动可移动"
+        data-busy={(working && word === null) || undefined}
+        aria-label={["顶栏", word, working && busy].filter(Boolean).join("，")}
+        title={open ? "关闭" : "打开顶栏，拖动可移动"}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls="bars-panel"
