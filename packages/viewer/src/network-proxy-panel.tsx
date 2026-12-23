@@ -1,18 +1,18 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { FrontendUser } from "./users";
+import type {
+  ExitHealth,
+  FrontendUser,
+  ProxyNodeInfo,
+  ProxySourceChange,
+  ProxySourceInfo,
+  ProxySourceInput,
+} from "@mirror/protocol";
 import { useAsyncAction } from "./async-action";
 import { useConfirm } from "./panel";
 import { failureMessage } from "./polling";
 import { FormCard, FormEnd, Loading, Notices, Row } from "./ui";
 import { ExitHealthDetails } from "./exit-health";
-import {
-  proxyApi,
-  type ProxyInfo,
-  type ProxySourceChange,
-  type ProxySourceInfo,
-  type ProxySourceInput,
-  type ExitHealth,
-} from "./network-api";
+import { proxyApi } from "./network-api";
 
 /** Says which bound nodes a changed source no longer has, and what has to choose another one. */
 function lostNodesMessage({ name, lost }: ProxySourceChange): string | null {
@@ -134,7 +134,7 @@ function SourceForm(props: {
 
 export function ProxyPanel({ user, open }: { user: FrontendUser; open: boolean }) {
   const [sources, setSources] = useState<ProxySourceInfo[]>([]);
-  const [proxies, setProxies] = useState<ProxyInfo[]>([]);
+  const [proxies, setProxies] = useState<ProxyNodeInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const { busy, error, notice, setError, setNotice, run } = useAsyncAction();
   const { confirm, dialog } = useConfirm();

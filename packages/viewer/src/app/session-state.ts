@@ -8,7 +8,8 @@
  *                          ▼  │                 ▼
  *                         error            closed / replaced
  */
-import type { ClientSession, ClientSessionError, clientPageMode } from "../client-session";
+import type { ClientSession } from "@mirror/protocol";
+import type { ClientSessionError, clientPageMode } from "../client-session";
 import type { ClientPhase } from "../connection-status";
 import { patch } from "./patch";
 

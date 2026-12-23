@@ -183,6 +183,8 @@ export class TabHub implements BudgetMember {
   private snapshotSeq = 0;
   /** The document whose snapshot opened the current epoch. */
   private epochDocId = -1;
+  /** The first epoch of the document in `epochDocId`. */
+  private documentEpoch = 0;
   private nextMeta: eventWithTime | null = null;
   private pendingFullSnapshot: eventWithTime | null = null;
   private disposed = false;
@@ -291,8 +293,8 @@ export class TabHub implements BudgetMember {
 
     // Not part of the page: a fence is never sent on nor buffered.
     if (msg.kind === "fence") {
-      const { n, edit, text } = msg;
-      this.fences.note({ n, epoch: this.epoch, seq: this.seq, edit }, text);
+      const { n, edit } = msg;
+      this.fences.note({ n, epoch: this.epoch, seq: this.seq, edit });
       return [];
     }
 
@@ -346,6 +348,11 @@ export class TabHub implements BudgetMember {
     }
     out.push(down);
     return out;
+  }
+
+  /** Whether a viewer's page of `epoch` is the document the tab has now: its node ids still hold. */
+  showsDocument(epoch: number): boolean {
+    return this.epochDocId === this.docId && epoch >= this.documentEpoch;
   }
 
   /** Deltas flow once the document's first snapshot opened its epoch. */
@@ -668,6 +675,7 @@ export class TabHub implements BudgetMember {
     this.deltaBytes = 0;
     this.epoch = this.nextEpoch();
     this.epochDocId = this.docId;
+    if (!sameDocument) this.documentEpoch = this.epoch;
     this.snapshotSeq = ++this.seq;
     // A page that opened at the agreed size needs no second snapshot to prove it.
     const settlesViewport =

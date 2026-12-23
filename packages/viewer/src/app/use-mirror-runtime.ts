@@ -1,12 +1,14 @@
 /** The running mirror as the shell sees it: one reducer state and the actions the shell takes. */
-import type { PasskeyAnswer, PxQuality, ServerStatusMsg, SocketUp, TabId } from "@mirror/protocol";
+import type {
+  ClientSlot,
+  PasskeyAnswer,
+  PxQuality,
+  ServerStatusMsg,
+  SocketUp,
+  TabId,
+} from "@mirror/protocol";
 import { useEffect, useReducer, useRef, type MutableRef } from "preact/hooks";
-import {
-  preferredViewMode,
-  rememberViewMode,
-  type ClientSession,
-  type ViewMode,
-} from "../client-session";
+import { preferredViewMode, rememberViewMode, type ViewMode } from "../client-session";
 import { createVoiceLink, type VoiceLink } from "../media/voice";
 import type { LinkTarget } from "../shell-bar";
 import type { GatewayConnectionState } from "../ws";
@@ -20,7 +22,7 @@ export interface MirrorRuntimeHookOptions {
   fileInputRef: MutableRef<HTMLInputElement | null>;
   /** The session is ready: run the mirror. */
   enabled: boolean;
-  sid: ClientSession["sid"] | undefined;
+  sid: ClientSlot | undefined;
   fixturePath: string | null;
   linkTarget: LinkTarget;
   onEnded(): void;

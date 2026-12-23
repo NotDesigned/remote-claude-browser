@@ -26,8 +26,8 @@ import { ALIASMODE_PATH } from "../packages/gateway/src/browser/engine.ts";
  * @typedef {import("node:child_process").ChildProcess} ChildProcess
  * @typedef {import("node:http").IncomingMessage} IncomingMessage
  * @typedef {import("../packages/gateway/src/egress/mihomo.ts").MihomoProxy} MihomoProxy
- * @typedef {import("../packages/gateway/src/egress/timezone.ts").ExitHealth} ExitHealth
- * @typedef {import("../packages/gateway/src/egress/timezone.ts").ExitMetadata} ExitMetadata
+ * @typedef {import("@mirror/protocol").ExitHealth} ExitHealth
+ * @typedef {import("@mirror/protocol").ExitMetadata} ExitMetadata
  * @typedef {import("../packages/gateway/src/egress/runtime-client.ts")} RuntimeClientModule
  * @typedef {ReturnType<RuntimeClientModule["createRuntimeClient"]>} RuntimeClient
  * @typedef {ReturnType<typeof networkIdentity>} NetworkInfo

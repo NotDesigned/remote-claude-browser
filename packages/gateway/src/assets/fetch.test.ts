@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { CdpSend } from "../types";
 import {
   assetDirectFallback,
+  assetSessions,
   createAssetFetcher,
   type AssetDirectFallback,
   type DirectRequest,
@@ -46,7 +47,7 @@ describe("asset fetch lanes", () => {
       // The earlier fallback to the gateway's own client, kept with MIRROR_ASSET_DIRECT_FALLBACK=all.
       directFallback: "all",
       send,
-      sessionFor: () => "cdp",
+      sessionsFor: () => ({ page: "cdp", others: [] }),
       userAgentFor: () => "UA",
       directRequest,
     });
@@ -86,7 +87,7 @@ describe("asset fetch lanes", () => {
       // The earlier fallback to the gateway's own client, kept with MIRROR_ASSET_DIRECT_FALLBACK=all.
       directFallback: "all",
       proxyFor: () => `http://127.0.0.1:${address.port}`,
-      sessionFor: () => "cdp-fixture",
+      sessionsFor: () => ({ page: "cdp-fixture", others: [] }),
       userAgentFor: () => "profile UA",
       send: async (_session, method) => {
         if (method === "Network.getCookies")
@@ -121,7 +122,7 @@ describe("asset fetch lanes", () => {
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("No fixture address");
     const fetcher = createAssetFetcher({
-      sessionFor: (ref) => ref.sessionId,
+      sessionsFor: (ref) => ({ page: ref.sessionId, others: [] }),
       userAgentFor: () => "local fixture",
       // The loopback fixture is exactly what the default public-only dispatcher refuses.
       directDispatcher: () => new Agent(),
@@ -167,7 +168,7 @@ describe("asset fetch lanes", () => {
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("No fixture address");
     const fetcher = createAssetFetcher({
-      sessionFor: (ref) => ref.sessionId,
+      sessionsFor: (ref) => ({ page: ref.sessionId, others: [] }),
       userAgentFor: () => "local fixture",
       send: async (_session, method) => {
         if (method === "Network.getCookies") return { cookies: [] };
@@ -199,7 +200,7 @@ describe("asset fetch lanes", () => {
       throw new Error(method);
     });
     const fetcher = createAssetFetcher({
-      sessionFor: () => "cdp",
+      sessionsFor: () => ({ page: "cdp", others: [] }),
       userAgentFor: () => "fixture",
       send,
       directRequest,
@@ -220,9 +221,10 @@ describe("asset fetch lanes", () => {
         return { resource: { success: true, httpStatusCode: 200, headers: {}, stream: "io-1" } };
       if (method === "IO.read")
         return { data: Buffer.from("part").toString("base64"), base64Encoded: true, eof: false };
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "frame" } } };
       return {};
     });
-    const fetcher = createAssetFetcher({ send, sessionFor: () => "cdp", frameFor: () => "frame" });
+    const fetcher = createAssetFetcher({ send, sessionsFor: () => ({ page: "cdp", others: [] }) });
     const response = await fetcher.fetch({ ref });
     // As the route does with a body that is too large, or whose session has ended.
     response.body.destroy();
@@ -235,6 +237,7 @@ describe("asset fetch lanes", () => {
   it("reads object URLs in bounded slices and releases the browser handle", async () => {
     const payload = Buffer.alloc(140000, 42);
     const send = vi.fn<CdpSend>(async (_session, method, params) => {
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "frame" } } };
       if (method === "Page.createIsolatedWorld") return { executionContextId: 7 };
       if (method === "Runtime.evaluate") return { result: { objectId: "blob" } };
       if (method === "Runtime.releaseObject") return {};
@@ -253,7 +256,7 @@ describe("asset fetch lanes", () => {
       }
       throw new Error(method);
     });
-    const fetcher = createAssetFetcher({ send, sessionFor: () => "cdp", frameFor: () => "frame" });
+    const fetcher = createAssetFetcher({ send, sessionsFor: () => ({ page: "cdp", others: [] }) });
     const response = await fetcher.fetch({
       ref: { ...ref, url: "blob:https://reader.example/id" },
     });
@@ -266,8 +269,7 @@ describe("asset fetch lanes", () => {
   it("never sends browser-owned object URLs to the direct HTTP fallback", async () => {
     const directRequest = vi.fn<DirectRequest>();
     const fetcher = createAssetFetcher({
-      sessionFor: () => "cdp",
-      frameFor: () => "frame",
+      sessionsFor: () => ({ page: "cdp", others: [] }),
       send: async () => {
         throw new Error("object was revoked");
       },
@@ -304,7 +306,7 @@ describe("asset fetch lanes", () => {
       // The earlier fallback to the gateway's own client, kept with MIRROR_ASSET_DIRECT_FALLBACK=all.
       directFallback: "all",
       send,
-      sessionFor: () => "cdp-session-a",
+      sessionsFor: () => ({ page: "cdp-session-a", others: [] }),
       directRequest,
     });
 
@@ -346,7 +348,7 @@ describe("asset fetch lanes", () => {
     });
     const fetcher = createAssetFetcher({
       send,
-      sessionFor: () => "cdp-session-a",
+      sessionsFor: () => ({ page: "cdp-session-a", others: [] }),
       directRequest,
     });
 
@@ -377,7 +379,7 @@ describe("asset fetch lanes", () => {
     });
     const fetcher = createAssetFetcher({
       send,
-      sessionFor: () => "cdp-session-a",
+      sessionsFor: () => ({ page: "cdp-session-a", others: [] }),
       proxyFor: () => currentProxy,
       directRequest: async (_url, options) => {
         dispatchers.push(options.dispatcher);
@@ -433,7 +435,7 @@ describe("asset fetch lanes", () => {
     const directRequest = vi.fn<DirectRequest>();
     const fetcher = createAssetFetcher({
       send,
-      sessionFor: () => "cdp-session-a",
+      sessionsFor: () => ({ page: "cdp-session-a", others: [] }),
       directRequest,
     });
 
@@ -462,6 +464,42 @@ async function readBody(body: Readable): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+describe("assetSessions", () => {
+  const target = (targetId: string, type: "page" | "iframe", parentTargetId?: string) => ({
+    targetId,
+    type,
+    sessionId: `${targetId}-session`,
+    ...(parentTargetId === undefined ? {} : { parentTargetId }),
+  });
+  const targets = [
+    target("nested", "iframe", "frame"),
+    target("frame", "iframe", "tab"),
+    target("other", "page"),
+    target("tab", "page"),
+  ];
+
+  it("takes the tab that shows the document, itself or in a frame", () => {
+    const page = (id: string) => assetSessions(targets, { shows: (shown) => shown === id })?.page;
+    expect(page("tab")).toBe("tab-session");
+    expect(page("nested")).toBe("tab-session");
+    // No one shows it any more: any tab.
+    expect(page("gone")).toBe("other-session");
+    expect(assetSessions(targets, { shows: (id) => id === "nested" })?.others).toEqual([
+      "nested-session",
+      "frame-session",
+      "other-session",
+    ]);
+  });
+
+  it("stays within one tab and its frames for what belongs to the tab", () => {
+    expect(assetSessions(targets, { tabId: "tab", shows: () => false })).toEqual({
+      page: "tab-session",
+      others: ["nested-session", "frame-session"],
+    });
+    expect(assetSessions(targets, { tabId: "gone", shows: () => false })).toBeUndefined();
+  });
+});
+
 describe("MIRROR_ASSET_DIRECT_FALLBACK", () => {
   /** A browser that cannot load anything, and a direct lane that records what it was asked. */
   function failingBrowser(directFallback?: AssetDirectFallback) {
@@ -476,7 +514,7 @@ describe("MIRROR_ASSET_DIRECT_FALLBACK", () => {
     );
     const fetcher = createAssetFetcher({
       send,
-      sessionFor: () => "cdp",
+      sessionsFor: () => ({ page: "cdp", others: [] }),
       directRequest,
       ...(directFallback === undefined ? {} : { directFallback }),
     });

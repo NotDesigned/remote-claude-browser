@@ -1,6 +1,6 @@
 /** The passkeys kept for a user's browser profiles: list and delete. */
-import type { SavedPasskeys } from "@mirror/protocol";
 import type { FastifyInstance } from "fastify";
+import type { Route } from "../api-route";
 import type { GatewayContext } from "../routes/context";
 import { ClientSessionError } from "../session/clients";
 
@@ -9,18 +9,19 @@ export function registerPasskeyRoutes(
   ctx: Pick<GatewayContext, "access" | "lock" | "passkeyStore" | "workspace">,
 ): void {
   const { access, lock, passkeyStore, workspace } = ctx;
-  app.get<{ Params: { id: string } }>(
+  app.get<Route<"GET /api/accounts/:id/passkeys">>(
     "/api/accounts/:id/passkeys",
     { config: workspace.config },
     async (request, reply) => {
       const owner = workspace.owner(request, 401, "请重新登录");
       const user = access.requireLiveOwner(request.raw, owner);
       access.requireOwnProfile(user.id, request.params.id);
-      const answer: SavedPasskeys = { passkeys: passkeyStore.list(request.params.id) };
-      return reply.header("cache-control", "no-store").send(answer);
+      return reply
+        .header("cache-control", "no-store")
+        .send({ passkeys: passkeyStore.list(request.params.id) });
     },
   );
-  app.delete<{ Params: { id: string; passkey: string } }>(
+  app.delete<Route<"DELETE /api/accounts/:id/passkeys/:passkey">>(
     "/api/accounts/:id/passkeys/:passkey",
     { config: workspace.config },
     async (request, reply) => {

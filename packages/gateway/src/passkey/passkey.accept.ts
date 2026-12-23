@@ -15,7 +15,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Down, PasskeyAnswer, SavedPasskeys, Up } from "@mirror/protocol";
+import type { Down, PasskeyAnswer, SavedPasskey, Up } from "@mirror/protocol";
 import WebSocket from "ws";
 import { checkAssertion, checkRegistration } from "./webauthn.test-util";
 
@@ -193,7 +193,8 @@ class Device {
   noCard = () => until(`no card for ${this.owner}`, () => this.cards.size === 0);
 }
 const savedIn = async (profile: string) =>
-  (await api<SavedPasskeys>("a", "GET", `/api/accounts/${profile}/passkeys`)).passkeys;
+  (await api<{ passkeys: SavedPasskey[] }>("a", "GET", `/api/accounts/${profile}/passkeys`))
+    .passkeys;
 const PROFILE = { by: "profile" } as const;
 const check = (what: string) => console.log(`ok  ${what}`);
 

@@ -1,4 +1,4 @@
-import type { FrontendUser } from "./users";
+import type { FrontendUser } from "@mirror/protocol";
 import { ProxyPanel } from "./network-proxy-panel";
 import { CpaPanel } from "./network-cpa-panel";
 import { RemoteCcPanel } from "./network-remote-cc-panel";

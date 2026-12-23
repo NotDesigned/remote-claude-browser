@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createKeyboardReveal,
+  frameTransform,
   REVEAL_MARGIN,
   revealShift,
   SHIFT_PROPERTY,
@@ -78,6 +79,43 @@ describe("revealShift", () => {
   });
 });
 
+describe("frameTransform", () => {
+  /** A document shown in a frame at (left, top), painted at `scale` of its layout size. */
+  function frameDoc(parent: object, left: number, top: number, scale: number, border = 0) {
+    const frame = {
+      ownerDocument: parent,
+      offsetWidth: 400,
+      clientLeft: border,
+      clientTop: border,
+      getBoundingClientRect: () => ({ left, top, width: 400 * scale, height: 300 * scale }),
+    };
+    return { defaultView: { frameElement: frame } };
+  }
+  const viewer = { defaultView: { frameElement: null } };
+
+  it("maps a replay point into the viewer through a scaled frame", () => {
+    const replay = frameDoc(viewer, 100, 50, 0.5);
+    const map = frameTransform(replay as never, viewer as never);
+    expect(map).toEqual({ x: 100, y: 50, scale: 0.5 });
+  });
+
+  it("maps through a frame inside the replay, with its border", () => {
+    const replay = frameDoc(viewer, 100, 50, 0.5);
+    const inner = frameDoc(replay, 20, 10, 1, 2);
+    // The inner document's origin: 20 + 2 in the replay, then halved and moved by the replay's.
+    expect(frameTransform(inner as never, viewer as never)).toEqual({
+      x: 100 + 22 * 0.5,
+      y: 50 + 12 * 0.5,
+      scale: 0.5,
+    });
+  });
+
+  it("is null for a document not inside the viewer", () => {
+    const stray = { defaultView: { frameElement: null } };
+    expect(frameTransform(stray as never, viewer as never)).toBe(null);
+  });
+});
+
 class Events {
   readonly listeners = new Map<string, Set<() => void>>();
   addEventListener(type: string, listener: () => void) {
@@ -117,7 +155,6 @@ function setup() {
     getBoundingClientRect: () => ({ top: 44, bottom: 800 }),
   };
   const state = { editing: true, shift: 0, caretTop: 740, contentBottom: 800 };
-  const moved = vi.fn();
   const reveal = createKeyboardReveal({
     view: view as unknown as Window,
     host: host as unknown as HTMLElement,
@@ -129,7 +166,6 @@ function setup() {
       fieldBottom: state.caretTop + 32 - reveal.shift(),
     }),
     contentBottom: () => state.contentBottom - reveal.shift(),
-    moved,
   });
   const flush = () => {
     const run = frames;
@@ -137,14 +173,14 @@ function setup() {
     for (const callback of run) callback();
     vi.advanceTimersByTime(200);
   };
-  return { visual, view, document, host, properties, state, moved, reveal, flush };
+  return { visual, view, document, host, properties, state, reveal, flush };
 }
 
 afterEach(() => vi.useRealTimers());
 
 describe("createKeyboardReveal", () => {
   it("moves the replay when the keyboard opens and back when it closes", () => {
-    const { visual, host, properties, moved, reveal, flush } = setup();
+    const { visual, host, properties, reveal, flush } = setup();
     visual.height = 480;
     visual.emit("resize");
     flush();
@@ -152,7 +188,6 @@ describe("createKeyboardReveal", () => {
     expect(reveal.shift()).toBe(expected);
     expect(properties.get(SHIFT_PROPERTY)).toBe(`${expected}px`);
     expect(host.dataset.keyboardShift).toBe(String(expected));
-    expect(moved).toHaveBeenLastCalledWith(expected);
     // Measured again with the replay moved: it stays put.
     visual.emit("scroll");
     flush();
@@ -191,13 +226,13 @@ describe("createKeyboardReveal", () => {
   });
 
   it("does nothing while nobody types (a desktop, or no field)", () => {
-    const { visual, state, reveal, flush, moved } = setup();
+    const { visual, state, properties, reveal, flush } = setup();
     state.editing = false;
     visual.height = 480;
     visual.emit("resize");
     flush();
     expect(reveal.shift()).toBe(0);
-    expect(moved).not.toHaveBeenCalled();
+    expect(properties.has(SHIFT_PROPERTY)).toBe(false);
   });
 
   it("lets go of its listeners and the shift when disposed", () => {

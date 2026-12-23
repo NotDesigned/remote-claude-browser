@@ -2,27 +2,14 @@ import {
   EventType,
   UNKNOWN_FENCE_ERROR,
   editHash,
-  expectHead,
   type AgentCmdInput,
   type AgentMsg,
   type CmdRes,
-  type EditExpect,
   type InputAckMsg,
 } from "@mirror/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TabHub } from "../hub/tabhub";
-import {
-  ackCaps,
-  proxyInputConfig,
-  classifySubmit,
-  createAckScheduler,
-  guardDetail,
-  FENCE_TIMEOUT_MS,
-  parseAckMode,
-  QUIET_FENCE_MS,
-  type AckScheduler,
-  type AckSchedulerDeps,
-} from "./acks";
+import { createAckScheduler, FENCE_TIMEOUT_MS, QUIET_FENCE_MS, type AckScheduler } from "./acks";
 import { createInputRelay, type InputMsg } from "./relay";
 
 const TAB = "tab-1";
@@ -37,9 +24,6 @@ function page(
     isDriver?: (viewerId: string) => boolean;
     dispatchMs?: () => number;
     fail?: (msg: InputMsg) => boolean;
-    guard?: AckSchedulerDeps["guard"];
-    /** What the page does to its text on Enter, before the guard's fence reads it. */
-    rewrite?: (text: string) => string;
   } = {},
 ) {
   const hub = new TabHub({ sessionId: "s", tabId: TAB, nextEpoch: () => 5 });
@@ -60,7 +44,6 @@ function page(
   });
   const state = { text: "", fences: 0, behaviour: options.fence ?? "answer", closed: false };
   const acks: Array<[string, InputAckMsg]> = [];
-  const guards: string[] = [];
   const mutation = (): AgentMsg => ({
     kind: "rrweb",
     docId: DOC,
@@ -92,7 +75,6 @@ function page(
           docId: DOC,
           n: command.n,
           edit: edit(),
-          ...(command.text ? { text: state.text } : {}),
         });
         return { reqId: 0, ok: true };
     }
@@ -111,7 +93,7 @@ function page(
         params?.key === "Enter" &&
         params.type === "keyDown"
       )
-        state.text = options.rewrite?.(state.text) ?? "";
+        state.text = "";
       return {};
     },
     sessionFor: () => (state.closed ? undefined : "session"),
@@ -121,16 +103,13 @@ function page(
     viewportFor: () => ({ w: 100, h: 100 }),
     onDispatched: (viewerId, msg, ok) =>
       scheduler.noteDispatched(viewerId, msg, ok && !(options.fail?.(msg) ?? false)),
-    beforeDispatch: (viewerId, msg) => scheduler.beforeDispatch(viewerId, msg),
     onReset: (tab) => scheduler.reset(tab),
   });
   const scheduler = createAckScheduler({
-    fence: (tab, n, text) => sendCmd(tab, { cmd: "fence", n, ...(text ? { text } : {}) }),
+    fence: (tab, n) => sendCmd(tab, { cmd: "fence", n }),
     hubFor: () => hub,
     sendTo: (viewerId, down) => acks.push([viewerId, down]),
     enqueue: relay.enqueue,
-    guard: options.guard ?? "off",
-    onGuard: (_tab, kind, refused) => guards.push(`${kind}${refused ? ":refused" : ""}`),
   });
   let iseq = 0;
   const text = (insert: string, viewer = "driver", stamped = true): Promise<boolean> =>
@@ -140,21 +119,7 @@ function page(
       insert,
       ...(stamped ? { iseq: ++iseq } : {}),
     });
-  const enter = async (expect?: EditExpect): Promise<boolean> => {
-    const sent = relay("driver", {
-      t: "key",
-      tab: TAB,
-      kind: "down",
-      key: "Enter",
-      code: "Enter",
-      mods: 0,
-      iseq: ++iseq,
-      ...(expect ? { expect } : {}),
-    });
-    await settle(20);
-    return sent;
-  };
-  return { hub, state, acks, guards, relay, scheduler, text, enter, iseq: () => iseq };
+  return { hub, state, acks, relay, scheduler, text, iseq: () => iseq };
 }
 
 /** Lets the relay's queue, its fences and their timers run. */
@@ -518,199 +483,6 @@ describe("input acks", () => {
       iseq: 3,
       final: true,
     });
-  });
-});
-
-describe("submit guard", () => {
-  const expectFor = (text: string, node = 9): EditExpect => ({
-    node,
-    len: text.length,
-    hash: editHash(text),
-    head: expectHead(text),
-  });
-  const fence = (text: string | null, node = 9) => ({
-    n: 1,
-    epoch: 1,
-    seq: 1,
-    edit:
-      text === null
-        ? null
-        : { node, len: text.length, hash: editHash(text), sel: [0, 0] as [number, number] },
-    ...(text === null ? {} : { text }),
-  });
-
-  it("classifies what the page holds against what was shown", () => {
-    const shown = "a message long enough to have a head -- here";
-    expect(classifySubmit(expectFor(shown), fence(shown))).toBe("match");
-    expect(classifySubmit(expectFor(shown), fence(shown.replace("--", "—")))).toBe("rewrite");
-    expect(classifySubmit(expectFor("say teh"), fence("say the"))).toBe("rewrite");
-    // A short message keeps a head: another short text is not a rewrite of it.
-    expect(classifySubmit(expectFor("yes"), fence("no thanks"))).toBe("stale");
-    expect(classifySubmit(expectFor("ok"), fence("no"))).toBe("stale");
-    expect(classifySubmit(expectFor("x"), fence("y"))).toBe("stale");
-    expect(classifySubmit(expectFor(shown), fence("an old message the page still holds"))).toBe(
-      "stale",
-    );
-    expect(classifySubmit(expectFor(shown), fence(shown + "x".repeat(17)))).toBe("stale");
-    expect(classifySubmit(expectFor(shown), fence(null))).toBe("focus");
-    expect(classifySubmit(expectFor(shown), fence(shown, 10))).toBe("focus");
-    expect(classifySubmit(expectFor(shown), "timeout")).toBe("timeout");
-  });
-
-  it("describes a check that did not match in numbers, never the text", () => {
-    const sent = "the message sent before this one";
-    const shown = sent + " and the next one";
-    const next = " and the next one";
-    // The field here still held the sent message: longer here, and it began otherwise.
-    expect(guardDetail(expectFor(shown), fence(next))).toBe(
-      `here ${shown.length} page ${next.length} head differs`,
-    );
-    // The page rewrote a word near the start: the same length, the beginning differs.
-    const typed = "don't say teh word anywhere in this message please";
-    expect(guardDetail(expectFor(typed), fence(typed.replaceAll("'", "\u2019")))).toBe(
-      `here ${typed.length} page ${typed.length} head differs`,
-    );
-    // A rewrite near the end keeps the beginning.
-    expect(guardDetail(expectFor(typed), fence(typed.replace("please", "pleasE")))).toBe(
-      `here ${typed.length} page ${typed.length} head same`,
-    );
-    expect(guardDetail(expectFor(typed), fence(null))).toBeUndefined();
-    expect(guardDetail(expectFor(typed), "timeout")).toBeUndefined();
-    for (const detail of [guardDetail(expectFor(shown), fence(next))])
-      expect(detail).not.toMatch(/message|next/);
-  });
-
-  it("only counts in shadow mode, and Enter goes out either way", async () => {
-    const { guards, state, text, enter, hub } = page({ guard: "shadow" });
-    const fenced: unknown[] = [];
-    hub.onFence((result) => fenced.push(result));
-    void text("hello");
-    await settle();
-    await enter(expectFor("hello"));
-    await enter(expectFor("a different and much longer message than that"));
-    await settle();
-    expect(guards).toEqual(["match", "stale"]);
-    // The guard's fence read the page's text, which no listener of the hub is given.
-    expect(JSON.stringify(fenced)).not.toContain("hello");
-    expect(state.text).toBe("");
-  });
-
-  it("does not hold Enter back for the guard in shadow mode", async () => {
-    const { guards, relay, state, text } = page({ guard: "shadow" });
-    void text("hello");
-    await settle();
-    state.behaviour = "silent";
-    let sent: boolean | undefined;
-    void relay("driver", {
-      t: "key",
-      tab: TAB,
-      kind: "down",
-      key: "Enter",
-      code: "Enter",
-      mods: 0,
-      iseq: 2,
-      expect: expectFor("hello"),
-    }).then((ok) => (sent = ok));
-    await settle(1);
-    // Dispatched at once; the page's field went with it.
-    expect(sent).toBe(true);
-    expect(state.text).toBe("");
-    await settle(FENCE_TIMEOUT_MS + 10);
-    expect(guards).toEqual(["timeout"]);
-  });
-
-  it("waits for the guard in on mode, at most one fence timeout in all", async () => {
-    const { guards, relay, state, text } = page({ guard: "on", fence: "lost-in-stream" });
-    void text("hello");
-    await settle();
-    let sent: boolean | undefined;
-    void relay("driver", {
-      t: "key",
-      tab: TAB,
-      kind: "down",
-      key: "Enter",
-      code: "Enter",
-      mods: 0,
-      iseq: 2,
-      expect: expectFor("hello"),
-    }).then((ok) => (sent = ok));
-    await settle(FENCE_TIMEOUT_MS - 10);
-    expect(sent).toBeUndefined();
-    await settle(20);
-    expect(sent).toBe(false);
-    expect(guards).toEqual(["timeout:refused"]);
-    expect(state.text).toBe("hello");
-  });
-
-  it("refuses a stale Enter in on mode, and says so in the next ack", async () => {
-    const { acks, guards, state, text, enter } = page({ guard: "on" });
-    const shown = "the message the person sees right now";
-    void text(shown);
-    await settle();
-    state.text = "a message the page held from before";
-    expect(await enter(expectFor(shown))).toBe(false);
-    await settle();
-    expect(guards).toEqual(["stale:refused"]);
-    expect(state.text).toBe("a message the page held from before");
-    expect(acks.at(-1)![1]).toMatchObject({ iseq: 2, final: true });
-    expect(acks.flatMap(([, ack]) => ack.failed ?? [])).toEqual([2]);
-    // A page that rewrote the tail of the message still sends.
-    state.text = "a long message that ends in a dash —";
-    expect(await enter(expectFor("a long message that ends in a dash --"))).toBe(true);
-    expect(guards).toEqual(["stale:refused", "rewrite"]);
-  });
-
-  it("leaves passwords and old agents alone", async () => {
-    const { guards, enter } = page({ guard: "on" });
-    expect(await enter({ node: 9, len: 3, hash: "", head: "" })).toBe(true);
-    const legacy = page({ guard: "on", fence: "legacy" });
-    legacy.state.text = "x";
-    expect(await legacy.enter(expectFor("hello"))).toBe(true);
-    expect([...guards, ...legacy.guards]).toEqual([]);
-  });
-});
-
-describe("ack configuration", () => {
-  it("reads the modes and refuses anything else", () => {
-    expect(parseAckMode("MIRROR_INPUT_ACKS", undefined, "shadow")).toBe("shadow");
-    expect(parseAckMode("MIRROR_INPUT_ACKS", "", "shadow")).toBe("shadow");
-    for (const mode of ["off", "shadow", "on"] as const)
-      expect(parseAckMode("MIRROR_INPUT_ACKS", mode, "shadow")).toBe(mode);
-    expect(() => parseAckMode("MIRROR_SUBMIT_GUARD", "yes", "shadow")).toThrow(
-      /MIRROR_SUBMIT_GUARD must be off, shadow or on/,
-    );
-  });
-
-  it("advertises what the mode does", () => {
-    expect(ackCaps("off")).toEqual([]);
-    expect(ackCaps("shadow")).toEqual(["ack1"]);
-    expect(ackCaps("on")).toEqual(["ack1", "ackecho1"]);
-  });
-
-  it("advertises single-writer input only with acks, and refuses it without them", () => {
-    expect(ackCaps("shadow", "on")).toEqual(["ack1", "proxyin1", "hybridin1"]);
-    expect(ackCaps("on", "on")).toEqual(["ack1", "ackecho1", "proxyin1", "hybridin1"]);
-    expect(ackCaps("off", "on")).toEqual([]);
-    expect(ackCaps("on", "off")).toEqual(["ack1", "ackecho1"]);
-    expect(proxyInputConfig({})).toBe("off");
-    expect(proxyInputConfig({ MIRROR_PROXY_INPUT: "" })).toBe("off");
-    expect(proxyInputConfig({ MIRROR_PROXY_INPUT: "on" })).toBe("on");
-    expect(proxyInputConfig({ MIRROR_PROXY_INPUT: "on", MIRROR_INPUT_ACKS: "shadow" })).toBe("on");
-    expect(() => proxyInputConfig({ MIRROR_PROXY_INPUT: "on", MIRROR_INPUT_ACKS: "off" })).toThrow(
-      /needs input acks/,
-    );
-    expect(() => proxyInputConfig({ MIRROR_PROXY_INPUT: "yes" })).toThrow(
-      /MIRROR_PROXY_INPUT must be off, on or hybrid/,
-    );
-  });
-
-  it("offers hybrid input as the default with MIRROR_PROXY_INPUT=hybrid, only with acks", () => {
-    expect(proxyInputConfig({ MIRROR_PROXY_INPUT: "hybrid" })).toBe("hybrid");
-    expect(ackCaps("shadow", "hybrid")).toEqual(["ack1", "proxyin1", "hybridin1", "hybriddef1"]);
-    expect(ackCaps("off", "hybrid")).toEqual([]);
-    expect(() =>
-      proxyInputConfig({ MIRROR_PROXY_INPUT: "hybrid", MIRROR_INPUT_ACKS: "off" }),
-    ).toThrow(/MIRROR_PROXY_INPUT=hybrid needs input acks/);
   });
 });
 

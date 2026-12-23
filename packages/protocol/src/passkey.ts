@@ -23,11 +23,6 @@ export interface SavedPasskey {
   createdAt: number;
 }
 
-/** GET /api/accounts/:id/passkeys. DELETE /api/accounts/:id/passkeys/:passkey answers 204. */
-export interface SavedPasskeys {
-  passkeys: SavedPasskey[];
-}
-
 /**
  * What a site asks: a new passkey for the account `name`, which the profile could keep if `savable`,
  * or one there is, of which the profile has `saved`.

@@ -19,14 +19,15 @@ import type { IncomingMessage } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { isClientSlot, type FrontendUser } from "@mirror/protocol";
 import { registerAccountRoutes } from "./auth/account-routes";
 import { createSessionGuard } from "./auth/middleware";
 import { createOidc } from "./auth/oidc";
 import { createSessionAccess } from "./auth/session-access";
 import { createUserGate } from "./auth/user-gate";
-import { createUserStore, type FrontendUser } from "./auth/users";
+import { createUserStore } from "./auth/users";
 import { createAssetCache } from "./assets/cache";
-import { createAssetFetcher } from "./assets/fetch";
+import { assetSessions, createAssetFetcher } from "./assets/fetch";
 import { registerAssetRoutes } from "./assets/route";
 import { ANY_SESSION_TAB, assetPath } from "./assets/token";
 import { createAccountPool, sendNotify } from "./browser/account-pool";
@@ -76,7 +77,7 @@ import { createClientRuntime, type ClientRuntime } from "./session/client-runtim
 import { sharedTreeBudget } from "./hub/live-tree/budget";
 import type { LiveTreeOptions } from "./hub/tabhub";
 import { createBusyPages } from "./session/busy-pages";
-import { createClientSessions, isClientSlot } from "./session/clients";
+import { createClientSessions } from "./session/clients";
 import { createIdleReaper } from "./session/idle-reaper";
 import { createLifecycleLock } from "./session/lifecycle-lock";
 import { createProfileStore } from "./session/profiles";
@@ -452,14 +453,15 @@ export async function startClientGateway(
   const assetFetcher = createAssetFetcher({
     proxyFor: (ref) => registry.get(ref.sessionId)?.account.proxyUrl,
     send: (sessionId, method, params) => accounts.send(sessionId, method, params),
-    sessionFor: (ref) => {
-      const runtime = registry.get(ref.sessionId);
-      const targets = runtime?.targets;
-      if (ref.tabId === ANY_SESSION_TAB)
-        return [...(targets?.values() ?? [])].find((target) => target.type === "page")?.sessionId;
-      return runtime?.account.pool.ownerOf(ref.tabId) === ref.sessionId
-        ? targets?.get(ref.tabId)?.sessionId
-        : undefined;
+    sessionsFor: ({ sessionId, tabId, documentUrl }) => {
+      const runtime = registry.get(sessionId);
+      if (!runtime) return;
+      const { targets, metadata, account } = runtime;
+      if (tabId !== ANY_SESSION_TAB && account.pool.ownerOf(tabId) !== sessionId) return;
+      return assetSessions([...targets.values()], {
+        ...(tabId === ANY_SESSION_TAB ? {} : { tabId }),
+        shows: (targetId) => metadata.get(targetId)?.url === documentUrl,
+      });
     },
   });
 

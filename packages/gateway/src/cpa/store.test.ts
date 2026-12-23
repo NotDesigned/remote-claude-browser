@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import type { FrontendUser } from "../auth/users";
+import type { FrontendUser } from "@mirror/protocol";
 import { createCpaStore } from "./store";
 
 const admin: FrontendUser = {
@@ -13,6 +13,8 @@ const admin: FrontendUser = {
   role: "admin",
   enabled: true,
   createdAt: 1,
+  maxSessions: null,
+  keepOffline: null,
 };
 describe("CPA caller keys", () => {
   it("migrates private and shared caller keys to named users without changing tokens", async () => {

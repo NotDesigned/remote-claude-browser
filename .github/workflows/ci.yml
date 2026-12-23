@@ -181,13 +181,10 @@ jobs:
         run: pnpm run test:client-ui
       - name: Test two clients on one gateway (ownership and isolation)
         run: pnpm run test:two-client
-      # The person's own Chrome is the beta: without a managed computer, the policy the workbench
-      # asks for works from version 161, which the runner's Chrome is not at yet.
-      - name: Test passkeys (a site, the gateway and the person's own Chrome)
-        run: |
-          curl -fsS -o "$RUNNER_TEMP/beta.deb" https://dl.google.com/linux/direct/google-chrome-beta_current_amd64.deb
-          dpkg-deb -x "$RUNNER_TEMP/beta.deb" "$RUNNER_TEMP/beta"
-          DEVICE_CHROME_PATH="$RUNNER_TEMP/beta/opt/google/chrome-beta/google-chrome-beta" pnpm run test:passkey
+      - name: Test typing that races the page's answers, over a slow link
+        run: pnpm run test:input-races
+      - name: Test passkeys (a site asks, the person in the workbench answers)
+        run: pnpm run test:passkey
       - name: Test video and sound over WebRTC
         run: |
           sudo apt-get update -qq
@@ -196,9 +193,9 @@ jobs:
       - name: Test that Claude's voice does not come back as the microphone
         run: pnpm run test:voice-echo
 
-  # The composer-input smoke in each input mode and link condition. The configurations that run the
-  # whole smoke are split in two shards (COMPOSER_SMOKE_SHARD), each on its own runner: the smoke
-  # runs its runs one after another, so a shard takes about half the time.
+  # The composer-input smoke in each link condition. The configurations that run the whole smoke are
+  # split in two shards (COMPOSER_SMOKE_SHARD), each on its own runner: the smoke runs its runs one
+  # after another, so a shard takes about half the time.
   composer:
     name: composer (${{ matrix.name }}${{ matrix.shard && format(', {0}', matrix.shard) || '' }})
     needs: duplicate
@@ -209,98 +206,35 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: "legacy, live tree verified"
+          - name: "lossy link, live tree verified"
             shard: "1/2"
             run: |
-              MIRROR_LIVE_TREE_VERIFY=1 pnpm run test:composer-input
-          - name: "legacy, live tree verified"
+              MIRROR_LIVE_TREE_VERIFY=1 SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 pnpm run test:composer-input
+          - name: "lossy link, live tree verified"
             shard: "2/2"
             run: |
-              MIRROR_LIVE_TREE_VERIFY=1 pnpm run test:composer-input
-          - name: "legacy, 300 ms with stalls"
+              MIRROR_LIVE_TREE_VERIFY=1 SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 pnpm run test:composer-input
+          - name: "phones at 300 ms"
             shard: "1/2"
             run: |
-              SMOKE_RTT_MS=300 SMOKE_JITTER_MS=50 SMOKE_STALL_RATE=0.02 pnpm run test:composer-input
-              SMOKE_RTT_MS=300 SMOKE_JITTER_MS=50 COMPOSER_SMOKE_ONLY=rounds pnpm run test:composer-input
-          - name: "legacy, 300 ms with stalls"
+              SMOKE_RTT_MS=300 SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone pnpm run test:composer-input
+              SMOKE_RTT_MS=300 SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=Phone,sends pnpm run test:composer-input
+              SMOKE_RTT_MS=300 SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=Phone,after-enter pnpm run test:composer-input
+          - name: "phones at 300 ms"
             shard: "2/2"
             run: |
-              SMOKE_RTT_MS=300 SMOKE_JITTER_MS=50 SMOKE_STALL_RATE=0.02 pnpm run test:composer-input
-              SMOKE_RTT_MS=300 SMOKE_JITTER_MS=50 COMPOSER_SMOKE_ONLY=rounds pnpm run test:composer-input
-          - name: "legacy, acks off"
-            shard: "1/2"
+              SMOKE_RTT_MS=300 SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone pnpm run test:composer-input
+              SMOKE_RTT_MS=300 SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=Phone,sends pnpm run test:composer-input
+              SMOKE_RTT_MS=300 SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=Phone,after-enter pnpm run test:composer-input
+          - name: "selection, edits in the middle, live tree off"
             run: |
-              MIRROR_INPUT_ACKS=off pnpm run test:composer-input
-          - name: "legacy, acks off"
-            shard: "2/2"
-            run: |
-              MIRROR_INPUT_ACKS=off pnpm run test:composer-input
-          - name: "legacy, live tree off"
-            shard: "1/2"
-            run: |
-              MIRROR_LIVE_TREE=0 pnpm run test:composer-input
-          - name: "legacy, live tree off"
-            shard: "2/2"
-            run: |
-              MIRROR_LIVE_TREE=0 pnpm run test:composer-input
-          - name: "proxy, lossy link"
-            shard: "1/2"
-            run: |
-              SMOKE_INPUT=proxy SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 pnpm run test:composer-input
-          - name: "proxy, lossy link"
-            shard: "2/2"
-            run: |
-              SMOKE_INPUT=proxy SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 pnpm run test:composer-input
-          - name: "proxy, gate"
-            run: |
-              SMOKE_INPUT=proxy SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 SMOKE_DEVICE=desktop COMPOSER_SMOKE_ONLY=gate SMOKE_GATE_OUT=gate-desktop.json pnpm run test:composer-input
-              SMOKE_INPUT=proxy SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=gate SMOKE_GATE_OUT=gate-pixel.json pnpm run test:composer-input
-          - name: "proxy, placement and keyboard"
-            run: |
-              SMOKE_INPUT=proxy COMPOSER_SMOKE_ONLY=fields pnpm run test:composer-input
-              SMOKE_INPUT=proxy SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone,fields pnpm run test:composer-input
-              SMOKE_INPUT=proxy SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=keyboard pnpm run test:composer-input
-              SMOKE_INPUT=proxy SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=keyboard pnpm run test:composer-input
-          - name: "proxy, select all"
-            run: |
-              SMOKE_INPUT=proxy COMPOSER_SMOKE_ONLY=Desktop,select-all pnpm run test:composer-input
-              SMOKE_INPUT=proxy COMPOSER_SMOKE_ONLY=Phone,select-all pnpm run test:composer-input
-              SMOKE_INPUT=proxy COMPOSER_SMOKE_ONLY=Desktop,select-all-mac pnpm run test:composer-input
-          - name: "proxy, phone selection"
-            run: |
-              SMOKE_INPUT=proxy SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=phone-select pnpm run test:composer-input
-              SMOKE_INPUT=proxy SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=phone-select pnpm run test:composer-input
-          - name: "proxy, edits in the middle"
-            run: |
-              SMOKE_INPUT=proxy SMOKE_RTT_MS=300 COMPOSER_SMOKE_ONLY=midedit pnpm run test:composer-input
-              SMOKE_INPUT=proxy SMOKE_RTT_MS=300 SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone,midedit pnpm run test:composer-input
-          - name: "hybrid, lossy link"
-            shard: "1/2"
-            run: |
-              SMOKE_INPUT=hybrid SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 pnpm run test:composer-input
-          - name: "hybrid, lossy link"
-            shard: "2/2"
-            run: |
-              SMOKE_INPUT=hybrid SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 pnpm run test:composer-input
-          - name: "hybrid, phones at 300 ms"
-            shard: "1/2"
-            run: |
-              SMOKE_INPUT=hybrid SMOKE_RTT_MS=300 SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone pnpm run test:composer-input
-              SMOKE_INPUT=hybrid SMOKE_RTT_MS=300 SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=Phone,sends pnpm run test:composer-input
-              SMOKE_INPUT=hybrid SMOKE_RTT_MS=300 SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=Phone,after-enter pnpm run test:composer-input
-          - name: "hybrid, phones at 300 ms"
-            shard: "2/2"
-            run: |
-              SMOKE_INPUT=hybrid SMOKE_RTT_MS=300 SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone pnpm run test:composer-input
-              SMOKE_INPUT=hybrid SMOKE_RTT_MS=300 SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=Phone,sends pnpm run test:composer-input
-              SMOKE_INPUT=hybrid SMOKE_RTT_MS=300 SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=Phone,after-enter pnpm run test:composer-input
-          - name: "hybrid, selection and edits in the middle"
-            run: |
-              SMOKE_INPUT=hybrid COMPOSER_SMOKE_ONLY=select-all pnpm run test:composer-input
-              SMOKE_INPUT=hybrid SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone,phone-select pnpm run test:composer-input
-              SMOKE_INPUT=hybrid SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 COMPOSER_SMOKE_ONLY=slash-menu pnpm run test:composer-input
-              SMOKE_INPUT=hybrid SMOKE_RTT_MS=300 COMPOSER_SMOKE_ONLY=Desktop,midedit pnpm run test:composer-input
-              SMOKE_INPUT=hybrid SMOKE_RTT_MS=300 SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone,midedit pnpm run test:composer-input
+              COMPOSER_SMOKE_ONLY=select-all pnpm run test:composer-input
+              COMPOSER_SMOKE_ONLY=Desktop,select-all-mac pnpm run test:composer-input
+              SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone,phone-select pnpm run test:composer-input
+              SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 COMPOSER_SMOKE_ONLY=slash-menu pnpm run test:composer-input
+              SMOKE_RTT_MS=300 COMPOSER_SMOKE_ONLY=Desktop,midedit pnpm run test:composer-input
+              SMOKE_RTT_MS=300 SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone,midedit pnpm run test:composer-input
+              MIRROR_LIVE_TREE=0 COMPOSER_SMOKE_ONLY=rounds pnpm run test:composer-input
     env:
       CHROME_PATH: /usr/bin/google-chrome
       COMPOSER_SMOKE_SHARD: ${{ matrix.shard }}

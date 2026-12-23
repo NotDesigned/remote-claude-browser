@@ -2,11 +2,12 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import type { IncomingMessage } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { FrontendUser } from "@mirror/protocol";
 import { renderGatePage } from "./gate-page";
 import { SESSION_COOKIE } from "./middleware";
 import { MAX_PENDING_LOGINS } from "./attempt-limiter";
 import { createUserGate, gateReturnPath, USER_COOKIE, userSessionToken } from "./user-gate";
-import { createUserStore, USER_SESSION_TTL_MS, type FrontendUser, type UserStore } from "./users";
+import { createUserStore, USER_SESSION_TTL_MS, type UserStore } from "./users";
 import { registerSecurityHeaders } from "../security-headers";
 
 const PASSWORD = "initial-owner-password";

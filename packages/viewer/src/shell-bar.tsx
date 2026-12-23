@@ -4,7 +4,7 @@
  * 「连接」 popover) and the ⋯ menu: the workbench's pages, the settings, and the account.
  */
 import { WorkspaceAccount, WorkspaceNav, type WorkspaceMenuProps } from "./workspace-menu";
-import type { PxQuality } from "@mirror/protocol";
+import type { PxQuality, ThemePreference } from "@mirror/protocol";
 import { Diagnostics, formatSpeed, resyncStormTabs, type DiagnosticsProps } from "./hud";
 import type { ComponentChildren } from "preact";
 import { dismissOnOutsideOrEscape } from "./outside-press";
@@ -20,7 +20,6 @@ import type { ViewMode } from "./client-session";
 import type { ConnectionStatus } from "./connection-status";
 import { NotificationMenuSection } from "./notifications/notify-ui";
 import type { NotificationsControl } from "./notifications/use-notifications";
-import type { ThemePreference } from "./app/use-theme";
 import { Icon, MenuChoices } from "./ui";
 
 export type LinkTarget = "inside" | "device";

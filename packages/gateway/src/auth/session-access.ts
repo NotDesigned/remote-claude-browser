@@ -7,11 +7,12 @@
  */
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
+import type { FrontendUser } from "@mirror/protocol";
 import { ClientSessionError, type createClientSessions } from "../session/clients";
 import { secureCookie } from "./cookies";
 import { mintInvite, type Invite } from "./invite";
 import { SESSION_COOKIE } from "./middleware";
-import { USER_SESSION_TTL_MS, UserStoreError, type FrontendUser } from "./users";
+import { USER_SESSION_TTL_MS, UserStoreError } from "./users";
 
 export const profileForbidden = () =>
   new ClientSessionError(403, "PROFILE_FORBIDDEN", "这个浏览器不属于当前用户");

@@ -71,6 +71,8 @@ export interface InputRelayDeps {
    * viewport epoch, whose input is then dropped.
    */
   allowsInput(viewerId: string, tabId: string): boolean;
+  /** Whether a viewer's page of this epoch is still the tab's document (TabHub.showsDocument). */
+  showsDocument?(tabId: string, epoch: number): boolean;
   /**
    * Accepted activity delays routine trim snapshots without coupling the relay to TabHub. A hover
    * (a move with no button held) is activity, but not input the picture view turns sharp for.
@@ -100,11 +102,6 @@ export interface InputRelayDeps {
    * A coalesced hover, wheel or scroll is reported once, as the newest message it became.
    */
   onDispatched?(viewerId: string, msg: InputMsg, ok: boolean): void;
-  /**
-   * Runs in the tab's queue right before the input is dispatched (the submit guard); false
-   * refuses the input.
-   */
-  beforeDispatch?(viewerId: string, msg: InputMsg): Promise<boolean | void>;
   /** The tab's queued input was discarded (resetTab, forgetTab). */
   onReset?(tabId: string): void;
   /** The tab is gone (forgetTab), after onReset. */
@@ -147,7 +144,6 @@ export function valueFailureReason(error: unknown): string {
   if (/timed out/i.test(text)) return "远端页面响应超时";
   if (/not found|another frame|no longer|detached|not a value control/i.test(text))
     return "远端输入框已被页面替换";
-  if (/does not match|update failed|edit failed/i.test(text)) return "远端编辑器未接受这次输入";
   return "远端页面未接受这次输入";
 }
 
@@ -284,8 +280,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       const current = move?.msg ?? msg;
       let ok = false;
       try {
-        const allowed = await deps.beforeDispatch?.(viewerId, current).catch(() => true);
-        ok = allowed !== false && (await dispatch(viewerId, current, state, sent));
+        ok = await dispatch(viewerId, current, state, sent);
         return ok;
       } finally {
         await before;
@@ -328,6 +323,11 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     );
   return relay;
 
+  /** The node ids of a message are of the document it was made on, which the tab has left. */
+  function leftDocument(msg: { tab: string; epoch?: number }): boolean {
+    return msg.epoch !== undefined && deps.showsDocument?.(msg.tab, msg.epoch) === false;
+  }
+
   /** Releases what Chromium still holds down, when the viewer's own release will not come. */
   function letGo(state: TabInput): void {
     if (state.release === undefined) return;
@@ -353,8 +353,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
   function enterBlocked(state: TabInput, msg: Extract<InputMsg, { t: "key" }>): boolean {
     const failed = state.failedValue;
     if (failed === undefined) return false;
-    const node = (msg.expect as { node?: unknown } | undefined)?.node;
-    return typeof node !== "number" || node === failed.node;
+    return msg.expect?.node === undefined || msg.expect.node === failed.node;
   }
 
   async function dispatch(
@@ -366,13 +365,11 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     const valid = () =>
       tabs.get(msg.tab) === state && deps.isDriver(viewerId) && deps.allowsInput(viewerId, msg.tab);
     if (!valid()) return false;
-    // While the remote field may hold different text from what the person sees, Enter would
-    // submit that stale text, so it stays blocked until a field sync succeeds. Clicks are let
-    // through: a click cannot send the field's text, and blocking it left no way to click back
-    // into the field (or anywhere else) to recover, so the person was stuck until a reload.
-    // Only the field that failed is stale: an Enter that says which field it submits (`expect`,
-    // single-writer input sends its text as keys, never as a value) goes when that is another one,
-    // such as a text field after a select or checkbox the page refused.
+    // While a control's value (a select, a number, a date) may differ from what the person sees,
+    // Enter would submit the stale one, so it stays blocked until a value gets through. Clicks are
+    // let through: blocking them left no way to click back into the control to recover. An Enter
+    // that says which field it was pressed in (`expect`) goes when that is another one, such as a
+    // text field, whose text went to the page as keys.
     if (msg.t === "key" && msg.key === "Enter" && enterBlocked(state, msg)) return false;
 
     const sessionId = deps.sessionFor(msg.tab);
@@ -388,7 +385,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
           return true;
         case "text": {
           // Chrome inserts text with line breaks as paragraphs and leaves the caret some lines
-          // short of its end (a paste in single-writer input): the page's agent puts it back.
+          // short of its end (a paste): the page's agent puts it back.
           const lines = /[\r\n]/.test(msg.insert);
           if (lines) await caretTail(msg.tab, "mark");
           await deps.send(sessionId, "Input.insertText", { text: msg.insert });
@@ -396,13 +393,8 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
           return true;
         }
         case "value": {
-          let resolved: Awaited<ReturnType<typeof resolveNode>>;
-          try {
-            resolved = await resolveNode(resolverDeps, msg.tab, msg.nodeId);
-          } catch (error) {
-            if (await typeIntoReplacement(state, sessionId, msg, error, valid)) return true;
-            throw error;
-          }
+          if (leftDocument(msg)) return false;
+          const resolved = await resolveNode(resolverDeps, msg.tab, msg.nodeId);
           if (!valid()) return false;
           const response = await deps.agentLink.sendCmd(
             resolved.targetId,
@@ -410,27 +402,19 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
               cmd: "value",
               nodeId: resolved.localId,
               value: msg.value,
-              ...(msg.edit === undefined ? {} : { edit: msg.edit }),
               ...(msg.commit === undefined ? {} : { commit: msg.commit }),
               ...(msg.checked === undefined ? {} : { checked: msg.checked }),
               ...(msg.values === undefined ? {} : { values: msg.values }),
-              ...(msg.selectionStart === undefined ? {} : { selectionStart: msg.selectionStart }),
-              ...(msg.selectionEnd === undefined ? {} : { selectionEnd: msg.selectionEnd }),
-              ...(typeof msg.base === "string" ? { base: msg.base } : {}),
             },
             resolved.frameId,
           );
           if (!valid()) return false;
-          if (
-            !response.ok &&
-            (await typeIntoReplacement(state, sessionId, msg, response.err, valid))
-          )
-            return true;
           if (response.ok) valueSynced(state);
           else valueFailed(state, response.err, msg.nodeId);
           return response.ok;
         }
         case "scroll": {
+          if (leftDocument(msg)) return false;
           const command = { cmd: "scroll", x: msg.x, y: msg.y } as const;
           // A real wheel first, so a page that follows its end sees a person scroll up.
           await scrollAnnouncer
@@ -468,28 +452,6 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       // ephemeral; dropping that event is safer than turning a transient race into a WS failure.
       return false;
     }
-  }
-
-  /**
-   * Text typed into an editor the page has just replaced (a chat composer mounted anew after
-   * sending) names a node that is gone. When the edit only added text at the end of what the
-   * editor held, that text is typed where the page now has focus, as a key would be, instead of
-   * being lost. Anything else stays a failed sync.
-   */
-  async function typeIntoReplacement(
-    state: TabInput,
-    sessionId: string,
-    msg: Extract<InputMsg, { t: "value" }>,
-    error: unknown,
-    valid: () => boolean,
-  ): Promise<boolean> {
-    if (typeof msg.base !== "string" || !/not found|no longer|detached/i.test(String(error ?? "")))
-      return false;
-    const added = appendedText(msg.base, msg.value);
-    if (added === null || !valid()) return false;
-    await deps.send(sessionId, "Input.insertText", { text: added });
-    valueSynced(state);
-    return true;
   }
 
   async function dispatchPointer(
@@ -623,6 +585,10 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     msg: Extract<InputMsg, { t: "ptr" }>,
     fallback: Point,
   ): Promise<Point | null> {
+    if (msg.kind !== "wheel" && leftDocument(msg)) {
+      reportFailure(`pointer ${msg.kind} dropped`, "the tab has left the page it was made on");
+      return null;
+    }
     const targets = [
       { nodeId: msg.nodeId, rx: msg.rx, ry: msg.ry },
       ...(msg.kind === "down" && Array.isArray(msg.anchors)
@@ -845,8 +811,8 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       return;
     }
 
-    // The text a viewer saw this key type (single-writer input): typed as is, so that a phone's
-    // or another layout's character is not remapped through the US table.
+    // The text a viewer saw this key type: typed as is, so that a phone's or another layout's
+    // character is not remapped through the US table.
     const typed = keyText(msg);
     const text = typed ?? description.text;
     await deps.send(sessionId, "Input.dispatchKeyEvent", {
@@ -993,12 +959,6 @@ function finiteOr(value: number | undefined, fallback: number): number {
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
-}
-
-/** The text `value` adds at the end of `base`, or null when it changes anything else. */
-function appendedText(base: string, value: string): string | null {
-  if (value.length <= base.length || !value.startsWith(base)) return null;
-  return value.slice(base.length);
 }
 
 /** Ctrl+A or Cmd+A alone (no Alt or Shift): select all, whichever the viewer's platform. */

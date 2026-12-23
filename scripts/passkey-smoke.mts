@@ -14,7 +14,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, devices, type Browser, type BrowserContextOptions } from "playwright";
-import type { Down, SavedPasskeys } from "../packages/protocol/src/index";
+import type { Down, SavedPasskey } from "../packages/protocol/src/index";
 import { screenshot } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 import { startE2EGateway } from "./lib/e2e-gateway.mts";
@@ -214,7 +214,7 @@ const saved = async () => {
   const answer = await fetch(`${gateway.origin}/api/accounts/default/passkeys`, {
     headers: headersOf("ada"),
   });
-  return ((await answer.json()) as SavedPasskeys).passkeys;
+  return ((await answer.json()) as { passkeys: SavedPasskey[] }).passkeys;
 };
 /** Sooner than anybody could have answered, or any time ran out. */
 const AT_ONCE_MS = 2_000;

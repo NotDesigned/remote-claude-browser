@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { FrontendUser } from "./users";
+import type { FrontendUser } from "@mirror/protocol";
 import { dismissOnOutsideOrEscape } from "./outside-press";
 import { Icon } from "./ui";
 

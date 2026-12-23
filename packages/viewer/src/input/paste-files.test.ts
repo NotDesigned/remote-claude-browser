@@ -1,45 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import type { Up } from "@mirror/protocol";
+import { FakeDocument, fakeEvent } from "./fake-dom";
 import { attachKeyCapture, pastedFiles } from "./keys";
-
-type Listener = (event: never) => void;
-
-function fakeDocument() {
-  const listeners = new Map<string, Set<Listener>>();
-  const doc = {
-    activeElement: null as unknown,
-    execCommand: vi.fn(() => true),
-    defaultView: { getComputedStyle: () => ({}) },
-    addEventListener(type: string, listener: Listener) {
-      const set = listeners.get(type) ?? new Set();
-      set.add(listener);
-      listeners.set(type, set);
-    },
-    removeEventListener(type: string, listener: Listener) {
-      listeners.get(type)?.delete(listener);
-    },
-    fire(type: string, event: object) {
-      for (const listener of listeners.get(type) ?? []) listener(event as never);
-    },
-  };
-  return doc;
-}
-
-function element(doc: ReturnType<typeof fakeDocument>, kind: "editor" | "textarea") {
-  return {
-    nodeType: 1,
-    tagName: kind === "editor" ? "DIV" : "TEXTAREA",
-    type: "textarea",
-    value: "",
-    isContentEditable: kind === "editor",
-    parentElement: null,
-    childNodes: [],
-    ownerDocument: doc,
-    closest: () => null,
-    getRootNode: () => doc,
-  };
-}
 
 function clipboard(parts: { text?: string; html?: string; files?: File[] }) {
   const files = parts.files ?? [];
@@ -53,10 +16,10 @@ function clipboard(parts: { text?: string; html?: string; files?: File[] }) {
 
 const png = () => new File([new Uint8Array([137, 80, 78, 71])], "image.png", { type: "image/png" });
 
-function setup(kind: "editor" | "textarea") {
-  const doc = fakeDocument();
-  const target = element(doc, kind);
-  doc.activeElement = target;
+/** A paste with a button focused; into a text field, it is hybrid input's (hybrid-input.test.ts). */
+function pasteOutsideFields(clipboardData: DataTransfer) {
+  const doc = new FakeDocument();
+  const target = doc.createElement("button");
   const sent: Up[] = [];
   const pasted: File[][] = [];
   attachKeyCapture({
@@ -66,61 +29,34 @@ function setup(kind: "editor" | "textarea") {
     send: (message) => sent.push(message),
     onPasteFiles: (files) => pasted.push(files),
   });
-  const paste = (data: DataTransfer) => {
-    const event = {
-      target,
-      isTrusted: true,
-      clipboardData: data,
-      preventDefault: vi.fn(),
-      stopImmediatePropagation: vi.fn(),
-    };
-    doc.fire("paste", event);
-    return event;
-  };
-  return { doc, sent, pasted, paste };
+  const event = doc.emit(
+    fakeEvent("paste", { target, clipboardData, stopImmediatePropagation: vi.fn() }),
+  );
+  expect(event.defaultPrevented).toBe(true);
+  return { sent, pasted };
 }
 
 describe("pasting files into the DOM mirror", () => {
-  it("uploads a pasted image instead of inserting it into the local mirror", () => {
-    const { sent, pasted, paste, doc } = setup("editor");
+  it("uploads a pasted image, and sends the text that came with it", () => {
     const image = png();
-    const event = paste(clipboard({ files: [image] }));
-    expect(pasted).toEqual([[image]]);
-    expect(event.preventDefault).toHaveBeenCalled();
-    expect(doc.execCommand).not.toHaveBeenCalled();
-    expect(sent).toEqual([]);
-  });
-
-  it("uploads the image and still pastes the accompanying text as plain text", () => {
-    const { pasted, paste, doc } = setup("editor");
-    const image = png();
-    const event = paste(
-      clipboard({ text: "看这张图", html: '<p>看这张图</p><img src="x.png">', files: [image] }),
-    );
-    expect(pasted).toEqual([[image]]);
-    expect(event.preventDefault).toHaveBeenCalled();
-    expect(doc.execCommand).toHaveBeenCalledWith("insertText", false, "看这张图");
-  });
-
-  it("keeps native text paste in value fields while uploading the image", () => {
-    const { pasted, paste } = setup("textarea");
-    const event = paste(clipboard({ text: "caption", files: [png()] }));
-    expect(pasted).toHaveLength(1);
-    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(pasteOutsideFields(clipboard({ files: [image] }))).toEqual({
+      sent: [],
+      pasted: [[image]],
+    });
+    expect(pasteOutsideFields(clipboard({ text: "看这张图", files: [image] }))).toEqual({
+      sent: [{ t: "text", tab: "T1", insert: "看这张图" }],
+      pasted: [[image]],
+    });
   });
 
   it("treats an Office picture rendition of copied text as text only", () => {
-    const { pasted, paste, doc } = setup("editor");
-    const event = paste(
-      clipboard({
-        text: "表格内容",
-        html: "<table><tr><td>表格内容</td></tr></table>",
-        files: [png()],
-      }),
-    );
-    expect(pasted).toEqual([]);
-    expect(event.preventDefault).not.toHaveBeenCalled();
-    expect(doc.execCommand).not.toHaveBeenCalled();
+    const html = "<table><tr><td>表格内容</td></tr></table>";
+    expect(pastedFiles(clipboard({ text: "表格内容", html, files: [png()] }))).toEqual([]);
+    const image = png();
+    const shown = '<p>看这张图</p><img src="x.png">';
+    expect(pastedFiles(clipboard({ text: "看这张图", html: shown, files: [image] }))).toEqual([
+      image,
+    ]);
   });
 
   it("reads files from items and falls back to the files list", () => {

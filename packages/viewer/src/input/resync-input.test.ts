@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import type { Up } from "@mirror/protocol";
-import { createInputResync, focusedValueMessage } from "./resync-input";
+import { createInputResync } from "./resync-input";
 
 function timers() {
   let now = 0;
@@ -38,7 +38,7 @@ const value = (text: string): Extract<Up, { t: "value" }> => ({
 });
 
 describe("input resync", () => {
-  it("re-sends the focused field twice with backoff after a failure", () => {
+  it("sends the value again twice with backoff after a failure", () => {
     const clock = timers();
     const sent: Up[] = [];
     const resync = createInputResync({
@@ -89,74 +89,5 @@ describe("input resync", () => {
     expect(resync.resync("T1")).toBe(true);
     expect(send).toHaveBeenCalledWith(value("again"));
     resync.dispose();
-  });
-
-  it("reads the focused text field, with its selection, but never a password or a file input", () => {
-    const field = {
-      tagName: "INPUT",
-      type: "text",
-      value: "abc",
-      selectionStart: 1,
-      selectionEnd: 2,
-      isContentEditable: false,
-      getAttribute: () => null,
-      parentElement: null,
-    };
-    const doc = { activeElement: field } as unknown as Document;
-    expect(focusedValueMessage(doc, "T1", () => 3)).toEqual({
-      t: "value",
-      tab: "T1",
-      nodeId: 3,
-      value: "abc",
-      commit: false,
-      selectionStart: 1,
-      selectionEnd: 2,
-    });
-    // A password field is remembered as one, so each type gets a field of its own.
-    for (const type of ["file", "checkbox", "radio", "password"]) {
-      const other = { ...field, type };
-      const focused = { activeElement: other } as unknown as Document;
-      expect(focusedValueMessage(focused, "T1", () => 3)).toBeNull();
-    }
-  });
-});
-
-describe("input resync driven by acks", () => {
-  it("sends a refused value again once, at once, and retries nothing on a timer", () => {
-    const clock = timers();
-    const sent: Up[] = [];
-    const resync = createInputResync({
-      valueFor: () => value("hello"),
-      send: (message) => sent.push(message),
-      setTimer: clock.setTimer,
-      clearTimer: clock.clearTimer,
-      ackMode: () => true,
-    });
-    resync.status("T1", true);
-    clock.advance(10_000);
-    expect(sent).toEqual([]);
-    // An ack without a refused value: wait for the next one.
-    resync.settled("T1", false);
-    expect(sent).toEqual([]);
-    resync.settled("T1", true);
-    expect(sent).toEqual([value("hello")]);
-    // Refused again in the same episode: that is for the person to retry.
-    resync.settled("T1", true);
-    expect(sent).toHaveLength(1);
-    // Synced again: a later refusal is sent again once more.
-    resync.status("T1", false);
-    resync.settled("T1", true);
-    expect(sent).toHaveLength(2);
-  });
-
-  it("ignores acks without ack mode", () => {
-    const sent: Up[] = [];
-    const resync = createInputResync({
-      valueFor: () => value("hello"),
-      send: (message) => sent.push(message),
-      ackMode: () => false,
-    });
-    resync.settled("T1", true);
-    expect(sent).toEqual([]);
   });
 });

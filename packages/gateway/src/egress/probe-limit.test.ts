@@ -1,12 +1,11 @@
 import Fastify from "fastify";
 import { expect, it, vi } from "vitest";
-import type { FrontendUser } from "../auth/users";
+import type { ExitHealth, FrontendUser } from "@mirror/protocol";
 import { registerErrorHandler } from "../http-errors";
 import type { ProxyCatalog } from "./catalog";
 import type { MihomoProxy } from "./mihomo";
 import { createExitChecker, createExitCheckLimiter, MAX_CHECKED_ZONES } from "./probe-limit";
 import { registerProxyRoutes } from "./routes";
-import type { ExitHealth } from "./timezone";
 
 const deferred = () => {
   let resolve!: () => void;

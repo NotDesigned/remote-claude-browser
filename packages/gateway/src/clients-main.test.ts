@@ -8,9 +8,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance, RouteOptions } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FrontendUser, UserChanges } from "@mirror/protocol";
+import type { Unchecked } from "./api-route";
 import { mintInvite } from "./auth/invite";
 import { SESSION_COOKIE } from "./auth/middleware";
-import { createUserStore, type FrontendUser, type UpdateUserInput } from "./auth/users";
+import { createUserStore } from "./auth/users";
 import { startClientGateway } from "./clients-main";
 import { createPasskeyStore } from "./passkey/store";
 import { ClientSessionError } from "./session/clients";
@@ -34,7 +36,7 @@ const hooks = vi.hoisted(() => ({
   beforeRemove: undefined as ((id: unknown) => Promise<void>) | undefined,
   beforeRm: undefined as ((path: unknown) => void) | undefined,
   beforeUserUpdate: undefined as
-    ((id: string, input: UpdateUserInput) => Promise<void>) | undefined,
+    ((id: string, input: Unchecked<UserChanges>) => Promise<void>) | undefined,
   launch: vi.fn(async () => {
     throw new Error("management and forbidden-session requests must never start Chrome");
   }),
@@ -1764,13 +1766,29 @@ describe("multi-user management routes", () => {
     }
   });
 
-  it("asks every route for a login, and every administration route for an administrator", async () => {
-    const { app } = await fixture(async () => {
+  /** A gateway with every optional part, and so every route. */
+  const complete = () =>
+    fixture(async () => {
       vi.stubEnv("CPA_BROKER_SOCKET", "/fixture-cpa.sock");
       vi.stubEnv("RESEND_API_KEY", "re_test");
       vi.stubEnv("RESEND_WEBHOOK_SECRET", `whsec_${Buffer.from("k").toString("base64")}`);
       vi.stubEnv("RESEND_RECEIVING_DOMAIN", "mail.example");
     });
+
+  // The compiler ties a handler to a name in the protocol, but not to the path beside it.
+  it("serves every route the pages call at the path the protocol gives it", async () => {
+    await complete();
+    const served = hooks.routes.flatMap(({ method, url }) =>
+      [method].flat().map((verb) => `${verb} ${url}`),
+    );
+    const api = await readFile(new URL("../../protocol/src/api.ts", import.meta.url), "utf8");
+    const called = Array.from(api.matchAll(/^ {2}"([A-Z]+ \/.+?)": \{/gm), ([, name]) => name);
+    expect(called.length).toBeGreaterThan(60);
+    expect(served).toEqual(expect.arrayContaining(called));
+  });
+
+  it("asks every route for a login, and every administration route for an administrator", async () => {
+    const { app } = await complete();
     const requests = hooks.routes.flatMap(({ method, url, schema }) =>
       [method].flat().map((verb) => ({
         verb,

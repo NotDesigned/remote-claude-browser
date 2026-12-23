@@ -1,10 +1,10 @@
 import type { IncomingMessage } from "node:http";
 import { describe, expect, it } from "vitest";
+import type { FrontendUser } from "@mirror/protocol";
 import { createClientSessions } from "../session/clients";
 import { mintInvite, verifyInvite } from "./invite";
 import { SESSION_COOKIE } from "./middleware";
 import { createSessionAccess, type SessionAccessDeps } from "./session-access";
-import type { FrontendUser } from "./users";
 
 const KEY = Buffer.from("session-access-test-key");
 const user = (id: string, role: "admin" | "user" = "user") =>

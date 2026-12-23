@@ -1,19 +1,6 @@
 import { ProxyAgent, request } from "undici";
 import { isIP } from "node:net";
-
-export interface ExitMetadata {
-  timeZone: string;
-  exitCity?: string;
-  exitCountry?: string;
-  exitIp?: string;
-  checkedAt?: number;
-}
-
-export interface ExitHealth extends Partial<ExitMetadata> {
-  status: "unchecked" | "checking" | "healthy" | "error";
-  error?: string;
-  browserTimeZone?: string;
-}
+import type { ExitMetadata } from "@mirror/protocol";
 
 export class ExitTimeZoneError extends Error {
   readonly code: string;

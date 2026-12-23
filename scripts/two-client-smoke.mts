@@ -427,11 +427,7 @@ try {
   await Promise.all([a.negotiate(aTab, 760, 540), b.negotiate(bTab, 940, 640)]);
   await focusEnd("a", first.sid, aTab);
   await focusEnd("b", second.sid, bTab);
-  // a numbers its input (a viewer that has acks), b does not (an older viewer).
-  assert.ok(
-    a.messages.some((message) => message.t === "hello" && message.caps?.includes("ack1")),
-    "the gateway offers input acks",
-  );
+  // a numbers its input, b does not (another client of the protocol).
   a.send({ t: "text", tab: aTab, insert: "甲客户端：分析AI问题", iseq: 1 });
   b.send({ t: "text", tab: bTab, insert: "乙客户端：独立中文输入" });
   await waitFor(

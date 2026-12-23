@@ -553,7 +553,6 @@ describe("D10 recovery triggers", () => {
         seq: 3,
         data: [delta(1002), delta(1003)],
       });
-      expect(stage.inert).toBe(true);
       mirror.handle({ t: "caught-up", tab: "T1", epoch: 1, seq: 4 });
 
       expect(replayers()).toHaveLength(2);
@@ -593,14 +592,16 @@ describe("D10 recovery triggers", () => {
       mirror.teardown();
     });
 
-    it("takes no input until the gateway has answered", () => {
+    it("takes input before the gateway has answered, naming the page it is made on", () => {
       const { container, mirror, open } = tabs();
       open("T1");
       const stage = container.children[0] as unknown as { inert?: boolean };
       open("T2");
+      expect(stage.inert).toBe(true);
 
       mirror.selectTab("T1");
-      expect(stage.inert).toBe(true);
+      expect(stage.inert).toBe(false);
+      expect(mirror.getEpoch()).toBe(1);
       mirror.handle({ t: "resync", tab: "T1" });
       mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [full(1000)] });
       expect(stage.inert).toBe(false);
@@ -621,7 +622,7 @@ describe("D10 recovery triggers", () => {
       mirror.teardown();
     });
 
-    it("retries a silent tab switch and waits for the snapshot before restoring input", () => {
+    it("retries a silent tab switch, and rebuilds the page from the snapshot", () => {
       const { container, mirror, requestResync, open } = tabs();
       open("T1");
       const stage = container.children[0] as unknown as { inert?: boolean };
@@ -631,7 +632,6 @@ describe("D10 recovery triggers", () => {
       vi.advanceTimersByTime(1_500);
 
       expect(requestResync).toHaveBeenCalledExactlyOnceWith("T1", "tab selected");
-      expect(stage.inert).toBe(true);
       mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [full(1000)] });
       expect(container.children[0] as unknown as { inert?: boolean }).not.toBe(stage);
       expect(mirror.resumeCursor()?.tab).toBe("T1");
@@ -1459,9 +1459,7 @@ describe("an editor's catch-up", () => {
       pipeline: new EventPipeline(),
       requestResync,
       requestCatchUp,
-      ...(options.busy === undefined
-        ? {}
-        : { editableBusy: options.busy, editablePatchPatient: () => true }),
+      ...(options.busy === undefined ? {} : { editableBusy: options.busy }),
     });
     mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [full(1000)] });
     const replayer = fakeRrweb.FakeReplayer.instances[0]!;
@@ -1535,10 +1533,8 @@ describe("an editor's catch-up", () => {
     mirror.teardown();
   });
 
-  it("with hybrid input, catches up the editor last caught up once a press took focus off it", () => {
-    const { mirror, replayer, editor, focus, requestResync, requestCatchUp } = editing({
-      busy: () => false,
-    });
+  it("catches up the editor last caught up once a press took focus off it", () => {
+    const { mirror, replayer, editor, focus, requestResync, requestCatchUp } = editing();
     focus(editor);
     mirror.reconcileEditable("editable");
     expect(requestCatchUp).toHaveBeenLastCalledWith("T1", "editable", 7);

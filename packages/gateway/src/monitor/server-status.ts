@@ -1,5 +1,5 @@
 import type { ServerStatusMsg } from "@mirror/protocol";
-import type { ExitMetadata } from "../egress/timezone";
+import type { ExitMetadata } from "@mirror/protocol";
 import type { ResourceSample } from "./resources";
 
 /** A sample older than this shows no figures rather than old ones. */

@@ -5,7 +5,8 @@
  */
 import type { FastifyInstance } from "fastify";
 import { rm } from "node:fs/promises";
-import type { FrontendUser } from "../auth/users";
+import type { AccountInfo, FrontendUser } from "@mirror/protocol";
+import type { CheckedRoute, Route } from "../api-route";
 import type { BrowserPlatform } from "../browser/identity";
 import { profileSignedIn } from "../claude/signed-in";
 import { HttpError } from "../http-errors";
@@ -130,7 +131,7 @@ export function registerProfileRoutes(
     if (!platform) throw new ClientSessionError(400, "PROFILE_PLATFORM", "请选择可用的系统身份");
     return platform;
   };
-  const profileSystem = (id: string) => {
+  const profileSystem = (id: string): Pick<AccountInfo, "platform" | "browserEngine"> => {
     const fingerprint = accountStore.identity(id).fingerprint;
     return {
       platform: fingerprint?.platform ?? "windows",
@@ -182,10 +183,10 @@ export function registerProfileRoutes(
         };
       });
   };
-  app.get<{ Querystring: { sid?: string } }>("/api/accounts", async (request, reply) => {
+  app.get<Route<"GET /api/accounts">>("/api/accounts", async (request, reply) => {
     const owner = currentOwner(request.raw);
     const user = currentUser(request.raw);
-    if (!owner || !user) return reply.code(401).send({ error: "请重新登录" });
+    if (!owner || !user) throw new HttpError(401, { error: "请重新登录" });
     const sid = request.query.sid;
     return reply.header("cache-control", "no-store").send({
       accounts: describeAccounts(user),
@@ -195,7 +196,7 @@ export function registerProfileRoutes(
       current: sid && clientSessions.owns(owner, sid) ? clientSessions.profileOf(sid) : null,
     });
   });
-  app.post<{ Body: { name?: unknown; proxyId?: unknown; platform?: unknown } }>(
+  app.post<Route<"POST /api/accounts">>(
     "/api/accounts",
     { bodyLimit: 1024, config: workspace.exitConfig },
     async (request) => {
@@ -232,7 +233,7 @@ export function registerProfileRoutes(
       });
     },
   );
-  app.patch<{ Params: { id: string }; Body: { name?: unknown } }>(
+  app.patch<Route<"PATCH /api/accounts/:id">>(
     "/api/accounts/:id",
     { bodyLimit: 1024, config: workspace.config },
     async (request) => {
@@ -244,7 +245,7 @@ export function registerProfileRoutes(
       });
     },
   );
-  app.post<{ Params: { id: string } }>(
+  app.post<Route<"POST /api/accounts/:id/default">>(
     "/api/accounts/:id/default",
     { config: workspace.config },
     async (request) => {
@@ -256,7 +257,7 @@ export function registerProfileRoutes(
       });
     },
   );
-  app.post<{ Params: { id: string } }>(
+  app.post<Route<"POST /api/accounts/:id/exit/check">>(
     "/api/accounts/:id/exit/check",
     { config: workspace.exitConfig },
     async (request, reply) => {
@@ -288,7 +289,7 @@ export function registerProfileRoutes(
       });
     },
   );
-  app.patch<{ Params: { id: string }; Body: { proxyId: string | null } }>(
+  app.patch<CheckedRoute<"PATCH /api/accounts/:id/proxy">>(
     "/api/accounts/:id/proxy",
     {
       config: workspace.exitConfig,
@@ -321,7 +322,7 @@ export function registerProfileRoutes(
       });
     },
   );
-  app.patch<{ Params: { id: string }; Body: { platform?: unknown } }>(
+  app.patch<Route<"PATCH /api/accounts/:id/platform">>(
     "/api/accounts/:id/platform",
     { bodyLimit: 1024, config: workspace.config },
     async (request) => {
@@ -339,7 +340,7 @@ export function registerProfileRoutes(
       });
     },
   );
-  app.delete<{ Params: { id: string } }>(
+  app.delete<Route<"DELETE /api/accounts/:id">>(
     "/api/accounts/:id",
     { config: workspace.config },
     async (request, reply) => {

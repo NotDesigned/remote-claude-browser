@@ -2,11 +2,11 @@
  * What the workbench route modules are given: the stores, the session and account machinery, and
  * a few shared actions. Built once by the composition root (clients-main.ts).
  */
-import type { ServerStatusMsg } from "@mirror/protocol";
+import type { ExitHealth, FrontendUser, ServerStatusMsg } from "@mirror/protocol";
 import type { AssetLaneCounts } from "../assets/fetch";
 import type { preHandlerAsyncHookHandler } from "fastify";
 import type { SessionAccess } from "../auth/session-access";
-import type { FrontendUser, UserStore } from "../auth/users";
+import type { UserStore } from "../auth/users";
 import type { AccountPool } from "../browser/account-pool";
 import type { BrowserPlatform } from "../browser/identity";
 import type { createCpaRuntime } from "../cpa/runtime";
@@ -15,7 +15,6 @@ import type { ProxyCatalog } from "../egress/catalog";
 import type { ExitCheckLimiter } from "../egress/probe-limit";
 import type { createRuntimeClient } from "../egress/runtime-client";
 import type { ScopedExits } from "../egress/scoped-exits";
-import type { ExitHealth } from "../egress/timezone";
 import type { MailboxService } from "../mail/mailboxes";
 import type { PasskeyStore } from "../passkey/store";
 import type { RemoteCcStore } from "../remote-cc/store";

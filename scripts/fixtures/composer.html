@@ -50,7 +50,7 @@
   // Every keyboard and input event the page gets, with isTrusted: the gate counts them.
   window.inputLog = [];
   window.untrustedEvents = 0;
-  // execCommand edits a field without a key: hybrid and single-writer input must never use it.
+  // execCommand edits a field without a key: input from the viewer must never use it.
   window.execCommands = 0;
   const nativeExecCommand = Document.prototype.execCommand;
   Document.prototype.execCommand = function (...args) {
@@ -73,7 +73,9 @@
         if (!event.isTrusted) window.untrustedEvents += 1;
         const target = event.target;
         const field =
-          target && target.closest ? target.closest("#composer, #plain, #secret") : null;
+          target && target.closest
+            ? target.closest("#composer, #plain, #secret, [data-text]")
+            : null;
         window.inputLog.push({
           type: event.type,
           isTrusted: event.isTrusted,

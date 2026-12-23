@@ -1,5 +1,4 @@
 /** Plain-text editing contract shared by the mirror and the authoritative browser. */
-import { expectTail } from "./wire";
 
 /** The class of the break an editor keeps in an empty line, which is no text. */
 export const TRAILING_BREAK_CLASS = "ProseMirror-trailingBreak";
@@ -46,10 +45,6 @@ export function normalizeEditableText(text: string): string {
     .replace(/\n+$/, "");
 }
 
-export function sameEditableText(actual: string, expected: string): boolean {
-  return actual === expected || normalizeEditableText(actual) === normalizeEditableText(expected);
-}
-
 /**
  * A field's text as a short fingerprint, so that the page and a viewer can tell they hold the
  * same text without either sending it: FNV-1a (32 bit) over the UTF-16 code units of the
@@ -63,15 +58,6 @@ export function editHash(text: string): string {
     hash = Math.imul(hash, 0x01000193) >>> 0;
   }
   return hash.toString(16).padStart(8, "0");
-}
-
-/**
- * The submit guard's `head` (EditExpect): the editHash of the first `len - expectTail(len)` code
- * units of a normalized text, `len` being what the viewer showed. The viewer computes it from its
- * own text, the gateway from the page's text with the viewer's `len`: one function on both sides.
- */
-export function expectHead(text: string, len: number = text.length): string {
-  return editHash(text.slice(0, Math.max(0, len - expectTail(len))));
 }
 
 /**

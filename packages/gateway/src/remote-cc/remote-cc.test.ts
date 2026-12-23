@@ -1,12 +1,11 @@
 import Fastify from "fastify";
+import type { ExitMetadata, FrontendUser } from "@mirror/protocol";
 import { registerErrorHandler } from "../http-errors";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { FrontendUser } from "../auth/users";
 import type { MihomoProxy } from "../egress/mihomo";
-import type { ExitMetadata } from "../egress/timezone";
 import type { ProfileRecord } from "../session/profiles";
 import {
   callbackCode,
@@ -27,6 +26,8 @@ const alice: FrontendUser = {
   role: "user",
   enabled: true,
   createdAt: 1,
+  maxSessions: null,
+  keepOffline: null,
 };
 const bob: FrontendUser = { ...alice, id: "bob", username: "bob" };
 const admin: FrontendUser = { ...alice, id: "admin", username: "admin", role: "admin" };

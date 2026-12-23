@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FrontendUser } from "../auth/users";
+import type { FrontendUser } from "@mirror/protocol";
 import { createProxyCatalog, type ProxyCatalogOptions } from "./catalog";
 
 const admin: FrontendUser = {
@@ -14,6 +14,8 @@ const admin: FrontendUser = {
   role: "admin",
   enabled: true,
   createdAt: 1,
+  maxSessions: null,
+  keepOffline: null,
 };
 const alice: FrontendUser = {
   id: "alice",
@@ -21,6 +23,8 @@ const alice: FrontendUser = {
   role: "user",
   enabled: true,
   createdAt: 1,
+  maxSessions: null,
+  keepOffline: null,
 };
 const bob = { ...alice, id: "bob", username: "bob" };
 const node = (name: string, password = "private-password", server = "proxy.example") => ({

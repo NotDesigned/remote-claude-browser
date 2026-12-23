@@ -95,8 +95,6 @@ describe("wire envelope", () => {
         tab: "T1",
         nodeId: 42,
         value: "committed-option",
-        selectionStart: 3,
-        selectionEnd: 3,
       },
       { t: "value", tab: "T1", nodeId: 43, value: "on", checked: true },
       { t: "value", tab: "T1", nodeId: 44, value: "beta", values: ["beta", "gamma"] },
