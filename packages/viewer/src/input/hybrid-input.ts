@@ -34,6 +34,7 @@ import {
   normalizeEditableText,
   editHash,
   Mod,
+  type CaretPlace,
   type RemoteFocus,
   type TabId,
   type InputUp,
@@ -55,6 +56,7 @@ import { domField, type HybridField } from "./hybrid-field";
 import {
   brokenLines,
   commonEnds,
+  fromNearerEnd,
   holds,
   mapSel,
   planHybridEdit,
@@ -206,6 +208,8 @@ interface Session {
   /** The field before the edit under way. */
   before: FieldState | null;
   composing: boolean;
+  /** An IME made what is not sent yet: the page had time to move its caret, unseen here. */
+  composed: boolean;
   /**
    * The person edited the field since the last commit (an input event of theirs came): only then
    * does a difference from the model become an edit sent to the page. Any other difference is the
@@ -393,13 +397,33 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     releaseTimer = null;
   };
 
-  /** Sends the ops; false when any of them was not sent. */
-  const sendOps = (ops: readonly HybridOp[], keyEvent: KeyboardEvent | null, walk = false) => {
+  /**
+   * Where the page's caret is as far as this viewer knows, for the gateway to see to (CaretPlace).
+   * Undefined when it is not known: what is sent then starts from an end of the text itself.
+   */
+  const caretPlace = (session: Session): CaretPlace | undefined => {
+    const { text, anchor, head } = session.model;
+    const node = nodeId(session);
+    // A password's hash is never told.
+    if (!session.selKnown || anchor !== head || node < 0 || session.field.password)
+      return undefined;
+    return { node, hash: editHash(text), at: head, ...fromNearerEnd(text, head) };
+  };
+
+  /** Sends the ops, the first at `place`; false when any of them was not sent. */
+  const sendOps = (
+    ops: readonly HybridOp[],
+    keyEvent: KeyboardEvent | null,
+    { walk = false, place }: { walk?: boolean; place?: CaretPlace | undefined } = {},
+  ) => {
     const tab = options.tab();
     if (tab === null) return false;
     let sent = true;
+    let caret = place;
     const send = (message: InputUp) => {
-      if (!options.send(message)) sent = false;
+      if (!options.send(caret === undefined ? message : ({ ...message, caret } as InputUp)))
+        sent = false;
+      caret = undefined;
     };
     for (const op of ops) {
       if (op.t === "key") {
@@ -440,6 +464,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         selKnown: false,
         before: null,
         composing: false,
+        composed: false,
         dirty: false,
         native: false,
         lastKey: null,
@@ -566,14 +591,15 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     session.before = session.field.read();
   };
 
-  /** Moves the page's selection to `to`, from the model's. */
-  const walk = (session: Session, to: Sel) => {
+  /** Moves the page's selection to `to`, from the model's (`place`); true when that took a press. */
+  const walk = (session: Session, to: Sel, place?: CaretPlace) => {
     const ops = walkOps(session.model.text, session.selKnown ? session.model : null, to);
     session.model = { ...session.model, anchor: to.anchor, head: to.head };
     session.selKnown = true;
-    if (ops.length === 0) return;
+    if (ops.length === 0) return false;
     if (lab) lab.walks += 1;
-    if (!sendOps(ops, null, true)) session.selKnown = false;
+    if (!sendOps(ops, null, { walk: true, place })) session.selKnown = false;
+    return true;
   };
 
   /**
@@ -600,6 +626,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       return;
     }
     session.dirty = false;
+    // One that goes on (flush) may still outlast a move of the page's caret.
+    const composed = session.composed;
+    session.composed = session.composing;
     const next = session.field.read();
     const marked = markOf(session);
     const previous = marked === null ? session.model.text : marked.local;
@@ -640,13 +669,15 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       // Nothing for the page: its own changes (clearing what was sent) are not held back.
       if (target.text === session.model.text) return scheduleSync();
     }
-    if (!session.selKnown || !sameSel(from, session.model)) walk(session, from);
+    let place = composed ? caretPlace(session) : undefined;
+    if ((!session.selKnown || !sameSel(from, session.model)) && walk(session, from, place))
+      place = undefined;
     const ops = planHybridEdit(
       { text: session.model.text, anchor: from.anchor, head: from.head },
       target,
       lastKey?.key ?? null,
     );
-    const sent = sendOps(ops, lastKey?.event ?? null);
+    const sent = sendOps(ops, lastKey?.event ?? null, { place });
     session.model = target;
     session.selKnown = sent;
     session.native = true;
@@ -1313,7 +1344,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     session.dirty = true;
     holdTyping(session, edit.inputType);
     if (edit.isComposing) {
-      session.composing = true;
+      session.composing = session.composed = true;
       return;
     }
     // Some keyboards end a composition with input alone.
@@ -1328,7 +1359,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (unnamedKey !== null) unnamedKey.composed = true;
     session.pending = false;
     captureBefore(session);
-    session.composing = true;
+    session.composing = session.composed = true;
     session.dirty = true;
     session.lastKey = null;
   };
@@ -1651,6 +1682,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
           field,
           before: null,
           composing: false,
+          composed: false,
           dirty: false,
           native: true,
           lastKey: null,

@@ -345,6 +345,48 @@ describe("hybrid input: delivery", () => {
     expect(t.read().text).toBe("drafts");
   });
 
+  it("says with an IME's text where the page's caret must be: the page may have moved it", () => {
+    const t = setup();
+    const compose = (text: string, caret: number) => {
+      t.emit("compositionstart", { data: "" });
+      const { text: before, head } = t.read();
+      t.set(before.slice(0, head) + text + before.slice(head), caret);
+      t.emit("input", { inputType: "insertCompositionText", isComposing: true });
+      t.emit("compositionend", { data: text });
+    };
+    const carets = () =>
+      t.sent.flatMap((message) =>
+        (message.t === "text" || message.t === "key") && message.caret ? [message.caret] : [],
+      );
+    t.focus();
+    t.type("abcdef");
+    expect(carets()).toEqual([]);
+    t.settle("abcdef");
+    t.clear();
+    compose("你", 7);
+    expect(t.log()).toEqual(["text:你"]);
+    expect(carets()).toEqual([
+      { node: 7, hash: editHash("abcdef"), at: 6, from: "end", presses: 0 },
+    ]);
+    // Moved here since: it is where the arrows to there begin.
+    t.settle("abcdef你");
+    t.clear();
+    t.set("abcdef你", 2);
+    compose("好", 3);
+    expect(t.log()).toEqual([...Array(5).fill("ArrowLeft"), "text:好"]);
+    expect(carets()).toEqual([
+      { node: 7, hash: editHash("abcdef你"), at: 7, from: "end", presses: 0 },
+    ]);
+    expect(t.sent[0]).toHaveProperty("caret");
+    // Not known at all: it starts from an end of the text itself.
+    t.hybrid.remoteFocus(null);
+    t.emit("mousedown", { target: t.field });
+    t.clear();
+    compose("吗", 4);
+    expect(t.log()[0]).toBe("Ctrl+a");
+    expect(carets()).toEqual([]);
+  });
+
   it("sends an IME's text once its composition ends, nothing while it composes", () => {
     const t = setup();
     t.focus();

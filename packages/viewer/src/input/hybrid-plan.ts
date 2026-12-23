@@ -10,6 +10,8 @@
  * new text over it.
  */
 
+import type { CaretPlace } from "@mirror/protocol";
+
 /** A selection as offsets into a field's text: the anchor stays, the head moves. */
 export interface Sel {
   anchor: number;
@@ -146,6 +148,12 @@ export function walkOps(text: string, from: Sel | null, to: Sel): HybridOp[] {
     }
   }
   return best!;
+}
+
+/** The way to offset `at` of `text` from its nearer end, for a caret that may be anywhere in it. */
+export function fromNearerEnd(text: string, at: number): Pick<CaretPlace, "from" | "presses"> {
+  const [before, after] = [graphemeCount(text.slice(0, at)), graphemeCount(text.slice(at))];
+  return before <= after ? { from: "start", presses: before } : { from: "end", presses: after };
 }
 
 /**
