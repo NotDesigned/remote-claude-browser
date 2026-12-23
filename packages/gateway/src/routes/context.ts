@@ -17,6 +17,7 @@ import type { createRuntimeClient } from "../egress/runtime-client";
 import type { ScopedExits } from "../egress/scoped-exits";
 import type { ExitHealth } from "../egress/timezone";
 import type { MailboxService } from "../mail/mailboxes";
+import type { PasskeyStore } from "../passkey/store";
 import type { RemoteCcStore } from "../remote-cc/store";
 import type { ClientRuntime } from "../session/client-runtime";
 import type { createIdleReaper } from "../session/idle-reaper";
@@ -34,6 +35,7 @@ export interface GatewayContext {
   clientSessions: ClientSessions;
   mailbox: MailboxService;
   remoteCcStore: RemoteCcStore;
+  passkeyStore: PasskeyStore;
   cpaStore: CpaStore | undefined;
   cpaRuntime: ReturnType<typeof createCpaRuntime> | undefined;
   proxyCatalog: ProxyCatalog;

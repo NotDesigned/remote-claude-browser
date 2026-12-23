@@ -10,6 +10,7 @@
  * - session/client-runtime.ts: one workspace's browser
  * - browser/account-pool.ts: one Chrome per profile
  * - ws/viewer-hub.ts: viewers and their WebSocket messages
+ * - passkey/relay.ts: who answers a site's passkey request
  * - routes/*: the workbench HTTP routes; http-errors.ts answers their errors
  */
 import Fastify from "fastify";
@@ -65,6 +66,9 @@ import { registerSessionRoutes, sessionRouteGuard } from "./routes/session-route
 import { createWorkspaceErrors } from "./routes/workspace-errors";
 import { createNotifyRelay } from "./notify/relay";
 import { registerNotifyRoutes } from "./notify/routes";
+import { createPasskeyRelay } from "./passkey/relay";
+import { registerPasskeyRoutes } from "./passkey/routes";
+import { createPasskeyStore } from "./passkey/store";
 import { registerUploadRoutes } from "./uploads";
 import { registerSecurityHeaders } from "./security-headers";
 import { registerViewerStatic, viewerBuildId } from "./serving";
@@ -198,6 +202,10 @@ export async function startClientGateway(
   registerSecurityHeaders(app);
   const key = settings.authSecret ? Buffer.from(settings.authSecret) : randomBytes(32);
   const sessionGuard = createSessionGuard({ key });
+  const passkeyStore = await createPasskeyStore({
+    file: join(profile, "passkeys.sqlite"),
+    key: createHmac("sha256", key).update("passkeys").digest(),
+  });
   let e2eIdleOffset = 0;
   const sessionNow = () => Date.now() + e2eIdleOffset;
   const clientSessions = await createClientSessions({
@@ -328,6 +336,15 @@ export async function startClientGateway(
     },
     onChange: () => hub.broadcastStatus(),
   });
+  const workspacesOn = (profileId: string) =>
+    [...registry.values()].filter((runtime) => runtime.account.id === profileId);
+  const passkeys = createPasskeyRelay({
+    store: passkeyStore,
+    workspacesOn,
+    sendDriver: (sid, message) => hub.sendDriver(sid, message),
+    publish: (sid, message) => hub.publish(sid, message),
+    report,
+  });
   const accounts = createAccountPool({
     e2e,
     defaultBrowserDirectory,
@@ -342,12 +359,12 @@ export async function startClientGateway(
     memoryShort,
     isPhoneSession: (sid) => clientSessions.get(sid)?.phone === true,
     isClosing: (sid) => registry.isClosing(sid),
-    workspacesOn: (accountId) =>
-      [...registry.values()].filter((runtime) => runtime.account.id === accountId),
+    workspacesOn,
     themeOf: (sid) => registry.get(sid)?.theme.current() ?? "auto",
     publish: (sid, message) => hub.publish(sid, message),
     onVoice: (sid, tab, message, account) => hub.onVoice(sid, tab, message, account),
     onNotify: (sid, tab, message) => notifications.onAgent(sid, tab, message),
+    passkeys,
     report,
   });
   /** Website notifications from the session's pages to its viewers' devices (notify/relay.ts). */
@@ -402,6 +419,7 @@ export async function startClientGateway(
     build: () => viewerBuildId(settings.viewerRoot),
     isStopping,
     onPresence: (sid) => notifications.presenceChanged(sid),
+    passkeys,
     liveTree: liveTreeEnabled,
     report,
   });
@@ -526,6 +544,7 @@ export async function startClientGateway(
     clientSessions,
     mailbox,
     remoteCcStore,
+    passkeyStore,
     cpaStore,
     cpaRuntime,
     proxyCatalog,
@@ -554,6 +573,7 @@ export async function startClientGateway(
   const profiles = createProfileActions(ctx);
   registerSessionRoutes(app, ctx, profiles, remoteCc);
   registerProfileRoutes(app, ctx, profiles);
+  registerPasskeyRoutes(app, ctx);
   registerAdminRoutes(app, ctx, profiles);
   registerAccountRoutes(app, {
     attempts: gate.attempts,
@@ -678,7 +698,13 @@ export async function startClientGateway(
       await registry.stopAll((error) => console.error("shutdown of a workspace failed", error));
       await step("browsers", accounts.closeAll);
       await remoteCc.close();
-      for (const [part, store] of Object.entries({ userStore, cpaStore, remoteCcStore, mailbox }))
+      for (const [part, store] of Object.entries({
+        userStore,
+        cpaStore,
+        remoteCcStore,
+        passkeyStore,
+        mailbox,
+      }))
         await step(part, () => store?.close());
       if (managedProfile)
         for (const directory of settings.accountsDir ? [profile] : [profile, accountsDir])
