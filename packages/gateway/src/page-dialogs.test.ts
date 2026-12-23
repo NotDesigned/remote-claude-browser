@@ -9,13 +9,17 @@ type Dialog = { type: "alert" | "confirm" | "prompt" | "beforeunload" } & Partia
   message: string;
   defaultPrompt: string;
   url: string;
+  frameId: string;
 }>;
 
 const settle = () => vi.advanceTimersByTimeAsync(0);
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
-/** A session with the tabs T1, in front, and T2, and a viewer who writes down what they are shown. */
+/**
+ * A session with the tabs T1, in front, and T2, each at claude.ai, and a viewer who writes down what
+ * they are shown.
+ */
 function session() {
   const listeners = new Map<string, Set<(session: string, event: unknown) => void>>();
   const detached = new Set<(target: TargetRef) => void>();
@@ -24,6 +28,9 @@ function session() {
   );
   /** Chromium's side: the dialog a page is stopped by, and how each one ended. */
   const open = new Map<string, Dialog>();
+  /** The tabs whose dialog takes no answer: the next page has arrived, or it is over another one. */
+  const deaf = new Set<string>();
+  const wentTo: string[] = [];
   const outcomes: unknown[] = [];
   const terminated: string[] = [];
   /** What the page's script does when it goes on, until it returns false. */
@@ -57,6 +64,7 @@ function session() {
     targets,
     tabs,
     asks,
+    addressOf: () => "https://claude.ai/new",
     onStop: (tab) => told.push(`stop ${tab}`),
     onResume: (tab) => told.push(`resume ${tab}`),
     browser: {
@@ -70,9 +78,16 @@ function session() {
       async send(cdp, method, params) {
         const tab = cdp.slice("cdp-".length);
         if (method === "Page.handleJavaScriptDialog") {
+          if (deaf.has(tab)) throw new Error("Not attached to an active page");
           if (!open.has(tab)) throw new Error("No dialog is showing");
           close(tab, params?.promptText ?? params?.accept);
         } else if (method === "Runtime.terminateExecution") terminated.push(tab);
+        else if (method === "Page.navigate") {
+          wentTo.push(params!.url as string);
+          deaf.delete(tab);
+          if (open.has(tab)) close(tab, "closed");
+        } else if (method === "Page.getNavigationHistory")
+          return { currentIndex: 1, entries: [{ url: "x" }, { url: "https://claude.ai/new" }] };
         // A page answers once its script has ended.
         else while (open.has(tab) || script) await new Promise((done) => setTimeout(done, 10));
         return {};
@@ -87,6 +102,7 @@ function session() {
     viewers,
     outcomes,
     terminated,
+    wentTo,
     told,
     emit,
     shown: () => shown,
@@ -107,6 +123,13 @@ function session() {
       });
       return settle();
     },
+    /** One of another process: Chromium closes the one below it, and takes no answer to it. */
+    async opensOver(dialog: Dialog) {
+      const opened = me.opens(dialog);
+      deaf.add("T1");
+      emit("Page.javascriptDialogClosed", "cdp-T1");
+      await opened;
+    },
     /** Chromium closes it by itself. */
     closes: (tab = "T1") => close(tab, "gone"),
     /** Its script goes on like this from the next dialog on. */
@@ -114,6 +137,18 @@ function session() {
     stopped: (tab = "T1") => open.has(tab),
     navigate: (tab = "T1", parentId?: string) =>
       emit("Page.frameNavigated", `cdp-${tab}`, { frame: { id: tab, parentId } }),
+    /** The page asks for another one; the browser then begins to fetch it. */
+    requests: () => emit("Page.frameRequestedNavigation", "cdp-T1", { frameId: "T1" }),
+    begins: (navigationType = "differentDocument", frameId = "T1") =>
+      emit("Page.frameStartedNavigating", "cdp-T1", {
+        frameId,
+        navigationType,
+        url: "https://claude.ai/next",
+      }),
+    /** The next page has arrived, and waits for the script of this one. */
+    arrives: () => void deaf.add("T1"),
+    /** Nothing is on its way any more, as after a download. */
+    settles: () => emit("Page.frameStoppedLoading", "cdp-T1", { frameId: "T1" }),
     detach(tab: string) {
       const target = targets.get(tab)!;
       targets.delete(tab);
@@ -179,7 +214,7 @@ describe("a dialog of the page in front", () => {
     ["about:blank", ""],
     ["data:text/html,x", ""],
     ["", ""],
-  ])("says who asks, a frame by its own address: %j", async (url, host) => {
+  ])("says who asks: %j", async (url, host) => {
     const s = session();
     await s.opens({ type: "confirm", url });
     expect(s.card().host).toBe(host);
@@ -294,6 +329,17 @@ describe("who answers when the person cannot", () => {
     expect(s.card()).not.toHaveProperty("stopped");
   });
 
+  it("nobody is asked in a tab that is being left, however often it asks meanwhile", async () => {
+    const s = session();
+    s.dialogs.onFront("T2");
+    await s.opens({ type: "confirm" });
+    expect(s.outcomes).toEqual([false]);
+    // It stays in front after all.
+    s.dialogs.onFront("T1");
+    await s.opens({ type: "confirm" });
+    expect(s.dialogs.waits("T1")).toBe(true);
+  });
+
   it("the session's end: a question before leaving would keep its windows open", async () => {
     const s = session();
     await s.opens({ type: "beforeunload" });
@@ -357,7 +403,7 @@ describe("a page that keeps asking", () => {
     expect(s.card()).toMatchObject({ message: "first" });
   });
 
-  it("the person leaves it: another page comes once the loop has ended", async () => {
+  it("the person leaves it: another page is asked for once the loop has ended", async () => {
     const s = session();
     s.then((tab) => {
       if (s.terminated.length > 0) return false;
@@ -365,20 +411,158 @@ describe("a page that keeps asking", () => {
       return true;
     });
     await s.opens({ type: "alert" });
-    const left = s.dialogs.leave("T1").then(() => "left");
+    const go = vi.fn(async () => s.begins("reload"));
+    const left = s.dialogs.leave("T1", go);
+    expect(go).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(await left).toBe("left");
+    await left;
+    expect(go).toHaveBeenCalledOnce();
     expect(s.terminated).toEqual(["T1"]);
     expect(s.shown()).toBe(1);
-    expect(s.cards()).toEqual([]);
-    // The page stays after all, as for a download: it is heard again.
-    await vi.advanceTimersByTimeAsync(5_000);
+    // Its next dialogs, until the other page is there or came to nothing, as a download does.
+    await s.opens({ type: "alert" });
+    await s.opens({ type: "confirm" });
+    expect(s.stopped()).toBe(false);
+    expect(s.shown()).toBe(1);
+    s.settles();
     await s.opens({ type: "alert" });
     expect(s.dialogs.waits("T1")).toBe(true);
-    // Whether to leave is asked once, however often the person tries.
-    await s.press(true);
-    await s.opens({ type: "beforeunload" });
-    await s.dialogs.leave("T1");
+  });
+
+  it("the toolbar goes nowhere: the page is heard again", async () => {
+    const s = session();
+    await s.dialogs.leave("T1", async () => undefined);
+    await s.opens({ type: "confirm" });
     expect(s.dialogs.waits("T1")).toBe(true);
+  });
+});
+
+describe("a page on its way out", () => {
+  it("asks nobody, as nothing would let the next page in; what it says is read on that one", async () => {
+    const s = session();
+    s.begins();
+    for (const type of ["confirm", "prompt", "alert"] as const)
+      await s.opens({ type, message: "Sent" });
+    expect(s.outcomes).toEqual([false, false, false]);
+    expect(s.dialogs.waits("T1")).toBe(false);
+    s.navigate();
+    expect(s.card()).toMatchObject({ kind: "alert", message: "Sent" });
+    await s.opens({ type: "confirm" });
+    expect(s.dialogs.waits("T1")).toBe(true);
+    await s.asks.answer("s1", s.cards()[1]!.id, true);
+    expect(s.outcomes.at(-1)).toBe(true);
+    s.navigate();
+    expect(s.cards()).toEqual([]);
+  });
+
+  it.each([
+    ["a place in the same page", ["sameDocument", "T1"]],
+    ["a frame in it", ["differentDocument", "F1"]],
+  ])("not for %s", async (_, [navigationType, frameId]) => {
+    const s = session();
+    s.begins(navigationType, frameId);
+    await s.opens({ type: "confirm" });
+    expect(s.dialogs.waits("T1")).toBe(true);
+  });
+
+  it("is not asked for twice, however often it goes elsewhere meanwhile", async () => {
+    const s = session();
+    s.requests();
+    await s.opens({ type: "beforeunload" });
+    await s.press(true);
+    s.begins();
+    s.requests();
+    await s.opens({ type: "beforeunload" });
+    expect(s.shown()).toBe(1);
+    expect(s.outcomes).toEqual([true, true]);
+  });
+
+  it("another address: the question of the first one is a no, and the new one asks", async () => {
+    const s = session();
+    s.requests();
+    await s.opens({ type: "beforeunload" });
+    // Chromium takes that no for the new address too if it comes after it.
+    const go = vi.fn(async () => {
+      expect(s.outcomes).toEqual([false]);
+      s.begins("reload");
+      await s.opens({ type: "beforeunload" });
+    });
+    await s.dialogs.leave("T1", go);
+    expect(go).toHaveBeenCalledOnce();
+    expect(s.dialogs.waits("T1")).toBe(true);
+    await s.press(true);
+    expect(s.outcomes).toEqual([false, true]);
+  });
+
+  it("a navigation of its own accord ends a question that waits", async () => {
+    const s = session();
+    await s.opens({ type: "confirm" });
+    s.begins();
+    await settle();
+    expect(s.outcomes).toEqual([false]);
+    expect(s.cards()).toEqual([]);
+  });
+
+  it("one that came to an open dialog all the same is let in, once", async () => {
+    const s = session();
+    s.begins();
+    s.arrives();
+    await s.opens({ type: "confirm" });
+    expect(s.stopped()).toBe(true);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(s.wentTo).toEqual(["https://claude.ai/next"]);
+    expect(s.stopped()).toBe(false);
+    // It is in, and need not come a second time.
+    s.navigate();
+    await settle();
+    expect(s.wentTo).toEqual(["https://claude.ai/next", "https://claude.ai/new#"]);
+    await s.opens({ type: "confirm" });
+    expect(s.dialogs.waits("T1")).toBe(true);
+  });
+});
+
+describe("a frame of another site", () => {
+  const url = "https://pay.example/x";
+
+  it("a dialog over another one takes no answer: both are closed, and the page goes on", async () => {
+    const s = session();
+    await s.opens({ type: "confirm" });
+    await s.opensOver({ type: "alert", message: "Paid", url, frameId: "F1" });
+    expect(s.wentTo).toEqual(["https://claude.ai/new#"]);
+    expect(s.stopped()).toBe(false);
+    expect(s.told).toEqual(["stop T1", "resume T1"]);
+    expect(s.card()).toMatchObject({ host: "pay.example", message: "Paid" });
+    expect(s.card()).not.toHaveProperty("stopped");
+    await s.opens({ type: "confirm" });
+    expect(s.dialogs.waits("T1")).toBe(true);
+  });
+
+  it("waits only for a person who has just used the page", async () => {
+    const s = session();
+    await s.opens({ type: "confirm", url, frameId: "F1" });
+    expect(s.outcomes).toEqual([false]);
+    s.dialogs.used("T1");
+    await vi.advanceTimersByTimeAsync(4_000);
+    await s.opens({ type: "confirm", url, frameId: "F1" });
+    await s.press(true);
+    expect(s.outcomes).toEqual([false, true]);
+    await vi.advanceTimersByTimeAsync(4_000);
+    await s.opens({ type: "confirm", url, frameId: "F1" });
+    expect(s.outcomes).toEqual([false, true, false]);
+    // One of the page's own site cannot go while its dialog is open.
+    await s.opens({ type: "confirm", frameId: "F2" });
+    expect(s.dialogs.waits("T1")).toBe(true);
+  });
+
+  it("is removed while it asks: the page goes on, and nobody answers", async () => {
+    const s = session();
+    s.targets.set("F1", { targetId: "F1", sessionId: "cdp-F1", type: "iframe" });
+    s.dialogs.used("T1");
+    await s.opens({ type: "confirm", url, frameId: "F1" });
+    s.detach("F1");
+    expect(s.cards()).toEqual([]);
+    expect(s.dialogs.waits("T1")).toBe(false);
+    expect(s.told).toEqual(["stop T1", "resume T1"]);
+    expect(s.outcomes).toEqual([]);
   });
 });

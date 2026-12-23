@@ -239,7 +239,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
         case "close":
           return runtime.tabs.handle(message);
         default:
-          return runtime.dialogs.leave(message.tab).then(() => runtime.navigation.handle(message));
+          return runtime.dialogs.leave(message.tab, () => runtime.navigation.handle(message));
       }
     };
     // An address that does not load is an ordinary outcome, shown as a failed page, and so is a page
@@ -250,12 +250,15 @@ export function createViewerHub(deps: ViewerHubDeps) {
 
   /** Another tab, a new one or `message.tab`, takes the place of the one in front. */
   const bringToFront = (runtime: ClientRuntime, message: Extract<Up, { t: "nav" }>) =>
-    runtime.tabs.handle(message, () => {
-      const tab = message.action === "activate" ? message.tab : undefined;
-      // First, as a page that waits for an answer would hold up what stops its picture.
-      runtime.dialogs.onFront(tab);
-      return stopPixels(runtime, tab);
-    });
+    runtime.tabs
+      .handle(message, () => {
+        const tab = message.action === "activate" ? message.tab : undefined;
+        // First, as a page that waits for an answer would hold up what stops its picture.
+        runtime.dialogs.onFront(tab);
+        return stopPixels(runtime, tab);
+      })
+      // The same one as before, if it came to nothing.
+      .finally(() => runtime.dialogs.onFront(runtime.tabs.activeTabId));
 
   function catchUp(runtime: ClientRuntime, id: string, message: Extract<Up, { t: "resync-req" }>) {
     ws.fanout.flushSession(runtime.sid);

@@ -162,6 +162,7 @@ export async function createClientRuntime(
     targets,
     tabs,
     asks: deps.asks,
+    addressOf: (tab) => metadata.get(tab)?.url,
     onStop: (tab) => input.resetTab(tab),
     onResume: (tab) => acks.resume(tab),
   });
@@ -230,7 +231,10 @@ export async function createClientRuntime(
     isDriver,
     allowsInput: (id, tab) => viewport.gate.allowsInput(id, tab),
     showsDocument: (tab, epoch) => tabs.hubFor(tab)?.showsDocument(epoch) === true,
-    noteInput: (tab, hover) => tabs.hubFor(tab)?.noteInput({ hover }),
+    noteInput(tab, hover) {
+      tabs.hubFor(tab)?.noteInput({ hover });
+      if (!hover) dialogs.used(tab);
+    },
     wheelScale: (tab) => tabs.hubFor(tab)?.pixelZoom ?? 1,
     nativePointer: async (message, { x, y }) => {
       const zoom = tabs.hubFor(message.tab)?.pixelZoom ?? 1;
