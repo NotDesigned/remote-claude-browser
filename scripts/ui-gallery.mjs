@@ -10,13 +10,7 @@ import { screenshot } from "./lib/artifacts.mjs";
 import { launchBrowser } from "./lib/chrome.mjs";
 import { fakeNetwork } from "./lib/fake-network.mjs";
 import { fakeProfiles, profile } from "./lib/fake-profiles.mjs";
-import {
-  filePick,
-  passkeyAsk,
-  remotePage,
-  serverStatus,
-  serveSession,
-} from "./lib/fake-session.mjs";
+import { filePick, pageAsk, remotePage, serverStatus, serveSession } from "./lib/fake-session.mjs";
 import { fakeUsers, managedUser } from "./lib/fake-users.mjs";
 import { ADMIN, startWorkbench } from "./lib/workbench.mjs";
 
@@ -898,11 +892,11 @@ await draw(
 await draw("session-passkey", inSession(), async ({ page, options, shot }) => {
   let ask;
   const show = async (surface, kind, fields) => {
-    if (ask) options.send({ t: "passkey-ask-end", id: ask.id });
-    options.send((ask = passkeyAsk(kind, "plan", fields)));
-    await page.locator("#passkey-card").waitFor();
+    if (ask) options.send({ t: "page-ask-end", id: ask.id });
+    options.send((ask = pageAsk(`passkey-${kind}`, "plan", fields)));
+    await page.locator(".ask-card").waitFor();
     // Its buttons take no press at first.
-    await page.locator("#passkey-card :disabled").first().waitFor({ state: "detached" });
+    await page.locator(".ask-card :disabled").first().waitFor({ state: "detached" });
     await shot(`session-passkey-${surface}`);
   };
   const [one, long] = [

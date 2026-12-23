@@ -51,14 +51,18 @@ export function filePick(tab) {
   };
 }
 
-/** A site asks for a passkey in `tab`: what the gateway sends. */
-export const passkeyAsk = (kind, tab, fields = {}) => ({
-  t: "passkey-ask",
-  id: `passkey-${++asks}`,
+const ASKS = {
+  "passkey-create": { name: "studio@example.com", savable: true },
+  "passkey-get": { saved: [] },
+};
+/** The page of `tab` waits for the person: what the gateway sends. */
+export const pageAsk = (kind, tab, fields = {}) => ({
+  t: "page-ask",
+  id: `ask-${++asks}`,
   tab,
   kind,
   host: "claude.ai",
-  ...(kind === "create" ? { name: "studio@example.com", savable: true } : { saved: [] }),
+  ...ASKS[kind],
   ...fields,
 });
 

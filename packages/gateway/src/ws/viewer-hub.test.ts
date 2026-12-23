@@ -47,7 +47,7 @@ it("forgets which tabs use the microphone when they close or their session stops
   }
 });
 
-it("shows a passkey card to whoever drives the session, again when they come back", async () => {
+it("shows what a page asks to whoever drives the session, again when they come back", async () => {
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
@@ -61,11 +61,11 @@ it("shows a passkey card to whoever drives the session, again when they come bac
     account: { identity: { screen: undefined } },
   };
   const card: Down = {
-    t: "passkey-ask",
+    t: "page-ask",
     tab: "T1",
     id: "p1",
     host: "claude.ai",
-    kind: "create",
+    kind: "passkey-create",
     name: "me@example.com",
     savable: true,
   };
@@ -93,7 +93,7 @@ it("shows a passkey card to whoever drives the session, again when they come bac
     } as unknown as ViewerHubDeps["pixelCapacity"],
     status: () => ({ t: "server-status" }) as unknown as ReturnType<ViewerHubDeps["status"]>,
     touch: () => undefined,
-    passkeys: {
+    asks: {
       resend: (sid) => void hub.sendDriver(sid, card),
       answer: (...answer) => void answers.push(answer),
     },
@@ -114,7 +114,7 @@ it("shows a passkey card to whoever drives the session, again when they come bac
     expect(hub.sendDriver("s1", card)).toBe(false);
     const first = await connect("a");
     // After `hello`, which starts the viewer anew.
-    expect(first.received.filter(({ t }) => t === "hello" || t === "passkey-ask")).toEqual([
+    expect(first.received.filter(({ t }) => t === "hello" || t === "page-ask")).toEqual([
       expect.objectContaining({ t: "hello", role: "driver" }),
       card,
     ]);
@@ -122,7 +122,7 @@ it("shows a passkey card to whoever drives the session, again when they come bac
     expect(second.received).toContainEqual(card);
     expect(hub.sendDriver("s2", card)).toBe(false);
 
-    second.socket.send(encodeMsg({ t: "passkey-answer", id: "p1", answer: true }));
+    second.socket.send(encodeMsg({ t: "page-answer", id: "p1", answer: true }));
     await vi.waitFor(() => expect(answers).toEqual([["s1", "p1", true]]));
   } finally {
     await hub.close();

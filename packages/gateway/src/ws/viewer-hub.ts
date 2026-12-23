@@ -23,7 +23,7 @@ import { isOwnOrigin } from "../auth/origin";
 import type { SessionAccess } from "../auth/session-access";
 import { sendVoice, type VoiceTarget } from "../browser/account-pool";
 import type { VoiceAgentMsg } from "../browser/agentlink";
-import type { PasskeyRelay } from "../passkey/relay";
+import type { PageAsks } from "../page-asks";
 import type { PixelCapacity } from "../px-capacity";
 import type { ClientRuntime } from "../session/client-runtime";
 import type { ClientSessions, SessionRuntimeRegistry } from "../session/runtime-registry";
@@ -57,8 +57,8 @@ export interface ViewerHubDeps {
   /** The viewer build identifier, read again for each connection. */
   build(): string | undefined;
   isStopping(): boolean;
-  /** The cards its driver has open, and the answers to them (passkey/relay.ts). */
-  passkeys?: Pick<PasskeyRelay, "resend" | "answer">;
+  /** What pages wait for its driver with, and the answers (page-asks.ts). */
+  asks?: Pick<PageAsks, "resend" | "answer">;
   /** Someone started or stopped looking at the session (a viewer connected or left). */
   onPresence?(sid: string): void;
   /** The hubs keep live trees (MIRROR_LIVE_TREE): `hello.caps` says so, and catch-ups use them. */
@@ -136,7 +136,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
     onDriverChange(change) {
       const runtime = registry.get(change.sessionId);
       if (runtime && change.viewport) runtime.viewport.handle(change.to, change.viewport);
-      deps.passkeys?.resend(change.sessionId);
+      deps.asks?.resend(change.sessionId);
     },
   });
   const sidFromRequest = (request: IncomingMessage) =>
@@ -218,8 +218,8 @@ export function createViewerHub(deps: ViewerHubDeps) {
       case "notify-answer":
         // They come on the notification feed's POST route, never here.
         return;
-      case "passkey-answer":
-        deps.passkeys?.answer(runtime.sid, message.id, message.answer);
+      case "page-answer":
+        deps.asks?.answer(runtime.sid, message.id, message.answer);
         return;
       default:
         message satisfies never;
@@ -333,7 +333,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
       for (const message of runtime.input.valueStatusMessages()) sendOne(viewer, message);
       sendOne(viewer, { t: "px-capacity", available: pixelCapacity.available() });
       sendOne(viewer, deps.status(sid));
-      if (roles.isDriver(id)) deps.passkeys?.resend(sid);
+      if (roles.isDriver(id)) deps.asks?.resend(sid);
       broadcastStatus();
       deps.onPresence?.(sid);
       void runtime.tabs
