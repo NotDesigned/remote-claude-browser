@@ -35,7 +35,7 @@
  * Keys go as `key` down/up pairs, translated server-side through a vendored US layout table into
  * Input.dispatchKeyEvent; a keyDown may carry the text it typed here (`text`, which older gateways
  * ignore). The `text` message (-> Input.insertText) carries text inserted in one piece: IME
- * commits, pastes, a soft keyboard's words, and the inserts of single-writer and hybrid input.
+ * commits, pastes and a soft keyboard's words.
  * Local echo is a viewer-side prediction layer, not a different server path.
  *
  * ## backpressure
@@ -468,29 +468,18 @@ export type Up =
     }
   /** Text inserted in one piece (an IME commit, a paste, a keyboard's word) -> Input.insertText. */
   | { t: "text"; tab: TabId; insert: string; iseq?: number }
-  /** Committed text or value-control state, including contenteditable text. */
+  /** The value of a control the browser edits itself (a select, a number, a date, a slider). */
   | {
       t: "value";
       tab: TabId;
       nodeId: number;
       value: string;
-      /** Password edits never send the recorded mask back as a complete value. */
-      edit?: { start: number; end: number } | "undo" | "redo";
-      /** False for a native editing event; omitted preserves legacy committed-change behavior. */
+      /** False while the control is still being edited: no `change` event yet. */
       commit?: boolean;
       /** Checkbox/radio committed state; when present, `value` is not applied. */
       checked?: boolean;
       /** Multiple-select committed option values; when present, `value` is not applied. */
       values?: string[];
-      /** Preserve the local text-control selection when a value snapshot replaces selected text. */
-      selectionStart?: number;
-      selectionEnd?: number;
-      /**
-       * An editing host's text in this viewer before this edit. The page makes the edit on its
-       * own text when that differs (cleared after sending, rewritten by the editor); when the page
-       * has replaced the editor, text the edit only appended is typed into the one it focused.
-       */
-      base?: string;
       iseq?: number;
     }
   /** <=10Hz per node; nodeId 0 = window scroll. */

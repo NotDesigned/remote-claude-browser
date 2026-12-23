@@ -54,8 +54,6 @@ const METRICS = new Set(["perf.longtask:ms"]);
 function reasonFor(key: string): string {
   if (key.startsWith("msg.any")) return "a child frame still reports to its parent by message";
   if (key.startsWith("trust.value")) return "value controls are still set from inside the page";
-  if (key.startsWith("trust.editable"))
-    return "legacy input only: contenteditable text sync uses execCommand";
   if (key.startsWith("xrealm.tostring")) return "another realm's toString sees the wrappers";
   if (key.startsWith("stack.shape")) return "wrappers add stack frames; out of scope (AGENTS.md)";
   if (key.startsWith("shadow.composed")) return "the closed-root shim really opens closed roots";
@@ -441,7 +439,7 @@ async function scriptedChangesArrived(
     : `FAIL: not recorded: ${left.map(([label]) => label).join(", ")}`;
 }
 
-/** Typing, value sync, scrolling and a click, as a viewer sends them, through the real relay. */
+/** Typing, a value, scrolling and a click, as a viewer sends them, through the real relay. */
 async function driveTyping(
   browser: BrowserHandle,
   link: ReturnType<typeof createAgentLink>,
@@ -487,7 +485,6 @@ async function driveTyping(
   await key("Enter", "Enter");
   await send({ t: "text", tab, insert: "xy" });
   await send({ t: "text", tab, insert: "中文" });
-  await send({ t: "value", tab, nodeId: ids.get("ce")!, value: "fx" });
   await send({ t: "value", tab, nodeId: ids.get("inp")!, value: "typed" });
 
   // The viewer last reported the scroller where it was. The page then followed new output to its

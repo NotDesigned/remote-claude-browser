@@ -71,22 +71,13 @@ export type AgentCmd =
       reqId: number;
       nodeId: number;
       value: string;
-      /** Native password range edit or undo/redo, preserving unknown masked characters. */
-      edit?: { start: number; end: number } | "undo" | "redo";
+      /** False: no `change` event after the `input` one. */
       commit?: boolean;
       /** Checkbox/radio committed state; when present, `value` is not applied. */
       checked?: boolean;
       /** Multiple-select committed option values; when present, `value` is not applied. */
       values?: string[];
-      /** Restore selection after setting a text control's native value. */
-      selectionStart?: number;
-      selectionEnd?: number;
-      /**
-       * An editing host's text in the viewer before this edit. When the page's editor no longer
-       * holds it (cleared after sending, or rewritten), the edit is made on the page's text.
-       */
-      base?: string;
-    } // native text edit or control setter + input/change
+    } // the control's own setter, then input/change
   /**
    * Around a trusted `Input.insertText` of text with line breaks: "mark" notes how much of the
    * focused editor's text follows its caret, "restore" puts the caret back that far from the end

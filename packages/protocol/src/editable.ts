@@ -46,10 +46,6 @@ export function normalizeEditableText(text: string): string {
     .replace(/\n+$/, "");
 }
 
-export function sameEditableText(actual: string, expected: string): boolean {
-  return actual === expected || normalizeEditableText(actual) === normalizeEditableText(expected);
-}
-
 /**
  * A field's text as a short fingerprint, so that the page and a viewer can tell they hold the
  * same text without either sending it: FNV-1a (32 bit) over the UTF-16 code units of the

@@ -7,15 +7,7 @@
  * @mirror/protocol is the complete v1 agent API surface. Extend it only through a reviewed
  * protocol change.
  */
-import {
-  NODE_IN_FRAME_ERROR,
-  editablePoint,
-  editableText,
-  normalizeEditableText,
-  sameEditableText,
-  type AgentCmd,
-  type ResolveResult,
-} from "@mirror/protocol";
+import { NODE_IN_FRAME_ERROR, type AgentCmd, type ResolveResult } from "@mirror/protocol";
 import { record } from "@rrweb/record";
 import type { Emitter } from "./emit";
 import { isHardened } from "./config";
@@ -57,9 +49,6 @@ export interface CommandDependencies {
   recordReadiness?: RecordReadiness;
   snapshotReadyTimeoutMs?: number;
   takeFullSnapshot?: () => void;
-  /** Timers for re-checking an editor after an edit; tests replace them. */
-  schedule?: (callback: () => void, delayMs: number) => void;
-  editableSettleDelaysMs?: readonly number[];
   /** Hit testing for `wheelpoint`; tests replace it. */
   wheelPointDom?: WheelPointDom;
   /** The document a fence reads the focused field of, and its channel; tests replace them. */
@@ -166,16 +155,12 @@ function isElement(node: Node | null): node is Element {
   return node?.nodeType === Node.ELEMENT_NODE;
 }
 
-function isValueControl(
-  node: Node | null,
-): node is HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement {
+function isValueControl(node: Node | null): node is HTMLInputElement | HTMLSelectElement {
   if (!isElement(node)) return false;
   const view = node.ownerDocument.defaultView;
   return (
     view !== null &&
-    (node instanceof view.HTMLInputElement ||
-      node instanceof view.HTMLTextAreaElement ||
-      node instanceof view.HTMLSelectElement)
+    (node instanceof view.HTMLInputElement || node instanceof view.HTMLSelectElement)
   );
 }
 
@@ -194,18 +179,13 @@ function toRootViewport(x: number, y: number, document: Document): { x: number; 
   return { x, y };
 }
 
-function setNativeValue(
-  node: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
-  value: string,
-): void {
+function setNativeValue(node: HTMLInputElement | HTMLSelectElement, value: string): void {
   const view = node.ownerDocument.defaultView;
   if (view === null) throw new Error("element has no window");
   const prototype =
     node instanceof view.HTMLInputElement
       ? view.HTMLInputElement.prototype
-      : node instanceof view.HTMLTextAreaElement
-        ? view.HTMLTextAreaElement.prototype
-        : view.HTMLSelectElement.prototype;
+      : view.HTMLSelectElement.prototype;
   const setter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
   if (setter === undefined) throw new Error("element has no native value setter");
   setter.call(node, value);
@@ -270,123 +250,10 @@ function announceScrollUp(scroller: Element, y: number): void {
   scroller.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true, cancelable: true }));
 }
 
-/**
- * An exact check one microtask after an edit reported failures that were not failures and blocked
- * the user's Enter: rich editors rebuild their DOM a moment later and store a typed space as
- * U+00A0. The comparison that ignores what no reader could see is shared through the protocol.
- */
-export { normalizeEditableText, sameEditableText };
-
-/** When to look again after the edit: about 100 ms in all, which a rich editor settles within. */
-const EDITABLE_SETTLE_DELAYS_MS = [0, 16, 34, 50];
-
-/**
- * Resolves true as soon as the editor shows the expected text. Past the last look it is also true
- * when the editor took the edit and made something of its own from it, and has stopped changing:
- * its text is no longer what it was before the edit (`before`) and the last two looks agree. That
- * is a page rewriting what was typed (ProseMirror's input rules turn "--" into "—", Markdown
- * shortcuts and smart quotes do the same), which is the page's answer, not a lost edit. An edit
- * that never reached the editor leaves its text as it was, and that stays a failure. The gateway
- * gives a command 3 s, far longer than these ~100 ms.
- */
-export async function settleEditable(
-  read: () => string | null,
-  expected: string,
-  schedule: (callback: () => void, delayMs: number) => void,
-  delaysMs: readonly number[] = EDITABLE_SETTLE_DELAYS_MS,
-  before?: string,
-): Promise<boolean> {
-  await Promise.resolve();
-  let previous: string | null = null;
-  for (let attempt = 0; ; attempt++) {
-    const actual = read();
-    if (actual !== null && sameEditableText(actual, expected)) return true;
-    if (attempt >= delaysMs.length)
-      return (
-        before !== undefined &&
-        actual !== null &&
-        previous !== null &&
-        sameEditableText(actual, previous) &&
-        !sameEditableText(actual, before)
-      );
-    previous = actual;
-    await new Promise<void>((resolve) => schedule(resolve, delaysMs[attempt]!));
-  }
-}
-
-/** Equal-length folding for comparing a page's text with a viewer's: U+00A0 reads as a space. */
-const foldSpaces = (text: string) => text.replace(/\u00a0/g, " ");
-
-/**
- * The text the page's editor should hold after a viewer's edit, made against what the page holds
- * now rather than against what the viewer saw.
- *
- * The viewer edits its own copy of the editor and sends the whole text (`value`) with the text it
- * edited (`base`). Most of the time the page holds `base` too. When it does not, the page changed
- * the editor meanwhile: it cleared it after sending a message, or rewrote what was typed. Setting
- * the page to `value` would undo that and, after a send, put the message just sent back into the
- * composer. Instead the one change from `base` to `value` is made at the same place in the page's
- * text: typing at the end goes on at the end, an edit elsewhere is found by the unchanged text
- * before or after it.
- *
- * When neither is still there, the edit was made on text the page no longer has, and the page's
- * text stands: the viewer catches up with it. Above all that is a composer the page cleared after
- * sending, while the viewer still showed the message: a Backspace, or a phone keyboard's
- * autocorrect replacing the last word as Return or the send button is tapped, edits the message
- * just sent. Taking the viewer's whole text then put that message back into the page's composer.
- */
-export function rebaseEditable(
-  current: string,
-  base: string,
-  value: string,
-  split: (text: string) => string[] = (text) => Array.from(text),
-): string {
-  if (sameEditableText(current, base)) return value;
-  const was = split(base);
-  const now = split(value);
-  let prefix = 0;
-  while (prefix < was.length && prefix < now.length && was[prefix] === now[prefix]) prefix++;
-  let suffix = 0;
-  while (
-    suffix < was.length - prefix &&
-    suffix < now.length - prefix &&
-    was[was.length - suffix - 1] === now[now.length - suffix - 1]
-  )
-    suffix++;
-  // Nothing was edited (a flush of text already sent): what the page made of it stands.
-  if (prefix === was.length && prefix === now.length) return current;
-  const before = was.slice(0, prefix).join("");
-  const removed = was.slice(prefix, was.length - suffix).join("");
-  const after = was.slice(was.length - suffix).join("");
-  const insert = now.slice(prefix, now.length - suffix).join("");
-  const page = foldSpaces(current);
-  const at = (position: number) =>
-    current.slice(0, position) + insert + current.slice(position + removed.length);
-  const fromStart = () =>
-    page.startsWith(foldSpaces(before + removed)) ? at(before.length) : null;
-  const fromEnd = (end: number) =>
-    foldSpaces(page.slice(0, end)).endsWith(foldSpaces(removed + after))
-      ? at(end - removed.length - after.length)
-      : null;
-  if (after === "") {
-    // At the end of the text: on at the end of the page's text, before an editor's closing break.
-    const end = base.endsWith("\n") ? current.length : current.replace(/\n+$/, "").length;
-    return fromEnd(end) ?? fromStart() ?? current;
-  }
-  return fromStart() ?? fromEnd(current.length) ?? current;
-}
-
-export { focusedEditingHost };
-
 export function createCommandHandler(
   emitter: Pick<Emitter, "emit"> & { readonly docId?: number },
   dependencies: CommandDependencies = {},
 ): (cmd: AgentCmd) => void {
-  const schedule =
-    dependencies.schedule ??
-    ((callback: () => void, delayMs: number) => setTimeout(callback, delayMs));
-  const settleDelaysMs = dependencies.editableSettleDelaysMs ?? EDITABLE_SETTLE_DELAYS_MS;
-  const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
   const getNodeMirror = dependencies.getNodeMirror ?? (() => record.mirror);
   const takeFullSnapshot = dependencies.takeFullSnapshot ?? (() => record.takeFullSnapshot(true));
   const snapshotReadyTimeoutMs =
@@ -530,91 +397,6 @@ export function createCommandHandler(
         }
         case "value": {
           const node = getMirrorNode(nodeMirror, cmd.nodeId);
-          if (isElement(node) && (node as HTMLElement).isContentEditable) {
-            const host = node as HTMLElement;
-            if (cmd.checked !== undefined || cmd.values !== undefined)
-              throw new Error("invalid editable value");
-            host.focus({ preventScroll: true });
-            const current = editableText(host);
-            const segment = (text: string) =>
-              Array.from(graphemes.segment(text), (part) => part.segment);
-            const wanted =
-              cmd.base === undefined
-                ? cmd.value
-                : rebaseEditable(current, cmd.base, cmd.value, segment);
-            if (current !== wanted) {
-              const document = host.ownerDocument;
-              const range = document.createRange();
-              range.selectNodeContents(host);
-              let insert = wanted;
-              // Only the text that changed is replaced, between points found by the editor's text
-              // with its line breaks: inline formatting stays, and so does the rest of an editor of
-              // many paragraphs (a long paste). Replacing all of it would empty the editor's box
-              // for a moment, which puts the box back at its top.
-              if (current.length > 0) {
-                const before = segment(current);
-                const after = segment(wanted);
-                let prefix = 0;
-                while (
-                  prefix < before.length &&
-                  prefix < after.length &&
-                  before[prefix] === after[prefix]
-                )
-                  prefix++;
-                let suffix = 0;
-                while (
-                  suffix < before.length - prefix &&
-                  suffix < after.length - prefix &&
-                  before[before.length - suffix - 1] === after[after.length - suffix - 1]
-                )
-                  suffix++;
-                const start = before.slice(0, prefix).join("").length;
-                const end = current.length - before.slice(before.length - suffix).join("").length;
-                const from = editablePoint<Node>(host, start);
-                const to = start === end ? from : editablePoint<Node>(host, end);
-                if (from !== null && to !== null) {
-                  range.setStart(from.container, from.offset);
-                  range.setEnd(to.container, to.offset);
-                  insert = after.slice(prefix, after.length - suffix).join("");
-                }
-              }
-              const selection = document.getSelection();
-              if (!selection) throw new Error("editable selection unavailable");
-              selection.removeAllRanges();
-              selection.addRange(range);
-              if (!document.execCommand("insertText", false, insert))
-                throw new Error("editable update failed");
-              // Where typing would have left the editor's box: at the caret. After the editor
-              // has redrawn what it was given (its own update runs in a microtask). An await
-              // rather than queueMicrotask, which a page could replace to watch for edits.
-              void (async () => {
-                await undefined;
-                revealCaret(host);
-              })();
-            }
-            const expected = wanted;
-            const reqId = cmd.reqId;
-            void settleEditable(
-              () => {
-                // A framework can re-render the editor and replace the host after the edit. The
-                // focused editing host is then the same editor, not a different field.
-                const current = host.isConnected ? host : focusedEditingHost(host.ownerDocument);
-                return current === null ? null : editableText(current);
-              },
-              expected,
-              schedule,
-              settleDelaysMs,
-              current,
-            ).then((matched) => {
-              emitter.emit({
-                kind: "cmdres",
-                reqId,
-                ok: matched,
-                ...(matched ? {} : { err: "editable text does not match" }),
-              });
-            });
-            return;
-          }
           if (!isValueControl(node)) {
             emitter.emit({
               kind: "cmdres",
@@ -643,37 +425,14 @@ export function createCommandHandler(
             }
             setNativeSelectedValues(node, cmd.values);
           } else {
-            if (cmd.edit !== undefined) {
-              if (!(node instanceof view.HTMLInputElement))
-                throw new Error("password edit requires an input");
-              if (typeof cmd.edit === "string") {
-                node.focus({ preventScroll: true });
-                node.ownerDocument.execCommand(cmd.edit);
-              } else if (cmd.edit.start !== cmd.edit.end || cmd.value !== "") {
-                node.focus({ preventScroll: true });
-                node.setSelectionRange(cmd.edit.start, cmd.edit.end);
-                if (!node.ownerDocument.execCommand("insertText", false, cmd.value))
-                  throw new Error("password edit failed");
-              }
-            } else setNativeValue(node, cmd.value);
-            if (
-              (node instanceof view.HTMLInputElement || node instanceof view.HTMLTextAreaElement) &&
-              cmd.selectionStart !== undefined &&
-              cmd.selectionEnd !== undefined
-            ) {
-              const start = Math.max(0, Math.min(cmd.selectionStart, node.value.length));
-              const end = Math.max(start, Math.min(cmd.selectionEnd, node.value.length));
-              node.setSelectionRange(start, end);
-            }
+            setNativeValue(node, cmd.value);
           }
           // React's ChangeEventPlugin observes checkbox/radio state through `click`, not `change`.
           // A base Event does not run native checkbox activation, so the state set above is stable.
           if (dispatchCheckedClick) {
             node.dispatchEvent(new Event("click", { bubbles: true, composed: true }));
           }
-          // Native password edits already emitted input and populated the browser undo stack.
-          if (cmd.edit === undefined)
-            node.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+          node.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
           if (cmd.commit !== false) node.dispatchEvent(new Event("change", { bubbles: true }));
           emitter.emit({ kind: "cmdres", reqId: cmd.reqId, ok: true });
           return;

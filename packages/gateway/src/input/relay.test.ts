@@ -315,14 +315,14 @@ describe("InputRelay", () => {
     ]);
   });
 
-  it("blocks sending stale text after a failed value update and recovers after synchronization", async () => {
+  it("blocks submitting a stale value after a failed one, and recovers once one gets through", async () => {
     let failed = true;
     const h = harness({ value: async () => ({ reqId: 1, ok: !failed }) });
     const value: InputMsg = {
       t: "value",
       tab: "tab-1",
       nodeId: 42,
-      value: "最终问题",
+      value: "42",
       commit: false,
     };
     const enter: InputMsg = {
@@ -341,7 +341,7 @@ describe("InputRelay", () => {
     expect(await h.relay("driver", pointer("down"))).toBe(true);
     expect(await h.relay("driver", pointer("up"))).toBe(true);
     expect(h.cdp.map(({ params }) => params?.type)).toEqual(["mousePressed", "mouseReleased"]);
-    // Other keys go through: only Enter could submit the stale text.
+    // Other keys go through: only Enter could submit the stale value.
     const letter: InputMsg = { ...enter, key: "a", code: "KeyA" };
     expect(await h.relay("driver", letter)).toBe(true);
     h.cdp.length = 0;
@@ -352,7 +352,7 @@ describe("InputRelay", () => {
   });
   it("lets an Enter for another field through after a control's failed value", async () => {
     const h = harness({ value: async () => ({ reqId: 1, ok: false }) });
-    // A select the page refused (single-writer input sends only controls as values).
+    // A select the page refused.
     const select: InputMsg = { t: "value", tab: "tab-1", nodeId: 7, value: "b", commit: true };
     const enter = (node: number): InputMsg => ({
       t: "key",
@@ -418,7 +418,11 @@ describe("InputRelay", () => {
     expect(h.cdp[0]?.params).not.toHaveProperty("commands");
   });
   it("tells a newly connected viewer which tabs failed, and why, until a sync succeeds", async () => {
-    let answer: CmdRes = { reqId: 1, ok: false, err: "editable text does not match" };
+    let answer: CmdRes = {
+      reqId: 1,
+      ok: false,
+      err: "Error: checked state requires a checkbox or radio",
+    };
     const statuses: unknown[] = [];
     const agentLink: AgentLink = {
       async *msgs(): AsyncIterable<AgentMsg> {},
@@ -441,9 +445,9 @@ describe("InputRelay", () => {
     expect(relay.valueStatusMessages()).toEqual([]);
     await relay("driver", value);
     expect(relay.valueStatusMessages()).toEqual([
-      { t: "input-status", tab: "tab-1", failed: true, reason: "远端编辑器未接受这次输入" },
+      { t: "input-status", tab: "tab-1", failed: true, reason: "远端页面未接受这次输入" },
     ]);
-    expect(statuses).toEqual([{ tab: "tab-1", failed: true, reason: "远端编辑器未接受这次输入" }]);
+    expect(statuses).toEqual([{ tab: "tab-1", failed: true, reason: "远端页面未接受这次输入" }]);
     answer = { reqId: 2, ok: false, err: "node not found" };
     await relay("driver", value);
     expect(relay.valueStatusMessages()[0]?.reason).toBe("远端输入框已被页面替换");
@@ -451,37 +455,6 @@ describe("InputRelay", () => {
     await relay("driver", value);
     expect(relay.valueStatusMessages()).toEqual([]);
     expect(statuses.at(-1)).toEqual({ tab: "tab-1", failed: false, reason: undefined });
-  });
-  it("types text appended to an editor the page replaced into the field it focused", async () => {
-    const gone = async (): Promise<CmdRes> => ({ reqId: 1, ok: false, err: "node not found" });
-    const h = harness({ value: gone });
-    const typed: InputMsg = {
-      t: "value",
-      tab: "tab-1",
-      nodeId: 42,
-      value: "sent text and mo",
-      base: "sent text and m",
-      commit: false,
-    };
-    expect(await h.relay("driver", typed)).toBe(true);
-    expect(h.cdp).toEqual([
-      { sessionId: "session-1", method: "Input.insertText", params: { text: "o" } },
-    ]);
-    // Synced: Enter still sends.
-    const enter: InputMsg = {
-      t: "key",
-      tab: "tab-1",
-      kind: "down",
-      key: "Enter",
-      code: "Enter",
-      mods: 0,
-    };
-    expect(await h.relay("driver", enter)).toBe(true);
-
-    // The node gone during resolve too.
-    const lost = harness({ resolve: gone });
-    expect(await lost.relay("driver", { ...typed, value: "ab", base: "a" })).toBe(true);
-    expect(lost.cdp[0]).toMatchObject({ method: "Input.insertText", params: { text: "b" } });
   });
   it("has the page keep its caret at the end of text with line breaks inserted at once", async () => {
     const h = harness();
@@ -506,37 +479,6 @@ describe("InputRelay", () => {
     expect(await h.relay("driver", { t: "text", tab: "tab-1", insert: "a\r\nb" })).toBe(true);
     expect(h.cdp.map((entry) => entry.method)).toEqual(["Input.insertText"]);
     expect(h.commands.map((command) => command.cmd)).toEqual(["caret-tail", "caret-tail"]);
-  });
-  it("hands an editor edit's base to the page, which makes the edit on its own text", async () => {
-    const h = harness();
-    const typed: InputMsg = {
-      t: "value",
-      tab: "tab-1",
-      nodeId: 42,
-      value: "sent textn",
-      base: "sent text",
-      commit: false,
-    };
-    expect(await h.relay("driver", typed)).toBe(true);
-    expect(h.commands.find((command) => command.cmd === "value")).toMatchObject({
-      cmd: "value",
-      value: "sent textn",
-      base: "sent text",
-    });
-  });
-  it("leaves any other edit to a replaced editor as a failed sync", async () => {
-    const h = harness({ value: async () => ({ reqId: 1, ok: false, err: "node not found" }) });
-    const base: InputMsg = { t: "value", tab: "tab-1", nodeId: 42, value: "ac", commit: false };
-    // No base, a deletion, a change in the middle: nothing is typed anywhere.
-    expect(await h.relay("driver", base)).toBe(false);
-    expect(await h.relay("driver", { ...base, base: "abc" })).toBe(false);
-    expect(await h.relay("driver", { ...base, value: "axc", base: "abc" })).toBe(false);
-    // An editor that refused the text is not a replaced one.
-    const refused = harness({
-      value: async () => ({ reqId: 1, ok: false, err: "editable text does not match" }),
-    });
-    expect(await refused.relay("driver", { ...base, value: "abc", base: "ab" })).toBe(false);
-    expect([...h.cdp, ...refused.cdp]).toEqual([]);
   });
   it("words failure reasons without page content", () => {
     expect(valueFailureReason(new Error("value command timed out"))).toBe("远端页面响应超时");
