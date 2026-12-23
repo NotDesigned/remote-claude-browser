@@ -5,7 +5,7 @@ import { createHybridInput, createHybridLab, ENGAGED_MS, RELEASE_MS } from "./hy
 import { editableFieldText, type HybridField } from "./hybrid-field";
 import type { FieldState, Sel } from "./hybrid-plan";
 import type { SettledAck } from "./input-seq";
-import { FakeDocument, FakeElement, fakeEvent } from "./proxy-test-dom";
+import { FakeDocument, FakeElement, fakeEvent } from "./fake-dom";
 
 /** An editing host as hybrid input sees it: its text and selection, changed by the test. */
 function fakeEditable(element: FakeElement) {

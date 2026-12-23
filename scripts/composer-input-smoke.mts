@@ -19,32 +19,29 @@
 // picks one), and checks that the caret and the composer stay above it while typing, with no new
 // viewport sent and the mirror never inert. "voice" presses the page's mic button after typing,
 // and the page types what it hears into the composer by itself: nothing but the person's presses
-// may reach the page meanwhile, and its dictation must not be ended. "midedit" (single-writer
-// input; run it over a slow link, SMOKE_RTT_MS=300) deletes, types, replaces and puts lines in the
-// middle of the text in the composer, a textarea, an input and a plain editing host, and checks
-// from screenshots that the viewer shows the result where the page then does before the page has
-// it, and that nothing moves when the page's answer lands.
+// may reach the page meanwhile, and its dictation must not be ended. "midedit" (run it over a slow
+// link, SMOKE_RTT_MS=300) deletes, types, replaces and puts lines in the middle of the text in the
+// composer, a textarea, an input and a plain editing host, and checks from screenshots that the
+// viewer shows the result where the page then does before the page has it, and that nothing moves
+// when the page's answer lands.
 //
-// SMOKE_INPUT=proxy runs single-writer input (MIRROR_PROXY_INPUT=on: the viewer types into its
-// local proxy, the page gets trusted keys and text only); "hybrid" runs hybrid input (the viewer
-// asks for it with ?input=hybrid: the replay's own field is edited natively, the page gets trusted
-// keys and text only, which every run then checks); "legacy" (the default) does neither.
+// "field-kinds" types into every kind of field a page has. In every run the page gets trusted keys
+// and text only, and whole values only for the controls "field-kinds" sets.
 // "after-enter" types on straight after Enter while the page clears its composer late: the text
-// typed after Enter must end up in both composers, and the sent text never again (asserted for
-// hybrid input, measured for the others). "remount" (hybrid input) has the page mount a new
-// composer in place of the one Enter sent from, as scripts/compose-e2e.mjs does: typing on after
-// each send, the keys keep going to the composer, each message reaches the page as typed, and the
-// mirror is not rebuilt. With hybrid input,
-// no run that only types and sends may rebuild the mirror (performance "mirror-rebuild").
+// typed after Enter must end up in both composers, and the sent text never again. "remount" has the
+// page mount a new composer in place of the one Enter sent from, as scripts/compose-e2e.mjs does:
+// typing on after each send, the keys keep going to the composer, each message reaches the page as
+// typed, and the mirror is not rebuilt. No run that only types and sends may rebuild the mirror
+// (performance "mirror-rebuild").
 // SMOKE_DEVICE=desktop|iphone|pixel picks the viewer device (Playwright's descriptors, on
-// Chromium); COMPOSER_SMOKE_ONLY=gate runs the P1 gate (scripts/lib/proxy-gate.mts) on it and
-// writes its measurements to SMOKE_GATE_OUT when set.
+// Chromium).
 // Unless MIRROR_LIVE_TREE=0, the hub keeps the page's live tree, as the gateway does: hello says
 // tree1, an editor's catch-up names its node and is answered with that node's subtree (or, once
 // the page removed the node, the deltas the viewer lacks and caught-up), any other resync-req with
 // the tab's state for this viewer alone; as on the gateway, each goes through the viewer's
-// connection (viewerconn.ts), which holds one within a second of the last back. Each subtree must be at most 5 % of the
-// whole snapshot's bytes; the runs report how many subtrees, catch-ups and rebuilds there were.
+// connection (viewerconn.ts), which holds one within a second of the last back. Each subtree must
+// be at most 5 % of the whole snapshot's bytes; the runs report how many subtrees, catch-ups and
+// rebuilds there were.
 // MIRROR_LIVE_TREE_VERIFY=1 also checks the tree against the page after every run.
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
@@ -56,7 +53,6 @@ import {
   type FrameLocator,
   type Page,
 } from "playwright";
-import { proxyGate } from "./lib/proxy-gate.mts";
 import {
   CAP_LIVE_TREE,
   LOCAL_RESYNC_REASON,
@@ -68,7 +64,7 @@ import { encodeDownOnce, TabHub } from "../packages/gateway/src/hub/tabhub";
 import { pageSyncMetrics } from "../packages/gateway/src/hub/live-tree/metrics";
 import { createInputRelay, type InputMsg } from "../packages/gateway/src/input/relay";
 import { ackCaps } from "../packages/gateway/src/input/acks";
-import { CATCH_UP_INTERVAL_MS, ViewerConn } from "../packages/gateway/src/ws/viewerconn";
+import { ViewerConn } from "../packages/gateway/src/ws/viewerconn";
 import { serveViewer } from "./lib/viewer-server.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 import { waitFor, watchdog } from "./lib/wait.mts";
@@ -109,13 +105,6 @@ const browser = await chromium.launch({
 const wss = new WebSocketServer({ server, path: "/ws" });
 const link = slowLinkConfig();
 const ackMode = smokeAckMode();
-const inputMode = process.env.SMOKE_INPUT ?? "legacy";
-if (!["proxy", "legacy", "hybrid"].includes(inputMode))
-  throw new Error("SMOKE_INPUT must be proxy, hybrid or legacy");
-const proxyInput = inputMode === "proxy";
-const hybridInput = inputMode === "hybrid";
-if (inputMode !== "legacy" && ackMode === "off")
-  throw new Error(`SMOKE_INPUT=${inputMode} needs input acks`);
 const device = process.env.SMOKE_DEVICE ?? "";
 if (!["", "desktop", "iphone", "pixel"].includes(device))
   throw new Error("SMOKE_DEVICE must be desktop, iphone or pixel");
@@ -131,15 +120,10 @@ const contextFor = (softKeyboard: boolean): BrowserContextOptions => {
     : { viewport: { width: 1100, height: 800 } };
 };
 const liveTree = smokeLiveTree();
-// The caps the gateway's hello carries in this configuration (ws/viewer-hub.ts): MIRROR_INPUT_ACKS
-// and MIRROR_PROXY_INPUT through ackCaps, then tree1 with the live tree.
-const PROXY_INPUT = { legacy: "off", proxy: "on", hybrid: "hybrid" } as const;
-const helloCaps = [
-  ...ackCaps(ackMode, PROXY_INPUT[inputMode as keyof typeof PROXY_INPUT]),
-  ...(liveTree ? [CAP_LIVE_TREE] : []),
-];
+// The caps the gateway's hello carries in this configuration (ws/viewer-hub.ts).
+const helloCaps = [...ackCaps(ackMode, "hybrid"), ...(liveTree ? [CAP_LIVE_TREE] : [])];
 console.log(
-  `composer-input: ${describeLink(link)}, MIRROR_INPUT_ACKS=${ackMode}, input ${inputMode}${
+  `composer-input: ${describeLink(link)}, MIRROR_INPUT_ACKS=${ackMode}${
     device ? `, ${device}` : ""
   }, MIRROR_LIVE_TREE=${liveTree ? 1 : 0}`,
 );
@@ -280,10 +264,6 @@ async function run(
         send: (data) => socket.send(typeof data === "string" ? data : Buffer.from(data).toString()),
       },
       () => hub.joinPayload(),
-      // Hybrid input asks for its editor's catch-up after every burst: spaced out as the gateway
-      // spaces them. The other modes are measured with each answered at once (on the legacy path
-      // a later patch of the replay's own field collapses the selection the caret run makes).
-      { catchUpIntervalMs: hybridInput ? CATCH_UP_INTERVAL_MS : 0 },
     );
     const entry = { raw, slow: socket, conn };
     sockets.add(entry);
@@ -359,16 +339,12 @@ async function run(
   const page: Page = await context.newPage();
   page.on("pageerror", (error) => console.error(`${label} viewer error`, error.message));
   try {
-    await page.goto(origin + `/?sid=client-1&inputlab=1${hybridInput ? "&input=hybrid" : ""}`);
+    await page.goto(origin + "/?sid=client-1&inputlab=1");
     await page.waitForFunction(
       () => document.querySelector("#mirror-host")?.getAttribute("data-input-ready") === "true",
     );
     const mirrored = page.frameLocator("#mirror-host iframe");
     await mirrored.locator("#composer").waitFor();
-    if (proxyInput)
-      await page.waitForFunction(() => (window as any).__mirrorInputLab?.caps().proxy === true);
-    if (hybridInput)
-      await page.waitForFunction(() => (window as any).__mirrorInputLab?.caps().hybrid === true);
     await mirrored.locator("#composer").click();
     await page.waitForTimeout(400);
     const cdp = await context.newCDPSession(page);
@@ -407,12 +383,11 @@ async function run(
       sentInput,
       resnapshot: () => hub.requestSnapshot("viewport"),
     });
-    // The gate records the ack checks with its measurements instead of stopping on them.
-    if (body !== gate) await checkAcks(label, body.name, page, acks);
-    if (body !== gate) await checkTrusted(label, body.name, remote, sentInput);
+    await checkAcks(label, body.name, page, acks);
+    await checkTrusted(label, body.name, remote, sentInput);
     const rebuilds = await rebuildCount(page);
     // Typing never rebuilds the mirror (focus, caret, composition and keyboard would go with it).
-    if (hybridInput && TYPING_RUNS.has(body))
+    if (TYPING_RUNS.has(body))
       assert.equal(
         rebuilds - rebuildsBefore,
         0,
@@ -755,19 +730,6 @@ async function sends(mirror: Mirror) {
   /** Selects `word` in the composer here (focusing it again) and types `by` over it. */
   const replaceWord = async (word: string, by: string, delay: number) => {
     await page.waitForTimeout(delay);
-    // With single-writer input the composer here is read-only: the word is in the proxy.
-    if (proxyInput) {
-      const selected = await page.evaluate((word) => {
-        const field = document.querySelector("[data-proxy-input]") as HTMLTextAreaElement | null;
-        const at = field?.value.lastIndexOf(word) ?? -1;
-        if (field === null || at < 0) return false;
-        field.focus();
-        field.setSelectionRange(at, at + word.length);
-        return true;
-      }, word);
-      if (selected) await cdp.send("Input.insertText", { text: by });
-      return;
-    }
     const found = await mirrored.locator("#composer").evaluate((editor, word) => {
       const document = editor.ownerDocument;
       const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
@@ -791,13 +753,9 @@ async function sends(mirror: Mirror) {
     await remote.evaluate((delay) => ((window as any).clearDelay = delay), scenario.clearDelay);
     const before = await remote.evaluate(() => (window as any).sentMessages.length as number);
     // The send button took focus here; the composer is clicked into again, as a person would.
-    const typingHere = proxyInput
-      ? await page.evaluate(
-          () => document.activeElement?.getAttribute("data-proxy-input") === "true",
-        )
-      : await mirrored
-          .locator("#composer")
-          .evaluate((node) => node.ownerDocument.activeElement === node);
+    const typingHere = await mirrored
+      .locator("#composer")
+      .evaluate((node) => node.ownerDocument.activeElement === node);
     if (!typingHere) {
       await mirrored.locator("#composer").click();
       await page.waitForTimeout(300);
@@ -827,8 +785,7 @@ async function sends(mirror: Mirror) {
     );
     const here = (await mirrored.locator("#composer").textContent()) ?? "";
     const changes = await page.evaluate(() => {
-      const lab = (window as any).__mirrorInputLab;
-      return lab.hybrid?.active() ? (lab.hybrid.lab.changes.splice(0) as string[]) : undefined;
+      return (window as any).__mirrorInputLab.hybrid.lab.changes.splice(0) as string[];
     });
     console.log(JSON.stringify({ label, case: scenario.name, sent, pageText, here, changes }));
     const wrong = [
@@ -885,8 +842,7 @@ async function slowPage({ label, page, remote, mirrored, type, compose }: Mirror
   );
   const here = (await mirrored.locator("#composer").textContent()) ?? "";
   const changes = await page.evaluate(() => {
-    const lab = (window as any).__mirrorInputLab;
-    return lab.hybrid?.active() ? (lab.hybrid.lab.changes as string[]) : undefined;
+    return (window as any).__mirrorInputLab.hybrid.lab.changes as string[];
   });
   console.log(JSON.stringify({ label, case: "slow-page", sent, pageText, here, changes }));
   textCheck.deepEqual(
@@ -932,31 +888,11 @@ const COMPOSER_BOX = String.raw`(doc) => {
 type ComposerBox = { top: number; max: number; fromEnd: number | null; caretSeen: boolean };
 const pageBox = (remote: Page) =>
   remote.evaluate(`(${COMPOSER_BOX})(document)`) as Promise<ComposerBox>;
-/**
- * The replay's composer box. In single-writer input the caret shown is the proxy's (drawn over the
- * replay, which has no selection of its own): it is seen when it is inside the box on screen, and
- * at the end when the proxy's own field has its caret at the end.
- */
+/** The replay's composer box. */
 const replayBox = (page: Page) =>
-  page.evaluate(`(() => {
-    const frame = document.querySelector("#mirror-host iframe");
-    const state = (${COMPOSER_BOX})(frame.contentDocument);
-    const proxy = document.activeElement;
-    if (proxy === null || proxy.getAttribute("data-proxy-input") !== "true") return state;
-    const caret = document.querySelector(".proxy-caret");
-    const rect = caret === null ? null : caret.getBoundingClientRect();
-    const box = frame.contentDocument.querySelector("#scroller").getBoundingClientRect();
-    const outer = frame.getBoundingClientRect();
-    const scale = frame.offsetWidth > 0 ? outer.width / frame.offsetWidth : 1;
-    const top = outer.top + frame.clientTop * scale + box.top * scale;
-    const bottom = outer.top + frame.clientTop * scale + box.bottom * scale;
-    const middle = rect === null ? null : rect.top + rect.height / 2;
-    return {
-      ...state,
-      fromEnd: proxy.value.length - proxy.selectionEnd,
-      caretSeen: middle !== null && rect.height > 0 && middle > top && middle < bottom,
-    };
-  })()`) as Promise<ComposerBox>;
+  page.evaluate(
+    `(${COMPOSER_BOX})(document.querySelector("#mirror-host iframe").contentDocument)`,
+  ) as Promise<ComposerBox>;
 
 /**
  * A long paste into a composer whose box scrolls past a height, as claude.ai's does (and, like
@@ -1013,8 +949,8 @@ async function paste(mirror: Mirror): Promise<void> {
         `${label} paste ${step}: the page's box does not scroll (${where})`,
       );
       // Over a lossy link Chrome's caret after a multi-line insert on a phone can stay some lines
-      // short on the page in hybrid input (the record's known gaps); what is typed next is checked.
-      if (hybridInput && link.lossRate > 0 && there.fromEnd !== 0)
+      // short on the page (the record's known gaps); what is typed next is checked.
+      if (link.lossRate > 0 && there.fromEnd !== 0)
         console.log(`${label} paste ${step}: the page's caret is ${there.fromEnd} from the end`);
       else assert.equal(there.fromEnd, 0, `${label} paste ${step}: the page's caret (${where})`);
       assert.equal(here.fromEnd, 0, `${label} paste ${step}: the caret here (${where})`);
@@ -1087,12 +1023,10 @@ async function paste(mirror: Mirror): Promise<void> {
   console.log(`${label}: a long paste leaves the composer at its end, there and here.`);
 }
 
-/** Bursts into a plain textarea: the stream carries each burst's last value before its ack. */
 /**
  * Typing on straight after Enter while the page clears its composer late, after some or all of
  * what was typed after Enter has reached it: the page's clear wins over the sent text, but what
  * was typed after Enter is kept and ends up in both composers, and the sent text never comes back.
- * Asserted for hybrid input; the other modes are measured (the record compares them).
  */
 async function afterEnter({ label, page, remote, mirrored, type }: Mirror): Promise<void> {
   const cases = [
@@ -1101,7 +1035,6 @@ async function afterEnter({ label, page, remote, mirrored, type }: Mirror): Prom
     { name: "cleared after 1.5 s", clearDelay: 1_500, first: "first later", next: "kept text" },
   ];
   const problems: string[] = [];
-  const results: Array<Record<string, unknown>> = [];
   await mirrored.locator("#composer").click();
   await page.waitForTimeout(300);
   for (const scenario of cases) {
@@ -1120,12 +1053,8 @@ async function afterEnter({ label, page, remote, mirrored, type }: Mirror): Prom
       () => (window as any).composerView.state.doc.textContent as string,
     );
     const here = (await mirrored.locator("#composer").textContent()) ?? "";
-    const lab = await page.evaluate(() => {
-      const lab = (window as any).__mirrorInputLab;
-      return lab.hybrid?.active() ? { ...lab.hybrid.lab } : null;
-    });
-    const result = { label, mode: inputMode, case: scenario.name, sent, pageText, here, lab };
-    results.push(result);
+    const lab = await page.evaluate(() => ({ ...(window as any).__mirrorInputLab.hybrid.lab }));
+    const result = { label, case: scenario.name, sent, pageText, here, lab };
     console.log(`after-enter ${JSON.stringify(result)}`);
     const wrong = [
       ...(JSON.stringify(sent) === JSON.stringify([scenario.first])
@@ -1152,9 +1081,7 @@ async function afterEnter({ label, page, remote, mirrored, type }: Mirror): Prom
         await page.evaluate(() => (window as any).__mirrorInputLab.hybrid.lab.changes.slice(-6)),
       );
   }
-  if (hybridInput)
-    textCheck.deepEqual(problems, [], `${label}: text typed after Enter was not kept`);
-  else console.log(`${label} after-enter (${inputMode}, measured): ${JSON.stringify(problems)}`);
+  textCheck.deepEqual(problems, [], `${label}: text typed after Enter was not kept`);
 }
 
 /**
@@ -1196,9 +1123,7 @@ async function remount({ label, page, remote, mirrored, type }: Mirror): Promise
     return { lost: trail.lost.slice(0, 5) as string[], frames: trail.frames.size as number };
   });
   const rebuilds = (await rebuildCount(page)) - rebuildsBefore;
-  console.log(
-    `remount ${JSON.stringify({ label, mode: inputMode, sent, lost, frames, rebuilds })}`,
-  );
+  console.log(`remount ${JSON.stringify({ label, sent, lost, frames, rebuilds })}`);
   textCheck.deepEqual(sent, expected, `${label} remount: messages did not reach the page as typed`);
   assert.deepEqual(lost, [], `${label} remount: focus left the composer while typing`);
   assert.equal(rebuilds, 0, `${label} remount: the mirror was rebuilt while typing`);
@@ -1214,9 +1139,7 @@ const FOCUS_TRAIL = `(() => {
     const frame = document.querySelector("#mirror-host .mirror-stage:not([data-parked]) iframe");
     if (frame) trail.frames.add(frame);
     const inner = frame?.contentDocument?.activeElement;
-    const proxyActive = document.activeElement?.getAttribute("data-proxy-input") === "true";
-    const ok = proxyActive || (document.activeElement === frame && inner?.id === "composer");
-    if (!ok)
+    if (document.activeElement !== frame || inner?.id !== "composer")
       trail.lost.push(
         (document.activeElement?.tagName) + "/" + (inner?.tagName ?? "-") + "#" + (inner?.id ?? ""),
       );
@@ -1230,9 +1153,8 @@ const rebuildCount = (page: Page) =>
   page.evaluate(() => performance.getEntriesByName("mirror-rebuild").length);
 
 /**
- * Hybrid input's promise (as the P1 gate's G6): every character reaches the page's fields as
- * trusted input, never by execCommand or an untrusted event, and no text field gets a whole
- * `value`. Measured for the other modes.
+ * Every character reaches the page's fields as trusted input, never by execCommand or an untrusted
+ * event, and no text field gets a whole `value`.
  */
 async function checkTrusted(label: string, name: string, remote: Page, sentInput: Up[]) {
   const page = await remote.evaluate(() => ({
@@ -1266,14 +1188,14 @@ async function checkTrusted(label: string, name: string, remote: Page, sentInput
   const result = {
     label,
     run: name,
-    mode: inputMode,
     values,
     ...page,
     untrusted: page.untrusted.length,
   };
   console.log(`trusted ${JSON.stringify(result)}`);
-  if (!hybridInput) return;
-  assert.equal(values, 0, `${label} ${name}: a whole value was sent for a text field`);
+  // field-kinds edits controls as well, and counts these itself.
+  if (name !== "fieldKinds")
+    assert.equal(values, 0, `${label} ${name}: a whole value was sent for a text field`);
   assert.equal(
     page.execCommands,
     0,
@@ -1318,7 +1240,6 @@ async function slashMenu({ label, page, remote, mirrored, type }: Mirror): Promi
   await settle();
   const result = {
     label,
-    mode: inputMode,
     active,
     keys: await remote.evaluate(() => (window as any).slashMenu.keys as string[]),
     picked,
@@ -1349,6 +1270,7 @@ async function slashMenu({ label, page, remote, mirrored, type }: Mirror): Promi
   console.log(`${label}: the page's slash menu takes Up, Down and Enter.`);
 }
 
+/** Bursts into a plain textarea: the stream carries each burst's last value before its ack. */
 async function textarea({ label, page, remote, mirrored, type }: Mirror): Promise<void> {
   await mirrored.locator("#plain").click();
   await page.waitForTimeout(300);
@@ -1440,7 +1362,7 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
     `${label} ${name}: the editor's text came after its ack ${JSON.stringify(acks.richOrdering)}`,
   );
   // Something was checked: the field's node in the acks is the one rrweb's events name.
-  if (name === "textarea" || name === "fields")
+  if (name === "textarea" || name === "fieldKinds")
     assert.ok(acks.ordering.inOrder >= 3, `${label} ${name}: no burst's value was ordered`);
   else assert.ok(acks.richOrdering.inOrder > 0, `${label} ${name}: no burst's text was ordered`);
   assert.ok(
@@ -1458,38 +1380,27 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
   // input rules: the replay still holds those back when the ack settles, and the mismatch is what
   // asks for the page's editor (logged only). A stall can split a burst: its first final ack then
   // covers less than this field already shows, so it is checked on links without stalls.
-  // Hybrid input's field is the person's, ahead of the page's: over a lossy link a burst splits
-  // as over a stalled one.
-  if (
-    name === "textarea" &&
-    link.stallRate === 0 &&
-    !(hybridInput && link.lossRate > 0) &&
-    compared.length > 0
-  )
+  // The field is the person's, ahead of the page's: over a lossy link a burst splits as over a
+  // stalled one.
+  if (name === "textarea" && link.stallRate === 0 && link.lossRate === 0 && compared.length > 0)
     assert.ok(
       matched === compared.length,
       `${label} ${name}: the replay's field matched the page's hash ${result.replayHash}`,
     );
   // A phone types with insertText alone in "caret": no composition ends there to close a window.
-  // Hybrid input holds a textarea's value back itself, without echo windows. In "remount" it
+  // A textarea's value is held back by hybrid input itself, without echo windows. In "remount" it
   // sends what is typed into a composer the page mounted anew without writing it here, until
   // everything is acknowledged: nothing is held back there, and the window of the first composer
   // ends with its removal when a late ack had not closed it yet.
-  if (
-    !proxyInput &&
-    !(name === "caret" && label === "Phone") &&
-    !(hybridInput && (name === "textarea" || name === "remount"))
-  )
+  if (!(name === "caret" && label === "Phone") && name !== "textarea" && name !== "remount")
     assert.ok(windowMs.length > 0, `${label} ${name}: no echo window closed`);
   // At the end of each burst the page reports its own field's text: all of it for the textarea,
   // at least 99 % for ProseMirror (which may still be rendering). Over a lossy link input
   // arrives in bursts after each stall, and the text is read after the ack went out: the next
   // burst can already be in it, so 85 % there.
   const hashed = acks.pageHash.match + acks.pageHash.mismatch;
-  // The slow page applies text 400 ms after it came, after the fence read its field: hybrid and
-  // single-writer input send an IME's text as one insertion, whose fence can be that early.
-  const late =
-    link.lossRate > 0 || link.stallRate > 0 || (name === "slowPage" && inputMode !== "legacy");
+  // The slow page applies text 400 ms after it came, after the fence read its field.
+  const late = link.lossRate > 0 || link.stallRate > 0 || name === "slowPage";
   const least = name === "textarea" ? 1 : late ? 0.85 : 0.99;
   // The share leaves room for a field read while it still renders; under 100 bursts 99 % leaves
   // none, and one late read of 50 (49/50, seen in CI's select-all runs) failed the run. So at
@@ -1501,16 +1412,14 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
       `${label} ${name}: the page's final hashes matched its text ${result.pageHash}`,
     );
   // A stalled link holds frames for up to 600 ms: the budget is checked on links without stalls
-  // (CI also runs the rounds at 300 ms without them). It is checked for typing bursts: when a
+  // or losses. It is checked for typing bursts: when a
   // message is sent, the replay may play the ack's marker late after the page's own changes
   // (logged as slowWindows and slowAcks).
   const budget = link.rttMs + link.jitterMs + 150;
   if (
-    !proxyInput &&
-    !(hybridInput && name === "textarea") &&
     link.stallRate === 0 &&
-    !(hybridInput && link.lossRate > 0) &&
-    (name === "rounds" || name === "textarea") &&
+    link.lossRate === 0 &&
+    name === "rounds" &&
     result.windowCloseP95 !== null
   )
     assert.ok(
@@ -1535,10 +1444,8 @@ const pageField = (remote: Page) =>
 
 /**
  * What the viewer shows of the composer's caret and selection, and where offsets of the replay's
- * composer are on screen: the caret drawn (the proxy's caret element, or the replay's own focused
- * field on the legacy path), the text shown selected, and the ends of its highlight (the proxy's
- * selection layer, or the replay's own selection). A string, so that the bundler's helpers stay
- * out of it.
+ * composer are on screen: its caret, the text selected, and the ends of its highlight. A string, so
+ * that the bundler's helpers stay out of it.
  */
 const VIEWER_CARET = String.raw`(offsets) => {
   const frame = document.querySelector("#mirror-host iframe");
@@ -1602,58 +1509,39 @@ const VIEWER_CARET = String.raw`(offsets) => {
     return map(rect.left, rect.top + rect.height / 2);
   };
   const points = offsets.map(pointOf);
-  const ends = (rects, toViewer) => {
+  const ends = (rects) => {
     const list = [...rects].filter((rect) => rect.width > 0 && rect.height > 0);
     if (list.length === 0) return null;
     const first = list[0];
     const last = list[list.length - 1];
-    const start = { x: first.left, y: first.top + first.height / 2 };
-    const end = { x: last.right, y: last.top + last.height / 2 };
-    return toViewer
-      ? { start: map(start.x, start.y), end: map(end.x, end.y) }
-      : { start, end };
+    return {
+      start: map(first.left, first.top + first.height / 2),
+      end: map(last.right, last.top + last.height / 2),
+    };
   };
   let caret = null;
   let selected = "";
   let highlight = null;
-  const proxy = document.activeElement?.getAttribute("data-proxy-input") === "true";
-  if (proxy) {
-    const proxyCaret = document.querySelector(".proxy-caret");
-    if (proxyCaret !== null && getComputedStyle(proxyCaret).display !== "none") {
-      const rect = proxyCaret.getBoundingClientRect();
-      if (rect.height > 0)
-        caret = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, kind: "proxy" };
-    }
-    const layer = document.querySelector(".proxy-selection");
-    selected = (layer && layer.getAttribute("data-selected")) || "";
-    if (layer) highlight = ends([...layer.children].map((child) => child.getBoundingClientRect()), false);
-  } else {
-    const selection = doc.getSelection();
-    const focused = doc.activeElement === field || field.contains(doc.activeElement);
-    if (focused && selection !== null && selection.rangeCount > 0) {
-      selected = selection.toString();
-      if (selection.isCollapsed) {
-        const range = doc.createRange();
-        range.setStart(selection.focusNode, selection.focusOffset);
-        range.collapse(true);
-        const rect = range.getClientRects()[0];
-        caret = rect
-          ? { ...map(rect.left, rect.top + rect.height / 2), kind: "native" }
-          : { ...points[0], kind: "native-unmeasured" };
-      } else highlight = ends(selection.getRangeAt(0).getClientRects(), true);
-    }
+  const selection = doc.getSelection();
+  const focused = doc.activeElement === field || field.contains(doc.activeElement);
+  if (focused && selection !== null && selection.rangeCount > 0) {
+    selected = selection.toString();
+    if (selection.isCollapsed) {
+      const range = doc.createRange();
+      range.setStart(selection.focusNode, selection.focusOffset);
+      range.collapse(true);
+      const rect = range.getClientRects()[0];
+      caret = rect ? map(rect.left, rect.top + rect.height / 2) : points[0];
+    } else highlight = ends(selection.getRangeAt(0).getClientRects());
   }
-  const lab = window.__mirrorInputLab;
-  const predicted = lab && lab.proxy && lab.proxy.active() ? lab.proxy.predicted() : null;
-  return { points, caret, selected, highlight, predicted };
+  return { points, caret, selected, highlight };
 }`;
 type Point = { x: number; y: number };
 type ViewerCaret = {
   points: Point[];
-  caret: (Point & { kind: string }) | null;
+  caret: Point | null;
   selected: string;
   highlight: { start: Point; end: Point } | null;
-  predicted: unknown;
 };
 const viewerCaret = (page: Page, offsets: number[]): Promise<ViewerCaret> =>
   page.evaluate(`(${VIEWER_CARET})(${JSON.stringify(offsets)})`);
@@ -1663,21 +1551,8 @@ const pointAt = async (page: Page, at: number) => (await viewerCaret(page, [at])
 
 const near = (a: Point, b: Point) => Math.abs(a.x - b.x) <= 3 && Math.abs(a.y - b.y) <= 6;
 
-/**
- * Caret and selection while typing: the caret is shown where the page's is, arrows and Home/End
- * and Shift+arrows move and extend it at once, a press places it, a double-click selects a word,
- * Ctrl+A selects all, and typing after moving the caret lands in the middle of the text.
- */
-/**
- * In the viewer: every input acknowledged and, with single-writer input, nothing the proxy still
- * holds. Without the inputlab (never the case here: inputlab=1) there is nothing to wait for.
- */
-const LAB_SETTLED = () => {
-  const lab = (window as any).__mirrorInputLab;
-  if (lab === undefined) return true;
-  const proxy = lab.proxy?.active() === true;
-  return lab.outstanding("composer") === 0 && (!proxy || lab.proxy.state().pending === 0);
-};
+/** In the viewer: every input acknowledged. */
+const LAB_SETTLED = () => (window as any).__mirrorInputLab.outstanding("composer") === 0;
 
 /**
  * Waits `before` ms, then until LAB_SETTLED holds (a slow link takes longer), then `after` ms for
@@ -1700,13 +1575,18 @@ async function settled(
   return held;
 }
 
+/**
+ * Caret and selection while typing: the caret is shown where the page's is, arrows and Home/End
+ * and Shift+arrows move and extend it at once, a press places it, a double-click selects a word,
+ * Ctrl+A selects all, and typing after moving the caret lands in the middle of the text.
+ */
 async function caret(mirror: Mirror): Promise<void> {
   const { label, softKeyboard, page, remote, type } = mirror;
   /** Until every input was acknowledged and the replay shows it. */
   const settle = () => settled(page, 15_000, { before: 400, strict: true });
   /**
    * The viewer shows a caret at `at`, or with `selected`, that text highlighted from offset `at`
-   * to `to`. Right away (the prediction) when `soon`, else once the page has answered.
+   * to `to`. Right away when `soon`, else once the page has answered.
    */
   const expectShown = async (step: string, at: number, selected = "", soon = false, to = at) => {
     if (soon) await page.waitForTimeout(60);
@@ -1800,104 +1680,63 @@ async function caret(mirror: Mirror): Promise<void> {
     await settle();
     await expectPage("double-click", "hello very big", [6, 10]);
     await expectShown("double-click", 6, "very", false, 10);
-    if (proxyInput) {
-      // Copy takes the selected text (the proxy's copy event; the legacy path's is native).
-      await page.evaluate(() => {
-        (window as any).copied = null;
-        window.addEventListener("copy", (event) => {
-          (window as any).copied = event.clipboardData?.getData("text/plain") ?? null;
-        });
-      });
-      await press(`${shortcut}+c`);
-      assert.equal(
-        await page.evaluate(() => (window as any).copied),
-        "very",
-        `${label} caret: copy did not take the selected text`,
-      );
-    }
   }
 
-  let text = "hello very big";
-  if (proxyInput) {
-    // A soft keyboard's own cursor control (iOS's space-bar trackpad) moves the proxy's caret
-    // with no key event: the page's caret follows, and the next character lands there.
-    await press("End");
-    await settle();
-    await page.evaluate(() => {
-      const proxy = document.querySelector("[data-proxy-input]") as HTMLTextAreaElement;
-      const at = (proxy.selectionStart ?? 0) - 9;
-      proxy.setSelectionRange(at, at);
-    });
-    await settle();
-    await expectPage("keyboard cursor", text, [5, 5]);
-    await expectShown("keyboard cursor", 5);
-    await type("!");
-    await settle();
-    text = "hello! very big";
-    await expectPage("typed after the keyboard cursor", text, [6, 6]);
-    await expectShown("typed after the keyboard cursor", 6);
-  }
+  // A soft keyboard's own cursor control (iOS's space-bar trackpad) moves the field's caret with no
+  // key event: the page's caret follows, and the next character lands there.
+  await press("End");
+  await settle();
+  await mirror.mirrored.locator("#composer").evaluate((editor) => {
+    const line = editor.querySelector("p")!.firstChild!;
+    editor.ownerDocument.getSelection()!.setPosition(line, 5);
+  });
+  await settle();
+  await expectPage("keyboard cursor", "hello very big", [5, 5]);
+  await type("!");
+  await settle();
+  const text = "hello! very big";
+  await expectPage("typed after the keyboard cursor", text, [6, 6]);
+  await expectShown("typed after the keyboard cursor", 6);
 
   // Ctrl/Cmd+A selects everything; Backspace empties it.
   await press(`${shortcut}+a`);
   await settle();
-  // The legacy path selects all in the replay only; its Backspace then syncs the whole field.
-  if (proxyInput || hybridInput) await expectPage("select all", text, [0, text.length]);
+  await expectPage("select all", text, [0, text.length]);
   await expectShown("select all", 0, text, false, text.length);
   await press("Backspace");
   await settle();
   await expectPage("emptied", "", [0, 0]);
   await expectShown("emptied", 0);
 
-  if (proxyInput || hybridInput) {
-    // Up and down go by the lines on screen, keeping the column where they began, as the
-    // page's own caret does.
-    await type("one");
-    await press("Shift+Enter");
-    await type("two!");
+  // Up and down go by the lines on screen: the browser moves the caret itself (its own column
+  // memory), and wherever it goes, the page's caret follows.
+  await type("one");
+  await press("Shift+Enter");
+  await type("two!");
+  await settle();
+  await expectPage("two lines", "one\ntwo!", [8, 8]);
+  await expectShown("two lines", 8);
+  const local = async () =>
+    (await page.evaluate(() => (window as any).__mirrorInputLab.hybrid.local())) as {
+      anchor: number;
+      head: number;
+    };
+  for (const keys of [["ArrowUp"], ["ArrowDown"], ["ArrowLeft", "ArrowUp"]]) {
+    for (const key of keys) await press(key);
     await settle();
-    await expectPage("two lines", "one\ntwo!", [8, 8]);
-    await expectShown("two lines", 8);
-    if (hybridInput) {
-      // The browser moves the caret up and down itself (its own column memory): wherever it
-      // goes, the page's caret follows.
-      const local = async () =>
-        (await page.evaluate(() => (window as any).__mirrorInputLab.hybrid.local())) as {
-          anchor: number;
-          head: number;
-        };
-      for (const keys of [["ArrowUp"], ["ArrowDown"], ["ArrowLeft", "ArrowUp"]]) {
-        for (const key of keys) await press(key);
-        await settle();
-        const here = await local();
-        assert.equal(
-          here.head <= 3,
-          keys.at(-1) === "ArrowUp",
-          `${label} caret ${keys.join("+")}: the caret is on the wrong line (${here.head})`,
-        );
-        await expectShown(keys.join("+"), here.head);
-        await expectPage(keys.join("+"), "one\ntwo!", [here.anchor, here.head]);
-      }
-    } else {
-      await press("ArrowUp");
-      await expectShown("up", 3, "", true);
-      await settle();
-      await expectPage("up", "one\ntwo!", [3, 3]);
-      await press("ArrowDown");
-      await expectShown("down", 8, "", true);
-      await settle();
-      await expectPage("down", "one\ntwo!", [8, 8]);
-      await press("ArrowLeft");
-      await press("ArrowUp");
-      await expectShown("left, up", 3, "", true);
-      await settle();
-      await expectPage("left, up", "one\ntwo!", [3, 3]);
-    }
+    const here = await local();
+    assert.equal(
+      here.head <= 3,
+      keys.at(-1) === "ArrowUp",
+      `${label} caret ${keys.join("+")}: the caret is on the wrong line (${here.head})`,
+    );
+    await expectShown(keys.join("+"), here.head);
+    await expectPage(keys.join("+"), "one\ntwo!", [here.anchor, here.head]);
   }
   console.log(`${label}: the caret and selection follow arrows, presses and typing.`);
 }
 
-/** Fields styled as real pages style theirs, for the fields scenario (ids f-*). */
+/** Fields styled as real pages style theirs (ids f-*). */
 const STYLED_FIELDS = String.raw`() => {
   document.getElementById("thread").style.display = "none";
   const box = document.createElement("div");
@@ -1913,106 +1752,6 @@ const STYLED_FIELDS = String.raw`() => {
   document.body.prepend(box);
 }`;
 
-/** The box around the dark pixels (text, not borders or placeholders) of a clip of the viewer. */
-async function inkBox(
-  page: Page,
-  clip: { x: number; y: number; width: number; height: number },
-): Promise<{ left: number; top: number; right: number; bottom: number } | null> {
-  const png = await page.screenshot({ clip });
-  return page.evaluate(`(${INK_BOX})(${JSON.stringify(png.toString("base64"))})`);
-}
-const INK_BOX = String.raw`async (data) => {
-    const blob = await (await fetch("data:image/png;base64," + data)).blob();
-    const bitmap = await createImageBitmap(blob);
-    const canvas = document.createElement("canvas");
-    canvas.width = bitmap.width;
-    canvas.height = bitmap.height;
-    const context = canvas.getContext("2d");
-    context.drawImage(bitmap, 0, 0);
-    const pixels = context.getImageData(0, 0, bitmap.width, bitmap.height).data;
-    // Screenshot pixels to CSS pixels.
-    const ratio = window.devicePixelRatio || 1;
-    let left = Infinity;
-    let top = Infinity;
-    let right = -Infinity;
-    let bottom = -Infinity;
-    for (let y = 0; y < bitmap.height; y++)
-      for (let x = 0; x < bitmap.width; x++) {
-        const at = (y * bitmap.width + x) * 4;
-        const luminance = 0.3 * pixels[at] + 0.59 * pixels[at + 1] + 0.11 * pixels[at + 2];
-        if (luminance >= 100) continue;
-        left = Math.min(left, x);
-        top = Math.min(top, y);
-        right = Math.max(right, x + 1);
-        bottom = Math.max(bottom, y + 1);
-      }
-    if (left === Infinity) return null;
-    const css = (value) => Math.round((value / ratio) * 10) / 10;
-    return { left: css(left), top: css(top), right: css(right), bottom: css(bottom) };
-}`;
-
-/**
- * Text typed into differently styled fields (single-line inputs that center their text, with
- * padding, a line height, centered text; a padded textarea; an editing host with a tall line) is
- * predicted exactly where the page then shows it: while the page has none of it (its input held
- * at the gateway) the predicted glyphs are drawn, and once the page's echo is in the replay its
- * glyphs must cover the same box, within 2 px.
- */
-async function fields(mirror: Mirror): Promise<void> {
-  const { label, page, remote, mirrored, type, hold } = mirror;
-  if (!proxyInput) {
-    console.log(`${label}: the fields scenario checks the prediction (single-writer input only).`);
-    return;
-  }
-  await remote.evaluate(`(${STYLED_FIELDS})()`);
-  await mirrored.locator("#f-ce").waitFor();
-  // The caret blinks: it is not part of what is compared.
-  await page.addStyleTag({ content: ".proxy-caret{visibility:hidden!important}" });
-  const settle = () => settled(page, 15_000, { strict: true });
-  const misses: string[] = [];
-  for (const id of ["f-search", "f-tall", "f-line", "f-center", "f-pad", "f-ce"]) {
-    const field = mirrored.locator(`#${id}`);
-    await field.click();
-    await settle();
-    for (const [step, text] of [
-      ["empty", "Hg jy"],
-      ["appended", " Qp!"],
-    ] as const) {
-      const box = (await field.boundingBox())!;
-      // The field's own box: the fields are 6 px apart, so nothing of another one is in it.
-      const clip = {
-        x: Math.max(0, Math.floor(box.x) - 2),
-        y: Math.max(0, Math.floor(box.y) - 2),
-        width: Math.ceil(box.width) + 4,
-        height: Math.ceil(box.height) + 4,
-      };
-      hold(true);
-      await type(text, 20);
-      await page.waitForTimeout(250);
-      const predicted = await inkBox(page, clip);
-      const state = await page.evaluate(() => (window as any).__mirrorInputLab.proxy.state());
-      hold(false);
-      await settle();
-      const shown = await inkBox(page, clip);
-      const where = JSON.stringify({ predicted, shown, drawn: state.text, chip: state.chip });
-      console.log(`${label} fields ${id} ${step}: ${where}`);
-      if (predicted === null || shown === null) {
-        misses.push(`${id} ${step}: nothing drawn ${where}`);
-        continue;
-      }
-      const off = Math.max(
-        Math.abs(predicted.left - shown.left),
-        Math.abs(predicted.top - shown.top),
-        Math.abs(predicted.right - shown.right),
-        Math.abs(predicted.bottom - shown.bottom),
-      );
-      if (off > 2) misses.push(`${id} ${step}: the prediction is ${off}px off ${where}`);
-    }
-  }
-  assert.deepEqual(misses, [], `${label} fields: predicted text is not where the page shows it`);
-  console.log(`${label}: predicted text in styled fields lands where the page shows it.`);
-}
-
 /** The field's text on the page (the composer's, a textarea's or an input's). */
 const pageText = (remote: Page, selector: string) =>
   remote.evaluate((selector) => {
@@ -2027,10 +1766,9 @@ const pageText = (remote: Page, selector: string) =>
   }, selector);
 
 /**
- * Select all, then Backspace, Delete or typing over it, in the composer, a textarea and an input,
- * with more text than the proxy's window holds: the page's field must end up empty (or holding
- * just what was typed). On a desktop by Ctrl+A or Cmd+A (both: a Windows viewer on a Mac persona,
- * a Mac viewer), on a phone by the keyboard's own Select All (the proxy's whole window selected).
+ * Select all, then Backspace, Delete or typing over it, in the composer, a textarea and an input:
+ * the page's field must end up empty (or holding just what was typed). On a desktop by Ctrl+A, on a
+ * phone also by the menu's own Select All, which sends no key.
  */
 async function selectAll(mirror: Mirror): Promise<void> {
   const { label, softKeyboard, page, remote, mirrored, type } = mirror;
@@ -2039,7 +1777,7 @@ async function selectAll(mirror: Mirror): Promise<void> {
   const platform = await remote.evaluate(() => navigator.platform);
   console.log(`${label} select all: the page's platform is ${platform}`);
   /**
-   * Until the viewer has its acks and its prediction is gone. A page that only changed its
+   * Until the viewer has its acks. A page that only changed its
    * selection may leave the last ack waiting for the stream's next event: that is counted, not
    * waited out, since what is checked here is the page's own text.
    */
@@ -2048,18 +1786,14 @@ async function selectAll(mirror: Mirror): Promise<void> {
     if (!(await settled(page, 5_000))) unsettled += 1;
   };
   const long =
-    "A message much longer than the window the proxy holds around its caret, " +
+    "A message much longer than what a caret walk would cover in a few presses, " +
     "typed in one go so that select all has to reach well past either end of it.";
-  const ways: Array<"Control" | "Meta" | "native"> = !proxyInput
-    ? ["Control"]
-    : softKeyboard
-      ? ["native"]
-      : ["Control", "Meta"];
+  const ways = softKeyboard ? (["Control", "menu"] as const) : (["Control"] as const);
   const misses: string[] = [];
   for (const selector of ["#composer", "#plain", "#f-search"])
     for (const way of ways)
       for (const then of ["Backspace", "Delete", "replace"] as const) {
-        const step = `${selector} ${way}+A then ${then}`;
+        const step = `${selector} ${way} select all then ${then}`;
         await mirrored.locator(selector).click();
         await settle();
         if ((await pageText(remote, selector)) !== "") {
@@ -2073,11 +1807,12 @@ async function selectAll(mirror: Mirror): Promise<void> {
           misses.push(`${step}: typing gave ${JSON.stringify(typed)}`);
           continue;
         }
-        if (way === "native")
-          await page.evaluate(() =>
-            (document.querySelector("[data-proxy-input]") as HTMLTextAreaElement).select(),
-          );
-        else await page.keyboard.press(`${way}+a`);
+        if (way === "menu")
+          await mirrored.locator(selector).evaluate((field) => {
+            if ("select" in field) (field as HTMLInputElement).select();
+            else field.ownerDocument.getSelection()!.selectAllChildren(field);
+          });
+        else await page.keyboard.press("Control+a");
         await settle();
         if (then === "replace") await type("new", 20);
         else await page.keyboard.press(then);
@@ -2102,6 +1837,135 @@ async function selectAll(mirror: Mirror): Promise<void> {
 }
 async function selectAllMac(mirror: Mirror): Promise<void> {
   await selectAll(mirror);
+}
+
+/**
+ * One field of every kind a page has, for the field-kinds scenario. `data-text` marks the text
+ * fields: the page logs their events (inputLog), which must all be trusted.
+ */
+const FIELD_KINDS = String.raw`() => {
+  document.getElementById("thread").style.display = "none";
+  const box = document.createElement("div");
+  box.id = "kinds";
+  box.style.cssText = "padding:8px;background:#fff";
+  const text = (id, type, more = "") => '<input data-text id="' + id + '" type="' + type + '" ' + more + '><br>';
+  box.innerHTML =
+    text("k-text", "text") + text("k-search", "search") + text("k-email", "email") +
+    text("k-url", "url") + text("k-tel", "tel") + text("k-password", "password") +
+    text("k-last", "text") +
+    '<div data-text id="k-ce" contenteditable="true" style="min-height:20px;border:1px solid #888"></div>' +
+    '<iframe id="k-frame" style="width:300px;height:70px;border:1px solid #888"></iframe><br>' +
+    '<input id="k-number" type="number"> <input id="k-date" type="date"><br>' +
+    '<input id="k-range" type="range" min="0" max="10" value="2" style="width:200px">';
+  document.body.prepend(box);
+  const inner = document.getElementById("k-frame").contentDocument;
+  inner.body.innerHTML = '<input id="k-inner"><textarea id="k-inner-lines" rows="1"></textarea>';
+}`;
+
+/**
+ * Every kind of field: a text field of any type, a password, an editing host and fields inside a
+ * frame get trusted keys and text alone, whether the edit is at the end, in the middle, or an IME's
+ * text still composing as the person presses another field. Only a control the browser edits itself
+ * (a number, a date, a slider) is sent its value.
+ */
+async function fieldKinds(mirror: Mirror): Promise<void> {
+  const { label, softKeyboard, page, remote, mirrored, type, cdp, sentInput } = mirror;
+  await remote.evaluate(`(${FIELD_KINDS})()`);
+  await mirrored.locator("#k-range").waitFor();
+  const settle = () =>
+    settled(page, 15_000, { before: 300, after: 300 + link.rttMs, strict: true });
+  await settle();
+  const frame = mirrored.frameLocator("#k-frame");
+  const values = () => sentInput.filter((message) => message.t === "value").length;
+  const there = (selector: string) =>
+    remote.evaluate((selector) => {
+      const doc = selector.startsWith("#k-inner")
+        ? (document.getElementById("k-frame") as HTMLIFrameElement).contentDocument!
+        : document;
+      const field = doc.querySelector(selector) as HTMLInputElement;
+      return field.isContentEditable ? field.innerText : field.value;
+    }, selector);
+  const misses: string[] = [];
+  const check = async (step: string, selector: string, expected: string) => {
+    await settle();
+    const text = await there(selector);
+    const field = (selector.startsWith("#k-inner") ? frame : mirrored).locator(selector);
+    const here = await field.evaluate((node) =>
+      (node as HTMLElement).isContentEditable
+        ? (node as HTMLElement).innerText
+        : (node as HTMLInputElement).value,
+    );
+    console.log(`field-kinds ${JSON.stringify({ label, step, text, here })}`);
+    if (text !== expected) misses.push(`${step}: the page holds ${JSON.stringify(text)}`);
+    // The recorder masks a password; what is typed here stays as typed.
+    if (here !== expected) misses.push(`${step}: the field here shows ${JSON.stringify(here)}`);
+  };
+  const press = async (selector: string) => {
+    const field = (selector.startsWith("#k-inner") ? frame : mirrored).locator(selector);
+    if (softKeyboard) await field.tap();
+    else await field.click();
+    await settle();
+  };
+  for (const selector of [
+    "#k-text",
+    "#k-search",
+    "#k-email",
+    "#k-url",
+    "#k-tel",
+    "#k-password",
+    "#k-ce",
+    "#k-inner",
+    "#k-inner-lines",
+  ]) {
+    await press(selector);
+    await type("ab1cd", 30);
+    await check(`${selector} typed`, selector, "ab1cd");
+    for (let index = 0; index < 2; index++) await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("Backspace");
+    await type("X", 30);
+    await check(`${selector} edited in the middle`, selector, "abXcd");
+  }
+  // An IME still composing as the person presses the next field: its text belongs to the first.
+  await press("#k-text");
+  await page.keyboard.press("End");
+  for (const text of ["n", "ni"])
+    await cdp.send("Input.imeSetComposition", {
+      text,
+      selectionStart: text.length,
+      selectionEnd: text.length,
+    });
+  await press("#k-last");
+  await type("next", 30);
+  await check("#k-text left while composing", "#k-text", "abXcdni");
+  await check("#k-last after it", "#k-last", "next");
+  if (values() > 0) misses.push(`${values()} whole values were sent for text fields`);
+
+  await press("#k-number");
+  await type("425", 30);
+  await page.keyboard.press("Backspace");
+  await press("#k-last");
+  await check("#k-number", "#k-number", "42");
+  const range = (await mirrored.locator("#k-range").boundingBox())!;
+  const middle = range.y + range.height / 2;
+  if (!softKeyboard) {
+    await page.mouse.move(range.x + range.width * 0.22, middle);
+    await page.mouse.down();
+    await page.mouse.move(range.x + range.width * 0.8, middle, { steps: 6 });
+    await page.mouse.up();
+    await check("#k-range", "#k-range", "8");
+    // On its month, the first part.
+    await mirrored.locator("#k-date").click({ position: { x: 10, y: 10 } });
+    await settle();
+    await type("12242026", 60);
+    await press("#k-last");
+    await check("#k-date", "#k-date", "2026-12-24");
+  }
+  if (values() === 0) misses.push("no control was sent its value");
+  assert.deepEqual(misses, [], `${label} field-kinds`);
+  assert.deepEqual(failures, [], `${label} field-kinds: a control's value was refused`);
+  console.log(
+    `${label}: every kind of text field gets trusted keys and text, a control its value.`,
+  );
 }
 
 /**
@@ -2180,17 +2044,11 @@ const inkMisses = (diff: InkDiff) => (diff.sizes ? Math.max(diff.missA, diff.mis
  */
 async function midEdit(mirror: Mirror): Promise<void> {
   const { label, softKeyboard, page, remote, mirrored, type, hold } = mirror;
-  if (!proxyInput && !hybridInput) {
-    console.log(`${label}: the midedit scenario checks the prediction (not the legacy path).`);
-    return;
-  }
   await remote.evaluate(`(${STYLED_FIELDS})()`);
   await mirrored.locator("#f-ce").waitFor();
-  // The caret blinks: it is measured, not compared as pixels.
-  await page.addStyleTag({ content: ".proxy-caret{visibility:hidden!important}" });
   let selector = "";
-  // Hybrid input: what the replay's own field shows, its native caret (an editing host's).
-  const hybridLab = () =>
+  /** What the replay's own field shows, and its native caret (an editing host's). */
+  const lab = () =>
     page.evaluate((selector) => {
       const lab = (window as any).__mirrorInputLab;
       const frame = document.querySelector("#mirror-host iframe") as HTMLIFrameElement;
@@ -2206,55 +2064,11 @@ async function midEdit(mirror: Mirror): Promise<void> {
       }
       return {
         outstanding: lab.outstanding("composer") as number,
-        pending: lab.outstanding("composer") as number,
-        predicted: (lab.hybrid.local()?.text ?? null) as string | null,
+        text: (lab.hybrid.local()?.text ?? null) as string | null,
         caret,
       };
     }, selector);
-  const lab = () =>
-    hybridInput
-      ? hybridLab()
-      : page.evaluate(() => {
-          const lab = (window as any).__mirrorInputLab;
-          const caret = document.querySelector(".proxy-caret") as HTMLElement | null;
-          const rect =
-            caret !== null && getComputedStyle(caret).display !== "none"
-              ? caret.getBoundingClientRect()
-              : null;
-          return {
-            outstanding: lab.outstanding("composer") as number,
-            pending: lab.proxy.state().pending as number,
-            predicted: (lab.proxy.predicted()?.text ?? null) as string | null,
-            caret: rect === null ? null : { x: rect.left, y: rect.top, h: rect.height },
-          };
-        });
-  /**
-   * Until the prediction is gone, and the acks are in. A press that only moved the caret may
-   * leave its ack waiting for the stream's next event: that wait is not run out.
-   */
-  const settle = async () => {
-    await page.waitForTimeout(200);
-    await page.waitForFunction(
-      (hybrid) =>
-        hybrid
-          ? (window as any).__mirrorInputLab.outstanding("composer") === 0
-          : (window as any).__mirrorInputLab.proxy.state().pending === 0,
-      hybridInput,
-      {
-        timeout: 15_000,
-      },
-    );
-    await page
-      .waitForFunction(
-        () => (window as any).__mirrorInputLab.outstanding("composer") === 0,
-        undefined,
-        {
-          timeout: 3_000,
-        },
-      )
-      .catch(() => undefined);
-    await page.waitForTimeout(300);
-  };
+  const settle = () => settled(page, 15_000, { before: 200, strict: true });
   const misses: string[] = [];
   const results: Array<Record<string, unknown>> = [];
   for (selector of ["#composer", "#f-pad", "#f-search", "#f-ce"]) {
@@ -2262,15 +2076,14 @@ async function midEdit(mirror: Mirror): Promise<void> {
     await field.click();
     await settle();
     // The native caret blinks: it is measured, not compared as pixels.
-    if (hybridInput)
-      await field.evaluate((node) => {
-        const style = node.ownerDocument.createElement("style");
-        // Nor is the spell checker's underline, which the device draws when it gets to it.
-        style.textContent =
-          "*{caret-color:transparent!important}" +
-          "::spelling-error,::grammar-error{text-decoration:none!important}";
-        node.ownerDocument.head.append(style);
-      });
+    await field.evaluate((node) => {
+      const style = node.ownerDocument.createElement("style");
+      // Nor is the spell checker's underline, which the device draws when it gets to it.
+      style.textContent =
+        "*{caret-color:transparent!important}" +
+        "::spelling-error,::grammar-error{text-decoration:none!important}";
+      node.ownerDocument.head.append(style);
+    });
     await type("ABCD", 30);
     await settle();
     const typed = await pageText(remote, selector);
@@ -2329,8 +2142,7 @@ async function midEdit(mirror: Mirror): Promise<void> {
       const until = Date.now() + 3_000;
       while (Date.now() < until) {
         landing.push(await page.screenshot({ clip }));
-        const now = await lab();
-        if (now.pending === 0) break;
+        if ((await lab()).outstanding === 0) break;
       }
       await settle();
       const final = await page.screenshot({ clip });
@@ -2343,8 +2155,8 @@ async function midEdit(mirror: Mirror): Promise<void> {
       const text = await pageText(remote, selector);
       const record: Record<string, unknown> = { label, where, text };
       if (text !== expected) misses.push(`${where}: the page holds ${JSON.stringify(text)}`);
-      if (held.predicted !== expected)
-        misses.push(`${where}: the viewer predicted ${JSON.stringify(held.predicted)}`);
+      if (held.text !== expected)
+        misses.push(`${where}: the viewer showed ${JSON.stringify(held.text)}`);
       const moved = await inkDiff(page, before, final);
       record.changed = inkMisses(moved);
       if (inkMisses(moved) < 8) misses.push(`${where}: the edit changed nothing on screen`);
@@ -2369,10 +2181,7 @@ async function midEdit(mirror: Mirror): Promise<void> {
         record.caret = Math.round(off * 10) / 10;
         if (off > 2)
           misses.push(`${where}: the caret moved ${off.toFixed(1)} px when the page answered`);
-      } else if (
-        held.caret === null &&
-        !(hybridInput && selector !== "#composer" && selector !== "#f-ce")
-      )
+      } else if (held.caret === null && (selector === "#composer" || selector === "#f-ce"))
         misses.push(`${where}: no caret shown before the answer`);
       results.push(record);
       console.log(`midedit ${JSON.stringify(record)}`);
@@ -2387,7 +2196,7 @@ async function midEdit(mirror: Mirror): Promise<void> {
 }
 /** Runs whose page is a Mac persona's. */
 const MAC_REMOTE = new Set<(mirror: Mirror) => Promise<void>>([selectAllMac]);
-/** Runs that only type, send and wait: with hybrid input, the mirror is never rebuilt in them. */
+/** Runs that only type, send and wait: the mirror is never rebuilt in them. */
 const TYPING_RUNS = new Set<(mirror: Mirror) => Promise<void>>([
   rounds,
   sends,
@@ -2395,33 +2204,6 @@ const TYPING_RUNS = new Set<(mirror: Mirror) => Promise<void>>([
   remount,
   slashMenu,
 ]);
-
-/** The P1 gate on SMOKE_DEVICE (desktop unless set): measured, judged by p1-gate.sh. */
-async function gate(mirror: Mirror): Promise<void> {
-  const result = await proxyGate({
-    ...mirror,
-    device: device || "desktop",
-    proxy: proxyInput,
-    failures,
-  });
-  let ackChecks = "ok";
-  try {
-    await checkAcks(mirror.label, "gate", mirror.page, mirror.acks);
-  } catch (error) {
-    ackChecks = error instanceof Error ? error.message : String(error);
-  }
-  const record = {
-    link: describeLink(link),
-    rttMs: link.rttMs,
-    lossRate: link.lossRate,
-    ackChecks,
-    ackSummary: measured.at(-1) ?? null,
-    ...result,
-  };
-  console.log(`GATE ${JSON.stringify(record)}`);
-  if (process.env.SMOKE_GATE_OUT)
-    await writeFile(process.env.SMOKE_GATE_OUT, JSON.stringify(record));
-}
 
 /**
  * Where the viewer shows the composer, against the part of the window the person sees (the
@@ -2434,13 +2216,11 @@ const KEYBOARD_VIEW = String.raw`() => {
   const scale = frame.offsetWidth > 0 ? rect.width / frame.offsetWidth : 1;
   const box = frame.contentDocument.querySelector("#composer").getBoundingClientRect();
   const host = document.querySelector("#mirror-host");
-  const active = document.activeElement;
   return {
     top: visual.offsetTop,
     bottom: visual.offsetTop + visual.height,
     field: { top: rect.top + box.top * scale, bottom: rect.top + box.bottom * scale },
     shift: host.dataset.keyboardShift ?? null,
-    proxyFocused: active !== null && active.getAttribute("data-proxy-input") === "true",
     inert: host.inert,
     ready: host.getAttribute("data-input-ready"),
   };
@@ -2450,7 +2230,6 @@ type KeyboardView = {
   bottom: number;
   field: { top: number; bottom: number };
   shift: string | null;
-  proxyFocused: boolean;
   inert: boolean;
   ready: string | null;
 };
@@ -2490,8 +2269,6 @@ async function keyboard(mirror: Mirror): Promise<void> {
       shown.field.bottom <= shown.bottom + 1 && shown.field.top >= shown.top,
       `${label} keyboard ${step}: the composer is not above the keyboard (${where})`,
     );
-    if (proxyInput)
-      assert.ok(shown.proxyFocused, `${label} keyboard ${step}: the proxy lost focus (${where})`);
     assert.equal(shown.inert, false, `${label} keyboard ${step}: the mirror is inert (${where})`);
     return shown;
   };
@@ -2593,8 +2370,7 @@ async function keyboard(mirror: Mirror): Promise<void> {
  * (claude.ai's does). As it starts listening the page leaves focus on the button, puts it back
  * into its composer, focuses the composer with each piece it types, makes the composer read-only
  * or mounts it anew; meanwhile the person presses another of its controls and the replay is
- * rebuilt. The viewer may follow the page's focus, but only here: a press elsewhere once wrote
- * the replay's copy of the composer back to the page (legacy input), which focused and edited it.
+ * rebuilt. The viewer may follow the page's focus, but only here.
  * SMOKE_VOICE_MODES=plain,refocus,focus,readonly,remount picks the rounds.
  */
 async function voice(mirror: Mirror): Promise<void> {
@@ -2647,8 +2423,7 @@ async function voice(mirror: Mirror): Promise<void> {
     // once the replay shows the composer as the page has it, as the person sees it before typing
     // on: over a slow link the last words dictated can come later, and so can the end of the
     // "readonly" round. A press on a composer the replay still shows read-only puts the page's
-    // caret there but not this one, which follows the typing in at the end; and the legacy path's
-    // caret goes where the page's changes put it (see leftOut.caret), not where the keys left it.
+    // caret there but not this one, which follows the typing in at the end.
     if (typed !== "") {
       await caughtUp();
       await mirrored.locator("#composer").click();
@@ -2791,52 +2566,13 @@ const FIELD_POINT = String.raw`({ selector, offset }) => {
   return { ...map(x, y), height: lineHeight * scale };
 }`;
 
-/** The touch selection's handles and bar as shown in the viewer (phone-select). */
-const SELECT_UI = String.raw`() => {
-  const shown = (element) => element !== null && getComputedStyle(element).display !== "none";
-  const box = (element) => {
-    const rect = element.getBoundingClientRect();
-    return { x: rect.x, y: rect.y, w: rect.width, h: rect.height };
-  };
-  const start = document.querySelector('[data-select-handle="start"]');
-  const end = document.querySelector('[data-select-handle="end"]');
-  const bar = document.querySelector("[data-select-bar]");
-  const buttons = bar === null ? [] : [...bar.querySelectorAll("[data-select-action]")]
-    .filter((button) => shown(button))
-    .map((button) => ({
-      action: button.getAttribute("data-select-action"),
-      label: button.textContent,
-      box: box(button),
-    }));
-  const visual = window.visualViewport;
-  const top = visual ? visual.offsetTop : 0;
-  return {
-    start: shown(start) ? box(start) : null,
-    end: shown(end) ? box(end) : null,
-    stem: shown(start) ? start.firstElementChild.offsetHeight : shown(end) ? end.firstElementChild.offsetHeight : 0,
-    bar: shown(bar) ? box(bar) : null,
-    buttons,
-    visible: { top, bottom: top + (visual ? visual.height : innerHeight), width: innerWidth },
-  };
-}`;
-
 /**
- * Selecting text with a finger on a phone, under single-writer input: a long press selects the
- * word under it on the page, the handles drawn at its ends move either end, and the bar's 复制,
- * 剪切, 粘贴 and 全选 copy, delete, type over and select all of the page's field, in the composer,
- * a textarea and an input. A double tap selects a word too, and a tap collapses the selection.
- * Each step must reach the page as exactly the trusted input it needs (a mouse double click, arrow
- * presses, a Backspace, text) and nothing else; the clipboard must hold the page's text, all of it
- * even past the proxy's window.
+ * Selecting text with a finger on a phone: the replay's own field selects natively (a long press
+ * here, the device's own handles and menu on a real phone), in the composer, a textarea and an
+ * input; the page's selection must follow before anything else, and typing replaces it on both.
  */
 async function phoneSelect(mirror: Mirror): Promise<void> {
-  const { label, page, remote, mirrored, cdp, sentInput } = mirror;
-  if (!proxyInput && !hybridInput) {
-    console.log(`${label}: the phone-select scenario is not the legacy path's.`);
-    return;
-  }
-  // Text selected in the page outside a field (a reply), by long press, before the fields go.
-  const earlier = await mirrored.locator(".earlier").first().boundingBox();
+  const { label, page, remote, mirrored, cdp } = mirror;
   const touch = (type: "touchStart" | "touchMove" | "touchEnd", x = 0, y = 0) =>
     cdp.send("Input.dispatchTouchEvent", {
       type,
@@ -2847,38 +2583,11 @@ async function phoneSelect(mirror: Mirror): Promise<void> {
     await page.waitForTimeout(750);
     await touch("touchEnd");
   };
-  const tap = async (point: Point) => {
-    await touch("touchStart", point.x, point.y);
-    await page.waitForTimeout(40);
-    await touch("touchEnd");
-  };
-  if (earlier !== null && proxyInput) {
-    const before = sentInput.length;
-    await longPress({ x: earlier.x + 40, y: earlier.y + earlier.height / 2 });
-    await page.waitForTimeout(500);
-    const replaySelected = await page.evaluate(
-      () =>
-        (document.querySelector("#mirror-host iframe") as HTMLIFrameElement).contentDocument
-          ?.getSelection()
-          ?.toString() ?? "",
-    );
-    console.log(
-      `${label} phone-select: a long press on a reply selects ${JSON.stringify(replaySelected)} in the replay; sent ${JSON.stringify(sentInput.slice(before).map((m) => m.t + ":" + ("kind" in m ? m.kind : "")))}`,
-    );
-    const shown = (await page.evaluate(`(${SELECT_UI})()`)) as { start: unknown; bar: unknown };
-    assert.ok(
-      shown.start === null && shown.bar === null,
-      `${label} phone-select: field selection UI shown for a reply`,
-    );
-  }
   await remote.evaluate(`(${STYLED_FIELDS})()`);
   await mirrored.locator("#f-search").waitFor();
   await page.waitForTimeout(400);
 
-  let unsettled = 0;
-  const settle = async () => {
-    if (!(await settled(page, 5_000))) unsettled += 1;
-  };
+  const settle = () => settled(page, 5_000);
   const pointOf = (selector: string, offset: number): Promise<Point & { height: number }> =>
     page.evaluate(`(${FIELD_POINT})(${JSON.stringify({ selector, offset })})`);
   /** The page's text and selection in a field, and whether it has focus. */
@@ -2911,407 +2620,72 @@ async function phoneSelect(mirror: Mirror): Promise<void> {
       },
       { selector, text },
     );
-  if (hybridInput) {
-    // Hybrid input: the replay's own field selects natively (a long press here, the device's own
-    // handles and menu on a real phone); the page's selection must follow before anything else.
-    const misses: string[] = [];
-    for (const selector of ["#composer", "#f-pad", "#f-search"]) {
-      await mirrored.locator(selector).tap();
-      await settle();
-      await setText(selector, "");
-      await settle();
-      await mirror.type("hello world again", 20);
-      await settle();
-      const word = await pointOf(selector, 8);
-      await longPress(word);
-      await page.waitForTimeout(400);
-      // Headless Chromium's touch emulation does not select a word on a long press, as a phone's
-      // browser does: the selection the browser would make is made here, right after the press.
-      await mirrored.locator(selector).evaluate((field) => {
-        const doc = field.ownerDocument;
-        if (!(field as HTMLElement).isContentEditable) {
-          const control = field as HTMLInputElement;
-          if (control.selectionStart === control.selectionEnd) control.setSelectionRange(6, 11);
-          return;
-        }
-        const selection = doc.getSelection()!;
-        if (!selection.isCollapsed) return;
-        const walker = doc.createTreeWalker(field, NodeFilter.SHOW_TEXT);
-        const text = walker.nextNode() as Text;
-        selection.setBaseAndExtent(text, 6, text, 11);
-      });
-      await page.waitForTimeout(400);
-      const local = (await page.evaluate(() =>
-        (window as any).__mirrorInputLab.hybrid.local(),
-      )) as { text: string; anchor: number; head: number } | null;
-      await settle();
-      const shown = await pageSelection(selector);
-      const sel =
-        local === null
-          ? null
-          : [Math.min(local.anchor, local.head), Math.max(local.anchor, local.head)];
-      console.log(
-        `${label} phone-select ${selector}: here ${JSON.stringify(local)}, page ${JSON.stringify(shown)}`,
-      );
-      if (sel === null || sel[0] === sel[1]) {
-        // Headless emulation may not select on a long press: a double tap then.
-        misses.push(`${selector}: a long press selected nothing here`);
-        continue;
-      }
-      if (JSON.stringify(shown.sel) !== JSON.stringify(sel))
-        misses.push(
-          `${selector}: the page selected ${JSON.stringify(shown.sel)}, here ${JSON.stringify(sel)}`,
-        );
-      await mirror.type("X", 20);
-      await settle();
-      const after = await pageSelection(selector);
-      const expected = local!.text.slice(0, sel[0]) + "X" + local!.text.slice(sel[1]);
-      if (after.text !== expected)
-        misses.push(`${selector}: typing over the selection gave ${JSON.stringify(after.text)}`);
-    }
-    assert.deepEqual(misses, [], `${label} phone-select (hybrid)`);
-    console.log(`${label}: a long press selects natively, and the page's selection follows.`);
-    return;
-  }
-  type Box = { x: number; y: number; w: number; h: number };
-  type Ui = {
-    start: Box | null;
-    end: Box | null;
-    stem: number;
-    bar: Box | null;
-    buttons: Array<{ action: string; label: string; box: Box }>;
-    visible: { top: number; bottom: number; width: number };
-  };
-  const ui = (): Promise<Ui> => page.evaluate(`(${SELECT_UI})()`);
-  const sentSince = (from: number) =>
-    sentInput
-      .slice(from)
-      .map((message) =>
-        message.t === "ptr"
-          ? `ptr:${message.pointerType ?? "mouse"}:${message.kind}${message.clicks ? `:${message.clicks}` : ""}${message.mods ? `:m${message.mods}` : ""}`
-          : message.t === "key"
-            ? `key:${message.kind}:${message.key}${message.mods ? `:m${message.mods}` : ""}`
-            : message.t === "text"
-              ? `text:${message.insert}`
-              : message.t,
-      );
   const misses: string[] = [];
-  const expect = (ok: boolean, what: string) => {
-    if (!ok) misses.push(what);
-  };
-  const tapAction = async (step: string, action: string): Promise<boolean> => {
-    const shown = await ui();
-    const button = shown.buttons.find((entry) => entry.action === action);
-    if (button === undefined) {
-      misses.push(`${step}: no ${action} on the bar (${JSON.stringify(shown)})`);
-      return false;
-    }
-    await page.touchscreen.tap(button.box.x + button.box.w / 2, button.box.y + button.box.h / 2);
-    return true;
-  };
-  /** Drags a handle so that its end lands at offset `to`. */
-  const dragHandle = async (selector: string, which: "start" | "end", to: number) => {
-    const shown = await ui();
-    const handle = which === "start" ? shown.start : shown.end;
-    if (handle === null) return false;
-    // The knob, below the line; the line's middle is where the handle's end is.
-    const grip = { x: handle.x + handle.w / 2, y: handle.y + shown.stem + 6 };
-    const line = { x: handle.x + handle.w / 2, y: handle.y + shown.stem / 2 };
-    const target = await pointOf(selector, to);
-    const finger = { x: target.x + grip.x - line.x, y: target.y + grip.y - line.y };
-    await touch("touchStart", grip.x, grip.y);
-    for (let step = 1; step <= 6; step++)
-      await touch(
-        "touchMove",
-        grip.x + ((finger.x - grip.x) * step) / 6,
-        grip.y + ((finger.y - grip.y) * step) / 6,
-      );
-    await page.waitForTimeout(100);
-    await touch("touchEnd");
-    return true;
-  };
-  const wordAt = (text: string, word: string) => {
-    const start = text.indexOf(word);
-    if (start < 0) throw new Error(`${word} is not in ${text}`);
-    return { start, end: start + word.length, middle: start + Math.floor(word.length / 2) };
-  };
-  const barCheck = (step: string, shown: Ui, labels: string[]) => {
-    expect(
-      JSON.stringify(shown.buttons.map((button) => button.label)) === JSON.stringify(labels),
-      `${step}: the bar shows ${JSON.stringify(shown.buttons.map((b) => b.label))}`,
-    );
-    if (shown.bar !== null)
-      expect(
-        shown.bar.y >= shown.visible.top &&
-          shown.bar.y + shown.bar.h <= shown.visible.bottom &&
-          shown.bar.x >= 0 &&
-          shown.bar.x + shown.bar.w <= shown.visible.width,
-        `${step}: the bar is off screen (${JSON.stringify(shown)})`,
-      );
-  };
-  const long =
-    "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango";
-  const cases: Array<{ selector: string; text: string; words: string[]; keyboard?: true }> = [
-    {
-      selector: "#composer",
-      text: long,
-      // The composer at the bottom of the page, under a soft keyboard (the visual viewport
-      // shrinks, as on iOS and Android Chrome): the bar must stay above it.
-      keyboard: true,
-      words: ["bravo", "charlie", "echo", "golf", "delta", "hotel", "india", "kilo"],
-    },
-    {
-      selector: "#plain",
-      text: long,
-      words: ["bravo", "charlie", "echo", "golf", "delta", "hotel", "india", "kilo"],
-    },
-    {
-      selector: "#f-search",
-      text: "alpha bravo charlie delta echo golf",
-      words: ["bravo", "charlie", "echo", "golf", "delta", "alpha", "echo", "bravo"],
-    },
-  ];
-  const keyboardOpen = (height: number | null) =>
-    page.evaluate(
-      String.raw`((height) => {
-        const visual = window.visualViewport;
-        if (height === null) {
-          delete visual.height;
-          delete visual.offsetTop;
-        } else {
-          Object.defineProperty(visual, "height", { configurable: true, get: () => height });
-          Object.defineProperty(visual, "offsetTop", { configurable: true, get: () => 0 });
-        }
-        visual.dispatchEvent(new Event("resize"));
-      })(${JSON.stringify(height)})`,
-    );
-  for (const { selector, text, words, keyboard } of cases) {
-    const [first, word, last, other, cutWord, pasteWord, doubleWord, tapWord] = words as [
-      string,
-      string,
-      string,
-      string,
-      string,
-      string,
-      string,
-      string,
-    ];
-    const step = (name: string) => `${selector} ${name}`;
-    /** What each step found on the page and the clipboard, for the log. */
-    const seen: Record<string, unknown> = {};
-    await setText(selector, text);
+  for (const selector of ["#composer", "#f-pad", "#f-search"]) {
+    await mirrored.locator(selector).tap();
     await settle();
-    if (keyboard) {
-      await keyboardOpen(Math.round(page.viewportSize()!.height * 0.55));
-      await page.waitForTimeout(400);
-    }
-
-    // A long press selects the word under the finger, on the page.
-    let from = sentInput.length;
-    const target = wordAt(text, word);
-    await longPress(await pointOf(selector, target.middle));
-    await settle();
-    let state = await pageSelection(selector);
-    seen.longPress = { sel: state.sel, sent: sentSince(from) };
-    expect(state.focused, `${step("long press")}: the page's field is not focused`);
-    expect(
-      JSON.stringify(state.sel) === JSON.stringify([target.start, target.end]),
-      `${step("long press")}: the page selected ${JSON.stringify(state.sel)} (${JSON.stringify(state.text.slice(state.sel[0], state.sel[1]))}), not ${word}`,
-    );
-    let sent = sentSince(from);
-    expect(
-      sent.length > 0 && sent.every((entry) => entry.startsWith("ptr:mouse:")),
-      `${step("long press")}: sent ${JSON.stringify(sent)}`,
-    );
-    let shown = await ui();
-    seen.bar = shown.bar;
-    expect(
-      shown.start !== null && shown.end !== null,
-      `${step("long press")}: no handles (${JSON.stringify(shown)})`,
-    );
-    barCheck(step("long press"), shown, ["剪切", "复制", "粘贴", "全选"]);
-
-    // The end handle to the end of a later word, then the start handle to an earlier one.
-    const end = wordAt(text, last).end;
-    from = sentInput.length;
-    expect(await dragHandle(selector, "end", end), `${step("end handle")}: no end handle`);
-    await settle();
-    state = await pageSelection(selector);
-    seen.endHandle = { sel: state.sel, presses: sentSince(from).length / 2 };
-    expect(
-      JSON.stringify(state.sel) === JSON.stringify([target.start, end]),
-      `${step("end handle")}: the page selected ${JSON.stringify(state.sel)}, not ${JSON.stringify([target.start, end])}`,
-    );
-    sent = sentSince(from);
-    expect(
-      sent.length > 0 && sent.every((entry) => /^key:(down|up):Arrow(Left|Right)/.test(entry)),
-      `${step("end handle")}: sent ${JSON.stringify(sent)}`,
-    );
-    const start = wordAt(text, first).start;
-    from = sentInput.length;
-    expect(await dragHandle(selector, "start", start), `${step("start handle")}: no start handle`);
-    await settle();
-    state = await pageSelection(selector);
-    seen.startHandle = { sel: state.sel, presses: sentSince(from).length / 2 };
-    expect(
-      JSON.stringify(state.sel) === JSON.stringify([start, end]),
-      `${step("start handle")}: the page selected ${JSON.stringify(state.sel)}, not ${JSON.stringify([start, end])}`,
-    );
-    sent = sentSince(from);
-    expect(
-      sent.every((entry) => /^key:(down|up):Arrow(Left|Right)/.test(entry)),
-      `${step("start handle")}: sent ${JSON.stringify(sent)}`,
-    );
-
-    // 复制: the clipboard holds the page's text; nothing reaches the page.
-    await page.evaluate(() => navigator.clipboard.writeText("before"));
-    from = sentInput.length;
-    if (await tapAction(step("copy"), "copy")) {
-      await settle();
-      const copied = await page.evaluate(() => navigator.clipboard.readText());
-      seen.copy = copied;
-      expect(
-        copied === text.slice(start, end),
-        `${step("copy")}: copied ${JSON.stringify(copied)}`,
-      );
-      expect(
-        sentSince(from).length === 0,
-        `${step("copy")}: sent ${JSON.stringify(sentSince(from))}`,
-      );
-      expect(
-        (await pageSelection(selector)).text === text,
-        `${step("copy")}: the page's text changed`,
-      );
-    }
-
-    // 全选, then 复制: all of the field, past the proxy's window.
-    await longPress(await pointOf(selector, wordAt(text, other).middle));
-    await settle();
-    from = sentInput.length;
-    if (await tapAction(step("select all"), "selectAll")) {
-      await settle();
-      state = await pageSelection(selector);
-      expect(
-        JSON.stringify(state.sel) === JSON.stringify([0, text.length]),
-        `${step("select all")}: the page selected ${JSON.stringify(state.sel)}`,
-      );
-      sent = sentSince(from);
-      expect(
-        JSON.stringify(sent) === JSON.stringify(["key:down:a:m2", "key:up:a:m2"]),
-        `${step("select all")}: sent ${JSON.stringify(sent)}`,
-      );
-      shown = await ui();
-      barCheck(step("select all"), shown, ["剪切", "复制", "粘贴"]);
-      if (await tapAction(step("copy all"), "copy")) {
-        await settle();
-        const copied = await page.evaluate(() => navigator.clipboard.readText());
-        seen.copyAll = copied.length;
-        expect(copied === text, `${step("copy all")}: copied ${JSON.stringify(copied)}`);
-      }
-    }
-
-    // 剪切: copied, then deleted on the page as a Backspace over it.
-    const cut = wordAt(text, cutWord);
-    await longPress(await pointOf(selector, cut.middle));
-    await settle();
-    from = sentInput.length;
-    if (await tapAction(step("cut"), "cut")) {
-      await settle();
-      const copied = await page.evaluate(() => navigator.clipboard.readText());
-      expect(copied === cutWord, `${step("cut")}: copied ${JSON.stringify(copied)}`);
-      state = await pageSelection(selector);
-      seen.cut = { copied, text: state.text };
-      const expected = text.slice(0, cut.start) + text.slice(cut.end);
-      expect(
-        state.text === expected,
-        `${step("cut")}: the page holds ${JSON.stringify(state.text)}`,
-      );
-      sent = sentSince(from);
-      expect(
-        JSON.stringify(sent) === JSON.stringify(["key:down:Backspace", "key:up:Backspace"]),
-        `${step("cut")}: sent ${JSON.stringify(sent)}`,
-      );
-    }
-
-    // 粘贴: the clipboard typed over the selection.
-    let current = (await pageSelection(selector)).text;
-    await page.evaluate(() => navigator.clipboard.writeText("PASTED"));
-    const paste = wordAt(current, pasteWord);
-    await longPress(await pointOf(selector, paste.middle));
-    await settle();
-    from = sentInput.length;
-    if (await tapAction(step("paste"), "paste")) {
-      await settle();
-      state = await pageSelection(selector);
-      seen.paste = state.text;
-      const expected = current.slice(0, paste.start) + "PASTED" + current.slice(paste.end);
-      expect(
-        state.text === expected,
-        `${step("paste")}: the page holds ${JSON.stringify(state.text)}`,
-      );
-      sent = sentSince(from);
-      expect(
-        JSON.stringify(sent) === JSON.stringify(["text:PASTED"]),
-        `${step("paste")}: sent ${JSON.stringify(sent)}`,
-      );
-    }
-
-    // A double tap selects a word; a tap elsewhere collapses it.
-    current = (await pageSelection(selector)).text;
-    const double = wordAt(current, doubleWord);
-    const doublePoint = await pointOf(selector, double.middle);
-    await tap(doublePoint);
-    await page.waitForTimeout(80);
-    await tap(doublePoint);
-    await settle();
-    state = await pageSelection(selector);
-    seen.doubleTap = state.sel;
-    expect(
-      JSON.stringify(state.sel) === JSON.stringify([double.start, double.end]),
-      `${step("double tap")}: the page selected ${JSON.stringify(state.sel)}`,
-    );
-    const tapAt = wordAt(current, tapWord).start;
-    from = sentInput.length;
-    await tap(await pointOf(selector, tapAt));
-    await settle();
-    state = await pageSelection(selector);
-    expect(
-      state.sel[0] === state.sel[1] && Math.abs(state.sel[0]! - tapAt) <= 1,
-      `${step("tap")}: the page's selection is ${JSON.stringify(state.sel)}`,
-    );
-    sent = sentSince(from);
-    expect(
-      sent.every((entry) => entry.startsWith("ptr:touch:")),
-      `${step("tap")}: sent ${JSON.stringify(sent)}`,
-    );
-    shown = await ui();
-    expect(
-      shown.start === null && shown.end === null && shown.bar === null,
-      `${step("tap")}: the selection UI is still shown (${JSON.stringify(shown)})`,
-    );
-    if (keyboard) {
-      seen.keyboard = (await ui()).visible;
-      await keyboardOpen(null);
-      await page.waitForTimeout(400);
-    }
-    console.log(`${label} phone-select ${selector}: ${JSON.stringify(seen)}`);
     await setText(selector, "");
     await settle();
+    await mirror.type("hello world again", 20);
+    await settle();
+    const word = await pointOf(selector, 8);
+    await longPress(word);
+    await page.waitForTimeout(400);
+    // Headless Chromium's touch emulation does not select a word on a long press, as a phone's
+    // browser does: the selection the browser would make is made here, right after the press.
+    await mirrored.locator(selector).evaluate((field) => {
+      const doc = field.ownerDocument;
+      if (!(field as HTMLElement).isContentEditable) {
+        const control = field as HTMLInputElement;
+        if (control.selectionStart === control.selectionEnd) control.setSelectionRange(6, 11);
+        return;
+      }
+      const selection = doc.getSelection()!;
+      if (!selection.isCollapsed) return;
+      const walker = doc.createTreeWalker(field, NodeFilter.SHOW_TEXT);
+      const text = walker.nextNode() as Text;
+      selection.setBaseAndExtent(text, 6, text, 11);
+    });
+    await page.waitForTimeout(400);
+    const local = (await page.evaluate(() => (window as any).__mirrorInputLab.hybrid.local())) as {
+      text: string;
+      anchor: number;
+      head: number;
+    } | null;
+    await settle();
+    const shown = await pageSelection(selector);
+    const sel =
+      local === null
+        ? null
+        : [Math.min(local.anchor, local.head), Math.max(local.anchor, local.head)];
+    console.log(
+      `${label} phone-select ${selector}: here ${JSON.stringify(local)}, page ${JSON.stringify(shown)}`,
+    );
+    if (sel === null || sel[0] === sel[1]) {
+      // Headless emulation may not select on a long press: a double tap then.
+      misses.push(`${selector}: a long press selected nothing here`);
+      continue;
+    }
+    if (JSON.stringify(shown.sel) !== JSON.stringify(sel))
+      misses.push(
+        `${selector}: the page selected ${JSON.stringify(shown.sel)}, here ${JSON.stringify(sel)}`,
+      );
+    await mirror.type("X", 20);
+    await settle();
+    const after = await pageSelection(selector);
+    const expected = local!.text.slice(0, sel[0]) + "X" + local!.text.slice(sel[1]);
+    if (after.text !== expected)
+      misses.push(`${selector}: typing over the selection gave ${JSON.stringify(after.text)}`);
   }
   assert.deepEqual(misses, [], `${label} phone-select`);
-  console.log(
-    `${label}: long press, handles, double tap and 剪切/复制/粘贴/全选 select and edit the page's fields (${unsettled} waits for an ack ran out).`,
-  );
+  console.log(`${label}: a long press selects natively, and the page's selection follows.`);
 }
 
-// COMPOSER_SMOKE_ONLY=Desktop,rounds (any of Desktop, Phone, rounds, sends, slow-page, textarea,
-// paste, keyboard, voice, caret, after-enter, continuous, remount, fields, select-all, select-all-mac, midedit,
-// phone-select, slash-menu) runs part of it; COMPOSER_SMOKE_ONLY=gate runs only the gate. The runs
-// in NAMED_ONLY are long: they run only when named. A filter that names no run, names a run this
-// configuration leaves out (see leftOut), or selects nothing fails before anything runs.
+// COMPOSER_SMOKE_ONLY=Desktop,rounds (any of Desktop, Phone and the names in allRuns) runs part of
+// it. The runs in NAMED_ONLY are long: they run only when named. A filter that names no run, names
+// a run this configuration leaves out (see leftOut), or selects nothing fails before anything runs.
 // COMPOSER_SMOKE_SHARD=k/n then runs every n-th of what is selected (see `shard` below).
 const NAMED_ONLY = new Set([
-  "fields",
   "select-all",
   "select-all-mac",
   "midedit",
@@ -3320,24 +2694,11 @@ const NAMED_ONLY = new Set([
 ]);
 
 const only = (process.env.COMPOSER_SMOKE_ONLY ?? "").split(",").filter(Boolean);
-const phone = device === "iphone" || device === "pixel";
 /** Runs that exist only in some configurations, and why this one leaves them out. */
 const leftOut: Record<string, string | false> = {
   // The page's own typing into a focused composer is answered with whole snapshots without the
   // live tree, which the ack checks count against a run: dictation runs with it, as deployed.
   voice: !liveTree && "voice runs only with the live tree, and MIRROR_LIVE_TREE=0 here",
-  // On the legacy path the replay's own field holds the selection, and the page's changes patched
-  // into it over a slow link can collapse it (typing then lands beside it): only single-writer
-  // input promises the caret scenario there.
-  caret:
-    !(proxyInput || hybridInput || link.rttMs === 0) &&
-    "caret runs only with proxy or hybrid input, or legacy input over a direct link",
-  remount: !hybridInput && "remount runs only with hybrid input (SMOKE_INPUT=hybrid)",
-  // The legacy way syncs the whole field while a composition is open: it sends leftover pinyin or
-  // drops a phrase here (docs/records/2026-12-16-unified-input.md). Recorded, not promised.
-  continuous:
-    !(proxyInput || hybridInput) &&
-    "continuous runs only with proxy or hybrid input: the legacy way sends pinyin still composing",
 };
 const allRuns: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> = [
   ["Desktop", false, rounds, "rounds"],
@@ -3361,8 +2722,6 @@ const allRuns: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string
   ["Desktop", false, slashMenu, "slash-menu"],
   ["Phone", true, slashMenu, "slash-menu"],
   ["Phone", true, afterEnter, "after-enter"],
-  ["Desktop", false, fields, "fields"],
-  ["Phone", true, fields, "fields"],
   ["Desktop", false, selectAll, "select-all"],
   ["Phone", true, selectAll, "select-all"],
   ["Desktop", false, selectAllMac, "select-all-mac"],
@@ -3370,20 +2729,20 @@ const allRuns: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string
   ["Desktop", false, midEdit, "midedit"],
   ["Phone", true, midEdit, "midedit"],
   ["Phone", true, phoneSelect, "phone-select"],
+  ["Desktop", false, fieldKinds, "field-kinds"],
+  ["Phone", true, fieldKinds, "field-kinds"],
 ];
-const known = new Set(["gate", ...allRuns.flatMap(([label, , , name]) => [label, name])]);
-const selected = only.includes("gate")
-  ? []
-  : allRuns.filter(
-      ([label, , , name]) =>
-        !leftOut[name] &&
-        only.every((part) => part === label || part === name) &&
-        (!NAMED_ONLY.has(name) || only.includes(name)),
-    );
+const known = new Set(allRuns.flatMap(([label, , , name]) => [label, name]));
+const selected = allRuns.filter(
+  ([label, , , name]) =>
+    !leftOut[name] &&
+    only.every((part) => part === label || part === name) &&
+    (!NAMED_ONLY.has(name) || only.includes(name)),
+);
 /**
  * COMPOSER_SMOKE_SHARD=k/n runs every n-th of the selected runs, starting at the k-th, so one
  * configuration's runs split across n CI jobs. A shard left with none (one named run, n of 2) has
- * nothing to do. The gate is not sharded.
+ * nothing to do.
  */
 const shardMatch = /^([1-9]\d*)\/([1-9]\d*)$/.exec(process.env.COMPOSER_SMOKE_SHARD ?? "");
 if ((process.env.COMPOSER_SMOKE_SHARD ?? "") !== "" && shardMatch === null)
@@ -3399,17 +2758,15 @@ try {
     assert.ok(known.has(part), `COMPOSER_SMOKE_ONLY: no run is called ${JSON.stringify(part)}`);
     assert.ok(!leftOut[part], `COMPOSER_SMOKE_ONLY=${only.join(",")}: ${leftOut[part]}`);
   }
-  // The gate counts as a run.
   assert.ok(
-    only.includes("gate") || selected.length > 0,
+    selected.length > 0,
     `COMPOSER_SMOKE_ONLY=${only.join(",")} selects no run in this configuration`,
   );
   if (shard !== null)
     console.log(
       `composer-input shard ${shard.k}/${shard.n}: ${runs.map(([label, , , name]) => `${label} ${name}`).join(", ") || "nothing in this shard"}`,
     );
-  if (only.includes("gate")) await run(phone ? "Phone" : "Desktop", phone, gate);
-  else for (const [label, soft, body] of runs) await run(label, soft, body);
+  for (const [label, soft, body] of runs) await run(label, soft, body);
   console.log(`composer-input acks: ${JSON.stringify(measured)}`);
   if (liveTree) {
     console.log(`composer-input live tree: ${JSON.stringify(treeRuns)}`);

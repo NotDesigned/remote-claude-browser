@@ -12,18 +12,16 @@ const memory = (initial: Record<string, string> = {}) => {
   };
 };
 
-const offered = { proxy: true, hybrid: true, hybridDefault: false };
-const none = { proxy: false, hybrid: false, hybridDefault: false };
+const offered = { hybrid: true, hybridDefault: false };
+const none = { hybrid: false, hybridDefault: false };
 
 describe("input mode override", () => {
-  it("keeps ?input=legacy, ?input=hybrid and ?input=proxy for the tab's session", () => {
+  it("keeps ?input=legacy and ?input=hybrid for the tab's session", () => {
     const storage = memory();
     expect(inputModeOverride("?input=legacy", storage)).toBe("legacy");
     expect(inputModeOverride("", storage)).toBe("legacy");
     expect(inputModeOverride("?input=hybrid", storage)).toBe("hybrid");
     expect(inputModeOverride("", storage)).toBe("hybrid");
-    expect(inputModeOverride("?input=proxy", storage)).toBe("proxy");
-    expect(inputModeOverride("", storage)).toBe("proxy");
   });
 
   it("forgets the choice with ?input=auto, and a stored value it does not know", () => {
@@ -54,22 +52,17 @@ describe("input mode override", () => {
 
 describe("input mode", () => {
   it("is the gateway's default without a choice", () => {
-    expect(resolveInputMode(null, offered)).toBe("proxy");
+    expect(resolveInputMode(null, offered)).toBe("legacy");
     expect(resolveInputMode(null, { ...offered, hybridDefault: true })).toBe("hybrid");
     expect(resolveInputMode(null, none)).toBe("legacy");
   });
 
   it("follows a choice among what the gateway offers, and can always opt out", () => {
     expect(resolveInputMode("hybrid", offered)).toBe("hybrid");
-    expect(resolveInputMode("proxy", { ...offered, hybridDefault: true })).toBe("proxy");
     expect(resolveInputMode("legacy", { ...offered, hybridDefault: true })).toBe("legacy");
   });
 
   it("never turns on a mode the gateway does not offer", () => {
     expect(resolveInputMode("hybrid", none)).toBe("legacy");
-    expect(resolveInputMode("proxy", none)).toBe("legacy");
-    expect(resolveInputMode("hybrid", { proxy: true, hybrid: false, hybridDefault: false })).toBe(
-      "proxy",
-    );
   });
 });

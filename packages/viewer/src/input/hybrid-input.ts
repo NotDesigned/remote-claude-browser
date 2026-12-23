@@ -51,8 +51,8 @@ import { isElement } from "./pointer";
 import type { SettledAck } from "./input-seq";
 import { menuOpenFor, SEND_BUTTON, SEND_CONTROLS, sendBlockedFor } from "./page-controls";
 import { domField, hybridFieldElement, type HybridField } from "./hybrid-field";
-import { commonEnds } from "./proxy-plan";
 import {
+  commonEnds,
   holds,
   mapSel,
   planHybridEdit,

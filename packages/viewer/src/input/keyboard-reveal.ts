@@ -3,13 +3,12 @@
  * (presentation.ts defers the keyboard's resize), so a field at the bottom of the page, such as
  * claude.ai's composer, ends up behind the keyboard: on iOS and Android Chrome the keyboard covers
  * the bottom of the window (the visual viewport shrinks), and in Android WebViews the window
- * shrinks and the stage clips the bottom of the page. With single-writer input the focused element
- * is the proxy, which the browser cannot usefully scroll into view (it is fixed, and focused
- * without scrolling), so the viewer moves the replay up itself: by as much as the caret line and,
- * where it fits, the bottom of the field need to be above the keyboard. It never moves the page
- * further than its bottom edge, so with no keyboard it moves nothing, and it moves back when the
- * keyboard closes or the field loses focus.
+ * shrinks and the stage clips the bottom of the page. So the viewer moves the replay up itself: by
+ * as much as the caret line and, where it fits, the bottom of the field need to be above the
+ * keyboard. It never moves the page further than its bottom edge, so with no keyboard it moves
+ * nothing, and it moves back when the keyboard closes or the field loses focus.
  */
+import { deepActiveElement, isTextEditable } from "./keys";
 
 /** Space kept between the caret or field and the keyboard's edge. */
 export const REVEAL_MARGIN = 12;
@@ -48,8 +47,66 @@ export function revealShift(geometry: RevealGeometry, margin = REVEAL_MARGIN): n
   return Math.round(Math.min(shift, hidden));
 }
 
+/** How a point of `doc`, in a frame somewhere inside `top`, maps to `top`: x + p * scale. */
+export function frameTransform(
+  doc: Document,
+  top: Document,
+): { x: number; y: number; scale: number } | null {
+  let x = 0;
+  let y = 0;
+  let scale = 1;
+  let current = doc;
+  const seen = new Set<Document>();
+  while (current !== top) {
+    if (seen.has(current)) return null;
+    seen.add(current);
+    let frame: Element | null;
+    try {
+      frame = current.defaultView?.frameElement ?? null;
+    } catch {
+      return null;
+    }
+    if (frame === null) return null;
+    const rect = frame.getBoundingClientRect();
+    const layout = frame as HTMLElement;
+    const ratio = layout.offsetWidth > 0 ? rect.width / layout.offsetWidth : 1;
+    x = rect.left + (x + layout.clientLeft) * ratio;
+    y = rect.top + (y + layout.clientTop) * ratio;
+    scale *= ratio;
+    current = frame.ownerDocument;
+  }
+  return { x, y, scale };
+}
+
+/** The caret and its field, in viewer client coordinates. */
+interface CaretLine {
+  top: number;
+  bottom: number;
+  fieldBottom?: number;
+}
+
+/** The caret line of the text field `replay` has focused, as now drawn in `viewer`. */
+export function focusedCaretLine(replay: Document, viewer: Document): CaretLine | null {
+  const active = deepActiveElement(replay);
+  if (active === null || !isTextEditable(active)) return null;
+  const map = frameTransform(active.ownerDocument, viewer);
+  if (map === null) return null;
+  const field = active.getBoundingClientRect();
+  const selection = active.ownerDocument.getSelection();
+  const range = selection !== null && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+  const rect =
+    range !== null && active.contains(range.endContainer) ? range.getBoundingClientRect() : null;
+  // A text input's caret, or one in an empty line, has no rect: its field stands for it.
+  const line = rect !== null && rect.height > 0 ? rect : field;
+  return {
+    top: map.y + line.top * map.scale,
+    bottom: map.y + line.bottom * map.scale,
+    fieldBottom: map.y + field.bottom * map.scale,
+  };
+}
+
 /** Where the visible part of the window is, from `visualViewport` when there is one. */
-export function visibleArea(view: Window): { top: number; bottom: number } {
+function visibleArea(view: Window): { top: number; bottom: number } {
   const visual = view.visualViewport;
   if (visual && visual.height > 0) {
     // offsetTop is from the layout viewport, which client coordinates are relative to.
@@ -61,18 +118,12 @@ export function visibleArea(view: Window): { top: number; bottom: number } {
 export interface KeyboardRevealOptions {
   view: Window;
   host: HTMLElement;
-  /** Someone types in a field (the proxy, or a replay field on the legacy path). */
+  /** Someone types in a field of the replay. */
   editing(): boolean;
-  /** The caret and its field, in viewer client coordinates, as now drawn. */
-  caret(): {
-    top: number;
-    bottom: number;
-    fieldBottom?: number;
-  } | null;
+  /** The caret and its field, as now drawn (focusedCaretLine). */
+  caret(): CaretLine | null;
   /** The bottom of the replayed page, as now drawn (null when there is none). */
   contentBottom(): number | null;
-  /** The shift changed: what is drawn over the replay follows it. */
-  moved?(shift: number): void;
 }
 
 export interface KeyboardReveal {
@@ -102,7 +153,6 @@ export function createKeyboardReveal(options: KeyboardRevealOptions): KeyboardRe
       host.style.removeProperty(SHIFT_PROPERTY);
       delete host.dataset.keyboardShift;
     }
-    options.moved?.(shift);
   };
 
   const measure = () => {
@@ -134,7 +184,7 @@ export function createKeyboardReveal(options: KeyboardRevealOptions): KeyboardRe
         frame = null;
         measure();
       });
-    // The overlay measures its caret in a frame of its own, and a keyboard animates open.
+    // A keyboard animates open.
     if (followUp !== null) clearTimeout(followUp);
     followUp = setTimeout(() => {
       followUp = null;

@@ -276,18 +276,13 @@ describe("keyboard-driven resizes", () => {
 });
 
 describe("editing on a phone", () => {
-  const field = (
-    tag: string,
-    attributes: Record<string, string> = {},
-    ownerDocument?: unknown,
-  ) => ({
+  const field = (tag: string, ownerDocument?: unknown) => ({
     tagName: tag.toUpperCase(),
     type: "text",
     disabled: false,
     readOnly: false,
     isContentEditable: false,
     ownerDocument,
-    getAttribute: (name: string) => attributes[name] ?? null,
   });
   const phone = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile/15E148";
   const phoneView = {
@@ -306,38 +301,29 @@ describe("editing on a phone", () => {
     return { doc, inside, host: host as unknown as HTMLElement };
   };
 
-  it("counts single-writer input's proxy, which lives outside the mirror, as editing", () => {
-    const { doc, host } = page(phoneView);
-    doc.activeElement = field("textarea", { "data-proxy-input": "true" }, doc);
-    expect(editingIn(host)).toBe(true);
-    // The password proxy is an input.
-    doc.activeElement = field("input", { "data-proxy-input": "true" }, doc);
-    expect(editingIn(host)).toBe(true);
-  });
-
-  it("still counts a field in the mirror or in the replay's frame, and nothing else", () => {
+  it("counts a field in the mirror or in the replay's frame, and nothing else", () => {
     const { doc, inside, host } = page(phoneView);
-    const own = field("textarea", {}, doc);
+    const own = field("textarea", doc);
     doc.activeElement = own;
     expect(editingIn(host)).toBe(false);
     inside.add(own);
     expect(editingIn(host)).toBe(true);
-    doc.activeElement = field("input", {}, {});
+    doc.activeElement = field("input", {});
     expect(editingIn(host)).toBe(true);
     doc.activeElement = doc.body;
     expect(editingIn(host)).toBe(false);
   });
 
-  it("is never editing on a desktop, proxy or not", () => {
+  it("is never editing on a desktop", () => {
     const { doc, host } = page({
       navigator: { userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome/130" },
       matchMedia: () => ({ matches: false }),
     });
-    doc.activeElement = field("textarea", { "data-proxy-input": "true" }, doc);
+    doc.activeElement = field("textarea", {});
     expect(editingIn(host)).toBe(false);
   });
 
-  it("defers the keyboard's height-only resize while the proxy has focus", () => {
+  it("defers the keyboard's height-only resize while a field of the replay has focus", () => {
     const { controller, host, send } = fixture();
     controller.snapshotApplied(snapshot());
     expect(controller.canInput("a", "dom")).toBe(true);
@@ -345,7 +331,7 @@ describe("editing on a phone", () => {
     Object.assign(doc, {
       defaultView: phoneView,
       body: field("body"),
-      activeElement: field("textarea", { "data-proxy-input": "true" }, doc),
+      activeElement: field("textarea", {}),
     });
     Object.assign(host, { contains: () => false });
     send.mockClear();

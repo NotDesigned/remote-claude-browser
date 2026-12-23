@@ -19,8 +19,7 @@
  * keyboard, which closes once nothing is focused, stays open, and no key lands on the page body
  * while the remote focus report is on its way.
  */
-import type { RemoteFocus } from "@mirror/protocol";
-import { replayEditableText } from "./predict-patch";
+import { editableText, type RemoteFocus } from "@mirror/protocol";
 import { caretToEnd } from "./caret-tail";
 import { deepActiveElement, editingHostOf, isTextEditable } from "./keys";
 import { isElement } from "./pointer";
@@ -40,11 +39,6 @@ export interface FocusFollowOptions {
   followsByItself: boolean;
   /** Puts focus back into the mirror once the remote page has no field focused. */
   focusMirror(): void;
-  /**
-   * Single-writer input is on (proxy-input.ts): typing always goes to the hidden keyboard, which is
-   * then the proxy, and never to a replay field; the proxy blurs itself after a grace period.
-   */
-  proxyMode?(): boolean;
   /**
    * The page's `field` holds `text` already (typed after sending, maybe nothing): true when hybrid
    * input edits the field (hybrid-input.ts), which takes it as the page's text; inserted here, it
@@ -103,7 +97,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
   const docs = new Set<Document>();
 
   const mirrorField = (focus: RemoteFocus): Element | null => {
-    if (focus.id < 0 || options.proxyMode?.() === true) return null;
+    if (focus.id < 0) return null;
     const node = options.getNode(focus.id);
     return isElement(node) && node.isConnected && isTextEditable(node) ? node : null;
   };
@@ -154,7 +148,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
   const textAtEnter = new WeakMap<Element, string>();
   const textOf = (field: Element) =>
     (field as HTMLElement).isContentEditable
-      ? replayEditableText(field)
+      ? editableText(field)
       : ((field as HTMLInputElement).value ?? "");
   /** The field (an editing host itself) last typed in: once the page removes it, see carryInto. */
   let typedIn: Element | null = null;
@@ -222,7 +216,6 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
       remote = focus;
       const ours = options.rootDoc.hasFocus() || hiddenHasFocus();
       if (!focus.editable) {
-        if (options.proxyMode?.() === true) return;
         // Letters typed into the hidden textarea now would become text the page has nowhere to
         // put, and its single-key shortcuts would stop working.
         if (hiddenHasFocus()) {
