@@ -5,8 +5,7 @@
  *   pnpm -F @mirror/gateway exec tsx src/browser/normalization.accept.ts
  */
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
-import { access, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +16,7 @@ import type { TargetRef } from "../types";
 import { agentBridgeChannel } from "./bridge";
 import { createAgentLink } from "./agentlink";
 import { launchBrowser } from "./launch";
+import { ownDisplay } from "./own-display";
 
 const TIMEOUT_MS = 20_000;
 
@@ -28,25 +28,6 @@ async function waitFor<T>(description: string, read: () => T | undefined | Promi
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   throw new Error(`Timed out waiting for ${description}`);
-}
-
-async function startXvfb(): Promise<ChildProcess | undefined> {
-  if (process.env.DISPLAY) return undefined;
-  const displayNumber = 300 + (process.pid % 200);
-  const display = `:${displayNumber}`;
-  const child = spawn("Xvfb", [display, "-screen", "0", "1280x800x24", "-nolisten", "tcp"], {
-    stdio: "ignore",
-  });
-  await waitFor("Xvfb", async () => {
-    try {
-      await access(`/tmp/.X11-unix/X${displayNumber}`);
-      return true;
-    } catch {
-      return undefined;
-    }
-  });
-  process.env.DISPLAY = display;
-  return child;
 }
 
 async function listen(server: Server): Promise<number> {
@@ -186,7 +167,7 @@ async function main(): Promise<void> {
   const port = await listen(server);
   const crossOriginPort = await listen(crossOriginServer);
   const profile = await mkdtemp(join(tmpdir(), "mirror-normalization-"));
-  const xvfb = await startXvfb();
+  const display = await ownDisplay();
   const browser = await launchBrowser({
     executablePath: process.env.CHROME_PATH ?? "/usr/bin/google-chrome",
     headful: true,
@@ -240,7 +221,7 @@ async function main(): Promise<void> {
     );
   } finally {
     await browser.close();
-    xvfb?.kill("SIGTERM");
+    display.close();
     await closeServer(server);
     await closeServer(crossOriginServer);
     await rm(profile, { force: true, recursive: true, maxRetries: 5, retryDelay: 100 });
