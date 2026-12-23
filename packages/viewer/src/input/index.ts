@@ -16,6 +16,7 @@ import { createFocusFollower, followsFocusByItself } from "./focus-follow";
 import { attachPxKeyboard, type PxKeyboard } from "../px-ime";
 import { onRemoteFocus } from "../remote-focus";
 import { attachPointerCapture, createTouchMouseFilter, type SendInput } from "./pointer";
+import { createPressMark } from "./press-mark";
 import { attachTouchCapture } from "./touch";
 import { attachWheelCapture } from "./wheel";
 import type { HybridInput } from "./hybrid-input";
@@ -60,9 +61,20 @@ function quietCorrections(doc: Document): () => void {
 }
 
 /** Install every capture listener in the rrweb document set, never above the replay iframe. */
-export function attachMirrorInput(options: MirrorInputOptions): () => void {
-  const rootDoc = options.replayer.iframe.contentDocument;
+export function attachMirrorInput(mirror: MirrorInputOptions): () => void {
+  const rootDoc = mirror.replayer.iframe.contentDocument;
   if (rootDoc === null) return () => {};
+  const press = createPressMark({
+    getNode: (id) => mirror.replayer.getMirror().getNode(id),
+    outstanding: mirror.acks.pressOutstanding,
+  });
+  const options: MirrorInputOptions = {
+    ...mirror,
+    send(message) {
+      mirror.send(message);
+      press.sent(message);
+    },
+  };
   const getNodeId = (node: Node) => options.replayer.getMirror().getId(node);
   const forwardedClock = createForwardedInputClock();
   const documents = new Map<Document, () => void>();
@@ -98,7 +110,10 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
     handOver: options.hybrid.handOver,
     pressOutstanding: options.acks.pressOutstanding,
   });
-  const stopSettling = options.acks.subscribe((settled) => follower.settled(settled.edit));
+  const stopSettling = options.acks.subscribe((settled) => {
+    press.settled();
+    follower.settled(settled.edit);
+  });
   const stopFollowing = onRemoteFocus(options.replayer, (reported) => {
     // The page counts a date, time or number input as a text field; here it is a control whose
     // own picker or spinner edits it (isTextEditable), never a hidden keyboard.
@@ -333,6 +348,7 @@ export function attachMirrorInput(options: MirrorInputOptions): () => void {
   attachDocument(rootDoc);
   return () => {
     active = false;
+    press.clear();
     stopFollowing();
     stopSettling();
     hidden?.dispose();
