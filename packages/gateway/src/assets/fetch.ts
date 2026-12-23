@@ -3,7 +3,9 @@
  *
  * Lane A is the browser. It loads the asset for the frame whose document names it, as what a site
  * gives a page depends on who asks: another origin's request can be refused, or lack its cookies.
- * What a second request does not get at all is taken from the page itself, which has it already.
+ * Such a load also has to be one the frame's own scripts could make (its policy's connect-src),
+ * which a font or a picture of the page need not be: the tab's main frame is asked next, whose
+ * policy is another. What neither gets is taken from the page itself, which has it already.
  * Lane B, the gateway's own HTTP client, is used for Range requests and, only with
  * MIRROR_ASSET_DIRECT_FALLBACK=all, when Lane A has nothing (see AssetDirectFallback).
  * Browser-plane access is injected through CdpSend; this module never imports the browser.
@@ -56,31 +58,43 @@ export type DirectRequest = (
 ) => Promise<DirectResponse>;
 
 /**
- * AssetFetcherDeps.sessionsFor over a workspace's targets: those of one tab, or of all of them; the
- * one that shows the document first, else a page.
+ * The CDP sessions an asset's document can be in: a tab's own, and the others, such as those of its
+ * frames that show another site (an artifact in claude.ai).
+ */
+export interface AssetSessions {
+  page: string;
+  others: string[];
+}
+
+/**
+ * AssetFetcherDeps.sessionsFor over a workspace's targets, or over those of one tab. The page is the
+ * tab that shows the document, itself or in a frame, else any.
  */
 export function assetSessions(
   targets: readonly TargetRef[],
   { tabId, shows }: { tabId?: string; shows(targetId: string): boolean },
-): string[] {
+): AssetSessions | undefined {
   const byId = new Map(targets.map((target) => [target.targetId, target]));
-  const inTab = (target: TargetRef | undefined): boolean =>
-    target !== undefined &&
-    (target.targetId === tabId || inTab(byId.get(target.parentTargetId ?? "")));
-  const rank = (target: TargetRef) => (shows(target.targetId) ? 0 : target.type === "page" ? 1 : 2);
-  return targets
-    .filter((target) => tabId === undefined || inTab(target))
-    .sort((a, b) => rank(a) - rank(b))
-    .map((target) => target.sessionId);
+  const tabOf = (target: TargetRef | undefined): TargetRef | undefined =>
+    target?.type === "iframe" ? tabOf(byId.get(target.parentTargetId ?? "")) : target;
+  const candidates = targets.filter(
+    (target) => tabId === undefined || tabOf(target)?.targetId === tabId,
+  );
+  const page =
+    tabOf(candidates.find(({ targetId }) => shows(targetId))) ??
+    candidates.find(({ type }) => type === "page");
+  return (
+    page && {
+      page: page.sessionId,
+      others: candidates.filter((target) => target !== page).map(({ sessionId }) => sessionId),
+    }
+  );
 }
 
 export interface AssetFetcherDeps {
   send: CdpSend;
-  /**
-   * The CDP sessions the asset's document can be in, likeliest first: its tab, and the frames that
-   * have a session of their own (another site's, such as an artifact in claude.ai).
-   */
-  sessionsFor(ref: AssetRef): string[] | Promise<string[]>;
+  /** undefined: the asset's tab is gone. */
+  sessionsFor(ref: AssetRef): AssetSessions | undefined;
   /** Optional integration override for a session-specific UA. */
   userAgentFor?: (ref: AssetRef, cdpSessionId: string) => string | Promise<string>;
   /** The profile's local Mihomo endpoint, shared by every direct/range request for this workspace. */
@@ -193,9 +207,8 @@ export function createAssetFetcher(deps: AssetFetcherDeps): ManagedAssetFetcher 
         pools.set(request.ref.sessionId, pool);
       }
       const activePool = pool;
-      const sessions = await deps.sessionsFor(request.ref);
-      const cdpSessionId = sessions[0];
-      if (activePool.closed || cdpSessionId === undefined) {
+      const sessions = deps.sessionsFor(request.ref);
+      if (activePool.closed || sessions === undefined) {
         throw new Error(`Asset tab is not attached: ${request.ref.tabId}`);
       }
       // A request whose workspace was released while it looked up credentials must not go out.
@@ -209,8 +222,12 @@ export function createAssetFetcher(deps: AssetFetcherDeps): ManagedAssetFetcher 
 
       if (new URL(request.ref.url).protocol === "blob:") {
         counts.blob += 1;
-        const owner = await owningFrame(deps.send, sessions, request.ref.documentUrl);
-        return fetchBrowserObject(deps, request.ref, owner);
+        const { owner } = await framesFor(deps.send, sessions, request.ref.documentUrl);
+        return fetchBrowserObject(deps, request.ref, owner).catch((error: unknown) =>
+          fetchPageCopy(deps.send, request.ref.url, owner).catch(() => {
+            throw error;
+          }),
+        );
       }
 
       if (request.range !== undefined) {
@@ -221,17 +238,23 @@ export function createAssetFetcher(deps: AssetFetcherDeps): ManagedAssetFetcher 
           );
         }
         counts.direct.range += 1;
-        return fetchDirect(deps, directRequest, request, cdpSessionId);
+        return fetchDirect(deps, directRequest, request, sessions.page);
       }
 
       let failure: unknown;
       try {
-        const owner = await owningFrame(deps.send, sessions, request.ref.documentUrl);
-        const response = await fetchThroughCdp(deps, request.ref, owner).catch((error: unknown) =>
-          fetchPageCopy(deps.send, request.ref.url, owner).catch(() => {
-            throw error;
-          }),
-        );
+        const { ref } = request;
+        const { owner, main } = await framesFor(deps.send, sessions, ref.documentUrl);
+        const response = await fetchThroughCdp(deps, ref, owner)
+          .catch((error: unknown) => {
+            if (owner.frameId === main.frameId) throw error;
+            return fetchThroughCdp(deps, ref, main);
+          })
+          .catch((error: unknown) =>
+            fetchPageCopy(deps.send, ref.url, owner).catch(() => {
+              throw error;
+            }),
+          );
         counts.cdp += 1;
         return response;
       } catch (error) {
@@ -250,7 +273,7 @@ export function createAssetFetcher(deps: AssetFetcherDeps): ManagedAssetFetcher 
         throw new Error("The browser could not load the asset", { cause: failure });
       }
       counts.direct["cdp-failed"] += 1;
-      return fetchDirect(deps, directRequest, request, cdpSessionId);
+      return fetchDirect(deps, directRequest, request, sessions.page);
     },
     closeSession,
     lanes: () => ({
@@ -552,14 +575,15 @@ function* framesOf<T extends FrameTree>(tree: T): Generator<T> {
 }
 
 /**
- * The frame that shows the asset's document. A page that has changed its address since still has
- * the same origin, which is what sites go by; the tab's main frame stands for a frame that is gone.
+ * The frame that shows the asset's document, and the tab's main frame. A page that has changed its
+ * address since still has the same origin, which is what sites go by; the main frame stands for a
+ * frame that is gone.
  */
-async function owningFrame(
+async function framesFor(
   send: CdpSend,
-  sessions: readonly string[],
+  sessions: AssetSessions,
   documentUrl: string | undefined,
-): Promise<Frame> {
+): Promise<{ owner: Frame; main: Frame }> {
   const framesIn = async (sessionId: string) => {
     const { frameTree } = (await send(sessionId, "Page.getFrameTree")) as { frameTree?: FrameTree };
     if (!frameTree?.frame.id) throw new Error("CDP did not return a valid main frame id");
@@ -569,21 +593,29 @@ async function owningFrame(
       url: url?.replace(/#.*/s, ""),
     }));
   };
-  const [first, ...rest] = sessions as [string, ...string[]];
-  const frames = await framesIn(first);
   const address = documentUrl?.replace(/#.*/s, "");
-  const exact = () => frames.find(({ url }) => url !== undefined && url === address);
-  if (address === undefined || exact() || rest.length === 0) return exact() ?? frames[0]!;
-  const others = rest.map((session) =>
-    withDeadline(framesIn(session), FRAME_LOOKUP_MS, "The frame did not answer").catch(() => []),
+  const origin = address === undefined ? "null" : (URL.parse(address)?.origin ?? "null");
+  const frames = await framesIn(sessions.page);
+  const main = frames[0]!;
+  const shown = (among: typeof frames) =>
+    among.find(({ url }) => url !== undefined && url === address);
+  const here = address === undefined ? main : shown(frames);
+  if (here) return { owner: here, main };
+  const elsewhere = sessions.others.map(async (session) => {
+    const theirs = await framesIn(session);
+    frames.push(...theirs);
+    return shown(theirs) ?? Promise.reject(new Error("Not here"));
+  });
+  const owner = await withDeadline(
+    Promise.any(elsewhere),
+    FRAME_LOOKUP_MS,
+    "The frames did not answer",
+  ).catch(
+    () =>
+      frames.find(({ url }) => origin !== "null" && URL.parse(url ?? "")?.origin === origin) ??
+      main,
   );
-  frames.push(...(await Promise.all(others)).flat());
-  const origin = URL.parse(address)?.origin;
-  return (
-    exact() ??
-    frames.find(({ url }) => origin !== "null" && URL.parse(url ?? "")?.origin === origin) ??
-    frames[0]!
-  );
+  return { owner, main };
 }
 
 interface ResourceTree extends FrameTree {

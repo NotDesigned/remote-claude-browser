@@ -195,7 +195,7 @@ async function main(): Promise<void> {
     // The mirror's assets load through each tab's own frame, so with that tab's cookies.
     const assets = createAssetFetcher({
       send: scope.send,
-      sessionsFor: (ref) => [sessionOf(ref.tabId)!],
+      sessionsFor: (ref) => ({ page: sessionOf(ref.tabId)!, others: [] }),
       directFallback: "off",
     });
     for (const [tab, name, cookie] of [
