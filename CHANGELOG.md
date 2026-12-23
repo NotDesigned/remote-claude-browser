@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.8.3] - 2026-12-23
+
+### 新增
+
+无
+
+### 变更
+
 - 在 Safari 里用中文输入法，按回车选定文字时不再把单行输入框的内容提交出去（0.8.0 引入）。
 - 在多行输入框里按回车换行后接着打字，文字留在新的一行；没填完的日期和数字不再被清空；往已填好的密码中间插入表情或带换行的文字，后面的字符不再变成星号。
 - 页面脚本只设置下拉框、数字、日期这类控件的值，不再接受写进文本框和密码框的请求。0.8.0 之前打开、至今没刷新的页面，在密码框里打字会看到「输入未同步」，刷新即可。
@@ -1012,7 +1030,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.2...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.7.3...v0.8.0
