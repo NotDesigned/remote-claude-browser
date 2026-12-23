@@ -170,10 +170,10 @@ export function App() {
         bars={bars}
         status={shellStatus}
         busy={
-          activeChrome?.loading
-            ? "网页加载中"
-            : runtime.state.downloads.some(({ state }) => state === "active")
-              ? "正在下载"
+          runtime.state.downloads.some(({ state }) => state === "active")
+            ? "正在下载"
+            : activeChrome?.loading
+              ? "网页加载中"
               : null
         }
       >
