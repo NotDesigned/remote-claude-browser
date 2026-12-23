@@ -63,7 +63,7 @@ function setup(at: Record<number, number> = {}, heights: Record<number, number> 
     /** The page reports a position; what the replay is left to do. */
     page(id: number, y: number, end?: true) {
       const event = scrollEvent(id, 0, y);
-      Object.assign(event.data, end && { end });
+      if (end) Object.assign((event as { data: object }).data, { end });
       return filter(event, { tab: "T1", nowMs: clock.now });
     },
   };
