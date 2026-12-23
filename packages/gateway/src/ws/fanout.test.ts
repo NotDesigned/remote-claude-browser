@@ -86,23 +86,28 @@ describe("fan-out to viewers", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  it("sends the first delta after a quiet moment at once and batches what follows it", () => {
+  it("sends what changed in one moment together at once, and batches what follows it", () => {
     const hub = readyHub();
     const fanout = new Fanout(30);
     const socket = new MockSocket();
     fanout.addViewer(new ViewerConn(socket, () => hub.joinPayload()), "s");
     socket.take();
 
+    // A pointer move: the page changes what it left, then what it entered.
     publishEvent(hub, fanout, 10);
-    expect(socket.take()).toMatchObject([{ t: "delta", seq: 2 }]);
     publishEvent(hub, fanout, 11);
+    vi.advanceTimersByTime(1);
+    expect(socket.take()).toMatchObject([{ t: "delta", seq: 2, data: [{}, {}] }]);
     publishEvent(hub, fanout, 12);
-    expect(socket.sent).toEqual([]);
-    vi.advanceTimersByTime(30);
-    expect(socket.take()).toMatchObject([{ t: "delta", seq: 3 }]);
-    vi.advanceTimersByTime(30);
     publishEvent(hub, fanout, 13);
-    expect(socket.take()).toMatchObject([{ t: "delta", seq: 5 }]);
+    vi.advanceTimersByTime(28);
+    expect(socket.sent).toEqual([]);
+    vi.advanceTimersByTime(2);
+    expect(socket.take()).toMatchObject([{ t: "delta", seq: 4, data: [{}, {}] }]);
+    vi.advanceTimersByTime(30);
+    publishEvent(hub, fanout, 14);
+    vi.advanceTimersByTime(1);
+    expect(socket.take()).toMatchObject([{ t: "delta", seq: 6 }]);
     fanout.close();
   });
 
@@ -234,6 +239,7 @@ describe("fan-out to viewers", () => {
     const stringify = vi.spyOn(JSON, "stringify");
     try {
       fanout.publishToSession("s", delta);
+      vi.advanceTimersByTime(1);
       expect(stringify).not.toHaveBeenCalled();
     } finally {
       stringify.mockRestore();
