@@ -181,6 +181,8 @@ export interface SlowProxy {
   /** The messages of the newest WebSocket, from the viewer and to it. */
   up: WireMessage[];
   down: WireMessage[];
+  /** Cuts every connection, with what is on its way, and takes no new one for `ms`. */
+  drop(ms?: number): void;
   stop(): Promise<void>;
 }
 
@@ -241,7 +243,9 @@ export async function slowProxy(
     });
     from.on("error", () => to.destroy());
   };
+  let deadUntil = 0;
   const server = createServer((viewer) => {
+    if (performance.now() < deadUntil) return void viewer.destroy();
     const gateway = connect(target, "127.0.0.1");
     let websocket = false;
     for (const socket of [viewer, gateway]) {
@@ -259,8 +263,12 @@ export async function slowProxy(
     server.listen(0, "127.0.0.1", resolve);
   });
   proxy.port = (server.address() as { port: number }).port;
-  proxy.stop = async () => {
+  proxy.drop = (ms = 0) => {
+    deadUntil = performance.now() + ms;
     for (const socket of open) socket.destroy();
+  };
+  proxy.stop = async () => {
+    proxy.drop();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   };
   return proxy;
