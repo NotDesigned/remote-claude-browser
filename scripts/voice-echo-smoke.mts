@@ -321,7 +321,15 @@ async function viewerSide(browser: Browser, engine: string) {
 }
 
 const engine = process.env.VOICE_SMOKE_BROWSER ?? "chromium";
+/** On nobody's speaker: Chromium is muted, and WebKit, which has no such switch, finds no server. */
+const SILENT_ENV = {
+  ...process.env,
+  PULSE_SERVER: "unix:/nonexistent",
+  PIPEWIRE_REMOTE: "/nonexistent",
+  ALSA_CONFIG_PATH: "/dev/null",
+};
 const args = [
+  "--mute-audio",
   "--use-fake-device-for-media-stream",
   "--use-fake-ui-for-media-stream",
   "--autoplay-policy=no-user-gesture-required",
@@ -332,7 +340,10 @@ try {
     cdp !== undefined
       ? await chromium.connectOverCDP(cdp)
       : // As the server runs it: no capture device, no fake one either.
-        await chromium.launch({ executablePath: process.env.CHROME_PATH });
+        await chromium.launch({
+          executablePath: process.env.CHROME_PATH,
+          args: ["--mute-audio"],
+        });
   try {
     await serverSide(chrome);
   } finally {
@@ -341,7 +352,7 @@ try {
   if (process.env.VOICE_SMOKE_ONLY !== "server") {
     const viewer =
       engine === "webkit"
-        ? await webkit.launch()
+        ? await webkit.launch({ env: SILENT_ENV })
         : await chromium.launch({ executablePath: process.env.CHROME_PATH, args });
     try {
       await viewerSide(viewer, engine);
