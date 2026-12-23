@@ -430,7 +430,7 @@ export function replayScrollerElement(
 }
 
 /** A scroller of a replayed page, as the wire names it, and how far it is scrolled. */
-function replayScroller(
+export function replayScroller(
   replayer: Pick<Replayer, "iframe" | "getMirror">,
   node: Node,
 ): { nodeId: number; read(): { x: number; y: number } } | null {

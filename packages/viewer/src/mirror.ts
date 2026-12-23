@@ -119,8 +119,11 @@ export interface MirrorOpts {
   attachInteraction?(tab: TabId, replayer: Replayer): () => void;
   /** Sees each Replayer from before its snapshot is cast until it is destroyed. */
   watchReplayer?(tab: TabId, replayer: Replayer): () => void;
-  /** Called before some of the page's changes are applied, and what it returns after them. */
-  applying?(tab: TabId, replayer: Replayer): () => void;
+  /**
+   * Called before some of the page's changes are applied, and what it returns after them.
+   * `resized`: another size of the page is among them.
+   */
+  applying?(tab: TabId, replayer: Replayer, resized: boolean): () => void;
   onSnapshotApplied?(snapshot: Snapshot): void;
   /** The page in view reported a new viewport size between snapshots. */
   onViewportResized?(tab: TabId, size: { w: number; h: number }): void;
@@ -435,7 +438,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
         return;
       case "apply": {
         const live = state!;
-        const applied = opts.applying?.(live.tab, live.replayer);
+        const resized = plan.data.some((event) => viewportResize(event) !== null);
+        const applied = opts.applying?.(live.tab, live.replayer, resized);
         for (const event of plan.data) {
           if (!addEvent(live, event)) return;
           const size = viewportResize(event);

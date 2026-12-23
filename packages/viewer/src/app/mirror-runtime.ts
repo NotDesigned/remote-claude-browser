@@ -46,10 +46,11 @@ import { createEchoFilter, localFieldText } from "../pipeline/echo";
 import {
   createScrollFilter,
   replayScrollPosition,
+  replayScroller,
   replayScrollerElement,
   watchReplayScrollRestores,
 } from "../pipeline/scroll";
-import { holdSight } from "../pipeline/sight";
+import { holdSight, scrolledInSight } from "../pipeline/sight";
 import { createPresentation, editingIn } from "../presentation";
 import {
   createLatencyProbe,
@@ -461,11 +462,16 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       hybridInput.patched();
     },
     watchReplayer: (_tab, replayer) => watchReplayScrollRestores(replayer, scroll),
-    applying(tab, replayer) {
+    applying(tab, replayer, resized) {
       // What the page's changes do to a scroller here (what is in sight held in place, a shorter
       // page) is nobody's scroll.
       const held = scroll.scrolled(tab);
-      const settle = scroll.scrollers(tab).flatMap((nodeId) => {
+      const nodes = new Set(scroll.scrollers(tab));
+      // Another size also moves what has never been scrolled since the page was built here.
+      if (resized)
+        for (const scroller of scrolledInSight(replayer.iframe.contentDocument!))
+          nodes.add(replayScroller(replayer, scroller)?.nodeId ?? -1);
+      const settle = [...nodes].flatMap((nodeId) => {
         const scroller = replayScrollerElement(replayer, nodeId);
         if (scroller === null) return [];
         const before = scroller.scrollTop;
