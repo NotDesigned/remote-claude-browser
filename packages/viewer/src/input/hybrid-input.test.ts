@@ -533,6 +533,18 @@ describe("hybrid input: delivery", () => {
       expect(enters(t)).toEqual([]);
     });
 
+    it("is not sent when it went down as Enter for the IME alone (Safari)", () => {
+      const t = setup({ tag: "input" });
+      t.focus();
+      t.emit("compositionstart", { data: "" });
+      t.set("你好");
+      // Safari ends the composition before the key that confirmed it.
+      t.emit("compositionend", { data: "你好" });
+      t.emit("keydown", { key: "Enter", code: "Enter", keyCode: 229 });
+      t.emit("keyup", { key: "Enter", code: "Enter", keyCode: 13 });
+      expect(t.log()).toEqual(["text:你好"]);
+    });
+
     it("is not sent twice when the key also went down as Enter", () => {
       const t = setup({ tag: "input" });
       t.focus();

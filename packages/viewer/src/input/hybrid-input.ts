@@ -1157,7 +1157,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     personActs(session.field.element);
     if (session.composing || isImePlaceholderKey(event)) {
       session.lastKey = null;
-      unnamedKey = { composed: session.composing || event.isComposing };
+      // Safari names an IME's Enter, which it sends once the composition has ended.
+      unnamedKey =
+        event.key === "Enter" ? null : { composed: session.composing || event.isComposing };
       return;
     }
     unnamedKey = null;
