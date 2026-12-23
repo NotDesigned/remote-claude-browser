@@ -107,7 +107,7 @@ export default defineConfig(
       "no-restricted-syntax": [
         "error",
         {
-          selector: "Literal[value=/^[ -~]+…$/]",
+          selector: "Literal[value=/^[ -~]*[a-z] [A-Za-z][ -~]*…$/]",
           message: "What a person reads is Chinese.",
         },
       ],
