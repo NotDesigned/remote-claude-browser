@@ -14,6 +14,7 @@ import type { Replayer } from "@rrweb/replay";
 import {
   EventType,
   IncrementalSource,
+  NATURAL_SIZE,
   type Down,
   type eventWithTime,
   type ResumeCursor,
@@ -129,9 +130,10 @@ export interface MirrorOpts {
   watchReplayer?(tab: TabId, replayer: Replayer): () => void;
   /**
    * Called before some of the page's changes are applied, and what it returns after them.
-   * `resize`: another size of the page is among them, or is all there is of them, ahead of the page.
+   * `resize`: another size of the page is among them, or is all there is of them, ahead of the page;
+   * or the size of pictures that have come.
    */
-  applying?(tab: TabId, replayer: Replayer, resize?: "ahead" | "page"): () => void;
+  applying?(tab: TabId, replayer: Replayer, resize?: "ahead" | "page" | "pictures"): () => void;
   onSnapshotApplied?(snapshot: Snapshot): void;
   /** The page in view reported a new viewport size between snapshots. */
   onViewportResized?(tab: TabId, size: { w: number; h: number }): void;
@@ -429,6 +431,10 @@ export function createMirror(opts: MirrorOpts): Mirror {
       ...(opts.watchReplayer === undefined
         ? {}
         : { watchReplayer: (replayer: Replayer) => opts.watchReplayer!(message.tab, replayer) }),
+      copyArrives: (replayer) =>
+        state?.replayer === replayer
+          ? opts.applying?.(message.tab, replayer, "pictures")
+          : undefined,
     });
     if (!built.ok) {
       renderStatus("正在恢复页面…");
@@ -458,7 +464,11 @@ export function createMirror(opts: MirrorOpts): Mirror {
         return;
       case "apply": {
         const live = state!;
-        const resize = plan.data.some((event) => viewportResize(event)) ? "page" : undefined;
+        const resize = plan.data.some((event) => viewportResize(event))
+          ? "page"
+          : plan.data.some(resizesPictures)
+            ? "pictures"
+            : undefined;
         const applied = opts.applying?.(live.tab, live.replayer, resize);
         for (const event of plan.data) {
           if (!addEvent(live, event)) return;
@@ -813,6 +823,12 @@ export function viewportResize(event: eventWithTime): { w: number; h: number } |
   const h = Number(data.height);
   return w > 0 && h > 0 ? { w, h } : null;
 }
+
+/** Whether pictures of the page have got their size, or lost it. */
+const resizesPictures = (event: eventWithTime): boolean =>
+  event.type === EventType.IncrementalSnapshot &&
+  event.data.source === IncrementalSource.Mutation &&
+  event.data.attributes.some(({ attributes }) => NATURAL_SIZE in attributes);
 
 export function extractSnapshotViewport(
   snapshot: Pick<Snapshot, "data">,

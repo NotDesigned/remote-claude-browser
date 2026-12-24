@@ -1,4 +1,5 @@
 /** The live tree against the page's own snapshot of the same document. */
+import { NATURAL_SIZE } from "@mirror/protocol";
 import { declarationMap } from "./inline-style";
 import {
   isIframe,
@@ -17,7 +18,7 @@ export interface Mismatch {
 
 /**
  * Differences between a tree and one just seeded from the page's snapshot (ids are stable across
- * same-document snapshots). Volatile media time, adopted sheets (whose ids the recorder mints
+ * same-document snapshots). Volatile media time and picture sizes, adopted sheets (whose ids the recorder mints
  * again) and style text whose form differs (a sheet's text against its children's) are not
  * compared. An inline style that differs as text is reported as kind "style": the page writes it
  * as the browser serializes it ("0px" for "0"), which needs a CSS engine to compare; the
@@ -76,8 +77,9 @@ export function compareTrees(tree: LiveTree, page: LiveTree): Mismatch[] {
   return mismatches;
 }
 
-// The time a medium has come to, and whether a frame was still empty when it was written.
-const VOLATILE_ATTRIBUTES = new Set(["rr_mediaCurrentTime", "rr_src"]);
+// The time a medium has come to, whether a frame was still empty when it was written, and the size
+// of a picture, which is told only when the page is laid out by it.
+const VOLATILE_ATTRIBUTES = new Set(["rr_mediaCurrentTime", "rr_src", NATURAL_SIZE]);
 
 /** Mismatches this module can judge: not inline-style text, which needs a CSS engine. */
 export function significantMismatches(mismatches: readonly Mismatch[]): Mismatch[] {

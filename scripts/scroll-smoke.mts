@@ -909,7 +909,7 @@ const SCENES: Record<string, Scene> = {
       await settle();
     },
   },
-  // A font its script adds has the whole frame sent again.
+  // Its script adds a font, which is no reason to send the frame again.
   "artifact-font": {
     query: artifact(),
     judged: "artifact",

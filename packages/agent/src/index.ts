@@ -14,6 +14,7 @@ import {
   EventType,
   MIRROR_NODE_FN_NAME,
   MIRROR_RECORD_CLASSES,
+  NATURAL_SIZE,
   type eventWithTime,
 } from "@mirror/protocol";
 import { createEmitter } from "./emit";
@@ -38,6 +39,8 @@ import { record, setRecordHardening } from "@rrweb/record";
 import { addFontsToSnapshot, installFontCapture, lateFontsEvent } from "./font-capture";
 import { retainCheckoutIds, type ResettableIframeMirror } from "./frame-ids";
 import { captureDocumentContext } from "./document-context";
+import { mutationEvent } from "./mutation";
+import { followNaturalSizes } from "./natural-size";
 import { startWorkingMarkCapture } from "./working-mark";
 import { startFocusReport } from "./focus-report";
 import {
@@ -137,6 +140,13 @@ const UNRECORDED_POINTER = {
       const event = lateFontsEvent(record.mirror.getId(document.head), fontCapture.late());
       if (event !== null) report(event);
     },
+  });
+  const naturalSize = followNaturalSizes(window, (pictures) => {
+    const attributes = pictures.flatMap(({ picture, size }) => {
+      const id = record.mirror.getId(picture);
+      return record.mirror.has(id) ? { id, attributes: { [NATURAL_SIZE]: size } } : [];
+    });
+    if (attributes.length > 0) report(mutationEvent({ attributes }));
   });
 
   // Per-document epoch (D1): random uint32, minted once per document.
@@ -292,7 +302,7 @@ const UNRECORDED_POINTER = {
             );
           },
           eventProcessor: (event) => {
-            const framesFound = captureDocumentContext(event, mirrorNode);
+            const framesFound = captureDocumentContext(event, mirrorNode, naturalSize);
             acknowledgeAttachedDocument(event, mirrorNode);
             markScrollEnd(event, mirrorNode);
             // rrweb processes this initial snapshot in both top-level and cross-origin child

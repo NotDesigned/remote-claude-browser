@@ -19,3 +19,13 @@ export const MIRROR_RECORD_CLASSES = {
   ignoreClass: "mirror-no-input",
   maskTextClass: "mirror-mask-text",
 } as const;
+
+/**
+ * On a recorded picture (`img`): the natural size it has in the page, "width height" in CSS pixels
+ * (sizeOf). A picture the page has not got yet, or not any more, is without it.
+ */
+export const NATURAL_SIZE = "rr_naturalSize";
+
+/** The natural size of a picture as it is recorded, or null while it has none. */
+export const sizeOf = (width: number, height: number): string | null =>
+  width > 0 && height > 0 ? `${width} ${height}` : null;

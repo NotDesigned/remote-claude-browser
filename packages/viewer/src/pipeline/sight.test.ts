@@ -35,7 +35,10 @@ function list(rows: string[], scrollTop: number, anchoring = "") {
             height: 40,
           }),
         };
-  return { scroller, hold: () => holdSight(scroller as unknown as Element) };
+  return {
+    scroller,
+    hold: (atEndToo?: boolean) => holdSight(scroller as unknown as Element, atEndToo),
+  };
 }
 
 describe("holdSight", () => {
@@ -76,6 +79,15 @@ describe("holdSight", () => {
       settle();
       expect(scroller.scrollTop).toBe(scrollTop);
     }
+  });
+
+  it("holds the end as well over what the page keeps in place there too", () => {
+    const shown = rows();
+    const { scroller, hold } = list(shown, 140);
+    const settle = hold(true);
+    shown.unshift("x");
+    settle();
+    expect(scroller.scrollTop).toBe(180);
   });
 });
 

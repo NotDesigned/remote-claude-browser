@@ -23,6 +23,7 @@ import {
 import { closeReplayDocument } from "./replay-document";
 import { enforceReplayCursorPassthrough, REPLAY_STYLE_RULES } from "./replay-styles";
 import { createCanvasCompositor, type CanvasCompositor } from "./media/canvas";
+import { naturalSizeReplay } from "./natural-size";
 import { workingMarkReplay } from "./working-mark";
 import { latestRemoteFocus, remoteFocusReplay } from "./remote-focus";
 
@@ -245,6 +246,8 @@ export interface BuildLiveOptions {
    * being built; what it returns is called when the generation ends.
    */
   watchReplayer?(replayer: Replayer): () => void;
+  /** Called before this browser's own copy of a picture changes the layout; returns as applying. */
+  copyArrives?(replayer: Replayer): (() => void) | undefined;
 }
 
 export type BuildResult =
@@ -288,6 +291,11 @@ export function buildLive(options: BuildLiveOptions): BuildResult {
       });
       rtc = { lane, controller, hasMediaRequests: () => mediaRequested };
     }
+    const naturalSizes = naturalSizeReplay((change) => {
+      const applied = options.copyArrives?.(replayer!);
+      change();
+      applied?.();
+    });
     replayer = new Replayer(initialEvents, {
       root: mount,
       liveMode: true,
@@ -312,6 +320,7 @@ export function buildLive(options: BuildLiveOptions): BuildResult {
       pauseAnimation: false,
       plugins: [
         closeNestedReplayDocuments(),
+        naturalSizes,
         workingMarkReplay(),
         remoteFocusReplay(),
         ...(rtc === null ? [] : [rtc.controller.replayPlugin]),
@@ -322,6 +331,7 @@ export function buildLive(options: BuildLiveOptions): BuildResult {
     // the page's doctype goes to the parser first so it keeps the page's standards mode.
     const iframe = replayer.iframe;
     replayer.on("fullsnapshot-rebuilded", () => closeReplayDocument(iframe.contentDocument));
+    replayer.on("scroll-restore", naturalSizes.settle);
     restore = armRestore(
       options.restoreHooks,
       replayer,

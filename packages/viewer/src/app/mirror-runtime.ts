@@ -520,7 +520,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       // page) is nobody's scroll.
       const held = scroll.scrolled(tab);
       const nodes = new Set(scroll.scrollers(tab));
-      // Another size also moves what has never been scrolled since the page was built here.
+      // Sizes also move what has never been scrolled since the page was built here.
       if (resize !== undefined)
         for (const scroller of scrolledInSight(replayer.iframe.contentDocument!))
           nodes.add(replayScroller(replayer, scroller)?.nodeId ?? -1);
@@ -532,11 +532,14 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
           scroller.scrollTop = scroller.scrollHeight;
           scroll.keptEnd(tab, nodeId);
         };
+        // What the browser there does over a picture above: at the end too, but not at the top.
+        const pictures = resize === "pictures";
+        const holds = pictures ? before > 0 : nodeId === held;
         const hold =
           resize === "ahead" && atEnd(scroller)
             ? toEnd
-            : nodeId === held
-              ? holdSight(scroller)
+            : holds
+              ? holdSight(scroller, pictures)
               : () => {};
         return [
           () => {

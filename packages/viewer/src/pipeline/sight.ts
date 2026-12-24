@@ -14,9 +14,10 @@ const SHIFT_PX = 2;
 
 /**
  * Notes what is in sight in `scroller` (its document's own, or an element). To be called again once
- * the page's changes are applied: puts it back in its place.
+ * the page's changes are applied: puts it back in its place. At the end the page follows what is new,
+ * and says so: only with `atEndToo` is it held there.
  */
-export function holdSight(scroller: Element): () => void {
+export function holdSight(scroller: Element, atEndToo = false): () => void {
   const nothing = () => {};
   const doc = scroller.ownerDocument;
   const view = doc.defaultView;
@@ -24,8 +25,7 @@ export function holdSight(scroller: Element): () => void {
   if (view.getComputedStyle(scroller).getPropertyValue("overflow-anchor") === "auto")
     return nothing;
   const { clientHeight, clientWidth, scrollHeight, scrollTop } = scroller;
-  // At the end the page follows what is new, and says so.
-  if (scrollHeight - clientHeight - scrollTop <= SHIFT_PX) return nothing;
+  if (!atEndToo && scrollHeight - clientHeight - scrollTop <= SHIFT_PX) return nothing;
   const box =
     scroller === doc.scrollingElement ? { left: 0, top: 0 } : scroller.getBoundingClientRect();
   const seen: { element: Element; top: number }[] = [];

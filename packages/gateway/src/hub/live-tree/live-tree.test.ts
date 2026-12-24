@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import {
   EventType,
   IncrementalSource,
+  NATURAL_SIZE,
   REMOTE_FOCUS_EVENT,
   WORKING_MARK_ANIMATION,
   type AgentMsg,
@@ -796,12 +797,15 @@ describe("LiveTree subtree", () => {
 });
 
 describe("LiveTree compare", () => {
-  it("finds no difference with a snapshot of the same state, ignoring volatile media time", () => {
+  it("finds no difference with a snapshot of the same state, ignoring what is volatile", () => {
     const tree = seeded();
     tree.apply(mutation({ adds: [add(4, el(20, "video", { rr_mediaCurrentTime: 1 }))] }));
+    // A picture with a size of its own, which had not come yet.
+    tree.apply(mutation({ adds: [add(4, el(21, "img", { width: "30" }))] }));
     const page = basicPage();
     (((page.childNodes as N[])[1]!.childNodes as N[])[1]!.childNodes as N[]).push(
       el(20, "video", { rr_mediaCurrentTime: 9 }),
+      el(21, "img", { width: "30", [NATURAL_SIZE]: "300 160" }),
     );
     expect(compare(tree, meta(), full(page), [])).toEqual([]);
     // Adopted sheets are not part of it: the recorder mints their ids again.
