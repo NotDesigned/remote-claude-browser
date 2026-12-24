@@ -1,0 +1,188 @@
+// The picture and the tabs a page opens: a real gateway whose browser is read off its display, and the
+// real viewer. A link pressed in the picture opens a tab that is in the picture too, and the tab it
+// came from is as it was on every way back. Both used to share one window: the new tab's page mode
+// shrank it under the picture that ran, which then showed the display around it.
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { ownDisplay } from "../packages/gateway/src/browser/own-display.test-util";
+import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
+import { screenshot } from "./lib/artifacts.mjs";
+import { startE2EGateway } from "./lib/e2e-gateway.mts";
+import { openViewer } from "./lib/viewer-page.mts";
+import { waitFor, watchdog } from "./lib/wait.mts";
+
+if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through scripts/limited-run.sh");
+const timer = watchdog(120_000);
+const passed = (what: string) => console.log(`ok  ${what}`);
+
+const FIRST = "#bfe3c0";
+const SECOND = "#c0a0ff";
+/** Marks as far from the page's sides as these, in black; around them the page has its own colour. */
+const INSET = 20;
+const MARK = 12;
+const site = createServer((request, response) => {
+  const colour = `#${new URL(request.url!, "http://site").searchParams.get("colour") ?? FIRST.slice(1)}`;
+  const mark = (sides: string) =>
+    `<i style="${sides
+      .split(" ")
+      .map((side) => `${side}:${INSET}px`)
+      .join(";")}"></i>`;
+  // The words wrap at every width, so a page that was any other is at another line afterwards.
+  const words = "a page that was given another width is at another line of it afterwards ".repeat(
+    4,
+  );
+  response.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+    .end(`<!doctype html><html data-page="${colour}"><title>${colour}</title><style>
+html{scrollbar-width:none;background:${colour}}body{margin:0 100px;font:16px/20px sans-serif}
+i{position:fixed;width:${MARK}px;height:${MARK}px;background:#000}
+nav{position:fixed;top:60px;left:200px;background:#fff}nav *{display:block;width:120px;height:40px}</style>
+${mark("top left")}${mark("top right")}${mark("bottom left")}${mark("bottom right")}
+<nav><a id="link" target="_blank" href="/?colour=${SECOND.slice(1)}">link</a>
+<button id="sized" onclick="window.open(document.getElementById('link').href, '', 'width=420,height=320')">window</button>
+<button id="press" onclick="presses++">press</button></nav>
+${Array.from({ length: 200 }, (_, line) => `<p>${line} ${words}</p>`).join("")}
+<script>presses = 0; sizes = []; addEventListener("resize", () => sizes.push(innerWidth + "x" + innerHeight))</script></html>`);
+});
+await new Promise<void>((done) => site.listen(0, "127.0.0.1", done));
+
+const display = await ownDisplay();
+const gateway = await startE2EGateway({
+  scratch: await ScratchDirectory.make("picture-tabs"),
+  password: "picture-tabs-only",
+  env: {
+    MIRROR_START_URL: `http://127.0.0.1:${(site.address() as AddressInfo).port}/`,
+    CHROME_HEADFUL: "1",
+  },
+});
+let viewer: Awaited<ReturnType<typeof openViewer>> | undefined;
+try {
+  await gateway.ready(60_000);
+  viewer = await openViewer({
+    gateway,
+    link: { rttMs: 40, jitterMs: 0, stallRate: 0, lossRate: 0 },
+    owner: "picture-tabs",
+    context: { viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2 },
+  });
+  const { page, tabs, remote, shows } = viewer;
+  const host = (await page.locator("#mirror-host").boundingBox())!;
+  /** The four marks, and the page's colour beside each, by the page's own coordinates. */
+  const middle = INSET + MARK / 2;
+  const spots = [middle, host.width - middle].flatMap((x) =>
+    [middle, host.height - middle].flatMap((y) =>
+      [0, -MARK, MARK].map((off) => ({ x, y: y + off, ink: off === 0 })),
+    ),
+  );
+  /** Until the picture is of the page in this colour, all of it, at its size and zoom. */
+  const pictured = (colour: string) =>
+    page
+      .waitForFunction(
+        ({ spots, width, rgb }) => {
+          const canvas = document.querySelector<HTMLCanvasElement>("#mirror-host canvas.px-canvas");
+          if (canvas === null) return false;
+          const scale = canvas.width / width;
+          return spots.every(({ x, y, ink }) => {
+            const [left, top] = [Math.round(x * scale), Math.round(y * scale)];
+            const seen = canvas.getContext("2d")!.getImageData(left, top, 1, 1).data;
+            return rgb.every((value, index) => Math.abs((ink ? 0 : value) - seen[index]!) < 24);
+          });
+        },
+        {
+          spots,
+          width: host.width,
+          rgb: [1, 3, 5].map((at) => parseInt(colour.slice(at, at + 2), 16)),
+        },
+        { timeout: 15_000, polling: 50 },
+      )
+      .catch((error: Error) =>
+        assert.fail(`no picture of the page in ${colour}: ${error.message}`),
+      );
+  const press = async (tab: string, id: string) => {
+    const at = `(() => { const { x, y } = document.getElementById("${id}").getBoundingClientRect(); return [x, y] })()`;
+    const [x, y] = (await remote(tab, at)) as [number, number];
+    await page.mouse.click(host.x + x + 20, host.y + y + 20);
+  };
+  /** A tab shows its last picture at once, and takes a press once the next one is here. */
+  const reached = async (tab: string) => {
+    const before = (await remote(tab, "presses")) as number;
+    await waitFor(
+      "a press to reach the page",
+      async () => {
+        await press(tab, "press");
+        return ((await remote(tab, "presses")) as number) > before || undefined;
+      },
+      { timeoutMs: 5_000, pollMs: 50 },
+    );
+  };
+  const opened = () =>
+    waitFor("the new tab", async () => (await tabs()).find((tab) => tab !== first), {
+      timeoutMs: 10_000,
+      pollMs: 20,
+    });
+  const strip = page.locator(".tab-activate");
+  const mode = (name: "dom" | "px") =>
+    page.locator(`#shell-bar [data-view-mode="${name}"]`).click();
+
+  await shows(FIRST);
+  const [first] = (await tabs()) as [string];
+  await remote(first, "scrollTo(0, 3000); 0");
+  await mode("px");
+  await pictured(FIRST);
+  const place = () => remote(first, "JSON.stringify([scrollY, sizes])");
+  await remote(first, "sizes.length = 0; 0");
+  const before = await place();
+  const back = async (how: string) => {
+    await pictured(FIRST);
+    await reached(first);
+    await pictured(FIRST);
+    assert.equal(await place(), before, `${how}: the page saw other sizes, or scrolled`);
+    passed(how);
+  };
+
+  await press(first, "link");
+  let second = await opened();
+  await pictured(SECOND);
+  await reached(second);
+  passed("a link pressed in the picture opens a tab in the picture");
+  await remote(second, "setTimeout(close, 0); 0");
+  await back("the tab before is as it was when the new one has closed itself");
+
+  await press(first, "sized");
+  second = await opened();
+  await pictured(SECOND);
+  await page.locator(".tab-close").last().click();
+  await back("and when the person has closed a window with a size");
+
+  await press(first, "link");
+  second = await opened();
+  await pictured(SECOND);
+  await strip.first().click();
+  await back("and when the new one stays");
+  await strip.last().click();
+  await pictured(SECOND);
+  await reached(second);
+
+  await mode("dom");
+  await shows(SECOND);
+  await strip.first().click();
+  await shows(FIRST);
+  assert.deepEqual(await remote(first, "[innerWidth, innerHeight]"), [host.width, host.height]);
+  passed("page mode chosen in one tab is that of the others");
+  await strip.last().click();
+  await shows(SECOND);
+  await mode("px");
+  await pictured(SECOND);
+  await remote(second, "setTimeout(close, 0); 0");
+  await pictured(FIRST);
+  passed("the picture button works in a tab that a page opened in page mode");
+} catch (error) {
+  if (viewer) await screenshot(viewer.page, "picture-tabs-failed.png");
+  console.log(gateway.logs().slice(-4_000));
+  throw error;
+} finally {
+  clearTimeout(timer);
+  await viewer?.close();
+  await gateway.stop();
+  display.close();
+  site.close();
+}
