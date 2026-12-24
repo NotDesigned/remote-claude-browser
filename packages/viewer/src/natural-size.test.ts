@@ -12,18 +12,39 @@ class Picture {
   naturalHeight = 0;
   clientWidth = 0;
   clientHeight = 0;
+  alt = "";
   /** What a rule of the page says. */
   ratio = "auto";
+  content = "normal";
+  display = "inline";
+  /** The page has given it a style attribute, or this has. */
+  styled = false;
   readonly rules = new Map<string, string>();
   readonly style = {
+    rules: this.rules,
+    get length() {
+      return this.rules.size;
+    },
     getPropertyValue: (name: string) => this.rules.get(name) ?? "",
-    setProperty: (name: string, value: string) => void this.rules.set(name, value),
+    setProperty: (name: string, value: string) => {
+      this.styled = true;
+      this.rules.set(name, value);
+    },
     removeProperty: (name: string) => void this.rules.delete(name),
   };
   readonly listeners: Record<string, () => void> = {};
   readonly ownerDocument = {
-    defaultView: { getComputedStyle: () => ({ aspectRatio: this.ratio }) },
+    defaultView: {
+      getComputedStyle: () => ({
+        aspectRatio: this.ratio,
+        content: this.content,
+        display: this.display,
+      }),
+    },
   };
+  removeAttribute(name: string) {
+    if (name === "style") this.styled = false;
+  }
   addEventListener(name: string, listener: () => void) {
     this.listeners[name] = listener;
   }
@@ -74,19 +95,48 @@ it("lays a picture out as the page has it until its copy is here", () => {
   expect(picture.says).toEqual(AS_IF_HERE);
   picture.arrive(300, 160);
   expect(picture.says).toEqual({});
+  // Rules such as `img:not([style])` hold again.
+  expect(picture.styled).toBe(false);
   expect(holding).toHaveBeenCalledOnce();
 });
 
-it("keeps the page's layout over a copy that failed, or is another one", () => {
-  for (const [width, height] of [
-    [0, 0],
-    [299, 160],
-  ] as const) {
-    const picture = new Picture();
-    replay(picture, "300 160");
-    picture.arrive(width, height);
-    expect(picture.says).toEqual(AS_IF_HERE);
-  }
+it("keeps the page's layout over a copy that is another one", () => {
+  const picture = new Picture();
+  replay(picture, "300 160");
+  picture.arrive(299, 160);
+  expect(picture.says).toEqual(AS_IF_HERE);
+});
+
+it("puts a picture as large, with its words, in the place of a copy that failed", () => {
+  const picture = new Picture();
+  picture.alt = "Cats & <dogs>\u0007\ud800";
+  const { change } = replay(picture, "300 160");
+  picture.arrive(0, 0);
+  const { content, ...others } = picture.says;
+  expect(others).toEqual({ display: "inline-block" });
+  const [, svg] = /^url\("data:image\/svg\+xml,([^"]*)"\)$/.exec(content!)!;
+  expect(decodeURIComponent(svg!)).toMatch(
+    /^<svg [^>]* width="300" height="160">.*>Cats &#38; &#60;dogs>  <\/text><\/svg>$/,
+  );
+  // Another address may still come.
+  picture.complete = false;
+  change({ src: "b.png" });
+  expect(picture.says).toEqual(AS_IF_HERE);
+
+  const block = new Picture();
+  block.display = "block";
+  replay(block, "300 160");
+  block.arrive(0, 0);
+  expect(Object.keys(block.says)).toEqual(["content"]);
+});
+
+it("leaves alone what a rule of the page shows in its place", () => {
+  const picture = new Picture();
+  picture.content = 'url("dark.png")';
+  replay(picture, "300 160");
+  picture.arrive(0, 0);
+  expect(picture.says).toEqual({});
+  expect(picture.styled).toBe(false);
 });
 
 it("gives a picture that is early no room before the page has it, unless the page never says", () => {
