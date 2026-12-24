@@ -94,7 +94,7 @@ function fixtureServer(): Server {
     // It never loads, and shows all the same.
     const picture = path === "/opened" ? `<img src="/never.png">` : "";
     response.end(`<!doctype html>
-      <html><head><title>${path}</title></head>
+      <html><head><title>${path}</title><style>main { margin: 0 }</style></head>
       <body><main data-page="${path}">hard navigation ${path}</main>${picture}
       <script>setTimeout(() => document.body.dataset.ready = ${JSON.stringify(path)}, 0)</script>
       </body></html>`);
@@ -289,6 +289,25 @@ async function main(): Promise<void> {
     const inWindow = link.msgs(opened!.targetId)[Symbol.asyncIterator]();
     await messagesUntil(inWindow, "the opened page", (text) =>
       text.includes("hard navigation /opened"),
+    );
+    // As of any page: a rule it adds is told once, and a large change goes out in parts.
+    await browser.send(opened!.sessionId, "Runtime.evaluate", {
+      expression: `void (() => {
+        document.styleSheets[0].insertRule(".told-once {}");
+        const list = document.body.appendChild(document.createElement("section"));
+        list.style = "height: 200px; overflow: auto";
+        list.innerHTML = "<div style='height: 50px'><b>a</b><i>row</i></div>".repeat(500) + "<p>the last row</p>";
+      })()`,
+    });
+    const told: string[] = [];
+    await messagesUntil(inWindow, "a large change of it", (text) => {
+      told.push(text);
+      return text.includes("the last row");
+    });
+    assert.equal(told.filter((text) => text.includes("told-once")).length, 1);
+    assert(
+      told.some((text) => text.includes(`"more":`)),
+      "the large change went out whole",
     );
     // Left open, as pages often do: its parser never says that it is through.
     await browser.send(page.sessionId, "Runtime.evaluate", {
