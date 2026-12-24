@@ -11,7 +11,7 @@
     now,
     /** [name, { frames, selector, axis }]: the frames to go through, and the scroller in there. */
     watched: [],
-    /** name -> [at, position, furthest position, moved, block in sight, its top][] */
+    /** name -> [at, position, furthest position, moved, block in sight, its top, read at][] */
     frames: {},
     /** Scrolls written by a script of this page: { at, name, from, to, sees }. */
     own: [],
@@ -46,14 +46,26 @@
         selector === null
           ? { top: 0, bottom: doc.defaultView.innerHeight }
           : scroller.getBoundingClientRect();
+      const blocks = scroller.querySelectorAll("[data-m]");
+      const topOf = (element) => element.getBoundingClientRect().top - box.top;
+      // The first in sight: they stand one below the other, thousands of them.
+      let first = 0;
+      for (let end = blocks.length; first < end;) {
+        const middle = (first + end) >> 1;
+        if (blocks[middle].getBoundingClientRect().bottom > box.top) end = middle;
+        else first = middle + 1;
+      }
+      for (let at = first; at < blocks.length && topOf(blocks[at]) < box.bottom - box.top; at += 1)
+        seen.set(blocks[at].dataset.m, { element: blocks[at], top: topOf(blocks[at]) });
+      if (seen.size > 0) [block, { top }] = seen.entries().next().value;
       const shifts = [];
-      for (const element of scroller.querySelectorAll("[data-m]")) {
-        const its = element.getBoundingClientRect();
-        const known = before?.seen.get(element.dataset.m);
-        if (known !== undefined) shifts.push(known - (its.top - box.top));
-        if (its.bottom <= box.top || its.top >= box.bottom) continue;
-        if (seen.size === 0) [block, top] = [element.dataset.m, its.top - box.top];
-        seen.set(element.dataset.m, its.top - box.top);
+      let again;
+      for (const [name, known] of before?.seen ?? []) {
+        // A page built anew has other elements for the same.
+        if (!known.element.isConnected)
+          again ??= new Map(Array.from(blocks, (element) => [element.dataset.m, element]));
+        const element = known.element.isConnected ? known.element : again.get(name);
+        if (element !== undefined) shifts.push(known.top - topOf(element));
       }
       if (shifts.length > 0) moved = shifts.sort((a, b) => a - b)[shifts.length >> 1];
     }
@@ -66,6 +78,7 @@
       round(moved),
       block,
       round(top),
+      round(now()),
     ]);
   };
   /** Starts anew. `root` gives the document to look in, which a rebuild replaces. */

@@ -10,6 +10,7 @@
 //
 //   --rtt          round trips to run each scene at; jitter is a fifth of it, and 3% of the frames
 //                  stall their direction for 200 to 600 ms (scripts/lib/slow-link.mts)
+//   --cpu          how many times slower the phone is than this computer
 //   --anchoring    leave the browser's scroll anchoring on. Not every Safari has it: it is off here
 //   --trace        for each fault, the scroll messages and scripted scrolls just before it
 //   --keep         writes every frame too (artifacts/scroll-smoke-frames.json)
@@ -36,6 +37,7 @@ const { values: args } = parseArgs({
     rounds: { type: "string", default: "2" },
     rtt: { type: "string", default: "300" },
     stalls: { type: "string", default: "0.03" },
+    cpu: { type: "string", default: "1" },
     anchoring: { type: "boolean", default: false },
     trace: { type: "boolean", default: false },
     keep: { type: "boolean", default: false },
@@ -53,8 +55,11 @@ const now = () => performance.timeOrigin + performance.now();
 
 // ------------------------------------------------------------------------------ what was seen
 
-/** [at, position, furthest position, moved, block in sight, its top] (fixtures/scroll/probe.js) */
-type Frame = [number, number, number, number, string, number];
+/**
+ * [at, position, furthest position, moved, block in sight, its top, when it was read]
+ * (fixtures/scroll/probe.js)
+ */
+type Frame = [number, number, number, number, string, number, number];
 interface OwnScroll {
   at: number;
   name: string;
@@ -252,8 +257,8 @@ function openedElsewhere(
       ...own.flatMap(({ at, name }) => (name === "jump" && at > first[0] ? at : [])),
     );
     const wrong = mine!.filter(
-      ([at, , , , block, top]) =>
-        at < touched && !(block === pageBlock && Math.abs(top - pageTop) <= APART_PX),
+      ([, , , , block, top, read]) =>
+        read < touched && !(block === pageBlock && Math.abs(top - pageTop) <= APART_PX),
     );
     if (wrong.length === 0) return [];
     // How far from the page's place, as far as a frame that was right tells.
@@ -387,6 +392,10 @@ async function openViewer(rtt: number, viewport = PHONE, css = "") {
   assert(session.ok(), await session.text());
   const { sid } = (await session.json()) as { sid: string };
   const page = await context.newPage();
+  if (args.cpu !== "1") {
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: Number(args.cpu) });
+  }
   page.on("pageerror", (error) => console.error("viewer:", error.message));
   await page.goto(`${viewerOrigin}/?sid=${sid}&e2e-owner=${OWNER}`);
   await page.waitForFunction(() => (window as unknown as ProbeWindow).scrollProbe.usable(), null, {
