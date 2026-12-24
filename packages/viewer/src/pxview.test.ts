@@ -10,6 +10,7 @@ interface FakeDocument {
   addEventListener(type: string, listener: Listener): void;
   removeEventListener(type: string, listener: Listener): void;
   activeElement: FakeCanvas | FakeTextarea | null;
+  defaultView: { devicePixelRatio: number };
   createElement(name: string): FakeCanvas | FakeTextarea;
   body: { appendChild(input: FakeTextarea): FakeTextarea };
 }
@@ -61,6 +62,7 @@ class FakeCanvas {
   readonly dataset: Record<string, string> = {};
   readonly listeners = new Map<string, Set<Listener>>();
   readonly documentListeners = new Map<string, Set<Listener>>();
+  readonly style: Record<string, string> = {};
   className = "";
   tabIndex = -1;
   private intrinsicWidth = 300;
@@ -73,9 +75,7 @@ class FakeCanvas {
   });
   readonly focus = vi.fn();
 
-  get ownerDocument(): FakeDocument {
-    return this.parent!.ownerDocument;
-  }
+  ownerDocument!: FakeDocument;
   get parentElement() {
     return this.parent;
   }
@@ -148,8 +148,10 @@ class FakeContainer {
       this.canvas.documentListeners.get(type)?.delete(listener);
     },
     activeElement: null,
+    defaultView: { devicePixelRatio: 1 },
     createElement: (name: string) => {
-      if (name === "canvas") return this.canvas;
+      if (name === "canvas")
+        return Object.assign(this.canvas, { ownerDocument: this.ownerDocument });
       if (name === "textarea") return new FakeTextarea(this.ownerDocument);
       throw new Error(`unexpected element ${name}`);
     },
@@ -708,6 +710,22 @@ describe("P2 viewer pixel fallback", () => {
       "data:image/jpeg;base64,decoding",
       "data:image/jpeg;base64,pending-99",
     ]);
+    view.destroy();
+  });
+
+  it.each([
+    ["a pixel for each of the screen's is drawn on just those", 1.5, 2560, "1706.6666666666667px"],
+    ["fewer pixels than the screen has fills the box", 1.5, 1707, ""],
+    ["twice as many as CSS pixels fills a box of whole pixels", 2, 3414, "1707px"],
+  ])("a picture with %s", (_, density, pixels, width) => {
+    const { container, view, image } = pixelInputFixture();
+    container.ownerDocument.defaultView.devicePixelRatio = density;
+    const height = Math.floor((775 * pixels) / 1707 / 2) * 2;
+    Object.assign(image, { naturalWidth: pixels, naturalHeight: height });
+    view.handle({ t: "px", tab: "tab-1", data: "page", w: 1707, h: 775 });
+    image.onload!();
+    expect(container.canvas.width).toBe(pixels);
+    expect(container.canvas.style.width).toBe(width);
     view.destroy();
   });
 
