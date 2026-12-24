@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.14.1] - 2026-12-24
+
+### 新增
+
+无
+
+### 变更
+
 - 修复（0.14.0 带来的）：图片到达时，工作台有时停在和远程页面不同的位置，相差可达几百像素，这时网页打开的菜单不在按钮旁边。
 - 修复：开过一次临时标签页以后，这个浏览器里的下载不再有任何提示，也拿不到文件，直到浏览器重启。
 - 修复：悬浮球放在左边、又把顶栏显示回来以后，打开「连接」或「⋯」时，菜单跑到窗口右边之外，整个工作台被挤向左边。
@@ -1229,7 +1247,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.14.0...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.14.1...HEAD
+[0.14.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.11.0...v0.12.0
