@@ -16,7 +16,8 @@ function setup(
     slot?: number | null;
     placeFails?: boolean;
     dpr?: number;
-    firstFrameTimeoutMs?: number;
+    /** The page fills its window, with no override of its size. */
+    fills?: boolean;
   } = {},
 ) {
   vi.useFakeTimers();
@@ -46,6 +47,7 @@ function setup(
   const window = {
     pointer: vi.fn(async () => false),
     place: vi.fn(async (_target: string, _left: number, _w: number, _h: number) => {
+      calls.push({ method: "place window" });
       if (options.placeFails) throw new Error("no such window");
     }),
     keepOnTop: vi.fn(async () => {}),
@@ -82,9 +84,12 @@ function setup(
       ) => () => void,
     },
     hubFor: () => hub,
-    ...(options.firstFrameTimeoutMs === undefined
-      ? {}
-      : { firstFrameTimeoutMs: options.firstFrameTimeoutMs }),
+    ...(options.fills
+      ? {
+          nativeScreen: true,
+          resizeWindow: async () => void calls.push({ method: "resize window" }),
+        }
+      : {}),
     publish: (message) => {
       published.push(message);
       if (message.t === "mode") calls.push({ method: `mode ${message.mode}` });
@@ -272,6 +277,27 @@ describe("screen grab", () => {
     expect(order.indexOf("press 1")).toBeLessThan(order.indexOf("metrics 1441"));
     expect(order.at(-1)).toBe("mode dom");
     expect(order).toContain("restore window");
+    controller.dispose();
+  });
+
+  it("keeps a page that fills its window at its size while that is moved about", async () => {
+    const { controller, calls } = setup({ dpr: 2, fills: true });
+    const steps = () =>
+      calls.flatMap(({ method, params }) =>
+        method === "Emulation.setDeviceMetricsOverride"
+          ? `size ${String(params?.width)}`
+          : /^(press|place|restore|resize)|clear/.test(method)
+            ? method
+            : [],
+      );
+    await controller.handle({ ...PX, quality: "sharp" });
+    expect(steps()).toEqual(["size 1441", "place window", "size 2882", "press 2"]);
+    calls.length = 0;
+    await controller.handle(DOM);
+    expect(steps()).toEqual([
+      ...["press 1", "size 1441", "restore window"],
+      ...["Emulation.clearDeviceMetricsOverride", "resize window"],
+    ]);
     controller.dispose();
   });
 

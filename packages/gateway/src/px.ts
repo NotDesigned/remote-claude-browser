@@ -668,8 +668,14 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       const { width, height } = grabSize(viewport.w, viewport.h, zoom);
       return opts.grab!.window.place(target, left, width, height, zoom > 1);
     };
-    // First, as a covered window would not answer the page commands below.
+    // A page that fills its window would lay out at every size this takes on its way, and once more
+    // on its way back: Chromium gives it the size the window had when its override began.
+    const { fitsWindow } = pageMetrics({ ...viewport, zoom: 1, grabbing: false }, opts);
+    const kept = fitsWindow ? applyMetrics(state, state.hub.pixelZoom) : undefined;
+    kept?.catch(() => undefined);
+    // Before that is waited for, as a covered window would not answer the page's commands.
     await place(wanted);
+    await kept;
     if (state.grab !== grab) return;
     if (wanted === state.hub.pixelZoom) await applyMetrics(state, wanted);
     else await syncZoom(state, wanted);
