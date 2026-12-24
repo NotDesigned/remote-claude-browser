@@ -134,6 +134,8 @@ export interface ScreencastController {
   handle(msg: ModeMsg): Promise<void>;
   /** Synchronously invalidate this tab's pixel work, including a hung mode queue. */
   reset(tabId: string): void;
+  /** The page has been given the size its hub now has. */
+  resized(tabId: string): void;
   /** The viewer's decoder needs a new stream beginning with a keyframe. */
   requestKeyframe(tabId: string): void;
   modeFor(tabId: string): "dom" | "px" | undefined;
@@ -175,7 +177,8 @@ interface TabState {
   lastSharpInputAt: number;
   lastFrameAt: number;
   lastSharpAt: number;
-  sharpInFlight: boolean;
+  /** The sharp picture being taken. */
+  sharpShot?: Promise<void>;
   video?: VideoStream;
   jpeg?: Pick<VideoEncoder, "close">;
   /** Absent when pictures come from the screencast. */
@@ -381,8 +384,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     const viewport = state.hub.viewport;
     const seen = state.frameCount;
     if (!viewport || !state.screencasting || state.hub.mode !== "px") return;
-    if (!current(state, generation) || state.sharpInFlight) return;
-    state.sharpInFlight = true;
+    if (!current(state, generation)) return;
     state.lastSharpAt = Date.now();
     try {
       const shot = (await sendBounded(state, "Page.captureScreenshot", {
@@ -398,6 +400,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       // On a still page a newer frame means this picture is out of date and schedules its own.
       // On a moving page the viewer patches whatever keeps changing back over it.
       if (!current(state, generation) || state.hub.mode !== "px" || pictureHeld(state)) return;
+      if (state.hub.viewport !== viewport) return;
       if (!duringMotion && state.frameCount !== seen) return;
       if (typeof shot.data !== "string" || shot.data.length === 0) return;
       state.lastFrame = {
@@ -412,9 +415,12 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       opts.publish(state.lastFrame);
     } catch (error) {
       if (current(state, generation)) report(error);
-    } finally {
-      state.sharpInFlight = false;
     }
+  };
+  const takeSharp = (state: TabState, duringMotion = false): void => {
+    state.sharpShot ??= captureSharp(state, state.generation, duringMotion).finally(() => {
+      delete state.sharpShot;
+    });
   };
   const stopVideo = (state: TabState): void => {
     state.jpeg?.close();
@@ -553,7 +559,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     state.sharpTimer = setTimeout(
       () => {
         state.sharpTimer = undefined;
-        void captureSharp(state, generation, duringMotion);
+        if (current(state, generation)) takeSharp(state, duringMotion);
       },
       Math.max(0, (duringMotion ? motionDue : whenStill) - now),
     );
@@ -797,6 +803,10 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
           clip: screenshotClip(w, h, dpr),
         })) as { data?: unknown };
         if (!current(state, generation) || state.hub.mode !== "px" || state.lastFrame) return;
+        if (state.hub.viewport !== null && state.hub.viewport !== viewport) {
+          retryFirstFrame = true;
+          return;
+        }
         // Not yet: the new page is not back at its zoom. Try again, or nothing shows it at all
         // once the hold ends on a page that has stopped changing.
         if (pictureHeld(state)) {
@@ -858,8 +868,11 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       state.lastCastData = event.data;
       state.stats.captured++;
       const viewport = state.hub.viewport;
-      const w = frameDimension(viewport?.w, event.metadata.deviceWidth);
-      const h = frameDimension(viewport?.h, event.metadata.deviceHeight);
+      const { deviceWidth, deviceHeight } = event.metadata;
+      const w = frameDimension(viewport?.w, deviceWidth);
+      const h = frameDimension(viewport?.h, deviceHeight);
+      // Of the size the page had before: the picture being taken now is the one to show.
+      if (state.sharpShot && Math.abs((deviceHeight * w) / deviceWidth - h) > 1) return;
       if (pictureHeld(state)) {
         state.stats.dropped++;
         // A page that stops changing sends no frame after the hold: the first-frame capture
@@ -991,7 +1004,6 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       lastSharpInputAt: 0,
       lastFrameAt: 0,
       lastSharpAt: 0,
-      sharpInFlight: false,
       videoSeq: 0,
       stats: { captured: 0, encoded: 0, dropped: 0 },
       frameCount: 0,
@@ -1088,6 +1100,15 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       state.queue = Promise.resolve();
       // returnToDom clears local state and publishes synchronously, before its bounded stop.
       void returnToDom(state, state.generation, undefined, true).catch(report);
+    },
+    resized(tabId) {
+      const state = tabs.get(tabId);
+      if (state === undefined || !current(state) || state.hub.mode !== "px" || state.grab) return;
+      if (zoomWanted(state) !== state.hub.pixelZoom) reapply(state);
+      // The encoder is not to start again with the picture before.
+      delete state.lastJpeg;
+      // Chromium often casts no picture of a page that takes a size and stands still in it.
+      void state.queue.then(() => state.sharpShot).then(() => takeSharp(state));
     },
     requestKeyframe(tabId) {
       const state = tabs.get(tabId);
