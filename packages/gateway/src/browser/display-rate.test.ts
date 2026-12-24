@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createDisplayRate, neededHz, PAGE_HZ, PICTURE_HZ, UNSEEN_HZ } from "./display-rate";
+import { createDisplayRate, UNSEEN_HZ } from "./display-rate";
 
-const SETTLE_MS = 1_000;
+const LOWERED_AFTER_MS = 1_000;
 
 describe("how often a display is drawn", () => {
   /** What the display was given, in order: a mode with this rate, or none. */
@@ -19,7 +19,7 @@ describe("how often a display is drawn", () => {
           given.push(hz);
           return Promise.resolve();
         },
-        settleMs: SETTLE_MS,
+        loweredAfterMs: LOWERED_AFTER_MS,
       },
     );
   const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
@@ -36,74 +36,71 @@ describe("how often a display is drawn", () => {
     vi.restoreAllMocks();
   });
 
-  it("is lowered once the lower rate has stayed for a while", async () => {
-    make().set(PAGE_HZ);
-    await pass(SETTLE_MS - 1);
-    expect(given).toEqual([null]);
-    await pass(1);
-    expect(given).toEqual([null, PAGE_HZ]);
-    expect(console.log).toHaveBeenCalledExactlyOnceWith(
-      "display: profile a is drawn 30 times a second",
-    );
-  });
-
-  it("is raised at once, and never goes from one mode straight to another", async () => {
+  it("is lowered once nobody has looked for a while, and raised at once", async () => {
     const rate = make();
-    rate.set(UNSEEN_HZ);
-    await pass(SETTLE_MS);
-    rate.set(PAGE_HZ);
+    rate.setSeen(false);
+    await pass(LOWERED_AFTER_MS - 1);
+    // Without the mode it started with: another in its place would be followed late.
+    expect(given).toEqual([null]);
+    // Told the same again, as every few seconds: the wait goes on.
+    rate.setSeen(false);
+    await pass(1);
+    expect(given).toEqual([null, UNSEEN_HZ]);
+    expect(console.log).toHaveBeenLastCalledWith("display: profile a is drawn 10 times a second");
+    rate.setSeen(false);
+    await pass(LOWERED_AFTER_MS);
+    expect(given).toEqual([null, UNSEEN_HZ]);
+    rate.setSeen(true);
     await pass(0);
     expect(given).toEqual([null, UNSEEN_HZ, null]);
-    await pass(SETTLE_MS);
-    rate.set(PICTURE_HZ);
-    await pass(SETTLE_MS);
-    expect(given).toEqual([null, UNSEEN_HZ, null, PAGE_HZ, null, null]);
+    expect(console.log).toHaveBeenLastCalledWith("display: profile a is drawn 60 times a second");
   });
 
-  it("never gets a rate that was asked for in passing", async () => {
+  it("is left alone when somebody only looks away", async () => {
     const rate = make();
-    rate.set(UNSEEN_HZ);
-    await pass(SETTLE_MS / 2);
-    rate.set(PAGE_HZ);
-    await pass(SETTLE_MS / 2);
-    // Told the same again, as every few seconds: the wait goes on.
-    rate.set(PAGE_HZ);
-    await pass(SETTLE_MS / 2);
-    expect(given.filter((hz) => hz !== null)).toEqual([PAGE_HZ]);
+    rate.setSeen(true);
+    rate.setSeen(false);
+    await pass(LOWERED_AFTER_MS / 2);
+    rate.setSeen(true);
+    await pass(LOWERED_AFTER_MS);
+    expect(given).toEqual([null]);
+    expect(console.log).toHaveBeenCalledOnce();
   });
 
-  it("goes on after a change that failed, and says so", async () => {
+  it("is raised by the next look when the change for the first one failed", async () => {
     const rate = make();
+    rate.setSeen(false);
+    await pass(LOWERED_AFTER_MS);
     refuses = true;
-    rate.set(UNSEEN_HZ);
-    await pass(SETTLE_MS);
-    expect(console.error).toHaveBeenCalledWith("display: profile a keeps its rate:", "no");
+    rate.setSeen(true);
+    await pass(0);
+    expect(console.error).toHaveBeenCalledExactlyOnceWith(
+      "display: profile a keeps its rate:",
+      "no",
+    );
     refuses = false;
-    rate.set(PAGE_HZ);
-    await pass(SETTLE_MS);
-    expect(given).toEqual([null, PAGE_HZ]);
+    rate.setSeen(true);
+    await pass(0);
+    expect(given).toEqual([null, UNSEEN_HZ, null]);
+  });
+
+  it("is lowered later, and from no mode again, when that failed", async () => {
+    const rate = make();
+    rate.setSeen(false);
+    await pass(0);
+    refuses = true;
+    await pass(LOWERED_AFTER_MS);
+    refuses = false;
+    rate.setSeen(false);
+    await pass(LOWERED_AFTER_MS);
+    expect(given).toEqual([null, null, UNSEEN_HZ]);
   });
 
   it("is left alone once it is closed", async () => {
     const rate = make();
-    rate.set(UNSEEN_HZ);
-    await pass(0);
+    rate.setSeen(false);
     rate.close();
-    await pass(SETTLE_MS);
+    await pass(LOWERED_AFTER_MS);
     expect(given).toEqual([null]);
-  });
-});
-
-describe("what a display needs", () => {
-  const page = { seen: true, picture: false };
-  const picture = { seen: true, picture: true };
-  /** A picture that nobody sees keeps its place for a while. */
-  const away = { seen: false, picture: true };
-
-  it("goes by the session that is looked at most closely", () => {
-    expect(neededHz([away, page, picture])).toBe(PICTURE_HZ);
-    expect(neededHz([away, page])).toBe(PAGE_HZ);
-    expect(neededHz([away])).toBe(UNSEEN_HZ);
-    expect(neededHz([])).toBe(UNSEEN_HZ);
   });
 });

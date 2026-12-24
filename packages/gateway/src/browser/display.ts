@@ -24,7 +24,7 @@ export interface DisplayEnvironment {
 
 export interface AccountDisplay {
   env: DisplayEnvironment;
-  setRate: DisplayRate["set"];
+  setSeen: DisplayRate["setSeen"];
   close(): Promise<void>;
 }
 
@@ -83,7 +83,7 @@ export async function createAccountDisplay(name: string): Promise<AccountDisplay
     const rate = createDisplayRate(name, { display, cookie: Buffer.from(cookie, "hex") });
     return {
       env: { DISPLAY: display, XAUTHORITY: authority },
-      setRate: rate.set,
+      setSeen: rate.setSeen,
       async close() {
         rate.close();
         await terminate(xvfb);

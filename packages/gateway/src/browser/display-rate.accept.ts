@@ -1,6 +1,7 @@
 /**
- * Live acceptance for how often a display is drawn: Chromium follows each change at once, the page
- * hears nothing of it, and only the pace of its frames is another.
+ * Live acceptance for how often a display is drawn: Chromium follows each change at once, also when
+ * somebody comes back at that moment, the page hears nothing of it, and only the pace of its frames
+ * is another.
  *
  * Run from the repository root (CHROME_PATH names the browser):
  *   pnpm -F @mirror/gateway exec tsx src/browser/display-rate.accept.ts
@@ -8,12 +9,12 @@
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { createDisplayRate, PAGE_HZ, PICTURE_HZ, UNSEEN_HZ } from "./display-rate";
+import { createDisplayRate, SEEN_HZ, UNSEEN_HZ } from "./display-rate";
 import { launchBrowser } from "./launch";
 import { ownDisplay } from "./own-display.test-util";
 import { ScratchDirectory } from "./scratch-directory.test-util";
 
-const SETTLE_MS = 500;
+const LOWERED_AFTER_MS = 500;
 /** A frame at the lowest rate is still on its way when the display changes, and one is drawn after. */
 const FOLLOWED_MS = 500;
 
@@ -38,7 +39,11 @@ async function main(): Promise<void> {
     args: [encodeURI(PAGE)],
     userDataDir: profile.path,
   });
-  const rate = createDisplayRate("test", { display: display.name }, { settleMs: SETTLE_MS });
+  const rate = createDisplayRate(
+    "test",
+    { display: display.name },
+    { loweredAfterMs: LOWERED_AFTER_MS },
+  );
   try {
     const session = await new Promise<string>((resolve) =>
       browser.onAttached((target) => {
@@ -68,15 +73,19 @@ async function main(): Promise<void> {
       assert(Math.abs(found - hz) < hz * 0.25, `${when}: ${found} frames a second, not ${hz}`);
     };
     await delay(1_000);
-    await drawn(PICTURE_HZ, "a display that says nothing");
+    await drawn(SEEN_HZ, "a display that says nothing");
     const facts = await evaluate("heard.length = 0, facts()");
-    for (const hz of [PAGE_HZ, UNSEEN_HZ, PAGE_HZ, UNSEEN_HZ] as const) {
-      rate.set(hz);
-      await delay(SETTLE_MS);
-      await drawn(hz, `at ${hz}`);
+    for (let round = 0; round < 3; round++) {
+      rate.setSeen(false);
+      await delay(LOWERED_AFTER_MS);
+      await drawn(UNSEEN_HZ, "while nobody looks");
       assert.equal(await evaluate("facts()"), facts);
-      rate.set(PICTURE_HZ);
-      await drawn(PICTURE_HZ, `at ${PICTURE_HZ} again`);
+      rate.setSeen(true);
+      await drawn(SEEN_HZ, "somebody is back");
+      rate.setSeen(false);
+      await delay(LOWERED_AFTER_MS);
+      rate.setSeen(true);
+      await drawn(SEEN_HZ, "somebody is back as it is lowered");
     }
     assert.equal(await evaluate("facts()"), facts);
     assert.equal(await evaluate("heard.join()"), "", "the page heard of a change");

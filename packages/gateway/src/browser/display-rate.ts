@@ -6,25 +6,15 @@
 import { once } from "node:events";
 import { connect, type Socket } from "node:net";
 
-/** A picture is read off the display, and the person's input waits for its next frame. */
-export const PICTURE_HZ = 60;
-/** The viewer draws page mode itself. It needs what the page changes from one frame to the next. */
-export const PAGE_HZ = 30;
 /**
- * Nobody looks. Chrome gives a tab in the background no frame at all, and tells it so; most pages
- * here are not told, and what they do from frame to frame still has to come to its end.
+ * While nobody looks. Chrome gives a tab in the background no frame at all, and tells it so; most
+ * pages here are not told, and what they do from frame to frame still has to come to its end.
  */
 export const UNSEEN_HZ = 10;
-export type DisplayHz = typeof PICTURE_HZ | typeof PAGE_HZ | typeof UNSEEN_HZ;
+/** While somebody does. The display then says nothing. */
+export const SEEN_HZ = 60;
 
-/** What a profile's display needs for its sessions, by who looks at each and how. */
-export function neededHz(sessions: { seen: boolean; picture: boolean }[]): DisplayHz {
-  const seen = sessions.filter((session) => session.seen);
-  if (seen.some((session) => session.picture)) return PICTURE_HZ;
-  return seen.length > 0 ? PAGE_HZ : UNSEEN_HZ;
-}
-
-const SETTLE_MS = 10_000;
+const LOWERED_AFTER_MS = 10_000;
 const ANSWER_MS = 10_000;
 
 /** An X server, and the cookie it asks for, if it asks for one. */
@@ -144,48 +134,53 @@ export async function setRefreshRate({ display, cookie }: XServer, hz: number | 
 }
 
 export interface DisplayRate {
-  set(hz: DisplayHz): void;
+  /** To be told again every few seconds: a change that failed is then made again. */
+  setSeen(seen: boolean): void;
   close(): void;
 }
 
 /**
- * Keeps a display at the rate it was last told. Chromium goes by a mode that comes or goes at once,
- * but by one that takes another's place only a hundred frames later. So each change first takes the
- * mode away, which is 60 frames a second and why nobody who comes back waits, and gives the display
- * the next one after a while: Chromium has seen both by then, and a rate asked for in passing is
- * never set.
+ * Keeps a display at the rate that suits whether anybody looks: raised at once, lowered after a
+ * while. Chromium goes by a mode that comes or goes at once, but by one that takes another's place
+ * only a hundred frames later. So there is no third rate, and the mode that Xvfb starts with is
+ * taken away first.
  */
 export function createDisplayRate(
   name: string,
   server: XServer,
-  { apply = setRefreshRate, settleMs = SETTLE_MS } = {},
+  { apply = setRefreshRate, loweredAfterMs = LOWERED_AFTER_MS } = {},
 ): DisplayRate {
-  let rate: DisplayHz = PICTURE_HZ;
-  let settling: NodeJS.Timeout | undefined;
+  /** What the display was given last. Nobody knows at the start, and after a change that failed. */
+  let rate: number | undefined;
+  let lowering: NodeJS.Timeout | undefined;
   let closed = false;
   let turn = Promise.resolve();
-  const inTurn = (step: () => Promise<void>) => {
-    turn = turn.then(step).catch((error: Error) => {
-      if (!closed) console.error(`display: ${name} keeps its rate:`, error.message);
-    });
+  const change = (hz: number) => {
+    rate = hz;
+    turn = turn
+      .then(() => apply(server, hz === SEEN_HZ ? null : hz))
+      .then(() => console.log(`display: ${name} is drawn ${hz} times a second`))
+      .catch((error: Error) => {
+        rate = undefined;
+        if (!closed) console.error(`display: ${name} keeps its rate:`, error.message);
+      });
   };
   return {
-    set(hz) {
-      if (hz === rate) return;
-      rate = hz;
-      clearTimeout(settling);
-      inTurn(() => apply(server, null));
-      settling = setTimeout(() => {
-        inTurn(async () => {
-          await apply(server, hz === PICTURE_HZ ? null : hz);
-          console.log(`display: ${name} is drawn ${hz} times a second`);
-        });
-      }, settleMs);
-      settling.unref();
+    setSeen(seen) {
+      if (rate === undefined || (seen && rate !== SEEN_HZ)) change(SEEN_HZ);
+      if (seen) {
+        clearTimeout(lowering);
+        lowering = undefined;
+      } else if (rate !== UNSEEN_HZ) {
+        lowering ??= setTimeout(() => {
+          lowering = undefined;
+          change(UNSEEN_HZ);
+        }, loweredAfterMs).unref();
+      }
     },
     close() {
       closed = true;
-      clearTimeout(settling);
+      clearTimeout(lowering);
     },
   };
 }
