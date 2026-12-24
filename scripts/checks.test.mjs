@@ -59,7 +59,7 @@ for (const [form, mount] of [
 for (const [name, find, replacement, problem] of [
   [
     "a commented-out step",
-    /^( *)(run: pnpm run test:two-client)$/m,
+    /^( *)(pnpm run test:two-client)$/m,
     "$1# $2",
     /^test:two-client: CI never runs it/m,
   ],

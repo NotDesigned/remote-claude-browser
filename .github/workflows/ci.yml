@@ -153,61 +153,68 @@ jobs:
       - name: Test injection, launch, the recorder's transport footprint and viewport changes
         run: pnpm run test:accept
 
-  # The workbench in a browser: picture mode, the management pages, two clients and media. Apart
-  # from the recorder's acceptances above, so the two run side by side.
+  # The workbench in a browser, on several runners at once: whoever waits for this waits for the
+  # longest of them, so what is added goes to the shortest.
   browser-ui:
+    name: browser-ui (${{ matrix.name }})
     needs: duplicate
     if: ${{ !cancelled() && needs.duplicate.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Against local mock APIs: no Docker, the viewer built below.
+          - name: workbench
+            run: |
+              pnpm run test:network-ui
+              pnpm run test:users-ui
+              pnpm run test:profiles-ui
+              pnpm run test:client-ui
+              pnpm run test:bars
+              pnpm run test:two-client
+          # A site asks, the person in the workbench answers.
+          - name: "tabs, connection, questions"
+            run: |
+              pnpm run test:tab-switch
+              pnpm run test:connection --rounds 1
+              pnpm run test:passkey
+              pnpm run test:page-dialogs
+          # Typing that races the page's answers, or outlives its connection, over a slow link.
+          - name: "typing, 1/2"
+            shard: "1/2"
+            run: |
+              pnpm run test:ime-middle
+          - name: "typing, 2/2"
+            shard: "2/2"
+            run: |
+              pnpm run test:ime-middle
+              pnpm run test:input-races
+          # Nothing in sight moves by itself on a phone.
+          - name: scrolling
+            run: |
+              pnpm run test:scroll --rounds 1 --only read,older,above-changes,nobody,virtual-read,artifact-read,artifact-jump,rebuild,open,open-middle,open-top,open-page-top,open-late,open-fling,open-read-on,open-offline,open-tab
+              pnpm run test:mobile-input
+              pnpm run test:tap-target
+          # Claude's voice is heard once and does not come back as the microphone.
+          - name: "picture, sound"
+            run: |
+              sudo apt-get update -qq
+              sudo apt-get install -y -qq --no-install-recommends ffmpeg
+              pnpm run test:pixel-ui
+              pnpm run test:picture-scroll
+              pnpm run test:rtc-media
+              pnpm run test:voice-echo
     env:
       CHROME_PATH: /usr/bin/google-chrome
+      IME_MIDDLE_SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: ./.github/actions/setup
       - run: pnpm run build
-      - name: Test picture mode and touch input
-        run: |
-          pnpm run test:pixel-ui
-          pnpm run test:mobile-input
-          pnpm run test:tap-target
-      # Against local mock APIs: no Docker, the viewer built above.
-      - name: Test proxy, CPA, user management and the profile picker on desktop and phone
-        run: |
-          pnpm test:network-ui
-          pnpm test:users-ui
-          pnpm test:profiles-ui
-      - name: Test the workbench shell (sessions, menus, notices)
-        run: pnpm run test:client-ui
-      - name: Test the bars put away behind the ball, on a phone and a computer
-        run: pnpm run test:bars
-      - name: Test two clients on one gateway (ownership and isolation)
-        run: pnpm run test:two-client
-      - name: Test that the workbench shows the tab the gateway has active, whatever the order
-        run: pnpm run test:tab-switch
-      - name: Test that a hidden page and a short loss go unnoticed, and a restart is over soon
-        run: pnpm run test:connection --rounds 1
-      - name: Test typing that races the page's answers, over a slow link
-        run: pnpm run test:input-races
-      - name: Test typing that races the page's answers, or outlives its connection, over a slow link
-        run: |
-          pnpm run test:input-races
-          pnpm run test:ime-middle
-      - name: Test that nothing in sight moves by itself on a phone
-        run: pnpm run test:scroll --rounds 1 --only read,older,above-changes,nobody,virtual-read,artifact-read,artifact-jump,rebuild,open,open-middle,open-top,open-page-top,open-late,open-fling,open-read-on,open-offline,open-tab
-      - name: Test passkeys (a site asks, the person in the workbench answers)
-        run: pnpm run test:passkey
-      - name: Test a page's own dialogs, and typing while a page is replaced
-        run: pnpm run test:page-dialogs
-      - name: Test video and sound over WebRTC
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ffmpeg
-          pnpm run test:rtc-media
-      - name: Test that the picture scrolls with the hand, over a slow link
-        run: pnpm run test:picture-scroll
-      - name: Test that Claude's voice is heard once and does not come back as the microphone
-        run: pnpm run test:voice-echo
+      - name: Test it
+        run: ${{ matrix.run }}
 
   # The composer-input smoke in each link condition. The configurations that run the whole smoke are
   # split in two shards (COMPOSER_SMOKE_SHARD), each on its own runner: the smoke runs its runs one
@@ -244,9 +251,11 @@ jobs:
               SMOKE_RTT_MS=300 SMOKE_DEVICE=pixel COMPOSER_SMOKE_ONLY=Phone,after-enter pnpm run test:composer-input
           # Without loss, where every hash and the page's caret after a paste are checked; and frames
           # that stall for half a second at a time.
-          - name: "direct link, stalls"
+          - name: "direct link"
             run: |
               COMPOSER_SMOKE_ONLY=Desktop pnpm run test:composer-input
+          - name: "stalls"
+            run: |
               SMOKE_RTT_MS=300 SMOKE_JITTER_MS=60 SMOKE_STALL_RATE=0.02 COMPOSER_SMOKE_ONLY=Desktop pnpm run test:composer-input
           - name: "selection, edits in the middle, live tree off"
             run: |
