@@ -73,6 +73,8 @@ const FRAME_JPEG_QUALITY = 80;
 const VIDEO_CRF = 16;
 /** Without the encoder every frame goes to the viewer, so fewer of them are taken. */
 const JPEG_EVERY_NTH_FRAME = 2;
+/** A frame that is this share higher or lower than the page is no picture of it. */
+const OTHER_SHAPE = 0.02;
 const SHARP_FRAME = { format: "png" } as const;
 /** How often the grab checks its window is still on top and its geometry is still wanted. */
 const GRAB_CHECK_MS = 250;
@@ -212,6 +214,8 @@ interface TabState {
   lastJpeg?: Buffer;
   frameCount: number;
   lastCastData?: string;
+  /** The last frame that was of another shape than the page. */
+  lastOddData?: string;
   fallback?: { generation: number; promise: Promise<void> };
   queue: Promise<void>;
   pixelLease?: { releasing: boolean };
@@ -452,6 +456,9 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       delete state.sharpShot;
     });
   };
+  /** Once the one being taken is done. */
+  const takeNext = (state: TabState): void =>
+    void state.queue.then(() => state.sharpShot).then(() => takeSharp(state));
   const stopVideo = (state: TabState): void => {
     state.jpeg?.close();
     delete state.jpeg;
@@ -949,8 +956,18 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       const { deviceWidth, deviceHeight } = event.metadata;
       const w = frameDimension(viewport?.w, deviceWidth);
       const h = frameDimension(viewport?.h, deviceHeight);
-      // Of the size the page had before: the picture being taken now is the one to show.
-      if (state.sharpShot && Math.abs((deviceHeight * w) / deviceWidth - h) > 1) return;
+      // Of the size the page had before: the picture being taken now is the one to show. Or of a
+      // browser window's own shape, into which Chromium puts a smaller page at times, for as long as
+      // it likes: pictures are taken of the page then.
+      const amiss = Math.abs((deviceHeight * w) / deviceWidth - h);
+      if (amiss > h * OTHER_SHAPE) {
+        if (event.data === state.lastOddData) return;
+        state.lastOddData = event.data;
+        opts.areas?.changed(state.target.targetId);
+        takeNext(state);
+        return;
+      }
+      if (state.sharpShot && amiss > 1) return;
       if (state.heldFor) {
         state.stats.dropped++;
         return;
@@ -1197,7 +1214,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       // The encoder is not to start again with the picture before.
       delete state.lastJpeg;
       // Chromium often casts no picture of a page that takes a size and stands still in it.
-      void state.queue.then(() => state.sharpShot).then(() => takeSharp(state));
+      takeNext(state);
     },
     requestKeyframe(tabId) {
       const state = tabs.get(tabId);
