@@ -68,6 +68,29 @@
   };
   requestAnimationFrame(frameLoop);
 
+  // ---- reads.loading: what somebody else reads of the page while it loads. The fixtures read none.
+  const read = new Set();
+  const natives = [
+    ["Document", "readyState"],
+    ["HTMLLinkElement", "sheet"],
+    ["HTMLLinkElement", "disabled"],
+    ["HTMLLinkElement", "media"],
+    ["MediaQueryList", "matches"],
+  ].map(([name, key]) => {
+    const owner = globalThis[name].prototype;
+    const native = Object.getOwnPropertyDescriptor(owner, key);
+    const get = function () {
+      read.add(name + "." + key);
+      return native.get.call(this);
+    };
+    Object.defineProperty(owner, key, { ...native, get });
+    return () => Object.defineProperty(owner, key, native);
+  });
+  window.addEventListener("load", () => {
+    for (const restore of natives) restore();
+    FX.loaded = true;
+  });
+
   // ---- msg.literal / msg.any: messages the fixture did not send.
   window.addEventListener(
     "message",
@@ -377,6 +400,7 @@
       "dom.foreign:nodes": marks.foreignNodes.sort().join(","),
       "dom.foreign:frames": marks.extraFrames > 0,
       "page.errors": marks.errors,
+      "reads.loading": [...read].sort().join(","),
       "msg.literal": marks.messageLiteral,
       "msg.any": marks.messageAny,
       "trust.wheel": marks.untrustedWheel,

@@ -37,11 +37,12 @@ function fixtureServer(): Server {
   return createServer((request, response) => {
     const path = new URL(request.url ?? "/", "http://fixture.invalid").pathname;
     // Asked for, and never answered.
-    if (path === "/never.png") return;
+    if (path === "/never.png" || path === "/never.css") return;
     response.setHeader("Cache-Control", "no-store");
-    if (path === "/slow.css") {
+    if (path === "/slow.css" || path === "/imported.css") {
       response.setHeader("Content-Type", "text/css");
-      setTimeout(() => response.end("main { color: rgb(1, 2, 3) }"), 300);
+      const color = path === "/slow.css" ? "rgb(1, 2, 3)" : "rgb(4, 5, 6)";
+      setTimeout(() => response.end(`main { color: ${color} }`), path === "/slow.css" ? 300 : 500);
       return;
     }
     if (path === "/slower.js") {
@@ -53,8 +54,18 @@ function fixtureServer(): Server {
     }
     if (path === "/loading") {
       response.end(`<!doctype html><link rel="stylesheet" href="/slow.css"><link rel="stylesheet" href="/loading-none.css" media="print">
+        <style>@import url("/imported.css");</style>
         <main>in use long before it has loaded</main><img src="/never.png">
         <script type="module" src="/slower.js"></script>`);
+      return;
+    }
+    if (path === "/hanging") {
+      response.end(`<!doctype html><script>
+          const link = document.createElement("link");
+          link.rel = "stylesheet";
+          link.href = "/never.css";
+          document.head.append(link);
+        </script><main>painted without it</main>`);
       return;
     }
     response.end(`<!doctype html>
@@ -200,11 +211,20 @@ async function main(): Promise<void> {
     assert(snapshot.kind === "rrweb" && snapshot.e.type === EventType.FullSnapshot);
     const text = JSON.stringify(snapshot);
     assert(text.includes("rgb(1, 2, 3)"), "the snapshot came before the page's stylesheet");
+    assert(text.includes("rgb(4, 5, 6)"), "the snapshot came before what a stylesheet imports");
     assert(!text.includes("data-script"), "the snapshot waited for the page's scripts");
     await messagesUntil(iterator, "a font added after the snapshot", (event) =>
       event.includes('font-family: \\"Late\\"'),
     );
     console.log("Injection accept: recorded from its first paint, with the font that came later");
+
+    await browser.send(page.sessionId, "Page.navigate", {
+      url: `http://127.0.0.1:${port}/hanging`,
+    });
+    await messagesUntil(iterator, "a page whose script asks for a stylesheet in vain", (text) =>
+      text.includes("painted without it"),
+    );
+    console.log("Injection accept: not kept out by a stylesheet that never comes");
   } finally {
     await browser.close();
     server.closeAllConnections();

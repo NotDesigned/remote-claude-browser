@@ -118,9 +118,11 @@ function fixtureServer(log: RequestRecord[]): Server {
         const types: Record<string, string> = {
           ".html": "text/html; charset=utf-8",
           ".js": "text/javascript",
+          ".css": "text/css",
         };
         response.writeHead(200, { "Content-Type": types[extname(file)] ?? "text/plain" });
-        response.end(body);
+        // Still on its way once its page is parsed.
+        setTimeout(() => response.end(body), extname(file) === ".css" ? 300 : 0);
       },
       () => response.writeHead(404).end(),
     );
@@ -268,7 +270,7 @@ async function runMode(
         try {
           return await evaluate<boolean>(
             page.sessionId,
-            `location.href === ${JSON.stringify(url)} && document.readyState === "complete"`,
+            `location.href === ${JSON.stringify(url)} && globalThis.__fx?.loaded === true`,
           );
         } catch {
           return undefined;
