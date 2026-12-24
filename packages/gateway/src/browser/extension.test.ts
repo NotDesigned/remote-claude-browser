@@ -39,9 +39,9 @@ describe("the gateway's extension in the browser", () => {
         permissions: string[];
         background: { service_worker: string };
       };
-      expect(manifest.permissions).toEqual(["tabs", "webAuthenticationProxy"]);
+      expect(manifest.permissions).toEqual(["tabs", "debugger", "webAuthenticationProxy"]);
       const worker = await readFile(join(directory, manifest.background.service_worker), "utf8");
-      expect(worker).toContain("mirror-zoom:");
+      expect(worker).toContain("zoomPage");
       expect(worker).toContain("webAuthenticationProxy");
     },
   );

@@ -197,11 +197,10 @@ export function rememberViewMode(storage: Pick<Storage, "setItem">, mode: ViewMo
 
 export const PX_QUALITY_STORAGE_KEY = "mirror.px-quality";
 
-/** What this device chose for the pixel view; balanced until someone asks for otherwise. */
+/** What this device chose for the pixel view. */
 export function preferredPxQuality(storage: Pick<Storage, "getItem">): PxQuality {
   try {
-    const value = storage.getItem(PX_QUALITY_STORAGE_KEY);
-    return value === "smooth" || value === "sharp" ? value : "balanced";
+    return storage.getItem(PX_QUALITY_STORAGE_KEY) === "sharp" ? "sharp" : "balanced";
   } catch {
     return "balanced";
   }

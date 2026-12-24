@@ -312,6 +312,7 @@ export async function startClientGateway(
           backlogged: (sid) => hub.backlogged(sid),
           behind: (sid) => hub.behind(sid),
           isSeen: (sid) => hub.isSeen(sid),
+          serverBusy: () => resources.current().cpuPercent,
           yieldPictures: () => hub.yieldPictures(),
           sendViewer: (viewerId, sid, message) => hub.sendViewer(viewerId, sid, message),
           liveTree: liveTreeOptions,

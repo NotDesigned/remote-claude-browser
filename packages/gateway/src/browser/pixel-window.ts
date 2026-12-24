@@ -23,6 +23,12 @@ const MENU_CHECKED_MS = 1_000;
 /** Ordinary windows open in this strip at the screen's left; the picture slots follow it. */
 const OPEN_WINDOW_AREA = 1280;
 const SLOT_SIDE = 3840;
+/**
+ * How much wider than a zoomed page its window is. When its zoom changes Chromium shows a bubble
+ * ("150%  -  +  Reset") for a second, in the window, under the right end of the address bar: with
+ * this it opens beside the picture. It reaches 574 pixels in from the window's right edge.
+ */
+const ZOOM_BUBBLE_ROOM = 700;
 /** Every pixel of the screen takes four bytes whether used or not, so it is no taller than needed. */
 export const GRAB_MAX_HEIGHT = 2880;
 /** Pictures read off the displays at once, all displays together: each one runs an encoder. */
@@ -122,7 +128,13 @@ export interface PixelWindowDeps {
 
 export interface PixelWindow {
   /** Shows exactly this many device pixels of the page from the top of the screen at `left`. */
-  place(targetId: string, left: number, width: number, height: number): Promise<void>;
+  place(
+    targetId: string,
+    left: number,
+    width: number,
+    height: number,
+    zoomed?: boolean,
+  ): Promise<void>;
   /** Raises the window again if another browser window has opened over the picture. */
   keepOnTop(targetId: string): Promise<void>;
   restore(targetId: string): Promise<void>;
@@ -290,7 +302,7 @@ export function createPixelWindow(deps: PixelWindowDeps): PixelWindow {
       await input(args);
       return true;
     },
-    place: (targetId, left, width, height) =>
+    place: (targetId, left, width, height, zoomed) =>
       inTurn(targetId, async () => {
         let entry = placed.get(targetId);
         if (!entry) {
@@ -301,7 +313,11 @@ export function createPixelWindow(deps: PixelWindowDeps): PixelWindow {
           placed.set(targetId, entry);
         }
         const { windowId } = entry;
-        await deps.sendBrowser("Browser.setContentsSize", { windowId, width, height });
+        await deps.sendBrowser("Browser.setContentsSize", {
+          windowId,
+          width: zoomed ? width + ZOOM_BUBBLE_ROOM : width,
+          height,
+        });
         const { bounds } = (await deps.sendBrowser("Browser.getWindowBounds", { windowId })) as {
           bounds: Required<Bounds>;
         };

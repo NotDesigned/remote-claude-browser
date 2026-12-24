@@ -18,8 +18,9 @@ import { DEFAULT_PROFILE, type createProfileStore } from "../session/profiles";
 import type { TargetRef } from "../types";
 import { timed } from "../timing";
 import { createAgentLink, type VoiceAgentMsg } from "./agentlink";
-import { callAgentBridge } from "./bridge";
+import { callAgentBridge, callInBridgeWorld } from "./bridge";
 import { launchBrokerBrowser, prepareBrokerBrowser, stopBrokerBrowser } from "./broker";
+import { createBrowserZoom, type BrowserZoom } from "./browser-zoom";
 import { afterSignInUrl, createClientBrowserPool } from "./client-scope";
 import { createAccountDisplay, type AccountDisplay } from "./display";
 import { profileBrowserOptions } from "./engine";
@@ -42,7 +43,8 @@ export interface Account extends ExitMetadata {
   agent: ReturnType<typeof createAgentLink>;
   themeCopies: ReturnType<typeof createThemeCopies>;
   downloads: Awaited<ReturnType<typeof createDownloadManager>>;
-  zoomReady: boolean;
+  /** Zooms single tabs for the picture; absent when its browser takes no extension. */
+  browserZoom?: BrowserZoom;
   /** Its sites' passkey requests; absent when its browser takes no extension. */
   passkeys?: ReturnType<PasskeyRelay["open"]>;
   frameOwners: Map<string, string>;
@@ -59,7 +61,7 @@ export interface WorkspacePages {
 }
 
 /** Headroom for another Chrome plus its private Xvfb display before the first page. */
-const ACCOUNT_MEMORY_BYTES = 560 * 1048576;
+const ACCOUNT_MEMORY_BYTES = 600 * 1048576;
 
 const CHROME_ARGS = [
   "--disable-dev-shm-usage",
@@ -270,7 +272,14 @@ export function createAccountPool(deps: AccountPoolDeps) {
       agent,
       themeCopies,
       downloads,
-      zoomReady: extension !== undefined,
+      browserZoom:
+        extension &&
+        createBrowserZoom({
+          attach: extension.attach,
+          send: browser.send,
+          inPage: (session, source, options) =>
+            callInBridgeWorld(browser, session, source, options),
+        }),
       passkeys,
       frameOwners,
       sessionTargets,

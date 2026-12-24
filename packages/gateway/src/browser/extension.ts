@@ -7,10 +7,10 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PASSKEY_WORKER, type Extension } from "../passkey/channel";
-import { ZOOM_EXTENSION_WORKER } from "./browser-zoom";
+import { ZOOM_WORKER } from "./browser-zoom";
 import type { BrowserHandle } from "./launch";
 
-const WORKER = ZOOM_EXTENSION_WORKER + PASSKEY_WORKER;
+const WORKER = ZOOM_WORKER + PASSKEY_WORKER;
 /** Named after its content: Chrome keeps running the worker it registered first under a name. */
 const WORKER_FILE = `worker-${createHash("sha256").update(WORKER).digest("hex").slice(0, 12)}.js`;
 
@@ -33,7 +33,7 @@ export async function installExtension(
       manifest_version: 3,
       name: "Mirror",
       version: "1",
-      permissions: ["tabs", "webAuthenticationProxy"],
+      permissions: ["tabs", "debugger", "webAuthenticationProxy"],
       background: { service_worker: WORKER_FILE },
     }),
   );

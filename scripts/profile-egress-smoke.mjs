@@ -304,22 +304,37 @@ async function cdpProbe(input) {
         break;
       await delay(100);
     }
-    const zoom = createBrowserZoom({ evaluate });
-    await zoom.set({ sessionId }, 2);
-    let zooms;
-    for (let n = 0; n < 40; n++) {
-      zooms = await evaluate(
-        extensionSession,
-        `chrome.tabs.query({}).then(tabs => Promise.all(
+    const zoom = createBrowserZoom({
+      send: (session, method, params) => send(method, params, session),
+      attach: async () => {
+        const { targetInfos } = await send("Target.getTargets", {
+          filter: [{ type: "service_worker" }],
+        });
+        const worker = targetInfos.find((info) =>
+          info.url.startsWith(`chrome-extension://${extensionId}/`),
+        );
+        if (!worker) return undefined;
+        const { targetId: workerId } = worker;
+        return (await send("Target.attachToTarget", { targetId: workerId, flatten: true }))
+          .sessionId;
+      },
+    });
+    // The extension's worker takes a moment to run after it was loaded.
+    for (let n = 0; ; n++)
+      try {
+        await zoom.set({ targetId, sessionId }, 2);
+        break;
+      } catch (error) {
+        if (n === 40) throw error;
+        await delay(100);
+      }
+    const zooms = await evaluate(
+      extensionSession,
+      `chrome.tabs.query({}).then(tabs => Promise.all(
         tabs.filter(tab => tab.url.startsWith('http://203.0.113.10/page'))
           .map(async tab => ({ url: tab.url, zoom: await chrome.tabs.getZoom(tab.id) }))
       ))`,
-      );
-      if (zooms.find((tab) => tab.url.endsWith("/page"))?.zoom === 2) break;
-      // As the gateway does: the extension misses what is asked before its worker first runs.
-      if (n % 5 === 4) await zoom.set({ sessionId }, 2);
-      await delay(100);
-    }
+    );
     assert.deepEqual(
       zooms.sort((a, b) => a.url.localeCompare(b.url)),
       [

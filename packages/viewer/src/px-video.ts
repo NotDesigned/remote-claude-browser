@@ -11,27 +11,50 @@ const FAILURE_WINDOW_MS = 10_000;
 /** High profile at the level of a 4K stream, the most this view asks a browser to decode. */
 const PROBE_CODEC = "avc1.640033";
 
+/**
+ * One frame of 16x16 pixels with a colour for each (4:4:4), as the gateway's encoder makes it. Few
+ * decoders take that profile, and a browser's word for it is no proof, so this is tried.
+ */
+const FULL_COLOUR_CODEC = "avc1.f4000a";
+const FULL_COLOUR_DESCRIPTION = "AfQACv/hABpn9AAKkZaewFqAgICgAAADACAAAAMAUeJE1AEABmjvArGSGf/4+AA=";
+const FULL_COLOUR_FRAME = "AAAAIGWIhA3/6P/CRM4ClP/+w+Bfi//ntFX/QgduBn9r//s1";
+
 let supported = false;
 let disabled = false;
-try {
-  void globalThis.VideoDecoder?.isConfigSupported({ codec: PROBE_CODEC }).then(
-    (result) => (supported = result.supported === true),
-    () => {},
-  );
-} catch {
-  // A browser without WebCodecs keeps JPEG frames.
-}
+let fullColour = false;
 
-/** The field a `mode` request carries; an omitted one leaves the gateway's choice in place. */
-export function videoOption(): { video?: boolean } {
+const bytesOf = (base64: string) => Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+
+async function probe(): Promise<void> {
+  supported = (await VideoDecoder.isConfigSupported({ codec: PROBE_CODEC })).supported === true;
+  if (!supported) return;
+  const decoder = new VideoDecoder({
+    output(frame) {
+      frame.close();
+      fullColour = true;
+    },
+    error: () => {},
+  });
+  const description = bytesOf(FULL_COLOUR_DESCRIPTION);
+  decoder.configure({ codec: FULL_COLOUR_CODEC, description });
+  const data = bytesOf(FULL_COLOUR_FRAME);
+  decoder.decode(new EncodedVideoChunk({ type: "key", timestamp: 0, data }));
+  await decoder.flush();
+  decoder.close();
+}
+// A browser without WebCodecs keeps JPEG frames.
+if ("VideoDecoder" in globalThis) void probe().catch(() => {});
+
+/** The fields a `mode` request carries; without `video` the gateway's choice stays in place. */
+export function videoOption(): { video?: boolean; fullColour?: boolean } {
   if (disabled) return { video: false };
-  return supported ? { video: true } : {};
+  return supported ? { video: true, ...(fullColour ? { fullColour } : {}) } : {};
 }
 
 export interface VideoStreamOptions {
   onFrame(frame: VideoFrame, w: number, h: number): void;
   requestKeyframe(): void;
-  /** Decoding keeps failing here, so the view should go back to JPEG frames. */
+  /** What was asked for is not decoded here after all: `videoOption` says what is. */
   onUnusable(): void;
   now?: () => number;
   createDecoder?: (init: VideoDecoderInit) => VideoDecoder;
@@ -58,6 +81,8 @@ export function createVideoStream(options: VideoStreamOptions): VideoStream {
   let lastKeyRequestAt = Number.NEGATIVE_INFINITY;
   let timestamp = 0;
   let size = { w: 1, h: 1 };
+  /** The stream has a colour for each pixel. */
+  let colourful = false;
   let failures: number[] = [];
   let closed = false;
   /** The newest frame that went in and came out, by timestamp, and what waits for one to come out. */
@@ -83,6 +108,11 @@ export function createVideoStream(options: VideoStreamOptions): VideoStream {
   const fail = () => {
     closeDecoder();
     if (closed) return;
+    if (colourful && fullColour) {
+      fullColour = false;
+      options.onUnusable();
+      return;
+    }
     const at = now();
     failures = [...failures.filter((time) => at - time < FAILURE_WINDOW_MS), at];
     if (failures.length >= MAX_FAILURES) {
@@ -96,6 +126,7 @@ export function createVideoStream(options: VideoStreamOptions): VideoStream {
       closeDecoder();
       waitingForKey = true;
       nextSeq = null;
+      colourful = message.codec.startsWith("avc1.f4");
       try {
         decoder = createDecoder({
           output(frame) {
@@ -108,7 +139,7 @@ export function createVideoStream(options: VideoStreamOptions): VideoStream {
         });
         decoder.configure({
           codec: message.codec,
-          description: Uint8Array.from(atob(message.description), (char) => char.charCodeAt(0)),
+          description: bytesOf(message.description),
           optimizeForLatency: true,
         });
       } catch {

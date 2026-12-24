@@ -224,6 +224,25 @@ describe("createPixelWindow", () => {
     expect(raiseWindow).toHaveBeenCalledWith("0x200006");
   });
 
+  it("leaves Chromium's zoom bubble room beside a zoomed page", async () => {
+    const { window, sendBrowser, raiseWindow, listing } = setup();
+    listing.current = [line("0x200006", "Claude - Google Chrome", "2500x1287+1280+-87")];
+    await window.place("t", 1280, 1800, 1200, true);
+    expect(sendBrowser).toHaveBeenCalledWith("Browser.setContentsSize", {
+      windowId: 7,
+      width: 2500,
+      height: 1200,
+    });
+    raiseWindow.mockClear();
+    // That room is no part of the picture, and another window may lie over it.
+    listing.current = [
+      line("0x9", "Other - Google Chrome", "1500x1287+3100+-87"),
+      ...listing.current,
+    ];
+    await window.keepOnTop("t");
+    expect(raiseWindow).not.toHaveBeenCalled();
+  });
+
   it("fails when the window never reaches the corner, so the caller can fall back", async () => {
     const { window, listing } = setup();
     listing.current = [line("0x200006", "Claude - Google Chrome", "1800x1287+20+20")];
