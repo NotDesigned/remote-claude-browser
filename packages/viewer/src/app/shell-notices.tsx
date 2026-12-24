@@ -28,6 +28,7 @@ export function ShellBanners({
   buildStale,
   presence,
 }: ShellBannersProps) {
+  const [updateLater, setUpdateLater] = useState(false);
   return (
     <div id="shell-banners">
       {remoteCc && <RemoteCcLoginBanner sid={remoteCc.sid} profileId={remoteCc.profileId} />}
@@ -43,11 +44,14 @@ export function ShellBanners({
           {clipboardError}
         </p>
       )}
-      {buildStale && (
+      {buildStale && !updateLater && (
         <p id="build-stale" class="message shell-banner" role="status">
-          <span>页面已更新，空闲时会自动刷新。</span>
+          <span>工作台有新版本，刷新后生效。</span>
           <button type="button" class="btn" onClick={() => window.location.reload()}>
-            立即刷新
+            刷新
+          </button>
+          <button type="button" class="btn quiet" onClick={() => setUpdateLater(true)}>
+            稍后
           </button>
         </p>
       )}
