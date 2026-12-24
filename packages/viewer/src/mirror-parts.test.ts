@@ -69,6 +69,14 @@ describe("the parts of a large change", () => {
     expect(applied).toEqual([1, 2, 3, 4, 5]);
   });
 
+  it("come at once when the page changes faster than they are shown", () => {
+    const { parts, applied, frame } = setup();
+    for (const seq of [1, 2, 3, 4]) parts.take(delta(seq, part(seq !== 3)));
+    parts.take(delta(5, part(false)));
+    frame();
+    expect(applied).toEqual([1, 2, 3, 4, 5]);
+  });
+
   it("are of the page in view", () => {
     const { parts, applied } = setup();
     parts.take(delta(100, part()));

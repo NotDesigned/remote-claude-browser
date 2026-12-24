@@ -1,7 +1,7 @@
 /**
  * A change of thousands of nodes comes in parts, and what is in sight is in the first (PartOfChange).
  * The browser shows each part before the next one is built: that one, and whatever comes after it,
- * waits its turn for a frame. Once the page is seen to go elsewhere, they wait no longer.
+ * waits its turn for a frame. Once the page is seen to have gone on from there, they wait no longer.
  */
 import {
   EventType,
@@ -17,6 +17,7 @@ type Delta = Extract<Down, { t: "delta" }>;
 
 const isMutation = (event: eventWithTime) =>
   event.type === EventType.IncrementalSnapshot && event.data.source === IncrementalSource.Mutation;
+const hasMore = (event: eventWithTime) => (event.data as PartOfChange).more !== undefined;
 
 export interface ChangeParts {
   /** Applies the delta, now or when its turn comes. */
@@ -65,7 +66,11 @@ export function createChangeParts(options: {
     options.nextFrame(() => {
       if (asked !== generation) return;
       shown = true;
-      const all = waiting.some(({ data }) => data.some(wentOn));
+      const events = waiting.flatMap(({ data }) => data);
+      const mutations = events.filter(isMutation);
+      const last = mutations.findIndex((event) => !hasMore(event));
+      // To another place, or to its next large change: showing each part would only fall behind.
+      const all = events.some(wentOn) || (last >= 0 && mutations.slice(last).some(hasMore));
       while (waiting.length > 0 && (all || mayGo(waiting[0]!))) apply(waiting.shift()!);
     });
   };
