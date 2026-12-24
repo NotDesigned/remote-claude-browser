@@ -23,14 +23,28 @@ const PAGE = { targetId: "page", sessionId: "page-session" };
 /** The gateway's part and the extension's, with the page's private world left out. */
 function setup(tabs = [{ id: "other", tabId: 1 }, { id: "page", tabId: 9 }, { id: "worker" }]) {
   const calls: unknown[][] = [];
+  const site = { level: 1 };
+  /** So many times a new page ends the tab's own zoom just before a level is set. */
+  const newPages = { left: 0 };
+  let own: number | undefined;
   const workers = new Map<string, vm.Context>();
   const load = (session: string) => {
     const context = vm.createContext({
       chrome: {
         debugger: { getTargets: async () => tabs },
         tabs: {
-          setZoomSettings: async (...args: unknown[]) => void calls.push(["settings", ...args]),
-          setZoom: async (...args: unknown[]) => void calls.push(["zoom", ...args]),
+          async setZoomSettings(...args: unknown[]) {
+            calls.push(["settings", ...args]);
+            own = site.level;
+          },
+          async setZoom(tabId: number, level: number) {
+            calls.push(["zoom", tabId, level]);
+            if (level > 0 && newPages.left-- > 0) own = undefined;
+            if (own === undefined) site.level = level || 1;
+            else own = level || 1;
+          },
+          getZoomSettings: async () => ({ scope: own === undefined ? "per-origin" : "per-tab" }),
+          getZoom: async () => own ?? site.level,
         },
       },
     });
@@ -54,7 +68,7 @@ function setup(tabs = [{ id: "other", tabId: 1 }, { id: "page", tabId: 9 }, { id
       }
     },
   });
-  return { zoom, calls, workers, load, attach, inPage };
+  return { zoom, calls, site, newPages, zoomOfTab: () => own, workers, load, attach, inPage };
 }
 
 describe("browser zoom through the extension", () => {
@@ -70,6 +84,26 @@ describe("browser zoom through the extension", () => {
       ["zoom", 9, 1],
     ]);
     expect(attach).toHaveBeenCalledTimes(1);
+  });
+
+  it("never leaves a zoom on the whole site, however pages come in between", async () => {
+    const { zoom, site, newPages, zoomOfTab, load } = setup();
+    load("worker-1");
+    newPages.left = 1;
+    await zoom.set(PAGE, 2);
+    expect([zoomOfTab(), site.level]).toEqual([2, 1]);
+
+    newPages.left = 20;
+    await expect(zoom.set(PAGE, 2)).rejects.toThrow("a zoom of its own");
+    expect(site.level).toBe(1);
+  });
+
+  it("frees a site from a zoom it was left with", async () => {
+    const { zoom, site, zoomOfTab, load } = setup();
+    load("worker-1");
+    site.level = 2;
+    await zoom.set(PAGE, 1.5);
+    expect([zoomOfTab(), site.level]).toEqual([1.5, 1]);
   });
 
   it("finds the worker again after it crashed and was loaded anew", async () => {

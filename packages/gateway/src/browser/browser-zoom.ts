@@ -33,8 +33,18 @@ globalThis.zoomPage = async (targetId, level) => {
   const targets = await chrome.debugger.getTargets();
   const { tabId } = targets.find(({ id }) => id === targetId) ?? {};
   if (tabId === undefined) throw new Error("The page has no tab the extension can see");
-  await chrome.tabs.setZoomSettings(tabId, { mode: "automatic", scope: "per-tab" });
-  await chrome.tabs.setZoom(tabId, level);
+  // A page that comes in between ends the tab's own zoom, and the level goes to its whole site, in
+  // every session of the profile and for good. It is taken back there, as is one from before.
+  const ownZoom = async () => (await chrome.tabs.getZoomSettings(tabId)).scope === "per-tab";
+  if (!(await ownZoom()) && (await chrome.tabs.getZoom(tabId)) !== 1)
+    await chrome.tabs.setZoom(tabId, 0);
+  for (let turn = 0; turn < 3; turn++) {
+    await chrome.tabs.setZoomSettings(tabId, { mode: "automatic", scope: "per-tab" });
+    await chrome.tabs.setZoom(tabId, level);
+    if (await ownZoom()) return;
+    await chrome.tabs.setZoom(tabId, 0);
+  }
+  throw new Error("The tab does not keep a zoom of its own");
 };
 `;
 
