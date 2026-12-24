@@ -5,10 +5,7 @@
  *   pnpm -F @mirror/gateway exec tsx src/browser/normalization.accept.ts
  */
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 import type { AgentMsg } from "@mirror/protocol";
 
@@ -17,6 +14,7 @@ import { agentBridgeChannel } from "./bridge";
 import { createAgentLink } from "./agentlink";
 import { launchBrowser } from "./launch";
 import { ownDisplay } from "./own-display.test-util";
+import { ScratchDirectory } from "./scratch-directory.test-util";
 
 const TIMEOUT_MS = 20_000;
 
@@ -166,12 +164,12 @@ async function main(): Promise<void> {
   const crossOriginServer = createServer(handler);
   const port = await listen(server);
   const crossOriginPort = await listen(crossOriginServer);
-  const profile = await mkdtemp(join(tmpdir(), "mirror-normalization-"));
+  const profile = await ScratchDirectory.make("mirror-normalization");
   const display = await ownDisplay();
   const browser = await launchBrowser({
     executablePath: process.env.CHROME_PATH ?? "/usr/bin/google-chrome",
     headful: true,
-    userDataDir: profile,
+    userDataDir: profile.path,
   });
   const sentMethods: string[] = [];
   const originalSend = browser.send;
@@ -224,7 +222,7 @@ async function main(): Promise<void> {
     display.close();
     await closeServer(server);
     await closeServer(crossOriginServer);
-    await rm(profile, { force: true, recursive: true, maxRetries: 5, retryDelay: 100 });
+    await profile.remove();
   }
 }
 

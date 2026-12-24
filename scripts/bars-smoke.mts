@@ -5,11 +5,10 @@
 //   BARS_SMOKE_ONLY=phone BARS_SMOKE_RTT=130 BARS_SMOKE_THEME=dark pnpm test:bars
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { BrowserContextOptions, Page } from "playwright";
+import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { screenshot } from "./lib/artifacts.mjs";
 import { launchBrowser } from "./lib/chrome.mjs";
 import { freePort, startE2EGateway } from "./lib/e2e-gateway.mts";
@@ -75,7 +74,7 @@ const link = await slowProxy(port, {
   lossRate: 0,
 });
 const gateway = await startE2EGateway({
-  temp: await mkdtemp(join(tmpdir(), "bars-smoke-")),
+  scratch: await ScratchDirectory.make("bars-smoke"),
   port,
   publicPort: link.port,
   password: "bars-smoke-only",

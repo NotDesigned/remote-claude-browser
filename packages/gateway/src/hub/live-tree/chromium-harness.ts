@@ -5,14 +5,13 @@
  * out the DOM it built, to compare with the page.
  */
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { EventType, resolveSheetRefs, type AgentMsg, type eventWithTime } from "@mirror/protocol";
 import { createAgentLink } from "../../browser/agentlink";
 import { launchBrowser, type BrowserHandle } from "../../browser/launch";
+import { ScratchDirectory } from "../../browser/scratch-directory.test-util";
 import type { AgentLink, TargetRef } from "../../types";
 
 const repo = (path: string) => fileURLToPath(new URL(`../../../../../${path}`, import.meta.url));
@@ -284,6 +283,10 @@ export async function startFixtureServer(): Promise<FixtureServer> {
         response.setHeader("Access-Control-Allow-Origin", "*");
         send("text/css", `p { color: ${searchParams.get("color")} }`);
       }, 60);
+    // A frame's own document, some time after the empty one it begins with.
+    else if (path === "/late.html")
+      setTimeout(() => send("text/html", `<p>late</p>${searchParams.get("then")}`), 60);
+    else if (path === "/lost.css") request.destroy();
     // A picture that is on its way for as long as the page is open.
     else if (path === "/slow.png") return;
     else if (path === "/prosemirror-composer.js") send("text/javascript", composer);
@@ -338,11 +341,11 @@ export interface RecordedTab {
 }
 
 export async function openRecordedTab(chromePath: string): Promise<RecordedTab> {
-  const profile = await mkdtemp(join(tmpdir(), "mirror-live-tree-"));
+  const profile = await ScratchDirectory.make("mirror-live-tree");
   const browser = await launchBrowser({
     executablePath: chromePath,
     headful: false,
-    userDataDir: profile,
+    userDataDir: profile.path,
   });
   const link = createAgentLink(browser);
   const targets = new Map<string, TargetRef>();
@@ -395,7 +398,7 @@ export async function openRecordedTab(chromePath: string): Promise<RecordedTab> 
     async close() {
       stopping = true;
       await browser.close();
-      await rm(profile, { force: true, recursive: true });
+      await profile.remove();
     },
   };
   void (async () => {
@@ -493,7 +496,9 @@ const WRITE_DOM = `(top, idOf) => {
     switch (node.nodeType) {
       case 1: {
         const tag = node.tagName.toLowerCase();
-        const sheet = node.sheet && [...node.getRootNode().styleSheets].includes(node.sheet) ? rules(node.sheet) : [];
+        const own = node.sheet && [...node.getRootNode().styleSheets].includes(node.sheet) ? rules(node.sheet) : [];
+        // Nobody can read the sheet of a link whose connection broke. It shows nothing either.
+        const sheet = own === "unreadable" ? [] : own;
         // A link is a style in a copy, with the rules of its sheet.
         const out = { t: tag === "link" && sheet.length ? "style" : tag, "#": idOf?.(node), a: {} };
         if (tag === "script" || tag === "noscript") return { t: "script", shown: node.ownerDocument.defaultView.getComputedStyle(node).display !== "none" };

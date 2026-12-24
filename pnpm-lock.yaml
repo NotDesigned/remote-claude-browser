@@ -9,7 +9,7 @@ overrides:
 
 patchedDependencies:
   '@rrweb/record@2.1.1':
-    hash: oehojafqfqkh4o5q7rgci6jqse
+    hash: 2n2hmaqhmbq6i7c4wpawz7fgb4
     path: patches/@rrweb__record@2.1.1.patch
   '@rrweb/replay@2.1.1':
     hash: uaiayf7lsfs7mwrh3qbeovyqtm
@@ -60,7 +60,7 @@ importers:
         version: link:../protocol
       '@rrweb/record':
         specifier: 2.1.1
-        version: 2.1.1(patch_hash=oehojafqfqkh4o5q7rgci6jqse)
+        version: 2.1.1(patch_hash=2n2hmaqhmbq6i7c4wpawz7fgb4)
       '@rrweb/rrweb-plugin-canvas-webrtc-record':
         specifier: 2.1.1
         version: 2.1.1(rrweb@2.1.1)
@@ -3002,7 +3002,7 @@ snapshots:
   '@rollup/rollup-win32-x64-msvc@4.62.2':
     optional: true
 
-  '@rrweb/record@2.1.1(patch_hash=oehojafqfqkh4o5q7rgci6jqse)':
+  '@rrweb/record@2.1.1(patch_hash=2n2hmaqhmbq6i7c4wpawz7fgb4)':
     dependencies:
       '@rrweb/types': 2.1.1
       '@rrweb/utils': 2.1.1

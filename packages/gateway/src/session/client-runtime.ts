@@ -207,6 +207,7 @@ export async function createClientRuntime(
       return shown && { w: shown.clientWidth, h: shown.clientHeight };
     },
     confirmViewport: (_viewer, tab, { w, h }) => publish({ t: "view-ok", tab, w, h }),
+    onApplied: (tab) => pixels.resized(tab),
     onView: (view) => (record.view = view),
   });
   scoped.onAttached((target) => {

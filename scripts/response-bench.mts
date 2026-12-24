@@ -14,12 +14,12 @@
 // the page has it scrolled to; "whole" is when the rest of it is there too.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium, type Page } from "playwright";
+import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { percentile } from "./lib/ack-harness.mts";
 import { writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
@@ -95,7 +95,7 @@ if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through script
 const list = (value: string) => value.split(",").filter(Boolean);
 const rounds = Number(args.rounds);
 const timer = watchdog(900_000);
-const temp = await mkdtemp(join(tmpdir(), "response-bench-"));
+const scratch = await ScratchDirectory.make("response-bench");
 const OWNER = "response-bench";
 const headers = { "x-mirror-e2e-owner": OWNER };
 
@@ -138,7 +138,7 @@ const fixtureOrigin = `http://127.0.0.1:${(fixture.address() as { port: number }
 
 const probePort = await freePort();
 const gateway = await startE2EGateway({
-  temp,
+  scratch,
   password: "response-bench-only",
   command: [
     "exec",

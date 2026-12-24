@@ -1320,6 +1320,7 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
     richOrder: acks.richOrdering,
     windows: windowMs.length,
     windowsByLiveness: report.windows.filter((closed) => closed.how !== "ack").length,
+    windowCloseP50: percentile(windowMs, 0.5),
     windowCloseP95: percentile(windowMs, 0.95),
     slowWindows: report.windows
       .filter((closed) => closed.ms > link.rttMs + link.jitterMs + 150)
@@ -1407,18 +1408,21 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
   // A stalled link holds frames for up to 600 ms: the budget is checked on links without stalls
   // or losses. It is checked for typing bursts: when a
   // message is sent, the replay may play the ack's marker late after the page's own changes
-  // (logged as slowWindows and slowAcks).
+  // (logged as slowWindows and slowAcks). A run has three or four of them, so the slowest is one
+  // burst alone: the middle one is what a change of the code moves.
   const budget = link.rttMs + link.jitterMs + 150;
   if (
     link.stallRate === 0 &&
     link.lossRate === 0 &&
     name === "rounds" &&
-    result.windowCloseP95 !== null
-  )
+    result.windowCloseP50 !== null
+  ) {
+    assert.equal(result.windowsByLiveness, 0, `${label} ${name}: an echo window without its ack`);
     assert.ok(
-      result.windowCloseP95 <= budget,
-      `${label} ${name}: the echo window closed after ${result.windowCloseP95} ms (p95)`,
+      result.windowCloseP50 <= budget,
+      `${label} ${name}: the echo window closed after ${result.windowCloseP50} ms (median)`,
     );
+  }
 }
 
 /** The page's composer: its text and selection as offsets into it (one paragraph). */

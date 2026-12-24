@@ -7,11 +7,9 @@
 // screen as large as the window: as Windows, it runs an extension only from a C: drive.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { devices, type BrowserContextOptions } from "playwright";
 import type { SavedPasskey } from "../packages/protocol/src/index";
+import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { screenshot } from "./lib/artifacts.mjs";
 import { chromePath, launchBrowser } from "./lib/chrome.mjs";
 import { startE2EGateway } from "./lib/e2e-gateway.mts";
@@ -23,10 +21,10 @@ if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through script
 const timer = watchdog(270_000);
 const passed = (what: string) => console.log(`ok  ${what}`);
 
-const temp = await mkdtemp(join(tmpdir(), "passkey-smoke-"));
+const scratch = await ScratchDirectory.make("passkey-smoke");
 const site = await relyingParty();
 const gateway = await startE2EGateway({
-  temp,
+  scratch,
   password: "passkey-smoke-only",
   env: {
     CHROME_PATH: process.env.REMOTE_CHROME_PATH || chromePath(),
@@ -202,7 +200,7 @@ try {
   assert.ok((await refused("NotAllowedError")) < AT_ONCE_MS);
   passed("with nobody in the workbench a site hears no at once");
 
-  execFileSync("pkill", ["-KILL", "-o", "-f", "--", `--user-data-dir=${temp}`]);
+  execFileSync("pkill", ["-KILL", "-o", "-f", "--", `--user-data-dir=${scratch.path}`]);
   ada = await visitor("ada");
   await ada.visit();
   await signIn(ada);

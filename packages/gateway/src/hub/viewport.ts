@@ -76,6 +76,8 @@ export interface ViewportAgreementDeps {
    * this every `view` takes the full negotiation.
    */
   confirmViewport?(viewerId: string, tab: TabId, viewport: { w: number; h: number }): void;
+  /** The page has been given the size its hub now has. */
+  onApplied?(tab: TabId): void;
   /** The driver has this much room for its pages. */
   onView?(view: Viewport): void;
   debounceMs?: number;
@@ -500,6 +502,7 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
       // Asked for another size meanwhile: that one is next, without a snapshot of this one.
       if (!current(tabId, state) || state.desired !== desired) return;
       hub.viewport = { w: desired.w, h: desired.h, dpr: desired.dpr };
+      deps.onApplied?.(tabId);
       state.usedNativeDesktop = useNativeDesktop;
       const followed = await follows(hub, desired);
       if (!current(tabId, state) || state.desired !== desired) return;

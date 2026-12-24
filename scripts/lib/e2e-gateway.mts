@@ -4,12 +4,12 @@
 // 127.0.0.1, with NODE_ENV=test: the gateway refuses E2E mode under NODE_ENV=production. It never
 // reaches a deployment's private pieces: BROWSER_CDP_URL, CPA_BROKER_SOCKET and
 // MIRROR_RUNTIME_SOCKET are blank whatever the environment says. Every data path (the browser
-// profile, the accounts directory, the users database) is inside the caller's temporary
-// directory, which stop() removes together with the gateway's process group.
+// profile, the accounts directory, the users database) is inside the caller's scratch directory,
+// which stop() removes once the gateway and its browsers have ended.
 import { spawn, type ChildProcess } from "node:child_process";
-import { rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
+import type { ScratchDirectory } from "../../packages/gateway/src/browser/scratch-directory.test-util";
 import { viewerDist } from "../viewer-dist.mjs";
 import { chromePath } from "./chrome.mjs";
 import { delay } from "./wait.mts";
@@ -33,16 +33,18 @@ export interface E2EGateway {
   logs(): string;
   /** Until /healthz answers; fails at once if the gateway exits first. */
   ready(timeoutMs: number, pollMs?: number): Promise<void>;
-  /** SIGTERM to the process group, up to 5 s for it to exit, SIGKILL to the group, then the
-   * temporary directory is removed. */
+  /** SIGTERM to the process group, up to 5 s for all of it to exit, then SIGKILL. What it wrote
+   * stays, for a gateway that goes on from there. */
+  end(): Promise<void>;
+  /** The same, and the scratch directory is removed. */
   stop(): Promise<void>;
   /** SIGTERM, and as long as it takes: another gateway may then go on with its data. */
   end(): Promise<void>;
 }
 
 export async function startE2EGateway(options: {
-  /** The caller's temporary directory, which holds every data path and which stop() removes. */
-  temp: string;
+  /** Holds every data path. stop() removes it. */
+  scratch: ScratchDirectory;
   /** MIRROR_ACCESS_PASSWORD: a fixture-only value. */
   password: string;
   /** The caller's own settings (headful, RTC, idle grace, start URL…). */
@@ -54,7 +56,7 @@ export async function startE2EGateway(options: {
   publicPort?: number;
   logLimit?: number;
 }): Promise<E2EGateway> {
-  const { temp, password, logLimit = 32_768 } = options;
+  const { scratch, password, logLimit = 32_768 } = options;
   const port = options.port ?? (await freePort());
   const origin = `http://127.0.0.1:${port}`;
   const child = spawn("pnpm", options.command ?? ["exec", "tsx", "packages/gateway/src/main.ts"], {
@@ -76,9 +78,9 @@ export async function startE2EGateway(options: {
       BROWSER_CDP_URL: "",
       CPA_BROKER_SOCKET: "",
       MIRROR_RUNTIME_SOCKET: "",
-      CHROME_USER_DATA_DIR: join(temp, "profile"),
-      MIRROR_ACCOUNTS_DIR: join(temp, "accounts"),
-      MIRROR_USERS_DB: join(temp, "users.sqlite"),
+      CHROME_USER_DATA_DIR: join(scratch.path, "profile"),
+      MIRROR_ACCOUNTS_DIR: join(scratch.path, "accounts"),
+      MIRROR_USERS_DB: join(scratch.path, "users.sqlite"),
     },
   });
   let output = "";
@@ -86,9 +88,25 @@ export async function startE2EGateway(options: {
     stream?.on("data", (chunk) => {
       output = (output + String(chunk)).slice(-logLimit);
     });
+  const end = async () => {
+    const group = -child.pid!;
+    /** Whether any of it was there to get the signal; 0 only asks. */
+    const signal = (name: NodeJS.Signals | 0) => {
+      try {
+        return process.kill(group, name);
+      } catch {
+        return false;
+      }
+    };
+    signal("SIGTERM");
+    // pnpm is gone at once. The gateway closes its browsers first.
+    for (const until = Date.now() + 5_000; signal(0) && Date.now() < until;) await delay(20);
+    signal("SIGKILL");
+  };
   return {
     origin,
     child,
+    end,
     logs: () => output,
     async ready(timeoutMs, pollMs = 100) {
       const deadline = Date.now() + timeoutMs;
@@ -118,22 +136,8 @@ export async function startE2EGateway(options: {
       }
     },
     async stop() {
-      if (child.pid !== undefined) {
-        try {
-          process.kill(-child.pid, "SIGTERM");
-        } catch {
-          child.kill("SIGTERM");
-        }
-        if (child.exitCode === null && child.signalCode === null)
-          await Promise.race([
-            new Promise<void>((done) => child.once("exit", () => done())),
-            delay(5_000),
-          ]);
-        try {
-          process.kill(-child.pid, "SIGKILL");
-        } catch {}
-      }
-      await rm(temp, { recursive: true, force: true });
+      await end();
+      await scratch.remove();
     },
   };
 }
