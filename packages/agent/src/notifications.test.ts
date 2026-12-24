@@ -70,7 +70,7 @@ async function fakePage(
     Node: FakeNode,
     Document: FakeDocument,
     document,
-    location: { origin: "https://claude.ai" },
+    origin: "https://claude.ai",
     ServiceWorkerRegistration: FakeRegistration,
     Permissions: FakePermissions,
     setTimeout,
@@ -81,6 +81,7 @@ async function fakePage(
     (message) => void sent.push(message),
     options.masked ? installNativeMask(target as unknown as Window) : undefined,
   );
+  shim.hello();
   const run = <T>(code: string): T => runInContext(code, context) as T;
   await new Promise((resolve) => setTimeout(resolve, 0));
   return {

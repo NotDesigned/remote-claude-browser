@@ -61,6 +61,14 @@ describe("calling a frame's agent", () => {
     const received: string[] = [];
     const document = new EventTarget();
     const context = vm.createContext({
+      window: Object.assign(new EventTarget(), {
+        document,
+        EventTarget,
+        Event,
+        MutationObserver: class {
+          observe() {}
+        },
+      }),
       EventTarget,
       CustomEvent,
       Document: class {
@@ -70,6 +78,7 @@ describe("calling a frame's agent", () => {
       },
       document,
       setInterval: () => 1,
+      setTimeout: (callback: () => void) => callback(),
       clearInterval: () => undefined,
       JSON,
       Object,

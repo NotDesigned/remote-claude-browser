@@ -101,7 +101,7 @@ export function isolatedAgentBridgeSource(channel: AgentBridgeChannel): string {
     let media;
 
     // The agent sends "lane\\npayload": the payload is passed on as it is, never parsed here.
-    nativeAddEventListener.call(document, outboundEventName, (event) => {
+    const onOutbound = (event) => {
       if (typeof event.detail !== "string") return;
       const split = event.detail.indexOf("\\n");
       if (split < 0) return;
@@ -122,7 +122,7 @@ export function isolatedAgentBridgeSource(channel: AgentBridgeChannel): string {
         readyTimer = undefined;
       }
       binding(envelope.payload);
-    });
+    };
     const onNodeResponse = (event) => { nodeResult = event.target; };
     // A recorder also covers the same-origin documents below it. The agent answers on the node
     // itself, and an event stays within the node's own document.
@@ -171,14 +171,11 @@ export function isolatedAgentBridgeSource(channel: AgentBridgeChannel): string {
         },
     };
     ${ISOLATED_RTC_BUNDLE}
-    media = IsolatedCanvasRtc.createIsolatedRtc({
+    media = IsolatedAgent.createIsolatedRtc({
       nodeFor: (id) => bridge.node(id),
       signalBinding: () => rtcBinding,
     });
-    Object.defineProperty(globalThis, bridgeKey, {
-      configurable: true,
-      value: Object.freeze(bridge),
-    });
+    Object.defineProperty(globalThis, bridgeKey, { value: Object.freeze(bridge) });
 
     const announceReady = () => {
       emitBinding = typeof globalThis[bindingName] === "function"
@@ -188,18 +185,13 @@ export function isolatedAgentBridgeSource(channel: AgentBridgeChannel): string {
       if (typeof emitBinding !== "function" || typeof rtcBinding !== "function") return;
       nativeDispatchEvent.call(document, new NativeCustomEvent(readyEventName));
     };
-    readyTimer = setInterval(announceReady, 50);
-    announceReady();
-  })()`;
-}
-
-function acquisitionExpression(channel: AgentBridgeChannel): string {
-  return `(() => {
-    const bridgeKey = ${JSON.stringify(channel.bridgeKey)};
-    const bridge = globalThis[bridgeKey];
-    if (bridge === undefined) throw new Error("recorder bridge unavailable");
-    try { delete globalThis[bridgeKey]; } catch {}
-    return bridge;
+    IsolatedAgent.followDocument(window, readyEventName + "?")(() => {
+      nativeAddEventListener.call(document, outboundEventName, onOutbound);
+      clearInterval(readyTimer);
+      readyTimer = setInterval(announceReady, 50);
+      // The agent listens for it once its own turn with this document has come.
+      setTimeout(announceReady);
+    });
   })()`;
 }
 
@@ -209,19 +201,17 @@ interface RuntimeRemoteResult {
 }
 
 /**
- * Capture the isolated world's short-lived bridge as a DevTools RemoteObject and remove its global
- * property. Non-canonical same-process frame bridges are acquired only long enough to perform the
- * same cleanup, then released. No binding or bridge property is installed in the page's MAIN world.
+ * Takes hold of the bridge in the isolated world of a page's document. It stays a global there, which
+ * no page can see: a window that shows another document asks for the same one again.
  */
 export async function acquireAgentBridge(
   browser: BrowserHandle,
   sessionId: string,
   executionContextId: number,
-  retain: boolean,
-): Promise<string> {
+): Promise<void> {
   const channel = ensureAgentBridgeChannel(browser, sessionId);
   const evaluated = (await browser.send(sessionId, "Runtime.evaluate", {
-    expression: acquisitionExpression(channel),
+    expression: `globalThis[${JSON.stringify(channel.bridgeKey)}]`,
     contextId: executionContextId,
     returnByValue: false,
     silent: true,
@@ -229,11 +219,6 @@ export async function acquireAgentBridge(
   const objectId = evaluated.result?.objectId;
   if (evaluated.exceptionDetails !== undefined || objectId === undefined) {
     throw new Error(`Could not acquire recorder bridge for CDP session ${sessionId}`);
-  }
-
-  if (!retain) {
-    await browser.send(sessionId, "Runtime.releaseObject", { objectId }).catch(() => undefined);
-    return objectId;
   }
 
   const previousObjectId = channel.objectId;
@@ -244,7 +229,6 @@ export async function acquireAgentBridge(
       .send(sessionId, "Runtime.releaseObject", { objectId: previousObjectId })
       .catch(() => undefined);
   }
-  return objectId;
 }
 
 export async function callAgentBridge(

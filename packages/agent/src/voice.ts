@@ -24,6 +24,7 @@ import {
   weakSetAdd,
   weakSetHas,
 } from "./captured";
+import type { EachDocument } from "./each-document";
 import { replaceAccessor, replaceMethod, type NativeMask } from "./native-mask";
 
 /** About 85 ms at the voice rate: a low enough message rate for the binding. */
@@ -62,6 +63,7 @@ export interface VoiceBridge {
 
 export function installVoiceBridge(
   target: Window & typeof globalThis,
+  eachDocument: EachDocument,
   send: (message: VoiceOut) => void,
   /** Hardening: the replaced Web Audio and media methods look like the browser's own. */
   mask?: NativeMask,
@@ -280,13 +282,10 @@ export function installVoiceBridge(
     update();
   };
   // Elements that start by themselves (autoplay) with a file.
-  target.document.addEventListener(
-    "play",
-    (event) => {
-      if (event.target instanceof target.HTMLMediaElement) tapElement(event.target);
-    },
-    true,
-  );
+  const onPlay = (event: Event) => {
+    if (event.target instanceof target.HTMLMediaElement) tapElement(event.target);
+  };
+  eachDocument((document) => document.addEventListener("play", onPlay, true));
   const nativePlay = target.HTMLMediaElement.prototype.play;
   target.HTMLMediaElement.prototype.play = masked(
     "play",
@@ -606,9 +605,10 @@ export function installVoiceBridge(
     };
     permissionsProto.query = masked("query", query, nativeQuery);
   }
-  target.addEventListener("pagehide", () => {
+  const onPageHide = () => {
     if (micOpen) send({ mic: false });
-  });
+  };
+  eachDocument(() => target.addEventListener("pagehide", onPageHide));
 
   return {
     receive(value) {

@@ -55,6 +55,11 @@ const now = Date.now;
 const freeze = Object.freeze;
 
 export interface NotificationShim {
+  /**
+   * For each document the window shows: the gateway forgets the last one's requests. After the agent's
+   * own hello, which opens the document's stream there.
+   */
+  hello(): void;
   receive(value: unknown): void;
 }
 
@@ -114,7 +119,8 @@ export function installNotificationShim(
   const schedule = (callback: () => void) => {
     apply(nativeSetTimeout, target, [callback, 0]);
   };
-  const origin = target.location.origin;
+  // Not the address: a window that a page opened is that page's while it is still about:blank.
+  const { origin } = target;
 
   // Functions defined here print like the browser's own, so a page's quick look at
   // Notification.toString() finds nothing unusual. With the agent's mask they are also made the way
@@ -521,11 +527,8 @@ export function installNotificationShim(
     () => away && permission === "granted",
   );
 
-  // After the agent's own hello, which opens the document's stream at the gateway; still before
-  // any page script runs.
-  void NativePromise.resolve().then(() => send({ op: "hello", origin }));
-
   return {
+    hello: () => send({ op: "hello", origin }),
     receive(value) {
       const message = value as Partial<
         NotifyAgentIn & {
@@ -609,7 +612,6 @@ function installAwayVisibility(
   asNative: <T extends object>(value: T, name: string, length?: number) => T,
   away: () => boolean,
 ): { awayNow(): boolean; changed(): void } {
-  const document = target.document;
   const documentPrototype = target.Document?.prototype;
   const hiddenDescriptor =
     documentPrototype && Object.getOwnPropertyDescriptor(documentPrototype, "hidden");
@@ -620,7 +622,7 @@ function installAwayVisibility(
   const nativeState = stateDescriptor?.get;
   if (!documentPrototype || !nativeHidden || !nativeState || typeof nativeHasFocus !== "function")
     return { awayNow: () => false, changed: () => undefined };
-  const awayHere = (value: unknown) => value === document && away();
+  const awayHere = (value: unknown) => value === target.document && away();
   Object.defineProperty(documentPrototype, "hidden", {
     ...hiddenDescriptor,
     get: asNative(
@@ -667,11 +669,11 @@ function installAwayVisibility(
     awayNow: () => away(),
     changed() {
       // Already hidden for real: the page heard that from the browser itself.
-      if (apply(nativeState, document, []) === "hidden") return;
+      if (apply(nativeState, target.document, []) === "hidden") return;
       const nowAway = away();
       if (nowAway) toWindow(new NativeFocusEvent("blur"));
       const init = { __proto__: null, bubbles: true } as EventInit;
-      apply(nativeDispatchEvent, document, [new NativeEvent("visibilitychange", init)]);
+      apply(nativeDispatchEvent, target.document, [new NativeEvent("visibilitychange", init)]);
       if (!nowAway) toWindow(new NativeFocusEvent("focus"));
     },
   };

@@ -21,7 +21,10 @@ describe("agent video DRM monitor", () => {
     const h = documentHarness();
     const onBlocked = vi.fn();
     const video = { nodeType: 1, nodeName: "VIDEO" } as unknown as HTMLVideoElement;
-    const monitor = installVideoDrmMonitor({ document: h.document, onBlocked });
+    const monitor = installVideoDrmMonitor({
+      eachDocument: (start) => start(h.document, false),
+      onBlocked,
+    });
     monitor.plugin.getMirror({ nodeMirror: { getId: (node) => (node === video ? 44 : -1) } });
 
     h.encrypted(video);
@@ -35,7 +38,10 @@ describe("agent video DRM monitor", () => {
     const navigator = { requestMediaKeySystemAccess: original } as unknown as Navigator;
     vi.stubGlobal("navigator", navigator);
     const onBlocked = vi.fn();
-    installVideoDrmMonitor({ document: documentHarness().document, onBlocked });
+    installVideoDrmMonitor({
+      eachDocument: (start) => start(documentHarness().document, false),
+      onBlocked,
+    });
     expect(navigator.requestMediaKeySystemAccess).toBe(original);
     expect(Object.getOwnPropertyDescriptor(navigator, "requestMediaKeySystemAccess")?.value).toBe(
       original,

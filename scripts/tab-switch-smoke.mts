@@ -1,12 +1,13 @@
 // The workbench shows the tab the gateway has active, whatever happens around a switch: a real
 // gateway, the recorder in its real Chromium, and the real viewer in a second one. After each round
 // the viewer must show that tab's document, and a press there must reach it.
-//   pnpm test:tab-switch                                    (0 and 120 ms round trip, 6 rounds each)
+//   pnpm test:tab-switch                           (0 and 120 ms round trip, each case of each once)
 //   TAB_SWITCH_RTT=300 TAB_SWITCH_ROUNDS=40 TAB_SWITCH_ONLY=window,clicks pnpm test:tab-switch
 //
 // "temporary": a temporary tab, opened, used and closed, with the profile's own tab visited at once
 // after it. "clicks": from tab to tab and back, faster than the gateway answers. "window": the page
-// opens a window while the person clicks through the tabs. "close": tabs closed right after or
+// opens a window while the person clicks through the tabs. "opened": every way a page opens one.
+// "rewritten": a page replaces itself with document.write. "close": tabs closed right after or
 // before a click on another. "asleep": clicks on tabs that sleep, and come back under a new id.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -19,12 +20,19 @@ import { slowProxy } from "./lib/slow-link.mts";
 import { delay, waitFor, watchdog } from "./lib/wait.mts";
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through scripts/limited-run.sh");
 
-const SCENARIOS = ["temporary", "clicks", "window", "close", "asleep"] as const;
+const SCENARIOS = [
+  "temporary",
+  "clicks",
+  "window",
+  "opened",
+  "rewritten",
+  "close",
+  "asleep",
+] as const;
 type Scenario = (typeof SCENARIOS)[number];
 const only = (process.env.TAB_SWITCH_ONLY ?? "").split(",").filter(Boolean);
 for (const name of only)
   assert(SCENARIOS.includes(name as Scenario), `TAB_SWITCH_ONLY: no scenario is called ${name}`);
-const rounds = Number(process.env.TAB_SWITCH_ROUNDS ?? 6);
 const links = (process.env.TAB_SWITCH_RTT ?? "0,120").split(",").map(Number);
 /** How long after the last act the workbench may still be on its way. */
 const SETTLE_MS = 5_000;
@@ -51,14 +59,26 @@ const fixture = createServer((request, response) => {
   response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
   response.end(`<!doctype html><html data-page="${name}-${visit}"><meta charset="utf-8"><title>${name}</title>
 <style>body{margin:0}button{position:absolute;left:20px;width:160px;height:40px}#press{top:20px}#open{top:80px}pre{margin-top:140px}</style>
-<button id="press">press</button><button id="open">open</button><pre id="cookie">${sent}</pre><p id="nonce">${visit}</p>
+<button id="press">press</button><button id="open">open</button><b id="count">0</b><pre id="cookie">${sent}</pre><p id="nonce">${visit}</p>
 <script>
 window.presses = 0;
-press.onclick = () => { presses++ };
+press.onclick = () => { count.textContent = ++presses };
 // Each change of the title is another tab list. Without them, the list of a switch is the last.
-let titles = 0;
+var titles = 0;
 window.busy = (on) => { clearInterval(titles); if (on) titles = setInterval(() => { document.title = "${name} " + Date.now() }, 170) };
-document.getElementById("open").onclick = () => setTimeout(() => window.open(nextWindow.url), nextWindow.after);
+// For the scripts under "open": the markup at an address, and a link or form that is followed.
+window.pageOf = (url) => {
+  const request = new XMLHttpRequest();
+  request.open("GET", new URL(url).pathname + new URL(url).search, false);
+  request.send();
+  return request.responseText;
+};
+window.follow = (tag, attributes) => {
+  const element = document.body.appendChild(document.createElement(tag));
+  for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+  tag === "form" ? element.submit() : element.click();
+};
+document.getElementById("open").onclick = () => setTimeout(new Function(nextOpen), nextAfter);
 </script>`);
 });
 await new Promise<void>((done) => fixture.listen(0, "127.0.0.1", done));
@@ -161,13 +181,13 @@ async function workbench(rttMs: number, env: Record<string, string> = {}) {
       const stages = [
         ...document.querySelectorAll<HTMLElement>("#mirror-host .mirror-stage:not([data-parked])"),
       ];
-      const shown = stages.map(
-        (stage) => stage.querySelector("iframe")?.contentDocument?.documentElement.dataset.page,
-      );
+      const documents = stages.map((stage) => stage.querySelector("iframe")?.contentDocument);
+      const shown = documents.map((document) => document?.documentElement.dataset.page);
       return {
         tabs,
         active: tabs.find((tab) => tab.active)?.id,
         shown: shown.join("+") || (host?.textContent ?? "").slice(0, 40),
+        count: Number(documents[0]?.querySelector("#count")?.textContent),
         ready: host?.dataset.inputReady === "true" && !host.inert && !stages.some((s) => s.inert),
         state: { ...host?.dataset },
       };
@@ -183,8 +203,9 @@ async function workbench(rttMs: number, env: Record<string, string> = {}) {
     await page.mouse.click(box!.x + 60, box!.y + (selector === "#open" ? 100 : 40));
   };
   /**
-   * The viewer shows the gateway's active tab and its document, and a press there arrives; `wanted`
-   * is the tab of the strip that must be. Null, or what is still wrong after a few seconds.
+   * The viewer shows the gateway's active tab and its document, a press there arrives, and what it
+   * changes shows. `wanted` is the tab of the strip that must be. Null, or what is still wrong after
+   * a few seconds.
    */
   const converged = async (wanted?: number): Promise<string | null> => {
     const started = Date.now();
@@ -206,17 +227,48 @@ async function workbench(rttMs: number, env: Record<string, string> = {}) {
         pressedAt = 0;
       } else if (wanted !== undefined && now.tabs[wanted]?.id !== now.active) {
         wrong = `both show ${there[0]}, not tab ${wanted}, clicked last`;
-      } else if (!now.ready) wrong = `${now.shown} takes no input: ${JSON.stringify(now.state)}`;
+      } else if (Number.isNaN(now.count)) wrong = `${now.shown} shows without its button`;
+      else if (!now.ready) wrong = `${now.shown} takes no input: ${JSON.stringify(now.state)}`;
       else if (pressedAt === 0 || pressedOn !== there[0]) {
         [pressedOn, before] = there;
         pressedAt = Date.now();
         wrong = `a press on ${now.shown} did not arrive`;
         await press("#press");
-      } else if (there[1] > before) return null;
+      } else if (there[1] > before) {
+        // What it changed in the page shows too.
+        if (now.count === there[1]) return null;
+        wrong = `the press on ${now.shown} does not show`;
+      }
     }
     return wrong;
   };
-  return { gateway, proxy, browser, page, errors, remote, send, view, listed, press, converged };
+  /** Until the page of the active tab is the one at this address. */
+  const reads = (url: string) =>
+    waitFor(
+      `the page of ${url}`,
+      async () => {
+        const nonce = await remote(
+          (await view()).active!,
+          `document.querySelector("#nonce")?.textContent`,
+        );
+        return url.endsWith(`visit=${nonce as string}`) || undefined;
+      },
+      { timeoutMs: 10_000, pollMs: 20 },
+    );
+  return {
+    gateway,
+    proxy,
+    browser,
+    page,
+    errors,
+    remote,
+    send,
+    view,
+    listed,
+    press,
+    reads,
+    converged,
+  };
 }
 type Workbench = Awaited<ReturnType<typeof workbench>>;
 
@@ -292,6 +344,63 @@ const ASLEEP: Act[][] = [
   [click(1), wait(50), click(0), wait(50), click(1)],
   [click(1), wait(200), click(0)],
 ];
+/** What a page's script does with the address, a string literal, to show it in a new window. */
+interface Opening {
+  how: string;
+  otherSite?: true;
+  script: (url: string) => string;
+}
+// A window begins blank, with the site of the page that opens it. A page of the same site then lives
+// in the scripts' world of that blank document: the workbench never showed it, "switching tabs".
+const OPENED: Opening[] = [
+  { how: "window.open", script: (url) => `window.open(${url})` },
+  { how: "a popup", script: (url) => `window.open(${url}, "", "width=420,height=320")` },
+  { how: "blank, then its address", script: (url) => `window.open("").location = ${url}` },
+  {
+    how: "blank, its address later",
+    script: (url) => `const w = window.open(""); setTimeout(() => { w.location = ${url} }, 700)`,
+  },
+  {
+    how: "blank, written",
+    script: (url) =>
+      `const w = window.open(""); w.document.write(pageOf(${url})); w.document.close()`,
+  },
+  {
+    how: "blank, written later and left open",
+    script: (url) =>
+      `const w = window.open(""); setTimeout(() => w.document.write(pageOf(${url})), 700)`,
+  },
+  {
+    how: "a named window, used twice",
+    script: (url) =>
+      `window.open(location, "again"); setTimeout(() => window.open(${url}, "again"), 700)`,
+  },
+  {
+    how: "a link with rel=opener",
+    script: (url) => `follow("a", { href: ${url}, target: "_blank", rel: "opener" })`,
+  },
+  {
+    how: "a form with rel=opener",
+    script: (url) =>
+      `follow("form", { action: ${url}, target: "_blank", method: "post", rel: "opener" })`,
+  },
+  { how: "window.open", otherSite: true, script: (url) => `window.open(${url})` },
+  {
+    how: "a named window, used twice",
+    otherSite: true,
+    script: (url) =>
+      `window.open(location, "again"); setTimeout(() => window.open(${url}, "again"), 700)`,
+  },
+];
+// A page that has loaded is written anew by its own script. The view kept what was there before.
+const REWRITTEN: Array<(url: string) => string> = [
+  (url) => `document.write(pageOf(${url})); document.close()`,
+  (url) => `document.write(pageOf(${url}))`,
+  (url) =>
+    `const html = pageOf(${url}); document.write("first"); document.close(); document.write(html); document.close()`,
+  (url) =>
+    `const html = pageOf(${url}), at = html.indexOf("<style>"); document.write(html.slice(0, at)); setTimeout(() => { document.write(html.slice(at)); document.close() }, 300)`,
+];
 const lastClicked = (acts: readonly Act[]) =>
   acts.flatMap((act) => ("click" in act ? [act.click] : [])).at(-1);
 
@@ -337,12 +446,33 @@ const run: Record<Scenario, (bench: Workbench, round: number) => Promise<string 
   async window(bench, round) {
     const { remote, view, listed, press, converged } = bench;
     const { after, acts } = WINDOW[round % WINDOW.length]!;
-    // Another site's. (The recorder misses the document of a window opened on the page's own site.)
-    const url = address("window").replace("127.0.0.1", "localhost");
-    await remote((await view()).active!, `nextWindow = ${JSON.stringify({ url, after })}; 0`);
+    const open = `window.open(${JSON.stringify(address("window"))})`;
+    await remote(
+      (await view()).active!,
+      `[nextOpen, nextAfter] = ${JSON.stringify([open, after])}`,
+    );
     await press("#open");
     await strip(bench, acts);
     await listed((tabs) => tabs.length > 2);
+    return converged();
+  },
+  async opened({ remote, view, listed, press, reads, converged }, round) {
+    const { how, otherSite, script } = OPENED[round % OPENED.length]!;
+    const url = address("window");
+    const open = script(JSON.stringify(otherSite ? url.replace("127.0.0.1", "localhost") : url));
+    await remote((await view()).active!, `[nextOpen, nextAfter] = ${JSON.stringify([open, 0])}`);
+    await press("#open");
+    await listed((tabs) => tabs.length > 2);
+    await reads(url);
+    const wrong = await converged();
+    return wrong && `${how}, ${otherSite ? "another" : "its own"} site: ${wrong}`;
+  },
+  async rewritten({ remote, view, press, reads, converged }, round) {
+    const url = address("written");
+    const write = REWRITTEN[round % REWRITTEN.length]!(JSON.stringify(url));
+    await remote((await view()).active!, `[nextOpen, nextAfter] = ${JSON.stringify([write, 0])}`);
+    await press("#open");
+    await reads(url);
     return converged();
   },
   async close(bench, round) {
@@ -363,6 +493,16 @@ const run: Record<Scenario, (bench: Workbench, round: number) => Promise<string 
   },
 };
 
+/** What a scenario goes through, a line each round. The page loads of "temporary" take long. */
+const LINES: Record<Scenario, number> = {
+  temporary: 3,
+  clicks: CLICKS.length,
+  window: WINDOW.length,
+  opened: OPENED.length,
+  rewritten: REWRITTEN.length,
+  close: CLOSE.length,
+  asleep: ASLEEP.length,
+};
 const failures: string[] = [];
 const scenarios = SCENARIOS.filter((name) => only.length === 0 || only.includes(name));
 /** Runs some of the scenarios on a workbench of their own. */
@@ -374,8 +514,7 @@ async function trial(rttMs: number, names: Scenario[], env?: Record<string, stri
     for (const name of names) {
       let failed = 0;
       const started = Date.now();
-      // Its seven page loads take as long as two rounds of the others.
-      const count = name === "temporary" ? Math.ceil(rounds / 2) : rounds;
+      const count = Number(process.env.TAB_SWITCH_ROUNDS ?? LINES[name]);
       for (let round = 0; round < count; round++) {
         const wrong = await begin(bench, round)
           .then(() => run[name](bench, round))

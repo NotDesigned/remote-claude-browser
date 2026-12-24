@@ -56,7 +56,7 @@ try {
       // The fixture owns this page and bridge; production has no fixture globals.
       window.eval(
         source +
-          `\nwindow.fixtureBridge=VoiceFixture.installVoiceBridge(window,message=>{
+          `\nwindow.fixtureBridge=VoiceFixture.installVoiceBridge(window,start=>start(document,false),message=>{
         window.fixtureEvents.push(message);
         if(message.mic)queueMicrotask(()=>window.fixtureBridge.receive({state:window.fixtureAllow}));
       });`,

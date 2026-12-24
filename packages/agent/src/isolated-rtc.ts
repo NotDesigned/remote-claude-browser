@@ -1,5 +1,10 @@
-/** Media peers belong to the gateway's isolated world, never the visited page's JS realm. */
+/**
+ * What of the agent runs in the gateway's isolated world (gateway browser/bridge.ts): media peers
+ * belong there, never in the visited page's JS realm, and its listeners need each document too.
+ */
 import { captureRtcConstructors, installCanvasRtcRecord } from "./canvas-rtc";
+
+export { followDocument } from "./each-document";
 
 export function createIsolatedRtc(options: {
   nodeFor(id: number): Node | null;

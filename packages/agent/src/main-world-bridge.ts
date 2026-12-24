@@ -9,6 +9,7 @@
  * script can replace them.
  */
 import type { AgentBridgeConfig } from "./config";
+import type { EachDocument } from "./each-document";
 import type { BindingFn, RuntimeBindingHandle } from "./emit";
 
 export interface MainWorldBridge {
@@ -22,7 +23,10 @@ export interface MainWorldBridge {
   }): void;
 }
 
-export function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridge {
+export function createMainWorldBridge(
+  config: AgentBridgeConfig,
+  eachDocument: EachDocument,
+): MainWorldBridge {
   const nativeAddEventListener = EventTarget.prototype.addEventListener;
   const nativeDispatchEvent = EventTarget.prototype.dispatchEvent;
   const NativeCustomEvent = CustomEvent;
@@ -39,13 +43,16 @@ export function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridg
 
   // The isolated side repeats this until the first message arrives. Listeners run once the binding
   // is there, each time; an index loop, as an iterator's methods are the page's to replace.
-  apply(nativeAddEventListener, document, [
-    config.readyEventName,
-    () => {
-      ready = true;
-      for (let index = 0; index < readyListeners.length; index++) readyListeners[index]!();
-    },
-  ]);
+  const onReady = () => {
+    ready = true;
+    for (let index = 0; index < readyListeners.length; index++) readyListeners[index]!();
+  };
+  eachDocument((document) => {
+    // Until the isolated side listens on this document too. Who waited in the last one does no more.
+    ready = false;
+    readyListeners.length = 0;
+    apply(nativeAddEventListener, document, [config.readyEventName, onReady]);
+  });
 
   // `lane` newline `payload`, read by the isolated bridge (gateway browser/bridge.ts). A payload is
   // already a JSON chunk of up to 256K characters: wrapping it in another JSON envelope cost a
@@ -109,7 +116,9 @@ export function createMainWorldBridge(config: AgentBridgeConfig): MainWorldBridg
           }
         }
       };
-      apply(nativeAddEventListener, document, [config.inboundEventName, onInbound]);
+      eachDocument((document) => {
+        apply(nativeAddEventListener, document, [config.inboundEventName, onInbound]);
+      });
     },
   };
 }

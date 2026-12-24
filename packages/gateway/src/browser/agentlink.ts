@@ -115,7 +115,6 @@ interface TargetState {
   reassembler: ChunkReassembler;
   /** Per document, the next message number its agent will send; insertion-ordered for pruning. */
   nextMsgIds: Map<number, number>;
-  cleanedDocuments: Set<string>;
   bridgeReady?: Promise<void>;
 }
 
@@ -162,8 +161,8 @@ function asVoiceAgentMsg(msg: AgentMsg): VoiceAgentMsg | null {
 /** Documents per target whose message numbering is followed (same-process frames each have one). */
 export const MAX_TRACKED_DOCUMENTS = 64;
 /**
- * Documents (and execution contexts) per target remembered as seen. A long-lived tab goes through
- * one per navigation; only recent ones can still send a delayed hello.
+ * Documents per target remembered as seen. A long-lived tab goes through one per navigation; only
+ * recent ones can still send a delayed hello.
  */
 export const MAX_SEEN_DOCUMENTS = 256;
 
@@ -277,36 +276,12 @@ export function createAgentLink(browser: BrowserHandle, options: AgentLinkOption
 
     if (msg.kind === "hello") {
       if (msg.docId !== chunk.docId) return;
-      const ignoredAboutBlank = state.target.type === "iframe" && msg.url === "about:blank";
-      const ignoredSameProcessChild = state.target.type === "page" && !msg.isTop;
-      const canonical = !ignoredAboutBlank && !ignoredSameProcessChild;
-      // Chromium may reuse a numeric executionContextId after navigation. Pair it with the agent's
-      // document epoch so every replacement bridge is acquired exactly once.
-      const cleanupKey = `${event.executionContextId}:${msg.docId}`;
-      if (!state.cleanedDocuments.has(cleanupKey)) {
-        remember(state.cleanedDocuments, cleanupKey, MAX_SEEN_DOCUMENTS);
-        const acquired = acquireAgentBridge(
-          browser,
-          state.target.sessionId,
-          event.executionContextId,
-          canonical,
-        ).then(() => undefined);
-        if (canonical) {
-          state.bridgeReady = acquired;
-          // A hard navigation can destroy this context after hello has opened the stream but before
-          // the CDP acquisition response returns. Preserve the stream; the replacement hello installs
-          // a new bridgeReady promise. Commands in the disappearing epoch still observe the failure.
-          void acquired.catch(() => undefined);
-        } else {
-          void acquired.catch(() => undefined);
-        }
-      }
       // OOPIF targets never legitimately host about:blank. A delayed child-frame hello can
       // otherwise replace the real-origin document epoch and reject its command channel.
-      if (ignoredAboutBlank) return;
+      if (state.target.type === "iframe" && msg.url === "about:blank") return;
       // addScriptToEvaluateOnNewDocument also runs in same-process child frames. Their hello
       // must not reset the canonical page epoch; OOPIF targets retain their diagnostic hello.
-      if (ignoredSameProcessChild) return;
+      if (state.target.type === "page" && !msg.isTop) return;
       // Once a newer canonical hello has been accepted, a delayed duplicate hello from an older
       // document must not roll the target back to that stale epoch.
       if (state.docId !== msg.docId && state.seenDocIds.has(msg.docId)) return;
@@ -315,6 +290,15 @@ export function createAgentLink(browser: BrowserHandle, options: AgentLinkOption
       if (!navigated && state.docId === msg.docId) return;
       state.docId = msg.docId;
       remember(state.seenDocIds, msg.docId, MAX_SEEN_DOCUMENTS);
+      state.bridgeReady = acquireAgentBridge(
+        browser,
+        state.target.sessionId,
+        event.executionContextId,
+      );
+      // A hard navigation can destroy this context before the CDP acquisition response returns.
+      // Preserve the stream; the replacement hello installs a new bridgeReady promise. Commands in
+      // the disappearing epoch still observe the failure.
+      void state.bridgeReady.catch(() => undefined);
       state.stream.push(msg);
       return;
     }
@@ -370,7 +354,6 @@ export function createAgentLink(browser: BrowserHandle, options: AgentLinkOption
       // A message given up as incomplete is lost from its document's stream.
       reassembler: new ChunkReassembler((docId) => lost(state, docId)),
       nextMsgIds: new Map(),
-      cleanedDocuments: new Set(),
     };
     statesByTarget.set(target.targetId, state);
     statesBySession.set(target.sessionId, state);
