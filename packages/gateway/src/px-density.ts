@@ -42,7 +42,8 @@ export function densityFor(viewport: Viewport, busy: boolean): number {
 
 /**
  * Whether each pixel of the picture has a colour of its own. Thin strokes, as those of code, are pale
- * without; at two pixels for one they are wide enough for the shared ones.
+ * without; at two pixels for one they are wide enough for the shared ones. A press is answered as
+ * quickly with it on a busy server, too.
  */
-export const fullColourFor = (viewport: Viewport, busy: boolean): boolean =>
-  !busy && viewport.dpr < 2 && pixelsOf(viewport) * FULL_COLOUR <= MOST_PIXELS;
+export const fullColourFor = (viewport: Viewport): boolean =>
+  viewport.dpr < 2 && pixelsOf(viewport) * FULL_COLOUR <= MOST_PIXELS;

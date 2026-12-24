@@ -245,11 +245,8 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     const density = quality === "sharp" ? viewport.dpr : densityFor(viewport, state.beganBusy);
     return zoomLevelFor(density, viewport.w, viewport.h);
   };
-  const fullColour = (state: TabState): boolean => {
-    const { viewport } = state.hub;
-    if (!fullColourWanted || viewport === null) return false;
-    return fullColourFor(viewport, quality !== "sharp" && state.beganBusy);
-  };
+  const fullColour = ({ hub: { viewport } }: TabState): boolean =>
+    fullColourWanted && viewport !== null && fullColourFor(viewport);
   const applyMetrics = async (state: TabState, zoom: number): Promise<void> => {
     const viewport = state.hub.viewport;
     if (!viewport) return;

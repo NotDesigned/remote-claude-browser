@@ -26,8 +26,7 @@ describe("a colour for each pixel", () => {
     ["a large desktop at 150 %", 2560, 1355, 1.5, false],
     ["a laptop with two pixels for one", 1440, 815, 2, false],
     ["a phone", 390, 755, 3, false],
-  ])("%s", (_, w, h, dpr, calm) => {
-    expect(fullColourFor({ w, h, dpr }, false)).toBe(calm);
-    expect(fullColourFor({ w, h, dpr }, true)).toBe(false);
+  ])("%s", (_, w, h, dpr, full) => {
+    expect(fullColourFor({ w, h, dpr })).toBe(full);
   });
 });
