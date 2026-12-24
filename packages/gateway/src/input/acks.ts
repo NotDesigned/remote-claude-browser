@@ -382,7 +382,10 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
     noteDispatched(viewerId, msg, outcome) {
       const { tab, iseq } = msg;
       if (!isIseq(iseq)) return;
-      if (outcome === "refused" && isTyping(msg) && page?.inputs.has(msg) === true)
+      // Typed just as the page began to stand still: the person sees that, and the field here takes
+      // the page's text by itself.
+      const seen = msg.epoch === undefined && deps.standsStill?.(tab) === true;
+      if (outcome === "refused" && isTyping(msg) && !seen && page?.inputs.has(msg) === true)
         page.lost.set(tab, Math.max(iseq, page.lost.get(tab) ?? 0));
       note(viewerId, tab, iseq, isAckedInput(msg), outcome === "done");
     },

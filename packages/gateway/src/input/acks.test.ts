@@ -619,6 +619,23 @@ describe("a page's input over its connections", () => {
     expect(acks.some(([, ack]) => ack.lost !== undefined)).toBe(false);
   });
 
+  it("says what waited is lost at a page that stands still, not what was typed as it began to", async () => {
+    const { scheduler, state, acks } = connecting();
+    scheduler.greet("driver", "page", []);
+    state.stopped = true;
+    const refuse = (iseq: number, late: { epoch?: number }) => {
+      const message: InputMsg = { t: "text", tab: TAB, insert: "a", iseq, ...late };
+      scheduler.take("driver", message);
+      scheduler.refuse("driver", message);
+    };
+    refuse(1, {});
+    await settle();
+    expect(acks.at(-1)![1].lost).toBeUndefined();
+    refuse(2, { epoch: EPOCH });
+    await settle();
+    expect(acks.at(-1)![1]).toMatchObject({ iseq: 2, lost: 2 });
+  });
+
   it("does not know a page after another one had the session, or of before pages said who they are", () => {
     const { connect, type } = connecting();
     connect("one");
