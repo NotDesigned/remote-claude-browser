@@ -1522,6 +1522,26 @@ describe("scroll-up announcement (hardening)", () => {
     expect(h.commands[0]).toEqual({ cmd: "wheelpoint", nodeId: 7, y: 4_950 });
   });
 
+  it("waits for a busy page, which would undo a scroll up it was not told of", async () => {
+    vi.useFakeTimers();
+    try {
+      const remote = page(5_000);
+      const h = harness({
+        wheelpoint: async (command) => {
+          await new Promise((done) => setTimeout(done, 600));
+          return remote.wheelpoint(command);
+        },
+      });
+      const scrolled = scroll(h, 7, 4_950);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(await scrolled).toBe(true);
+      expect(wheels(h)).toEqual([wheel(60, 60, -50)]);
+      expect(h.commands.map((command) => command.cmd)).toEqual(["wheelpoint", "scroll"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("follows the page, not the viewer's earlier reports", async () => {
     const remote = page(1_000);
     const h = harness({ wheelpoint: remote.wheelpoint });
