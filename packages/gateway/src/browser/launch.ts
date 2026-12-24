@@ -57,6 +57,7 @@ export interface BrowserTargetInfo {
 export interface FlatSessionEventMap {
   "Runtime.bindingCalled": Protocol.Runtime.BindingCalledEvent;
   "Page.frameNavigated": Protocol.Page.FrameNavigatedEvent;
+  "Page.frameDetached": Protocol.Page.FrameDetachedEvent;
   "Page.frameRequestedNavigation": Protocol.Page.FrameRequestedNavigationEvent;
   "Page.frameStartedNavigating": Protocol.Page.FrameStartedNavigatingEvent;
   "Page.frameStoppedLoading": Protocol.Page.FrameStoppedLoadingEvent;
@@ -110,6 +111,7 @@ export interface BrowserHandle extends TargetEvents {
 const SESSION_EVENTS = Object.keys({
   "Runtime.bindingCalled": true,
   "Page.frameNavigated": true,
+  "Page.frameDetached": true,
   "Page.frameRequestedNavigation": true,
   "Page.frameStartedNavigating": true,
   "Page.frameStoppedLoading": true,

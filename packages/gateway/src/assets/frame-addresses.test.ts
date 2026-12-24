@@ -19,6 +19,8 @@ function harness() {
       on["Page.frameNavigated"]!(session, { frame: { id, url, parentId } }),
     routed: (session: string, frameId: string, url: string) =>
       on["Page.navigatedWithinDocument"]!(session, { frameId, url }),
+    removed: (session: string, frameId: string) =>
+      on["Page.frameDetached"]!(session, { frameId, reason: "remove" }),
     detached: (sessionId: string) => detach({ sessionId }),
   };
 }
@@ -58,5 +60,19 @@ describe("frame addresses", () => {
     expect(owner("https://other.test/b")).toBeUndefined();
     h.detached("page");
     expect(h.forAsset("page", [])).toBeUndefined();
+  });
+
+  it("forgets a frame that the page removed, with those inside it", () => {
+    const h = harness();
+    h.navigated("page", "main", `${SITE}/`);
+    h.navigated("page", "inner", `${SITE}/inner`, "main");
+    h.navigated("page", "nested", `${SITE}/nested`, "inner");
+    h.removed("page", "inner");
+    expect(h.shows("page", `${SITE}/nested`)).toBe(false);
+    expect(h.forAsset("page", [], `${SITE}/inner`)).toBeUndefined();
+    // Put back, it is another frame.
+    h.navigated("page", "again", `${SITE}/inner`, "main");
+    expect(h.forAsset("page", [], `${SITE}/inner`)?.owner.frameId).toBe("again");
+    expect(h.forAsset("page", [])?.main.frameId).toBe("main");
   });
 });

@@ -30,7 +30,10 @@ export function createFrameAddresses(
   browser: Pick<BrowserHandle, "onSessionEvent" | "onDetached">,
 ) {
   /** By session: its frames, each with the addresses its document has had. */
-  const sessions = new Map<string, Map<string, Set<string>>>();
+  const sessions = new Map<
+    string,
+    Map<string, { parentId: string | undefined; addresses: Set<string> }>
+  >();
   /** The main frame of each page's session. */
   const mains = new Map<string, string>();
 
@@ -41,10 +44,23 @@ export function createFrameAddresses(
     if (frame.parentId === undefined || !frames.has(frame.parentId)) frames.clear();
     if (frame.parentId === undefined) mains.set(sessionId, frame.id);
     if (frames.size < MAX_FRAMES || frames.has(frame.id))
-      frames.set(frame.id, new Set([withoutFragment(frame.url)]));
+      frames.set(frame.id, {
+        parentId: frame.parentId,
+        addresses: new Set([withoutFragment(frame.url)]),
+      });
+  });
+  // Removed, or shown by another process from now on. One put back is another frame, though it shows
+  // the same address, and what was in the old one is gone with it.
+  browser.onSessionEvent("Page.frameDetached", (sessionId, { frameId }) => {
+    const frames = sessions.get(sessionId);
+    const drop = (id: string) => {
+      frames?.delete(id);
+      for (const [inner, { parentId }] of frames ?? []) if (parentId === id) drop(inner);
+    };
+    drop(frameId);
   });
   browser.onSessionEvent("Page.navigatedWithinDocument", (sessionId, { frameId, url }) => {
-    const addresses = sessions.get(sessionId)?.get(frameId);
+    const addresses = sessions.get(sessionId)?.get(frameId)?.addresses;
     if (!addresses) return;
     addresses.add(withoutFragment(url));
     if (addresses.size > MAX_ADDRESSES) addresses.delete(addresses.values().next().value!);
@@ -55,7 +71,7 @@ export function createFrameAddresses(
   });
 
   const showing = (sessionId: string, address: string): Frame | undefined => {
-    for (const [frameId, addresses] of sessions.get(sessionId) ?? [])
+    for (const [frameId, { addresses }] of sessions.get(sessionId) ?? [])
       if (addresses.has(address)) return { sessionId, frameId };
     return undefined;
   };
