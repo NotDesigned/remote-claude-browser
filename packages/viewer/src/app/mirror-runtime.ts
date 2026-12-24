@@ -1,6 +1,6 @@
 /**
  * One running mirror: the gateway socket, the presentation (page or pixel view), uploads,
- * downloads, clipboard, voice and build-skew reloads. It reports everything the shell shows as
+ * downloads, clipboard and voice. It reports everything the shell shows as
  * RuntimeActions; useMirrorRuntime keeps those in a reducer and starts one of these per session.
  */
 import type {
@@ -28,13 +28,12 @@ import {
 } from "@mirror/protocol";
 import { apiRequest } from "../api";
 import { createDownloadNotices } from "../auto-download";
-import { createBuildSkew } from "../build-skew";
+import { isStale } from "../build-skew";
 import { createClipboardWriter } from "../chrome/clipboard";
 import { clientGatewayUrl, preferredPxQuality, type ViewMode } from "../client-session";
 import { createServerClock } from "../clock";
 import { attachMirrorInput } from "../input";
 import { externalLink } from "../input/default-actions";
-import { deepActiveElement, isTextEditable } from "../input/keys";
 import { createInputResync, type InputResync } from "../input/resync-input";
 import { createInputSequencer, type InputLabStats, type SettledAck } from "../input/input-seq";
 import {
@@ -67,7 +66,6 @@ import {
 import { createRebuildRestoreHooks } from "../rebuild-restore";
 import { createResyncController } from "../resync";
 import type { LinkTarget } from "../shell-bar";
-import { sessionArea } from "../storage";
 import { failureMessage } from "../polling";
 import { createFileUploadRelay, type FileUploadRelay } from "../uploads";
 import { connectGateway, type GatewayMessage, type GatewaySocket } from "../ws";
@@ -187,17 +185,6 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     onCopied: () => dispatch({ type: "clipboard-error", message: null }),
     onError: () =>
       dispatch({ type: "clipboard-error", message: "复制失败，请允许浏览器访问剪贴板" }),
-  });
-  // A page from before a deploy reloads into the new build when that interrupts nothing.
-  const buildSkew = createBuildSkew({
-    busy: () => {
-      if (uploading) return true;
-      const active = deepActiveElement(document);
-      return active !== null && active !== document.body && isTextEditable(active);
-    },
-    reload: () => window.location.reload(),
-    onStale: (stale) => dispatch({ type: "build-stale", stale }),
-    storage: sessionArea(),
   });
   /** Text typed this recently may not have reached the page yet. */
   const EDITABLE_TYPING_MS = 400;
@@ -358,11 +345,9 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   });
   // A file input in the mirror opens its own picker, and the same click reaches the remote page.
   let mirrorPickerOpenedAt = Number.NEGATIVE_INFINITY;
-  let uploading = false;
   const uploads = createFileUploadRelay({
     // A finished upload needs no notice: the page shows the attachment itself.
     onState: (state) => {
-      uploading = state?.phase === "uploading" || state?.phase === "picking";
       dispatch({ type: "upload", state: state?.phase === "done" ? null : state });
     },
     openPicker: (multiple) => {
@@ -818,7 +803,6 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       inputResync.dispose();
       resync.dispose();
       clipboard.dispose();
-      buildSkew.dispose();
       uploads.dispose();
       uploadRequest?.abort();
       options.dispatch({ type: "upload", state: null });
@@ -844,7 +828,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     presentation.handle(message);
     // What this page still holds, for a connection that has just begun.
     sendHeld(mirror.heldCursors());
-    buildSkew.observe(message.build);
+    dispatch({ type: "build-stale", stale: isStale(message.build) });
     sessionId = message.sessionId;
     dispatch({ type: "hello", viewerId: message.viewerId, driver: message.role === "driver" });
     void apiRequest("GET /s/:sid/downloads", {
