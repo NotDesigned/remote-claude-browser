@@ -46,6 +46,7 @@ function setup(
   const published: Down[] = [];
   const errors: unknown[] = [];
   const backlog = { value: false };
+  const sight = { seen: true };
   // What the page reports as its density: the browser zoom at a density of 1.
   const page = { density: options.dpr ?? 1, zoomLags: false };
   const controller = createScreencast({
@@ -78,6 +79,7 @@ function setup(
     },
     onError: (error) => errors.push(error),
     backlogged: () => backlog.value,
+    seen: () => sight.seen,
     browserZoom: {
       set: async (_target, level) => {
         calls.push({ method: `press ${level}` });
@@ -148,6 +150,7 @@ function setup(
     published,
     errors,
     backlog,
+    sight,
     controller,
     started,
     metrics,
@@ -389,6 +392,35 @@ describe("screen grab", () => {
     encoders[1]!.events.onChunk(chunk, true);
     expect(sent()).toBe(2);
     controller.dispose();
+  });
+
+  it.each([
+    ["video", true],
+    ["JPEG", false],
+  ] as const)("encodes no %s while nobody sees it, and keeps its place", async (_kind, video) => {
+    const h = setup();
+    await h.controller.handle({ ...PX, video });
+    const encoders = () => (video ? h.encoders : h.jpegs);
+    expect(encoders()).toHaveLength(1);
+    const placed = h.window.place.mock.calls.length;
+
+    h.sight.seen = false;
+    h.controller.seenChanged();
+    expect(encoders()[0]!.closed).toBe(true);
+    // Neither the watch over the display nor a decoder asking for a keyframe starts it again.
+    h.controller.requestKeyframe("tab-1");
+    await vi.advanceTimersByTimeAsync(20 * TICK_MS);
+    expect(encoders()).toHaveLength(1);
+    expect(h.slots.released).toBe(0);
+    expect(h.controller.modeFor("tab-1")).toBe("px");
+
+    h.sight.seen = true;
+    h.controller.seenChanged();
+    await vi.advanceTimersByTimeAsync(TICK_MS);
+    expect(encoders()).toHaveLength(2);
+    expect(encoders()[1]!.closed).toBe(false);
+    if (video) expect(h.window.place).toHaveBeenCalledTimes(placed);
+    expect(h.slots.released).toBe(0);
   });
 
   it("starts a new stream for a viewer that joins a still page", async () => {

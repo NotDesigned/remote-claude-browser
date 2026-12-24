@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance, RouteOptions } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { FrontendUser, UserChanges } from "@mirror/protocol";
+import { SESSION_ASLEEP_CODE, type FrontendUser, type UserChanges } from "@mirror/protocol";
 import type { Unchecked } from "./api-route";
 import { mintInvite } from "./auth/invite";
 import { SESSION_COOKIE } from "./auth/middleware";
@@ -795,8 +795,8 @@ describe("multi-user management routes", () => {
       expect(await readFile(paths.sessions, "utf8")).toBe(originalSessions);
     }
     expect(hooks.closeSession.mock.calls).toEqual([
-      ["client-1", undefined],
-      ["client-1", undefined],
+      ["client-1", SESSION_ASLEEP_CODE, expect.any(String)],
+      ["client-1", SESSION_ASLEEP_CODE, expect.any(String)],
     ]);
     expect(hooks.closeSession).toHaveBeenCalledTimes(2);
     expect((await api(app, admin, "GET", "/api/accounts")).json().accounts[0]).toMatchObject({

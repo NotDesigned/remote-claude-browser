@@ -183,7 +183,10 @@ describe("connectGateway", () => {
     vi.advanceTimersByTime(25);
     expect(new URL(urls[0]!).searchParams.get("sid")).toBe("client-1");
     expect(new URL(urls[0]!).searchParams.get("connectionKey")).toBeTruthy();
-    expect(urls[1]).toBe(urls[0]);
+    const again = new URL(urls[1]!);
+    expect(again.searchParams.get("lost")).toMatch(/^code-1006\.\d+\.1$/);
+    again.searchParams.delete("lost");
+    expect(again.href).toBe(urls[0]);
     const second = connectGateway("ws://example.test/ws?sid=client-1", () => {}, {
       socketFactory: factory,
     });

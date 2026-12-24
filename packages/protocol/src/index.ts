@@ -9,6 +9,7 @@
 export * from "./rrweb";
 export * from "./agent";
 export * from "./chunk";
+export * from "./pieces";
 export * from "./wire";
 export * from "./api";
 export * from "./editable";

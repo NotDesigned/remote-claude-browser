@@ -14,8 +14,12 @@ import {
   encodeMsg,
   encodePxBinary,
   encodeVidBinary,
+  GATEWAY_STOPPING_CODE,
+  isPhoneAgent,
   MAX_KNOWN_SHEETS,
+  SESSION_ENDED_CODE,
   SHEET_HASH,
+  VIEWER_HIDDEN_CODE,
   VIEWER_REPLACED_CODE,
   type Down,
   type ResumeCursor,
@@ -26,6 +30,7 @@ import type { Duplex } from "node:stream";
 import { WebSocketServer } from "ws";
 import type WebSocket from "ws";
 import { serializedDown, type TabHub } from "../hub/tabhub";
+import { closedBy, viewerLog, type ViewerSpan } from "./viewer-log";
 import { ViewerConn, type ReplayCursor, type ViewerConnOpts } from "./viewerconn";
 
 export const DEFAULT_BATCH_MS = 16;
@@ -38,6 +43,8 @@ const FIRST_BATCH_MS = 1;
 /** How often each viewer connection is pinged, which also keeps a tunnel from idling it out. */
 export const KEEPALIVE_MS = 30_000;
 const KEEPALIVE_MISSES = 2;
+/** How long a viewer has to answer a close before its socket goes. */
+const CLOSE_MS = 1_000;
 /** Retired connection keys remembered per session. */
 export const MAX_RETIRED_KEYS_PER_SESSION = 256;
 /**
@@ -220,8 +227,8 @@ export class Fanout {
   }
 }
 
-/** The viewer messages a session handles: `ping` and `px-ack` are the connection's own. */
-export type ViewerUp = Exclude<Up, { t: "ping" | "px-ack" }>;
+/** The viewer messages a session handles; the others are the connection's own. */
+export type ViewerUp = Exclude<Up, { t: "ping" | "px-ack" | "visibility" }>;
 
 export type UpgradeGuard = (request: IncomingMessage) => boolean | Promise<boolean>;
 
@@ -258,6 +265,15 @@ export interface WsServerOpts {
     resumable: readonly ResumeCursor[],
   ) => readonly ResumeCursor[] | void;
   onDisconnection?: (viewer: ViewerConn, sessionId: string) => void;
+  /** The viewer's page was hidden, or is shown again and has to be caught up (`viewer.hidden`). */
+  onVisibility?: (viewer: ViewerConn, sessionId: string) => void;
+  /**
+   * How much longer the connection of a page hidden for `hiddenMs` is kept, asked when it is hidden
+   * and again when that time is over: 0 or less closes it.
+   */
+  keepHiddenFor?: (sessionId: string, phone: boolean, hiddenMs: number) => number;
+  /** Where the lines about connections go (viewer-log.ts); the gateway's log. */
+  log?: (line: string) => void;
 }
 
 export interface WsServer {
@@ -265,8 +281,11 @@ export interface WsServer {
   readonly webSocketServer: WebSocketServer;
   /** Available during onConnection and cleared on revocation or disconnect. */
   sessionForViewer(viewer: ViewerConn): string | undefined;
-  /** Close subscriptions; omitting the terminal code keeps this page eligible to reconnect. */
-  closeSession(sessionId: string, code?: number): void;
+  /**
+   * Close subscriptions; the page may connect again after any code but SESSION_ENDED_CODE, and
+   * hears nothing without one. `why` is for the log.
+   */
+  closeSession(sessionId: string, code?: number, why?: string): void;
   /** Revoke input/fanout and notify disconnection synchronously before closing the transport. */
   closeViewer(viewer: ViewerConn, code?: number, reason?: string): boolean;
   /** Keep this viewer and revoke the others of its session. Other SIDs are never affected. */
@@ -280,11 +299,14 @@ export interface WsServer {
 }
 
 /** One connected viewer of a session. */
-interface ViewerLink {
+interface ViewerLink extends ViewerSpan {
   socket: WebSocket;
-  sessionId: string;
   /** The page's own key, which it keeps across reconnects. */
   key: string | undefined;
+  /** Why the gateway ends it, for the log; absent while it does not. */
+  end?: string;
+  /** When the hidden page is looked at again, and closed or kept. */
+  hiddenTimer?: NodeJS.Timeout;
 }
 
 /** Which page a session belongs to when a newer one replaces the last. */
@@ -309,6 +331,7 @@ export function createWsServer(opts: WsServerOpts): WsServer {
   });
   const links = new Map<ViewerConn, ViewerLink>();
   const orders = new Map<string, SessionOrder>();
+  const log = viewerLog(opts.log);
   let nextUpgrade = 0;
   const orderOf = (sid: string): SessionOrder => {
     let order = orders.get(sid);
@@ -335,10 +358,18 @@ export function createWsServer(opts: WsServerOpts): WsServer {
     const link = links.get(viewer);
     if (link === undefined) return undefined;
     links.delete(viewer);
+    clearTimeout(link.hiddenTimer);
     fanout.removeViewer(viewer);
     viewer.dispose();
     opts.onDisconnection?.(viewer, link.sessionId);
     return link;
+  };
+  /** Says goodbye, and waits only so long for the other side to say it too. */
+  const closeSoon = (socket: WebSocket, code: number, reason: string): void => {
+    socket.close(code, reason);
+    const deadline = setTimeout(() => socket.terminate(), CLOSE_MS);
+    deadline.unref();
+    socket.once("close", () => clearTimeout(deadline));
   };
   const closeViewer = (
     viewer: ViewerConn,
@@ -357,13 +388,32 @@ export function createWsServer(opts: WsServerOpts): WsServer {
     )
       throw new RangeError("Invalid viewer close code or reason");
     // Roles/input ownership must be gone before the replacement's onConnection runs.
-    const { socket, sessionId, key } = drop(viewer)!;
-    if (retire && code === VIEWER_REPLACED_CODE) retireKey(orderOf(sessionId), key);
-    socket.close(code, reason);
-    const deadline = setTimeout(() => socket.terminate(), 1000);
-    deadline.unref();
-    socket.once("close", () => clearTimeout(deadline));
+    const link = drop(viewer)!;
+    if (code !== VIEWER_REPLACED_CODE) link.end ??= reason;
+    else link.end ??= retire ? "another page took over" : "the page connected again";
+    if (retire && code === VIEWER_REPLACED_CODE) retireKey(orderOf(link.sessionId), link.key);
+    closeSoon(link.socket, code, reason);
     return true;
+  };
+  const setHidden = (viewer: ViewerConn, link: ViewerLink, hidden: boolean): void => {
+    if (viewer.hidden === hidden) return;
+    // What waits to be sent belongs to the time before: a page shown again is caught up on it.
+    fanout.flushSession(link.sessionId);
+    viewer.hidden = hidden;
+    clearTimeout(link.hiddenTimer);
+    link.hiddenAt = hidden ? Date.now() : undefined;
+    opts.onVisibility?.(viewer, link.sessionId);
+    if (hidden) keepHidden(viewer, link);
+  };
+  const keepHidden = (viewer: ViewerConn, link: ViewerLink): void => {
+    const hiddenMs = Date.now() - link.hiddenAt!;
+    const keepMs = opts.keepHiddenFor?.(link.sessionId, link.phone, hiddenMs) ?? 0;
+    if (keepMs <= 0) {
+      closeViewer(viewer, VIEWER_HIDDEN_CODE, "hidden too long");
+      return;
+    }
+    link.hiddenTimer = setTimeout(() => keepHidden(viewer, link), keepMs);
+    link.hiddenTimer.unref();
   };
   const replaceSession = (sid: string, keepViewer: ViewerConn) => {
     assertSessionId(sid);
@@ -429,23 +479,38 @@ export function createWsServer(opts: WsServerOpts): WsServer {
         ),
       );
     };
+    const link: ViewerLink = {
+      socket,
+      sessionId,
+      key,
+      phone: isPhoneAgent(request.headers["user-agent"] ?? ""),
+      startedAt: Date.now(),
+    };
+    log.back(sessionId, params.get("lost"));
     const viewer = new ViewerConn(socket, joinPayload, {
       ...opts.viewerConn,
       knownSheets: knownSheetsFor(params),
+      pieces: params.has("pieces"),
+      onSlow: (reason) => (link.end ??= reason),
     });
-    links.set(viewer, { socket, sessionId, key });
+    links.set(viewer, link);
+    /** Ends it for what it sent. */
+    const refuse = (code: number, reason: string) => {
+      link.end ??= reason;
+      socket.close(code, reason);
+    };
 
     socket.on("message", (data, isBinary) => {
       if (!links.has(viewer) || socket.readyState !== socket.OPEN) return;
       if (isBinary) {
-        socket.close(1003, "text messages only");
+        refuse(1003, "text messages only");
         return;
       }
       let msg: Up | null;
       try {
         msg = tryDecodeUp(data.toString());
       } catch {
-        socket.close(1003, "invalid message");
+        refuse(1003, "invalid message");
         return;
       }
       // A page of a newer build may send what this gateway does not know yet. Closing would
@@ -463,12 +528,16 @@ export function createWsServer(opts: WsServerOpts): WsServer {
         viewer.send(pong, encodeMsg(pong));
         return;
       }
+      if (msg.t === "visibility") {
+        setHidden(viewer, link, msg.hidden === true);
+        return;
+      }
       if (msg.t === "px-ack") {
         viewer.ackPx(msg.tab);
         return;
       }
       Promise.resolve(opts.onUp?.(viewer, msg, sessionId)).catch(() =>
-        socket.close(1011, "handler failed"),
+        refuse(1011, "handler failed"),
       );
     });
     // A tunnel closes a connection that stays quiet for a few minutes, as one to a phone in the
@@ -480,6 +549,7 @@ export function createWsServer(opts: WsServerOpts): WsServer {
     });
     const keepalive = setInterval(() => {
       if (unanswered >= KEEPALIVE_MISSES) {
+        link.end ??= "no answer to pings";
         socket.terminate();
         return;
       }
@@ -487,9 +557,10 @@ export function createWsServer(opts: WsServerOpts): WsServer {
       if (socket.readyState === socket.OPEN) socket.ping();
     }, KEEPALIVE_MS);
     keepalive.unref();
-    socket.once("close", () => {
+    socket.once("close", (code, reason) => {
       clearInterval(keepalive);
       drop(viewer);
+      log.ended(link, link.end ?? closedBy(code, reason.toString()));
     });
     if (opts.replaceSessionOnConnect) replaceSession(sessionId, viewer);
     const accepted = opts.onConnection?.(viewer, request, sessionId, resumeCursors);
@@ -538,9 +609,9 @@ export function createWsServer(opts: WsServerOpts): WsServer {
     sessionForViewer: (viewer) => links.get(viewer)?.sessionId,
     closeViewer,
     replaceSession,
-    closeSession(sessionId, code) {
+    closeSession(sessionId, code, why = "session ended") {
       assertSessionId(sessionId);
-      if (opts.replaceSessionOnConnect && code !== undefined) {
+      if (opts.replaceSessionOnConnect && code === SESSION_ENDED_CODE) {
         const order = orderOf(sessionId);
         order.latestUpgrade = ++nextUpgrade;
         retireKey(order, order.activeKey);
@@ -552,21 +623,26 @@ export function createWsServer(opts: WsServerOpts): WsServer {
       for (const [viewer] of closing) drop(viewer);
       // No subscriber remains in this SID, so old pending deltas can be discarded immediately.
       fanout.flushSession(sessionId);
-      for (const [, { socket }] of closing) {
-        if (code === undefined) socket.terminate();
-        else socket.close(code, "session ended");
+      for (const [, link] of closing) {
+        link.end ??= why;
+        if (code === undefined) link.socket.terminate();
+        else closeSoon(link.socket, code, why);
       }
     },
     forgetSession(sessionId) {
       for (const link of links.values()) if (link.sessionId === sessionId) return false;
       orders.delete(sessionId);
+      log.forget(sessionId);
       fanout.forgetSession(sessionId);
       return true;
     },
     close: async () => {
       opts.server.off("upgrade", onUpgrade);
       fanout.close();
-      for (const client of webSocketServer.clients) client.terminate();
+      for (const viewer of [...links.keys()])
+        closeViewer(viewer, GATEWAY_STOPPING_CODE, "the gateway stops");
+      for (const client of webSocketServer.clients)
+        if (client.readyState === client.OPEN) client.terminate();
       await new Promise<void>((resolve, reject) => {
         webSocketServer.close((error) => (error === undefined ? resolve() : reject(error)));
       });
