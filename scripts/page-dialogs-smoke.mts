@@ -401,6 +401,8 @@ try {
   await hearsAtOnce("Shop false");
   await ada.toolbar("Reload");
   await ada.reads("Welcome");
+  // It reads "pressed" then, and is not taken for the page that comes after it.
+  await ada.works();
   await ada.button("Loop");
   await ada.card.getByText("Again 1", { exact: true }).waitFor();
   await ada.toolbar("Reload");
