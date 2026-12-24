@@ -4,6 +4,7 @@
 // goes where the person sees it.
 //   pnpm test:ime-middle                               (300 ms round trip, 3 rounds of most)
 //   SMOKE_RTT_MS=60 IME_MIDDLE_ROUNDS=9 IME_MIDDLE_ONLY=drop,enter pnpm test:ime-middle
+//   IME_MIDDLE_SHARD=1/2 pnpm test:ime-middle          (every second scene, from the first)
 //
 // Rounds alternate a phone, a phone whose keyboard shrinks the page, and a desktop. At the third
 // letter of the first word:
@@ -65,6 +66,11 @@ type Scenario = (typeof SCENARIOS)[number];
 const only = (process.env.IME_MIDDLE_ONLY ?? "").split(",").filter(Boolean);
 for (const name of only)
   assert(SCENARIOS.includes(name as Scenario), `IME_MIDDLE_ONLY: no scenario is called ${name}`);
+const [shard, shards] = (process.env.IME_MIDDLE_SHARD || "1/1").split("/").map(Number) as [
+  number,
+  number,
+];
+assert(shard >= 1 && shard <= shards, "IME_MIDDLE_SHARD must be k/n, with 1 <= k <= n");
 const rounds = Number(process.env.IME_MIDDLE_ROUNDS ?? 3);
 const link = slowLinkConfig({ SMOKE_RTT_MS: "300", ...process.env });
 const timer = watchdog(1_200_000);
@@ -568,6 +574,7 @@ const failures: string[] = [];
 try {
   for (const name of SCENARIOS) {
     if (only.length > 0 && !only.includes(name)) continue;
+    if (SCENARIOS.indexOf(name) % shards !== shard - 1) continue;
     // The desktop adds nothing to two gateways and two tabs.
     const count = name === "enter" ? 1 : Math.min(rounds, /tabs|closed/.test(name) ? 2 : rounds);
     let failed = 0;
