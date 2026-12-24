@@ -43,7 +43,7 @@ export function createChangeParts(options: {
   /** Frames asked for before a reset say nothing about the page after it. */
   let generation = 0;
 
-  /** What is not the next part, such as the scroll that goes with the first, needs no frame. */
+  /** What is not the next part needs no frame. */
   const mayGo = (delta: Delta) => shown || unfinished === null || !delta.data.some(isMutation);
   /** The page has scrolled since, to what the first part need not have. */
   const wentOn = (event: eventWithTime) => {

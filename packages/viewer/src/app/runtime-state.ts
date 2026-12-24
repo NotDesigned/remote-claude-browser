@@ -12,7 +12,7 @@ import type { FrameRates } from "../hud";
 import type { ResyncTabState } from "../resync";
 import { receiveServerStatus, type ReceivedServerStatus } from "../server-status";
 import type { UploadState } from "../uploads";
-import type { GatewayConnectionState } from "../ws";
+import type { GatewayAway, GatewayConnectionState } from "../ws";
 import { patch } from "./patch";
 
 export type TabList = Extract<Down, { t: "tabs" }>["tabs"];
@@ -24,6 +24,8 @@ export type OAuthCallback = Extract<Down, { t: "cpa-oauth" }>["status"];
 
 export interface RuntimeState {
   connection: GatewayConnectionState;
+  /** Why the gateway ended the connection, if it said so. */
+  away: GatewayAway | undefined;
   inputReady: boolean;
   /**
    * The tabs whose page did not take a control's value, each with why, for the UI to show beside
@@ -66,7 +68,7 @@ export interface RuntimeState {
 }
 
 export type RuntimeAction =
-  | { type: "connection"; state: GatewayConnectionState }
+  | { type: "connection"; state: GatewayConnectionState; away?: GatewayAway }
   | { type: "input-ready"; ready: boolean }
   | { type: "input-status"; tab: TabId; failed: boolean; reason?: string }
   | { type: "input-lost"; tab: TabId; lost: boolean }
@@ -106,6 +108,7 @@ const NO_ASKS: RuntimeState["asks"] = [];
 export function initialRuntime(viewMode: ViewMode): RuntimeState {
   return {
     connection: "connecting",
+    away: undefined,
     inputReady: false,
     inputFailures: {},
     inputLost: {},
@@ -143,6 +146,7 @@ export function runtimeReducer(state: RuntimeState, action: RuntimeAction): Runt
       // The gateway asks again on the next connection.
       return patch(state, {
         connection: action.state,
+        away: action.away,
         asks: action.state === "open" ? state.asks : NO_ASKS,
       });
     case "input-ready":
@@ -173,9 +177,10 @@ export function runtimeReducer(state: RuntimeState, action: RuntimeAction): Runt
     case "pixel-available":
       return patch(state, { pixelAvailable: action.available });
     case "hello":
-      // The gateway follows `hello` with the input-status of every tab still failed.
+      // The gateway follows `hello` with the input-status of every tab still failed, and asks again.
       return {
         ...state,
+        asks: NO_ASKS,
         oauthCallbacks: {},
         inputFailures: {},
         pageStates: {},

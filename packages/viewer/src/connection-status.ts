@@ -1,5 +1,5 @@
 /** What the top bar's status pill says, and the sentence behind it in the 「连接」 popover. */
-import type { GatewayConnectionState } from "./ws";
+import type { GatewayAway, GatewayConnectionState } from "./ws";
 
 export type StatusTone = "ok" | "busy" | "bad";
 export type ClientPhase =
@@ -29,6 +29,8 @@ export interface ConnectionStatus {
 export function describeConnection(input: {
   clientPhase: ClientPhase;
   connection: GatewayConnectionState;
+  /** Why the gateway ended the connection, if it said so. */
+  away?: GatewayAway;
   inputUnsynced: boolean;
   /** The gateway's short reason, while input is not synced. */
   inputFailureReason?: string;
@@ -68,6 +70,20 @@ export function describeConnection(input: {
       text: "连接中",
       tone: "busy",
       reason: "正在连接远程浏览器，连上后才能操作；正在输入的文字会在连上后补发。",
+    };
+  if (connection !== "open" && input.away === "asleep")
+    return {
+      kind: "reconnecting",
+      text: "唤醒中",
+      tone: "busy",
+      reason: "远程页面休眠了（离开太久，或刚改了浏览器配置），正在重新打开；打开之前不能输入。",
+    };
+  if (connection !== "open" && input.away === "restarting")
+    return {
+      kind: "reconnecting",
+      text: "服务器重启中",
+      tone: "busy",
+      reason: "服务器正在重启，多半是在更新，通常不到一分钟。好了会自动连上，不用刷新页面。",
     };
   if (connection !== "open")
     return {

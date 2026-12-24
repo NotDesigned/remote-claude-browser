@@ -12,10 +12,20 @@
  * per tab and wait for the socket to drain instead of piling more snapshots onto it. Messages that
  * cannot be dropped still queue, so a viewer that stays stalled, or whose backlog passes a hard
  * cap, is closed; it reconnects and starts again from a snapshot.
+ *
+ * A hidden page keeps its connection but gets nothing that has to be seen (UNSEEN). Its place in
+ * each tab's stream stays where it was, and the viewer hub catches it up from there once it shows.
  */
 import { encodeWithInlineSheets, sheetsOf } from "../hub/snapshot-sheets";
 import { serializedDown } from "../hub/tabhub";
-import { decodeDown, encodeMsg, type Down, type ResumeCursor, type TabId } from "@mirror/protocol";
+import {
+  decodeDown,
+  encodeMsg,
+  piecesOf,
+  type Down,
+  type ResumeCursor,
+  type TabId,
+} from "@mirror/protocol";
 
 export const STALL_BYTES = 8 * 1024 * 1024;
 export const RESUME_BYTES = 1 * 1024 * 1024;
@@ -54,9 +64,31 @@ export interface ViewerConnOpts {
    * it is reloaded, what has some is read and written again for it.
    */
   plainIds?: boolean;
+  /** It takes a large message in pieces (protocol's pieces.ts). */
+  pieces?: boolean;
   catchUpIntervalMs?: number;
   stallCloseMs?: number;
+  /** It is closed for being too slow: what was the matter. */
+  onSlow?: (reason: string) => void;
 }
+
+/**
+ * What a hidden page is not sent: the page, its picture and the numbers beside them, and what was
+ * copied, as a browser lets only the page in view write to the clipboard.
+ */
+const UNSEEN: ReadonlySet<Down["t"]> = new Set([
+  "snapshot",
+  "delta",
+  "resync",
+  "caught-up",
+  "subtree",
+  "px",
+  "vid",
+  "vid-cfg",
+  "px-stats",
+  "server-status",
+  "clip",
+] satisfies Down["t"][]);
 
 type PxMsg = Extract<Down, { t: "px" }>;
 type SnapshotDown = Extract<Down, { t: "snapshot" }>;
@@ -83,7 +115,9 @@ export class ViewerConn {
   private drainTimer: NodeJS.Timeout | null = null;
   private readonly knownSheets: Set<string> | undefined;
   private readonly plainIds: boolean;
+  private readonly pieces: boolean;
   private stalled = false;
+  private hiddenNow = false;
   private disposed = false;
   private beforeResync: (() => void) | undefined;
   private readonly pxFlows = new Map<TabId, PxFlow>();
@@ -91,6 +125,7 @@ export class ViewerConn {
   private readonly now: () => number;
   private readonly catchUpIntervalMs: number;
   private readonly stallCloseMs: number;
+  private readonly onSlow: ViewerConnOpts["onSlow"];
   private stalledAt = 0;
   private readonly lastCatchUpAt = new Map<TabId, number>();
   private readonly pendingCatchUps = new Map<
@@ -113,11 +148,31 @@ export class ViewerConn {
     this.catchUpIntervalMs = opts.catchUpIntervalMs ?? CATCH_UP_INTERVAL_MS;
     this.stallCloseMs = opts.stallCloseMs ?? STALL_CLOSE_MS;
     this.plainIds = opts.plainIds ?? false;
+    this.onSlow = opts.onSlow;
     this.knownSheets = opts.knownSheets ? new Set(opts.knownSheets) : undefined;
+    this.pieces = opts.pieces ?? false;
   }
 
   get isStalled(): boolean {
     return this.stalled;
+  }
+
+  /** The page is hidden (`visibility`). */
+  get hidden(): boolean {
+    return this.hiddenNow;
+  }
+
+  set hidden(hidden: boolean) {
+    this.hiddenNow = hidden;
+    if (!hidden) return;
+    for (const tab of [...this.pxFlows.keys()]) this.resetPx(tab);
+    for (const tab of [...this.pendingCatchUps.keys()]) this.missesTab(tab);
+  }
+
+  /** A catch-up that a hidden page asked for: its copy of the tab is not one to continue. */
+  private missesTab(tab: TabId): void {
+    this.cancelCatchUp(tab);
+    this.cursors.set(tab, { epoch: -1, nextSeq: 0 });
   }
 
   /** Fanout installs this to end any in-flight batch before a drain recovery snapshots state. */
@@ -128,6 +183,7 @@ export class ViewerConn {
   /** Send a message already serialized once by the fan-out broadcaster. */
   send(msg: Down, serialized: Serialized): boolean {
     if (!this.isOpen()) return false;
+    if (this.hidden && UNSEEN.has(msg.t)) return false;
     if (msg.t === "delta" && this.wasAlreadyReplayed(msg)) return false;
     // The catch-up waiting for this tab is built when it is sent and covers these; sent now, they
     // would reach the viewer before it, and the catch-up would then go back in time. An editor's
@@ -198,20 +254,20 @@ export class ViewerConn {
   }
 
   /**
-   * A replay of `tab` the viewer holds that this connection can continue: in the epoch this
-   * connection last sent and no further along than what it sent. Anything else is ignored.
+   * A replay of `tab` that the viewer holds, also from before this connection: whether the hub can
+   * continue it, the hub says. One further along than what was sent here is a mistake.
    */
   heldCursor(tab: TabId): ReplayCursor | undefined {
     const held = this.held.get(tab);
     const sent = this.cursors.get(tab);
-    if (held === undefined || sent === undefined) return undefined;
+    if (held === undefined || sent === undefined) return held;
     if (held.epoch !== sent.epoch || held.nextSeq > sent.nextSeq) return undefined;
     return held;
   }
 
   /** Whether a catch-up can be sent now (not stalled, not closed). */
   get canCatchUp(): boolean {
-    return this.isOpen() && !this.stalled;
+    return this.isOpen() && !this.stalled && !this.hidden;
   }
 
   /** Forgets a coalesced catch-up for `tab`: one that covers it is being sent now. */
@@ -232,6 +288,10 @@ export class ViewerConn {
    */
   requestCatchUp(tab: TabId, payload: () => readonly Down[], editor = false): void {
     if (!this.isOpen() || this.stalled) return;
+    if (this.hidden) {
+      this.missesTab(tab);
+      return;
+    }
     if (this.socket.bufferedAmount > STALL_BYTES) {
       this.markStalled();
       return;
@@ -358,13 +418,13 @@ export class ViewerConn {
   }
 
   private write(serialized: Serialized): void {
-    if (typeof serialized === "string")
-      this.socket.send(
-        this.plainIds && serialized.includes('"steps":1')
-          ? JSON.stringify(decodeDown(serialized))
-          : serialized,
-      );
-    else this.socket.send(serialized, { compress: false, binary: true });
+    const whole =
+      this.plainIds && typeof serialized === "string" && serialized.includes('"steps":1')
+        ? JSON.stringify(decodeDown(serialized))
+        : serialized;
+    for (const message of this.pieces ? piecesOf(whole) : [whole])
+      if (typeof message === "string") this.socket.send(message);
+      else this.socket.send(message, { compress: false, binary: true });
   }
 
   private markStalled(): void {
@@ -395,7 +455,7 @@ export class ViewerConn {
       // those (a short stall), and one that does not, its current state.
       this.beforeResync?.();
       this.stalled = false;
-      if (this.isOpen()) this.sendCatchUp(this.getJoinPayload(this.cursors));
+      if (this.canCatchUp) this.sendCatchUp(this.getJoinPayload(this.cursors));
     }, this.drainPollMs);
     this.drainTimer.unref();
   }
@@ -410,6 +470,7 @@ export class ViewerConn {
   private closeSlow(reason: string): void {
     if (this.disposed) return;
     this.dispose();
+    this.onSlow?.(reason);
     try {
       this.socket.close?.(SLOW_VIEWER_CLOSE_CODE, reason);
     } catch {

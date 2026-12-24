@@ -27,11 +27,19 @@
       probe.socket = this;
       probe.sent = [];
       probe.got = [];
+      let pieces = "";
       this.addEventListener("message", ({ data }) => {
         const at = now();
         if (typeof data !== "string") {
           probe.got.push({ at, type: "binary", length: data.byteLength ?? data.size });
           return;
+        }
+        // A large message comes in pieces (the protocol's pieces.ts), and is there with its last.
+        if (data[0] === "+" || data[0] === "=") {
+          pieces += data.slice(1);
+          if (data[0] === "+") return;
+          data = pieces;
+          pieces = "";
         }
         const entry = { at, type: typeOf(data), length: data.length };
         const sentAt = /"sentAt":(\d+)\}$/.exec(data.slice(-40));

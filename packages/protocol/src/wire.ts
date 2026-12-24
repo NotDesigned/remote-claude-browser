@@ -1,7 +1,8 @@
 /**
  * Viewer <-> gateway wire protocol.
  *
- * Transport: one WebSocket per viewer per session, permessage-deflate on, JSON envelopes.
+ * Transport: one WebSocket per viewer per session, permessage-deflate on, JSON envelopes; a large
+ * message goes in pieces (pieces.ts).
  * encodeMsg/decodeUp/decodeDown are the ONLY encode/decode choke points — if profiling ever
  * demands CBOR/msgpack, this module is the only place that changes. Don't pre-pay.
  *
@@ -136,6 +137,14 @@ export const MAX_KEY_TEXT = 8;
 export const CAP_LIVE_TREE = "tree1";
 
 /**
+ * A silent connection is a lost one: the gateway says something every few seconds, and sends what is
+ * large in pieces to a page that asks for them (pieces.ts). It also understands `visibility`. Without
+ * this (0.9.1 and earlier) a page closes its connection when it is hidden, and waits long for a
+ * silent one.
+ */
+export const CAP_LINK = "link1";
+
+/**
  * Custom events whose latest one is part of a page's state: a synthesized snapshot carries the
  * latest of each (per payload id for the working mark).
  */
@@ -153,6 +162,23 @@ export const MAX_HELD_TABS = 8;
  */
 export const VIEWER_REPLACED_CODE = 4009;
 export const SESSION_ENDED_CODE = 4010;
+/** The gateway stops, for an update as a rule: a new one takes connections shortly after. */
+export const GATEWAY_STOPPING_CODE = 1012;
+/** The page was hidden for longer than its connection is kept: it connects again when shown. */
+export const VIEWER_HIDDEN_CODE = 4011;
+/** The session went to sleep, or its browser starts anew: connecting again opens its pages. */
+export const SESSION_ASLEEP_CODE = 4012;
+
+/** Whether a browser's User-Agent is a phone's. */
+export const isPhoneAgent = (userAgent: string): boolean => /\bMobi/.test(userAgent);
+
+/**
+ * How long a hidden page keeps its connection (`visibility`). A computer's browser runs a hidden
+ * page's timers slowly but goes on reading its connection, and answers the gateway's pings without
+ * the page: half an hour, as long as an offline session keeps its pages by default. A phone stops
+ * the page within seconds and drops its connections soon after: a minute, for a look at another app.
+ */
+export const hiddenKeepMs = (phone: boolean): number => (phone ? 60_000 : 30 * 60_000);
 
 /** Sent only to the viewer whose input it covers. */
 export type InputAckMsg = {
@@ -402,6 +428,12 @@ export interface PointerAnchor {
 export type Up =
   /** Application-level RTT probe echoed immediately by the gateway. */
   | { t: "ping"; id: number; sentTs: number }
+  /**
+   * The page was hidden (another browser tab or app, a minimised window), or is shown again. While
+   * it is hidden the gateway sends it nothing that needs to be seen (ViewerConn's UNSEEN); shown,
+   * it gets what the tab in front lacks, as after a tab switch. Hidden counts as offline.
+   */
+  | { t: "visibility"; hidden: boolean }
   /** Driver viewport in CSS px + DPR -> Emulation.setDeviceMetricsOverride (viewport agreement). */
   | { t: "view"; tab: TabId; w: number; h: number; dpr: number }
   /** Ack of the snapshot epoch produced by a viewport change; unlocks this viewer's input. */
@@ -618,6 +650,7 @@ const DOWN_TAGS: ReadonlySet<string> = new Set([...SOCKET_DOWN_TAGS, ...NOTIFY_D
 
 const UP_TAGS = tagsOf<Up>({
   ping: true,
+  visibility: true,
   view: true,
   "view-ack": true,
   ptr: true,

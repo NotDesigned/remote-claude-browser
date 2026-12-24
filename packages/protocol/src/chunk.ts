@@ -57,7 +57,7 @@ export function encodeChunks(
   return slices.map((slice, i) => `${CHUNK_PREFIX}|${docId}|${msgId}|${i}|${total}|${slice}`);
 }
 
-function isHighSurrogate(code: number): boolean {
+export function isHighSurrogate(code: number): boolean {
   return code >= 0xd800 && code <= 0xdbff;
 }
 

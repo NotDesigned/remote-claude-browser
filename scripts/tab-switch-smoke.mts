@@ -118,7 +118,8 @@ async function workbench(rttMs: number, env: Record<string, string> = {}) {
         super(target, protocols);
         state.socket = this;
         this.addEventListener("message", ({ data }) => {
-          if (typeof data !== "string") return;
+          // Not a picture, nor a piece of a large message.
+          if (typeof data !== "string" || data[0] !== "{") return;
           const message = JSON.parse(data);
           if (message.t === "tabs") state.tabs = message.tabs;
           note("<", message);

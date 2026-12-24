@@ -11,12 +11,14 @@
  *
  *        null ──page shown again──▶ waiting ──resync──▶ answered
  *        waiting | answered ──snapshot of the same document──▶ snapshot ──next delta──▶ null
- *        waiting ──no answer within the switch wait──▶ null, and a snapshot is asked for
+ *        waiting ──no answer in time──▶ waiting, and `asked`: a snapshot is asked for as well
  *        any ──rebuild, another tab, lost connection, teardown──▶ null
  *
  *    While catching up, a delta that repeats events the page already applied is trimmed to the
  *    new ones, and a snapshot of the same document confirms the page instead of rebuilding it, but
  *    only when it is exactly where the page stands (its seq is the last one the page applied).
+ *  - `asked` (the active tab): that snapshot is still to come, also when the answer came first after
+ *    all. The resync it opens with is another catch-up's: the page in view stays as it is.
  *
  * mirror.ts holds the state and performs the effects; these functions only decide.
  */
@@ -28,6 +30,7 @@ export interface SyncState {
   activeTab: TabId | null;
   snapshotPending: boolean;
   catchUp: CatchUp;
+  asked?: boolean;
 }
 
 /** What the decisions need of the page in view (mirror.ts's LiveState). */
@@ -121,7 +124,7 @@ export function resyncDecision(
   shown: ShownPage | null,
   tab: TabId,
 ): ResyncDecision {
-  if (sync.catchUp !== null && shown?.tab === tab) return "catch-up-answered";
+  if ((sync.catchUp !== null || sync.asked) && shown?.tab === tab) return "catch-up-answered";
   return concernsActiveTab(sync, tab) ? "await-snapshot" : "ignore";
 }
 

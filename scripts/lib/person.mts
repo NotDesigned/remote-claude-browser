@@ -50,7 +50,9 @@ export async function person(
   const heard: Down[] = [];
   page.on("websocket", (socket) =>
     socket.on("framereceived", ({ payload }) => {
-      if (typeof payload === "string") heard.push(JSON.parse(payload) as Down);
+      // Not a picture, nor a piece of a large message.
+      if (typeof payload === "string" && payload.startsWith("{"))
+        heard.push(JSON.parse(payload) as Down);
     }),
   );
   const remote = page.frameLocator("#mirror-host iframe >> visible=true");

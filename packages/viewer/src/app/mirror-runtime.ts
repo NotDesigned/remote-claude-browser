@@ -23,6 +23,7 @@ import {
   encodeResumeCursors,
   isAckedInput,
   isInputUp,
+  isPhoneAgent,
   isTyping,
 } from "@mirror/protocol";
 import { apiRequest } from "../api";
@@ -150,6 +151,8 @@ export interface MirrorRuntimeOptions {
 export interface MirrorRuntime {
   readonly disposed: boolean;
   readonly socket: GatewaySocket | null;
+  /** What the shell asks of the remote browser, now or once a connection lost a moment ago is back. */
+  send(message: SocketUp): void;
   presentation: ReturnType<typeof createPresentation>;
   inputResync: InputResync;
   uploads: FileUploadRelay;
@@ -169,7 +172,13 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     if (!disposed) options.dispatch(action);
   };
   const controller = new AbortController();
+  const phone = isPhoneAgent(navigator.userAgent);
   let socket: GatewaySocket | null = null;
+  /** What the shell is told of the connection. */
+  let connection: Extract<RuntimeAction, { type: "connection" }> = {
+    type: "connection",
+    state: "connecting",
+  };
   let sessionId: string | null = null;
   let uploadRequest: AbortController | null = null;
   const pageUrls = new Map<TabId, string>();
@@ -235,15 +244,41 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       return false;
     }
     const msg = "nodeId" in input ? { ...input, epoch } : input;
-    if (!isAckedInput(msg)) return goes === "now" && transmit(msg);
+    const briefly = () => goes === "later" && presentation.brieflyLost() && hold(msg);
+    if (!isAckedInput(msg)) return goes === "now" ? transmit(msg) : briefly();
     if (msg.t === "ptr" && msg.kind === "down")
       typingPress = pressServesTyping(replayNode(msg.nodeId));
+    // Any other press is still wanted after a moment, not after a while.
+    if (goes === "later" && msg.t === "ptr" && !typingPress) return briefly();
     return sequencer.push({
       msg,
       now: goes === "now",
       epoch,
       keep: msg.t !== "ptr" || typingPress,
     });
+  };
+  /**
+   * What the person does while the connection is gone for a moment (presentation.ts, BRIEF_LOSS_MS),
+   * in order, with the document it was done on. A hover or a turn of the wheel is only good now.
+   */
+  let waiting: { message: SocketUp; epoch: number | undefined }[] = [];
+  const hold = (message: SocketUp): boolean => {
+    if (message.t === "ptr" && message.kind !== "down" && message.kind !== "up") return false;
+    // A page takes a tap that comes with others for a double tap, and a mouse's press for a press.
+    const kept = message.t === "ptr" ? { ...message, pointerType: undefined } : message;
+    if (kept.t === "scroll")
+      waiting = waiting.filter(({ message: m }) => m.t !== "scroll" || m.nodeId !== kept.nodeId);
+    waiting.push({ message: kept, epoch: isInputUp(kept) ? mirror.getEpoch(kept.tab) : undefined });
+    return true;
+  };
+  const sendWaiting = () => {
+    const due = waiting;
+    waiting = [];
+    for (const { message, epoch } of due)
+      if (!isInputUp(message)) transmit(message);
+      else if (epoch !== mirror.getEpoch(message.tab)) continue;
+      else if (!isAckedInput(message)) transmit(message);
+      else sequencer.push({ msg: message, now: true, epoch, keep: false });
   };
   /**
    * Asks for the page's copy of the focused editor (mirror.reconcileEditable). False when this
@@ -456,8 +491,9 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     container: host,
     pipeline,
     // Each hidden tab costs this browser its page's memory, which a phone has least of.
-    parkedTabs: /\bMobi/.test(navigator.userAgent) ? 1 : 2,
+    parkedTabs: phone ? 1 : 2,
     restoreHooks,
+    arriving: () => socket?.receiving === true,
     rtc: {
       // A site's video has no other way here. Canvases are few on these pages, and blank is fine.
       requestCanvases: false,
@@ -657,9 +693,16 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     onTab: (tab) => dispatch({ type: "active-tab", tab }),
     onViewMode: (mode) => dispatch({ type: "view-mode", mode }),
     onTabMode: (tab, mode) => dispatch({ type: "tab-mode", tab, mode }),
+    hold,
+    onGone() {
+      waiting = [];
+      dispatch(connection);
+    },
     onInputReady: (ready) => {
       const tab = activeTab();
       if (ready && tab !== null) sequencer.flush(tab);
+      if (ready) sendWaiting();
+      else waiting = [];
       // Said once more as the runtime stops, when nothing takes input any longer.
       if (options.isMounted()) options.dispatch({ type: "input-ready", ready });
     },
@@ -736,6 +779,9 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     },
     get socket() {
       return socket;
+    },
+    send(message) {
+      if (socket?.send(message) !== true && presentation.brieflyLost()) hold(message);
     },
     presentation,
     inputResync,
@@ -921,6 +967,11 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
 
   socket = connectGateway(clientGatewayUrl(window.location.href, options.sid), receive, {
     visible: !document.hidden,
+    phone,
+    onHidden(hidden) {
+      mirror.hidden(hidden);
+      if (!hidden) presentation.shown();
+    },
     connectionKey: options.connectionKey,
     onRttSample(sample) {
       clock.observeRtt(sample);
@@ -930,11 +981,13 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     onSpeedSample: (sample) => dispatch({ type: "speed", bps: sample }),
     resumeParam: presentation.resumeParam,
     inputParam: () => encodeResumeCursors(sequencer.cursors()),
-    onStateChange(state, reconnected) {
+    onStateChange(state, reconnected, away) {
       if (disposed) return;
-      // The attempts to come back are part of one wait: said each time, they would blink.
-      if (state !== "connecting" || !reconnected) dispatch({ type: "connection", state });
-      presentation.connectionChanged(state, reconnected);
+      // The tries after a loss come and go too fast to be told apart.
+      const shown = state === "connecting" && reconnected ? "closed" : state;
+      connection = { type: "connection", state: shown, away };
+      presentation.connectionChanged(state, reconnected, away);
+      if (!presentation.brieflyLost()) dispatch(connection);
       if (state === "ended") {
         options.onEnded();
         return;

@@ -333,6 +333,11 @@ describe("D10 recovery triggers", () => {
     expect([added.length, mirror.resumeCursor()?.nextSeq]).toEqual([2, 4]);
     mirror.handle({ t: "caught-up", tab: "T1", epoch: 1, seq: 4 });
     expect(added).toHaveLength(3);
+    // A page shown again says what it holds, and is not sent that once more.
+    for (const seq of [5, 6, 7]) part(seq, seq < 7);
+    mirror.hidden(true);
+    mirror.hidden(false);
+    expect(mirror.heldCursors()).toEqual([{ tab: "T1", epoch: 1, nextSeq: 8 }]);
     mirror.teardown();
     fakeRrweb.FakeReplayer.instances.length = 0;
   });
@@ -491,6 +496,8 @@ describe("D10 recovery triggers", () => {
 
   describe("returning to a tab left behind", () => {
     function tabs(parkedTabs = 2) {
+      /** A large message is on its way. */
+      const link = { arriving: false };
       vi.useFakeTimers();
       fakeRrweb.FakeReplayer.instances.length = 0;
       const container = new FakeElement(new FakeDocument());
@@ -500,6 +507,7 @@ describe("D10 recovery triggers", () => {
         container: container as unknown as HTMLElement,
         pipeline: new EventPipeline(),
         requestResync,
+        arriving: () => link.arriving,
         onSnapshotApplied: applied,
         parkedTabs,
       });
@@ -508,7 +516,7 @@ describe("D10 recovery triggers", () => {
         mirror.handle({ t: "resync", tab });
         mirror.handle({ t: "snapshot", tab, epoch, seq: 1, data: [full(at)] });
       };
-      return { container, mirror, requestResync, applied, open };
+      return { container, mirror, requestResync, applied, open, link };
     }
     const replayers = () => fakeRrweb.FakeReplayer.instances;
     afterEach(() => {
@@ -712,19 +720,69 @@ describe("D10 recovery triggers", () => {
       mirror.teardown();
     });
 
-    it("retries a silent tab switch, and rebuilds the page from the snapshot", () => {
-      const { container, mirror, requestResync, open } = tabs();
+    it("asks again about a silent tab switch, and goes by the snapshot", () => {
+      const { mirror, requestResync, open } = tabs();
       open("T1");
-      const stage = container.children[0] as unknown as { inert?: boolean };
       open("T2");
 
       mirror.selectTab("T1");
-      vi.advanceTimersByTime(1_500);
+      vi.advanceTimersByTime(RECONNECT_SNAPSHOT_WAIT_MS);
 
       expect(requestResync).toHaveBeenCalledExactlyOnceWith("T1", "tab selected");
-      mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [full(1000)] });
-      expect(container.children[0] as unknown as { inert?: boolean }).not.toBe(stage);
-      expect(mirror.resumeCursor()?.tab).toBe("T1");
+      mirror.handle({ t: "resync", tab: "T1" });
+      mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 7, data: [full(1000)] });
+      expect(mirror.getReplayer()).toBe(replayers()[2]);
+      expect(mirror.resumeCursor()).toEqual({ tab: "T1", epoch: 1, nextSeq: 8 });
+      vi.advanceTimersByTime(60_000);
+      expect(requestResync).toHaveBeenCalledOnce();
+      mirror.teardown();
+    });
+
+    it("takes what it missed however late it comes, and is not rebuilt for having asked", () => {
+      const { mirror, requestResync, open } = tabs();
+      open("T1");
+      mirror.hidden(true);
+      mirror.hidden(false);
+      vi.advanceTimersByTime(RECONNECT_SNAPSHOT_WAIT_MS);
+      expect(requestResync).toHaveBeenCalledExactlyOnceWith("T1", "tab selected");
+      // It stands where it stood: a connection lost now can go on from there.
+      expect(mirror.resumeCursor()).toEqual({ tab: "T1", epoch: 1, nextSeq: 2 });
+
+      mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq: 2, data: [delta(1001), delta(1002)] });
+      mirror.handle({ t: "caught-up", tab: "T1", epoch: 1, seq: 3 });
+      // The answer to the question, which went out before that came.
+      mirror.handle({ t: "resync", tab: "T1" });
+      mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq: 4, data: [delta(1003)] });
+      mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 4, data: [full(1000)] });
+      mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq: 5, data: [delta(1004)] });
+      expect(replayers()).toHaveLength(1);
+      expect(replayers()[0]?.added.map((event) => event.timestamp)).toEqual([
+        1001, 1002, 1003, 1004,
+      ]);
+      vi.advanceTimersByTime(60_000);
+      expect(requestResync).toHaveBeenCalledOnce();
+
+      // That was the one: the next resync is the gateway's own, and starts the tab anew.
+      mirror.handle({ t: "resync", tab: "T1" });
+      expect(mirror.resumeCursor()).toBeNull();
+      mirror.teardown();
+    });
+
+    it.each([
+      ["what a page shown again missed", "tab selected", false],
+      ["the snapshot its answer announced", "catch-up without snapshot", true],
+    ])("does not ask for %s while it is arriving", (_, reason, answered) => {
+      const { mirror, requestResync, open, link } = tabs();
+      open("T1");
+      mirror.hidden(true);
+      mirror.hidden(false);
+      if (answered) mirror.handle({ t: "resync", tab: "T1" });
+      link.arriving = true;
+      vi.advanceTimersByTime(60_000);
+      expect(requestResync).not.toHaveBeenCalled();
+      link.arriving = false;
+      vi.advanceTimersByTime(1_000);
+      expect(requestResync).toHaveBeenCalledExactlyOnceWith("T1", reason);
       mirror.teardown();
     });
 
@@ -786,7 +844,7 @@ describe("D10 recovery triggers", () => {
       mirror.teardown();
     });
 
-    it("lets go of the page of a tab that was closed, and of all of them on a lost connection", () => {
+    it("lets go of the page of a tab that was closed, and keeps the others over a lost connection", () => {
       const { mirror, open } = tabs();
       open("T1");
       open("T2");
@@ -796,7 +854,33 @@ describe("D10 recovery triggers", () => {
       expect(replayers()[1]?.destroyed).toBe(false);
 
       mirror.connectionLost();
-      expect(replayers()[1]?.destroyed).toBe(true);
+      expect(replayers()[1]?.destroyed).toBe(false);
+      mirror.selectTab("T2");
+      expect(mirror.getReplayer()).toBe(replayers()[1]);
+      mirror.teardown();
+    });
+
+    it("is what a page shown again on its own connection does: it stays, and gets what it missed", () => {
+      const { mirror, requestResync, open } = tabs();
+      open("T1");
+      mirror.hidden(true);
+      mirror.hidden(false);
+      expect(mirror.getReplayer()).toBe(replayers()[0]);
+      // What was still on its way as the page was hidden comes first, and once more in the tail.
+      mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq: 2, data: [delta(1001)] });
+      mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq: 2, data: [delta(1001), delta(1002)] });
+      mirror.handle({ t: "caught-up", tab: "T1", epoch: 1, seq: 3 });
+      expect(replayers()[0]?.added.map((event) => event.timestamp)).toEqual([1001, 1002]);
+      expect(replayers()).toHaveLength(1);
+      vi.advanceTimersByTime(5_000);
+      expect(requestResync).not.toHaveBeenCalled();
+
+      // Too much was missed: the page as it is now, built anew.
+      mirror.hidden(true);
+      mirror.hidden(false);
+      mirror.handle({ t: "resync", tab: "T1" });
+      mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 9, data: [full(2000)] });
+      expect(replayers()).toHaveLength(2);
       mirror.teardown();
     });
   });
@@ -1137,6 +1221,31 @@ describe("D10 recovery triggers", () => {
     expect(rawContainer.dataset.connectionStale).toBeUndefined();
     vi.advanceTimersByTime(RECONNECT_SNAPSHOT_WAIT_MS);
     expect(requests).toEqual(["ws reconnect"]);
+    vi.useRealTimers();
+  });
+
+  it("does not ask again for a snapshot that is arriving", () => {
+    vi.useFakeTimers();
+    fakeRrweb.FakeReplayer.instances.length = 0;
+    const requests: string[] = [];
+    let arriving = false;
+    const mirror = createMirror({
+      container: new FakeElement(new FakeDocument()) as unknown as HTMLElement,
+      pipeline: new EventPipeline(),
+      requestResync: (_tab, reason) => requests.push(reason),
+      arriving: () => arriving,
+    });
+    mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [full(1_000)] });
+    mirror.connectionLost();
+    mirror.connectionRestored();
+    arriving = true;
+    vi.advanceTimersByTime(60_000);
+    expect(requests).toEqual([]);
+    mirror.handle({ t: "snapshot", tab: "T1", epoch: 2, seq: 1, data: [full(2_000)] });
+    arriving = false;
+    vi.advanceTimersByTime(60_000);
+    expect(requests).toEqual([]);
+    mirror.teardown();
     vi.useRealTimers();
   });
 

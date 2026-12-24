@@ -24,8 +24,16 @@
       address.searchParams.set("e2e-owner", OWNER);
       super(address, protocols);
       probe.socket = this;
+      let pieces = "";
       this.addEventListener("message", ({ data }) => {
         if (typeof data !== "string") return;
+        // A large message comes in pieces (the protocol's pieces.ts), and is there with its last.
+        if (data[0] === "+" || data[0] === "=") {
+          pieces += data.slice(1);
+          if (data[0] === "+") return;
+          data = pieces;
+          pieces = "";
+        }
         if (data.startsWith('{"t":"snapshot"')) {
           probe.tab = /"tab":"([^"]+)"/.exec(data.slice(0, 200))?.[1];
           probe.wire.push({ at: probe.now(), dir: "rebuild" });

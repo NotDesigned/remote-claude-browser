@@ -3,6 +3,7 @@ import {
   encodeMsg,
   EventType,
   IncrementalSource,
+  SESSION_ASLEEP_CODE,
   type Down,
   type eventWithTime,
 } from "@mirror/protocol";
@@ -678,6 +679,23 @@ describe("replacing a workspace viewer", () => {
       await test.close();
     }
   });
+  it("tells the page of a session that goes to sleep, which may wake it again", async () => {
+    const test = await replacementHarness();
+    try {
+      const page = await test.connect("a", "same-page");
+      test.wsServer.closeSession("a", SESSION_ASLEEP_CODE, "asleep");
+      expect(test.wsServer.sessionForViewer(test.peers[0]!.viewer)).toBeUndefined();
+      expect((await page.closed).code).toBe(SESSION_ASLEEP_CODE);
+      const again = await test.connect("a", "same-page");
+      await vi.waitFor(() =>
+        expect(again.messages.find((message) => message.t === "hello")).toBeDefined(),
+      );
+      expect(again.socket.readyState).toBe(WebSocket.OPEN);
+    } finally {
+      await test.close();
+    }
+  });
+
   it("forgets a released session's ordering state once none of its viewers remain", async () => {
     const test = await replacementHarness();
     try {
