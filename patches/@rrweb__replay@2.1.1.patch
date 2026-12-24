@@ -1,5 +1,5 @@
 diff --git a/dist/replay.cjs b/dist/replay.cjs
-index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..2966c243bcadb57fe4f3b4167d82ead1ccbcd756 100644
+index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..17760dee61957ed6d658c0b516c835f9f3ea3f99 100644
 --- a/dist/replay.cjs
 +++ b/dist/replay.cjs
 @@ -45,11 +45,10 @@ class Mirror {
@@ -81,7 +81,18 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..2966c243bcadb57fe4f3b4167d82ead1
  class Replayer {
    constructor(events, config) {
      __publicField(this, "wrapper");
-@@ -11610,9 +11618,7 @@ class Replayer {
+@@ -11454,6 +11462,10 @@ class Replayer {
+     if (firstMeta) {
+       const { width, height } = firstMeta.data;
+       setTimeout(() => {
++        // The size of a page that is built by now is applied, and may be another since.
++        if (this.firstFullSnapshot) {
++          return;
++        }
+         this.emitter.emit(ReplayerEvents.Resize, {
+           width,
+           height
+@@ -11610,9 +11622,7 @@ class Replayer {
      if (indicatesTouchDevice(event)) {
        this.mouse.classList.add("touch-device");
      }
@@ -92,7 +103,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..2966c243bcadb57fe4f3b4167d82ead1
    }
    enableInteract() {
      this.iframe.setAttribute("scrolling", "auto");
-@@ -11703,6 +11709,7 @@ class Replayer {
+@@ -11703,6 +11713,7 @@ class Replayer {
      this.mirror.reset();
      rebuild(event.data.node, {
        doc: this.iframe.contentDocument,
@@ -100,7 +111,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..2966c243bcadb57fe4f3b4167d82ead1
        afterAppend,
        cache: this.cache,
        mirror: this.mirror,
-@@ -11769,6 +11776,8 @@ class Replayer {
+@@ -11769,6 +11780,8 @@ class Replayer {
    }
    attachDocumentToIframe(mutation, iframeEl) {
      const mirror2 = this.usingVirtualDom ? this.virtualDom.mirror : this.mirror;
@@ -109,7 +120,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..2966c243bcadb57fe4f3b4167d82ead1
      const collectedIframes = [];
      const collectedDialogs = /* @__PURE__ */ new Set();
      const afterAppend = (builtNode, id) => {
-@@ -11807,6 +11816,20 @@ class Replayer {
+@@ -11807,6 +11820,20 @@ class Replayer {
          (m) => m !== mutationInQueue
        );
      }
@@ -130,7 +141,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..2966c243bcadb57fe4f3b4167d82ead1
      collectedDialogs.forEach((d) => applyDialogToTopLevel(d));
    }
    collectIframeAndAttachDocument(collected, builtNode) {
-@@ -12233,6 +12256,14 @@ class Replayer {
+@@ -12233,6 +12260,14 @@ class Replayer {
        ...this.legacy_missingNodeRetryMap
      };
      const queue = [];
@@ -145,7 +156,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..2966c243bcadb57fe4f3b4167d82ead1
      const nextNotInDOM = (mutation) => {
        let next = null;
        if (mutation.nextId) {
-@@ -12279,6 +12310,7 @@ class Replayer {
+@@ -12279,6 +12314,7 @@ class Replayer {
        }
        const targetDoc = mutation.node.rootId ? mirror2.getNode(mutation.node.rootId) : this.usingVirtualDom ? this.virtualDom : this.iframe.contentDocument;
        if (isSerializedIframe(parent, mirror2)) {
@@ -153,7 +164,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..2966c243bcadb57fe4f3b4167d82ead1
          this.attachDocumentToIframe(
            mutation,
            parent
-@@ -12313,6 +12345,7 @@ class Replayer {
+@@ -12313,6 +12349,7 @@ class Replayer {
          };
          return;
        }
@@ -161,7 +172,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..2966c243bcadb57fe4f3b4167d82ead1
        const parentSn = mirror2.getMeta(parent);
        if (parentSn && parentSn.type === NodeType.Element && mutation.node.type === NodeType.Text) {
          const prospectiveSiblings = Array.isArray(parent.childNodes) ? parent.childNodes : Array.from(parent.childNodes);
-@@ -12349,6 +12382,11 @@ class Replayer {
+@@ -12349,6 +12386,11 @@ class Replayer {
        } else {
          parent.appendChild(target);
        }
@@ -173,7 +184,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..2966c243bcadb57fe4f3b4167d82ead1
        afterAppend(target, mutation.node.id);
        if (this.usingVirtualDom && target.nodeName === "#text" && parent.nodeName === "STYLE" && ((_b = parent.rules) == null ? void 0 : _b.length) > 0)
          parent.rules = [];
-@@ -12375,7 +12413,9 @@ class Replayer {
+@@ -12375,7 +12417,9 @@ class Replayer {
            mutation
          );
        }
@@ -183,7 +194,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..2966c243bcadb57fe4f3b4167d82ead1
      d.adds.forEach((mutation) => {
        appendNode(mutation);
      });
-@@ -12404,6 +12444,9 @@ class Replayer {
+@@ -12404,6 +12448,9 @@ class Replayer {
          }
        }
      }
@@ -193,7 +204,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..2966c243bcadb57fe4f3b4167d82ead1
      if (Object.keys(legacy_missingNodeMap).length) {
        Object.assign(this.legacy_missingNodeRetryMap, legacy_missingNodeMap);
      }
-@@ -12495,7 +12538,9 @@ class Replayer {
+@@ -12495,7 +12542,9 @@ class Replayer {
                    textarea.appendChild(tn);
                  }
                } else {
@@ -204,7 +215,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..2966c243bcadb57fe4f3b4167d82ead1
                    attributeName,
                    value
                  );
-@@ -12572,6 +12617,11 @@ class Replayer {
+@@ -12572,6 +12621,11 @@ class Replayer {
      try {
        target.checked = d.isChecked;
        target.value = d.text;
@@ -216,7 +227,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..2966c243bcadb57fe4f3b4167d82ead1
      } catch (error) {
      }
    }
-@@ -12712,10 +12762,21 @@ class Replayer {
+@@ -12712,10 +12766,21 @@ class Replayer {
        } catch (e2) {
        }
      });
@@ -240,7 +251,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..2966c243bcadb57fe4f3b4167d82ead1
          targetHost2.shadowRoot.adoptedStyleSheets = stylesToAdopt;
        else if (targetHost2.nodeName === "#document")
 diff --git a/dist/replay.js b/dist/replay.js
-index 55c239020841f7a3340d0caeffeea1fc82a34771..e5f2a73db92dc312e2bf07240ea5b98c5675eaed 100644
+index 55c239020841f7a3340d0caeffeea1fc82a34771..53a1688f9d7810ead3a34075524ba555839ef8d0 100644
 --- a/dist/replay.js
 +++ b/dist/replay.js
 @@ -43,11 +43,10 @@ class Mirror {
@@ -322,7 +333,18 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..e5f2a73db92dc312e2bf07240ea5b98c
  class Replayer {
    constructor(events, config) {
      __publicField(this, "wrapper");
-@@ -11608,9 +11616,7 @@ class Replayer {
+@@ -11452,6 +11460,10 @@ class Replayer {
+     if (firstMeta) {
+       const { width, height } = firstMeta.data;
+       setTimeout(() => {
++        // The size of a page that is built by now is applied, and may be another since.
++        if (this.firstFullSnapshot) {
++          return;
++        }
+         this.emitter.emit(ReplayerEvents.Resize, {
+           width,
+           height
+@@ -11608,9 +11620,7 @@ class Replayer {
      if (indicatesTouchDevice(event)) {
        this.mouse.classList.add("touch-device");
      }
@@ -333,7 +355,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..e5f2a73db92dc312e2bf07240ea5b98c
    }
    enableInteract() {
      this.iframe.setAttribute("scrolling", "auto");
-@@ -11701,6 +11707,7 @@ class Replayer {
+@@ -11701,6 +11711,7 @@ class Replayer {
      this.mirror.reset();
      rebuild(event.data.node, {
        doc: this.iframe.contentDocument,
@@ -341,7 +363,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..e5f2a73db92dc312e2bf07240ea5b98c
        afterAppend,
        cache: this.cache,
        mirror: this.mirror,
-@@ -11767,6 +11774,8 @@ class Replayer {
+@@ -11767,6 +11778,8 @@ class Replayer {
    }
    attachDocumentToIframe(mutation, iframeEl) {
      const mirror2 = this.usingVirtualDom ? this.virtualDom.mirror : this.mirror;
@@ -350,7 +372,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..e5f2a73db92dc312e2bf07240ea5b98c
      const collectedIframes = [];
      const collectedDialogs = /* @__PURE__ */ new Set();
      const afterAppend = (builtNode, id) => {
-@@ -11805,6 +11814,20 @@ class Replayer {
+@@ -11805,6 +11818,20 @@ class Replayer {
          (m) => m !== mutationInQueue
        );
      }
@@ -371,7 +393,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..e5f2a73db92dc312e2bf07240ea5b98c
      collectedDialogs.forEach((d) => applyDialogToTopLevel(d));
    }
    collectIframeAndAttachDocument(collected, builtNode) {
-@@ -12231,6 +12254,14 @@ class Replayer {
+@@ -12231,6 +12258,14 @@ class Replayer {
        ...this.legacy_missingNodeRetryMap
      };
      const queue = [];
@@ -386,7 +408,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..e5f2a73db92dc312e2bf07240ea5b98c
      const nextNotInDOM = (mutation) => {
        let next = null;
        if (mutation.nextId) {
-@@ -12277,6 +12308,7 @@ class Replayer {
+@@ -12277,6 +12312,7 @@ class Replayer {
        }
        const targetDoc = mutation.node.rootId ? mirror2.getNode(mutation.node.rootId) : this.usingVirtualDom ? this.virtualDom : this.iframe.contentDocument;
        if (isSerializedIframe(parent, mirror2)) {
@@ -394,7 +416,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..e5f2a73db92dc312e2bf07240ea5b98c
          this.attachDocumentToIframe(
            mutation,
            parent
-@@ -12311,6 +12343,7 @@ class Replayer {
+@@ -12311,6 +12347,7 @@ class Replayer {
          };
          return;
        }
@@ -402,7 +424,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..e5f2a73db92dc312e2bf07240ea5b98c
        const parentSn = mirror2.getMeta(parent);
        if (parentSn && parentSn.type === NodeType.Element && mutation.node.type === NodeType.Text) {
          const prospectiveSiblings = Array.isArray(parent.childNodes) ? parent.childNodes : Array.from(parent.childNodes);
-@@ -12347,6 +12380,11 @@ class Replayer {
+@@ -12347,6 +12384,11 @@ class Replayer {
        } else {
          parent.appendChild(target);
        }
@@ -414,7 +436,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..e5f2a73db92dc312e2bf07240ea5b98c
        afterAppend(target, mutation.node.id);
        if (this.usingVirtualDom && target.nodeName === "#text" && parent.nodeName === "STYLE" && ((_b = parent.rules) == null ? void 0 : _b.length) > 0)
          parent.rules = [];
-@@ -12373,7 +12411,9 @@ class Replayer {
+@@ -12373,7 +12415,9 @@ class Replayer {
            mutation
          );
        }
@@ -424,7 +446,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..e5f2a73db92dc312e2bf07240ea5b98c
      d.adds.forEach((mutation) => {
        appendNode(mutation);
      });
-@@ -12402,6 +12442,9 @@ class Replayer {
+@@ -12402,6 +12446,9 @@ class Replayer {
          }
        }
      }
@@ -434,7 +456,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..e5f2a73db92dc312e2bf07240ea5b98c
      if (Object.keys(legacy_missingNodeMap).length) {
        Object.assign(this.legacy_missingNodeRetryMap, legacy_missingNodeMap);
      }
-@@ -12434,6 +12477,9 @@ class Replayer {
+@@ -12434,6 +12481,9 @@ class Replayer {
          }
          return this.warnNodeNotFound(d, mutation.id);
        }
@@ -444,7 +466,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..e5f2a73db92dc312e2bf07240ea5b98c
        for (const attributeName in mutation.attributes) {
          if (typeof attributeName === "string") {
            const value = mutation.attributes[attributeName];
-@@ -12493,7 +12539,9 @@ class Replayer {
+@@ -12493,7 +12543,9 @@ class Replayer {
                    textarea.appendChild(tn);
                  }
                } else {
@@ -455,7 +477,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..e5f2a73db92dc312e2bf07240ea5b98c
                    attributeName,
                    value
                  );
-@@ -12570,6 +12618,11 @@ class Replayer {
+@@ -12570,6 +12622,11 @@ class Replayer {
      try {
        target.checked = d.isChecked;
        target.value = d.text;
@@ -467,7 +489,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..e5f2a73db92dc312e2bf07240ea5b98c
      } catch (error) {
      }
    }
-@@ -12710,10 +12763,21 @@ class Replayer {
+@@ -12710,10 +12767,21 @@ class Replayer {
        } catch (e2) {
        }
      });
