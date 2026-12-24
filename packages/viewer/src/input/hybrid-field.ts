@@ -8,6 +8,7 @@ import {
   editablePoint,
   editableText,
   TRAILING_BREAK_CLASS,
+  type EditablePoint,
 } from "@mirror/protocol";
 import { commonEnds, type FieldState, type Sel } from "./hybrid-plan";
 import { hybridFieldElement, isContenteditableEchoField } from "./keys";
@@ -36,6 +37,45 @@ function trailingBreak(doc: Document): HTMLBRElement {
   const br = doc.createElement("br");
   br.className = TRAILING_BREAK_CLASS;
   return br;
+}
+
+/** The break that keeps an empty line open goes with its first text, as in a browser. */
+function dropPlaceholder(line: Node): void {
+  const [placeholder, more] = line.childNodes;
+  if (placeholder?.nodeName === "BR" && more === undefined) placeholder.remove();
+}
+
+/**
+ * Deletes from one point of an editing host to another. Lines that stood in blocks of their own are
+ * one then, in the first block, as in an editor: a Range would leave both blocks, and end up between
+ * them. The range is where the deleted text was.
+ */
+function deleteBetween(host: Node, from: EditablePoint<Node>, to: EditablePoint<Node>): Range {
+  const blockAt = (point: EditablePoint<Node>): Element | null => {
+    let node: Node | null = point.container;
+    while (node !== null && node !== host && !EDITABLE_BLOCK.test(node.nodeName))
+      node = node.parentNode;
+    return node === host ? null : (node as Element | null);
+  };
+  const first = blockAt(from);
+  const last = blockAt(to);
+  const range = host.ownerDocument!.createRange();
+  range.setStart(from.container, from.offset);
+  range.setEnd(to.container, to.offset);
+  range.deleteContents();
+  if (first === null || last === null || first.contains(last) || last.contains(first)) return range;
+  dropPlaceholder(first);
+  dropPlaceholder(last);
+  range.selectNodeContents(first);
+  range.collapse(false);
+  first.append(...last.childNodes);
+  // With what it was alone in (a list item).
+  let gone: Element = last;
+  while (gone.parentElement !== host && gone.parentElement?.childNodes.length === 1)
+    gone = gone.parentElement;
+  gone.remove();
+  if (first.firstChild === null) first.append(trailingBreak(host.ownerDocument!));
+  return range;
 }
 
 /** The replay element's field, as hybrid input reads and writes it. */
@@ -138,15 +178,10 @@ export function domField(element: Element): HybridField | null {
         const from = editablePoint<Node>(host, prefix);
         const to = editablePoint<Node>(host, current.length - suffix);
         if (from !== null && to !== null) {
-          const range = doc.createRange();
-          range.setStart(from.container, from.offset);
-          range.setEnd(to.container, to.offset);
-          range.deleteContents();
+          const range = deleteBetween(host, from, to);
           const inserted = next.slice(prefix, next.length - suffix);
           if (inserted !== "") {
-            // The break that keeps an empty line open goes with its first text, as in a browser.
-            const [placeholder, more] = range.startContainer.childNodes;
-            if (placeholder?.nodeName === "BR" && more === undefined) placeholder.remove();
+            dropPlaceholder(range.startContainer);
             // Line breaks as <br>, as a browser makes them; one that ends its block gets the
             // placeholder a browser adds (editableText does not count it), or no line shows.
             const fragment = doc.createDocumentFragment();

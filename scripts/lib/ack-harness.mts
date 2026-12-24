@@ -13,12 +13,16 @@ import {
 import { deflateRawSync } from "node:zlib";
 import { createAckScheduler, type AckScheduler } from "../../packages/gateway/src/input/acks";
 import type { TabHub } from "../../packages/gateway/src/hub/tabhub";
-import type { InputMsg, InputRelayDeps } from "../../packages/gateway/src/input/relay";
+import type {
+  InputMsg,
+  InputOutcome,
+  InputRelayDeps,
+} from "../../packages/gateway/src/input/relay";
 import { delay } from "./wait.mts";
 
 export interface AckHarness {
   /** Spread into createInputRelay's deps. */
-  relayDeps: Pick<InputRelayDeps, "onDispatched" | "onReset" | "onForget">;
+  relayDeps: Pick<InputRelayDeps, "onDispatched" | "onReset" | "onForget" | "focusedField">;
   /** Once the relay exists. */
   attach(relay: { enqueue(tab: string, task: () => Promise<void>): void }): void;
   /** Where acks for a viewer go (its connection, through the slow link). */
@@ -102,14 +106,15 @@ export function createAckHarness(options: {
   };
   const harness: AckHarness = {
     relayDeps: {
-      onDispatched: (viewerId: string, message: InputMsg, ok: boolean) => {
+      onDispatched: (viewerId: string, message: InputMsg, outcome: InputOutcome) => {
         const iseq = (message as { iseq?: number }).iseq;
         if (iseq !== undefined) dispatchedAt.set(iseq, performance.now());
-        if (iseq !== undefined && !ok) harness.refused.push({ viewerId, iseq });
-        scheduler?.noteDispatched(viewerId, message, ok);
+        if (iseq !== undefined && outcome !== "done") harness.refused.push({ viewerId, iseq });
+        scheduler?.noteDispatched(viewerId, message, outcome);
       },
       onReset: (tab: string) => scheduler?.reset(tab),
       onForget: (tab: string) => scheduler?.forget(tab),
+      focusedField: async (tab: string) => scheduler?.focusedField(tab),
     },
     attach(relay) {
       scheduler = createAckScheduler({

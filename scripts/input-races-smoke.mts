@@ -12,15 +12,13 @@
 // "rebuild": the page is rebuilt in the middle of typing into the next field.
 // "tabs": to another tab and straight back, then a click and typing.
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium } from "playwright";
-import { chromePath } from "./lib/chrome.mjs";
 import { startE2EGateway } from "./lib/e2e-gateway.mts";
-import { describeLink, slowLinkConfig, slowProxy } from "./lib/slow-link.mts";
+import { describeLink, slowLinkConfig } from "./lib/slow-link.mts";
+import { openViewer } from "./lib/viewer-page.mts";
 import { delay, watchdog } from "./lib/wait.mts";
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through scripts/limited-run.sh");
 
@@ -31,8 +29,6 @@ for (const name of only)
   assert(SCENARIOS.includes(name as Scenario), `INPUT_RACES_ONLY: no scenario is called ${name}`);
 const rounds = Number(process.env.INPUT_RACES_ROUNDS ?? 4);
 const link = slowLinkConfig({ SMOKE_RTT_MS: "300", ...process.env });
-const OWNER = "input-races";
-const headers = { "x-mirror-e2e-owner": OWNER };
 const timer = watchdog(900_000);
 
 const fixture = createServer((request, response) => {
@@ -62,71 +58,13 @@ const gateway = await startE2EGateway({
   logLimit: 200_000,
 });
 await gateway.ready(60_000);
-const { host, port } = new URL(gateway.origin);
-const proxy = await slowProxy(Number(port), link);
-const browser = await chromium.launch({
-  executablePath: chromePath(),
-  headless: true,
-  args: [`--host-resolver-rules=MAP ${host} 127.0.0.1:${proxy.port}`],
+const viewer = await openViewer({
+  gateway,
+  link,
+  owner: "input-races",
+  context: { viewport: { width: 1100, height: 800 } },
 });
-const context = await browser.newContext({
-  viewport: { width: 1100, height: 800 },
-  extraHTTPHeaders: headers,
-});
-await context.addInitScript(`if (window === top) {
-  const Native = WebSocket;
-  window.WebSocket = class extends Native {
-    constructor(url, protocols) {
-      const address = new URL(url, location.href);
-      address.searchParams.set("e2e-owner", "${OWNER}");
-      super(address, protocols);
-      window.socket = this;
-    }
-  };
-}`);
-const session = await context.request.post(`${gateway.origin}/api/client/session`, {
-  data: { clientKey: randomUUID() },
-});
-assert(session.ok(), await session.text());
-const { sid } = (await session.json()) as { sid: string };
-const page = await context.newPage();
-page.on("pageerror", (error) => console.error("viewer error", error.message));
-await page.goto(`${gateway.origin}/?sid=${sid}&e2e-owner=${OWNER}&inputlab=1`);
-
-const tabs = async () =>
-  (
-    (await (await fetch(`${gateway.origin}/__e2e/state?sid=${sid}`, { headers })).json()) as {
-      tabs: { tab: string }[];
-    }
-  ).tabs.map(({ tab }) => tab);
-const remote = async (tab: string, expression: string): Promise<unknown> => {
-  const response = await fetch(`${gateway.origin}/__e2e/evaluate`, {
-    method: "POST",
-    headers: { ...headers, "content-type": "application/json" },
-    body: JSON.stringify({ sid, tab, expression }),
-  });
-  assert(response.ok, await response.clone().text());
-  return ((await response.json()) as { value: unknown }).value;
-};
-const send = (message: object) =>
-  page.evaluate((text) => (window as any).socket.send(text), JSON.stringify(message));
-const mirror = page.frameLocator("#mirror-host .mirror-stage:not([data-parked]) iframe");
-/** The tab's page is in view and takes input. */
-const shows = (name: string) =>
-  page.waitForFunction(
-    (shown) => {
-      const stage = document.querySelector<HTMLElement>(
-        "#mirror-host .mirror-stage:not([data-parked])",
-      );
-      return (
-        document.querySelector('#mirror-host[data-input-ready="true"]') !== null &&
-        stage?.inert === false &&
-        stage.querySelector("iframe")?.contentDocument?.documentElement.dataset.page === shown
-      );
-    },
-    name,
-    { timeout: 60_000, polling: 20 },
-  );
+const { page, mirror, tabs, remote, send, shows } = viewer;
 /** Everything typed is acknowledged, and an editor's catch-up (one a second) has had its turn. */
 const settled = async () => {
   await delay(link.rttMs + 200);
@@ -278,8 +216,7 @@ try {
   assert.deepEqual(failures, []);
 } finally {
   clearTimeout(timer);
-  await browser.close();
-  await proxy.stop();
+  await viewer.close();
   await gateway.stop();
   fixture.close();
 }

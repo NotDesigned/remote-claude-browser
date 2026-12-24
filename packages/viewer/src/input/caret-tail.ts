@@ -9,6 +9,7 @@
  * leaves the caret short of the end of what it inserted, about a character for each line, so what
  * is typed next lands some lines up. `keepCaretThroughMultilineInserts` puts it back.
  */
+import { editablePoint, editableText } from "@mirror/protocol";
 import { editingHostOf } from "./keys";
 
 /**
@@ -87,10 +88,12 @@ export function caretToEnd(field: HTMLElement): void {
     }
     return;
   }
-  const selection = field.ownerDocument.getSelection?.();
-  if (!selection) return;
-  selection.selectAllChildren(field);
-  selection.collapseToEnd();
+  // Inside the last line, not beside it: there a browser ends an IME's composition after its first
+  // letter, which then stays in the text.
+  const point = editablePoint<Node>(field, editableText(field).length);
+  if (point === null) return;
+  const { container, offset } = point;
+  field.ownerDocument.getSelection?.()?.setBaseAndExtent(container, offset, container, offset);
 }
 
 const MULTILINE_INSERTS = new Set(["insertText", "insertReplacementText", "insertFromPaste"]);

@@ -86,6 +86,7 @@ async function oneSession(
     recovery: { status: () => [] },
     viewport: { removeViewer: () => undefined },
     input: { valueStatusMessages: () => [] },
+    acks: { greet: () => ({}) },
     pixels: { modeFor: () => "dom" },
     account: { identity: { screen: undefined } },
   };

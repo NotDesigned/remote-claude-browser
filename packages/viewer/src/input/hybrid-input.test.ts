@@ -351,18 +351,70 @@ describe("hybrid input: delivery", () => {
     expect(t.read().text).toBe("drafts");
   });
 
+  it("says with an IME's text where the page's caret must be: the page may have moved it", () => {
+    const t = setup();
+    const compose = (text: string, caret: number) => {
+      t.emit("compositionstart", { data: "" });
+      const { text: before, head } = t.read();
+      t.set(before.slice(0, head) + text + before.slice(head), caret);
+      t.emit("input", { inputType: "insertCompositionText", isComposing: true });
+      t.emit("compositionend", { data: text });
+    };
+    const carets = () =>
+      t.sent.flatMap((message) =>
+        (message.t === "text" || message.t === "key") && message.caret ? [message.caret] : [],
+      );
+    t.focus();
+    t.type("abcdef");
+    expect(carets()).toEqual([]);
+    t.settle("abcdef");
+    t.clear();
+    compose("你", 7);
+    expect(t.log()).toEqual(["text:你"]);
+    expect(carets()).toEqual([{ hash: editHash("abcdef"), at: 6, from: "end", presses: 0 }]);
+    // Moved here since: it is where the arrows to there begin.
+    t.settle("abcdef你");
+    t.clear();
+    t.set("abcdef你", 2);
+    compose("好", 3);
+    expect(t.log()).toEqual([...Array(5).fill("ArrowLeft"), "text:好"]);
+    expect(carets()).toEqual([{ hash: editHash("abcdef你"), at: 7, from: "end", presses: 0 }]);
+    expect(t.sent[0]).toHaveProperty("caret");
+    // Not known at all: it starts from an end of the text itself.
+    t.hybrid.remoteFocus(null);
+    t.emit("mousedown", { target: t.field });
+    t.clear();
+    compose("吗", 4);
+    expect(t.log()[0]).toBe("Ctrl+a");
+    expect(carets()).toEqual([]);
+  });
+
   it("sends an IME's text once its composition ends, nothing while it composes", () => {
     const t = setup();
     t.focus();
     t.emit("compositionstart", { data: "" });
+    expect(t.hybrid.composing()).toBe(false);
     t.set("n");
     t.emit("input", { isComposing: true, inputType: "insertCompositionText" });
     t.set("ni");
     t.emit("input", { isComposing: true, inputType: "insertCompositionText" });
     expect(t.log()).toEqual([]);
+    expect(t.hybrid.composing()).toBe(true);
     t.set("你");
     t.emit("compositionend", { data: "你" });
     expect(t.log()).toEqual(["text:你"]);
+    expect(t.hybrid.composing()).toBe(false);
+  });
+
+  it("has nothing left to lose in a composition whose text a press on the send button sent", () => {
+    const t = setup();
+    t.focus();
+    t.emit("compositionstart", { data: "" });
+    t.set("hello");
+    t.emit("input", { isComposing: true, inputType: "insertCompositionText" });
+    t.emit("mousedown", { target: t.other });
+    expect(t.log()).toEqual(["text:hello"]);
+    expect(t.hybrid.composing()).toBe(false);
   });
 
   it("sends paste, autocorrect, dictation and deletions as the edit they made", () => {
@@ -756,6 +808,36 @@ describe("hybrid input: the page's changes", () => {
     t.hybrid.pageValue(7, "world");
     t.advance(1);
     expect(t.log()).toEqual(["text:world"]);
+  });
+
+  it("types nothing back that went to another field, as the page never had a press on this one", () => {
+    const t = setup();
+    t.focus();
+    t.type("one");
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    t.emit("keyup", { key: "Enter", code: "Enter" });
+    t.type("two");
+    t.clear();
+    t.hybrid.pageValue(7, "");
+    // The page's focus is in another field, which holds it.
+    t.settle("two", [3, 3], 9);
+    t.advance(1);
+    expect(t.log()).toEqual([]);
+    expect(t.read().text).toBe("");
+  });
+
+  it("shows the page's changes after a Backspace that had nothing to delete", () => {
+    const t = setup();
+    t.focus();
+    t.type("a");
+    t.settle("a");
+    t.set("a", 0);
+    t.emit("keydown", { key: "Backspace", code: "Backspace" });
+    t.emit("beforeinput", { inputType: "deleteContentBackward", isComposing: false });
+    t.emit("keyup", { key: "Backspace", code: "Backspace" });
+    t.hybrid.pageValue(7, "a, and more");
+    t.advance(1);
+    expect(t.read().text).toBe("a, and more");
   });
 
   it("types back only the part the page lost", () => {
@@ -1340,6 +1422,28 @@ describe("hybrid input: editing hosts", () => {
     expect(t.log()).toEqual(["Backspace"]);
   });
 
+  it("never sends the text again when the person is back in the field before the page cleared it", async () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("line");
+    t.settle("line");
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    // To the send button and back, on a slow link.
+    t.other.focus();
+    t.emit("focusout");
+    await Promise.resolve();
+    t.focus();
+    t.clear();
+    t.type("x");
+    expect(t.log()).toEqual(["Ctrl+a", "ArrowRight", "char:x"]);
+    expect(t.read().text).toBe("x");
+    // The page sent it by the time that came.
+    t.settle("x");
+    t.type("y");
+    expect(t.log().slice(3)).toEqual(["char:y"]);
+    expect(t.hybrid.model()?.text).toBe("xy");
+  });
+
   it("goes on in the page's text when focus was elsewhere since Enter (a page's dialog)", async () => {
     const t = setup({ editable: true });
     t.focus();
@@ -1411,6 +1515,59 @@ describe("hybrid input: editing hosts", () => {
     t.clear();
     t.emit("keydown", { key: "Enter", code: "Enter" });
     expect(t.read().text).toBe("");
+  });
+
+  it("keeps the caret where the page puts the same text in other nodes under it", () => {
+    const t = setup({ editable: true });
+    const nodes = [t.doc.createElement("p"), t.doc.createElement("p")];
+    let line = nodes[0]!;
+    t.field.append(line);
+    Object.assign(t.doc, { getSelection: () => ({ anchorNode: line }) });
+    t.focus();
+    t.type("abcd");
+    t.settle("abcd");
+    t.set("abcd", 2);
+    t.doc.emit(fakeEvent("selectionchange"));
+    const played = t.hybrid.playing();
+    line.remove();
+    line = nodes[1]!;
+    t.field.append(line);
+    t.set("abcd", 0);
+    played();
+    expect(t.read()).toEqual({ text: "abcd", anchor: 2, head: 2 });
+    // Where the nodes stay, a caret that moves is the page's or the person's.
+    const again = t.hybrid.playing();
+    t.set("abcd", 0);
+    again();
+    expect(t.read()).toEqual({ text: "abcd", anchor: 0, head: 0 });
+  });
+
+  it("goes on, with text and caret, in the editor the page puts in place of the one typed in", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.set("jkl", 1);
+    t.type("a");
+    t.clear();
+    // The page's new editor holds the text from before the last key.
+    t.doc.body.append(t.next);
+    t.next.focus();
+    Object.assign(t.nextState, { text: "jkl", anchor: 3, head: 3 });
+    expect(t.hybrid.handOver(t.field as never, t.next as never)).toBe(true);
+    expect(t.nextState).toEqual({ text: "jakl", anchor: 2, head: 2 });
+    expect(t.hybrid.model()).toMatchObject({ text: "jakl", anchor: 2, head: 2, selKnown: true });
+    expect(t.log()).toEqual([]);
+  });
+
+  it("takes the page's word for an editor put in place of one with nothing on its way", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("a");
+    t.settle("a");
+    t.doc.body.append(t.next);
+    t.next.focus();
+    t.nextState.text = "another";
+    expect(t.hybrid.handOver(t.field as never, t.next as never)).toBe(false);
+    expect(t.nextState.text).toBe("another");
   });
 
   it("types back what was typed after Enter into a composer the page cleared late", () => {

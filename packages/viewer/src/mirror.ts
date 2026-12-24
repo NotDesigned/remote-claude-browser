@@ -25,6 +25,7 @@ import {
   type RebuildRestoreHooks,
   type RebuildRestorePoint,
 } from "./rebuild-restore";
+import { deepActiveElement } from "./input/keys";
 import { createParkedPages } from "./mirror-parking";
 import { createEditorCatchUp } from "./mirror-editor";
 import {
@@ -79,6 +80,8 @@ type Delta = Extract<Down, { t: "delta" }>;
 
 export interface Mirror {
   handle(msg: MirrorMessage): void;
+  /** What waited for the end of the IME's composition (MirrorOpts.composition) goes on. */
+  compositionEnded(): void;
   /**
    * The focused editor of the replay went apart from the page's: bring just that editor back in
    * step (editable-patch.ts), keeping focus, caret and keyboard. Without such an editor, or when
@@ -96,8 +99,8 @@ export interface Mirror {
   heldCursors(): ResumeCursor[];
   selectTab(tab: TabId): void;
   getActiveTab(): TabId | null;
-  /** The epoch of the page in view: its node ids are that document's. */
-  getEpoch(): number | undefined;
+  /** The epoch of the tab's page, when that is the one in view: its node ids are that document's. */
+  getEpoch(tab: TabId): number | undefined;
   getIframe(): HTMLIFrameElement | null;
   getReplayer(): Replayer | null;
   /** Recompute how the remote viewport fits after the viewer changes size. */
@@ -145,6 +148,13 @@ export interface MirrorOpts {
    * catch-up, and a rebuild for it, wait, or its field would be taken away from under them.
    */
   editableBusy?(): boolean;
+  /**
+   * The IME's composition in the page in view, with letters that have not gone out. While `open`, a
+   * new snapshot of the page waits, or a change that takes the field away, and so does all that
+   * follows it: either would end the composition and lose its text. Then it is `sent` as it stands,
+   * for one that was left open.
+   */
+  composition?: { open(): boolean; send(): void };
   /** An editor was brought back in step in place: what held it apart is settled. */
   onEditablePatched?(): void;
   /**
@@ -174,6 +184,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
   /** Asks again for a snapshot that is pending for too long. */
   let overdueTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingRestore: RebuildRestorePoint | null = null;
+  /** What waits for a composition to end (opts.composition), and all that came after it. */
+  let held: MirrorMessage[] | null = null;
   let viewerId: string | null = null;
   let isDriver = true;
   let viewportLimit: Extract<Down, { t: "hello" }>["viewportLimit"];
@@ -291,7 +303,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
     clearSwitchTimer();
     sync.catchUp = null;
     delete opts.container.dataset.switching;
-    if (state !== null) state.stage.inert = false;
+    // Without a connection the page in view stays, though another tab was chosen meanwhile.
+    if (state !== null) state.stage.inert = state.tab !== sync.activeTab;
   };
 
   /**
@@ -374,6 +387,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
   const rebuild = (message: Snapshot) => {
     // scripts/perf-load.mjs reads these from the page's performance timeline.
     const rebuildStart = performance.now();
+    held = null;
     editor.reset();
     endTabSwitch();
     if (message.reason === "nav" || (state !== null && state.tab !== message.tab)) {
@@ -430,6 +444,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
 
   const applyDelta = (message: Delta) => {
     const { plan, catchUp } = planDelta(sync, state, message);
+    if (plan.kind === "apply" && removesComposed(state!, plan.data)) return hold(state!, message);
     sync.catchUp = catchUp;
     switch (plan.kind) {
       case "ignore":
@@ -479,16 +494,60 @@ export function createMirror(opts: MirrorOpts): Mirror {
       opts.requestResync(tab, reason);
       return true;
     },
-    rebuild: (snapshot) => rebuild(snapshot),
+    rebuild: (snapshot) => void (holds(snapshot) || rebuild(snapshot)),
     recover: (reason) => {
       if (sync.activeTab !== null) requestFreshSnapshot(sync.activeTab, reason);
     },
     busy: () => opts.editableBusy?.() === true,
+    composing: () => opts.composition?.open() === true,
     patched: () => opts.onEditablePatched?.(),
   });
 
+  /** Keeps a message, and what follows it, until the composition open in the page in view ends. */
+  const hold = (live: LiveState, message: MirrorMessage) => {
+    held = [message];
+    editor.holdRebuild(live, () => {
+      if (held === null) return;
+      const waiting = held;
+      held = null;
+      opts.composition?.send();
+      for (const next of waiting) mirror.handle(next);
+    });
+  };
+
+  /**
+   * Whether a snapshot of the page in view, in the document it shows, waits for the composition
+   * open there. One of another document does not: what is composed has no place in it.
+   */
+  const holds = (message: Snapshot): boolean => {
+    const live = state;
+    if (live?.tab !== message.tab || live.epoch !== message.epoch) return false;
+    if (opts.composition?.open() !== true) return false;
+    awaitSnapshot(message.tab);
+    // It is here: nothing is overdue.
+    clearReconnectTimer();
+    clearOverdueTimer();
+    hold(live, message);
+    return true;
+  };
+
+  /** Whether the page's change takes away the field that is composed in. */
+  const removesComposed = (live: LiveState, data: readonly eventWithTime[]): boolean => {
+    if (opts.composition?.open() !== true) return false;
+    const document = live.replayer.iframe.contentDocument;
+    const field = document === null ? null : deepActiveElement(document);
+    const nodes = live.replayer.getMirror();
+    return data.some(
+      (event) =>
+        event.type === EventType.IncrementalSnapshot &&
+        event.data.source === IncrementalSource.Mutation &&
+        event.data.removes.some(({ id }) => nodes.getNode(id)?.contains(field) === true),
+    );
+  };
+
   const selectTab = (tab: TabId) => {
     if (tab === sync.activeTab) return;
+    held = null;
     editor.cancel();
     sync.activeTab = tab;
     pendingRestore = null;
@@ -559,8 +618,12 @@ export function createMirror(opts: MirrorOpts): Mirror {
 
   renderStatus("正在等待页面…");
 
-  return {
+  const mirror: Mirror = {
     handle(msg) {
+      if (held !== null && ["delta", "caught-up", "subtree", "resync"].includes(msg.t)) {
+        held.push(msg);
+        return;
+      }
       switch (msg.t) {
         case "hello":
           viewerId = msg.viewerId;
@@ -584,7 +647,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
               commitSnapshot(state!, msg);
               break;
             case "rebuild":
-              rebuild(msg);
+              if (!holds(msg)) rebuild(msg);
               break;
             case "ignore":
               break;
@@ -649,8 +712,10 @@ export function createMirror(opts: MirrorOpts): Mirror {
           msg satisfies never;
       }
     },
+    compositionEnded: editor.goOn,
     reconcileEditable: editor.reconcile,
     connectionLost() {
+      held = null;
       editor.cancel();
       clearReconnectTimer();
       parked.dropAll();
@@ -697,7 +762,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
       notifyHeld();
     },
     getActiveTab: () => sync.activeTab,
-    getEpoch: () => state?.epoch,
+    getEpoch: (tab) => (state?.tab === tab ? state.epoch : undefined),
     getIframe: () => state?.replayer.iframe ?? null,
     getReplayer: () => state?.replayer ?? null,
     refreshViewportLayout: applyViewportLayout,
@@ -711,6 +776,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
     },
     keepTabs: (tabs) => parked.keep(tabs),
     teardown() {
+      held = null;
       editor.reset();
       clearReconnectTimer();
       clearOverdueTimer();
@@ -723,6 +789,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
       sync.activeTab = null;
     },
   };
+  return mirror;
 }
 
 export function fitViewportScale(

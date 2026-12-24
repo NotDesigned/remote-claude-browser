@@ -9,6 +9,7 @@ import type {
   InputAckMsg,
   InputUp,
   ResumeCursor,
+  SocketUp,
   TabId,
   Up,
 } from "@mirror/protocol";
@@ -19,6 +20,10 @@ import {
   LOCAL_RESYNC_REASON,
   MAX_HELD_TABS,
   editHash,
+  encodeResumeCursors,
+  isAckedInput,
+  isInputUp,
+  isTyping,
 } from "@mirror/protocol";
 import { apiRequest } from "../api";
 import { createDownloadNotices } from "../auto-download";
@@ -38,6 +43,7 @@ import {
   type HybridLab,
 } from "../input/hybrid-input";
 import { createKeyboardReveal, focusedCaretLine } from "../input/keyboard-reveal";
+import { pressServesTyping } from "../input/page-controls";
 import { FIXTURE_TAB, replayFixture } from "./fixture-replay";
 import type { VoiceLink } from "../media/voice";
 import { createMirror } from "../mirror";
@@ -69,8 +75,14 @@ import { viewStorage } from "./view-storage";
 
 /** How long after a click on a mirror file input the page's file request belongs to that click. */
 const MIRROR_PICKER_WINDOW_MS = 5_000;
-/** Acks and stamps the inputlab keeps for smokes to read, newest last. */
+/** Acks the inputlab keeps for smokes to read, newest last. */
 const INPUT_LAB_LOG = 4_000;
+/**
+ * A composition unchanged for this long is one the person left open, as a phone's keyboard keeps the
+ * last word composing: the page they read is not held back for it any longer. Its letters are then
+ * typed as they stand, so it is far longer than anybody looks for a word among an IME's candidates.
+ */
+const COMPOSITION_REST_MS = 60_000;
 
 /** What `window.__mirrorInputLab` offers with ?inputlab=1 (smokes and the HUD read it). */
 export interface InputLabHandle {
@@ -81,7 +93,7 @@ export interface InputLabHandle {
   acks: InputAckMsg[];
   /** Every ack as it settled, after the replay applied it. */
   settled: Array<SettledAck & { at: number; localHash?: string }>;
-  /** The newest iseq sent per tab on this connection. */
+  /** The newest iseq given to the tab's input. */
   lastStamped(tab: TabId): number;
   outstanding(tab: TabId): number;
   /**
@@ -181,8 +193,21 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   /** Text typed this recently may not have reached the page yet. */
   const EDITABLE_TYPING_MS = 400;
   const inputLabOn = new URLSearchParams(window.location.search).get("inputlab") === "1";
+  /** One message on the wire; false without a connection to take it. */
+  const transmit = (message: SocketUp): boolean => {
+    if (socket?.send(message) !== true) return false;
+    latency.sent(message);
+    pictureLatency.sent(message);
+    return true;
+  };
   const sequencer = createInputSequencer({
+    send: transmit,
     inView: (tab) => mirror.getActiveTab() === tab && mirror.getReplayer() !== null,
+    onLost(tab, lost) {
+      dispatch({ type: "input-lost", tab, lost });
+      // Its fields may show what was typed: they are built anew from what the page has.
+      if (lost && mirror.getEpoch(tab) !== undefined) resync.request(tab, "input given up");
+    },
   });
   const pictureLatency = createPictureLatencyProbe({
     now: () => performance.now(),
@@ -192,15 +217,34 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   const isDriver = () => presentation.isDriver();
   const replayNode = (id: number) => mirror.getReplayer()?.getMirror().getNode(id) ?? null;
   const replayNodeId = (node: Node) => mirror.getReplayer()?.getMirror().getId(node) ?? -1;
+  /** The press under way serves typing, and so does its release. */
+  let typingPress = false;
   /**
-   * Input reaches the page only from the driver, in a tab it can type in (presentation.canInput).
+   * Input goes to the page only from the driver, in the tab and mode in view, and waits there for
+   * the connection and the size (presentation.inputGoes). A hover, a scroll or a press on anything
+   * typing does not depend on is only worth something now: the page may have moved on by then.
    * What names a node says which document's it is.
    */
-  const sendDomInput = (message: InputUp): boolean =>
-    presentation.canInput(message.tab, "dom")
-      ? (socket?.send("nodeId" in message ? { ...message, epoch: mirror.getEpoch() } : message) ??
-        false)
-      : false;
+  const sendDomInput = (input: InputUp): boolean => {
+    const goes = presentation.inputGoes(input.tab, "dom");
+    if (goes === "nowhere") return false;
+    const epoch = mirror.getEpoch(input.tab);
+    // Another tab was chosen, and the page still in view until its own comes is not that tab's.
+    if (epoch === undefined) {
+      if (isTyping(input)) sequencer.lose(input.tab);
+      return false;
+    }
+    const msg = "nodeId" in input ? { ...input, epoch } : input;
+    if (!isAckedInput(msg)) return goes === "now" && transmit(msg);
+    if (msg.t === "ptr" && msg.kind === "down")
+      typingPress = pressServesTyping(replayNode(msg.nodeId));
+    return sequencer.push({
+      msg,
+      now: goes === "now",
+      epoch,
+      keep: msg.t !== "ptr" || typingPress,
+    });
+  };
   /**
    * Asks for the page's copy of the focused editor (mirror.reconcileEditable). False when this
    * viewer cannot type in the active tab, so there is nothing to reconcile.
@@ -242,10 +286,10 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   document.addEventListener("input", revealOnInput, true);
   document.addEventListener("keyup", revealOnInput, true);
   let replayAppliedFrame: number | null = null;
-  /** An IME composition is open in the replay (see attachInteraction). */
-  let composing = false;
+  /** When the IME composition open in the replay last changed; null without one (attachInteraction). */
+  let composedAt: number | null = null;
   const echo = createEchoFilter({
-    composing: () => composing,
+    composing: () => composedAt !== null,
     onWindowClosed: (closed) => {
       if (!inputLabOn) return;
       inputLab.windows.push({ ...closed, tab: activeTab(), at: performance.now() });
@@ -459,6 +503,13 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
           hybridInput.replayApplied();
         });
     },
+    composition: {
+      open: () =>
+        composedAt !== null &&
+        performance.now() - composedAt < COMPOSITION_REST_MS &&
+        hybridInput.composing(),
+      send: hybridInput.flush,
+    },
     onEditablePatched: () => {
       echo.settled();
       hybridInput.patched();
@@ -497,9 +548,11 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         ];
       });
       placed = null;
+      const caret = hybridInput.playing();
       return () => {
         settle.forEach((done) => done());
         if (resize === "page") scroll.pageResized(tab);
+        caret();
       };
     },
     attachInteraction(tab, replayer) {
@@ -508,25 +561,31 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       const unlock = () => options.voice()?.unlock();
       frame?.addEventListener("pointerdown", unlock, true);
       frame?.addEventListener("keydown", unlock, true);
-      const compositionStart = () => (composing = true);
+      const compositionChange = () => (composedAt = performance.now());
       const compositionEnd = () => {
-        if (!composing) return;
-        composing = false;
+        if (composedAt === null) return;
+        composedAt = null;
         echo.compositionEnded();
+        // Once its text went out, and unless the next one began at once (a Korean syllable).
+        setTimeout(mirror.compositionEnded);
       };
       // Some IMEs never send compositionend: input that is not part of a composition ends it all
       // the same. Leaving the field does not: a keyboard may commit the word after the blur.
       const inputEvent = (event: Event) => {
         if ((event as InputEvent).isComposing === false) compositionEnd();
       };
-      frame?.addEventListener("compositionstart", compositionStart, true);
+      frame?.addEventListener("compositionstart", compositionChange, true);
+      frame?.addEventListener("compositionupdate", compositionChange, true);
       frame?.addEventListener("compositionend", compositionEnd, true);
       frame?.addEventListener("input", inputEvent, true);
       // A parked page gets its interaction again each time it is shown: these must not pile up.
       const unlockCleanup = () => {
+        // The page goes, and with it the letters of a composition that waited for a word.
+        if (hybridInput.composing()) sequencer.lose(tab);
         frame?.removeEventListener("pointerdown", unlock, true);
         frame?.removeEventListener("keydown", unlock, true);
-        frame?.removeEventListener("compositionstart", compositionStart, true);
+        frame?.removeEventListener("compositionstart", compositionChange, true);
+        frame?.removeEventListener("compositionupdate", compositionChange, true);
         frame?.removeEventListener("compositionend", compositionEnd, true);
         frame?.removeEventListener("input", inputEvent, true);
         compositionEnd();
@@ -575,7 +634,11 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   const presentation = createPresentation({
     host,
     mirror,
-    send: (message) => socket?.send(message),
+    // The picture's input: a point in it, or a key for it, is only good now.
+    send: (message) =>
+      isInputUp(message) && isAckedInput(message)
+        ? sequencer.push({ msg: message, now: true, epoch: undefined, keep: false })
+        : transmit(message),
     entryTab: new URLSearchParams(window.location.search).get("tab"),
     entryMode: options.entryMode,
     preferredQuality: () => preferredPxQuality(viewStorage()),
@@ -584,6 +647,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     onViewMode: (mode) => dispatch({ type: "view-mode", mode }),
     onTabMode: (tab, mode) => dispatch({ type: "tab-mode", tab, mode }),
     onInputReady: (ready) => {
+      const tab = activeTab();
+      if (ready && tab !== null) sequencer.flush(tab);
       // Said once more as the runtime stops, when nothing takes input any longer.
       if (options.isMounted()) options.dispatch({ type: "input-ready", ready });
     },
@@ -712,11 +777,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   }
 
   const onHello = (message: Extract<Down, { t: "hello" }>) => {
-    sequencer.reset();
     liveTree = message.caps?.includes(CAP_LIVE_TREE) ?? false;
-    // The inputlab keeps one connection's acks: their numbers start again with it.
-    inputLab.acks.length = 0;
-    inputLab.settled.length = 0;
+    sequencer.resume(message.taken);
     presentation.handle(message);
     // What this page still holds, for a connection that has just begun.
     sendHeld(mirror.heldCursors());
@@ -760,10 +822,14 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         presentation.handle(message);
         if (message.t === "px" || message.repeat !== true) pictureLatency.received(message.tab);
         break;
-      case "tabs":
+      case "tabs": {
         presentation.handle(message);
         dispatch({ type: "tabs", tabs: message.tabs });
+        const open = message.tabs.map(({ id }) => id);
+        const shown = presentation.activeTab();
+        if (shown !== null && open.includes(shown)) sequencer.keepTabs(open, shown);
         break;
+      }
       case "tab-state":
         presentation.handle(message);
         dispatch({ type: "page-state", tab: message.tab, state: message.state });
@@ -852,15 +918,9 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     },
     onSpeedSample: (sample) => dispatch({ type: "speed", bps: sample }),
     resumeParam: presentation.resumeParam,
-    stamp: (message) => {
-      const stamped = sequencer.stamp(message);
-      latency.sent(stamped);
-      pictureLatency.sent(stamped);
-      return stamped;
-    },
+    inputParam: () => encodeResumeCursors(sequencer.cursors()),
     onStateChange(state, reconnected) {
       if (disposed) return;
-      if (state !== "open") sequencer.reset();
       // The attempts to come back are part of one wait: said each time, they would blink.
       if (state !== "connecting" || !reconnected) dispatch({ type: "connection", state });
       presentation.connectionChanged(state, reconnected);

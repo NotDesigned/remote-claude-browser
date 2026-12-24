@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { keepCaretThroughMultilineInserts } from "./caret-tail";
+import { caretToEnd, keepCaretThroughMultilineInserts } from "./caret-tail";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -77,6 +77,36 @@ function editorPage(lines: string[]) {
   };
   return { doc, host, texts, caret, fire, listeners };
 }
+
+describe("a caret put at the end", () => {
+  const text = (textContent: string) => ({ nodeType: 3, nodeName: "#text", textContent });
+  const element = (nodeName: string, ...childNodes: unknown[]) => ({
+    nodeType: 1,
+    nodeName,
+    childNodes,
+  });
+  const caretIn = (...blocks: unknown[]) => {
+    let caret: unknown[] = [];
+    const selection = {
+      setBaseAndExtent: (...points: unknown[]) => void (caret = points),
+    };
+    const field = {
+      ...element("DIV", ...blocks),
+      ownerDocument: { getSelection: () => selection },
+    };
+    caretToEnd(field as unknown as HTMLElement);
+    return caret;
+  };
+
+  it("is inside the last line: beside it, an IME's first letter would stay in the text", () => {
+    const empty = element("P", element("BR"));
+    expect(caretIn(empty)).toEqual([empty, 0, empty, 0]);
+    const line = text("one");
+    expect(caretIn(element("P", line))).toEqual([line, 3, line, 3]);
+    // An empty last line, not the end of the one before it.
+    expect(caretIn(element("P", line), empty)).toEqual([empty, 0, empty, 0]);
+  });
+});
 
 describe("a caret kept through text with line breaks inserted at once", () => {
   it("ends where the inserted text ends, not some lines up where Chrome leaves it", () => {

@@ -5,7 +5,8 @@
  *
  * The gateway answers one with the editor's subtree (live tree) or the cached snapshot; mirror.ts
  * hands either on here first (accept). Whatever cannot be done in place asks for a fresh snapshot,
- * which rebuilds the page, but not under the fingers of someone typing.
+ * which rebuilds the page, but not under the fingers of someone typing. What would end an IME's
+ * composition (a snapshot, a change that takes its field away) waits here too (holdRebuild).
  */
 import type { Down, TabId } from "@mirror/protocol";
 import { patchEditable } from "./editable-patch";
@@ -14,7 +15,7 @@ import type { LiveState } from "./mirror-replayer";
 
 /** How long an editor's catch-up may take before the page is rebuilt instead. */
 export const EDITABLE_PATCH_WAIT_MS = 5_000;
-/** While the person is still typing, the editor is caught up this much later. */
+/** While the person is still typing, the editor is caught up, or the page rebuilt, this much later. */
 export const EDITABLE_PATCH_RETRY_MS = 700;
 
 type Answer = Extract<Down, { t: "snapshot" | "subtree" }>;
@@ -32,6 +33,8 @@ export interface EditorCatchUpOptions {
   recover(reason: string): void;
   /** The person typed so recently that the editor's text is still on its way to the page. */
   busy(): boolean;
+  /** An IME's composition is open in the page, which a rebuild would end. */
+  composing(): boolean;
   /** An editor was brought back in step. */
   patched(): void;
 }
@@ -48,6 +51,10 @@ export interface EditorCatchUp {
   accept(message: Answer): boolean;
   /** The one on its way, if any, no longer applies. */
   cancel(): void;
+  /** Rebuilds the page in view (`go`) once no composition is open in it: that replaces any other. */
+  holdRebuild(live: LiveState, go: () => void): void;
+  /** A composition ended: what waited for that is done now, not at its next look. */
+  goOn(): void;
   /** The page in view goes: nothing waits for its editors any more. */
   reset(): void;
 }
@@ -63,31 +70,29 @@ export function createEditorCatchUp(options: EditorCatchUpOptions): EditorCatchU
   } | null = null;
   /** The editor last caught up, and the page it is in. */
   let last: { live: LiveState; nodeId: number } | null = null;
-  /** A rebuild waiting for the person to pause. */
-  let rebuild: ReturnType<typeof setTimeout> | null = null;
+  /** A rebuild waiting for the person to pause: when it looks again, and how. */
+  let rebuild: { timer: ReturnType<typeof setTimeout>; look: () => void } | null = null;
 
   const cancel = () => {
     if (pending !== null) clearTimeout(pending.timer);
     pending = null;
   };
   const cancelRebuild = () => {
-    if (rebuild !== null) clearTimeout(rebuild);
+    if (rebuild !== null) clearTimeout(rebuild.timer);
     rebuild = null;
   };
 
-  /** Rebuilds the page in view, once the person pauses (their input acknowledged). */
-  const rebuildWhenIdle = (live: LiveState, reason: string) => {
+  /** Rebuilds the page in view (`go`) once it can: the last one asked for is the one done. */
+  const rebuildOnce = (live: LiveState, blocked: () => boolean, go: () => void) => {
     cancelRebuild();
     if (!options.inView(live)) return;
-    if (!options.busy()) {
-      options.recover(reason);
-      return;
-    }
-    rebuild = setTimeout(() => {
-      rebuild = null;
-      rebuildWhenIdle(live, reason);
-    }, EDITABLE_PATCH_RETRY_MS);
+    if (!blocked()) return go();
+    const look = () => rebuildOnce(live, blocked, go);
+    rebuild = { timer: setTimeout(look, EDITABLE_PATCH_RETRY_MS), look };
   };
+  /** Once the person pauses (their input acknowledged). */
+  const rebuildWhenIdle = (live: LiveState, reason: string) =>
+    rebuildOnce(live, options.busy, () => options.recover(reason));
 
   /** The recorder id of the editing host around the replay's focused element. */
   const focusedEditor = (live: LiveState): number | null => {
@@ -181,6 +186,11 @@ export function createEditorCatchUp(options: EditorCatchUpOptions): EditorCatchU
       return true;
     },
     cancel,
+    holdRebuild(live, go) {
+      cancel();
+      rebuildOnce(live, options.composing, go);
+    },
+    goOn: () => rebuild?.look(),
     reset() {
       cancel();
       cancelRebuild();

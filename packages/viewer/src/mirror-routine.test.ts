@@ -378,6 +378,23 @@ describe("D10 recovery triggers", () => {
       mirror.teardown();
     });
 
+    it("keeps the page of the tab left out of use when the connection goes meanwhile", () => {
+      const { container, mirror } = switching();
+      const stage = container.children[0] as unknown as { inert?: boolean };
+      expect([mirror.getEpoch("T1"), mirror.getEpoch("T2")]).toEqual([5, undefined]);
+
+      mirror.selectTab("T2");
+      // Each attempt to connect that fails says so again.
+      mirror.connectionLost();
+      mirror.connectionLost();
+
+      expect(stage.inert).toBe(true);
+      expect(mirror.getEpoch("T2")).toBeUndefined();
+      mirror.selectTab("T1");
+      expect(stage.inert).toBe(false);
+      mirror.teardown();
+    });
+
     it("does not carry the old tab's scroll position into the new one", () => {
       vi.useFakeTimers();
       const capture = vi.fn(() => ({}));
@@ -601,7 +618,7 @@ describe("D10 recovery triggers", () => {
 
       mirror.selectTab("T1");
       expect(stage.inert).toBe(false);
-      expect(mirror.getEpoch()).toBe(1);
+      expect(mirror.getEpoch("T1")).toBe(1);
       mirror.handle({ t: "resync", tab: "T1" });
       mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [full(1000)] });
       expect(stage.inert).toBe(false);
@@ -1565,6 +1582,156 @@ describe("an editor's catch-up", () => {
     busy = false;
     vi.advanceTimersByTime(EDITABLE_PATCH_RETRY_MS);
     expect(requestResync).toHaveBeenCalledExactlyOnceWith("T1", "editable: no catch-up");
+    mirror.teardown();
+  });
+});
+
+describe("what would end an IME's composition", () => {
+  function composing() {
+    vi.useFakeTimers();
+    fakeRrweb.FakeReplayer.instances.length = 0;
+    const order: string[] = [];
+    let open = true;
+    const requestResync = vi.fn();
+    const applied: number[] = [];
+    const mirror = createMirror({
+      container: new FakeElement(new FakeDocument()) as unknown as HTMLElement,
+      pipeline: new EventPipeline(),
+      requestResync,
+      composition: { open: () => open, send: () => order.push("sent") },
+      onSnapshotApplied: () => order.push("rebuilt"),
+      onApplied: (_tab, _epoch, nextSeq) => applied.push(nextSeq),
+    });
+    const snapshot = (seq: number, epoch = 1) =>
+      mirror.handle({ t: "snapshot", tab: "T1", epoch, seq, data: [full(1000 + seq)] });
+    const change = (seq: number) =>
+      mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq, data: [delta(1000 + seq)] });
+    /** The page takes out the box with recorder id `id`. */
+    const remove = (seq: number, id: number) => {
+      const event = {
+        type: EventType.IncrementalSnapshot,
+        timestamp: 1000 + seq,
+        data: {
+          source: IncrementalSource.Mutation,
+          texts: [],
+          attributes: [],
+          removes: [{ id, parentId: 1 }],
+          adds: [],
+        },
+      } as eventWithTime;
+      mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq, data: [event] });
+    };
+    snapshot(1);
+    order.length = applied.length = 0;
+    /** The connection comes back without resuming the replay. */
+    const comeBack = () => {
+      mirror.connectionLost();
+      mirror.connectionRestored(false);
+      mirror.handle({ t: "resync", tab: "T1" });
+    };
+    return {
+      mirror,
+      order,
+      applied,
+      requestResync,
+      snapshot,
+      change,
+      remove,
+      comeBack,
+      end: () => (open = false),
+    };
+  }
+  afterEach(() => {
+    vi.useRealTimers();
+    fakeRrweb.FakeReplayer.instances.length = 0;
+  });
+  const pages = () => fakeRrweb.FakeReplayer.instances.length;
+
+  it("waits, with all that follows it, until the composition is over", () => {
+    const { mirror, order, applied, requestResync, snapshot, change, comeBack, end } = composing();
+    comeBack();
+    snapshot(5);
+    change(6);
+    change(7);
+    vi.advanceTimersByTime(SNAPSHOT_OVERDUE_MS * 3);
+    expect(pages()).toBe(1);
+    expect(applied).toEqual([]);
+    // It is here already: nobody asks for another one.
+    expect(requestResync).not.toHaveBeenCalled();
+    end();
+    vi.advanceTimersByTime(EDITABLE_PATCH_RETRY_MS);
+    expect(pages()).toBe(2);
+    // What was composed is on its way before the page is built anew.
+    expect(order).toEqual(["sent", "rebuilt"]);
+    expect(applied).toEqual([6, 7, 8]);
+    change(8);
+    expect(applied.at(-1)).toBe(9);
+    mirror.teardown();
+  });
+
+  it("is replaced by a later one, and shown at once by one that comes after the composition", () => {
+    const { mirror, applied, snapshot, change, comeBack, end } = composing();
+    comeBack();
+    snapshot(5);
+    change(6);
+    snapshot(9);
+    vi.advanceTimersByTime(EDITABLE_PATCH_RETRY_MS * 2);
+    expect(pages()).toBe(1);
+    end();
+    snapshot(12);
+    expect(pages()).toBe(2);
+    vi.advanceTimersByTime(EDITABLE_PATCH_RETRY_MS * 2);
+    expect(pages()).toBe(2);
+    change(13);
+    expect(applied).toEqual([13, 14]);
+    mirror.teardown();
+  });
+
+  it("keeps a change that takes the field away waiting too, and does it as the composition ends", () => {
+    const { mirror, order, applied, change, remove, end } = composing();
+    const field = { nodeType: 1, tagName: "DIV" };
+    const page = fakeRrweb.FakeReplayer.instances[0]!;
+    page.nodes.set(7, { contains: (node: object) => node === field });
+    page.nodes.set(8, { contains: () => false });
+    (page.iframe.contentDocument as unknown as { activeElement: object }).activeElement = field;
+    remove(2, 8);
+    expect(applied).toEqual([3]);
+    remove(3, 7);
+    change(4);
+    vi.advanceTimersByTime(EDITABLE_PATCH_RETRY_MS * 2);
+    expect(applied).toEqual([3]);
+    // The page in view stands where it was: a connection lost now goes on from there.
+    expect(mirror.resumeCursor()).toEqual({ tab: "T1", epoch: 1, nextSeq: 3 });
+    mirror.compositionEnded();
+    expect(applied).toEqual([3]);
+    end();
+    mirror.compositionEnded();
+    expect(applied).toEqual([3, 4, 5]);
+    expect(order).toEqual(["sent"]);
+    vi.advanceTimersByTime(EDITABLE_PATCH_RETRY_MS * 2);
+    expect(applied).toEqual([3, 4, 5]);
+    mirror.teardown();
+  });
+
+  it("does not wait for text composed in a document that is gone", () => {
+    const { mirror, order, snapshot, comeBack } = composing();
+    comeBack();
+    snapshot(1, 2);
+    expect(order).toEqual(["rebuilt"]);
+    mirror.teardown();
+  });
+
+  it("goes with its connection", () => {
+    const { mirror, snapshot, change, comeBack, end } = composing();
+    comeBack();
+    snapshot(5);
+    comeBack();
+    end();
+    vi.advanceTimersByTime(EDITABLE_PATCH_RETRY_MS * 2);
+    expect(pages()).toBe(1);
+    snapshot(6);
+    change(7);
+    expect(pages()).toBe(2);
     mirror.teardown();
   });
 });

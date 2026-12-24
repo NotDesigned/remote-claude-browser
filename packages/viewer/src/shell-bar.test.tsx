@@ -95,6 +95,15 @@ describe("connection status", () => {
       expect(status({ clientPhase: phase }).reason).not.toBe("");
   });
 
+  it("says that typing was given up, until the connection is lost again", () => {
+    const lost = status({ inputLost: true, inputReady: false });
+    expect(lost).toMatchObject({ kind: "input-lost", text: "输入未同步", tone: "bad" });
+    expect(lost.reason).toContain("断开太久");
+    // Nothing is left to send again.
+    expect(buttons(details({ status: lost, onResyncInput: () => {} }).nodes)).toEqual([]);
+    expect(status({ connection: "closed", inputLost: true }).kind).toBe("reconnecting");
+  });
+
   it("puts a lost connection ahead of an unsynchronised input", () => {
     expect(status({ connection: "closed", inputUnsynced: true }).kind).toBe("reconnecting");
   });

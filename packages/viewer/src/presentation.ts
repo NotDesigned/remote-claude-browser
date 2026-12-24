@@ -44,18 +44,21 @@ export function defersViewport(
   );
 }
 
-/**
- * On a phone, a text field in the mirror or pixel mode's keyboard textarea has focus: the soft
- * keyboard is up for the mirror. A desktop has no soft keyboard, and its pixel textarea keeps focus
- * all the time.
- */
-export function editingIn(host: HTMLElement): boolean {
-  if (followsFocusByItself(host.ownerDocument.defaultView)) return false;
+/** A text field in the mirror or pixel mode's keyboard textarea has focus. */
+function typingIn(host: HTMLElement): boolean {
   const active = deepActiveElement(host.ownerDocument);
   if (active === null || active === host.ownerDocument.body) return false;
   return (
     isTextEditable(active) && (host.contains(active) || active.ownerDocument !== host.ownerDocument)
   );
+}
+
+/**
+ * On a phone, that is the soft keyboard being up for the mirror. A desktop has none, and its pixel
+ * textarea keeps focus all the time.
+ */
+export function editingIn(host: HTMLElement): boolean {
+  return !followsFocusByItself(host.ownerDocument.defaultView) && typingIn(host);
 }
 
 type Snapshot = Extract<Down, { t: "snapshot" }>;
@@ -82,6 +85,7 @@ interface PresentationOptions {
   onTab(tab: TabId): void;
   onViewMode(mode: ViewMode): void;
   onTabMode(tab: TabId, mode: ViewMode): void;
+  /** Whether the tab in view takes input: what waited for it can go now. */
   onInputReady(ready: boolean): void;
   onPaint(): void;
 }
@@ -93,7 +97,9 @@ export function createPresentation(options: PresentationOptions) {
   let { entryMode, entryTab } = options;
   let tab: TabId | null = null;
   let viewerId: string | null = null;
+  /** As the gateway last said; a lost connection does not end it. */
   let driver = false;
+  let connected = false;
   let ready = false;
   let reconnecting = false;
   let viewport: Viewport | undefined;
@@ -111,15 +117,23 @@ export function createPresentation(options: PresentationOptions) {
   options.onInputReady(false);
 
   const modeFor = (target: TabId): ViewMode => modes.get(target) ?? "dom";
-  const canInput = (target: TabId, mode: ViewMode) =>
-    driver && ready && tab === target && modeFor(target) === mode;
+  /**
+   * Where input to a tab goes: to the page; to the page, once the connection is back and the size
+   * agreed; or nowhere, as another tab or mode is in view, or another viewer drives.
+   */
+  const inputGoes = (target: TabId, mode: ViewMode): "now" | "later" | "nowhere" =>
+    !driver || tab !== target || modeFor(target) !== mode ? "nowhere" : ready ? "now" : "later";
+  const canInput = (target: TabId, mode: ViewMode) => inputGoes(target, mode) === "now";
 
   const inputReady = (value: boolean) => {
     if (value && viewport !== undefined) agreed.set(viewport.tab, viewport);
-    if (value === ready) return;
+    // Said again when it takes input still: another tab may be in view, with input that waited.
+    if (!value && !ready) return;
     ready = value;
-    // Making the stage inert takes focus from its field, which closes a phone's keyboard.
-    host.inert = !ready && !editingIn(host);
+    // Making the stage inert takes focus from its field, which closes a phone's keyboard and ends
+    // an IME's composition: whoever types in a field of the page goes on, and it waits.
+    const typing = tab !== null && modeFor(tab) === "dom" ? typingIn : editingIn;
+    host.inert = !ready && !typing(host);
     options.onInputReady(ready);
   };
 
@@ -139,6 +153,9 @@ export function createPresentation(options: PresentationOptions) {
   };
   const matchesHost = (size: Viewport | undefined, { w, h, dpr } = measureViewport()) =>
     size !== undefined && size.tab === tab && size.w === w && size.h === h && size.dpr === dpr;
+  /** The page keeps this size while a phone's keyboard covers part of it. */
+  const covered = (size: Viewport | undefined, measured = measureViewport()) =>
+    size?.tab === tab && defersViewport(size, measured, editingIn(host));
 
   /**
    * `certain`: the height is not that of a keyboard, which will be gone again.
@@ -146,10 +163,10 @@ export function createPresentation(options: PresentationOptions) {
    */
   const reportViewport = ({ certain = false, laidOut = false } = {}) => {
     resizeTimer = undefined;
-    if (!driver || tab === null) return;
+    if (!connected || !driver || tab === null) return;
     const measured = measureViewport();
     if (measured.w <= 0 || measured.h <= 0 || matchesHost(viewport, measured)) return;
-    if (!certain && viewport?.tab === tab && defersViewport(viewport, measured, editingIn(host))) {
+    if (!certain && covered(viewport, measured)) {
       // Look again later: the keyboard closes, or the person leaves the field.
       scheduleViewport(1_000);
       return;
@@ -183,7 +200,8 @@ export function createPresentation(options: PresentationOptions) {
     if (mirror.getActiveTab() !== null) mirror.selectTab(next);
     // A page this viewer kept takes input as soon as it is shown again.
     inputReady(
-      driver &&
+      connected &&
+        driver &&
         modeFor(next) === "dom" &&
         mirror.resumeCursor()?.tab === next &&
         matchesHost(agreed.get(next)),
@@ -269,6 +287,7 @@ export function createPresentation(options: PresentationOptions) {
 
   return {
     canInput,
+    inputGoes,
     isDriver: () => driver,
     activeTab: () => tab,
     snapshotApplied,
@@ -313,7 +332,9 @@ export function createPresentation(options: PresentationOptions) {
         reconnecting = reconnected;
         return;
       }
-      driver = false;
+      connected = false;
+      // Another page has the session, or it is over: nothing typed here goes anywhere.
+      if (state === "replaced" || state === "ended") driver = false;
       inputReady(false);
       clearTimeout(resizeTimer);
       if (state !== "closed") return;
@@ -341,13 +362,14 @@ export function createPresentation(options: PresentationOptions) {
           if (reconnecting && (tab === null || modeFor(tab) === "dom"))
             mirror.connectionRestored(resumed);
           reconnecting = false;
+          connected = true;
           // What the last connection was asked for, this one does not answer.
           clicked = undefined;
           viewerId = message.viewerId;
           driver = message.role === "driver";
           if (!resumed || !driver) viewport = undefined;
           agreed.clear();
-          inputReady(resumed && driver && matchesHost(viewport));
+          inputReady(resumed && driver && (matchesHost(viewport) || covered(viewport)));
           scheduleViewport();
           break;
         }
@@ -424,7 +446,7 @@ export function createPresentation(options: PresentationOptions) {
       }
     },
     dispose() {
-      driver = false;
+      connected = driver = false;
       inputReady(false);
       clearTimeout(resizeTimer);
       releaseHeld(false);

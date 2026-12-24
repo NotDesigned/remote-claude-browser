@@ -131,6 +131,7 @@ export function App() {
     connection,
     inputUnsynced: inputFailureReason !== undefined,
     inputFailureReason,
+    inputLost: activeTab !== null && runtime.state.inputLost[activeTab] === true,
     inputReady: runtime.state.inputReady,
   });
 

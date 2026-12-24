@@ -1085,7 +1085,8 @@ describe("echo window while an IME composes (ack mode)", () => {
     field.value = "hel";
     echo.input(focus);
     composing = true;
-    // The page's older value comes, and no ack: the composition stays open past the ceiling.
+    // The page's older value comes, and no final ack: the composition stays open past the ceiling.
+    acks.settle({ iseq: 1 });
     expect(echo(inputEvent(9, "he"), clock.to(100))).toBeNull();
     clock.to(ACK_LIVENESS_MS * 3);
     expect(field.value).toBe("hel");
@@ -1094,6 +1095,36 @@ describe("echo window while an IME composes (ack mode)", () => {
     clock.to(ACK_LIVENESS_MS * 4);
     // Once it ends, the ceiling lets the field go.
     expect(field.value).toBe("he");
+  });
+});
+
+describe("echo window over a lost connection", () => {
+  it("holds the page's older text back until the input that waited is acknowledged", () => {
+    const clock = clockTimers(true);
+    const acks = fakeAcks(true);
+    const closed: string[] = [];
+    const echo = createEchoFilter({
+      now: clock.now,
+      ...clock.options,
+      acks: acks.acks,
+      onWindowClosed: ({ how }) => closed.push(how),
+    });
+    const field = new FakeInput();
+    const focus = { element: field as unknown as HTMLInputElement, nodeId: 9 };
+    echo.setFocused(focus);
+    acks.send();
+    field.value = "hello";
+    echo.input(focus);
+    expect(echo(inputEvent(9, "hel"), clock.to(ACK_LIVENESS_MS * 10))).toBeNull();
+    expect(field.value).toBe("hello");
+    expect(closed).toEqual([]);
+    acks.settle({
+      iseq: 1,
+      final: true,
+      edit: { node: 9, len: 5, hash: editHash("hello"), sel: [5, 5] },
+    });
+    expect(closed).toEqual(["ack"]);
+    expect(field.value).toBe("hello");
   });
 });
 
