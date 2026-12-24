@@ -61,7 +61,7 @@ export interface WorkspacePages {
 }
 
 /** Headroom for another Chrome plus its private Xvfb display before the first page. */
-const ACCOUNT_MEMORY_BYTES = 560 * 1048576;
+const ACCOUNT_MEMORY_BYTES = 600 * 1048576;
 
 const CHROME_ARGS = [
   "--disable-dev-shm-usage",
