@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createVideoStream } from "./px-video";
 
 const frame = (seq: number, key = false) => ({
@@ -129,5 +129,65 @@ describe("video stream", () => {
     // A new stream: the old one's frames are gone.
     stream.configure(config);
     expect(done).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("what the viewer asks for", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** The module as it starts in a browser that says it decodes everything, and does so or not. */
+  const start = async (decodes: boolean) => {
+    vi.resetModules();
+    vi.stubGlobal("EncodedVideoChunk", class {});
+    vi.stubGlobal(
+      "VideoDecoder",
+      class {
+        static isConfigSupported = async () => ({ supported: true });
+        state = "unconfigured";
+        decodeQueueSize = 0;
+        constructor(private init: VideoDecoderInit) {}
+        configure() {
+          this.state = "configured";
+        }
+        decode() {
+          if (decodes) this.init.output({ timestamp: 0, close() {} } as VideoFrame);
+          else this.init.error(new DOMException("not this profile"));
+        }
+        async flush() {
+          if (!decodes) throw new DOMException("closed");
+        }
+        close() {
+          this.state = "closed";
+        }
+      },
+    );
+    const module = await import("./px-video");
+    await vi.waitFor(() => expect(module.videoOption()).toHaveProperty("video"));
+    await new Promise((resolve) => setTimeout(resolve));
+    return module;
+  };
+
+  it("is a colour for each pixel only where a frame like that was decoded", async () => {
+    expect((await start(true)).videoOption()).toEqual({ video: true, fullColour: true });
+    expect((await start(false)).videoOption()).toEqual({ video: true });
+  });
+
+  it("is video without it once such a stream has failed", async () => {
+    const { createVideoStream, videoOption } = await start(true);
+    const onUnusable = vi.fn();
+    const inits: VideoDecoderInit[] = [];
+    const stream = createVideoStream({
+      onFrame: vi.fn(),
+      requestKeyframe: vi.fn(),
+      onUnusable,
+      createDecoder: (init) => {
+        inits.push(init);
+        return new VideoDecoder(init);
+      },
+    });
+    stream.configure({ ...config, codec: "avc1.f4002a" });
+    inits[0]!.error(new DOMException("bad"));
+    expect(onUnusable).toHaveBeenCalledOnce();
+    expect(videoOption()).toEqual({ video: true });
   });
 });

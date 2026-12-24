@@ -287,7 +287,7 @@ export function ShellBar(props: ShellBarProps) {
           )}
           <MenuChoices
             label="画面清晰度"
-            heading="画面模式：越清晰，服务器负担越重"
+            heading="画面清晰度：「自动」在服务器忙时降低"
             value={props.pxQuality}
             options={PX_QUALITIES}
             onChange={props.onPxQuality}
@@ -309,9 +309,8 @@ export function ShellBar(props: ShellBarProps) {
 }
 
 const PX_QUALITIES = [
-  ["smooth", "流畅"],
-  ["balanced", "均衡"],
-  ["sharp", "清晰"],
+  ["balanced", "自动"],
+  ["sharp", "始终清晰"],
 ] as const;
 const THEMES = [
   ["auto", "跟随系统"],

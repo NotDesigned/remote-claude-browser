@@ -16,7 +16,6 @@ import {
   callFrameAgent,
   callInBridgeWorld,
 } from "../browser/bridge";
-import { createBrowserZoom } from "../browser/browser-zoom";
 import type { ClientBrowserScope } from "../browser/client-scope";
 import type { BrowserTargetInfo } from "../browser/launch";
 import { createNavigationController } from "../browser/nav";
@@ -82,6 +81,8 @@ export interface ClientRuntimeDeps {
   behind(sid: string): boolean;
   /** Whether a page that shows the session is on someone's screen. */
   isSeen(sid: string): boolean;
+  /** How much of its processors the server uses, in percent; null when that is not known. */
+  serverBusy(): number | null;
   /** Pictures nobody sees give up their places on the displays, shortly. */
   yieldPictures(): void;
   /** Sends to one viewer of the session; false when it is not (or no longer) one. */
@@ -320,16 +321,6 @@ export async function createClientRuntime(
     publish(message);
     deps.onNavigated(account, sid, message);
   });
-  const browserZoom = createBrowserZoom({
-    evaluate: async (session, expression) => {
-      const result = (await scoped.send(session, "Runtime.evaluate", {
-        expression,
-        returnByValue: true,
-        silent: true,
-      })) as { result?: { value?: unknown } };
-      return result.result?.value;
-    },
-  });
   const theme = createClaudeTheme({
     copies: themeCopies,
     send: scoped.send,
@@ -352,8 +343,9 @@ export async function createClientRuntime(
     backlogged: () => deps.backlogged(sid),
     behind: () => deps.behind(sid),
     seen: () => deps.isSeen(sid),
+    busy: deps.serverBusy,
     standsStill: (tab) => dialogs.waits(tab),
-    ...(account.zoomReady ? { browserZoom } : {}),
+    ...(account.browserZoom ? { browserZoom: account.browserZoom } : {}),
     unzoomable: (tab) => scoped.isTemporary(tab) || sizes.isPanel(tab),
     sharesWindow: sizes.shared,
     mobile: phone,

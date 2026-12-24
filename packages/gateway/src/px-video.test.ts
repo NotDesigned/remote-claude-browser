@@ -106,6 +106,70 @@ describe("ffmpegGrabArguments", () => {
 
 const ffmpeg = spawnSync("ffmpeg", ["-version"]).status === 0;
 
+/** The paper's colour as a decoder gives it, from what the encoder made of a page of nothing else. */
+function paperShown(paper: readonly [number, number, number], fullColour: boolean): number[] {
+  const side = 64;
+  const [red, green, blue] = paper;
+  const grab = ffmpegGrabArguments(16, { left: 0, width: side, height: side, fullColour }, ":0");
+  const raw = ["-f", "rawvideo", "-video_size", `${side}x${side}`];
+  const encoded = spawnSync(
+    "ffmpeg",
+    [
+      "-loglevel",
+      "error",
+      ...raw,
+      "-pix_fmt",
+      "bgr0",
+      "-i",
+      "-",
+      ...grab.slice(grab.indexOf("-vf")),
+    ],
+    { input: Buffer.alloc(side * side * 4, Buffer.from([blue, green, red, 0])) },
+  ).stdout;
+  const planes = spawnSync(
+    "ffmpeg",
+    ["-loglevel", "error", "-i", "-", "-f", "rawvideo", "-pix_fmt", "yuv444p", "-"],
+    { input: encoded },
+  ).stdout;
+  const at = (plane: number) => planes[plane * side * side + (side * side) / 2 + side / 2]!;
+  const light = ((at(0) - 16) * 255) / 219;
+  const [u, v] = [1, 2].map((plane) => ((at(plane) - 128) * 255) / 224) as [number, number];
+  return [light + 1.5748 * v, light - 0.1873 * u - 0.4681 * v, light + 1.8556 * u].map(Math.round);
+}
+
+describe.skipIf(!ffmpeg)("a page's paper, encoded", () => {
+  it.each([
+    ["claude.ai's light", [250, 249, 245]],
+    ["claude.ai's dark", [38, 38, 36]],
+    ["white", [255, 255, 255]],
+  ] as const)("%s one keeps its colour", (_, paper) => {
+    for (const fullColour of [false, true]) {
+      const shown = paperShown(paper, fullColour);
+      // A cream whose red comes out below its green is a green one.
+      if (paper[0] > paper[1]) expect(shown[0]).toBeGreaterThan(shown[1]!);
+      for (const [i, value] of shown.entries())
+        expect(Math.abs(value - paper[i]!)).toBeLessThanOrEqual(1);
+    }
+  });
+});
+
+describe.skipIf(!ffmpeg)("a colour for each pixel", () => {
+  it("is the profile that the viewer tries before it asks for it", () => {
+    const region = { left: 0, width: 64, height: 64, fullColour: true };
+    const grab = ffmpegGrabArguments(16, region, ":0");
+    const page = ["-f", "lavfi", "-i", "color=red:s=64x64:d=0.1"];
+    const { stdout } = spawnSync("ffmpeg", [
+      "-loglevel",
+      "error",
+      ...page,
+      ...grab.slice(grab.indexOf("-vf")),
+    ]);
+    const onConfig = vi.fn();
+    createFlvReader({ onConfig, onChunk() {} })(stdout);
+    expect(onConfig.mock.calls[0]![0].codec).toMatch(/^avc1\.f4/);
+  });
+});
+
 describe.skipIf(!ffmpeg)("a page that scrolls, encoded", () => {
   it("costs a small part of the page, however far it went between two pictures", () => {
     // Every pixel black or white by chance; each picture shows it 90 rows further down.

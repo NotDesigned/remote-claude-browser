@@ -337,7 +337,7 @@ docker compose up -d
 | 休眠             | 休眠的会话可以恢复；连续休眠 24 小时后删除会话登记，保留配置和 Cookie。计时跨重启保留（`session/runtime-registry.ts`） |
 | 每人配置数       | 每个用户最多 8 个浏览器配置（`session/profiles.ts`） |
 | 每人会话数       | 没有全局上限；管理员可以给每个用户设置上限，见[管理](admin.md#会话上限)                                                                                                        |
-| 内存准入         | 新建和恢复会话时，浏览器内存（容器 cgroup 的 `memory.current` 减去可回收的页缓存 `inactive_file`）超过预算减去余量（300 MiB 和预算的 10% 中较大者），或整机可用内存低于 256 MiB 时暂不启动；打开新的浏览器配置再多预留 560 MiB。已运行的会话不受影响（`monitor/headroom.ts`、`browser/account-pool.ts`） |
+| 内存准入         | 新建和恢复会话时，浏览器内存（容器 cgroup 的 `memory.current` 减去可回收的页缓存 `inactive_file`）超过预算减去余量（300 MiB 和预算的 10% 中较大者），或整机可用内存低于 256 MiB 时暂不启动；打开新的浏览器配置再多预留 600 MiB。已运行的会话不受影响（`monitor/headroom.ts`、`browser/account-pool.ts`） |
 | 内存上限         | `SERVER_MEMORY`，默认 `4g`                                                                                                                                                     |
 | PID              | `SERVER_PIDS_LIMIT`，默认 4096                                                                                                                                                 |
 | 上传             | 单个文件 100 MB，一批 20 个文件、共 500 MB                                                                                                                                     |

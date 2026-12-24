@@ -4,7 +4,9 @@
  *
  * Chromium takes a tab's mouse events in the order they are sent, and answers each once the page has
  * handled it. The next mouse event does not wait for that answer: on a busy page a press would
- * otherwise wait for the hover before it, and its release for the press. Everything else does wait.
+ * otherwise wait for the hover before it, and its release for the press. Nor does a wheel wait for the
+ * wheel before it, whose answer comes three frames of the page later. Everything else does, and a
+ * press after wheels waits for them all: it is meant for what they bring under it.
  *
  * DOM pointer coordinates are resolved against the live recorder mirror. Each lookup waits for the
  * page's main thread, so a node of the top document is asked for its rect at once and only a node
@@ -218,8 +220,11 @@ interface TabInput {
   queued: number;
   /** Inputs other than hovers that the page has not handled yet: any may move what is on it. */
   unsettled: number;
-  /** The newest input, once the page has handled it and those before it. */
+  /** The newest input, once the page has handled it and those before it, and its kind. */
   handled?: Promise<unknown>;
+  kind?: ReturnType<typeof kindOf>;
+  /** The wheels Chromium has not answered yet, the oldest first: each until it does. */
+  readonly wheels: Promise<void>[];
 }
 
 /**
@@ -241,8 +246,14 @@ function merged(waiting: InputMsg, next: InputMsg): InputMsg | null {
 }
 
 const isHover = (msg: InputMsg) => msg.t === "ptr" && msg.kind === "move" && msg.buttons === 0;
-const isMouse = (msg: InputMsg) =>
-  msg.t === "ptr" && msg.kind !== "wheel" && msg.pointerType !== "touch";
+/** Inputs one after the other of the same such kind are sent without waiting for an answer. */
+const kindOf = (msg: InputMsg): "wheel" | "mouse" | undefined => {
+  if (msg.t !== "ptr") return undefined;
+  if (msg.kind === "wheel") return "wheel";
+  return msg.pointerType === "touch" ? undefined : "mouse";
+};
+/** Of the wheels sent, so many may be unanswered; those after them are added up meanwhile. */
+const MOST_WHEELS = 4;
 
 export function createInputRelay(deps: InputRelayDeps): InputRelay {
   // WebSocket callbacks may overlap. Serialize per tab so a fast `up` can never overtake a
@@ -254,7 +265,16 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     if (state === undefined) {
       let end!: () => void;
       const over = new Promise<void>((resolve) => (end = resolve));
-      state = { tab, over, end, rects: new Map(), rectFallbacks: 0, queued: 0, unsettled: 0 };
+      state = {
+        tab,
+        over,
+        end,
+        rects: new Map(),
+        rectFallbacks: 0,
+        queued: 0,
+        unsettled: 0,
+        wheels: [],
+      };
       tabs.set(tab, state);
     }
     return state;
@@ -330,13 +350,16 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     if (settles) state.unsettled += 1;
     let move: TabInput["waiting"];
     const before = state.handled;
+    const kind = kindOf(msg);
+    const waits = kind === undefined || kind !== state.kind;
+    state.kind = kind;
     state.queued += 1;
     /** The input is on its way to the page, and the next may follow. */
     let sent!: () => void;
     const turn = new Promise<void>((done) => (sent = done));
     const result = (tails.get(msg.tab) ?? Promise.resolve()).then(async () => {
       state.queued -= 1;
-      if (!isMouse(msg)) await before;
+      if (waits) await before;
       if (move !== undefined && state.waiting === move) state.waiting = undefined;
       // A merged hover, wheel or scroll is the newest message, and carries the newest iseq.
       const current = move?.msg ?? msg;
@@ -655,15 +678,22 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       case "move":
         // Chromium ends a drag, such as selecting text, on a move without its button.
         return mouse({ type: "mouseMoved", button: heldButton(msg.buttons) });
-      case "wheel":
-        await give(sessionId, "Input.dispatchMouseEvent", {
+      case "wheel": {
+        const { wheels } = state;
+        const answer = give(sessionId, "Input.dispatchMouseEvent", {
           ...common,
           type: "mouseWheel",
           button: "none",
           deltaX: finiteOr(msg.dx, 0) * (deps.wheelScale?.(msg.tab) ?? 1),
           deltaY: finiteOr(msg.dy, 0) * (deps.wheelScale?.(msg.tab) ?? 1),
         });
+        const answered = () => void wheels.shift();
+        wheels.push(answer.then(answered, answered));
+        if (wheels.length < MOST_WHEELS) sent();
+        else void wheels[0]!.then(sent);
+        await answer;
         return true;
+      }
       case "down":
       case "up":
         // Noted before it is sent: a reset meanwhile then releases it, and nothing else would.

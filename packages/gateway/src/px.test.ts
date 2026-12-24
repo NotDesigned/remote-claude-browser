@@ -131,28 +131,27 @@ describe("createScreencast", () => {
   afterEach(() => vi.useRealTimers());
 
   describe("browser zoom", () => {
-    const setup = async (
-      dpr: number,
-      density = () => dpr,
-      mobile = false,
-      pressed: number[] = [],
-    ) => {
+    const setup = async (dpr: number, density = () => dpr, mobile = false) => {
       vi.useFakeTimers();
+      const pressed: number[] = [];
       const browser = new MockBrowser();
-      browser.respond = async (_session, method) =>
-        method === "Runtime.evaluate" ? { result: { value: density() } } : {};
       const hub = recordedHub();
       hub.viewport = { w: 1440, h: 900, dpr };
       const errors: unknown[] = [];
       const published: Down[] = [];
+      const server = { busy: 0 };
       const controller = createScreencast({
         browser,
         hubFor: () => hub,
         publish: (message) => published.push(message),
         onError: (error) => errors.push(error),
+        busy: () => server.busy,
         createVideoEncoder: () => ({ write: () => {}, close: () => {} }),
         browserZoom: {
           set: async (_target, level) => void pressed.push(level),
+          drawn: async (_target, _frames, level) => {
+            if (level !== undefined && density() !== level) await new Promise(() => {});
+          },
         },
         mobile,
       });
@@ -161,7 +160,7 @@ describe("createScreencast", () => {
         browser.calls
           .filter(({ method }) => method === "Emulation.setDeviceMetricsOverride")
           .map(({ params }) => params);
-      return { browser, hub, pressed, errors, metrics, controller };
+      return { browser, hub, pressed, errors, metrics, controller, server };
     };
     const px = { t: "mode", tab: "tab-1", mode: "px", quality: "sharp", video: true } as const;
 
@@ -204,15 +203,11 @@ describe("createScreencast", () => {
       controller.dispose();
     });
 
-    it("leaves a normal display and lower qualities alone", async () => {
-      const normal = await setup(1);
-      await normal.controller.handle(px);
-      expect(normal.pressed).toEqual([]);
-      normal.controller.dispose();
-      const smooth = await setup(2);
-      await smooth.controller.handle({ ...px, quality: "smooth" });
-      expect(smooth.pressed).toEqual([]);
-      smooth.controller.dispose();
+    it("leaves a normal display alone", async () => {
+      const { pressed, controller } = await setup(1);
+      await controller.handle(px);
+      expect(pressed).toEqual([]);
+      controller.dispose();
     });
 
     it("leaves a phone's mobile viewport only while zoomed", async () => {
@@ -224,32 +219,35 @@ describe("createScreencast", () => {
       controller.dispose();
     });
 
-    it("stops at the zoom the chosen preset allows", async () => {
-      const { pressed, controller } = await setup(2, () => 1.5);
-      await controller.handle({ ...px, quality: "balanced" });
-      expect(pressed).toEqual([1.5]);
+    it("is lean when it begins on a busy server, and stays as it began", async () => {
+      const { browser, pressed, controller, server } = await setup(2, () => pressed.at(-1) ?? 1);
+      const automatic = { ...px, quality: "balanced" } as const;
+      const page = { t: "mode", tab: "tab-1", mode: "dom" } as const;
+      const move = async () => {
+        for (let picture = 0; picture < 60; picture++) {
+          browser.frame("cdp-1", frame(picture, `${picture}`));
+          await vi.advanceTimersByTimeAsync(1_000);
+        }
+      };
+      await controller.handle(automatic);
+      server.busy = 95;
+      await move();
+      expect(pressed).toEqual([2]);
+
+      await controller.handle(page);
+      await controller.handle(automatic);
+      server.busy = 20;
+      await move();
+      expect(pressed).toEqual([2, 1, 1.5]);
+
+      await controller.handle({ ...automatic, quality: "sharp" });
+      expect(pressed).toEqual([2, 1, 1.5, 2]);
       controller.dispose();
     });
 
-    it("asks again when the first request came before the extension listened", async () => {
-      const asked: number[] = [];
-      const { hub, pressed, errors, controller } = await setup(
-        2,
-        () => (asked.length > 1 ? 2 : 1),
-        false,
-        asked,
-      );
-      const started = controller.handle(px);
-      await vi.advanceTimersByTimeAsync(1_000);
-      await started;
-      expect(pressed).toEqual([2, 2]);
-      expect(hub.pixelZoom).toBe(2);
-      expect(errors).toEqual([]);
-      controller.dispose();
-    });
-
-    it("gives up on zoom and restores the page when it has no effect", async () => {
-      const { hub, pressed, errors, metrics, controller } = await setup(2, () => 1);
+    it("gives up on zoom and restores the page when it has no effect, until the next time", async () => {
+      let density = 1;
+      const { hub, pressed, errors, metrics, controller } = await setup(2, () => density);
       const started = controller.handle(px);
       await vi.advanceTimersByTimeAsync(6_000);
       await started;
@@ -258,6 +256,11 @@ describe("createScreencast", () => {
       expect(pressed.slice(0, -1).every((level) => level === 2)).toBe(true);
       expect(metrics().at(-1)).toMatchObject({ width: 1440, deviceScaleFactor: 2 });
       expect(String(errors[0])).toContain("did not take effect");
+
+      await controller.handle({ t: "mode", tab: "tab-1", mode: "dom" });
+      density = 2;
+      await controller.handle(px);
+      expect(hub.pixelZoom).toBe(2);
       controller.dispose();
     });
   });
@@ -590,7 +593,7 @@ describe("createScreencast", () => {
     browser.attach({ targetId: "tab-1", sessionId: "cdp-1", type: "page" });
     const capture = () => calls.filter(({ method }) => /Page\.(start|stop)Screencast/.test(method));
 
-    await controller.handle({ t: "mode", tab: "tab-1", mode: "px", quality: "smooth" });
+    await controller.handle({ t: "mode", tab: "tab-1", mode: "px", quality: "balanced" });
     expect(capture()).toEqual([
       {
         method: "Page.startScreencast",

@@ -139,7 +139,7 @@ export function createPxView(options: PxViewOptions): PxView {
         }
       },
       requestKeyframe: () => options.send({ t: "vid-key", tab }),
-      onUnusable: () => options.send({ t: "mode", tab, mode: "px", video: false }),
+      onUnusable: () => options.send({ t: "mode", tab, mode: "px", ...videoOption() }),
     }));
 
   return {
@@ -257,6 +257,8 @@ function createPxFramePainter(createImage: () => HTMLImageElement = () => new Im
 const logicalSizes = new WeakMap<HTMLCanvasElement, { width: number; height: number }>();
 const sharpGrids = new WeakMap<HTMLCanvasElement, TileGrid>();
 const samplers = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>();
+/** The last picture a sharp one was patched from, as it came. */
+const patches = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>();
 
 /** The page's size in CSS pixels, which pointer coordinates are expressed in. */
 function logicalSize(canvas: HTMLCanvasElement): { width: number; height: number } {
@@ -313,18 +315,42 @@ function createCanvasScroll(canvas: HTMLCanvasElement, enabled: () => boolean): 
 /** The canvases whose newest picture is a sharp one. */
 const sharpPictures = new WeakSet<HTMLCanvasElement>();
 
+/**
+ * How many of the screen's pixels each CSS pixel of a picture has, when the picture has one for every
+ * one of them; null for one that is not as dense as the screen. The page may end within a pixel, and
+ * the encoder takes no odd sizes, so it can be up to two short.
+ */
+function screenDensity(
+  canvas: HTMLCanvasElement,
+  page: { width: number; height: number },
+  picture: { width: number; height: number },
+): number | null {
+  const density = canvas.ownerDocument.defaultView?.devicePixelRatio ?? 1;
+  const near = (pixels: number, side: number) => Math.abs(pixels - side * density) < 2;
+  return near(picture.width, page.width) && near(picture.height, page.height) ? density : null;
+}
+
 /** A picture goes where the hand has moved the page, or, with none on it, is simply shown. */
 function showPicture(canvas: HTMLCanvasElement, scroll: PictureScroll, picture: Picture): void {
   const context = canvas.getContext("2d");
   if (context === null) return;
-  logicalSizes.set(canvas, {
+  const { width, height } = picture;
+  const page = {
     width: positiveDimension(picture.logicalWidth),
     height: positiveDimension(picture.logicalHeight),
-  });
+  };
+  const density = screenDensity(canvas, page, picture);
+  logicalSizes.set(
+    canvas,
+    density === null ? page : { width: width / density, height: height / density },
+  );
   if (picture.sharp) sharpPictures.add(canvas);
   else sharpPictures.delete(canvas);
-  if (scroll.picture(picture.source, picture.width, picture.height)) sharpGrids.delete(canvas);
+  if (scroll.picture(picture.source, width, height)) sharpGrids.delete(canvas);
   else paintPicture(canvas, context, picture);
+  // Pixel for pixel: stretched over the box, all its text would blur for that last pixel or two.
+  const shown = screenDensity(canvas, page, canvas);
+  canvas.style.width = shown === null ? "" : `${canvas.width / shown}px`;
 }
 
 /**
@@ -349,6 +375,12 @@ function paintPicture(
       : null;
   if (tiles && grid) {
     // A small change, such as a blinking caret, leaves the sharp picture around it intact.
+    // One copy for all of them: a video frame has its colours converted each time it is drawn.
+    const whole = patches.get(canvas) ?? canvas.ownerDocument.createElement("canvas");
+    patches.set(canvas, whole);
+    if (whole.width !== width) whole.width = width;
+    if (whole.height !== height) whole.height = height;
+    whole.getContext("2d")?.drawImage(source, 0, 0, width, height);
     const tileWidth = canvas.width / grid.columns;
     const tileHeight = canvas.height / grid.rows;
     const toSource = width / canvas.width;
@@ -357,7 +389,7 @@ function paintPicture(
       const y = Math.floor(row * tileHeight);
       const w = Math.ceil(tileWidth);
       const h = Math.ceil(tileHeight);
-      context.drawImage(source, x * toSource, y * toSource, w * toSource, h * toSource, x, y, w, h);
+      context.drawImage(whole, x * toSource, y * toSource, w * toSource, h * toSource, x, y, w, h);
     }
     sharpGrids.set(canvas, grid);
     return;

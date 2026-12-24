@@ -40,6 +40,8 @@ export interface GrabRegion {
   left: number;
   width: number;
   height: number;
+  /** In H.264 with a colour for each pixel (4:4:4), not one for every four. */
+  fullColour?: boolean;
 }
 
 export type GrabEncoderFactory = (
@@ -56,7 +58,7 @@ export interface JpegGrabEvents {
 export type JpegGrabFactory = (
   region: GrabRegion,
   events: JpegGrabEvents,
-) => Pick<VideoEncoder, "close">;
+) => Pick<VideoEncoder, "close" | "pause" | "resume">;
 
 /** ffmpeg's multipart output includes a byte length, including when a JPEG spans pipe reads. */
 export function createJpegReader(onFrame: JpegGrabEvents["onFrame"]): (chunk: Buffer) => void {
@@ -128,9 +130,14 @@ export function multipartFrame(jpeg: Buffer): Buffer {
   ]);
 }
 
-/** JPEG and the display are both full-range; an unconverted stream would show washed-out text. */
+/**
+ * JPEG and the display are both full-range; an unconverted stream would show washed-out text. Without
+ * accurate_rnd colours are rounded down, which made claude.ai's cream paper a green one. The size
+ * stays, so there is nothing to interpolate: `neighbor` gives the colour that four pixels share from
+ * one row and not from the mean of two, which is no further off, and takes a third less time.
+ */
 const TO_VIDEO_COLORS =
-  "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_range=tv:out_color_matrix=bt709,format=yuv420p";
+  "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_range=tv:out_color_matrix=bt709:flags=neighbor+accurate_rnd";
 
 /**
  * A page that scrolls is the same picture, moved: found, it costs a few kilobytes; not found, all its
@@ -139,11 +146,25 @@ const TO_VIDEO_COLORS =
  * stream.
  */
 const SCROLLING = "me=umh:merange=64:scenecut=0:keyint=infinite";
+/**
+ * What the preset does that a page has no use for. It moves by whole pixels, its text takes no fewer
+ * bits in larger blocks, and at this quality the deblocking filter finds nothing to do.
+ */
+const NEEDLESS = "subme=0:8x8dct=0:no-deblock=1:weightp=0";
 
 const encodingArguments = (crf: number, filter: string): string[] => [
   ...["-vf", filter],
   ...["-c:v", "libx264", "-preset", "superfast", "-tune", "zerolatency", "-crf", String(crf)],
-  ...["-x264-params", SCROLLING, "-threads", "3", "-bf", "0", "-fps_mode", "passthrough"],
+  ...[
+    "-x264-params",
+    `${SCROLLING}:${NEEDLESS}`,
+    "-threads",
+    "3",
+    "-bf",
+    "0",
+    "-fps_mode",
+    "passthrough",
+  ],
   ...["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709"],
   ...["-color_trc", "bt709"],
   ...["-flush_packets", "1", "-f", "flv", "-flvflags", "no_duration_filesize", "-"],
@@ -154,18 +175,22 @@ export function ffmpegArguments(crf: number): string[] {
     ...["-hide_banner", "-loglevel", "error"],
     ...["-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "32", "-analyzeduration", "0"],
     ...["-f", "mpjpeg", "-i", "-"],
-    ...encodingArguments(crf, TO_VIDEO_COLORS),
+    ...encodingArguments(crf, `${TO_VIDEO_COLORS},format=yuv420p`),
   ];
 }
 
 export function ffmpegGrabArguments(crf: number, region: GrabRegion, display: string): string[] {
   return [
     ...["-hide_banner", "-loglevel", "error"],
-    ...["-fflags", "nobuffer", "-flags", "low_delay"],
+    // Without nobuffer, which throws away the first picture: the next is a frame's time later.
+    ...["-flags", "low_delay"],
     ...["-f", "x11grab", "-draw_mouse", "0", "-framerate", String(GRAB_FPS)],
     ...["-video_size", `${region.width}x${region.height}`, "-i", `${display}+${region.left},0`],
     // Only a picture that changed at all goes on, so a still page costs nothing to send or show.
-    ...encodingArguments(crf, `${TO_VIDEO_COLORS},mpdecimate=hi=0:lo=0:frac=0:max=0`),
+    ...encodingArguments(
+      crf,
+      `${TO_VIDEO_COLORS},format=${region.fullColour ? "yuv444p" : "yuv420p"},mpdecimate=hi=0:lo=0:frac=0:max=0`,
+    ),
   ];
 }
 
@@ -245,7 +270,7 @@ export const jpegGrabForDisplay =
   (region, events) => {
     return startFfmpeg(
       [
-        ...["-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay"],
+        ...["-hide_banner", "-loglevel", "error", "-flags", "low_delay"],
         ...["-f", "x11grab", "-draw_mouse", "0", "-framerate", "8"],
         ...[
           "-video_size",

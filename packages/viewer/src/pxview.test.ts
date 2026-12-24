@@ -10,6 +10,7 @@ interface FakeDocument {
   addEventListener(type: string, listener: Listener): void;
   removeEventListener(type: string, listener: Listener): void;
   activeElement: FakeCanvas | FakeTextarea | null;
+  defaultView: { devicePixelRatio: number };
   createElement(name: string): FakeCanvas | FakeTextarea;
   body: { appendChild(input: FakeTextarea): FakeTextarea };
 }
@@ -61,6 +62,7 @@ class FakeCanvas {
   readonly dataset: Record<string, string> = {};
   readonly listeners = new Map<string, Set<Listener>>();
   readonly documentListeners = new Map<string, Set<Listener>>();
+  readonly style: Record<string, string> = {};
   className = "";
   tabIndex = -1;
   private intrinsicWidth = 300;
@@ -72,10 +74,10 @@ class FakeCanvas {
     this.painted = image;
   });
   readonly focus = vi.fn();
+  /** So many of the pixels read from it are white, the first ones. */
+  white = 0;
 
-  get ownerDocument(): FakeDocument {
-    return this.parent!.ownerDocument;
-  }
+  ownerDocument!: FakeDocument;
   get parentElement() {
     return this.parent;
   }
@@ -100,7 +102,7 @@ class FakeCanvas {
   setAttribute() {}
   getContext(type: string) {
     const getImageData = (_x: number, _y: number, width: number, height: number) => ({
-      data: new Uint8ClampedArray(width * height * 4),
+      data: new Uint8ClampedArray(width * height * 4).fill(255, 0, this.white * 4),
     });
     return type === "2d" ? { drawImage: this.drawImage, fillRect: () => {}, getImageData } : null;
   }
@@ -148,8 +150,10 @@ class FakeContainer {
       this.canvas.documentListeners.get(type)?.delete(listener);
     },
     activeElement: null,
+    defaultView: { devicePixelRatio: 1 },
     createElement: (name: string) => {
-      if (name === "canvas") return this.canvas;
+      if (name === "canvas")
+        return Object.assign(this.canvas, { ownerDocument: this.ownerDocument });
       if (name === "textarea") return new FakeTextarea(this.ownerDocument);
       throw new Error(`unexpected element ${name}`);
     },
@@ -711,7 +715,24 @@ describe("P2 viewer pixel fallback", () => {
     view.destroy();
   });
 
-  it("shows a still page's own picture after the video frames that came before it", () => {
+  it.each([
+    ["a pixel for each of the screen's is drawn on just those", 1.5, 2560, "1706.6666666666667px"],
+    ["fewer pixels than the screen has fills the box", 1.5, 1707, ""],
+    ["twice as many as CSS pixels fills a box of whole pixels", 2, 3414, "1707px"],
+  ])("a picture with %s", (_, density, pixels, width) => {
+    const { container, view, image } = pixelInputFixture();
+    container.ownerDocument.defaultView.devicePixelRatio = density;
+    const height = Math.floor((775 * pixels) / 1707 / 2) * 2;
+    Object.assign(image, { naturalWidth: pixels, naturalHeight: height });
+    view.handle({ t: "px", tab: "tab-1", data: "page", w: 1707, h: 775 });
+    image.onload!();
+    expect(container.canvas.width).toBe(pixels);
+    expect(container.canvas.style.width).toBe(width);
+    view.destroy();
+  });
+
+  /** A picture view whose decoder gives a frame out when it is told to. */
+  const videoFixture = () => {
     const outputs: ((frame: unknown) => void)[] = [];
     vi.stubGlobal(
       "VideoDecoder",
@@ -742,7 +763,8 @@ describe("P2 viewer pixel fallback", () => {
       },
     );
     vi.stubGlobal("requestAnimationFrame", () => 0);
-    const { view, container, image } = pixelInputFixture();
+    const fixture = pixelInputFixture();
+    const { view } = fixture;
     const file = (data: string) =>
       view.handle({ t: "px", tab: "tab-1", data, w: 800, h: 400, sharp: true });
     const video = (seq: number) =>
@@ -751,6 +773,31 @@ describe("P2 viewer pixel fallback", () => {
         data: new Uint8Array(1),
       });
     view.handle({ t: "vid-cfg", tab: "tab-1", codec: "avc1.64001f", description: "" });
+    return { ...fixture, outputs, file, video };
+  };
+
+  it("reads a video frame no more often when more of a still page has changed", () => {
+    const { view, container, image, outputs, file, video } = videoFixture();
+    const reads = (parts: number, seq: number) => {
+      container.canvas.white = 0;
+      file("still");
+      image.onload!();
+      container.canvas.drawImage.mockClear();
+      container.canvas.white = parts;
+      video(seq);
+      outputs.shift()!(undefined);
+      const drawn = container.canvas.drawImage.mock.calls;
+      expect(drawn.length).toBeGreaterThan(parts);
+      return drawn.filter(([source]) => "displayWidth" in source).length;
+    };
+    const few = reads(3, 1);
+    expect(reads(30, 2)).toBe(few);
+    view.destroy();
+    vi.unstubAllGlobals();
+  });
+
+  it("shows a still page's own picture after the video frames that came before it", () => {
+    const { view, container, image, outputs, file, video } = videoFixture();
     video(1);
     video(2);
     image.src = "";

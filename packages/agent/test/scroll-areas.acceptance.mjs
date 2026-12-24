@@ -184,6 +184,48 @@ try {
     ),
   );
   assert.equal(long.areas[0].still.length, 1);
+  // On a page that takes long to say what lies on top beside its text, one look asks little of it. What
+  // the person reads in is known at once with its header and composer, the rest within a few looks, and
+  // nothing that was known is forgotten.
+  await tab.goto(
+    page(
+      `<div style="position:relative;height:100%;display:flex">
+         <aside style="width:190px;overflow-y:auto"><div>${rows(60)}</div></aside>
+         <div style="flex:1;position:relative"><div id="s" style="position:absolute;inset:0;overflow-y:auto">
+           <div style="position:sticky;top:0;height:50px;background:#eee">header</div>
+           <div style="width:300px;margin:0 auto">${rows(100)}</div>
+           <div style="position:sticky;bottom:0;height:90px;background:#ccc">composer</div>
+         </div>
+         <div style="float:left;margin-top:52px;width:90px;height:24px;position:relative">tool</div></div>
+       </div>`,
+    ),
+  );
+  const looks = await tab.evaluate((source) => {
+    const ask = Document.prototype.elementFromPoint;
+    let asked = 0;
+    Document.prototype.elementFromPoint = function (x, y) {
+      const hit = ask.call(this, x, y);
+      if (hit?.matches("p, p *, [style*=sticky]")) return hit;
+      asked++;
+      for (const end = performance.now() + 8; performance.now() < end;);
+      return hit;
+    };
+    return Array.from({ length: 16 }, () => {
+      asked = 0;
+      const areas = new Function(`return (${source})()`)();
+      const thread = areas.find(({ x }) => x === 190);
+      return { asked, known: areas.every(({ blind }) => !blind), still: thread?.still.length };
+    });
+  }, SCROLL_AREAS_FUNCTION);
+  assert(
+    looks.every(({ asked, known, still }) => asked <= 7 && known && still >= 2),
+    JSON.stringify(looks),
+  );
+  const complete = looks.findIndex(({ still }) => still === 3);
+  assert(
+    complete >= 0 && looks.slice(complete).every(({ still }) => still === 3),
+    JSON.stringify(looks),
+  );
   console.log(JSON.stringify({ ok: true, longMs: Math.round(long.ms) }));
 } finally {
   await browser.close();

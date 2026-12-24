@@ -8,11 +8,13 @@ import { join } from "node:path";
 
 const STARTUP_TIMEOUT_MS = 4000;
 /**
- * A profile's display: the 1280-pixel strip where its windows open and one 3840x2880 picture slot
- * (pixel-window.ts). Xvfb holds the whole framebuffer from the start, 56 MiB at this size; each
- * further slot adds 3840 to the width and 42 MiB to every running profile.
+ * A profile's display: the 1280-pixel strip where its windows open and two 3840x2880 picture slots
+ * (pixel-window.ts), for two devices of one person. Without a slot a picture comes from Chromium's
+ * screencast, which takes three times the processor and shows a few pictures a second. Xvfb holds the
+ * whole framebuffer from the start, 98 MiB at this size; each slot adds 3840 to the width and 42 MiB
+ * to every running profile.
  */
-export const DEFAULT_SCREEN = "5120x2880x24";
+export const DEFAULT_SCREEN = "8960x2880x24";
 
 export interface DisplayEnvironment {
   DISPLAY: string;

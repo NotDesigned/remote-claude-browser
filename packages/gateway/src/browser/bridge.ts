@@ -257,7 +257,7 @@ export async function callAgentBridge(
 
 /**
  * Runs a function in the private world of the session's page, or of one of its frames. It gives what
- * the function returns: by value, or as an object to ask more of.
+ * the function returns: by value, once a promise has it, or as an object to ask more of.
  */
 export async function callInBridgeWorld(
   browser: BrowserHandle,
@@ -278,6 +278,7 @@ export async function callInBridgeWorld(
     functionDeclaration,
     arguments: args.map((value) => ({ value })),
     returnByValue,
+    awaitPromise: returnByValue,
     silent: true,
   })) as RuntimeRemoteResult;
   return answer.result;
@@ -338,6 +339,7 @@ async function evaluateInFrame(
       expression,
       contextId,
       returnByValue,
+      awaitPromise: returnByValue,
       silent: true,
     })) as RuntimeRemoteResult;
   const openWorld = async () => {

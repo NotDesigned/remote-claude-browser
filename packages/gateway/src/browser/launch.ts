@@ -497,6 +497,10 @@ export function chromiumLaunchArgs(
     "--password-store=basic",
     // Software WebGL; without it Chromium blocklists WebGL on this GPU-less host.
     "--enable-unsafe-swiftshader",
+    // A list that scrolls is a layer of its own, as on any screen with more than one pixel to one of
+    // the page. At one to one Chromium keeps coloured edges on its text instead: it draws every step of
+    // a scroll anew, with some identities half of it at a time, and a video blurs those colours.
+    "--enable-prefer-compositing-to-lcd-text",
     // Windows sit unseen on the X display; the mirror still needs their pages to run.
     "--disable-background-timer-throttling",
     "--disable-backgrounding-occluded-windows",
