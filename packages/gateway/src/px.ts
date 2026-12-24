@@ -19,6 +19,7 @@ import type { TargetRef } from "./types";
 import { zoomLevelFor, type BrowserZoom } from "./browser/browser-zoom";
 import { GRAB_MAX_HEIGHT, type PixelWindow } from "./browser/pixel-window";
 import type { AreaWatch } from "./px-areas";
+import { leanDensity, startsLean } from "./px-density";
 import {
   createFfmpegEncoder,
   createGrabEncoder,
@@ -62,16 +63,6 @@ const VIDEO_MIN_FRAME_GAP_MS = 42;
 const SHARP_MOTION_INTERVAL_MS = 3_000;
 /** But not around a page being scrolled: that one is out of date before it is sent, and holds it up. */
 const SHARP_AFTER_INPUT_MS = 500;
-/**
- * The presets trade sharpness for frame rate, which the CPU limits on a host without a GPU. Traffic
- * is not the constraint. A zoom above the viewer's density never applies, so a normal display gets
- * its own full resolution from all of them.
- */
-const CAPTURE_PRESETS: Record<PxQuality, { maxZoom: number }> = {
-  smooth: { maxZoom: 1 },
-  balanced: { maxZoom: 1.5 },
-  sharp: { maxZoom: Number.POSITIVE_INFINITY },
-};
 /** Square, so a portrait phone keeps its full width. Chromium only ever scales frames down. */
 const MAX_FRAME_SIDE = 3840;
 const FRAME_JPEG_QUALITY = 80;
@@ -114,6 +105,8 @@ export interface ScreencastOpts {
   behind?(): boolean;
   /** Someone sees the picture; while nobody does, it stands ready but nothing is encoded. */
   seen?(): boolean;
+  /** How much of its processors the server uses, in percent; null when that is not known. */
+  busy?(): number | null;
   /** The tab's page waits for the answer to a dialog, and draws nothing until then. */
   standsStill?(tabId: string): boolean;
   createVideoEncoder?: VideoEncoderFactory;
@@ -183,6 +176,8 @@ interface TabState {
   target: TargetRef;
   hub: TabHub;
   screencasting: boolean;
+  /** This picture has fewer pixels than the screen of its viewer. */
+  lean: boolean;
   lastFrame?: PixelFrame;
   generation: number;
   queueGeneration: number;
@@ -243,7 +238,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     if (!viewport || !opts.browserZoom || zoomBroken || videoBroken) return 1;
     if (opts.unzoomable?.(state.target.targetId)) return 1;
     if (!videoWanted) return 1;
-    const density = Math.min(viewport.dpr, CAPTURE_PRESETS[quality].maxZoom);
+    const density = quality === "sharp" || !state.lean ? viewport.dpr : leanDensity(viewport.dpr);
     return zoomLevelFor(density, viewport.w, viewport.h);
   };
   const applyMetrics = async (state: TabState, zoom: number): Promise<void> => {
@@ -978,6 +973,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     });
     if (starting) {
       zoomBroken = false;
+      state.lean = startsLean(state.hub.viewport, opts.busy?.() ?? null);
       clearFirstFrameTimer(state);
       state.fallback = undefined;
       delete state.lastFrame;
@@ -1036,6 +1032,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       target,
       hub,
       screencasting: false,
+      lean: false,
       generation: 0,
       queueGeneration: 0,
       queue: Promise.resolve(),
@@ -1116,11 +1113,9 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
         return Promise.resolve();
       }
       const queueGeneration = state.queueGeneration;
-      // Untrusted wire value: anything but a known preset leaves the current one in place.
+      // Untrusted wire value: anything unknown leaves the current one in place.
       const requested =
-        typeof msg.quality === "string" && Object.hasOwn(CAPTURE_PRESETS, msg.quality)
-          ? msg.quality
-          : quality;
+        msg.quality === "sharp" || msg.quality === "balanced" ? msg.quality : quality;
       const videoRequested = msg.mode === "px" && msg.video !== undefined ? msg.video : videoWanted;
       const qualityChanged = requested !== quality || videoRequested !== videoWanted;
       quality = requested;

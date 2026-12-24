@@ -7,7 +7,7 @@ import { createScreencast } from "./px";
 import type { GrabRegion, VideoEncoderEvents, JpegGrabEvents } from "./px-video";
 import type { TargetRef } from "./types";
 
-const PX = { t: "mode", tab: "tab-1", mode: "px", quality: "smooth", video: true } as const;
+const PX = { t: "mode", tab: "tab-1", mode: "px", quality: "balanced", video: true } as const;
 const DOM = { t: "mode", tab: "tab-1", mode: "dom" } as const;
 const TICK_MS = 250;
 
@@ -244,14 +244,14 @@ describe("screen grab", () => {
   });
 
   it("draws at a density of 1 so the page fills the window, and gives the real one back", async () => {
-    const { controller, metrics, window, slots, encoders } = setup({ dpr: 2 });
-    await controller.handle(PX);
+    const { controller, metrics, window, slots, jpegs } = setup({ dpr: 2 });
+    await controller.handle({ ...PX, video: false });
     expect(metrics().at(-1)).toMatchObject({ width: 1441, height: 900, deviceScaleFactor: 1 });
     await controller.handle(DOM);
     expect(metrics().at(-1)).toMatchObject({ deviceScaleFactor: 2 });
     expect(window.restore).toHaveBeenCalledWith("tab-1");
     expect(slots.released).toBe(1);
-    expect(encoders[0]!.closed).toBe(true);
+    expect(jpegs[0]!.closed).toBe(true);
     controller.dispose();
   });
 
@@ -563,7 +563,7 @@ describe("screen grab", () => {
     page.zoomLags = false;
     await controller.handle({ ...PX, quality: "balanced" });
     await vi.advanceTimersByTimeAsync(20);
-    expect(page.density).toBe(1.5);
+    expect(page.density).toBe(2);
     expect(encoders.filter((encoder) => !encoder.closed && !encoder.paused)).toHaveLength(1);
     controller.dispose();
   });

@@ -139,11 +139,13 @@ describe("createScreencast", () => {
       hub.viewport = { w: 1440, h: 900, dpr };
       const errors: unknown[] = [];
       const published: Down[] = [];
+      const server = { busy: 0 };
       const controller = createScreencast({
         browser,
         hubFor: () => hub,
         publish: (message) => published.push(message),
         onError: (error) => errors.push(error),
+        busy: () => server.busy,
         createVideoEncoder: () => ({ write: () => {}, close: () => {} }),
         browserZoom: {
           set: async (_target, level) => void pressed.push(level),
@@ -158,7 +160,7 @@ describe("createScreencast", () => {
         browser.calls
           .filter(({ method }) => method === "Emulation.setDeviceMetricsOverride")
           .map(({ params }) => params);
-      return { browser, hub, pressed, errors, metrics, controller };
+      return { browser, hub, pressed, errors, metrics, controller, server };
     };
     const px = { t: "mode", tab: "tab-1", mode: "px", quality: "sharp", video: true } as const;
 
@@ -201,15 +203,11 @@ describe("createScreencast", () => {
       controller.dispose();
     });
 
-    it("leaves a normal display and lower qualities alone", async () => {
-      const normal = await setup(1);
-      await normal.controller.handle(px);
-      expect(normal.pressed).toEqual([]);
-      normal.controller.dispose();
-      const smooth = await setup(2);
-      await smooth.controller.handle({ ...px, quality: "smooth" });
-      expect(smooth.pressed).toEqual([]);
-      smooth.controller.dispose();
+    it("leaves a normal display alone", async () => {
+      const { pressed, controller } = await setup(1);
+      await controller.handle(px);
+      expect(pressed).toEqual([]);
+      controller.dispose();
     });
 
     it("leaves a phone's mobile viewport only while zoomed", async () => {
@@ -221,10 +219,29 @@ describe("createScreencast", () => {
       controller.dispose();
     });
 
-    it("stops at the zoom the chosen preset allows", async () => {
-      const { pressed, controller } = await setup(2, () => 1.5);
-      await controller.handle({ ...px, quality: "balanced" });
-      expect(pressed).toEqual([1.5]);
+    it("is lean when it begins on a busy server, and stays as it began", async () => {
+      const { browser, pressed, controller, server } = await setup(2, () => pressed.at(-1) ?? 1);
+      const automatic = { ...px, quality: "balanced" } as const;
+      const page = { t: "mode", tab: "tab-1", mode: "dom" } as const;
+      const move = async () => {
+        for (let picture = 0; picture < 60; picture++) {
+          browser.frame("cdp-1", frame(picture, `${picture}`));
+          await vi.advanceTimersByTimeAsync(1_000);
+        }
+      };
+      await controller.handle(automatic);
+      server.busy = 95;
+      await move();
+      expect(pressed).toEqual([2]);
+
+      await controller.handle(page);
+      await controller.handle(automatic);
+      server.busy = 20;
+      await move();
+      expect(pressed).toEqual([2, 1, 1.5]);
+
+      await controller.handle({ ...automatic, quality: "sharp" });
+      expect(pressed).toEqual([2, 1, 1.5, 2]);
       controller.dispose();
     });
 
@@ -576,7 +593,7 @@ describe("createScreencast", () => {
     browser.attach({ targetId: "tab-1", sessionId: "cdp-1", type: "page" });
     const capture = () => calls.filter(({ method }) => /Page\.(start|stop)Screencast/.test(method));
 
-    await controller.handle({ t: "mode", tab: "tab-1", mode: "px", quality: "smooth" });
+    await controller.handle({ t: "mode", tab: "tab-1", mode: "px", quality: "balanced" });
     expect(capture()).toEqual([
       {
         method: "Page.startScreencast",

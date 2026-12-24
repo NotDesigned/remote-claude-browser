@@ -87,8 +87,11 @@ export interface PresenceEntry {
   name: string;
 }
 
-/** What the pixel view favours: frame rate or sharpness. Traffic is not the constraint. */
-export type PxQuality = "smooth" | "balanced" | "sharp";
+/**
+ * How sharp the pixel view is: `balanced` as the server allows when a picture begins, `sharp` as the
+ * viewer's screen at any price.
+ */
+export type PxQuality = "balanced" | "sharp";
 
 export type SnapshotReason = "nav" | "viewport" | "resync";
 
