@@ -3,8 +3,8 @@
  *
  * Text is sharp when each pixel of the picture is one of the viewer's screen, and soft at any density
  * in between. So a screen of two for one gets two where the server has the time for it, and one and a
- * half where not. Measured on four processors of 2.2 GHz with one picture on a laptop: a press is
- * answered 40 ms later at two, and a scroll has 13 to 17 pictures a second instead of 17 to 23.
+ * half where not. On four processors of 2.2 GHz a laptop's picture answers a press as quickly at two
+ * (185 ms) while the rest of the server takes 15 %, and 100 ms later while it takes 45 %.
  *
  * A phone of three for one gets two. That takes no more time than one and a half, as its page is
  * small; at three a scroll has half the pictures.
@@ -19,8 +19,8 @@ const LEAN = 1.5;
 const MOST_PIXELS = 5_500_000;
 /** What a colour for each pixel costs beside one for every four, in pixels of the latter. */
 const FULL_COLOUR = 1.5;
-/** Of all processors of the server, in percent. A picture of twice the pixels takes 10 to 15 more. */
-const BUSY_PERCENT = 60;
+/** Of all processors of the server, in percent, as a picture begins. */
+const BUSY_PERCENT = 35;
 
 interface Viewport {
   w: number;
