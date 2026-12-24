@@ -6,8 +6,8 @@
  * half where not. On four processors of 2.2 GHz a laptop's picture answers a press as quickly at two
  * (185 ms) while the rest of the server takes 15 %, and 100 ms later while it takes 45 %.
  *
- * A phone of three for one gets two. That takes no more time than one and a half, as its page is
- * small; at three a scroll has half the pictures.
+ * A phone gets nearly two whatever its screen has. That takes no more time than one and a half, as its
+ * page is small; at three a scroll has half the pictures.
  *
  * Whether the server is busy is settled as a picture begins. Another density is another size of the
  * browser's window: whoever reads would see the page stop, stretch and jump.
@@ -17,6 +17,13 @@ const LEAN = 1.5;
 
 /** The most pixels a picture may have that is not lean: 1440x815 at two for one has 4.7 million. */
 const MOST_PIXELS = 5_500_000;
+/** Narrower than this is a phone, */
+const PHONE_WIDTH = 480;
+/**
+ * and from this width on many sites lay out for a tablet. A new page has the whole window for a moment,
+ * until it has its zoom, and may decide by that.
+ */
+const TABLET_WIDTH = 768;
 /** What a colour for each pixel costs beside one for every four, in pixels of the latter. */
 const FULL_COLOUR = 1.5;
 /** Of all processors of the server, in percent, as a picture begins. */
@@ -34,10 +41,10 @@ const pixelsOf = ({ w, h, dpr }: Viewport): number => w * h * Math.min(dpr, MOST
 export const isBusy = (percent: number | null): boolean => (percent ?? 0) > BUSY_PERCENT;
 
 export function densityFor(viewport: Viewport, busy: boolean): number {
-  // A phone has few pixels even at two for one, and is never leaner.
-  if (viewport.dpr > MOST) return MOST;
+  const { w, dpr } = viewport;
+  if (w < PHONE_WIDTH) return Math.min(dpr, MOST, (TABLET_WIDTH - 1) / w);
   const lean = busy || pixelsOf(viewport) > MOST_PIXELS;
-  return Math.min(viewport.dpr, lean ? LEAN : MOST);
+  return Math.min(dpr, lean ? LEAN : MOST);
 }
 
 /**

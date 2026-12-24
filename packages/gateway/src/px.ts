@@ -43,6 +43,8 @@ const SHARP_MAX_INTERVAL_MS = 30_000;
 const BURST_GAP_MS = 150;
 /** How long a page may take to show a zoom: a busy one draws nothing until it is free. */
 const ZOOM_SETTLE_MS = 5_000;
+/** The reader's place is not worth a longer wait: a busy page answers late. */
+const PLACE_MS = 500;
 /** A new page that does not show its zoom by then is given it again. */
 const ZOOM_AGAIN_MS = 500;
 /** A page asked while it goes away has no answer; the next one is asked soon after. */
@@ -285,6 +287,11 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     const before = state.hub.pixelZoom;
     if (!opts.browserZoom || zoom === before) return;
     state.hub.pixelZoom = zoom;
+    const place = (act: "notePlace" | "takePlace") =>
+      withDeadline(opts.browserZoom![act](state.target), PLACE_MS, `${act}: no answer`).catch(
+        report,
+      );
+    await place("notePlace");
     try {
       // The window is the larger of the two sizes in between, so the page never sees a narrow one.
       // It gets its size back even if the extension is gone: with the next page the zoom is, too.
@@ -297,6 +304,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
         const shown = await zoomShown(state, zoom, FRAMES_BEFORE_START, ZOOM_SETTLE_MS);
         if (!shown && current(state)) throw new Error(`Browser zoom ${zoom} did not take effect`);
       }
+      await place("takePlace");
     } catch (error) {
       report(error);
       if (zoom > 1) {

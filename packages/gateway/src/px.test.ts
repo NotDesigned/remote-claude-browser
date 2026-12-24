@@ -152,6 +152,8 @@ describe("createScreencast", () => {
           drawn: async (_target, _frames, level) => {
             if (level !== undefined && density() !== level) await new Promise(() => {});
           },
+          notePlace: async () => {},
+          takePlace: async () => {},
         },
         mobile,
       });
