@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.15.0] - 2026-12-24
+
+### 新增
+
+无
+
+### 变更
+
 - 修复：网页用新窗口打开自己网站的页面时（弹出窗口、带 rel=opener 的链接或表单），标签页一直停在「正在切换标签页…」。现在和其他标签页一样很快显示，有图片一直加载不出来时也是。
 - 修复：网页打开空白窗口、过一会儿才往里写内容时，工作台里一直是空白；网页加载完后用脚本把自己整页重写时，工作台仍停在旧内容。
 - 修复：嵌在页面里的其他网站内容，在重连或另一台设备加入后有时变成空白。
@@ -1260,7 +1278,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.14.1...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.14.1...v0.15.0
 [0.14.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.12.0...v0.13.0
