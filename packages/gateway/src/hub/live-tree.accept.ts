@@ -608,6 +608,11 @@ const CASES: { name: string; html?: string; changes: string[] }[] = [
     changes: [`$("link").href = "/none.css"`],
   },
   {
+    name: "a link pointed to a stylesheet whose connection breaks",
+    html: sheet("red"),
+    changes: [`$("link").href = "/lost.css"`],
+  },
+  {
     name: "a stylesheet switched off",
     html: sheet("red"),
     changes: [`$("link").disabled = true`],

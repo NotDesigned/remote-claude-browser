@@ -286,6 +286,7 @@ export async function startFixtureServer(): Promise<FixtureServer> {
     // A frame's own document, some time after the empty one it begins with.
     else if (path === "/late.html")
       setTimeout(() => send("text/html", `<p>late</p>${searchParams.get("then")}`), 60);
+    else if (path === "/lost.css") request.destroy();
     // A picture that is on its way for as long as the page is open.
     else if (path === "/slow.png") return;
     else if (path === "/prosemirror-composer.js") send("text/javascript", composer);
@@ -495,7 +496,9 @@ const WRITE_DOM = `(top, idOf) => {
     switch (node.nodeType) {
       case 1: {
         const tag = node.tagName.toLowerCase();
-        const sheet = node.sheet && [...node.getRootNode().styleSheets].includes(node.sheet) ? rules(node.sheet) : [];
+        const own = node.sheet && [...node.getRootNode().styleSheets].includes(node.sheet) ? rules(node.sheet) : [];
+        // Nobody can read the sheet of a link whose connection broke. It shows nothing either.
+        const sheet = own === "unreadable" ? [] : own;
         // A link is a style in a copy, with the rules of its sheet.
         const out = { t: tag === "link" && sheet.length ? "style" : tag, "#": idOf?.(node), a: {} };
         if (tag === "script" || tag === "noscript") return { t: "script", shown: node.ownerDocument.defaultView.getComputedStyle(node).display !== "none" };
