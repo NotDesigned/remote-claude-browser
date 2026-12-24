@@ -253,13 +253,14 @@ function openedElsewhere(
     assert(first && page, `${name} was not seen`);
     const [, , , , pageBlock, pageTop] = page;
     const touched = Math.min(
-      ...gestures.map(({ from }) => from).filter((from) => from > first[0]),
+      ...gestures.flatMap(({ from, to }) => (to > first[0] ? from : [])),
       ...own.flatMap(({ at, name }) => (name === "jump" && at > first[0] ? at : [])),
     );
-    const wrong = mine!.filter(
-      ([, , , , block, top, read]) =>
-        read < touched && !(block === pageBlock && Math.abs(top - pageTop) <= APART_PX),
-    );
+    const wrong = mine!.filter((frame) => {
+      const [, , , , block, top, read] = frame;
+      if (frame !== first && read >= touched) return false;
+      return block !== pageBlock || Math.abs(top - pageTop) > APART_PX;
+    });
     if (wrong.length === 0) return [];
     // How far from the page's place, as far as a frame that was right tells.
     const right = mine!.find((frame) => !wrong.includes(frame) && frame[0] < touched);
