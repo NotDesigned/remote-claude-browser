@@ -421,6 +421,34 @@ describe("createNavigationController", () => {
     await vi.waitFor(() =>
       expect(chrome.at(-1)).toMatchObject({ url: "https://nowhere.test/", failed: true }),
     );
+    // Chromium tries it again by itself, and of another failure it only says that it has stopped.
+    browser.currentHistory = {
+      currentIndex: 0,
+      entries: [{ id: 1, url: "https://nowhere.test/" }],
+    };
+    browser.emit("Page.frameStartedNavigating", "session-1", {
+      frameId: "main-frame",
+      url: "https://nowhere.test/",
+      loaderId: "again",
+      navigationType: "reload",
+    });
+    expect(chrome.at(-1)).toMatchObject({ failed: true, loading: true });
+    browser.emit("Page.frameStoppedLoading", "session-1", { frameId: "main-frame" });
+    await vi.waitFor(() =>
+      expect(chrome.at(-1)).toMatchObject({
+        url: "https://nowhere.test/",
+        failed: true,
+        loading: false,
+      }),
+    );
+    // On the way to another address, the last one's failure is no news.
+    browser.emit("Page.frameStartedNavigating", "session-1", {
+      frameId: "main-frame",
+      url: "https://somewhere.test/",
+      loaderId: "elsewhere",
+      navigationType: "differentDocument",
+    });
+    expect(chrome.at(-1)?.failed).toBeUndefined();
 
     browser.emit("Page.frameNavigated", "session-1", {
       frame: { ...frame, url: "https://somewhere.test/" },

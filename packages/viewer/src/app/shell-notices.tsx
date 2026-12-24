@@ -130,6 +130,8 @@ export function PageLoadFailed({
         <button
           type="button"
           class={oauth ? "btn" : "btn primary"}
+          // It is being tried again, by this button or by the browser itself.
+          disabled={chrome.failed === true && chrome.loading}
           onClick={() => onReload(chrome.tab)}
         >
           重新加载
