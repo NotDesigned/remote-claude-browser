@@ -307,21 +307,32 @@ describe("D10 recovery triggers", () => {
       applying,
     });
     mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [full(1000)] });
-    const attributes = (attributes: Record<string, string>) =>
+    const attributes = (attributes: Record<string, string>, more = {}) =>
       ({
         type: EventType.IncrementalSnapshot,
         timestamp: 1001,
-        data: { source: IncrementalSource.Mutation, adds: [], attributes: [{ id: 2, attributes }] },
+        data: {
+          source: IncrementalSource.Mutation,
+          adds: [],
+          attributes: [{ id: 2, attributes }],
+          ...more,
+        },
       }) as unknown as eventWithTime;
-    [delta(1001), attributes({ class: "a" }), attributes({ [NATURAL_SIZE]: "300 160" })].forEach(
-      (event, index) =>
-        mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq: index + 2, data: [event] }),
+    [
+      delta(1001),
+      attributes({ class: "a" }),
+      attributes({ [NATURAL_SIZE]: "300 160" }),
+      // The page says that it moves what is read for them.
+      attributes({ [NATURAL_SIZE]: "300 160" }, { moves: true }),
+    ].forEach((event, index) =>
+      mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq: index + 2, data: [event] }),
     );
     const replayer = fakeRrweb.FakeReplayer.instances.at(-1);
     expect(applying.mock.calls).toEqual([
       ["T1", replayer, undefined],
       ["T1", replayer, undefined],
       ["T1", replayer, "pictures"],
+      ["T1", replayer, "moving pictures"],
     ]);
     mirror.teardown();
     fakeRrweb.FakeReplayer.instances.length = 0;

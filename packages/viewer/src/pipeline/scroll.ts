@@ -73,6 +73,8 @@ export interface ScrollFilter extends Stage {
   expectReplayScroll(nodeId: number, x: number, y: number): void;
   /** The page's changes left the scroller at another position here, which is nobody's scroll. */
   kept(tab: TabId, nodeId: number, x: number, y: number): void;
+  /** Puts the scroller where the page has it, unless the person's own scroll is on its way there. */
+  toPage(tab: TabId, nodeId: number): void;
   /** The replay got its new size before the page did, and kept the scroller at its end. */
   keptEnd(tab: TabId, nodeId: number): void;
   /**
@@ -288,6 +290,11 @@ export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
     // What was sent last is a number for another place now.
     if (awaits(tab, nodeId) !== null || stateOf(tab, nodeId).pending !== null)
       report(tab, nodeId, x, y);
+  };
+
+  filter.toPage = (tab, nodeId) => {
+    const page = awaited.get(nodeId);
+    if (page?.tab === tab && page.sentAt === null) place(nodeId, page.last.x, page.last.y);
   };
 
   filter.keptEnd = (tab, nodeId) => {

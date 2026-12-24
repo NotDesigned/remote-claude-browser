@@ -583,6 +583,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
             if (placed !== nodeId) hold();
             const { scrollLeft, scrollTop } = scroller;
             if (scrollTop !== before) scroll.kept(tab, nodeId, scrollLeft, scrollTop);
+            // The copies here can have come before, and moved it.
+            if (resize === "moving pictures" && nodeId !== held) scroll.toPage(tab, nodeId);
           },
         ];
       });

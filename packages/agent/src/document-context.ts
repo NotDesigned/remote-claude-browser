@@ -22,7 +22,7 @@ interface SerializedNode {
 export function captureDocumentContext(
   event: eventWithTime,
   nodeFor: (id: number) => Node | null,
-  naturalSize: (picture: Node) => string | null,
+  naturalSize: (picture: Node, id: number) => string | null,
 ): number[][] | undefined {
   const visit = (node: SerializedNode, frames: number[]): number[] => {
     if (node.type === SERIALIZED_DOCUMENT_NODE) {
@@ -34,7 +34,7 @@ export function captureDocumentContext(
     } else if (node.tagName === "iframe") frames.push(node.id);
     else if (node.tagName === "img") {
       const picture = nodeFor(node.id);
-      const size = picture && naturalSize(picture);
+      const size = picture && naturalSize(picture, node.id);
       if (size) (node.attributes ??= {})[NATURAL_SIZE] = size;
     }
     for (const child of node.childNodes ?? []) visit(child, frames);

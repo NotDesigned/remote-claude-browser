@@ -121,6 +121,12 @@ export interface PartOfChange {
   more?: PartScroller[];
 }
 
+/** What the agent adds to the data of its mutation event about pictures' sizes (NATURAL_SIZE). */
+export interface PictureSizes {
+  /** What is read moves for them in the page too: `overflow-anchor: none` around one says so. */
+  moves?: true;
+}
+
 /** A scroller on the page, for a replay that has only part of what is in it. */
 export interface PartScroller extends ScrollAtEnd {
   /** As rrweb names it in a scroll event, and where it is. */

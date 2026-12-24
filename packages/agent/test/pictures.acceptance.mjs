@@ -1,8 +1,8 @@
 /**
  * Pictures take the same room in the replay as in the page, whether or not the viewer has a copy of
- * them: a page is recorded, and replayed where no picture ever comes. Their size is told as soon as
- * the page is laid out with it, before the scroll the browser makes for it, and the page sees
- * nothing of that.
+ * them: a page is recorded, and replayed where the pictures never come, and where they fail. The
+ * page's changes to them are followed. Their size is told before the scroll the browser makes for
+ * it, and the page sees nothing of that.
  */
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -73,8 +73,8 @@ const CASES = {
 };
 const quoted = (html) => html.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 let number = 0;
-const sections = (late) =>
-  Object.entries(CASES)
+const sections = (late, cases = Object.entries(CASES)) =>
+  cases
     .map(
       ([name, html]) =>
         `<section data-case="${name}">${html
@@ -83,26 +83,61 @@ const sections = (late) =>
     )
     .join("");
 const STYLE =
-  "<style>body{margin:0;font:16px/24px Arial}section{width:200px;overflow:hidden}.square{width:100%;aspect-ratio:1}</style>";
+  "<style>body{margin:0;font:16px/24px Arial}section{width:200px;overflow:hidden}.wide section{width:500px}.square{width:100%;aspect-ratio:1}</style>";
 const framed = (html, sandbox = "") =>
   `<iframe ${sandbox} style="width:300px;height:400px" srcdoc="${quoted(html)}"></iframe>`;
 /** After its document, by when that has been recorded. */
 const LATE_MS = 1_200;
 const PAGE = `<!doctype html><title>Pictures</title>${STYLE}
   <main>${sections("")}${sections("&late")}</main>
+  <main class="wide">${sections("&late")}</main>
   <div id="host"></div>
   <script>document.querySelector("#host").attachShadow({ mode: "open" }).innerHTML =
     ${JSON.stringify(STYLE + sections("&late"))}</script>
   ${framed(`<!doctype html>${STYLE}${sections("&late")}`)}
   ${framed(`<!doctype html>${STYLE}${sections("&late")}`, 'sandbox="allow-scripts"')}`;
+/** How a page has a picture show another file, or the same one at another size. */
+const CHANGES = {
+  "another address": ["<IMG>", (img) => (img.src = "/picture?w=90&h=60&slow")],
+  "an address no more": ["<IMG>", (img) => img.removeAttribute("src")],
+  "a file that is gone": ["<IMG>", (img) => (img.src = "/gone")],
+  "another set": [
+    '<img srcset="/picture?w=600&h=300&N 2x">',
+    (img) => (img.srcset = img.srcset.replace("2x", "3x")),
+  ],
+  "another width": [
+    '<img sizes="150px" srcset="/picture?w=600&h=300&N 600w">',
+    (img) => (img.sizes = "90px"),
+  ],
+  "another source": [
+    '<picture><source srcset="/picture?w=300&h=160&N"><IMG></picture>',
+    (img) => (img.previousSibling.srcset = "/picture?w=70&h=30"),
+  ],
+  "a source no more": [
+    '<picture><source srcset="/picture?w=70&h=30&N"><IMG></picture>',
+    (img) => img.previousSibling.remove(),
+  ],
+  "another window": ['<img sizes="50vw" srcset="/picture?w=600&h=300&N 600w">', () => {}],
+};
+const CHANGED = `<!doctype html><title>Changed</title>${STYLE}<main class="wide">
+  ${sections(
+    "",
+    Object.entries(CHANGES).map(([name, [html]]) => [name, html]),
+  )}</main>`;
+/** Its own observers change the size of pictures further up than what they watch, over and over. */
 const SCROLLED = `<!doctype html><title>Scrolled</title>
   <div id="list" style="height:300px;overflow:auto">
     <img id="above" src="/picture?w=300&h=160&late">
     <p style="height:600px">before</p><p id="read" style="height:900px">read</p>
   </div>
   <img id="part" src="/part">
+  <img id="never" src="/never">
+  <main><div><div><textarea id="text" style="height:50px"></textarea></div></div></main>
   <script>
     window.seen = [];
+    new ResizeObserver(([{ contentRect }]) => {
+      for (const picture of document.images) picture.style.minWidth = contentRect.height + "px";
+    }).observe(text);
     const { observe } = ResizeObserver.prototype;
     ResizeObserver.prototype.observe = function (...args) {
       seen.push("observe");
@@ -139,13 +174,18 @@ function png() {
 let asked = 0;
 const server = createServer((request, response) => {
   const { pathname, searchParams } = new URL(request.url, "http://pictures.test");
-  const html = { "/page": PAGE, "/scrolled": SCROLLED, "/replay": "<!doctype html>" }[pathname];
+  const html = {
+    "/page": PAGE,
+    "/changed": CHANGED,
+    "/scrolled": SCROLLED,
+    "/replay": "<!doctype html>",
+  }[pathname];
   if (html !== undefined) {
     asked = Date.now();
     return void response.writeHead(200, { "content-type": "text/html" }).end(html);
   }
-  // The viewer's copies never come.
-  if (request.headers["x-viewer"]) return;
+  if (request.headers["x-viewer"] === "fail") return void response.writeHead(404).end();
+  if (request.headers["x-viewer"] || pathname === "/never") return;
   if (pathname === "/part") {
     const bytes = png();
     response.writeHead(200, { "content-type": "image/png" });
@@ -159,7 +199,7 @@ const server = createServer((request, response) => {
       response
         .writeHead(200, { "content-type": "image/svg+xml" })
         .end(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"/>`),
-    searchParams.has("late") ? asked + LATE_MS - Date.now() : 0,
+    searchParams.has("late") ? asked + LATE_MS - Date.now() : searchParams.has("slow") ? 400 : 0,
   );
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
@@ -197,6 +237,7 @@ const browser = await puppeteer.launch({
 });
 const record = async (path) => {
   const page = await browser.newPage();
+  await page.setViewport({ width: 1_000, height: 700 });
   page.on("requestfailed", (request) => console.error(request.url(), request.failure()?.errorText));
   await page.evaluateOnNewDocument(() => {
     window.__mirror_chunks = [];
@@ -216,40 +257,83 @@ const sizesIn = (event) =>
     ? event.data.attributes.flatMap(({ attributes }) => attributes.rr_naturalSize ?? [])
     : [];
 
+const delay = (ms) => new Promise((done) => setTimeout(done, ms));
+/** The rooms in a replay of the page's events whose own copies never come, or fail. */
+const replayed = async (events, copies) => {
+  // The gateway takes these from a frame (assets/rewrite.ts).
+  const recorded = JSON.parse(JSON.stringify(events), (name, value) =>
+    name === "sandbox" || name === "srcdoc" ? undefined : value,
+  );
+  const replay = await browser.newPage();
+  await replay.setExtraHTTPHeaders({ "x-viewer": copies });
+  await replay.goto(`${origin}/replay`);
+  await replay.evaluate(viewer.outputFiles[0].text);
+  await replay.evaluate((events) => void (window.replayer = window.replay(events)), recorded);
+  if (copies === "fail")
+    await replay.waitForFunction(() => {
+      const pictures = (root) =>
+        [...root.querySelectorAll("*")].flatMap((element) => {
+          const inside = element.shadowRoot ?? element.contentDocument;
+          return element.localName === "img" ? element : inside ? pictures(inside) : [];
+        });
+      return pictures(window.replayer.iframe.contentDocument).every(({ complete }) => complete);
+    });
+  await replay.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  );
+  const rooms = await replay.evaluate(measure);
+  // With it go the connections that wait for a picture: one host has six.
+  await replay.close();
+  return rooms;
+};
+
 try {
   {
     const { page, events } = await record("/page");
     await page.waitForFunction(() => document.readyState === "complete", { timeout: 60_000 });
-    await new Promise((done) => setTimeout(done, 1_000));
-    // The gateway takes these from a frame (assets/rewrite.ts).
-    const recorded = JSON.parse(JSON.stringify(await events()), (name, value) =>
-      name === "sandbox" || name === "srcdoc" ? undefined : value,
-    );
+    await delay(1_000);
     const rooms = await page.evaluate(measure);
-    const replay = await browser.newPage();
-    await replay.setExtraHTTPHeaders({ "x-viewer": "1" });
-    await replay.goto(`${origin}/replay`);
-    await replay.evaluate(viewer.outputFiles[0].text);
-    const shown = await replay.evaluate(
-      (events, measure) => {
-        window.replayer = window.replay(events);
-        return new Function(`return (${measure})()`)();
-      },
-      recorded,
-      String(measure),
-    );
-    // With it go the connections that wait for a picture: one host has six.
-    await replay.close();
     const cases = Object.keys(CASES).length;
-    assert.equal(rooms.length, 4 * cases);
+    assert.equal(rooms.length, 5 * cases);
     // The page cannot look into its sandboxed frame, which is as the other one.
     const inSandbox = rooms.slice(-cases).map((room) => room.replace("frame 0", "frame 1"));
-    assert.deepEqual(shown, [...rooms, ...inSandbox]);
+    for (const copies of ["never come", "fail"])
+      assert.deepEqual(await replayed(await events(), copies), [...rooms, ...inSandbox], copies);
+  }
+  {
+    const { page, events } = await record("/changed");
+    await page.waitForFunction(() => document.readyState === "complete", { timeout: 60_000 });
+    const follow = async (when) => {
+      const rooms = await page.evaluate(measure);
+      assert.deepEqual(await replayed(await events(), "fail"), rooms, when);
+      return rooms;
+    };
+    const before = await follow("at first");
+    for (const [name, [, change]] of Object.entries(CHANGES))
+      await page.evaluate(
+        (name, change) =>
+          new Function(`return (${change})`)()(
+            document.querySelector(`[data-case="${name}"] img`),
+          ) && undefined,
+        name,
+        String(change),
+      );
+    await delay(100);
+    const [another] = await follow("while a new picture is on its way");
+    assert.equal(another, before[0], "the old picture stays until then");
+    await delay(600);
+    const after = await follow("with other pictures");
+    await page.setViewport({ width: 600, height: 700 });
+    await delay(400);
+    const last = await follow("in another window");
+    const same = (some, others) => some.filter((room, index) => room === others[index]);
+    assert.equal(same(before, after).length, 1, "each change is one that shows");
+    assert.equal(same(after, last).length, before.length - 1);
   }
   {
     const { page, events } = await record("/scrolled");
     await page.waitForFunction(() => list.scrollTop > 600, { timeout: 10_000 });
-    await new Promise((done) => setTimeout(done, 300));
+    await delay(300);
     const before = await events();
     const told = before.findIndex((event) => sizesIn(event).includes("300 160"));
     const scrolled = before.findIndex(
@@ -263,12 +347,17 @@ try {
       "a picture of which only the end is missing was not told of",
     );
     await page.evaluate(() => (above.src = "/gone"));
-    await new Promise((done) => setTimeout(done, 500));
+    await delay(500);
     const gone = (await events())
       .slice(before.length)
       .flatMap(({ data }) => data.attributes ?? [])
       .filter(({ attributes }) => attributes.rr_naturalSize === null);
     assert.equal(gone.length, 1, "a picture the page lost keeps its size");
+    for (const height of [80, 60, 90]) {
+      await page.evaluate((height) => (text.style.height = `${height}px`), height);
+      await delay(100);
+    }
+    assert.equal(await page.evaluate(() => never.style.minWidth), "90px");
     assert.deepEqual(await page.evaluate(() => window.seen), []);
   }
   console.log(`Pictures acceptance: ${Object.keys(CASES).length} ways to lay out a picture.`);
