@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.11.0] - 2026-12-24
+
+### 新增
+
+无
+
+### 变更
+
 - 打字时断线不再丢字：断线期间可以接着打，按回车、点进另一个输入框和点发送按钮也照常，连上后按原来的顺序补发，不丢也不重复。断线期间的其他点击不起作用。
 - 断线期间打的字只会进入当时的那个页面。没能补发时（页面换了，会话关闭或服务重启，或停下来很久才连上），顶栏显示「输入未同步」，输入框改回远程页面现有的内容。
 - 修复：在已有文字中间用中文输入法打字时，断线重连、页面重新同步，或网页改写、更换自己的输入框，正在组的拼音会消失或残留在文字里，选好的词跑到开头或末尾；连续用输入法打字时，重连后的页面十几秒不更新。
@@ -1137,7 +1155,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.10.0...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.9.2...v0.10.0
 [0.9.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.9.0...v0.9.1
