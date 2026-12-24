@@ -129,17 +129,17 @@ class FakeCanvas {
     for (const listener of this.documentListeners.get(type) ?? []) listener(dispatched);
   }
   remove() {
-    if (this.parent?.child === this) this.parent.child = null;
+    if (this.parent?.over === this) this.parent.over = null;
     this.parent = null;
   }
 }
 
 class FakeContainer {
   readonly dataset: Record<string, string> = {};
-  child: FakeCanvas | { kind: "mirror" } | null = { kind: "mirror" };
+  /** What lies over the page. */
+  over: FakeCanvas | null = null;
   readonly canvas = new FakeCanvas();
   readonly inputs = new Set<FakeTextarea>();
-  replaceCount = 0;
   readonly ownerDocument: FakeDocument = {
     addEventListener: (type, listener) => {
       const listeners = this.canvas.documentListeners.get(type) ?? new Set();
@@ -166,10 +166,9 @@ class FakeContainer {
     return input;
   }
 
-  replaceChildren(child?: FakeCanvas | { kind: "mirror" }) {
-    this.replaceCount += 1;
-    this.child = child ?? null;
-    if (child instanceof FakeCanvas) child.parent = this;
+  append(child: FakeCanvas) {
+    this.over = child;
+    child.parent = this;
   }
 }
 
@@ -225,7 +224,6 @@ function pixelInputFixture() {
   const view = createPxView({
     container: container as unknown as HTMLElement,
     send: (message) => sent.push(message),
-    onEnterPx: vi.fn(),
     createImage: () => image as unknown as HTMLImageElement,
   });
   view.selectTab("tab-1");
@@ -588,18 +586,14 @@ describe("P2 viewer pixel fallback", () => {
     expect(sent).toEqual([]);
   });
 
-  it("paints JPEG frames, sends raw viewport input, and swaps cleanly back to a mirror", () => {
+  it("paints JPEG frames over the page, sends raw viewport input, and goes without a trace", () => {
     const container = new FakeContainer();
     const images: FakeImage[] = [];
     const sent: Up[] = [];
     const onPaint = vi.fn();
-    const enterPx = vi.fn(() => container.replaceChildren());
-    const enterDom = vi.fn(() => container.replaceChildren({ kind: "mirror" }));
     const view = createPxView({
       container: container as unknown as HTMLElement,
       send: (message) => sent.push(message),
-      onEnterPx: enterPx,
-      onEnterDom: enterDom,
       onPaint,
       createImage: () => {
         const image = new FakeImage();
@@ -610,19 +604,15 @@ describe("P2 viewer pixel fallback", () => {
 
     view.selectTab("tab-1");
     view.handle({ t: "mode", tab: "tab-1", mode: "px" });
-    expect(enterPx).not.toHaveBeenCalled();
-    expect(container.child).toEqual({ kind: "mirror" });
     view.handle({ t: "px", tab: "tab-1", data: "broken", w: 800, h: 400 });
     images[0]!.onerror!();
     view.handle({ t: "px", tab: "tab-1", data: "jpeg-base64", w: 800, h: 400 });
-    expect(container.child).toEqual({ kind: "mirror" });
-    expect(enterPx).not.toHaveBeenCalled();
+    expect(container.over).toBeNull();
     expect(onPaint).not.toHaveBeenCalled();
     expect(images[1]?.src).toBe("data:image/jpeg;base64,jpeg-base64");
 
     images[1]!.onload!();
-    expect(enterPx).toHaveBeenCalledWith("tab-1");
-    expect(container.child).toBe(container.canvas);
+    expect(container.over).toBe(container.canvas);
     expect(onPaint).toHaveBeenCalledOnce();
     expect(container.canvas.width).toBe(800);
     expect(container.canvas.height).toBe(400);
@@ -647,9 +637,8 @@ describe("P2 viewer pixel fallback", () => {
     ]);
 
     view.handle({ t: "mode", tab: "tab-1", mode: "dom" });
-    expect(enterDom).toHaveBeenCalledWith("tab-1");
     expect(view.getCanvas()).toBeNull();
-    expect(container.child).toEqual({ kind: "mirror" });
+    expect(container.over).toBeNull();
     expect(container.canvas.listeners.get("mousedown")?.size).toBe(0);
 
     view.handle({ t: "px", tab: "tab-1", data: "late", w: 1, h: 1 });
@@ -662,7 +651,6 @@ describe("P2 viewer pixel fallback", () => {
     const view = createPxView({
       container: container as unknown as HTMLElement,
       send: vi.fn(),
-      onEnterPx: vi.fn(),
       createImage: () => {
         const image = new FakeImage();
         images.push(image);
@@ -829,7 +817,6 @@ describe("P2 viewer pixel fallback", () => {
     const view = createPxView({
       container: container as unknown as HTMLElement,
       send: vi.fn(),
-      onEnterPx: vi.fn(),
       createImage: () => {
         const image = new FakeImage();
         images.push(image);
@@ -867,15 +854,11 @@ describe("P2 viewer pixel fallback", () => {
     expect(view.getCanvas()).toBeNull();
   });
 
-  it("leaves the mirror host untouched while DOM mode owns it", () => {
+  it("lays nothing over the page until there is a picture", () => {
     const container = new FakeContainer();
-    const enterPx = vi.fn();
-    const enterDom = vi.fn();
     const view = createPxView({
       container: container as unknown as HTMLElement,
       send: vi.fn(),
-      onEnterPx: enterPx,
-      onEnterDom: enterDom,
     });
 
     view.selectTab("tab-1");
@@ -883,9 +866,6 @@ describe("P2 viewer pixel fallback", () => {
     view.selectTab("tab-2");
     view.handle({ t: "mode", tab: "tab-2", mode: "px" });
 
-    expect(container.replaceCount).toBe(0);
-    expect(container.child).toEqual({ kind: "mirror" });
-    expect(enterPx).not.toHaveBeenCalled();
-    expect(enterDom).not.toHaveBeenCalled();
+    expect(container.over).toBeNull();
   });
 });

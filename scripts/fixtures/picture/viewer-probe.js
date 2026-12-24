@@ -42,6 +42,25 @@
     }
   };
 
+  const page = () => {
+    const replay = document.querySelector("#mirror-host .mirror-stage:not([data-parked]) iframe");
+    const page = replay?.contentDocument;
+    return page?.querySelector("iframe")?.contentDocument ?? page;
+  };
+  /** The lines of the page itself, replayed under the picture, and where each begins. */
+  const replayed = (height) => {
+    const rows = page()?.querySelectorAll(".row");
+    if (!rows?.length) return [];
+    // One is asked, as the boxes between them are far above.
+    const known = 800;
+    const top = rows[known].getBoundingClientRect().top;
+    const from = Math.floor(known - top / ROW);
+    return Array.from({ length: Math.ceil(height / ROW) + 1 }, (_, at) => from + at).map((row) => ({
+      row,
+      y: Math.round(top + (row - known) * ROW),
+    }));
+  };
+
   const strip = document.createElement("canvas");
   const ink = strip.getContext("2d", { willReadFrequently: true });
   /** Reads the barcodes of a picture of the page: the page's scroll position they show. */
@@ -53,6 +72,8 @@
     ink.drawImage(source, LEFT * scale, 0, shown * scale, sourceHeight, 0, 0, shown, height);
     const { data } = ink.getImageData(0, 0, strip.width, height);
     const dark = (cell, y) => data[(y * strip.width + cell * CELL + CELL / 2) * 4] < 128;
+    /** The page itself is seen there, under the picture. */
+    const clear = (y) => data[(y * strip.width + CELL / 2) * 4 + 3] === 0;
     const tops = [];
     let covered = 0;
     const first = HEADER + 2;
@@ -61,6 +82,7 @@
       // The clock goes from white to black where a line begins.
       if (!dark(0, y) || dark(0, y - 1)) continue;
       const at = Math.min(y + 12, last - 1);
+      if (clear(y) || clear(at)) continue;
       let row = 0;
       let parity = 0;
       for (let bit = 0; bit < 12; bit++)
@@ -72,6 +94,12 @@
       covered += Math.min(ROW, last - y);
       tops.push(row * ROW - y + HEADER);
     }
+    if (Array.from({ length: last - first }, (_, y) => first + y).some(clear))
+      for (const { row, y } of replayed(height)) {
+        if (y <= first || y >= last || !clear(y)) continue;
+        covered += Math.min(ROW, last - y);
+        tops.push(row * ROW - y + HEADER);
+      }
     const pixel = (x, y) => [
       ...data.slice((y * strip.width + x) * 4, (y * strip.width + x) * 4 + 3),
     ];
@@ -131,6 +159,12 @@
         pixels: at.canvas.width,
       }
     );
+  };
+
+  probe.replayed = () => {
+    const [{ row, y }] = replayed(ROW);
+    const fitted = page().querySelectorAll("[data-mirror-bar]").length;
+    return { top: row * ROW - y + HEADER, fitted };
   };
 
   if (window.VideoDecoder) {

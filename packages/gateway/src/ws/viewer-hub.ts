@@ -343,11 +343,10 @@ export function createViewerHub(deps: ViewerHubDeps) {
     replaceSessionOnConnect: true,
     requireConnectionKey: true,
     // The tab in front, and no other: a page takes in no other, and asks for one as it shows it.
-    // One in picture mode has its picture.
     hubsForSession(sid) {
       const tabs = registry.get(sid)?.tabs;
       const hub = tabs?.hubFor(tabs.activeTabId ?? "");
-      return hub === undefined || hub.mode === "px" ? [] : [hub];
+      return hub === undefined ? [] : [hub];
     },
     liveTree: deps.liveTree === true,
     viewerConn: deps.viewerConn,
@@ -438,7 +437,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
         deps.touch(sid);
         const tab = runtime.tabs.activeTabId;
         const hub = tab === undefined ? undefined : runtime.tabs.hubFor(tab);
-        if (hub?.mode === "dom" && viewer.canCatchUp) showTab(viewer, hub.tabId, hub);
+        if (hub !== undefined && viewer.canCatchUp) showTab(viewer, hub.tabId, hub);
       }
       broadcastStatus();
       deps.onPresence?.(sid);

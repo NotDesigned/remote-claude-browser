@@ -2,14 +2,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EventType, type Down, type Up } from "@mirror/protocol";
 import type { Mirror } from "./mirror";
 import { BRIEF_LOSS_MS, createPresentation, defersViewport, editingIn } from "./presentation";
+import type { ViewMode } from "./client-session";
 import type { PxView, PxViewOptions } from "./pxview";
 
 /** A picture that, left while it scrolls, still has a wheel for the page it showed. */
 vi.mock("./pxview", () => ({
-  createPxView({ send }: Pick<PxViewOptions, "send">): PxView {
+  createPxView({ send, onPaint }: Pick<PxViewOptions, "send" | "onPaint">): PxView {
     let shown: string | undefined;
     return {
-      handle: () => {},
+      handle: (message) => message.t === "vid" && onPaint?.(),
       selectTab(tab) {
         if (shown !== undefined && shown !== tab) send(lastWheel(shown));
         shown = tab;
@@ -49,7 +50,7 @@ function tabs(active: string, answered = 0, ids = ["a", "b"]): Extract<Down, { t
   };
 }
 
-function fixture(entryTab: string | null = null) {
+function fixture(entryTab: string | null = null, entryMode: ViewMode | null = null) {
   vi.useFakeTimers();
   const host = {
     clientWidth: 1280,
@@ -57,7 +58,12 @@ function fixture(entryTab: string | null = null) {
     inert: false,
     contains: () => false,
     ownerDocument: {
-      defaultView: { devicePixelRatio: 1 },
+      defaultView: {
+        devicePixelRatio: 1,
+        setTimeout,
+        clearTimeout,
+        requestAnimationFrame: (callback: () => void) => setTimeout(callback, 16),
+      },
       activeElement: null as unknown,
       hidden: false,
     },
@@ -79,6 +85,7 @@ function fixture(entryTab: string | null = null) {
     resizeAhead: vi.fn(),
     keepTabs: vi.fn(),
     compositionEnded: vi.fn(),
+    pictured: vi.fn(),
     teardown: vi.fn(),
   } satisfies Mirror;
   const send = vi.fn<(message: Up) => void>();
@@ -90,7 +97,7 @@ function fixture(entryTab: string | null = null) {
     mirror,
     send,
     entryTab,
-    entryMode: entryTab === null ? null : "dom",
+    entryMode: entryTab === null ? entryMode : "dom",
     preferredQuality: () => "balanced",
     onLeaveTab,
     onTab: vi.fn(),
@@ -100,13 +107,16 @@ function fixture(entryTab: string | null = null) {
     hold: vi.fn(),
     onGone,
     onPaint: vi.fn(),
+    onPlaced: vi.fn(),
+    onReleased: vi.fn(),
+    onFitted: vi.fn(),
   });
   const hello = (role: "driver" | "viewer" = "driver", resumed?: string[]) =>
     controller.handle({ t: "hello", viewerId: "me", role, sessionId: "fixture", resumed });
   controller.connectionChanged("open", false);
   hello();
   controller.handle(tabs("a"));
-  vi.runOnlyPendingTimers();
+  vi.advanceTimersByTime(1);
   const sent = () => send.mock.calls.map(([message]) => message);
   /** Clicks a tab, and returns the number the gateway answers that click with. */
   const click = (tab: string): number => {
@@ -509,22 +519,69 @@ describe("viewer presentation", () => {
     });
   });
 
-  it("uses pixel snapshots only for geometry and gates delayed input to the owning mode", () => {
+  it("keeps the page behind its picture, and gates delayed input to the owning mode", () => {
     const { controller, mirror, host, sent } = fixture();
     controller.handle({ t: "mode", tab: "a", mode: "px" });
+    expect(mirror.pictured).toHaveBeenLastCalledWith(true);
     mirror.handle.mockClear();
     controller.handle(snapshot("b"));
     controller.handle(snapshot("a", 900, 650));
     expect(host.inert).toBe(true);
     controller.handle(snapshot());
-    expect(mirror.handle).not.toHaveBeenCalled();
+    expect(mirror.handle.mock.calls).toEqual([[snapshot("a", 900, 650)], [snapshot()]]);
     expect(sent().at(-1)).toEqual({ t: "view-ack", tab: "a", epoch: 2 });
     expect(controller.canInput("a", "px")).toBe(true);
     expect(controller.canInput("a", "dom")).toBe(false);
 
     controller.handle({ t: "mode", tab: "a", mode: "dom" });
-    controller.handle(snapshot());
-    expect(mirror.handle).toHaveBeenCalledExactlyOnceWith(snapshot());
+    expect(mirror.pictured).toHaveBeenLastCalledWith(false);
+  });
+
+  it("puts the page together behind the picture it opens in once that is there", () => {
+    const frame: Down = {
+      t: "vid",
+      tab: "a",
+      seq: 1,
+      key: true,
+      w: 1,
+      h: 1,
+      data: new Uint8Array(),
+    };
+    const pages = ({ mirror }: ReturnType<typeof fixture>) =>
+      mirror.handle.mock.calls.filter(([message]) => message.t === "snapshot").length;
+    const open = () => {
+      const f = fixture(null, "px");
+      f.controller.handle(snapshot());
+      return f;
+    };
+    const shown = open();
+    shown.controller.handle({ t: "mode", tab: "a", mode: "px" });
+    shown.controller.handle(frame);
+    // Not before it is on the screen.
+    expect(pages(shown)).toBe(0);
+    vi.advanceTimersByTime(100);
+    expect(pages(shown)).toBe(1);
+    shown.controller.handle(snapshot());
+    expect(pages(shown)).toBe(2);
+
+    const never = open();
+    vi.advanceTimersByTime(4_000);
+    expect(pages(never)).toBe(1);
+  });
+
+  it("asks the next connection again for the mode the last one did not answer", () => {
+    const { controller, hello, sent } = fixture();
+    controller.snapshotApplied(snapshot());
+    controller.requestMode("px", "balanced");
+    controller.connectionChanged("closed", true);
+    controller.connectionChanged("open", true);
+    const before = sent().length;
+    hello("driver", ["a"]);
+    controller.handle(tabs("a"));
+    const modes = sent()
+      .slice(before)
+      .filter((message) => message.t === "mode");
+    expect(modes).toMatchObject([{ tab: "a", mode: "px" }]);
   });
 
   it("lets a scroll that ends with its tab tell that page where it ends", () => {

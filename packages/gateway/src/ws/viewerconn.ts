@@ -15,6 +15,9 @@
  *
  * A hidden page keeps its connection but gets nothing that has to be seen (UNSEEN). Its place in
  * each tab's stream stays where it was, and the viewer hub catches it up from there once it shows.
+ *
+ * A viewer that shows the page's picture keeps the page behind it. A whole page is large, and the
+ * picture's frames would wait for it on a slow link: it goes piece by piece between them (`waiting`).
  */
 import { encodeWithInlineSheets, sheetsOf } from "../hub/snapshot-sheets";
 import { serializedDown } from "../hub/tabhub";
@@ -44,6 +47,10 @@ export const SLOW_VIEWER_CLOSE_CODE = 1013;
 export const PX_MAX_IN_FLIGHT = 2;
 /** Without acknowledgements (lost ack, old viewer) resume sending after this long. */
 export const PX_ACK_TIMEOUT_MS = 2_000;
+/** Of what goes behind a picture, so many pieces are on their way at a time. */
+const BEHIND_ON_THE_WAY = 2;
+/** The first picture, which the page is not to hold up, may not come. */
+const FIRST_PICTURE_MS = 3_000;
 const WS_OPEN = 1;
 
 export interface ViewerSocket {
@@ -67,6 +74,14 @@ export interface ViewerConnOpts {
   plainIds?: boolean;
   /** It takes a large message in pieces (protocol's pieces.ts). */
   pieces?: boolean;
+  /**
+   * It keeps the page behind its picture, and asks for that at once (`first`) or not yet. A page
+   * opened before the upgrade (0.14.1 and earlier) does not: until it is reloaded, the whole page
+   * comes when its picture ends.
+   */
+  picture?: "first" | "later";
+  /** Calls back once what was sent so far has come. */
+  whenHere?: (callback: () => void) => void;
   catchUpIntervalMs?: number;
   stallCloseMs?: number;
   /** It is closed for being too slow: what was the matter. */
@@ -90,6 +105,16 @@ const UNSEEN: ReadonlySet<Down["t"]> = new Set([
   "server-status",
   "clip",
 ] satisfies Down["t"][]);
+
+/** The page itself, whose messages have to come in order. */
+const PAGE: ReadonlySet<Down["t"] | "css"> = new Set([
+  "css",
+  "snapshot",
+  "delta",
+  "resync",
+  "caught-up",
+  "subtree",
+] satisfies (Down["t"] | "css")[]);
 
 type PxMsg = Extract<Down, { t: "px" }>;
 type SnapshotDown = Extract<Down, { t: "snapshot" }>;
@@ -128,6 +153,15 @@ export class ViewerConn {
   private readonly catchUpIntervalMs: number;
   private readonly stallCloseMs: number;
   private readonly onSlow: ViewerConnOpts["onSlow"];
+  private readonly keepsPage: boolean;
+  private readonly whenHere: ViewerConnOpts["whenHere"];
+  /** It shows a picture, or is about to. */
+  private pictured: boolean;
+  /** Until its first picture is on its way, the page waits for that. */
+  private firstPicture: NodeJS.Timeout | undefined;
+  /** What goes behind the picture, in pieces: a text begun is not to be cut by another. */
+  private waiting: Serialized[] = [];
+  private onTheWay = 0;
   private stalledAt = 0;
   private readonly lastCatchUpAt = new Map<TabId, number>();
   private readonly pendingCatchUps = new Map<
@@ -153,6 +187,14 @@ export class ViewerConn {
     this.onSlow = opts.onSlow;
     this.knownSheets = opts.knownSheets ? new Set(opts.knownSheets) : undefined;
     this.pieces = opts.pieces ?? false;
+    this.whenHere = opts.whenHere;
+    this.keepsPage = opts.picture !== undefined;
+    this.pictured = opts.picture === "first";
+    if (this.pictured)
+      this.firstPicture = setTimeout(() => {
+        this.pictured = false;
+        this.pictureCame();
+      }, FIRST_PICTURE_MS).unref();
   }
 
   get isStalled(): boolean {
@@ -204,9 +246,27 @@ export class ViewerConn {
     if (msg.t === "mode" || msg.t === "resync") this.resetPx(msg.tab);
     if (msg.t === "vid") this.videoFlow(msg.tab).sent(msg.seq);
 
-    this.write(msg.t === "snapshot" ? this.snapshotFrame(msg, serialized) : serialized);
+    this.write(msg.t === "snapshot" ? this.snapshotFrame(msg, serialized) : serialized, msg.t);
     this.advanceCursor(msg);
+    if (msg.t === "vid") this.pictureCame();
+    if (msg.t === "mode") this.modeSaid(msg.mode);
     return true;
+  }
+
+  private modeSaid(mode: "dom" | "px"): void {
+    // One that asks for its picture first is told of the mode before that.
+    if (this.firstPicture !== undefined && mode === "dom") return;
+    const ends = this.pictured && mode === "dom";
+    this.pictured = mode === "px";
+    this.sendWaiting();
+    if (ends && !this.keepsPage) this.sendCatchUp(this.getJoinPayload());
+  }
+
+  private pictureCame(): void {
+    if (this.firstPicture === undefined) return;
+    clearTimeout(this.firstPicture);
+    this.firstPicture = undefined;
+    this.sendWaiting();
   }
 
   /** Sends the stylesheets this client lacks, then returns the snapshot frame that refers to them. */
@@ -217,7 +277,7 @@ export class ViewerConn {
     for (const [hash, text] of sheets) {
       if (this.knownSheets.has(hash)) continue;
       this.knownSheets.add(hash);
-      this.write(encodeMsg({ t: "css", hash, text }));
+      this.write(encodeMsg({ t: "css", hash, text }), "css");
     }
     return serialized ?? encodeMsg(msg);
   }
@@ -239,6 +299,7 @@ export class ViewerConn {
         msg.t === "snapshot"
           ? this.snapshotFrame(msg, serializedDown(msg))
           : (serializedDown(msg) ?? encodeMsg(msg)),
+        msg.t,
       );
       this.advanceCursor(msg);
     }
@@ -367,6 +428,8 @@ export class ViewerConn {
     this.pendingCatchUps.clear();
     if (this.drainTimer !== null) clearTimeout(this.drainTimer);
     this.drainTimer = null;
+    clearTimeout(this.firstPicture);
+    this.waiting = [];
   }
 
   private videoFlow(tab: TabId): ReturnType<typeof createVideoFlow> {
@@ -401,7 +464,8 @@ export class ViewerConn {
   private writePx(flow: PxFlow, serialized: Serialized): void {
     flow.inFlight++;
     flow.lastSentAt = this.now();
-    this.write(serialized);
+    this.write(serialized, "px");
+    this.pictureCame();
   }
 
   private flushPx(tab: TabId, flow: PxFlow): void {
@@ -439,14 +503,40 @@ export class ViewerConn {
     this.videoFlows.delete(tab);
   }
 
-  private write(serialized: Serialized): void {
+  private write(serialized: Serialized, kind: Down["t"] | "css"): void {
     const whole =
       this.plainIds && typeof serialized === "string" && serialized.includes('"steps":1')
         ? JSON.stringify(decodeDown(serialized))
         : serialized;
-    for (const message of this.pieces ? piecesOf(whole) : [whole])
-      if (typeof message === "string") this.socket.send(message);
-      else this.socket.send(message, { compress: false, binary: true });
+    const pieces = this.pieces ? piecesOf(whole) : [whole];
+    const large = pieces.length > 1;
+    const waits =
+      this.waiting.length > 0
+        ? PAGE.has(kind) || (large && typeof whole === "string")
+        : this.pictured && large && PAGE.has(kind) && this.whenHere !== undefined;
+    if (!waits) return pieces.forEach((piece) => this.put(piece));
+    this.waiting.push(...pieces);
+    this.sendWaiting();
+  }
+
+  private put(message: Serialized): void {
+    if (typeof message === "string") this.socket.send(message);
+    else this.socket.send(message, { compress: false, binary: true });
+  }
+
+  /** What waits goes as there is room for it beside a picture, or at once without one. */
+  private sendWaiting(): void {
+    const room = () =>
+      !this.pictured || (this.firstPicture === undefined && this.onTheWay < BEHIND_ON_THE_WAY);
+    while (this.waiting.length > 0 && this.isOpen() && room()) {
+      this.put(this.waiting.shift()!);
+      if (!this.pictured) continue;
+      this.onTheWay++;
+      this.whenHere!(() => {
+        this.onTheWay--;
+        this.sendWaiting();
+      });
+    }
   }
 
   private markStalled(): void {

@@ -2,6 +2,7 @@ import type { ScrollArea } from "@mirror/protocol";
 import { describe, expect, it } from "vitest";
 import { MARK_COLUMNS } from "./px-shift";
 import { areaAt, createPictureScroll, without } from "./px-scroll";
+import type { Under } from "./px-under";
 
 const WIDTH = 100;
 const HEIGHT = 600;
@@ -12,6 +13,8 @@ const ink = (y: number) => {
   return 40 + ((Math.imul(mixed ^ (mixed >>> 13), 0x297a2d39) >>> 24) % 199);
 };
 const PAPER = 250;
+/** The page itself is seen there, under the picture. */
+const CLEAR = 0;
 
 /** A canvas that is one column of brightness, drawn into like a real one. */
 class FakeCanvas {
@@ -36,6 +39,9 @@ class FakeCanvas {
       fillStyle: "",
       fillRect: (_x: number, y: number, _w: number, h: number) => {
         for (let row = y; row < y + h; row++) at(row, PAPER);
+      },
+      clearRect: (_x: number, y: number, _w: number, h: number) => {
+        for (let row = y; row < y + h; row++) at(row, CLEAR);
       },
       drawImage: (source: FakeCanvas, ...box: number[]) => {
         const [sy, sh, dy, dh] =
@@ -93,7 +99,7 @@ const area = (over: Partial<ScrollArea> = {}): ScrollArea => ({
   ...over,
 });
 
-function setup(areas = [area()], enabled = true, look: Look = {}) {
+function setup(areas = [area()], enabled = true, look: Look = {}, under?: Under) {
   let clock = 0;
   const frames: (() => void)[] = [];
   const canvas = pictureAt(1000, look);
@@ -102,6 +108,7 @@ function setup(areas = [area()], enabled = true, look: Look = {}) {
     canvas: canvas as unknown as HTMLCanvasElement,
     size: () => ({ width: WIDTH, height: HEIGHT }),
     enabled: () => enabled,
+    ...(under && { under: () => under }),
     rest(picture) {
       rested.push(picture as unknown as FakeCanvas);
       canvas.pixels = [...(picture as unknown as FakeCanvas).pixels];
@@ -168,25 +175,50 @@ describe("a picture that scrolls with the hand", () => {
     expect(comes(1150)).toBe(false);
   });
 
-  it("shows earlier pictures again when the hand turns back", () => {
-    const { wheel, frame, canvas, comes } = setup();
-    wheel(300);
-    comes(1300);
-    wheel(-300);
+  it("shows the page itself where no picture is, once that knows what is there", () => {
+    let knows: number | null = null;
+    const asked: unknown[] = [];
+    const { wheel, frame, canvas, comes } = setup(
+      [area()],
+      true,
+      {},
+      {
+        look: (_picture, at, down) => void asked.push(["look", at, down]),
+        show: (to) => (asked.push(to), knows),
+        lost: () => void asked.push("lost"),
+        end: () => {},
+      },
+    );
+    wheel(60);
     frame();
-    expect(canvas.pixels.slice(HEADER + 300)).toEqual(pictureAt(1000).pixels.slice(HEADER + 300));
-    expect(canvas.pixels[200]).toBe(ink(200 + 1000));
-  });
-
-  it("shows an earlier picture at the size of the one that moves", () => {
-    // A page at rest has a picture with all the pixels of the screen; one that moves has fewer.
-    const { wheel, frame, canvas, comes } = setup([area()], true, { sharp: 3 });
-    wheel(260);
-    comes(1260);
-    wheel(-260);
+    // The hand is followed before anything is looked for.
+    expect(asked).toEqual([]);
+    expect(canvas.pixels[HEIGHT - 61]).toBe(ink(HEIGHT - 61 + 1060));
+    wheel(40);
+    asked.length = 0;
     frame();
-    expect(canvas.height).toBe(HEIGHT);
-    for (const y of [HEADER, 150, 299, 400]) expect(canvas.pixels[y]).toBe(ink(y + 1000));
+    expect(asked).toEqual([["look", 0, true], 100]);
+    expect(canvas.pixels.slice(HEIGHT - 100)).toEqual(Array<number>(100).fill(PAPER));
+    knows = 0;
+    frame();
+    // Without the last rows of the picture, which what lies next to it shades.
+    expect(canvas.pixels.slice(HEIGHT - 103)).toEqual(Array<number>(103).fill(CLEAR));
+    expect(canvas.pixels[HEIGHT - 104]).toBe(ink(HEIGHT - 104 + 1100));
+    expect(canvas.pixels[HEADER - 1]).toBe(1);
+    // Nor with the line that the picture ends within, which the page here has whole.
+    knows = 12;
+    frame();
+    expect(canvas.pixels.slice(HEIGHT - 112)).toEqual(Array<number>(112).fill(CLEAR));
+    expect(canvas.pixels[HEIGHT - 113]).toBe(ink(HEIGHT - 113 + 1100));
+    // Each picture says anew where the page is, and the hand may have turned back.
+    comes(1100);
+    wheel(-200);
+    asked.length = 0;
+    frame();
+    expect(asked).toEqual([["look", 100, false], -100]);
+    expect(canvas.pixels[HEADER]).toBe(CLEAR);
+    comes(1100, { line: (y) => ink(y + 77777) });
+    expect(asked).toContain("lost");
   });
 
   it("leaves in its place what comes over the page only as it scrolls", () => {
@@ -201,14 +233,12 @@ describe("a picture that scrolls with the hand", () => {
       canvas.pixels.map((pixel, y) => (pixel === 2 ? y : -1)).filter((y) => y >= 0);
     const place = Array.from({ length: BUTTON.h }, (_, at) => BUTTON.y + at);
     expect(shown()).toEqual(place);
-    // The text it lies over now is on an earlier picture.
-    expect(canvas.pixels[250]).toBe(ink(250 + 1160));
+    // The text it lies over on the picture is on none.
+    expect(canvas.pixels[250]).toBe(PAPER);
     comes(1160, { button: true });
     wheel(150);
     frame();
     expect(shown()).toEqual(place);
-    // The text it lay over then is on the first picture alone.
-    expect(canvas.pixels[150]).toBe(ink(150 + 1310));
   });
 
   it("does not go back when something comes over the page far ahead of its picture", () => {

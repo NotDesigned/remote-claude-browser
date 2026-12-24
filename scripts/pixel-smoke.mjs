@@ -190,6 +190,20 @@ try {
     assert.equal(await toolbarVisible(), true);
   }
   checks.toolbarVisibleDesktopTabletMobile = true;
+  /** The page goes on behind its picture, which covers all of it. */
+  const pictureOverPage = () =>
+    page.evaluate(() => {
+      const box = document.querySelector("#mirror-host").getBoundingClientRect();
+      const at = [0.02, 0.5, 0.98].flatMap((x) => [0.02, 0.5, 0.98].map((y) => [x, y]));
+      return (
+        document.querySelectorAll("#mirror-host iframe").length === 1 &&
+        at.every(([x, y]) =>
+          document
+            .elementFromPoint(box.left + box.width * x, box.top + box.height * y)
+            .matches(".px-canvas"),
+        )
+      );
+    });
   await page.waitForFunction(
     () => document.querySelector("#mirror-host")?.getAttribute("data-input-ready") === "true",
   );
@@ -212,7 +226,7 @@ try {
   await page.waitForFunction(
     () => document.querySelector("#mirror-host")?.getAttribute("data-input-ready") === "true",
   );
-  assert.equal(await page.locator("#mirror-host iframe").count(), 0);
+  assert.equal(await pictureOverPage(), true);
   await page.waitForFunction(() => {
     const canvas = document.querySelector("#mirror-host canvas");
     return (
@@ -273,7 +287,7 @@ try {
   );
   await page.waitForTimeout(500);
   assert.equal(await page.locator("#mirror-host canvas").count(), 1);
-  assert.equal(await page.locator("#mirror-host iframe").count(), 0);
+  assert.equal(await pictureOverPage(), true);
   assert.equal(views.length, countBefore);
   checks.backgroundSnapshotDoesNotReplacePicture = true;
   socket.close(1012, "controlled reconnect");
@@ -288,11 +302,11 @@ try {
   assert.equal(await page.locator("#mirror-host canvas").count(), 1);
   checks.reconnectPreservesPictureAndRenegotiates = true;
   await page.locator('[data-view-mode="dom"]').click();
-  await page.locator("#mirror-host iframe").waitFor();
+  await page.locator("#mirror-host canvas").waitFor({ state: "detached" });
   await page.waitForFunction(
     () => document.querySelector("#mirror-host")?.getAttribute("data-input-ready") === "true",
   );
-  assert.equal(await page.locator("#mirror-host canvas").count(), 0);
+  assert.equal(await page.locator("#mirror-host iframe").count(), 1);
   checks.returnToDomRenegotiates = true;
   await screenshot(page.locator("#shell-status"), "toolbar-fixture.png");
   await writeArtifact(

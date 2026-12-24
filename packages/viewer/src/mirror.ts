@@ -40,6 +40,7 @@ import {
   disposeRtc,
   forgetLarge,
   isCanvasMutation,
+  mediaIn,
   restoreContext,
   type LiveState,
   type MirrorRtcOptions,
@@ -127,6 +128,12 @@ export interface Mirror {
   resizeAhead(width: number, height: number): void;
   /** Lets go of hidden pages of tabs that no longer exist. */
   keepTabs(tabs: readonly TabId[]): void;
+  /**
+   * The page's picture lies over it, or does no longer: nobody sees its videos then, and they are
+   * neither played nor asked for. One that has some is built anew with them once it is in view. The
+   * pages of other tabs go, as a picture takes memory of its own.
+   */
+  pictured(on: boolean): void;
   /** Tear down the Replayer and its iframe. */
   teardown(): void;
 }
@@ -237,6 +244,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
   let viewerId: string | null = null;
   let isDriver = true;
   let viewportLimit: Extract<Down, { t: "hello" }>["viewportLimit"];
+  let pictured = false;
 
   const destroyLive = (live: LiveState) => destroyGeneration(opts.rtc, live);
   const heldCursors = (): ResumeCursor[] => {
@@ -280,12 +288,14 @@ export function createMirror(opts: MirrorOpts): Mirror {
       });
   };
 
-  /** Clears the visible surface, and only that: hidden pages have to stay where they are. */
+  /**
+   * Clears the page in view, and only that: hidden pages have to stay where they are, and a picture
+   * over it is not the mirror's.
+   */
   const clearForeground = (keep?: Element) => {
     const hidden = parked.stages();
-    for (const child of [...opts.container.children]) {
-      if (child !== keep && !hidden.has(child)) child.remove();
-    }
+    for (const child of [...opts.container.children])
+      if (/^mirror-/.test(child.className) && child !== keep && !hidden.has(child)) child.remove();
   };
 
   const renderStatus = (message: string) => {
@@ -312,11 +322,14 @@ export function createMirror(opts: MirrorOpts): Mirror {
    * video the page adds later.
    */
   const endMedia = (live: LiveState) => {
+    if (endStreams(live)) live.needsSnapshot = true;
+  };
+  const endStreams = (live: LiveState): boolean => {
     const rtc = live.rtc;
-    if (rtc === null || !rtc.hasMediaRequests()) return;
+    if (rtc === null || !rtc.hasMediaRequests()) return false;
     live.rtc = null;
-    live.needsSnapshot = true;
     disposeRtc(opts.rtc, live.tab, rtc);
+    return true;
   };
 
   /** A page that left the view: parked if it can be kept, else gone. */
@@ -465,6 +478,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
       pipeline: opts.pipeline,
       now,
       rtc: opts.rtc,
+      quiet: () => pictured,
       restoreHooks,
       restorePoint,
       onRestoreUnused: (point) => {
@@ -627,8 +641,6 @@ export function createMirror(opts: MirrorOpts): Mirror {
     pendingRestore = null;
     setSnapshotPending(false);
     endTabSwitch();
-    // Picture mode clears the shared surface, and an iframe does not survive leaving the page.
-    if (parked.peek(tab)?.stage.isConnected === false) parked.drop(tab);
     const saved = parked.take(tab);
     if (saved !== undefined) {
       const leaving = state;
@@ -867,6 +879,17 @@ export function createMirror(opts: MirrorOpts): Mirror {
       settle?.();
     },
     keepTabs: (tabs) => parked.keep(tabs),
+    pictured(on) {
+      if (on === pictured) return;
+      pictured = on;
+      if (on) parked.dropAll();
+      if (state === null || state.tab !== sync.activeTab) return;
+      const media = mediaIn(state.replayer.iframe.contentDocument);
+      if (on) {
+        endStreams(state);
+        for (const each of media) each.pause();
+      } else if (media.length > 0) requestFreshSnapshot(state.tab, "its media is seen again");
+    },
     teardown() {
       held = null;
       editor.reset();

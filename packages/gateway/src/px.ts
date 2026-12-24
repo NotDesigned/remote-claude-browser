@@ -811,8 +811,8 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     if (zoomed) await recorded(state);
   };
   /**
-   * The page was wide for a moment on its way back, and its recorder may have told of that first. Who
-   * joins then lays the page out twice, and may be left at another place of it than the page is at.
+   * The page was wide for a moment on its way back, and its recorder may have told of that first: who
+   * looks sees the page itself once the picture goes, and is not to see it like that.
    */
   const recorded = async (state: TabState): Promise<void> => {
     const { hub } = state;
@@ -841,7 +841,6 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       await Promise.race([undone, new Promise((resolve) => setTimeout(resolve, RESHAPE_WAIT_MS))]);
     // Restore the UI before awaiting best-effort cleanup of a potentially hung renderer.
     opts.publish({ t: "mode", tab: state.target.targetId, mode: "dom" });
-    for (const down of state.hub.joinPayload()) opts.publish(down);
     try {
       await stopAndRelease(state, stop);
     } catch (cause) {

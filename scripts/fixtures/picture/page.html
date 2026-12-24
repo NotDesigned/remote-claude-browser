@@ -3,7 +3,12 @@
      it and a composer stuck to its end. Every line carries its number as a barcode, so that a
      picture of the page says which part of it is shown (picture/viewer-probe.js).
      `?like`: each line has the same words, and only while it scrolls the page has a button to its end
-     and a header that slides in on the way up. -->
+     and a header that slides in on the way up.
+     `?numbered`: a list, whose lines differ by a number.
+     Far above what is scrolled over, boxes have a scrollbar here and none where the page is replayed:
+     its lines are a line and a bit further up there, and those of the list ten, whose numbers look
+     most alike. And they begin further to the right in a wider page: the one replayed has to be as
+     wide as this one. -->
 <html lang="en">
   <head>
     <meta charset="utf-8" />
@@ -68,13 +73,19 @@
         background: linear-gradient(#000 50%, #fff 50%);
       }
       .row p {
-        margin: 0 0 0 16px;
+        margin: 0 0 0 25%;
         padding: 10px 0;
         white-space: nowrap;
         overflow: hidden;
       }
       #thread {
         padding: 48px 0 8px 12px;
+      }
+      .wide {
+        overflow-x: scroll;
+      }
+      .wide::-webkit-scrollbar {
+        height: 16px;
       }
       #dock {
         position: sticky;
@@ -119,12 +130,15 @@
         "the page answers what a person asks of it with code numbers lists and long lines of text that say how each part was made and why it is so".split(
           " ",
         );
-      const like = new URLSearchParams(location.search).has("like");
+      const query = new URLSearchParams(location.search);
+      const like = query.has("like");
+      const numbered = query.has("numbered");
       const scroller = document.getElementById("scroller");
       const thread = document.getElementById("thread");
       let seed = 7;
       const word = () => words[(seed = (seed * 1103515245 + 12345) & 0x7fffffff) % words.length];
-      const same = Array.from({ length: 30 }, word).join(" ");
+      const line = () => Array.from({ length: 30 }, word).join(" ");
+      const same = line();
       let html = "";
       for (let row = 0; row < 3000; row++) {
         let cells = '<i class="clock"></i>',
@@ -135,7 +149,9 @@
           cells += `<i class="${on ? "on" : ""}"></i>`;
         }
         cells += `<i class="${parity ? "" : "on"}"></i>`;
-        html += `<div class="row">${cells}<p>${like ? same : Array.from({ length: 30 }, word).join(" ")}</p></div>`;
+        if (row % 200 === 100 && row < 700)
+          html += '<div class="wide"></div>'.repeat(numbered && row === 100 ? 23 : 1);
+        html += `<div class="row">${cells}<p>${like ? same : numbered ? `Order ${10000 + row} shipped` : line()}</p></div>`;
       }
       thread.innerHTML = html;
       scroller.scrollTop = 40000;
@@ -160,7 +176,13 @@
         );
       }
       const now = () => performance.timeOrigin + performance.now();
-      window.bench = { scrolls: [], presses: [], inputs: [] };
+      const place = () => {
+        const row = 800;
+        const above = thread.querySelectorAll(".row")[row].offsetTop - row * 40 - 48;
+        return scroller.scrollTop - above;
+      };
+      /** `place`: how far down the lines are scrolled, the boxes above them left out. */
+      window.bench = { scrolls: [], presses: [], inputs: [], place };
       scroller.addEventListener("scroll", () => bench.scrolls.push([now(), scroller.scrollTop]), {
         passive: true,
       });

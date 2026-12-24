@@ -486,6 +486,9 @@ export function createWsServer(opts: WsServerOpts): WsServer {
         ),
       );
     };
+    /** What waits for a ping's answer, which comes after all that was sent before it. */
+    const awaited: { ping: number; then: () => void }[] = [];
+    let pings = 0;
     const link: ViewerLink = {
       socket,
       sessionId,
@@ -499,6 +502,11 @@ export function createWsServer(opts: WsServerOpts): WsServer {
       plainIds: params.get("ids") !== IDS_AS_STEPS,
       knownSheets: knownSheetsFor(params),
       pieces: params.has("pieces"),
+      picture: pictureParam(params),
+      whenHere(then) {
+        awaited.push({ ping: ++pings, then });
+        socket.ping(String(pings));
+      },
       onSlow: (reason) => (link.end ??= reason),
     });
     links.set(viewer, link);
@@ -552,8 +560,10 @@ export function createWsServer(opts: WsServerOpts): WsServer {
     // background does, and the browser answers protocol pings without the page. One that leaves
     // two unanswered is gone; ending it lets the page hear so and reconnect.
     let unanswered = 0;
-    socket.on("pong", () => {
+    socket.on("pong", (answered) => {
       unanswered = 0;
+      // A browser may answer only the newest.
+      while (awaited.length > 0 && awaited[0]!.ping <= Number(answered)) awaited.shift()!.then();
     });
     const keepalive = setInterval(() => {
       if (unanswered >= KEEPALIVE_MISSES) {
@@ -684,6 +694,11 @@ function knownSheetsFor(params: URLSearchParams): string[] | undefined {
     .split(",")
     .filter((hash) => SHEET_HASH.test(hash))
     .slice(0, MAX_KNOWN_SHEETS);
+}
+
+function pictureParam(params: URLSearchParams): ViewerConnOpts["picture"] {
+  const value = params.get("picture");
+  return value === "first" || value === "later" ? value : undefined;
 }
 
 function connectionKeyFor(params: URLSearchParams): string | undefined {

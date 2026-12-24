@@ -48,9 +48,9 @@ export interface PieceJoiner {
 
 /** Puts the messages of one connection together again. */
 export function joinPieces(): PieceJoiner {
+  // The pieces of a binary message may come between those of a text.
   let text = "";
   let buffers: Uint8Array[] = [];
-  let joining = false;
   const joinedBuffers = () => {
     const whole = new Uint8Array(buffers.reduce((size, { length }) => size + length, 0));
     let at = 0;
@@ -67,15 +67,14 @@ export function joinPieces(): PieceJoiner {
       if (mark !== MORE && mark !== LAST) return data;
       if (isText) text += data.slice(1);
       else buffers.push(new Uint8Array(data, 1));
-      joining = mark === MORE;
-      if (joining) return null;
+      if (mark === MORE) return null;
       const whole = isText ? text : joinedBuffers();
-      text = "";
-      buffers = [];
+      if (isText) text = "";
+      else buffers = [];
       return whole;
     },
     get joining() {
-      return joining;
+      return text !== "" || buffers.length > 0;
     },
   };
 }

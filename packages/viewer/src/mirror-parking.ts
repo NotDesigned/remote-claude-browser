@@ -12,8 +12,6 @@ export interface ParkedPages {
   park(live: LiveState): void;
   /** Takes the tab's page out to be shown again, or undefined. */
   take(tab: TabId): LiveState | undefined;
-  /** The tab's page, still parked. */
-  peek(tab: TabId): LiveState | undefined;
   drop(tab: TabId): void;
   dropAll(): void;
   /** Lets go of pages of tabs that no longer exist. */
@@ -81,7 +79,6 @@ export function createParkedPages(
       }
       return live;
     },
-    peek: (tab) => parked.get(tab),
     drop,
     dropAll() {
       let any = false;

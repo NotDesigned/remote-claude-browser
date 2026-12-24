@@ -876,20 +876,6 @@ describe("D10 recovery triggers", () => {
       mirror.teardown();
     });
 
-    it("does not bring back a page that picture mode took off the surface", () => {
-      const { container, mirror, open } = tabs();
-      open("T1");
-      const stage = container.children[0] as unknown as { isConnected?: boolean };
-      open("T2");
-      stage.isConnected = false;
-
-      mirror.selectTab("T1");
-
-      expect(replayers()[0]?.destroyed).toBe(true);
-      expect(mirror.getReplayer()).toBe(replayers()[1]);
-      mirror.teardown();
-    });
-
     it("lets go of the page of a tab that was closed, and keeps the others over a lost connection", () => {
       const { mirror, open } = tabs();
       open("T1");
@@ -1499,6 +1485,7 @@ describe("D10 recovery triggers", () => {
     });
     expect(fakeRrweb.FakeReplayer.instances[0]?.config.plugins).toEqual([
       expect.objectContaining({ onBuild: expect.any(Function) }),
+      expect.objectContaining({ onBuild: expect.any(Function) }),
       expect.objectContaining({ onBuild: expect.any(Function), settle: expect.any(Function) }),
       expect.objectContaining({ handler: expect.any(Function) }),
       expect.objectContaining({ handler: expect.any(Function) }),
@@ -1572,6 +1559,7 @@ describe("D10 recovery triggers", () => {
       const requestResync = vi.fn();
       const held: string[][] = [];
       const lanes: Array<{ dispose: ReturnType<typeof vi.fn> }> = [];
+      let requests = 0;
       const mirror = createMirror({
         container: new FakeElement(new FakeDocument()) as unknown as HTMLElement,
         pipeline: new EventPipeline(),
@@ -1579,7 +1567,7 @@ describe("D10 recovery triggers", () => {
         parkedTabs: 2,
         onHeldChange: (cursors) => held.push(cursors.map((cursor) => cursor.tab)),
         rtc: {
-          send: () => {},
+          send: (_tab, _lane, { type }) => void (type === "video" && requests++),
           create: ({ send }) => {
             if (asksFor !== null) send({ type: asksFor, id: 12 });
             const lane = {
@@ -1596,7 +1584,7 @@ describe("D10 recovery triggers", () => {
       const show = (tab: string) =>
         mirror.handle({ t: "snapshot", tab, epoch: 1, seq: 1, data: [full(1000)] });
       show("T1");
-      return { mirror, requestResync, held, lanes, show };
+      return { mirror, requestResync, held, lanes, asked: () => requests, show };
     }
 
     it("rebuilds a page with video on a quick return: its lane ended when the tab was left", () => {
@@ -1618,6 +1606,27 @@ describe("D10 recovery triggers", () => {
       mirror.selectTab("T1");
       vi.advanceTimersByTime(SNAPSHOT_OVERDUE_MS);
       expect(requestResync).toHaveBeenCalledExactlyOnceWith("T1", "snapshot overdue");
+      mirror.teardown();
+    });
+
+    it("neither asks for a video nor plays one behind a picture, and does again without", () => {
+      const playing = new fakeRrweb.FakeMediaElement(false);
+      fakeRrweb.FakeReplayer.nextMediaElements = [playing];
+      const { mirror, requestResync, lanes, asked, show } = withLanes("video");
+      expect(asked()).toBe(1);
+      mirror.pictured(true);
+      expect(lanes[0]!.dispose).toHaveBeenCalledOnce();
+      expect(playing.paused).toBe(true);
+      // The page goes on behind it.
+      expect(mirror.resumeCursor()).not.toBeNull();
+      fakeRrweb.FakeReplayer.nextMediaElements = [new fakeRrweb.FakeMediaElement(true)];
+      mirror.handle({ t: "snapshot", tab: "T1", epoch: 2, seq: 1, data: [full(1000)] });
+      expect(asked()).toBe(1);
+      expect(requestResync).not.toHaveBeenCalled();
+      mirror.pictured(false);
+      expect(requestResync).toHaveBeenCalledExactlyOnceWith("T1", "its media is seen again");
+      show("T1");
+      expect(asked()).toBe(2);
       mirror.teardown();
     });
 

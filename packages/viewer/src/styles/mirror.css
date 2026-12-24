@@ -15,14 +15,15 @@
 }
 
 /* By its width and from the bottom: a picture of another height, as one from before the bars went
-   away, keeps its shape and its place until the next one comes. */
+   away, keeps its shape and its place until the next one comes. Over the page, which it shows through
+   where it is clear. */
 .px-canvas {
   position: absolute;
+  z-index: var(--layer-raised);
   bottom: 0;
   touch-action: none;
   display: block;
   width: 100%;
-  background: var(--bg);
   outline: none;
 }
 
@@ -44,9 +45,9 @@
 }
 
 /* The page in view takes nothing now: it is on its way out, if the switch takes a while, or it
-   stands still until the person answers it. */
+   stands still until the person answers it. As a whole: a picture lies over the page. */
 #mirror-host[data-switching] .mirror-stage,
-#mirror-host[inert] > * {
+#mirror-host[inert] {
   opacity: 0.55;
   transition: opacity var(--motion) var(--motion-delay);
 }
@@ -58,9 +59,12 @@
 }
 
 /* rrweb sizes the iframe's content box to the remote viewport. Chrome's default 2px iframe
-   border otherwise makes the stage four pixels larger and clips two remote pixels per edge. */
+   border otherwise makes the stage four pixels larger and clips two remote pixels per edge. A page
+   that sets no background is white, as in any browser; one with a dark colour scheme has its own. */
 .mirror-replayer > .replayer-wrapper > iframe {
   border: 0;
+  background: Canvas;
+  color-scheme: light;
 }
 
 /* rrweb positions this visible replay chrome above its iframe; it must never hit-test. */

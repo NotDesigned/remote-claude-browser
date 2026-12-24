@@ -66,6 +66,8 @@ export function pageMetrics(
       deviceScaleFactor: zoom > 1 || grabbing ? 1 : dpr,
       // Browser zoom has no effect on a mobile viewport. The layout is the same width either way.
       mobile: mobile && zoom <= 1,
+      // Its scrollbars take no room, as they take none without a zoom.
+      ...(mobile && zoom > 1 && { scrollbarType: "overlay" as const }),
       ...(nativeScreen && !mobile ? {} : screenMetrics(w, h, mobile, screen)),
     },
   };

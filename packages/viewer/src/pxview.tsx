@@ -1,13 +1,11 @@
 /**
  * Pixel fallback view.
  *
- * The mirror host is an imperative surface already (rrweb owns its iframe), so pixel mode uses
- * the same ownership model. The controller does not claim that surface until the first px frame.
- * Returning to dom removes an owned canvas; the gateway follows its switch back to page mode with
- * the tab's join snapshot (gateway/src/px.ts), which rebuilds a fresh Replayer.
+ * A canvas over page mode's own copy of the page, which goes on below it: a scroll shows that where no
+ * picture has come yet (px-under.ts), and it is there at once when the picture ends.
  */
 import { createHandScroll } from "./px-hand";
-import { createPictureScroll, type PictureScroll } from "./px-scroll";
+import { createPictureScroll, type PictureScroll, type PictureScrollOptions } from "./px-scroll";
 import { createVideoStream, videoOption, type VideoStream } from "./px-video";
 import { GRID_COLUMNS, changedTiles, type TileGrid } from "./px-tiles";
 import type { Down, TabId, SocketUp } from "@mirror/protocol";
@@ -30,8 +28,7 @@ export interface PxViewOptions {
   send(message: SocketUp): void;
   /** Whether this viewer's input reaches the page now. */
   canInput?(): boolean;
-  onEnterPx(tab: TabId): void;
-  onEnterDom?(tab: TabId): void;
+  under?: PictureScrollOptions["under"];
   createImage?: () => HTMLImageElement;
   /** A picture reached the canvas. */
   onPaint?(): void;
@@ -75,9 +72,7 @@ export function createPxView(options: PxViewOptions): PxView {
 
   const painted = (tab: TabId, view: PixelSurface) => {
     if (view.detachInput === undefined) {
-      options.onEnterPx(tab);
-      options.container.replaceChildren(view.canvas);
-      options.container.dataset.mirrorState = "px";
+      options.container.append(view.canvas);
       view.detachInput = attachPxInput({
         canvas: view.canvas,
         scroll: view.scroll,
@@ -94,7 +89,7 @@ export function createPxView(options: PxViewOptions): PxView {
     canvas.className = "px-canvas";
     canvas.tabIndex = 0;
     canvas.setAttribute("aria-label", "Pixel browser view");
-    const scroll = createCanvasScroll(canvas, options.canInput ?? (() => true));
+    const scroll = createCanvasScroll(canvas, options);
     const painter = createPxFramePainter(options.createImage);
     const view: PixelSurface = { canvas, painter, scroll };
     scroll.areas(areas.get(tab) ?? []);
@@ -149,14 +144,8 @@ export function createPxView(options: PxViewOptions): PxView {
         modes.set(message.tab, message.mode);
         if (message.mode === "dom") areas.delete(message.tab);
         if (message.tab !== activeTab) return;
-        if (message.mode === "dom") {
-          const wasVisible = surface?.detachInput !== undefined;
-          reset();
-          if (wasVisible) {
-            options.container.dataset.mirrorState = "building";
-            options.onEnterDom?.(message.tab);
-          }
-        } else if (videoOption().video) videoStream(message.tab).needKeyframe();
+        if (message.mode === "dom") reset();
+        else if (videoOption().video) videoStream(message.tab).needKeyframe();
         return;
       }
       if (message.t === "px-areas") {
@@ -291,11 +280,15 @@ function pictureGrid(
 }
 
 /** The scroll that moves this canvas's picture, and shows its last one plainly when it is over. */
-function createCanvasScroll(canvas: HTMLCanvasElement, enabled: () => boolean): PictureScroll {
+function createCanvasScroll(
+  canvas: HTMLCanvasElement,
+  { canInput: enabled = () => true, under }: PxViewOptions,
+): PictureScroll {
   return createPictureScroll({
     canvas,
     size: () => logicalSize(canvas),
     enabled,
+    ...(under && { under }),
     rest(picture) {
       const context = canvas.getContext("2d");
       if (context === null) return;

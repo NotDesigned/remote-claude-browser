@@ -254,6 +254,8 @@ export interface BuildLiveOptions {
   pipeline: EventPipeline;
   now(): number;
   rtc: MirrorRtcOptions | undefined;
+  /** Its videos and sounds are not to play now, nor to be asked for. */
+  quiet(): boolean;
   restoreHooks: RebuildRestoreHooks;
   restorePoint: RebuildRestorePoint | null;
   /** The restore point was never applied (the build failed first). */
@@ -299,7 +301,10 @@ export function buildLive(options: BuildLiveOptions): BuildResult {
       const controller = (rtcOptions.create ?? createCanvasRtc)({
         document: options.document,
         send: (payload) => {
-          if (payload.type === "video" || payload.type === "canvas") mediaRequested = true;
+          if (payload.type === "video" || payload.type === "canvas") {
+            if (options.quiet()) return;
+            mediaRequested = true;
+          }
           options.rtc?.send(message.tab, lane, payload);
         },
         ...(rtcOptions.requestCanvases === undefined
@@ -338,6 +343,7 @@ export function buildLive(options: BuildLiveOptions): BuildResult {
       pauseAnimation: false,
       plugins: [
         closeNestedReplayDocuments(),
+        quietMedia(options.quiet),
         naturalSizes,
         workingMarkReplay(),
         remoteFocusReplay(),
@@ -424,6 +430,26 @@ export function buildLive(options: BuildLiveOptions): BuildResult {
   };
   for (const event of initialCanvas) void live.canvas.apply(event);
   return { ok: true, live };
+}
+
+/** The videos and sounds of a page, and of the pages in it. */
+export function mediaIn(document: Document | null | undefined): HTMLMediaElement[] {
+  if (!document) return [];
+  return [
+    ...document.querySelectorAll<HTMLMediaElement>("audio, video"),
+    ...[...document.querySelectorAll("iframe")].flatMap((frame) => mediaIn(frame.contentDocument)),
+  ];
+}
+
+/** Stops what begins to play, by itself or as the page's does, while it is to be `quiet`. */
+function quietMedia(quiet: () => boolean) {
+  return {
+    onBuild(node: { nodeName: string }) {
+      if (!/^(audio|video)$/i.test(node.nodeName)) return;
+      const media = node as HTMLMediaElement;
+      media.addEventListener("play", () => quiet() && media.pause());
+    },
+  };
 }
 
 /**

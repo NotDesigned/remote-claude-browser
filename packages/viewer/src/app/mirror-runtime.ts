@@ -365,6 +365,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   });
   /** The scroller that the page moved last. */
   let placed: number | null = null;
+  /** The one that is where a scroll of the picture over it is. */
+  let underPicture: Element | null = null;
   const scroll = createScrollFilter({
     send: sendDomInput,
     position: (nodeId) => replayScrollPosition(mirror.getReplayer(), nodeId),
@@ -375,6 +377,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     place(nodeId, x, y) {
       placed = nodeId;
       const scroller = replayScrollerElement(mirror.getReplayer(), nodeId);
+      if (scroller !== null && scroller === underPicture) return true;
       scroller?.scrollTo({ left: x, top: y, behavior: "instant" });
       return scroller !== null;
     },
@@ -696,6 +699,18 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       // Said once more as the runtime stops, when nothing takes input any longer.
       if (options.isMounted()) options.dispatch({ type: "input-ready", ready });
     },
+    onPlaced(scroller, top) {
+      underPicture = scroller;
+      const replayer = mirror.getReplayer();
+      const at = replayer && replayScroller(replayer, scroller);
+      if (at) scroll.matched(at.nodeId, at.read(), top);
+    },
+    onReleased: () => (underPicture = null),
+    onFitted(scroller) {
+      const replayer = mirror.getReplayer();
+      const at = replayer && replayScroller(replayer, scroller);
+      if (at) scroll.expectReplayScroll(at.nodeId, at.read().x, at.read().y);
+    },
     onPaint: () => {
       paintedFrames++;
       pictureLatency.painted();
@@ -974,6 +989,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     },
     onSpeedSample: (sample) => dispatch({ type: "speed", bps: sample }),
     resumeParam: presentation.resumeParam,
+    pictureFirst: presentation.pictureFirst,
     inputParam: () => encodeResumeCursors(sequencer.cursors()),
     onStateChange(state, reconnected, away) {
       if (disposed) return;

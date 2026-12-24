@@ -1,4 +1,4 @@
-import { encodeMsg, type Down } from "@mirror/protocol";
+import { encodeMsg, joinPieces, PIECE_SIZE, type Down } from "@mirror/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PX_MAX_IN_FLIGHT, ViewerConn, type ViewerSocket } from "./viewerconn";
 
@@ -82,6 +82,94 @@ describe("ViewerConn pixel pacing", () => {
     // Re-entering pixel mode starts with a fresh window.
     deliver(viewer, frame("fresh"));
     expect(pixels(socket)).toEqual(["f0", "f1", "fresh"]);
+    viewer.dispose();
+  });
+});
+
+describe("the page behind its picture", () => {
+  const large = (epoch: number): Extract<Down, { t: "snapshot" }> => ({
+    t: "snapshot",
+    tab: "t1",
+    epoch,
+    seq: 1,
+    data: [
+      {
+        type: 4,
+        timestamp: epoch,
+        data: { href: "x".repeat(4 * PIECE_SIZE), width: 1, height: 1 },
+      },
+    ],
+  });
+  const delta = (seq: number): Down => ({
+    ...{ t: "delta", tab: "t1", epoch: 1, seq },
+    data: [{ type: 4, timestamp: seq, data: { href: "", width: 1, height: 1 } }],
+  });
+  const vid = (seq: number): Down => ({
+    ...{ t: "vid", tab: "t1", seq, key: false, w: 1, h: 1, data: new Uint8Array(1) },
+  });
+  function setup(picture?: "first" | "later", join: Down[] = []) {
+    vi.useFakeTimers();
+    const sent: string[] = [];
+    const arriving: (() => void)[] = [];
+    const joiner = joinPieces();
+    const viewer = new ViewerConn(
+      {
+        readyState: 1,
+        bufferedAmount: 0,
+        send(data) {
+          if (typeof data !== "string") return void sent.push("frame");
+          const whole = joiner.add(data);
+          sent.push(whole === null ? "piece" : (JSON.parse(whole as string) as Down).t);
+        },
+      },
+      () => join,
+      { pieces: true, whenHere: (then) => arriving.push(then), ...(picture && { picture }) },
+    );
+    const give = (message: Down) =>
+      viewer.send(message, message.t === "vid" ? new Uint8Array(9) : encodeMsg(message));
+    return { sent, give, viewer, come: () => arriving.splice(0).forEach((then) => then()) };
+  }
+
+  it("goes piece by piece, with room for the picture's frames, and stays in order", () => {
+    const { sent, give, come, viewer } = setup("later");
+    give({ t: "mode", tab: "t1", mode: "px" });
+    give(large(1));
+    give(delta(2));
+    expect(sent).toEqual(["mode", "piece", "piece"]);
+    give(vid(1));
+    expect(sent.at(-1)).toBe("frame");
+    for (const _ of [1, 2, 3]) come();
+    expect(sent.slice(4)).toEqual(["piece", "piece", "snapshot", "delta"]);
+    // What is small goes at once then, and all of it without a picture.
+    give(delta(3));
+    give(large(2));
+    expect(sent.slice(8)).toEqual(["delta", "piece", "piece"]);
+    give({ t: "mode", tab: "t1", mode: "dom" });
+    expect(sent.slice(11)).toEqual(["mode", "piece", "piece", "snapshot"]);
+    viewer.dispose();
+  });
+
+  it("waits for the first picture of a viewer that opens in it, but not for ever", () => {
+    for (const comes of [true, false]) {
+      const { sent, give, viewer } = setup("first");
+      give({ t: "mode", tab: "t1", mode: "dom" });
+      give(large(1));
+      expect(sent).toEqual(["mode"]);
+      if (comes) give(vid(1));
+      else vi.advanceTimersByTime(3_000);
+      expect(sent.slice(1)).toEqual(
+        comes ? ["frame", "piece", "piece"] : ["piece", "piece", "piece", "piece", "snapshot"],
+      );
+      viewer.dispose();
+    }
+  });
+
+  it("comes whole after its picture for a viewer from before, which has not kept it", () => {
+    const { sent, give, viewer } = setup(undefined, [large(1)]);
+    give({ t: "mode", tab: "t1", mode: "dom" });
+    give({ t: "mode", tab: "t1", mode: "px" });
+    give({ t: "mode", tab: "t1", mode: "dom" });
+    expect(sent).toEqual(["mode", "mode", "mode", "piece", "piece", "piece", "piece", "snapshot"]);
     viewer.dispose();
   });
 });

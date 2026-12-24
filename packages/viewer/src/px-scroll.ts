@@ -2,10 +2,11 @@
  * Scrolls the last picture with the hand, before the page has answered.
  *
  * A wheel or a finger moves what scrolls of the picture (`px-areas`) at once, in this frame of the
- * screen, while its message is still on the way. What comes into view that way and is on no picture
- * yet is left as blank paper, never guessed. Each picture that comes back says by itself how far it
- * has scrolled from the one before (px-shift.ts), and is drawn where it belongs: exactly under what
- * was moved ahead of it. Once the page has taken every wheel, both show the same place, and the
+ * screen, while its message is still on the way. What comes into view that way and is not on the
+ * picture is left open, for page mode's copy of the page under it (px-under.ts); where that cannot
+ * say what is there, it is blank paper, never a guess. Each picture that comes back says by itself how
+ * far it has scrolled from the one before (px-shift.ts), and is drawn where it belongs: exactly under
+ * what was moved ahead of it. Once the page has taken every wheel, both show the same place, and the
  * picture is drawn plainly again.
  *
  * Headers and composers over the area stay where they are, and nothing that lay under one is taken
@@ -28,9 +29,8 @@ import {
   type Marks,
   type Part,
 } from "./px-shift";
+import type { Rect, Under } from "./px-under";
 
-/** How much of what scrolls may be ahead of its picture: some of the text always stays in sight. */
-const MOST_AHEAD = 0.7;
 /** No word from the page this long after a wheel: the link, or the page, is gone. */
 const LOST_MS = 5_000;
 /** A page that took wheels this far and shows no scroll does not scroll by them. */
@@ -40,12 +40,9 @@ const DISTRUST_TIMES = 2;
 const DISTRUST_MS = 30_000;
 /** What takes the wheels itself, such as a map, reaches this far around where it did, and in between. */
 const DISTRUST_PX = 100;
-/** Pictures of earlier places, for a hand that turns back: this many, this much of the area apart. */
-const EARLIER = 3;
-const EARLIER_APART = 0.35;
 /** The page rounds each step for itself: a place found is off from what it was told by up to this. */
 const AMISS_PX = 24;
-/** The browser's own bar shades the first rows of a picture. */
+/** The browser's own bar shades the first rows of a picture, as what lies over it does those beside. */
 const EDGE_ROWS = 3;
 /** The way back from where the page did not go. */
 const RETURN_MS = 120;
@@ -56,13 +53,6 @@ const MOST_DELAY_MS = 600;
 interface Size {
   width: number;
   height: number;
-}
-
-export interface Rect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
 }
 
 const contains = (box: Rect, x: number, y: number) =>
@@ -125,6 +115,8 @@ export interface PictureScrollOptions {
   size(): Size;
   /** Whether what the hand does reaches the page. */
   enabled(): boolean;
+  /** Page mode's copy of what scrolls here, if it has it. */
+  under?(x: number, y: number, area: ScrollArea): Under | null;
   /** The picture stands still again: it is shown plainly, as one that has just come. */
   rest(picture: HTMLCanvasElement): void;
   now?(): number;
@@ -160,13 +152,6 @@ export interface PictureScroll {
   dispose(): void;
 }
 
-/** A picture, the place of the page it shows, and which part of it is the page's own. */
-interface Layer {
-  canvas: HTMLCanvasElement;
-  at: number;
-  open: Rect[];
-}
-
 interface Still extends Rect {
   /** Whether it lies over the newest picture; if not, the page's text is there. Unknown when new. */
   over?: boolean;
@@ -183,9 +168,6 @@ interface Scroll {
   /** Where the newest picture is, and where the hand is. */
   at: number;
   wanted: number;
-  /** Of the places pictures have shown, the one nearest to the hand, and how far that may be from it. */
-  nearest: number;
-  most: number;
   /** Where the page ends, up and down. */
   low: number;
   high: number;
@@ -204,8 +186,13 @@ interface Scroll {
   marks: Marks;
   /** The picture before the newest, and how many rows lie between them; null when that is not known. */
   before: { marks: Marks; shift: number } | null;
+  /** Page mode's copy here; not asked for before the hand has been followed once. */
+  under?: Under | null;
+  /** The newest picture has not said yet where the copy is to be. */
+  unseen: boolean;
+  /** The picture has been drawn where the hand is. */
+  moved: boolean;
   paper: string;
-  earlier: Layer[];
   toldAt: number;
   last: number;
   /** The way back to the page's own place: from where, since when. */
@@ -289,22 +276,16 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
   /** Looks which of what may lie over the area does on the newest picture. */
   const lookOver = (current: Scroll) => {
     const { area, marks, before, still } = current;
-    const come: Rect[] = [];
     for (const box of still) {
       const part = before !== null && before.shift !== 0 && partOf(box, area, marks.rows);
       const free = box.over === false;
       const along = part ? cameAlong(before!.marks, marks, before!.shift, part, free) : null;
-      const over = along === null ? (box.over ?? true) : !along;
-      if (over && box.over !== true) come.push(box);
-      box.over = over;
+      box.over = along === null ? (box.over ?? true) : !along;
     }
     current.open = without(
       area,
       still.filter(({ over }) => over),
     );
-    // The pictures before this one may have it already, or a part of it that slides in.
-    for (const layer of current.earlier)
-      layer.open = layer.open.flatMap((box) => without(box, come));
   };
 
   const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
@@ -322,10 +303,6 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       const share = clamp((now() - since) / RETURN_MS, 0, 1);
       shown = from + (current.at - from) * share;
     }
-    // A picture that comes late, from further back, does not take the hand back with it.
-    if (Math.abs(shown - current.at) < Math.abs(shown - current.nearest))
-      current.nearest = current.at;
-    shown = clamp(shown, current.nearest - current.most, current.nearest + current.most);
     const page = size();
     const scaleX = canvas.width / page.width;
     const scaleY = canvas.height / page.height;
@@ -342,39 +319,51 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
         h: Math.round((y + h) * scaleY) - top,
       };
     };
-    const open = current.open.map(pixels);
-    context.fillStyle = current.paper;
-    for (const { x, y, w, h } of open) context.fillRect(x, y, w, h);
-    for (const layer of [
-      ...current.earlier,
-      { canvas: picture, at: current.at, open: current.open },
-    ]) {
-      const offset = Math.round((layer.at - shown) * scaleY);
-      // A still page's picture has more pixels than those of one that moves.
-      const across = layer.canvas.width / canvas.width;
-      const down = layer.canvas.height / canvas.height;
-      for (const from of layer.open.map(pixels))
-        for (const to of open) {
-          // Only what was open in the picture, and lands where the area is open now.
-          const part = intersection({ ...from, y: from.y + offset }, to);
-          if (part === null) continue;
-          const { x, y, w, h } = part;
-          const top = (y - offset) * down;
-          context.drawImage(layer.canvas, x * across, top, w * across, h * down, x, y, w, h);
-        }
+    // Looking takes a frame or two at first, and the hand is to be followed at once.
+    if (current.unseen && current.moved) {
+      if (current.under === undefined)
+        current.under = options.under?.(start.x, start.y, current.area) ?? null;
+      current.under?.look(picture, current.at, shown > current.at, current.open);
+      current.unseen = false;
     }
+    current.moved = true;
+    const open = current.open.map(pixels);
+    const taken = current.under?.show(shown) ?? null;
+    const lies = taken !== null;
+    context.fillStyle = current.paper;
+    for (const { x, y, w, h } of open)
+      if (lies) context.clearRect(x, y, w, h);
+      else context.fillRect(x, y, w, h);
+    const offset = Math.round((current.at - shown) * scaleY);
+    // The copy has those rows without the shade, and the line whole that the picture ends within.
+    const edge = lies ? Math.round(EDGE_ROWS * scaleY) : 0;
+    const end = Math.max(edge, Math.round((taken ?? 0) * scaleY));
+    const above = shown > current.at ? edge : end;
+    for (const from of open)
+      for (const to of open) {
+        // Only what was open in the picture, and lands where the area is open now.
+        const left = { ...from, y: from.y + offset + above, h: from.h - edge - end };
+        const part = intersection(left, to);
+        if (part === null) continue;
+        const { x, y, w, h } = part;
+        context.drawImage(picture, x, y - offset, w, h, x, y, w, h);
+      }
   };
 
+  const drop = () => {
+    scroll?.under?.end();
+    scroll = null;
+  };
   const end = () => {
     if (scroll === null) return;
-    const { area, at, picture, earlier } = scroll;
-    scroll = null;
+    const { area, at, picture } = scroll;
+    scroll.under?.show(at);
+    drop();
     // Until the page says so itself. It may have since the scroll began, for the same box.
     for (const now of areas) if (sameBox(now, area)) now.top = Math.max(0, area.top + at);
     rest(picture);
-    spare.push(picture, ...earlier.map((layer) => layer.canvas));
     // Enough for the next scroll to begin with: a phone allows a page only so much canvas.
-    spare.length = Math.min(spare.length, 2);
+    spare.push(picture);
   };
 
   const goBack = (current: Scroll) => {
@@ -435,8 +424,6 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       open,
       at: 0,
       wanted: 0,
-      nearest: 0,
-      most: Math.max(...open.map(({ h }) => h)) * MOST_AHEAD,
       low: -area.top,
       high: area.max - area.top,
       told: 0,
@@ -447,8 +434,9 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       picture: copy(canvas, width, height),
       marks: marksOf(pixels, rows),
       before: null,
+      unseen: true,
+      moved: false,
       paper: paperColour(pixels),
-      earlier: [],
       toldAt: now(),
       last: 0,
       followed: false,
@@ -548,7 +536,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       const page = size();
       if (Math.abs(width / height - page.width / page.height) > 0.01) {
         // The page has another shape now: this picture is of another layout.
-        scroll = null;
+        drop();
         return false;
       }
       const scale = height / page.height;
@@ -574,18 +562,10 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
         high: (high + AMISS_PX) * scale,
       });
       const moved = typeof shift === "number" ? shift / scale : expected;
-      const last = current.earlier.at(-1);
-      // The page shows something else: nothing of what was there belongs next to it.
-      if (shift === null)
-        spare.push(current.picture, ...current.earlier.splice(0).map(({ canvas }) => canvas));
-      else if (
-        moved !== 0 &&
-        (last === undefined || Math.abs(last.at - current.at) > area.h * EARLIER_APART)
-      )
-        current.earlier.push({ canvas: current.picture, at: current.at, open: current.open });
-      else spare.push(current.picture);
-      if (current.earlier.length > EARLIER) spare.push(current.earlier.shift()!.canvas);
+      spare.push(current.picture);
       current.picture = next;
+      current.unseen = true;
+      if (shift === null) current.under?.lost();
       current.marks = marks;
       current.before = typeof shift === "number" ? { marks: before, shift } : null;
       current.at += moved;
@@ -609,8 +589,6 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       schedule();
       return true;
     },
-    dispose() {
-      scroll = null;
-    },
+    dispose: drop,
   };
 }

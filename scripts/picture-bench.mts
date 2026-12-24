@@ -5,6 +5,7 @@
 //   pnpm bench:picture                              (writes artifacts/picture-bench.json)
 //   pnpm bench:picture --out before.json --path grab --rtt 130 --only wheel,drag --device phone
 //   pnpm bench:picture --like                       (lines that are all alike, and what comes and goes)
+//   pnpm bench:picture --numbered                   (a list, whose lines differ by a number)
 //   pnpm bench:picture --compare before.json after.json
 //   pnpm test:picture-scroll                        (--check: fails when the picture waits for the
 //                                                    page, or shows it wrong)
@@ -17,7 +18,8 @@
 //
 // `drag` is a finger that moves, lets go at speed and leaves the rest to momentum, `wheels` a
 // trackpad. They say how far the picture is behind the hand, how often it changes, and what is wrong
-// in it: lines not there yet, lines that disagree, a header or composer that moved.
+// in it: lines not there yet, lines that disagree, a header or composer that moved. Where the picture
+// is clear, the lines are those of the page itself under it.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -67,6 +69,8 @@ const { values: args, positionals } = parseArgs({
     framed: { type: "boolean", default: false },
     /** Lines that all say the same, and a button and a header that come and go as it scrolls. */
     like: { type: "boolean", default: false },
+    /** Lines that differ by a number, and are some lines further up where the page is replayed. */
+    numbered: { type: "boolean", default: false },
     /** Milliseconds of every 100 the page keeps its main thread to itself. */
     busy: { type: "string", default: "0" },
     /** A video of so many pixels a side plays in the page: more than a slow link carries. */
@@ -157,6 +161,8 @@ type Bench = Window & {
   bench: {
     socket: WebSocket;
     place(): Place | null;
+    /** How far down the page itself is here, and how much of it still has the picture's width. */
+    replayed(): { top: number; fitted: number };
     read(point?: { x: number; y: number }): Picture | null;
     watch(point?: { x: number; y: number }): void;
     stop(): Trace;
@@ -291,7 +297,9 @@ async function runPath(path: string) {
       t: "nav",
       tab,
       action: "go",
-      url: fixtureUrl + (args.framed ? "framed" : args.like ? "?like" : ""),
+      url:
+        fixtureUrl +
+        (args.framed ? "framed" : args.like ? "?like" : args.numbered ? "?numbered" : ""),
     });
     // The page first, then its picture: a capture cannot begin on a page that is being left.
     await page.waitForFunction(
@@ -342,6 +350,19 @@ async function runPath(path: string) {
     if (only.has("wheel")) await single(stats, "wheel");
     if (only.has("wheels")) await run(stats, "wheels");
     if (only.has("drag") && device === "phone") await run(stats, "drag");
+    if (args.check) {
+      await say({ t: "mode", tab, mode: "dom" });
+      await page.waitForFunction(() => !document.querySelector("canvas.px-canvas"));
+      await delay(1_000);
+      // The page itself again, with the lines where its picture had them.
+      const { top, fitted } = await page.evaluate(() =>
+        (window as unknown as Bench).bench.replayed(),
+      );
+      const known = !args.framed && !args.like && !args.numbered;
+      const off = known ? Math.abs(top - Number(await remote("bench.place()"))) : 0;
+      expectation(key, `the page came back ${Math.round(off)} px off`, off <= 3);
+      expectation(key, `${fitted} boxes are as wide as in the picture still`, fitted === 0);
+    }
     await context.close();
   }
 }
@@ -496,6 +517,7 @@ async function single(scene: Scene, name: "press" | "wheel") {
 async function run(scene: Scene, name: "wheels" | "drag") {
   const { page, place, cdp, link, key } = scene;
   const rows: Record<string, number>[] = [];
+  let before: Record<string, number> = {};
   const count = Math.max(2, Math.ceil(rounds / 2));
   for (let round = -1; round < count; round += 1) {
     // Up and down in turn: a finger that goes down shows what is above.
@@ -548,11 +570,14 @@ async function run(scene: Scene, name: "wheels" | "drag") {
         `picture-${key.replaceAll(" ", "-")}-${name}-${round}.json`,
         JSON.stringify({ start, trace, events, down: link.down.slice(downBefore) }),
       );
-    if (round < 0) continue;
-    rows.push(measure(name, way, start, trace, events));
-    const top = args.framed
-      ? trace.shown.at(-1)!.top
-      : Number(await scene.remote("document.getElementById('scroller').scrollTop"));
+    const measured = measure(name, way, start, trace, events);
+    // The first begins with nothing known of where the page replayed belongs: it may be slower.
+    if (round < 0) {
+      before = measured;
+      continue;
+    }
+    rows.push(measured);
+    const top = args.framed ? trace.shown.at(-1)!.top : Number(await scene.remote("bench.place()"));
     rows.at(-1)!.offPage = Math.abs(trace.shown.at(-1)!.top! - top!);
     rows.at(-1)!.megabits =
       Math.round(
@@ -567,13 +592,22 @@ async function run(scene: Scene, name: "wheels" | "drag") {
       return [measure, round1(percentile(values, at) ?? undefined)];
     }),
   );
+  row.torn = Math.max(row.torn!, before.torn!);
+  row.blankFirst = before.blankWorst!;
   result[`${key} ${name}`] = row;
-  const { late, glidePx, smeared, back, torn, offPage } = row as Record<string, number>;
+  const { late, glidePx, smeared, back, torn, offPage, blankWorst, blankFirst } = row as Record<
+    string,
+    number
+  >;
   expectation(`${key} ${name}`, `${late} ms behind the hand`, late! < AT_ONCE_MS);
   expectation(`${key} ${name}`, `${smeared} frames with a moved header or button`, smeared === 0);
   expectation(`${key} ${name}`, `went back by ${back} px`, back! <= 3);
   expectation(`${key} ${name}`, `${torn} lines in the wrong place`, torn! <= 2);
   expectation(`${key} ${name}`, `came to rest ${offPage} px off the page`, offPage! <= 2);
+  // Little or nothing tells lines apart that are alike: what no picture shows of them stays blank.
+  if (!args.like && !args.numbered)
+    for (const blank of [blankFirst!, blankWorst!])
+      expectation(`${key} ${name}`, `${blank} % without its lines`, blank <= 10);
   if (name === "drag") expectation(`${key} drag`, `glided ${glidePx} px`, glidePx! > 400);
   console.log(
     `${`${key} ${name}`.padEnd(30)} ` +

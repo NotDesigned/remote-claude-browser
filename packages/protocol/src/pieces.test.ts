@@ -35,6 +35,20 @@ describe("a large message in pieces", () => {
     expect(Buffer.from(wholes.at(-1) as ArrayBuffer).equals(frame)).toBe(true);
   });
 
+  it("is whole again when a picture in pieces, or anything small, comes between its own", () => {
+    const joiner = joinPieces();
+    const text = "x".repeat(2 * PIECE_SIZE + 1);
+    const frame = new Uint8Array(PIECE_SIZE + 1).fill(7);
+    const [first, ...others] = piecesOf(text).map(carried);
+    expect(joiner.add(first!)).toBeNull();
+    expect(joiner.add('{"t":"pong"}')).toBe('{"t":"pong"}');
+    const between = piecesOf(frame).map((piece) => joiner.add(carried(piece)));
+    expect((between.at(-1) as ArrayBuffer).byteLength).toBe(frame.length);
+    expect(joiner.joining).toBe(true);
+    expect(others.map((piece) => joiner.add(piece)).at(-1)).toBe(text);
+    expect(joiner.joining).toBe(false);
+  });
+
   it("leaves a small one as it is", () => {
     const joiner = joinPieces();
     for (const message of ['{"t":"pong"}', Uint8Array.of(0x56, 1, 2)]) {

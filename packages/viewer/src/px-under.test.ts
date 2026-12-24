@@ -1,0 +1,89 @@
+import { describe, expect, it } from "vitest";
+import { alike, clearlyBest, likeness, type Grey } from "./px-under";
+
+const grey = (width: number, height: number, ink: (x: number, y: number) => number): Grey => ({
+  width,
+  height,
+  samples: Uint8ClampedArray.from({ length: width * height }, (_, at) =>
+    ink(at % width, Math.floor(at / width)),
+  ),
+});
+/** Letters: ink of its own for each place, on paper above and below the line. */
+const letters = (x: number, y: number) =>
+  y < 4 || y > 13 ? 0 : (Math.imul(x * 31 + (y >> 1) * 17 + 7, 0x9e3779b1) >>> 24) % 2;
+const words = grey(60, 18, (x, y) => 255 - 255 * letters(x, y));
+
+describe("whether words of the page are in its picture", () => {
+  /** A picture with the words at 20, 30, in the colours given. */
+  const shows = (paper: number, ink: number, noise = 0) =>
+    grey(120, 90, (x, y) => {
+      const on = x >= 20 && x < 80 && y >= 30 && y < 48 && letters(x - 20, y - 30);
+      return (on ? ink : paper) + ((x * 7 + y * 3) % 5) * noise;
+    });
+
+  it("is told at their place alone, on light paper and on dark, through the encoder's noise", () => {
+    for (const picture of [shows(250, 20), shows(30, 230), shows(250, 120, 3)]) {
+      expect(likeness(words, picture, 20, 30)).toBeGreaterThan(0.95);
+      expect(likeness(words, picture, 20, 30, 3)).toBeGreaterThan(0.9);
+      for (const [x, y] of [
+        [20, 33],
+        [22, 30],
+        [20, 0],
+        [50, 60],
+      ] as const)
+        expect(likeness(words, picture, x, y)).toBeLessThan(0.6);
+    }
+  });
+
+  it("is no for blank paper, and beyond the edge of the picture", () => {
+    expect(likeness(words, shows(250, 248, 1), 20, 60)).toBe(0);
+    expect(likeness(words, shows(250, 20), 61, 30)).toBe(0);
+    expect(likeness(words, shows(250, 20), 20, -1)).toBe(0);
+  });
+});
+
+describe("which words of the page say where they are", () => {
+  const inColumn = (...said: string[]) => alike(said.map((words) => ({ words, column: 30 })));
+
+  it("are not those that differ by a digit from the next line's", () => {
+    expect(inColumn("Order 10193 shippe", "Order 10194 shippe")).toEqual([true, true]);
+    expect(inColumn("Paragraph 76. The", "Paragraph 77. Tab")).toEqual([true, true]);
+    expect(inColumn("the page answers wh", "at a person asks of")).toEqual([false, false]);
+  });
+
+  it("are the same words where they stand elsewhere in the line", () => {
+    const words = "Order 10193 shippe";
+    const said = [30, 212].map((column) => ({ words, column }));
+    expect(alike(said)).toEqual([false, false]);
+  });
+});
+
+describe("where a copy of the page belongs", () => {
+  /** How well the words fit at each distance, as `peaks` say, and a little everywhere. */
+  const fits = (peaks: Record<number, number>) =>
+    Array.from({ length: 181 }, (_, at) => ({ off: at - 90, fit: peaks[at - 90] ?? 0.15 }));
+
+  it("is where its words are, and nowhere without them", () => {
+    expect(clearlyBest(fits({ 0: 0.33, 37: 0.8 }))).toBe(37);
+    expect(clearlyBest(fits({ 36: 0.7, 37: 0.8, 38: 0.75 }))).toBe(37);
+    expect(clearlyBest(fits({ 12: 0.33 }))).toBeNull();
+    expect(clearlyBest(fits({}).map(({ off }) => ({ off, fit: 0 })))).toBeNull();
+  });
+
+  it("is not told by a list, whose next line fits nearly as well", () => {
+    // `Order 10193`, where the picture has it, and where it has `Order 10192`.
+    expect(clearlyBest(fits({ 0: 0.96, 40: 0.92, 80: 0.9 }))).toBeNull();
+    // The right line is further away than was looked: all of these are wrong.
+    expect(clearlyBest(fits({ [-80]: 0.75, [-40]: 0.83, 0: 0.78, 40: 0.76 }))).toBeNull();
+  });
+
+  it("stays where it was known to be, while nothing fits better", () => {
+    // Another browser's letters, blurred, or the lines of a list again.
+    expect(clearlyBest(fits({ 1: 0.3 }), 0.4)).toBe(0.4);
+    expect(clearlyBest(fits({ 0: 0.96, 40: 0.92 }), 0)).toBe(0);
+    expect(clearlyBest(fits({ 0: 0.92, 40: 0.96 }), 0)).toBeNull();
+    expect(clearlyBest(fits({ 0: 0.3, 40: 0.7 }), 0)).toBe(40);
+    // Nothing is there at all.
+    expect(clearlyBest(fits({ 0: 0.16 }), 0)).toBeNull();
+  });
+});

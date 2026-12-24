@@ -61,6 +61,16 @@ function anchorOf(scroller: Element): Seen[] {
   return anchor;
 }
 
+/** Puts the first of what was seen that is still there back in its place. */
+export function putBack(scroller: Element, seen: readonly Seen[]): void {
+  // The page may have replaced some of it.
+  const kept = seen.find(({ element }) => element.isConnected);
+  if (kept === undefined) return;
+  const shift = kept.element.getBoundingClientRect().top - topOf(scroller) - kept.top;
+  if (Math.abs(shift) >= SHIFT_PX)
+    scroller.scrollTo({ top: scroller.scrollTop + shift, behavior: "instant" });
+}
+
 /**
  * Notes what is in sight in `scroller` (its document's own, or an element). To be called again once
  * the page's changes are applied: puts it back in its place. At the end the page follows what is new,
@@ -77,14 +87,7 @@ export function holdSight(scroller: Element, asThePage = false): () => void {
   const { clientHeight, scrollHeight, scrollTop } = scroller;
   if (!asThePage && scrollHeight - clientHeight - scrollTop <= SHIFT_PX) return nothing;
   const seen = [...(asThePage ? anchorOf(scroller) : []), ...inSight(scroller)];
-  return () => {
-    // The page may have replaced some of it.
-    const kept = seen.find(({ element }) => element.isConnected);
-    if (kept === undefined) return;
-    const shift = kept.element.getBoundingClientRect().top - topOf(scroller) - kept.top;
-    if (Math.abs(shift) >= SHIFT_PX)
-      scroller.scrollTo({ top: scroller.scrollTop + shift, behavior: "instant" });
-  };
+  return () => putBack(scroller, seen);
 }
 
 /** Whether it is scrolled as far as it goes, as a conversation is that follows what is new. */

@@ -254,7 +254,7 @@ describe("createTabLifecycle", () => {
     }
   });
 
-  it("keeps pixel viewport acknowledgements working without publishing DOM updates or background snapshots", async () => {
+  it("publishes the page behind its picture, and no background one", async () => {
     const browser = new MockBrowser();
     const streams = new Map<string, MessageQueue>();
     const gate = new ViewportInputGate();
@@ -306,7 +306,7 @@ describe("createTabLifecycle", () => {
         expect(activeHub.seq).toBe(1);
         expect(backgroundHub.seq).toBe(1);
       });
-      expect(published.filter((message) => "tab" in message)).toEqual([]);
+      expect(published.filter((message) => "tab" in message)).toHaveLength(1);
 
       gate.beginViewportChange("active");
       expect(gate.allowsInput("driver", "active")).toBe(false);
@@ -326,20 +326,15 @@ describe("createTabLifecycle", () => {
         expect(backgroundHub.seq).toBe(2);
       });
       const snapshots = published.filter((message) => message.t === "snapshot");
-      expect(snapshots).toHaveLength(1);
-      const viewportSnapshot = snapshots[0]!;
+      expect(snapshots).toHaveLength(2);
+      const viewportSnapshot = snapshots[1]!;
       expect(viewportSnapshot).toMatchObject({ tab: "active", reason: "viewport" });
       expect(gate.acknowledge("driver", "active", viewportSnapshot.epoch)).toBe(true);
       expect(gate.allowsInput("driver", "active")).toBe(true);
-      expect(published.some((message) => message.t === "delta")).toBe(false);
+      expect(published.filter((message) => message.t === "delta")).toHaveLength(1);
       expect(published.some((message) => "tab" in message && message.tab === "background")).toBe(
         false,
       );
-
-      activeHub.requestSnapshot("resync");
-      pushSnapshot(activeStream, 6);
-      await vi.waitFor(() => expect(activeHub.seq).toBe(4));
-      expect(published.filter((message) => message.t === "snapshot")).toHaveLength(1);
       expect(activeHub.mode).toBe("px");
     } finally {
       lifecycle.dispose();

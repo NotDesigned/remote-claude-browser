@@ -837,7 +837,7 @@ describe("createScreencast", () => {
     controller.dispose();
   });
 
-  it("bounds a hung start, restores DOM and join state, and leaves the mode queue usable", async () => {
+  it("bounds a hung start, restores DOM, and leaves the mode queue usable", async () => {
     vi.useFakeTimers();
     const browser = new MockBrowser();
     browser.respond = async (_session, method) =>
@@ -862,7 +862,7 @@ describe("createScreencast", () => {
     expect(onError).toHaveBeenCalledWith(
       expect.objectContaining({ message: "Page.startScreencast timed out after 100ms" }),
     );
-    expect(sent.map((message) => message.t)).toEqual(["mode", "resync", "snapshot"]);
+    expect(sent.map((message) => message.t)).toEqual(["mode"]);
     expect(hub.mode).toBe("dom");
     browser.respond = async (session, method) => {
       if (method === "Page.startScreencast") browser.frame(session, frame(2, "recovered"));
@@ -897,7 +897,7 @@ describe("createScreencast", () => {
     const stopping = controller.handle({ t: "mode", tab: "tab-1", mode: "dom" });
     await vi.advanceTimersByTimeAsync(0);
     expect(hub.mode).toBe("dom");
-    expect(sent.at(-1)?.t).toBe("snapshot");
+    expect(sent.at(-1)).toEqual({ t: "mode", tab: "tab-1", mode: "dom" });
     browser.frame("cdp-1", frame(2, "after-stop"));
     expect(sent.some((message) => message.t === "px" && message.data === "after-stop")).toBe(false);
     await vi.advanceTimersByTimeAsync(100);
@@ -1102,7 +1102,7 @@ describe("createScreencast", () => {
     await controller.handle({ t: "mode", tab: "tab-1", mode: "px" });
     await vi.advanceTimersByTimeAsync(120);
     expect(hub.mode).toBe("dom");
-    expect(sent.slice(-3).map((message) => message.t)).toEqual(["mode", "resync", "snapshot"]);
+    expect(sent.slice(-1).map((message) => message.t)).toEqual(["mode"]);
     expect(sent.some((message) => message.t === "px")).toBe(false);
     expect(onError).toHaveBeenCalledWith(
       expect.objectContaining({ message: "Page.captureScreenshot timed out after 100ms" }),
@@ -1174,7 +1174,7 @@ describe("createScreencast", () => {
     await vi.advanceTimersByTimeAsync(0);
     controller.reset("tab-1");
     expect(hub.mode).toBe("dom");
-    expect(sent.map((message) => message.t)).toEqual(["mode", "resync", "snapshot"]);
+    expect(sent.map((message) => message.t)).toEqual(["mode"]);
     browser.frame("cdp-1", frame(10, "crashed-frame"));
     finishStart({});
     await Promise.all([toPx, queuedPx]);

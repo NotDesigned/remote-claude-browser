@@ -125,6 +125,8 @@ export interface GatewaySocketOptions {
   connectionKey?: string;
   /** Encoded resume cursors for the next (re)connect, or null to request a full rebuild. */
   resumeParam?: () => string | null;
+  /** The page's picture is what is wanted first: the page itself goes behind it. */
+  pictureFirst?: () => boolean;
   /** Encoded cursors of the page's own input, for every connection. */
   inputParam?: () => string;
   visible?: boolean;
@@ -319,6 +321,7 @@ export function connectGateway(
     const resume = hasOpened ? (options.resumeParam?.() ?? null) : null;
     if (resume === null) socketUrl.searchParams.delete("resume");
     else socketUrl.searchParams.set("resume", resume);
+    socketUrl.searchParams.set("picture", options.pictureFirst?.() ? "first" : "later");
     if (options.inputParam) socketUrl.searchParams.set("input", options.inputParam());
     trimSheets();
     socketUrl.searchParams.set("sheets", [...knownSheets.keys()].join(","));
