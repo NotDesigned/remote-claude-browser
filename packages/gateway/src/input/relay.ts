@@ -59,6 +59,8 @@ const IFRAME_EDGE_INSET_PX = 0.01;
 export interface InputRelayDeps {
   agentLink: AgentLink;
   send: CdpSend;
+  /** Resolves when a text can be sent to the page (insert-text.ts). */
+  textReady?(sessionId: string): Promise<void>;
   /** Private recorder bridge used for DOM RemoteObjects without a page-global helper. */
   callBridge?: ResolveNodeDeps["callBridge"];
   callFrame?: ResolveNodeDeps["callFrame"];
@@ -120,7 +122,10 @@ export type InputMsg = InputUp;
 
 /** Resolves true only when an authorized message reached its authoritative dispatch path. */
 export type InputRelay = ((viewerId: string, msg: InputMsg) => Promise<boolean>) & {
-  /** Discard queued and resolving inputs belonging to a dead renderer. */
+  /**
+   * The page takes no more of the input on its way: it is gone, or stands still. What Chromium has
+   * is not waited for, and the rest is refused.
+   */
   resetTab(tabId: string): void;
   /** The tab is gone: drop everything kept for it, after discarding its inputs. */
   forgetTab(tabId: string): void;
@@ -167,6 +172,9 @@ function reportFailure(what: string, error: unknown): void {
 /** What the relay keeps for one tab; a reset starts it anew, and input holding the old one stops. */
 interface TabInput {
   readonly tab: string;
+  /** Resolves with the reset; what waits for the page then goes on without it. */
+  readonly over: Promise<void>;
+  end(): void;
   /** The latest hover, wheel or scroll still waiting its turn; the next of its kind merges in. */
   waiting?: { viewerId: string; msg: InputMsg; result: Promise<boolean> } | undefined;
   /**
@@ -220,8 +228,11 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
   const tabs = new Map<string, TabInput>();
   const stateFor = (tab: string): TabInput => {
     let state = tabs.get(tab);
-    if (state === undefined)
-      tabs.set(tab, (state = { tab, rects: new Map(), rectFallbacks: 0, queued: 0 }));
+    if (state === undefined) {
+      let end!: () => void;
+      const over = new Promise<void>((resolve) => (end = resolve));
+      tabs.set(tab, (state = { tab, over, end, rects: new Map(), rectFallbacks: 0, queued: 0 }));
+    }
     return state;
   };
   const valueSynced = (state: TabInput) => {
@@ -281,8 +292,17 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       // A merged hover, wheel or scroll is the newest message, and carries the newest iseq.
       const current = move?.msg ?? msg;
       let ok = false;
+      /** Chromium has it: what comes of it is the page's doing. */
+      let given = false;
+      const give: CdpSend = (...command) => {
+        given = true;
+        return deps.send(...command);
+      };
       try {
-        ok = await dispatch(viewerId, current, state, sent);
+        ok = await Promise.race([
+          dispatch(viewerId, current, state, give, sent),
+          state.over.then(() => given),
+        ]);
         return ok;
       } finally {
         await before;
@@ -305,6 +325,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     tabs.delete(tabId);
     tails.delete(tabId);
     if (state !== undefined) {
+      state.end();
       // The release queued behind the press is dropped with the rest.
       letGo(state);
       valueSynced(state);
@@ -362,6 +383,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     viewerId: string,
     msg: InputMsg,
     state: TabInput,
+    give: CdpSend,
     sent: () => void,
   ): Promise<boolean> {
     const valid = () =>
@@ -381,16 +403,18 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     try {
       switch (msg.t) {
         case "ptr":
-          return await dispatchPointer(state, sessionId, msg, valid, sent);
+          return await dispatchPointer(state, sessionId, msg, valid, give, sent);
         case "key":
-          await dispatchKey(sessionId, msg);
+          await dispatchKey(sessionId, msg, give);
           return true;
         case "text": {
           // Chrome inserts text with line breaks as paragraphs and leaves the caret some lines
           // short of its end (a paste): the page's agent puts it back.
           const lines = /[\r\n]/.test(msg.insert);
           if (lines) await caretTail(msg.tab, "mark");
-          await deps.send(sessionId, "Input.insertText", { text: msg.insert });
+          await deps.textReady?.(sessionId);
+          if (!valid()) return false;
+          await give(sessionId, "Input.insertText", { text: msg.insert });
           if (lines) await caretTail(msg.tab, "restore");
           return true;
         }
@@ -461,6 +485,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     sessionId: string,
     msg: Extract<InputMsg, { t: "ptr" }>,
     valid: () => boolean,
+    give: CdpSend,
     sent: () => void,
   ): Promise<boolean> {
     // A finger has no hover; the viewer's pre-press move only positions a mouse.
@@ -478,10 +503,10 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
         state.release = undefined;
         // touchEnd carries no points, so its changedTouches use the last move's location.
         if (previous && (previous.x !== x || previous.y !== y)) {
-          await deps.send(sessionId, "Input.dispatchTouchEvent", { ...touch, type: "touchMove" });
+          await give(sessionId, "Input.dispatchTouchEvent", { ...touch, type: "touchMove" });
           if (!valid()) return false;
         }
-        await deps.send(sessionId, "Input.dispatchTouchEvent", {
+        await give(sessionId, "Input.dispatchTouchEvent", {
           type: "touchEnd",
           touchPoints: [],
           modifiers: msg.mods,
@@ -496,7 +521,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
             params: { type: "touchCancel", touchPoints: [], modifiers: 0 },
           };
         }
-        await deps.send(sessionId, "Input.dispatchTouchEvent", {
+        await give(sessionId, "Input.dispatchTouchEvent", {
           ...touch,
           type: msg.kind === "down" ? "touchStart" : "touchMove",
         });
@@ -510,7 +535,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       buttons: msg.buttons,
     };
     const mouse = async (params: Record<string, unknown>) => {
-      const answer = deps.send(sessionId, "Input.dispatchMouseEvent", { ...common, ...params });
+      const answer = give(sessionId, "Input.dispatchMouseEvent", { ...common, ...params });
       sent();
       await answer;
       return true;
@@ -521,7 +546,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
         // Chromium ends a drag, such as selecting text, on a move without its button.
         return mouse({ type: "mouseMoved", button: heldButton(msg.buttons) });
       case "wheel":
-        await deps.send(sessionId, "Input.dispatchMouseEvent", {
+        await give(sessionId, "Input.dispatchMouseEvent", {
           ...common,
           type: "mouseWheel",
           button: "none",
@@ -788,6 +813,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
   async function dispatchKey(
     sessionId: string,
     msg: Extract<InputMsg, { t: "key" }>,
+    give: CdpSend,
   ): Promise<void> {
     if (
       ((msg.mods & (Mod.Ctrl | Mod.Meta)) !== 0 && msg.key.toLowerCase() === "v") ||
@@ -804,7 +830,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       : msg.mods;
     const description = describeKey(msg.code, msg.key, mods);
     if (msg.kind === "up") {
-      await deps.send(sessionId, "Input.dispatchKeyEvent", {
+      await give(sessionId, "Input.dispatchKeyEvent", {
         type: "keyUp",
         modifiers: mods,
         key: description.key,
@@ -820,7 +846,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     // character is not remapped through the US table.
     const typed = keyText(msg);
     const text = typed ?? description.text;
-    await deps.send(sessionId, "Input.dispatchKeyEvent", {
+    await give(sessionId, "Input.dispatchKeyEvent", {
       type: text ? "keyDown" : "rawKeyDown",
       modifiers: mods,
       key: typed ?? description.key,

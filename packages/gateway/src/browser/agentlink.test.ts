@@ -216,6 +216,31 @@ describe("createAgentLink", () => {
     expect(publishClipboard).toHaveBeenCalledWith({ t: "clip", text: "server copy" }, "page-1");
   });
 
+  it("relays each frame of the page's sound once, from its current document alone", () => {
+    const target: TargetRef = { targetId: "page-1", sessionId: "session-1", type: "page" };
+    const browser = new MockBrowser(target);
+    const publishVoice = vi.fn();
+    createAgentLink(browser, { publishVoice });
+    const sound = (docId: number, audio: string, from?: string) =>
+      ({ kind: "voice", docId, audio, ...(from && { from }) }) as unknown as AgentMsg;
+
+    browser.emit(10, 0, hello(10), 100);
+    // A second bridge world hands on the same message; a second agent has its own document number.
+    browser.emitDuplicate(10, 1, sound(10, "AAAA", "context"), 100);
+    browser.emit(10, 2, sound(10, "ABAB", "context\ninput: forged"), 100);
+    browser.emit(99, 0, hello(99, false), 101);
+    browser.emit(99, 1, sound(99, "AAAA"), 101);
+    browser.emit(20, 0, hello(20), 200);
+    browser.emit(10, 3, sound(10, "BBBB"), 100);
+    browser.emit(20, 1, sound(20, "CCCC"), 200);
+
+    expect(publishVoice.mock.calls).toEqual([
+      [{ audio: "AAAA", from: "context" }, "page-1"],
+      [{ audio: "ABAB" }, "page-1"],
+      [{ audio: "CCCC" }, "page-1"],
+    ]);
+  });
+
   it("relays the current document's notification messages once its bridge is ready", async () => {
     const target: TargetRef = { targetId: "page-1", sessionId: "session-1", type: "page" };
     const browser = new MockBrowser(target);

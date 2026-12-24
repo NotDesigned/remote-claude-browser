@@ -55,3 +55,19 @@ export function holdSight(scroller: Element, rest = false): () => void {
       scroller.scrollTo({ top: scroller.scrollTop + shift, behavior: "instant" });
   };
 }
+
+/** Whether it is scrolled as far as it goes, as a conversation is that follows what is new. */
+export const atEnd = ({ clientHeight, scrollHeight, scrollTop }: Element): boolean =>
+  scrollTop > 0 && scrollHeight - clientHeight - scrollTop <= SHIFT_PX;
+
+/** The scrollers around what is in sight that are not at their top. */
+export function scrolledInSight(doc: Document): Element[] {
+  const { clientWidth, clientHeight } = doc.documentElement;
+  const found = new Set<Element>();
+  for (const share of [0.25, 0.5, 0.75]) {
+    let element = doc.elementFromPoint(clientWidth * share, clientHeight / 2);
+    for (; element !== null; element = element.parentElement)
+      if (element.scrollTop > 0) found.add(element);
+  }
+  return [...found];
+}

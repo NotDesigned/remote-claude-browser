@@ -5,13 +5,7 @@ import { screenshot, writeArtifact } from "./lib/artifacts.mjs";
 import { launchBrowser } from "./lib/chrome.mjs";
 import { fakeNetwork } from "./lib/fake-network.mjs";
 import { fakeProfiles, profile } from "./lib/fake-profiles.mjs";
-import {
-  filePick,
-  passkeyAsk,
-  remotePage,
-  serverStatus,
-  serveSession,
-} from "./lib/fake-session.mjs";
+import { filePick, pageAsk, remotePage, serverStatus, serveSession } from "./lib/fake-session.mjs";
 import { startWorkbench } from "./lib/workbench.mjs";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use scripts/limited-run.sh");
@@ -29,7 +23,7 @@ const layouts = {};
 const pageErrors = [];
 const uploadedFiles = [];
 const canceledUploads = [];
-const passkeyAnswers = [];
+const askAnswers = [];
 const waitForUploads = async (count) => {
   for (const deadline = Date.now() + 10_000; uploadedFiles.length < count;) {
     assert(Date.now() < deadline, `expected ${count} uploaded files, got ${uploadedFiles.length}`);
@@ -174,7 +168,7 @@ function connected(socket, url) {
       ["p", {}, "这是受控页面，仅验证会话启动与工具栏。没有连接服务器 B 或 Claude。"],
     ),
     onView: ({ w, h }) => views.push({ sid, w, h }),
-    onMessage: ({ t, id, answer }) => t === "passkey-answer" && passkeyAnswers.push({ id, answer }),
+    onMessage: ({ t, id, answer }) => t === "page-answer" && askAnswers.push({ id, answer }),
   });
   broadcastStatus();
   socket.on("close", () => {
@@ -204,40 +198,44 @@ async function askForFiles(page) {
   chooserOpened = false;
 }
 
-/** A site asks for a passkey: each answer the card offers reaches the gateway, once. */
-async function checkPasskeys(page, viewButton) {
+/** A page asks the person: each answer the card offers reaches the gateway, once. */
+async function checkAsks(page, viewButton) {
   const { send } = connections.findLast((entry) => entry.sid === "client-1" && !entry.closed);
   const tab = "fixture-client-1";
-  const card = page.locator("#passkey-card");
+  const card = page.locator(".ask-card");
   const save = card.getByRole("button", { name: "保存到「测试浏览器」", exact: true });
   const end = async ({ id }) => {
-    send({ t: "passkey-ask-end", id });
+    send({ t: "page-ask-end", id });
     await card.waitFor({ state: "detached" });
   };
   const answered = async (ask, name, answer) => {
     send(ask);
     await card.getByRole("button", { name, exact: true }).click();
     await card.waitFor({ state: "detached" });
-    for (const deadline = Date.now() + 5_000; passkeyAnswers.at(-1)?.id !== ask.id;) {
+    for (const deadline = Date.now() + 5_000; askAnswers.at(-1)?.id !== ask.id;) {
       assert(Date.now() < deadline, "the passkey answer did not arrive");
       await page.waitForTimeout(20);
     }
-    assert.deepEqual(passkeyAnswers.at(-1), { id: ask.id, answer });
+    assert.deepEqual(askAnswers.at(-1), { id: ask.id, answer });
     // As the gateway does after any answer.
     await end(ask);
   };
 
   const saved = ["studio@example.com", "backup@example.com"].map((name) => ({ id: name, name }));
-  await answered(passkeyAsk("get", tab, { saved }), "用「backup@example.com」登录", saved[1].id);
+  await answered(
+    pageAsk("passkey-get", tab, { saved }),
+    "用「backup@example.com」登录",
+    saved[1].id,
+  );
   await viewButton("px").click();
   await page.locator('#shell-bar [data-view-mode="px"][data-current="true"]').waitFor();
-  await answered(passkeyAsk("create", tab), "保存到「测试浏览器」", true);
+  await answered(pageAsk("passkey-create", tab), "保存到「测试浏览器」", true);
   await viewButton("dom").click();
   await page.locator('#shell-bar [data-view-mode="dom"][data-current="true"]').waitFor();
-  await answered(passkeyAsk("create", tab), "取消", false);
+  await answered(pageAsk("passkey-create", tab), "取消", false);
 
   // A page may ask between the two presses of a double-click: the second is not an answer.
-  const hasty = passkeyAsk("create", tab);
+  const hasty = pageAsk("passkey-create", tab);
   send(hasty);
   const { x, y, width, height } = await save.boundingBox();
   await end(hasty);
@@ -247,12 +245,12 @@ async function checkPasskeys(page, viewButton) {
   await page.mouse.down({ clickCount: 2 });
   await page.mouse.up({ clickCount: 2 });
   await page.waitForTimeout(100);
-  assert.notEqual(passkeyAnswers.at(-1).id, hasty.id, "a double-click answered the site");
+  assert.notEqual(askAnswers.at(-1).id, hasty.id, "a double-click answered the site");
   await answered(hasty, "保存到「测试浏览器」", true);
 
   // Whose site it is stands at the end of the host; what cannot be kept is not offered to be.
   const host = `accounts.google.com.${"a".repeat(60)}.${"b".repeat(60)}.evil.test`;
-  const elsewhere = passkeyAsk("create", tab, { host, savable: false });
+  const elsewhere = pageAsk("passkey-create", tab, { host, savable: false });
   send(elsewhere);
   await card.getByText(`${host} 想创建通行密钥`).waitFor();
   assert.equal(await card.evaluate((element) => element.scrollWidth - element.clientWidth), 0);
@@ -260,10 +258,21 @@ async function checkPasskeys(page, viewButton) {
   assert.deepEqual(await card.getByRole("button").allInnerTexts(), ["知道了"]);
   await end(elsewhere);
 
+  // A site's own words, of any length, leave the buttons in reach.
+  const wordy = pageAsk("confirm", tab, { message: `${"w".repeat(500)}\n`.repeat(4) });
+  send(wordy);
+  await card.getByRole("button", { name: "确定" }).waitFor();
+  assert.equal(await card.evaluate((element) => element.scrollWidth - element.clientWidth), 0);
+  const { y: bottom, height: buttonHeight } = await card
+    .getByRole("button", { name: "取消" })
+    .boundingBox();
+  assert(bottom + buttonHeight < page.viewportSize().height, "the buttons are out of the screen");
+  await end(wordy);
+
   // A tab in the background asks nobody.
-  send(passkeyAsk("create", "another-tab"));
-  await answered(passkeyAsk("get", tab), "知道了", false);
-  assert.equal(passkeyAnswers.length, 5);
+  send(pageAsk("passkey-create", "another-tab"));
+  await answered(pageAsk("passkey-get", tab), "知道了", false);
+  assert.equal(askAnswers.length, 5);
 }
 
 async function ready(page, sid) {
@@ -608,8 +617,8 @@ try {
   await viewButton("dom").click();
   await firstPage.locator('#shell-bar [data-view-mode="dom"][data-current="true"]').waitFor();
   checks.domAndPixelAttachmentUploads = true;
-  await checkPasskeys(firstPage, viewButton);
-  checks.passkeyAnswersReachTheGateway = true;
+  await checkAsks(firstPage, viewButton);
+  checks.askAnswersReachTheGateway = true;
   checks.refreshReusesSession = true;
   checks.actualModeNavigation = true;
 

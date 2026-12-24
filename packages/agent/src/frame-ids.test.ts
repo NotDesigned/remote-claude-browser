@@ -76,7 +76,7 @@ function harness(messageKey: string | null = null) {
     wrappedEmit: (event: (typeof emitted)[number]) => emitted.push(event),
     stylesheetManager: { styleMirror: { generateId: () => 1 } },
     recordCrossOriginIframes: false,
-    mirror: { getId: () => 7 },
+    mirror: { getId: () => 7, has: () => true },
   });
   const childWindow = {};
   const iframe = { contentWindow: childWindow } as unknown as HTMLIFrameElement;
@@ -100,8 +100,37 @@ function harness(messageKey: string | null = null) {
     const node = emitted.at(-1)!.data.adds[0]!.node;
     return node.childNodes![0]!.childNodes![0]!.id;
   };
-  return { iframe, mirror, send };
+  /** The child changes its document. True when that is passed on. */
+  const change = (): boolean => {
+    const before = emitted.length;
+    const data = { source: IncrementalSource.Scroll, id: 3, x: 0, y: 1 };
+    manager.handleMessage({
+      origin: "null",
+      source: childWindow,
+      data: {
+        type: "rrweb",
+        origin: "null",
+        event: { type: EventType.IncrementalSnapshot, timestamp: 1, data },
+      },
+    });
+    return emitted.length > before;
+  };
+  return { iframe, mirror, send, change, snapshot: () => manager.addIframe(iframe) };
 }
+
+describe("a child frame's changes", () => {
+  it("are passed on only once the viewer has the document they change", () => {
+    const { send, change, snapshot } = harness();
+    expect(change()).toBe(false);
+    send(false);
+    expect(change()).toBe(true);
+    // A snapshot of the page above builds the frame anew, empty, until the child sends it again.
+    snapshot();
+    expect(change()).toBe(false);
+    send(true);
+    expect(change()).toBe(true);
+  });
+});
 
 describe("retainCheckoutIds", () => {
   it("still resolves the ids of a document its frame sent again", () => {

@@ -19,13 +19,24 @@
     wheelUp: 0,
     untrustedValue: false,
     editableWithoutKey: false,
+    errors: 0,
   };
+
+  // ---- page.errors: errors the fixture did not throw.
+  window.addEventListener("error", () => marks.errors++);
 
   // ---- nat.swap: built-ins that are replaced while the page runs, so a page that kept the one it
   // saw first finds a different function later (rrweb records shadow roots and frames late).
   const SWAPPABLE = [
     ["Document", "adoptedStyleSheets"],
     ["ShadowRoot", "adoptedStyleSheets"],
+    ["Element", "attachShadow"],
+    ["HTMLInputElement", "value"],
+    ["HTMLInputElement", "checked"],
+    ["HTMLTextAreaElement", "value"],
+    ["HTMLSelectElement", "value"],
+    ["HTMLSelectElement", "selectedIndex"],
+    ["HTMLOptionElement", "selected"],
   ];
   const accessorsOf = (name, key) => {
     const owner = globalThis[name] && globalThis[name].prototype;
@@ -355,6 +366,9 @@
   /** `extra`: the fixture's own instance probes, such as its shadow roots. */
   async function collect(extra) {
     sampleFrames();
+    // A name only forms have an event of, sent to what is none.
+    for (const target of [document, document.body]) target.dispatchEvent(new Event("reset"));
+    await new Promise((resolve) => setTimeout(resolve, 100));
     return {
       ...natShape(),
       ...instExpando(extra),
@@ -362,6 +376,7 @@
       "dom.foreign:iframe": marks.foreignIframe,
       "dom.foreign:nodes": marks.foreignNodes.sort().join(","),
       "dom.foreign:frames": marks.extraFrames > 0,
+      "page.errors": marks.errors,
       "msg.literal": marks.messageLiteral,
       "msg.any": marks.messageAny,
       "trust.wheel": marks.untrustedWheel,

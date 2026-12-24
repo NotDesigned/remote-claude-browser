@@ -1,8 +1,8 @@
 diff --git a/dist/replay.cjs b/dist/replay.cjs
-index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..6d8f0469a1095cd1dd6cede7cfe37a514d3c8545 100644
+index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..2966c243bcadb57fe4f3b4167d82ead1ccbcd756 100644
 --- a/dist/replay.cjs
 +++ b/dist/replay.cjs
-@@ -45,11 +45,7 @@ class Mirror {
+@@ -45,11 +45,10 @@ class Mirror {
    removeNodeFromMap(n2) {
      const id = this.getId(n2);
      this.idNodeMap.delete(id);
@@ -12,10 +12,37 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..6d8f0469a1095cd1dd6cede7cfe37a51
 -      );
 -    }
 +    for (let child = n2.firstChild; child; child = child.nextSibling) this.removeNodeFromMap(child);
++    // What is in it by another way goes too, or the same nodes added again are not built again.
++    if (n2.shadowRoot) this.removeNodeFromMap(n2.shadowRoot);
++    if (n2.contentDocument) this.removeNodeFromMap(n2.contentDocument);
    }
    has(id) {
      return this.idNodeMap.has(id);
-@@ -10594,18 +10590,12 @@ function createPlayerService(context, { getCastFn, applyEventsSynchronously, emi
+@@ -4176,6 +4175,8 @@ function buildNode(n2, options) {
+           );
+         }
+       }
++      // Shows its content where no script runs, and no rule reaches into every shadow root and frame.
++      if (tagName === "noscript") node2.style.setProperty("display", "none", "important");
+       if (n2.isShadowHost) {
+         if (!node2.shadowRoot) {
+           node2.attachShadow({ mode: "open" });
+@@ -4274,9 +4275,14 @@ function buildNodeWithSN(n2, options) {
+         afterAppend(childNode, childN.id);
+       }
+     }
++    selectNone(node2, n2);
+   }
+   return node2;
+ }
++// A select shows its first option, unless the page has one that shows none.
++function selectNone(node2, n2) {
++  if (n2.tagName === "select" && n2.attributes.value === "" && ![...node2.options].some((option) => option.hasAttribute("selected"))) node2.selectedIndex = -1;
++}
+ function visit(mirror2, onVisit) {
+   function walk(node2) {
+     onVisit(node2);
+@@ -10594,18 +10600,12 @@ function createPlayerService(context, { getCastFn, applyEventsSynchronously, emi
                }
                events.splice(insertionIndex, 0, event);
              }
@@ -39,7 +66,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..6d8f0469a1095cd1dd6cede7cfe37a51
            }
            return { ...ctx, events };
          })
-@@ -11102,6 +11092,14 @@ const defaultMouseTailConfig = {
+@@ -11102,6 +11102,14 @@ const defaultMouseTailConfig = {
  function indicatesTouchDevice(e2) {
    return e2.type == EventType.IncrementalSnapshot && (e2.data.source == IncrementalSource.TouchMove || e2.data.source == IncrementalSource.MouseInteraction && e2.data.type == MouseInteractions.TouchStart);
  }
@@ -54,7 +81,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..6d8f0469a1095cd1dd6cede7cfe37a51
  class Replayer {
    constructor(events, config) {
      __publicField(this, "wrapper");
-@@ -11610,9 +11608,7 @@ class Replayer {
+@@ -11610,9 +11618,7 @@ class Replayer {
      if (indicatesTouchDevice(event)) {
        this.mouse.classList.add("touch-device");
      }
@@ -65,7 +92,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..6d8f0469a1095cd1dd6cede7cfe37a51
    }
    enableInteract() {
      this.iframe.setAttribute("scrolling", "auto");
-@@ -11703,6 +11699,7 @@ class Replayer {
+@@ -11703,6 +11709,7 @@ class Replayer {
      this.mirror.reset();
      rebuild(event.data.node, {
        doc: this.iframe.contentDocument,
@@ -73,19 +100,16 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..6d8f0469a1095cd1dd6cede7cfe37a51
        afterAppend,
        cache: this.cache,
        mirror: this.mirror,
-@@ -11771,6 +11768,11 @@ class Replayer {
+@@ -11769,6 +11776,8 @@ class Replayer {
+   }
+   attachDocumentToIframe(mutation, iframeEl) {
      const mirror2 = this.usingVirtualDom ? this.virtualDom.mirror : this.mirror;
++    // It writes into the document that is there, and that one's own sheets would stay.
++    iframeEl.contentDocument.adoptedStyleSheets = [];
      const collectedIframes = [];
      const collectedDialogs = /* @__PURE__ */ new Set();
-+    // A frame the page moved keeps its document's id, and the frame's removal left that document in
-+    // the mirror. buildNodeWithSN would return it and leave the new frame empty.
-+    const staleDocument = mirror2.getNode(mutation.node.id);
-+    if (staleDocument && staleDocument !== iframeEl.contentDocument)
-+      mirror2.removeNodeFromMap(staleDocument);
      const afterAppend = (builtNode, id) => {
-       if (builtNode.nodeName === "DIALOG")
-         collectedDialogs.add(builtNode);
-@@ -11807,6 +11809,20 @@ class Replayer {
+@@ -11807,6 +11816,20 @@ class Replayer {
          (m) => m !== mutationInQueue
        );
      }
@@ -106,7 +130,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..6d8f0469a1095cd1dd6cede7cfe37a51
      collectedDialogs.forEach((d) => applyDialogToTopLevel(d));
    }
    collectIframeAndAttachDocument(collected, builtNode) {
-@@ -12233,6 +12249,14 @@ class Replayer {
+@@ -12233,6 +12256,14 @@ class Replayer {
        ...this.legacy_missingNodeRetryMap
      };
      const queue = [];
@@ -121,7 +145,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..6d8f0469a1095cd1dd6cede7cfe37a51
      const nextNotInDOM = (mutation) => {
        let next = null;
        if (mutation.nextId) {
-@@ -12279,6 +12303,7 @@ class Replayer {
+@@ -12279,6 +12310,7 @@ class Replayer {
        }
        const targetDoc = mutation.node.rootId ? mirror2.getNode(mutation.node.rootId) : this.usingVirtualDom ? this.virtualDom : this.iframe.contentDocument;
        if (isSerializedIframe(parent, mirror2)) {
@@ -129,7 +153,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..6d8f0469a1095cd1dd6cede7cfe37a51
          this.attachDocumentToIframe(
            mutation,
            parent
-@@ -12313,6 +12338,7 @@ class Replayer {
+@@ -12313,6 +12345,7 @@ class Replayer {
          };
          return;
        }
@@ -137,7 +161,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..6d8f0469a1095cd1dd6cede7cfe37a51
        const parentSn = mirror2.getMeta(parent);
        if (parentSn && parentSn.type === NodeType.Element && mutation.node.type === NodeType.Text) {
          const prospectiveSiblings = Array.isArray(parent.childNodes) ? parent.childNodes : Array.from(parent.childNodes);
-@@ -12349,6 +12375,10 @@ class Replayer {
+@@ -12349,6 +12382,11 @@ class Replayer {
        } else {
          parent.appendChild(target);
        }
@@ -145,10 +169,11 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..6d8f0469a1095cd1dd6cede7cfe37a51
 +      if (parent.isConnected) roots.push(place);
 +      else place();
 +      built.push(() => {
++      selectNone(target, mutation.node);
        afterAppend(target, mutation.node.id);
        if (this.usingVirtualDom && target.nodeName === "#text" && parent.nodeName === "STYLE" && ((_b = parent.rules) == null ? void 0 : _b.length) > 0)
          parent.rules = [];
-@@ -12375,7 +12405,9 @@ class Replayer {
+@@ -12375,7 +12413,9 @@ class Replayer {
            mutation
          );
        }
@@ -158,7 +183,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..6d8f0469a1095cd1dd6cede7cfe37a51
      d.adds.forEach((mutation) => {
        appendNode(mutation);
      });
-@@ -12404,6 +12436,9 @@ class Replayer {
+@@ -12404,6 +12444,9 @@ class Replayer {
          }
        }
      }
@@ -168,11 +193,57 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..6d8f0469a1095cd1dd6cede7cfe37a51
      if (Object.keys(legacy_missingNodeMap).length) {
        Object.assign(this.legacy_missingNodeRetryMap, legacy_missingNodeMap);
      }
+@@ -12495,7 +12538,9 @@ class Replayer {
+                   textarea.appendChild(tn);
+                 }
+               } else {
+-                target.setAttribute(
++                if (attributeName === "rr_shadowRoot") target.shadowRoot || target.attachShadow({ mode: "open" });
++                else if (attributeName === "xlink:href") target.setAttributeNS("http://www.w3.org/1999/xlink", attributeName, value);
++                else target.setAttribute(
+                   attributeName,
+                   value
+                 );
+@@ -12572,6 +12617,11 @@ class Replayer {
+     try {
+       target.checked = d.isChecked;
+       target.value = d.text;
++      if (d.selected) {
++        const selected = d.selected.map((id) => this.mirror.getNode(id));
++        if (target.multiple) for (const option of target.options) option.selected = selected.includes(option);
++        else target.selectedIndex = selected[0] ? selected[0].index : -1;
++      }
+     } catch (error) {
+     }
+   }
+@@ -12712,10 +12762,21 @@ class Replayer {
+       } catch (e2) {
+       }
+     });
++    // A sheet works only in the document it was made for. A frame put in again has another one, and its
++    // rules are not sent again.
++    const sheetOf = (styleId) => {
++      const sheet = this.styleMirror.getStyle(styleId);
++      const { defaultView } = targetHost.ownerDocument || targetHost;
++      if (!sheet || !defaultView || sheet instanceof defaultView.CSSStyleSheet) return sheet;
++      const own = new defaultView.CSSStyleSheet();
++      for (const { cssText } of sheet.cssRules) own.insertRule(cssText, own.cssRules.length);
++      this.styleMirror.add(own, styleId);
++      return own;
++    };
+     const MAX_RETRY_TIME = 10;
+     let count = 0;
+     const adoptStyleSheets = (targetHost2, styleIds) => {
+-      const stylesToAdopt = styleIds.map((styleId) => this.styleMirror.getStyle(styleId)).filter((style) => style !== null);
++      const stylesToAdopt = styleIds.map(sheetOf).filter((style) => style !== null);
+       if (hasShadowRoot(targetHost2))
+         targetHost2.shadowRoot.adoptedStyleSheets = stylesToAdopt;
+       else if (targetHost2.nodeName === "#document")
 diff --git a/dist/replay.js b/dist/replay.js
-index 55c239020841f7a3340d0caeffeea1fc82a34771..c34dbb5c4b5bee16be035811f2b22628bb459d32 100644
+index 55c239020841f7a3340d0caeffeea1fc82a34771..46268192e8539f0cbee5dd2aaedb17831ecb8283 100644
 --- a/dist/replay.js
 +++ b/dist/replay.js
-@@ -43,11 +43,7 @@ class Mirror {
+@@ -43,11 +43,10 @@ class Mirror {
    removeNodeFromMap(n2) {
      const id = this.getId(n2);
      this.idNodeMap.delete(id);
@@ -182,10 +253,37 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..c34dbb5c4b5bee16be035811f2b22628
 -      );
 -    }
 +    for (let child = n2.firstChild; child; child = child.nextSibling) this.removeNodeFromMap(child);
++    // What is in it by another way goes too, or the same nodes added again are not built again.
++    if (n2.shadowRoot) this.removeNodeFromMap(n2.shadowRoot);
++    if (n2.contentDocument) this.removeNodeFromMap(n2.contentDocument);
    }
    has(id) {
      return this.idNodeMap.has(id);
-@@ -10592,18 +10588,12 @@ function createPlayerService(context, { getCastFn, applyEventsSynchronously, emi
+@@ -4174,6 +4173,8 @@ function buildNode(n2, options) {
+           );
+         }
+       }
++      // Shows its content where no script runs, and no rule reaches into every shadow root and frame.
++      if (tagName === "noscript") node2.style.setProperty("display", "none", "important");
+       if (n2.isShadowHost) {
+         if (!node2.shadowRoot) {
+           node2.attachShadow({ mode: "open" });
+@@ -4272,9 +4273,14 @@ function buildNodeWithSN(n2, options) {
+         afterAppend(childNode, childN.id);
+       }
+     }
++    selectNone(node2, n2);
+   }
+   return node2;
+ }
++// A select shows its first option, unless the page has one that shows none.
++function selectNone(node2, n2) {
++  if (n2.tagName === "select" && n2.attributes.value === "" && ![...node2.options].some((option) => option.hasAttribute("selected"))) node2.selectedIndex = -1;
++}
+ function visit(mirror2, onVisit) {
+   function walk(node2) {
+     onVisit(node2);
+@@ -10592,18 +10598,12 @@ function createPlayerService(context, { getCastFn, applyEventsSynchronously, emi
                }
                events.splice(insertionIndex, 0, event);
              }
@@ -209,7 +307,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..c34dbb5c4b5bee16be035811f2b22628
            }
            return { ...ctx, events };
          })
-@@ -11100,6 +11090,14 @@ const defaultMouseTailConfig = {
+@@ -11100,6 +11100,14 @@ const defaultMouseTailConfig = {
  function indicatesTouchDevice(e2) {
    return e2.type == EventType.IncrementalSnapshot && (e2.data.source == IncrementalSource.TouchMove || e2.data.source == IncrementalSource.MouseInteraction && e2.data.type == MouseInteractions.TouchStart);
  }
@@ -224,7 +322,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..c34dbb5c4b5bee16be035811f2b22628
  class Replayer {
    constructor(events, config) {
      __publicField(this, "wrapper");
-@@ -11608,9 +11606,7 @@ class Replayer {
+@@ -11608,9 +11616,7 @@ class Replayer {
      if (indicatesTouchDevice(event)) {
        this.mouse.classList.add("touch-device");
      }
@@ -235,7 +333,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..c34dbb5c4b5bee16be035811f2b22628
    }
    enableInteract() {
      this.iframe.setAttribute("scrolling", "auto");
-@@ -11701,6 +11697,7 @@ class Replayer {
+@@ -11701,6 +11707,7 @@ class Replayer {
      this.mirror.reset();
      rebuild(event.data.node, {
        doc: this.iframe.contentDocument,
@@ -243,19 +341,16 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..c34dbb5c4b5bee16be035811f2b22628
        afterAppend,
        cache: this.cache,
        mirror: this.mirror,
-@@ -11769,6 +11766,11 @@ class Replayer {
+@@ -11767,6 +11774,8 @@ class Replayer {
+   }
+   attachDocumentToIframe(mutation, iframeEl) {
      const mirror2 = this.usingVirtualDom ? this.virtualDom.mirror : this.mirror;
++    // It writes into the document that is there, and that one's own sheets would stay.
++    iframeEl.contentDocument.adoptedStyleSheets = [];
      const collectedIframes = [];
      const collectedDialogs = /* @__PURE__ */ new Set();
-+    // A frame the page moved keeps its document's id, and the frame's removal left that document in
-+    // the mirror. buildNodeWithSN would return it and leave the new frame empty.
-+    const staleDocument = mirror2.getNode(mutation.node.id);
-+    if (staleDocument && staleDocument !== iframeEl.contentDocument)
-+      mirror2.removeNodeFromMap(staleDocument);
      const afterAppend = (builtNode, id) => {
-       if (builtNode.nodeName === "DIALOG")
-         collectedDialogs.add(builtNode);
-@@ -11805,6 +11807,20 @@ class Replayer {
+@@ -11805,6 +11814,20 @@ class Replayer {
          (m) => m !== mutationInQueue
        );
      }
@@ -276,7 +371,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..c34dbb5c4b5bee16be035811f2b22628
      collectedDialogs.forEach((d) => applyDialogToTopLevel(d));
    }
    collectIframeAndAttachDocument(collected, builtNode) {
-@@ -12231,6 +12247,14 @@ class Replayer {
+@@ -12231,6 +12254,14 @@ class Replayer {
        ...this.legacy_missingNodeRetryMap
      };
      const queue = [];
@@ -291,7 +386,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..c34dbb5c4b5bee16be035811f2b22628
      const nextNotInDOM = (mutation) => {
        let next = null;
        if (mutation.nextId) {
-@@ -12277,6 +12301,7 @@ class Replayer {
+@@ -12277,6 +12308,7 @@ class Replayer {
        }
        const targetDoc = mutation.node.rootId ? mirror2.getNode(mutation.node.rootId) : this.usingVirtualDom ? this.virtualDom : this.iframe.contentDocument;
        if (isSerializedIframe(parent, mirror2)) {
@@ -299,7 +394,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..c34dbb5c4b5bee16be035811f2b22628
          this.attachDocumentToIframe(
            mutation,
            parent
-@@ -12311,6 +12336,7 @@ class Replayer {
+@@ -12311,6 +12343,7 @@ class Replayer {
          };
          return;
        }
@@ -307,7 +402,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..c34dbb5c4b5bee16be035811f2b22628
        const parentSn = mirror2.getMeta(parent);
        if (parentSn && parentSn.type === NodeType.Element && mutation.node.type === NodeType.Text) {
          const prospectiveSiblings = Array.isArray(parent.childNodes) ? parent.childNodes : Array.from(parent.childNodes);
-@@ -12347,6 +12373,10 @@ class Replayer {
+@@ -12347,6 +12380,11 @@ class Replayer {
        } else {
          parent.appendChild(target);
        }
@@ -315,10 +410,11 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..c34dbb5c4b5bee16be035811f2b22628
 +      if (parent.isConnected) roots.push(place);
 +      else place();
 +      built.push(() => {
++      selectNone(target, mutation.node);
        afterAppend(target, mutation.node.id);
        if (this.usingVirtualDom && target.nodeName === "#text" && parent.nodeName === "STYLE" && ((_b = parent.rules) == null ? void 0 : _b.length) > 0)
          parent.rules = [];
-@@ -12373,7 +12403,9 @@ class Replayer {
+@@ -12373,7 +12411,9 @@ class Replayer {
            mutation
          );
        }
@@ -328,7 +424,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..c34dbb5c4b5bee16be035811f2b22628
      d.adds.forEach((mutation) => {
        appendNode(mutation);
      });
-@@ -12402,6 +12434,9 @@ class Replayer {
+@@ -12402,6 +12442,9 @@ class Replayer {
          }
        }
      }
@@ -338,3 +434,49 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..c34dbb5c4b5bee16be035811f2b22628
      if (Object.keys(legacy_missingNodeMap).length) {
        Object.assign(this.legacy_missingNodeRetryMap, legacy_missingNodeMap);
      }
+@@ -12493,7 +12536,9 @@ class Replayer {
+                   textarea.appendChild(tn);
+                 }
+               } else {
+-                target.setAttribute(
++                if (attributeName === "rr_shadowRoot") target.shadowRoot || target.attachShadow({ mode: "open" });
++                else if (attributeName === "xlink:href") target.setAttributeNS("http://www.w3.org/1999/xlink", attributeName, value);
++                else target.setAttribute(
+                   attributeName,
+                   value
+                 );
+@@ -12570,6 +12615,11 @@ class Replayer {
+     try {
+       target.checked = d.isChecked;
+       target.value = d.text;
++      if (d.selected) {
++        const selected = d.selected.map((id) => this.mirror.getNode(id));
++        if (target.multiple) for (const option of target.options) option.selected = selected.includes(option);
++        else target.selectedIndex = selected[0] ? selected[0].index : -1;
++      }
+     } catch (error) {
+     }
+   }
+@@ -12710,10 +12760,21 @@ class Replayer {
+       } catch (e2) {
+       }
+     });
++    // A sheet works only in the document it was made for. A frame put in again has another one, and its
++    // rules are not sent again.
++    const sheetOf = (styleId) => {
++      const sheet = this.styleMirror.getStyle(styleId);
++      const { defaultView } = targetHost.ownerDocument || targetHost;
++      if (!sheet || !defaultView || sheet instanceof defaultView.CSSStyleSheet) return sheet;
++      const own = new defaultView.CSSStyleSheet();
++      for (const { cssText } of sheet.cssRules) own.insertRule(cssText, own.cssRules.length);
++      this.styleMirror.add(own, styleId);
++      return own;
++    };
+     const MAX_RETRY_TIME = 10;
+     let count = 0;
+     const adoptStyleSheets = (targetHost2, styleIds) => {
+-      const stylesToAdopt = styleIds.map((styleId) => this.styleMirror.getStyle(styleId)).filter((style) => style !== null);
++      const stylesToAdopt = styleIds.map(sheetOf).filter((style) => style !== null);
+       if (hasShadowRoot(targetHost2))
+         targetHost2.shadowRoot.adoptedStyleSheets = stylesToAdopt;
+       else if (targetHost2.nodeName === "#document")

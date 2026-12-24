@@ -1,7 +1,7 @@
 /** The running mirror as the shell sees it: one reducer state and the actions the shell takes. */
 import type {
   ClientSlot,
-  PasskeyAnswer,
+  PageAnswer,
   PxQuality,
   ServerStatusMsg,
   SocketUp,
@@ -27,6 +27,8 @@ export interface MirrorRuntimeHookOptions {
   linkTarget: LinkTarget;
   onEnded(): void;
   onReplaced(): void;
+  /** To see the presses and keys in a document of the page before the page has them. */
+  watchInput(doc: Document): () => void;
 }
 
 export interface MirrorRuntimeControl {
@@ -34,6 +36,8 @@ export interface MirrorRuntimeControl {
   send(message: SocketUp): void;
   activate(tab: TabId): void;
   reconnect(): void;
+  /** The page has another height here, at once and for good. */
+  barsMoved(): void;
   /** Sends the active tab's field value again; false when there is nothing to send. */
   resyncInput(): boolean;
   changeView(mode: ViewMode, quality: PxQuality, remember?: boolean): void;
@@ -41,7 +45,8 @@ export interface MirrorRuntimeControl {
   receiveServerStatus(value: ServerStatusMsg): void;
   /** Closed here: it stays closed, also after a reconnect. */
   dismissDownload(id: string): void;
-  answerPasskey(id: string, answer: PasskeyAnswer): void;
+  /** The answer to what a page asks (`page-ask`). */
+  answerPage(id: string, answer: PageAnswer, mute?: true): void;
   selectFiles(tab: TabId, input: HTMLInputElement): void;
   cancelFilePick(tab: TabId): void;
   cancelUpload(): void;
@@ -133,6 +138,7 @@ export function useMirrorRuntime(options: MirrorRuntimeHookOptions): MirrorRunti
       dismissedDownloads: dismissedDownloadIdsRef.current,
       onEnded: () => latest.current.onEnded(),
       onReplaced: () => latest.current.onReplaced(),
+      watchInput: (doc) => latest.current.watchInput(doc),
       onCreated: (created) => {
         runtimeRef.current = created;
         pendingModeRef.current = null;
@@ -167,6 +173,7 @@ export function useMirrorRuntime(options: MirrorRuntimeHookOptions): MirrorRunti
     send: (message) => live()?.socket?.send(message),
     activate: (tab) => live()?.presentation.activate(tab),
     reconnect: () => live()?.socket?.reconnect(),
+    barsMoved: () => live()?.presentation.barsMoved(),
     resyncInput: () =>
       state.activeTab === null ? false : (live()?.inputResync.resync(state.activeTab) ?? false),
     changeView(mode, quality, remember = true) {
@@ -185,9 +192,9 @@ export function useMirrorRuntime(options: MirrorRuntimeHookOptions): MirrorRunti
       dismissedDownloadIdsRef.current.add(id);
       dispatch({ type: "dismiss-download", id });
     },
-    answerPasskey(id, answer) {
-      live()?.socket?.send({ t: "passkey-answer", id, answer });
-      dispatch({ type: "passkey-ask-end", id });
+    answerPage(id, answer, mute) {
+      live()?.socket?.send({ t: "page-answer", id, answer, ...(mute ? { mute } : {}) });
+      dispatch({ type: "page-ask-end", id });
     },
     selectFiles: (tab, input) => live()?.selectFiles(tab, input),
     cancelFilePick: (tab) => live()?.uploads.cancelPick(tab),

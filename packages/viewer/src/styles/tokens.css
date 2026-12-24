@@ -63,6 +63,15 @@
   --shellbar-height: 44px;
   --urlbar-height: 41px;
 
+  /* The ball the bars are behind while put away: how far in from the side it rests, how much of it
+     goes back into the side while unused and how opaque it stays, and how near the window's ends it
+     comes. Sites keep their own controls there, such as claude.ai its send button. */
+  --ball-inset: var(--space-5);
+  --ball-tuck: 0px;
+  --ball-rest: 0.7;
+  --ball-above: 56px;
+  --ball-below: 112px;
+
   /* Radius: marks inside a control, controls, surfaces. */
   --radius-sm: 6px;
   --radius-md: 8px;
@@ -87,6 +96,8 @@
 
   /* Motion */
   --motion: 140ms ease;
+  /* What is not used any more withdraws. */
+  --motion-rest: 400ms ease 3s;
   --motion-loop: 900ms;
   /* A switch faster than this shows nothing of itself. */
   --motion-delay: 250ms;
@@ -129,11 +140,14 @@
     --control: 44px;
     --bar-control: 40px;
     --urlbar-height: 45px;
+    --ball-inset: var(--space-2);
+    --ball-tuck: 20px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   :root {
     --motion: 0s;
+    --motion-rest: 0s 3s;
   }
 }

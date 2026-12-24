@@ -318,6 +318,55 @@ describe("a page that changes above what is in sight", () => {
   });
 });
 
+describe("a new size that the replay has before the page", () => {
+  /** The bars come back over a page at its end, which is kept there: 85 px further down now. */
+  const barsBack = () => {
+    const setUp = setup({ 8: 0 }, { 8: 4_385 });
+    setUp.page(8, 4_300);
+    setUp.where.set(8, 4_385);
+    setUp.filter.kept("T1", 8, 0, 4_385);
+    setUp.filter.keptEnd("T1", 8);
+    setUp.filter.localScroll("T1", 8, 0, 4_385);
+    expect(setUp.sent).toEqual([]);
+    return setUp;
+  };
+
+  it("sends the page to its own end once it has the size, wherever that is", () => {
+    const { filter, sent, where, page, wait } = barsBack();
+    filter.pageResized("T1");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.y).toBeGreaterThan(1_000_000);
+    // It gets there, and goes on from there by itself.
+    page(8, 4_390, true);
+    expect(where.get(8)).toBe(4_385);
+    page(8, 40);
+    expect(where.get(8)).toBe(40);
+    wait(5_000);
+    filter.pageResized("T1");
+    expect(sent).toHaveLength(1);
+  });
+
+  it("sends where the person has scrolled meanwhile, which the page could not go to", () => {
+    const { filter, sent, scroll, wait } = barsBack();
+    scroll(8, 4_350);
+    wait(200);
+    filter.pageResized("T1");
+    expect(sent).toEqual([
+      { nodeId: 8, y: 4_350 },
+      { nodeId: 8, y: 4_350 },
+    ]);
+  });
+
+  it("says nothing to another page", () => {
+    for (const forget of [false, true]) {
+      const { filter, sent } = barsBack();
+      if (forget) filter.reset();
+      filter.pageResized(forget ? "T1" : "T2");
+      expect(sent).toEqual([]);
+    }
+  });
+});
+
 describe("scrolls replay makes itself", () => {
   it("does not send upstream where replay put a rebuilt frame's document back", async () => {
     let now = 1_000;

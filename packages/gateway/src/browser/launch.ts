@@ -57,11 +57,15 @@ export interface BrowserTargetInfo {
 export interface FlatSessionEventMap {
   "Runtime.bindingCalled": Protocol.Runtime.BindingCalledEvent;
   "Page.frameNavigated": Protocol.Page.FrameNavigatedEvent;
+  "Page.frameRequestedNavigation": Protocol.Page.FrameRequestedNavigationEvent;
   "Page.frameStartedNavigating": Protocol.Page.FrameStartedNavigatingEvent;
+  "Page.frameStoppedLoading": Protocol.Page.FrameStoppedLoadingEvent;
   "Page.navigatedWithinDocument": Protocol.Page.NavigatedWithinDocumentEvent;
   "Page.lifecycleEvent": Protocol.Page.LifecycleEventEvent;
   "Page.screencastFrame": Protocol.Page.ScreencastFrameEvent;
   "Page.fileChooserOpened": Protocol.Page.FileChooserOpenedEvent;
+  "Page.javascriptDialogOpening": Protocol.Page.JavascriptDialogOpeningEvent;
+  "Page.javascriptDialogClosed": Protocol.Page.JavascriptDialogClosedEvent;
 }
 
 /** Browser-domain notifications are deliberately separate from flat target-session events.
@@ -106,11 +110,15 @@ export interface BrowserHandle extends TargetEvents {
 const SESSION_EVENTS = Object.keys({
   "Runtime.bindingCalled": true,
   "Page.frameNavigated": true,
+  "Page.frameRequestedNavigation": true,
   "Page.frameStartedNavigating": true,
+  "Page.frameStoppedLoading": true,
   "Page.navigatedWithinDocument": true,
   "Page.lifecycleEvent": true,
   "Page.screencastFrame": true,
   "Page.fileChooserOpened": true,
+  "Page.javascriptDialogOpening": true,
+  "Page.javascriptDialogClosed": true,
 } satisfies Record<keyof FlatSessionEventMap, true>) as (keyof FlatSessionEventMap)[];
 type SessionEventCallback = (sessionId: string, event: unknown) => void;
 

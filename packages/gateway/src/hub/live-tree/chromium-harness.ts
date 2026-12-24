@@ -2,7 +2,7 @@
  * Real Chromium with the real agent, for the live tree's acceptance run (../live-tree.accept.ts)
  * and bench (scripts/live-tree-bench.mts): fixture pages, the recorded rrweb stream of one tab,
  * and a second browser that replays streams with the viewer's patched @rrweb/replay and writes
- * out the DOM it built, to compare two replays.
+ * out the DOM it built, to compare with the page.
  */
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -23,6 +23,8 @@ export const FRAME_HTML = `<!doctype html><meta charset="utf-8"><title>frame</ti
 let n = 0;
 addEventListener("message", (event) => {
   const data = event.data || {};
+  if (data.op === "settled") event.ports[0].postMessage(0);
+  if (data.op === "run") new Function(data.script)();
   if (data.op !== "mutate") return;
   for (let i = 0; i < (data.n || 1); i++) {
     n += 1;
@@ -45,6 +47,7 @@ export const FUZZ_HTML = `<!doctype html><meta charset="utf-8"><title>fuzz</titl
 <div id="editable" contenteditable="true"><p>edit me</p></div>
 <details id="details"><summary>more</summary><p>hidden text</p></details>
 <input id="text-input" value="x"><input id="check" type="checkbox"><select id="select"><option value="a">A</option><option value="b">B</option></select><textarea id="area">t</textarea>
+<form><input value="default"><input type="checkbox" checked><input type="radio" name="r" checked><input type="radio" name="r"><select><optgroup label="g"><option>1</option><option selected>2</option></optgroup></select><textarea>default</textarea></form>
 </div>
 <div id="host"></div>
 <iframe id="same" src="/conversation-frame.html?site=same"></iframe>
@@ -64,6 +67,16 @@ const TAGS = ["div", "span", "p", "b", "i", "ul", "li", "section", "details", "t
 const WORDS = ["alpha", "beta", "gamma", "delta", "", " ", "x y", "<&>", "tab\\tz"];
 const PROPS = ["color", "margin-top", "padding-left", "display", "--v", "border-top-width", "opacity"];
 const VALUES = { color: ["red", "rgb(1, 2, 3)"], "margin-top": ["1px", "2em"], "padding-left": ["0px", "3px"], display: ["block", "none", "inline"], "--v": ["1", "a b"], "border-top-width": ["2px"], opacity: ["0.5", "1"] };
+const away = [];
+// A sheet works only in the document it is made for.
+const sheets = new Map();
+const sheetFor = (doc) => sheets.get(doc) ?? sheets.set(doc, new doc.defaultView.CSSStyleSheet()).get(doc);
+// The next operations choose among what is in the frames too: once these are loaded, a seed makes the
+// same page every time.
+window.__settled = async (all) => {
+  for (const frame of all) while (frame.srcdoc && !(frame.contentDocument?.URL === "about:srcdoc" && frame.contentDocument.readyState === "complete")) await new Promise((done) => setTimeout(done, 5));
+  await new Promise((done) => { const { port1, port2 } = new MessageChannel(); port1.onmessage = done; document.getElementById("same").contentWindow.postMessage({ op: "settled" }, "*", [port2]); });
+};
 window.__fuzz = (seed, count) => {
   let s = seed >>> 0;
   const rnd = () => { s = (s + 0x6d2b79f5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -75,8 +88,10 @@ window.__fuzz = (seed, count) => {
     for (const f of document.querySelectorAll("#fuzz iframe")) if (f.contentDocument && f.contentDocument.body) list.push(f.contentDocument.body);
     return list;
   };
-  const elements = () => roots().flatMap((root) => [...(root instanceof ShadowRoot ? [] : [root]), ...root.querySelectorAll("*")]);
-  const containers = () => elements().filter((e) => !["INPUT", "TEXTAREA", "SELECT", "IFRAME", "CANVAS", "STYLE", "SCRIPT", "OPTION", "BR"].includes(e.tagName));
+  const within = (root) => [...root.querySelectorAll("*")].flatMap((e) => (e.shadowRoot && e.shadowRoot !== host ? [e, ...within(e.shadowRoot)] : [e]));
+  const elements = () => roots().flatMap((root) => [...(root instanceof ShadowRoot ? [] : [root]), ...within(root)]).filter((e) => e.tagName !== "SCRIPT");
+  const holds = (e) => !["INPUT", "TEXTAREA", "SELECT", "IFRAME", "CANVAS", "STYLE", "SCRIPT", "OPTION", "BR"].includes(e.tagName);
+  const containers = () => elements().filter(holds);
   const removable = () => elements().filter((e) => !roots().includes(e) && e.id !== "editable" && e.id !== "scroller");
   const make = (doc) => {
     const tag = pick(TAGS);
@@ -90,11 +105,54 @@ window.__fuzz = (seed, count) => {
     return el;
   };
   const sheet = () => document.getElementById("fuzz-style").sheet;
+  const fields = (tag) => elements().filter((e) => e.tagName === tag);
+  const put = (node) => {
+    const target = pick(containers().filter((e) => e.ownerDocument === node.ownerDocument && !node.contains(e)));
+    const parent = target.shadowRoot && rnd() < 0.5 ? target.shadowRoot : target;
+    if (node.contains(parent.getRootNode().host ?? null)) return;
+    parent.insertBefore(node, parent.childNodes.length && rnd() < 0.5 ? pick([...parent.childNodes].filter((n) => n !== node)) ?? null : null);
+  };
+  const more = [
+    // Out of the page now, and back at some later time, maybe changed meanwhile.
+    () => { const node = pick(removable()); node.remove(); away.push(node); },
+    () => { if (away.length) put(away.splice(Math.floor(rnd() * away.length), 1)[0]); },
+    () => { const node = pick(away.filter(holds)); if (node) node.append(make(document)); },
+    // From one shadow root, or the page, to another.
+    () => put(pick(removable())),
+    // A part of the page wrapped in something new, inside something that moves as well.
+    () => { const moved = pick(removable().filter(holds)); const wrap = make(moved.ownerDocument); if (!holds(wrap)) return; moved.append(wrap); wrap.append(pick(removable().filter((e) => e.ownerDocument === moved.ownerDocument && !e.contains(wrap)))); put(moved); },
+    () => { const e = pick(containers()); const root = e.shadowRoot ?? e.attachShadow({ mode: "open" }); if (rnd() < 0.7) root.append(make(e.ownerDocument)); },
+    // A component that is filled a moment later.
+    () => { const e = pick(containers().filter((c) => !c.shadowRoot)); const root = e.attachShadow({ mode: "open" }); queueMicrotask(() => root.append(e.ownerDocument.createElement("slot"))); },
+    () => { const { shadowRoot: root, ownerDocument: doc } = pick(elements().filter((e) => e.shadowRoot)); root.adoptedStyleSheets = rnd() < 0.8 ? [sheetFor(doc)] : []; },
+    () => { const doc = pick(elements()).ownerDocument; if (doc !== document) doc.adoptedStyleSheets = rnd() < 0.8 ? [sheetFor(doc)] : []; },
+    () => pick([...sheets.values()]).insertRule(".w" + step + "{color:red}", 0),
+    () => document.body.moveBefore(pick(fields("IFRAME")), null),
+    () => { const parent = pick(containers()); parent.append(parent.ownerDocument.createComment(pick(WORDS))); },
+    // Form state, and the defaults behind it.
+    () => pick(fields("INPUT")).setAttribute("value", pick(WORDS)),
+    () => pick(fields("INPUT")).toggleAttribute("checked"),
+    () => { pick(fields("INPUT")).value = ""; },
+    () => { const e = pick(fields("INPUT")); e.checked = !e.checked; },
+    () => { pick(fields("OPTION")).selected = true; },
+    () => { pick(fields("SELECT")).selectedIndex = -1; },
+    () => { pick(fields("SELECT")).append(new Option(step, "new")); },
+    () => { pick(fields("TEXTAREA")).textContent = pick(WORDS); },
+    () => { pick(fields("TEXTAREA")).value = ""; },
+    () => document.querySelector("form")?.reset(),
+    // A sheet's text and its rules, one after the other.
+    () => { document.getElementById("fuzz-text").textContent = ".t{color:" + pick(["green", "red"]) + "}"; document.getElementById("fuzz-text").sheet.insertRule(".u" + step + "{color:red}", 0); },
+    () => { const e = document.createElement("style"); e.textContent = ".s" + step + "{color:red}"; pick(containers().filter((c) => c.ownerDocument === document)).append(e); if (rnd() < 0.5) e.sheet?.insertRule(".v{color:blue}", 0); },
+    () => pick(fields("STYLE").filter((e) => !e.id)).remove(),
+    () => { document.adoptedStyleSheets = rnd() < 0.5 ? [docSheet] : [shadowSheet, docSheet]; },
+    () => { pick(elements()).scrollTop = Math.floor(rnd() * 200); },
+  ];
   let done = 0;
   for (let step = 0; step < count; step++) {
     const r = rnd();
     try {
-      if (r < 0.2) {
+      if (rnd() < 0.15) more[Math.floor(r * more.length)]();
+      else if (r < 0.2) {
         const parent = pick(containers());
         const child = make(parent.ownerDocument);
         const ref = parent.childNodes.length && rnd() < 0.6 ? pick([...parent.childNodes]) : null;
@@ -178,8 +236,25 @@ window.__fuzz = (seed, count) => {
       // An operation the page refused (a move into its own child): try the next.
     }
   }
-  return done;
+  return __settled(fields("IFRAME")).then(() => done);
 };
+document.body.dataset.ready = "yes";
+</script>`;
+
+/** Where the smallest page changes that once went wrong are made (../live-tree.accept.ts). */
+const CASES_HTML = `<!doctype html><meta charset="utf-8"><title>cases</title><main></main><div id="host"></div>
+<iframe id="frame" srcdoc="<p>in the frame</p>"></iframe><iframe id="cross"></iframe>
+<script>
+// What reaches the page's own error reporting.
+window.errors = [];
+addEventListener("error", (event) => errors.push(event.message));
+// A setter kept, and used, before the page is loaded, as React does.
+document.createElement("input").value = "set";
+window.setChecked = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "checked").set;
+// A sheet of its own for a component of any document.
+window.adopt = (doc, css) => { const sheet = new doc.defaultView.CSSStyleSheet(); sheet.replaceSync(css); return [sheet]; };
+document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = "<p>in the root</p>";
+document.getElementById("cross").src = new URLSearchParams(location.search).get("cross") + "/conversation-frame.html?site=cross";
 document.body.dataset.ready = "yes";
 </script>`;
 
@@ -202,7 +277,10 @@ export async function startFixtureServer(): Promise<FixtureServer> {
     };
     if (path === "/long") send("text/html", longConversation);
     else if (path === "/fuzz") send("text/html", FUZZ_HTML);
+    else if (path === "/cases") send("text/html", CASES_HTML);
     else if (path === "/conversation-frame.html") send("text/html", FRAME_HTML);
+    // A picture that is on its way for as long as the page is open.
+    else if (path === "/slow.png") return;
     else if (path === "/prosemirror-composer.js") send("text/javascript", composer);
     else {
       response.statusCode = 404;
@@ -247,6 +325,8 @@ export interface RecordedTab {
   docId: number;
   navigate(url: string): Promise<void>;
   evaluate<T>(expression: string): Promise<T>;
+  /** What the page shows, as `ReplayHarness.replay` writes it. */
+  written(): Promise<unknown>;
   /** Asks the page for a FullSnapshot and waits for it (and then for `settleMs`). */
   pageSnapshot(settleMs?: number): Promise<number>;
   close(): Promise<void>;
@@ -296,6 +376,7 @@ export async function openRecordedTab(chromePath: string): Promise<RecordedTab> 
         );
       return response.result?.value as T;
     },
+    written: () => tab.evaluate(`(${WRITE_DOM})(document)`),
     async pageSnapshot(settleMs = 600) {
       const count = () =>
         tab.messages.filter((m) => m.kind === "rrweb" && m.e.type === EventType.FullSnapshot)
@@ -337,31 +418,13 @@ export function eventsOf(messages: readonly AgentMsg[]): eventWithTime[] {
   return messages.flatMap((m) => (m.kind === "rrweb" ? [m.e] : []));
 }
 
-/** A browser page with the viewer's (patched) Replayer, to replay streams and compare them. */
-export interface ReplayedNode {
-  attributes: Record<string, string> | null;
-  text: string | null;
-  /** Mapped children, then mapped shadow root children. */
-  children: number[];
-  rules?: string[] | null;
-  adopted?: (string[] | null)[];
-  value?: string;
-  checked?: boolean;
-  selected?: boolean;
-}
+/** What the page cannot say, as what is in a frame of another site. */
+const UNSEEN = "unseen";
 
+/** A browser page with the viewer's (patched) Replayer, to replay streams and compare them. */
 export interface ReplayHarness {
   /** The DOM a Replayer builds from `events`, written out comparably. */
   replay(events: readonly eventWithTime[], sheets?: Map<string, string>): Promise<unknown>;
-  /**
-   * What a Replayer given `events` holds for each of `ids`, by rrweb id: attributes (as set),
-   * the text of a text node, and child ids. Null for a node it does not have.
-   */
-  inspect(
-    events: readonly eventWithTime[],
-    ids: readonly number[] | null,
-    sheets?: Map<string, string>,
-  ): Promise<Record<number, ReplayedNode | null>>;
   /** How many changes of the replayed page its observers are told of for the last of `events`. */
   changes(events: readonly eventWithTime[]): Promise<number>;
   close(): Promise<void>;
@@ -387,7 +450,7 @@ export async function openReplayHarness(chromePath: string): Promise<ReplayHarne
   const page = await browser.newPage();
   await page.setContent("<!doctype html><body></body>");
   await page.addScriptTag({ content: script });
-  await page.addScriptTag({ content: CANONICAL_DOM });
+  await page.addScriptTag({ content: REPLAY });
   return {
     async replay(events, sheets) {
       const resolved = sheets
@@ -400,24 +463,6 @@ export async function openReplayHarness(chromePath: string): Promise<ReplayHarne
         JSON.stringify(resolved),
       );
     },
-    async inspect(events, ids, sheets) {
-      const resolved = sheets
-        ? resolveSheetRefs([...events], (hash) => sheets.get(hash))
-        : [...events];
-      assert(resolved !== null, "unknown stylesheet hash");
-      return page.evaluate(
-        ([json, wanted]) =>
-          (
-            window as unknown as {
-              __replayAndInspect(
-                json: string,
-                ids: number[] | null,
-              ): Record<number, ReplayedNode | null>;
-            }
-          ).__replayAndInspect(json, wanted),
-        [JSON.stringify(resolved), ids === null ? null : [...ids]] as [string, number[] | null],
-      );
-    },
     changes: (events) =>
       page.evaluate(
         (json) =>
@@ -428,40 +473,51 @@ export async function openReplayHarness(chromePath: string): Promise<ReplayHarne
   };
 }
 
-/** Runs in the harness page: replays and writes the built DOM out (shadow roots, frames, sheets). */
-const CANONICAL_DOM = `
-// Declarations in a stable order: set again, a property moves to the end, which changes nothing.
-window.__styleOf = (node) => node.style.cssText.split(/;\\s*/).filter(Boolean).sort().join("; ");
-window.__replayAndInspect = (json, ids) => {
-  const replayer = window.__replay(JSON.parse(json));
-  const mirror = replayer.getMirror();
-  const rules = (sheet) => { try { return sheet ? [...sheet.cssRules].map((r) => r.cssText) : null; } catch { return null; } };
-  const result = {};
-  for (const id of ids ?? mirror.getIds()) {
-    const node = mirror.getNode(id);
-    if (!node) { result[id] = null; continue; }
-    let attributes = null;
-    if (node.attributes) {
-      attributes = Object.fromEntries([...node.attributes].map((a) => [a.name, a.value]));
-      if (attributes.style !== undefined) attributes.style = window.__styleOf(node);
+/**
+ * Writes out what a document shows, in the page itself or as a Replayer built it: shadow roots,
+ * frames, every sheet's rules, form state, scroll positions. Left out is what only one of the two
+ * has: what is in a script, what the Replayer put in (its `idOf` knows no such node; the page has
+ * no `idOf`), and what the recorder or the gateway changes.
+ */
+const WRITE_DOM = `(top, idOf) => {
+  const rules = (sheet) => { try { return sheet ? [...sheet.cssRules].map((r) => r.cssText) : null; } catch { return "unreadable"; } };
+  const adopted = (scope) => (scope.adoptedStyleSheets || []).map(rules);
+  const children = (parent) => [...parent.childNodes].filter((node) => idOf?.(node) !== -1).map(write);
+  const write = (node) => {
+    switch (node.nodeType) {
+      case 1: {
+        const tag = node.tagName.toLowerCase();
+        const out = { t: tag, "#": idOf?.(node), a: {} };
+        if (tag === "script" || tag === "noscript") return { t: "script", shown: node.ownerDocument.defaultView.getComputedStyle(node).display !== "none" };
+        for (const { name, value } of node.attributes)
+          if (!["style", "value", "checked", "selected", "spellcheck", "src", "srcdoc"].includes(name) && !name.startsWith("rr_")) out.a[name] = value;
+        // Declarations in a stable order: set again, a property moves to the end, which changes nothing.
+        if (node.style?.length) out.a.style = node.style.cssText.split(/;\\s*/).filter(Boolean).sort().join("; ");
+        if (["input", "textarea", "select"].includes(tag)) out.v = node.value;
+        if (node.type === "checkbox" || node.type === "radio") out.k = node.checked;
+        if (tag === "option" && node.closest("select")) out.k = node.selected;
+        if (tag === "style" || tag === "link") out.r = rules(node.sheet);
+        if (tag === "details") out.o = node.open;
+        // How far is for the Replayers to agree on: Chromium lays out a page that changed bit by bit,
+        // now and then, some pixels otherwise than the same page made at once.
+        if (node.scrollTop || node.scrollLeft) out.at = idOf ? [node.scrollLeft, node.scrollTop] : "${UNSEEN}";
+        const root = node.shadowRoot ?? window.__closedRoots?.get(node);
+        if (root) out.s = { c: children(root), as: adopted(root) };
+        if (tag === "iframe") out.d = node.contentDocument ? write(node.contentDocument) : "${UNSEEN}";
+        // What these show is above: the rules, the value, the document.
+        out.c = ["style", "textarea", "iframe"].includes(tag) ? [] : children(node);
+        return out;
+      }
+      case 9: return { doc: children(node), as: adopted(node) };
+      case 10: return { dt: node.name };
+      default: return { [node.nodeName]: node.data };
     }
-    const host = node.shadowRoot ? [...node.shadowRoot.childNodes] : [];
-    const entry = {
-      attributes,
-      text: node.nodeType === 3 || node.nodeType === 8 ? node.data : null,
-      children: [...node.childNodes, ...host].map((child) => mirror.getId(child)).filter((child) => child >= 0),
-    };
-    if (node.tagName === "STYLE" || node.tagName === "LINK") entry.rules = rules(node.sheet);
-    const scope = node.nodeType === 9 ? node : node.shadowRoot;
-    if (scope && scope.adoptedStyleSheets) entry.adopted = scope.adoptedStyleSheets.map(rules);
-    if (node.tagName === "INPUT" || node.tagName === "TEXTAREA" || node.tagName === "SELECT") entry.value = node.value;
-    if (node.tagName === "INPUT") entry.checked = node.checked;
-    if (node.tagName === "OPTION") entry.selected = node.selected;
-    result[id] = entry;
-  }
-  replayer.destroy();
-  return result;
-};
+  };
+  return write(top);
+}`;
+
+/** Runs in the harness page. */
+const REPLAY = `
 window.__replay = (events) => {
   const root = document.createElement("div");
   document.body.replaceChildren(root);
@@ -489,53 +545,37 @@ window.__replayChanges = (json) => {
 };
 window.__replayAndWrite = (json) => {
   const replayer = window.__replay(JSON.parse(json));
-  const rules = (sheet) => { try { return sheet ? [...sheet.cssRules].map((r) => r.cssText) : null; } catch { return "unreadable"; } };
-  const adopted = (scope) => (scope.adoptedStyleSheets || []).map(rules);
-  const write = (node) => {
-    switch (node.nodeType) {
-      case 1: {
-        const out = { t: node.tagName.toLowerCase(), a: {} };
-        for (const attribute of node.attributes) if (attribute.name !== "style") out.a[attribute.name] = attribute.value;
-        if (node.getAttribute("style") !== null) out.a.style = window.__styleOf(node);
-        if (["INPUT", "TEXTAREA", "SELECT"].includes(node.tagName)) out.v = node.value;
-        if (node.tagName === "INPUT") out.k = node.checked;
-        if (node.tagName === "STYLE" || node.tagName === "LINK") out.r = rules(node.sheet);
-        if (node.tagName === "DETAILS") out.o = node.open;
-        if (node.shadowRoot) out.s = { c: [...node.shadowRoot.childNodes].map(write), as: adopted(node.shadowRoot) };
-        if (node.tagName === "IFRAME") out.d = node.contentDocument ? write(node.contentDocument) : null;
-        out.c = node.tagName === "STYLE" ? [] : [...node.childNodes].map(write);
-        return out;
-      }
-      case 3: return { x: node.data };
-      case 4: return { cd: node.data };
-      case 8: return { m: node.data };
-      case 9: return { doc: [...node.childNodes].map(write), as: adopted(node) };
-      case 10: return { dt: node.name };
-      default: return { other: node.nodeType };
-    }
-  };
-  const doc = replayer.iframe.contentDocument;
-  const written = write(doc);
+  const mirror = replayer.getMirror();
+  // The mark of a Replayer that is not playing.
+  const html = replayer.iframe.contentDocument.documentElement;
+  html.classList.remove("rrweb-paused");
+  if (html.className === "") html.removeAttribute("class");
+  const written = (${WRITE_DOM})(replayer.iframe.contentDocument, (node) => mirror.getId(node));
   replayer.destroy();
   return written;
 };`;
 
-/** The first place two written DOMs differ, as a path, or null. */
-export function firstDifference(a: unknown, b: unknown, path = "$"): string | null {
-  if (a === b) return null;
-  if (typeof a !== typeof b || a === null || b === null || typeof a !== "object")
-    return `${path}: ${JSON.stringify(a)?.slice(0, 200)} != ${JSON.stringify(b)?.slice(0, 200)}`;
-  if (Array.isArray(a) !== Array.isArray(b)) return `${path}: array vs object`;
-  const keys = new Set([...Object.keys(a as object), ...Object.keys(b as object)]);
-  if (Array.isArray(a) && (a as unknown[]).length !== (b as unknown[]).length)
-    return `${path}: length ${(a as unknown[]).length} != ${(b as unknown[]).length} (${JSON.stringify(a).slice(0, 300)} vs ${JSON.stringify(b).slice(0, 300)})`;
-  for (const key of keys) {
-    const found = firstDifference(
+/** Every place two written DOMs differ, as a path and what is there: a leaf or a list. */
+export function* differences(a: unknown, b: unknown, path = "$"): Generator<string> {
+  if (a === b || (a !== undefined && b === UNSEEN) || path.endsWith(".#")) return;
+  const lists = Array.isArray(a) && Array.isArray(b);
+  const shown = (value: unknown) => JSON.stringify(value)?.slice(0, 300);
+  if (
+    typeof a !== "object" ||
+    typeof b !== "object" ||
+    a === null ||
+    b === null ||
+    Array.isArray(a) !== Array.isArray(b) ||
+    (lists && a.length !== b.length)
+  ) {
+    yield `${path}: ${shown(a)} != ${shown(b)}`;
+    return;
+  }
+  const at = "#" in a ? `${path}#${String(a["#"])}` : path;
+  for (const key of new Set([...Object.keys(a), ...Object.keys(b)]))
+    yield* differences(
       (a as Record<string, unknown>)[key],
       (b as Record<string, unknown>)[key],
-      `${path}.${key}`,
+      `${at}.${key}`,
     );
-    if (found !== null) return found;
-  }
-  return null;
 }

@@ -331,7 +331,11 @@ describe("D10 recovery triggers", () => {
     expect([added.length, mirror.resumeCursor()?.nextSeq]).toEqual([2, 4]);
     mirror.handle({ t: "caught-up", tab: "T1", epoch: 1, seq: 4 });
     expect([added.length, mirror.isPartial()]).toEqual([3, false]);
-    expect(applying.mock.calls.map((call) => (call as unknown[])[2])).toEqual([false, true, true]);
+    expect(applying.mock.calls.map((call) => (call as unknown[])[2])).toEqual([
+      { rest: false },
+      { rest: true },
+      { rest: true },
+    ]);
     mirror.teardown();
     fakeRrweb.FakeReplayer.instances.length = 0;
   });

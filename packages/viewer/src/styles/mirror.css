@@ -14,11 +14,14 @@
   background: var(--bg);
 }
 
+/* By its width and from the bottom: a picture of another height, as one from before the bars went
+   away, keeps its shape and its place until the next one comes. */
 .px-canvas {
+  position: absolute;
+  bottom: 0;
   touch-action: none;
   display: block;
   width: 100%;
-  height: 100%;
   background: var(--bg);
   outline: none;
 }
@@ -40,8 +43,10 @@
   pointer-events: none;
 }
 
-/* Only a switch that takes a while shows that the page in view is on its way out. */
-#mirror-host[data-switching] .mirror-stage {
+/* The page in view takes nothing now: it is on its way out, if the switch takes a while, or it
+   stands still until the person answers it. */
+#mirror-host[data-switching] .mirror-stage,
+#mirror-host[inert] > * {
   opacity: 0.55;
   transition: opacity var(--motion) var(--motion-delay);
 }

@@ -16,6 +16,7 @@ import {
   remoteClockNow,
   type RemoteClockText,
 } from "./remote-clock";
+import { BARS_KEY, type BarsControl } from "./app/use-bars";
 import type { ViewMode } from "./client-session";
 import type { ConnectionStatus } from "./connection-status";
 import { NotificationMenuSection } from "./notifications/notify-ui";
@@ -25,6 +26,7 @@ import { Icon, MenuChoices } from "./ui";
 export type LinkTarget = "inside" | "device";
 
 export interface ShellBarProps {
+  bars: BarsControl;
   viewMode: ViewMode;
   onViewMode(mode: ViewMode): void;
   /** False when the shared browser cannot start another pixel stream. */
@@ -130,7 +132,7 @@ export function ShellBar(props: ShellBarProps) {
   const stormTabs = props.diagnostics ? resyncStormTabs(props.diagnostics.resyncByTab) : [];
   // The zone does not go stale with the numbers: keep showing the last one heard.
   const clock = useRemoteClock(props.serverStatus);
-  const { status } = props;
+  const { bars, status } = props;
   const attention = warning !== null || stormTabs.length > 0;
 
   return (
@@ -174,7 +176,22 @@ export function ShellBar(props: ShellBarProps) {
         )}
       </div>
 
-      <div>{props.children}</div>
+      {bars.away && (
+        <button
+          type="button"
+          id="bars-show"
+          class="btn quiet"
+          onClick={() => {
+            // Where they can be put away again.
+            toggleRef.current!.focus();
+            bars.putAway(false);
+          }}
+        >
+          显示顶栏
+        </button>
+      )}
+
+      <div class="shell-tabs">{props.children}</div>
 
       <div class="shell-bar-end">
         {clock && (
@@ -243,6 +260,21 @@ export function ShellBar(props: ShellBarProps) {
 
       {open === "menu" && (
         <div id="shell-menu" class="floating popover" ref={menuRef} role="dialog" aria-label="菜单">
+          {!bars.away && (
+            <button
+              type="button"
+              class="item"
+              id="bars-put-away"
+              onClick={() => {
+                setOpen(null);
+                toggleRef.current!.focus();
+                bars.putAway(true);
+              }}
+            >
+              收起顶栏
+              <kbd class="hint">{BARS_KEY}</kbd>
+            </button>
+          )}
           {props.workspace && (
             <WorkspaceNav
               {...props.workspace}

@@ -31,8 +31,11 @@ interface ClipboardAgentMsg {
   text: string;
 }
 
-/** Voice from the agent: a frame of what the page plays, or its microphone going on or off. */
-export type VoiceAgentMsg = { audio: string } | { mic: boolean };
+/**
+ * Voice from the agent: a frame of what the page plays, now and then with what it was heard from
+ * (see VoiceOut in packages/agent/src/voice.ts), or its microphone going on or off.
+ */
+export type VoiceAgentMsg = { audio: string; from?: string } | { mic: boolean };
 
 export interface AgentLinkOptions {
   publishVoice?: (message: VoiceAgentMsg, targetId: string) => void;
@@ -146,9 +149,13 @@ function asClipboardAgentMsg(msg: AgentMsg): ClipboardAgentMsg | null {
 }
 
 function asVoiceAgentMsg(msg: AgentMsg): VoiceAgentMsg | null {
-  const value = msg as unknown as { kind?: unknown; audio?: unknown; mic?: unknown };
+  const value = msg as unknown as Partial<Record<"kind" | "audio" | "from" | "mic", unknown>>;
   if (value.kind !== "voice") return null;
-  if (typeof value.audio === "string") return { audio: value.audio };
+  if (typeof value.audio === "string")
+    // It is written to the log, and a page's world is not to be trusted with that.
+    return typeof value.from === "string" && /^[a-z+]{1,99}$/.test(value.from)
+      ? { audio: value.audio, from: value.from }
+      : { audio: value.audio };
   return typeof value.mic === "boolean" ? { mic: value.mic } : null;
 }
 

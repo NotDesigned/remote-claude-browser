@@ -1,8 +1,8 @@
 /**
  * The live tree written out as an ordinary rrweb snapshot: [Meta, FullSnapshot of the top
  * document (frames without their documents), one attach-iframe Mutation per frame document,
- * outer frames first, then the residual events: sheet edits in order, frame scrolls, canvas
- * pictures, the selection, sticky custom events]. Every timestamp is the last ingested one.
+ * outer frames first, then the residual events: sheet edits in order, scrolls, canvas pictures,
+ * the selection, sticky custom events]. Every timestamp is the last ingested one.
  *
  * Each call builds a fresh object graph, so nothing a viewer is sent shares an object with the
  * tree, which keeps changing. Large stylesheets of the top document travel by hash, as in a page
@@ -24,6 +24,7 @@ import {
   PARENT,
   SHADOW,
   SHEET_CACHE,
+  type ConstructedSheet,
   type TNode,
 } from "./live-tree";
 
@@ -39,6 +40,12 @@ export interface Synthesized {
 export const SYNTH_MEMO_MS = 2_000;
 /** A subtree answer larger than this is not worth it: the viewer gets a whole catch-up. */
 export const MAX_SUBTREE_BYTES = 256 * 1024;
+
+interface AdoptData {
+  source: number;
+  styleIds: number[];
+  styles?: ConstructedSheet[];
+}
 
 interface Memo {
   version: number;
@@ -77,7 +84,8 @@ export function synthesizeFresh(tree: LiveTree): Synthesized {
   const timestamp = tree.lastTimestamp;
   const sheets = new Map<string, string>();
   const frames: TNode[] = [];
-  const node = writeNode(tree.root, { sheets, frames });
+  const scrolled: TNode[] = [];
+  const node = writeNode(tree.root, { sheets, frames, scrolled });
   const meta = {
     type: EventType.Meta,
     timestamp,
@@ -94,48 +102,39 @@ export function synthesizeFresh(tree: LiveTree): Synthesized {
     const doc = tree.frames.get(iframe.id);
     if (doc === undefined) return;
     const nested: TNode[] = [];
-    events.push(attachEvent(iframe.id, writeNode(doc, { frames: nested }), timestamp));
+    events.push(attachEvent(iframe.id, writeNode(doc, { frames: nested, scrolled }), timestamp));
     for (const inner of nested) attach(inner);
   };
   for (const iframe of frames) attach(iframe);
-  // Constructed (adopted) stylesheets are shared by styleId. The adopter that first carried a
-  // sheet's rules may since have been dropped, leaving later adopters referencing an id whose
-  // definition is gone; the Replayer's styleMirror would then have nothing for it and give the
-  // shadow root an empty adoptedStyleSheets. Re-attach each still-referenced definition to the
-  // first adopt event so every adoption that follows resolves. (Its `id` is a live host, which
-  // applyAdoptedStyleSheet needs to construct the sheet.)
-  let firstAdopt: eventWithTime | undefined;
-  const definedStyleIds = new Set<number>();
-  const referencedStyleIds = new Set<number>();
-  for (const entry of tree.sidecar) {
-    const data = entry.event.data as {
-      source?: number;
-      styleIds?: number[];
-      styles?: { styleId?: number }[];
-    };
-    if (
-      entry.event.type !== EventType.IncrementalSnapshot ||
-      data.source !== IncrementalSource.AdoptedStyleSheet
-    )
+  // A constructed sheet's rules came once, with whoever adopted it first, and its edits after them.
+  // That one may be gone by now: then the rules go with the first that is left (a sheet works only in
+  // the document it is made for), and the edits after it.
+  const defined = new Set<number>();
+  const early = new Map<number, eventWithTime[]>();
+  for (const { event: kept, styleId } of tree.sidecar) {
+    const event = restamp(kept, timestamp);
+    const data = event.data as AdoptData;
+    if (data.source !== IncrementalSource.AdoptedStyleSheet) {
+      if (styleId === undefined || defined.has(styleId)) events.push(event);
+      else if (early.has(styleId)) early.get(styleId)!.push(event);
+      else early.set(styleId, [event]);
       continue;
-    if (firstAdopt === undefined) firstAdopt = entry.event;
-    for (const style of data.styles ?? [])
-      if (typeof style?.styleId === "number") definedStyleIds.add(style.styleId);
-    for (const id of data.styleIds ?? []) referencedStyleIds.add(id);
-  }
-  const missingDefs = [...referencedStyleIds].filter(
-    (id) => !definedStyleIds.has(id) && tree.constructedSheets.has(id),
-  );
-  for (const entry of tree.sidecar) {
-    let event = restamp(entry.event, timestamp);
-    if (missingDefs.length > 0 && entry.event === firstAdopt) {
-      const data = event.data as Record<string, unknown> & { styles?: unknown[] };
-      const existing = Array.isArray(data.styles) ? data.styles : [];
-      const injected = missingDefs.map((id) => structuredClone(tree.constructedSheets.get(id)!));
-      event = { ...event, data: { ...data, styles: [...injected, ...existing] } } as eventWithTime;
     }
-    events.push(event);
+    const { styles = [], styleIds } = data;
+    for (const style of styles) defined.add(style.styleId);
+    const missing = styleIds.flatMap((id) =>
+      defined.has(id) ? [] : structuredClone(tree.constructedSheets.get(id) ?? []),
+    );
+    events.push({ ...event, data: { ...data, styles: [...missing, ...styles] } } as eventWithTime);
+    for (const id of styleIds) {
+      defined.add(id);
+      events.push(...(early.get(id) ?? []));
+      early.delete(id);
+    }
   }
+  // The snapshot scrolled these before the sheet edits above gave the page its layout.
+  if (tree.sidecar.length > 0)
+    for (const { id, attributes } of scrolled) events.push(scrollEvent(id, attributes!, timestamp));
   for (const event of tree.frameScrolls.values()) events.push(restamp(event, timestamp));
   for (const list of tree.canvas.values())
     for (const event of list) events.push(restamp(event, timestamp));
@@ -159,6 +158,15 @@ function attachEvent(iframeId: number, doc: unknown, timestamp: number): eventWi
   } as unknown as eventWithTime;
 }
 
+function scrollEvent(
+  id: number,
+  { rr_scrollLeft: x = 0, rr_scrollTop: y = 0 }: NonNullable<TNode["attributes"]>,
+  timestamp: number,
+): eventWithTime {
+  const data = { source: IncrementalSource.Scroll, id, x, y };
+  return { type: EventType.IncrementalSnapshot, timestamp, data } as eventWithTime;
+}
+
 /** A shallow copy with the synthesized timestamp; its data is shared, and never written. */
 function restamp(event: eventWithTime, timestamp: number): eventWithTime {
   return { ...event, timestamp } as eventWithTime;
@@ -169,6 +177,8 @@ interface WriteContext {
   sheets?: Map<string, string>;
   /** Collects the iframes met, in document order. */
   frames: TNode[];
+  /** Collects the elements that are scrolled. */
+  scrolled?: TNode[];
 }
 
 type Out = Record<string, unknown>;
@@ -197,11 +207,9 @@ function writeNode(node: TNode, context: WriteContext): Out {
       delete attributes[SHEET_TEXT_ATTRIBUTE];
       attributes[SHEET_REF_ATTRIBUTE] = cachedHash(node, css, context.sheets);
     }
-    // A select without options has no value, whatever input last said (the page's snapshot
-    // reads select.value, which is then "").
-    if (node.tagName === "select" && attributes.value !== undefined && !hasOption(node))
-      delete attributes.value;
     out.attributes = attributes;
+    if (attributes.rr_scrollLeft !== undefined || attributes.rr_scrollTop !== undefined)
+      context.scrolled?.push(node);
   }
   if (
     context.sheets &&
@@ -228,14 +236,6 @@ function writeNode(node: TNode, context: WriteContext): Out {
     out.childNodes = children;
   }
   return out;
-}
-
-function hasOption(node: TNode): boolean {
-  for (const child of node.childNodes ?? []) {
-    if (child.type !== NodeKind.Element) continue;
-    if (child.tagName === "option" || hasOption(child)) return true;
-  }
-  return false;
 }
 
 function cachedHash(node: TNode, text: string, sheets: Map<string, string>): string {

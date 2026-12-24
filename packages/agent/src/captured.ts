@@ -24,6 +24,7 @@ const nativeWeakSetHas = weakSetProto.has;
 const nativeWeakSetAdd = weakSetProto.add;
 const nativeSetHas = setProto.has;
 const nativeSetAdd = setProto.add;
+const nativeSetDelete = setProto.delete;
 const nativeSetForEach = setProto.forEach;
 
 export const mapGet = <K, V>(map: Map<K, V>, key: K): V | undefined =>
@@ -56,6 +57,9 @@ export const setHas = (set: Set<unknown>, value: unknown): boolean =>
   apply(nativeSetHas, set, [value]) as boolean;
 export const setAdd = <T>(set: Set<T>, value: T): void => {
   apply(nativeSetAdd, set, [value]);
+};
+export const setDelete = (set: Set<unknown>, value: unknown): void => {
+  apply(nativeSetDelete, set, [value]);
 };
 export const setForEach = <T>(set: Set<T>, callback: (value: T) => void): void => {
   apply(nativeSetForEach, set, [callback]);

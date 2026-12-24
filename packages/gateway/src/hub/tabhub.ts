@@ -950,7 +950,7 @@ export class TabHub implements BudgetMember {
     );
     if (kept.length === 0) pageSyncMetrics.verify.match += 1;
     else pageSyncMetrics.verify.mismatch += 1;
-    if (kept.length !== mismatches.length) pageSyncMetrics.verify.styleOrForm += 1;
+    if (kept.length !== mismatches.length) pageSyncMetrics.verify.style += 1;
     return kept;
   }
 }

@@ -7,9 +7,10 @@
  * Chrome keeps a request until it is completed, even after its page left; whatever ends an ask here
  * other than the page's own withdrawal completes it, in the words Chrome itself uses.
  */
-import type { Down, PasskeyAsk } from "@mirror/protocol";
-import { randomUUID } from "node:crypto";
+import type { PageAsk } from "@mirror/protocol";
 import type { BrowserHandle } from "../browser/launch";
+import { pageOf } from "../browser/target-page";
+import type { OpenAsk, PageAsks } from "../page-asks";
 import type { CdpSend, TargetRef } from "../types";
 import { createPasskey, readRequest, signIn, type PasskeyRequest } from "./authenticator";
 import {
@@ -33,9 +34,7 @@ export interface PasskeyRelayDeps {
   store: PasskeyStore;
   /** The running workspaces on a profile's browser. */
   workspacesOn(profile: string): Iterable<Workspace>;
-  /** Sends to the viewer that drives the session; false when there is none. */
-  sendDriver(sid: string, message: Down): boolean;
-  publish(sid: string, message: Down): void;
+  asks: Pick<PageAsks, "open">;
   report(message: string, error: unknown): void;
 }
 
@@ -54,13 +53,11 @@ interface Place {
 }
 
 interface Ask {
-  id: string;
   profile: string;
   /** Chrome's number for it. */
   number: number;
   request: PasskeyRequest;
-  /** What the viewer is shown, but for its tab. */
-  card: PasskeyAsk;
+  card: OpenAsk;
   /** By session. */
   places: Map<string, Place>;
   timer: NodeJS.Timeout;
@@ -71,16 +68,14 @@ export type PasskeyRelay = ReturnType<typeof createPasskeyRelay>;
 
 export function createPasskeyRelay(deps: PasskeyRelayDeps) {
   const { store } = deps;
-  const asks = new Map<string, Ask>();
-  const asksOf = (profile: string) => [...asks.values()].filter((ask) => ask.profile === profile);
+  const asks = new Set<Ask>();
+  const asksOf = (profile: string) => [...asks].filter((ask) => ask.profile === profile);
 
-  const show = (sid: string, ask: Ask): boolean =>
-    deps.sendDriver(sid, { t: "passkey-ask", tab: ask.places.get(sid)!.tab, ...ask.card });
   /** From here on nobody can answer it; its cards go away. */
   const end = (ask: Ask): void => {
-    asks.delete(ask.id);
+    asks.delete(ask);
     clearTimeout(ask.timer);
-    for (const sid of ask.places.keys()) deps.publish(sid, { t: "passkey-ask-end", id: ask.id });
+    ask.card.end();
   };
   const refuse = async (
     ask: Pick<Ask, "complete">,
@@ -125,12 +120,12 @@ export function createPasskeyRelay(deps: PasskeyRelayDeps) {
     store.replaceOlder(profile, passkey);
   }
 
-  function cardFor(profile: string, id: string, request: PasskeyRequest): PasskeyAsk {
+  function cardFor(profile: string, request: PasskeyRequest): PageAsk {
     const { host } = new URL(request.origin);
     if (request.kind === "create")
-      return { id, host, kind: "create", name: request.user.name, savable: request.savable };
+      return { host, kind: "passkey-create", name: request.user.name, savable: request.savable };
     const saved = fitting(profile, request).map(({ id, name }) => ({ id, name }));
-    return { id, host, kind: "get", saved };
+    return { host, kind: "passkey-get", saved };
   }
 
   function begin(
@@ -138,27 +133,31 @@ export function createPasskeyRelay(deps: PasskeyRelayDeps) {
     { request: number, kind, options }: SiteAsks,
     complete: Ask["complete"],
   ): void {
-    const id = randomUUID();
     let request: PasskeyRequest;
-    let card: PasskeyAsk;
+    let card: PageAsk;
     try {
       request = readRequest(kind, options);
-      card = cardFor(profile, id, request);
+      card = cardFor(profile, request);
     } catch {
       void refuse({ complete });
       return;
     }
     const ask: Ask = {
-      id,
       profile,
       number,
       request,
-      card,
+      card: deps.asks.open(card, (sid, answer) => {
+        end(ask);
+        respond(ask, ask.places.get(sid)!, answer).catch((error: unknown) => {
+          deps.report("passkey answer failed", error);
+          void refuse(ask);
+        });
+      }),
       places: new Map(),
       timer: setTimeout(() => giveUp(ask), request.timeoutMs).unref(),
       complete,
     };
-    asks.set(id, ask);
+    asks.add(ask);
     void start(ask);
   }
 
@@ -177,11 +176,11 @@ export function createPasskeyRelay(deps: PasskeyRelayDeps) {
       const frames = framesOf(frameTree)
         .filter(({ securityOrigin }) => securityOrigin === ask.request.origin)
         .map(({ id }) => ({ target: targetId, frame: id }));
-      if (frames.length === 0 || !asks.has(ask.id)) return;
+      if (frames.length === 0 || !asks.has(ask)) return;
       place.frames.push(...frames);
       if (ask.places.has(sid)) return;
       ask.places.set(sid, place);
-      if (show(sid, ask)) shown = true;
+      if (ask.card.show(sid, place.tab)) shown = true;
     };
     await Promise.allSettled(
       [...deps.workspacesOn(ask.profile)].flatMap((workspace) => {
@@ -190,11 +189,11 @@ export function createPasskeyRelay(deps: PasskeyRelayDeps) {
         if (tab === undefined || workspace.browser.isTemporary(tab)) return [];
         const place: Place = { tab, frames: [] };
         return [...workspace.targets.values()]
-          .filter((target) => pageOf(target, workspace.targets) === tab)
+          .filter((target) => pageOf(target, workspace.targets)?.targetId === tab)
           .map((target) => look(workspace, place, target));
       }),
     );
-    if (!shown && asks.has(ask.id)) giveUp(ask);
+    if (!shown && asks.has(ask)) giveUp(ask);
   }
 
   return {
@@ -226,7 +225,7 @@ export function createPasskeyRelay(deps: PasskeyRelayDeps) {
             if (ask.places.size === 1) giveUp(ask);
             else {
               ask.places.delete(sid);
-              deps.publish(sid, { t: "passkey-ask-end", id: ask.id });
+              ask.card.end(sid);
             }
           }
         }
@@ -245,21 +244,6 @@ export function createPasskeyRelay(deps: PasskeyRelayDeps) {
         },
       };
     },
-    /** The session has a new driver, who gets the cards that are still open. */
-    resend(sid: string): void {
-      for (const ask of asks.values()) if (ask.places.has(sid)) show(sid, ask);
-    },
-    /** The answer of the session's driver, untrusted. Only the first to an open ask counts. */
-    answer(sid: string, id: string, value: unknown): void {
-      const ask = asks.get(id);
-      const place = ask?.places.get(sid);
-      if (!ask || !place) return;
-      end(ask);
-      respond(ask, place, value).catch((error: unknown) => {
-        deps.report("passkey answer failed", error);
-        void refuse(ask);
-      });
-    },
   };
 }
 
@@ -272,11 +256,3 @@ const framesOf = ({ frame, childFrames = [] }: FrameTree): FrameTree["frame"][] 
   frame,
   ...childFrames.flatMap(framesOf),
 ];
-
-/** The page a target belongs to: itself, or the one its frame is in. */
-function pageOf(target: TargetRef, targets: ReadonlyMap<string, TargetRef>): string | undefined {
-  let page: TargetRef | undefined = target;
-  while (page?.type === "iframe")
-    page = page.parentTargetId === undefined ? undefined : targets.get(page.parentTargetId);
-  return page?.targetId;
-}

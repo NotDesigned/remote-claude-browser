@@ -10,7 +10,8 @@
  * - session/client-runtime.ts: one workspace's browser
  * - browser/account-pool.ts: one Chrome per profile
  * - ws/viewer-hub.ts: viewers and their WebSocket messages
- * - passkey/relay.ts: who answers a site's passkey request
+ * - page-asks.ts: the cards on which a person answers a page: a passkey request (passkey/relay.ts)
+ *   or a dialog (page-dialogs.ts)
  * - routes/*: the workbench HTTP routes; http-errors.ts answers their errors
  */
 import Fastify from "fastify";
@@ -67,6 +68,7 @@ import { registerSessionRoutes, sessionRouteGuard } from "./routes/session-route
 import { createWorkspaceErrors } from "./routes/workspace-errors";
 import { createNotifyRelay } from "./notify/relay";
 import { registerNotifyRoutes } from "./notify/routes";
+import { createPageAsks } from "./page-asks";
 import { createPasskeyRelay } from "./passkey/relay";
 import { registerPasskeyRoutes } from "./passkey/routes";
 import { createPasskeyStore } from "./passkey/store";
@@ -308,6 +310,7 @@ export async function startClientGateway(
           sendViewer: (viewerId, sid, message) => hub.sendViewer(viewerId, sid, message),
           liveTree: liveTreeOptions,
           catchUpViewers: (sid, tab, tabHub) => hub.catchUpViewers(sid, tab, tabHub),
+          asks,
           pixelCapacity,
           grabSlots,
           displayGrabbable: settings.displayGrabbable,
@@ -339,13 +342,11 @@ export async function startClientGateway(
   });
   const workspacesOn = (profileId: string) =>
     [...registry.values()].filter((runtime) => runtime.account.id === profileId);
-  const passkeys = createPasskeyRelay({
-    store: passkeyStore,
-    workspacesOn,
+  const asks = createPageAsks({
     sendDriver: (sid, message) => hub.sendDriver(sid, message),
     publish: (sid, message) => hub.publish(sid, message),
-    report,
   });
+  const passkeys = createPasskeyRelay({ store: passkeyStore, workspacesOn, asks, report });
   const accounts = createAccountPool({
     e2e,
     defaultBrowserDirectory,
@@ -420,7 +421,7 @@ export async function startClientGateway(
     build: () => viewerBuildId(settings.viewerRoot),
     isStopping,
     onPresence: (sid) => notifications.presenceChanged(sid),
-    passkeys,
+    asks,
     liveTree: liveTreeEnabled,
     report,
   });
