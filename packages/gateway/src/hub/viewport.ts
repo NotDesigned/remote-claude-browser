@@ -93,8 +93,8 @@ export interface ViewportAgreement {
   handle(viewerId: string, msg: ViewportMsg): boolean;
   /** Gives a tab that has just attached this size, unless its viewer asks for one first. */
   expect(tabId: TabId, size: Viewport): void;
-  /** Gives a tab the size it has once more: its window is not as it was. */
-  renew(tabId: TabId): void;
+  /** A tab's page has another size: it gets the agreed one again, unless this is it. */
+  renew(tabId: TabId): Promise<void>;
   /**
    * Call for each of a tab's snapshots, also one no viewer is shown, and before broadcasting, so a
    * same-turn ack sees the new gate state. Returns a replacement reason when a navigation/resync
@@ -237,9 +237,11 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
         })
         .catch(() => undefined);
     },
-    renew(tabId) {
+    async renew(tabId) {
       const state = tabs.get(tabId);
-      if (disposed || state === undefined) return;
+      const sessionId = deps.sessionFor(tabId);
+      if (state === undefined || sessionId === undefined) return;
+      if ((await takes(sessionId, state.desired, 0)) || !current(tabId, state)) return;
       state.desired = {
         ...state.desired,
         revision: ++nextRevision,

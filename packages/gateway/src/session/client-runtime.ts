@@ -172,15 +172,7 @@ export async function createClientRuntime(
       ? {}
       : { catchUp: (tab: string, hub: TabHub) => deps.catchUpViewers!(sid, tab, hub) }),
     onFront: (tab) => dialogs.onFront(tab),
-    async openClaudePanel(tab) {
-      // The panel takes its place from the page's window; the page goes on at the size it has.
-      const size = tabs.hubFor(tab)?.viewport;
-      if (size) await sizes.keep(tab, size);
-      return scoped.openClaudePanel(tab).catch((error: unknown) => {
-        viewport.renew(tab);
-        throw error;
-      });
-    },
+    openClaudePanel: scoped.openClaudePanel,
   });
   const dialogs = createPageDialogs({
     sid,
@@ -199,9 +191,6 @@ export async function createClientRuntime(
     targets,
     send: scoped.send,
     sendBrowser: scoped.sendBrowser!,
-    mobile: phone,
-    screen: account.identity.screen,
-    nativeScreen,
   });
   const resizeWindow = scoped.sendBrowser && sizes.resize;
   const viewport = createViewportAgreement({
@@ -307,8 +296,6 @@ export async function createClientRuntime(
   scoped.onDetached((target) => {
     if (target.type !== "page" || targets.has(target.targetId)) return;
     sizes.forget(target.targetId);
-    // The page beside it has its window to itself again.
-    if (target.panel) viewport.renew(target.openerTabId!);
     input.forgetTab(target.targetId);
     deps.onTabClosed?.(sid, target.targetId);
   });
@@ -319,6 +306,13 @@ export async function createClientRuntime(
     );
     if (page) input.resetTab(page.targetId);
   });
+  // Claude's side panel takes its place from the page beside it as it opens, and leaves it as it
+  // goes; and a window is not as wide for its other tabs.
+  if (account.claudeExtension && !phone)
+    scoped.onSessionEvent("Page.frameResized", (sessionId) => {
+      for (const target of targets.values())
+        if (target.sessionId === sessionId) void viewport.renew(target.targetId);
+    });
   const navigation = createNavigationController(scoped, (message) => {
     publish(message);
     deps.onNavigated(account, sid, message);
@@ -349,7 +343,7 @@ export async function createClientRuntime(
     standsStill: (tab) => dialogs.waits(tab),
     ...(account.browserZoom ? { browserZoom: account.browserZoom } : {}),
     unzoomable: (tab) => scoped.isTemporary(tab) || sizes.isPanel(tab),
-    sharesWindow: sizes.shared,
+    sharesWindow: (tab) => sizes.isPanel(tab) || sizes.hasPanel(tab),
     mobile: phone,
     screen: account.identity.screen,
     nativeScreen,

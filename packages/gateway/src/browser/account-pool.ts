@@ -46,6 +46,8 @@ export interface Account extends ExitMetadata {
   downloads: Awaited<ReturnType<typeof createDownloadManager>>;
   /** Zooms single tabs for the picture; absent when its browser takes no extension. */
   browserZoom?: BrowserZoom;
+  /** Its Chrome has Anthropic's extension "Claude" (claude-extension.ts). */
+  claudeExtension: boolean;
   /** Its sites' passkey requests; absent when its browser takes no extension. */
   passkeys?: ReturnType<PasskeyRelay["open"]>;
   frameOwners: Map<string, string>;
@@ -296,6 +298,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
           inPage: (session, source, options) =>
             callInBridgeWorld(browser, session, source, options),
         }),
+      claudeExtension: hasClaude,
       passkeys,
       frameOwners,
       sessionTargets,
@@ -380,6 +383,8 @@ export function createAccountPool(deps: AccountPoolDeps) {
               ...CHROME_ARGS,
               ...engine.args,
               `--window-size=${identity.screen.width},${identity.screen.height}`,
+              // While a side panel slides, a window's page takes other sizes than it is given.
+              ...(hasClaude ? ["--animation-duration-scale=0"] : []),
             ],
             env: { ...display?.env, ...(await identityEnvironment(dir, identity)) },
           };

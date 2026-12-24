@@ -677,9 +677,12 @@ describe("ViewportAgreement", () => {
       }
     });
 
-    it("gives a page its size again when its window is not as it was", async () => {
+    it("gives a page its size again when something else changed it, and only then", async () => {
       vi.useFakeTimers();
-      const resizeWindow = vi.fn(async () => {});
+      let shown = { w: 1920, h: 1000 };
+      const resizeWindow = vi.fn(async (_tab: string, w: number, h: number) => {
+        shown = { w, h };
+      });
       const hub: ViewportHub = {
         viewport: null,
         epoch: 7,
@@ -694,14 +697,20 @@ describe("ViewportAgreement", () => {
         hubFor: () => hub,
         isDriver: () => true,
         confirmViewport: vi.fn(),
+        pageSize: async () => shown,
         nativeScreen: true,
         screen: { width: 2560, height: 1440 },
       });
       try {
-        agreement.renew("t1");
+        await agreement.renew("t1");
         agreement.handle("driver", { t: "view", tab: "t1", w: 1200, h: 800, dpr: 1 });
         await vi.advanceTimersByTimeAsync(20);
-        agreement.renew("t1");
+        await agreement.renew("t1");
+        await vi.advanceTimersByTimeAsync(20);
+        expect(resizeWindow).toHaveBeenCalledOnce();
+        // A side panel has opened beside it.
+        shown = { w: 814, h: 792 };
+        await agreement.renew("t1");
         // The person goes on: nothing they see changes.
         expect(agreement.gate.allowsInput("driver", "t1")).toBe(true);
         await vi.advanceTimersByTimeAsync(20);
