@@ -35,7 +35,7 @@ function list(rows: string[], scrollTop: number, anchoring = "") {
             height: 40,
           }),
         };
-  return { scroller, hold: (rest?: boolean) => holdSight(scroller as unknown as Element, rest) };
+  return { scroller, hold: () => holdSight(scroller as unknown as Element) };
 }
 
 describe("holdSight", () => {
@@ -61,22 +61,6 @@ describe("holdSight", () => {
     shown.splice(2, 1, "x", "y");
     settle();
     expect(scroller.scrollTop).toBe(125);
-  });
-
-  it("keeps it for the rest of a change in parts at the end too, and in any browser", () => {
-    for (const [scrollTop, anchoring] of [
-      [140, ""],
-      [140, "auto"],
-      [85, "auto"],
-    ] as const) {
-      const shown = rows();
-      const { scroller, hold } = list(shown, scrollTop, anchoring);
-      const settle = hold(true);
-      shown.unshift("x", "y");
-      settle();
-      // The browser itself goes no further than the end.
-      expect(Math.min(scroller.scrollTop, 220)).toBe(scrollTop + 80);
-    }
   });
 
   it("leaves alone what comes in below, the end, and a browser that anchors by itself", () => {

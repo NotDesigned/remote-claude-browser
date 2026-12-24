@@ -9,8 +9,8 @@
  * mirror-sync.ts decides what each message does to the stream state (and documents it),
  * mirror-replayer.ts builds and destroys Replayer generations, mirror-parking.ts keeps the pages of
  * tabs left behind, mirror-editor.ts brings an editor that went apart back in step, and
- * mirror-parts.ts shows a large change part by part. This file holds the state and carries out the
- * decisions.
+ * mirror-parts.ts and mirror-room.ts show a large change part by part. This file holds the state and
+ * carries out the decisions.
  */
 import type { Replayer } from "@rrweb/replay";
 import {
@@ -30,6 +30,7 @@ import {
 import { createParkedPages } from "./mirror-parking";
 import { createEditorCatchUp } from "./mirror-editor";
 import { afterFrame, createChangeParts } from "./mirror-parts";
+import { createPartRoom } from "./mirror-room";
 import {
   buildLive,
   destroyLive as destroyGeneration,
@@ -103,8 +104,6 @@ export interface Mirror {
   getEpoch(): number | undefined;
   getIframe(): HTMLIFrameElement | null;
   getReplayer(): Replayer | null;
-  /** A large change of the page in view is not all here yet: it is shorter than the page's. */
-  isPartial(): boolean;
   /** Recompute how the remote viewport fits after the viewer changes size. */
   refreshViewportLayout(): void;
   /**
@@ -132,13 +131,14 @@ export interface MirrorOpts {
   /**
    * Called before some of the page's changes are applied, and what it returns after them.
    * `resize`: another size of the page is among them, or is all there is of them, ahead of the page.
-   * `rest`: they are more of a change whose first part has all that is in sight.
    */
-  applying?(
-    tab: TabId,
-    replayer: Replayer,
-    changes: { resize?: "ahead" | "page"; rest: boolean },
-  ): () => void;
+  applying?(tab: TabId, replayer: Replayer, resize?: "ahead" | "page"): () => void;
+  /** What a change that comes in parts has to know of the person's scrolls, and tell of its own. */
+  scrolls?: {
+    gliding(tab: TabId): boolean;
+    expected(replayer: Replayer, scroller: Element): void;
+    shifted(tab: TabId, replayer: Replayer, scroller: Element): void;
+  };
   onSnapshotApplied?(snapshot: Snapshot): void;
   /** The page in view reported a new viewport size between snapshots. */
   onViewportResized?(tab: TabId, size: { w: number; h: number }): void;
@@ -224,7 +224,10 @@ export function createMirror(opts: MirrorOpts): Mirror {
 
   const captureInteraction = () => {
     if (state !== null)
-      pendingRestore = restoreHooks.capture(state.replayer.iframe, restoreContext(state.replayer));
+      pendingRestore = restoreHooks.capture(state.replayer.iframe, {
+        ...restoreContext(state.replayer),
+        partial: state.room.isOpen(),
+      });
   };
 
   /** Clears the visible surface, and only that: hidden pages have to stay where they are. */
@@ -275,6 +278,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
     }
     live.detachInteraction();
     live.detachInteraction = () => {};
+    live.room.stop();
     parked.park(live);
   };
 
@@ -428,6 +432,19 @@ export function createMirror(opts: MirrorOpts): Mirror {
       onRestoreUnused: (point) => {
         pendingRestore = point;
       },
+      createRoom: (replayer) =>
+        createPartRoom({
+          node: (id) => replayer.getMirror().getNode(id) as Node | null,
+          gliding: () => opts.scrolls?.gliding(message.tab) === true,
+          expected: (scroller) => opts.scrolls?.expected(replayer, scroller),
+          shifted: (scroller) => opts.scrolls?.shifted(message.tab, replayer, scroller),
+          place: ({ id, x, y, end }) =>
+            void addEvent(state!, {
+              type: EventType.IncrementalSnapshot,
+              timestamp: now(),
+              data: { source: IncrementalSource.Scroll, id, x, y, ...(end && { end }) },
+            }),
+        }),
       ...(opts.watchReplayer === undefined
         ? {}
         : { watchReplayer: (replayer: Replayer) => opts.watchReplayer!(message.tab, replayer) }),
@@ -460,12 +477,13 @@ export function createMirror(opts: MirrorOpts): Mirror {
         return false;
       case "apply": {
         const live = state!;
-        const applied = opts.applying?.(live.tab, live.replayer, {
-          ...(plan.data.some((event) => viewportResize(event)) && { resize: "page" }),
-          rest: parts.unfinished(),
-        });
+        const resize = plan.data.some((event) => viewportResize(event)) ? "page" : undefined;
+        const applied = opts.applying?.(live.tab, live.replayer, resize);
         for (const event of plan.data) {
+          const makeRoom = live.room.applying(event);
+          if (makeRoom === null) continue;
           if (!addEvent(live, event)) return false;
+          makeRoom();
           const size = viewportResize(event);
           if (size !== null && state === live) {
             // The replay resizes its frame; the fit and the size agreement follow it.
@@ -731,12 +749,11 @@ export function createMirror(opts: MirrorOpts): Mirror {
     getEpoch: () => state?.epoch,
     getIframe: () => state?.replayer.iframe ?? null,
     getReplayer: () => state?.replayer ?? null,
-    isPartial: () => parts.unfinished(),
     refreshViewportLayout: applyViewportLayout,
     resizeAhead(width, height) {
       if (state === null) return;
       const { iframe } = state.replayer;
-      const settle = opts.applying?.(state.tab, state.replayer, { resize: "ahead", rest: false });
+      const settle = opts.applying?.(state.tab, state.replayer, "ahead");
       iframe.setAttribute("width", String(width));
       iframe.setAttribute("height", String(height));
       settle?.();

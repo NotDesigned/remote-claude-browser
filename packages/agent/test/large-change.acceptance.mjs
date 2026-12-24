@@ -13,7 +13,7 @@ import { chromePath, decodeChunks } from "./harness.mjs";
 /** For each added node, at most. Only a text asks its ancestors whether it is masked. */
 const MOST_CALLS = { childNodes: 0, attributes: 0, closest: 0.5, contains: 1 };
 
-/** The page's events in `chunks`: the parts of its only change, and the scroll between them. */
+/** The page's events in `chunks`: the parts of its changes, and its scrolls. */
 const eventsOf = (chunks) =>
   decodeChunks(chunks).flatMap(({ kind, e }) => (kind === "rrweb" && e.type === 3 ? [e.data] : []));
 /** The nodes that change added. */
@@ -95,16 +95,18 @@ try {
     known.add(node.id);
   }
 
-  const [first, scroll, ...after] = eventsOf(chunks);
-  const rest = after.filter(({ source }) => source === 0);
+  const [first, ...rest] = eventsOf(chunks).filter(({ source }) => source === 0);
   assert(
     first.more && first.adds.length < 1_000,
     `${first.adds.length} nodes are in the first part`,
   );
   const rowsIn = ({ adds }) => adds.filter(({ node }) => node.attributes?.class === "turn").length;
   assert(rowsIn(first) >= 10, "the first part has what is in sight");
-  assert.deepEqual([scroll.source, scroll.end], [3, true], "and where it is scrolled to");
-  assert(rest.length > 0 && rest.every(({ more }, at) => (more === true) === at < rest.length - 1));
+  const [{ end, above, height }] = first.more;
+  assert(end && above && height > 10_000, "and says where it is scrolled to");
+  assert(
+    rest.length > 0 && rest.every(({ more }, at) => Array.isArray(more) === at < rest.length - 1),
+  );
   assert.equal(
     [first, ...rest].reduce((sum, part) => sum + rowsIn(part), 0),
     300,
@@ -114,6 +116,34 @@ try {
     const each = (calls[name] ?? 0) / nodes;
     assert(each <= most, `${name} was called ${each.toFixed(1)} times for each added node`);
   }
+
+  // A page that scrolls to where it opens it only right before it is shown, with a dialog and rules
+  // for all of the page in a turn far above.
+  const late = await page.evaluate(async () => {
+    window.__mirror_chunks = [];
+    const row = '<div class="turn"><p class="text">words <b>bold</b> words</p><i>x</i></div>';
+    const thread = document.querySelector("main > div > div > div");
+    thread.innerHTML =
+      '<div class="turn"><p>words <b>bold</b></p><style>.text { color: red }</style></div>' +
+      '<div class="turn"><p>words</p><dialog open style="position: fixed; inset: 0; margin: auto; ' +
+      'width: 200px; height: 200px">Sure?</dialog></div>' +
+      row.repeat(600);
+    const scroller = thread.parentElement;
+    scroller.scrollTop = 0;
+    // The recorder has to have heard of that.
+    await new Promise((done) => setTimeout(done, 300));
+    window.__mirror_chunks = [];
+    thread.innerHTML = thread.innerHTML;
+    requestAnimationFrame(() => (scroller.scrollTop = scroller.scrollHeight));
+    await new Promise((done) => setTimeout(done, 300));
+    return window.__mirror_chunks;
+  });
+  const [opened] = eventsOf(late);
+  assert(opened.more?.[0].end, "the first part is what the page shows once it has scrolled");
+  const tags = opened.adds.map(({ node }) => node.tagName);
+  assert(tags.includes("dialog"), "the dialog that is in sight comes with it");
+  assert(tags.includes("style"), "and the rules that what is in sight is shown by");
+  assert(opened.adds.length < 1_000);
 
   // Attributes are read by name, which finds neither of these.
   const odd = await page.evaluate(async () => {

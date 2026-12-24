@@ -302,12 +302,10 @@ describe("D10 recovery triggers", () => {
       clearTimeout: () => {},
     };
     const document = Object.assign(new FakeDocument(), { defaultView: view });
-    const applying = vi.fn(() => () => {});
     const mirror = createMirror({
       container: new FakeElement(document) as unknown as HTMLElement,
       pipeline: new EventPipeline(),
       requestResync: () => {},
-      applying,
     });
     mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [full(1000)] });
     const { added } = fakeRrweb.FakeReplayer.instances.at(-1)!;
@@ -321,21 +319,16 @@ describe("D10 recovery triggers", () => {
           {
             type: EventType.IncrementalSnapshot,
             timestamp: seq,
-            data: { source: IncrementalSource.Mutation, adds: [], ...(more && { more }) },
+            data: { source: IncrementalSource.Mutation, adds: [], ...(more && { more: [] }) },
           } as unknown as eventWithTime,
         ],
       });
     for (const seq of [2, 3, 4]) part(seq, seq < 4);
-    expect([added.length, mirror.isPartial()]).toEqual([1, true]);
+    expect(added).toHaveLength(1);
     frames.shift()!();
     expect([added.length, mirror.resumeCursor()?.nextSeq]).toEqual([2, 4]);
     mirror.handle({ t: "caught-up", tab: "T1", epoch: 1, seq: 4 });
-    expect([added.length, mirror.isPartial()]).toEqual([3, false]);
-    expect(applying.mock.calls.map((call) => (call as unknown[])[2])).toEqual([
-      { rest: false },
-      { rest: true },
-      { rest: true },
-    ]);
+    expect(added).toHaveLength(3);
     mirror.teardown();
     fakeRrweb.FakeReplayer.instances.length = 0;
   });

@@ -28,7 +28,6 @@ import { clientGatewayUrl, preferredPxQuality, type ViewMode } from "../client-s
 import { createServerClock } from "../clock";
 import { attachMirrorInput } from "../input";
 import { externalLink } from "../input/default-actions";
-import { isElement } from "../input/pointer";
 import { deepActiveElement, isTextEditable } from "../input/keys";
 import { createInputResync, type InputResync } from "../input/resync-input";
 import { createInputSequencer, type InputLabStats, type SettledAck } from "../input/input-seq";
@@ -304,19 +303,10 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   let placed: number | null = null;
   const scroll = createScrollFilter({
     send: sendDomInput,
-    partial: () => mirror.isPartial(),
     position: (nodeId) => replayScrollPosition(mirror.getReplayer(), nodeId),
     end(nodeId) {
       const scroller = replayScrollerElement(mirror.getReplayer(), nodeId);
       return scroller && scroller.scrollHeight - scroller.clientHeight;
-    },
-    showing(nodeId, at) {
-      const scroller = replayScrollerElement(mirror.getReplayer(), nodeId);
-      const node = replayNode(at.id);
-      if (scroller === null || !isElement(node)) return null;
-      const whole = scroller === scroller.ownerDocument.scrollingElement;
-      const from = whole ? 0 : scroller.getBoundingClientRect().top;
-      return scroller.scrollTop + node.getBoundingClientRect().top - from - at.top;
     },
     place(nodeId, x, y) {
       placed = nodeId;
@@ -474,7 +464,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       hybridInput.patched();
     },
     watchReplayer: (_tab, replayer) => watchReplayScrollRestores(replayer, scroll),
-    applying(tab, replayer, { resize, rest }) {
+    applying(tab, replayer, resize) {
       // What the page's changes do to a scroller here (what is in sight held in place, a shorter
       // page) is nobody's scroll.
       const held = scroll.scrolled(tab);
@@ -494,8 +484,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         const hold =
           resize === "ahead" && atEnd(scroller)
             ? toEnd
-            : rest || nodeId === held
-              ? holdSight(scroller, rest)
+            : nodeId === held
+              ? holdSight(scroller)
               : () => {};
         return [
           () => {
@@ -511,6 +501,17 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         settle.forEach((done) => done());
         if (resize === "page") scroll.pageResized(tab);
       };
+    },
+    scrolls: {
+      gliding: scroll.gliding,
+      expected(replayer, scroller) {
+        const at = replayScroller(replayer, scroller);
+        if (at !== null) scroll.expectReplayScroll(at.nodeId, at.read().x, at.read().y);
+      },
+      shifted(tab, replayer, scroller) {
+        const at = replayScroller(replayer, scroller);
+        if (at !== null) scroll.kept(tab, at.nodeId, at.read().x, at.read().y);
+      },
     },
     attachInteraction(tab, replayer) {
       // A press inside the mirror happens in its frame, out of the page's listeners' sight.

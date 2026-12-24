@@ -106,20 +106,40 @@ export const VALUE_INPUT_TYPES: ReadonlySet<string> = new Set([
   "week",
 ]);
 
-/** What the agent adds to the data of rrweb's scroll event, for a replay with other heights. */
-export interface ScrollPlace {
-  /** The scroller is as far down as it goes. */
+/** What the agent adds to the data of rrweb's scroll event: the scroller is as far down as it goes. */
+export interface ScrollAtEnd {
   end?: true;
-  /** What is above the view is still to come (PartOfChange): the top of node `id` is here in it. */
-  at?: { id: number; top: number };
 }
 
 /**
- * What the agent adds to the data of rrweb's mutation event: the rest of this change follows, in the
- * next mutation events. Nothing of what is in sight on the page is in that rest.
+ * What the agent adds to the data of rrweb's mutation event when it sends a large change in parts:
+ * the rest of the change follows in the next mutation events. The first part has what the page shows,
+ * but for something small that shows far from where its place in the page is.
  */
 export interface PartOfChange {
-  more?: true;
+  /** What scrolls around the rest, or among the part. */
+  more?: PartScroller[];
+}
+
+/** A scroller on the page, for a replay that has only part of what is in it. */
+export interface PartScroller extends ScrollAtEnd {
+  /** As rrweb names it in a scroll event, and where it is. */
+  id: number;
+  x: number;
+  y: number;
+  /** The height of all that scrolls in it. */
+  height: number;
+  /** Something of the part in it, and where its top is from the scroller's. */
+  at?: { id: number; top: number };
+  /** Where what is still to come above and below what is in sight has its place. */
+  above?: Gap;
+  below?: Gap;
+}
+
+/** In node `parentId`, before node `nextId` or at the end of it. */
+export interface Gap {
+  parentId: number;
+  nextId: number | null;
 }
 
 /** What an agent from before fences answers one with. */

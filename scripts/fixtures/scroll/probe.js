@@ -27,7 +27,7 @@
     for (const frame of path) doc = doc?.querySelector(frame)?.contentDocument ?? null;
     return doc;
   };
-  const read = (name, { path, selector, axis = "y" }, root) => {
+  const read = (name, { path, selector, axis = "y" }, root, at) => {
     const doc = probe.documentOf(path, root);
     const scroller = selector === null ? doc?.scrollingElement : doc?.querySelector(selector);
     if (!scroller) return;
@@ -48,19 +48,19 @@
           : scroller.getBoundingClientRect();
       const shifts = [];
       for (const element of scroller.querySelectorAll("[data-m]")) {
-        const at = element.getBoundingClientRect();
+        const its = element.getBoundingClientRect();
         const known = before?.seen.get(element.dataset.m);
-        if (known !== undefined) shifts.push(known - (at.top - box.top));
-        if (at.bottom <= box.top || at.top >= box.bottom) continue;
-        if (seen.size === 0) [block, top] = [element.dataset.m, at.top - box.top];
-        seen.set(element.dataset.m, at.top - box.top);
+        if (known !== undefined) shifts.push(known - (its.top - box.top));
+        if (its.bottom <= box.top || its.top >= box.bottom) continue;
+        if (seen.size === 0) [block, top] = [element.dataset.m, its.top - box.top];
+        seen.set(element.dataset.m, its.top - box.top);
       }
       if (shifts.length > 0) moved = shifts.sort((a, b) => a - b)[shifts.length >> 1];
     }
     last.set(name, { position, seen });
     const round = (value) => Math.round(value * 10) / 10;
     (probe.frames[name] ??= []).push([
-      round(now()),
+      round(at),
       round(position),
       round(furthest),
       round(moved),
@@ -78,12 +78,13 @@
     if (probe.running) return;
     probe.running = true;
     const painted = new MessageChannel();
-    painted.port1.onmessage = () => {
+    // What is scrolled is where it was when the frame was begun, however late it is made.
+    painted.port1.onmessage = ({ data: at }) => {
       const doc = root();
-      if (doc !== null) for (const [name, at] of probe.watched) read(name, at, doc);
+      if (doc !== null) for (const [name, where] of probe.watched) read(name, where, doc, at);
     };
-    const frame = () => {
-      painted.port2.postMessage(0);
+    const frame = (time) => {
+      painted.port2.postMessage(performance.timeOrigin + time);
       requestAnimationFrame(frame);
     };
     requestAnimationFrame(frame);

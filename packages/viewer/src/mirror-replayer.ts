@@ -25,6 +25,7 @@ import { enforceReplayCursorPassthrough, REPLAY_STYLE_RULES } from "./replay-sty
 import { createCanvasCompositor, type CanvasCompositor } from "./media/canvas";
 import { workingMarkReplay } from "./working-mark";
 import { latestRemoteFocus, remoteFocusReplay } from "./remote-focus";
+import type { PartRoom } from "./mirror-room";
 
 type Snapshot = Extract<Down, { t: "snapshot" }>;
 
@@ -57,6 +58,8 @@ export interface LiveState {
   /** Ends what watchReplayer started for this generation. */
   detachReplayWatch: () => void;
   rtc: LiveRtc | null;
+  /** What is still to come of a large change has its room there. */
+  room: PartRoom;
   /** Paints sampled canvas pictures; the replayer itself is never handed canvas commands. */
   canvas: CanvasCompositor;
 }
@@ -179,6 +182,7 @@ export function destroyLive(rtcOptions: MirrorRtcOptions | undefined, live: Live
   live.rtc = null;
   disposeRtc(rtcOptions, live.tab, rtc);
   live.detachInteraction();
+  live.room.stop();
   live.detachMediaRestore();
   live.detachReplayWatch();
   try {
@@ -245,6 +249,7 @@ export interface BuildLiveOptions {
    * being built; what it returns is called when the generation ends.
    */
   watchReplayer?(replayer: Replayer): () => void;
+  createRoom(replayer: Replayer): PartRoom;
 }
 
 export type BuildResult =
@@ -385,6 +390,7 @@ export function buildLive(options: BuildLiveOptions): BuildResult {
     detachMediaRestore: mediaRestore.detach,
     detachReplayWatch: unwatch,
     rtc: builtRtc,
+    room: options.createRoom(built),
     canvas: createCanvasCompositor(
       { getReplayer: () => built },
       {

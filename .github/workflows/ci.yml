@@ -188,7 +188,7 @@ jobs:
       - name: Test typing that races the page's answers, over a slow link
         run: pnpm run test:input-races
       - name: Test that nothing in sight moves by itself on a phone
-        run: pnpm run test:scroll --rounds 1 --only read,older,above-changes,nobody,virtual-read,artifact-read,artifact-jump,rebuild,open,open-middle
+        run: pnpm run test:scroll --rounds 1 --only read,older,above-changes,nobody,virtual-read,artifact-read,artifact-jump,rebuild,open,open-middle,open-top,open-near-top,open-page-top,open-late,open-fling,open-read-on,open-offline,open-tab
       - name: Test passkeys (a site asks, the person in the workbench answers)
         run: pnpm run test:passkey
       - name: Test a page's own dialogs, and typing while a page is replaced

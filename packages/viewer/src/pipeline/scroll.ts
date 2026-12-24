@@ -12,7 +12,7 @@ import {
   EventType,
   IncrementalSource,
   type eventWithTime,
-  type ScrollPlace,
+  type ScrollAtEnd,
   type TabId,
   type Up,
 } from "@mirror/protocol";
@@ -101,12 +101,8 @@ export interface ScrollFilterOptions {
   position?(nodeId: number): Position | null;
   /** How far down that scroller goes here. */
   end?(nodeId: number): number | null;
-  /** How far down it is with that node's top at that place in it. */
-  showing?(nodeId: number, at: { id: number; top: number }): number | null;
   /** Puts a scroller of the page in view there, without an animation; false when there is none. */
   place(nodeId: number, x: number, y: number): boolean;
-  /** Some of the page in view is still to come: a position in it is another one on the page. */
-  partial?(): boolean;
 }
 
 export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
@@ -221,17 +217,15 @@ export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
     const data = event.data;
     if (data.source !== IncrementalSource.Scroll) return event;
     const nodeId = documentScrollNodes.get(data.id)?.nodeId ?? data.id;
-    // The page's end is the end here, and what is in sight there is so here, whatever the number.
-    const { end, at } = data as ScrollPlace;
-    const here = end ? options.end?.(nodeId) : at && options.showing?.(nodeId, at);
-    const { x, y } = { x: data.x, y: here ?? data.y };
+    // The page's end is the end here, whatever the number.
+    const end = (data as ScrollAtEnd).end === true ? options.end?.(nodeId) : null;
+    const { x, y } = { x: data.x, y: end ?? data.y };
     if (isEcho(ctx.tab, nodeId, x, y)) return null;
     // The page's own. It moves on from there to what it is still to get.
     const sent = awaits(ctx.tab, nodeId);
     pageAt(ctx.tab, nodeId, { x, y }, sent?.sentAt, sent?.last);
     if (heldFor(ctx.tab, nodeId) > 0) {
-      // In a part of the page it is a place for now, not for later.
-      if (options.partial?.() !== true) placeLater(ctx.tab, nodeId, x, y);
+      placeLater(ctx.tab, nodeId, x, y);
       return null;
     }
     forgetSnap(nodeId);
@@ -260,10 +254,6 @@ export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
     const flush = () => {
       state.timer = null;
       if (state.pending === null) return;
-      if (options.partial?.() === true) {
-        state.timer = schedule(flush, THROTTLE_MS);
-        return;
-      }
       const at = state.pending;
       state.pending = null;
       state.lastSentTs = now();

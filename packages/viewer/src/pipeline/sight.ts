@@ -10,47 +10,53 @@
 /** Heights in the scroller, from its top, where something in sight is looked for. */
 const SIGHTS = [0.05, 0.12, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
 /** A smaller shift is not seen, and correcting it would end the momentum of a scroll. */
-const SHIFT_PX = 2;
+export const SHIFT_PX = 2;
+
+export interface Seen {
+  element: Element;
+  /** From the top of what `scroller` shows. */
+  top: number;
+}
+
+/** Where a scroller's own top is in its window. */
+export const topOf = (scroller: Element): number =>
+  scroller === scroller.ownerDocument.scrollingElement ? 0 : scroller.getBoundingClientRect().top;
+
+/** What is in sight in `scroller`, its document's own or an element, from its top on. */
+export function inSight(scroller: Element): Seen[] {
+  const doc = scroller.ownerDocument;
+  const { clientHeight, clientWidth } = scroller;
+  const from = topOf(scroller);
+  const left = scroller === doc.scrollingElement ? 0 : scroller.getBoundingClientRect().left;
+  return SIGHTS.flatMap((share) => {
+    const element = doc.elementFromPoint(left + clientWidth / 2, from + clientHeight * share);
+    if (element === null || element === scroller || !scroller.contains(element)) return [];
+    const { top, height } = element.getBoundingClientRect();
+    // One much taller than what is in sight can change above it as well.
+    return height < 2 * clientHeight ? [{ element, top: top - from }] : [];
+  });
+}
 
 /**
  * Notes what is in sight in `scroller` (its document's own, or an element). To be called again once
  * the page's changes are applied: puts it back in its place.
- *
- * `rest`: they are the rest of a change that came in parts, none of which is in sight. Then nothing
- * else says how far the scroller has to go, not even at its end, and the browser's own anchoring
- * would come as a scroll of the person's.
  */
-export function holdSight(scroller: Element, rest = false): () => void {
+export function holdSight(scroller: Element): () => void {
   const nothing = () => {};
   const doc = scroller.ownerDocument;
   const view = doc.defaultView;
   if (view === null || !scroller.isConnected) return nothing;
-  if (!rest && view.getComputedStyle(scroller).getPropertyValue("overflow-anchor") === "auto")
+  if (view.getComputedStyle(scroller).getPropertyValue("overflow-anchor") === "auto")
     return nothing;
-  const { clientHeight, clientWidth, scrollHeight, scrollTop } = scroller;
+  const { clientHeight, scrollHeight, scrollTop } = scroller;
   // At the end the page follows what is new, and says so.
-  if (scrollHeight - clientHeight - scrollTop <= SHIFT_PX)
-    return rest
-      ? () => scroller.scrollTo({ top: scroller.scrollHeight, behavior: "instant" })
-      : nothing;
-  const box =
-    scroller === doc.scrollingElement ? { left: 0, top: 0 } : scroller.getBoundingClientRect();
-  const seen: { element: Element; top: number }[] = [];
-  for (const share of SIGHTS) {
-    const element = doc.elementFromPoint(
-      box.left + clientWidth / 2,
-      box.top + clientHeight * share,
-    );
-    if (element === null || element === scroller || !scroller.contains(element)) continue;
-    const { top, height } = element.getBoundingClientRect();
-    // One much taller than what is in sight can change above it as well.
-    if (height < 2 * clientHeight) seen.push({ element, top });
-  }
+  if (scrollHeight - clientHeight - scrollTop <= SHIFT_PX) return nothing;
+  const seen = inSight(scroller);
   return () => {
     // The page may have replaced some of it.
     const kept = seen.find(({ element }) => element.isConnected);
     if (kept === undefined) return;
-    const shift = kept.element.getBoundingClientRect().top - kept.top;
+    const shift = kept.element.getBoundingClientRect().top - topOf(scroller) - kept.top;
     if (Math.abs(shift) >= SHIFT_PX)
       scroller.scrollTo({ top: scroller.scrollTop + shift, behavior: "instant" });
   };
