@@ -230,6 +230,7 @@ export async function createClientRuntime(
     sessionFor: (tab) => targets.get(tab)?.sessionId,
     isDriver,
     allowsInput: (id, tab) => viewport.gate.allowsInput(id, tab),
+    focusedField: acks.focusedField,
     showsDocument: (tab, epoch) => tabs.hubFor(tab)?.showsDocument(epoch) === true,
     noteInput(tab, hover) {
       tabs.hubFor(tab)?.noteInput({ hover });

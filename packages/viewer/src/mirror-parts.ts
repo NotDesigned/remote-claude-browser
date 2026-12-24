@@ -23,6 +23,8 @@ export interface ChangeParts {
   take(delta: Delta): void;
   /** Applies all that waits, now. */
   settle(): void;
+  /** Gives up all that waits: it waits for something else now. */
+  drain(): Delta[];
   /** Forgets it: the page it was for is gone. */
   reset(): void;
 }
@@ -76,6 +78,7 @@ export function createChangeParts(options: {
     settle() {
       while (waiting.length > 0) apply(waiting.shift()!);
     },
+    drain: () => waiting.splice(0),
     reset() {
       waiting = [];
       unfinished = null;

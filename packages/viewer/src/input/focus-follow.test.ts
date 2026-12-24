@@ -43,8 +43,7 @@ class FakeDocument {
     isCollapsed: true,
     rangeCount: 0,
     anchorNode: null as unknown,
-    selectAllChildren: vi.fn(),
-    collapseToEnd: vi.fn(),
+    setBaseAndExtent: vi.fn(),
   };
   fields: FakeElement[] = [];
   querySelectorAll() {
@@ -269,7 +268,7 @@ describe("focus following", () => {
         await Promise.resolve();
         expect(next.focus).toHaveBeenCalledWith({ preventScroll: true });
         expect(doc.activeElement).toBe(next);
-        expect(doc.selection.collapseToEnd).toHaveBeenCalled();
+        expect(doc.selection.setBaseAndExtent).toHaveBeenCalledWith(next, 0, next, 0);
       }
     });
 

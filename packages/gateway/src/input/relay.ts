@@ -25,7 +25,9 @@ import {
   MAX_KEY_TEXT,
   Mod,
   NODE_IN_FRAME_ERROR,
+  type CaretPlace,
   type Down,
+  type EditState,
   type InputUp,
   type RectResult,
   type Up,
@@ -66,13 +68,19 @@ export interface InputRelayDeps {
   callFrame?: ResolveNodeDeps["callFrame"];
   /** Live targetId -> CDP sessionId, which changes when an out-of-process frame swaps process. */
   sessionFor(targetId: string): string | undefined;
-  /** Role state is injected by the WS/roles composition; non-drivers are always rejected. */
+  /**
+   * Role state is injected by the WS/roles composition; a non-driver's input is always rejected.
+   * This and allowsInput are asked as an input comes in: what the driver sent is done in its turn,
+   * also when its connection is gone by then.
+   */
   isDriver(viewerId: string): boolean;
   /**
    * The viewport epoch gate: false for a viewer whose last view-ack is not of the tab's current
    * viewport epoch, whose input is then dropped.
    */
   allowsInput(viewerId: string, tabId: string): boolean;
+  /** What the page's focused field holds now; undefined when the page does not say. */
+  focusedField?(tabId: string): Promise<EditState | null | undefined>;
   /** Whether a viewer's page of this epoch is still the tab's document (TabHub.showsDocument). */
   showsDocument?(tabId: string, epoch: number): boolean;
   /**
@@ -100,10 +108,10 @@ export interface InputRelayDeps {
    */
   announceScrollUp?: boolean;
   /**
-   * An input's dispatch settled (input acks, acks.ts): `ok` false when it was refused or failed.
-   * A coalesced hover, wheel or scroll is reported once, as the newest message it became.
+   * An input's dispatch settled (input acks, acks.ts). A coalesced hover, wheel or scroll is
+   * reported once, as the newest message it became.
    */
-  onDispatched?(viewerId: string, msg: InputMsg, ok: boolean): void;
+  onDispatched?(viewerId: string, msg: InputMsg, outcome: InputOutcome): void;
   /** The tab's queued input was discarded (resetTab, forgetTab). */
   onReset?(tabId: string): void;
   /** The tab is gone (forgetTab), after onReset. */
@@ -120,6 +128,13 @@ export interface InputRelayDeps {
 /** The viewer messages this relay dispatches: the protocol's input messages. */
 export type InputMsg = InputUp;
 
+/**
+ * What became of an input. "refused": the page was not given it, as the tab has left the document it
+ * was made for, or the viewer may not type there. "failed": it was tried, or `input-status` says why
+ * it is held back.
+ */
+export type InputOutcome = "done" | "failed" | "refused";
+
 /** Resolves true only when an authorized message reached its authoritative dispatch path. */
 export type InputRelay = ((viewerId: string, msg: InputMsg) => Promise<boolean>) & {
   /**
@@ -127,6 +142,8 @@ export type InputRelay = ((viewerId: string, msg: InputMsg) => Promise<boolean>)
    * is not waited for, and the rest is refused.
    */
   resetTab(tabId: string): void;
+  /** No viewer is left: once its input is done, what that still holds down is let go. */
+  viewerLeft(tabId: string): void;
   /** The tab is gone: drop everything kept for it, after discarding its inputs. */
   forgetTab(tabId: string): void;
   /** Tabs with any state kept (tests). */
@@ -270,8 +287,9 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
   };
   const relay = ((viewerId, msg) => {
     const state = stateFor(msg.tab);
+    const allowed = deps.isDriver(viewerId) && deps.allowsInput(viewerId, msg.tab);
     const mergeable =
-      isHover(msg) || msg.t === "scroll" || (msg.t === "ptr" && msg.kind === "wheel");
+      allowed && (isHover(msg) || msg.t === "scroll" || (msg.t === "ptr" && msg.kind === "wheel"));
     if (mergeable && state.waiting?.viewerId === viewerId) {
       const next = merged(state.waiting.msg, msg);
       if (next !== null) {
@@ -291,7 +309,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       if (move !== undefined && state.waiting === move) state.waiting = undefined;
       // A merged hover, wheel or scroll is the newest message, and carries the newest iseq.
       const current = move?.msg ?? msg;
-      let ok = false;
+      let outcome: InputOutcome = "refused";
       /** Chromium has it: what comes of it is the page's doing. */
       let given = false;
       const give: CdpSend = (...command) => {
@@ -299,14 +317,15 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
         return deps.send(...command);
       };
       try {
-        ok = await Promise.race([
-          dispatch(viewerId, current, state, give, sent),
-          state.over.then(() => given),
-        ]);
-        return ok;
+        if (allowed)
+          outcome = await Promise.race([
+            dispatch(viewerId, current, state, give, sent),
+            state.over.then((): InputOutcome => (given ? "done" : "refused")),
+          ]);
+        return outcome === "done";
       } finally {
         await before;
-        deps.onDispatched?.(viewerId, current, ok);
+        deps.onDispatched?.(viewerId, current, outcome);
         sent();
       }
     });
@@ -332,6 +351,13 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     }
     deps.onReset?.(tabId);
   };
+  relay.viewerLeft = (tabId) =>
+    relay.enqueue(tabId, async () => {
+      const state = tabs.get(tabId);
+      if (state === undefined) return;
+      letGo(state);
+      valueSynced(state);
+    });
   relay.forgetTab = (tabId) => {
     relay.resetTab(tabId);
     deps.onForget?.(tabId);
@@ -385,102 +411,148 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     state: TabInput,
     give: CdpSend,
     sent: () => void,
-  ): Promise<boolean> {
+  ): Promise<InputOutcome> {
+    // A point in the picture is only good at the size it was made for.
+    const picture = msg.t === "ptr" && msg.nodeId === -1;
     const valid = () =>
-      tabs.get(msg.tab) === state && deps.isDriver(viewerId) && deps.allowsInput(viewerId, msg.tab);
-    if (!valid()) return false;
+      tabs.get(msg.tab) === state && (!picture || deps.allowsInput(viewerId, msg.tab));
+    if (!valid()) return "refused";
     // While a control's value (a select, a number, a date) may differ from what the person sees,
     // Enter would submit the stale one, so it stays blocked until a value gets through. Clicks are
     // let through: blocking them left no way to click back into the control to recover. An Enter
     // that says which field it was pressed in (`expect`) goes when that is another one, such as a
     // text field, whose text went to the page as keys.
-    if (msg.t === "key" && msg.key === "Enter" && enterBlocked(state, msg)) return false;
+    if (msg.t === "key" && msg.key === "Enter" && enterBlocked(state, msg)) return "failed";
 
     const sessionId = deps.sessionFor(msg.tab);
-    if (sessionId === undefined) return false;
+    if (sessionId === undefined) return "refused";
     deps.noteInput(msg.tab, isHover(msg));
 
     try {
-      switch (msg.t) {
-        case "ptr":
-          return await dispatchPointer(state, sessionId, msg, valid, give, sent);
-        case "key":
-          await dispatchKey(sessionId, msg, give);
-          return true;
-        case "text": {
-          // Chrome inserts text with line breaks as paragraphs and leaves the caret some lines
-          // short of its end (a paste): the page's agent puts it back.
-          const lines = /[\r\n]/.test(msg.insert);
-          if (lines) await caretTail(msg.tab, "mark");
-          await deps.textReady?.(sessionId);
-          if (!valid()) return false;
-          await give(sessionId, "Input.insertText", { text: msg.insert });
-          if (lines) await caretTail(msg.tab, "restore");
-          return true;
-        }
-        case "value": {
-          if (leftDocument(msg)) return false;
-          const resolved = await resolveNode(resolverDeps, msg.tab, msg.nodeId);
-          if (!valid()) return false;
-          const response = await deps.agentLink.sendCmd(
-            resolved.targetId,
-            {
-              cmd: "value",
-              nodeId: resolved.localId,
-              value: msg.value,
-              ...(msg.commit === undefined ? {} : { commit: msg.commit }),
-              ...(msg.checked === undefined ? {} : { checked: msg.checked }),
-              ...(msg.values === undefined ? {} : { values: msg.values }),
-            },
-            resolved.frameId,
-          );
-          if (!valid()) return false;
-          if (response.ok) valueSynced(state);
-          else valueFailed(state, response.err, msg.nodeId);
-          return response.ok;
-        }
-        case "scroll": {
-          if (leftDocument(msg)) return false;
-          const command = { cmd: "scroll", x: msg.x, y: msg.y } as const;
-          // A real wheel first, so a page that follows its end sees a person scroll up.
-          await scrollAnnouncer
-            ?.announce(msg.tab, sessionId, msg.nodeId, msg.y)
-            .catch((error: unknown) => reportFailure("scroll-up wheel was dropped", error));
-          if (!valid()) return false;
-          // Protocol nodeId 0 is the top-level window sentinel, not an rrweb mirror node. Any other
-          // node is first tried in the top document, which is where nearly all of them are.
-          let response = await withDeadline(
-            deps.agentLink.sendCmd(msg.tab, { ...command, nodeId: msg.nodeId }),
-            SCROLL_TIMEOUT_MS,
-            "scroll command timed out",
-          );
-          if (!response.ok && response.err === NODE_IN_FRAME_ERROR) {
-            const resolved = await resolveNode(resolverDeps, msg.tab, msg.nodeId);
-            if (!valid()) return false;
-            response = await withDeadline(
-              deps.agentLink.sendCmd(
-                resolved.targetId,
-                { ...command, nodeId: resolved.localId },
-                resolved.frameId,
-              ),
-              SCROLL_TIMEOUT_MS,
-              "scroll command timed out",
-            );
-          }
-          if (!response.ok) reportFailure("scroll was dropped", response.err);
-          return response.ok;
-        }
+      if ((msg.t === "key" || msg.t === "text") && msg.caret !== undefined) {
+        await placeCaret(msg.tab, sessionId, msg.caret, valid);
+        if (!valid()) return "refused";
       }
+      // A pointer is let go also where the tab has left the page it was pressed in (nodePoint).
+      if (msg.t !== "ptr" && leftDocument(msg)) return "refused";
+      return (await deliver(viewerId, msg, state, sessionId, valid, give, sent))
+        ? "done"
+        : "failed";
     } catch (error) {
       reportFailure(`${msg.t} was dropped`, error);
       if (msg.t === "value" && valid()) valueFailed(state, error, msg.nodeId);
       // Navigation/detach can invalidate a session between authorization and dispatch. Input is
       // ephemeral; dropping that event is safer than turning a transient race into a WS failure.
-      return false;
+      return "failed";
     }
   }
 
+  /** Sends the input to the page; false when the page did not take it. */
+  async function deliver(
+    viewerId: string,
+    msg: InputMsg,
+    state: TabInput,
+    sessionId: string,
+    valid: () => boolean,
+    give: CdpSend,
+    sent: () => void,
+  ): Promise<boolean> {
+    switch (msg.t) {
+      case "ptr":
+        return dispatchPointer(viewerId, state, sessionId, msg, valid, give, sent);
+      case "key":
+        await dispatchKey(sessionId, msg, give);
+        return true;
+      case "text": {
+        // Chrome inserts text with line breaks as paragraphs and leaves the caret some lines
+        // short of its end (a paste): the page's agent puts it back.
+        const lines = /[\r\n]/.test(msg.insert);
+        if (lines) await caretTail(msg.tab, "mark");
+        await deps.textReady?.(sessionId);
+        if (!valid()) return false;
+        await give(sessionId, "Input.insertText", { text: msg.insert });
+        if (lines) await caretTail(msg.tab, "restore");
+        return true;
+      }
+      case "value": {
+        const resolved = await resolveNode(resolverDeps, msg.tab, msg.nodeId);
+        if (!valid()) return false;
+        const response = await deps.agentLink.sendCmd(
+          resolved.targetId,
+          {
+            cmd: "value",
+            nodeId: resolved.localId,
+            value: msg.value,
+            ...(msg.commit === undefined ? {} : { commit: msg.commit }),
+            ...(msg.checked === undefined ? {} : { checked: msg.checked }),
+            ...(msg.values === undefined ? {} : { values: msg.values }),
+          },
+          resolved.frameId,
+        );
+        if (!valid()) return false;
+        if (response.ok) valueSynced(state);
+        else valueFailed(state, response.err, msg.nodeId);
+        return response.ok;
+      }
+      case "scroll": {
+        const command = { cmd: "scroll", x: msg.x, y: msg.y } as const;
+        // A real wheel first, so a page that follows its end sees a person scroll up.
+        await scrollAnnouncer
+          ?.announce(msg.tab, sessionId, msg.nodeId, msg.y)
+          .catch((error: unknown) => reportFailure("scroll-up wheel was dropped", error));
+        if (!valid()) return false;
+        // Protocol nodeId 0 is the top-level window sentinel, not an rrweb mirror node. Any other
+        // node is first tried in the top document, which is where nearly all of them are.
+        let response = await withDeadline(
+          deps.agentLink.sendCmd(msg.tab, { ...command, nodeId: msg.nodeId }),
+          SCROLL_TIMEOUT_MS,
+          "scroll command timed out",
+        );
+        if (!response.ok && response.err === NODE_IN_FRAME_ERROR) {
+          const resolved = await resolveNode(resolverDeps, msg.tab, msg.nodeId);
+          if (!valid()) return false;
+          response = await withDeadline(
+            deps.agentLink.sendCmd(
+              resolved.targetId,
+              { ...command, nodeId: resolved.localId },
+              resolved.frameId,
+            ),
+            SCROLL_TIMEOUT_MS,
+            "scroll command timed out",
+          );
+        }
+        if (!response.ok) reportFailure("scroll was dropped", response.err);
+        return response.ok;
+      }
+    }
+  }
+
+  /** Takes the page's caret back to where the viewer knows it, if the page moved it in that text. */
+  async function placeCaret(
+    tab: string,
+    sessionId: string,
+    place: CaretPlace,
+    valid: () => boolean,
+  ): Promise<void> {
+    const field = await deps.focusedField?.(tab);
+    if (!field || field.hash !== place.hash) return;
+    // A line break at the end is not in what the page says of its text.
+    if (field.sel.every((at) => at === Math.min(place.at, field.len))) return;
+    const start = place.from === "start";
+    const [outward, inward] = start ? ["ArrowLeft", "ArrowRight"] : ["ArrowRight", "ArrowLeft"];
+    const press = async (key: string, code: string, mods = 0) => {
+      for (const kind of ["down", "up"] as const)
+        await dispatchKey(sessionId, { t: "key", tab, kind, key, code, mods }, deps.send);
+    };
+    await press("a", "KeyA", Mod.Ctrl);
+    await press(outward!, outward!);
+    // In a long text this takes a while, and the page may go meanwhile.
+    for (let count = 0; count < place.presses && count < field.len && valid(); count++)
+      await press(inward!, inward!);
+  }
+
   async function dispatchPointer(
+    viewerId: string,
     state: TabInput,
     sessionId: string,
     msg: Extract<InputMsg, { t: "ptr" }>,
@@ -578,8 +650,9 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
           button: mouseButton(msg.button),
           clickCount: msg.clicks ?? 1,
         });
-        // Input was locked meanwhile (a new size, another driver): the viewer's release is refused.
-        if (msg.kind === "down" && !valid()) letGo(state);
+        // Input was locked meanwhile (a new size): the viewer's release is refused.
+        if (msg.kind === "down" && deps.isDriver(viewerId) && !deps.allowsInput(viewerId, msg.tab))
+          letGo(state);
         return true;
     }
   }

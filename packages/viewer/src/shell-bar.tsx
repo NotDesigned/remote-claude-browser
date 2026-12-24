@@ -359,8 +359,7 @@ export function ConnectionDetails({
   onReconnect,
   diagnostics,
 }: ConnectionDetailsProps) {
-  const live =
-    status.kind === "connected" || status.kind === "syncing" || status.kind === "input-unsynced";
+  const live = ["connected", "syncing", "input-unsynced", "input-lost"].includes(status.kind);
   const showResync = status.kind === "input-unsynced" && onResyncInput !== undefined;
   const showReconnect =
     (status.kind === "connecting" || status.kind === "reconnecting") && onReconnect !== undefined;

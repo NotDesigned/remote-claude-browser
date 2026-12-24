@@ -6,6 +6,7 @@
 import {
   CAP_LIVE_TREE,
   decodeCursorTriples,
+  decodeResumeCursors,
   encodeMsg,
   isInputUp,
   LOCAL_RESYNC_REASON,
@@ -139,8 +140,9 @@ export function createViewerHub(deps: ViewerHubDeps) {
       deps.asks?.resend(change.sessionId);
     },
   });
-  const sidFromRequest = (request: IncomingMessage) =>
-    new URL(request.url ?? "/", "http://local").searchParams.get("sid") ?? undefined;
+  const paramsOf = (request: IncomingMessage) =>
+    new URL(request.url ?? "/", "http://local").searchParams;
+  const sidFromRequest = (request: IncomingMessage) => paramsOf(request).get("sid") ?? undefined;
 
   function publish(sid: string, message: Down) {
     if (deps.isStopping() || registry.isClosing(sid)) return;
@@ -328,6 +330,10 @@ export function createViewerHub(deps: ViewerHubDeps) {
         runtime.viewport.gate.inheritAgreement(id, cursor.tab),
       );
       const resumed = accepted.map((cursor) => cursor.tab);
+      const params = paramsOf(request);
+      const input = params.get("input");
+      const page = input === null ? null : params.get("connectionKey");
+      const taken = runtime.acks.greet(id, page ?? undefined, decodeResumeCursors(input));
       roles.connect({
         sessionId: sid,
         inviteRole: "driver",
@@ -335,6 +341,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
         send: (message, serialized) => viewer.send(message, serialized),
         viewportLimit: deps.sessions.get(sid)?.phone ? undefined : runtime.account.identity.screen,
         resumed,
+        taken,
       });
       const mode = {
         t: "mode",
@@ -365,7 +372,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
       runtime?.viewport.removeViewer(id);
       runtime?.rtc?.removeViewer(id);
       if (runtime && !hasViewer(sid)) {
-        for (const hub of runtime.tabs.hubs()) runtime.input.resetTab(hub.tabId);
+        for (const hub of runtime.tabs.hubs()) runtime.input.viewerLeft(hub.tabId);
         void stopPixels(runtime).catch((error) => report("disconnected pixel cleanup", error));
       }
       broadcastStatus();
@@ -385,6 +392,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
         else if (message.t === "nav" && message.action === "activate") runtime.tabs.refuse(message);
       };
       if (!reachesTab(runtime, message)) return refuse();
+      if (isInputUp(message) && !runtime.acks.take(id, message)) return;
       const routed = await roles.routeUp(id, message, (forwarded) =>
         handle(runtime, id, forwarded),
       );

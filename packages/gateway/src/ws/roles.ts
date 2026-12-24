@@ -27,6 +27,8 @@ export interface RoleConnectionOptions {
   viewportLimit?: Extract<Down, { t: "hello" }>["viewportLimit"];
   /** Tabs this connection resumed from the viewer's cursor; echoed in `hello`. */
   resumed?: string[];
+  /** `hello.taken`: how far the page's input was taken on its earlier connections. */
+  taken?: Record<string, number>;
 }
 
 export interface DriverChange {
@@ -154,6 +156,7 @@ export function createRoleManager(options: RoleManagerOptions = {}): RoleManager
         serverTs: now(),
         ...(connection.viewportLimit && { viewportLimit: connection.viewportLimit }),
         ...(connection.resumed?.length ? { resumed: [...connection.resumed] } : {}),
+        ...(connection.taken === undefined ? {} : { taken: connection.taken }),
         ...(build === undefined ? {} : { build }),
         ...(caps.length > 0 ? { caps: [...caps] } : {}),
       });

@@ -2,7 +2,7 @@ import type { AgentCmdInput, AgentMsg, CmdRes, Up } from "@mirror/protocol";
 import { Mod, NODE_IN_FRAME_ERROR } from "@mirror/protocol";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentLink, CdpSend } from "../types";
-import { createInputRelay, valueFailureReason, type InputMsg } from "./relay";
+import { createInputRelay, valueFailureReason, type InputMsg, type InputOutcome } from "./relay";
 
 const pointer = (kind: "move" | "down" | "up" | "wheel"): Extract<Up, { t: "ptr" }> => ({
   t: "ptr",
@@ -40,7 +40,10 @@ function harness(
     cdpAnswer?: (params: Record<string, unknown> | undefined) => Promise<unknown> | undefined;
     remotePlatform?: () => "mac" | "other";
     phone?: boolean;
-    hooks?: Pick<Parameters<typeof createInputRelay>[0], "onDispatched" | "onReset" | "textReady">;
+    hooks?: Pick<
+      Parameters<typeof createInputRelay>[0],
+      "onDispatched" | "onReset" | "focusedField" | "textReady"
+    >;
   } = {},
 ) {
   const cdp: { sessionId: string; method: string; params?: Record<string, unknown> }[] = [];
@@ -105,7 +108,7 @@ function harness(
 describe("InputRelay acknowledgement hooks", () => {
   it("reports each dispatch once, a merged hover as the newest message it became", async () => {
     let release!: (value: CmdRes) => void;
-    const reported: Array<[string, number | undefined, boolean]> = [];
+    const reported: Array<[string, number | undefined, InputOutcome]> = [];
     const h = harness({
       rect: (call) =>
         call === 1
@@ -118,7 +121,7 @@ describe("InputRelay acknowledgement hooks", () => {
               data: { x: 10, y: 20, w: 100, h: 80, visible: true },
             }),
       hooks: {
-        onDispatched: (viewerId, msg, ok) => reported.push([viewerId, msg.iseq, ok]),
+        onDispatched: (viewerId, msg, outcome) => reported.push([viewerId, msg.iseq, outcome]),
       },
     });
     const hover = (iseq: number) => ({ ...pointer("move"), buttons: 0, iseq });
@@ -129,9 +132,36 @@ describe("InputRelay acknowledgement hooks", () => {
     release({ reqId: 1, ok: true, data: { x: 10, y: 20, w: 100, h: 80, visible: true } });
     await Promise.all([first, ...merged, refused]);
     expect(reported).toEqual([
-      ["driver", 1, true],
-      ["driver", 4, true],
-      ["spectator", 5, false],
+      ["driver", 1, "done"],
+      ["driver", 4, "done"],
+      ["spectator", 5, "refused"],
+    ]);
+  });
+
+  it("gives typing to no other document than its own, and tells that from what the page refused", async () => {
+    const reported: Array<[string, InputOutcome]> = [];
+    const h = harness({
+      value: async () => ({ reqId: 1, ok: false, err: "no longer" }),
+      hooks: { onDispatched: (_viewer, msg, outcome) => reported.push([msg.t, outcome]) },
+    });
+    const tab = "tab-1";
+    const enter = { t: "key", tab, kind: "down", key: "Enter", code: "Enter", mods: 0 } as const;
+    const value = { t: "value", tab, nodeId: 42, value: "1" } as const;
+    const text = { t: "text", tab, insert: "x" } as const;
+    for (const message of [text, enter, value]) await h.relay("driver", { ...message, epoch: 4 });
+    expect([h.cdp, h.commands]).toEqual([[], []]);
+    await h.relay("driver", { ...text, epoch: 5 });
+    await h.relay("driver", { ...value, epoch: 5 });
+    // Held back for the value, and the person hears that.
+    await h.relay("driver", { ...enter, epoch: 5 });
+    expect(h.cdp.map(({ params }) => params?.text)).toEqual(["x"]);
+    expect(reported).toEqual([
+      ["text", "refused"],
+      ["key", "refused"],
+      ["value", "refused"],
+      ["text", "done"],
+      ["value", "failed"],
+      ["key", "failed"],
     ]);
   });
 
@@ -160,10 +190,10 @@ describe("InputRelay acknowledgement hooks", () => {
   });
 
   it("waits no longer for a page that takes no more: what Chromium has is done, the rest refused", async () => {
-    const reported: Array<[number | undefined, boolean]> = [];
+    const reported: Array<[number | undefined, string]> = [];
     const h = harness({
       cdpAnswer: (params) => (params?.type === "keyDown" ? new Promise(() => {}) : undefined),
-      hooks: { onDispatched: (_viewer, msg, ok) => reported.push([msg.iseq, ok]) },
+      hooks: { onDispatched: (_viewer, msg, outcome) => reported.push([msg.iseq, outcome]) },
     });
     const key = (kind: "down" | "up", iseq: number): InputMsg => ({
       t: "key",
@@ -183,9 +213,9 @@ describe("InputRelay acknowledgement hooks", () => {
     h.relay.resetTab("tab-1");
     expect(await Promise.all(inputs)).toEqual([true, false, false]);
     expect(reported).toEqual([
-      [1, true],
-      [2, false],
-      [3, false],
+      [1, "done"],
+      [2, "refused"],
+      [3, "refused"],
     ]);
     // What comes next is another queue's.
     expect(await h.relay("driver", key("up", 4))).toBe(true);
@@ -301,14 +331,15 @@ describe("InputRelay", () => {
   });
   it("sends a press and its release while the page is busy with the hover before them", async () => {
     const answers: (() => void)[] = [];
-    const reported: [string, boolean][] = [];
+    const reported: [string, InputOutcome][] = [];
     const h = harness({
       cdpAnswer: (params) =>
         String(params?.type).startsWith("mouse")
           ? new Promise<void>((answered) => answers.push(answered))
           : undefined,
       hooks: {
-        onDispatched: (_viewer, msg, ok) => reported.push([msg.t === "ptr" ? msg.kind : msg.t, ok]),
+        onDispatched: (_viewer, msg, outcome) =>
+          reported.push([msg.t === "ptr" ? msg.kind : msg.t, outcome]),
       },
     });
     const all = [
@@ -329,10 +360,10 @@ describe("InputRelay", () => {
     await Promise.all(all);
     expect(sent().at(-1)).toBe("Input.insertText");
     expect(reported).toEqual([
-      ["move", true],
-      ["down", true],
-      ["up", true],
-      ["text", true],
+      ["move", "done"],
+      ["down", "done"],
+      ["up", "done"],
+      ["text", "done"],
     ]);
   });
 
@@ -571,6 +602,79 @@ describe("InputRelay", () => {
       expect(h.commands).toEqual([]);
       expect(h.cdp).toEqual([]);
     }
+  });
+
+  it("does what the driver sent also when its connection is gone by then, and lets go after it", async () => {
+    let answered!: (response: CmdRes) => void;
+    const options = {
+      driver: "driver",
+      rect: () => new Promise<CmdRes>((resolve) => (answered = resolve)),
+    };
+    const h = harness(options);
+    const sent = [
+      h.relay("driver", pointer("down")),
+      h.relay("driver", { t: "text", tab: "tab-1", insert: "a" }),
+    ];
+    options.driver = "nobody";
+    h.relay.viewerLeft("tab-1");
+    await expect(
+      Promise.race([h.relay("driver", { t: "text", tab: "tab-1", insert: "late" }), "waits"]),
+    ).resolves.toBe("waits");
+    answered({ reqId: 1, ok: true, data: { x: 10, y: 20, w: 100, h: 80, visible: true } });
+    expect(await Promise.all(sent)).toEqual([true, true]);
+    await vi.waitFor(() => expect(h.cdp).toHaveLength(3));
+    expect(h.cdp.map(({ params }) => params?.type ?? params?.text)).toEqual([
+      "mousePressed",
+      "a",
+      "mouseReleased",
+    ]);
+  });
+
+  it("takes the page's caret back to where an input belongs, when the page moved it", async () => {
+    const field = { node: 9, len: 4, hash: "4text", sel: [4, 4] as [number, number] };
+    const h = harness({ hooks: { focusedField: async () => field } });
+    const caret = { hash: "4text", at: 1, from: "start", presses: 1 } as const;
+    const text: InputMsg = { t: "text", tab: "tab-1", insert: "x", caret };
+    const pressed = () => {
+      const keys = h.cdp
+        .filter(({ params }) => params?.type !== "keyUp")
+        .map(({ params }) => params?.key ?? params?.text);
+      h.cdp.length = 0;
+      return keys;
+    };
+    await h.relay("driver", text);
+    expect(pressed()).toEqual(["a", "ArrowLeft", "ArrowRight", "x"]);
+    await h.relay("driver", { ...text, caret: { ...caret, at: 3, from: "end" } });
+    expect(pressed()).toEqual(["a", "ArrowRight", "ArrowLeft", "x"]);
+
+    // It is there; or it is another text, in which the offset says nothing.
+    field.sel = [1, 1];
+    await h.relay("driver", text);
+    expect(pressed()).toEqual(["x"]);
+    field.sel = [4, 4];
+    await h.relay("driver", { ...text, caret: { ...caret, hash: "other" } });
+    expect(pressed()).toEqual(["x"]);
+    // Behind a line break at the end, which the page does not count.
+    await h.relay("driver", { ...text, caret: { ...caret, at: 5, from: "end", presses: 0 } });
+    expect(pressed()).toEqual(["x"]);
+  });
+
+  it("presses no arrow into the page the tab goes to while its caret is taken back", async () => {
+    const field = { node: 9, len: 400, hash: "long", sel: [0, 0] as [number, number] };
+    const outcomes: InputOutcome[] = [];
+    const h: ReturnType<typeof harness> = harness({
+      hooks: {
+        focusedField: async () => field,
+        onDispatched: (_viewer, _msg, outcome) => outcomes.push(outcome),
+      },
+      // Its new page commits at the tenth.
+      cdpAnswer: () => (h.cdp.length === 10 ? void h.relay.resetTab("tab-1") : undefined),
+    });
+    const caret = { hash: "long", at: 200, from: "start", presses: 200 } as const;
+    await h.relay("driver", { t: "text", tab: "tab-1", insert: "x", caret });
+    expect(h.cdp.length).toBeLessThanOrEqual(11);
+    expect(h.cdp.some(({ method }) => method === "Input.insertText")).toBe(false);
+    expect(outcomes).toEqual(["refused"]);
   });
 
   it("drops resolving and queued inputs from a crashed document after recovery", async () => {

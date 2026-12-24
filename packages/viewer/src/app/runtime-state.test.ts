@@ -51,6 +51,17 @@ describe("mirror runtime state", () => {
     expect(inputFailureReasonOf({ ...blank, activeTab: "t3" })).toBe("");
   });
 
+  it("remembers what typing was given up in, over a new connection, until the page has more", () => {
+    const lost = run(
+      start(),
+      { type: "input-lost", tab: "t1", lost: true },
+      { type: "hello", viewerId: "v2", driver: true },
+    );
+    expect(lost.inputLost).toEqual({ t1: true });
+    expect(run(lost, { type: "input-lost", tab: "t2", lost: false })).toBe(lost);
+    expect(run(lost, { type: "input-lost", tab: "t1", lost: false }).inputLost).toEqual({});
+  });
+
   it("starts each connection's per-tab state over on hello", () => {
     const busy = run(
       start(),

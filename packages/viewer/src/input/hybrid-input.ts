@@ -34,6 +34,7 @@ import {
   normalizeEditableText,
   editHash,
   Mod,
+  type CaretPlace,
   type EditState,
   type RemoteFocus,
   type TabId,
@@ -56,6 +57,7 @@ import { domField, type HybridField } from "./hybrid-field";
 import {
   brokenLines,
   commonEnds,
+  fromNearerEnd,
   holds,
   mapSel,
   planHybridEdit,
@@ -166,12 +168,19 @@ export interface HybridInput {
   pageValue(nodeId: number, text: string): boolean;
   /** An acknowledgement of the active tab settled. */
   settled(ack: SettledAck): void;
+  /**
+   * The replay is about to play some of the page's stream. What this returns, called after it, puts
+   * the person's caret back where the page has put other nodes with the same text under it.
+   */
+  playing(): () => void;
   /** The replay applied more of the page's stream. */
   replayApplied(): void;
   /** The focused editing host was patched from the page's copy. */
   patched(): void;
   /** Nothing sent is unacknowledged and the person is not in the middle of an edit. */
   idle(): boolean;
+  /** An IME's composition is open, with letters that have not gone out (flush sends them). */
+  composing(): boolean;
   /** Sends what is edited and not sent yet, an open composition's text too (a press elsewhere). */
   flush(): void;
   /**
@@ -182,9 +191,11 @@ export interface HybridInput {
    */
   carry(target: Element, text: string): void;
   /**
-   * The page put `target` in place of `gone` while `gone` still waited for the page's text (carry):
+   * The page put `target` in place of `gone`. While `gone` still waited for the page's text (carry),
    * what was typed into the page's field since the last Enter is the page's text of `target` now,
-   * and `target` waits in turn. False when `gone` was not waiting.
+   * and `target` waits in turn. Where nothing was sent from `gone`, the person goes on in `target`
+   * with their text and caret, as what they typed last is still on its way to it. False when neither
+   * is so.
    */
   handOver(gone: Element, target: Element): boolean;
   /**
@@ -207,6 +218,8 @@ interface Session {
   /** The field before the edit under way. */
   before: FieldState | null;
   composing: boolean;
+  /** The page had time to move its caret, unseen here: an IME composes, or it wrote its text anew. */
+  composed: boolean;
   /**
    * The person edited the field since the last commit (an input event of theirs came): only then
    * does a difference from the model become an edit sent to the page. Any other difference is the
@@ -395,13 +408,31 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     releaseTimer = null;
   };
 
-  /** Sends the ops; false when any of them was not sent. */
-  const sendOps = (ops: readonly HybridOp[], keyEvent: KeyboardEvent | null, walk = false) => {
+  /**
+   * Where the page's caret is as far as this viewer knows, for the gateway to see to (CaretPlace).
+   * Undefined when it is not known: what is sent then starts from an end of the text itself.
+   */
+  const caretPlace = (session: Session): CaretPlace | undefined => {
+    const { text, anchor, head } = session.model;
+    // A password's hash is never told.
+    if (!session.selKnown || anchor !== head || session.field.password) return undefined;
+    return { hash: editHash(text), at: head, ...fromNearerEnd(text, head) };
+  };
+
+  /** Sends the ops, the first at `place`; false when any of them was not sent. */
+  const sendOps = (
+    ops: readonly HybridOp[],
+    keyEvent: KeyboardEvent | null,
+    { walk = false, place }: { walk?: boolean; place?: CaretPlace | undefined } = {},
+  ) => {
     const tab = options.tab();
     if (tab === null) return false;
     let sent = true;
+    let caret = place;
     const send = (message: InputUp) => {
-      if (!options.send(message)) sent = false;
+      if (!options.send(caret === undefined ? message : ({ ...message, caret } as InputUp)))
+        sent = false;
+      caret = undefined;
     };
     for (const op of ops) {
       if (op.t === "key") {
@@ -442,6 +473,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         selKnown: false,
         before: null,
         composing: false,
+        composed: false,
         dirty: false,
         native: false,
         lastKey: null,
@@ -568,14 +600,15 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     session.before = session.field.read();
   };
 
-  /** Moves the page's selection to `to`, from the model's. */
-  const walk = (session: Session, to: Sel) => {
+  /** Moves the page's selection to `to`, from the model's (`place`); true when that took a press. */
+  const walk = (session: Session, to: Sel, place?: CaretPlace) => {
     const ops = walkOps(session.model.text, session.selKnown ? session.model : null, to);
     session.model = { ...session.model, anchor: to.anchor, head: to.head };
     session.selKnown = true;
-    if (ops.length === 0) return;
+    if (ops.length === 0) return false;
     if (lab) lab.walks += 1;
-    if (!sendOps(ops, null, true)) session.selKnown = false;
+    if (!sendOps(ops, null, { walk: true, place })) session.selKnown = false;
+    return true;
   };
 
   /**
@@ -602,6 +635,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       return;
     }
     session.dirty = false;
+    // One that goes on (flush) may still outlast a move of the page's caret.
+    const composed = session.composed;
+    session.composed = session.composing;
     const next = session.field.read();
     const marked = markOf(session);
     const previous = marked === null ? session.model.text : marked.local;
@@ -642,13 +678,15 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       // Nothing for the page: its own changes (clearing what was sent) are not held back.
       if (target.text === session.model.text) return scheduleSync();
     }
-    if (!session.selKnown || !sameSel(from, session.model)) walk(session, from);
+    let place = composed ? caretPlace(session) : undefined;
+    if ((!session.selKnown || !sameSel(from, session.model)) && walk(session, from, place))
+      place = undefined;
     const ops = planHybridEdit(
       { text: session.model.text, anchor: from.anchor, head: from.head },
       target,
       lastKey?.key ?? null,
     );
-    const sent = sendOps(ops, lastKey?.event ?? null);
+    const sent = sendOps(ops, lastKey?.event ?? null, { place });
     session.model = target;
     session.selKnown = sent;
     session.native = true;
@@ -930,8 +968,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const pageSel = pageCaret(session, page);
     if (page !== session.model.text) {
       const moved = !sameSel(session.localSel, session.model);
-      // Typing back what the page lost goes only where the person is (the page's focus).
-      pageChanged(session, page, session === current);
+      // Typing back what the page lost goes only where the person is, and the page's focus: what was
+      // typed here may have gone to another field, which has it.
+      pageChanged(session, page, session === current && !elsewhere(session));
       if (page !== session.model.text) return;
       // Where the person's typing left it, not moved since, their caret is where the page has it.
       if (pageSel !== null && !moved && markOf(session) === null) {
@@ -1152,6 +1191,36 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     note(`sent and cleared ${typed.length}`);
   };
 
+  /**
+   * The field being edited goes on in `element`, which stands in its place and may lack what was
+   * typed last: the page has that, or will have it, at the caret the model says.
+   */
+  const goOnIn = (old: Session, element: HTMLElement): Session | null => {
+    const field = fieldFor(element);
+    if (field === null) return null;
+    const session: Session = {
+      ...old,
+      field,
+      before: null,
+      composing: false,
+      composed: false,
+      dirty: false,
+      native: true,
+      lastKey: null,
+      // As it is now: it shows if nothing more comes of what was typed.
+      pageValue: field.text(),
+      unheard: false,
+    };
+    // A carried field goes on waiting for the page's text.
+    if (!old.pending) field.write(localText(old), old.localSel);
+    if (mark?.session === old) mark.session = session;
+    if (personIn === old.field.element) personIn = element;
+    sessions.set(element, session);
+    current = session;
+    scheduleSync();
+    return session;
+  };
+
   const inField = (session: Session, target: EventTarget | null) =>
     isElement(target) &&
     (session.field.element === target || session.field.element.contains(target));
@@ -1261,6 +1330,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   };
   const onKeyUp = (event: KeyboardEvent) => {
     if (!event.isTrusted) return;
+    // It changed nothing, as a Backspace at the start: no input event ended the edit it began.
+    if (current !== null && current.before !== null && !current.composing) commit(current);
     if (event.key === "Enter" && !event.isComposing && unnamedKey !== null) {
       const { composed } = unnamedKey;
       unnamedKey = null;
@@ -1329,7 +1400,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     session.dirty = true;
     holdTyping(session, edit.inputType);
     if (edit.isComposing) {
-      session.composing = true;
+      session.composing = session.composed = true;
       return;
     }
     // Some keyboards end a composition with input alone.
@@ -1344,7 +1415,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (unnamedKey !== null) unnamedKey.composed = true;
     session.pending = false;
     captureBefore(session);
-    session.composing = true;
+    session.composing = session.composed = true;
     session.dirty = true;
     session.lastKey = null;
   };
@@ -1552,6 +1623,17 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         note(`reconcile ${asked}`);
       }
     },
+    playing() {
+      const session = current;
+      const at = session?.field.element.ownerDocument.getSelection?.()?.anchorNode;
+      if (session?.field.kind !== "editable" || !at || !session.field.element.contains(at))
+        return () => {};
+      return () => {
+        if (at.isConnected || session.field.text() !== localText(session)) return;
+        session.field.write(localText(session), session.localSel);
+        session.composed = true;
+      };
+    },
     replayApplied() {
       if (!active() || current === null || current.field.kind !== "editable") return;
       settlePending(current);
@@ -1622,6 +1704,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       syncPage();
     },
     idle,
+    composing: () =>
+      current !== null && current.composing && current.field.text() !== localText(current),
     flush() {
       if (!active() || current === null) return;
       commit(current, true);
@@ -1637,9 +1721,17 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     },
     handOver(gone, target) {
       if (!active()) return false;
-      const from = sessions.get(gone as HTMLElement);
-      if (from === undefined || !from.pending) return false;
-      from.pending = false;
+      const from = sessions.get(gone);
+      if (from === undefined) return false;
+      sessions.delete(gone);
+      if (!from.pending) {
+        const tab = options.tab();
+        if (markOf(from) !== null || tab === null || options.outstanding(tab) === 0) return false;
+        const session = goOnIn(from, target as HTMLElement);
+        if (session !== null) holdEcho(session);
+        note(`went on ${from.model.text.length}`);
+        return session !== null;
+      }
       const session = sessionAt(target);
       if (session === null || session.composing) return false;
       const text = from.model.text.slice(from.pendingFrom);
@@ -1659,31 +1751,12 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       restore(_iframe, { session: old, id }, context) {
         const element = context?.getNode?.(id) as HTMLElement | null | undefined;
         if (!element || !sameField(old.field.element, element)) return;
-        const field = fieldFor(element);
         const tab = options.tab();
-        if (field === null || tab === null) return;
+        if (tab === null) return;
         // An editing host shows all the page has once nothing is on its way there: begun anew.
-        if (field.kind === "editable" && options.outstanding(tab) === 0) return;
-        const session: Session = {
-          ...old,
-          field,
-          before: null,
-          composing: false,
-          dirty: false,
-          native: true,
-          lastKey: null,
-          // As of the snapshot: it shows if nothing more comes of what was typed.
-          pageValue: field.text(),
-          unheard: false,
-        };
-        // A carried field goes on waiting for the page's text.
-        if (!old.pending) field.write(localText(old), old.localSel);
-        if (mark?.session === old) mark.session = session;
-        if (personIn === old.field.element) personIn = element;
-        sessions.set(element, session);
-        current = session;
-        note(`rebuilt ${session.model.text.length}`);
-        scheduleSync();
+        if (old.field.kind === "editable" && options.outstanding(tab) === 0) return;
+        goOnIn(old, element);
+        note(`rebuilt ${old.model.text.length}`);
       },
     },
     model() {
