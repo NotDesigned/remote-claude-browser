@@ -19,9 +19,10 @@ function list(rows: string[], scrollTop: number, anchoring = "") {
       scrollingElement: null,
       defaultView: { getComputedStyle: () => ({ getPropertyValue: () => anchoring }) },
       elementFromPoint: (_x: number, y: number) =>
-        element(rows[Math.floor((scroller.scrollTop + y) / 40)]),
+        element(rows[Math.floor((scroller.scrollTop + y - topOf()) / 40)]),
     },
   };
+  const topOf = () => scroller.getBoundingClientRect().top;
   const element = (row: string | undefined) =>
     row === undefined
       ? null
@@ -31,7 +32,7 @@ function list(rows: string[], scrollTop: number, anchoring = "") {
             return rows.includes(row);
           },
           getBoundingClientRect: () => ({
-            top: rows.indexOf(row) * 40 - scroller.scrollTop,
+            top: topOf() + rows.indexOf(row) * 40 - scroller.scrollTop,
             height: 40,
           }),
         };
@@ -79,6 +80,17 @@ describe("holdSight", () => {
       settle();
       expect(scroller.scrollTop).toBe(scrollTop);
     }
+  });
+
+  it("leaves a scroller where it is when what is around it moves", () => {
+    // A picture above both gets its room, and the page around them scrolls down by as much.
+    const { scroller, hold } = list(rows(), 85);
+    let top = 60;
+    scroller.getBoundingClientRect = () => ({ left: 0, top });
+    const settle = hold();
+    top = 260;
+    settle();
+    expect(scroller.scrollTop).toBe(85);
   });
 
   it("holds the end as well over what the page keeps in place there too", () => {

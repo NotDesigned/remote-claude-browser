@@ -1002,6 +1002,13 @@ const SCENES: Record<string, Scene> = {
       await settle();
     },
   },
+  // They come while nobody scrolls, above what is in sight of a page that lets it move for them.
+  "images-unanchored": {
+    query: "turns=40&images=3500&unanchored=1",
+    judged: "thread",
+    before: middle,
+    act: () => delay(8_000),
+  },
   "images-rebuild": {
     query: "turns=40&images=300",
     judged: "thread",
@@ -1184,6 +1191,21 @@ const SCENES: Record<string, Scene> = {
       await finger.swipe(panel, 200, 130);
       await delay(1_200);
       await finger.swipe(panel, -120, 160);
+      await settle();
+    },
+  },
+  // A picture comes above a box that is scrolled, as the page around it is, and nobody touches either.
+  "artifact-panel-picture": {
+    query: artifact(),
+    judged: "panel",
+    before: async ({ remote }) => {
+      await remote("chat.tell({ panel: 600 })");
+      await delay(900);
+      await remote("chat.tell({ show: '#panel' })");
+      await delay(900);
+    },
+    act: async ({ remote }) => {
+      await remote("chat.tell('picture')");
       await settle();
     },
   },

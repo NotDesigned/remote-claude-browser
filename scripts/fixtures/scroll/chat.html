@@ -14,6 +14,7 @@
   ?older=<n>     near its top the page loads this many turns from before, eight at a time
   ?images=<ms>   a picture in every other turn that says no size of its own, and how long the server
                  holds each back
+  ?unanchored=1  its style sheet has the browser keep nothing in place over them
   ?frame=<url>   an artifact: that page, sandboxed, over the conversation
 
   The page follows its end while it is there, and stops once it sees a person scroll up (a wheel or
@@ -63,6 +64,9 @@
       }
       .whole #scroller {
         overflow: visible;
+      }
+      .unanchored * {
+        overflow-anchor: none;
       }
       #thread {
         padding: 0 16px;
@@ -124,7 +128,8 @@
         const virtual = params.has("virtual");
         const flow = params.get("virtual") === "flow";
         const hold = params.get("images");
-        document.documentElement.className = whole ? "whole" : "";
+        document.documentElement.classList.toggle("whole", whole);
+        document.documentElement.classList.toggle("unanchored", params.has("unanchored"));
         const scroller = whole ? document.scrollingElement : document.querySelector("#scroller");
         /** Where its events arrive. */
         const target = whole ? document : scroller;
