@@ -61,10 +61,12 @@
       const shifts = [];
       let again;
       for (const [name, known] of before?.seen ?? []) {
+        let { element } = known;
         // A page built anew has other elements for the same.
-        if (!known.element.isConnected)
-          again ??= new Map(Array.from(blocks, (element) => [element.dataset.m, element]));
-        const element = known.element.isConnected ? known.element : again.get(name);
+        if (!element.isConnected || element.ownerDocument !== doc) {
+          again ??= new Map(Array.from(blocks, (block) => [block.dataset.m, block]));
+          element = again.get(name);
+        }
         if (element !== undefined) shifts.push(known.top - topOf(element));
       }
       if (shifts.length > 0) moved = shifts.sort((a, b) => a - b)[shifts.length >> 1];
