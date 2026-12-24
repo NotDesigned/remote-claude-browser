@@ -37,6 +37,8 @@ export interface ProfileRecord {
   exitCountry?: string;
   exitIp?: string;
   checkedAt?: number;
+  /** Its Chrome has Anthropic's extension "Claude" (browser/claude-extension.ts). */
+  claudeExtension?: boolean;
 }
 
 /** What a profile knows about its exit; all of it is forgotten when the exit changes. */
@@ -115,6 +117,7 @@ export async function createProfileStore(
           ...(typeof record.exitCountry === "string" ? { exitCountry: record.exitCountry } : {}),
           ...(typeof record.exitIp === "string" ? { exitIp: record.exitIp } : {}),
           ...(typeof record.checkedAt === "number" ? { checkedAt: record.checkedAt } : {}),
+          ...(record.claudeExtension === true ? { claudeExtension: true } : {}),
         });
       }
     } catch (error) {
@@ -189,6 +192,9 @@ export async function createProfileStore(
       if ((previous?.platform ?? "linux") === platform) return;
       const seed = previous?.seed ?? randomBytes(16).toString("hex");
       await saveFields(identity, { fingerprint: { engine: "aliasmode", seed, platform } }, persist);
+    },
+    async setClaudeExtension(id: string, enabled: boolean): Promise<void> {
+      await saveFields(known(id), { claudeExtension: enabled || undefined }, persist);
     },
     async rename(id: unknown, name: unknown): Promise<ProfileRecord> {
       const record = known(id);

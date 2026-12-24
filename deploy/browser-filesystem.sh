@@ -88,6 +88,14 @@ bind_browser_owned "$profile" "$root$profile"
 mkdir -p "$root/C:/zoom-extension"
 bind_browser_owned "$profile/zoom-extension" "$root/C:/zoom-extension"
 mount -o remount,bind,ro "$root/C:/zoom-extension"
+if [ -n "${MIRROR_BROWSER_CLAUDE_EXTENSION:-}" ]; then
+  # The browser itself fetches the extension from the Chrome Web Store, through this profile's exit,
+  # checks its signature and keeps it up to date. Without this policy it removes it, with its data.
+  cp "$(dirname "$0")/claude-extension-policies.json" \
+    "$root/etc/chromium/policies/managed/claude-extension.json"
+  mkdir -p "$root/C:/profile"
+  bind_browser_owned "$profile" "$root/C:/profile"
+fi
 chown 10001:10001 "$root/tmp/home"
 if [ -n "${DISPLAY:-}" ]; then
   display_number=${DISPLAY#:}

@@ -24,7 +24,7 @@ describe("the gateway's extension in the browser", () => {
       const sendBrowser = vi.fn(async () => ({ id: "x" }));
       const attachExtension = vi.fn(async () => "session");
       const extension = await installExtension(
-        { sendBrowser, attachExtension },
+        { send: vi.fn(), sendBrowser, attachExtension },
         directory,
         browserDirectory,
       );
@@ -51,7 +51,8 @@ describe("the gateway's extension in the browser", () => {
     await writeFile(join(directory, "worker.js"), "old");
     await mkdir(join(directory, "old"));
     const { ino } = await stat(directory);
-    const install = () => installExtension({ sendBrowser: async () => ({ id: "x" }) }, directory);
+    const install = () =>
+      installExtension({ send: vi.fn(), sendBrowser: async () => ({ id: "x" }) }, directory);
     await install();
     const files = await readdir(directory);
     expect(files).toEqual(["manifest.json", expect.stringMatching(/^worker-[0-9a-f]{12}\.js$/)]);
@@ -61,6 +62,59 @@ describe("the gateway's extension in the browser", () => {
   });
 
   it("is refused where the browser cannot load one", async () => {
-    await expect(installExtension({}, await folder())).rejects.toThrow("no root session");
+    await expect(installExtension({ send: vi.fn() }, await folder())).rejects.toThrow(
+      "no root session",
+    );
+  });
+
+  it("answers for the gateway, which leaves its worker alone again", async () => {
+    const directory = await folder();
+    const sendBrowser = vi.fn(async () => ({ id: "x" }));
+    const send = vi.fn(async (): Promise<unknown> => ({ result: { value: 42 } }));
+    const extension = await installExtension(
+      { send, sendBrowser, attachExtension: async () => "session" },
+      directory,
+      undefined,
+      true,
+    );
+    const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8")) as {
+      permissions: string[];
+    };
+    expect(manifest.permissions).toEqual([
+      "tabs",
+      "webAuthenticationProxy",
+      "debugger",
+      "management",
+    ]);
+    expect(await extension.call("async (a, b) => a + b", 'quo"te', "b")).toBe(42);
+    expect(send).toHaveBeenCalledWith("session", "Runtime.evaluate", {
+      expression: '(async (a, b) => a + b)("quo\\"te","b")',
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const detach = ["Target.detachFromTarget", { sessionId: "session" }];
+    expect(sendBrowser.mock.calls.at(-1)).toEqual(detach);
+    send.mockResolvedValueOnce({ result: {}, exceptionDetails: { text: "Uncaught" } });
+    await expect(extension.call("fail")).rejects.toThrow("Uncaught");
+    expect(sendBrowser.mock.calls.slice(-2)).toEqual([detach, detach]);
+  });
+
+  it("does not wait for a worker that is being stopped", async () => {
+    vi.useFakeTimers();
+    try {
+      const extension = await installExtension(
+        {
+          send: () => new Promise(() => {}),
+          sendBrowser: async () => ({ id: "x" }),
+          attachExtension: async () => "session",
+        },
+        await folder(),
+      );
+      const refused = expect(extension.call("ask")).rejects.toThrow("did not answer");
+      await vi.advanceTimersByTimeAsync(3_000);
+      await refused;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

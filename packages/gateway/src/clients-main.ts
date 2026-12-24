@@ -360,6 +360,7 @@ export async function startClientGateway(
     headful: settings.headful,
     externalBrowserUrl: settings.externalBrowserUrl,
     runtimeEnabled: !!runtimeSocket,
+    claudeStandIn: settings.claudeStandIn,
     profiles: accountStore,
     profileUser,
     proxyCatalog,

@@ -677,6 +677,46 @@ describe("ViewportAgreement", () => {
       }
     });
 
+    it("gives a page its size again when its window is not as it was", async () => {
+      vi.useFakeTimers();
+      const resizeWindow = vi.fn(async () => {});
+      const hub: ViewportHub = {
+        viewport: null,
+        epoch: 7,
+        requestSnapshot: vi.fn(),
+        hasGeometry: () => true,
+        followsGeometry: () => true,
+      };
+      const agreement = createViewportAgreement({
+        send: async () => ({}),
+        resizeWindow,
+        sessionFor: () => "session-1",
+        hubFor: () => hub,
+        isDriver: () => true,
+        confirmViewport: vi.fn(),
+        nativeScreen: true,
+        screen: { width: 2560, height: 1440 },
+      });
+      try {
+        agreement.renew("t1");
+        agreement.handle("driver", { t: "view", tab: "t1", w: 1200, h: 800, dpr: 1 });
+        await vi.advanceTimersByTimeAsync(20);
+        agreement.renew("t1");
+        // The person goes on: nothing they see changes.
+        expect(agreement.gate.allowsInput("driver", "t1")).toBe(true);
+        await vi.advanceTimersByTimeAsync(20);
+        expect(resizeWindow.mock.calls).toEqual([
+          ["t1", 1200, 800],
+          ["t1", 1200, 800],
+        ]);
+        expect(agreement.gate.allowsInput("driver", "t1")).toBe(true);
+        expect(hub.requestSnapshot).not.toHaveBeenCalled();
+      } finally {
+        agreement.dispose();
+        vi.useRealTimers();
+      }
+    });
+
     it("falls back to per-tab Emulation metrics when native window resize cannot update Blink", async () => {
       vi.useFakeTimers();
       try {

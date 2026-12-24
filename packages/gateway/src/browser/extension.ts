@@ -6,7 +6,8 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { PASSKEY_WORKER, type Extension } from "../passkey/channel";
+import { PASSKEY_WORKER, type Extension as PasskeyExtension } from "../passkey/channel";
+import { withDeadline } from "../deadline";
 import { ZOOM_EXTENSION_WORKER } from "./browser-zoom";
 import type { BrowserHandle } from "./launch";
 
@@ -14,11 +15,22 @@ const WORKER = ZOOM_EXTENSION_WORKER + PASSKEY_WORKER;
 /** Named after its content: Chrome keeps running the worker it registered first under a name. */
 const WORKER_FILE = `worker-${createHash("sha256").update(WORKER).digest("hex").slice(0, 12)}.js`;
 
-/** Rejects where the browser cannot load one, as on a remote browser. */
+const ANSWER_MS = 3_000;
+
+export interface Extension extends PasskeyExtension {
+  /** Runs a function (its source) in the worker and returns what it resolves to. */
+  call(source: string, ...args: string[]): Promise<unknown>;
+}
+
+/**
+ * Rejects where the browser cannot load one, as on a remote browser. With `besideClaude` it can tell
+ * whether that extension is installed and which target is which tab (claude-extension.ts).
+ */
 export async function installExtension(
-  browser: Pick<BrowserHandle, "sendBrowser" | "attachExtension">,
+  browser: Pick<BrowserHandle, "send" | "sendBrowser" | "attachExtension">,
   directory: string,
   browserDirectory = directory,
+  besideClaude = false,
 ): Promise<Extension> {
   const { sendBrowser } = browser;
   if (!sendBrowser) throw new Error("This browser has no root session");
@@ -33,11 +45,40 @@ export async function installExtension(
       manifest_version: 3,
       name: "Mirror",
       version: "1",
-      permissions: ["tabs", "webAuthenticationProxy"],
+      permissions: [
+        "tabs",
+        "webAuthenticationProxy",
+        ...(besideClaude ? ["debugger", "management"] : []),
+      ],
       background: { service_worker: WORKER_FILE },
     }),
   );
   const reload = () => sendBrowser("Extensions.loadUnpacked", { path: browserDirectory });
   const { id } = (await reload()) as { id: string };
-  return { attach: async () => browser.attachExtension?.(id), reload };
+  const attach = async () => browser.attachExtension?.(id);
+  return {
+    attach,
+    reload,
+    async call(source, ...args) {
+      const session = await attach();
+      if (session === undefined) throw new Error("The extension's worker is not there");
+      try {
+        const answer = browser.send(session, "Runtime.evaluate", {
+          expression: `(${source})(${args.map((arg) => JSON.stringify(arg)).join()})`,
+          awaitPromise: true,
+          returnByValue: true,
+        }) as Promise<{ result: { value: unknown }; exceptionDetails?: { text: string } }>;
+        // A worker that is being stopped never answers.
+        const { result, exceptionDetails } = await withDeadline(
+          answer,
+          ANSWER_MS,
+          "The extension's worker did not answer",
+        );
+        if (exceptionDetails) throw new Error(exceptionDetails.text);
+        return result.value;
+      } finally {
+        await sendBrowser("Target.detachFromTarget", { sessionId: session }).catch(() => {});
+      }
+    },
+  };
 }

@@ -57,6 +57,8 @@ export interface TabLifecycleOpts {
   catchUp?(tab: string, hub: TabHub): void;
   /** A tab came to the front. */
   onFront?(tab: string): void;
+  /** Opens Claude's side panel for a tab and returns the panel's own. */
+  openClaudePanel?(tab: string): Promise<string>;
   /** The clock for how long tabs have been in the background (tests). */
   now?: () => number;
 }
@@ -318,6 +320,7 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
       ...(favicon === undefined ? {} : { favicon }),
       active: tabId === activeTabId,
       ...(opts.browser.isTemporary?.(tabId) ? { temp: true } : {}),
+      ...(state.target.panel ? { panel: true } : {}),
     };
   };
 
@@ -621,7 +624,8 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     if (!order.includes(target.targetId)) order.push(target.targetId);
     activeTabId ??= target.targetId;
     // A page's new window comes to the front, as it would in any browser.
-    if (target.openerTabId !== undefined) afterPage(() => activate(target.targetId));
+    if (target.openerTabId !== undefined && !target.behind)
+      afterPage(() => activate(target.targetId));
     hub.setForeground(activeTabId === target.targetId);
     if (activeTabId !== target.targetId && !backgroundSince.has(target.targetId))
       backgroundSince.set(target.targetId, now());
@@ -696,6 +700,9 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
             return;
           case "close":
             await close(msg.tab);
+            return;
+          case "claude":
+            if (opts.openClaudePanel) await bringToFront(await opts.openClaudePanel(msg.tab));
             return;
           case "activate":
             try {

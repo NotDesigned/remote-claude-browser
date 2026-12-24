@@ -92,6 +92,7 @@ describe("accounts", () => {
       await store.rename(first.id, "重命名后");
       await store.setProxy(first.id, "proxy-first");
       await store.setProxy(first.id, "proxy-second");
+      await store.setClaudeExtension(first.id, true);
 
       const reopened = await createProfileStore({
         file,
@@ -102,6 +103,8 @@ describe("accounts", () => {
       expect(reopened.identity(first.id)).toEqual(expected[0]);
       expect(reopened.identity(second.id)).toEqual(expected[1]);
       expect(reopened.identity(DEFAULT_PROFILE)).toEqual(originalDefault);
+      expect(reopened.get(first.id)?.claudeExtension).toBe(true);
+      expect(reopened.get(second.id)).not.toHaveProperty("claudeExtension");
       const native = await reopened.create("原生浏览器");
       expect(reopened.identity(native.id).fingerprint).toBeUndefined();
     },

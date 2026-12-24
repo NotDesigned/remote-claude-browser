@@ -21,6 +21,7 @@ import type { ClientBrowserScope } from "../browser/client-scope";
 import type { BrowserTargetInfo } from "../browser/launch";
 import { createNavigationController } from "../browser/nav";
 import { createGrabSlots, createPixelWindow } from "../browser/pixel-window";
+import { createWindowSizes } from "../browser/window-size";
 import { createRendererRecovery } from "../browser/recovery";
 import { createClaudeTheme } from "../claude/theme";
 import { createViewportAgreement } from "../hub/viewport";
@@ -170,6 +171,15 @@ export async function createClientRuntime(
       ? {}
       : { catchUp: (tab: string, hub: TabHub) => deps.catchUpViewers!(sid, tab, hub) }),
     onFront: (tab) => dialogs.onFront(tab),
+    async openClaudePanel(tab) {
+      // The panel takes its place from the page's window; the page goes on at the size it has.
+      const size = tabs.hubFor(tab)?.viewport;
+      if (size) await sizes.keep(tab, size);
+      return scoped.openClaudePanel(tab).catch((error: unknown) => {
+        viewport.renew(tab);
+        throw error;
+      });
+    },
   });
   const dialogs = createPageDialogs({
     sid,
@@ -184,20 +194,15 @@ export async function createClientRuntime(
   const isDriver = (id: string) => deps.isDriver(id, sid);
   const phone = deps.sessions.get(sid)?.phone === true;
   const nativeScreen = Boolean(account.identity.fingerprint);
-  const windowIds = new Map<string, number>();
-  const resizeWindow = scoped.sendBrowser
-    ? async (tab: string, width: number, height: number) => {
-        let windowId = windowIds.get(tab);
-        if (windowId === undefined) {
-          const found = (await scoped.sendBrowser!("Browser.getWindowForTarget", {
-            targetId: tab,
-          })) as { windowId: number };
-          windowId = found.windowId;
-          windowIds.set(tab, windowId);
-        }
-        await scoped.sendBrowser!("Browser.setContentsSize", { windowId, width, height });
-      }
-    : undefined;
+  const sizes = createWindowSizes({
+    targets,
+    send: scoped.send,
+    sendBrowser: scoped.sendBrowser!,
+    mobile: phone,
+    screen: account.identity.screen,
+    nativeScreen,
+  });
+  const resizeWindow = scoped.sendBrowser && sizes.resize;
   const viewport = createViewportAgreement({
     send: scoped.send,
     sessionFor: (tab) => targets.get(tab)?.sessionId,
@@ -298,7 +303,9 @@ export async function createClientRuntime(
   // What the input relay keeps per tab goes with the tab.
   scoped.onDetached((target) => {
     if (target.type !== "page" || targets.has(target.targetId)) return;
-    windowIds.delete(target.targetId);
+    sizes.forget(target.targetId);
+    // The page beside it has its window to itself again.
+    if (target.panel) viewport.renew(target.openerTabId!);
     input.forgetTab(target.targetId);
     deps.onTabClosed?.(sid, target.targetId);
   });
@@ -347,7 +354,8 @@ export async function createClientRuntime(
     seen: () => deps.isSeen(sid),
     standsStill: (tab) => dialogs.waits(tab),
     ...(account.zoomReady ? { browserZoom } : {}),
-    unzoomable: (tab) => scoped.isTemporary(tab),
+    unzoomable: (tab) => scoped.isTemporary(tab) || sizes.isPanel(tab),
+    sharesWindow: sizes.shared,
     mobile: phone,
     screen: account.identity.screen,
     nativeScreen,

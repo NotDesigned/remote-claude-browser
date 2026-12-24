@@ -272,11 +272,21 @@ export function createViewerHub(deps: ViewerHubDeps) {
   }
 
   async function navigate(runtime: ClientRuntime, message: Extract<Up, { t: "nav" }>) {
+    const claudePanel = (failed: boolean) =>
+      publish(runtime.sid, { t: "claude-panel", tab: message.tab, failed });
     const run = () => {
       switch (message.action) {
         case "newtab":
         case "activate":
           return bringToFront(runtime, message);
+        case "claude":
+          return bringToFront(runtime, message).then(
+            () => claudePanel(false),
+            (error) => {
+              claudePanel(true);
+              throw error;
+            },
+          );
         case "close":
           return runtime.tabs.handle(message, async () => runtime.dialogs.onClose(message.tab));
         default:

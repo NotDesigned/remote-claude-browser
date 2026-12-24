@@ -118,7 +118,7 @@ export function validTimeZone(value) {
   }
 }
 
-/** @param {{ userDataDir: string, args: string[], engine?: string, env?: Record<string, unknown> }} options */
+/** @param {{ userDataDir: string, args: string[], engine?: string, claudeExtension?: boolean, env?: Record<string, unknown> }} options */
 export function validateBrowserOptions(options, dataRoot = "/data") {
   const dir = resolve(options.userDataDir);
   if (!dir.startsWith(resolve(dataRoot) + "/")) throw new Error("Profile must be in /data");
@@ -136,7 +136,13 @@ export function validateBrowserOptions(options, dataRoot = "/data") {
       throw new Error("Invalid display authority");
     env[key] = value;
   }
-  return { userDataDir: dir, engine, args: options.args, env };
+  return {
+    userDataDir: dir,
+    engine,
+    args: options.args,
+    claudeExtension: options.claudeExtension === true,
+    env,
+  };
 }
 
 /** @param {ChildProcess} child */
@@ -738,7 +744,9 @@ export async function startProfileBroker({
         options.engine === "aliasmode" ? ALIASMODE_PATH : chromePath,
         ...options.args,
         ...(options.engine === "aliasmode" ? [`--fingerprint-timezone=${timeZone}`] : []),
-        `--user-data-dir=${options.userDataDir}`,
+        // As Windows, the kernel runs an extension only from a drive, and the browser installs this one
+        // into its profile: browser-filesystem.sh has that there too.
+        `--user-data-dir=${options.claudeExtension ? "/C:/profile" : options.userDataDir}`,
         "--remote-debugging-pipe",
       ],
       {
@@ -748,6 +756,7 @@ export async function startProfileBroker({
           LANG: "C.UTF-8",
           TZ: timeZone,
           MIRROR_BROWSER_DOH_TEMPLATE: egress.dohTemplate,
+          ...(options.claudeExtension ? { MIRROR_BROWSER_CLAUDE_EXTENSION: "1" } : {}),
           ...options.env,
         },
         stdio: [

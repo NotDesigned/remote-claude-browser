@@ -17,6 +17,7 @@ function setup(
     placeFails?: boolean;
     dpr?: number;
     firstFrameTimeoutMs?: number;
+    sharesWindow?: () => boolean;
   } = {},
 ) {
   vi.useFakeTimers();
@@ -76,6 +77,7 @@ function setup(
       ) => () => void,
     },
     hubFor: () => hub,
+    ...(options.sharesWindow ? { sharesWindow: options.sharesWindow } : {}),
     ...(options.firstFrameTimeoutMs === undefined
       ? {}
       : { firstFrameTimeoutMs: options.firstFrameTimeoutMs }),
@@ -268,6 +270,19 @@ describe("screen grab", () => {
     await vi.advanceTimersByTimeAsync(TICK_MS);
     expect(window.place).toHaveBeenCalledWith("tab-1", 5120, 1440, 900);
     expect(encoders).toHaveLength(1);
+    controller.dispose();
+  });
+
+  it("uses the screencast while a side panel takes some of the window", async () => {
+    let shares = true;
+    const { controller, window, started } = setup({ sharesWindow: () => shares });
+    await controller.handle(PX);
+    expect(window.place).not.toHaveBeenCalled();
+    expect(started()).toBe(1);
+    shares = false;
+    await controller.handle(DOM);
+    await controller.handle(PX);
+    expect(window.place).toHaveBeenCalledOnce();
     controller.dispose();
   });
 

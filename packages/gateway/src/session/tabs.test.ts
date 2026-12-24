@@ -359,11 +359,46 @@ describe("createTabLifecycle", () => {
         sessionId: "session/a",
         assetTokenKey: Buffer.alloc(32, 7),
         publish: () => {},
+        async openClaudePanel(openerTabId) {
+          const targetId = `panel-${openerTabId}`;
+          if (lifecycle.hubFor(targetId) === undefined)
+            browser.attach({
+              ...{ targetId, sessionId: `cdp-${targetId}`, type: "page" },
+              ...{ openerTabId, panel: true },
+            });
+          return targetId;
+        },
       });
       const active = () =>
         lifecycle.tabsMessage().then((message) => message.tabs.find((tab) => tab.active)?.id);
-      return { browser, active };
+      return { browser, active, lifecycle };
     };
+
+    it("is Claude's panel once asked for, and what Claude works in stays behind it", async () => {
+      const { browser, active, lifecycle } = setup();
+      browser.attach({ targetId: "shop", sessionId: "cdp-shop", type: "page" });
+      const claude = () => lifecycle.handle({ t: "nav", tab: "shop", action: "claude" });
+      await claude();
+      expect(await active()).toBe("panel-shop");
+      browser.attach({
+        ...{ targetId: "work", sessionId: "cdp-work", type: "page" },
+        ...{ openerTabId: "panel-shop", behind: true },
+      });
+      await lifecycle.settled();
+      expect(
+        (await lifecycle.tabsMessage()).tabs.map(({ id, active, panel }) => [id, active, panel]),
+      ).toEqual([
+        ["shop", false, undefined],
+        ["panel-shop", true, true],
+        ["work", false, undefined],
+      ]);
+      // Neither its page nor what it works in goes to sleep while it is open.
+      expect(lifecycle.restCandidates(0)).toEqual([]);
+      await lifecycle.handle({ t: "nav", tab: "shop", action: "activate" });
+      await claude();
+      expect(await active()).toBe("panel-shop");
+      expect(lifecycle.size).toBe(3);
+    });
 
     it("comes to the front, and a page opened without an opener stays behind", async () => {
       const { browser, active } = setup();

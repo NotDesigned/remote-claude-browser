@@ -172,19 +172,32 @@ async function inside() {
     assert.throws(() => fs.writeFileSync('/usr/browser-mount-write-probe', 'bad'), /EROFS|EACCES/);
     assert.match(fs.readFileSync('/proc/self/status', 'utf8'), /CapEff:\\s+0000000000000000/);
     fs.writeFileSync('${profile}/persistent-marker', 'retained');
+    // Only a profile with the Claude extension has its policy, and itself on a drive.
+    const claude = process.env.MIRROR_BROWSER_CLAUDE_EXTENSION === '1';
+    const policy = '/etc/chromium/policies/managed/claude-extension.json';
+    assert.equal(fs.existsSync(policy), claude);
+    assert.deepEqual(fs.readdirSync('/C:').sort(), claude ? ['profile', 'zoom-extension'] : ['zoom-extension']);
+    if (claude) {
+      assert.equal(Object.keys(JSON.parse(fs.readFileSync(policy, 'utf8')).ExtensionSettings).length, 1);
+      assert.equal(fs.readFileSync('/C:/profile/uploads/input.txt', 'utf8'), 'own-upload');
+      fs.writeFileSync('/C:/profile/claude-marker', 'own');
+      assert.equal(fs.readFileSync('${profile}/claude-marker', 'utf8'), 'own');
+    }
   `;
-  await exec(
-    launcher,
-    ["/run/remote-browser/probe/root", profile, "/usr/local/bin/node", "-e", boundaryProbe],
-    {
-      env: {
-        PATH: process.env.PATH,
-        HOME: "/tmp/home",
-        TZ: "Asia/Tokyo",
-        MIRROR_BROWSER_DOH_TEMPLATE: "https://dns.example.test/dns-query",
+  for (const claude of [{}, { MIRROR_BROWSER_CLAUDE_EXTENSION: "1" }])
+    await exec(
+      launcher,
+      ["/run/remote-browser/probe/root", profile, "/usr/local/bin/node", "-e", boundaryProbe],
+      {
+        env: {
+          PATH: process.env.PATH,
+          HOME: "/tmp/home",
+          TZ: "Asia/Tokyo",
+          MIRROR_BROWSER_DOH_TEMPLATE: "https://dns.example.test/dns-query",
+          ...claude,
+        },
       },
-    },
-  );
+    );
 
   // The browser user owns /data. Links it plants, or directories it does not own, are never mounted.
   await mkdir("/data/root-only", { mode: 0o700 });

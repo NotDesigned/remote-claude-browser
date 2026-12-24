@@ -32,6 +32,8 @@ export interface LaunchOpts {
   args?: readonly string[];
   /** Leaves Chromium able to load an extension, which it otherwise refuses by default. */
   enableExtensions?: boolean;
+  /** The runtime has the browser install the Claude extension (browser/claude-extension.ts). */
+  claudeExtension?: boolean;
   /** Extra environment for this browser only: its X display, its fontconfig. */
   env?: Record<string, string>;
 }

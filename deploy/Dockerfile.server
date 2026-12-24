@@ -102,7 +102,7 @@ COPY deploy/mihomo.LICENSE /usr/share/doc/mihomo/LICENSE
 COPY deploy/server-entrypoint.sh deploy/server-egress.sh deploy/egress-tunnel.sh \
     deploy/egress-proxy.mjs deploy/timezone.mjs /opt/remote-browser/
 COPY deploy/profile-network.sh deploy/browser-filesystem.sh deploy/browser-policies.json \
-    /opt/remote-browser/
+    deploy/claude-extension-policies.json /opt/remote-browser/
 # Chromium and AliasMode both read /etc/chromium/policies. browser-filesystem.sh gives each isolated
 # browser its own copy of the policies; this one is for browsers started without it.
 RUN chmod 0755 /opt/remote-browser/server-entrypoint.sh /opt/remote-browser/server-egress.sh \
