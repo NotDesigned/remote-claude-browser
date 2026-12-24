@@ -53,33 +53,24 @@ describe("the Claude extension's panel", () => {
     expect(await opened).toBe("panel");
     expect(presses).toEqual([["Extensions.triggerAction", { id: "claude", targetId: "tab-shop" }]]);
     expect(call.mock.calls[0]!.slice(1)).toEqual(["claude", "shop"]);
-    // Asked for again, it is there.
+    // Asked for again, it is the same one, and its window shows it again if it did not.
     expect(await claude.openPanel("shop")).toBe("panel");
-    expect(presses).toHaveLength(1);
+    expect(presses).toHaveLength(2);
   });
 
-  it("presses nothing until the browser has the extension", async () => {
+  it("answers at once, with no press, while the browser is still fetching the extension", async () => {
     const { claude, presses, state } = setup();
     state.installed = false;
-    const opened = claude.openPanel("shop");
-    await vi.advanceTimersByTimeAsync(4_000);
+    // No timer runs here: an answer that waits for one never comes.
+    await expect(claude.openPanel("shop")).rejects.toThrow("is not installed");
     expect(presses).toEqual([]);
-    state.installed = true;
-    await vi.advanceTimersByTimeAsync(200);
-    expect(await opened).toBe("panel");
-
-    state.installed = state.pressed = false;
-    const never = expect(claude.openPanel("shop")).rejects.toThrow("is not installed");
-    await vi.advanceTimersByTimeAsync(10_000);
-    await never;
-    expect(presses).toHaveLength(1);
   });
 
   it("does not wait long for a panel that does not come", async () => {
     const { claude, state } = setup();
     state.panel = undefined;
     const none = expect(claude.openPanel("shop")).rejects.toThrow("opened no panel");
-    await vi.advanceTimersByTimeAsync(3_000);
+    await vi.advanceTimersByTimeAsync(6_000);
     await none;
   });
 

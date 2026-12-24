@@ -55,8 +55,8 @@ export interface RuntimeState {
   driverId: string | null;
   viewers: Viewers;
   clipboardError: string | null;
-  /** The tab whose Claude panel did not open when it was last asked for. */
-  claudePanelFailed: TabId | null;
+  /** Claude's panel did not open just now. */
+  claudePanelFailed: boolean;
   buildStale: boolean;
   downloads: DownloadEntry[];
   /** Downloads offered in the tray; the others save without a notice. */
@@ -98,7 +98,7 @@ export type RuntimeAction =
   | { type: "frame-rates"; rates: FrameRates | null }
   | { type: "input-lab"; stats: InputLabStats | null }
   | { type: "clipboard-error"; message: string | null }
-  | { type: "claude-panel"; tab: TabId; failed: boolean }
+  | { type: "claude-panel"; failed: boolean }
   | { type: "build-stale"; stale: boolean }
   | { type: "active-tab"; tab: TabId | null }
   | { type: "view-mode"; mode: ViewMode }
@@ -132,7 +132,7 @@ export function initialRuntime(viewMode: ViewMode): RuntimeState {
     driverId: null,
     viewers: [],
     clipboardError: null,
-    claudePanelFailed: null,
+    claudePanelFailed: false,
     buildStale: false,
     downloads: [],
     shownDownloadIds: new Set(),
@@ -242,11 +242,11 @@ export function runtimeReducer(state: RuntimeState, action: RuntimeAction): Runt
     case "clipboard-error":
       return patch(state, { clipboardError: action.message });
     case "claude-panel":
-      return patch(state, { claudePanelFailed: action.failed ? action.tab : null });
+      return patch(state, { claudePanelFailed: action.failed });
     case "build-stale":
       return patch(state, { buildStale: action.stale });
     case "active-tab":
-      return patch(state, { activeTab: action.tab });
+      return patch(state, { activeTab: action.tab, claudePanelFailed: false });
     case "view-mode":
       return patch(state, { viewMode: action.mode });
     case "tab-mode":

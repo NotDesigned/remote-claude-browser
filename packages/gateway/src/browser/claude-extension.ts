@@ -12,14 +12,15 @@ import type { Extension } from "./extension";
 import type { BrowserHandle } from "./launch";
 
 const CLAUDE_EXTENSION_ID = "fcoeoabgfenejglbffodgkkbkcdhcgfn";
-/** On its first start with it the browser is still fetching the extension. */
-const INSTALL_WAIT_MS = 7_000;
 /** From the press to the panel; a fifth of a second is usual, and its worker may have to start. */
-const PANEL_WAIT_MS = 2_000;
+const PANEL_WAIT_MS = 5_000;
 const POLL_MS = 50;
 
 export interface ClaudeExtension {
-  /** Presses its button for the page its window shows and returns its panel's target. */
+  /**
+   * Presses its button for the page its window shows and returns its panel's target. Fails at once
+   * while the browser is still fetching the extension, as on its first start with it.
+   */
   openPanel(targetId: string): Promise<string>;
   /** Of a tab: the pages beside it in its window, and whether it is the one the window shows. */
   placeOf(targetId: string): Promise<{ beside: string[]; front: boolean }>;
@@ -70,21 +71,17 @@ export function createClaudeExtension(
   return {
     placeOf: (target) => own.call(PLACE, target) as ReturnType<ClaudeExtension["placeOf"]>,
     async openPanel(page) {
-      const targetId = await tabOf(page);
-      let pressed = false;
-      for (let until = Date.now() + INSTALL_WAIT_MS; Date.now() < until; await delay(POLL_MS)) {
-        const { installed, panel } = (await own.call(PANEL, id, page)) as {
-          installed: boolean;
-          panel?: string;
-        };
+      const look = () =>
+        own.call(PANEL, id, page) as Promise<{ installed: boolean; panel?: string }>;
+      // Pressing the button of an extension that is not there crashes the browser.
+      if (!(await look()).installed) throw new Error("The Claude extension is not installed");
+      // Also with the panel there already, which its window may have stopped showing: it is the same.
+      await send("Extensions.triggerAction", { id, targetId: await tabOf(page) });
+      for (const until = Date.now() + PANEL_WAIT_MS; Date.now() < until; await delay(POLL_MS)) {
+        const { panel } = await look();
         if (panel !== undefined) return panel;
-        // Pressing the button of an extension that is not there crashes the browser.
-        if (!installed || pressed) continue;
-        await send("Extensions.triggerAction", { id, targetId });
-        pressed = true;
-        until = Date.now() + PANEL_WAIT_MS;
       }
-      throw new Error(`The Claude extension ${pressed ? "opened no panel" : "is not installed"}`);
+      throw new Error("The Claude extension opened no panel");
     },
   };
 }

@@ -56,8 +56,6 @@ export interface TabLifecycleOpts {
   catchUp?(tab: string, hub: TabHub): void;
   /** A tab came to the front. */
   onFront?(tab: string): void;
-  /** Opens Claude's side panel for a tab and returns the panel's own. */
-  openClaudePanel?(tab: string): Promise<string>;
   /** The clock for how long tabs have been in the background (tests). */
   now?: () => number;
 }
@@ -618,7 +616,11 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     const state = { target, hub };
     tabs.set(target.targetId, state);
     void watchTitle(state);
-    if (!order.includes(target.targetId)) order.push(target.targetId);
+    if (!order.includes(target.targetId)) {
+      // A side panel stands beside the page it works on.
+      const place = target.panel ? order.indexOf(target.openerTabId!) + 1 : order.length;
+      order.splice(place, 0, target.targetId);
+    }
     activeTabId ??= target.targetId;
     // A page's new window comes to the front, as it would in any browser.
     if (target.openerTabId !== undefined && !target.behind)
@@ -698,9 +700,6 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
           case "close":
             await close(msg.tab);
             return;
-          case "claude":
-            if (opts.openClaudePanel) await bringToFront(await opts.openClaudePanel(msg.tab));
-            return;
           case "activate":
             try {
               await activate(msg.tab, msg.number);
@@ -712,7 +711,8 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
           case "back":
           case "fwd":
           case "reload":
-            throw new Error(`navigation action ${msg.action} is handled by browser/nav.ts`);
+          case "claude":
+            throw new Error(`navigation action ${msg.action} is not a tab command`);
         }
       }),
     settled: () => inTurn(async () => undefined),

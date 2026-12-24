@@ -11,7 +11,7 @@ export interface ShellBannersProps {
   /** The active tab's page state. */
   pageState: PageState | undefined;
   clipboardError: string | null;
-  /** The active tab's Claude panel did not open. */
+  /** Claude's panel did not open just now. */
   claudePanelFailed: boolean;
   buildStale: boolean;
   /** Presence controls; a fixture page shows them. */

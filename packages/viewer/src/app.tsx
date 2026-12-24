@@ -295,7 +295,7 @@ export function App() {
         }
         pageState={activeTab === null ? undefined : runtime.state.pageStates[activeTab]}
         clipboardError={runtime.state.clipboardError}
-        claudePanelFailed={activeTab !== null && runtime.state.claudePanelFailed === activeTab}
+        claudePanelFailed={runtime.state.claudePanelFailed}
         buildStale={runtime.state.buildStale}
         presence={
           fixturePath === null

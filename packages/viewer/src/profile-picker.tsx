@@ -499,7 +499,7 @@ export function ProfilePicker(props: {
       ? ["扩展和它在这个浏览器里的数据会一起删除，网站的登录状态不受影响。"]
       : [
           `Anthropic 的官方扩展会装进「${account.name}」的浏览器，由 Claude 在网页上替你点击和输入。`,
-          "它能操作这个配置里所有已登录的网站，每个使用这个配置的人都可以这样用；网站也可能察觉。",
+          "它能操作这个配置里所有已登录的网站，每个使用这个配置的人都可以这样用；网站能看出装了它。",
         ];
     if (account.running) message.push("这会关闭该配置在所有设备上打开的页面。");
     const verb = account.claudeExtension ? "移除" : "安装";

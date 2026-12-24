@@ -340,8 +340,8 @@ export type Down =
    */
   | { t: "input-status"; tab: TabId; failed: boolean; reason?: string }
   | { t: "cpa-oauth"; tab: TabId; status: "submitted" | "error" }
-  /** What came of the last `nav` of the action `claude` for this tab. */
-  | { t: "claude-panel"; tab: TabId; failed: boolean }
+  /** Claude's panel is being opened (`nav` with the action `claude`), or could not be. */
+  | { t: "claude-panel"; failed: boolean }
   | { t: "mode"; tab: TabId; mode: "dom" | "px" }
   /** Starts or restarts the pixel view's video stream; a keyframe follows. */
   | { t: "vid-cfg"; tab: TabId; codec: string; description: string }

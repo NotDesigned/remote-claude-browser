@@ -172,7 +172,6 @@ export async function createClientRuntime(
       ? {}
       : { catchUp: (tab: string, hub: TabHub) => deps.catchUpViewers!(sid, tab, hub) }),
     onFront: (tab) => dialogs.onFront(tab),
-    openClaudePanel: scoped.openClaudePanel,
   });
   const dialogs = createPageDialogs({
     sid,

@@ -27,8 +27,8 @@ export const TEMPORARY_WINDOW_HINT =
 /** What an asleep tab is, for its tooltip. */
 export const ASLEEP_TAB_HINT = "已休眠：在后台久未查看，网页已关闭以节省内存；点开会重新载入";
 
-/** What the Claude extension's panel is, for its tooltip. */
-const PANEL_HINT = "Claude 面板：操作打开它时所在的标签页";
+/** What the Claude extension's panel is, for its tooltip. It stands beside the page it works on. */
+const PANEL_HINT = "Claude 面板：操作它左边的那个标签页";
 
 export function TabStrip({
   tabs,
