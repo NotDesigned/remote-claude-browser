@@ -12,6 +12,8 @@ type TabNav = Extract<Up, { t: "nav" }>;
 export interface TabStripProps {
   tabs: readonly TabMeta[];
   chromeByTab?: Readonly<Record<TabId, ChromeState | undefined>>;
+  /** The configuration's browser has the Claude extension. */
+  claude?: boolean;
   send(message: TabNav): void;
   onActivate(tab: TabId): void;
 }
@@ -25,7 +27,16 @@ export const TEMPORARY_WINDOW_HINT =
 /** What an asleep tab is, for its tooltip. */
 export const ASLEEP_TAB_HINT = "已休眠：在后台久未查看，网页已关闭以节省内存；点开会重新载入";
 
-export function TabStrip({ tabs, chromeByTab = {}, send, onActivate }: TabStripProps) {
+/** What the Claude extension's panel is, for its tooltip. */
+const PANEL_HINT = "Claude 面板：操作打开它时所在的标签页";
+
+export function TabStrip({
+  tabs,
+  chromeByTab = {},
+  claude = false,
+  send,
+  onActivate,
+}: TabStripProps) {
   const activeTab = tabs.find((tab) => tab.active) ?? tabs[0];
   return (
     <nav id="tabstrip" aria-label="Browser tabs">
@@ -42,7 +53,9 @@ export function TabStrip({ tabs, chromeByTab = {}, send, onActivate }: TabStripP
               ? `${TEMPORARY_WINDOW_HINT}\n${url}`
               : asleep
                 ? `${ASLEEP_TAB_HINT}\n${url}`
-                : url;
+                : tab.panel
+                  ? PANEL_HINT
+                  : url;
             return (
               <div
                 className="browser-tab"
@@ -64,7 +77,7 @@ export function TabStrip({ tabs, chromeByTab = {}, send, onActivate }: TabStripP
                 >
                   {loading && <span className="spinner" aria-label="Loading" title="网页加载中" />}
                   {tab.favicon === undefined ? (
-                    <Icon name="globe" />
+                    <Icon name={tab.panel ? "panel" : "globe"} />
                   ) : (
                     <img
                       className="tab-favicon"
@@ -133,6 +146,20 @@ export function TabStrip({ tabs, chromeByTab = {}, send, onActivate }: TabStripP
             <path d="M12 8.5v7M8.5 12h7" />
           </svg>
         </button>
+        {claude && (
+          <button
+            id="claude-panel"
+            className="icon-btn"
+            type="button"
+            aria-label="打开 Claude 面板"
+            title="用 Claude 操作当前标签页"
+            // Extensions do not run in temporary tabs, and the panel has none of its own.
+            disabled={!activeTab || activeTab.temp || activeTab.panel}
+            onClick={() => send({ t: "nav", tab: activeTab!.id, action: "claude" })}
+          >
+            <Icon name="panel" />
+          </button>
+        )}
       </div>
     </nav>
   );

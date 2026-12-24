@@ -152,6 +152,22 @@ describe("P2 viewer tab strip", () => {
     ]);
   });
 
+  it("asks for Claude's panel of the tab in front, where the configuration has it", () => {
+    const sent: Up[] = [];
+    const tab = { id: "own", title: "Shop", url: "https://shop.example/", active: true };
+    const button = (tabs: Extract<Down, { t: "tabs" }>["tabs"], claude?: boolean) =>
+      children(
+        TabStrip({ tabs, claude, send: (message) => sent.push(message), onActivate: vi.fn() }),
+      ).find((node) => node.props.id === "claude-panel");
+    expect(button([tab])).toBeUndefined();
+    expect(button([tab], true)?.props.disabled).toBeFalsy();
+    (button([tab], true)?.props.onClick as () => void)();
+    expect(sent).toEqual([{ t: "nav", tab: "own", action: "claude" }]);
+    // Extensions do not run in a temporary tab, and the panel works on another tab.
+    for (const other of [[{ ...tab, temp: true }], [{ ...tab, panel: true }], []])
+      expect(button(other, true)?.props.disabled).toBe(true);
+  });
+
   it("keeps New tab enabled and sends newtab when there are no tabs", () => {
     const sent: Up[] = [];
     const tree = TabStrip({ tabs: [], send: (message) => sent.push(message), onActivate: vi.fn() });

@@ -1,0 +1,8 @@
+body {
+  background: rgb(250, 240, 230);
+  font: 16px sans-serif;
+}
+/* As wide as the workbench shows it, where the browser's own panel ends long before. */
+iframe {
+  width: 98%;
+}

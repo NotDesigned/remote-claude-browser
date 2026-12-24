@@ -11,6 +11,8 @@ export interface ShellBannersProps {
   /** The active tab's page state. */
   pageState: PageState | undefined;
   clipboardError: string | null;
+  /** The active tab's Claude panel did not open. */
+  claudePanelFailed: boolean;
   buildStale: boolean;
   /** Presence controls; a fixture page shows them. */
   presence: {
@@ -25,6 +27,7 @@ export function ShellBanners({
   remoteCc,
   pageState,
   clipboardError,
+  claudePanelFailed,
   buildStale,
   presence,
 }: ShellBannersProps) {
@@ -42,6 +45,11 @@ export function ShellBanners({
       {clipboardError && (
         <p class="message shell-banner" data-tone="warn" role="status">
           {clipboardError}
+        </p>
+      )}
+      {claudePanelFailed && (
+        <p class="message shell-banner" data-tone="warn" role="alert">
+          Claude 面板没有打开。扩展可能还在下载，请过一会儿再试。
         </p>
       )}
       {buildStale && !updateLater && (

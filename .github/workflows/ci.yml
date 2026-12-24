@@ -181,6 +181,7 @@ jobs:
               pnpm run test:connection --rounds 1
               pnpm run test:passkey
               pnpm run test:page-dialogs
+              pnpm run test:claude-extension
           # Typing that races the page's answers, or outlives its connection, over a slow link.
           - name: "typing, 1/2"
             shard: "1/2"

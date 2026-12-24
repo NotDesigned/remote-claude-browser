@@ -917,6 +917,9 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         });
         inputResync.status(message.tab, message.failed);
         break;
+      case "claude-panel":
+        dispatch({ type: "claude-panel", tab: message.tab, failed: message.failed });
+        break;
       case "cpa-oauth":
         dispatch({ type: "oauth", tab: message.tab, status: message.status });
         break;
