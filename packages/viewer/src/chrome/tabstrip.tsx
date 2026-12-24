@@ -30,6 +30,10 @@ export const ASLEEP_TAB_HINT = "已休眠：在后台久未查看，网页已关
 /** What the Claude extension's panel is, for its tooltip. It stands beside the page it works on. */
 const PANEL_HINT = "Claude 面板：操作它左边的那个标签页";
 
+/** Of many tabs, or on a phone, the one that comes to the front may be out of sight. */
+const bringInSight = (tab: HTMLElement | null) =>
+  tab?.scrollIntoView({ block: "nearest", inline: "nearest" });
+
 export function TabStrip({
   tabs,
   chromeByTab = {},
@@ -64,6 +68,7 @@ export function TabStrip({
                 data-temp={temp || undefined}
                 data-asleep={asleep || undefined}
                 key={tab.id}
+                ref={tab.active ? bringInSight : undefined}
               >
                 <button
                   className="tab-activate"
