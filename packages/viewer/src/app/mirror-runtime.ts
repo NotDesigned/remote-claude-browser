@@ -591,6 +591,17 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         caret();
       };
     },
+    scrolls: {
+      gliding: scroll.gliding,
+      expected(replayer, scroller) {
+        const at = replayScroller(replayer, scroller);
+        if (at !== null) scroll.expectReplayScroll(at.nodeId, at.read().x, at.read().y);
+      },
+      shifted(tab, replayer, scroller) {
+        const at = replayScroller(replayer, scroller);
+        if (at !== null) scroll.kept(tab, at.nodeId, at.read().x, at.read().y);
+      },
+    },
     attachInteraction(tab, replayer) {
       // A press inside the mirror happens in its frame, out of the page's listeners' sight.
       const frame = replayer.iframe.contentWindow;

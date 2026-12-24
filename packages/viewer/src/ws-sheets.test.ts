@@ -1,5 +1,11 @@
 // @vitest-environment node
-import { EventType, encodeMsg, type Down, type eventWithTime } from "@mirror/protocol";
+import {
+  EventType,
+  MAX_KNOWN_SHEETS,
+  encodeMsg,
+  type Down,
+  type eventWithTime,
+} from "@mirror/protocol";
 import { afterEach, expect, it, vi } from "vitest";
 import { connectGateway, type WebSocketLike } from "./ws";
 
@@ -95,5 +101,23 @@ it("reconnects without waiting for close when a snapshot needs a missing sheet",
   vi.advanceTimersByTime(10);
   expect(sockets).toHaveLength(2);
   expect(new URL(urls[1]!).searchParams.get("sheets")).toBe("");
+  gateway.close();
+});
+
+it("holds every sheet of a connection, and offers the next one those used last", () => {
+  vi.useFakeTimers();
+  const { urls, sockets, received, gateway, deliver } = connect();
+  const hashes = Array.from({ length: MAX_KNOWN_SHEETS + 3 }, (_, n) =>
+    n.toString(16).padStart(16, "0"),
+  );
+  for (const each of hashes) deliver({ t: "css", hash: each, text: `a{order:${each}}` });
+  // The first ones too: the gateway sends nothing twice on one connection.
+  for (const each of hashes.slice(0, 2)) deliver(snapshot(each));
+  expect([received.length, sockets.length]).toEqual([2, 1]);
+
+  sockets[0]!.onclose?.({ code: 1006 });
+  vi.advanceTimersByTime(10);
+  const offered = new URL(urls[1]!).searchParams.get("sheets")!.split(",");
+  expect(offered).toEqual([...hashes.slice(5), ...hashes.slice(0, 2)]);
   gateway.close();
 });

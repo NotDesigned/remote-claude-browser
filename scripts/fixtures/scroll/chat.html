@@ -359,6 +359,24 @@
             );
             above.at(-1).prepend(thinking);
           },
+          /**
+           * Another conversation, of `count` turns: all of it at once, scrolled to `share` of it, or
+           * with `late` only right before the browser shows it.
+           */
+          open(count, share = 1, late = false) {
+            const opened = `open${(scrollProbe.opened = (scrollProbe.opened ?? 0) + 1)}`;
+            const turns = Array.from({ length: count }, (_, index) => {
+              const turn = build(index % 40);
+              for (const block of turn.querySelectorAll("[data-m]"))
+                block.dataset.m = `${opened}.${index}.${block.dataset.m}`;
+              return turn;
+            });
+            following = share === 1;
+            thread.replaceChildren(...turns);
+            const scroll = () => write("open", furthest() * share, false);
+            if (late) requestAnimationFrame(scroll);
+            else scroll();
+          },
           /** The end of the conversation goes, as a finished tool's output does. */
           shorten() {
             const last = thread.querySelector(".turn:last-child");

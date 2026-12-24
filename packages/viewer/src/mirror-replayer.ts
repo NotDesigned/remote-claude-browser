@@ -25,6 +25,7 @@ import { enforceReplayCursorPassthrough, REPLAY_STYLE_RULES } from "./replay-sty
 import { createCanvasCompositor, type CanvasCompositor } from "./media/canvas";
 import { workingMarkReplay } from "./working-mark";
 import { latestRemoteFocus, remoteFocusReplay } from "./remote-focus";
+import type { PartRoom } from "./mirror-room";
 
 type Snapshot = Extract<Down, { t: "snapshot" }>;
 
@@ -57,6 +58,8 @@ export interface LiveState {
   /** Ends what watchReplayer started for this generation. */
   detachReplayWatch: () => void;
   rtc: LiveRtc | null;
+  /** What is still to come of a large change has its room there. */
+  room: PartRoom;
   /** Paints sampled canvas pictures; the replayer itself is never handed canvas commands. */
   canvas: CanvasCompositor;
 }
@@ -158,6 +161,19 @@ export function isCanvasMutation(event: eventWithTime): boolean {
   );
 }
 
+/** From this many added nodes on, a change is too large to keep. */
+const LARGE_ADDS = 500;
+
+/**
+ * A live replay never looks back at what it was given. The patched rrweb drops that by number, in
+ * thousands, while each conversation opened is some megabytes of it: those go at once, and all but
+ * the snapshot (its first two events) with them.
+ */
+export function forgetLarge(replayer: Replayer, { type, data }: eventWithTime): void {
+  if (type !== EventType.IncrementalSnapshot || data.source !== IncrementalSource.Mutation) return;
+  if (data.adds.length >= LARGE_ADDS) replayer.service.state.context.events.splice(2);
+}
+
 /** Closes a generation's WebRTC lane, telling the gateway first. */
 export function disposeRtc(
   options: MirrorRtcOptions | undefined,
@@ -179,6 +195,7 @@ export function destroyLive(rtcOptions: MirrorRtcOptions | undefined, live: Live
   live.rtc = null;
   disposeRtc(rtcOptions, live.tab, rtc);
   live.detachInteraction();
+  live.room.stop();
   live.detachMediaRestore();
   live.detachReplayWatch();
   try {
@@ -245,6 +262,7 @@ export interface BuildLiveOptions {
    * being built; what it returns is called when the generation ends.
    */
   watchReplayer?(replayer: Replayer): () => void;
+  createRoom(replayer: Replayer): PartRoom;
 }
 
 export type BuildResult =
@@ -385,6 +403,7 @@ export function buildLive(options: BuildLiveOptions): BuildResult {
     detachMediaRestore: mediaRestore.detach,
     detachReplayWatch: unwatch,
     rtc: builtRtc,
+    room: options.createRoom(built),
     canvas: createCanvasCompositor(
       { getReplayer: () => built },
       {

@@ -10,6 +10,7 @@
 //
 //   --rtt          round trips to run each scene at; jitter is a fifth of it, and 3% of the frames
 //                  stall their direction for 200 to 600 ms (scripts/lib/slow-link.mts)
+//   --cpu          how many times slower the phone is than this computer
 //   --anchoring    leave the browser's scroll anchoring on. Not every Safari has it: it is off here
 //   --trace        for each fault, the scroll messages and scripted scrolls just before it
 //   --keep         writes every frame too (artifacts/scroll-smoke-frames.json)
@@ -36,6 +37,7 @@ const { values: args } = parseArgs({
     rounds: { type: "string", default: "2" },
     rtt: { type: "string", default: "300" },
     stalls: { type: "string", default: "0.03" },
+    cpu: { type: "string", default: "1" },
     anchoring: { type: "boolean", default: false },
     trace: { type: "boolean", default: false },
     keep: { type: "boolean", default: false },
@@ -53,8 +55,11 @@ const now = () => performance.timeOrigin + performance.now();
 
 // ------------------------------------------------------------------------------ what was seen
 
-/** [at, position, furthest position, moved, block in sight, its top] (fixtures/scroll/probe.js) */
-type Frame = [number, number, number, number, string, number];
+/**
+ * [at, position, furthest position, moved, block in sight, its top, when it was read]
+ * (fixtures/scroll/probe.js)
+ */
+type Frame = [number, number, number, number, string, number, number];
 interface OwnScroll {
   at: number;
   name: string;
@@ -89,8 +94,11 @@ interface Fault {
   /**
    * "sent": a position went to the page with nobody scrolling. "apart": at the end the two sides
    * show other places. "pressed": a finger that stopped the glide pressed what was under it.
+   * "elsewhere": a conversation opened at another place than on the page. "cut short": a glide went
+   * less far than it does with all of the conversation there.
    */
-  kind: "against" | "leap" | "after rest" | "sent" | "apart" | "pressed";
+  kind:
+    "against" | "leap" | "after rest" | "sent" | "apart" | "pressed" | "elsewhere" | "cut short";
   at: number;
   /** Since the finger was lifted. */
   since: number;
@@ -108,7 +116,10 @@ const SEEN_PX = 4;
  */
 const LEAP_TIMES = 4;
 const LEAP_PX = 60;
-/** Frames come unevenly: one that is early still shows the pace of two. */
+/**
+ * Frames come unevenly: one that is early still shows the pace of two, and one that was made late,
+ * after other work, can show all that was scrolled until then.
+ */
 const LEAP_MS = 34;
 /** Momentum is over once nothing has moved for this long. */
 const REST_MS = 200;
@@ -135,8 +146,11 @@ function findFaults(
   let lastMoved = 0;
   let lastFrame = 0;
   let resting = true;
-  for (const [at, , , moved] of frames) {
-    const elapsed = Math.max(LEAP_MS, at - lastFrame);
+  let conversation = "";
+  for (const [number, [at, , , moved, block]] of frames.entries()) {
+    const elapsed = Math.max(LEAP_MS, (frames[number + 1]?.[0] ?? at) - lastFrame);
+    // While nothing is painted nothing is seen to rest.
+    lastMoved += Math.max(0, at - lastFrame - LEAP_MS);
     lastFrame = at;
     const next = gestures.findLast(({ from }) => from <= at);
     if (next !== gesture) [before, gesture, resting] = [gesture, next, false];
@@ -144,6 +158,12 @@ function findFaults(
     const held = at <= gesture.to;
     if (held) lastMoved = at;
     if (!held && at - lastMoved > REST_MS) resting = true;
+    // Another conversation is in place of the one that was scrolled: nothing of it moved.
+    const other = /^(open\d+)?/.exec(block)![0];
+    if (block !== "" && other !== conversation) {
+      conversation = other;
+      continue;
+    }
     if (Math.abs(moved) < FRAME_PX) continue;
     const { from, sign, speed } = gesture;
     const along = Math.sign(moved) === sign;
@@ -212,6 +232,46 @@ function endedApart(here: Frame[], there: Frame[]): Fault[] {
   const px = block === pageBlock ? top - pageTop : position - pagePosition;
   return Math.abs(px) <= APART_PX ? [] : [{ kind: "apart", at, since: 0, path: [Math.round(px)] }];
 }
+
+/**
+ * Whether each conversation opened shows what the page's first frame of it does, from the first
+ * frame here on until somebody scrolls it.
+ */
+function openedElsewhere(
+  here: Frame[],
+  there: Frame[],
+  opened: string[],
+  gestures: Gesture[],
+  own: OwnScroll[],
+): Fault[] {
+  return opened.flatMap((name) => {
+    const [mine, theirs] = [here, there].map((frames) =>
+      frames.filter(([, , , , block]) => block.startsWith(`${name}.`)),
+    );
+    const [first] = mine!;
+    const [page] = theirs!;
+    assert(first && page, `${name} was not seen`);
+    const [, , , , pageBlock, pageTop] = page;
+    const touched = Math.min(
+      ...gestures.flatMap(({ from, to }) => (to > first[0] ? from : [])),
+      ...own.flatMap(({ at, name }) => (name === "jump" && at > first[0] ? at : [])),
+    );
+    const wrong = mine!.filter((frame) => {
+      const [, , , , block, top, read] = frame;
+      if (frame !== first && read >= touched) return false;
+      return block !== pageBlock || Math.abs(top - pageTop) > APART_PX;
+    });
+    if (wrong.length === 0) return [];
+    // How far from the page's place, as far as a frame that was right tells.
+    const right = mine!.find((frame) => !wrong.includes(frame) && frame[0] < touched);
+    const path = wrong.map(([, position]) => Math.round(position - (right?.[1] ?? page[1])));
+    return [{ kind: "elsewhere" as const, at: wrong[0]![0], since: 0, path }];
+  });
+}
+
+/** How far what is in sight went from `from` on. */
+const wentFrom = (frames: Frame[], from: number) =>
+  Math.abs(frames.reduce((sum, [at, , , moved]) => (at < from ? sum : sum + moved), 0));
 
 // ------------------------------------------------------------------------------ the two sides
 
@@ -288,6 +348,10 @@ interface ViewerProbe {
   follow(watched: unknown): void;
   /** Rules for every document of the replay. */
   css: string;
+  /** Milliseconds between the first part of a large change and all that comes after it. */
+  partsLate: number;
+  /** Has that come in now. */
+  arrive(): void;
   place(path: string[], selector: string | null): { x: number; y: number; height: number } | null;
 }
 type ProbeWindow = Window & { scrollProbe: ViewerProbe };
@@ -329,6 +393,10 @@ async function openViewer(rtt: number, viewport = PHONE, css = "") {
   assert(session.ok(), await session.text());
   const { sid } = (await session.json()) as { sid: string };
   const page = await context.newPage();
+  if (args.cpu !== "1") {
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: Number(args.cpu) });
+  }
   page.on("pageerror", (error) => console.error("viewer:", error.message));
   await page.goto(`${viewerOrigin}/?sid=${sid}&e2e-owner=${OWNER}`);
   await page.waitForFunction(() => (window as unknown as ProbeWindow).scrollProbe.usable(), null, {
@@ -503,6 +571,8 @@ interface Run {
   remote: Remote;
   finger: Finger;
   rtt: number;
+  /** What the scene itself finds wrong. */
+  faults: Fault[];
 }
 interface Scene {
   /** What the fixture is opened with. */
@@ -511,8 +581,12 @@ interface Scene {
   judged: "page" | "thread" | "code" | "artifact" | "panel";
   /** Rules only the replay gets, for a browser that lays the page out differently. */
   css?: string;
+  /** Another screen than the phone's. */
+  viewport?: { width: number; height: number };
   /** The two sides cannot end at the same place, as the page scrolled away from a rebuilt view. */
   apart?: true;
+  /** The conversations it opens (chat.open). */
+  opened?: string[];
   /** Before anything is watched. */
   before?(run: Run): Promise<unknown>;
   act(run: Run): Promise<unknown>;
@@ -550,6 +624,62 @@ const resync = (page: Page) =>
     const { socket, tab } = (window as unknown as ProbeWindow).scrollProbe;
     socket.send(JSON.stringify({ t: "resync-req", tab, reason: "scroll smoke" }));
   });
+
+/** Waits for the first frame that shows something of the `count`th conversation opened. */
+const seen = (page: Page, count: number) =>
+  page.waitForFunction(
+    (name) =>
+      (window as unknown as ProbeWindow).scrollProbe
+        .replay()
+        ?.querySelector(`[data-m^="${name}."]`),
+    `open${count}`,
+    { polling: "raf" },
+  );
+const partsLate = (page: Page, ms: number) =>
+  page.evaluate((ms) => ((window as unknown as ProbeWindow).scrollProbe.partsLate = ms), ms);
+
+/**
+ * Opens conversations scrolled to `share` of them, from one at its end. The person looks on, then
+ * scrolls away in the next one at once.
+ */
+const opening = (
+  share: number,
+  { late = false, on = THREAD }: { late?: boolean; on?: Parameters<Finger["swipe"]>[0] } = {},
+): Omit<Scene, "query" | "judged"> => ({
+  opened: ["open1", "open2"],
+  before: async ({ remote }) => {
+    await remote("chat.toEnd()");
+    await delay(1_500);
+  },
+  act: async ({ page, finger, remote }) => {
+    await remote(`chat.open(700, ${share}, ${late})`);
+    await settle();
+    await remote(`chat.jump(1e6, "auto")`);
+    await delay(1_000);
+    await remote(`chat.open(700, ${share}, ${late})`);
+    await seen(page, 2);
+    for (const by of [240, 300, 240]) {
+      await finger.swipe(on, share < 0.5 ? by : -by, 160);
+      await delay(300);
+    }
+    await settle();
+  },
+});
+/** Opens one, and has `leave` interrupt it while only its first part is there. */
+const interrupted = (leave: (run: Run) => Promise<unknown>): Omit<Scene, "query" | "judged"> => ({
+  opened: ["open1"],
+  before: opening(1).before!,
+  act: async (run) => {
+    await partsLate(run.page, 5_000);
+    await run.remote("chat.open(1500, 0.6)");
+    await seen(run.page, 1);
+    await leave(run);
+    await partsLate(run.page, 0);
+    await run.page.evaluate(() => (window as unknown as ProbeWindow).scrollProbe.arrive());
+    await delay(3_000);
+    await settle();
+  },
+});
 
 const SCENES: Record<string, Scene> = {
   // A long conversation at rest.
@@ -680,6 +810,93 @@ const SCENES: Record<string, Scene> = {
         await delay(1_100);
       }
       await settle();
+    },
+  },
+  // Another conversation, of thousands of nodes: what is in sight of it is there first and the rest
+  // after it. The person looks on, then scrolls up in the next one at once.
+  open: { ...opening(1), query: "turns=40", judged: "thread" },
+  // The same with one the page opens where it was left, at its top, or not far below that.
+  "open-middle": { ...opening(0.6), query: "turns=40", judged: "thread" },
+  "open-top": { ...opening(0), query: "turns=40", judged: "thread" },
+  "open-near-top": { ...opening(0.001), query: "turns=40", judged: "thread" },
+  "open-page-top": { ...opening(0, { on: PAGE }), query: "turns=40&whole=1", judged: "page" },
+  // The page scrolls to its end only right before it is shown.
+  "open-late": { ...opening(1, { late: true }), query: "turns=40", judged: "thread" },
+  // Two quick swipes, in a conversation that is there and in one that is only just seen: they go as
+  // far in both.
+  "open-fling": {
+    query: "turns=40",
+    judged: "thread",
+    before: opening(1).before!,
+    act: async ({ page, remote, finger, faults }) => {
+      const flung = async () => {
+        const from = now();
+        for (let time = 0; time < 2; time += 1) await finger.swipe(THREAD, -400, 100);
+        await settle();
+        const { thread } = await page.evaluate(
+          () => (window as unknown as ProbeWindow).scrollProbe.frames,
+        );
+        return wentFrom(thread!, from);
+      };
+      await remote("chat.open(4000)");
+      await settle();
+      const whole = await flung();
+      await remote("chat.open(4000)");
+      await seen(page, 2);
+      const at = now();
+      const part = await flung();
+      if (part < 0.8 * whole)
+        faults.push({ kind: "cut short", at, since: 0, path: [whole, part].map(Math.round) });
+    },
+  },
+  // One opened in its middle is read on down past what came first, while the rest is late.
+  "open-read-on": {
+    query: "turns=40",
+    judged: "thread",
+    before: opening(1).before!,
+    act: async ({ page, remote, finger }) => {
+      await partsLate(page, 600);
+      await remote("chat.open(1500, 0.5)");
+      await seen(page, 1);
+      for (let time = 0; time < 2; time += 1) await finger.swipe(THREAD, 400, 200);
+      await partsLate(page, 0);
+      await delay(1_500);
+      await finger.swipe(THREAD, 200, 400, 100);
+      await settle();
+    },
+  },
+  // The connection is lost, or the person looks at another tab, while only some of it is there.
+  "open-offline": {
+    ...interrupted(async ({ page, remote }) => {
+      await page.evaluate(() => (window as unknown as ProbeWindow).scrollProbe.socket.close());
+      for (let time = 0; time < 5; time += 1) await remote("chat.think()");
+    }),
+    query: "turns=40",
+    judged: "thread",
+  },
+  "open-tab": {
+    ...interrupted(async ({ page }) => {
+      await page.locator(".tab-activate").last().click();
+      await delay(300);
+      await page.locator(".tab-activate").first().click();
+    }),
+    query: "turns=40",
+    judged: "thread",
+    viewport: { width: 1000, height: 760 },
+    before: async (run) => {
+      await opening(1).before!(run);
+      const { page } = run;
+      if ((await page.locator(".tab-activate").count()) > 1) return;
+      const tab = await page.evaluate(() => (window as unknown as ProbeWindow).scrollProbe.tab);
+      await page.evaluate(
+        (message) =>
+          (window as unknown as ProbeWindow).scrollProbe.socket.send(JSON.stringify(message)),
+        { t: "nav", tab, action: "newtab" },
+      );
+      await page.locator(".tab-activate").nth(1).click();
+      await delay(1_500);
+      await page.locator(".tab-activate").first().click();
+      await delay(1_500);
     },
   },
   // Something above what is being read opens and closes, with the person at rest.
@@ -1091,11 +1308,11 @@ try {
       if (only && !only.includes(name)) continue;
       const row: Row = { scene: name, rtt, runs: 0, faulty: 0, faults: 0, worst: 0, detail: [] };
       rows.push(row);
-      const { context, page, sid } = await openViewer(rtt, PHONE, scene.css);
+      const { context, page, sid } = await openViewer(rtt, scene.viewport ?? PHONE, scene.css);
       const finger = await createFinger(page);
       for (let round = 0; round < rounds; round += 1) {
         const remote = await openFixture(page, sid, scene.query);
-        const run: Run = { page, remote, finger, rtt };
+        const run: Run = { page, remote, finger, rtt, faults: [] };
         await scene.before?.(run);
         finger.gestures.length = 0;
         await remote("chat.watch()");
@@ -1118,9 +1335,17 @@ try {
         );
         const wheels = seen.wire.filter(({ dir }) => dir === "wheel").map(({ at }) => at);
         const faults = [
+          ...run.faults,
           ...findFaults(frames, finger.gestures, theirs.own, wheels),
           ...sentByNobody(seen.wire, finger.gestures),
           ...(scene.apart ? [] : endedApart(frames, theirs.frames[scene.judged] ?? [])),
+          ...openedElsewhere(
+            frames,
+            theirs.frames[scene.judged] ?? [],
+            scene.opened ?? [],
+            finger.gestures,
+            theirs.own,
+          ),
           ...(theirs.pressed > 0
             ? [{ kind: "pressed" as const, at: now(), since: 0, path: [theirs.pressed] }]
             : []),

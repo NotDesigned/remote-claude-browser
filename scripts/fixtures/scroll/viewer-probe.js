@@ -7,6 +7,15 @@
   probe.wire = [];
   /** { at, how, node, y }: each scroll written in the replay by a script here. */
   probe.calls = [];
+  /** After the first part of a large change, all else is this late, as behind a lost packet. */
+  probe.partsLate = 0;
+  /** Messages that wait for that, until when, and who gets them. */
+  const late = { messages: [], until: 0, handler: null };
+  /** Has all that waits come in now. */
+  probe.arrive = () => {
+    late.until = 0;
+    for (const waiting of late.messages.splice(0)) late.handler?.(waiting);
+  };
   const NativeSocket = window.WebSocket;
   const OWNER = "scroll-smoke";
   window.WebSocket = class extends NativeSocket {
@@ -41,6 +50,21 @@
               made: event.timestamp,
             });
       });
+    }
+    set onmessage(handler) {
+      if (handler === null) {
+        late.messages = [];
+        late.until = 0;
+      }
+      late.handler = handler;
+      super.onmessage = (event) => {
+        if (probe.now() < late.until || late.messages.length > 0)
+          return void late.messages.push(event);
+        handler(event);
+        if (probe.partsLate === 0 || !String(event.data).includes('"more":')) return;
+        late.until = probe.now() + probe.partsLate;
+        setTimeout(probe.arrive, probe.partsLate);
+      };
     }
     send(data) {
       if (typeof data === "string" && data.startsWith('{"t":"scroll"')) {

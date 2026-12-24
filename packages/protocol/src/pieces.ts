@@ -9,8 +9,11 @@
  */
 import { isHighSurrogate } from "./chunk";
 
-/** UTF-16 units of a text and bytes of a binary message: a third of a second at 1 Mbit/s. */
-export const PIECE_SIZE = 32 * 1024;
+/**
+ * UTF-16 units of a text and bytes of a binary message: half a second at 1 Mbit/s. A large message in
+ * smaller ones arrives later than whole, as each is compressed by itself.
+ */
+export const PIECE_SIZE = 64 * 1024;
 const MORE = "+";
 const LAST = "=";
 

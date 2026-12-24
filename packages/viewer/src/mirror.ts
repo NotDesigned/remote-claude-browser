@@ -8,7 +8,9 @@
  *
  * mirror-sync.ts decides what each message does to the stream state (and documents it),
  * mirror-replayer.ts builds and destroys Replayer generations, mirror-parking.ts keeps the pages of
- * tabs left behind, and mirror-editor.ts brings an editor that went apart back in step. This file holds the state and carries out the decisions.
+ * tabs left behind, mirror-editor.ts brings an editor that went apart back in step, and
+ * mirror-parts.ts and mirror-room.ts show a large change part by part. This file holds the state and
+ * carries out the decisions.
  */
 import type { Replayer } from "@rrweb/replay";
 import {
@@ -28,10 +30,13 @@ import {
 import { deepActiveElement } from "./input/keys";
 import { createParkedPages } from "./mirror-parking";
 import { createEditorCatchUp } from "./mirror-editor";
+import { afterFrame, createChangeParts } from "./mirror-parts";
+import { createPartRoom } from "./mirror-room";
 import {
   buildLive,
   destroyLive as destroyGeneration,
   disposeRtc,
+  forgetLarge,
   isCanvasMutation,
   restoreContext,
   type LiveState,
@@ -142,6 +147,12 @@ export interface MirrorOpts {
    * `resize`: another size of the page is among them, or is all there is of them, ahead of the page.
    */
   applying?(tab: TabId, replayer: Replayer, resize?: "ahead" | "page"): () => void;
+  /** What a change that comes in parts has to know of the person's scrolls, and tell of its own. */
+  scrolls?: {
+    gliding(tab: TabId): boolean;
+    expected(replayer: Replayer, scroller: Element): void;
+    shifted(tab: TabId, replayer: Replayer, scroller: Element): void;
+  };
   onSnapshotApplied?(snapshot: Snapshot): void;
   /** The page in view reported a new viewport size between snapshots. */
   onViewportResized?(tab: TabId, size: { w: number; h: number }): void;
@@ -257,7 +268,10 @@ export function createMirror(opts: MirrorOpts): Mirror {
 
   const captureInteraction = () => {
     if (state !== null)
-      pendingRestore = restoreHooks.capture(state.replayer.iframe, restoreContext(state.replayer));
+      pendingRestore = restoreHooks.capture(state.replayer.iframe, {
+        ...restoreContext(state.replayer),
+        partial: state.room.isOpen(),
+      });
   };
 
   /** Clears the visible surface, and only that: hidden pages have to stay where they are. */
@@ -308,6 +322,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
     }
     live.detachInteraction();
     live.detachInteraction = () => {};
+    live.room.stop();
     parked.park(live);
   };
 
@@ -389,7 +404,10 @@ export function createMirror(opts: MirrorOpts): Mirror {
     }
     try {
       const processed = opts.pipeline.run(event, { tab: live.tab, nowMs: now() });
-      if (processed !== null) live.replayer.addEvent(processed);
+      if (processed !== null) {
+        live.replayer.addEvent(processed);
+        forgetLarge(live.replayer, processed);
+      }
       return true;
     } catch (cause) {
       const detail = cause instanceof Error ? cause.message : String(cause);
@@ -398,11 +416,17 @@ export function createMirror(opts: MirrorOpts): Mirror {
     }
   };
 
+  const parts = createChangeParts({
+    apply: (delta) => applyDelta(delta),
+    nextFrame: (shown) => afterFrame(opts.container.ownerDocument.defaultView!, shown),
+  });
+
   const rebuild = (message: Snapshot) => {
     // scripts/perf-load.mjs reads these from the page's performance timeline.
     const rebuildStart = performance.now();
     held = null;
     editor.reset();
+    parts.reset();
     endTabSwitch();
     if (message.reason === "nav" || (state !== null && state.tab !== message.tab)) {
       pendingRestore = null;
@@ -440,6 +464,19 @@ export function createMirror(opts: MirrorOpts): Mirror {
       onRestoreUnused: (point) => {
         pendingRestore = point;
       },
+      createRoom: (replayer) =>
+        createPartRoom({
+          node: (id) => replayer.getMirror().getNode(id) as Node | null,
+          gliding: () => opts.scrolls?.gliding(message.tab) === true,
+          expected: (scroller) => opts.scrolls?.expected(replayer, scroller),
+          shifted: (scroller) => opts.scrolls?.shifted(message.tab, replayer, scroller),
+          place: ({ id, x, y, end }) =>
+            void addEvent(state!, {
+              type: EventType.IncrementalSnapshot,
+              timestamp: now(),
+              data: { source: IncrementalSource.Scroll, id, x, y, ...(end && { end }) },
+            }),
+        }),
       ...(opts.watchReplayer === undefined
         ? {}
         : { watchReplayer: (replayer: Replayer) => opts.watchReplayer!(message.tab, replayer) }),
@@ -456,26 +493,33 @@ export function createMirror(opts: MirrorOpts): Mirror {
     performance.measure("mirror-rebuild", { start: rebuildStart, detail: message.tab });
   };
 
-  const applyDelta = (message: Delta) => {
+  /** Whether the page in view took it. */
+  const applyDelta = (message: Delta): boolean => {
     const { plan, catchUp } = planDelta(sync, state, message);
-    if (plan.kind === "apply" && removesComposed(state!, plan.data)) return hold(state!, message);
+    if (plan.kind === "apply" && removesComposed(state!, plan.data)) {
+      hold(state!, message);
+      return false;
+    }
     sync.catchUp = catchUp;
     switch (plan.kind) {
       case "ignore":
-        return;
+        return false;
       case "resync-unshown":
         if (sync.activeTab === null) sync.activeTab = message.tab;
         requestFreshSnapshot(message.tab, plan.reason);
-        return;
+        return false;
       case "resync":
         requestFreshSnapshot(message.tab, plan.reason);
-        return;
+        return false;
       case "apply": {
         const live = state!;
         const resize = plan.data.some((event) => viewportResize(event)) ? "page" : undefined;
         const applied = opts.applying?.(live.tab, live.replayer, resize);
         for (const event of plan.data) {
-          if (!addEvent(live, event)) return;
+          const makeRoom = live.room.applying(event);
+          if (makeRoom === null) continue;
+          if (!addEvent(live, event)) return false;
+          makeRoom();
           const size = viewportResize(event);
           if (size !== null && state === live) {
             // The replay resizes its frame; the fit and the size agreement follow it.
@@ -487,6 +531,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
         applied?.();
         live.nextSeq = plan.seq + plan.data.length;
         opts.onApplied?.(live.tab, live.epoch, live.nextSeq);
+        return true;
       }
     }
   };
@@ -519,7 +564,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
 
   /** Keeps a message, and what follows it, until the composition open in the page in view ends. */
   const hold = (live: LiveState, message: MirrorMessage) => {
-    held = [message];
+    held = [message, ...parts.drain()];
     editor.holdRebuild(live, () => {
       if (held === null) return;
       const waiting = held;
@@ -561,6 +606,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
 
   const selectTab = (tab: TabId) => {
     if (tab === sync.activeTab) return;
+    parts.settle();
+    parts.reset();
     held = null;
     editor.cancel();
     sync.activeTab = tab;
@@ -634,6 +681,14 @@ export function createMirror(opts: MirrorOpts): Mirror {
 
   const mirror: Mirror = {
     handle(msg) {
+      // These say where the page stands, so all that came before them has to be there.
+      if (
+        msg.t === "snapshot" ||
+        msg.t === "resync" ||
+        msg.t === "caught-up" ||
+        msg.t === "subtree"
+      )
+        parts.settle();
       if (held !== null && ["delta", "caught-up", "subtree", "resync"].includes(msg.t)) {
         held.push(msg);
         return;
@@ -668,7 +723,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
           }
           break;
         case "delta":
-          applyDelta(msg);
+          parts.take(msg);
           break;
         case "caught-up":
           // An editor's catch-up answered without its subtree: the page has removed that editor
@@ -732,12 +787,15 @@ export function createMirror(opts: MirrorOpts): Mirror {
         if (state !== null) endMedia(state);
         return;
       }
+      // What is here already is not to be sent again.
+      parts.settle();
       const tab = sync.activeTab;
       if (tab === null) return;
       if (state?.tab === tab && !state.needsSnapshot && !sync.snapshotPending) awaitCatchUp(tab);
       notifyHeld();
     },
     connectionLost() {
+      parts.settle();
       held = null;
       editor.cancel();
       reconnectWait.clear();
@@ -800,6 +858,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
     teardown() {
       held = null;
       editor.reset();
+      parts.reset();
       reconnectWait.clear();
       overdueWait.clear();
       endTabSwitch();

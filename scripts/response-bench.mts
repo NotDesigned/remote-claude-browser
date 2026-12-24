@@ -2,13 +2,16 @@
 // recorder, and the real viewer in a second Chromium, against a page in the shape of claude.ai's.
 //   pnpm bench:response                         (writes artifacts/response-bench.json)
 //   pnpm bench:response --out before.json --nodes 15000 --rtt 40 --only hover,press --rounds 12
+//   pnpm bench:response --only route,busy-route --rtt 130 --loss 0.02
 //   pnpm bench:response --compare before.json after.json
 //
 // Each time runs from the input event in the viewer to the frame there that shows its answer. The
 // stages: "sent" the viewer's message leaves, "input" the gateway hands Chromium the input itself
 // (waits, lookups and the link are before it), "page" the page's handler starts, "handled"
 // that handler is done, "recorded" the gateway has the whole change, "arrived" the viewer has it, "applied" the replay holds it,
-// "painted". Each is shown as the time since the one before; medians, so they need not add up.
+// "painted". Each is shown as the time since the one before; medians, so they need not add up. A
+// route is answered once what the page shows of the new conversation is in sight here, at the place
+// the page has it scrolled to; "whole" is when the rest of it is there too.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
@@ -33,6 +36,7 @@ const STAGES = [
   "arrived",
   "applied",
   "painted",
+  "whole",
 ] as const;
 type Stage = (typeof STAGES)[number];
 interface Sample {
@@ -49,6 +53,8 @@ interface Row {
   gatewayBlocked: number;
   /** Page snapshots the gateway asked for during the scenario. */
   snapshots: number;
+  /** What the gateway sent for one action, compressed: kilobytes, the median. */
+  wireKb: number;
 }
 type Result = Record<string, Row>;
 
@@ -58,7 +64,14 @@ const { values: args, positionals } = parseArgs({
     out: { type: "string" },
     nodes: { type: "string", default: "4000,15000,40000" },
     rtt: { type: "string", default: "0,40" },
-    only: { type: "string", default: "hover,press,busy-hover,busy-press,route,resize,tab" },
+    /** Chance that a piece of what is sent is lost, and comes a retransmission later. */
+    loss: { type: "string", default: "0" },
+    /** What the link carries towards the viewer, in megabits a second; 0 for no limit. */
+    mbit: { type: "string", default: "0" },
+    only: {
+      type: "string",
+      default: "hover,press,busy-hover,busy-press,route,busy-route,resize,tab",
+    },
     rounds: { type: "string", default: "8" },
     logs: { type: "boolean", default: false },
     compare: { type: "boolean", default: false },
@@ -106,13 +119,17 @@ const css = `${utilities}
 .toolbar{display:flex;opacity:0;transition:opacity .1s}.group:hover .toolbar{opacity:1}
 .code-box{border:1px solid #ccc;border-radius:8px}.code-scroll{overflow-x:auto;scroll-timeline:--code inline}.code-block{margin:0;padding:8px;animation:fade linear both;animation-timeline:--code}
 @keyframes fade{from{background-color:#fff}to{background-color:#f4f4f4}}.keyword{color:#a0a}.string{color:#080}.number{color:#05a}
+.picture{width:240px;height:150px;border-radius:8px}td,th{border:1px solid #ddd;padding:4px}.artifact{display:flex;width:100%;border:1px solid #ccc;border-radius:8px;background:none;padding:8px;gap:8px}
 .mark{display:block;width:12px;height:12px;background:#d97757}.dock{height:110px;position:relative;flex:none}.composer{border:1px solid #bbb;border-radius:12px;min-height:60px;padding:8px;max-width:720px;margin:0 auto}
 .to-bottom{position:absolute;top:-30px;left:50%;opacity:0}.to-bottom.shown{opacity:1}
 .menu{position:fixed;left:0;top:0;width:200px;background:#fff;border:1px solid #ccc;border-radius:8px;pointer-events:auto}.menu [role=menuitem]{display:flex;height:32px}.menu [role=menuitem]:hover{background:#eee}`;
 const html = await readFile(new URL("./fixtures/response/page.html", import.meta.url));
+const picture = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 5"><path fill="#d97757" d="M0 0h8v5H0z"/></svg>`;
 const fixture = createServer((request, response) => {
   const path = new URL(request.url ?? "/", "http://fixture.test").pathname;
   if (path === "/favicon.ico") return void response.writeHead(404).end();
+  if (path.startsWith("/picture/"))
+    return void response.writeHead(200, { "content-type": "image/svg+xml" }).end(picture);
   const type = path === "/app.css" ? "text/css" : "text/html; charset=utf-8";
   response.writeHead(200, { "content-type": type }).end(path === "/app.css" ? css : html);
 });
@@ -171,6 +188,8 @@ interface ViewerProbe {
   got: { at: number; type: string; marker?: string }[];
   armed?: {
     result?: { started: number; applied: number; painted: number; value: unknown; shown?: number };
+    /** A route's: when all of the new conversation was there. */
+    whole?: number;
   };
 }
 type Bench = Window & { bench: ViewerProbe };
@@ -191,7 +210,13 @@ async function muteNetworkReports(page: Page) {
 }
 
 async function scenarioRun(nodes: number, rtt: number, result: Result) {
-  link.config = { rttMs: rtt, jitterMs: 0, stallRate: 0, lossRate: 0 };
+  link.config = {
+    rttMs: rtt,
+    jitterMs: 0,
+    stallRate: 0,
+    lossRate: Number(args.loss),
+    bytesPerMs: Number(args.mbit) * 125,
+  };
   const context = await browser.newContext({
     viewport: { width: 1280, height: 860 },
     extraHTTPHeaders: headers,
@@ -273,16 +298,24 @@ async function scenarioRun(nodes: number, rtt: number, result: Result) {
     let missed = 0;
     let gatewayBlocked = 0;
     let snapshots = 0;
+    const wire: number[] = [];
     for (let round = -1; round < count; round += 1) {
       const options = await act(round);
+      const sentBefore = link.down.length;
       await page.evaluate((arm) => (window as unknown as Bench).bench.arm(arm), options);
       await collect();
       await go(round);
       const done = await page
-        .waitForFunction(() => (window as unknown as Bench).bench.armed?.result, null, {
-          timeout: 15_000,
-          polling: 16,
-        })
+        .waitForFunction(
+          (route) => {
+            const { armed } = (window as unknown as Bench).bench;
+            return armed?.result && (!route || armed.whole)
+              ? { ...armed.result, whole: armed.whole }
+              : undefined;
+          },
+          options.answer === "end",
+          { timeout: 15_000, polling: 16 },
+        )
         .then((handle) => handle.jsonValue())
         .catch(() => undefined);
       if (round >= 0) {
@@ -291,6 +324,7 @@ async function scenarioRun(nodes: number, rtt: number, result: Result) {
         snapshots += count.events.filter(({ detail }) => detail === "snapshot").length;
         if (done === undefined) missed += 1;
         else samples.push(await breakdown(tab, done, count));
+        wire.push(link.down.slice(sentBefore).reduce((sum, { bytes }) => sum + bytes, 0) / 1024);
       }
       await after(round);
     }
@@ -308,23 +342,27 @@ async function scenarioRun(nodes: number, rtt: number, result: Result) {
       ),
       gatewayBlocked: Math.round(gatewayBlocked),
       snapshots,
+      wireKb: Math.round(percentile(wire, 0.5) ?? NaN),
     };
-    const key = `${name} ${nodes / 1000}k rtt${rtt}`;
+    const lossy = args.loss === "0" ? "" : ` loss${args.loss}`;
+    const narrow = args.mbit === "0" ? "" : ` ${args.mbit}Mbit`;
+    const key = `${name} ${nodes / 1000}k rtt${rtt}${lossy}${narrow}`;
     result[key] = row;
     const parts = Object.entries(row.stages).map(([stage, ms]) => `${stage} ${ms}`);
     console.log(
       `${key.padEnd(28)} p50 ${String(row.p50).padStart(5)}  p95 ${String(row.p95).padStart(5)}` +
         `  | ${parts.join("  ")}  | gateway blocked ${row.gatewayBlocked}, snapshots ${snapshots}` +
+        `, ${row.wireKb} kB` +
         (missed ? `, MISSED ${missed}` : ""),
     );
   }
 
   async function breakdown(
     tab: string,
-    done: NonNullable<NonNullable<ViewerProbe["armed"]>["result"]>,
+    done: NonNullable<NonNullable<ViewerProbe["armed"]>["result"]> & { whole: number | undefined },
     count: GatewayCount,
   ): Promise<Sample> {
-    const { started, applied, painted, value } = done;
+    const { started, applied, painted, value, whole } = done;
     const marker = typeof value === "string" && value.startsWith("rb~") ? value : undefined;
     const viewer = await page.evaluate(
       ([from, wanted]) => {
@@ -337,7 +375,12 @@ async function scenarioRun(nodes: number, rtt: number, result: Result) {
       },
       [started, marker] as const,
     );
-    const times: Partial<Record<Stage, number | undefined>> = { ...viewer, applied, painted };
+    const times: Partial<Record<Stage, number | undefined>> = {
+      ...viewer,
+      applied,
+      painted,
+      whole,
+    };
     if (marker !== undefined) {
       const handled = (await remote(
         tab,
@@ -419,9 +462,9 @@ async function scenarioRun(nodes: number, rtt: number, result: Result) {
     await remote(first, "bench.stream(false); bench.busy(false)");
     await delay(300);
   }
-  if (only.has("route")) {
-    await measure(
-      "route",
+  const route = (name: string) =>
+    measure(
+      name,
       first,
       Math.ceil(rounds / 2),
       async () => ({ start: "mouseup", answer: "end" }),
@@ -433,6 +476,13 @@ async function scenarioRun(nodes: number, rtt: number, result: Result) {
       },
       async () => delay(400),
     );
+  if (only.has("route")) await route("route");
+  if (only.has("busy-route")) {
+    await remote(first, "bench.stream(true); bench.busy(true)");
+    await delay(500);
+    await route("busy-route");
+    await remote(first, "bench.stream(false); bench.busy(false)");
+    await delay(300);
   }
   if (only.has("resize")) {
     let wide = true;

@@ -18,7 +18,14 @@
  */
 import { encodeWithInlineSheets, sheetsOf } from "../hub/snapshot-sheets";
 import { serializedDown } from "../hub/tabhub";
-import { encodeMsg, piecesOf, type Down, type ResumeCursor, type TabId } from "@mirror/protocol";
+import {
+  decodeDown,
+  encodeMsg,
+  piecesOf,
+  type Down,
+  type ResumeCursor,
+  type TabId,
+} from "@mirror/protocol";
 
 export const STALL_BYTES = 8 * 1024 * 1024;
 export const RESUME_BYTES = 1 * 1024 * 1024;
@@ -52,6 +59,11 @@ export interface ViewerConnOpts {
   now?: () => number;
   /** Stylesheet hashes this client already holds; undefined when it wants them inline. */
   knownSheets?: Iterable<string>;
+  /**
+   * A page opened before the upgrade (0.9.1 and earlier) reads no ids as steps (node-ids.ts). Until
+   * it is reloaded, what has some is read and written again for it.
+   */
+  plainIds?: boolean;
   /** It takes a large message in pieces (protocol's pieces.ts). */
   pieces?: boolean;
   catchUpIntervalMs?: number;
@@ -102,6 +114,7 @@ export class ViewerConn {
   private readonly drainPollMs: number;
   private drainTimer: NodeJS.Timeout | null = null;
   private readonly knownSheets: Set<string> | undefined;
+  private readonly plainIds: boolean;
   private readonly pieces: boolean;
   private stalled = false;
   private hiddenNow = false;
@@ -134,6 +147,7 @@ export class ViewerConn {
     this.now = opts.now ?? Date.now;
     this.catchUpIntervalMs = opts.catchUpIntervalMs ?? CATCH_UP_INTERVAL_MS;
     this.stallCloseMs = opts.stallCloseMs ?? STALL_CLOSE_MS;
+    this.plainIds = opts.plainIds ?? false;
     this.onSlow = opts.onSlow;
     this.knownSheets = opts.knownSheets ? new Set(opts.knownSheets) : undefined;
     this.pieces = opts.pieces ?? false;
@@ -404,7 +418,11 @@ export class ViewerConn {
   }
 
   private write(serialized: Serialized): void {
-    for (const message of this.pieces ? piecesOf(serialized) : [serialized])
+    const whole =
+      this.plainIds && typeof serialized === "string" && serialized.includes('"steps":1')
+        ? JSON.stringify(decodeDown(serialized))
+        : serialized;
+    for (const message of this.pieces ? piecesOf(whole) : [whole])
       if (typeof message === "string") this.socket.send(message);
       else this.socket.send(message, { compress: false, binary: true });
   }

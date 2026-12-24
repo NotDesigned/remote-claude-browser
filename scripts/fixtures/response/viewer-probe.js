@@ -91,10 +91,22 @@
     document.querySelector('#mirror-host[data-input-ready="true"]:not([data-switching])') !==
       null && stage()?.inert === false;
 
+  /** Whether the end of the conversation is in sight, where the page goes when it opens one. */
+  const atEnd = (doc) => {
+    const scroller = doc.querySelector("#scroller");
+    const last = doc.querySelector("#thread > .turn:last-child");
+    if (!scroller || !last) return false;
+    const { scrollHeight, clientHeight, scrollTop } = scroller;
+    // An answer that streams in may be a line or two further on the page.
+    return clientHeight > 0 && scrollHeight - clientHeight - scrollTop <= 60;
+  };
+  /** Whether all of the conversation that the last route opened is there. */
+  const whole = (doc) =>
+    doc.querySelectorAll("#thread *").length >= Number(doc.querySelector("#end").dataset.elements);
   /** What counts as each action's answer: its marker, or true, once the replay shows it. */
   const answers = {
     label: (doc) => MARKER.exec(doc.querySelector("#title .label")?.textContent ?? "")?.[0],
-    end: (doc) => doc.querySelector("#end")?.dataset.end,
+    end: (doc) => (atEnd(doc) ? doc.querySelector("#end")?.dataset.end : undefined),
     hover: (doc, selector) => doc.querySelector(`${selector} [data-tip]`)?.dataset.tip,
     scroll: (doc) => doc.querySelector("#scroller")?.scrollTop,
     tab: (doc) => doc.documentElement.dataset.tab,
@@ -111,7 +123,13 @@
       return shown === null ? undefined : answers[answer](shown, selector);
     };
     const before = read();
-    const armed = { started: undefined, applied: undefined, frames: [], result: undefined };
+    const armed = {
+      started: undefined,
+      applied: undefined,
+      frames: [],
+      result: undefined,
+      whole: undefined,
+    };
     probe.armed = armed;
     const answered = () => {
       const value = read();
@@ -140,7 +158,12 @@
       armed.frames.push(now());
       if (answer === "tab" && armed.shown === undefined && read() === expect) armed.shown = now();
       finish(answered());
-      if (armed.applied === undefined) requestAnimationFrame(frame);
+      if (armed.applied === undefined) return requestAnimationFrame(frame);
+      if (answer !== "end") return;
+      if (!whole(replay())) return requestAnimationFrame(frame);
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => (armed.whole = now());
+      channel.port2.postMessage(null);
     };
     const finish = (value) => {
       if (value === undefined || armed.started === undefined || armed.applied !== undefined) return;

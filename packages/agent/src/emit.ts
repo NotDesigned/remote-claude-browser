@@ -19,6 +19,11 @@ export interface Emitter {
   /** The document epoch every message of this emitter belongs to. */
   readonly docId: number;
   emit(msg: AgentMsg): void;
+  /**
+   * Holds back every message from now on. What it returns lets them go, in their order, after those
+   * that `first` sends.
+   */
+  hold(): (first: () => void) => void;
   /** Private agent-binding lane; converted to the frozen `clip` Down shape inside AgentLink. */
   emitClipboard(text: string): void;
   /** Private agent-binding lane for voice, carried like the clipboard. */
@@ -89,7 +94,13 @@ export function createEmitter(
     timer = setInterval(flushIfBound, 200);
   };
 
+  /** What is held back, oldest first; null while nothing is. */
+  let held: unknown[] | null = null;
   const send = (msg: unknown): void => {
+    if (held !== null) {
+      held.push(msg);
+      return;
+    }
     const chunks = encodeChunks(docId, msgId++, stringify(msg));
     const fn = binding();
     if (fn !== null && queue === null) {
@@ -116,6 +127,14 @@ export function createEmitter(
     docId,
     emit(msg: AgentMsg): void {
       send(msg);
+    },
+    hold() {
+      const mine: unknown[] = (held = []);
+      return (first) => {
+        held = null;
+        first();
+        for (const msg of mine) send(msg);
+      };
     },
     emitClipboard(text: string): void {
       // AgentMsg is frozen, so this private binding message deliberately remains local to the

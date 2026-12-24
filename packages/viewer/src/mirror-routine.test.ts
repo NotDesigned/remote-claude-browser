@@ -52,6 +52,8 @@ const fakeRrweb = vi.hoisted(() => {
     };
     readonly iframe: HTMLIFrameElement;
     readonly added: eventWithTime[] = [];
+    /** What rrweb keeps of what it was given. */
+    readonly service: { state: { context: { events: eventWithTime[] } } };
     readonly handlers = new Map<string, Set<() => void>>();
     readonly config: {
       insertStyleRules?: string[];
@@ -74,6 +76,7 @@ const fakeRrweb = vi.hoisted(() => {
     constructor(events: eventWithTime[], config: FakeReplayer["config"]) {
       this.config = config;
       this.initialEvents = events;
+      this.service = { state: { context: { events: [...events] } } };
       this.mediaElements = FakeReplayer.nextMediaElements;
       FakeReplayer.nextMediaElements = [];
       this.iframe = {
@@ -149,6 +152,7 @@ const fakeRrweb = vi.hoisted(() => {
         throw new Error("synthetic add failure");
       }
       this.added.push(event);
+      this.service.state.context.events.push(event);
       if (event.type === EventType.FullSnapshot) {
         for (const handler of [...(this.handlers.get("fullsnapshot-rebuilded") ?? [])]) handler();
       }
@@ -290,6 +294,80 @@ describe("D10 recovery triggers", () => {
       ],
     });
     expect(resized).toHaveBeenCalledExactlyOnceWith("T1", { w: 1920, h: 993 });
+    mirror.teardown();
+    fakeRrweb.FakeReplayer.instances.length = 0;
+  });
+
+  it("shows a large change part by part, and all of it before anything that says where it is", () => {
+    const frames: (() => void)[] = [];
+    const view = {
+      requestAnimationFrame: (shown: () => void) => frames.push(shown),
+      setTimeout: (run: () => void, ms: number) => void (ms === 0 && run()),
+      clearTimeout: () => {},
+    };
+    const document = Object.assign(new FakeDocument(), { defaultView: view });
+    const mirror = createMirror({
+      container: new FakeElement(document) as unknown as HTMLElement,
+      pipeline: new EventPipeline(),
+      requestResync: () => {},
+    });
+    mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [full(1000)] });
+    const { added } = fakeRrweb.FakeReplayer.instances.at(-1)!;
+    const part = (seq: number, more: boolean) =>
+      mirror.handle({
+        t: "delta",
+        tab: "T1",
+        epoch: 1,
+        seq,
+        data: [
+          {
+            type: EventType.IncrementalSnapshot,
+            timestamp: seq,
+            data: { source: IncrementalSource.Mutation, adds: [], ...(more && { more: [] }) },
+          } as unknown as eventWithTime,
+        ],
+      });
+    for (const seq of [2, 3, 4]) part(seq, seq < 4);
+    expect(added).toHaveLength(1);
+    frames.shift()!();
+    expect([added.length, mirror.resumeCursor()?.nextSeq]).toEqual([2, 4]);
+    mirror.handle({ t: "caught-up", tab: "T1", epoch: 1, seq: 4 });
+    expect(added).toHaveLength(3);
+    // A page shown again says what it holds, and is not sent that once more.
+    for (const seq of [5, 6, 7]) part(seq, seq < 7);
+    mirror.hidden(true);
+    mirror.hidden(false);
+    expect(mirror.heldCursors()).toEqual([{ tab: "T1", epoch: 1, nextSeq: 8 }]);
+    mirror.teardown();
+    fakeRrweb.FakeReplayer.instances.length = 0;
+  });
+
+  it("keeps no large change in the replay once it is applied", () => {
+    const mirror = createMirror({
+      container: new FakeElement(new FakeDocument()) as unknown as HTMLElement,
+      pipeline: new EventPipeline(),
+      requestResync: () => {},
+    });
+    const snapshot = [meta(999, 800, 600), full(1000)];
+    mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: snapshot });
+    const { service } = fakeRrweb.FakeReplayer.instances.at(-1)!;
+    const change = (seq: number, nodes: number) => {
+      const data = {
+        source: IncrementalSource.Mutation,
+        adds: Array.from({ length: nodes }, (_, id) => ({
+          parentId: 1,
+          nextId: null,
+          node: { id },
+        })),
+      };
+      const event = { type: EventType.IncrementalSnapshot, timestamp: 1_000 + seq, data };
+      const events = [event] as unknown as eventWithTime[];
+      mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq, data: events });
+    };
+    change(2, 3);
+    expect(service.state.context.events).toHaveLength(3);
+    change(3, 2_000);
+    expect(service.state.context.events).toEqual(snapshot);
     mirror.teardown();
     fakeRrweb.FakeReplayer.instances.length = 0;
   });
@@ -1698,8 +1776,15 @@ describe("what would end an IME's composition", () => {
     let open = true;
     const requestResync = vi.fn();
     const applied: number[] = [];
+    const frames: (() => void)[] = [];
+    const defaultView = {
+      requestAnimationFrame: (shown: () => void) => frames.push(shown),
+      setTimeout: (run: () => void, ms: number) => void (ms === 0 && run()),
+      clearTimeout: () => {},
+    };
+    const document = Object.assign(new FakeDocument(), { defaultView });
     const mirror = createMirror({
-      container: new FakeElement(new FakeDocument()) as unknown as HTMLElement,
+      container: new FakeElement(document) as unknown as HTMLElement,
       pipeline: new EventPipeline(),
       requestResync,
       composition: { open: () => open, send: () => order.push("sent") },
@@ -1710,8 +1795,8 @@ describe("what would end an IME's composition", () => {
       mirror.handle({ t: "snapshot", tab: "T1", epoch, seq, data: [full(1000 + seq)] });
     const change = (seq: number) =>
       mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq, data: [delta(1000 + seq)] });
-    /** The page takes out the box with recorder id `id`. */
-    const remove = (seq: number, id: number) => {
+    /** The page takes out the box with recorder id `id`; `more` of that change is to come. */
+    const remove = (seq: number, id: number, more = false) => {
       const event = {
         type: EventType.IncrementalSnapshot,
         timestamp: 1000 + seq,
@@ -1721,6 +1806,7 @@ describe("what would end an IME's composition", () => {
           attributes: [],
           removes: [{ id, parentId: 1 }],
           adds: [],
+          ...(more && { more: [] }),
         },
       } as eventWithTime;
       mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq, data: [event] });
@@ -1742,6 +1828,7 @@ describe("what would end an IME's composition", () => {
       change,
       remove,
       comeBack,
+      frame: () => frames.splice(0).forEach((shown) => shown()),
       end: () => (open = false),
     };
   }
@@ -1814,6 +1901,31 @@ describe("what would end an IME's composition", () => {
     expect(order).toEqual(["sent"]);
     vi.advanceTimersByTime(EDITABLE_PATCH_RETRY_MS * 2);
     expect(applied).toEqual([3, 4, 5]);
+    mirror.teardown();
+  });
+
+  it("keeps the order of what waits behind the parts of a large change", () => {
+    const { mirror, applied, change, remove, frame, end } = composing();
+    const field = { nodeType: 1, tagName: "DIV" };
+    const page = fakeRrweb.FakeReplayer.instances[0]!;
+    page.nodes.set(7, { contains: (node: object) => node === field });
+    (page.iframe.contentDocument as unknown as { activeElement: object }).activeElement = field;
+    remove(2, 9, true);
+    remove(3, 9);
+    // The field goes, with a conversation in its place.
+    remove(4, 7, true);
+    remove(5, 9);
+    change(6);
+    expect(applied).toEqual([3]);
+    frame();
+    expect(applied).toEqual([3, 4]);
+    change(7);
+    expect(applied).toEqual([3, 4]);
+    end();
+    mirror.compositionEnded();
+    expect(applied).toEqual([3, 4, 5]);
+    frame();
+    expect(applied).toEqual([3, 4, 5, 6, 7, 8]);
     mirror.teardown();
   });
 
