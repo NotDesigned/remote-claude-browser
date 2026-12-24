@@ -25,6 +25,9 @@ type PxFrame = Extract<Down, { t: "px" }>;
 type VideoMessage = Extract<Down, { t: "vid-cfg" | "vid" }>;
 type ScrollMessage = Extract<Down, { t: "px-areas" | "px-scrolled" }>;
 
+/** How many tabs left in the picture keep their last one, each some megabytes. */
+const KEPT_PICTURES = 4;
+
 export interface PxViewOptions {
   container: HTMLElement;
   send(message: SocketUp): void;
@@ -59,8 +62,18 @@ export function createPxView(options: PxViewOptions): PxView {
   let destroyed = false;
   /** What of each tab's page scrolls: it can be told before the first picture comes. */
   const areas = new Map<TabId, Extract<ScrollMessage, { t: "px-areas" }>["areas"]>();
+  /** The last pictures of tabs that were left, the oldest first: one is there at once on return. */
+  const kept = new Map<TabId, HTMLCanvasElement>();
   /** How many video frames have come. */
   let frames = 0;
+
+  const forget = (tab: TabId): boolean => {
+    const canvas = kept.get(tab);
+    kept.delete(tab);
+    const shown = canvas?.isConnected === true;
+    if (shown) canvas.remove();
+    return shown;
+  };
 
   const reset = () => {
     video?.close();
@@ -73,11 +86,16 @@ export function createPxView(options: PxViewOptions): PxView {
     surface = null;
   };
 
+  const show = (tab: TabId, canvas: HTMLCanvasElement) => {
+    options.onEnterPx(tab);
+    options.container.replaceChildren(canvas);
+    options.container.dataset.mirrorState = "px";
+  };
+
   const painted = (tab: TabId, view: PixelSurface) => {
     if (view.detachInput === undefined) {
-      options.onEnterPx(tab);
-      options.container.replaceChildren(view.canvas);
-      options.container.dataset.mirrorState = "px";
+      show(tab, view.canvas);
+      kept.delete(tab);
       view.detachInput = attachPxInput({
         canvas: view.canvas,
         scroll: view.scroll,
@@ -148,9 +166,10 @@ export function createPxView(options: PxViewOptions): PxView {
       if (message.t === "mode") {
         modes.set(message.tab, message.mode);
         if (message.mode === "dom") areas.delete(message.tab);
+        const wasKept = message.mode === "dom" && forget(message.tab);
         if (message.tab !== activeTab) return;
         if (message.mode === "dom") {
-          const wasVisible = surface?.detachInput !== undefined;
+          const wasVisible = wasKept || surface?.detachInput !== undefined;
           reset();
           if (wasVisible) {
             options.container.dataset.mirrorState = "building";
@@ -185,12 +204,18 @@ export function createPxView(options: PxViewOptions): PxView {
     },
     selectTab(tab) {
       if (destroyed || tab === activeTab) return;
+      if (activeTab !== null && surface?.detachInput && modes.get(activeTab) === "px")
+        kept.set(activeTab, surface.canvas);
+      for (const oldest of kept.keys()) if (kept.size > KEPT_PICTURES) kept.delete(oldest);
       reset();
       activeTab = tab;
+      const last = kept.get(tab);
+      if (last) show(tab, last);
     },
     getCanvas: () => (surface?.detachInput === undefined ? null : surface.canvas),
     destroy() {
       destroyed = true;
+      if (activeTab !== null) forget(activeTab);
       reset();
       modes.clear();
       areas.clear();
