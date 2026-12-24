@@ -33,24 +33,24 @@ const createHub = (runtime?: unknown) =>
     report: () => undefined,
   });
 
-it("a tab is left before its picture stops, and is in front again if no other one came", async () => {
+it("a tab is left before another one comes, and is in front again if none came", async () => {
   const steps: unknown[] = [];
   const runtime = {
     sid: "s1",
     browser: { ownsTarget: () => true },
     dialogs: { onFront: (tab: string) => steps.push(`${tab} in front`) },
-    pixels: { handle: async ({ tab }: { tab: string }) => void steps.push(`${tab} stops`) },
     tabs: {
       activeTabId: "T1",
       async handle(_: unknown, before: () => Promise<void>) {
         await before();
+        steps.push("the other one");
         throw new Error("closed");
       },
     },
   };
   const hub = createHub(runtime);
   await expect(hub.activateTab("s1", "T2")).rejects.toThrow("closed");
-  expect(steps).toEqual(["T2 in front", "T1 stops", "T1 in front"]);
+  expect(steps).toEqual(["T2 in front", "the other one", "T1 in front"]);
   await hub.close();
 });
 

@@ -142,6 +142,7 @@ export async function createClientRuntime(
     }
   });
   scoped.onTargetInfoChanged((info) => metadata.set(info.targetId, info));
+  const pages = () => [...targets.values()].filter((target) => target.type === "page");
   const frames = createFrameAddresses(scoped);
   const ownAgent: AgentLink = {
     msgs: async function* (target) {
@@ -170,7 +171,10 @@ export async function createClientRuntime(
     ...(deps.catchUpViewers === undefined
       ? {}
       : { catchUp: (tab: string, hub: TabHub) => deps.catchUpViewers!(sid, tab, hub) }),
-    onFront: (tab) => dialogs.onFront(tab),
+    onFront(tab) {
+      dialogs.onFront(tab);
+      pixels.front(tab);
+    },
   });
   const dialogs = createPageDialogs({
     sid,
@@ -185,19 +189,20 @@ export async function createClientRuntime(
   const isDriver = (id: string) => deps.isDriver(id, sid);
   const phone = deps.sessions.get(sid)?.phone === true;
   const nativeScreen = Boolean(account.identity.fingerprint);
-  const windowIds = new Map<string, number>();
-  const resizeWindow = scoped.sendBrowser
-    ? async (tab: string, width: number, height: number) => {
-        let windowId = windowIds.get(tab);
-        if (windowId === undefined) {
-          const found = (await scoped.sendBrowser!("Browser.getWindowForTarget", {
-            targetId: tab,
-          })) as { windowId: number };
-          windowId = found.windowId;
-          windowIds.set(tab, windowId);
-        }
-        await scoped.sendBrowser!("Browser.setContentsSize", { windowId, width, height });
-      }
+  const windows = scoped.sendBrowser
+    ? createPixelWindow({
+        sendBrowser: scoped.sendBrowser,
+        tabs: () => pages().map(({ targetId }) => targetId),
+        // Extensions do not run in a temporary tab's context.
+        moveOut: async (tab, bounds) => {
+          if (!account.browserZoom || scoped.isTemporary(tab)) return;
+          await account.browserZoom
+            .ownWindow(tab, bounds)
+            .catch((error) => report("client window failed", error));
+        },
+        display: account.display?.env,
+        onMenu: (tab, open) => areas.covered(tab, open),
+      })
     : undefined;
   const viewport = createViewportAgreement({
     send: scoped.send,
@@ -207,7 +212,7 @@ export async function createClientRuntime(
     mobile: phone,
     screen: account.identity.screen,
     nativeScreen,
-    ...(resizeWindow ? { resizeWindow } : {}),
+    ...(windows ? { resizeWindow: windows.resize } : {}),
     async pageSize(sessionId) {
       const { cssLayoutViewport: shown } = (await scoped.send(
         sessionId,
@@ -236,14 +241,6 @@ export async function createClientRuntime(
     },
     publish: (tab, areas) => publish({ t: "px-areas", tab, areas }),
   });
-  const pixelWindow =
-    deps.displayGrabbable && scoped.sendBrowser
-      ? createPixelWindow({
-          sendBrowser: scoped.sendBrowser,
-          display: account.display?.env,
-          onMenu: (tab, open) => areas.covered(tab, open),
-        })
-      : undefined;
   const acks = createAckScheduler({
     fence: (tab, n) => ownAgent.sendCmd(tab, { cmd: "fence", n }),
     standsStill: (tab) => dialogs.waits(tab),
@@ -289,7 +286,7 @@ export async function createClientRuntime(
     wheelScale: (tab) => tabs.hubFor(tab)?.pixelZoom ?? 1,
     nativePointer: async (message, { x, y }) => {
       const zoom = tabs.hubFor(message.tab)?.pixelZoom ?? 1;
-      return (await pixelWindow?.pointer({ ...message, vx: x * zoom, vy: y * zoom })) ?? false;
+      return (await windows?.pointer({ ...message, vx: x * zoom, vy: y * zoom })) ?? false;
     },
     viewportFor: (tab) => viewport.viewportFor(tab),
     // An AliasMode persona's platform is what the page sees; a native account runs on Linux.
@@ -299,15 +296,12 @@ export async function createClientRuntime(
   // What the input relay keeps per tab goes with the tab.
   scoped.onDetached((target) => {
     if (target.type !== "page" || targets.has(target.targetId)) return;
-    windowIds.delete(target.targetId);
     input.forgetTab(target.targetId);
     deps.onTabClosed?.(sid, target.targetId);
   });
   scoped.onSessionEvent("Page.frameNavigated", (sessionId, event) => {
     if (event.frame.parentId !== undefined) return;
-    const page = [...targets.values()].find(
-      (target) => target.type === "page" && target.sessionId === sessionId,
-    );
+    const page = pages().find((target) => target.sessionId === sessionId);
     if (page) input.resetTab(page.targetId);
   });
   const navigation = createNavigationController(scoped, (message) => {
@@ -317,7 +311,7 @@ export async function createClientRuntime(
   const theme = createClaudeTheme({
     copies: themeCopies,
     send: scoped.send,
-    pages: () => [...targets.values()].filter((target) => target.type === "page"),
+    pages,
     report: (message) => report("client theme not shown", new Error(message)),
   });
   scoped.onAttached((target) => {
@@ -343,11 +337,11 @@ export async function createClientRuntime(
     mobile: phone,
     screen: account.identity.screen,
     nativeScreen,
-    ...(resizeWindow ? { resizeWindow } : {}),
-    ...(pixelWindow
+    ...(windows ? { resizeWindow: windows.resize, ownWindow: windows.own } : {}),
+    ...(windows && deps.displayGrabbable
       ? {
           grab: {
-            window: pixelWindow,
+            window: windows,
             ...(account.display
               ? {
                   createEncoder: grabEncoderForDisplay(account.display.env),

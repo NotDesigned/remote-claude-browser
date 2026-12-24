@@ -353,16 +353,17 @@ describe("createTabLifecycle", () => {
         msgs: () => new MessageQueue(),
         sendCmd: vi.fn(async () => ({ reqId: 1, ok: true })),
       };
+      const published: Down[] = [];
       const lifecycle = createTabLifecycle({
         browser,
         agentLink,
         sessionId: "session/a",
         assetTokenKey: Buffer.alloc(32, 7),
-        publish: () => {},
+        publish: (message) => published.push(message),
       });
       const active = () =>
         lifecycle.tabsMessage().then((message) => message.tabs.find((tab) => tab.active)?.id);
-      return { browser, active };
+      return { browser, active, lifecycle, published };
     };
 
     it("comes to the front, and a page opened without an opener stays behind", async () => {
@@ -451,6 +452,20 @@ describe("createTabLifecycle", () => {
       browser.detach(chain[2]!);
       browser.detach(chain[1]!);
       await vi.waitFor(async () => expect(await active()).toBe("opener"));
+    });
+
+    it("sends nothing of a page that is back in its picture, which shows it", async () => {
+      const { browser, active, lifecycle, published } = setup();
+      for (const targetId of ["first", "second"])
+        browser.attach({ targetId, sessionId: `cdp-${targetId}`, type: "page" });
+      const show = async (tab: string) => {
+        await lifecycle.handle({ t: "nav", tab, action: "activate" });
+        expect(await active()).toBe(tab);
+        return published.splice(0).filter((down) => down.t === "resync");
+      };
+      expect(await show("second")).toHaveLength(1);
+      lifecycle.hubFor("first")!.mode = "px";
+      expect(await show("first")).toEqual([]);
     });
   });
 

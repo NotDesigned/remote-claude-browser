@@ -191,10 +191,9 @@ export function createViewerHub(deps: ViewerHubDeps) {
     if (deps.isStopping()) return;
     for (const sid of registry.sids()) publish(sid, deps.status(sid));
   }
-  async function stopPixels(runtime: ClientRuntime, exceptTab?: string) {
-    const holder = pixelCapacity.holder(runtime.sid);
-    if (holder?.sid === runtime.sid && holder.tab !== exceptTab)
-      await runtime.pixels.handle({ t: "mode", tab: holder.tab, mode: "dom" });
+  async function stopPixels(runtime: ClientRuntime) {
+    const tab = runtime.tabs.activeTabId;
+    if (tab !== undefined) await runtime.pixels.handle({ t: "mode", tab, mode: "dom" });
   }
 
   /**
@@ -248,6 +247,8 @@ export function createViewerHub(deps: ViewerHubDeps) {
         if (runtime.recovery.isBlocked(message.tab)) return;
         // Its size and its picture change once the page goes on, if both are still there then.
         await runtime.dialogs.answered(message.tab);
+        // It is for the tab in front, which may be on its way there.
+        await runtime.tabs.settled();
         if (!roles.isDriver(id) || !runtime.tabs.hubFor(message.tab)) return;
         await runtime.pixels.handle(message);
         publish(runtime.sid, { t: "px-capacity", available: pixelCapacity.available() });
@@ -292,12 +293,10 @@ export function createViewerHub(deps: ViewerHubDeps) {
   /** Another tab, a new one or `message.tab`, takes the place of the one in front. */
   const bringToFront = (runtime: ClientRuntime, message: Extract<Up, { t: "nav" }>) =>
     runtime.tabs
-      .handle(message, () => {
-        const tab = message.action === "activate" ? message.tab : undefined;
-        // First, as a page that waits for an answer would hold up what stops its picture.
-        runtime.dialogs.onFront(tab);
-        return stopPixels(runtime, tab);
-      })
+      .handle(message, async () =>
+        // First, as a page that waits for an answer would hold up what ends its picture.
+        runtime.dialogs.onFront(message.action === "activate" ? message.tab : undefined),
+      )
       // The same one as before, if it came to nothing.
       .finally(() => runtime.dialogs.onFront(runtime.tabs.activeTabId));
 

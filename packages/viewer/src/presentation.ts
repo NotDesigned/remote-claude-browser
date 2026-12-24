@@ -219,7 +219,6 @@ export function createPresentation(options: PresentationOptions) {
     tab = next;
     viewport = undefined;
     options.onTab(next);
-    options.onViewMode(modes.get(next) ?? entryMode ?? "dom");
     if (mirror.getActiveTab() !== null) mirror.selectTab(next);
     // A page this viewer kept takes input as soon as it is shown again.
     inputReady(

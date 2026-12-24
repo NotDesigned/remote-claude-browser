@@ -7,10 +7,11 @@
  *
  * Zoom normally belongs to a site across the whole profile, which would reshape every other session's
  * page. Only an extension can limit it to one tab, and CDP has no command for that, so the gateway
- * asks its own extension's worker (extension.ts).
+ * asks its own extension's worker (extension.ts). A window for a tab of its own is the same case.
  */
 import { withDeadline } from "../deadline";
 import type { CdpSend, TargetRef } from "../types";
+import type { Bounds } from "./pixel-window";
 
 /** Chromium's zoom steps. */
 export const ZOOM_LEVELS = [1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3] as const;
@@ -29,14 +30,23 @@ export function zoomLevelFor(dpr: number, w: number, h: number): number {
 
 /** The extension's part. Only the debugging targets' list knows which tab a CDP target is. */
 export const ZOOM_WORKER = `
-let zooming = Promise.resolve();
+let turn = Promise.resolve();
 // One at a time: the settings of a second would make a zoom of the whole site look like the tab's own.
-globalThis.zoomPage = (targetId, level) =>
-  (zooming = zooming.catch(() => {}).then(() => zoomTab(targetId, level)));
-const zoomTab = async (targetId, level) => {
-  const targets = await chrome.debugger.getTargets();
-  const { tabId } = targets.find(({ id }) => id === targetId) ?? {};
-  if (tabId === undefined) throw new Error("The page has no tab the extension can see");
+const inTurn = (task) => async (targetId, ...rest) => {
+  const run = async () => {
+    const targets = await chrome.debugger.getTargets();
+    const { tabId } = targets.find(({ id }) => id === targetId) ?? {};
+    if (tabId === undefined) throw new Error("The page has no tab the extension can see");
+    await task(tabId, ...rest);
+  };
+  await (turn = turn.catch(() => {}).then(run));
+};
+globalThis.ownWindow = inTurn(async (tabId, bounds) => {
+  const { windowId } = await chrome.tabs.get(tabId);
+  const { length } = await chrome.tabs.query({ windowId });
+  if (length > 1) await chrome.windows.create({ tabId, focused: false, ...bounds });
+});
+globalThis.zoomPage = inTurn(async (tabId, level) => {
   // A page that comes in between ends the tab's own zoom, and the level goes to its whole site, in
   // every session of the profile and for good. It is taken back there, as is one from before.
   const ownZoom = async (id) => (await chrome.tabs.getZoomSettings(id)).scope === "per-tab";
@@ -53,7 +63,7 @@ const zoomTab = async (targetId, level) => {
     for (const { id } of await chrome.tabs.query({})) await freeSite(id).catch(() => {});
   }
   throw new Error("The tab does not keep a zoom of its own");
-};
+});
 `;
 
 const DRAWN = `async (frames, level) => {
@@ -100,6 +110,8 @@ type Page = Pick<TargetRef, "targetId" | "sessionId">;
 export interface BrowserZoom {
   /** Zooms this page's tab alone, until its next document. The page takes it a moment later. */
   set(page: Page, level: number): Promise<void>;
+  /** Moves a page's tab out of a window it shares with others, into a new one. */
+  ownWindow(targetId: string, bounds: Required<Bounds>): Promise<void>;
   /**
    * Resolves once the page has drawn this many frames, at a zoom that was set if one is given. It
    * reports the zoom as its density, as the window has a density of 1. Rejects when the page goes
@@ -135,21 +147,23 @@ export function createBrowserZoom({ attach, send, inPage }: BrowserZoomDeps): Br
     })) as { exceptionDetails?: { text: string; exception?: { description?: string } } };
     if (failed) throw new Error(failed.exception?.description ?? failed.text);
   };
+  const call = async (name: string, targetId: string, argument: unknown): Promise<void> => {
+    const expression = `${name}(${JSON.stringify(targetId)}, ${JSON.stringify(argument)})`;
+    // A worker that crashed was loaded again: its old session says nothing about the new one.
+    for (let again = session !== undefined; ; again = false)
+      try {
+        return await withDeadline(ask(expression), ANSWER_MS, "The extension does not answer");
+      } catch (error) {
+        session = undefined;
+        if (!again) throw error;
+      }
+  };
   // A page's main frame has the id of its target.
   const inMainFrame = ({ targetId, sessionId }: Page, source: string, ...args: unknown[]) =>
     inPage(sessionId, source, { frameId: targetId, args });
   return {
-    async set({ targetId }, level) {
-      const expression = `zoomPage(${JSON.stringify(targetId)}, ${level})`;
-      // A worker that crashed was loaded again: its old session says nothing about the new one.
-      for (let again = session !== undefined; ; again = false)
-        try {
-          return await withDeadline(ask(expression), ANSWER_MS, "The extension does not answer");
-        } catch (error) {
-          session = undefined;
-          if (!again) throw error;
-        }
-    },
+    set: ({ targetId }, level) => call("zoomPage", targetId, level),
+    ownWindow: (targetId, bounds) => call("ownWindow", targetId, bounds),
     drawn: (page, frames, level) => inMainFrame(page, DRAWN, frames, level ?? null),
     notePlace: (page) => inMainFrame(page, NOTE_PLACE),
     takePlace: (page) => inMainFrame(page, TAKE_PLACE),

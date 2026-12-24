@@ -408,7 +408,8 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     // that tab is active, and a page's own new window, or its closing, is news to it.
     if (changed || number !== undefined) opts.publish(listed());
     const state = tabs.get(tabId);
-    if (changed && state !== undefined) publishCatchUp(state);
+    // One in the picture is shown by that.
+    if (changed && state?.hub.mode === "dom") publishCatchUp(state);
   };
 
   const activate = async (tabId: string, number?: number): Promise<void> => {
