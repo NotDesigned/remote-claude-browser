@@ -268,6 +268,34 @@ export async function callAgentBridge(
   });
 }
 
+/**
+ * Runs a function in the private world of the session's page, or of one of its frames. It gives what
+ * the function returns: by value, or as an object to ask more of.
+ */
+export async function callInBridgeWorld(
+  browser: BrowserHandle,
+  sessionId: string,
+  functionDeclaration: string,
+  options: { frameId?: string; args?: readonly unknown[]; returnByValue?: boolean } = {},
+): Promise<Protocol.Runtime.RemoteObject | undefined> {
+  const { frameId, args = [], returnByValue = true } = options;
+  if (frameId !== undefined) {
+    const expression = `(${functionDeclaration})(${args.map((arg) => JSON.stringify(arg)).join()})`;
+    return (await evaluateInFrame(browser, sessionId, frameId, expression, returnByValue)).result;
+  }
+  const objectId = agentBridgeChannel(browser, sessionId)?.objectId;
+  if (objectId === undefined)
+    throw new Error(`Recorder bridge for CDP session ${sessionId} is not ready`);
+  const answer = (await browser.send(sessionId, "Runtime.callFunctionOn", {
+    objectId,
+    functionDeclaration,
+    arguments: args.map((value) => ({ value })),
+    returnByValue,
+    silent: true,
+  })) as RuntimeRemoteResult;
+  return answer.result;
+}
+
 function frameCallExpression(
   channel: AgentBridgeChannel,
   method: "command" | "node",
@@ -304,26 +332,25 @@ function frameCallExpression(
 }
 
 /**
- * Talk to the agent of one particular frame. A session can hold several: a cross-origin frame in the
- * same process as its parent has no target of its own, and the bridge kept for a session belongs to
- * whichever frame announced itself last. Finding a frame's own context would take Runtime.enable,
- * which sites can detect. A private world can be asked for by frame id instead, and every world of
- * a document shares its events, which is how the agent is reached anyway.
+ * Evaluates in the private world of one particular frame. A session can hold several: a cross-origin
+ * frame in the same process as its parent has no target of its own, and the bridge kept for a session
+ * belongs to whichever frame announced itself last. Finding a frame's own context would take
+ * Runtime.enable, which sites can detect. A private world can be asked for by frame id instead.
  */
-export async function callFrameAgent(
+async function evaluateInFrame(
   browser: BrowserHandle,
   sessionId: string,
   frameId: string,
-  method: "command" | "node",
-  args: readonly unknown[],
+  expression: string,
+  returnByValue = false,
 ): Promise<RuntimeRemoteResult> {
   const channel = ensureAgentBridgeChannel(browser, sessionId);
   const worlds = (channel.frameWorlds ??= new Map());
   const evaluate = async (contextId: number) =>
     (await browser.send(sessionId, "Runtime.evaluate", {
-      expression: frameCallExpression(channel, method, args),
+      expression,
       contextId,
-      returnByValue: false,
+      returnByValue,
       silent: true,
     })) as RuntimeRemoteResult;
   const openWorld = async () => {
@@ -344,4 +371,19 @@ export async function callFrameAgent(
     worlds.delete(frameId);
     return evaluate(await openWorld());
   }
+}
+
+/**
+ * Talk to the agent of one particular frame: every world of a document shares its events, which is
+ * how the agent is reached anyway.
+ */
+export function callFrameAgent(
+  browser: BrowserHandle,
+  sessionId: string,
+  frameId: string,
+  method: "command" | "node",
+  args: readonly unknown[],
+): Promise<RuntimeRemoteResult> {
+  const channel = ensureAgentBridgeChannel(browser, sessionId);
+  return evaluateInFrame(browser, sessionId, frameId, frameCallExpression(channel, method, args));
 }

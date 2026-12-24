@@ -2,6 +2,27 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EventType, type Down, type Up } from "@mirror/protocol";
 import type { Mirror } from "./mirror";
 import { BRIEF_LOSS_MS, createPresentation, defersViewport, editingIn } from "./presentation";
+import type { PxView, PxViewOptions } from "./pxview";
+
+/** A picture that, left while it scrolls, still has a wheel for the page it showed. */
+vi.mock("./pxview", () => ({
+  createPxView({ send }: Pick<PxViewOptions, "send">): PxView {
+    let shown: string | undefined;
+    return {
+      handle: () => {},
+      selectTab(tab) {
+        if (shown !== undefined && shown !== tab) send(lastWheel(shown));
+        shown = tab;
+      },
+      getCanvas: () => null,
+      destroy: () => {},
+    };
+  },
+}));
+const lastWheel = (tab: string): Extract<Up, { t: "ptr" }> => ({
+  ...{ t: "ptr", tab, kind: "wheel", nodeId: -1, rx: 0, ry: 0, vx: 1, vy: 1, dy: -90 },
+  ...{ buttons: 0, mods: 0 },
+});
 
 function snapshot(tab = "a", w = 1280, h = 800): Extract<Down, { t: "snapshot" }> {
   return {
@@ -504,6 +525,18 @@ describe("viewer presentation", () => {
     controller.handle({ t: "mode", tab: "a", mode: "dom" });
     controller.handle(snapshot());
     expect(mirror.handle).toHaveBeenCalledExactlyOnceWith(snapshot());
+  });
+
+  it("lets a scroll that ends with its tab tell that page where it ends", () => {
+    const { controller, click, sent } = fixture();
+    controller.handle({ t: "mode", tab: "a", mode: "px" });
+    controller.handle(snapshot());
+    click("b");
+    const messages = sent();
+    const wheel = messages.findIndex((message) => message.t === "ptr");
+    expect(messages[wheel]).toEqual(lastWheel("a"));
+    // Before the page is left.
+    expect(messages.findIndex((message) => message.t === "nav")).toBeGreaterThan(wheel);
   });
 
   it("reuses matching geometry after a DOM resume and renegotiates after a resize or fresh join", () => {

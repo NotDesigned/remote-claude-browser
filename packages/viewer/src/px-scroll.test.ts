@@ -1,0 +1,409 @@
+import type { ScrollArea } from "@mirror/protocol";
+import { describe, expect, it } from "vitest";
+import { MARK_COLUMNS } from "./px-shift";
+import { areaAt, createPictureScroll, without } from "./px-scroll";
+
+const WIDTH = 100;
+const HEIGHT = 600;
+const HEADER = 40;
+/** The page's lines, each its own brightness: `ink(y)` is what the page has at height y. */
+const ink = (y: number) => {
+  const mixed = Math.imul(Math.floor(y / 5) ^ 0x5bd1e995, 0x2c1b3c6d);
+  return 40 + ((Math.imul(mixed ^ (mixed >>> 13), 0x297a2d39) >>> 24) % 199);
+};
+const PAPER = 250;
+
+/** A canvas that is one column of brightness, drawn into like a real one. */
+class FakeCanvas {
+  pixels: number[] = [];
+  private rows = 0;
+  width = 0;
+  get height() {
+    return this.rows;
+  }
+  set height(value: number) {
+    this.rows = value;
+    this.pixels = new Array<number>(value).fill(0);
+  }
+  get ownerDocument() {
+    return { createElement: () => new FakeCanvas() };
+  }
+  getContext() {
+    const at = (y: number, value: number) => {
+      if (y >= 0 && y < this.rows) this.pixels[y] = value;
+    };
+    return {
+      fillStyle: "",
+      fillRect: (_x: number, y: number, _w: number, h: number) => {
+        for (let row = y; row < y + h; row++) at(row, PAPER);
+      },
+      drawImage: (source: FakeCanvas, ...box: number[]) => {
+        const [sy, sh, dy, dh] =
+          box.length === 8
+            ? [box[1]!, box[3]!, box[5]!, box[7]!]
+            : [0, source.height, 0, source.height];
+        for (let row = 0; row < dh; row++)
+          at(dy + row, source.pixels[Math.floor(sy + ((row + 0.5) * sh) / dh)]!);
+      },
+      getImageData: (_x: number, _y: number, width: number, height: number) => ({
+        data: Uint8ClampedArray.from({ length: width * height * 4 }, (_, index) => {
+          const row = Math.floor(index / 4 / MARK_COLUMNS);
+          // Every second column is paper, so that lines have an edge.
+          return Math.floor(index / 4) % 2 ? PAPER : this.pixels[row]!;
+        }),
+      }),
+    };
+  }
+}
+
+const HEADER_BOX = { x: 0, y: 0, w: WIDTH, h: HEADER };
+/** A button over the page, as wide as it for the one column there is. */
+const BUTTON = { x: 0, y: 300, w: WIDTH, h: 40 };
+
+interface Look {
+  line?: (y: number) => number;
+  header?: boolean;
+  button?: boolean;
+  /** Pixels of the picture to one of the page. */
+  sharp?: number;
+}
+
+/** What the page shows when it is scrolled this far, under a header that stays. */
+function pictureAt(top: number, { line = ink, header = true, button, sharp = 1 }: Look = {}) {
+  const canvas = new FakeCanvas();
+  canvas.width = WIDTH * sharp;
+  canvas.height = HEIGHT * sharp;
+  canvas.pixels = canvas.pixels.map((_, row) => {
+    const y = Math.floor(row / sharp);
+    if (header && y < HEADER) return 1;
+    if (button && y >= BUTTON.y && y < BUTTON.y + BUTTON.h) return 2;
+    return line(y + top);
+  });
+  return canvas;
+}
+
+const area = (over: Partial<ScrollArea> = {}): ScrollArea => ({
+  x: 0,
+  y: 0,
+  w: WIDTH,
+  h: HEIGHT,
+  top: 1000,
+  max: 5000,
+  still: [HEADER_BOX],
+  ...over,
+});
+
+function setup(areas = [area()], enabled = true, look: Look = {}) {
+  let clock = 0;
+  const frames: (() => void)[] = [];
+  const canvas = pictureAt(1000, look);
+  const rested: FakeCanvas[] = [];
+  const scroll = createPictureScroll({
+    canvas: canvas as unknown as HTMLCanvasElement,
+    size: () => ({ width: WIDTH, height: HEIGHT }),
+    enabled: () => enabled,
+    rest(picture) {
+      rested.push(picture as unknown as FakeCanvas);
+      canvas.pixels = [...(picture as unknown as FakeCanvas).pixels];
+    },
+    now: () => clock,
+    nextFrame: (callback) => frames.push(callback),
+  });
+  scroll.areas(areas);
+  return {
+    scroll,
+    canvas,
+    rested,
+    frame(ms = 16) {
+      clock += ms;
+      for (const callback of frames.splice(0)) callback();
+    },
+    /** A wheel as the hand gives it: the picture moves, the page is told. */
+    wheel(dy: number): number {
+      const n = scroll.number();
+      if (scroll.begin(50, 300, dy)) {
+        scroll.move(dy);
+        scroll.told(scroll.toTell(0), n);
+      }
+      return n;
+    },
+    comes: (top: number, look: Look = {}) =>
+      scroll.picture(pictureAt(top, look) as unknown as CanvasImageSource, WIDTH, HEIGHT),
+  };
+}
+
+describe("a picture that scrolls with the hand", () => {
+  it("moves at once, leaves blank what no picture has shown, and keeps the header", () => {
+    const { wheel, frame, canvas } = setup();
+    wheel(100);
+    frame();
+    expect(canvas.pixels[HEADER - 1]).toBe(1);
+    // What was 100 further down is here now.
+    for (const y of [HEADER, 200, HEIGHT - 101]) expect(canvas.pixels[y]).toBe(ink(y + 1100));
+    for (const y of [HEIGHT - 100, HEIGHT - 1]) expect(canvas.pixels[y]).toBe(PAPER);
+  });
+
+  it("does not take what lay under the header for text when it scrolls up", () => {
+    const { wheel, frame, canvas } = setup();
+    wheel(-100);
+    frame();
+    for (const y of [HEADER, HEADER + 99]) expect(canvas.pixels[y]).toBe(PAPER);
+    expect(canvas.pixels[HEADER + 100]).toBe(ink(HEADER + 1000));
+  });
+
+  it("puts each picture where it belongs, and shows the last one plainly", () => {
+    const { wheel, frame, canvas, comes, scroll, rested } = setup();
+    wheel(100);
+    const last = wheel(50);
+    frame();
+    // The page has got to the first wheel: the hand stays where it is.
+    expect(comes(1100)).toBe(true);
+    expect(canvas.pixels[200]).toBe(ink(200 + 1150));
+    expect(canvas.pixels[HEIGHT - 51]).toBe(ink(HEIGHT - 51 + 1150));
+    expect(canvas.pixels[HEIGHT - 50]).toBe(PAPER);
+    expect(comes(1150)).toBe(true);
+    expect(canvas.pixels).toEqual(pictureAt(1150).pixels);
+    scroll.taken(last, true);
+    expect(rested).toHaveLength(1);
+    expect(comes(1150)).toBe(false);
+  });
+
+  it("shows earlier pictures again when the hand turns back", () => {
+    const { wheel, frame, canvas, comes } = setup();
+    wheel(300);
+    comes(1300);
+    wheel(-300);
+    frame();
+    expect(canvas.pixels.slice(HEADER + 300)).toEqual(pictureAt(1000).pixels.slice(HEADER + 300));
+    expect(canvas.pixels[200]).toBe(ink(200 + 1000));
+  });
+
+  it("shows an earlier picture at the size of the one that moves", () => {
+    // A page at rest has a picture with all the pixels of the screen; one that moves has fewer.
+    const { wheel, frame, canvas, comes } = setup([area()], true, { sharp: 3 });
+    wheel(260);
+    comes(1260);
+    wheel(-260);
+    frame();
+    expect(canvas.height).toBe(HEIGHT);
+    for (const y of [HEADER, 150, 299, 400]) expect(canvas.pixels[y]).toBe(ink(y + 1000));
+  });
+
+  it("leaves in its place what comes over the page only as it scrolls", () => {
+    const { wheel, frame, canvas, comes, scroll } = setup();
+    wheel(100);
+    // On the picture before the page has named it, and on the next one.
+    comes(1100, { button: true });
+    scroll.areas([area({ still: [HEADER_BOX, BUTTON] })]);
+    wheel(60);
+    frame();
+    const shown = () =>
+      canvas.pixels.map((pixel, y) => (pixel === 2 ? y : -1)).filter((y) => y >= 0);
+    const place = Array.from({ length: BUTTON.h }, (_, at) => BUTTON.y + at);
+    expect(shown()).toEqual(place);
+    // The text it lies over now is on an earlier picture.
+    expect(canvas.pixels[250]).toBe(ink(250 + 1160));
+    comes(1160, { button: true });
+    wheel(150);
+    frame();
+    expect(shown()).toEqual(place);
+    // The text it lay over then is on the first picture alone.
+    expect(canvas.pixels[150]).toBe(ink(150 + 1310));
+  });
+
+  it("does not go back when something comes over the page far ahead of its picture", () => {
+    const { wheel, frame, canvas, scroll } = setup();
+    wheel(390);
+    frame();
+    const before = canvas.pixels[60];
+    expect(before).toBe(ink(60 + 1390));
+    scroll.areas([area({ still: [HEADER_BOX, BUTTON] })]);
+    frame();
+    expect(canvas.pixels[60]).toBe(before);
+  });
+
+  it("takes for text again what a header that has gone lay over, once a picture says so", () => {
+    const { wheel, frame, canvas, comes, scroll } = setup();
+    wheel(100);
+    // It has been told to go, and is on the picture still.
+    scroll.areas([area({ still: [] })]);
+    comes(1100);
+    wheel(50);
+    frame();
+    expect(canvas.pixels.slice(0, HEADER)).toEqual(Array<number>(HEADER).fill(1));
+    comes(1150, { header: false });
+    wheel(50);
+    frame();
+    expect(canvas.pixels[10]).toBe(ink(10 + 1200));
+  });
+
+  it("does not go back, nor end elsewhere, where all lines are the same", () => {
+    const line = (y: number) => (y % 40 < 5 ? 60 : 250);
+    const { wheel, frame, comes, scroll, rested, canvas } = setup([area()], true, { line });
+    let last = 0;
+    for (let step = 1; step <= 6; step++) {
+      last = wheel(90);
+      // The page answers one wheel late.
+      scroll.taken(last - 1, false);
+      comes(1000 + step * 90, { line });
+      frame();
+      const lines = canvas.pixels.map((pixel, y) => (pixel === 60 ? y : -1)).filter((y) => y > 45);
+      expect(lines[0]! % 40).toBe((((-1000 - step * 90) % 40) + 40) % 40);
+    }
+    scroll.taken(last, false);
+    comes(1540, { line });
+    scroll.taken(last, true);
+    expect(rested).toHaveLength(1);
+  });
+
+  it("forgets its pictures when the page shows something else", () => {
+    const { wheel, frame, canvas, comes, scroll } = setup();
+    // Darker than any line of the first page.
+    const other = (y: number) => 3 + (ink(y) % 30);
+    scroll.taken(wheel(300), false);
+    comes(1300);
+    comes(1300, { line: other });
+    // What is above now was on a picture of the page before.
+    wheel(-250);
+    frame();
+    expect(canvas.pixels.filter((pixel) => pixel >= 40 && pixel !== PAPER)).toEqual([]);
+    expect(canvas.pixels.slice(HEADER)).toContain(PAPER);
+  });
+
+  it("stays where it is for a hand that does not reach the page", () => {
+    const { wheel, frame, canvas } = setup([area()], false);
+    wheel(100);
+    frame();
+    expect(canvas.pixels).toEqual(pictureAt(1000).pixels);
+  });
+
+  it("stops at the page's ends", () => {
+    const { wheel, frame, canvas } = setup([area({ top: 1000, max: 1030 })]);
+    wheel(400);
+    frame();
+    expect(canvas.pixels[200]).toBe(ink(200 + 1030));
+  });
+
+  it("goes back to a page that did not scroll, and does not run ahead of it again", () => {
+    const { wheel, frame, canvas, scroll, comes } = setup();
+    for (let time = 0; time < 2; time++) {
+      const n = wheel(100);
+      frame();
+      expect(canvas.pixels[200]).toBe(ink(200 + 1100));
+      // It takes the wheel for something else.
+      scroll.taken(n, false);
+      comes(1000);
+      expect(canvas.pixels[200]).toBe(ink(200 + 1100));
+      scroll.taken(n, true);
+      frame();
+      frame(200);
+      expect(canvas.pixels).toEqual(pictureAt(1000).pixels);
+    }
+    wheel(100);
+    frame();
+    expect(canvas.pixels).toEqual(pictureAt(1000).pixels);
+  });
+
+  it("neither runs ahead of a map nor lets a finger throw it, wherever on it", () => {
+    const { scroll, frame, comes } = setup();
+    const drag = (y: number) => {
+      const n = scroll.number();
+      expect(scroll.begin(50, y, 40)).toBe(true);
+      expect(scroll.move(40)).toBe(40);
+      scroll.told(40, n);
+      comes(1000);
+      scroll.taken(n, true);
+      // It ends there: the hand is told that nothing moves any more.
+      expect(scroll.move(40)).toBe(0);
+      frame();
+      frame(200);
+    };
+    expect(scroll.scrollable(50, 460)).toBe(true);
+    drag(460);
+    expect(scroll.scrollable(50, 460)).toBe(false);
+    drag(200);
+    for (const y of [120, 330, 540]) {
+      expect(scroll.begin(50, y, 40)).toBe(false);
+      expect(scroll.scrollable(50, y)).toBe(false);
+    }
+    // The rest of the page scrolls as before.
+    expect(scroll.scrollable(50, 590)).toBe(true);
+    expect(scroll.begin(50, 590, 40)).toBe(true);
+  });
+
+  it("goes to where a page that went less far is", () => {
+    const { wheel, frame, canvas, scroll, comes } = setup();
+    const n = wheel(200);
+    comes(1120);
+    expect(canvas.pixels[200]).toBe(ink(200 + 1200));
+    scroll.taken(n, true);
+    frame();
+    frame(200);
+    expect(canvas.pixels).toEqual(pictureAt(1120).pixels);
+  });
+
+  it("stays with a hand that slows down while the page has gone ahead of it", () => {
+    const { scroll, frame, canvas, comes } = setup();
+    expect(scroll.begin(50, 300, 40)).toBe(true);
+    scroll.move(40);
+    scroll.told(200, 1);
+    comes(1200);
+    scroll.taken(1, true);
+    scroll.move(10);
+    frame();
+    expect(canvas.pixels[200]).toBe(ink(200 + 1050));
+    // It rests, and the page is asked back.
+    scroll.told(scroll.toTell(0), 2);
+    comes(1050);
+    scroll.taken(2, true);
+    expect(canvas.pixels).toEqual(pictureAt(1050).pixels);
+    expect(comes(1050)).toBe(false);
+  });
+
+  it("times the way there and back by the pictures", () => {
+    const { wheel, frame, scroll, comes } = setup();
+    for (let time = 1; time < 20; time++) {
+      wheel(20);
+      frame(400);
+      comes(1000 + time * 20);
+    }
+    expect(scroll.delay()).toBeGreaterThan(370);
+  });
+});
+
+describe("what a wheel scrolls", () => {
+  const inner = area({ x: 20, y: 100, w: 50, h: 100, top: 0, max: 90, still: [] });
+  const outer = area({
+    still: [
+      { x: 0, y: 0, w: 100, h: 40 },
+      { x: 0, y: 500, w: 100, h: 100, inside: true },
+    ],
+  });
+
+  it("is the innermost that can go that way", () => {
+    expect(areaAt([inner, outer], 30, 150, 10)).toBe(inner);
+    expect(areaAt([inner, outer], 30, 150, -10)).toBe(outer);
+    expect(areaAt([inner, outer], 5, 150, 10)).toBe(outer);
+  });
+
+  it("is not what lies under a header beside it, but is under a composer in it", () => {
+    expect(areaAt([outer], 50, 20, 10)).toBeNull();
+    expect(areaAt([outer], 50, 550, 10)).toBe(outer);
+  });
+
+  it("is not known inside another document", () => {
+    expect(
+      areaAt([{ ...inner, blind: { x: 20, y: 100, hit: [30, 110] } }, outer], 30, 150, 10),
+    ).toBeNull();
+  });
+});
+
+it("cuts holes out of a box", () => {
+  const box = { x: 0, y: 0, w: 100, h: 100 };
+  expect(without(box, [{ x: -5, y: 0, w: 200, h: 10 }])).toEqual([{ x: 0, y: 10, w: 100, h: 90 }]);
+  const rest = without(box, [
+    { x: 40, y: 40, w: 20, h: 20 },
+    { x: 50, y: 50, w: 100, h: 5 },
+  ]);
+  expect(rest.reduce((sum, { w, h }) => sum + w * h, 0)).toBe(100 * 100 - 20 * 20 - 40 * 5);
+});

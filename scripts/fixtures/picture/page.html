@@ -1,0 +1,209 @@
+<!doctype html>
+<!-- A long conversation as claude.ai lays one out: a scroller over the whole height, a header above
+     it and a composer stuck to its end. Every line carries its number as a barcode, so that a
+     picture of the page says which part of it is shown (picture/viewer-probe.js).
+     `?like`: each line has the same words, and only while it scrolls the page has a button to its end
+     and a header that slides in on the way up. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>picture</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+      }
+      body {
+        font: 15px/20px sans-serif;
+        color: #222;
+        background: #fff;
+      }
+      #main {
+        position: relative;
+        height: 100%;
+      }
+      #scroller {
+        position: absolute;
+        inset: 0;
+        overflow-y: auto;
+      }
+      header {
+        position: absolute;
+        z-index: 2;
+        top: 0;
+        left: 0;
+        right: 14px;
+        height: 48px;
+        background: #f0c090;
+      }
+      #button {
+        position: absolute;
+        left: 150px;
+        top: 6px;
+        width: 120px;
+        height: 36px;
+        border: 0;
+        background: #3060c0;
+      }
+      .row {
+        height: 40px;
+        display: flex;
+        overflow: hidden;
+      }
+      .row i {
+        flex: none;
+        width: 8px;
+        height: 40px;
+      }
+      .row i.on {
+        background: #000;
+      }
+      .row i.clock {
+        background: linear-gradient(#000 50%, #fff 50%);
+      }
+      .row p {
+        margin: 0 0 0 16px;
+        padding: 10px 0;
+        white-space: nowrap;
+        overflow: hidden;
+      }
+      #thread {
+        padding: 48px 0 8px 12px;
+      }
+      #dock {
+        position: sticky;
+        bottom: 0;
+        padding-bottom: 12px;
+      }
+      #composer {
+        height: 88px;
+        background: #90c0f0;
+      }
+      #down {
+        position: absolute;
+        z-index: 3;
+        left: 132px;
+        bottom: 112px;
+        width: 36px;
+        height: 36px;
+        background: #f0f;
+      }
+      #down[hidden] {
+        display: none;
+      }
+      .like header {
+        transition: transform 0.2s;
+      }
+      .like header.away {
+        transform: translateY(-100%);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="main">
+      <header><button id="button" type="button" aria-label="press"></button></header>
+      <div id="scroller">
+        <div id="thread"></div>
+        <div id="dock"><div id="composer"></div></div>
+      </div>
+      <div id="down" hidden></div>
+    </div>
+    <script>
+      const words =
+        "the page answers what a person asks of it with code numbers lists and long lines of text that say how each part was made and why it is so".split(
+          " ",
+        );
+      const like = new URLSearchParams(location.search).has("like");
+      const scroller = document.getElementById("scroller");
+      const thread = document.getElementById("thread");
+      let seed = 7;
+      const word = () => words[(seed = (seed * 1103515245 + 12345) & 0x7fffffff) % words.length];
+      const same = Array.from({ length: 30 }, word).join(" ");
+      let html = "";
+      for (let row = 0; row < 3000; row++) {
+        let cells = '<i class="clock"></i>',
+          parity = 0;
+        for (let bit = 0; bit < 12; bit++) {
+          const on = (row >> bit) & 1;
+          parity ^= on;
+          cells += `<i class="${on ? "on" : ""}"></i>`;
+        }
+        cells += `<i class="${parity ? "" : "on"}"></i>`;
+        html += `<div class="row">${cells}<p>${like ? same : Array.from({ length: 30 }, word).join(" ")}</p></div>`;
+      }
+      thread.innerHTML = html;
+      scroller.scrollTop = 40000;
+      if (like) {
+        const down = document.getElementById("down");
+        const header = document.querySelector("header");
+        document.body.classList.add("like");
+        let last = scroller.scrollTop;
+        let rest;
+        scroller.addEventListener(
+          "scroll",
+          () => {
+            const top = scroller.scrollTop;
+            if (Math.abs(top - last) < 4) return;
+            header.classList.toggle("away", top > last);
+            last = top;
+            down.hidden = false;
+            clearTimeout(rest);
+            rest = setTimeout(() => (down.hidden = true), 700);
+          },
+          { passive: true },
+        );
+      }
+      const now = () => performance.timeOrigin + performance.now();
+      window.bench = { scrolls: [], presses: [], inputs: [] };
+      scroller.addEventListener("scroll", () => bench.scrolls.push([now(), scroller.scrollTop]), {
+        passive: true,
+      });
+      scroller.addEventListener("wheel", (event) => bench.inputs.push([now(), event.deltaY]), {
+        passive: true,
+      });
+      const button = document.getElementById("button");
+      button.addEventListener("mousedown", () => {
+        bench.presses.push(now());
+        button.dataset.on = button.dataset.on ? "" : "1";
+        button.style.background = button.dataset.on ? "#30c060" : "#3060c0";
+      });
+      // The page's own work: `busy(ms)` takes that much of every 100 ms from the main thread.
+      let timer;
+      bench.busy = (ms) => {
+        clearInterval(timer);
+        if (ms)
+          timer = setInterval(() => {
+            for (const end = performance.now() + ms; performance.now() < end;);
+          }, 100);
+      };
+      // A video of so many pixels a side, which no encoder makes small.
+      bench.play = (side) => {
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = side;
+        canvas.style.cssText = `position:absolute;left:150px;top:${scroller.scrollTop + 100}px`;
+        thread.append(canvas);
+        const ink = canvas.getContext("2d");
+        const noise = new ImageData(side, side);
+        for (let at = 0; at < noise.data.length; at++)
+          noise.data[at] = at % 4 < 3 ? Math.random() * 255 : 255;
+        const film = new OffscreenCanvas(side, side);
+        film.getContext("2d").putImageData(noise, 0, 0);
+        let turn = 0;
+        (function frame() {
+          turn += 0.01;
+          ink.setTransform(1, 0, 0, 1, side / 2, side / 2);
+          ink.rotate(turn);
+          ink.scale(3 + Math.sin(turn), 3 + Math.sin(turn));
+          ink.drawImage(film, -side / 2, -side / 2);
+          requestAnimationFrame(frame);
+        })();
+      };
+    </script>
+  </body>
+</html>

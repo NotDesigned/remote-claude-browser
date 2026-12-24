@@ -43,6 +43,8 @@ export interface VideoStream {
   decode(message: VideoFrameMessage): void;
   /** No stream is running, or none can be decoded from here without a keyframe. */
   needKeyframe(): void;
+  /** Calls back once every frame given so far has come out, which is now when none is inside. */
+  afterFrames(callback: () => void): void;
   close(): void;
 }
 
@@ -58,11 +60,19 @@ export function createVideoStream(options: VideoStreamOptions): VideoStream {
   let size = { w: 1, h: 1 };
   let failures: number[] = [];
   let closed = false;
-  const repeats = new Set<number>();
+  /** The newest frame that went in and came out, by timestamp, and what waits for one to come out. */
+  let given = 0;
+  let out = 0;
+  const waiting: { frame: number; callback: () => void }[] = [];
+  const cameOut = (frame: number) => {
+    out = frame;
+    while (waiting.length > 0 && waiting[0]!.frame <= out) waiting.shift()!.callback();
+  };
 
   const closeDecoder = () => {
     if (decoder !== null && decoder.state !== "closed") decoder.close();
     decoder = null;
+    cameOut(given);
   };
   const needKeyframe = () => {
     waitingForKey = true;
@@ -84,14 +94,15 @@ export function createVideoStream(options: VideoStreamOptions): VideoStream {
   return {
     configure(message) {
       closeDecoder();
-      repeats.clear();
       waitingForKey = true;
       nextSeq = null;
       try {
         decoder = createDecoder({
           output(frame) {
-            if (closed || repeats.delete(frame.timestamp)) frame.close();
+            const { timestamp } = frame;
+            if (closed) frame.close();
             else options.onFrame(frame, size.w, size.h);
+            cameOut(timestamp);
           },
           error: fail,
         });
@@ -115,7 +126,7 @@ export function createVideoStream(options: VideoStreamOptions): VideoStream {
       size = { w: message.w, h: message.h };
       try {
         timestamp += 33_333;
-        if (message.repeat) repeats.add(timestamp);
+        given = timestamp;
         decoder.decode(
           createChunk({
             type: message.key ? "key" : "delta",
@@ -128,6 +139,10 @@ export function createVideoStream(options: VideoStreamOptions): VideoStream {
       }
     },
     needKeyframe,
+    afterFrames(callback) {
+      if (closed || out >= given) callback();
+      else waiting.push({ frame: given, callback });
+    },
     close() {
       closed = true;
       closeDecoder();

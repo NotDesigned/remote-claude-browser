@@ -46,6 +46,7 @@
  * viewer stalled for STALL_CLOSE_MS (30 s), or whose backlog passes HARD_CAP_BYTES (64 MiB), is
  * closed and reconnects. Slow viewers cost O(1) memory and never hold back the others.
  */
+import type { ScrollArea } from "./agent";
 import type { PageAnswer, PageAsk } from "./asks";
 import { REMOTE_FOCUS_EVENT } from "./focus";
 import type { NotifyContent, NotifyEventType, NotifyPermission, NotifyPolicy } from "./notify";
@@ -343,12 +344,20 @@ export type Down =
       tab: TabId;
       seq: number;
       key: boolean;
-      /** Decoded to stay in step with the stream, but shows nothing new. */
-      repeat?: boolean;
       w: number;
       h: number;
       data: Uint8Array;
     }
+  /**
+   * What of the page in the picture scrolls, the innermost first. Sent again when it changes, and
+   * after a scroll, whose end moves `top`.
+   */
+  | { t: "px-areas"; tab: TabId; areas: ScrollArea[] }
+  /**
+   * The page has taken the picture view's wheels up to number `n` (`ptr.n`). `shown`: the pictures
+   * sent before this message show all that came of them.
+   */
+  | { t: "px-scrolled"; tab: TabId; n: number; shown?: true }
   /** Frames per second at each stage on the gateway, for diagnosing a slow picture. */
   | { t: "px-stats"; tab: TabId; captureFps: number; encodeFps: number; dropFps: number }
   /** A stylesheet that following snapshots refer to by this hash (see sheets.ts). */
@@ -467,6 +476,8 @@ export type Up =
       /** Wheel deltas. */
       dx?: number;
       dy?: number;
+      /** A picture view numbers its wheels, and hears which the page has taken (`px-scrolled`). */
+      n?: number;
       clicks?: 1 | 2 | 3;
       /**
        * Input sequence number, per tab from 1. It goes on across a page's connections when they
@@ -543,11 +554,12 @@ export type Up =
   /** The video decoder lost its place and needs a new stream from a keyframe. */
   | { t: "vid-key"; tab: TabId }
   /**
-   * The viewer received one `px` frame. The gateway keeps at most a couple of frames in flight
-   * per viewer and replaces any newer waiting frame, so slow links show the latest picture
-   * instead of a growing queue hidden in proxy and TCP buffers.
+   * The viewer received one `px` frame, or the `vid` frame `seq`. The gateway keeps at most a couple
+   * of `px` frames in flight per viewer and replaces any newer waiting frame, and it stops the video
+   * while its frames wait on their way, so slow links show the latest picture instead of a growing
+   * queue hidden in proxy and TCP buffers.
    */
-  | { t: "px-ack"; tab: TabId }
+  | { t: "px-ack"; tab: TabId; seq?: number }
   | {
       t: "resync-req";
       tab: TabId;
@@ -629,6 +641,8 @@ const SOCKET_DOWN_TAGS = tagsOf<Exclude<SocketDown, { t: "vid" }>>({
   "view-ok": true,
   css: true,
   "vid-cfg": true,
+  "px-areas": true,
+  "px-scrolled": true,
   "px-stats": true,
   px: true,
   "rtc-sig": true,
@@ -843,7 +857,7 @@ export function resyncNode(value: unknown): number | undefined {
 /**
  * Binary video frames, for the same reason as pixel frames below:
  * [0x56 'V'][version 1][tab length u16][tab UTF-8][width u16][height u16][seq u32]
- * [flags u8: 1 keyframe, 2 repeat][encoded bytes].
+ * [flags u8: 1 keyframe][encoded bytes].
  */
 const VID_BINARY_MAGIC = 0x56;
 const VID_BINARY_VERSION = 1;
@@ -861,7 +875,7 @@ export function encodeVidBinary(message: Extract<Down, { t: "vid" }>): Uint8Arra
   view.setUint16(at, Math.max(0, Math.min(0xffff, Math.round(message.w))));
   view.setUint16(at + 2, Math.max(0, Math.min(0xffff, Math.round(message.h))));
   view.setUint32(at + 4, message.seq);
-  frame[at + 8] = (message.key ? 1 : 0) | (message.repeat ? 2 : 0);
+  frame[at + 8] = message.key ? 1 : 0;
   frame.set(message.data, at + 9);
   return frame;
 }
@@ -884,7 +898,6 @@ export function decodeVidBinary(
     h: view.getUint16(at + 2),
     seq: view.getUint32(at + 4),
     key: (bytes[at + 8]! & 1) === 1,
-    repeat: (bytes[at + 8]! & 2) === 2,
     data: bytes.subarray(at + 9),
   };
 }
