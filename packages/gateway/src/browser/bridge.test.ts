@@ -55,11 +55,14 @@ describe("calling a frame's agent", () => {
     expect(worlds).toBe(2);
   });
 
-  it("passes the agent's chunks to the binding as they are, without a JSON envelope", () => {
-    const browser = browserWith(() => ({ result: {} }));
-    const channel = ensureAgentBridgeChannel(browser, "outbound-session");
+  /** The bridge in a window that shows `document`; `tick` is one turn of its timer. */
+  function isolatedWorld(document: EventTarget) {
+    const channel = ensureAgentBridgeChannel(
+      browserWith(() => ({ result: {} })),
+      "outbound-session",
+    );
     const received: string[] = [];
-    const document = new EventTarget();
+    let tick = () => {};
     const context = vm.createContext({
       window: Object.assign(new EventTarget(), {
         document,
@@ -77,7 +80,10 @@ describe("calling a frame's agent", () => {
         }
       },
       document,
-      setInterval: () => 1,
+      setInterval: (callback: () => void) => {
+        tick = callback;
+        return 1;
+      },
       setTimeout: (callback: () => void) => callback(),
       clearInterval: () => undefined,
       JSON,
@@ -86,12 +92,30 @@ describe("calling a frame's agent", () => {
       [channel.rtcBindingName]: () => undefined,
     });
     vm.runInContext(isolatedAgentBridgeSource(channel), context);
+    return { channel, context, received, tick: () => tick() };
+  }
+
+  it("passes the agent's chunks to the binding as they are, without a JSON envelope", () => {
+    const document = new EventTarget();
+    const { channel, received } = isolatedWorld(document);
     const chunk = 'M2|1|0|0|1|{"kind":"rrweb","text":"a \\"quoted\\"\\nline"}';
     document.dispatchEvent(
       new CustomEvent(channel.outboundEventName, { detail: `agent\n${chunk}` }),
     );
     document.dispatchEvent(new CustomEvent(channel.outboundEventName, { detail: "no lane" }));
     expect(received).toEqual([chunk]);
+  });
+
+  it("hears the next document of its window from the moment it says there that it is ready", () => {
+    const { channel, context, received, tick } = isolatedWorld(new EventTarget());
+    // The recorder there sends what it has as soon as it hears that, and says the first of it once.
+    const next = new EventTarget();
+    next.addEventListener(channel.readyEventName, () =>
+      next.dispatchEvent(new CustomEvent(channel.outboundEventName, { detail: "agent\nhello" })),
+    );
+    context.document = next;
+    tick();
+    expect(received).toEqual(["hello"]);
   });
 
   it("sends a command through the channel's private event, whatever it contains", async () => {

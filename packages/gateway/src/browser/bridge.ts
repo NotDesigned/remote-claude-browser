@@ -183,6 +183,9 @@ export function isolatedAgentBridgeSource(channel: AgentBridgeChannel): string {
       rtcBinding = typeof globalThis[rtcBindingName] === "function"
         ? globalThis[rtcBindingName] : rtcBinding;
       if (typeof emitBinding !== "function" || typeof rtcBinding !== "function") return;
+      // The page may show its next document since: before the recorder there sends what it has, this
+      // has to listen. Adding the same function again does nothing.
+      nativeAddEventListener.call(document, outboundEventName, onOutbound);
       nativeDispatchEvent.call(document, new NativeCustomEvent(readyEventName));
     };
     IsolatedAgent.followDocument(window, readyEventName + "?")(() => {
