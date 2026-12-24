@@ -6,14 +6,15 @@
  * its own from the start, and its snapshots carry them as an ordinary stylesheet.
  */
 
-import { EventType, IncrementalSource, type eventWithTime } from "@mirror/protocol";
+import type { eventWithTime } from "@mirror/protocol";
 import { encodeBase64 } from "./base64";
 import { apply, construct, mapHas, mapSet, NativeString, weakMapGet, weakMapSet } from "./captured";
+import { mutationEvent } from "./mutation";
 import { cycleCheckedProxy, replaceMethod, type NativeMask } from "./native-mask";
 
 const SYNTHETIC_STYLE_ID = 1_000_000_000;
-/** Lets several fonts arriving together cost one more snapshot. */
-const LATE_FONT_SNAPSHOT_DELAY_MS = 500;
+/** Lets several fonts arriving together cost one more stylesheet. */
+const LATE_FONT_DELAY_MS = 500;
 
 const DESCRIPTORS: Record<string, string> = {
   style: "font-style",
@@ -213,7 +214,7 @@ export function installFontCapture(target: Window, options: FontCaptureOptions =
           lateTimer = schedule(() => {
             lateTimer = null;
             options.onLateFont?.();
-          }, LATE_FONT_SNAPSHOT_DELAY_MS);
+          }, LATE_FONT_DELAY_MS);
       }
       return result;
     };
@@ -279,15 +280,5 @@ let lateStyles = 0;
 export function lateFontsEvent(head: number, css: string): eventWithTime | null {
   if (css === "" || head < 0) return null;
   const node = styleNode(SYNTHETIC_STYLE_ID + ++lateStyles, css);
-  return {
-    type: EventType.IncrementalSnapshot,
-    data: {
-      source: IncrementalSource.Mutation,
-      texts: [],
-      attributes: [],
-      removes: [],
-      adds: [{ parentId: head, nextId: null, node }],
-    },
-    timestamp: Date.now(),
-  } as unknown as eventWithTime;
+  return mutationEvent({ adds: [{ parentId: head, nextId: null, node }] });
 }
