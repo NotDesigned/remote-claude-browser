@@ -254,6 +254,7 @@ const scenes: Record<string, () => Promise<string>> = {
     await viewer.send({ t: "nav", tab, action: "newtab", url: settings.env.MIRROR_START_URL });
     await until("a second tab", async () => (await viewer.tabs()).length === 2);
     const second = (await viewer.tabs())[1]!;
+    await until("its page", async () => (await remote(second, "typeof bulk")) === "function");
     await settledOn(second);
     await strip(0);
     await settledOn(tab);
