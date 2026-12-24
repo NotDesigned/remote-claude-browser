@@ -161,7 +161,8 @@ export function ffmpegArguments(crf: number): string[] {
 export function ffmpegGrabArguments(crf: number, region: GrabRegion, display: string): string[] {
   return [
     ...["-hide_banner", "-loglevel", "error"],
-    ...["-fflags", "nobuffer", "-flags", "low_delay"],
+    // Without nobuffer, which throws away the first picture: the next is a frame's time later.
+    ...["-flags", "low_delay"],
     ...["-f", "x11grab", "-draw_mouse", "0", "-framerate", String(GRAB_FPS)],
     ...["-video_size", `${region.width}x${region.height}`, "-i", `${display}+${region.left},0`],
     // Only a picture that changed at all goes on, so a still page costs nothing to send or show.
@@ -245,7 +246,7 @@ export const jpegGrabForDisplay =
   (region, events) => {
     return startFfmpeg(
       [
-        ...["-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay"],
+        ...["-hide_banner", "-loglevel", "error", "-flags", "low_delay"],
         ...["-f", "x11grab", "-draw_mouse", "0", "-framerate", "8"],
         ...[
           "-video_size",
