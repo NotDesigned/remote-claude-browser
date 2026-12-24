@@ -56,7 +56,7 @@ import {
   setStitchKey,
 } from "./stitch";
 import { markScrollEnd } from "./scroll-end";
-import { whenPaintable } from "./paintable";
+import { createPaintableWait } from "./paintable";
 import { createInSightFirst } from "./in-sight";
 
 /**
@@ -136,6 +136,7 @@ const UNRECORDED_POINTER = {
 
   // Must precede record() so rrweb's shadow observer and initial snapshot use the retained roots.
   installClosedShadowShim(mask);
+  const whenPaintable = createPaintableWait(window);
 
   // What belongs to one document: made at the end for each that the window shows.
   let emitter: Emitter;
@@ -245,7 +246,7 @@ const UNRECORDED_POINTER = {
       // Its own type only has rrweb's own times (patches/@rrweb__record@2.1.1.patch). A frame of
       // another site keeps `load`: it is small, and may be a challenge.
       ...(isTop && {
-        recordAfter: ((begin: () => void) => whenPaintable(window, begin)) as unknown as "load",
+        recordAfter: whenPaintable as unknown as "load",
       }),
       sampling: {
         ...UNRECORDED_POINTER,
@@ -369,7 +370,9 @@ const UNRECORDED_POINTER = {
         },
       });
     }
-    if (started) record.nextDocument();
+    // As of any page: not before its stylesheets are there. One written anew may never be parsed.
+    if (started && isTop && !reopened) whenPaintable(() => record.nextDocument());
+    else if (started) record.nextDocument();
     else startRecording();
     started = true;
     if (

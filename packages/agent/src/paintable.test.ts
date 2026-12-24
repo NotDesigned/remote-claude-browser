@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, it, vi } from "vitest";
-import { whenPaintable } from "./paintable";
+import { createPaintableWait } from "./paintable";
 
 type Listener = (event: object) => void;
 class FakeTarget {
@@ -69,7 +69,7 @@ function page(links: Record<string, unknown>[] = [], styles: Record<string, unkn
     clearTimeout,
   });
   const begun = vi.fn();
-  whenPaintable(window as unknown as Parameters<typeof whenPaintable>[0], begun);
+  createPaintableWait(window as unknown as Window & typeof globalThis)(begun);
   const fire = (at: FakeTarget, type: string, target: unknown = at) => {
     for (const listener of [...(at.listeners.get(type) ?? [])]) listener(new of.Event({ target }));
   };

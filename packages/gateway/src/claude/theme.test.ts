@@ -164,6 +164,9 @@ describe("Claude's theme", () => {
       const session = new Storage();
       const doc = { documentElement: { dataset: {} as Record<string, string> } };
       const win = {
+        get top() {
+          return win;
+        },
         origin: "https://claude.ai",
         localStorage,
         Function: RealmFunction,
@@ -254,11 +257,18 @@ describe("Claude's theme", () => {
       nativeTexts.set(Storage.prototype.getItem, "function getItem() { [native code] }");
       nativeTexts.set(Storage.prototype.setItem, "function setItem() { [native code] }");
       nativeTexts.set(Storage.prototype.removeItem, "function removeItem() { [native code] }");
-      new Function("Storage", "window", themeCopySource("dark"))(Storage, {
+      const frame = {
+        top: {},
         origin: "https://claude.ai",
         localStorage: new Storage(),
         Function: RealmFunction,
-      });
+      };
+      const run = new Function("Storage", "window", "location", themeCopySource("dark"));
+      // A blank frame in the page has its origin, and no theme of its own.
+      const { getItem } = Storage.prototype;
+      run(Storage, frame, { origin: "null" });
+      expect(Storage.prototype.getItem).toBe(getItem);
+      run(Storage, Object.assign(frame, { top: frame }), { origin: "null" });
 
       for (const [key, length] of [
         ["getItem", 1],
@@ -284,10 +294,14 @@ describe("Claude's theme", () => {
       class Storage {}
       const before = Storage.prototype;
       const getItem = before.constructor;
-      new Function("Storage", "window", themeCopySource("dark"))(Storage, {
-        origin: "https://example.com",
-        localStorage: new Storage(),
-      });
+      new Function("Storage", "window", "location", themeCopySource("dark"))(
+        Storage,
+        {
+          origin: "https://example.com",
+          localStorage: new Storage(),
+        },
+        { origin: "https://example.com" },
+      );
       expect(Object.keys(Storage.prototype)).toEqual([]);
       expect(before.constructor).toBe(getItem);
     });

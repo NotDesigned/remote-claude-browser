@@ -25,7 +25,7 @@ export function parseStoredTheme(stored: unknown): ThemePreference | null {
 }
 
 /** Not by the address, which is about:blank while the scripts of a window that Claude opens start. */
-const onClaude = `window.origin === ${JSON.stringify(CLAUDE_ORIGIN)}`;
+const onClaude = `(window === window.top ? window.origin : location.origin) === ${JSON.stringify(CLAUDE_ORIGIN)}`;
 
 /** Also tells the running page, which otherwise only reads the setting when it starts. */
 export function setThemeExpression(theme: ThemePreference): string {
