@@ -289,7 +289,9 @@ export async function createClientRuntime(
     showsDocument: (tab, epoch) => tabs.hubFor(tab)?.showsDocument(epoch) === true,
     noteInput(tab, hover) {
       tabs.hubFor(tab)?.noteInput({ hover });
-      if (!hover) dialogs.used(tab);
+      if (hover) return;
+      dialogs.used(tab);
+      scoped.used(tab);
     },
     wheelScale: (tab) => tabs.hubFor(tab)?.pixelZoom ?? 1,
     nativePointer: async (message, { x, y }) => {

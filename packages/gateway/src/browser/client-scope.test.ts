@@ -251,9 +251,9 @@ describe("shared-browser client scopes", () => {
       a.onTargetInfoChanged(described);
       expect(await a.openClaudePanel("shop")).toBe("panel-shop");
       await settled();
-      expect(attached).toHaveBeenLastCalledWith(
-        expect.objectContaining({ targetId: "panel-shop", openerTabId: "shop", panel: true }),
-      );
+      // Whoever pressed the button brings it to the front.
+      const panel = { targetId: "panel-shop", openerTabId: "shop", panel: true, behind: true };
+      expect(attached).toHaveBeenLastCalledWith(expect.objectContaining(panel));
       expect(described).toHaveBeenLastCalledWith(
         expect.objectContaining({ url: "chrome-extension://claude/sidepanel.html" }),
       );
@@ -273,7 +273,46 @@ describe("shared-browser client scopes", () => {
       pool.dispose();
     });
 
-    it("gives the tabs it opens to the session of their window, or of the panel", async () => {
+    it("opens one panel for two presses in a row", async () => {
+      const { browser, claude, pool, a } = setup();
+      await openPage(browser, a, page("shop"));
+      browser.sendBrowser.mockClear();
+      const presses = [a.openClaudePanel("shop"), a.openClaudePanel("shop")];
+      expect(await Promise.all(presses)).toEqual(["panel-shop", "panel-shop"]);
+      expect(claude.openPanel).toHaveBeenCalledOnce();
+      const attaching = browser.sendBrowser.mock.calls.filter(
+        ([method]) => method === "Target.attachToTarget",
+      );
+      expect(attaching).toHaveLength(1);
+      pool.dispose();
+    });
+
+    it("closes with a panel open, which goes by itself with its page", async () => {
+      const { browser, pool, a } = setup();
+      await openPage(browser, a, page("shop"));
+      await openPage(browser, a, page("work"));
+      await a.openClaudePanel("shop");
+      const sendBrowser = browser.sendBrowser.getMockImplementation()!;
+      browser.sendBrowser.mockImplementation(async (method, params = {}) => {
+        if (method === "Target.closeTarget") {
+          if (!browser.refs.has(params.targetId as string))
+            throw new Error("Protocol error: No target with given id found");
+          // Its page takes the panel along, and Claude just closed the tab it worked in.
+          for (const id of ["panel-shop", "work"])
+            if (browser.refs.has(id)) browser.detach(browser.refs.get(id)!);
+        }
+        return sendBrowser(method, params);
+      });
+      await a.close();
+      expect(pool.scope("a").targets()).toEqual([]);
+      const closed = browser.sendBrowser.mock.calls
+        .filter(([method]) => method === "Target.closeTarget")
+        .map(([, params]) => params!.targetId);
+      expect(closed).toEqual(["shop", "work"]);
+      pool.dispose();
+    });
+
+    it("gives the tabs it opens to the session of their window, or to the one used last", async () => {
       const { browser, windows, pool, a, b } = setup();
       await openPage(browser, a, page("shop"));
       await openPage(browser, b, page("news"));
@@ -291,10 +330,23 @@ describe("shared-browser client scopes", () => {
       expect(await open("sign-in", ["shop"])).toEqual(["a", "shop", undefined]);
       expect(await open("window-1", [])).toEqual(["b", "news", undefined]);
       await a.openClaudePanel("shop");
+      await a.sendBrowser!("Target.activateTarget", { targetId: "panel-shop" });
       expect(await open("work", ["shop"])).toEqual(["a", "panel-shop", true]);
       expect(await open("window-2", [])).toEqual(["a", "panel-shop", undefined]);
-      await a.sendBrowser!("Target.closeTarget", { targetId: "panel-shop" });
-      expect(await open("window-3", [])).toEqual(["b", "news", undefined]);
+      // Two panels: the one opened last is not the one in use.
+      await b.openClaudePanel("news");
+      await b.sendBrowser!("Target.activateTarget", { targetId: "panel-news" });
+      expect(await open("window-3", [])).toEqual(["b", "panel-news", undefined]);
+      a.used("panel-shop");
+      expect(await open("window-4", [])).toEqual(["a", "panel-shop", undefined]);
+      b.used("news");
+      expect(await open("window-5", [])).toEqual(["b", "news", undefined]);
+      // What another session names is not its own.
+      b.used("panel-shop");
+      expect(await open("window-6", [])).toEqual(["b", "news", undefined]);
+      // Gone meanwhile, it is the one before it.
+      await b.sendBrowser!("Target.closeTarget", { targetId: "news" });
+      expect(await open("window-7", [])).toEqual(["a", "panel-shop", undefined]);
       expect(pool.ownerOf("start")).toBeUndefined();
       pool.dispose();
     });
