@@ -128,9 +128,12 @@ export function multipartFrame(jpeg: Buffer): Buffer {
   ]);
 }
 
-/** JPEG and the display are both full-range; an unconverted stream would show washed-out text. */
+/**
+ * JPEG and the display are both full-range; an unconverted stream would show washed-out text. Without
+ * accurate_rnd colours are rounded down, which made claude.ai's cream paper a green one.
+ */
 const TO_VIDEO_COLORS =
-  "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_range=tv:out_color_matrix=bt709,format=yuv420p";
+  "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_range=tv:out_color_matrix=bt709:flags=bicubic+accurate_rnd,format=yuv420p";
 
 /**
  * A page that scrolls is the same picture, moved: found, it costs a few kilobytes; not found, all its
