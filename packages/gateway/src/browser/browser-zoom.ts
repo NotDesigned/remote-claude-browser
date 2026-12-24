@@ -1,20 +1,22 @@
 /**
- * Browser-level page zoom, which is what lets the screencast reach device resolution.
+ * Browser-level page zoom, which is what lets the picture reach device resolution.
  *
- * Chromium's screencast stops at CSS pixels of the window. A window twice as wide at 200% zoom shows
- * the page exactly as a 2x display does (same layout, same devicePixelRatio) while the screencast
- * sees twice the pixels. Zoom normally belongs to a site across the whole profile, which would
- * reshape every other session's page. Only an extension can limit it to one tab, and CDP has no
- * command for that, so the page's title carries the request to our extension (extension.ts).
+ * The picture has the pixels of the window. A window twice as wide at 200% zoom shows the page
+ * exactly as a 2x display does: same layout, same devicePixelRatio, hairlines and native menus
+ * included. Emulated density draws none of these: the page lays out at 1x and is then enlarged.
+ *
+ * Zoom normally belongs to a site across the whole profile, which would reshape every other session's
+ * page. Only an extension can limit it to one tab, and CDP has no command for that, so the gateway
+ * asks its own extension's worker (extension.ts).
  */
-import { randomUUID } from "node:crypto";
+import { withDeadline } from "../deadline";
+import type { CdpSend, TargetRef } from "../types";
 
 /** Chromium's zoom steps. */
 export const ZOOM_LEVELS = [1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3] as const;
 const MAX_ZOOMED_SIDE = 3840;
-const TITLE_PREFIX = "mirror-zoom:";
-/** Long enough for the title to reach the browser process, which tells the extension. */
-const TITLE_HOLD_MS = 150;
+/** The worker answers within milliseconds; one that has crashed never does. */
+const ANSWER_MS = 3_000;
 
 /** The largest step not above the viewer's density that keeps the picture encodable. */
 export function zoomLevelFor(dpr: number, w: number, h: number): number {
@@ -25,46 +27,73 @@ export function zoomLevelFor(dpr: number, w: number, h: number): number {
   return chosen;
 }
 
-/** The extension's part. */
-export const ZOOM_EXTENSION_WORKER = `chrome.tabs.onUpdated.addListener((tab, change) => {
-  const found = /^${TITLE_PREFIX}([0-9.]+):/.exec(change.title ?? "");
-  if (!found) return;
-  chrome.tabs
-    .setZoomSettings(tab, { mode: "automatic", scope: "per-tab" })
-    .then(() => chrome.tabs.setZoom(tab, Number(found[1])))
-    .catch(() => {});
-});
+/** The extension's part. Only the debugging targets' list knows which tab a CDP target is. */
+export const ZOOM_WORKER = `
+globalThis.zoomPage = async (targetId, level) => {
+  const targets = await chrome.debugger.getTargets();
+  const { tabId } = targets.find(({ id }) => id === targetId) ?? {};
+  if (tabId === undefined) throw new Error("The page has no tab the extension can see");
+  await chrome.tabs.setZoomSettings(tabId, { mode: "automatic", scope: "per-tab" });
+  await chrome.tabs.setZoom(tabId, level);
+};
 `;
 
-export function isZoomTitle(title: string): boolean {
-  return title.startsWith(TITLE_PREFIX);
+const DRAWN = `async (frames, level) => {
+  const frame = () => new Promise((drawn) => requestAnimationFrame(drawn));
+  while (level !== null && Math.abs(devicePixelRatio - level) >= 0.01) await frame();
+  for (let count = 0; count < frames; count++) await frame();
+}`;
+
+type Page = Pick<TargetRef, "targetId" | "sessionId">;
+
+export interface BrowserZoom {
+  /** Zooms this page's tab alone, until its next document. The page takes it a moment later. */
+  set(page: Page, level: number): Promise<void>;
+  /**
+   * Resolves once the page has drawn this many frames, at a zoom that was set if one is given. It
+   * reports the zoom as its density, as the window has a density of 1. Rejects when the page goes
+   * first.
+   */
+  drawn(page: Page, frames: number, level?: number): Promise<unknown>;
 }
 
 export interface BrowserZoomDeps {
-  /** Runs an expression in the page and returns its value. */
-  evaluate(sessionId: string, expression: string): Promise<unknown>;
-  sleep?(ms: number): Promise<void>;
+  /** Attaches to the extension's worker; undefined while that is not there. */
+  attach(): Promise<string | undefined>;
+  send: CdpSend;
+  /** Runs a function in the private world of a page's frame, and waits for its promise. */
+  inPage(
+    sessionId: string,
+    functionDeclaration: string,
+    options: { frameId: string; args: readonly unknown[] },
+  ): Promise<unknown>;
 }
 
-export interface BrowserZoom {
-  /** Asks for this zoom in this page's tab alone. The page's density shows when it has applied. */
-  set(target: { sessionId: string }, level: number): Promise<void>;
-}
-
-export function createBrowserZoom(deps: BrowserZoomDeps): BrowserZoom {
-  const sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+export function createBrowserZoom({ attach, send, inPage }: BrowserZoomDeps): BrowserZoom {
+  let session: Promise<string | undefined> | undefined;
+  const ask = async (expression: string): Promise<void> => {
+    const worker = await (session ??= attach());
+    if (worker === undefined) throw new Error("The extension's worker is not there");
+    const { exceptionDetails: failed } = (await send(worker, "Runtime.evaluate", {
+      expression,
+      awaitPromise: true,
+    })) as { exceptionDetails?: { text: string; exception?: { description?: string } } };
+    if (failed) throw new Error(failed.exception?.description ?? failed.text);
+  };
   return {
-    async set({ sessionId }, level) {
-      const quoted = JSON.stringify(`${TITLE_PREFIX}${level}:${randomUUID()}`);
-      const title = await deps.evaluate(
-        sessionId,
-        `(() => { const title = document.title; document.title = ${quoted}; return title; })()`,
-      );
-      await sleep(TITLE_HOLD_MS);
-      await deps.evaluate(
-        sessionId,
-        `if (document.title === ${quoted}) document.title = ${JSON.stringify(title ?? "")};`,
-      );
+    async set({ targetId }, level) {
+      const expression = `zoomPage(${JSON.stringify(targetId)}, ${level})`;
+      // A worker that crashed was loaded again: its old session says nothing about the new one.
+      for (let again = session !== undefined; ; again = false)
+        try {
+          return await withDeadline(ask(expression), ANSWER_MS, "The extension does not answer");
+        } catch (error) {
+          session = undefined;
+          if (!again) throw error;
+        }
     },
+    // A page's main frame has the id of its target.
+    drawn: ({ targetId, sessionId }, frames, level) =>
+      inPage(sessionId, DRAWN, { frameId: targetId, args: [frames, level ?? null] }),
   };
 }

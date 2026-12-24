@@ -1,11 +1,6 @@
 import vm from "node:vm";
-import { describe, expect, it } from "vitest";
-import {
-  createBrowserZoom,
-  isZoomTitle,
-  ZOOM_EXTENSION_WORKER,
-  zoomLevelFor,
-} from "./browser-zoom";
+import { describe, expect, it, vi } from "vitest";
+import { createBrowserZoom, ZOOM_WORKER, zoomLevelFor } from "./browser-zoom";
 
 describe("zoom levels", () => {
   it("follows the display density without going over it", () => {
@@ -23,54 +18,100 @@ describe("zoom levels", () => {
   });
 });
 
-describe("browser zoom through the extension", () => {
-  const zoomFor = (page: { title: string }, sleep: () => Promise<void>) => {
-    const context = vm.createContext({ document: page });
-    return createBrowserZoom({
-      evaluate: async (_session, expression) => vm.runInContext(expression, context) as unknown,
-      sleep,
-    });
-  };
+const PAGE = { targetId: "page", sessionId: "page-session" };
 
-  it("names the level in the title, then puts the page's own title back", async () => {
-    const page = { title: "Claude" };
-    let seen = "";
-    await zoomFor(page, async () => {
-      seen = page.title;
-    }).set({ sessionId: "s" }, 1.5);
-    expect(seen).toMatch(/^mirror-zoom:1\.5:/);
-    expect(isZoomTitle(seen)).toBe(true);
-    expect(isZoomTitle("Claude")).toBe(false);
-    expect(page.title).toBe("Claude");
-  });
-
-  it("keeps a title the page changed to meanwhile", async () => {
-    const page = { title: "Claude" };
-    await zoomFor(page, async () => {
-      page.title = "New chat";
-    }).set({ sessionId: "s" }, 2);
-    expect(page.title).toBe("New chat");
-  });
-
-  it("zooms only the tab that asked, in the extension", async () => {
-    const calls: unknown[][] = [];
-    let listener: (tab: number, change: { title?: string }) => void = () => {};
-    vm.runInNewContext(ZOOM_EXTENSION_WORKER, {
+/** The gateway's part and the extension's, with the page's private world left out. */
+function setup(tabs = [{ id: "other", tabId: 1 }, { id: "page", tabId: 9 }, { id: "worker" }]) {
+  const calls: unknown[][] = [];
+  const workers = new Map<string, vm.Context>();
+  const load = (session: string) => {
+    const context = vm.createContext({
       chrome: {
+        debugger: { getTargets: async () => tabs },
         tabs: {
-          onUpdated: { addListener: (callback: typeof listener) => (listener = callback) },
           setZoomSettings: async (...args: unknown[]) => void calls.push(["settings", ...args]),
           setZoom: async (...args: unknown[]) => void calls.push(["zoom", ...args]),
         },
       },
     });
-    listener(7, { title: "Claude" });
-    listener(8, {});
-    listener(9, { title: "mirror-zoom:2:abc" });
-    await new Promise((resolve) => setImmediate(resolve));
+    vm.runInContext(ZOOM_WORKER, context);
+    workers.set(session, context);
+  };
+  const attach = vi.fn(async () => [...workers.keys()].at(-1));
+  const inPage = vi.fn(async () => undefined);
+  const zoom = createBrowserZoom({
+    attach,
+    inPage,
+    async send(session, _method, params) {
+      const context = workers.get(session);
+      if (context === undefined) throw new Error("Session closed");
+      try {
+        await (vm.runInContext(params!.expression as string, context) as Promise<void>);
+        return {};
+      } catch (error) {
+        const { message } = error as Error;
+        return { exceptionDetails: { text: "Uncaught", exception: { description: message } } };
+      }
+    },
+  });
+  return { zoom, calls, workers, load, attach, inPage };
+}
+
+describe("browser zoom through the extension", () => {
+  it("zooms only the tab of the page asked for", async () => {
+    const { zoom, calls, load, attach } = setup();
+    load("worker-1");
+    await zoom.set(PAGE, 2);
+    await zoom.set(PAGE, 1);
     expect(JSON.parse(JSON.stringify(calls))).toEqual([
       ["settings", 9, { mode: "automatic", scope: "per-tab" }],
       ["zoom", 9, 2],
+      ["settings", 9, { mode: "automatic", scope: "per-tab" }],
+      ["zoom", 9, 1],
     ]);
+    expect(attach).toHaveBeenCalledTimes(1);
+  });
+
+  it("finds the worker again after it crashed and was loaded anew", async () => {
+    const { zoom, calls, workers, load } = setup();
+    load("worker-1");
+    await zoom.set(PAGE, 2);
+    workers.delete("worker-1");
+    load("worker-2");
+    await zoom.set(PAGE, 1.5);
+    expect(calls.at(-1)).toEqual(["zoom", 9, 1.5]);
+  });
+
+  it("says so when there is no worker, or no tab", async () => {
+    const { zoom, load } = setup([]);
+    await expect(zoom.set(PAGE, 2)).rejects.toThrow("worker is not there");
+    load("worker-1");
+    await expect(zoom.set(PAGE, 2)).rejects.toThrow("no tab");
+  });
+
+  it("asks the page's own document, in a private world, whether it is drawn at the zoom", async () => {
+    const { zoom, inPage } = setup();
+    await zoom.drawn(PAGE, 3, 2);
+    const [session, source, options] = inPage.mock.calls[0] as unknown as [string, string, unknown];
+    expect(session).toBe("page-session");
+    expect(options).toEqual({ frameId: "page", args: [3, 2] });
+
+    // A page that takes the zoom with its second frame.
+    let frames = 0;
+    const page = {
+      devicePixelRatio: 1,
+      requestAnimationFrame(draw: () => void) {
+        if (++frames === 2) page.devicePixelRatio = 2;
+        setImmediate(draw);
+      },
+    };
+    const drawn = vm.runInNewContext(`(${source})`, page) as (
+      frames: number,
+      level: number | null,
+    ) => Promise<void>;
+    await drawn(3, 2);
+    expect(frames).toBe(5);
+    await drawn(3, null);
+    expect(frames).toBe(8);
   });
 });

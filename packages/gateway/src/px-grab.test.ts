@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { FlatSessionEventMap } from "./browser/launch";
 import { TabHub } from "./hub/tabhub";
-import { ZOOM_BUBBLE_MS, createScreencast } from "./px";
+import { createScreencast } from "./px";
 import type { GrabRegion, VideoEncoderEvents, JpegGrabEvents } from "./px-video";
 import type { TargetRef } from "./types";
 
@@ -32,7 +32,12 @@ function setup(
     closed: boolean;
     paused: boolean;
   }[] = [];
-  const jpegs: { region: GrabRegion; events: JpegGrabEvents; closed: boolean }[] = [];
+  const jpegs: {
+    region: GrabRegion;
+    events: JpegGrabEvents;
+    closed: boolean;
+    paused: boolean;
+  }[] = [];
   let navigation:
     ((session: string, event: FlatSessionEventMap["Page.frameNavigated"]) => void) | undefined;
   let screencastFrame:
@@ -55,11 +60,12 @@ function setup(
   const sight = { seen: true };
   // What the page reports as its density: the browser zoom at a density of 1.
   const page = { density: options.dpr ?? 1, zoomLags: false };
+  let documents = 0;
+  const noZoom = { value: false };
   const controller = createScreencast({
     browser: {
       send: (async (_session: string, method: string, params?: Record<string, unknown>) => {
         calls.push({ method, ...(params ? { params } : {}) });
-        if (method === "Runtime.evaluate") return { result: { value: page.density } };
         if (method === "Page.captureScreenshot") return { data: "c2hvdA==" };
         return {};
       }) as never,
@@ -90,7 +96,14 @@ function setup(
     browserZoom: {
       set: async (_target, level) => {
         calls.push({ method: `press ${level}` });
+        if (noZoom.value) throw new Error("Cannot zoom this page");
         if (!page.zoomLags) page.density = level;
+      },
+      drawn: async (_target, _frames, level) => {
+        for (const own = documents; level !== undefined && page.density !== level;) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          if (own !== documents) throw new Error("The document is gone");
+        }
       },
     },
     createVideoEncoder: () => ({
@@ -110,9 +123,11 @@ function setup(
       },
       available: () => slots.next !== null,
       createJpeg: (region, events) => {
-        const jpeg = { region, events, closed: false };
+        const jpeg = { region, events, closed: false, paused: false };
         jpegs.push(jpeg);
         return {
+          pause: () => void (jpeg.paused = true),
+          resume: () => void (jpeg.paused = false),
           close: () => {
             jpeg.closed = true;
           },
@@ -142,12 +157,18 @@ function setup(
     calls,
     hub,
     page,
+    noZoom,
     slots,
     encoders,
     jpegs,
     attach: (tab: string) => attached!({ targetId: tab, sessionId: `cdp-${tab}`, type: "page" }),
     detach: () => detached!({ targetId: "tab-1", sessionId: "cdp-1", type: "page" }),
-    navigate: () => navigation?.("cdp-1", { frame: { id: "tab-1" } } as never),
+    /** A new document, which starts at 100% like every one. */
+    navigate: () => {
+      documents++;
+      if (options.dpr !== undefined) page.density = 1;
+      navigation?.("cdp-1", { frame: { id: "tab-1" } } as never);
+    },
     cast: (data: string) =>
       screencastFrame?.("cdp-1", {
         sessionId: 1,
@@ -211,7 +232,7 @@ describe("screen grab", () => {
     await controller.handle(PX);
     expect(started()).toBe(0);
     // An odd side cannot be encoded, so the last column stays out of the picture.
-    expect(window.place).toHaveBeenCalledWith("tab-1", 1280, 1440, 900);
+    expect(window.place).toHaveBeenCalledWith("tab-1", 1280, 1440, 900, false);
     expect(encoders[0]!.region).toEqual({ left: 1280, width: 1440, height: 900 });
     expect(published).toContainEqual({ t: "mode", tab: "tab-1", mode: "px" });
     controller.dispose();
@@ -231,9 +252,7 @@ describe("screen grab", () => {
 
   it("never lays the page out narrow, and shows it only once it is back in shape", async () => {
     const { controller, calls } = setup({ dpr: 2 });
-    const switching = controller.handle({ ...PX, quality: "sharp" });
-    await vi.advanceTimersByTimeAsync(ZOOM_BUBBLE_MS);
-    await switching;
+    await controller.handle({ ...PX, quality: "sharp" });
     const zoomed = calls.findIndex(({ method }) => method === "press 2");
     const widened = calls.findIndex(
       ({ method, params }) =>
@@ -266,7 +285,7 @@ describe("screen grab", () => {
 
     slots.next = 5120;
     await vi.advanceTimersByTimeAsync(TICK_MS);
-    expect(window.place).toHaveBeenCalledWith("tab-1", 5120, 1440, 900);
+    expect(window.place).toHaveBeenCalledWith("tab-1", 5120, 1440, 900, false);
     expect(encoders).toHaveLength(1);
     controller.dispose();
   });
@@ -296,11 +315,15 @@ describe("screen grab", () => {
 
   it("goes on starting the picture when the page navigates meanwhile", async () => {
     const { controller, encoders, slots, navigate, published, page } = setup({ dpr: 2 });
-    const switching = controller.handle({ ...PX, quality: "sharp" });
-    await vi.advanceTimersByTimeAsync(ZOOM_BUBBLE_MS - 100);
+    page.zoomLags = true;
     page.density = 1;
+    const switching = controller.handle({ ...PX, quality: "sharp" });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(encoders).toHaveLength(0);
+    // The new page is zoomed itself, though the picture of the one before has not begun.
+    page.zoomLags = false;
     navigate();
-    await vi.advanceTimersByTimeAsync(ZOOM_BUBBLE_MS * 3);
+    await vi.advanceTimersByTimeAsync(100);
     await switching;
     expect(published.filter((message) => message.t === "mode")).toEqual([
       { t: "mode", tab: "tab-1", mode: "px" },
@@ -376,7 +399,7 @@ describe("screen grab", () => {
 
     hub.viewport = { w: 1000, h: 700, dpr: 1 };
     await vi.advanceTimersByTimeAsync(TICK_MS);
-    expect(window.place).toHaveBeenLastCalledWith("tab-1", 1280, 1000, 700);
+    expect(window.place).toHaveBeenLastCalledWith("tab-1", 1280, 1000, 700, false);
     expect(encoders[0]!.closed).toBe(true);
     expect(encoders[1]!.region).toEqual({ left: 1280, width: 1000, height: 700 });
     controller.dispose();
@@ -463,101 +486,109 @@ describe("screen grab", () => {
     expect(encoders[0]!.closed).toBe(true);
     controller.dispose();
   });
-  it("starts the picture only once Chromium's zoom bubble has gone", async () => {
-    const { controller, encoders, published } = setup({ dpr: 2 });
+  it("starts the picture only once the page shows its zoom", async () => {
+    const { controller, encoders, published, page, window } = setup({ dpr: 2 });
+    page.density = 1;
+    page.zoomLags = true;
     const switching = controller.handle({ ...PX, quality: "sharp" });
-    await vi.advanceTimersByTimeAsync(ZOOM_BUBBLE_MS - 100);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(window.place).toHaveBeenCalledWith("tab-1", 1280, 2882, 1800, true);
     expect(encoders).toHaveLength(0);
     expect(published.some((message) => message.t === "mode")).toBe(false);
-    await vi.advanceTimersByTimeAsync(100);
+    page.density = 2;
+    await vi.advanceTimersByTimeAsync(20);
     await switching;
     expect(encoders).toHaveLength(1);
     expect(published).toContainEqual({ t: "mode", tab: "tab-1", mode: "px" });
     controller.dispose();
   });
 
-  it("starts at once when the zoom does not change", async () => {
-    const { controller, encoders } = setup({ dpr: 1 });
-    await controller.handle(PX);
-    expect(encoders).toHaveLength(1);
+  it.each([true, false])(
+    "stops reading the display while a new page is at 100%, and goes on in the same stream (video: %s)",
+    async (video) => {
+      const { controller, encoders, jpegs, calls, navigate, page } = setup({ dpr: 2 });
+      await controller.handle({ ...PX, quality: "sharp", video });
+      // Only video is worth a zoom, so the other never waits.
+      const [reader] = video ? encoders : jpegs;
+      expect(reader!.paused).toBe(false);
+
+      page.zoomLags = true;
+      calls.length = 0;
+      navigate();
+      expect(reader!.paused).toBe(video);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(reader!.paused).toBe(video);
+      expect(calls.map(({ method }) => method).includes("press 2")).toBe(video);
+      page.density = 2;
+      await vi.advanceTimersByTimeAsync(20);
+      expect(reader!.paused).toBe(false);
+      expect(reader!.closed).toBe(false);
+      expect([...encoders, ...jpegs]).toHaveLength(1);
+      controller.dispose();
+    },
+  );
+
+  it("does not wait for a new page's old zoom once the person has chosen another quality", async () => {
+    const { controller, encoders, navigate, page } = setup({ dpr: 3 });
+    await controller.handle({ ...PX, quality: "sharp" });
+    page.zoomLags = true;
+    navigate();
+    await vi.advanceTimersByTimeAsync(20);
+    page.zoomLags = false;
+    await controller.handle({ ...PX, quality: "balanced" });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(page.density).toBe(1.5);
+    expect(encoders.filter((encoder) => !encoder.closed && !encoder.paused)).toHaveLength(1);
     controller.dispose();
   });
 
-  it("holds the picture while a new page is at 100% and the bubble is up, then starts again", async () => {
-    const { controller, encoders, published, calls, navigate, page } = setup({ dpr: 2 });
-    const switching = controller.handle({ ...PX, quality: "sharp" });
-    await vi.advanceTimersByTimeAsync(ZOOM_BUBBLE_MS);
-    await switching;
-    const first = encoders[0]!;
-    const chunks = () => published.filter((message) => message.t === "vid").length;
-    first.events.onChunk(Buffer.from("key"), true);
-    expect(chunks()).toBe(1);
-
-    // A new document starts at 100%, and stays so until the zoom is set again.
-    page.density = 1;
+  it("goes on at 100% where a page takes no zoom, and zooms the next one", async () => {
+    const { controller, encoders, window, navigate, hub, noZoom } = setup({ dpr: 2 });
+    await controller.handle({ ...PX, quality: "sharp" });
+    noZoom.value = true;
     navigate();
-    first.events.onChunk(Buffer.from("at 100%"), false);
-    expect(chunks()).toBe(1);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(calls.map(({ method }) => method)).toContain("press 2");
-    first.events.onChunk(Buffer.from("bubble"), false);
-    await vi.advanceTimersByTimeAsync(ZOOM_BUBBLE_MS - TICK_MS);
-    expect(chunks()).toBe(1);
-    expect(encoders).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(TICK_MS);
+    expect(hub.pixelZoom).toBe(1);
+    expect(window.place).toHaveBeenLastCalledWith("tab-1", 1280, 1440, 900, false);
+    expect(encoders.filter((encoder) => !encoder.closed && !encoder.paused)).toHaveLength(1);
+
+    noZoom.value = false;
+    navigate();
     await vi.advanceTimersByTimeAsync(TICK_MS * 2);
-    // A new stream, which begins with a keyframe.
-    expect(encoders.length).toBeGreaterThan(1);
-    expect(first.closed).toBe(true);
-    encoders.at(-1)!.events.onChunk(Buffer.from("key"), true);
-    expect(chunks()).toBe(2);
+    expect(hub.pixelZoom).toBe(2);
+    expect(window.place).toHaveBeenLastCalledWith("tab-1", 1280, 2882, 1800, true);
     controller.dispose();
   });
 
   it("shows the new page once the zoom is back, even when the page stops changing", async () => {
-    const { controller, published, navigate, page, cast, calls } = setup({
-      slot: null,
-      dpr: 2,
-      firstFrameTimeoutMs: 500,
-    });
-    const switching = controller.handle({ ...PX, quality: "sharp" });
-    await vi.advanceTimersByTimeAsync(ZOOM_BUBBLE_MS);
-    await switching;
+    const { controller, published, navigate, page, cast } = setup({ slot: null, dpr: 2 });
+    await controller.handle({ ...PX, quality: "sharp" });
     cast("old page");
-    const captures = () => calls.filter(({ method }) => method === "Page.captureScreenshot").length;
     const pictures = () => published.filter((message) => message.t === "px").length;
 
     // The new page is at 100% and its zoom takes a while to come back.
-    page.density = 1;
     page.zoomLags = true;
     navigate();
     // Its only frame arrives while the picture is held, and is dropped.
     cast("new page at 100%");
     const before = pictures();
-    const capturedBefore = captures();
-    // The first-frame capture comes while the picture is held.
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(captures()).toBeGreaterThan(capturedBefore);
     expect(pictures()).toBe(before);
     page.density = 2;
-    // Held then, it tries again rather than giving up, and the new page shows.
-    await vi.advanceTimersByTimeAsync(3_000);
-    expect(pictures()).toBeGreaterThan(before);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(pictures()).toBe(before + 1);
     controller.dispose();
   });
 
-  it("keeps holding the picture for a second navigation while the first one's zoom check ends", async () => {
+  it("keeps holding the picture for a second navigation while the first one's page goes", async () => {
     const { controller, navigate, page, cast, videoWrites } = setup({ slot: null, dpr: 2 });
-    const switching = controller.handle({ ...PX, quality: "sharp" });
-    await vi.advanceTimersByTimeAsync(ZOOM_BUBBLE_MS);
-    await switching;
+    await controller.handle({ ...PX, quality: "sharp" });
 
-    page.density = 1;
     page.zoomLags = true;
     navigate();
     await vi.advanceTimersByTimeAsync(500);
-    // Another page, while the first one's check is still waiting for the zoom.
+    // Another page, while the first one still waits for its zoom.
     navigate();
-    // The first check gives up; the second has not put the zoom back yet.
     await vi.advanceTimersByTimeAsync(1_200);
     const written = videoWrites.length;
     cast("second page at 100%");
@@ -565,7 +596,7 @@ describe("screen grab", () => {
     expect(videoWrites.length).toBe(written);
 
     page.density = 2;
-    await vi.advanceTimersByTimeAsync(ZOOM_BUBBLE_MS + 500);
+    await vi.advanceTimersByTimeAsync(500);
     cast("second page zoomed");
     await vi.advanceTimersByTimeAsync(500);
     expect(videoWrites.length).toBeGreaterThan(written);

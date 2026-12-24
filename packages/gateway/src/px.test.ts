@@ -131,16 +131,10 @@ describe("createScreencast", () => {
   afterEach(() => vi.useRealTimers());
 
   describe("browser zoom", () => {
-    const setup = async (
-      dpr: number,
-      density = () => dpr,
-      mobile = false,
-      pressed: number[] = [],
-    ) => {
+    const setup = async (dpr: number, density = () => dpr, mobile = false) => {
       vi.useFakeTimers();
+      const pressed: number[] = [];
       const browser = new MockBrowser();
-      browser.respond = async (_session, method) =>
-        method === "Runtime.evaluate" ? { result: { value: density() } } : {};
       const hub = recordedHub();
       hub.viewport = { w: 1440, h: 900, dpr };
       const errors: unknown[] = [];
@@ -153,6 +147,9 @@ describe("createScreencast", () => {
         createVideoEncoder: () => ({ write: () => {}, close: () => {} }),
         browserZoom: {
           set: async (_target, level) => void pressed.push(level),
+          drawn: async (_target, _frames, level) => {
+            if (level !== undefined && density() !== level) await new Promise(() => {});
+          },
         },
         mobile,
       });
@@ -231,25 +228,9 @@ describe("createScreencast", () => {
       controller.dispose();
     });
 
-    it("asks again when the first request came before the extension listened", async () => {
-      const asked: number[] = [];
-      const { hub, pressed, errors, controller } = await setup(
-        2,
-        () => (asked.length > 1 ? 2 : 1),
-        false,
-        asked,
-      );
-      const started = controller.handle(px);
-      await vi.advanceTimersByTimeAsync(1_000);
-      await started;
-      expect(pressed).toEqual([2, 2]);
-      expect(hub.pixelZoom).toBe(2);
-      expect(errors).toEqual([]);
-      controller.dispose();
-    });
-
-    it("gives up on zoom and restores the page when it has no effect", async () => {
-      const { hub, pressed, errors, metrics, controller } = await setup(2, () => 1);
+    it("gives up on zoom and restores the page when it has no effect, until the next time", async () => {
+      let density = 1;
+      const { hub, pressed, errors, metrics, controller } = await setup(2, () => density);
       const started = controller.handle(px);
       await vi.advanceTimersByTimeAsync(6_000);
       await started;
@@ -258,6 +239,11 @@ describe("createScreencast", () => {
       expect(pressed.slice(0, -1).every((level) => level === 2)).toBe(true);
       expect(metrics().at(-1)).toMatchObject({ width: 1440, deviceScaleFactor: 2 });
       expect(String(errors[0])).toContain("did not take effect");
+
+      await controller.handle({ t: "mode", tab: "tab-1", mode: "dom" });
+      density = 2;
+      await controller.handle(px);
+      expect(hub.pixelZoom).toBe(2);
       controller.dispose();
     });
   });

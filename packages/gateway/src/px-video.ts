@@ -56,7 +56,7 @@ export interface JpegGrabEvents {
 export type JpegGrabFactory = (
   region: GrabRegion,
   events: JpegGrabEvents,
-) => Pick<VideoEncoder, "close">;
+) => Pick<VideoEncoder, "close" | "pause" | "resume">;
 
 /** ffmpeg's multipart output includes a byte length, including when a JPEG spans pipe reads. */
 export function createJpegReader(onFrame: JpegGrabEvents["onFrame"]): (chunk: Buffer) => void {

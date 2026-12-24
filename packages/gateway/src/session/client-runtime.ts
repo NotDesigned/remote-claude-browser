@@ -16,7 +16,6 @@ import {
   callFrameAgent,
   callInBridgeWorld,
 } from "../browser/bridge";
-import { createBrowserZoom } from "../browser/browser-zoom";
 import type { ClientBrowserScope } from "../browser/client-scope";
 import type { BrowserTargetInfo } from "../browser/launch";
 import { createNavigationController } from "../browser/nav";
@@ -313,16 +312,6 @@ export async function createClientRuntime(
     publish(message);
     deps.onNavigated(account, sid, message);
   });
-  const browserZoom = createBrowserZoom({
-    evaluate: async (session, expression) => {
-      const result = (await scoped.send(session, "Runtime.evaluate", {
-        expression,
-        returnByValue: true,
-        silent: true,
-      })) as { result?: { value?: unknown } };
-      return result.result?.value;
-    },
-  });
   const theme = createClaudeTheme({
     copies: themeCopies,
     send: scoped.send,
@@ -346,7 +335,7 @@ export async function createClientRuntime(
     behind: () => deps.behind(sid),
     seen: () => deps.isSeen(sid),
     standsStill: (tab) => dialogs.waits(tab),
-    ...(account.zoomReady ? { browserZoom } : {}),
+    ...(account.browserZoom ? { browserZoom: account.browserZoom } : {}),
     unzoomable: (tab) => scoped.isTemporary(tab),
     mobile: phone,
     screen: account.identity.screen,

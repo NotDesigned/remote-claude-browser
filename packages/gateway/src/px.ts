@@ -40,13 +40,17 @@ const SHARP_MIN_INTERVAL_MS = 1_500;
 const SHARP_MAX_INTERVAL_MS = 30_000;
 /** Frames closer than this are real activity, unlike a lone blinking caret. */
 const BURST_GAP_MS = 150;
+/** How long a page may take to show a zoom: a busy one draws nothing until it is free. */
 const ZOOM_SETTLE_MS = 5_000;
-const ZOOM_POLL_MS = 50;
+/** A page asked while it goes away has no answer; the next one is asked soon after. */
+const ZOOM_RETRY_MS = 20;
 /**
- * A zoom not seen by then is asked for again: the extension misses what is asked before its worker
- * first runs, which just after the browser starts takes a moment.
+ * How many frames a page has drawn at its zoom before the display is read. The display is behind the
+ * page, by more the busier the server: with 2, one new page in five was seen at 100% first, with 8
+ * none of 80. What only starts to read takes longer to open the display than those take.
  */
-const ZOOM_RETRY_MS = 500;
+const FRAMES_BEFORE_START = 2;
+const FRAMES_BEFORE_GOING_ON = 8;
 const STATS_INTERVAL_MS = 1_000;
 /** Beyond this the held frame is pushed out; at full frame rate the next frame does it for free. */
 const VIDEO_FLUSH_MS = 50;
@@ -78,11 +82,9 @@ const SHARP_FRAME = { format: "png" } as const;
 /** How often the grab checks its window is still on top and its geometry is still wanted. */
 const GRAB_CHECK_MS = 250;
 const RESHAPE_WAIT_MS = 1_000;
-/**
- * After a zoom change Chromium shows its own zoom bubble ("150%  -  +  Reset") over the top of the
- * page, in the window, for about 1.2 s. The display grab would show it, so the picture waits.
- */
-export const ZOOM_BUBBLE_MS = 1_500;
+/** How late a page's recorder may tell of its size: rrweb spaces these 200 ms apart. */
+const RECORDER_WAIT_MS = 300;
+const RECORDER_POLL_MS = 10;
 type ScreencastBrowser = Pick<
   BrowserHandle,
   "send" | "onAttached" | "onDetached" | "onSessionEvent"
@@ -133,8 +135,6 @@ export interface ScreencastOpts {
   grab?: ScreenGrab;
   /** Told when a tab's picture begins, changes and ends. */
   areas?: AreaWatch;
-  /** How long Chromium's zoom bubble stays up. Tests shorten it. */
-  zoomBubbleMs?: number;
   /** Supply both hooks to track pixel ownership. Acquisition must be synchronous. */
   acquirePixel?(tabId: string): boolean;
   /** Called after stop completes or its bounded deadline, including reset/dispose paths. */
@@ -196,20 +196,13 @@ interface TabState {
   /** The sharp picture being taken. */
   sharpShot?: Promise<void>;
   video?: VideoStream;
-  jpeg?: Pick<VideoEncoder, "close">;
+  jpeg?: Pick<VideoEncoder, "close" | "pause" | "resume">;
   /** Absent when pictures come from the screencast. */
   grab?: Grab;
-  /** The zoom check queued by the latest navigation; only that one ends its hold. */
-  zoomCheckFor?: object;
-  /** When the zoom bubble last shown goes away. */
-  bubbleUntil?: number;
   grabChecking?: boolean;
   zoomChanging?: boolean;
-  /**
-   * Pictures wait until then: Chromium's zoom bubble is over the page. Infinity while a navigation
-   * has put the page back at 100% and the zoom is not back yet, so it shows at the wrong scale.
-   */
-  pictureHeldUntil?: number;
+  /** The navigation whose page is not back at its zoom yet: pictures wait for it. */
+  heldFor?: object;
   stats: { captured: number; encoded: number; dropped: number };
   videoSeq: number;
   lastJpeg?: Buffer;
@@ -269,44 +262,34 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     }
     await sendBounded(state, "Emulation.setDeviceMetricsOverride", override);
   };
-  const pageDensity = async (state: TabState): Promise<number> => {
-    const result = (await sendBounded(state, "Runtime.evaluate", {
-      expression: "window.devicePixelRatio",
-      returnByValue: true,
-      silent: true,
-    })) as { result?: { value?: unknown } };
-    return Number(result.result?.value);
-  };
-  /**
-   * Waits for a zoom already asked for, asking again while it has not applied. A page at the wanted
-   * zoom reports it as its density, as the window has a density of 1.
-   */
-  const zoomTookEffect = async (
-    state: TabState,
-    browserZoom: BrowserZoom,
-    zoom: number,
-  ): Promise<boolean> => {
-    for (let waited = 0; waited < ZOOM_SETTLE_MS && current(state); waited += ZOOM_POLL_MS) {
-      if (Math.abs((await pageDensity(state)) - zoom) < 0.01) return true;
-      if (waited > 0 && waited % ZOOM_RETRY_MS === 0) await browserZoom.set(state.target, zoom);
-      await new Promise((resolve) => setTimeout(resolve, ZOOM_POLL_MS));
-    }
+  /** Whether the page comes to show a zoom that was set; one that goes leaves it to the next. */
+  const zoomShown = async (state: TabState, zoom: number, frames: number): Promise<boolean> => {
+    for (const until = Date.now() + ZOOM_SETTLE_MS; current(state) && Date.now() < until;)
+      try {
+        const drawn = opts.browserZoom!.drawn(state.target, frames, zoom);
+        await withDeadline(drawn, until - Date.now(), "The page does not show its zoom");
+        return true;
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, ZOOM_RETRY_MS));
+      }
     return false;
   };
   /** Moves the page to a browser zoom. Its layout and reported density stay the same throughout. */
   const syncZoom = async (state: TabState, zoom: number): Promise<void> => {
-    if (!opts.browserZoom || zoom === state.hub.pixelZoom) return;
+    const before = state.hub.pixelZoom;
+    if (!opts.browserZoom || zoom === before) return;
+    state.hub.pixelZoom = zoom;
     try {
       // The window is the larger of the two sizes in between, so the page never sees a narrow one.
-      const zoomingOut = zoom < state.hub.pixelZoom;
-      state.hub.pixelZoom = zoom;
-      if (zoomingOut) await opts.browserZoom.set(state.target, zoom);
-      await applyMetrics(state, zoom);
-      if (!zoomingOut) await opts.browserZoom.set(state.target, zoom);
-      if (zoom > 1 && !(await zoomTookEffect(state, opts.browserZoom, zoom)) && current(state))
+      if (zoom < before) await opts.browserZoom.set(state.target, zoom);
+      await Promise.all([
+        applyMetrics(state, zoom),
+        zoom > before && opts.browserZoom.set(state.target, zoom),
+      ]);
+      if (zoom > 1 && !(await zoomShown(state, zoom, FRAMES_BEFORE_START)) && current(state))
         throw new Error(`Browser zoom ${zoom} did not take effect`);
-      zoomBubbleShown(state);
     } catch (error) {
+      report(error);
       if (zoom > 1) {
         // Without the zoom the larger window would show a tiny page, so undo all of it.
         // A tab that closed meanwhile says nothing about the zoom of the others.
@@ -315,28 +298,28 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
         await applyMetrics(state, 1).catch(report);
         await opts.browserZoom.set(state.target, 1).catch(() => {});
       }
-      report(error);
     }
+    // A new page that was waited for has this zoom now, and never comes to the one before.
+    delete state.heldFor;
   };
   /**
-   * A per-tab zoom ends with its document, so every new page starts over at 100%. Only the check
-   * for the latest navigation lets the picture go: one that came after it holds it until its own
-   * check has put the zoom back.
+   * A per-tab zoom ends with its document, so every new page starts over at 100%: it would show at
+   * the wrong scale until its zoom is back, and the picture waits for that.
    */
-  const reassertZoom = async (state: TabState, check: object): Promise<void> => {
+  const zoomNewPage = async (state: TabState, navigation: object): Promise<void> => {
+    const zoom = state.hub.pixelZoom;
     try {
-      const zoom = state.hub.pixelZoom;
-      if (!opts.browserZoom || zoom <= 1 || !current(state)) return;
-      if (Math.abs((await pageDensity(state)) - zoom) < 0.01) return;
-      await opts.browserZoom.set(state.target, zoom);
-      await zoomTookEffect(state, opts.browserZoom, zoom);
-      zoomBubbleShown(state);
-    } finally {
-      if (state.zoomCheckFor === check && state.pictureHeldUntil === Number.POSITIVE_INFINITY) {
-        if ((state.bubbleUntil ?? 0) > Date.now()) state.pictureHeldUntil = state.bubbleUntil;
-        else delete state.pictureHeldUntil;
-      }
+      await opts.browserZoom!.set(state.target, zoom);
+      await zoomShown(state, zoom, FRAMES_BEFORE_GOING_ON);
+    } catch (error) {
+      if (state.heldFor !== navigation) return;
+      report(error);
+      // The picture starts over without a zoom, and with that ends the wait.
+      zoomBroken = true;
+      reapply(state);
+      return;
     }
+    if (state.heldFor === navigation) letPictureGo(state);
   };
   const screenshotClip = (w: number, h: number, dpr: number) => {
     return {
@@ -354,24 +337,18 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   let disposed = false;
 
   const report = (error: unknown): void => opts.onError?.(error);
-  const zoomBubbleMs = opts.zoomBubbleMs ?? ZOOM_BUBBLE_MS;
-  /** The bubble is browser UI, so only the display grab sees it. A page at 100% shows in either. */
-  const pictureHeld = (state: TabState): boolean => {
-    const until = state.pictureHeldUntil;
-    if (until === undefined || Date.now() >= until) return false;
-    return state.grab?.shown !== undefined || until === Number.POSITIVE_INFINITY;
+  /** What reads the display for this tab. It can stop and go on in the same stream. */
+  const reader = (state: TabState) =>
+    state.grab?.shown === undefined ? undefined : (state.video?.encoder ?? state.jpeg);
+  const holdPicture = (state: TabState, navigation: object): void => {
+    state.heldFor = navigation;
+    reader(state)?.pause?.();
   };
-  /** The zoom just changed: Chromium's bubble is up now, and the picture waits for it to go. */
-  const zoomBubbleShown = (state: TabState): void => {
-    state.bubbleUntil = Date.now() + zoomBubbleMs;
-    // A new page's hold outlasts the bubble; it gives way to it once that page is zoomed again.
-    if (state.pictureHeldUntil !== Number.POSITIVE_INFINITY)
-      state.pictureHeldUntil = state.bubbleUntil;
-  };
-  const waitForZoomBubble = async (state: TabState): Promise<void> => {
-    const wait = (state.pictureHeldUntil ?? 0) - Date.now();
-    if (wait > 0 && Number.isFinite(wait))
-      await new Promise((resolve) => setTimeout(resolve, wait));
+  const letPictureGo = (state: TabState): void => {
+    delete state.heldFor;
+    if (state.video?.pausedTimer === undefined) reader(state)?.resume?.();
+    // A page that has stopped changing is not cast again.
+    void ensureFirstFrame(state, state.generation);
   };
   const current = (state: TabState, generation = state.generation): boolean =>
     !disposed && sessions.get(state.target.sessionId) === state && state.generation === generation;
@@ -415,7 +392,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       })) as { data?: unknown };
       // On a still page a newer frame means this picture is out of date and schedules its own.
       // On a moving page the viewer patches whatever keeps changing back over it.
-      if (!current(state, generation) || state.hub.mode !== "px" || pictureHeld(state)) return;
+      if (!current(state, generation) || state.hub.mode !== "px" || state.heldFor) return;
       if (state.hub.viewport !== viewport) return;
       if (!duringMotion && state.frameCount !== seen) return;
       if (typeof shot.data !== "string" || shot.data.length === 0) return;
@@ -456,7 +433,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     if (video.pausedTimer !== undefined || !video.encoder.pause || !opts.behind?.()) return;
     video.encoder.pause();
     video.pausedTimer = setInterval(() => {
-      if (state.video === video && opts.behind?.()) return;
+      if (state.video === video && (state.heldFor || opts.behind?.())) return;
       clearInterval(video.pausedTimer);
       delete video.pausedTimer;
       video.encoder.resume?.();
@@ -482,8 +459,8 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
         if (state.video !== video) return;
         if (grab) {
           state.stats.captured++;
-          // A held picture starts again with a new stream, as a viewer cannot skip a frame.
-          if (video.lost || opts.backlogged?.() || pictureHeld(state)) {
+          // A viewer cannot skip a frame, so it starts again with a new stream.
+          if (video.lost || opts.backlogged?.()) {
             video.lost = true;
             state.stats.dropped++;
             return;
@@ -519,6 +496,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
         : (opts.createVideoEncoder ?? createFfmpegEncoder)(VIDEO_CRF, events),
     };
     state.video = video;
+    if (grab && state.heldFor) video.encoder.pause?.();
   };
   /**
    * ffmpeg gives one frame less than went in. When the next is not right behind it, the same frame
@@ -617,7 +595,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     state.fallback = undefined;
     state.screencasting = false;
     delete state.lastFrame;
-    delete state.pictureHeldUntil;
+    delete state.heldFor;
     return wasScreencasting;
   };
   const acquirePixel = (state: TabState): boolean => {
@@ -688,20 +666,17 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     const wanted = zoomWanted(state);
     const place = (zoom: number) => {
       const { width, height } = grabSize(viewport.w, viewport.h, zoom);
-      return opts.grab!.window.place(target, left, width, height);
+      return opts.grab!.window.place(target, left, width, height, zoom > 1);
     };
     // First, as a covered window would not answer the page commands below.
     await place(wanted);
     if (state.grab !== grab) return;
-    await syncZoom(state, wanted);
+    if (wanted === state.hub.pixelZoom) await applyMetrics(state, wanted);
+    else await syncZoom(state, wanted);
     // A crash reset has put the window back already.
     if (state.grab !== grab) return;
     const zoom = state.hub.pixelZoom;
     if (zoom !== wanted) await place(zoom);
-    if (state.grab !== grab) return;
-    await applyMetrics(state, zoom);
-    // The viewer keeps what it shows until the first picture, which must not have the bubble on it.
-    await waitForZoomBubble(state);
     if (state.grab !== grab) return;
     delete state.lastFrame;
     delete state.lastJpeg;
@@ -722,7 +697,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
               h: viewport.h,
             };
             state.stats.captured++;
-            if (opts.backlogged?.() || pictureHeld(state)) state.stats.dropped++;
+            if (opts.backlogged?.()) state.stats.dropped++;
             else {
               state.stats.encoded++;
               opts.areas?.changed(target);
@@ -739,6 +714,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
         },
       );
       state.jpeg = jpeg;
+      if (state.heldFor) jpeg.pause?.();
     }
   };
   const beginCapture = async (state: TabState): Promise<void> => {
@@ -779,10 +755,25 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   /** Takes the window and page out of the picture's zoom, slot and density. */
   const undoPicture = async (state: TabState): Promise<void> => {
     const grabbed = state.grab !== undefined;
+    const zoomed = state.hub.pixelZoom > 1;
     await syncZoom(state, 1);
     await endGrab(state);
     // Zoom stayed at 1 during the grab, so nothing above has returned the page its real density.
     if (grabbed && state.hub.mode === "dom") await applyMetrics(state, 1);
+    if (zoomed) await recorded(state);
+  };
+  /**
+   * The page was wide for a moment on its way back, and its recorder may have told of that first. Who
+   * joins then lays the page out twice, and may be left at another place of it than the page is at.
+   */
+  const recorded = async (state: TabState): Promise<void> => {
+    const { hub } = state;
+    const until = Date.now() + RECORDER_WAIT_MS;
+    const drawn = opts.browserZoom!.drawn(state.target, 1);
+    await withDeadline(drawn, RECORDER_WAIT_MS, "The page draws nothing").catch(() => undefined);
+    const told = () => !hub.viewport || hub.hasGeometry(hub.viewport.w, hub.viewport.h);
+    while (current(state) && hub.followsGeometry() && !told() && Date.now() < until)
+      await new Promise((resolve) => setTimeout(resolve, RECORDER_POLL_MS));
   };
   const returnToDom = async (
     state: TabState,
@@ -851,12 +842,8 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
           retryFirstFrame = true;
           return;
         }
-        // Not yet: the new page is not back at its zoom. Try again, or nothing shows it at all
-        // once the hold ends on a page that has stopped changing.
-        if (pictureHeld(state)) {
-          retryFirstFrame = true;
-          return;
-        }
+        // Not yet: the new page is not back at its zoom, and is asked again once it is.
+        if (state.heldFor) return;
         if (typeof screenshot.data !== "string" || screenshot.data.length === 0)
           throw new Error("Pixel first-frame capture returned no image");
         state.lastFrame = { t: "px", tab: state.target.targetId, data: screenshot.data, w, h };
@@ -917,12 +904,8 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       const h = frameDimension(viewport?.h, deviceHeight);
       // Of the size the page had before: the picture being taken now is the one to show.
       if (state.sharpShot && Math.abs((deviceHeight * w) / deviceWidth - h) > 1) return;
-      if (pictureHeld(state)) {
+      if (state.heldFor) {
         state.stats.dropped++;
-        // A page that stops changing sends no frame after the hold: the first-frame capture
-        // has to show it then.
-        if (!state.lastFrame && state.firstFrameTimer === undefined && state.fallback === undefined)
-          watchFirstFrame(state, state.generation);
         return;
       }
       state.lastFrame = { t: "px", tab: state.target.targetId, data: event.data, w, h };
@@ -949,15 +932,17 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
           clearFirstFrameTimer(state);
           state.fallback = undefined;
           delete state.lastFrame;
-          // The new document starts at 100%, which the picture must not show until the zoom is back.
-          if (opts.browserZoom && state.screencasting && state.hub.pixelZoom > 1)
-            state.pictureHeldUntil = Number.POSITIVE_INFINITY;
-          const check = (state.zoomCheckFor = {});
-          state.queue = state.queue.then(() => reassertZoom(state, check)).catch(report);
           // A picture still starting goes on: capture belongs to the page, not to its document.
           if (state.hub.mode === "px" || !state.screencasting) state.generation++;
           if (state.screencasting && state.hub.mode === "px")
             watchFirstFrame(state, state.generation);
+          // What kept one page from its zoom, as an error page of the browser's, is over with it.
+          zoomBroken = false;
+          if (state.screencasting && state.hub.pixelZoom > 1) {
+            const navigation = {};
+            holdPicture(state, navigation);
+            void zoomNewPage(state, navigation);
+          }
         }
       }
     },
@@ -986,6 +971,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       if (current(state, generation)) report(error);
     });
     if (starting) {
+      zoomBroken = false;
       clearFirstFrameTimer(state);
       state.fallback = undefined;
       delete state.lastFrame;
@@ -1096,7 +1082,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       reapply(state);
       return;
     }
-    if (video?.lost && !opts.backlogged?.() && !pictureHeld(state)) restartVideo(state);
+    if (video?.lost && !opts.backlogged?.()) restartVideo(state);
     if (state.grabChecking) return;
     state.grabChecking = true;
     void opts
