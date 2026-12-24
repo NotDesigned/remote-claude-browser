@@ -128,7 +128,7 @@ async function checkClaudeExtension(page, touch = false) {
   const confirms = await confirmDialogs(page);
   const before = claudeExtensionChanges.length;
   for (const [verb, says, enabled] of [
-    ["安装", /所有已登录的网站.*每个使用这个配置的人.*网站也可能察觉/s, true],
+    ["安装", /所有已登录的网站.*每个使用这个配置的人.*网站能看出装了它/s, true],
     ["移除", /数据会一起删除/, false],
   ])
     for (const accept of [false, true]) {
