@@ -130,10 +130,11 @@ export function multipartFrame(jpeg: Buffer): Buffer {
 
 /**
  * JPEG and the display are both full-range; an unconverted stream would show washed-out text. Without
- * accurate_rnd colours are rounded down, which made claude.ai's cream paper a green one.
+ * accurate_rnd colours are rounded down, which made claude.ai's cream paper a green one. The size
+ * stays, so there is nothing to interpolate, and `neighbor` takes a third less time than bicubic.
  */
 const TO_VIDEO_COLORS =
-  "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_range=tv:out_color_matrix=bt709:flags=bicubic+accurate_rnd,format=yuv420p";
+  "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_range=tv:out_color_matrix=bt709:flags=neighbor+accurate_rnd,format=yuv420p";
 
 /**
  * A page that scrolls is the same picture, moved: found, it costs a few kilobytes; not found, all its
@@ -142,11 +143,25 @@ const TO_VIDEO_COLORS =
  * stream.
  */
 const SCROLLING = "me=umh:merange=64:scenecut=0:keyint=infinite";
+/**
+ * What the preset does that a page has no use for. It moves by whole pixels, its text takes no fewer
+ * bits in larger blocks, and at this quality the deblocking filter finds nothing to do.
+ */
+const NEEDLESS = "subme=0:8x8dct=0:no-deblock=1:weightp=0";
 
 const encodingArguments = (crf: number, filter: string): string[] => [
   ...["-vf", filter],
   ...["-c:v", "libx264", "-preset", "superfast", "-tune", "zerolatency", "-crf", String(crf)],
-  ...["-x264-params", SCROLLING, "-threads", "3", "-bf", "0", "-fps_mode", "passthrough"],
+  ...[
+    "-x264-params",
+    `${SCROLLING}:${NEEDLESS}`,
+    "-threads",
+    "3",
+    "-bf",
+    "0",
+    "-fps_mode",
+    "passthrough",
+  ],
   ...["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709"],
   ...["-color_trc", "bt709"],
   ...["-flush_packets", "1", "-f", "flv", "-flvflags", "no_duration_filesize", "-"],
