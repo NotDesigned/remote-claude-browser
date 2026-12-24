@@ -5,14 +5,13 @@
  * out the DOM it built, to compare with the page.
  */
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { EventType, resolveSheetRefs, type AgentMsg, type eventWithTime } from "@mirror/protocol";
 import { createAgentLink } from "../../browser/agentlink";
 import { launchBrowser, type BrowserHandle } from "../../browser/launch";
+import { ScratchDirectory } from "../../browser/scratch-directory.test-util";
 import type { AgentLink, TargetRef } from "../../types";
 
 const repo = (path: string) => fileURLToPath(new URL(`../../../../../${path}`, import.meta.url));
@@ -341,11 +340,11 @@ export interface RecordedTab {
 }
 
 export async function openRecordedTab(chromePath: string): Promise<RecordedTab> {
-  const profile = await mkdtemp(join(tmpdir(), "mirror-live-tree-"));
+  const profile = await ScratchDirectory.make("mirror-live-tree");
   const browser = await launchBrowser({
     executablePath: chromePath,
     headful: false,
-    userDataDir: profile,
+    userDataDir: profile.path,
   });
   const link = createAgentLink(browser);
   const targets = new Map<string, TargetRef>();
@@ -398,7 +397,7 @@ export async function openRecordedTab(chromePath: string): Promise<RecordedTab> 
     async close() {
       stopping = true;
       await browser.close();
-      await rm(profile, { force: true, recursive: true });
+      await profile.remove();
     },
   };
   void (async () => {

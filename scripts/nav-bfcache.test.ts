@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { access, mkdtemp, rm } from "node:fs/promises";
+import { access } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
 
 import type { Down } from "@mirror/protocol";
@@ -12,6 +10,7 @@ import { createAgentLink } from "../packages/gateway/src/browser/agentlink";
 import { launchBrowser } from "../packages/gateway/src/browser/launch";
 import { createTabLifecycle } from "../packages/gateway/src/session/tabs";
 import type { TargetRef } from "../packages/gateway/src/types";
+import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { chromePath } from "./lib/chrome.mjs";
 import { waitFor as waitForValue } from "./lib/wait.mts";
 
@@ -60,14 +59,14 @@ test(
   async () => {
     const chrome = chromePath();
     await access(chrome);
-    const profile = await mkdtemp(join(tmpdir(), "mirror-nav-bfcache-"));
+    const profile = await ScratchDirectory.make("mirror-nav-bfcache");
     const server = fixtureServer();
     const port = await listen(server);
     const browser = await launchBrowser({
       args: ["--disable-dev-shm-usage", "--no-proxy-server"],
       executablePath: chrome,
       headful: false,
-      userDataDir: profile,
+      userDataDir: profile.path,
     });
     const agentLink = createAgentLink(browser);
     const published: Down[] = [];
@@ -159,7 +158,7 @@ test(
       lifecycle.dispose();
       await browser.close();
       await closeServer(server);
-      await rm(profile, { force: true, recursive: true });
+      await profile.remove();
     }
   },
 );

@@ -76,6 +76,20 @@ export default defineConfig(
     },
   },
   {
+    // What starts a browser, or a gateway that does.
+    files: ["scripts/**/*.{ts,mts}", "packages/gateway/src/**/*{.accept,harness}.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        ...["node:fs", "node:fs/promises"].map((name) => ({
+          name,
+          importNames: ["mkdtemp", "mkdtempSync"],
+          message: "Use ScratchDirectory: a browser still writes while its directory is removed.",
+        })),
+      ],
+    },
+  },
+  {
     files: ["deploy/**"],
     ignores: TESTS,
     rules: { "no-restricted-syntax": ["error", ...cdp] },

@@ -12,10 +12,7 @@
  */
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 import type { Down } from "@mirror/protocol";
 
@@ -23,6 +20,7 @@ import { createTabLifecycle } from "../session/tabs";
 import { createAgentLink } from "./agentlink";
 import { createClientBrowserPool } from "./client-scope";
 import { launchBrowser } from "./launch";
+import { ScratchDirectory } from "./scratch-directory.test-util";
 
 const TIMEOUT_MS = 20_000;
 
@@ -52,7 +50,7 @@ function fixture(seen: string[]): Server {
 }
 
 async function main(): Promise<void> {
-  const profile = await mkdtemp(join(tmpdir(), "mirror-tab-rest-"));
+  const profile = await ScratchDirectory.make("mirror-tab-rest");
   const seen: string[] = [];
   const server = fixture(seen);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
@@ -62,7 +60,7 @@ async function main(): Promise<void> {
   const browser = await launchBrowser({
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}),
     headful: false,
-    userDataDir: profile,
+    userDataDir: profile.path,
   });
   const agent = createAgentLink(browser);
   const scope = createClientBrowserPool(browser).scope("session-a");
@@ -197,7 +195,7 @@ async function main(): Promise<void> {
     tabs.dispose();
     await browser.close().catch(() => undefined);
     server.close();
-    await rm(profile, { recursive: true, force: true });
+    await profile.remove();
   }
 }
 

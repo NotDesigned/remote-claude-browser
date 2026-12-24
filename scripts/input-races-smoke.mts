@@ -12,10 +12,8 @@
 // "rebuild": the page is rebuilt in the middle of typing into the next field.
 // "tabs": to another tab and straight back, then a click and typing.
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { startE2EGateway } from "./lib/e2e-gateway.mts";
 import { describeLink, slowLinkConfig } from "./lib/slow-link.mts";
 import { openViewer } from "./lib/viewer-page.mts";
@@ -52,7 +50,7 @@ window.held = (id) => { const e = document.getElementById(id); return e.value ??
 await new Promise<void>((done) => fixture.listen(0, "127.0.0.1", done));
 const pages = `http://127.0.0.1:${(fixture.address() as { port: number }).port}`;
 const gateway = await startE2EGateway({
-  temp: await mkdtemp(join(tmpdir(), "input-races-")),
+  scratch: await ScratchDirectory.make("input-races"),
   password: "input-races-only",
   env: { MIRROR_START_URL: `${pages}/a` },
   logLimit: 200_000,

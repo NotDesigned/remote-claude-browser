@@ -5,16 +5,14 @@
  *   pnpm -F @mirror/gateway exec tsx src/hub/viewport.accept.ts
  */
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 import type { Down } from "@mirror/protocol";
 
 import { createAgentLink } from "../browser/agentlink";
 import { injectAgent } from "../browser/inject";
 import { launchBrowser } from "../browser/launch";
+import { ScratchDirectory } from "../browser/scratch-directory.test-util";
 import { createInputRelay } from "../input/relay";
 import type { CdpSend, TargetRef } from "../types";
 import { TabHub } from "./tabhub";
@@ -107,13 +105,13 @@ function nodeId(snapshot: Extract<Down, { t: "snapshot" }>, domId: string): numb
 }
 
 async function main(): Promise<void> {
-  const profile = await mkdtemp(join(tmpdir(), "mirror-p1-viewport-"));
+  const profile = await ScratchDirectory.make("mirror-p1-viewport");
   const server = fixtureServer();
   const port = await listen(server);
   const browser = await launchBrowser({
     executablePath: process.env.CHROME_PATH ?? "/usr/bin/google-chrome",
     headful: false,
-    userDataDir: profile,
+    userDataDir: profile.path,
   });
   const link = createAgentLink(browser);
   const targets = new Map<string, TargetRef>();
@@ -276,7 +274,7 @@ async function main(): Promise<void> {
     stopping = true;
     await browser.close();
     await closeServer(server);
-    await rm(profile, { force: true, recursive: true });
+    await profile.remove();
   }
 }
 

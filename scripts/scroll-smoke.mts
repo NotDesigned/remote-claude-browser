@@ -18,12 +18,12 @@
 //                  events: it has no touch gestures
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium, webkit, type Page } from "playwright";
+import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 import { freePort, startE2EGateway } from "./lib/e2e-gateway.mts";
@@ -219,7 +219,7 @@ const only = args.only?.split(",");
 const links = args.rtt!.split(",").map(Number);
 const rounds = Number(args.rounds);
 const timer = watchdog(120_000 + links.length * rounds * (only?.length ?? 40) * 60_000);
-const temp = await mkdtemp(join(tmpdir(), "scroll-smoke-"));
+const scratch = await ScratchDirectory.make("scroll-smoke");
 const headers = { "x-mirror-e2e-owner": OWNER };
 const files = new URL("./fixtures/scroll/", import.meta.url);
 /** Pictures are held back for each side on its own: the gateway asks for them anew. */
@@ -255,7 +255,7 @@ const port = await freePort();
 const link = await slowProxy(port, { rttMs: 0, jitterMs: 0, stallRate: 0, lossRate: 0 });
 const viewerOrigin = `http://127.0.0.1:${link.port}`;
 const gateway = await startE2EGateway({
-  temp,
+  scratch,
   port,
   publicPort: link.port,
   password: "scroll-smoke-only",
