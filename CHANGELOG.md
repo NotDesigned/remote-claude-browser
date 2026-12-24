@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.14.0] - 2026-12-24
+
+### 新增
+
+无
+
+### 变更
+
 - 打开浏览器配置后，网页更快出现，也更快可以操作：网页能显示时就显示，不再等所有图片和内嵌内容加载完。模拟测试（往返 130 毫秒、丢包 2%、有一张图片要 3 秒）里，从点击配置到能操作约 1 秒，以前约 7 秒；没有慢图片时约 0.9 秒，以前约 2 秒。在标签页里打开别的网址时也一样。
 - 网页忙的时候点击更快生效，网页连续忙 1 到 3 秒时点击不再丢失；里面的图片和字体也更快显示。
 - 网页脚本运行更快：远程浏览器不再为省内存频繁回收。测试里每个浏览器闲着时少用约 45 到 60 MB 内存，网页忙时最多多用约 100 MB，空闲一分钟内基本回落。
@@ -1209,7 +1227,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.13.0...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.10.0...v0.11.0
