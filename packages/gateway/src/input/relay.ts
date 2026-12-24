@@ -534,7 +534,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
         const until = Date.now() + SCROLL_TIMEOUT_MS;
         const left = () => Math.max(BRIEF_TIMEOUT_MS, until - Date.now());
         // A real wheel first, so a page that follows its end sees a person scroll up. A busy page is
-        // waited for as for the scroll itself: without the wheel it would undo that.
+        // waited for with the first of them: without the wheel it would undo the scroll.
         await scrollAnnouncer
           ?.announce(msg.tab, sessionId, msg.nodeId, msg.y)
           .catch((error: unknown) => reportFailure("scroll-up wheel was dropped", error));
@@ -882,11 +882,12 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     tabId: string,
     nodeId: number,
     y: number,
+    briefly: boolean,
   ): Promise<WheelPointResult | undefined> {
     const ask = (targetId: string, localId: number, frameId?: string) =>
       withDeadline(
         deps.agentLink.sendCmd(targetId, { cmd: "wheelpoint", nodeId: localId, y }, frameId),
-        SCROLL_TIMEOUT_MS,
+        briefly ? BRIEF_TIMEOUT_MS : SCROLL_TIMEOUT_MS,
         "wheelpoint command timed out",
       );
     const direct = await ask(tabId, nodeId);

@@ -1522,7 +1522,7 @@ describe("scroll-up announcement (hardening)", () => {
     expect(h.commands[0]).toEqual({ cmd: "wheelpoint", nodeId: 7, y: 4_950 });
   });
 
-  it("waits for a busy page, which would undo a scroll up it was not told of", async () => {
+  it("waits for a busy page once a gesture, as it would undo a scroll up it was not told of", async () => {
     vi.useFakeTimers();
     try {
       const remote = page(5_000);
@@ -1537,6 +1537,17 @@ describe("scroll-up announcement (hardening)", () => {
       expect(await scrolled).toBe(true);
       expect(wheels(h)).toEqual([wheel(60, 60, -50)]);
       expect(h.commands.map((command) => command.cmd)).toEqual(["wheelpoint", "scroll"]);
+      // It let go of its end with that: the rest of the gesture is not held up.
+      const next = scroll(h, 7, 4_900);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await next).toBe(true);
+      expect(wheels(h)).toHaveLength(1);
+      // Another gesture is another matter: the page may be at its end again.
+      await vi.advanceTimersByTimeAsync(1_000);
+      const later = scroll(h, 7, 4_800);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(await later).toBe(true);
+      expect(wheels(h)).toHaveLength(2);
     } finally {
       vi.useRealTimers();
     }

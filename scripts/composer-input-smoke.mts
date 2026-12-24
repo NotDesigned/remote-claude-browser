@@ -1410,7 +1410,7 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
   // message is sent, the replay may play the ack's marker late after the page's own changes
   // (logged as slowWindows and slowAcks). A run has three or four of them, so the slowest is one
   // burst alone: the middle one is what a change of the code moves.
-  const budget = link.rttMs + link.jitterMs + 150;
+  const budget = link.rttMs + link.jitterMs + 100;
   if (
     link.stallRate === 0 &&
     link.lossRate === 0 &&
