@@ -22,7 +22,7 @@ const isolatedRtc = await build({
   entryPoints: ["src/isolated-rtc.ts"],
   bundle: true,
   format: "iife",
-  globalName: "IsolatedCanvasRtc",
+  globalName: "IsolatedAgent",
   platform: "browser",
   target: "es2020",
   write: false,
@@ -30,14 +30,14 @@ const isolatedRtc = await build({
   metafile: true,
 });
 // Every document's isolated world parses and runs this bundle on each navigation: it carries the
-// WebRTC plugin and its adapter, not the agent's config or the protocol package.
+// WebRTC plugin, its adapter and the document follower, not the agent's config or the protocol package.
 const isolatedRtcSources = Object.keys(isolatedRtc.metafile.inputs).filter(
   (input) => !input.includes("/node_modules/"),
 );
 assert.deepStrictEqual(
   isolatedRtcSources.sort(),
-  ["src/canvas-rtc.ts", "src/isolated-rtc.ts", "src/rtc-binding.ts"],
-  "the isolated RTC bundle pulls in more of the agent than its own modules",
+  ["src/canvas-rtc.ts", "src/each-document.ts", "src/isolated-rtc.ts", "src/rtc-binding.ts"],
+  "the isolated bundle pulls in more of the agent than its own modules",
 );
 // What of the page scrolls: the gateway runs this one in its isolated world each time it asks.
 const scrollAreas = await build({

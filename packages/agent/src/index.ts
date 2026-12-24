@@ -8,6 +8,7 @@ import {
   createRecordReadiness,
   createCommandHandler,
   type CrossOriginIframeMirror,
+  type RecordReadinessController,
 } from "./commands";
 import {
   CMD_FN_NAME,
@@ -16,7 +17,7 @@ import {
   MIRROR_RECORD_CLASSES,
   type eventWithTime,
 } from "@mirror/protocol";
-import { createEmitter } from "./emit";
+import { createEmitter, type Emitter } from "./emit";
 import { createMainWorldBridge } from "./main-world-bridge";
 import { installClosedShadowShim } from "./shadow";
 import { DEFAULT_AGENT_CONFIG, readAgentConfig, setHardened } from "./config";
@@ -26,6 +27,7 @@ import { captureRtcConstructors, installCanvasRtcRecord } from "./canvas-rtc";
 import { installVoiceBridge } from "./voice";
 import { installNotificationShim } from "./notifications";
 import { installVideoDrmMonitor } from "./video";
+import { followDocument } from "./each-document";
 import { captureClipboard, installClipboardHooks } from "./clipboard";
 import { canStartCanvasSnapshotWorker } from "./canvas-snapshot";
 import {
@@ -54,7 +56,7 @@ import {
   setStitchKey,
 } from "./stitch";
 import { markScrollEnd } from "./scroll-end";
-import { whenPaintable } from "./paintable";
+import { createPaintableWait } from "./paintable";
 import { createInSightFirst } from "./in-sight";
 
 /**
@@ -107,7 +109,11 @@ const UNRECORDED_POINTER = {
     if (w[guard] === true) return;
     w[guard] = true;
   }
-  const mainWorldBridge = legacyBridge ? undefined : createMainWorldBridge(config.bridge);
+  // Two worlds may both look for the listeners of one document, each for its own.
+  const eachDocument = followDocument(window, `${config.bridge.inboundEventName}?`);
+  const mainWorldBridge = legacyBridge
+    ? undefined
+    : createMainWorldBridge(config.bridge, eachDocument);
   const emitBinding = mainWorldBridge?.emitBinding;
 
   // Every replaced built-in, the agent's and rrweb's, looks like the browser's own (hardening).
@@ -130,8 +136,17 @@ const UNRECORDED_POINTER = {
 
   // Must precede record() so rrweb's shadow observer and initial snapshot use the retained roots.
   installClosedShadowShim(mask);
-  const recordReadiness = createRecordReadiness();
-  const isReturnedDocument = createReturnedDocumentCheck();
+  const whenPaintable = createPaintableWait(window);
+
+  // What belongs to one document: made at the end for each that the window shows.
+  let emitter: Emitter;
+  let recordReadiness: RecordReadinessController;
+  let isReturnedDocument: ReturnType<typeof createReturnedDocumentCheck>;
+  let commandHandler: ReturnType<typeof createCommandHandler>;
+  let sendInSightFirst: ReturnType<typeof createInSightFirst>;
+  let focusReport: ReturnType<typeof startFocusReport> | null = null;
+  let canvasSampler: CanvasSampler | null = null;
+
   const fontCapture = installFontCapture(window, {
     ...(mask === undefined ? {} : { mask }),
     // Only after a snapshot, so long after what report() needs (below) is set.
@@ -146,24 +161,26 @@ const UNRECORDED_POINTER = {
     tell: (event) => report(event),
   });
 
-  // Per-document epoch (D1): random uint32, minted once per document.
-  const docId = crypto.getRandomValues(new Uint32Array(1))[0]!;
+  /** Per-document epoch (D1): random uint32, and one more for each document that follows. */
+  let nextDocId = crypto.getRandomValues(new Uint32Array(1))[0]!;
   const isTop = window === window.top;
-  const onClaude = isTop && location.hostname === CLAUDE_HOSTNAME;
-  const emitter = createEmitter(docId, emitBinding, config.bridge.bindingName);
+  // A window that a page opened has that page's origin, and about:blank for its address at first.
+  const site = window.origin === "null" ? location : new URL(window.origin);
+  const onClaude = isTop && site.hostname === CLAUDE_HOSTNAME;
   installClipboardHooks({
     clipboard,
-    emitter,
+    eachDocument,
+    emitter: { emitClipboard: (text) => emitter.emitClipboard(text) },
     ...(mask === undefined ? {} : { mask }),
   });
   // Only Claude's own page: its voice features are the purpose, and other sites keep their browser.
   const voice = onClaude
-    ? installVoiceBridge(window, (message) => emitter.emitVoice(message), mask)
+    ? installVoiceBridge(window, eachDocument, (message) => emitter.emitVoice(message), mask)
     : null;
   // Website notifications go to the person's device. Top documents only, and only with the
   // gateway's bridge: the standalone fixtures have nothing to answer them.
   const notifications =
-    isTop && mainWorldBridge !== undefined && /^https?:$/.test(location.protocol)
+    isTop && mainWorldBridge !== undefined && /^https?:$/.test(site.protocol)
       ? installNotificationShim(window, (message) => emitter.emitNotify(message), mask)
       : null;
   let crossOriginIframeMirror: CrossOriginIframeMirror | null = null;
@@ -175,21 +192,10 @@ const UNRECORDED_POINTER = {
         },
       )
     : undefined;
-  // Fixed for this document's life, and the same test rrweb makes once for passEmitsToParent: a
+  // Fixed for this window's life, and the same test rrweb makes once for passEmitsToParent: a
   // cross-origin child records itself and passes its events up; a same-origin child is recorded,
   // and its focus reported, by the document above it.
   const crossOriginChild = isCrossOriginChild();
-  const focusReport =
-    isTop || crossOriginChild
-      ? startFocusReport({
-          window,
-          isTop,
-          getId: (node) => record.mirror.getId(node),
-          emit: (tag, focus) => {
-            if (recordReadiness.isStarted()) record.addCustomEvent(tag, focus);
-          },
-        })
-      : null;
   const canvasRtc = legacyBridge
     ? installCanvasRtcRecord({
         constructors: rtcConstructors,
@@ -199,6 +205,7 @@ const UNRECORDED_POINTER = {
       })
     : null;
   const videoDrm = installVideoDrmMonitor({
+    eachDocument,
     onBlocked: (id) => {
       if (canvasRtc) canvasRtc.notifyVideoBlocked(id);
       else mainWorldBridge?.notifyVideoBlocked(id);
@@ -208,61 +215,29 @@ const UNRECORDED_POINTER = {
   // __context and forces preserveDrawingBuffer; the sampler below reads pixels through natives
   // captured at start instead, on the sites listed for it.
   const recordCanvas = !config.hardening && config.canvas.enabled && canStartCanvasSnapshotWorker();
-  let canvasSampler: CanvasSampler | null = null;
   /** Sends a change of this document that rrweb does not see, the way rrweb sends its own. */
   const report = (event: eventWithTime) => {
     if (!recordReadiness.isStarted()) return;
-    if (isTop) emitter.emit({ kind: "rrweb", docId, e: event });
+    if (isTop) emitter.emit({ kind: "rrweb", docId: emitter.docId, e: event });
     // The frames above translate its ids.
     else window.parent.postMessage(rrwebParentMessage(event, window.location.origin, false), "*");
   };
 
-  installStitchReadyListener(window);
   /** Set while a snapshot is taken whose request the frames below already have. */
   let framesAsked = false;
-  if (crossOriginChild) {
-    installStitchSyncListener(window, {
-      isRecorderStarted: recordReadiness.isStarted,
-      onRecorderStarted: recordReadiness.onStarted,
-      takeFullSnapshot: (asked) => {
-        framesAsked = asked;
-        try {
-          record.takeFullSnapshot(true);
-        } finally {
-          framesAsked = false;
-        }
-      },
-    });
-  } else if (window !== window.top) {
-    installStitchSyncForwarder(window);
-  }
-
-  const commandHandler = createCommandHandler(emitter, {
-    getCrossOriginIframeMirror: () => crossOriginIframeMirror,
-    recordReadiness,
-  });
+  const command = (value: unknown) => commandHandler(value as Parameters<typeof commandHandler>[0]);
   if (legacyBridge) {
-    w[CMD_FN_NAME] = commandHandler;
+    w[CMD_FN_NAME] = command;
     w[MIRROR_NODE_FN_NAME] = mirrorNode;
   } else {
     mainWorldBridge!.install({
-      command(value) {
-        commandHandler(value as Parameters<typeof commandHandler>[0]);
-      },
+      command,
       node: mirrorNode,
       voice: (value) => voice?.receive(value),
       notify: (value) => notifications?.receive(value),
     });
   }
 
-  emitter.emit({ kind: "hello", docId, url: location.href, isTop, ts: Date.now() });
-
-  const sendInSightFirst = createInSightFirst({
-    nodeOf: mirrorNode,
-    idOf: (node) => record.mirror.getId(node),
-    send: (e) => emitter.emit({ kind: "rrweb", docId, e }),
-    hold: emitter.hold,
-  });
   function startRecording() {
     record({
       ...MIRROR_RECORD_CLASSES,
@@ -271,7 +246,7 @@ const UNRECORDED_POINTER = {
       // Its own type only has rrweb's own times (patches/@rrweb__record@2.1.1.patch). A frame of
       // another site keeps `load`: it is small, and may be a challenge.
       ...(isTop && {
-        recordAfter: ((begin: () => void) => whenPaintable(window, begin)) as unknown as "load",
+        recordAfter: whenPaintable as unknown as "load",
       }),
       sampling: {
         ...UNRECORDED_POINTER,
@@ -337,21 +312,82 @@ const UNRECORDED_POINTER = {
       },
     });
   }
-  startRecording();
 
-  // A same-origin child is recorded by the document above it, which samples its canvases too.
-  if (
-    !recordCanvas &&
-    canvasNatives !== null &&
-    (isTop || crossOriginChild) &&
-    matchesCanvasSite(location, config.canvas.sites)
-  ) {
-    canvasSampler = startCanvasSampler({
-      document,
-      natives: canvasNatives,
-      getId: (node) => record.mirror.getId(node),
-      quality: config.canvas.quality,
-      emit: report,
+  let started = false;
+  let stopStitching: (() => void) | undefined;
+  eachDocument((document, reopened) => {
+    const docId = nextDocId;
+    nextDocId = (docId + 1) >>> 0;
+    const { emit, hold } = (emitter = createEmitter(docId, emitBinding, config.bridge.bindingName));
+    recordReadiness = createRecordReadiness();
+    isReturnedDocument = createReturnedDocumentCheck();
+    commandHandler = createCommandHandler(emitter, {
+      getCrossOriginIframeMirror: () => crossOriginIframeMirror,
+      recordReadiness,
     });
-  }
+    // One of the last document's that still waits for a frame goes out as that document's.
+    sendInSightFirst = createInSightFirst({
+      nodeOf: mirrorNode,
+      idOf: (node) => record.mirror.getId(node),
+      send: (e) => emit({ kind: "rrweb", docId, e }),
+      hold,
+    });
+
+    // The window keeps its listeners for another document, ahead of the page's own.
+    if (!started || reopened) {
+      installStitchReadyListener(window);
+      if (!isTop && !crossOriginChild) installStitchSyncForwarder(window);
+    }
+    stopStitching?.();
+    if (crossOriginChild)
+      stopStitching = installStitchSyncListener(window, {
+        isRecorderStarted: recordReadiness.isStarted,
+        onRecorderStarted: recordReadiness.onStarted,
+        takeFullSnapshot: (asked) => {
+          framesAsked = asked;
+          try {
+            record.takeFullSnapshot(true);
+          } finally {
+            framesAsked = false;
+          }
+        },
+      });
+
+    emit({ kind: "hello", docId, url: location.href, isTop, ts: Date.now() });
+    notifications?.hello();
+
+    focusReport?.dispose();
+    canvasSampler?.stop();
+    focusReport = canvasSampler = null;
+    // A same-origin child is recorded, and its focus and canvases reported, by the one above it.
+    if (isTop || crossOriginChild) {
+      focusReport = startFocusReport({
+        window,
+        isTop,
+        getId: (node) => record.mirror.getId(node),
+        emit: (tag, focus) => {
+          if (recordReadiness.isStarted()) record.addCustomEvent(tag, focus);
+        },
+      });
+    }
+    // As of any page: not before its stylesheets are there. One written anew may never be parsed.
+    if (started && isTop && !reopened) whenPaintable(() => record.nextDocument());
+    else if (started) record.nextDocument();
+    else startRecording();
+    started = true;
+    if (
+      !recordCanvas &&
+      canvasNatives !== null &&
+      (isTop || crossOriginChild) &&
+      matchesCanvasSite(location, config.canvas.sites)
+    ) {
+      canvasSampler = startCanvasSampler({
+        document,
+        natives: canvasNatives,
+        getId: (node) => record.mirror.getId(node),
+        quality: config.canvas.quality,
+        emit: report,
+      });
+    }
+  });
 })();

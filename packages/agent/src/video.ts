@@ -1,11 +1,12 @@
 /** Agent-side detection of EME-protected video. Media tracks still use the canvas RTC adapter. */
+import type { EachDocument } from "./each-document";
 
 interface NodeMirror {
   getId(node: Node): number;
 }
 
 export interface VideoDrmMonitorOptions {
-  document?: Document;
+  eachDocument: EachDocument;
   onBlocked(id?: number): void;
 }
 
@@ -24,7 +25,6 @@ function isVideoElement(value: EventTarget | null): value is HTMLVideoElement {
 }
 
 export function installVideoDrmMonitor(options: VideoDrmMonitorOptions): VideoDrmMonitor {
-  const document = options.document ?? globalThis.document;
   let mirror: NodeMirror | null = null;
 
   const encrypted = (event: Event) => {
@@ -32,7 +32,7 @@ export function installVideoDrmMonitor(options: VideoDrmMonitorOptions): VideoDr
     const id = target === null ? -1 : (mirror?.getId(target) ?? -1);
     options.onBlocked(id >= 0 ? id : undefined);
   };
-  document.addEventListener("encrypted", encrypted, true);
+  options.eachDocument((document) => document.addEventListener("encrypted", encrypted, true));
 
   // Observing encrypted media is sufficient. Keep the native EME method untouched: wrappers
   // alter API identity on every page, including pages that only probe ClearKey support.

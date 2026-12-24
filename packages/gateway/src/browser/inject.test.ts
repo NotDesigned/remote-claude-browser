@@ -68,8 +68,8 @@ describe("injectAgent", () => {
     await injectAgent(browser, target);
     const channel = agentBridgeChannel(browser, target.sessionId);
     expect(channel).toBeDefined();
-    const isolatedSource = browser.calls[1]?.params?.source;
-    const agentSource = browser.calls[2]?.params?.source;
+    const isolatedSource = browser.calls[2]?.params?.source;
+    const agentSource = browser.calls[3]?.params?.source;
     expect(isolatedSource).toBe(isolatedAgentBridgeSource(channel!));
     expect(agentSource).toEqual(expect.any(String));
     expect(agentSource).toContain(JSON.stringify(channel!.bindingName));
@@ -78,6 +78,7 @@ describe("injectAgent", () => {
 
     expect(browser.calls).toEqual([
       { sessionId: "session-1", method: "Page.enable" },
+      { sessionId: "session-1", method: "Runtime.evaluate", params: { expression: "0" } },
       {
         sessionId: "session-1",
         method: "Page.addScriptToEvaluateOnNewDocument",
@@ -204,14 +205,15 @@ describe("injectAgent", () => {
       }
       return reply;
     }) as typeof browser.send;
-    const order: string[] = [];
+    // It registers scripts of its own, which must not run twice in a window without a world either.
+    const before: string[] = [];
     const prepare = vi.fn(async () => {
-      order.push(browser.calls.at(-1)?.method ?? "");
+      before.push(...browser.calls.map((call) => call.method));
     });
 
     await injectAgent(browser, target, prepare);
 
-    expect(order).toEqual(["Page.enable"]);
+    expect(before).toEqual(["Page.enable", "Runtime.evaluate"]);
     expect(browser.calls.map((call) => call.method)).toContain("Page.getFrameTree");
   });
 
@@ -234,7 +236,7 @@ describe("injectAgent", () => {
 
     await Promise.all([injectAgent(browser, target), injectAgent(browser, target)]);
 
-    expect(browser.calls).toHaveLength(8);
+    expect(browser.calls).toHaveLength(9);
     expect(vi.isMockFunction(browser.send)).toBe(false);
   });
 
@@ -246,7 +248,7 @@ describe("injectAgent", () => {
     browser.detach(target);
     await injectAgent(browser, target);
 
-    expect(browser.calls).toHaveLength(16);
+    expect(browser.calls).toHaveLength(18);
   });
 
   it("recreates only the isolated binding world after a hard navigation", async () => {
@@ -281,6 +283,18 @@ describe("injectAgent", () => {
       },
     ]);
     expect(browser.calls.some((call) => call.method === "Runtime.enable")).toBe(false);
+  });
+
+  it("goes on in a window that is on its way to another site, which refuses the first script", async () => {
+    const browser = new RecordingBrowser();
+    const send = browser.send;
+    browser.send = async (sessionId, method, params) => {
+      const reply = await send(sessionId, method, params);
+      if (method === "Runtime.evaluate") throw new Error("Inspected target navigated or closed");
+      return reply;
+    };
+    await injectAgent(browser, { targetId: "page-1", sessionId: "session-1", type: "page" });
+    expect(browser.calls.at(-1)?.method).toBe("Runtime.addBinding");
   });
 
   it("survives a frame navigating during injection, and fails on anything else", async () => {

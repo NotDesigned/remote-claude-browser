@@ -133,7 +133,8 @@ export function App() {
     inputUnsynced: inputFailureReason !== undefined,
     inputFailureReason,
     inputLost: activeTab !== null && runtime.state.inputLost[activeTab] === true,
-    inputReady: runtime.state.inputReady,
+    // Of a page that could not load there is nothing to wait for.
+    inputReady: runtime.state.inputReady || activeChrome?.failed === true,
   });
 
   /** From the bars. What changes the page is what they were opened for. */

@@ -36,7 +36,11 @@ interface PageState {
   target: TargetRef;
   mainFrameId: string;
   url: string;
-  /** The address failed to load, and the page in the browser is Chromium's error page. */
+  /**
+   * The address failed to load, and the page in the browser is Chromium's error page. It stays while
+   * the address is tried again, which Chromium also does by itself: it then says nothing of another
+   * failure.
+   */
   failed: boolean;
   loading: boolean;
   /** How many navigations have begun: of an earlier one the address bar says nothing more. */
@@ -197,7 +201,7 @@ export function createNavigationController(
       // An OAuth callback on localhost can spend a long time failing to connect. Expose the
       // destination before that request finishes so its code can reach the owning CPA now.
       state.url = event.url;
-      state.failed = false;
+      if (!event.navigationType.startsWith("reload")) state.failed = false;
       state.loading = true;
       state.begun += 1;
       emitState(state);

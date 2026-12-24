@@ -139,7 +139,10 @@ async function pageSounds(browser: Browser) {
     const { marks, mark, soundFile } = Marks;
     const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
     let sent: { audio?: string; from?: string }[] = [];
-    (window as any).AgentVoice.installVoiceBridge(window, (message: any) => sent.push(message));
+    const onlyThis = (start: any) => start(document, false);
+    (window as any).AgentVoice.installVoiceBridge(window, onlyThis, (message: any) =>
+      sent.push(message),
+    );
     const sound = marks(count, 0.2);
     const play = (on: AudioContext) => {
       const source = on.createBufferSource();
@@ -294,7 +297,8 @@ async function lateMicrophone(browser: Browser) {
   const recording = await page.evaluate(async ({ marks: count, everyS, fromFrame }) => {
     const { marks, frames, recordTrack } = Marks;
     const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
-    const bridge = (window as any).AgentVoice.installVoiceBridge(window, () => undefined);
+    const onlyThis = (start: any) => start(document, false);
+    const bridge = (window as any).AgentVoice.installVoiceBridge(window, onlyThis, () => undefined);
     const asked = navigator.mediaDevices.getUserMedia({ audio: true });
     bridge.receive({ state: true });
     const stop = recordTrack((await asked).getAudioTracks()[0]!);
@@ -384,7 +388,8 @@ async function serverSide(browser: Browser) {
   const result = await page.evaluate(async () => {
     const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
     const outgoing: { audio?: string; mic?: boolean }[] = [];
-    const bridge = (window as any).AgentVoice.installVoiceBridge(window, (message: any) =>
+    const onlyThis = (start: any) => start(document, false);
+    const bridge = (window as any).AgentVoice.installVoiceBridge(window, onlyThis, (message: any) =>
       outgoing.push(message),
     );
     // Claude's sound: Web Audio straight to the speaker, and a stream on an <audio> element.

@@ -2,9 +2,12 @@
 import { BINDING_NAME, ChunkReassembler } from "@mirror/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { captureClipboard, installClipboardHooks } from "./clipboard";
+import type { EachDocument } from "./each-document";
 import { createEmitter } from "./emit";
 
 afterEach(() => vi.unstubAllGlobals());
+
+const eachDocument: EachDocument = (start) => start({} as Document, false);
 
 class FakeWindow {
   private readonly copyListeners = new Map<string, Set<(event: CopyEventLike) => void>>();
@@ -60,6 +63,7 @@ describe("clipboard hooks", () => {
       clipboard: captured,
       emitter: createEmitter(77),
       window: new FakeWindow(),
+      eachDocument,
     });
 
     await clipboard.writeText("copied by the server page");
@@ -95,6 +99,7 @@ describe("clipboard hooks", () => {
       clipboard: captureClipboard({ clipboard }),
       emitter: { emitClipboard: (text) => clips.push(text) },
       window: new FakeWindow(),
+      eachDocument,
       mask,
     });
     expect(Reflect.ownKeys(clipboard)).toEqual([]);
@@ -127,6 +132,7 @@ describe("clipboard hooks", () => {
       clipboard: null,
       emitter: { emitClipboard: (text) => clips.push(text) },
       window: view,
+      eachDocument,
     });
 
     view.copy(event);
@@ -151,6 +157,7 @@ describe("clipboard hooks", () => {
         clipboard: captureClipboard({ clipboard }),
         emitter: { emitClipboard: () => {} },
         window: new FakeWindow(),
+        eachDocument,
       }),
     );
     await a.writeText("client A private");

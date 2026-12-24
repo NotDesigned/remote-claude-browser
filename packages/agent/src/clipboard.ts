@@ -1,4 +1,5 @@
 /** Page-local clipboard virtualization keeps shared Chrome's OS clipboard out of client data. */
+import type { EachDocument } from "./each-document";
 import type { Emitter } from "./emit";
 import type { NativeMask } from "./native-mask";
 
@@ -45,6 +46,7 @@ export interface ClipboardHookOptions {
   readonly clipboard: ClipboardLike | null;
   readonly emitter: Pick<Emitter, "emitClipboard">;
   readonly window?: WindowLike;
+  readonly eachDocument: EachDocument;
   /** Hardening: the replacements go on the prototype and look like the browser's own. */
   readonly mask?: NativeMask;
 }
@@ -180,9 +182,11 @@ export function installClipboardHooks(options: ClipboardHookOptions): () => void
     event.stopImmediatePropagation?.();
     if (text) view.document?.execCommand("insertText", false, text);
   };
-  view.addEventListener("copy", onCopy, false);
-  view.addEventListener("cut", onCut, false);
-  view.addEventListener("paste", onPaste, true);
+  options.eachDocument(() => {
+    view.addEventListener("copy", onCopy, false);
+    view.addEventListener("cut", onCut, false);
+    view.addEventListener("paste", onPaste, true);
+  });
 
   return () => {
     view.removeEventListener("copy", onCopy, false);

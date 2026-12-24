@@ -1,12 +1,13 @@
 /**
- * Live acceptance for injection: once per hard navigation, and a page is recorded from its first
- * paint on, whatever it goes on loading.
+ * Live acceptance for injection: once per document, also in a window whose scripts' world shows
+ * several, and a page is recorded from its first paint on, whatever it goes on loading.
  *
  * Run from the repository root:
  *   pnpm -F @mirror/gateway exec tsx src/browser/inject.accept.ts
  */
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { performance } from "node:perf_hooks";
 
 import { EventType, type AgentMsg } from "@mirror/protocol";
@@ -32,7 +33,7 @@ async function waitFor(
 }
 
 function fixtureServer(): Server {
-  return createServer((request, response) => {
+  const server = createServer((request, response) => {
     const path = new URL(request.url ?? "/", "http://fixture.invalid").pathname;
     // Asked for, and never answered.
     if (path === "/never.png" || path === "/never.css") return;
@@ -66,12 +67,39 @@ function fixtureServer(): Server {
         </script><main>painted without it</main>`);
       return;
     }
+    const { port } = server.address() as AddressInfo;
+    if (path === "/frames") {
+      // One of another site writes itself anew; one of this site is written with another site's in it.
+      response.end(`<!doctype html><iframe src="http://localhost:${port}/rewrites"></iframe>
+        <iframe id="written"></iframe><script>
+          addEventListener("load", () => {
+            const inner = written.contentDocument;
+            inner.open();
+            inner.write('<iframe src="http://localhost:${port}/inside"></iframe>');
+            inner.close();
+          });
+        </script>`);
+      return;
+    }
+    if (path === "/rewrites") {
+      response.end(`<!doctype html><p>first</p><script>
+        setTimeout(() => {
+          document.open();
+          document.write("<p>a frame written anew</p>");
+          document.close();
+        }, 300);
+      </script>`);
+      return;
+    }
+    // It never loads, and shows all the same.
+    const picture = path === "/opened" ? `<img src="/never.png">` : "";
     response.end(`<!doctype html>
-      <html><head><title>${path}</title></head>
-      <body><main data-page="${path}">hard navigation ${path}</main>
+      <html><head><title>${path}</title><style>main { margin: 0 }</style></head>
+      <body><main data-page="${path}">hard navigation ${path}</main>${picture}
       <script>setTimeout(() => document.body.dataset.ready = ${JSON.stringify(path)}, 0)</script>
       </body></html>`);
   });
+  return server;
 }
 
 async function listen(server: Server): Promise<number> {
@@ -223,6 +251,83 @@ async function main(): Promise<void> {
       text.includes("painted without it"),
     );
     console.log("Injection accept: not kept out by a stylesheet that never comes");
+
+    await browser.send(page.sessionId, "Page.navigate", { url: `http://127.0.0.1:${port}/frames` });
+    // The second time for another viewer: each frame is asked again, which some no longer heard.
+    for (const when of ["at first", "after a new snapshot"]) {
+      if (when !== "at first") {
+        assert.equal((await link.sendCmd(page.targetId, { cmd: "snapshot" })).ok, true);
+        await messagesUntil(iterator, "the new snapshot", (text) =>
+          text.includes(`"e":{"type":${EventType.FullSnapshot},`),
+        );
+      }
+      const awaited = new Set(["a frame written anew", "hard navigation /inside"]);
+      await messagesUntil(iterator, `${[...awaited].join(" and ")}, ${when}`, (text) => {
+        for (const content of awaited) if (text.includes(content)) awaited.delete(content);
+        return awaited.size === 0;
+      });
+    }
+    console.log("Injection accept: frames that are written anew are sent, and sent again");
+
+    // The window's first, blank document has the page's origin, so the page that comes and what is
+    // written over it later live in its world. One recorder there, which says each of them once.
+    const hellos: string[] = [];
+    let opened: TargetRef | undefined;
+    browser.onAttached((target) => {
+      if (target.openerTabId !== undefined) opened = target;
+    });
+    browser.onSessionEvent("Runtime.bindingCalled", (sessionId, { payload }) => {
+      const url = /"kind":"hello".*?"url":"([^"]*)"/.exec(payload)?.[1];
+      if (sessionId === opened?.sessionId && url !== undefined) hellos.push(url);
+    });
+    const url = `http://127.0.0.1:${port}/opened`;
+    await browser.send(page.sessionId, "Runtime.evaluate", {
+      expression: `void (window.other = window.open(${JSON.stringify(url)}))`,
+      userGesture: true,
+    });
+    await waitFor("the opened window", () => opened !== undefined);
+    const inWindow = link.msgs(opened!.targetId)[Symbol.asyncIterator]();
+    await messagesUntil(inWindow, "the opened page", (text) =>
+      text.includes("hard navigation /opened"),
+    );
+    // As of any page: a rule it adds is told once, and a large change goes out in parts.
+    await browser.send(opened!.sessionId, "Runtime.evaluate", {
+      expression: `void (() => {
+        document.styleSheets[0].insertRule(".told-once {}");
+        const list = document.body.appendChild(document.createElement("section"));
+        list.style = "height: 200px; overflow: auto";
+        list.innerHTML = "<div style='height: 50px'><b>a</b><i>row</i></div>".repeat(500) + "<p>the last row</p>";
+      })()`,
+    });
+    const told: string[] = [];
+    await messagesUntil(inWindow, "a large change of it", (text) => {
+      told.push(text);
+      return text.includes("the last row");
+    });
+    assert.equal(told.filter((text) => text.includes("told-once")).length, 1);
+    assert(
+      told.some((text) => text.includes(`"more":`)),
+      "the large change went out whole",
+    );
+    // Left open, as pages often do: its parser never says that it is through.
+    await browser.send(page.sessionId, "Runtime.evaluate", {
+      expression: `other.document.write("<p>written over it</p>")`,
+    });
+    await messagesUntil(inWindow, "what was written over it", (text) =>
+      text.includes("written over it"),
+    );
+    await browser.send(page.sessionId, "Runtime.evaluate", {
+      expression: `other.document.write("<p>and written on</p>")`,
+    });
+    await messagesUntil(inWindow, "what was written after it", (text) =>
+      text.includes("and written on"),
+    );
+    const shown = hellos.filter((hello) => hello !== "about:blank");
+    // document.write gives the document the address of the page that wrote it.
+    assert.deepEqual(shown, [url, `http://127.0.0.1:${port}/frames`]);
+    assert(hellos.length <= 3, `more than one recorder in the opened window: ${hellos.join()}`);
+    assert.equal((await link.sendCmd(opened!.targetId, { cmd: "ping" })).ok, true);
+    console.log("Injection accept: an opened window is recorded, once, whatever it shows next");
   } finally {
     await browser.close();
     server.closeAllConnections();

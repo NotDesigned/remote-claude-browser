@@ -3,8 +3,9 @@
  *
  * Every attached page or iframe target arrives paused (waitForDebuggerOnStart) and gets, in this
  * order:
- *   Page.enable -> the caller's per-target preparation (phone emulation, theme) ->
- *   isolated bridge + MAIN agent new-document scripts -> Runtime.runIfWaitingForDebugger ->
+ *   Page.enable -> the first document's script world -> the caller's per-target preparation (phone
+ *   emulation, theme) -> isolated bridge + MAIN agent new-document scripts ->
+ *   Runtime.runIfWaitingForDebugger ->
  *   isolated worlds with context-scoped bindings for the current frame tree.
  * This file's commands up to the resume are sent in order and awaited only after it: a page opened
  * in a new window does not answer until it is resumed. The isolated worlds come after the resume as
@@ -217,6 +218,12 @@ export function injectAgent(
       replies.push(reply);
     };
     send("Page.enable");
+    // A new window's first document has no script world yet. Asking for a script to run at once would
+    // make it, which runs the scripts of every new document, and then run that script again. A window
+    // on its way to another site refuses this one, and has no use for it: nobody waits for it.
+    void browser
+      .send(target.sessionId, "Runtime.evaluate", { expression: "0" })
+      .catch(() => undefined);
     await prepare?.(target);
     send("Page.addScriptToEvaluateOnNewDocument", {
       source: isolatedAgentBridgeSource(channel),

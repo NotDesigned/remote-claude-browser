@@ -84,6 +84,13 @@ describe("createPhoneTargetPreparer", () => {
     expect(send).toHaveBeenCalled();
   });
 
+  it("takes a window that a page opened for its opener's at once", async () => {
+    const { send, sleep, prepare } = setup((id) => (id === "opener" ? "client-1" : undefined));
+    await prepare({ ...page, openerTabId: "opener" });
+    expect(sleep).not.toHaveBeenCalled();
+    expect(methods(send)).toContain("Emulation.setTouchEmulationEnabled");
+  });
+
   it("does not hold a window nobody owns for long", async () => {
     const { send, sleep, prepare } = setup(() => undefined);
     await prepare(page);

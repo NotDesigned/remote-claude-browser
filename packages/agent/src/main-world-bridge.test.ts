@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DEFAULT_AGENT_CONFIG } from "./config";
+import type { EachDocument } from "./each-document";
 import { createMainWorldBridge } from "./main-world-bridge";
 
 const names = {
@@ -12,9 +13,20 @@ const names = {
 };
 
 let page: EventTarget;
-beforeEach(() => {
+let starts: ((document: Document, reopened: boolean) => void)[];
+const eachDocument: EachDocument = (start) => {
+  starts.push(start);
+  start(page as Document, false);
+};
+/** The window shows another document. */
+const navigate = () => {
   page = new EventTarget();
   vi.stubGlobal("document", page);
+  for (const start of starts) start(page as Document, false);
+};
+beforeEach(() => {
+  starts = [];
+  navigate();
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -31,7 +43,7 @@ const inbound = (detail: unknown) =>
   page.dispatchEvent(new CustomEvent(names.inboundEventName, { detail }));
 
 function installed() {
-  const bridge = createMainWorldBridge(names);
+  const bridge = createMainWorldBridge(names, eachDocument);
   const calls: [string, unknown][] = [];
   const nodes = new Map<number, EventTarget>();
   bridge.install({
@@ -47,14 +59,14 @@ function installed() {
 }
 
 it("has no binding until the isolated side says it is ready", () => {
-  const bridge = createMainWorldBridge(names);
+  const bridge = createMainWorldBridge(names, eachDocument);
   expect(bridge.emitBinding.get()).toBeUndefined();
   ready();
   expect(bridge.emitBinding.get()).toEqual(expect.any(Function));
 });
 
 it("tells its ready listeners each time, once the binding is there", () => {
-  const bridge = createMainWorldBridge(names);
+  const bridge = createMainWorldBridge(names, eachDocument);
   const seen: boolean[] = [];
   bridge.emitBinding.onReady!(() => seen.push(bridge.emitBinding.get() !== undefined));
   expect(seen).toEqual([]);
@@ -65,7 +77,7 @@ it("tells its ready listeners each time, once the binding is there", () => {
 
 it("sends each payload as its lane, a newline and the payload itself", () => {
   const seen = outbound();
-  const bridge = createMainWorldBridge(names);
+  const bridge = createMainWorldBridge(names, eachDocument);
   ready();
   bridge.emitBinding.get()!('M2|1|0|0|1|{"kind":"hello"}');
   bridge.notifyVideoBlocked(12);
@@ -101,6 +113,23 @@ it("ignores what is not a string holding a {method, args} envelope it knows", ()
   inbound(JSON.stringify({ method: "rtc", args: [1] }));
   inbound(JSON.stringify({ args: [1] }));
   expect(calls).toEqual([]);
+});
+
+it("goes on in the next document of the window, once the isolated side is ready there", () => {
+  const { bridge, calls } = installed();
+  const waiting: string[] = [];
+  bridge.emitBinding.onReady!(() => waiting.push("first document"));
+  ready();
+  navigate();
+  expect(bridge.emitBinding.get()).toBeUndefined();
+  bridge.emitBinding.onReady!(() => waiting.push("next document"));
+  const seen = outbound();
+  ready();
+  bridge.emitBinding.get()!("hello");
+  inbound(JSON.stringify({ method: "command", args: [{ cmd: "ping" }] }));
+  expect(waiting).toEqual(["first document", "next document"]);
+  expect(seen).toEqual(["agent\nhello"]);
+  expect(calls).toEqual([["command", { cmd: "ping" }]]);
 });
 
 it("answers a node request on that node, only for a numeric id of a node it has", () => {
