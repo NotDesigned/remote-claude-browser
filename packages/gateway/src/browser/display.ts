@@ -5,6 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import type { Readable } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createDisplayRate, type DisplayRate } from "./display-rate";
 
 const STARTUP_TIMEOUT_MS = 4000;
 /**
@@ -23,6 +24,7 @@ export interface DisplayEnvironment {
 
 export interface AccountDisplay {
   env: DisplayEnvironment;
+  setRate: DisplayRate["set"];
   close(): Promise<void>;
 }
 
@@ -35,7 +37,7 @@ async function terminate(child: ChildProcess): Promise<void> {
   clearTimeout(timer);
 }
 
-export async function createAccountDisplay(): Promise<AccountDisplay> {
+export async function createAccountDisplay(name: string): Promise<AccountDisplay> {
   const dir = await mkdtemp(join(tmpdir(), "mirror-account-display-"));
   const authority = join(dir, "authority");
   const cookie = randomBytes(16).toString("hex");
@@ -78,9 +80,12 @@ export async function createAccountDisplay(): Promise<AccountDisplay> {
       });
     });
     await authorize(display);
+    const rate = createDisplayRate(name, { display, cookie: Buffer.from(cookie, "hex") });
     return {
       env: { DISPLAY: display, XAUTHORITY: authority },
+      setRate: rate.set,
       async close() {
+        rate.close();
         await terminate(xvfb);
         await rm(dir, { recursive: true, force: true });
       },

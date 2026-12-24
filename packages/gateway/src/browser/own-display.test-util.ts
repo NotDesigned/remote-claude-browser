@@ -25,7 +25,7 @@ const answers = (path: string) =>
   });
 
 /** Puts this process, and what it starts from now on, on a display that `close` takes away. */
-export async function ownDisplay(): Promise<{ close(): void }> {
+export async function ownDisplay(): Promise<{ name: string; close(): void }> {
   delete process.env.DISPLAY;
   delete process.env.WAYLAND_DISPLAY;
   delete process.env.XAUTHORITY;
@@ -47,8 +47,9 @@ export async function ownDisplay(): Promise<{ close(): void }> {
   for (const until = Date.now() + START_TIMEOUT_MS; Date.now() < until; await delay(25)) {
     if (failure !== undefined) break;
     if (!(await Promise.all(sockets(display).map(answers))).includes(true)) continue;
-    process.env.DISPLAY = `:${display}`;
-    return { close };
+    const name = `:${display}`;
+    process.env.DISPLAY = name;
+    return { name, close };
   }
   close();
   throw new Error(`This test needs a window: ${failure ?? "Xvfb did not answer"}`);

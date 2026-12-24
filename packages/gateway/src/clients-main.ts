@@ -32,6 +32,7 @@ import { assetSessions, createAssetFetcher } from "./assets/fetch";
 import { registerAssetRoutes } from "./assets/route";
 import { ANY_SESSION_TAB, assetPath } from "./assets/token";
 import { createAccountPool, sendNotify } from "./browser/account-pool";
+import { neededHz } from "./browser/display-rate";
 import { BROWSER_PLATFORMS, type BrowserPlatform } from "./browser/identity";
 import { createGrabSlots } from "./browser/pixel-window";
 import { separateDefaultProfile } from "./browser/profile-directory";
@@ -349,6 +350,19 @@ export async function startClientGateway(
   });
   const workspacesOn = (profileId: string) =>
     [...registry.values()].filter((runtime) => runtime.account.id === profileId);
+  /** Each profile's display is drawn as often as whoever looks at it most closely needs. */
+  function setDisplayRates() {
+    const online = hub.onlineSessions();
+    for (const account of accounts.values())
+      account.display?.setRate(
+        neededHz(
+          workspacesOn(account.id).map(({ sid }) => ({
+            seen: online.has(sid),
+            picture: pixelCapacity.holder(sid) !== undefined,
+          })),
+        ),
+      );
+  }
   const asks = createPageAsks({
     sendDriver: (sid, message) => hub.sendDriver(sid, message),
     publish: (sid, message) => hub.publish(sid, message),
@@ -402,6 +416,7 @@ export async function startClientGateway(
       for (const sid of registry.sids())
         hub.publish(sid, { t: "px-capacity", available: pixelCapacity.available() });
       hub.broadcastStatus();
+      setDisplayRates();
     },
   });
   const status = createServerStatus({
@@ -427,7 +442,10 @@ export async function startClientGateway(
     // restarting the gateway.
     build: () => viewerBuildId(settings.viewerRoot),
     isStopping,
-    onPresence: (sid) => notifications.presenceChanged(sid),
+    onPresence(sid) {
+      notifications.presenceChanged(sid);
+      setDisplayRates();
+    },
     asks,
     liveTree: liveTreeEnabled,
     report,
@@ -680,6 +698,7 @@ export async function startClientGateway(
       },
       reported("resource sampling"),
     ),
+    every(3000, setDisplayRates, reported("display rates")),
     every(2000, closeDeadBrowsers, reported("browser health recovery")),
     every(idleSweepMs, idleReaper.sweep, reported("idle client cleanup")),
     every(idleSweepMs, tabRester.sweep, reported("background tab sleep")),

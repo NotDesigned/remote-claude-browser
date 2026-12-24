@@ -302,7 +302,7 @@ if [[ -n ${CHROME_PATH:-} ]]; then
     node scripts/compose-e2e.mjs
   # A missing program or a failed capture only shows in the gateway's log.
   problems=$("${compose[@]}" --project-name "$project" logs --no-color server 2>&1 |
-    grep -E 'ENOENT|client picture failed' || true)
+    grep -E 'ENOENT|client picture failed|keeps its rate' || true)
   if [[ -n $problems ]]; then
     echo "The gateway reported problems:" >&2
     echo "$problems" >&2

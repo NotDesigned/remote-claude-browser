@@ -713,6 +713,9 @@ async function main(): Promise<void> {
       "live",
       "blocked media crashed the DOM mirror",
     );
+    await waitFor("a display drawn as often as page mode needs", () =>
+      gateway.logs().includes("is drawn 30 times a second") ? true : undefined,
+    );
     await driver.locator('[data-view-mode="px"]').click();
     const firstPx = await waitFor("non-black pixel fallback frame", () => samplePixelView(driver));
     await delay(500);

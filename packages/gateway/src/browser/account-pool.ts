@@ -346,7 +346,9 @@ export function createAccountPool(deps: AccountPoolDeps) {
         try {
           const [, created] = await Promise.allSettled([
             preparing,
-            !external && deps.headful ? timed("display", createAccountDisplay) : undefined,
+            !external && deps.headful
+              ? timed("display", () => createAccountDisplay(`profile ${id}`))
+              : undefined,
           ]);
           if (created.status === "rejected") throw created.reason;
           display = created.value;
