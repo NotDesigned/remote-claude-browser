@@ -1,19 +1,21 @@
 /**
  * How many pixels a picture has for each CSS pixel of its page.
  *
- * Text is sharp when each pixel of the picture is one of the viewer's screen. In between it is nearly
- * as soft as well below that, and costs nearly as much, so there are two: the screen's own density
- * where the server has the time for it, and a lean one.
+ * Text is sharp when each pixel of the picture is one of the viewer's screen, and soft at any density
+ * in between. So a screen of two for one gets two where the server has the time for it, and one and a
+ * half where not. Measured on four processors of 2.2 GHz with one picture on a laptop: a press is
+ * answered 40 ms later at two, and a scroll has 13 to 17 pictures a second instead of 17 to 23.
  *
- * Which of the two is settled as a picture begins. Another density is another size of the browser's
- * window: whoever reads would see the page stop, stretch and jump.
+ * A phone of three for one gets two. That takes no more time than one and a half, as its page is
+ * small; at three a scroll has half the pictures.
+ *
+ * It is settled as a picture begins. Another density is another size of the browser's window: whoever
+ * reads would see the page stop, stretch and jump.
  */
+const MOST = 2;
+const LEAN = 1.5;
 
-/**
- * The most pixels a picture of the screen's own density may have. A server with four slow processors
- * (2.2 GHz) and nothing else to do answers a press 7 % later with 4.7 million than with 2.6, and
- * 25 % later with 7.6.
- */
+/** The most pixels a picture may have that is not lean: 1440x815 at two for one has 4.7 million. */
 const MOST_PIXELS = 5_500_000;
 /** What a colour for each pixel costs beside one for every four, in pixels of the latter. */
 const FULL_COLOUR = 1.5;
@@ -26,7 +28,7 @@ interface Viewport {
   dpr: number;
 }
 
-const pixelsOf = ({ w, h, dpr }: Viewport): number => w * h * dpr * dpr;
+const pixelsOf = ({ w, h, dpr }: Viewport): number => w * h * Math.min(dpr, MOST) ** 2;
 
 /** `busy` is null where that is not known, as before the second reading. */
 export function startsLean(viewport: Viewport | null, busy: number | null): boolean {
@@ -34,7 +36,9 @@ export function startsLean(viewport: Viewport | null, busy: number | null): bool
   return viewport !== null && pixelsOf(viewport) > MOST_PIXELS;
 }
 
-export const leanDensity = (dpr: number): number => (dpr > 2 ? 2 : Math.min(dpr, 1.5));
+/** A phone has few pixels even at two for one, and is never leaner. */
+export const densityFor = (dpr: number, lean: boolean): number =>
+  Math.min(dpr, lean && dpr <= MOST ? LEAN : MOST);
 
 /**
  * Whether each pixel of a picture that is not lean has a colour of its own. Thin strokes, as those of

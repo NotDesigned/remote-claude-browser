@@ -19,7 +19,7 @@ import type { TargetRef } from "./types";
 import { zoomLevelFor, type BrowserZoom } from "./browser/browser-zoom";
 import { GRAB_MAX_HEIGHT, type PixelWindow } from "./browser/pixel-window";
 import type { AreaWatch } from "./px-areas";
-import { fullColourFor, leanDensity, startsLean } from "./px-density";
+import { densityFor, fullColourFor, startsLean } from "./px-density";
 import {
   createFfmpegEncoder,
   createGrabEncoder,
@@ -176,7 +176,7 @@ interface TabState {
   target: TargetRef;
   hub: TabHub;
   screencasting: boolean;
-  /** This picture has fewer pixels than the screen of its viewer. */
+  /** This picture has fewer pixels than its viewer could have. */
   lean: boolean;
   lastFrame?: PixelFrame;
   generation: number;
@@ -235,18 +235,22 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     maxWidth: MAX_FRAME_SIDE,
     maxHeight: MAX_FRAME_SIDE,
   });
-  const isLean = (state: TabState): boolean => state.lean && quality !== "sharp";
   const zoomWanted = (state: TabState): number => {
     const viewport = state.hub.viewport;
     if (!viewport || !opts.browserZoom || zoomBroken || videoBroken) return 1;
     if (opts.unzoomable?.(state.target.targetId)) return 1;
     if (!videoWanted) return 1;
-    const density = isLean(state) ? leanDensity(viewport.dpr) : viewport.dpr;
+    const density = quality === "sharp" ? viewport.dpr : densityFor(viewport.dpr, state.lean);
     return zoomLevelFor(density, viewport.w, viewport.h);
   };
   const fullColour = (state: TabState): boolean => {
     const { viewport } = state.hub;
-    return fullColourWanted && !isLean(state) && viewport !== null && fullColourFor(viewport);
+    return (
+      fullColourWanted &&
+      (quality === "sharp" || !state.lean) &&
+      viewport !== null &&
+      fullColourFor(viewport)
+    );
   };
   const applyMetrics = async (state: TabState, zoom: number): Promise<void> => {
     const viewport = state.hub.viewport;

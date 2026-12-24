@@ -88,7 +88,7 @@ export interface PresenceEntry {
 }
 
 /**
- * How sharp the pixel view is: `balanced` as the server allows when a picture begins, `sharp` as the
+ * How sharp the pixel view is: `balanced` as goes with a quick answer, `sharp` as the
  * viewer's screen at any price.
  */
 export type PxQuality = "balanced" | "sharp";
