@@ -157,6 +157,8 @@ describe("mirror runtime state", () => {
     const again = run(asked, { type: "page-ask", message: ask("b", "you") });
     expect(again.asks).toEqual([ask("a"), ask("b", "you")]);
     expect(ids(run(asked, { type: "page-ask-end", id: "a" }))).toEqual(["b"]);
+    // A connection lost for a moment is not shown: the next one asks for what is still open.
+    expect(ids(run(asked, { type: "hello", viewerId: "again", driver: true }))).toEqual([]);
     expect(ids(run(asked, { type: "driver", viewerId: "v1" }))).toEqual(["a", "b"]);
     expect(ids(run(asked, { type: "driver", viewerId: "v2" }))).toEqual([]);
     expect(ids(run(asked, { type: "connection", state: "connecting" }))).toEqual([]);

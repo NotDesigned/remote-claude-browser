@@ -302,6 +302,8 @@ async function checkPageSleep(page, address) {
   await page.waitForTimeout(1500);
   assert.equal(await clientCount(), 0, "The hidden session did not release its runtime");
   await setHidden(false);
+  // The page shows what it held until its session is back.
+  while ((await clientCount()) === 0) await page.waitForTimeout(100);
   await page.waitForFunction(
     () => document.querySelector("[data-connection]")?.getAttribute("data-connection") === "open",
   );

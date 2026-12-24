@@ -1,4 +1,12 @@
-import { EventType, IncrementalSource, encodeMsg, type Down } from "@mirror/protocol";
+import {
+  EventType,
+  IncrementalSource,
+  encodeMsg,
+  encodePxBinary,
+  joinPieces,
+  PIECE_SIZE,
+  type Down,
+} from "@mirror/protocol";
 import { createServer } from "node:http";
 import { connect } from "node:net";
 import type { AddressInfo } from "node:net";
@@ -45,6 +53,47 @@ describe("viewer message size", () => {
       next.terminate();
     } finally {
       socket.terminate();
+      await wsServer.close();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+describe("a large message to a viewer", () => {
+  it("goes in pieces to a page that asks for them, and whole to any other", async () => {
+    const server = createServer();
+    const wsServer = createWsServer({
+      server,
+      sessionForRequest: () => "s",
+      hubsForSession: () => [],
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws`;
+    const open = async (params: string) => {
+      const socket = new WebSocket(url + params);
+      const got: (string | ArrayBuffer)[] = [];
+      socket.binaryType = "arraybuffer";
+      socket.on("message", (data, isBinary) =>
+        got.push(isBinary ? (data as ArrayBuffer) : data.toString()),
+      );
+      await new Promise((resolve) => socket.once("open", resolve));
+      return got;
+    };
+    try {
+      const [earlier, asks] = [await open(""), await open("?pieces=1")];
+      const text = encodeMsg({ t: "clip", text: "文😀".repeat(PIECE_SIZE) });
+      const picture = new Uint8Array(2 * PIECE_SIZE).fill(7);
+      wsServer.fanout.publishToSession("s", { t: "clip", text: "文😀".repeat(PIECE_SIZE) });
+      const data = Buffer.from(picture).toString("base64");
+      wsServer.fanout.publishToSession("s", { t: "px", tab: "T1", w: 1, h: 1, data });
+      const wholes = [text, encodePxBinary("T1", 1, 1, picture).buffer];
+      await vi.waitFor(() => expect(earlier).toHaveLength(2));
+      expect(earlier).toEqual(wholes);
+      await vi.waitFor(() => expect(asks).toHaveLength(4 + 3));
+      const joiner = joinPieces();
+      expect(asks.map((piece) => joiner.add(piece)).filter(Boolean)).toEqual(wholes);
+    } finally {
+      for (const client of wsServer.webSocketServer.clients) client.terminate();
       await wsServer.close();
       await new Promise((resolve) => server.close(resolve));
     }

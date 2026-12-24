@@ -103,6 +103,8 @@ export interface ScreencastOpts {
   firstFrameTimeoutMs?: number;
   /** A viewer cannot keep up, so frames should wait rather than be encoded and queued. */
   backlogged?(): boolean;
+  /** Someone sees the picture; while nobody does, it stands ready but nothing is encoded. */
+  seen?(): boolean;
   /** The tab's page waits for the answer to a dialog, and draws nothing until then. */
   standsStill?(tabId: string): boolean;
   createVideoEncoder?: VideoEncoderFactory;
@@ -136,6 +138,8 @@ export interface ScreencastController {
   reset(tabId: string): void;
   /** The viewer's decoder needs a new stream beginning with a keyframe. */
   requestKeyframe(tabId: string): void;
+  /** What `seen` says is no longer what it was: the encoder stops, or a new stream begins. */
+  seenChanged(): void;
   modeFor(tabId: string): "dom" | "px" | undefined;
   dispose(): void;
 }
@@ -427,6 +431,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   };
   const startVideo = (state: TabState, w: number, h: number): void => {
     stopVideo(state);
+    if (opts.seen?.() === false) return;
     const tab = state.target.targetId;
     const grab = state.grab?.shown && state.grab;
     const events: VideoEncoderEvents = {
@@ -1018,6 +1023,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
 
   const checkGrab = (state: TabState): void => {
     if (!state.screencasting || state.hub.mode !== "px" || state.zoomChanging) return;
+    if (opts.seen?.() === false) return;
     const { video } = state;
     const shown = state.grab?.shown;
     if (!shown) {
@@ -1092,6 +1098,16 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     requestKeyframe(tabId) {
       const state = tabs.get(tabId);
       if (state && current(state) && state.hub.mode === "px") restartVideo(state);
+    },
+    seenChanged() {
+      for (const state of tabs.values()) {
+        if (state.hub.mode !== "px") continue;
+        const jpegGrab = state.grab?.shown !== undefined && (!videoWanted || videoBroken);
+        if (opts.seen?.() === false) stopVideo(state);
+        else if (jpegGrab) reapply(state);
+        else if (videoWanted && !videoBroken) restartVideo(state);
+        else if (state.lastFrame) opts.publish(state.lastFrame);
+      }
     },
     modeFor(tabId) {
       return tabs.get(tabId)?.hub.mode;

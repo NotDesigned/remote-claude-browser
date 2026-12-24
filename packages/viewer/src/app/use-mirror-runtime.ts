@@ -152,9 +152,11 @@ export function useMirrorRuntime(options: MirrorRuntimeHookOptions): MirrorRunti
 
   useEffect(() => {
     const report = () => {
-      const socket = live()?.socket;
-      socket?.setVisible(!document.hidden);
-      if (!document.hidden) socket?.probe();
+      const runtime = live();
+      runtime?.socket?.setVisible(!document.hidden);
+      if (document.hidden) return;
+      runtime?.presentation.seen();
+      runtime?.socket?.probe();
     };
     document.addEventListener("visibilitychange", report);
     window.addEventListener("pageshow", report);
@@ -170,7 +172,7 @@ export function useMirrorRuntime(options: MirrorRuntimeHookOptions): MirrorRunti
 
   return {
     state,
-    send: (message) => live()?.socket?.send(message),
+    send: (message) => live()?.send(message),
     activate: (tab) => live()?.presentation.activate(tab),
     reconnect: () => live()?.socket?.reconnect(),
     barsMoved: () => live()?.presentation.barsMoved(),

@@ -52,6 +52,7 @@
     "test:mobile-input": "bash scripts/limited-run.sh tsx scripts/mobile-input-smoke.mts",
     "test:composer-input": "bash scripts/limited-run.sh tsx scripts/composer-input-smoke.mts",
     "test:input-races": "bash scripts/limited-run.sh tsx scripts/input-races-smoke.mts",
+    "test:connection": "bash scripts/limited-run.sh tsx scripts/connection-smoke.mts",
     "test:ime-middle": "bash scripts/limited-run.sh tsx scripts/ime-middle-smoke.mts",
     "test:tab-switch": "bash scripts/limited-run.sh tsx scripts/tab-switch-smoke.mts",
     "test:tap-target": "bash scripts/limited-run.sh tsx scripts/tap-target-smoke.mts",

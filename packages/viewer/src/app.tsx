@@ -129,6 +129,7 @@ export function App() {
   const shellStatus = describeConnection({
     clientPhase,
     connection,
+    away: runtime.state.away,
     inputUnsynced: inputFailureReason !== undefined,
     inputFailureReason,
     inputLost: activeTab !== null && runtime.state.inputLost[activeTab] === true,
