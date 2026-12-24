@@ -35,6 +35,7 @@ import {
   buildLive,
   destroyLive as destroyGeneration,
   disposeRtc,
+  forgetLarge,
   isCanvasMutation,
   restoreContext,
   type LiveState,
@@ -376,7 +377,10 @@ export function createMirror(opts: MirrorOpts): Mirror {
     }
     try {
       const processed = opts.pipeline.run(event, { tab: live.tab, nowMs: now() });
-      if (processed !== null) live.replayer.addEvent(processed);
+      if (processed !== null) {
+        live.replayer.addEvent(processed);
+        forgetLarge(live.replayer, processed);
+      }
       return true;
     } catch (cause) {
       const detail = cause instanceof Error ? cause.message : String(cause);

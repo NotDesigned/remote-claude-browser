@@ -161,6 +161,19 @@ export function isCanvasMutation(event: eventWithTime): boolean {
   );
 }
 
+/** From this many added nodes on, a change is too large to keep. */
+const LARGE_ADDS = 500;
+
+/**
+ * A live replay never looks back at what it was given. The patched rrweb drops that by number, in
+ * thousands, while each conversation opened is some megabytes of it: those go at once, and all but
+ * the snapshot (its first two events) with them.
+ */
+export function forgetLarge(replayer: Replayer, { type, data }: eventWithTime): void {
+  if (type !== EventType.IncrementalSnapshot || data.source !== IncrementalSource.Mutation) return;
+  if (data.adds.length >= LARGE_ADDS) replayer.service.state.context.events.splice(2);
+}
+
 /** Closes a generation's WebRTC lane, telling the gateway first. */
 export function disposeRtc(
   options: MirrorRtcOptions | undefined,

@@ -52,6 +52,8 @@ const fakeRrweb = vi.hoisted(() => {
     };
     readonly iframe: HTMLIFrameElement;
     readonly added: eventWithTime[] = [];
+    /** What rrweb keeps of what it was given. */
+    readonly service: { state: { context: { events: eventWithTime[] } } };
     readonly handlers = new Map<string, Set<() => void>>();
     readonly config: {
       insertStyleRules?: string[];
@@ -74,6 +76,7 @@ const fakeRrweb = vi.hoisted(() => {
     constructor(events: eventWithTime[], config: FakeReplayer["config"]) {
       this.config = config;
       this.initialEvents = events;
+      this.service = { state: { context: { events: [...events] } } };
       this.mediaElements = FakeReplayer.nextMediaElements;
       FakeReplayer.nextMediaElements = [];
       this.iframe = {
@@ -149,6 +152,7 @@ const fakeRrweb = vi.hoisted(() => {
         throw new Error("synthetic add failure");
       }
       this.added.push(event);
+      this.service.state.context.events.push(event);
       if (event.type === EventType.FullSnapshot) {
         for (const handler of [...(this.handlers.get("fullsnapshot-rebuilded") ?? [])]) handler();
       }
@@ -329,6 +333,36 @@ describe("D10 recovery triggers", () => {
     expect([added.length, mirror.resumeCursor()?.nextSeq]).toEqual([2, 4]);
     mirror.handle({ t: "caught-up", tab: "T1", epoch: 1, seq: 4 });
     expect(added).toHaveLength(3);
+    mirror.teardown();
+    fakeRrweb.FakeReplayer.instances.length = 0;
+  });
+
+  it("keeps no large change in the replay once it is applied", () => {
+    const mirror = createMirror({
+      container: new FakeElement(new FakeDocument()) as unknown as HTMLElement,
+      pipeline: new EventPipeline(),
+      requestResync: () => {},
+    });
+    const snapshot = [meta(999, 800, 600), full(1000)];
+    mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: snapshot });
+    const { service } = fakeRrweb.FakeReplayer.instances.at(-1)!;
+    const change = (seq: number, nodes: number) => {
+      const data = {
+        source: IncrementalSource.Mutation,
+        adds: Array.from({ length: nodes }, (_, id) => ({
+          parentId: 1,
+          nextId: null,
+          node: { id },
+        })),
+      };
+      const event = { type: EventType.IncrementalSnapshot, timestamp: 1_000 + seq, data };
+      const events = [event] as unknown as eventWithTime[];
+      mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq, data: events });
+    };
+    change(2, 3);
+    expect(service.state.context.events).toHaveLength(3);
+    change(3, 2_000);
+    expect(service.state.context.events).toEqual(snapshot);
     mirror.teardown();
     fakeRrweb.FakeReplayer.instances.length = 0;
   });

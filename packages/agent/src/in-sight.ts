@@ -136,16 +136,21 @@ const pageDom: SightDom = {
   // observers of sizes. Unlike a frame asked for, it takes no number that the page could miss.
   nextFrame(then) {
     let called = false;
+    let observer: IntersectionObserver | null = null;
     const once = () => {
       if (called) return;
       called = true;
-      disconnect(observer);
+      if (observer !== null) disconnect(observer);
       apply(clearTimer, globalThis, [timer]);
       then();
     };
     const timer = apply(setTimer, globalThis, [once, NO_FRAME_MS]);
-    const observer = construct(NativeObserver, [once]);
-    observe(observer, document.documentElement);
+    try {
+      observer = construct(NativeObserver, [once]);
+      observe(observer, document.documentElement);
+    } catch {
+      // The timer is left.
+    }
   },
 };
 const Numbers = Int32Array;
@@ -384,8 +389,8 @@ function cutOf(event: eventWithTime, options: InSightOptions, dom: SightDom): Cu
   /** All of it in the order it goes out, with what each node stands before by then. */
   function inOrder(): Ordered {
     apply(sort, far, [(a: Far, b: Far) => a.distance - b.distance]);
-    // Siblings hold hands: from the last to go out on, each lets go of those beside it, which then
-    // stand next to each other, as they do before it comes.
+    // From the last to go out on, each is taken from between its neighbours, which then stand side by
+    // side: so they do in a replay until it comes.
     const next = new Numbers(range);
     const previous = new Numbers(range);
     for (let at = 0; at < adds.length; at++) {
@@ -428,6 +433,15 @@ function cutOf(event: eventWithTime, options: InSightOptions, dom: SightDom): Cu
     }
     const farOf = (id: number | null): Far | null =>
       isAdded(id) && inFar[id - lowest]! > 0 ? far[numbers[inFar[id - lowest]!]!]! : null;
+    // An odd change, with a node named twice or two that stand before the same one, goes whole.
+    for (let order = 0; order < far.length; order++)
+      if (filled[order] !== far[order]!.size) throw new Error("a node is there twice");
+    for (let at = 0; at < adds.length; at++) {
+      const { id } = adds[at]!.node;
+      const beside = farOf(next[id - lowest]!);
+      if (beside !== null && beside.order > (farOf(id)?.order ?? -1))
+        throw new Error("a node stands before a later one");
+    }
     return { first, rest, far, farOf };
   }
 }

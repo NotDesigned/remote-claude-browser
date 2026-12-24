@@ -301,6 +301,21 @@ describe("what is in sight first", () => {
     }
   });
 
+  it("sends a change whole that names a node twice, or two before the same one", () => {
+    const turn = (adds: Add[], number: number) =>
+      adds.find(({ node }) => node.id === idOf(number))!;
+    for (const odd of [
+      (adds: Add[]) => adds.push(turn(adds, 20)),
+      (adds: Add[]) => (turn(adds, 20).nextId = idOf(22)),
+    ]) {
+      const { take, sent } = page({ scrollTop: 59_500, furthest: 59_500 });
+      const event = opened(600);
+      odd(dataOf(event).adds);
+      take(event);
+      expect(sent).toEqual([event]);
+    }
+  });
+
   it("sends a change whole when the page cannot be asked", () => {
     const { take, sent } = page({
       furthest: 59_500,
