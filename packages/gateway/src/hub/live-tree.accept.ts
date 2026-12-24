@@ -200,6 +200,15 @@ const SNAPSHOT = "snapshot";
 const sheet = (color: string) => `<link rel="stylesheet" href="/sheet.css?color=${color}">`;
 
 /**
+ * Puts in a frame whose own document comes later than the recorder looks for it. Its empty one is
+ * sent then: at another address than about:blank, no other is expected.
+ */
+const late = (then: string) =>
+  `main.innerHTML = '<iframe src="/late.html?then=${encodeURIComponent(then)}"></iframe>';
+   $("iframe").contentWindow.location.hash = "empty";
+   await until(() => $("iframe").contentDocument.querySelector("p"));`;
+
+/**
  * Every way a copy of the page once went apart from it, each at its smallest: what is in <main>
  * ($ finds an element), and what the page then does, a task for each.
  */
@@ -339,6 +348,24 @@ const CASES: { name: string; html?: string; changes: string[] }[] = [
     name: "a frame put in with a picture that is slow",
     changes: [
       `main.innerHTML = '<iframe srcdoc="<p>new</p><img src=/slow.png>"></iframe>'`,
+      `$("iframe").contentDocument.querySelector("p").textContent = "changed"`,
+    ],
+  },
+  {
+    name: "a frame whose empty document was sent before its own, and the rules of a sheet in that",
+    changes: [
+      late("<style>i{color:green}</style>"),
+      `const { contentDocument: doc } = $("iframe");
+       doc.adoptedStyleSheets = adopt(doc, "p{color:blue} i{color:green}");`,
+      `const { contentDocument: doc } = $("iframe");
+       doc.adoptedStyleSheets[0].deleteRule(0);
+       doc.querySelector("style").sheet.insertRule("b{color:red}");`,
+    ],
+  },
+  {
+    name: "a frame whose empty document was sent before its own, which waits for a picture",
+    changes: [
+      late("<img src=/slow.png>"),
       `$("iframe").contentDocument.querySelector("p").textContent = "changed"`,
     ],
   },
@@ -622,12 +649,16 @@ async function cases(tab: RecordedTab, harness: ReplayHarness, url: string): Pro
   await tab.navigate(url);
   const follower = new Follower(tab, harness, "case");
   const run = (script: string) =>
-    tab.evaluate(`{
+    tab.evaluate(`(async () => {
       const $ = (selector) => document.querySelector("main " + selector);
       const main = document.querySelector("main");
       const [host, frame, cross] = ["host", "frame", "cross"].map((id) => document.getElementById(id));
+      const until = async (there) => { while (!there()) await new Promise((done) => setTimeout(done, 5)); };
+      // What the change before put in a frame.
+      await until(() => [...document.querySelectorAll("iframe[srcdoc]")].every(({ contentDocument: doc }) =>
+        doc.URL === "about:srcdoc" ? doc.readyState !== "loading" : doc.URL !== "about:blank"));
       ${script}
-    }`);
+    })()`);
   await follower.checkpoint("content of a shadow root from before the first snapshot");
   for (const { name, html = "", changes } of CASES) {
     await run(

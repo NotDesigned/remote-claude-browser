@@ -284,6 +284,9 @@ export async function startFixtureServer(): Promise<FixtureServer> {
         response.setHeader("Access-Control-Allow-Origin", "*");
         send("text/css", `p { color: ${searchParams.get("color")} }`);
       }, 60);
+    // A frame's own document, some time after the empty one it begins with.
+    else if (path === "/late.html")
+      setTimeout(() => send("text/html", `<p>late</p>${searchParams.get("then")}`), 60);
     // A picture that is on its way for as long as the page is open.
     else if (path === "/slow.png") return;
     else if (path === "/prosemirror-composer.js") send("text/javascript", composer);
