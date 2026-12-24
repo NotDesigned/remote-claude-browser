@@ -179,6 +179,8 @@ jobs:
           pnpm test:profiles-ui
       - name: Test the workbench shell (sessions, menus, notices)
         run: pnpm run test:client-ui
+      - name: Test the bars put away behind the ball, on a phone and a computer
+        run: pnpm run test:bars
       - name: Test two clients on one gateway (ownership and isolation)
         run: pnpm run test:two-client
       - name: Test that the workbench shows the tab the gateway has active, whatever the order
@@ -191,12 +193,14 @@ jobs:
         run: pnpm run test:scroll --rounds 1 --only read,older,above-changes,nobody,virtual-read,artifact-read,artifact-jump,rebuild
       - name: Test passkeys (a site asks, the person in the workbench answers)
         run: pnpm run test:passkey
+      - name: Test a page's own dialogs, and typing while a page is replaced
+        run: pnpm run test:page-dialogs
       - name: Test video and sound over WebRTC
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends ffmpeg
           pnpm run test:rtc-media
-      - name: Test that Claude's voice does not come back as the microphone
+      - name: Test that Claude's voice is heard once and does not come back as the microphone
         run: pnpm run test:voice-echo
 
   # The composer-input smoke in each link condition. The configurations that run the whole smoke are

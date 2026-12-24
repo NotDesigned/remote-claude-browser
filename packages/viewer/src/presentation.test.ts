@@ -50,6 +50,7 @@ function fixture(entryTab: string | null = null) {
     getIframe: () => null,
     getReplayer: () => null,
     refreshViewportLayout: vi.fn(),
+    resizeAhead: vi.fn(),
     keepTabs: vi.fn(),
     compositionEnded: vi.fn(),
     teardown: vi.fn(),
@@ -114,6 +115,59 @@ describe("viewer presentation", () => {
     vi.runOnlyPendingTimers();
     expect(send).not.toHaveBeenCalled();
     expect(controller.canInput("a", "dom")).toBe(true);
+  });
+
+  it("gives the page the height the bars leave it at once, and tells of it once", () => {
+    const { controller, host, mirror, send } = fixture();
+    controller.snapshotApplied(snapshot());
+    send.mockClear();
+    host.clientHeight = 885;
+    controller.barsMoved();
+    // Laid out here before the page has it, and asked for without the wait of a dragged window.
+    expect(mirror.resizeAhead).toHaveBeenCalledExactlyOnceWith(1280, 885);
+    expect(send).toHaveBeenCalledExactlyOnceWith({ t: "view", tab: "a", w: 1280, h: 885, dpr: 1 });
+    // Somebody types through it.
+    expect(controller.canInput("a", "dom")).toBe(true);
+    // The box's own report of the same change.
+    controller.resized();
+    vi.runOnlyPendingTimers();
+    expect(send).toHaveBeenCalledTimes(1);
+    controller.snapshotApplied(snapshot("a", 1280, 885));
+    expect(controller.canInput("a", "dom")).toBe(true);
+  });
+
+  it("holds input to a picture until it has the height", () => {
+    const { controller, host, mirror } = fixture();
+    controller.snapshotApplied(snapshot());
+    controller.handle({ t: "mode", tab: "a", mode: "px" });
+    expect(controller.canInput("a", "px")).toBe(true);
+    host.clientHeight = 885;
+    controller.barsMoved();
+    expect(mirror.resizeAhead).not.toHaveBeenCalled();
+    expect(controller.canInput("a", "px")).toBe(false);
+    controller.handle({ t: "view-ok", tab: "a", w: 1280, h: 885 });
+    expect(controller.canInput("a", "px")).toBe(true);
+  });
+
+  it("does not lay a page out at a size it will not have", () => {
+    const { controller, host, mirror, hello } = fixture();
+    // Fitted into a larger window.
+    controller.handle({
+      t: "hello",
+      viewerId: "me",
+      role: "driver",
+      sessionId: "fixture",
+      viewportLimit: { width: 1000, height: 600 },
+    });
+    vi.runOnlyPendingTimers();
+    host.clientHeight = 885;
+    controller.barsMoved();
+    // Somebody else's.
+    hello("viewer");
+    host.clientHeight = 800;
+    controller.barsMoved();
+    expect(mirror.resizeAhead).not.toHaveBeenCalled();
+    expect(mirror.refreshViewportLayout).toHaveBeenCalled();
   });
 
   it("asks for its size again when the page drifts from it after the agreement", () => {

@@ -149,6 +149,7 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
     },
     browser: { ownsTarget: (tab: string) => hubs.some((hub) => hub.tabId === tab) },
     recovery: { isBlocked: () => false, status: () => [] },
+    dialogs: { waits: () => false },
     viewport: {
       gate: { inheritAgreement: () => true },
       handle: () => undefined,

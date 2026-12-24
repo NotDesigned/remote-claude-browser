@@ -8,7 +8,7 @@ import {
   pixelModeOf,
   runtimeReducer,
   type ChromeMessage,
-  type PasskeyAskMessage,
+  type PageAskMessage,
   type RuntimeAction,
   type RuntimeState,
 } from "./runtime-state";
@@ -135,13 +135,13 @@ describe("mirror runtime state", () => {
     expect(state).toMatchObject({ speedBps: 500, peakSpeedBps: 900 });
   });
 
-  it("shows the passkeys sites wait for until they end, or this viewer is not asked any more", () => {
-    const ask = (id: string, name = "me"): PasskeyAskMessage => ({
-      t: "passkey-ask",
+  it("shows what pages wait for until they end, or this viewer is not asked any more", () => {
+    const ask = (id: string, name = "me"): PageAskMessage => ({
+      t: "page-ask",
       id,
       tab: "t1",
       host: "claude.ai",
-      kind: "create",
+      kind: "passkey-create",
       name,
       savable: true,
     });
@@ -149,14 +149,14 @@ describe("mirror runtime state", () => {
       start(),
       { type: "connection", state: "open" },
       { type: "hello", viewerId: "v1", driver: true },
-      { type: "passkey-ask", message: ask("a") },
-      { type: "passkey-ask", message: ask("b") },
+      { type: "page-ask", message: ask("a") },
+      { type: "page-ask", message: ask("b") },
     );
-    const ids = (state: RuntimeState) => state.passkeyAsks.map(({ id }) => id);
+    const ids = (state: RuntimeState) => state.asks.map(({ id }) => id);
     expect(ids(asked)).toEqual(["a", "b"]);
-    const again = run(asked, { type: "passkey-ask", message: ask("b", "you") });
-    expect(again.passkeyAsks).toEqual([ask("a"), ask("b", "you")]);
-    expect(ids(run(asked, { type: "passkey-ask-end", id: "a" }))).toEqual(["b"]);
+    const again = run(asked, { type: "page-ask", message: ask("b", "you") });
+    expect(again.asks).toEqual([ask("a"), ask("b", "you")]);
+    expect(ids(run(asked, { type: "page-ask-end", id: "a" }))).toEqual(["b"]);
     expect(ids(run(asked, { type: "driver", viewerId: "v1" }))).toEqual(["a", "b"]);
     expect(ids(run(asked, { type: "driver", viewerId: "v2" }))).toEqual([]);
     expect(ids(run(asked, { type: "connection", state: "connecting" }))).toEqual([]);

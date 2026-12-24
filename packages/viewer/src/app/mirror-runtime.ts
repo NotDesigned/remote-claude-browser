@@ -52,10 +52,11 @@ import { createEchoFilter, localFieldText } from "../pipeline/echo";
 import {
   createScrollFilter,
   replayScrollPosition,
+  replayScroller,
   replayScrollerElement,
   watchReplayScrollRestores,
 } from "../pipeline/scroll";
-import { holdSight } from "../pipeline/sight";
+import { atEnd, holdSight, scrolledInSight } from "../pipeline/sight";
 import { createPresentation, editingIn } from "../presentation";
 import {
   createLatencyProbe,
@@ -142,6 +143,8 @@ export interface MirrorRuntimeOptions {
   onReplaced(): void;
   /** The runtime exists and can be stopped, before it connects. */
   onCreated(runtime: MirrorRuntime): void;
+  /** To see the presses and keys in a document of the page before the page has them. */
+  watchInput(doc: Document): () => void;
 }
 
 export interface MirrorRuntime {
@@ -512,15 +515,29 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       hybridInput.patched();
     },
     watchReplayer: (_tab, replayer) => watchReplayScrollRestores(replayer, scroll),
-    applying(tab, replayer) {
+    applying(tab, replayer, resize) {
       // What the page's changes do to a scroller here (what is in sight held in place, a shorter
       // page) is nobody's scroll.
       const held = scroll.scrolled(tab);
-      const settle = scroll.scrollers(tab).flatMap((nodeId) => {
+      const nodes = new Set(scroll.scrollers(tab));
+      // Another size also moves what has never been scrolled since the page was built here.
+      if (resize !== undefined)
+        for (const scroller of scrolledInSight(replayer.iframe.contentDocument!))
+          nodes.add(replayScroller(replayer, scroller)?.nodeId ?? -1);
+      const settle = [...nodes].flatMap((nodeId) => {
         const scroller = replayScrollerElement(replayer, nodeId);
         if (scroller === null) return [];
         const before = scroller.scrollTop;
-        const hold = nodeId === held ? holdSight(scroller) : () => {};
+        const toEnd = () => {
+          scroller.scrollTop = scroller.scrollHeight;
+          scroll.keptEnd(tab, nodeId);
+        };
+        const hold =
+          resize === "ahead" && atEnd(scroller)
+            ? toEnd
+            : nodeId === held
+              ? holdSight(scroller)
+              : () => {};
         return [
           () => {
             // Where the page itself moved it, that is its place.
@@ -534,6 +551,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       const caret = hybridInput.playing();
       return () => {
         settle.forEach((done) => done());
+        if (resize === "page") scroll.pageResized(tab);
         caret();
       };
     },
@@ -575,6 +593,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       const detachInput = attachMirrorInput({
         replayer,
         tab,
+        watch: options.watchInput,
         hybrid: hybridInput,
         acks: {
           pressOutstanding: () => sequencer.pressOutstanding(tab),
@@ -878,11 +897,11 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       case "filepick":
         if (presentation.isDriver() && sessionId !== null) uploads.handlePick(message, sessionId);
         break;
-      case "passkey-ask":
-        dispatch({ type: "passkey-ask", message });
+      case "page-ask":
+        dispatch({ type: "page-ask", message });
         break;
-      case "passkey-ask-end":
-        dispatch({ type: "passkey-ask-end", id: message.id });
+      case "page-ask-end":
+        dispatch({ type: "page-ask-end", id: message.id });
         break;
       default:
         message satisfies never;
@@ -902,7 +921,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     inputParam: () => encodeResumeCursors(sequencer.cursors()),
     onStateChange(state, reconnected) {
       if (disposed) return;
-      dispatch({ type: "connection", state });
+      // The attempts to come back are part of one wait: said each time, they would blink.
+      if (state !== "connecting" || !reconnected) dispatch({ type: "connection", state });
       presentation.connectionChanged(state, reconnected);
       if (state === "ended") {
         options.onEnded();

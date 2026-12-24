@@ -42,7 +42,7 @@ function harness(
     phone?: boolean;
     hooks?: Pick<
       Parameters<typeof createInputRelay>[0],
-      "onDispatched" | "onReset" | "focusedField"
+      "onDispatched" | "onReset" | "focusedField" | "textReady"
     >;
   } = {},
 ) {
@@ -187,6 +187,56 @@ describe("InputRelay acknowledgement hooks", () => {
       "Input.dispatchMouseEvent",
       "Input.insertText",
     ]);
+  });
+
+  it("waits no longer for a page that takes no more: what Chromium has is done, the rest refused", async () => {
+    const reported: Array<[number | undefined, string]> = [];
+    const h = harness({
+      cdpAnswer: (params) => (params?.type === "keyDown" ? new Promise(() => {}) : undefined),
+      hooks: { onDispatched: (_viewer, msg, outcome) => reported.push([msg.iseq, outcome]) },
+    });
+    const key = (kind: "down" | "up", iseq: number): InputMsg => ({
+      t: "key",
+      tab: "tab-1",
+      kind,
+      key: "a",
+      code: "KeyA",
+      mods: 0,
+      iseq,
+    });
+    const inputs = [
+      h.relay("driver", key("down", 1)),
+      h.relay("driver", key("up", 2)),
+      h.relay("driver", { t: "text", tab: "tab-1", insert: "b", iseq: 3 }),
+    ];
+    await vi.waitFor(() => expect(h.cdp).toHaveLength(1));
+    h.relay.resetTab("tab-1");
+    expect(await Promise.all(inputs)).toEqual([true, false, false]);
+    expect(reported).toEqual([
+      [1, "done"],
+      [2, "refused"],
+      [3, "refused"],
+    ]);
+    // What comes next is another queue's.
+    expect(await h.relay("driver", key("up", 4))).toBe(true);
+    expect(h.cdp.map(({ params }) => params?.type)).toEqual(["keyDown", "keyUp"]);
+  });
+
+  it("holds a text back while the page is about to be replaced, and drops it with the page", async () => {
+    let ready!: () => void;
+    const h = harness({ hooks: { textReady: () => new Promise((resolve) => (ready = resolve)) } });
+    const text = (insert: string) => h.relay("driver", { t: "text", tab: "tab-1", insert });
+    const stayed = text("a");
+    await vi.waitFor(() => expect(ready).toBeDefined());
+    expect(h.cdp).toEqual([]);
+    ready();
+    expect(await stayed).toBe(true);
+    const left = text("b");
+    await new Promise((resolve) => setTimeout(resolve));
+    h.relay.resetTab("tab-1");
+    ready();
+    expect(await left).toBe(false);
+    expect(h.cdp.map(({ params }) => params)).toEqual([{ text: "a" }]);
   });
 
   it("tells the acknowledgements when a tab's input is discarded", () => {

@@ -106,7 +106,7 @@ export function focusedCaretLine(replay: Document, viewer: Document): CaretLine 
 }
 
 /** Where the visible part of the window is, from `visualViewport` when there is one. */
-function visibleArea(view: Window): { top: number; bottom: number } {
+export function visibleArea(view: Window): { top: number; bottom: number } {
   const visual = view.visualViewport;
   if (visual && visual.height > 0) {
     // offsetTop is from the layout viewport, which client coordinates are relative to.

@@ -10,13 +10,7 @@ import { screenshot } from "./lib/artifacts.mjs";
 import { launchBrowser } from "./lib/chrome.mjs";
 import { fakeNetwork } from "./lib/fake-network.mjs";
 import { fakeProfiles, profile } from "./lib/fake-profiles.mjs";
-import {
-  filePick,
-  passkeyAsk,
-  remotePage,
-  serverStatus,
-  serveSession,
-} from "./lib/fake-session.mjs";
+import { filePick, pageAsk, remotePage, serverStatus, serveSession } from "./lib/fake-session.mjs";
 import { fakeUsers, managedUser } from "./lib/fake-users.mjs";
 import { ADMIN, startWorkbench } from "./lib/workbench.mjs";
 
@@ -685,7 +679,8 @@ const inSession =
       ...workbench,
       services: [first, ...workbench.services],
       path: "/?sid=client-1",
-      accepts: () => true,
+      online: true,
+      accepts: () => options.online,
       connected(socket) {
         const send = serveSession(socket, {
           sid: "client-1",
@@ -695,6 +690,7 @@ const inSession =
         });
         send(serverStatus({ timeZone: "Asia/Tokyo", exitCity: "东京", exitCountry: "日本" }));
         options.send = send;
+        options.leave = () => socket.terminate();
       },
     };
     return options;
@@ -731,6 +727,46 @@ await draw("session-tabs", inSession({ tabs: TABS }), async ({ page, shot }) => 
   await ready(page);
   await shot("session-tabs");
 });
+await draw(
+  "session-bars",
+  inSession({ tabs: TABS }),
+  async ({ page, options, button, press, shot }) => {
+    await ready(page);
+    await button("菜单");
+    await press(page.locator("#bars-put-away"));
+    await shot("session-bars-put-away");
+    await page.getByText("顶栏在这里").waitFor({ state: "detached" });
+    // Its own time to withdraw, which `animations: "disabled"` does not wait for.
+    await page.waitForTimeout(3_600);
+    await shot("session-bars-ball");
+    const ball = page.locator("#ball > button");
+    await press(ball);
+    await shot("session-bars-open");
+    await press(page.locator("#shell-status"));
+    await shot("session-bars-connection");
+    await press(page.locator("#shell-menu-toggle"));
+    await shot("session-bars-menu");
+    await page.keyboard.press("Escape");
+    await press(page.getByLabel("Address"));
+    await shot("session-bars-address");
+    await page.keyboard.press("Escape");
+    const { id: tab, url } = PLAN;
+    options.send({ t: "chrome", tab, url, loading: true, canBack: true, canFwd: false });
+    await page.locator("#ball > [data-busy]").waitFor();
+    await shot("session-bars-loading", { busy: true });
+    options.send({ t: "chrome", tab, url, loading: false, canBack: true, canFwd: false });
+    await ball.focus();
+    await page.keyboard.press("ArrowLeft");
+    for (let step = 0; step < 8; step++) await page.keyboard.press("ArrowUp");
+    await press(ball);
+    await shot("session-bars-open-left");
+    await press(ball);
+    options.online = false;
+    options.leave();
+    await page.getByRole("button", { name: "重新连接中" }).waitFor();
+    await shot("session-bars-lost");
+  },
+);
 await draw("session-failed-page", inSession(), async ({ page, options, shot }) => {
   await ready(page);
   const { id: tab, url } = PLAN;
@@ -895,26 +931,36 @@ await draw(
   },
 );
 
-await draw("session-passkey", inSession(), async ({ page, options, shot }) => {
+await draw("session-ask", inSession(), async ({ page, options, shot }) => {
   let ask;
   const show = async (surface, kind, fields) => {
-    if (ask) options.send({ t: "passkey-ask-end", id: ask.id });
-    options.send((ask = passkeyAsk(kind, "plan", fields)));
-    await page.locator("#passkey-card").waitFor();
+    if (ask) options.send({ t: "page-ask-end", id: ask.id });
+    options.send((ask = pageAsk(kind, "plan", fields)));
+    await page.locator(".ask-card").waitFor();
     // Its buttons take no press at first.
-    await page.locator("#passkey-card :disabled").first().waitFor({ state: "detached" });
-    await shot(`session-passkey-${surface}`);
+    await page.locator(".ask-card :disabled").first().waitFor({ state: "detached" });
+    await shot(`session-ask-${surface}`);
   };
   const [one, long] = [
     "studio@example.com",
     "一个名字很长的账号 a-very-long-account-name@mail.example.com",
   ].map((name) => ({ id: name, name }));
   await ready(page);
-  await show("create", "create");
-  await show("create-other", "create", { savable: false });
-  await show("get", "get", { saved: [one] });
-  await show("get-several", "get", { saved: [one, long] });
-  await show("get-none", "get");
+  await show("passkey-create", "passkey-create");
+  await show("passkey-create-other", "passkey-create", { savable: false });
+  await show("passkey-get", "passkey-get", { saved: [one] });
+  await show("passkey-get-several", "passkey-get", { saved: [one, long] });
+  await show("passkey-get-none", "passkey-get");
+  await show("alert", "alert");
+  await show("alert-again", "alert", {
+    again: true,
+    message: Array.from({ length: 30 }, (_, line) => `${line + 1}. 这一行是网页写的`).join("\n"),
+  });
+  await show("confirm", "confirm");
+  await show("confirm-again", "confirm", { again: true });
+  await show("prompt", "prompt");
+  await show("prompt-embedded", "prompt", { embedded: true });
+  await show("leave", "beforeunload");
 });
 
 await browser.close();

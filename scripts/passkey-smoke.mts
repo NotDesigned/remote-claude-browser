@@ -7,15 +7,15 @@
 // screen as large as the window: as Windows, it runs an extension only from a C: drive.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { devices, type BrowserContextOptions, type Locator } from "playwright";
-import type { Down, SavedPasskey } from "../packages/protocol/src/index";
+import { devices, type BrowserContextOptions } from "playwright";
+import type { SavedPasskey } from "../packages/protocol/src/index";
 import { screenshot } from "./lib/artifacts.mjs";
 import { chromePath, launchBrowser } from "./lib/chrome.mjs";
 import { startE2EGateway } from "./lib/e2e-gateway.mts";
+import { person } from "./lib/person.mts";
 import { ACCOUNT, relyingParty, type Outcome } from "./lib/relying-party.mts";
 import { waitFor, watchdog } from "./lib/wait.mts";
 
@@ -37,80 +37,33 @@ const gateway = await startE2EGateway({
   },
 });
 const browser = await launchBrowser();
-const pageErrors: string[] = [];
+const people: Awaited<ReturnType<typeof person>>[] = [];
 
-/** Somebody in the workbench. What they do and see there, and in the site it shows. */
-async function person(owner: string, options: BrowserContextOptions = {}) {
-  const headers = { "x-mirror-e2e-owner": owner };
-  // A browser that just died may still be in the way of the next one.
-  const { sid } = await waitFor(
-    `a session for ${owner}`,
-    async () => {
-      const answer = await fetch(`${gateway.origin}/api/client/session`, {
-        method: "POST",
-        headers: { ...headers, "content-type": "application/json" },
-        body: JSON.stringify({ clientKey: randomUUID(), account: "default" }),
-      });
-      if (!answer.ok) throw new Error(await answer.text());
-      return (await answer.json()) as { sid: string };
-    },
-    { timeoutMs: 60_000, pollMs: 500 },
-  );
-  const context = await browser.newContext({
-    viewport: { width: 1280, height: 800 },
-    extraHTTPHeaders: headers,
-    ...options,
-  });
-  context.setDefaultTimeout(30_000);
-  // Who a person is; a WebSocket sends no extra headers.
-  await context.addInitScript((name) => {
-    if (window !== top) return;
-    window.WebSocket = class extends WebSocket {
-      constructor(url: string | URL, protocols?: string | string[]) {
-        const address = new URL(url, location.href);
-        address.searchParams.set("e2e-owner", name);
-        super(address, protocols);
-      }
-    };
-  }, owner);
-  const page = await context.newPage();
-  page.on("pageerror", (error) => pageErrors.push(`${owner}: ${error.message}`));
-  /** Every request this workbench was asked to answer. */
-  const asks: string[] = [];
-  page.on("websocket", (socket) =>
-    socket.on("framereceived", ({ payload }) => {
-      if (typeof payload !== "string") return;
-      const message = JSON.parse(payload) as Down;
-      if (message.t === "passkey-ask") asks.push(message.id);
-    }),
-  );
-  const remote = page.frameLocator("#mirror-host iframe >> visible=true");
-  const card = page.locator("#passkey-card");
-  const press = (target: Locator) => (options.hasTouch ? target.tap() : target.click());
-  const me = {
-    page,
+/** Somebody at the site in the workbench. */
+async function visitor(owner: string, options: BrowserContextOptions = {}) {
+  const who = await person(gateway, browser, owner, options);
+  people.push(who);
+  const { page, remote, press, reads } = who;
+  const card = page.locator(".ask-card");
+  return {
+    ...who,
     card,
-    asks,
-    remote,
-    press,
+    /** The requests this workbench was asked to answer. */
+    asks: () => who.heard.flatMap((message) => (message.t === "page-ask" ? [message.id] : [])),
     async visit() {
-      await page.goto(`${gateway.origin}/?sid=${sid}`);
-      await page.locator('#mirror-host[data-input-ready="true"]').waitFor();
-      await me.reads("Welcome");
+      await who.visit();
+      await reads("Welcome");
     },
     /** In the site, as the workbench shows it. */
     async follow(link: "Shop" | "News" | "News in a new tab" | "Partner") {
       await press(remote.getByRole("link", { name: link, exact: true }));
-      await me.reads(link === "Shop" ? "Welcome" : "Nothing new");
+      await reads(link === "Shop" ? "Welcome" : "Nothing new");
     },
     button: (name: string) => press(remote.getByRole("button", { name, exact: true })),
-    reads: (text: string) => remote.getByText(text, { exact: true }).waitFor(),
     /** On the card. */
     answer: (name: string) => press(card.getByRole("button", { name, exact: true })),
     noCard: () => card.waitFor({ state: "detached" }),
-    leave: () => context.close(),
   };
-  return me;
 }
 
 let heard = 0;
@@ -144,7 +97,7 @@ const USE = `用「${ACCOUNT}」登录`;
 let failure: unknown;
 try {
   await gateway.ready(60_000);
-  let ada = await person("ada");
+  let ada = await visitor("ada");
   await ada.visit();
   // All that a page sees of it (docs/security.md): an authenticator, no autofill and no extension.
   await ada.reads('[true,true,false,false,"undefined"]');
@@ -202,10 +155,10 @@ try {
   if (heard < site.outcomes.length) await refused("NotAllowedError");
   // A page nobody looks at asks in vain.
   await ada.follow("News in a new tab");
-  const before = ada.asks.length;
+  const before = ada.asks().length;
   assert.equal(site.push(), 1);
   assert.ok((await refused("NotAllowedError")) < AT_ONCE_MS);
-  assert.equal(ada.asks.length, before);
+  assert.equal(ada.asks().length, before);
   await ada.page.getByRole("button", { name: "Close News" }).click();
   await ada.reads("No passkey: NotAllowedError");
   passed("取消, the page itself, a navigation and a tab in the background end a request");
@@ -215,13 +168,13 @@ try {
   await ada.page.reload();
   await ada.answer(USE);
   assert.equal((await accepted()).passkey, passkey);
-  assert.equal(ada.asks.at(-1), ada.asks.at(-2));
+  assert.equal(ada.asks().at(-1), ada.asks().at(-2));
   passed("a workbench that comes back gets its card again");
 
   // ---------------------------------------------------------------- two sessions, one browser
   await ada.follow("News");
-  const ofAda = ada.asks.length;
-  const phone = await person("bob", devices["Pixel 7"]);
+  const ofAda = ada.asks().length;
+  const phone = await visitor("bob", devices["Pixel 7"]);
   await phone.visit();
   await phone.button("Sign in");
   await phone.card.waitFor();
@@ -235,11 +188,11 @@ try {
   }
   await phone.answer(USE);
   assert.equal((await accepted()).passkey, passkey);
-  assert.equal(ada.asks.length, ofAda);
+  assert.equal(ada.asks().length, ofAda);
   await phone.follow("News");
   await ada.follow("Shop");
   await signIn(ada);
-  assert.equal(phone.asks.length, 1);
+  assert.equal(phone.asks().length, 1);
   passed("of two sessions on one browser only the one that shows the site is asked, also a phone");
 
   // ---------------------------------------------------------------- nobody there
@@ -250,7 +203,7 @@ try {
   passed("with nobody in the workbench a site hears no at once");
 
   execFileSync("pkill", ["-KILL", "-o", "-f", "--", `--user-data-dir=${temp}`]);
-  ada = await person("ada");
+  ada = await visitor("ada");
   await ada.visit();
   await signIn(ada);
   passed("the passkey is still there after the remote browser died and started again");
@@ -274,7 +227,10 @@ try {
   passed("the profile's list shows it, and what is deleted there is offered no more");
 
   assert.equal(heard, site.outcomes.length);
-  assert.deepEqual(pageErrors, []);
+  assert.deepEqual(
+    people.flatMap(({ errors }) => errors),
+    [],
+  );
 } catch (error) {
   failure = error;
   for (const [n, context] of browser.contexts().entries())

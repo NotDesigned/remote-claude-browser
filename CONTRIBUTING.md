@@ -53,7 +53,8 @@ CI（`.github/workflows/ci.yml`）运行每一项测试；不在 CI 里的列在
 | 输入框和输入法             | `pnpm test:composer-input`、`pnpm test:input-races`、`pnpm test:ime-middle`                                                     |
 | 滚动、触摸、画面模式       | `pnpm test:scroll`、`pnpm test:mobile-input`、`pnpm test:tap-target`、`pnpm test:pixel-ui`                                      |
 | 会话、标签页               | `pnpm test:tab-switch`、`pnpm test:two-client`、`pnpm test:tab-rest`、`pnpm test:temporary-tabs`、`pnpm test:renderer-recovery` |
-| 工作台的界面               | `pnpm test:client-ui`、`pnpm test:network-ui`、`pnpm test:users-ui`、`pnpm test:profiles-ui`                                    |
+| 工作台的界面               | `pnpm test:client-ui`、`pnpm test:bars`、`pnpm test:network-ui`、`pnpm test:users-ui`、`pnpm test:profiles-ui`                  |
+| 网页的对话框               | `pnpm test:page-dialogs`                                                                                                        |
 | 通行密钥                   | `pnpm test:passkey`                                                                                                             |
 | 声音和视频                 | `pnpm test:voice-echo`、`pnpm test:rtc-media`                                                                                   |
 | 镜像、出口、CPA            | `pnpm smoke:compose`、`pnpm smoke:profile-egress`、`pnpm smoke:cpa-tenancy`、`scripts/proxy-smoke.sh`                           |

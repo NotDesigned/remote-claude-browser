@@ -157,23 +157,27 @@ export function createPresentation(options: PresentationOptions) {
   const covered = (size: Viewport | undefined, measured = measureViewport()) =>
     size?.tab === tab && defersViewport(size, measured, editingIn(host));
 
-  const reportViewport = () => {
+  /**
+   * `certain`: the height is not that of a keyboard, which will be gone again.
+   * `laidOut`: the page in view has the size already, and goes on taking input.
+   */
+  const reportViewport = ({ certain = false, laidOut = false } = {}) => {
     resizeTimer = undefined;
     if (!connected || !driver || tab === null) return;
     const measured = measureViewport();
     if (measured.w <= 0 || measured.h <= 0 || matchesHost(viewport, measured)) return;
-    if (covered(viewport, measured)) {
+    if (!certain && covered(viewport, measured)) {
       // Look again later: the keyboard closes, or the person leaves the field.
       scheduleViewport(1_000);
       return;
     }
-    if (!matchesHost(agreed.get(tab), measured)) inputReady(false);
+    if (!laidOut && !matchesHost(agreed.get(tab), measured)) inputReady(false);
     viewport = { t: "view", tab, ...measured };
     send(viewport);
   };
   const scheduleViewport = (delay = 0) => {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(reportViewport, delay);
+    resizeTimer = setTimeout(() => reportViewport(), delay);
   };
 
   const releaseHeld = (replay: boolean) => {
@@ -302,6 +306,17 @@ export function createPresentation(options: PresentationOptions) {
     },
     updateQuality(quality: PxQuality) {
       if (tab !== null && modeFor(tab) === "px") sendMode(tab, "px", quality);
+    },
+    /** The box has another height at once and for good, not on the way to one as in `resized`. */
+    barsMoved() {
+      const { w, h } = measureViewport();
+      // One replayed as it is, and not a larger page fitted to the box.
+      const laidOut =
+        tab !== null && canInput(tab, "dom") && w === host.clientWidth && h === host.clientHeight;
+      if (laidOut) mirror.resizeAhead(w, h);
+      mirror.refreshViewportLayout();
+      clearTimeout(resizeTimer);
+      reportViewport({ certain: true, laidOut });
     },
     resized() {
       mirror.refreshViewportLayout();

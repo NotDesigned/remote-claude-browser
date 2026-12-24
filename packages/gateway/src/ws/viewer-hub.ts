@@ -24,7 +24,7 @@ import { isOwnOrigin } from "../auth/origin";
 import type { SessionAccess } from "../auth/session-access";
 import { sendVoice, type VoiceTarget } from "../browser/account-pool";
 import type { VoiceAgentMsg } from "../browser/agentlink";
-import type { PasskeyRelay } from "../passkey/relay";
+import type { PageAsks } from "../page-asks";
 import type { PixelCapacity } from "../px-capacity";
 import type { ClientRuntime } from "../session/client-runtime";
 import type { ClientSessions, SessionRuntimeRegistry } from "../session/runtime-registry";
@@ -58,8 +58,8 @@ export interface ViewerHubDeps {
   /** The viewer build identifier, read again for each connection. */
   build(): string | undefined;
   isStopping(): boolean;
-  /** The cards its driver has open, and the answers to them (passkey/relay.ts). */
-  passkeys?: Pick<PasskeyRelay, "resend" | "answer">;
+  /** What pages wait for its driver with, and the answers (page-asks.ts). */
+  asks?: Pick<PageAsks, "resend" | "answer">;
   /** Someone started or stopped looking at the session (a viewer connected or left). */
   onPresence?(sid: string): void;
   /** The hubs keep live trees (MIRROR_LIVE_TREE): `hello.caps` says so, and catch-ups use them. */
@@ -137,7 +137,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
     onDriverChange(change) {
       const runtime = registry.get(change.sessionId);
       if (runtime && change.viewport) runtime.viewport.handle(change.to, change.viewport);
-      deps.passkeys?.resend(change.sessionId);
+      deps.asks?.resend(change.sessionId);
     },
   });
   const paramsOf = (request: IncomingMessage) =>
@@ -178,7 +178,8 @@ export function createViewerHub(deps: ViewerHubDeps) {
       case "text":
       case "value":
       case "scroll":
-        if (runtime.recovery.isBlocked(message.tab)) runtime.acks.refuse(id, message);
+        if (runtime.recovery.isBlocked(message.tab) || runtime.dialogs.waits(message.tab))
+          runtime.acks.refuse(id, message);
         else await runtime.input(id, message);
         return;
       case "view":
@@ -206,6 +207,9 @@ export function createViewerHub(deps: ViewerHubDeps) {
         return;
       case "mode":
         if (runtime.recovery.isBlocked(message.tab)) return;
+        // Its size and its picture change once the page goes on, if both are still there then.
+        await runtime.dialogs.answered(message.tab);
+        if (!roles.isDriver(id) || !runtime.tabs.hubFor(message.tab)) return;
         await runtime.pixels.handle(message);
         publish(runtime.sid, { t: "px-capacity", available: pixelCapacity.available() });
         return;
@@ -220,8 +224,8 @@ export function createViewerHub(deps: ViewerHubDeps) {
       case "notify-answer":
         // They come on the notification feed's POST route, never here.
         return;
-      case "passkey-answer":
-        deps.passkeys?.answer(runtime.sid, message.id, message.answer);
+      case "page-answer":
+        deps.asks?.answer(runtime.sid, message.id, message.answer, message.mute === true);
         return;
       default:
         message satisfies never;
@@ -233,13 +237,11 @@ export function createViewerHub(deps: ViewerHubDeps) {
       switch (message.action) {
         case "newtab":
         case "activate":
-          return runtime.tabs.handle(message, () =>
-            stopPixels(runtime, message.action === "activate" ? message.tab : undefined),
-          );
+          return bringToFront(runtime, message);
         case "close":
-          return runtime.tabs.handle(message);
+          return runtime.tabs.handle(message, async () => runtime.dialogs.onClose(message.tab));
         default:
-          return runtime.navigation.handle(message);
+          return runtime.dialogs.leave(message.tab, () => runtime.navigation.handle(message));
       }
     };
     // An address that does not load is an ordinary outcome, shown as a failed page, and so is a page
@@ -247,6 +249,18 @@ export function createViewerHub(deps: ViewerHubDeps) {
     // viewer's connection, which is how it would hear about either.
     await run().catch((error) => report("client navigation failed", error));
   }
+
+  /** Another tab, a new one or `message.tab`, takes the place of the one in front. */
+  const bringToFront = (runtime: ClientRuntime, message: Extract<Up, { t: "nav" }>) =>
+    runtime.tabs
+      .handle(message, () => {
+        const tab = message.action === "activate" ? message.tab : undefined;
+        // First, as a page that waits for an answer would hold up what stops its picture.
+        runtime.dialogs.onFront(tab);
+        return stopPixels(runtime, tab);
+      })
+      // The same one as before, if it came to nothing.
+      .finally(() => runtime.dialogs.onFront(runtime.tabs.activeTabId));
 
   function catchUp(runtime: ClientRuntime, id: string, message: Extract<Up, { t: "resync-req" }>) {
     ws.fanout.flushSession(runtime.sid);
@@ -340,7 +354,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
       for (const message of runtime.input.valueStatusMessages()) sendOne(viewer, message);
       sendOne(viewer, { t: "px-capacity", available: pixelCapacity.available() });
       sendOne(viewer, deps.status(sid));
-      if (roles.isDriver(id)) deps.passkeys?.resend(sid);
+      if (roles.isDriver(id)) deps.asks?.resend(sid);
       broadcastStatus();
       deps.onPresence?.(sid);
       void runtime.tabs
@@ -457,6 +471,8 @@ export function createViewerHub(deps: ViewerHubDeps) {
     /** A page of the session started or stopped using its microphone, or sent sound. */
     onVoice(sid: string, tab: string, message: VoiceAgentMsg, account: VoiceTarget): void {
       if ("audio" in message) {
+        // Two sources at the same moment are how one sentence is heard twice.
+        if (message.from !== undefined) console.log(`voice: ${sid} heard from ${message.from}`);
         publish(sid, { t: "audio", tab, pcm: message.audio });
         return;
       }
@@ -478,7 +494,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
       const runtime = registry.get(sid);
       const activate = { t: "nav", tab, action: "activate" } as const;
       if (!runtime || registry.isClosing(sid) || !reachesTab(runtime, activate)) return;
-      await runtime.tabs.handle(activate, () => stopPixels(runtime, tab));
+      await bringToFront(runtime, activate);
     },
     /** A tab of the session went away. */
     forgetTab(sid: string, tab: string): void {

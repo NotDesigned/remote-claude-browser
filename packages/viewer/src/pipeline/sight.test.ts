@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { holdSight } from "./sight";
+import { atEnd, holdSight, scrolledInSight } from "./sight";
 
 /** A scroller 100 px high over rows of 40 px, laid out by their order. */
 function list(rows: string[], scrollTop: number, anchoring = "") {
@@ -76,5 +76,32 @@ describe("holdSight", () => {
       settle();
       expect(scroller.scrollTop).toBe(scrollTop);
     }
+  });
+});
+
+describe("another size", () => {
+  const box = (scrollTop: number, scrollHeight: number, parentElement: object | null = null) =>
+    ({ clientHeight: 100, scrollHeight, scrollTop, parentElement }) as Element;
+  /** A page with one element under each point of its middle line. */
+  const page = (...under: object[]) =>
+    scrolledInSight({
+      documentElement: { clientWidth: 400, clientHeight: 100 },
+      elementFromPoint: (x: number) => under[x / 100 - 1] ?? null,
+    } as unknown as Document);
+
+  it("moves what is scrolled around what is in sight", () => {
+    const root = box(0, 100);
+    const list = box(0, 300, root);
+    const chat = box(500, 1000, root);
+    const message = box(0, 40, chat);
+    expect(page(list, message, message)).toEqual([chat]);
+    expect(page(list)).toEqual([]);
+  });
+
+  it("keeps at its end only what stands there", () => {
+    expect(atEnd(box(900, 1000))).toBe(true);
+    expect(atEnd(box(500, 1000))).toBe(false);
+    // Nothing to scroll is no end that somebody reads at.
+    expect(atEnd(box(0, 100))).toBe(false);
   });
 });

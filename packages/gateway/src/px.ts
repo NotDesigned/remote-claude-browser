@@ -103,6 +103,8 @@ export interface ScreencastOpts {
   firstFrameTimeoutMs?: number;
   /** A viewer cannot keep up, so frames should wait rather than be encoded and queued. */
   backlogged?(): boolean;
+  /** The tab's page waits for the answer to a dialog, and draws nothing until then. */
+  standsStill?(tabId: string): boolean;
   createVideoEncoder?: VideoEncoderFactory;
   /** Lets the highest quality reach device resolution; without it frames stop at CSS pixels. */
   browserZoom?: BrowserZoom;
@@ -780,6 +782,10 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
           };
         }
         if (!current(state, generation) || state.hub.mode !== "px" || state.lastFrame) return;
+        if (opts.standsStill?.(state.target.targetId)) {
+          retryFirstFrame = true;
+          return;
+        }
         const w = frameDimension(viewport.w, MAX_FRAME_SIDE);
         const h = frameDimension(viewport.h, MAX_FRAME_SIDE);
         const dpr = Number.isFinite(viewport.dpr) && viewport.dpr > 0 ? viewport.dpr : 1;
@@ -804,7 +810,8 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       } catch (cause) {
         // A native frame arriving during the fallback wins; a late failed capture must not
         // replace a working screencast or alter a newly attached/navigation generation.
-        if (current(state, generation) && !state.lastFrame)
+        if (opts.standsStill?.(state.target.targetId)) retryFirstFrame = true;
+        else if (current(state, generation) && !state.lastFrame)
           await returnToDom(state, generation, cause);
       } finally {
         if (state.fallback === fallback) state.fallback = undefined;

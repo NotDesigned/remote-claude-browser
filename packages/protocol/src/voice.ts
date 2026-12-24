@@ -20,3 +20,59 @@ export function decodeVoiceSamples(encoded: string): Float32Array<ArrayBuffer> {
   }
   return samples;
 }
+
+/** Below this a frame is a pause, which nobody misses while the sound is late. */
+const PAUSE_PEAK = 0.01;
+
+/** What the queue uses of a Web Audio source node. */
+export interface VoiceSound {
+  start(at: number): void;
+  stop(): void;
+}
+
+export interface VoiceQueue {
+  /** When the last frame ends, on the clock `add` is given. */
+  endsAt(): number;
+  /** Plays a frame after those before it; `make` is called unless it is left out. */
+  add(now: number, samples: Float32Array, make: () => VoiceSound): void;
+}
+
+/**
+ * Plays frames one after another and never two at once, on both ends of the voice. After a stall
+ * they arrive in a burst and are played late, in full; the pauses among them are left out until
+ * the sound is back at its pace. Later than `maxLagS`, the oldest quarter of that is given up.
+ *
+ * `leadS` is how far ahead sound starts, to ride out uneven arrival.
+ */
+export function createVoiceQueue(leadS: number, maxLagS: number): VoiceQueue {
+  interface Frame {
+    make: () => VoiceSound;
+    lengthS: number;
+  }
+  let waiting: (Frame & { sound: VoiceSound; at: number })[] = [];
+  let endsAt = 0;
+  const append = ({ make, lengthS }: Frame) => {
+    const sound = make();
+    sound.start(endsAt);
+    waiting.push({ make, lengthS, sound, at: endsAt });
+    endsAt += lengthS;
+  };
+  return {
+    endsAt: () => endsAt,
+    add(now, samples, make) {
+      waiting = waiting.filter(({ at }) => at > now);
+      const late = endsAt - now;
+      if (late > 2 * leadS && samples.every((sample) => Math.abs(sample) < PAUSE_PEAK)) return;
+      if (late > maxLagS && waiting.length > 0) {
+        const stopped = waiting;
+        const from = endsAt - maxLagS * 0.75;
+        waiting = [];
+        endsAt = stopped[0]!.at;
+        for (const { sound } of stopped) sound.stop();
+        for (const frame of stopped) if (frame.at >= from) append(frame);
+      }
+      if (endsAt <= now) endsAt = now + leadS;
+      append({ make, lengthS: samples.length / VOICE_SAMPLE_RATE });
+    },
+  };
+}

@@ -33,6 +33,9 @@
  * or blocked) is refused in the relay's queue (refuse), so an ack never covers input still queued.
  * A viewer that does not hold the tab's acks, or input to a tab that there is not (any more), gets
  * its own final dispatch ack, and no fence: nothing is kept for a tab but one of the session's.
+ *
+ * A page that stands still (it waits for the answer to a dialog) answers no fence. Its input is
+ * refused at once, and the final ack, with what the field holds, follows when the page goes on.
  */
 import {
   UNKNOWN_FENCE_ERROR,
@@ -69,6 +72,8 @@ export interface AckSchedulerDeps {
   hubFor(tab: string): AckHub | undefined;
   /** To one viewer only; nothing happens when it has left. */
   sendTo(viewerId: string, down: InputAckMsg): void;
+  /** The tab's page waits for the answer to a dialog. */
+  standsStill?(tab: string): boolean;
   /** The relay's tab queue (InputRelay.enqueue). */
   enqueue(tab: string, task: () => Promise<void>): void;
   now?: () => number;
@@ -119,6 +124,8 @@ export interface AckScheduler {
    * queued before it.
    */
   refuse(viewerId: string, msg: InputMsg): void;
+  /** The tab's page goes on after it stood still: what its field holds is acknowledged. */
+  resume(tab: string): void;
   /** Relay hook: the tab's queued input was discarded. */
   reset(tab: string): void;
   /** Relay hook: the tab is gone; nothing more is fenced or kept for it. */
@@ -226,6 +233,7 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
       const covered = state.maxIseq;
       const stale = () => tabs.get(tab) !== state || state.generation !== generation;
       if (stale()) return;
+      if (deps.standsStill?.(tab)) return send(tab, state, covered, null, false);
       const dispatched = () => send(tab, state, covered, null, finalFor(state, covered, final));
       if (agentFor(tab, state) === "legacy") return dispatched();
       const n = fenceNumber(tab);
@@ -382,6 +390,13 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
     refuse(viewerId, msg) {
       if (!isIseq(msg.iseq)) return;
       deps.enqueue(msg.tab, async () => scheduler.noteDispatched(viewerId, msg, "refused"));
+    },
+
+    resume(tab) {
+      const state = tabs.get(tab);
+      if (state === undefined) return;
+      state.lastFinal = false;
+      enqueueFence(tab, state, true);
     },
 
     reset(tab) {

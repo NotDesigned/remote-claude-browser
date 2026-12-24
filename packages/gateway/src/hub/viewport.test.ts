@@ -525,6 +525,44 @@ describe("ViewportAgreement", () => {
     });
   });
 
+  it("lets the driver go on typing while only the height changes", async () => {
+    vi.useFakeTimers();
+    let shown = { w: 1280, h: 715 };
+    const hub: ViewportHub = {
+      viewport: { ...shown, dpr: 1 },
+      epoch: 4,
+      requestSnapshot: () => undefined,
+      followsGeometry: () => true,
+      hasGeometry: (w, h) => shown.w === w && shown.h === h,
+    };
+    const agreement = createViewportAgreement({
+      send: async () => ({}),
+      sessionFor: () => "session-1",
+      hubFor: () => hub,
+      isDriver: () => true,
+      confirmViewport: () => undefined,
+    });
+    const asks = async (w: number, h: number) => {
+      agreement.handle("driver", { t: "view", tab: "t1", w, h, dpr: 1 });
+      const allowed = agreement.gate.allowsInput("driver", "t1");
+      shown = { w, h };
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(agreement.gate.allowsInput("driver", "t1")).toBe(true);
+      return allowed;
+    };
+    try {
+      // Not before there has been any agreement.
+      expect(await asks(1280, 800)).toBe(false);
+      expect(await asks(1280, 715)).toBe(true);
+      expect(await asks(1280, 800)).toBe(true);
+      // Another width breaks the lines anew.
+      expect(await asks(1000, 800)).toBe(false);
+    } finally {
+      agreement.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   describe("native desktop viewport", () => {
     it("clears device metrics override before resizing the native window", async () => {
       vi.useFakeTimers();
