@@ -7,15 +7,16 @@
 // "temporary": a temporary tab, opened, used and closed, with the profile's own tab visited at once
 // after it. "clicks": from tab to tab and back, faster than the gateway answers. "window": the page
 // opens a window while the person clicks through the tabs. "opened": every way a page opens one.
-// "rewritten": a page replaces itself with document.write. "close": tabs closed right after or
-// before a click on another. "asleep": clicks on tabs that sleep, and come back under a new id.
+// "unreachable": it opens an address where nobody answers. "rewritten": a page replaces itself with
+// document.write. "close": tabs closed right after or before a click on another. "asleep": clicks on
+// tabs that sleep, and come back under a new id.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { chromium } from "playwright";
 import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { chromePath } from "./lib/chrome.mjs";
-import { startE2EGateway } from "./lib/e2e-gateway.mts";
+import { freePort, startE2EGateway } from "./lib/e2e-gateway.mts";
 import { slowProxy } from "./lib/slow-link.mts";
 import { delay, waitFor, watchdog } from "./lib/wait.mts";
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through scripts/limited-run.sh");
@@ -25,6 +26,7 @@ const SCENARIOS = [
   "clicks",
   "window",
   "opened",
+  "unreachable",
   "rewritten",
   "close",
   "asleep",
@@ -41,10 +43,12 @@ const headers = { "x-mirror-e2e-owner": OWNER };
 const timer = watchdog(900_000);
 
 // Every page says who it is (its name and which visit), what cookie it came with, and counts the
-// presses on its button. "open" opens a window a while after it is pressed.
+// presses on its button. "open" opens a window a while after it is pressed. An address with `late`
+// takes a moment to answer; one with `quick` answers at once, and never loads: its picture does not come.
 const fixture = createServer((request, response) => {
   const url = new URL(request.url ?? "/", "http://fixture.test");
   if (url.pathname === "/favicon.ico") return void response.writeHead(404).end();
+  if (url.pathname === "/picture") return;
   const [name, visit, cookie] = ["name", "visit", "cookie"].map((key) =>
     (url.searchParams.get(key) ?? "").replace(/\W/g, ""),
   );
@@ -56,8 +60,10 @@ const fixture = createServer((request, response) => {
       })
       .end();
   const sent = /mirror=(\w+)/.exec(request.headers.cookie ?? "")?.[1] ?? "none";
-  response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-  response.end(`<!doctype html><html data-page="${name}-${visit}"><meta charset="utf-8"><title>${name}</title>
+  const picture = url.searchParams.has("quick")
+    ? `<img src="http://${request.headers.host}/picture?${visit}">`
+    : "";
+  const page = `<!doctype html><html data-page="${name}-${visit}"><meta charset="utf-8"><title>${name}</title>
 <style>body{margin:0}button{position:absolute;left:20px;width:160px;height:40px}#press{top:20px}#open{top:80px}pre{margin-top:140px}</style>
 <button id="press">press</button><button id="open">open</button><b id="count">0</b><pre id="cookie">${sent}</pre><p id="nonce">${visit}</p>
 <script>
@@ -79,10 +85,18 @@ window.follow = (tag, attributes) => {
   tag === "form" ? element.submit() : element.click();
 };
 document.getElementById("open").onclick = () => setTimeout(new Function(nextOpen), nextAfter);
-</script>`);
+</script>${picture}`;
+  setTimeout(
+    () => {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.end(page);
+    },
+    url.searchParams.has("late") ? 60 : 0,
+  );
 });
 await new Promise<void>((done) => fixture.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${(fixture.address() as { port: number }).port}`;
+const unreachable = `http://127.0.0.1:${await freePort()}/`;
 let visits = 0;
 const address = (name: string, cookie?: string) =>
   `${origin}/?name=${name}&visit=v${++visits}${cookie ? `&cookie=${cookie}` : ""}`;
@@ -347,12 +361,11 @@ const ASLEEP: Act[][] = [
 /** What a page's script does with the address, a string literal, to show it in a new window. */
 interface Opening {
   how: string;
-  otherSite?: true;
   script: (url: string) => string;
 }
 // A window begins blank, with the site of the page that opens it. A page of the same site then lives
 // in the scripts' world of that blank document: the workbench never showed it, "switching tabs".
-const OPENED: Opening[] = [
+const OPENINGS: Opening[] = [
   { how: "window.open", script: (url) => `window.open(${url})` },
   { how: "a popup", script: (url) => `window.open(${url}, "", "width=420,height=320")` },
   { how: "blank, then its address", script: (url) => `window.open("").location = ${url}` },
@@ -384,14 +397,26 @@ const OPENED: Opening[] = [
     script: (url) =>
       `follow("form", { action: ${url}, target: "_blank", method: "post", rel: "opener" })`,
   },
-  { how: "window.open", otherSite: true, script: (url) => `window.open(${url})` },
   {
-    how: "a named window, used twice",
-    otherSite: true,
+    how: "a blob",
     script: (url) =>
-      `window.open(location, "again"); setTimeout(() => window.open(${url}, "again"), 700)`,
+      `window.open(URL.createObjectURL(new Blob([pageOf(${url})], { type: "text/html" })))`,
   },
 ];
+// Of the page's own site twice. Where the page came late, the recorder began in the blank document
+// every time. Where it came at once and went on loading, the workbench missed the beginning, or would
+// wait for the end.
+const OPENED = [
+  ...OPENINGS.map((opening) => ({ ...opening, host: "127.0.0.1", pace: "late" })),
+  ...OPENINGS.map((opening) => ({ ...opening, host: "127.0.0.1", pace: "quick" })),
+  ...OPENINGS.filter(({ how }) => /^window\.open|named/.test(how)).map((opening) => ({
+    ...opening,
+    host: "localhost",
+    pace: "late",
+  })),
+];
+/** Until Chromium has tried an address that failed once more, by itself. */
+const RETRY_MS = 1_500;
 // A page that has loaded is written anew by its own script. The view kept what was there before.
 const REWRITTEN: Array<(url: string) => string> = [
   (url) => `document.write(pageOf(${url})); document.close()`,
@@ -457,15 +482,25 @@ const run: Record<Scenario, (bench: Workbench, round: number) => Promise<string 
     return converged();
   },
   async opened({ remote, view, listed, press, reads, converged }, round) {
-    const { how, otherSite, script } = OPENED[round % OPENED.length]!;
-    const url = address("window");
-    const open = script(JSON.stringify(otherSite ? url.replace("127.0.0.1", "localhost") : url));
+    const { how, host, pace, script } = OPENED[round % OPENED.length]!;
+    const url = address("window").replace("127.0.0.1", host).replace("&", `&${pace}&`);
+    const open = script(JSON.stringify(url));
     await remote((await view()).active!, `[nextOpen, nextAfter] = ${JSON.stringify([open, 0])}`);
     await press("#open");
     await listed((tabs) => tabs.length > 2);
     await reads(url);
     const wrong = await converged();
-    return wrong && `${how}, ${otherSite ? "another" : "its own"} site: ${wrong}`;
+    return wrong && `${how}, ${host}, ${pace}: ${wrong}`;
+  },
+  async unreachable({ page, remote, view, listed, press }) {
+    const open = `window.open(${JSON.stringify(unreachable)})`;
+    await remote((await view()).active!, `[nextOpen, nextAfter] = ${JSON.stringify([open, 0])}`);
+    await press("#open");
+    await listed((tabs) => tabs.length > 2);
+    const told = page.locator("#page-load-failed", { hasText: unreachable });
+    await told.waitFor({ timeout: 10_000 });
+    await delay(RETRY_MS);
+    return (await told.isVisible()) ? null : `it no longer says that ${unreachable} failed`;
   },
   async rewritten({ remote, view, press, reads, converged }, round) {
     const url = address("written");
@@ -499,6 +534,7 @@ const LINES: Record<Scenario, number> = {
   clicks: CLICKS.length,
   window: WINDOW.length,
   opened: OPENED.length,
+  unreachable: 1,
   rewritten: REWRITTEN.length,
   close: CLOSE.length,
   asleep: ASLEEP.length,
