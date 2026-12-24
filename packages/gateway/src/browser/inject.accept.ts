@@ -6,10 +6,7 @@
  *   pnpm -F @mirror/gateway exec tsx src/browser/inject.accept.ts
  */
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 
 import { EventType, type AgentMsg } from "@mirror/protocol";
@@ -18,6 +15,7 @@ import type { TargetRef } from "../types";
 import { createAgentLink } from "./agentlink";
 import { launchBrowser } from "./launch";
 import { ownDisplay } from "./own-display.test-util";
+import { ScratchDirectory } from "./scratch-directory.test-util";
 
 const TIMEOUT_MS = 20_000;
 
@@ -152,14 +150,14 @@ async function messagesUntil(
 }
 
 async function main(): Promise<void> {
-  const profile = await mkdtemp(join(tmpdir(), "mirror-p0-inject-"));
+  const profile = await ScratchDirectory.make("mirror-p0-inject");
   const display = await ownDisplay();
   const server = fixtureServer();
   const port = await listen(server);
   const browser = await launchBrowser({
     executablePath: process.env.CHROME_PATH ?? "/usr/bin/google-chrome",
     headful: true,
-    userDataDir: profile,
+    userDataDir: profile.path,
   });
   const link = createAgentLink(browser);
   const targets = new Map<string, TargetRef>();
@@ -230,7 +228,7 @@ async function main(): Promise<void> {
     server.closeAllConnections();
     await closeServer(server);
     display.close();
-    await rm(profile, { force: true, recursive: true });
+    await profile.remove();
   }
 }
 

@@ -26,6 +26,7 @@ import {
   type ResumeCursor,
   type TabId,
 } from "@mirror/protocol";
+import { createVideoFlow } from "./video-flow";
 
 export const STALL_BYTES = 8 * 1024 * 1024;
 export const RESUME_BYTES = 1 * 1024 * 1024;
@@ -121,6 +122,7 @@ export class ViewerConn {
   private disposed = false;
   private beforeResync: (() => void) | undefined;
   private readonly pxFlows = new Map<TabId, PxFlow>();
+  private readonly videoFlows = new Map<TabId, ReturnType<typeof createVideoFlow>>();
   private readonly pxAckTimeoutMs: number;
   private readonly now: () => number;
   private readonly catchUpIntervalMs: number;
@@ -200,6 +202,7 @@ export class ViewerConn {
     if (this.stalled && isDroppable(msg)) return false;
     if (msg.t === "px") return this.sendPx(msg, serialized);
     if (msg.t === "mode" || msg.t === "resync") this.resetPx(msg.tab);
+    if (msg.t === "vid") this.videoFlow(msg.tab).sent(msg.seq);
 
     this.write(msg.t === "snapshot" ? this.snapshotFrame(msg, serialized) : serialized);
     this.advanceCursor(msg);
@@ -337,8 +340,20 @@ export class ViewerConn {
     this.pendingCatchUps.set(tab, { payload, timer, holds: !editor });
   }
 
-  /** The viewer received a pixel frame for `tab`; release one slot and send the newest waiting. */
-  ackPx(tab: TabId): void {
+  /** Whether the viewer is behind with the video it is sent, for frames that wait on their way. */
+  get videoBehind(): boolean {
+    return [...this.videoFlows.values()].some((flow) => flow.behind());
+  }
+
+  /**
+   * The viewer received a pixel frame for `tab`; release one slot and send the newest waiting. With
+   * `seq`, it was one of the video's.
+   */
+  ackPx(tab: TabId, seq?: number): void {
+    if (seq !== undefined) {
+      this.videoFlows.get(tab)?.came(seq);
+      return;
+    }
     const flow = this.pxFlows.get(tab);
     if (flow === undefined) return;
     flow.inFlight = Math.max(0, flow.inFlight - 1);
@@ -352,6 +367,12 @@ export class ViewerConn {
     this.pendingCatchUps.clear();
     if (this.drainTimer !== null) clearTimeout(this.drainTimer);
     this.drainTimer = null;
+  }
+
+  private videoFlow(tab: TabId): ReturnType<typeof createVideoFlow> {
+    let flow = this.videoFlows.get(tab);
+    if (flow === undefined) this.videoFlows.set(tab, (flow = createVideoFlow(this.now)));
+    return flow;
   }
 
   private sendPx(msg: PxMsg, serialized: Serialized): boolean {
@@ -415,6 +436,7 @@ export class ViewerConn {
     const flow = this.pxFlows.get(tab);
     if (flow?.timer !== undefined) clearTimeout(flow.timer);
     this.pxFlows.delete(tab);
+    this.videoFlows.delete(tab);
   }
 
   private write(serialized: Serialized): void {

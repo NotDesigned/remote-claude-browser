@@ -1,6 +1,6 @@
 {
   "name": "remote-browser",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Run Chromium remotely and rebuild its pages as a scriptless interactive mirror",
   "private": true,
   "license": "Apache-2.0",
@@ -49,6 +49,7 @@
     "test:rtc-media": "bash scripts/limited-run.sh tsx scripts/rtc-media-acceptance.ts",
     "test:voice-echo": "bash scripts/limited-run.sh tsx scripts/voice-echo-smoke.mts",
     "test:pixel-ui": "bash scripts/limited-run.sh node scripts/pixel-smoke.mjs",
+    "test:picture-scroll": "bash scripts/limited-run.sh bash -c 'for page in \"--only wheel,drag\" \"--only drag --framed\" \"--only drag --like --rtt 130\"; do tsx scripts/picture-bench.mts --check --path cast --device phone --rtt 300 --loss 0 --rounds 2 --cpus 0 $page || exit; done'",
     "test:mobile-input": "bash scripts/limited-run.sh tsx scripts/mobile-input-smoke.mts",
     "test:composer-input": "bash scripts/limited-run.sh tsx scripts/composer-input-smoke.mts",
     "test:input-races": "bash scripts/limited-run.sh tsx scripts/input-races-smoke.mts",
@@ -64,6 +65,7 @@
     "test:client-ui": "bash scripts/limited-run.sh node scripts/client-ui-smoke.mjs",
     "test:bars": "bash scripts/limited-run.sh tsx scripts/bars-smoke.mts",
     "bench:live-tree": "bash scripts/limited-run.sh tsx scripts/live-tree-bench.mts",
+    "bench:picture": "bash scripts/limited-run.sh tsx scripts/picture-bench.mts",
     "bench:response": "bash scripts/limited-run.sh tsx scripts/response-bench.mts",
     "bench:cold-start": "bash scripts/limited-run.sh tsx scripts/cold-start-bench.mts",
     "test:live-tree-accept": "bash scripts/limited-run.sh pnpm -F @mirror/gateway exec tsx src/hub/live-tree.accept.ts",

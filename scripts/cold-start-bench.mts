@@ -7,12 +7,12 @@
 // takes input; "shown" when the application itself is there, in the page and in the viewer; a press is
 // timed from the mouse button to the frame that shows its answer, over the first ten seconds of use.
 import assert from "node:assert/strict";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium } from "playwright";
+import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { percentile } from "./lib/ack-harness.mts";
 import { chromePath } from "./lib/chrome.mjs";
 import { startE2EGateway } from "./lib/e2e-gateway.mts";
@@ -94,7 +94,7 @@ type Viewer = Window & { bench: Probe; seen: Record<string, number> };
 
 async function run() {
   const gateway = await startE2EGateway({
-    temp: await mkdtemp(join(tmpdir(), "cold-start-bench-")),
+    scratch: await ScratchDirectory.make("cold-start-bench"),
     password: "cold-start-bench-only",
     command: ["exec", "node", "packages/gateway/dist/main.mjs"],
     env: { MIRROR_START_URL: `http://127.0.0.1:${sitePort}/chat/100?nodes=${args.nodes}&tab=a` },

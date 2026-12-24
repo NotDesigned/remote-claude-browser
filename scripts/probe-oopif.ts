@@ -6,9 +6,8 @@
  *   CHROME_PATH=/usr/bin/google-chrome pnpm exec tsx scripts/probe-oopif.ts
  */
 import assert from "node:assert/strict";
-import { access, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { access, readFile, realpath } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -19,6 +18,7 @@ import {
   type BrowserTargetInfo,
 } from "../packages/gateway/src/browser/launch";
 import type { AgentLink, TargetRef } from "../packages/gateway/src/types";
+import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { chromePath } from "./lib/chrome.mjs";
 import { freePort } from "./lib/e2e-gateway.mts";
 import { delay, waitFor as waitForValue } from "./lib/wait.mts";
@@ -319,7 +319,7 @@ async function main(): Promise<void> {
   const rrweb = await inspectRrwebDist();
   const port = await freePort();
   const fixture = await startFixture(port);
-  const profileDir = await mkdtemp(join(tmpdir(), "mirror-oopif-probe-"));
+  const profile = await ScratchDirectory.make("mirror-oopif-probe");
   const topUrl = `http://a.test:${port}/`;
   const bUrl = `http://b.test:${port}/`;
   const cUrl = `http://c.test:${port}/`;
@@ -329,7 +329,7 @@ async function main(): Promise<void> {
     browser = await launchBrowser({
       executablePath,
       headful: false,
-      userDataDir: profileDir,
+      userDataDir: profile.path,
       args: [
         "--disable-dev-shm-usage",
         "--site-per-process",
@@ -457,7 +457,7 @@ async function main(): Promise<void> {
   } finally {
     await browser?.close().catch(() => undefined);
     await closeServer(fixture).catch(() => undefined);
-    await rm(profileDir, { force: true, recursive: true }).catch(() => undefined);
+    await profile.remove().catch(() => undefined);
   }
 }
 

@@ -7,13 +7,11 @@
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { launchBrowser } from "../browser/launch";
+import { ScratchDirectory } from "../browser/scratch-directory.test-util";
 import type { TargetRef } from "../types";
 import { assetSessions, createAssetFetcher } from "./fetch";
 import { createFrameAddresses } from "./frame-addresses";
@@ -80,13 +78,13 @@ const server = createServer((request, response) => {
 });
 
 async function main(): Promise<void> {
-  const profile = await mkdtemp(join(tmpdir(), "mirror-asset-frames-"));
+  const profile = await ScratchDirectory.make("mirror-asset-frames");
   await new Promise<void>((done) => server.listen(0, "0.0.0.0", done));
   const top = `http://localhost:${(server.address() as { port: number }).port}/top`;
   const browser = await launchBrowser({
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}),
     headful: false,
-    userDataDir: profile,
+    userDataDir: profile.path,
   });
   const targets = new Map<string, TargetRef>();
   const addresses = createFrameAddresses(browser);
@@ -206,7 +204,7 @@ async function main(): Promise<void> {
     await fetcher.close();
     await browser.close();
     server.close();
-    await rm(profile, { recursive: true, force: true });
+    await profile.remove();
   }
   const count = IMAGES.length + 1 + ELSEWHERE.length;
   console.log(

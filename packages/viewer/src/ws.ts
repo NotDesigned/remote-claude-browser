@@ -48,11 +48,21 @@ export function readStoredSheets(): Promise<void> | null {
 function rememberSheet(hash: string, text: string): void {
   knownSheets.delete(hash);
   knownSheets.set(hash, text);
-  storeSheet(hash, text);
-  if (knownSheets.size > MAX_KNOWN_SHEETS) {
-    const oldest = knownSheets.keys().next().value!;
-    knownSheets.delete(oldest);
-    forgetSheet(oldest);
+}
+/** The text of a stylesheet a snapshot refers to; what is used stays the longest. */
+function useSheet(hash: string): string | undefined {
+  const text = knownSheets.get(hash);
+  if (text !== undefined) rememberSheet(hash, text);
+  return text;
+}
+/**
+ * Before a connection, which is told what this page holds. While there is one nothing goes: the
+ * gateway does not send again what it has sent, however much that is.
+ */
+function trimSheets(): void {
+  for (const hash of [...knownSheets.keys()].slice(0, -MAX_KNOWN_SHEETS)) {
+    knownSheets.delete(hash);
+    forgetSheet(hash);
   }
 }
 
@@ -310,6 +320,7 @@ export function connectGateway(
     if (resume === null) socketUrl.searchParams.delete("resume");
     else socketUrl.searchParams.set("resume", resume);
     if (options.inputParam) socketUrl.searchParams.set("input", options.inputParam());
+    trimSheets();
     socketUrl.searchParams.set("sheets", [...knownSheets.keys()].join(","));
     if (loss === null) socketUrl.searchParams.delete("lost");
     else {
@@ -353,10 +364,11 @@ export function connectGateway(
         if (message === null) return;
         if (message.t === "css") {
           rememberSheet(message.hash, message.text);
+          storeSheet(message.hash, message.text);
           return;
         }
         if (message.t === "snapshot") {
-          const events = resolveSheetRefs(message.data, (hash) => knownSheets.get(hash));
+          const events = resolveSheetRefs(message.data, useSheet);
           if (events === null) {
             // This page lost a sheet the gateway believes it has; start over without any.
             knownSheets.clear();

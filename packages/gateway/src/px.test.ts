@@ -363,15 +363,15 @@ describe("createScreencast", () => {
       controller.dispose();
     });
 
-    it("marks repeated frames so the viewer can skip drawing them", async () => {
+    it("sends every frame the encoder gives: any may be the first to show a change", async () => {
       const { browser, published, encoders, controller } = await setup();
       browser.frame("cdp-1", frame(1, "AAAA"));
       await vi.advanceTimersByTimeAsync(50);
       encoders[0]!.events.onChunk(Buffer.from([9]), true);
       encoders[0]!.events.onChunk(Buffer.from([8]), false);
-      expect(published.flatMap((message) => (message.t === "vid" ? [message.repeat] : []))).toEqual(
-        [false, true],
-      );
+      expect(
+        published.flatMap((message) => (message.t === "vid" ? [[...message.data]] : [])),
+      ).toEqual([[9], [8]]);
       controller.dispose();
     });
 
@@ -399,6 +399,21 @@ describe("createScreencast", () => {
       behind = false;
       browser.frame("cdp-1", frame(2, "BBBB"));
       expect(encoders[0]!.written).toEqual(["BBBB"]);
+      controller.dispose();
+    });
+
+    it("still sends the last picture of a page that stood still while a viewer was behind", async () => {
+      let behind = false;
+      const { browser, encoders, controller } = await setup(() => behind);
+      browser.frame("cdp-1", frame(1, "AAAA"));
+      await vi.advanceTimersByTimeAsync(100);
+      behind = true;
+      browser.frame("cdp-1", frame(2, "BBBB"));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(encoders[0]!.written).toEqual(["AAAA", "AAAA"]);
+      behind = false;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(encoders[0]!.written).toEqual(["AAAA", "AAAA", "BBBB", "BBBB"]);
       controller.dispose();
     });
 
@@ -485,6 +500,19 @@ describe("createScreencast", () => {
       expect(frames().some((message) => message.t === "px" && message.data === "PNGDATA")).toBe(
         true,
       );
+      controller.dispose();
+    });
+
+    it("takes no sharp picture of a page that is being scrolled", async () => {
+      const { browser, shots, controller, hub } = await setup();
+      for (let index = 0; index < 70; index++) {
+        hub.noteInput();
+        browser.frame("cdp-1", frame(index, `scrolled-${index}`));
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      expect(shots()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(shots()).toHaveLength(1);
       controller.dispose();
     });
 
@@ -892,6 +920,60 @@ describe("createScreencast", () => {
     );
     browser.frame("cdp-1", frame(3, "native-after-fallback"));
     expect(sent.at(-1)).toMatchObject({ t: "px", data: "native-after-fallback" });
+    controller.dispose();
+  });
+
+  it("shows a page that stands still in the size it has been given", async () => {
+    const browser = new MockBrowser();
+    const shots: ((shot: { data: string }) => void)[] = [];
+    browser.respond = (_session, method) =>
+      method === "Page.captureScreenshot"
+        ? new Promise((resolve) => shots.push(resolve))
+        : Promise.resolve({});
+    const hub = recordedHub();
+    const sent: Down[] = [];
+    const controller = createScreencast({
+      browser,
+      hubFor: () => hub,
+      publish: (message) => sent.push(message),
+    });
+    const cast = (id: number, data: string, deviceHeight: number) =>
+      browser.frame("cdp-1", {
+        sessionId: id,
+        data,
+        metadata: { ...frame(id, data).metadata, deviceWidth: 390, deviceHeight },
+      });
+    const pictures = () => sent.flatMap((message) => (message.t === "px" ? [message] : []));
+    const resize = async (h: number) => {
+      hub.viewport = { w: 390, h, dpr: 2 };
+      controller.resized("tab-1");
+      await Promise.resolve();
+      await new Promise((done) => setImmediate(done));
+    };
+    hub.viewport = { w: 390, h: 755, dpr: 2 };
+    browser.attach({ targetId: "tab-1", sessionId: "cdp-1", type: "page" });
+    await controller.handle({ t: "mode", tab: "tab-1", mode: "px" });
+    cast(1, "small", 755);
+    await resize(844);
+    expect(shots).toHaveLength(1);
+    // Taken before the page had its size, and only now here.
+    cast(2, "small again", 755);
+    // Another size, before the picture of this one is here.
+    await resize(700);
+    shots[0]!({ data: "tall" });
+    await vi.waitFor(() => expect(shots).toHaveLength(2));
+    shots[1]!({ data: "low" });
+    await vi.waitFor(() => expect(pictures()).toHaveLength(2));
+    expect(pictures()).toMatchObject([
+      { data: "small", w: 390, h: 755 },
+      { data: "low", w: 390, h: 700 },
+    ]);
+    // What the page draws in its size meanwhile is newer.
+    await resize(844);
+    cast(3, "drawn", 844);
+    shots[2]!({ data: "older" });
+    await new Promise((done) => setImmediate(done));
+    expect(pictures().slice(2)).toMatchObject([{ data: "drawn", w: 390, h: 844 }]);
     controller.dispose();
   });
 

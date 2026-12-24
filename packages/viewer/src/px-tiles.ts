@@ -9,14 +9,19 @@ export interface TileGrid {
   pixels: ArrayLike<number>;
 }
 
-/** Tiles that differ, with their neighbours so a change on a tile's edge is fully covered. */
+/**
+ * Tiles that differ, with their neighbours so a change on a tile's edge is fully covered; null when
+ * these are more than `most`, or the grids are not alike.
+ */
 export function changedTiles(
   before: TileGrid,
   after: TileGrid,
+  most = Infinity,
 ): { column: number; row: number }[] | null {
   if (before.columns !== after.columns || before.rows !== after.rows) return null;
   const { columns, rows } = after;
-  const marked = new Set<number>();
+  const marked = new Uint8Array(columns * rows);
+  const tiles: { column: number; row: number }[] = [];
   for (let row = 0; row < rows; row++) {
     for (let column = 0; column < columns; column++) {
       const at = (row * columns + column) * 4;
@@ -26,12 +31,13 @@ export function changedTiles(
           Math.abs(before.pixels[at + channel]! - after.pixels[at + channel]!) > CHANGED_DIFFERENCE;
       if (!changed) continue;
       for (let y = Math.max(0, row - 1); y <= Math.min(rows - 1, row + 1); y++)
-        for (let x = Math.max(0, column - 1); x <= Math.min(columns - 1, column + 1); x++)
-          marked.add(y * columns + x);
+        for (let x = Math.max(0, column - 1); x <= Math.min(columns - 1, column + 1); x++) {
+          if (marked[y * columns + x]) continue;
+          marked[y * columns + x] = 1;
+          tiles.push({ column: x, row: y });
+        }
+      if (tiles.length > most) return null;
     }
   }
-  return [...marked].map((index) => ({
-    column: index % columns,
-    row: Math.floor(index / columns),
-  }));
+  return tiles;
 }

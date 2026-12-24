@@ -5,14 +5,12 @@
  *   pnpm -F @mirror/gateway exec tsx src/browser/launch.accept.ts
  */
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 import type { TargetRef } from "../types";
 import { launchBrowser } from "./launch";
 import { ownDisplay } from "./own-display.test-util";
+import { ScratchDirectory } from "./scratch-directory.test-util";
 
 const TIMEOUT_MS = 20_000;
 
@@ -88,7 +86,7 @@ async function closeServer(server: Server): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const profile = await mkdtemp(join(tmpdir(), "mirror-p0-launch-"));
+  const profile = await ScratchDirectory.make("mirror-p0-launch");
   const display = await ownDisplay();
   const server = fixtureServer();
   const port = await listen(server);
@@ -100,7 +98,7 @@ async function main(): Promise<void> {
     ],
     executablePath: process.env.CHROME_PATH ?? "/usr/bin/google-chrome",
     headful: true,
-    userDataDir: profile,
+    userDataDir: profile.path,
   });
 
   const attached = new Map<string, TargetRef>();
@@ -227,7 +225,7 @@ async function main(): Promise<void> {
     await browser.close();
     await closeServer(server);
     display.close();
-    await rm(profile, { force: true, recursive: true });
+    await profile.remove();
   }
 }
 

@@ -23,6 +23,9 @@ export interface VideoEncoder {
   /** Frames have piled up in front of the encoder; a new one would only add delay. */
   busy?(): boolean;
   write(jpeg: Buffer): void;
+  /** Stops reading the display and goes on later, without a new stream. */
+  pause?(): void;
+  resume?(): void;
   close(): void;
 }
 
@@ -129,10 +132,18 @@ export function multipartFrame(jpeg: Buffer): Buffer {
 const TO_VIDEO_COLORS =
   "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_range=tv:out_color_matrix=bt709,format=yuv420p";
 
+/**
+ * A page that scrolls is the same picture, moved: found, it costs a few kilobytes; not found, all its
+ * text again. The preset looks 16 pixels far, and a flick goes 95 from one frame to the next. Nor is a
+ * keyframe worth its burst when a page changes or time passes: a viewer that needs one gets a new
+ * stream.
+ */
+const SCROLLING = "me=umh:merange=64:scenecut=0:keyint=infinite";
+
 const encodingArguments = (crf: number, filter: string): string[] => [
   ...["-vf", filter],
   ...["-c:v", "libx264", "-preset", "superfast", "-tune", "zerolatency", "-crf", String(crf)],
-  ...["-threads", "3", "-g", "600", "-bf", "0", "-fps_mode", "passthrough"],
+  ...["-x264-params", SCROLLING, "-threads", "3", "-bf", "0", "-fps_mode", "passthrough"],
   ...["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709"],
   ...["-color_trc", "bt709"],
   ...["-flush_packets", "1", "-f", "flv", "-flvflags", "no_duration_filesize", "-"],
@@ -194,6 +205,8 @@ const startFfmpeg = (
     write(jpeg) {
       if (!closed && process.stdin.writable) process.stdin.write(multipartFrame(jpeg));
     },
+    pause: () => void (closed || process.kill("SIGSTOP")),
+    resume: () => void (closed || process.kill("SIGCONT")),
     close() {
       if (closed) return;
       closed = true;

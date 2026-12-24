@@ -10,11 +10,9 @@
 // before a click on another. "asleep": clicks on tabs that sleep, and come back under a new id.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { chromium } from "playwright";
+import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { chromePath } from "./lib/chrome.mjs";
 import { startE2EGateway } from "./lib/e2e-gateway.mts";
 import { slowProxy } from "./lib/slow-link.mts";
@@ -82,7 +80,7 @@ type Recorded = Window & {
 
 async function workbench(rttMs: number, env: Record<string, string> = {}) {
   const gateway = await startE2EGateway({
-    temp: await mkdtemp(join(tmpdir(), "tab-switch-")),
+    scratch: await ScratchDirectory.make("tab-switch"),
     password: "tab-switch-only",
     env: { MIRROR_START_URL: address("a"), ...env },
     logLimit: 200_000,

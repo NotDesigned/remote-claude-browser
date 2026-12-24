@@ -157,6 +157,35 @@ export const UNKNOWN_FENCE_ERROR = "unknown command: fence";
  */
 export const NODE_IN_FRAME_ERROR = "node is in another frame";
 
+/** A box of the page's viewport, in whole CSS px. */
+export interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * A part of the page in view that scrolls up and down, without its scrollbar, as the picture shows
+ * it (agent/src/scroll-areas.ts). The viewer moves its picture with the hand by it (viewer/src/
+ * px-scroll.ts).
+ */
+export interface ScrollArea extends Box {
+  /** How far down it is, and how far down it goes. */
+  top: number;
+  max: number;
+  /**
+   * What lies over it and does not move with it, such as a header or a composer. `inside`: a wheel
+   * there scrolls the area all the same.
+   */
+  still: (Box & { inside?: true })[];
+  /**
+   * Another document: that it scrolls is not known here. It begins at `x`, `y`, and `hit` is a point
+   * at which it lies on top.
+   */
+  blind?: { x: number; y: number; hit: [number, number] };
+}
+
 /** `rect` result: viewport CSS px. */
 export interface RectResult {
   x: number;
