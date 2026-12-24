@@ -379,7 +379,12 @@ export function createClientBrowserPool(
       try {
         // Downloads reach the shared spool only from the profile's own context, whose behaviour
         // the download manager sets. A new context would otherwise save them where Chromium likes.
-        await poolSend("Browser.setDownloadBehavior", { behavior: "deny", browserContextId });
+        // Without eventsEnabled the browser says nothing of any download any more, in no context.
+        await poolSend("Browser.setDownloadBehavior", {
+          behavior: "deny",
+          browserContextId,
+          eventsEnabled: true,
+        });
         ensureActive();
       } catch (error) {
         await disposeContext(browserContextId);

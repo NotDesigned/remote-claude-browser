@@ -7,9 +7,10 @@
  *
  * It checks that a temporary tab is recorded and mirrored like any other, sends what the profile's
  * own tabs send (user agent, language, client address, time zone) but none of their cookies or
- * storage, keeps its own cookie away from the profile's jar, and that its context goes with its
- * last tab and with the session. The exit through the profile's network namespace is checked by
- * the profile egress smoke (scripts/profile-egress-smoke.mjs), where the context runs in a real one.
+ * storage, keeps its own cookie away from the profile's jar, leaves the profile's downloads
+ * announced, and that its context goes with its last tab and with the session. The exit through the
+ * profile's network namespace is checked by the profile egress smoke
+ * (scripts/profile-egress-smoke.mjs), where the context runs in a real one.
  */
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -62,6 +63,10 @@ function fixture(seen: Seen[]): Server {
     if (url.pathname === "/set" && name)
       response.setHeader("Set-Cookie", `${name}=kept; Path=/; Max-Age=3600`);
     response.setHeader("Cache-Control", "no-store");
+    if (url.pathname === "/file")
+      return void response
+        .writeHead(200, { "Content-Disposition": "attachment; filename=file.bin" })
+        .end("file");
     response.setHeader("Content-Type", "text/html; charset=utf-8");
     response.end(`<!doctype html><title>${url.pathname}</title>
       <main id="marker">fixture-page ${url.pathname}${url.search}</main>`);
@@ -142,6 +147,11 @@ async function main(): Promise<void> {
     );
 
   try {
+    await browser.sendBrowser!("Browser.setDownloadBehavior", {
+      behavior: "allowAndName",
+      downloadPath: profile.path,
+      eventsEnabled: true,
+    });
     // The profile's own tab, with a cookie and website storage of its own.
     const own = await open("/set?name=profile", false);
     // Mirrored first: until the page has loaded, its script runs in about:blank, without storage.
@@ -207,6 +217,12 @@ async function main(): Promise<void> {
       for await (const chunk of fetched.body) void chunk;
       assert.equal((await request(`/asset?${name}`)).cookie, cookie, `the ${name} asset's cookie`);
     }
+
+    // The profile's downloads are still announced (gateway/src/downloads.ts lets it have them).
+    const downloads: string[] = [];
+    browser.onBrowserEvent!("Browser.downloadWillBegin", ({ url }) => downloads.push(url));
+    await evaluate(own, `void (location.href = "${base}/file")`);
+    await waitFor("the profile's download", () => downloads.includes(`${base}/file`));
 
     // Closing the last temporary tab disposes of its context, and its cookie with it.
     await tabs.handle({ t: "nav", tab: temp, action: "close" });

@@ -605,7 +605,7 @@ describe("temporary contexts", () => {
     const context = await a.temporaryContext();
     expect(calls("Target.createBrowserContext")).toEqual([{ disposeOnDetach: true }]);
     expect(calls("Browser.setDownloadBehavior")).toEqual([
-      { behavior: "deny", browserContextId: context },
+      { behavior: "deny", browserContextId: context, eventsEnabled: true },
     ]);
     // Asking again reuses it: one context per session, however many temporary tabs.
     await expect(a.temporaryContext()).resolves.toBe(context);
