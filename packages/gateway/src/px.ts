@@ -19,7 +19,7 @@ import type { TargetRef } from "./types";
 import { zoomLevelFor, type BrowserZoom } from "./browser/browser-zoom";
 import { GRAB_MAX_HEIGHT, type PixelWindow } from "./browser/pixel-window";
 import type { AreaWatch } from "./px-areas";
-import { leanDensity, startsLean } from "./px-density";
+import { fullColourFor, leanDensity, startsLean } from "./px-density";
 import {
   createFfmpegEncoder,
   createGrabEncoder,
@@ -169,7 +169,7 @@ interface Grab {
   /** The slot's left edge. */
   left: number;
   /** What the running capture shows; absent until it runs. */
-  shown?: { w: number; h: number; zoom: number };
+  shown?: { w: number; h: number; zoom: number; fullColour: boolean };
 }
 
 interface TabState {
@@ -221,6 +221,8 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   // Chosen by the viewer; applies to every tab of this client session.
   let quality: PxQuality = "balanced";
   let videoWanted = false;
+  /** The viewer decodes a colour for each pixel. */
+  let fullColourWanted = false;
   // ffmpeg is missing or keeps failing: this session stays on JPEG frames.
   let videoBroken = false;
   let zoomBroken = false;
@@ -233,13 +235,18 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     maxWidth: MAX_FRAME_SIDE,
     maxHeight: MAX_FRAME_SIDE,
   });
+  const isLean = (state: TabState): boolean => state.lean && quality !== "sharp";
   const zoomWanted = (state: TabState): number => {
     const viewport = state.hub.viewport;
     if (!viewport || !opts.browserZoom || zoomBroken || videoBroken) return 1;
     if (opts.unzoomable?.(state.target.targetId)) return 1;
     if (!videoWanted) return 1;
-    const density = quality === "sharp" || !state.lean ? viewport.dpr : leanDensity(viewport.dpr);
+    const density = isLean(state) ? leanDensity(viewport.dpr) : viewport.dpr;
     return zoomLevelFor(density, viewport.w, viewport.h);
+  };
+  const fullColour = (state: TabState): boolean => {
+    const { viewport } = state.hub;
+    return fullColourWanted && !isLean(state) && viewport !== null && fullColourFor(viewport);
   };
   const applyMetrics = async (state: TabState, zoom: number): Promise<void> => {
     const viewport = state.hub.viewport;
@@ -485,7 +492,11 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       encoder: grab?.shown
         ? (opts.grab?.createEncoder ?? createGrabEncoder)(
             VIDEO_CRF,
-            { left: grab.left, ...grabSize(w, h, grab.shown.zoom) },
+            {
+              left: grab.left,
+              ...grabSize(w, h, grab.shown.zoom),
+              ...(grab.shown.fullColour ? { fullColour: true } : {}),
+            },
             events,
           )
         : (opts.createVideoEncoder ?? createFfmpegEncoder)(VIDEO_CRF, events),
@@ -681,7 +692,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     if (state.grab !== grab) return;
     delete state.lastFrame;
     delete state.lastJpeg;
-    grab.shown = { w: viewport.w, h: viewport.h, zoom };
+    grab.shown = { w: viewport.w, h: viewport.h, zoom, fullColour: fullColour(state) };
     if (videoWanted && !videoBroken) {
       startVideo(state, viewport.w, viewport.h);
     } else {
@@ -1080,7 +1091,8 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       !canGrab(state) ||
       viewport!.w !== shown.w ||
       viewport!.h !== shown.h ||
-      zoomWanted(state) !== shown.zoom
+      zoomWanted(state) !== shown.zoom ||
+      fullColour(state) !== shown.fullColour
     ) {
       reapply(state);
       return;
@@ -1117,9 +1129,15 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       const requested =
         msg.quality === "sharp" || msg.quality === "balanced" ? msg.quality : quality;
       const videoRequested = msg.mode === "px" && msg.video !== undefined ? msg.video : videoWanted;
-      const qualityChanged = requested !== quality || videoRequested !== videoWanted;
+      const fullColourRequested =
+        msg.mode === "px" && msg.video !== undefined ? msg.fullColour === true : fullColourWanted;
+      const qualityChanged =
+        requested !== quality ||
+        videoRequested !== videoWanted ||
+        fullColourRequested !== fullColourWanted;
       quality = requested;
       videoWanted = videoRequested;
+      fullColourWanted = fullColourRequested;
       const operation = state.queue.then(async () => {
         if (!current(state) || state.queueGeneration !== queueGeneration) return;
         await applyMode(state, msg.mode, qualityChanged);

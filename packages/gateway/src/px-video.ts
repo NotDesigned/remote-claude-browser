@@ -40,6 +40,8 @@ export interface GrabRegion {
   left: number;
   width: number;
   height: number;
+  /** In H.264 with a colour for each pixel (4:4:4), not one for every four. */
+  fullColour?: boolean;
 }
 
 export type GrabEncoderFactory = (
@@ -131,10 +133,11 @@ export function multipartFrame(jpeg: Buffer): Buffer {
 /**
  * JPEG and the display are both full-range; an unconverted stream would show washed-out text. Without
  * accurate_rnd colours are rounded down, which made claude.ai's cream paper a green one. The size
- * stays, so there is nothing to interpolate, and `neighbor` takes a third less time than bicubic.
+ * stays, so there is nothing to interpolate: `neighbor` gives the colour that four pixels share from
+ * one row and not from the mean of two, which is no further off, and takes a third less time.
  */
 const TO_VIDEO_COLORS =
-  "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_range=tv:out_color_matrix=bt709:flags=neighbor+accurate_rnd,format=yuv420p";
+  "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_range=tv:out_color_matrix=bt709:flags=neighbor+accurate_rnd";
 
 /**
  * A page that scrolls is the same picture, moved: found, it costs a few kilobytes; not found, all its
@@ -172,7 +175,7 @@ export function ffmpegArguments(crf: number): string[] {
     ...["-hide_banner", "-loglevel", "error"],
     ...["-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "32", "-analyzeduration", "0"],
     ...["-f", "mpjpeg", "-i", "-"],
-    ...encodingArguments(crf, TO_VIDEO_COLORS),
+    ...encodingArguments(crf, `${TO_VIDEO_COLORS},format=yuv420p`),
   ];
 }
 
@@ -184,7 +187,10 @@ export function ffmpegGrabArguments(crf: number, region: GrabRegion, display: st
     ...["-f", "x11grab", "-draw_mouse", "0", "-framerate", String(GRAB_FPS)],
     ...["-video_size", `${region.width}x${region.height}`, "-i", `${display}+${region.left},0`],
     // Only a picture that changed at all goes on, so a still page costs nothing to send or show.
-    ...encodingArguments(crf, `${TO_VIDEO_COLORS},mpdecimate=hi=0:lo=0:frac=0:max=0`),
+    ...encodingArguments(
+      crf,
+      `${TO_VIDEO_COLORS},format=${region.fullColour ? "yuv444p" : "yuv420p"},mpdecimate=hi=0:lo=0:frac=0:max=0`,
+    ),
   ];
 }
 

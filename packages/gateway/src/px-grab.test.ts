@@ -529,6 +529,21 @@ describe("screen grab", () => {
     controller.dispose();
   });
 
+  it("gives each pixel its own colour where the viewer decodes that and there are few", async () => {
+    for (const [dpr, colourful] of [
+      [1, true],
+      [2, false],
+    ] as const) {
+      const { controller, encoders } = setup({ dpr });
+      await controller.handle({ ...PX, fullColour: true });
+      expect(encoders.at(-1)!.region.fullColour ?? false).toBe(colourful);
+      // Its decoder failed on it after all.
+      await controller.handle(PX);
+      expect(encoders.at(-1)!.region).not.toHaveProperty("fullColour");
+      controller.dispose();
+    }
+  });
+
   it.each([true, false])(
     "stops reading the display while a new page is at 100%, and goes on in the same stream (video: %s)",
     async (video) => {

@@ -15,16 +15,31 @@
  * 25 % later with 7.6.
  */
 const MOST_PIXELS = 5_500_000;
+/** What a colour for each pixel costs beside one for every four, in pixels of the latter. */
+const FULL_COLOUR = 1.5;
 /** Of all processors of the server, in percent. A picture of twice the pixels takes 10 to 15 more. */
 const BUSY_PERCENT = 60;
 
+interface Viewport {
+  w: number;
+  h: number;
+  dpr: number;
+}
+
+const pixelsOf = ({ w, h, dpr }: Viewport): number => w * h * dpr * dpr;
+
 /** `busy` is null where that is not known, as before the second reading. */
-export function startsLean(
-  viewport: { w: number; h: number; dpr: number } | null,
-  busy: number | null,
-): boolean {
+export function startsLean(viewport: Viewport | null, busy: number | null): boolean {
   if ((busy ?? 0) > BUSY_PERCENT) return true;
-  return viewport !== null && viewport.w * viewport.h * viewport.dpr ** 2 > MOST_PIXELS;
+  return viewport !== null && pixelsOf(viewport) > MOST_PIXELS;
 }
 
 export const leanDensity = (dpr: number): number => (dpr > 2 ? 2 : Math.min(dpr, 1.5));
+
+/**
+ * Whether each pixel of a picture that is not lean has a colour of its own. Thin strokes, as those of
+ * code, are pale without; at two pixels for one they are wide enough for the shared ones.
+ */
+export function fullColourFor(viewport: Viewport): boolean {
+  return viewport.dpr < 2 && pixelsOf(viewport) * FULL_COLOUR <= MOST_PIXELS;
+}

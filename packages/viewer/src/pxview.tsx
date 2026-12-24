@@ -139,7 +139,7 @@ export function createPxView(options: PxViewOptions): PxView {
         }
       },
       requestKeyframe: () => options.send({ t: "vid-key", tab }),
-      onUnusable: () => options.send({ t: "mode", tab, mode: "px", video: false }),
+      onUnusable: () => options.send({ t: "mode", tab, mode: "px", ...videoOption() }),
     }));
 
   return {

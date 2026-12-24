@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { leanDensity, startsLean } from "./px-density";
+import { fullColourFor, leanDensity, startsLean } from "./px-density";
 
 describe("the density a picture begins with", () => {
   it.each([
@@ -18,5 +18,17 @@ describe("the density a picture begins with", () => {
   it("takes a server it knows nothing of for one with time", () => {
     expect(startsLean({ w: 390, h: 755, dpr: 3 }, null)).toBe(false);
     expect(startsLean(null, null)).toBe(false);
+  });
+});
+
+describe("a colour for each pixel", () => {
+  it.each([
+    ["an ordinary desktop", 1920, 969, 1, true],
+    ["a desktop at 150 %", 1707, 860, 1.5, true],
+    ["a large desktop at 150 %", 2560, 1355, 1.5, false],
+    ["a laptop with two pixels for one", 1440, 815, 2, false],
+    ["a phone", 390, 755, 3, false],
+  ])("%s", (_, w, h, dpr, full) => {
+    expect(fullColourFor({ w, h, dpr })).toBe(full);
   });
 });

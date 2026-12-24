@@ -551,9 +551,26 @@ export type Up =
       /** With `activate`: grows with each, across pages and connections (see `tabs`). */
       number?: number;
     }
-  | { t: "mode"; tab: TabId; mode: "dom"; quality?: undefined; video?: undefined }
-  /** `video` says this browser can decode H.264 frames, which replace JPEG frames. */
-  | { t: "mode"; tab: TabId; mode: "px"; quality?: PxQuality; video?: boolean }
+  | {
+      t: "mode";
+      tab: TabId;
+      mode: "dom";
+      quality?: undefined;
+      video?: undefined;
+      fullColour?: undefined;
+    }
+  /**
+   * `video` says this browser can decode H.264 frames, which replace JPEG frames, and `fullColour`
+   * those with a colour for each pixel (4:4:4) as well.
+   */
+  | {
+      t: "mode";
+      tab: TabId;
+      mode: "px";
+      quality?: PxQuality;
+      video?: boolean;
+      fullColour?: boolean;
+    }
   /** The video decoder lost its place and needs a new stream from a keyframe. */
   | { t: "vid-key"; tab: TabId }
   /**
