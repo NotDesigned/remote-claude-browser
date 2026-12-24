@@ -124,8 +124,9 @@ describe("TabHub", () => {
     let snapshotRequests = 0;
     hub.onNeedSnapshot(() => snapshotRequests++);
 
+    // The page's recorder begins with its own snapshot, so that it is not asked for a second one.
     expect(hub.ingest(hello(11))).toEqual([]);
-    expect(snapshotRequests).toBe(1);
+    expect(snapshotRequests).toBe(0);
     expect(hub.joinPayload()).toEqual([{ t: "resync", tab: "t1" }]);
     expect(hub.ingest(rrweb(11, meta(11)))).toEqual([]);
 
@@ -156,8 +157,6 @@ describe("TabHub", () => {
 
   it("invalidates the old document immediately and drops stale or child streams", () => {
     const hub = new TabHub({ sessionId: "s1", tabId: "t1" });
-    let snapshotRequests = 0;
-    hub.onNeedSnapshot(() => snapshotRequests++);
 
     hub.ingest(hello(1));
     hub.ingest(rrweb(1, meta(1)));
@@ -165,7 +164,6 @@ describe("TabHub", () => {
     hub.ingest(rrweb(1, delta(1, 0)));
 
     expect(hub.ingest(hello(2))).toEqual([]);
-    expect(snapshotRequests).toBe(2);
     expect(hub.joinPayload()).toEqual([{ t: "resync", tab: "t1" }]);
     expect(hub.ingest(rrweb(1, delta(1, 99)))).toEqual([]);
     expect(hub.ingest(hello(200, false))).toEqual([]);
@@ -193,7 +191,7 @@ describe("TabHub", () => {
     for (let index = 0; index < 3; index++) hub.ingest(rrweb(1, delta(1, index)));
     expect(hub.deltas).toEqual([]);
     expect(hub.deltaBytes).toBe(0);
-    expect(requested).toEqual(["nav"]);
+    expect(requested).toEqual([]);
 
     // Those connected keep receiving, and one back from a short gap can still continue.
     const [live] = hub.ingest(rrweb(1, delta(1, 3)));
@@ -204,7 +202,7 @@ describe("TabHub", () => {
 
     // Only someone who cannot continue costs a snapshot.
     expect(hub.joinPayload().map((message) => message.t)).toEqual(["resync"]);
-    expect(requested).toEqual(["nav", "resync"]);
+    expect(requested).toEqual(["resync"]);
     const next = snapshotMessage(hub.ingest(rrweb(1, full(1))));
     expect(next.epoch).toBe(2);
     expect(hub.joinPayload().map((message) => message.t)).toEqual(["resync", "snapshot"]);
@@ -247,7 +245,7 @@ describe("TabHub", () => {
     hub.requestSnapshot("viewport");
     const viewport = snapshotMessage(hub.ingest(rrweb(1, full(1))));
     expect(viewport.reason).toBe("viewport");
-    expect(requestedReasons).toEqual(["nav", "viewport"]);
+    expect(requestedReasons).toEqual(["viewport"]);
   });
 
   it("settles a viewport agreement with the new page's own snapshot when the size already fits", () => {
@@ -268,7 +266,7 @@ describe("TabHub", () => {
     hub.ingest(hello(2));
     hub.ingest(rrweb(2, meta(2)));
     expect(snapshotMessage(hub.ingest(rrweb(2, full(2)))).reason).toBe("viewport");
-    expect(requested).toEqual(["nav", "viewport", "nav"]);
+    expect(requested).toEqual(["viewport"]);
 
     hub.viewport = { w: width + 1, h: height, dpr: 1 };
     hub.requestSnapshot("viewport");
@@ -308,9 +306,12 @@ describe("TabHub", () => {
     hub.onNeedSnapshot((reason) => reasons.push(reason));
 
     hub.ingest(hello(1));
-    await vi.advanceTimersByTimeAsync(25);
+    // Not before the recorder has had its time to send its own.
+    await vi.advanceTimersByTimeAsync(34);
+    expect(reasons).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
     expect(reasons).toEqual(["nav"]);
-    await vi.advanceTimersByTimeAsync(10);
+    await vi.advanceTimersByTimeAsync(25 + 20);
     expect(reasons).toEqual(["nav", "nav"]);
 
     hub.ingest(rrweb(1, meta(1)));
@@ -341,17 +342,18 @@ describe("TabHub", () => {
     expect(hub.deltas).toEqual([]);
     expect(hub.deltaBytes).toBe(0);
 
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1_000);
     await vi.advanceTimersByTimeAsync(10);
     await vi.advanceTimersByTimeAsync(20);
     await vi.advanceTimersByTimeAsync(25);
     await vi.advanceTimersByTimeAsync(25);
+    await vi.advanceTimersByTimeAsync(25);
     expect(attempts).toEqual([
-      { at: 0, reason: "nav" },
-      { at: 10, reason: "nav" },
-      { at: 30, reason: "nav" },
-      { at: 55, reason: "nav" },
-      { at: 80, reason: "nav" },
+      { at: 1_010, reason: "nav" },
+      { at: 1_030, reason: "nav" },
+      { at: 1_055, reason: "nav" },
+      { at: 1_080, reason: "nav" },
+      { at: 1_105, reason: "nav" },
     ]);
 
     const recovered = snapshotMessage(hub.ingest(rrweb(1, full(1))));
@@ -389,7 +391,7 @@ describe("TabHub", () => {
     hub.requestSnapshot("resync");
     await vi.advanceTimersByTimeAsync(0);
     await vi.advanceTimersByTimeAsync(10);
-    expect(reasons).toEqual(["nav", "resync", "resync"]);
+    expect(reasons).toEqual(["resync", "resync"]);
 
     const recovered = snapshotMessage(hub.ingest(rrweb(1, full(1))));
     expect(recovered.reason).toBe("resync");
@@ -402,7 +404,7 @@ describe("TabHub", () => {
     const hub = new TabHub({
       sessionId: "s1",
       tabId: "superseded-nav",
-      snapshotRequestTimeoutMs: 1_000,
+      snapshotRequestTimeoutMs: 100,
       snapshotRetryMs: 50,
       snapshotRetryMaxMs: 100,
     });
@@ -413,8 +415,8 @@ describe("TabHub", () => {
     });
 
     hub.ingest(hello(1));
-    await vi.advanceTimersByTimeAsync(0);
-    await vi.advanceTimersByTimeAsync(49);
+    await vi.advanceTimersByTimeAsync(100 + 50);
+    await vi.advanceTimersByTimeAsync(99);
     expect(attempts).toEqual([{ docId: 1, reason: "nav" }]);
 
     hub.ingest(hello(2));
@@ -422,10 +424,7 @@ describe("TabHub", () => {
     const recovered = snapshotMessage(hub.ingest(rrweb(2, full(2))));
     expect(recovered).toMatchObject({ reason: "nav", epoch: 1 });
     await vi.advanceTimersByTimeAsync(250);
-    expect(attempts).toEqual([
-      { docId: 1, reason: "nav" },
-      { docId: 2, reason: "nav" },
-    ]);
+    expect(attempts).toEqual([{ docId: 1, reason: "nav" }]);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -434,7 +433,7 @@ describe("TabHub", () => {
     const hub = new TabHub({
       sessionId: "s1",
       tabId: "disposed-retry",
-      snapshotRequestTimeoutMs: 1_000,
+      snapshotRequestTimeoutMs: 100,
       snapshotRetryMs: 50,
       snapshotRetryMaxMs: 100,
     });
@@ -444,7 +443,7 @@ describe("TabHub", () => {
       return Promise.reject(new Error("target detached"));
     });
     hub.ingest(hello(1));
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(100 + 50);
     expect(attempts).toEqual(["nav"]);
     expect(vi.getTimerCount()).toBeGreaterThan(0);
 

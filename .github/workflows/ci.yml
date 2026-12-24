@@ -194,15 +194,15 @@ jobs:
           # Nothing in sight moves by itself on a phone.
           - name: scrolling
             run: |
-              pnpm run test:scroll --rounds 1 --only read,older,above-changes,nobody,virtual-read,artifact-read,artifact-jump,rebuild,open,open-middle,open-top,open-page-top,open-late,open-fling,open-read-on,open-offline,open-tab
-              pnpm run test:mobile-input
-              pnpm run test:tap-target
+              pnpm run test:scroll --rounds 1 --only read,older,above-changes,nobody,virtual-read,images,images-unanchored,artifact-read,artifact-jump,artifact-font,artifact-panel-picture,rebuild,open,open-middle,open-top,open-page-top,open-late,open-fling,open-read-on,open-offline,open-tab
           # Claude's voice is heard once and does not come back as the microphone.
-          - name: "picture, sound"
+          - name: "picture, touch, sound"
             run: |
               sudo apt-get update -qq
               sudo apt-get install -y -qq --no-install-recommends ffmpeg
               pnpm run test:pixel-ui
+              pnpm run test:mobile-input
+              pnpm run test:tap-target
               pnpm run test:picture-scroll
               pnpm run test:rtc-media
               pnpm run test:voice-echo

@@ -1,5 +1,11 @@
 import { readFile } from "node:fs/promises";
-import { isClientSlot, type ClientSessionLabel, type ClientSlot } from "@mirror/protocol";
+import {
+  isClientSlot,
+  isViewport,
+  type ClientSessionLabel,
+  type ClientSlot,
+  type Viewport,
+} from "@mirror/protocol";
 import { jsonFileWriter, saveFields } from "./json-file";
 import { CodedError } from "../http-errors";
 
@@ -13,6 +19,8 @@ export interface ClientRecord {
   phone?: boolean;
   /** The account it uses, when not the default one. */
   profile?: string;
+  /** The room its viewer last had for its pages, at which a new tab opens; saved now and then. */
+  view?: Viewport;
 }
 export class ClientSessionError extends CodedError {}
 
@@ -159,6 +167,7 @@ function isRecord(value: unknown): value is ClientRecord {
     /^[A-Za-z0-9_-]{1,128}$/.test(r.clientKey) &&
     Number.isFinite(r.createdAt) &&
     (r.sleepingSince === undefined || Number.isFinite(r.sleepingSince)) &&
-    (r.profile === undefined || (typeof r.profile === "string" && PROFILE_ID.test(r.profile)))
+    (r.profile === undefined || (typeof r.profile === "string" && PROFILE_ID.test(r.profile))) &&
+    (r.view === undefined || isViewport(r.view))
   );
 }

@@ -1,10 +1,12 @@
 // @vitest-environment node
+import { EventType, IncrementalSource, type eventWithTime } from "@mirror/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_AGENT_CONFIG } from "./config";
 import { createEmitter } from "./emit";
 import { createMainWorldBridge } from "./main-world-bridge";
 import { installFontCapture } from "./font-capture";
 import { installNativeMask } from "./native-mask";
+import { followNaturalSizes } from "./natural-size";
 import { installNotificationShim } from "./notifications";
 import { installClosedShadowShim } from "./shadow";
 
@@ -174,6 +176,53 @@ describe("what the agent's replacements call while the page runs", () => {
     ).toEqual([]);
     expect(outbound).toHaveLength(2);
     expect(commands).toEqual([{ cmd: "ping" }]);
+  });
+
+  it("the sizes of pictures", () => {
+    class FakePicture extends EventTarget {
+      naturalWidth_ = 0;
+      get naturalWidth() {
+        return this.naturalWidth_;
+      }
+      get naturalHeight() {
+        return 160;
+      }
+      get complete() {
+        return this.naturalWidth_ > 0;
+      }
+    }
+    const picture = new FakePicture();
+    const told: eventWithTime[] = [];
+    const sizes = followNaturalSizes(
+      { EventTarget, HTMLImageElement: FakePicture } as unknown as Window & typeof globalThis,
+      {
+        nodeOf: () => picture as unknown as Node,
+        tell: (event) => void (told[told.length] = event),
+        dom: { parent: () => null, unanchored: () => false, nextFrame: (then) => then() },
+      },
+    );
+    const event = (data: object) =>
+      ({ type: EventType.IncrementalSnapshot, data }) as eventWithTime;
+    const arrived = new Event("load");
+    expect(
+      watched(() => {
+        sizes.record(picture as unknown as Node, 7);
+        sizes.before(event({ source: IncrementalSource.Mutation, attributes: [{ id: 7 }] }));
+        picture.naturalWidth_ = 300;
+        sizes.before(event({ source: IncrementalSource.Scroll }));
+        picture.naturalWidth_ = 200;
+        picture.dispatchEvent(arrived);
+        picture.naturalWidth_ = 100;
+        sizes.before(event({ source: IncrementalSource.ViewportResize }));
+      }, [
+        // The time of an event is no secret: every one of the recorder's is made with it.
+        ...builtIns(globalThis).filter(([owner]) => owner !== Date),
+        [Array.prototype, "flatMap", "Array.prototype.flatMap"],
+        [FakePicture.prototype, "naturalWidth", "HTMLImageElement.prototype.naturalWidth"],
+        [EventTarget.prototype, "addEventListener", "EventTarget.prototype.addEventListener"],
+      ]),
+    ).toEqual([]);
+    expect(told).toHaveLength(3);
   });
 
   for (const masked of [false, true])

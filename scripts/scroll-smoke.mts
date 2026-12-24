@@ -19,12 +19,12 @@
 //                  events: it has no touch gestures
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium, webkit, type Page } from "playwright";
+import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 import { freePort, startE2EGateway } from "./lib/e2e-gateway.mts";
@@ -279,7 +279,7 @@ const only = args.only?.split(",");
 const links = args.rtt!.split(",").map(Number);
 const rounds = Number(args.rounds);
 const timer = watchdog(120_000 + links.length * rounds * (only?.length ?? 40) * 60_000);
-const temp = await mkdtemp(join(tmpdir(), "scroll-smoke-"));
+const scratch = await ScratchDirectory.make("scroll-smoke");
 const headers = { "x-mirror-e2e-owner": OWNER };
 const files = new URL("./fixtures/scroll/", import.meta.url);
 /** Pictures are held back for each side on its own: the gateway asks for them anew. */
@@ -315,7 +315,7 @@ const port = await freePort();
 const link = await slowProxy(port, { rttMs: 0, jitterMs: 0, stallRate: 0, lossRate: 0 });
 const viewerOrigin = `http://127.0.0.1:${link.port}`;
 const gateway = await startE2EGateway({
-  temp,
+  scratch,
   port,
   publicPort: link.port,
   password: "scroll-smoke-only",
@@ -1002,6 +1002,13 @@ const SCENES: Record<string, Scene> = {
       await settle();
     },
   },
+  // They come while nobody scrolls, above what is in sight of a page that lets it move for them.
+  "images-unanchored": {
+    query: "turns=40&images=3500&unanchored=1",
+    judged: "thread",
+    before: middle,
+    act: () => delay(8_000),
+  },
   "images-rebuild": {
     query: "turns=40&images=300",
     judged: "thread",
@@ -1126,7 +1133,7 @@ const SCENES: Record<string, Scene> = {
       await settle();
     },
   },
-  // A font its script adds has the whole frame sent again.
+  // Its script adds a font, which is no reason to send the frame again.
   "artifact-font": {
     query: artifact(),
     judged: "artifact",
@@ -1184,6 +1191,21 @@ const SCENES: Record<string, Scene> = {
       await finger.swipe(panel, 200, 130);
       await delay(1_200);
       await finger.swipe(panel, -120, 160);
+      await settle();
+    },
+  },
+  // A picture comes above a box that is scrolled, as the page around it is, and nobody touches either.
+  "artifact-panel-picture": {
+    query: artifact(),
+    judged: "panel",
+    before: async ({ remote }) => {
+      await remote("chat.tell({ panel: 600 })");
+      await delay(900);
+      await remote("chat.tell({ show: '#panel' })");
+      await delay(900);
+    },
+    act: async ({ remote }) => {
+      await remote("chat.tell('picture')");
       await settle();
     },
   },

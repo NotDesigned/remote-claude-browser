@@ -923,6 +923,60 @@ describe("createScreencast", () => {
     controller.dispose();
   });
 
+  it("shows a page that stands still in the size it has been given", async () => {
+    const browser = new MockBrowser();
+    const shots: ((shot: { data: string }) => void)[] = [];
+    browser.respond = (_session, method) =>
+      method === "Page.captureScreenshot"
+        ? new Promise((resolve) => shots.push(resolve))
+        : Promise.resolve({});
+    const hub = recordedHub();
+    const sent: Down[] = [];
+    const controller = createScreencast({
+      browser,
+      hubFor: () => hub,
+      publish: (message) => sent.push(message),
+    });
+    const cast = (id: number, data: string, deviceHeight: number) =>
+      browser.frame("cdp-1", {
+        sessionId: id,
+        data,
+        metadata: { ...frame(id, data).metadata, deviceWidth: 390, deviceHeight },
+      });
+    const pictures = () => sent.flatMap((message) => (message.t === "px" ? [message] : []));
+    const resize = async (h: number) => {
+      hub.viewport = { w: 390, h, dpr: 2 };
+      controller.resized("tab-1");
+      await Promise.resolve();
+      await new Promise((done) => setImmediate(done));
+    };
+    hub.viewport = { w: 390, h: 755, dpr: 2 };
+    browser.attach({ targetId: "tab-1", sessionId: "cdp-1", type: "page" });
+    await controller.handle({ t: "mode", tab: "tab-1", mode: "px" });
+    cast(1, "small", 755);
+    await resize(844);
+    expect(shots).toHaveLength(1);
+    // Taken before the page had its size, and only now here.
+    cast(2, "small again", 755);
+    // Another size, before the picture of this one is here.
+    await resize(700);
+    shots[0]!({ data: "tall" });
+    await vi.waitFor(() => expect(shots).toHaveLength(2));
+    shots[1]!({ data: "low" });
+    await vi.waitFor(() => expect(pictures()).toHaveLength(2));
+    expect(pictures()).toMatchObject([
+      { data: "small", w: 390, h: 755 },
+      { data: "low", w: 390, h: 700 },
+    ]);
+    // What the page draws in its size meanwhile is newer.
+    await resize(844);
+    cast(3, "drawn", 844);
+    shots[2]!({ data: "older" });
+    await new Promise((done) => setImmediate(done));
+    expect(pictures().slice(2)).toMatchObject([{ data: "drawn", w: 390, h: 844 }]);
+    controller.dispose();
+  });
+
   it("stays in the picture view while the page waits for the answer to a dialog", async () => {
     vi.useFakeTimers();
     const browser = new MockBrowser();

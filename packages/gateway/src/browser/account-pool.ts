@@ -66,14 +66,17 @@ const CHROME_ARGS = [
   // Nobody is at this browser to click: Claude's sound starts without a gesture here, and the
   // viewer's own browser applies its own rule.
   "--autoplay-policy=no-user-gesture-required",
-  // This host is short of memory rather than of JavaScript speed, and new windows are rare
-  // enough not to need a renderer waiting for them.
-  "--js-flags=--optimize-for-size",
+  // New windows are rare enough not to need a renderer waiting for them. Nothing else trades speed
+  // for memory: V8's --optimize-for-size saved 9 MB of a page at rest, and spent as much processor
+  // time again on collecting garbage 1 MB at a time.
   "--disable-features=SpareRendererForSitePerProcess",
   // Sessions share the profile now, so a restart would otherwise offer to restore them.
   "--hide-crash-restore-bubble",
   // Only over this private pipe: it lets the gateway's extension be loaded below.
   "--enable-unsafe-extension-debugging",
+  // The window Chrome opens for itself, which nobody sees. Its new-tab page loaded beside the page
+  // the person was waiting for, with Google's bar through the exit, and kept two renderers.
+  "about:blank",
 ];
 
 export interface AccountPoolDeps {
@@ -296,7 +299,8 @@ export function createAccountPool(deps: AccountPoolDeps) {
             "PROFILE_UNSUPPORTED",
             "连接外部浏览器时只能用一个账号",
           );
-        if (!deps.e2e && (await deps.memoryShort(ACCOUNT_MEMORY_BYTES)))
+        // Those starting beside it do not show in what is used yet.
+        if (!deps.e2e && (await deps.memoryShort(ACCOUNT_MEMORY_BYTES * (opening.size + 1))))
           throw new ClientSessionError(
             503,
             "PROFILE_RESOURCES",

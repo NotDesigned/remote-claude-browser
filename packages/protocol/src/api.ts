@@ -8,6 +8,7 @@
  * remote-cc itself calls (docs/remote-cc.md).
  */
 import type { SavedPasskey } from "./passkey";
+import type { Viewport } from "./viewport";
 import type { Down, ServerStatusMsg } from "./wire";
 
 export interface Api {
@@ -264,6 +265,8 @@ export interface ClientSessionRequest {
   sid?: string;
   /** The browser configuration a new session starts with. */
   account?: string;
+  /** The room there is for its pages, so that the first opens at that size. */
+  view?: Viewport;
 }
 
 export interface ClientSessionLabel {

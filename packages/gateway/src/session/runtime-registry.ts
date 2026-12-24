@@ -1,7 +1,11 @@
 /**
  * Which sessions have a running browser, and the rules for starting and ending one. Every start
- * and end runs inside the account lifecycle lock; a session being ended is marked closing first,
- * so input, page sync and new connections stop reaching it before its windows close.
+ * begins, and every end runs, inside the account lifecycle lock; a session being ended is marked
+ * closing first, so input, page sync and new connections stop reaching it before its windows close.
+ *
+ * A browser takes seconds to start, and longer to fail when its exit does not answer. The lock is
+ * free meanwhile, so that others start theirs and nobody waits to come back to a running one;
+ * whatever ends a session or changes its profile waits for its start first (stopRuntime).
  */
 import { ClientSessionError, type ClientRecord, type createClientSessions } from "./clients";
 import type { createLifecycleLock } from "./lifecycle-lock";
@@ -181,7 +185,8 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
     }
   }
 
-  async function ensureLocked(sid: string): Promise<R> {
+  /** Begins a session's start, or finds the one under way: wait for `started` outside the lock. */
+  async function beginLocked(sid: string): Promise<{ started: Promise<R> }> {
     if (deps.isStopping()) throw new ClientSessionError(503, "SERVICE_STOPPING", "服务正在重启");
     if (closing.has(sid))
       throw new ClientSessionError(503, "CLIENT_CLOSING", "会话正在结束，请稍后重试");
@@ -207,7 +212,17 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
         if (pending.get(sid) === current) pending.delete(sid);
       });
     }
-    return started;
+    return { started };
+  }
+
+  /** Waits for the start inside the lock, for a step that goes on with the session there. */
+  const ensureLocked = async (sid: string): Promise<R> => (await beginLocked(sid)).started;
+
+  async function ensure(sid: string): Promise<R> {
+    const record = deps.sessions.get(sid);
+    const running = isLive(sid) && record && deps.mayRun(record) ? pending.get(sid) : undefined;
+    if (running && !deps.isStopping()) return running;
+    return (await deps.lock.run(() => beginLocked(sid))).started;
   }
 
   const isLive = (sid: string) => runtimes.has(sid) && !closing.has(sid) && !stuck.has(sid);
@@ -237,8 +252,9 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
         [...pending.keys()].some((sid) => deps.sessions.profileOf(sid) === profileId)
       );
     },
-    ensure: (sid: string) => deps.lock.run(() => ensureLocked(sid)),
+    ensure,
     ensureLocked,
+    beginLocked,
     teardown,
     releaseLocked,
     /** Ends every session of an owner; one that cannot be ended is reported and the rest go on. */
@@ -285,8 +301,9 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
           },
         });
       }),
-    /** Shutdown: stop every runtime and forget them all. */
+    /** Shutdown: stop every runtime, those still starting too, and forget them all. */
     async stopAll(report: (error: unknown) => void): Promise<void> {
+      await Promise.allSettled(pending.values());
       for (const runtime of runtimes.values()) await runtime.stop().catch(report);
       runtimes.clear();
       pending.clear();

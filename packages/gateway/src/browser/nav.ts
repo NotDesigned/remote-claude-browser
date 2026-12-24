@@ -34,7 +34,7 @@ interface FrameTreeResult {
 
 interface PageState {
   target: TargetRef;
-  mainFrameId?: string;
+  mainFrameId: string;
   url: string;
   /** The address failed to load, and the page in the browser is Chromium's error page. */
   failed: boolean;
@@ -48,6 +48,8 @@ interface PageState {
 
 export interface NavigationController {
   handle(msg: NavMsg): Promise<void>;
+  /** Where each page is, as a newly connected viewer needs it: it heard none of what was told. */
+  states(): ChromeMsg[];
   dispose(): void;
 }
 
@@ -155,17 +157,17 @@ export function createNavigationController(
   const unsubscribers: (() => void)[] = [];
   let disposed = false;
 
+  const messageOf = (state: PageState): ChromeMsg => ({
+    t: "chrome",
+    tab: state.target.targetId,
+    url: state.url,
+    loading: state.loading,
+    canBack: state.canBack,
+    canFwd: state.canFwd,
+    ...(state.failed ? { failed: true } : {}),
+  });
   const emitState = (state: PageState): void => {
-    if (disposed) return;
-    emit({
-      t: "chrome",
-      tab: state.target.targetId,
-      url: state.url,
-      loading: state.loading,
-      canBack: state.canBack,
-      canFwd: state.canFwd,
-      ...(state.failed ? { failed: true } : {}),
-    });
+    if (!disposed) emit(messageOf(state));
   };
 
   const refreshHistory = async (state: PageState, useHistoryUrl = false): Promise<void> => {
@@ -265,6 +267,8 @@ export function createNavigationController(
 
     const state: PageState = {
       target,
+      // Its target's until the page says otherwise, which takes until its site has answered.
+      mainFrameId: target.targetId,
       url: "",
       failed: false,
       loading: false,
@@ -281,8 +285,17 @@ export function createNavigationController(
       const result = (await browser.send(target.sessionId, "Page.getFrameTree")) as FrameTreeResult;
       const frame = result.frameTree?.frame;
       if (typeof frame?.id === "string") state.mainFrameId = frame.id;
-      if (typeof frame?.url === "string") {
-        state.url = `${frame.url}${typeof frame.urlFragment === "string" ? frame.urlFragment : ""}`;
+      // One that a page opened has said where it is going (frameStartedNavigating).
+      if (state.begun === 0) {
+        if (typeof frame?.url === "string") {
+          state.url = `${frame.url}${typeof frame.urlFragment === "string" ? frame.urlFragment : ""}`;
+        }
+        // Its site has not answered yet: a new tab says where it is going, and that it is on its way.
+        const { address = "" } = target;
+        if (/^https?:/i.test(address) && !/^(https?|chrome-error):/i.test(state.url)) {
+          state.url = address;
+          state.loading = true;
+        }
       }
       await refreshHistory(state, state.url === "").catch(() => undefined);
       emitState(state);
@@ -292,6 +305,7 @@ export function createNavigationController(
   const handle = createNavHandler(browser.send, (tabId) => pagesByTab.get(tabId)?.target.sessionId);
   return {
     handle,
+    states: () => [...pagesByTab.values()].filter(({ url }) => url !== "").map(messageOf),
     dispose() {
       if (disposed) return;
       disposed = true;

@@ -1,5 +1,6 @@
 import {
   encodeResumeCursors,
+  viewportWithin,
   isInputUp,
   type Down,
   type InputUp,
@@ -8,12 +9,7 @@ import {
   type SocketUp,
 } from "@mirror/protocol";
 import type { ViewMode } from "./client-session";
-import {
-  extractSnapshotViewport,
-  fitViewportScale,
-  type Mirror,
-  type MirrorMessage,
-} from "./mirror";
+import { extractSnapshotViewport, type Mirror, type MirrorMessage } from "./mirror";
 import { createPxView, type PxView } from "./pxview";
 import { videoOption } from "./px-video";
 import type { GatewayAway, GatewayConnectionState } from "./ws";
@@ -173,18 +169,9 @@ export function createPresentation(options: PresentationOptions) {
   };
 
   const measureViewport = () => {
-    const { clientWidth: width, clientHeight: height } = host;
+    const { clientWidth: w, clientHeight: h } = host;
     const dpr = host.ownerDocument.defaultView?.devicePixelRatio || 1;
-    if (!viewportLimit || width <= 0 || height <= 0) return { w: width, h: height, dpr };
-    const scale = Math.min(
-      1,
-      fitViewportScale(width, height, viewportLimit.width, viewportLimit.height),
-    );
-    return {
-      w: Math.max(1, Math.round(width * scale)),
-      h: Math.max(1, Math.round(height * scale)),
-      dpr,
-    };
+    return viewportWithin({ w, h, dpr }, viewportLimit);
   };
   const matchesHost = (size: Viewport | undefined, { w, h, dpr } = measureViewport()) =>
     size !== undefined && size.tab === tab && size.w === w && size.h === h && size.dpr === dpr;

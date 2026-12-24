@@ -1,13 +1,11 @@
 // Two raw viewers and one gateway-owned temporary Chrome. Never touches the production browser.
 import assert from "node:assert/strict";
 import { createServer as createHttpServer } from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import type { Down, Up } from "../packages/protocol/src/index";
 import { decodePxBinary, encodeResumeCursors } from "../packages/protocol/src/index";
+import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { writeArtifact } from "./lib/artifacts.mjs";
 import { freePort, startE2EGateway, type E2EGateway } from "./lib/e2e-gateway.mts";
 import { delay, watchdog } from "./lib/wait.mts";
@@ -23,7 +21,7 @@ if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through script
 const require = createRequire(new URL("../packages/gateway/package.json", import.meta.url));
 const WebSocket = require("ws") as typeof import("ws").WebSocket;
 const timer = watchdog(300_000);
-const temp = await mkdtemp(join(tmpdir(), "two-client-fixture-"));
+const scratch = await ScratchDirectory.make("two-client-fixture");
 const clients: Viewer[] = [];
 let gateway: E2EGateway | undefined;
 const checks: Record<string, boolean> = {};
@@ -367,7 +365,7 @@ function assertPrivatePresence(viewer: Viewer, forbidden: ReadonlySet<string>) {
 
 try {
   gateway = await startE2EGateway({
-    temp,
+    scratch,
     port: gatewayPort,
     password: "two-client-fixture-only",
     env: {
@@ -1058,5 +1056,4 @@ try {
   for (const client of clients) client.socket.terminate();
   await gateway?.stop();
   await new Promise<void>((done) => fixture.close(() => done()));
-  await rm(temp, { recursive: true, force: true });
 }

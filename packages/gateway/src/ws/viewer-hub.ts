@@ -396,6 +396,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
       } as const;
       sendOne(viewer, mode);
       for (const message of runtime.recovery.status()) sendOne(viewer, message);
+      for (const message of runtime.navigation.states()) sendOne(viewer, message);
       // After `hello`, which resets the viewer's idea of every tab's field sync.
       for (const message of runtime.input.valueStatusMessages()) sendOne(viewer, message);
       sendOne(viewer, { t: "px-capacity", available: pixelCapacity.available() });

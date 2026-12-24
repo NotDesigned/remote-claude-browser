@@ -8,12 +8,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type BrowserContext, type Page } from "playwright";
 import { ownDisplay } from "../packages/gateway/src/browser/own-display.test-util";
+import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { chromePath } from "./lib/chrome.mjs";
 import { freePort, startE2EGateway } from "./lib/e2e-gateway.mts";
 import { delay, waitFor as waitForValue } from "./lib/wait.mts";
@@ -444,15 +444,15 @@ async function waitForLiveTrack(page: Page, minimumCreated = 1): Promise<RtcDiag
 }
 
 async function main(): Promise<void> {
-  const temp = await mkdtemp(join(tmpdir(), "mirror-rtc-media-"));
-  const clip = join(temp, "moving.webm");
+  const scratch = await ScratchDirectory.make("mirror-rtc-media");
+  const clip = join(scratch.path, "moving.webm");
   const display = await ownDisplay();
   console.log("rtc-media: generating moving VP8 fixture");
   await makeVideo(clip);
   const fixture = await startFixture(clip);
-  // The gateway's dev command, headful with WebRTC on; its data goes in temp.
+  // The gateway's dev command, headful with WebRTC on.
   const gateway = await startE2EGateway({
-    temp,
+    scratch,
     password: "rtc-media-fixture-only",
     command: ["-F", "@mirror/gateway", "dev"],
     env: {
@@ -689,6 +689,14 @@ async function main(): Promise<void> {
     // Exercise the encrypted-media notice with a synthetic event on the playing fixture.
     // The original unencrypted video remains visible in the real pixel capture.
     const remaining = (await getState(session)).tabs[0]!;
+    // A notice goes when its video begins to play, so this one has begun.
+    await driver.waitForFunction(() => {
+      const shown = document.querySelector<HTMLIFrameElement>(
+        "#mirror-host .mirror-stage:not([data-parked]) iframe",
+      );
+      const video = shown?.contentDocument?.querySelector<HTMLVideoElement>("#media");
+      return !!video && !video.paused && video.currentTime > 0.1;
+    });
     await remoteValue(
       session,
       remaining.tab,
@@ -758,7 +766,6 @@ async function main(): Promise<void> {
     await gateway.stop();
     await closeServer(fixture.server);
     display.close();
-    await rm(temp, { force: true, recursive: true });
   }
 }
 

@@ -416,7 +416,7 @@ describe("TabHub with the live tree", () => {
     const { tab } = opened();
     expect(tab.snapshot).toBeNull();
     expect(tab.deltas).toEqual([]);
-    // The page's own snapshot (a late font, a frame's sync), unasked.
+    // The page's own snapshot (a frame's sync), unasked.
     tab.ingest(rrweb(meta()));
     expect(snapshotOf(tab.ingest(rrweb(page())))).toMatchObject({ epoch: 2, reason: "resync" });
     expect(pageSyncMetrics.pageSnapshots["page-initiated"]).toBe(1);

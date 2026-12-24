@@ -6,12 +6,10 @@
 // From about 300 ms, a new connection can take longer than the 2 s a loss goes unnoticed: `brief`
 // fails there.
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { startE2EGateway, type E2EGateway } from "./lib/e2e-gateway.mts";
 import { pageVisibility } from "./lib/page-visibility.mts";
 import { describeLink } from "./lib/slow-link.mts";
@@ -54,9 +52,8 @@ const stream = (count) => { while (count--) add("token " + ++tokens) };
 </script>`);
 });
 await new Promise<void>((done) => fixture.listen(0, "127.0.0.1", done));
-const temp = await mkdtemp(join(tmpdir(), "connection-smoke-"));
 const settings = {
-  temp,
+  scratch: await ScratchDirectory.make("connection-smoke"),
   password: "connection-smoke-only",
   env: { MIRROR_START_URL: `http://127.0.0.1:${(fixture.address() as AddressInfo).port}/` },
   // The build, as tsx in front of the source would have the gateway asked to stop twice.

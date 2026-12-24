@@ -1,18 +1,20 @@
 /**
  * Fonts a page adds from script exist only in that document's font set, not in its markup.
  *
- * rrweb starts watching for them at DOMContentLoaded, after module scripts have usually run, and its
+ * rrweb starts watching for them with its first snapshot, after some scripts have run, and its
  * replayer adds them to the top document whichever frame they came from. So each document remembers
  * its own from the start, and its snapshots carry them as an ordinary stylesheet.
  */
 
+import type { eventWithTime } from "@mirror/protocol";
 import { encodeBase64 } from "./base64";
 import { apply, construct, mapHas, mapSet, NativeString, weakMapGet, weakMapSet } from "./captured";
+import { mutationEvent } from "./mutation";
 import { cycleCheckedProxy, replaceMethod, type NativeMask } from "./native-mask";
 
 const SYNTHETIC_STYLE_ID = 1_000_000_000;
-/** Lets several fonts arriving together cost one more snapshot. */
-const LATE_FONT_SNAPSHOT_DELAY_MS = 500;
+/** Lets several fonts arriving together cost one more stylesheet. */
+const LATE_FONT_DELAY_MS = 500;
 
 const DESCRIPTORS: Record<string, string> = {
   style: "font-style",
@@ -123,8 +125,10 @@ function copyDescriptors(given: unknown): Record<string, unknown> | undefined {
 }
 
 export interface FontCapture {
-  /** The rules for fonts this document has now, or an empty string. */
+  /** The rules for the fonts this document has now, for its snapshot; an empty string for none. */
   css(): string;
+  /** The rules for the fonts added since either was last asked. */
+  late(): string;
 }
 
 export interface FontCaptureOptions {
@@ -153,6 +157,8 @@ export function installFontCapture(target: Window, options: FontCaptureOptions =
   const added = new Map<object, PendingFont>();
   let lateTimer: unknown = null;
   let snapshotTaken = false;
+  /** How many of `added`, in order, the replay has been given. */
+  let given = 0;
   const nativeSetTimeout = win.setTimeout;
   const schedule =
     options.setTimer ??
@@ -208,27 +214,33 @@ export function installFontCapture(target: Window, options: FontCaptureOptions =
           lateTimer = schedule(() => {
             lateTimer = null;
             options.onLateFont?.();
-          }, LATE_FONT_SNAPSHOT_DELAY_MS);
+          }, LATE_FONT_DELAY_MS);
       }
       return result;
     };
     prototype.add = replaceMethod("add", replacement, add, mask);
   }
 
+  const rulesFrom = (first: number): string => {
+    given = added.size;
+    return Array.from(added.values())
+      .slice(first)
+      .map(
+        (font) =>
+          (font.rule ??= fontFaceRule(
+            typeof font.source === "string"
+              ? { ...font, source: absoluteUrls(font.source, font.base) }
+              : font,
+          )),
+      )
+      .join("\n");
+  };
   return {
     css() {
       snapshotTaken = true;
-      const rules: string[] = [];
-      for (const font of added.values()) {
-        font.rule ??= fontFaceRule(
-          typeof font.source === "string"
-            ? { ...font, source: absoluteUrls(font.source, font.base) }
-            : font,
-        );
-        rules.push(font.rule);
-      }
-      return rules.join("\n");
+      return rulesFrom(0);
     },
+    late: () => rulesFrom(given),
   };
 }
 
@@ -251,11 +263,22 @@ export function addFontsToSnapshot(root: unknown, css: string): void {
   const head = html?.childNodes?.find(
     (node) => node.type === ELEMENT_NODE && node.tagName === "head",
   );
-  head?.childNodes?.push({
-    type: ELEMENT_NODE,
-    tagName: "style",
-    attributes: { _cssText: css },
-    childNodes: [],
-    id: SYNTHETIC_STYLE_ID,
-  });
+  head?.childNodes?.push(styleNode(SYNTHETIC_STYLE_ID, css));
+}
+
+const styleNode = (id: number, css: string) => ({
+  type: ELEMENT_NODE,
+  tagName: "style",
+  attributes: { _cssText: css },
+  childNodes: [],
+  id,
+});
+
+let lateStyles = 0;
+
+/** The page's change that puts the rules in its head (by the recorder's id); null for none. */
+export function lateFontsEvent(head: number, css: string): eventWithTime | null {
+  if (css === "" || head < 0) return null;
+  const node = styleNode(SYNTHETIC_STYLE_ID + ++lateStyles, css);
+  return mutationEvent({ adds: [{ parentId: head, nextId: null, node }] });
 }

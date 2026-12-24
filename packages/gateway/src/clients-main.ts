@@ -194,11 +194,14 @@ export async function startClientGateway(
       profileNode: (id) => accountStore.get(id)?.proxyId,
       publish: (sid, tab, status) => hub.publish(sid, { t: "cpa-oauth", tab, status }),
     });
-  if (cpaRuntime) {
-    const restored = await cpaRuntime.restore(ownerOfInstance);
-    if (restored.failures.length)
-      console.error("Some CPA exits could not be restored:", restored.failures);
-  }
+  // Beside the rest of the start: the workbench needs neither these instances nor their exits, each
+  // of which takes seconds. Whatever else is done to an instance waits for this (its lifecycle lock).
+  void cpaRuntime?.restore(ownerOfInstance).then(
+    ({ failures }) => {
+      if (failures.length) console.error("Some CPA exits could not be restored:", failures);
+    },
+    (error: unknown) => console.error("CPA exits could not be restored:", error),
+  );
   const remoteCcStore = await createRemoteCcStore({ file: join(profile, "remote-cc.sqlite") });
   const app = Fastify({ logger: false, trustProxy: settings.trustedProxies });
   registerErrorHandler(app);
@@ -460,12 +463,18 @@ export async function startClientGateway(
     sessionsFor: ({ sessionId, tabId, documentUrl }) => {
       const runtime = registry.get(sessionId);
       if (!runtime) return;
-      const { targets, metadata, account } = runtime;
+      const { targets, frames, account } = runtime;
       if (tabId !== ANY_SESSION_TAB && account.pool.ownerOf(tabId) !== sessionId) return;
-      return assetSessions([...targets.values()], {
+      const sessions = assetSessions([...targets.values()], {
         ...(tabId === ANY_SESSION_TAB ? {} : { tabId }),
-        shows: (targetId) => metadata.get(targetId)?.url === documentUrl,
+        shows: (session) => documentUrl !== undefined && frames.shows(session, documentUrl),
       });
+      return (
+        sessions && {
+          ...sessions,
+          known: frames.forAsset(sessions.page, sessions.others, documentUrl),
+        }
+      );
     },
   });
 

@@ -102,13 +102,15 @@ const disconnect = native<IntersectionObserver, void>(NativeObserver?.prototype,
 const setTimer = globalThis.setTimeout as (then: () => void, ms: number) => number;
 const clearTimer = globalThis.clearTimeout as (timer: number) => void;
 
-const clips = (element: Element): boolean => {
+const computed = (element: Element, property: string): string | null => {
   const view = windowOf(documentOf(element));
-  if (view === null) return false;
-  const overflow = valueOf(styleOf(view, element), "overflow-y");
-  return overflow !== "visible" && overflow !== "clip";
+  return view === null ? null : valueOf(styleOf(view, element), property);
 };
-const pageDom: SightDom = {
+const clips = (element: Element): boolean => {
+  const overflow = computed(element, "overflow-y");
+  return overflow !== null && overflow !== "visible" && overflow !== "clip";
+};
+export const pageDom: SightDom = {
   box: native<Element, DOMRect>(ofElement, "getBoundingClientRect"),
   scrollTop: native<Element, number>(ofElement, "scrollTop"),
   scrollLeft: native<Element, number>(ofElement, "scrollLeft"),
@@ -153,6 +155,9 @@ const pageDom: SightDom = {
     }
   },
 };
+/** Something that scrolls, where the page does not let the browser keep what is read in place. */
+export const unanchored = (element: Element): boolean =>
+  computed(element, "overflow-anchor") === "none" && pageDom.scrolls(element);
 const Numbers = Int32Array;
 const sort = Array.prototype.sort;
 const GOES = -1;

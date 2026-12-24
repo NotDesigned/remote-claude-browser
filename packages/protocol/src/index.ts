@@ -20,3 +20,4 @@ export * from "./passkey";
 export * from "./asks";
 export * from "./working-mark";
 export * from "./focus";
+export * from "./viewport";

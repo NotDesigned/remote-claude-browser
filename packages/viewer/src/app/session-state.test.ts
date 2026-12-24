@@ -44,7 +44,7 @@ describe("client session state", () => {
     const picking = run(initialSession("session"), { type: "pick-needed" });
     expect(picking.phase).toBe("picking");
     const picked = run(picking, { type: "picked", account: "work" });
-    expect(picked).toMatchObject({ phase: "picking", picked: "work" });
+    expect(picked).toMatchObject({ phase: "starting", picked: "work" });
     const ready = run(picked, { type: "starting" }, { type: "started", session });
     expect(ready).toMatchObject({ phase: "ready", session, picked: "work", error: null });
   });

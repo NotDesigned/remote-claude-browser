@@ -14,6 +14,7 @@ import {
   EventType,
   MIRROR_NODE_FN_NAME,
   MIRROR_RECORD_CLASSES,
+  type eventWithTime,
 } from "@mirror/protocol";
 import { createEmitter } from "./emit";
 import { createMainWorldBridge } from "./main-world-bridge";
@@ -34,9 +35,10 @@ import {
   type CanvasSampler,
 } from "./canvas-sampler";
 import { record, setRecordHardening } from "@rrweb/record";
-import { addFontsToSnapshot, installFontCapture } from "./font-capture";
+import { addFontsToSnapshot, installFontCapture, lateFontsEvent } from "./font-capture";
 import { retainCheckoutIds, type ResettableIframeMirror } from "./frame-ids";
 import { captureDocumentContext } from "./document-context";
+import { followNaturalSizes } from "./natural-size";
 import { startWorkingMarkCapture } from "./working-mark";
 import { startFocusReport } from "./focus-report";
 import {
@@ -52,6 +54,7 @@ import {
   setStitchKey,
 } from "./stitch";
 import { markScrollEnd } from "./scroll-end";
+import { whenPaintable } from "./paintable";
 import { createInSightFirst } from "./in-sight";
 
 /**
@@ -128,17 +131,19 @@ const UNRECORDED_POINTER = {
   // Must precede record() so rrweb's shadow observer and initial snapshot use the retained roots.
   installClosedShadowShim(mask);
   const recordReadiness = createRecordReadiness();
-  // A cross-origin child's snapshot is the only way its fonts reach the replay.
   const isReturnedDocument = createReturnedDocumentCheck();
   const fontCapture = installFontCapture(window, {
     ...(mask === undefined ? {} : { mask }),
-    // Only after a snapshot, so long after crossOriginChild (below) is set.
+    // Only after a snapshot, so long after what report() needs (below) is set.
     onLateFont: () => {
-      if (!crossOriginChild || !recordReadiness.isStarted()) return;
-      // That replaces the nodes of the frames below, which have to report again: the snapshot's
-      // own processing (below) asks them, once.
-      record.takeFullSnapshot(true);
+      const event = lateFontsEvent(record.mirror.getId(document.head), fontCapture.late());
+      if (event !== null) report(event);
     },
+  });
+  const mirrorNode = (nodeId: number): Node | null => record.mirror.getNode(nodeId);
+  const naturalSizes = followNaturalSizes(window, {
+    nodeOf: mirrorNode,
+    tell: (event) => report(event),
   });
 
   // Per-document epoch (D1): random uint32, minted once per document.
@@ -204,6 +209,13 @@ const UNRECORDED_POINTER = {
   // captured at start instead, on the sites listed for it.
   const recordCanvas = !config.hardening && config.canvas.enabled && canStartCanvasSnapshotWorker();
   let canvasSampler: CanvasSampler | null = null;
+  /** Sends a change of this document that rrweb does not see, the way rrweb sends its own. */
+  const report = (event: eventWithTime) => {
+    if (!recordReadiness.isStarted()) return;
+    if (isTop) emitter.emit({ kind: "rrweb", docId, e: event });
+    // The frames above translate its ids.
+    else window.parent.postMessage(rrwebParentMessage(event, window.location.origin, false), "*");
+  };
 
   installStitchReadyListener(window);
   /** Set while a snapshot is taken whose request the frames below already have. */
@@ -229,7 +241,6 @@ const UNRECORDED_POINTER = {
     getCrossOriginIframeMirror: () => crossOriginIframeMirror,
     recordReadiness,
   });
-  const mirrorNode = (nodeId: number): Node | null => record.mirror.getNode(nodeId);
   if (legacyBridge) {
     w[CMD_FN_NAME] = commandHandler;
     w[MIRROR_NODE_FN_NAME] = mirrorNode;
@@ -257,6 +268,11 @@ const UNRECORDED_POINTER = {
       ...MIRROR_RECORD_CLASSES,
       recordCrossOriginIframes: true,
       recordCanvas,
+      // Its own type only has rrweb's own times (patches/@rrweb__record@2.1.1.patch). A frame of
+      // another site keeps `load`: it is small, and may be a challenge.
+      ...(isTop && {
+        recordAfter: ((begin: () => void) => whenPaintable(window, begin)) as unknown as "load",
+      }),
       sampling: {
         ...UNRECORDED_POINTER,
         ...(recordCanvas ? { canvas: config.canvas.fps } : {}),
@@ -288,7 +304,8 @@ const UNRECORDED_POINTER = {
             );
           },
           eventProcessor: (event) => {
-            const framesFound = captureDocumentContext(event, mirrorNode);
+            naturalSizes.before(event);
+            const framesFound = captureDocumentContext(event, mirrorNode, naturalSizes.record);
             acknowledgeAttachedDocument(event, mirrorNode);
             markScrollEnd(event, mirrorNode);
             // rrweb processes this initial snapshot in both top-level and cross-origin child
@@ -334,13 +351,7 @@ const UNRECORDED_POINTER = {
       natives: canvasNatives,
       getId: (node) => record.mirror.getId(node),
       quality: config.canvas.quality,
-      emit: (event) => {
-        if (!recordReadiness.isStarted()) return;
-        if (isTop) emitter.emit({ kind: "rrweb", docId, e: event });
-        // The way rrweb itself passes a child's events up, so the frames above translate its ids.
-        else
-          window.parent.postMessage(rrwebParentMessage(event, window.location.origin, false), "*");
-      },
+      emit: report,
     });
   }
 })();

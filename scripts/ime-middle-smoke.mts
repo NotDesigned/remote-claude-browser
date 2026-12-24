@@ -35,11 +35,10 @@
 //   tabs     it does so with another tab in view; and what is typed on a tab's page goes into no other
 //   closed   the gateway closes the session meanwhile, or is restarted
 import assert from "node:assert/strict";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { devices, type CDPSession } from "playwright";
+import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { startE2EGateway } from "./lib/e2e-gateway.mts";
 import { describeLink, slowLinkConfig } from "./lib/slow-link.mts";
 import { openViewer, type ViewerPage } from "./lib/viewer-page.mts";
@@ -96,7 +95,7 @@ const fixture = createServer((request, response) => {
 await new Promise<void>((done) => fixture.listen(0, "127.0.0.1", done));
 const pages = `http://127.0.0.1:${(fixture.address() as { port: number }).port}`;
 const gateway = await startE2EGateway({
-  temp: await mkdtemp(join(tmpdir(), "ime-middle-")),
+  scratch: await ScratchDirectory.make("ime-middle"),
   password: "ime-middle-only",
   env: {
     MIRROR_START_URL: `${pages}/?page=start`,
@@ -476,7 +475,7 @@ async function tabs(who: Person, wrong: string[]) {
 async function closed(round: number, wrong: string[]) {
   const restarted = round % 2 === 1;
   const settings = {
-    temp: await mkdtemp(join(tmpdir(), "ime-middle-")),
+    scratch: await ScratchDirectory.make("ime-middle"),
     password: "ime-middle-only",
     env: {
       MIRROR_START_URL: `${pages}/?page=closed`,
@@ -492,11 +491,8 @@ async function closed(round: number, wrong: string[]) {
     await pressField(who, "#composer");
     await compose(who, "今天");
     await settled(who);
-    if (restarted) {
-      const exited = new Promise((done) => first.child.once("exit", done));
-      process.kill(-first.child.pid!, "SIGTERM");
-      await exited;
-    } else void who.viewer.drop(7_000);
+    if (restarted) await first.end();
+    else void who.viewer.drop(7_000);
     await compose(who, "天气");
     if (restarted) {
       const port = Number(new URL(first.origin).port);

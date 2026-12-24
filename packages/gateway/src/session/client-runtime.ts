@@ -4,10 +4,11 @@
  * renderer recovery, uploads, media). Started by the session registry; it reaches viewers only
  * through the publish and viewer callbacks it is given.
  */
-import { isIseq, type Down } from "@mirror/protocol";
+import { isIseq, viewportWithin, type Down } from "@mirror/protocol";
 import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { createFrameAddresses, type FrameAddresses } from "../assets/frame-addresses";
 import type { Account } from "../browser/account-pool";
 import {
   agentBridgeChannel,
@@ -51,6 +52,7 @@ export interface ClientRuntime {
   browser: ClientBrowserScope;
   targets: Map<string, TargetRef>;
   metadata: Map<string, BrowserTargetInfo>;
+  frames: FrameAddresses;
   tabs: ReturnType<typeof createTabLifecycle>;
   viewport: ReturnType<typeof createViewportAgreement>;
   input: ReturnType<typeof createInputRelay>;
@@ -121,7 +123,7 @@ export async function createClientRuntime(
     );
   const account = await timed("profile", () => deps.openAccount(deps.sessions.profileOf(sid)));
   const assetKey = randomBytes(32);
-  const { pool, agent, themeCopies, browser, frameOwners } = account;
+  const { pool, agent, themeCopies, browser } = account;
   const scoped = pool.scope(sid),
     targets = new Map<string, TargetRef>(),
     metadata = new Map<string, BrowserTargetInfo>();
@@ -139,6 +141,7 @@ export async function createClientRuntime(
     }
   });
   scoped.onTargetInfoChanged((info) => metadata.set(info.targetId, info));
+  const frames = createFrameAddresses(scoped);
   const ownAgent: AgentLink = {
     msgs: async function* (target) {
       if (!scoped.ownsTarget(target)) throw new Error("Foreign recorder target");
@@ -212,6 +215,13 @@ export async function createClientRuntime(
       return shown && { w: shown.clientWidth, h: shown.clientHeight };
     },
     confirmViewport: (_viewer, tab, { w, h }) => publish({ t: "view-ok", tab, w, h }),
+    onApplied: (tab) => pixels.resized(tab),
+    onView: (view) => (record.view = view),
+  });
+  scoped.onAttached((target) => {
+    if (target.type !== "page" || record.view === undefined) return;
+    const { screen } = account.identity;
+    viewport.expect(target.targetId, viewportWithin(record.view, phone ? undefined : screen));
   });
   const readAreas = createAreaReader({
     call: (session, source, options) => callInBridgeWorld(browser, session, source, options),
@@ -413,6 +423,7 @@ export async function createClientRuntime(
     browser: scoped,
     targets,
     metadata,
+    frames,
     tabs,
     viewport,
     input,
@@ -468,18 +479,6 @@ export async function createClientRuntime(
         await timed("tab", () => tabs.handle({ t: "nav", tab: shown, action: "activate" }));
       }
     }
-    // Resolve same-process child frame ownership for the shared download manager too.
-    for (const target of targets.values())
-      if (target.type === "page") {
-        const result = (await scoped.send(target.sessionId, "Page.getFrameTree")) as {
-          frameTree?: { frame: { id: string }; childFrames?: unknown[] };
-        };
-        const visit = (tree: { frame: { id: string }; childFrames?: unknown[] }) => {
-          frameOwners.set(tree.frame.id, sid);
-          for (const child of tree.childFrames ?? []) visit(child as typeof tree);
-        };
-        if (result.frameTree) visit(result.frameTree);
-      }
     await deps.sessions.setSleeping(record, false);
     return runtime;
   } catch (error) {

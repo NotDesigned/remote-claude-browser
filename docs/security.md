@@ -112,7 +112,7 @@ remote-cc 的令牌只能通过工作台里的一次批准取得，属于批准�
 
 检测页面还没有覆盖、但已知存在的：
 
-- rrweb 在页面加载完（`load`）才开始记录，那时才替换输入框取值、样式表方法等内置函数。页面如果在 `<head>` 里先存下这些函数，之后再比较，会发现换了一个。只有 `adoptedStyleSheets` 的两个 setter 已改为在页面脚本运行前就装好（`nat.swap` 检测项）。
+- rrweb 在页面第一次能显示时（解析完、样式表到齐，最多等 3 秒；其他网站的 frame 里是 `load`）才开始记录，那时才替换输入框取值、样式表方法等内置函数。页面如果在 `<head>` 里先存下这些函数，之后再比较，会发现换了一个。只有 `adoptedStyleSheets` 的两个 setter 已改为在页面脚本运行前就装好（`nat.swap` 检测项）。
 - 同源子 frame 由上层 frame 记录。上层开始记录它时，会在子 frame 里换上自己的 `Function.prototype.toString`（为了让装进子 frame 的包装函数也显示为原生函数），子 frame 先存下的 `toString` 和之后的不是同一个。
 - 跨 frame 同步消息的名字每个标签页一个，同一标签页里的所有 frame（包括第三方 frame）都能看到；同一个第三方 frame 在这个标签页里先后出现在两个网站上，看到的是同一个名字。关掉标签页后就不再使用。
 - 远程浏览器没有自己的认证器，网关让它像装了远程桌面扩展的 Chrome 一样回答：`isUserVerifyingPlatformAuthenticatorAvailable()` 为 true，`isConditionalMediationAvailable()` 为 false（不能在自动填充里选通行密钥），`getClientCapabilities()` 也这样说。普通的 Chrome 不会同时给出这两个答案，网页能由此看出装了这类扩展。没有人可问时，网站几毫秒内就被拒绝，比人取消快。

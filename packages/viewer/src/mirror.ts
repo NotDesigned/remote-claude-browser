@@ -16,8 +16,10 @@ import type { Replayer } from "@rrweb/replay";
 import {
   EventType,
   IncrementalSource,
+  NATURAL_SIZE,
   type Down,
   type eventWithTime,
+  type PictureSizes,
   type ResumeCursor,
   type TabId,
 } from "@mirror/protocol";
@@ -129,6 +131,9 @@ export interface Mirror {
   teardown(): void;
 }
 
+/** The page keeps what is read in place over `pictures`, and not over `moving pictures`. */
+export type Resize = "ahead" | "page" | "pictures" | "moving pictures";
+
 export interface MirrorOpts {
   container: HTMLElement;
   pipeline: EventPipeline;
@@ -144,9 +149,10 @@ export interface MirrorOpts {
   watchReplayer?(tab: TabId, replayer: Replayer): () => void;
   /**
    * Called before some of the page's changes are applied, and what it returns after them.
-   * `resize`: another size of the page is among them, or is all there is of them, ahead of the page.
+   * `resize`: another size of the page is among them, or is all there is of them, ahead of the page;
+   * or the size of pictures that have come.
    */
-  applying?(tab: TabId, replayer: Replayer, resize?: "ahead" | "page"): () => void;
+  applying?(tab: TabId, replayer: Replayer, resize?: Resize): () => void;
   /** What a change that comes in parts has to know of the person's scrolls, and tell of its own. */
   scrolls?: {
     gliding(tab: TabId): boolean;
@@ -480,6 +486,10 @@ export function createMirror(opts: MirrorOpts): Mirror {
       ...(opts.watchReplayer === undefined
         ? {}
         : { watchReplayer: (replayer: Replayer) => opts.watchReplayer!(message.tab, replayer) }),
+      copyArrives: (replayer) =>
+        state?.replayer === replayer
+          ? opts.applying?.(message.tab, replayer, "pictures")
+          : undefined,
     });
     if (!built.ok) {
       renderStatus("正在恢复页面…");
@@ -513,7 +523,9 @@ export function createMirror(opts: MirrorOpts): Mirror {
         return false;
       case "apply": {
         const live = state!;
-        const resize = plan.data.some((event) => viewportResize(event)) ? "page" : undefined;
+        const resize = plan.data.some((event) => viewportResize(event))
+          ? "page"
+          : plan.data.map(resizesPictures).find((pictures) => pictures !== undefined);
         const applied = opts.applying?.(live.tab, live.replayer, resize);
         for (const event of plan.data) {
           const makeRoom = live.room.applying(event);
@@ -894,6 +906,13 @@ export function viewportResize(event: eventWithTime): { w: number; h: number } |
   const w = Number(data.width);
   const h = Number(data.height);
   return w > 0 && h > 0 ? { w, h } : null;
+}
+
+/** Whether pictures of the page have got their size, or lost it. */
+function resizesPictures({ type, data }: eventWithTime): Resize | undefined {
+  if (type !== EventType.IncrementalSnapshot || data.source !== IncrementalSource.Mutation) return;
+  if (!data.attributes.some(({ attributes }) => NATURAL_SIZE in attributes)) return;
+  return (data as PictureSizes).moves ? "moving pictures" : "pictures";
 }
 
 export function extractSnapshotViewport(

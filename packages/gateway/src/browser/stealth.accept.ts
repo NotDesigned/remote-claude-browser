@@ -19,9 +19,8 @@
  */
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -35,6 +34,7 @@ import { createAgentLink } from "./agentlink";
 import { callAgentBridge, callFrameAgent } from "./bridge";
 import { launchBrowser, type BrowserHandle } from "./launch";
 import { ownDisplay } from "./own-display.test-util";
+import { ScratchDirectory } from "./scratch-directory.test-util";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../../../..");
@@ -118,9 +118,11 @@ function fixtureServer(log: RequestRecord[]): Server {
         const types: Record<string, string> = {
           ".html": "text/html; charset=utf-8",
           ".js": "text/javascript",
+          ".css": "text/css",
         };
         response.writeHead(200, { "Content-Type": types[extname(file)] ?? "text/plain" });
-        response.end(body);
+        // Still on its way once its page is parsed.
+        setTimeout(() => response.end(body), extname(file) === ".css" ? 300 : 0);
       },
       () => response.writeHead(404).end(),
     );
@@ -179,11 +181,11 @@ async function runMode(
     delete process.env.MIRROR_ASSET_DIRECT_FALLBACK;
   }
   process.env.MIRROR_CANVAS_SITES = "127.0.0.1";
-  const profile = await mkdtemp(join(tmpdir(), "mirror-stealth-"));
+  const profile = await ScratchDirectory.make("mirror-stealth");
   const browser: BrowserHandle = await launchBrowser({
     executablePath,
     headful,
-    userDataDir: profile,
+    userDataDir: profile.path,
   });
   const rawSend = browser.send;
   const sent = new Set<string>();
@@ -268,7 +270,7 @@ async function runMode(
         try {
           return await evaluate<boolean>(
             page.sessionId,
-            `location.href === ${JSON.stringify(url)} && document.readyState === "complete"`,
+            `location.href === ${JSON.stringify(url)} && globalThis.__fx?.loaded === true`,
           );
         } catch {
           return undefined;
@@ -365,7 +367,7 @@ async function runMode(
     return { fingerprints, checks };
   } finally {
     await browser.close();
-    await rm(profile, { force: true, recursive: true, maxRetries: 5, retryDelay: 100 });
+    await profile.remove();
   }
 }
 

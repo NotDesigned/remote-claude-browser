@@ -387,6 +387,72 @@ describe("session runtime registry", () => {
     expect(order).toEqual([`close ${record.sid}`, "start CLIENT_FORBIDDEN"]);
   });
 
+  /** A registry whose starts go on until they are let go, by session. */
+  async function slowStarts() {
+    const starting = new Map<string, ReturnType<typeof deferred<void>>>();
+    const base = await fixture({
+      async start(record, start) {
+        const gate = deferred<void>();
+        starting.set(record.sid, gate);
+        await gate.promise;
+        const runtime: FakeRuntime = {
+          sid: record.sid,
+          account: { id: "default" },
+          urls: [],
+          tabs: { size: 0, tabsMessage: async () => ({ tabs: [] }) },
+          stop: vi.fn(async () => {}),
+        };
+        start.attach(runtime);
+        return runtime;
+      },
+    });
+    const begin = async (key: string) => {
+      const { sid } = await base.acquire("u/d", key);
+      const started = base.registry.ensure(sid);
+      await vi.waitFor(() => expect(starting.has(sid)).toBe(true));
+      return { sid, started, finish: () => starting.get(sid)!.resolve() };
+    };
+    return { ...base, begin };
+  }
+
+  it("starts browsers side by side, and lets no start hold up a running session", async () => {
+    const { registry, begin } = await slowStarts();
+    const running = await begin("a");
+    running.finish();
+    const runtime = await running.started;
+    const slow = await begin("b");
+    const beside = await begin("c");
+    beside.finish();
+    await expect(beside.started).resolves.toMatchObject({ sid: beside.sid });
+    await expect(registry.ensure(running.sid)).resolves.toBe(runtime);
+    slow.finish();
+    await slow.started;
+  });
+
+  it("ends a session that is still starting once its browser is there to close", async () => {
+    const { registry, begin, events, sessions } = await slowStarts();
+    const { sid, started, finish } = await begin("a");
+    const releasing = registry.releaseOwner("u/d", () => {});
+    await vi.waitFor(() => expect(events.some((event) => /^disconnect/.test(event))).toBe(true));
+    expect(events.some((event) => /^close/.test(event))).toBe(false);
+    finish();
+    const runtime = await started;
+    await releasing;
+    expect(runtime.stop).toHaveBeenCalledOnce();
+    expect(registry.has(sid)).toBe(false);
+    expect(sessions.get(sid)).toBeUndefined();
+  });
+
+  it("waits at shutdown for a browser that is still starting, and stops it too", async () => {
+    const { registry, begin } = await slowStarts();
+    const { started, finish } = await begin("a");
+    const stopping = registry.stopAll(() => {});
+    finish();
+    const runtime = await started;
+    await stopping;
+    expect(runtime.stop).toHaveBeenCalledOnce();
+  });
+
   it("stops every runtime at shutdown and reports failures", async () => {
     const { registry, acquire } = await fixture();
     const a = await registry.ensure((await acquire("u/d", "a")).sid);

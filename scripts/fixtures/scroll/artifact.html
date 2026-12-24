@@ -90,6 +90,12 @@
             document.fonts.add(new FontFace("Late", "url(/late.woff2)", { display: "swap" }));
           if (data === "collect")
             parent.postMessage({ frames: scrollProbe.frames, own: scrollProbe.own }, "*");
+          if (data?.panel !== undefined) document.querySelector("#panel").scrollTop = data.panel;
+          if (data === "picture") {
+            const image = document.createElement("img");
+            image.src = `/image.svg?height=200&hold=500&of=${encodeURIComponent(params.get("run") ?? "")}`;
+            document.body.prepend(image);
+          }
           if (data?.show !== undefined)
             document
               .querySelector(data.show)

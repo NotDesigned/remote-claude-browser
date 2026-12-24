@@ -1,8 +1,5 @@
 // Destructive crash exercise on an isolated local fixture only, never the authenticated browser.
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { launchBrowser } from "../packages/gateway/src/browser/launch";
 import { createAgentLink } from "../packages/gateway/src/browser/agentlink";
@@ -10,16 +7,17 @@ import { createTabLifecycle } from "../packages/gateway/src/session/tabs";
 import { createRendererRecovery } from "../packages/gateway/src/browser/recovery";
 import { createScreencast } from "../packages/gateway/src/px";
 import type { Down } from "../packages/protocol/src/index";
+import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 import { waitFor as waitUntil, watchdog } from "./lib/wait.mts";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Use limited-run.sh");
 const timer = watchdog(120_000);
-const profile = await mkdtemp(join(tmpdir(), "renderer-recovery-fixture-"));
+const profile = await ScratchDirectory.make("renderer-recovery-fixture");
 const browser = await launchBrowser({
   executablePath: chromePath(),
-  userDataDir: profile,
+  userDataDir: profile.path,
   headful: false,
   args: ["--disable-dev-shm-usage", "--enable-logging=stderr"],
 });
@@ -141,7 +139,7 @@ try {
   tabs?.dispose();
   await Promise.race([browser.close(), new Promise<void>((resolve) => setTimeout(resolve, 5000))]);
   if (browser.isAlive?.()) await browser.kill?.();
-  await rm(profile, { recursive: true, force: true });
+  await profile.remove();
   clearTimeout(timer);
 }
 

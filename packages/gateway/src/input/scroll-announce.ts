@@ -15,14 +15,22 @@ import type { WheelPointResult } from "@mirror/protocol";
 
 /** A finger scrolls once it has moved this far (Chromium's touch slop, 15 px). */
 const TOUCH_SLOP_PX = 16;
+/** Scrolls this close to each other are one gesture. */
+const GESTURE_MS = 1_000;
 
 export interface ScrollAnnouncerDeps {
   send(sessionId: string, method: string, params?: Record<string, unknown>): Promise<unknown>;
   /**
    * Where a wheel would scroll this scroller (nodeId 0: the page itself) up towards `y`, in the
    * tab's viewport, as the agent judges it from the page's live position; undefined for no wheel.
+   * A page that is busy is waited for only as long as a scroll itself would be, or `briefly`.
    */
-  locate(tabId: string, nodeId: number, y: number): Promise<WheelPointResult | undefined>;
+  locate(
+    tabId: string,
+    nodeId: number,
+    y: number,
+    briefly: boolean,
+  ): Promise<WheelPointResult | undefined>;
 }
 
 export interface ScrollAnnouncer {
@@ -41,10 +49,20 @@ export function createScrollAnnouncer(deps: ScrollAnnouncerDeps): ScrollAnnounce
       modifiers: 0,
       pointerType: "mouse",
     });
+  /**
+   * The gesture whose scroll up the page has seen. It let go of its end then: the rest of the gesture
+   * is not held up for a busy page.
+   */
+  let seen: { tabId: string; nodeId: number; at: number } | undefined;
   return {
     async announce(tabId, sessionId, nodeId, y) {
       if (!Number.isFinite(y)) return;
-      const point = await deps.locate(tabId, nodeId, y);
+      const goesOn =
+        seen?.tabId === tabId && seen.nodeId === nodeId && Date.now() - seen.at < GESTURE_MS;
+      if (goesOn) seen!.at = Date.now();
+      const point = await deps.locate(tabId, nodeId, y, goesOn);
+      // A scroll down may have taken the page to its end, which it then follows again.
+      seen = point === undefined ? undefined : { tabId, nodeId, at: Date.now() };
       if (point === undefined) return;
       if (point.touch !== true) {
         await wheel(sessionId, point);

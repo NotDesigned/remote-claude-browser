@@ -7,15 +7,14 @@
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { launchBrowser, type BrowserTargetInfo } from "../browser/launch";
+import { launchBrowser } from "../browser/launch";
+import { ScratchDirectory } from "../browser/scratch-directory.test-util";
 import type { TargetRef } from "../types";
 import { assetSessions, createAssetFetcher } from "./fetch";
+import { createFrameAddresses } from "./frame-addresses";
 
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
@@ -79,26 +78,36 @@ const server = createServer((request, response) => {
 });
 
 async function main(): Promise<void> {
-  const profile = await mkdtemp(join(tmpdir(), "mirror-asset-frames-"));
+  const profile = await ScratchDirectory.make("mirror-asset-frames");
   await new Promise<void>((done) => server.listen(0, "0.0.0.0", done));
   const top = `http://localhost:${(server.address() as { port: number }).port}/top`;
   const browser = await launchBrowser({
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}),
     headful: false,
-    userDataDir: profile,
+    userDataDir: profile.path,
   });
   const targets = new Map<string, TargetRef>();
-  const infos = new Map<string, BrowserTargetInfo>();
+  const addresses = createFrameAddresses(browser);
+  const asked: string[] = [];
   const fetcher = createAssetFetcher({
-    send: browser.send,
+    send(session, method, params) {
+      asked.push(method);
+      return browser.send(session, method, params);
+    },
     directFallback: "off",
-    sessionsFor: ({ documentUrl }) =>
-      assetSessions([...targets.values()], {
-        shows: (id) => infos.get(id)?.url === documentUrl,
-      }),
+    sessionsFor({ documentUrl = "" }) {
+      const sessions = assetSessions([...targets.values()], {
+        shows: (session) => addresses.shows(session, documentUrl),
+      });
+      return (
+        sessions && {
+          ...sessions,
+          known: addresses.forAsset(sessions.page, sessions.others, documentUrl),
+        }
+      );
+    },
   });
   try {
-    browser.onTargetInfoChanged((info) => infos.set(info.targetId, info));
     browser.onDetached((target) => targets.delete(target.targetId));
     browser.onAttached((target) => {
       targets.set(target.targetId, target);
@@ -135,11 +144,10 @@ async function main(): Promise<void> {
     }
     assert.equal(found.length, 2, "the frames did not load");
 
-    const third = `http://127.0.0.2:${new URL(top).port}`;
-    for (const { url: documentUrl, images } of found)
-      await Promise.all(
-        [...images, ...ELSEWHERE.map((name) => `${third}/${name}`)].map(async (url) => {
-          const name = `${new URL(url).pathname} in ${new URL(documentUrl).search || "the plain frame"}`;
+    const fetched = (documentUrl: string, urls: string[], frame: string) =>
+      Promise.all(
+        urls.map(async (url) => {
+          const name = `${new URL(url).pathname} in ${frame}`;
           const ref = { url, sessionId: "session", tabId: page.targetId, documentUrl };
           const asset = await fetcher.fetch({ ref }).catch((error: Error) => {
             throw new Error(`${name}: ${String(error.cause ?? error)}`);
@@ -151,6 +159,34 @@ async function main(): Promise<void> {
           assert.deepEqual(Buffer.concat(chunks), PNG, name);
         }),
       );
+    const third = `http://127.0.0.2:${new URL(top).port}`;
+    for (const { url, images } of found)
+      await fetched(
+        url,
+        [...images, ...ELSEWHERE.map((name) => `${third}/${name}`)],
+        new URL(url).search || "the plain frame",
+      );
+
+    // A component of the page's own site that is taken out and put back, as a remount does.
+    const framed = await browser.send(page.sessionId, "Runtime.evaluate", {
+      expression: `(async () => {
+        for (let mounts = 0; mounts < 2; mounts++) {
+          document.querySelector("#own")?.remove();
+          const frame = Object.assign(document.createElement("iframe"), { id: "own", src: "/frame" });
+          document.body.append(frame);
+          await new Promise((done) => (frame.onload = done));
+          const images = () => [...frame.contentDocument.images].map((image) => image.src);
+          while (images().includes("")) await new Promise((done) => setTimeout(done, 20));
+          if (mounts) return images();
+        }
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const own = (framed as { result: { value: string[] } }).result.value;
+    assert.equal(own.length, IMAGES.length + 1);
+    await fetched(new URL("/frame", top).href, own, "a frame put back");
+    assert(!asked.includes("Page.getFrameTree"), "a page was asked for frames that were known");
     // A picture the page cannot show either is refused, and at once.
     const started = Date.now();
     await assert.rejects(
@@ -168,10 +204,12 @@ async function main(): Promise<void> {
     await fetcher.close();
     await browser.close();
     server.close();
-    await rm(profile, { recursive: true, force: true });
+    await profile.remove();
   }
   const count = IMAGES.length + 1 + ELSEWHERE.length;
-  console.log(`assets of frames: ${count} files in each of 2 frames of another site`);
+  console.log(
+    `assets of frames: ${count} files in each of 2 frames of another site, and one put back`,
+  );
 }
 
 await main();

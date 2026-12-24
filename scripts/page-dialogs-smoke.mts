@@ -2,13 +2,11 @@
 // answers, and the site says what it got. A real gateway with its Chromium, and the built workbench
 // in a second one. The last scene replaces pages under typing, which once left a tab deaf.
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { devices, type BrowserContextOptions } from "playwright";
 import type { ServerStatusMsg } from "../packages/protocol/src/index";
+import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { screenshot } from "./lib/artifacts.mjs";
 import { chromePath, launchBrowser } from "./lib/chrome.mjs";
 import { startE2EGateway } from "./lib/e2e-gateway.mts";
@@ -119,7 +117,7 @@ const hearsAtOnce = async (text: string) => {
 
 // ---------------------------------------------------------------- the workbench
 const gateway = await startE2EGateway({
-  temp: await mkdtemp(join(tmpdir(), "page-dialogs-")),
+  scratch: await ScratchDirectory.make("page-dialogs"),
   password: "page-dialogs-only",
   env: {
     CHROME_PATH: process.env.REMOTE_CHROME_PATH || chromePath(),

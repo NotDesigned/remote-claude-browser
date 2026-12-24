@@ -282,6 +282,22 @@ describe("a page that changes above what is in sight", () => {
     expect(filter.scrollers("T1")).toEqual([8]);
     expect(filter.scrolled("T1")).toBeNull();
   });
+
+  it("is where it stays when it keeps nothing in place, but for the person's own scroll", () => {
+    const { filter, sent, where, page, scroll, wait } = setup({ 8: 0 });
+    page(8, 900);
+    where.set(8, 1_100);
+    filter.kept("T1", 8, 0, 1_100);
+    filter.toPage("T1", 8);
+    expect(where.get(8)).toBe(900);
+    filter.localScroll("T1", 8, 0, 900);
+    expect(sent).toEqual([]);
+
+    scroll(8, 700);
+    wait(50);
+    filter.toPage("T1", 8);
+    expect(where.get(8)).toBe(700);
+  });
 });
 
 describe("a new size that the replay has before the page", () => {

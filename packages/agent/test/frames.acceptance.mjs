@@ -1,7 +1,7 @@
 /**
- * Nested cross-origin frames send their documents once after loading: a frame's document sent
- * again rebuilds it in the replay, under whoever is already using it. AGENT_BUNDLE_PATH runs the
- * check against another build of the agent.
+ * Nested cross-origin frames send their documents once after loading, and not again for a font that a
+ * script adds later: a frame's document sent again rebuilds it in the replay, under whoever is
+ * already using it. AGENT_BUNDLE_PATH runs the check against another build of the agent.
  */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -20,9 +20,11 @@ const { AGENT_BUNDLE } = await import(
 const quoted = (html) => html.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 const sandboxed = (html) =>
   `<iframe sandbox="allow-scripts" style="width:300px;height:200px" srcdoc="${quoted(html)}"></iframe>`;
-const leaf = (tag) => `<!doctype html><p id="${tag}">${tag}</p>`;
-const PAGE = `<!doctype html><title>Frames</title>${sandboxed(
-  `<!doctype html><p>outer</p>${sandboxed(leaf("inner"))}`,
+const lateFont = (tag) =>
+  `<script>setTimeout(() => document.fonts.add(new FontFace("Late ${tag}", "url(https://fonts.test/a)")), 1500)</script>`;
+const leaf = (tag) => `<!doctype html><p id="${tag}">${tag}</p>${lateFont(tag)}`;
+const PAGE = `<!doctype html><title>Frames</title>${lateFont("page")}${sandboxed(
+  `<!doctype html><p>outer</p>${lateFont("outer")}${sandboxed(leaf("inner"))}`,
 )}${sandboxed(leaf("single"))}`;
 
 const browser = await puppeteer.launch({
@@ -59,11 +61,15 @@ try {
   const sent = new Map();
   /** Where in the stream each frame's document was last attached. */
   const lastAt = new Map();
+  /** The document each head is in. */
+  const heads = new Map();
   const visit = (node, found) => {
     if (node.attributes?.id) found.push(node.attributes.id);
+    if (node.tagName === "head") found.head = node.id;
     for (const child of node.childNodes ?? []) visit(child, found);
     return found;
   };
+  heads.set(visit(events.find((event) => event.type === 2).data.node, []).head, "page");
   events.forEach((event, index) => {
     if (event.type !== 3 || event.data.source !== 0 || event.data.isAttachIframe !== true) return;
     for (const { node } of event.data.adds) {
@@ -72,6 +78,7 @@ try {
       const name = ids.includes("inner") ? "inner" : ids.includes("single") ? "single" : "outer";
       sent.set(name, (sent.get(name) ?? 0) + 1);
       lastAt.set(name, index);
+      heads.set(ids.head, name);
     }
   });
   const snapshotAt = events.findIndex((event) => event.type === 2);
@@ -84,7 +91,20 @@ try {
     { inner: 1, outer: 1, single: 1 },
     "a frame's document was sent more than once",
   );
-  console.log("Frames acceptance: each nested frame's document was sent once after loading.");
+  const fonts = events
+    .flatMap(({ type, data }) => (type === 3 && data.source === 0 ? data.adds : []))
+    .filter(({ node }) => node.attributes?._cssText?.includes("Late "));
+  assert.deepEqual(
+    fonts.map(({ parentId, node }) => [heads.get(parentId), node.attributes._cssText]).sort(),
+    ["inner", "outer", "page", "single"].map((name) => [
+      name,
+      `@font-face { font-family: "Late ${name}"; src: url("https://fonts.test/a"); }`,
+    ]),
+    "a font added later did not reach its own document",
+  );
+  console.log(
+    "Frames acceptance: each nested frame's document was sent once, its late font alone.",
+  );
 } finally {
   await browser.close();
 }

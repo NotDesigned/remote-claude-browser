@@ -474,6 +474,88 @@ describe("ViewportAgreement", () => {
     }
   });
 
+  describe("a tab that opens at its viewer's size", () => {
+    const size = { w: 1000, h: 700, dpr: 1 };
+    const view = { t: "view", tab: "t1", ...size } as const;
+    /** A tab whose page runs once `runs` is called, and takes any size it is given at once. */
+    function opening() {
+      let runs!: () => void;
+      const running = new Promise<void>((resolve) => (runs = resolve));
+      const page = { snapshot: false, loading: false };
+      const send = vi.fn(async () => ({}));
+      const requestSnapshot = vi.fn();
+      const confirmViewport = vi.fn();
+      const hub: ViewportHub = {
+        viewport: null,
+        epoch: 4,
+        requestSnapshot,
+        followsGeometry: () => page.snapshot,
+        hasGeometry: (w, h) => page.snapshot && w === size.w && h === size.h,
+        awaitsDocument: () => page.loading,
+      };
+      const agreement = createViewportAgreement({
+        send,
+        sessionFor: () => "session-1",
+        hubFor: () => hub,
+        isDriver: (viewer) => viewer === "driver",
+        pageSize: () => running.then(() => size),
+        confirmViewport,
+      });
+      return { agreement, page, runs, send, requestSnapshot, confirmViewport };
+    }
+
+    it("has it once its page runs, and confirms it to the viewer who then asks", async () => {
+      const { agreement, page, runs, send, confirmViewport } = opening();
+      agreement.expect("t1", size);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(send).not.toHaveBeenCalled();
+      page.snapshot = true;
+      runs();
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(agreement.viewportFor("t1")).toEqual(size));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      // Nobody has asked for it yet, and nobody is told.
+      expect(confirmViewport).not.toHaveBeenCalled();
+      expect(agreement.gate.allowsInput("driver", "t1")).toBe(false);
+      agreement.handle("driver", view);
+      expect(confirmViewport).toHaveBeenCalledWith("driver", "t1", { w: 1000, h: 700 });
+      expect(agreement.gate.allowsInput("driver", "t1")).toBe(true);
+      expect(send).toHaveBeenCalledTimes(1);
+      agreement.dispose();
+    });
+
+    it("settles with the first snapshot of a page that is still loading, asking it nothing", async () => {
+      const { agreement, page, runs, send, requestSnapshot } = opening();
+      agreement.expect("t1", size);
+      page.snapshot = true;
+      runs();
+      await vi.waitFor(() => expect(agreement.viewportFor("t1")).toEqual(size));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      // The site has answered: the tab's own document has begun, and has shown nothing yet.
+      Object.assign(page, { snapshot: false, loading: true });
+      agreement.handle("driver", view);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(requestSnapshot).toHaveBeenCalledExactlyOnceWith("viewport");
+      expect(agreement.gate.allowsInput("driver", "t1")).toBe(false);
+      Object.assign(page, { snapshot: true, loading: false });
+      agreement.noteSnapshot(snapshot(5, "viewport"));
+      expect(agreement.handle("driver", { t: "view-ack", tab: "t1", epoch: 5 })).toBe(true);
+      expect(agreement.gate.allowsInput("driver", "t1")).toBe(true);
+      agreement.dispose();
+    });
+
+    it("gives way to a viewer who asked before its page ran", async () => {
+      const { agreement, runs, send } = opening();
+      agreement.expect("t1", { w: 500, h: 400, dpr: 2 });
+      agreement.handle("driver", view);
+      runs();
+      await vi.waitFor(() => expect(agreement.viewportFor("t1")).toEqual(size));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(send).toHaveBeenCalledTimes(1);
+      agreement.dispose();
+    });
+  });
+
   describe("a hub that follows the page's size", () => {
     const resize = async (recorded: boolean) => {
       vi.useFakeTimers();

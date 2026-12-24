@@ -460,7 +460,11 @@ describe("createReturnedDocumentCheck", () => {
     return (event: eventWithTime) =>
       check(
         event,
-        captureDocumentContext(event, () => null),
+        captureDocumentContext(
+          event,
+          () => null,
+          () => null,
+        ),
       );
   };
   const attach = (id: number): eventWithTime =>

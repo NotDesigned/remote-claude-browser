@@ -64,16 +64,38 @@ export class SnapshotRequests {
     return this.reason === reason || this.queued === reason;
   }
 
+  /**
+   * A new document's recorder begins with a snapshot by itself: only one that does not come is asked
+   * for. Asked at once, a page that had just sent it took and sent a second, and every viewer built
+   * the page twice.
+   */
+  expect(reason: SnapshotReason, cause: PageSnapshotCause): void {
+    this.begin(reason, cause);
+  }
+
   ask(reason: SnapshotReason, cause: PageSnapshotCause): void {
-    if (this.disposed) return;
+    const phase = this.begin(reason, cause);
+    if (phase === null) return;
+    for (const listener of this.listeners) {
+      try {
+        Promise.resolve(listener(this.reason!)).catch(() => this.fail(phase));
+      } catch {
+        this.fail(phase);
+      }
+    }
+  }
+
+  /** Null while another request is open, whose turn this reason waits for. */
+  private begin(reason: SnapshotReason, cause: PageSnapshotCause): Asked | null {
+    if (this.disposed) return null;
     if (this.phase.is === "asked") {
       if (reason !== this.reason) this.queued = stronger(this.queued, reason);
-      return;
+      return null;
     }
     // A fresh request supersedes a waiting retry. Its backoff stays until a snapshot arrives or a
     // new document starts the recovery over.
     this.toIdle();
-    const wanted = (this.reason = stronger(this.reason, reason));
+    this.reason = stronger(this.reason, reason);
     const phase: Asked = {
       is: "asked",
       cause,
@@ -82,13 +104,7 @@ export class SnapshotRequests {
     };
     phase.timer.unref();
     this.phase = phase;
-    for (const listener of this.listeners) {
-      try {
-        Promise.resolve(listener(wanted)).catch(() => this.fail(phase));
-      } catch {
-        this.fail(phase);
-      }
-    }
+    return phase;
   }
 
   /** As `ask`, but an open request is given this cause instead of a second one. */

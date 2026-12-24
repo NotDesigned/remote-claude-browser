@@ -1,4 +1,7 @@
-/** Account assignment, opening and deletion share one ordered critical section. Input never waits here. */
+/**
+ * Account assignment, the beginning of a start and deletion share one ordered critical section. Input
+ * never waits here, and nobody waits for the seconds a browser takes to start (runtime-registry.ts).
+ */
 export function createLifecycleLock() {
   let tail: Promise<unknown> = Promise.resolve();
   return {

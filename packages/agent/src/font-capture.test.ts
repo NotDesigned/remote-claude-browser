@@ -1,7 +1,12 @@
 import { createContext, runInContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { encodeBase64 } from "./base64";
-import { addFontsToSnapshot, fontFaceRule, installFontCapture } from "./font-capture";
+import {
+  addFontsToSnapshot,
+  fontFaceRule,
+  installFontCapture,
+  lateFontsEvent,
+} from "./font-capture";
 import { installNativeMask } from "./native-mask";
 
 class FakeFontFace {
@@ -238,5 +243,33 @@ describe("addFontsToSnapshot", () => {
     addFontsToSnapshot(root, "");
     expect(head(root)).toEqual([]);
     expect(() => addFontsToSnapshot({ type: 0, childNodes: [] }, "x")).not.toThrow();
+  });
+});
+
+describe("late fonts", () => {
+  it("gives each font once: with a snapshot, or on its own after it", () => {
+    const win = fakeWindow();
+    const capture = installFontCapture(win as unknown as Window);
+    win.fonts.add(new win.FontFace("First", "url(/first.woff2)"));
+    expect(capture.css()).toContain("First");
+    expect(capture.late()).toBe("");
+    win.fonts.add(new win.FontFace("Second", "url(/second.woff2)"));
+    const late = capture.late();
+    expect(late).toContain("Second");
+    expect(late).not.toContain("First");
+    expect(capture.late()).toBe("");
+    expect(capture.css()).toMatch(/First[^]*Second/);
+  });
+
+  it("puts them in the head, each time in a style of its own", () => {
+    const [one, two] = ["a", "b"].map((css) => lateFontsEvent(7, css)) as unknown as {
+      data: { adds: { parentId: number; node: { id: number } }[] };
+    }[];
+    expect(one!.data.adds).toMatchObject([
+      { parentId: 7, node: { tagName: "style", attributes: { _cssText: "a" } } },
+    ]);
+    expect(two!.data.adds[0]!.node.id).not.toBe(one!.data.adds[0]!.node.id);
+    expect(lateFontsEvent(7, "")).toBeNull();
+    expect(lateFontsEvent(-1, "a")).toBeNull();
   });
 });

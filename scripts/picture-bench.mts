@@ -21,13 +21,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { availableParallelism, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { availableParallelism } from "node:os";
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium, type CDPSession, type Page } from "playwright";
 import { ownDisplay } from "../packages/gateway/src/browser/own-display.test-util";
+import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { percentile } from "./lib/ack-harness.mts";
 import { writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
@@ -184,10 +185,9 @@ const expectation = (key: string, what: string, holds: boolean) => {
 };
 
 async function runPath(path: string) {
-  const temp = await mkdtemp(join(tmpdir(), "picture-bench-"));
   const probePort = await freePort();
   const gateway = await startE2EGateway({
-    temp,
+    scratch: await ScratchDirectory.make("picture-bench"),
     password: "picture-bench-only",
     command: [
       "exec",

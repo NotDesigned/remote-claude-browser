@@ -4,7 +4,7 @@ import {
   REPLAY_THUMBNAIL_RULES,
 } from "./replay-styles";
 import type { eventWithTime } from "@mirror/protocol";
-import { EventType, IncrementalSource } from "@mirror/protocol";
+import { EventType, IncrementalSource, NATURAL_SIZE } from "@mirror/protocol";
 import { afterEach, vi, describe, expect, it } from "vitest";
 
 const fakeRrweb = vi.hoisted(() => {
@@ -298,6 +298,46 @@ describe("D10 recovery triggers", () => {
     fakeRrweb.FakeReplayer.instances.length = 0;
   });
 
+  it("says when pictures of the page get their size, over which more is kept in place", () => {
+    const applying = vi.fn(() => () => {});
+    const mirror = createMirror({
+      container: new FakeElement(new FakeDocument()) as unknown as HTMLElement,
+      pipeline: new EventPipeline(),
+      requestResync: () => {},
+      applying,
+    });
+    mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [full(1000)] });
+    const attributes = (attributes: Record<string, string>, more = {}) =>
+      ({
+        type: EventType.IncrementalSnapshot,
+        timestamp: 1001,
+        data: {
+          source: IncrementalSource.Mutation,
+          adds: [],
+          attributes: [{ id: 2, attributes }],
+          ...more,
+        },
+      }) as unknown as eventWithTime;
+    [
+      delta(1001),
+      attributes({ class: "a" }),
+      attributes({ [NATURAL_SIZE]: "300 160" }),
+      // The page says that it moves what is read for them.
+      attributes({ [NATURAL_SIZE]: "300 160" }, { moves: true }),
+    ].forEach((event, index) =>
+      mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq: index + 2, data: [event] }),
+    );
+    const replayer = fakeRrweb.FakeReplayer.instances.at(-1);
+    expect(applying.mock.calls).toEqual([
+      ["T1", replayer, undefined],
+      ["T1", replayer, undefined],
+      ["T1", replayer, "pictures"],
+      ["T1", replayer, "moving pictures"],
+    ]);
+    mirror.teardown();
+    fakeRrweb.FakeReplayer.instances.length = 0;
+  });
+
   it("shows a large change part by part, and all of it before anything that says where it is", () => {
     const frames: (() => void)[] = [];
     const view = {
@@ -323,7 +363,12 @@ describe("D10 recovery triggers", () => {
           {
             type: EventType.IncrementalSnapshot,
             timestamp: seq,
-            data: { source: IncrementalSource.Mutation, adds: [], ...(more && { more: [] }) },
+            data: {
+              source: IncrementalSource.Mutation,
+              attributes: [],
+              adds: [],
+              ...(more && { more: [] }),
+            },
           } as unknown as eventWithTime,
         ],
       });
@@ -354,6 +399,7 @@ describe("D10 recovery triggers", () => {
     const change = (seq: number, nodes: number) => {
       const data = {
         source: IncrementalSource.Mutation,
+        attributes: [],
         adds: Array.from({ length: nodes }, (_, id) => ({
           parentId: 1,
           nextId: null,
@@ -1453,6 +1499,7 @@ describe("D10 recovery triggers", () => {
     });
     expect(fakeRrweb.FakeReplayer.instances[0]?.config.plugins).toEqual([
       expect.objectContaining({ onBuild: expect.any(Function) }),
+      expect.objectContaining({ onBuild: expect.any(Function), settle: expect.any(Function) }),
       expect.objectContaining({ handler: expect.any(Function) }),
       expect.objectContaining({ handler: expect.any(Function) }),
       controllers[0]?.replayPlugin,

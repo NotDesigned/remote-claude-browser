@@ -73,6 +73,16 @@ it("forgets which tabs use the microphone when they close or their session stops
   }
 });
 
+/** Where the session's tab is: on its way to a site that has not answered. */
+const ON_ITS_WAY: Down = {
+  t: "chrome",
+  tab: "T1",
+  url: "https://claude.ai/",
+  loading: true,
+  canBack: false,
+  canFwd: false,
+};
+
 /** A hub over one session, s1, that anyone may open; viewers connect to it over real sockets. */
 async function oneSession(
   overrides: (hub: () => ViewerHub) => Partial<ViewerHubDeps> = () => ({}),
@@ -89,6 +99,7 @@ async function oneSession(
       tabsMessage: async () => ({ t: "tabs", tabs: [] }),
     },
     recovery: { status: () => [] },
+    navigation: { states: () => [ON_ITS_WAY] },
     viewport: { removeViewer: () => undefined },
     input: { valueStatusMessages: () => [] },
     acks: { greet: () => ({}) },
@@ -140,6 +151,15 @@ async function oneSession(
     },
   };
 }
+
+it("tells whoever connects where each tab is, which was told to those connected then", async () => {
+  const { connect, close } = await oneSession();
+  try {
+    expect((await connect("late")).received).toContainEqual(ON_ITS_WAY);
+  } finally {
+    await close();
+  }
+});
 
 it("shows what a page asks to whoever drives the session, again when they come back", async () => {
   const card: Down = {

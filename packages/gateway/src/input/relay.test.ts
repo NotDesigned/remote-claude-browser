@@ -367,6 +367,57 @@ describe("InputRelay", () => {
     ]);
   });
 
+  it("has the page place a press and the hovers before it in one go", async () => {
+    vi.useFakeTimers();
+    try {
+      // A page that is busy for 150 ms at a time, and answers only in between.
+      const h = harness({
+        rect: async (call) => {
+          await new Promise((free) => setTimeout(free, 150 - (Date.now() % 150)));
+          return { reqId: call, ok: true, data: { x: 10, y: 20, w: 100, h: 80, visible: true } };
+        },
+      });
+      vi.setSystemTime(0);
+      const hover = (nodeId: number) => ({ ...pointer("move"), buttons: 0, nodeId });
+      void h.relay("driver", hover(1));
+      await vi.advanceTimersByTimeAsync(60);
+      void h.relay("driver", hover(2));
+      const pressed = h.relay("driver", { ...pointer("down"), nodeId: 3 });
+      await vi.advanceTimersByTimeAsync(90);
+      await expect(pressed).resolves.toBe(true);
+      expect(h.cdp.at(-1)?.params?.type).toBe("mousePressed");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks for a press's place only after a scroll before it, which moves what is on the page", async () => {
+    let release!: (value: CmdRes) => void;
+    const h = harness({ rect: () => new Promise((resolve) => (release = resolve)) });
+    const wheel = h.relay("driver", pointer("wheel"));
+    await vi.waitFor(() => expect(h.rectCalls()).toBe(1));
+    const pressed = h.relay("driver", pointer("down"));
+    await new Promise((done) => setTimeout(done, 5));
+    expect(h.rectCalls()).toBe(1);
+    release({ reqId: 1, ok: true, data: { x: 10, y: 20, w: 100, h: 80, visible: true } });
+    await vi.waitFor(() => expect(h.rectCalls()).toBe(2));
+    expect(h.cdp.map((entry) => entry.params?.type)).toEqual(["mouseWheel"]);
+    release({ reqId: 2, ok: true, data: { x: 10, y: 20, w: 100, h: 80, visible: true } });
+    await Promise.all([wheel, pressed]);
+  });
+
+  it("asks nothing ahead for someone who may not press", async () => {
+    let release!: (value: CmdRes) => void;
+    const h = harness({ rect: () => new Promise((resolve) => (release = resolve)) });
+    const hover = h.relay("driver", { ...pointer("move"), buttons: 0 });
+    await vi.waitFor(() => expect(h.rectCalls()).toBe(1));
+    const refused = h.relay("spectator", pointer("down"));
+    release({ reqId: 1, ok: true, data: { x: 10, y: 20, w: 100, h: 80, visible: true } });
+    await expect(refused).resolves.toBe(false);
+    await hover;
+    expect(h.rectCalls()).toBe(1);
+  });
+
   it("blocks submitting a stale value after a failed one, and recovers once one gets through", async () => {
     let failed = true;
     const h = harness({ value: async () => ({ reqId: 1, ok: !failed }) });
@@ -1049,7 +1100,7 @@ describe("InputRelay", () => {
     try {
       const h = harness({ rect: () => new Promise<CmdRes>(() => undefined) });
       const dispatched = h.relay("driver", pointer("down"));
-      await vi.advanceTimersByTimeAsync(1_010);
+      await vi.advanceTimersByTimeAsync(3_010);
       await expect(dispatched).resolves.toBe(false);
       expect(h.cdp).toEqual([]);
       expect(h.relay.rectFallbacksFor("tab-1")).toBe(1);
@@ -1469,6 +1520,37 @@ describe("scroll-up announcement (hardening)", () => {
     expect(wheels(h)).toEqual([wheel(60, 60, -50)]);
     expect(h.commands.map((command) => command.cmd)).toEqual(["wheelpoint", "scroll"]);
     expect(h.commands[0]).toEqual({ cmd: "wheelpoint", nodeId: 7, y: 4_950 });
+  });
+
+  it("waits for a busy page once a gesture, as it would undo a scroll up it was not told of", async () => {
+    vi.useFakeTimers();
+    try {
+      const remote = page(5_000);
+      const h = harness({
+        wheelpoint: async (command) => {
+          await new Promise((done) => setTimeout(done, 600));
+          return remote.wheelpoint(command);
+        },
+      });
+      const scrolled = scroll(h, 7, 4_950);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(await scrolled).toBe(true);
+      expect(wheels(h)).toEqual([wheel(60, 60, -50)]);
+      expect(h.commands.map((command) => command.cmd)).toEqual(["wheelpoint", "scroll"]);
+      // It let go of its end with that: the rest of the gesture is not held up.
+      const next = scroll(h, 7, 4_900);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await next).toBe(true);
+      expect(wheels(h)).toHaveLength(1);
+      // Another gesture is another matter: the page may be at its end again.
+      await vi.advanceTimersByTimeAsync(1_000);
+      const later = scroll(h, 7, 4_800);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(await later).toBe(true);
+      expect(wheels(h)).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("follows the page, not the viewer's earlier reports", async () => {

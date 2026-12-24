@@ -19,6 +19,8 @@ export interface TargetRef {
   parentTargetId?: string;
   /** The Chromium browser context, when Chromium reports one (see client-scope temporary tabs). */
   browserContextId?: string;
+  /** Its address as it attached: where a new tab is on its way to, with nothing shown yet. */
+  address?: string;
 }
 
 /** Raw CDP command sender, bound to a browser connection. Owner: browser domain. */

@@ -28,9 +28,12 @@ import { forgetAllSheets, forgetSheet, loadStoredSheets, storeSheet } from "./sh
 
 /** Stylesheets received on this page, kept across reconnects and view switches. */
 const knownSheets = new Map<string, string>();
-/** Read once per page, before its first connection offers what it holds. */
+/**
+ * Read once per page, before its first connection offers what it holds. Asked for as the session is,
+ * a phone's slow disk is done with it by the time there is one.
+ */
 let storedSheets: Promise<void> | null | undefined;
-function readStoredSheets(): Promise<void> | null {
+export function readStoredSheets(): Promise<void> | null {
   if (storedSheets !== undefined) return storedSheets;
   storedSheets =
     loadStoredSheets()?.then((sheets) => {

@@ -1,22 +1,21 @@
 /**
- * Live acceptance for injection: once per hard navigation.
+ * Live acceptance for injection: once per hard navigation, and a page is recorded from its first
+ * paint on, whatever it goes on loading.
  *
  * Run from the repository root:
  *   pnpm -F @mirror/gateway exec tsx src/browser/inject.accept.ts
  */
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 
-import type { AgentMsg } from "@mirror/protocol";
+import { EventType, type AgentMsg } from "@mirror/protocol";
 
 import type { TargetRef } from "../types";
 import { createAgentLink } from "./agentlink";
 import { launchBrowser } from "./launch";
 import { ownDisplay } from "./own-display.test-util";
+import { ScratchDirectory } from "./scratch-directory.test-util";
 
 const TIMEOUT_MS = 20_000;
 
@@ -35,8 +34,38 @@ async function waitFor(
 function fixtureServer(): Server {
   return createServer((request, response) => {
     const path = new URL(request.url ?? "/", "http://fixture.invalid").pathname;
+    // Asked for, and never answered.
+    if (path === "/never.png" || path === "/never.css") return;
     response.setHeader("Cache-Control", "no-store");
-    response.setHeader("Content-Type", "text/html");
+    if (path === "/slow.css" || path === "/imported.css") {
+      response.setHeader("Content-Type", "text/css");
+      const color = path === "/slow.css" ? "rgb(1, 2, 3)" : "rgb(4, 5, 6)";
+      setTimeout(() => response.end(`main { color: ${color} }`), path === "/slow.css" ? 300 : 500);
+      return;
+    }
+    if (path === "/slower.js") {
+      response.setHeader("Content-Type", "text/javascript");
+      const source = `document.body.dataset.script = "ran";
+        document.fonts.add(new FontFace("Late", "url(/late.woff2)"));`;
+      setTimeout(() => response.end(source), 900);
+      return;
+    }
+    if (path === "/loading") {
+      response.end(`<!doctype html><link rel="stylesheet" href="/slow.css"><link rel="stylesheet" href="/loading-none.css" media="print">
+        <style>@import url("/imported.css");</style>
+        <main>in use long before it has loaded</main><img src="/never.png">
+        <script type="module" src="/slower.js"></script>`);
+      return;
+    }
+    if (path === "/hanging") {
+      response.end(`<!doctype html><script>
+          const link = document.createElement("link");
+          link.rel = "stylesheet";
+          link.href = "/never.css";
+          document.head.append(link);
+        </script><main>painted without it</main>`);
+      return;
+    }
     response.end(`<!doctype html>
       <html><head><title>${path}</title></head>
       <body><main data-page="${path}">hard navigation ${path}</main>
@@ -97,15 +126,38 @@ async function nextDocument(
   throw new Error(`Timed out waiting for events from ${expectedUrl}`);
 }
 
+/** The messages up to the first whose text `wanted` accepts. */
+async function messagesUntil(
+  iterator: AsyncIterator<AgentMsg>,
+  what: string,
+  wanted: (text: string) => boolean,
+): Promise<AgentMsg[]> {
+  const messages: AgentMsg[] = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`Timed out waiting for ${what}`)), TIMEOUT_MS);
+  });
+  try {
+    for (;;) {
+      const { value, done } = await Promise.race([iterator.next(), late]);
+      assert(!done, `target detached while waiting for ${what}`);
+      messages.push(value);
+      if (wanted(JSON.stringify(value))) return messages;
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function main(): Promise<void> {
-  const profile = await mkdtemp(join(tmpdir(), "mirror-p0-inject-"));
+  const profile = await ScratchDirectory.make("mirror-p0-inject");
   const display = await ownDisplay();
   const server = fixtureServer();
   const port = await listen(server);
   const browser = await launchBrowser({
     executablePath: process.env.CHROME_PATH ?? "/usr/bin/google-chrome",
     headful: true,
-    userDataDir: profile,
+    userDataDir: profile.path,
   });
   const link = createAgentLink(browser);
   const targets = new Map<string, TargetRef>();
@@ -145,11 +197,38 @@ async function main(): Promise<void> {
     console.log(
       `Injection accept: 3 hard navigations, 3 distinct docIds, zero stale events, ping ${roundTripMs.toFixed(2)}ms`,
     );
+
+    // Its picture never comes, so it never fires `load`.
+    await browser.send(page.sessionId, "Page.navigate", {
+      url: `http://127.0.0.1:${port}/loading`,
+    });
+    const first = await messagesUntil(iterator, "a page that is still loading", (text) =>
+      text.includes("in use long before"),
+    );
+    const snapshot = first.at(-1)!;
+    assert(snapshot.kind === "rrweb" && snapshot.e.type === EventType.FullSnapshot);
+    const text = JSON.stringify(snapshot);
+    assert(text.includes("rgb(1, 2, 3)"), "the snapshot came before the page's stylesheet");
+    assert(text.includes("rgb(4, 5, 6)"), "the snapshot came before what a stylesheet imports");
+    assert(!text.includes("data-script"), "the snapshot waited for the page's scripts");
+    await messagesUntil(iterator, "a font added after the snapshot", (event) =>
+      event.includes('font-family: \\"Late\\"'),
+    );
+    console.log("Injection accept: recorded from its first paint, with the font that came later");
+
+    await browser.send(page.sessionId, "Page.navigate", {
+      url: `http://127.0.0.1:${port}/hanging`,
+    });
+    await messagesUntil(iterator, "a page whose script asks for a stylesheet in vain", (text) =>
+      text.includes("painted without it"),
+    );
+    console.log("Injection accept: not kept out by a stylesheet that never comes");
   } finally {
     await browser.close();
+    server.closeAllConnections();
     await closeServer(server);
     display.close();
-    await rm(profile, { force: true, recursive: true });
+    await profile.remove();
   }
 }
 
