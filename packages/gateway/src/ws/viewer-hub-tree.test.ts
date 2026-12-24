@@ -4,19 +4,26 @@ import {
   decodeDown,
   encodeMsg,
   EventType,
+  hiddenKeepMs,
   IncrementalSource,
+  VIEWER_HIDDEN_CODE,
   type Down,
   type eventWithTime,
   type Up,
 } from "@mirror/protocol";
 import WebSocket from "ws";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { TreeBudget } from "../hub/live-tree/budget";
 import { pageSyncMetrics, resetPageSyncMetrics } from "../hub/live-tree/metrics";
 import { TabHub, type LiveTreeOptions } from "../hub/tabhub";
 import { createAckScheduler } from "../input/acks";
 import type { InputMsg } from "../input/relay";
-import { createViewerHub, type ViewerHubDeps } from "./viewer-hub";
+import {
+  createViewerHub,
+  HIDDEN_PICTURE_MS,
+  LOST_PICTURE_MS,
+  type ViewerHubDeps,
+} from "./viewer-hub";
 
 const TREE: LiveTreeOptions = {
   ringEvents: 50,
@@ -118,6 +125,10 @@ interface Harness {
   refused: Up[];
   /** The login of every viewer changes whom it is for. */
   loseAccess(): void;
+  /** What the log says of the connections. */
+  lines: string[];
+  /** The session shows a picture. */
+  picture: { on: boolean; stopped: number; seenChanged: ReturnType<typeof vi.fn<() => void>> };
   /** A page of its own, unless `query` has its connection key. */
   connect(query?: string): Promise<{ socket: WebSocket; received: Down[]; send(up: Up): void }>;
   close(): Promise<void>;
@@ -135,6 +146,8 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
     enqueue: (_tab, task) => void task(),
   });
   const refused: Up[] = [];
+  const lines: string[] = [];
+  const picture: Harness["picture"] = { on: false, stopped: 0, seenChanged: vi.fn() };
   for (const hub of hubs) hub.onNeedSnapshot((reason) => void needs.push(`${hub.tabId}:${reason}`));
   const runtime = {
     sid: "s1",
@@ -165,7 +178,15 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
       { valueStatusMessages: () => [], viewerLeft: () => undefined },
     ),
     acks,
-    pixels: { modeFor: () => "dom", handle: async () => undefined },
+    pixels: {
+      modeFor: () => (picture.on ? "px" : "dom"),
+      async handle({ mode }: { mode: string }) {
+        if (mode !== "dom") return;
+        picture.on = false;
+        picture.stopped += 1;
+      },
+      seenChanged: picture.seenChanged,
+    },
     account: { identity: { screen: undefined } },
   };
   let owns = true;
@@ -190,7 +211,7 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
     sessions: { get: () => undefined },
     pixelCapacity: {
       available: () => true,
-      holder: () => undefined,
+      holder: () => (picture.on ? { sid: "s1", tab: "T1" } : undefined),
     } as unknown as ViewerHubDeps["pixelCapacity"],
     status: () => ({ t: "server-status" }) as unknown as ReturnType<ViewerHubDeps["status"]>,
     touch: () => undefined,
@@ -199,6 +220,7 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
     liveTree: liveTree !== false,
     // Catch-ups go at once rather than one a second: ViewerConn's own tests cover coalescing.
     viewerConn: { catchUpIntervalMs: 0 },
+    log: (line) => void lines.push(line),
     report: () => undefined,
   });
   const port = (server.address() as AddressInfo).port;
@@ -210,6 +232,8 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
     navigated,
     typed,
     refused,
+    lines,
+    picture,
     loseAccess: () => void (owns = false),
     async connect(query = `connectionKey=k${++clock}`) {
       const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?sid=s1&${query}`, {
@@ -253,6 +277,7 @@ async function askWhole(viewer: Awaited<ReturnType<Harness["connect"]>>): Promis
 
 let open: Harness | undefined;
 afterEach(async () => {
+  vi.useRealTimers();
   await open?.close();
   open = undefined;
   resetPageSyncMetrics();
@@ -267,6 +292,144 @@ it("closes the viewers whose login no longer holds their session", async () => {
   open.loseAccess();
   open.viewerHub.closeUnauthorized();
   await closed;
+});
+
+describe("a hidden page", () => {
+  const PCM = "AAAA";
+  const voice = { browser: {}, sessionTargets: new Map() } as never;
+
+  /** A page that holds T1 as it was sent, and is hidden. */
+  async function hiddenViewer() {
+    open = await harness();
+    const viewer = await open.connect();
+    const hub = open.hubs[0]!;
+    const { viewerHub } = open;
+    viewer.send({ t: "visibility", hidden: true });
+    await until(() => !viewerHub.isSeen("s1"));
+    const held = { t: "held" as const, tabs: [["T1", hub.epoch, hub.seq + 1] as never] };
+    return {
+      ...viewer,
+      hub,
+      viewerHub,
+      lines: open.lines,
+      picture: open.picture,
+      /** Shows it again, and says what it is sent. */
+      async show(): Promise<Down[]> {
+        const before = viewer.received.length;
+        viewer.send(held);
+        viewer.send({ t: "visibility", hidden: false });
+        await until(() => viewer.received.slice(before).some((down) => down.t === "server-status"));
+        return viewer.received
+          .slice(before)
+          .filter((down) => !["presence", "driver", "server-status"].includes(down.t));
+      },
+    };
+  }
+  const publish = (viewerHub: Harness["viewerHub"], downs: Down[]) => {
+    for (const down of downs) viewerHub.publish("s1", down);
+  };
+
+  it("gets nothing it would have to show, and what it missed once it is shown", async () => {
+    const { hub, viewerHub, received, show } = await hiddenViewer();
+    const before = received.length;
+    publish(viewerHub, text(hub, "while away"));
+    publish(viewerHub, text(hub, "while away 2"));
+    publish(viewerHub, [
+      { t: "px-stats", tab: "T1", captureFps: 1, encodeFps: 1, dropFps: 0 },
+      { t: "clip", text: "copied" },
+      { t: "tabs", tabs: [] },
+    ]);
+    viewerHub.broadcastStatus();
+    viewerHub.catchUpViewers("s1", "T1", hub);
+    await until(() => received.length > before);
+    // The tabs' titles are still seen, on the browser tab.
+    expect(received.slice(before).map((down) => down.t)).toEqual(["tabs"]);
+
+    const shown = await show();
+    expect(shown.map((down) => down.t)).toEqual(["delta", "caught-up"]);
+    expect(shown[0]).toMatchObject({ seq: hub.seq - 1 });
+    // From here on it goes as before.
+    const next = received.length;
+    publish(viewerHub, text(hub, "back"));
+    await until(() => received.length > next);
+    expect(received.at(-1)).toMatchObject({ t: "delta", seq: hub.seq });
+    expect(open!.needs).toEqual([]);
+  });
+
+  it("gets the whole page when it missed too much, or another document", async () => {
+    const { hub, viewerHub, show } = await hiddenViewer();
+    for (let index = 0; index < 60; index++) publish(viewerHub, text(hub, `more ${index}`));
+    expect((await show()).map((down) => down.t)).toEqual(["resync", "snapshot"]);
+  });
+
+  it("asks for its page anew if it did so while nobody could see the answer", async () => {
+    const { send, show, received } = await hiddenViewer();
+    const before = received.length;
+    send({ t: "resync-req", tab: "T1", reason: "replay failed" });
+    send({ t: "ping", id: 1, sentTs: 0 });
+    await until(() => received.at(-1)?.t === "pong");
+    expect(received.slice(before).map((down) => down.t)).toEqual(["pong"]);
+    expect((await show()).map((down) => down.t)).toEqual(["resync", "snapshot"]);
+  });
+
+  it("counts as offline, and is silent, unless someone talks with it", async () => {
+    const { viewerHub, received } = await hiddenViewer();
+    expect(viewerHub.onlineSessions().size).toBe(0);
+    viewerHub.onVoice("s1", "T1", { audio: PCM }, voice);
+    viewerHub.onVoice("s1", "T1", { mic: true }, voice);
+    expect([...viewerHub.onlineSessions()]).toEqual(["s1"]);
+    viewerHub.onVoice("s1", "T1", { audio: PCM }, voice);
+    await until(() => received.at(-1)?.t === "audio");
+    expect(received.filter((down) => down.t === "audio")).toHaveLength(1);
+    viewerHub.onVoice("s1", "T1", { mic: false }, voice);
+    expect(viewerHub.onlineSessions().size).toBe(0);
+  });
+
+  it("loses its connection after a while, sooner with a picture, and never while talking", async () => {
+    const { socket, viewerHub, lines, picture, send } = await hiddenViewer();
+    send({ t: "visibility", hidden: false });
+    await until(() => viewerHub.isSeen("s1"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const hide = async (hidden: boolean) => {
+      send({ t: "visibility", hidden });
+      await vi.waitFor(() => expect(viewerHub.isSeen("s1")).toBe(!hidden));
+    };
+    await hide(true);
+    vi.advanceTimersByTime(hiddenKeepMs(false) - 60_000);
+    expect(viewerHub.sendDriver("s1", { t: "tabs", tabs: [] })).toBe(true);
+    await hide(false);
+
+    picture.on = true;
+    viewerHub.onVoice("s1", "T1", { mic: true }, voice);
+    await hide(true);
+    vi.advanceTimersByTime(2 * HIDDEN_PICTURE_MS);
+    expect(viewerHub.sendDriver("s1", { t: "tabs", tabs: [] })).toBe(true);
+    viewerHub.onVoice("s1", "T1", { mic: false }, voice);
+    const closed = new Promise((resolve) => socket.once("close", resolve));
+    vi.advanceTimersByTime(HIDDEN_PICTURE_MS);
+    expect(await closed).toBe(VIEWER_HIDDEN_CODE);
+    await vi.waitFor(() => expect(lines).toHaveLength(1));
+    expect(lines[0]).toContain("hidden too long, hidden for 15 min");
+    // Nobody came back for the picture.
+    vi.advanceTimersByTime(LOST_PICTURE_MS);
+    await vi.waitFor(() => expect(picture.stopped).toBe(1));
+  });
+
+  it("gives up its picture's place on the display to a session in view", async () => {
+    const { socket, viewerHub, picture, send } = await hiddenViewer();
+    picture.on = true;
+    send({ t: "visibility", hidden: false });
+    await until(() => viewerHub.isSeen("s1"));
+    viewerHub.yieldPictures();
+    expect(picture.on).toBe(true);
+    send({ t: "visibility", hidden: true });
+    await until(() => !viewerHub.isSeen("s1"));
+    expect(picture.seenChanged).toHaveBeenCalledTimes(3);
+    const closed = new Promise((resolve) => socket.once("close", resolve));
+    viewerHub.yieldPictures();
+    expect(await closed).toBe(VIEWER_HIDDEN_CODE);
+    await until(() => !picture.on);
+  });
 });
 
 describe("which tabs a viewer's message reaches", () => {
@@ -361,6 +524,7 @@ describe("viewer hub with the live tree", () => {
       "ack1",
       "hybridin1",
       "hybriddef1",
+      "link1",
       "tree1",
     ]);
     const before = viewer.received.length;

@@ -92,6 +92,22 @@ curl --verbose http://127.0.0.1:3010/healthz
 
 确认反向代理转发了 `/ws` 上的 WebSocket 升级，保留了 `Host`，也没有设置很短的响应超时，见[部署 · 公网入口](deployment.md#公网入口)。浏览器开发者工具里应该能看到一个同源的、保持打开的 WebSocket。
 
+服务端日志为每个查看端连接的结束记一行，以 `viewer:` 开头：会话、手机或电脑、连了多久、怎么断的、断开时已切到后台多久、最近一小时断了几次。
+
+| 日志里的原因                                                                 | 含义                                                                                    |
+| ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `the page was closed or loaded again`                                        | 使用者关闭或刷新了页面                                                                  |
+| `the link broke`、`no answer to pings`                                       | 网络断了；后者是连着但一分钟没有回应，常见于手机锁屏或换网络。后面带 `hidden for` 的是切到后台之后断的 |
+| `the page connected again`                                                   | 页面先发现旧连接不通，换了一个新的                                                      |
+| `the gateway stops`                                                          | 网关停止或更新                                                                          |
+| `hidden too long`、`its picture gave way`                                    | 切到后台超过保留时间，或画面的位置让给了正在看的会话；切回来会重新连接                  |
+| `the session went to sleep or moved`、`session ended`                        | 会话休眠、换了浏览器配置，或已结束                                                      |
+| `another page took over`                                                     | 同一个会话在别处打开                                                                    |
+| `viewer stalled`、`viewer backlog too large`                                 | 网络太慢，积压排不空                                                                    |
+| `the sign-in ended`、`the password changed`                                  | 登录失效                                                                                |
+
+页面自己发现的断线，重新连上时另记一行 `viewer: <会话> back after …`，写明断了多久、试了几次、页面看到的原因：`silent` 和 `unanswered` 是连接还在但服务器没有声音（换网络、信号差），`code-1006` 是连接被中途切断，`code-1012` 是网关重启。没有这一行的断开，使用者当时没在看。
+
 ## 页面空白或错位
 
 先在页面模式里等同步完成，再切到画面模式。容易让页面模式出问题的网站特征：封闭的 shadow DOM、多层嵌套的跨域 iframe、只用 canvas 或 WebGL 的界面、不常见的 CSS、快速替换整个文档。

@@ -19,6 +19,10 @@ export interface SlowLinkConfig {
   jitterMs: number;
   stallRate: number;
   lossRate: number;
+  /** Round trips of a new connection before its first byte: TCP's and TLS 1.3's are 2. */
+  handshakes?: number;
+  /** What slowProxy's link carries towards the viewer in a millisecond; unset or 0 for no limit. */
+  bytesPerMs?: number;
 }
 
 export function slowLinkConfig(env: Record<string, string | undefined> = process.env) {
@@ -46,15 +50,18 @@ export function slowLinkConfig(env: Record<string, string | undefined> = process
  * timer, so that frames due at the same moment cannot change places (separate timers can), on the
  * monotonic clock (the wall clock can step).
  */
-function lane(config: SlowLinkConfig, random: () => number) {
-  let last = 0;
+function lane(config: SlowLinkConfig, random: () => number, readyAt = 0) {
+  let last = readyAt;
+  /** When the link has carried what was given to it before. */
+  let free = 0;
   const queue: Array<{ at: number; deliver: () => void }> = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
   const passThrough =
     config.rttMs === 0 &&
     config.jitterMs === 0 &&
     config.stallRate === 0 &&
-    (config.lossRate ?? 0) === 0;
+    (config.lossRate ?? 0) === 0 &&
+    !config.bytesPerMs;
   /** A lost packet is resent after one retransmission timeout. */
   const rto = Math.max(200, 2 * config.rttMs);
   const flush = () => {
@@ -63,13 +70,14 @@ function lane(config: SlowLinkConfig, random: () => number) {
     if (queue.length > 0) timer = setTimeout(flush, Math.max(0, queue[0]!.at - performance.now()));
   };
   return {
-    pass(deliver: () => void) {
+    pass(deliver: () => void, bytes = 0) {
       if (passThrough) return deliver();
       const oneWay = config.rttMs / 2 + (random() * 2 - 1) * config.jitterMs;
       let stall = random() < config.stallRate ? 200 + random() * 400 : 0;
       if (random() < (config.lossRate ?? 0)) stall += rto + random() * config.jitterMs;
       const now = performance.now();
-      last = Math.max(last, now + Math.max(0, oneWay) + stall);
+      free = Math.max(free, now) + (config.bytesPerMs ? bytes / config.bytesPerMs : 0);
+      last = Math.max(last, free + Math.max(0, oneWay) + stall);
       queue.push({ at: last, deliver });
       if (timer === null) timer = setTimeout(flush, Math.max(0, queue[0]!.at - now));
     },
@@ -122,6 +130,10 @@ export function slowSocket(
     },
   };
 }
+
+/** A link with a limit carries this much at a time, and the sender waits once it holds so much. */
+const PACKET_BYTES = 4 * 1024;
+const HELD_BYTES = 64 * 1024;
 
 /** One WebSocket message on its way through slowProxy, as it is on the wire (compressed). */
 export interface WireMessage {
@@ -183,6 +195,8 @@ export interface SlowProxy {
   down: WireMessage[];
   /** Cuts every connection, with what is on its way, and takes no new one for `ms`. */
   drop(ms?: number): void;
+  /** Every open connection goes silent for good, as when a phone changes networks; new ones work. */
+  mute(): void;
   stop(): Promise<void>;
 }
 
@@ -196,19 +210,26 @@ export async function slowProxy(
   random: () => number = Math.random,
 ): Promise<SlowProxy> {
   const open = new Set<Socket>();
+  const muted = new WeakSet<Socket>();
   const proxy = { config, up: [], down: [] } as unknown as SlowProxy;
   const relay = (
     from: Socket,
     to: Socket,
+    down: boolean,
     /** After the request, or its answer, that opens a WebSocket: where its messages go. */
     upgraded: (head: string) => WireMessage[] | undefined,
+    readyAt = 0,
   ) => {
-    const link = lane(proxy.config, random);
+    const { config } = proxy;
+    const limited = down && config.bytesPerMs;
+    const link = lane(config, random, readyAt);
+    let held = 0;
     let head: Buffer | undefined = Buffer.alloc(0);
     let finished: number[] = [];
     let messages: WireMessage[] = [];
     let measure: ((chunk: Buffer) => void) | undefined;
     from.on("data", (chunk: Buffer) => {
+      if (muted.has(from)) return;
       const arrived = performance.now();
       let rest: Buffer = chunk;
       if (head !== undefined) {
@@ -227,11 +248,23 @@ export async function slowProxy(
       if (head === undefined) measure?.(rest);
       const ended = finished;
       finished = [];
-      link.pass(() => {
-        if (to.writable) to.write(chunk);
-        const left = performance.now();
-        for (const bytes of ended) messages.push({ bytes, arrived, left });
-      });
+      const size = limited ? PACKET_BYTES : chunk.length;
+      held += chunk.length;
+      if (limited && held > HELD_BYTES) from.pause();
+      for (let at = 0; at < chunk.length; at += size) {
+        const packet = chunk.subarray(at, at + size);
+        link.pass(
+          () => {
+            if (to.writable) to.write(packet);
+            held -= packet.length;
+            if (held <= HELD_BYTES) from.resume();
+            if (at + size < chunk.length) return;
+            const left = performance.now();
+            for (const bytes of ended) messages.push({ bytes, arrived, left });
+          },
+          limited ? packet.length : 0,
+        );
+      }
     });
     from.on("end", () => link.pass(() => to.end()));
     from.on("close", () => {
@@ -252,11 +285,18 @@ export async function slowProxy(
       socket.setNoDelay(true);
       open.add(socket);
     }
-    relay(viewer, gateway, (head) => {
-      websocket = /^upgrade: *websocket/im.test(head);
-      return websocket ? (proxy.up = []) : undefined;
-    });
-    relay(gateway, viewer, () => (websocket ? (proxy.down = []) : undefined));
+    const { rttMs, handshakes = 0 } = proxy.config;
+    relay(
+      viewer,
+      gateway,
+      false,
+      (head) => {
+        websocket = /^upgrade: *websocket/im.test(head);
+        return websocket ? (proxy.up = []) : undefined;
+      },
+      performance.now() + handshakes * rttMs,
+    );
+    relay(gateway, viewer, true, () => (websocket ? (proxy.down = []) : undefined));
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -266,6 +306,9 @@ export async function slowProxy(
   proxy.drop = (ms = 0) => {
     deadUntil = performance.now() + ms;
     for (const socket of open) socket.destroy();
+  };
+  proxy.mute = () => {
+    for (const socket of open) muted.add(socket);
   };
   proxy.stop = async () => {
     proxy.drop();

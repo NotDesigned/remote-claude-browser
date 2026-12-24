@@ -5,11 +5,13 @@ import { randomUUID } from "node:crypto";
 import { chromium, type BrowserContextOptions, type FrameLocator, type Page } from "playwright";
 import { chromePath } from "./chrome.mjs";
 import type { E2EGateway } from "./e2e-gateway.mts";
-import { slowProxy, type SlowLinkConfig } from "./slow-link.mts";
+import { slowProxy, type SlowLinkConfig, type SlowProxy } from "./slow-link.mts";
 import { delay } from "./wait.mts";
 
 export interface ViewerPage {
   page: Page;
+  /** The link between the viewer and the gateway. */
+  link: SlowProxy;
   /** The replay in view. */
   mirror: FrameLocator;
   /** The session's tabs, in the strip's order. */
@@ -63,6 +65,7 @@ export async function openViewer(options: {
   await page.goto(`${gateway.origin}/?sid=${sid}&e2e-owner=${owner}&inputlab=1`);
   return {
     page,
+    link: proxy,
     mirror: page.frameLocator("#mirror-host .mirror-stage:not([data-parked]) iframe"),
     async tabs() {
       const state = await fetch(`${gateway.origin}/__e2e/state?sid=${sid}`, { headers });

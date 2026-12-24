@@ -310,6 +310,8 @@ export async function startClientGateway(
           publish: (sid, message) => hub.publish(sid, message),
           isDriver: (viewerId, sid) => hub.isDriver(viewerId, sid),
           backlogged: (sid) => hub.backlogged(sid),
+          isSeen: (sid) => hub.isSeen(sid),
+          yieldPictures: () => hub.yieldPictures(),
           sendViewer: (viewerId, sid, message) => hub.sendViewer(viewerId, sid, message),
           liveTree: liveTreeOptions,
           catchUpViewers: (sid, tab, tabHub) => hub.catchUpViewers(sid, tab, tabHub),

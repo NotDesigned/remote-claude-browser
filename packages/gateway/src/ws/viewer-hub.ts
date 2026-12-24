@@ -4,18 +4,22 @@
  * Sessions reach their viewers through publish().
  */
 import {
+  CAP_LINK,
   CAP_LIVE_TREE,
   decodeCursorTriples,
   decodeResumeCursors,
   encodeMsg,
+  hiddenKeepMs,
   isInputUp,
   LOCAL_RESYNC_REASON,
   resyncNode,
+  SESSION_ASLEEP_CODE,
   SESSION_ENDED_CODE,
   type Down,
   type ServerStatusMsg,
   type TabId,
   type Up,
+  VIEWER_HIDDEN_CODE,
 } from "@mirror/protocol";
 import { pageSyncMetrics } from "../hub/live-tree/metrics";
 import type { TabHub } from "../hub/tabhub";
@@ -42,6 +46,14 @@ const VIDEO_BACKLOG_BYTES = 512 * 1024;
 export const CATCH_UP_STORM_COUNT = 3;
 export const CATCH_UP_STORM_MS = 60_000;
 
+/**
+ * A hidden page in picture mode keeps its window on the display, in one of its few places: for so
+ * long.
+ */
+export const HIDDEN_PICTURE_MS = 5 * 60_000;
+/** The picture of a page that lost its connection waits this long for it to come back. */
+export const LOST_PICTURE_MS = 15_000;
+
 export interface ViewerHubDeps {
   server: HttpServer;
   e2e: boolean;
@@ -66,6 +78,8 @@ export interface ViewerHubDeps {
   liveTree?: boolean;
   /** Each viewer connection's options; only tests set them (to shorten the catch-up interval). */
   viewerConn?: ViewerConnOpts;
+  /** Where the lines about connections go (viewer-log.ts); the gateway's log. */
+  log?: (line: string) => void;
   report(message: string, error: unknown): void;
 }
 
@@ -97,8 +111,18 @@ export function createViewerHub(deps: ViewerHubDeps) {
   let nextViewer = 1;
   const hasViewer = (sid: string) =>
     [...viewers.values()].some((connection) => connection.sid === sid);
-  const onlineSessions = () => new Set([...viewers.values()].map((connection) => connection.sid));
-  const caps = [...EARLIER_VIEWER_CAPS, ...(deps.liveTree ? [CAP_LIVE_TREE] : [])];
+  const isTalking = (sid: string) => [...micTabs.values()].includes(sid);
+  /** Someone sees the session: a hidden page only keeps its connection. */
+  const isSeen = (sid: string) =>
+    [...viewers.values()].some(({ sid: own, viewer }) => own === sid && !viewer.hidden);
+  /**
+   * Sessions someone is using: a page in view, or a hidden one that listens and is heard. Any other
+   * hidden page counts as offline, as it did when it closed its connection: a session's pages cost
+   * hundreds of megabytes, and nobody closes the browser tabs they have left.
+   */
+  const onlineSessions = () =>
+    new Set([...viewers.values()].flatMap(({ sid }) => (isSeen(sid) || isTalking(sid) ? sid : [])));
+  const caps = [...EARLIER_VIEWER_CAPS, CAP_LINK, ...(deps.liveTree ? [CAP_LIVE_TREE] : [])];
   /**
    * Whole catch-ups each viewer asked for, per tab, in the epoch they were counted in, for the
    * storm breaker. Only the latest epoch is kept: epochs only move forward.
@@ -140,6 +164,21 @@ export function createViewerHub(deps: ViewerHubDeps) {
       deps.asks?.resend(change.sessionId);
     },
   });
+  /** A tab's state, for one viewer that shows it again: what it lacks if it holds the tab still. */
+  const showTab = (viewer: ViewerConn, tab: TabId, hub: TabHub) => {
+    viewer.cancelCatchUp(tab);
+    const held = viewer.heldCursor(tab);
+    if (held !== undefined && hub.canResume(held.epoch, held.nextSeq)) {
+      pageSyncMetrics.catchUp.tail += 1;
+      viewer.sendCatchUp([
+        ...hub.joinPayload(held),
+        { t: "caught-up", tab, epoch: hub.epoch, seq: hub.seq },
+      ]);
+      return;
+    }
+    pageSyncMetrics.catchUp.synth += 1;
+    viewer.sendCatchUp(hub.joinPayload());
+  };
   const paramsOf = (request: IncomingMessage) =>
     new URL(request.url ?? "/", "http://local").searchParams;
   const sidFromRequest = (request: IncomingMessage) => paramsOf(request).get("sid") ?? undefined;
@@ -288,9 +327,16 @@ export function createViewerHub(deps: ViewerHubDeps) {
     server: deps.server,
     replaceSessionOnConnect: true,
     requireConnectionKey: true,
-    hubsForSession: (sid) => registry.get(sid)?.tabs.hubs() ?? [],
+    // The tab in front, and no other: a page takes in no other, and asks for one as it shows it.
+    // One in picture mode has its picture.
+    hubsForSession(sid) {
+      const tabs = registry.get(sid)?.tabs;
+      const hub = tabs?.hubFor(tabs.activeTabId ?? "");
+      return hub === undefined || hub.mode === "px" ? [] : [hub];
+    },
     liveTree: deps.liveTree === true,
     viewerConn: deps.viewerConn,
+    log: deps.log,
     sessionForRequest: (request) => {
       const sid = sidFromRequest(request);
       return sid && access.sessionGrant(request, sid)?.runtime ? sid : undefined;
@@ -364,6 +410,24 @@ export function createViewerHub(deps: ViewerHubDeps) {
         .catch((error) => report("client tabs unavailable", error));
       return accepted;
     },
+    keepHiddenFor(sid, phone, hiddenMs) {
+      // Asked again after that: the conversation may be over.
+      if (isTalking(sid)) return HIDDEN_PICTURE_MS;
+      const keepMs = hiddenKeepMs(phone);
+      return (pixelCapacity.holder(sid) ? Math.min(keepMs, HIDDEN_PICTURE_MS) : keepMs) - hiddenMs;
+    },
+    onVisibility(viewer, sid) {
+      const runtime = registry.get(sid);
+      runtime?.pixels.seenChanged();
+      if (!viewer.hidden && runtime !== undefined) {
+        deps.touch(sid);
+        const tab = runtime.tabs.activeTabId;
+        const hub = tab === undefined ? undefined : runtime.tabs.hubFor(tab);
+        if (hub?.mode === "dom" && viewer.canCatchUp) showTab(viewer, hub.tabId, hub);
+      }
+      broadcastStatus();
+      deps.onPresence?.(sid);
+    },
     onDisconnection(viewer, sid) {
       const id = viewerIds.get(viewer);
       if (!id) return;
@@ -374,7 +438,12 @@ export function createViewerHub(deps: ViewerHubDeps) {
       runtime?.rtc?.removeViewer(id);
       if (runtime && !hasViewer(sid)) {
         for (const hub of runtime.tabs.hubs()) runtime.input.viewerLeft(hub.tabId);
-        void stopPixels(runtime).catch((error) => report("disconnected pixel cleanup", error));
+        runtime.pixels.seenChanged();
+        // Whoever is back by then goes on with the picture where it was.
+        setTimeout(() => {
+          if (hasViewer(sid) || registry.get(sid) !== runtime) return;
+          void stopPixels(runtime).catch((error) => report("disconnected pixel cleanup", error));
+        }, LOST_PICTURE_MS).unref();
       }
       broadcastStatus();
       deps.onPresence?.(sid);
@@ -418,23 +487,9 @@ export function createViewerHub(deps: ViewerHubDeps) {
   function catchUpViewers(sid: string, tab: TabId, hub: TabHub): void {
     if (deps.isStopping() || registry.isClosing(sid)) return;
     ws.fanout.flushSession(sid);
-    for (const connection of viewers.values()) {
-      if (connection.sid !== sid) continue;
-      const viewer = connection.viewer;
-      if (!viewer.canCatchUp) continue;
-      viewer.cancelCatchUp(tab);
-      const held = viewer.heldCursor(tab);
-      if (held !== undefined && hub.canResume(held.epoch, held.nextSeq)) {
-        pageSyncMetrics.catchUp.tail += 1;
-        viewer.sendCatchUp([
-          ...hub.joinPayload(held),
-          { t: "caught-up", tab, epoch: hub.epoch, seq: hub.seq },
-        ]);
-        continue;
-      }
-      pageSyncMetrics.catchUp.synth += 1;
-      viewer.sendCatchUp(hub.joinPayload());
-    }
+    for (const connection of viewers.values())
+      if (connection.sid === sid && connection.viewer.canCatchUp)
+        showTab(connection.viewer, tab, hub);
   }
 
   return {
@@ -453,6 +508,21 @@ export function createViewerHub(deps: ViewerHubDeps) {
     },
     isDriver: (viewerId: string, sid: string) =>
       roles.isDriver(viewerId) && viewers.get(viewerId)?.sid === sid,
+    isSeen,
+    /**
+     * A session in view needs one of the few places on the displays: the pictures nobody sees give
+     * theirs up. Their pages connect again once they are shown, and ask for the picture then.
+     */
+    yieldPictures(): void {
+      for (const sid of registry.sids()) {
+        const runtime = registry.get(sid);
+        if (runtime === undefined || !pixelCapacity.holder(sid) || isSeen(sid)) continue;
+        for (const connection of [...viewers.values()])
+          if (connection.sid === sid)
+            ws.closeViewer(connection.viewer, VIEWER_HIDDEN_CODE, "its picture gave way");
+        void stopPixels(runtime).catch((error) => report("unseen pixel cleanup", error));
+      }
+    },
     backlogged: (sid: string) =>
       [...viewers.values()].some(
         (connection) =>
@@ -474,7 +544,8 @@ export function createViewerHub(deps: ViewerHubDeps) {
       if ("audio" in message) {
         // Two sources at the same moment are how one sentence is heard twice.
         if (message.from !== undefined) console.log(`voice: ${sid} heard from ${message.from}`);
-        publish(sid, { t: "audio", tab, pcm: message.audio });
+        // A hidden page is silent, as it was without a connection; not one someone talks to.
+        if (isSeen(sid) || isTalking(sid)) publish(sid, { t: "audio", tab, pcm: message.audio });
         return;
       }
       if (message.mic) micTabs.set(tab, sid);
@@ -487,7 +558,8 @@ export function createViewerHub(deps: ViewerHubDeps) {
     disconnectSession(sid: string, ended: boolean): void {
       // Its windows are about to close; a new runtime's pages announce their microphone again.
       for (const [tab, owner] of micTabs) if (owner === sid) micTabs.delete(tab);
-      ws.closeSession(sid, ended ? SESSION_ENDED_CODE : undefined);
+      if (ended) ws.closeSession(sid, SESSION_ENDED_CODE);
+      else ws.closeSession(sid, SESSION_ASLEEP_CODE, "the session went to sleep or moved");
       deps.onPresence?.(sid);
     },
     /** Brings a tab of the session to the front, as the tab strip does. */
@@ -512,12 +584,14 @@ export function createViewerHub(deps: ViewerHubDeps) {
     /** Closes (for reconnection) every session a user is viewing. */
     closeUserSessions(userId: string): void {
       for (const connection of viewers.values())
-        if (connection.userId === userId) ws.closeSession(connection.sid);
+        if (connection.userId === userId)
+          ws.closeSession(connection.sid, undefined, "the password changed");
     },
     /** Closes the sessions of every viewer whose login no longer holds. */
     closeUnauthorized(): void {
       for (const connection of [...viewers.values()])
-        if (!connection.authorized()) ws.closeSession(connection.sid);
+        if (!connection.authorized())
+          ws.closeSession(connection.sid, undefined, "the sign-in ended");
     },
     close: () => ws.close(),
   };

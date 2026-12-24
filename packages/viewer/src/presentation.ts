@@ -1,7 +1,9 @@
 import {
   encodeResumeCursors,
   viewportWithin,
+  isInputUp,
   type Down,
+  type InputUp,
   type PxQuality,
   type TabId,
   type SocketUp,
@@ -10,12 +12,18 @@ import type { ViewMode } from "./client-session";
 import { extractSnapshotViewport, type Mirror, type MirrorMessage } from "./mirror";
 import { createPxView, type PxView } from "./pxview";
 import { videoOption } from "./px-video";
-import type { GatewayConnectionState } from "./ws";
+import type { GatewayAway, GatewayConnectionState } from "./ws";
 import { deepActiveElement, isTextEditable } from "./input/keys";
 import { followsFocusByItself } from "./input/focus-follow";
 
 /** A size that still changes, as while a window is dragged, is not sent until it held this long. */
 const RESIZE_SETTLE_MS = 100;
+/**
+ * A connection that is back within this long was never gone, for whoever looks at the page: it stays
+ * as it is, and what is done with it meanwhile waits and goes out then (`hold`). Counted from when
+ * the page is on screen: one that lost its connection while hidden has as long once it is shown.
+ */
+export const BRIEF_LOSS_MS = 2_000;
 /** How often a driver asks again for a size the remote page drifted from. */
 export const VIEWPORT_DRIFT_INTERVAL_MS = 2_000;
 
@@ -83,6 +91,10 @@ interface PresentationOptions {
   onTabMode(tab: TabId, mode: ViewMode): void;
   /** Whether the tab in view takes input: what waited for it can go now. */
   onInputReady(ready: boolean): void;
+  /** Input for the tab in view, whose connection is gone for a moment: kept until it is ready. */
+  hold(message: InputUp): void;
+  /** A lost connection took longer than a moment to be back and usable: what waited for it is over. */
+  onGone(): void;
   onPaint(): void;
 }
 
@@ -96,7 +108,12 @@ export function createPresentation(options: PresentationOptions) {
   /** As the gateway last said; a lost connection does not end it. */
   let driver = false;
   let connected = false;
+  /** The page takes input now. */
   let ready = false;
+  /** What was last said of that, to the stage and the shell. */
+  let told = false;
+  /** The connection was lost a moment ago, which nobody is told yet. */
+  let brief: { timer?: ReturnType<typeof setTimeout> } | null = null;
   let reconnecting = false;
   let viewport: Viewport | undefined;
   /** The size each tab's page was last agreed at: it takes input at that size, shown or not. */
@@ -123,14 +140,31 @@ export function createPresentation(options: PresentationOptions) {
 
   const inputReady = (value: boolean) => {
     if (value && viewport !== undefined) agreed.set(viewport.tab, viewport);
-    // Said again when it takes input still: another tab may be in view, with input that waited.
-    if (!value && !ready) return;
     ready = value;
+    if (value) endBrief();
+    tell();
+  };
+  const tell = () => {
+    // Said again when it takes input still, or again: something may have waited for that.
+    if (brief !== null || (!ready && !told)) return;
+    told = ready;
     // Making the stage inert takes focus from its field, which closes a phone's keyboard and ends
     // an IME's composition: whoever types in a field of the page goes on, and it waits.
     const typing = tab !== null && modeFor(tab) === "dom" ? typingIn : editingIn;
     host.inert = !ready && !typing(host);
     options.onInputReady(ready);
+  };
+  const countBrief = () => {
+    if (brief === null || brief.timer !== undefined || host.ownerDocument.hidden) return;
+    brief.timer = setTimeout(() => {
+      endBrief();
+      tell();
+      options.onGone();
+    }, BRIEF_LOSS_MS);
+  };
+  const endBrief = () => {
+    clearTimeout(brief?.timer);
+    brief = null;
   };
 
   const measureViewport = () => {
@@ -220,6 +254,8 @@ export function createPresentation(options: PresentationOptions) {
           (ready || message.t === "vid-key" || message.t === "mode")
         )
           send(message);
+        else if (brief !== null && inputGoes(tab, "px") === "later" && isInputUp(message))
+          options.hold(message);
       },
       onEnterPx: () => mirror.teardown(),
       onPaint: options.onPaint,
@@ -275,6 +311,10 @@ export function createPresentation(options: PresentationOptions) {
   return {
     canInput,
     inputGoes,
+    /** The connection is gone, but nobody has been told yet. */
+    brieflyLost: () => brief !== null,
+    /** The page came on screen: a connection lost before that has been gone for a moment only. */
+    seen: countBrief,
     isDriver: () => driver,
     activeTab: () => tab,
     snapshotApplied,
@@ -290,6 +330,11 @@ export function createPresentation(options: PresentationOptions) {
         sendMode(tab, mode, quality);
       }
       options.onViewMode(mode);
+    },
+    /** The page is on screen again on the connection it kept: a size not agreed is asked for again. */
+    shown() {
+      if (!ready) viewport = undefined;
+      scheduleViewport();
     },
     updateQuality(quality: PxQuality) {
       if (tab !== null && modeFor(tab) === "px") sendMode(tab, "px", quality);
@@ -314,14 +359,24 @@ export function createPresentation(options: PresentationOptions) {
       const cursor = mirror.resumeCursor();
       return cursor?.tab === tab ? encodeResumeCursors([cursor]) : null;
     },
-    connectionChanged(state: GatewayConnectionState, reconnected: boolean) {
+    connectionChanged(state: GatewayConnectionState, reconnected: boolean, away?: GatewayAway) {
       if (state === "open") {
         reconnecting = reconnected;
         return;
       }
+      const lostNow = connected;
       connected = false;
-      // Another page has the session, or it is over: nothing typed here goes anywhere.
-      if (state === "replaced" || state === "ended") driver = false;
+      if (state === "replaced" || state === "ended") {
+        // Another page has the session, or it is over: nothing done here goes anywhere.
+        driver = false;
+        endBrief();
+      } else if (away === "asleep") {
+        // The page in view is closed: nothing done to it goes anywhere, and another one takes long.
+        endBrief();
+      } else if (lostNow && brief === null) {
+        brief = {};
+        countBrief();
+      }
       inputReady(false);
       clearTimeout(resizeTimer);
       if (state !== "closed") return;
@@ -350,10 +405,11 @@ export function createPresentation(options: PresentationOptions) {
             mirror.connectionRestored(resumed);
           reconnecting = false;
           connected = true;
-          // What the last connection was asked for, this one does not answer.
-          clicked = undefined;
           viewerId = message.viewerId;
           driver = message.role === "driver";
+          // What the last connection was asked for, this one does not answer: it is asked again.
+          if (clicked !== undefined && tab !== null && driver) activate(tab);
+          else clicked = undefined;
           if (!resumed || !driver) viewport = undefined;
           agreed.clear();
           inputReady(resumed && driver && (matchesHost(viewport) || covered(viewport)));
@@ -434,6 +490,7 @@ export function createPresentation(options: PresentationOptions) {
     },
     dispose() {
       connected = driver = false;
+      endBrief();
       inputReady(false);
       clearTimeout(resizeTimer);
       releaseHeld(false);

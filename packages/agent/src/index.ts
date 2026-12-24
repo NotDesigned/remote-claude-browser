@@ -57,6 +57,7 @@ import {
 } from "./stitch";
 import { markScrollEnd } from "./scroll-end";
 import { whenPaintable } from "./paintable";
+import { createInSightFirst } from "./in-sight";
 
 /**
  * The session's config: a const of the closure createAgentBundle (build.mjs) puts around this
@@ -261,6 +262,12 @@ const UNRECORDED_POINTER = {
 
   emitter.emit({ kind: "hello", docId, url: location.href, isTop, ts: Date.now() });
 
+  const sendInSightFirst = createInSightFirst({
+    nodeOf: mirrorNode,
+    idOf: (node) => record.mirror.getId(node),
+    send: (e) => emitter.emit({ kind: "rrweb", docId, e }),
+    hold: emitter.hold,
+  });
   function startRecording() {
     record({
       ...MIRROR_RECORD_CLASSES,
@@ -328,7 +335,7 @@ const UNRECORDED_POINTER = {
         // D2: child recorders forward through rrweb's parent handshake. Their direct binding
         // streams carry hello diagnostics only; the top-level stream remains canonical.
         if (isTop) {
-          emitter.emit({ kind: "rrweb", docId, e });
+          sendInSightFirst(e);
           if (e.type === EventType.FullSnapshot) broadcastStitchSync();
         }
       },

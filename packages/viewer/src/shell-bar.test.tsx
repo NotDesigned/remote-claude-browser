@@ -95,6 +95,18 @@ describe("connection status", () => {
       expect(status({ clientPhase: phase }).reason).not.toBe("");
   });
 
+  it("says that a restart is one, until there is a connection again", () => {
+    expect(status({ connection: "closed", away: "restarting" }).text).toBe("服务器重启中");
+    expect(status({ connection: "open", away: "restarting" }).kind).toBe("connected");
+  });
+
+  it("says that the session is being woken up", () => {
+    expect(status({ connection: "closed", away: "asleep" })).toMatchObject({
+      text: "唤醒中",
+      tone: "busy",
+    });
+  });
+
   it("says that typing was given up, until the connection is lost again", () => {
     const lost = status({ inputLost: true, inputReady: false });
     expect(lost).toMatchObject({ kind: "input-lost", text: "输入未同步", tone: "bad" });

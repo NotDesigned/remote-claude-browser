@@ -95,6 +95,11 @@ export interface RestoreContext {
   getNode?(id: number): Node | null;
   /** The field the remote page last reported focused, by rrweb id; null when none. */
   remoteFocusId?(): number | null;
+  /**
+   * Some of the page is still to come. Nobody has seen it whole, and where it is scrolled is for the
+   * page to say: its snapshot does.
+   */
+  partial?: boolean;
 }
 
 export interface RebuildRestoreHook<State = unknown> {
@@ -446,20 +451,22 @@ export const interactionRestoreHook: RebuildRestoreHook<InteractionState> = {
     walkDocuments(root, { frames: [] }, (document, address) => {
       const view = document.defaultView;
       if (view === null || document.documentElement === null) return;
-      const elements: ScrollState[] = [];
-      for (const element of document.querySelectorAll("*")) {
-        if (element.scrollLeft === 0 && element.scrollTop === 0) continue;
-        const target = elementAddress(element, document);
-        if (target !== null) {
-          elements.push({ target, left: element.scrollLeft, top: element.scrollTop });
+      if (context?.partial !== true) {
+        const elements: ScrollState[] = [];
+        for (const element of document.querySelectorAll("*")) {
+          if (element.scrollLeft === 0 && element.scrollTop === 0) continue;
+          const target = elementAddress(element, document);
+          if (target !== null) {
+            elements.push({ target, left: element.scrollLeft, top: element.scrollTop });
+          }
         }
+        documents.push({
+          document: address,
+          scrollX: view.scrollX,
+          scrollY: view.scrollY,
+          elements,
+        });
       }
-      documents.push({
-        document: address,
-        scrollX: view.scrollX,
-        scrollY: view.scrollY,
-        elements,
-      });
       if (active?.ownerDocument === document) {
         const element = elementAddress(active, document);
         if (element !== null) activeAddress = { document: address, element };

@@ -1,4 +1,11 @@
-import { EventType, IncrementalSource, type Down, type TabId } from "@mirror/protocol";
+import {
+  encodeMsg,
+  EventType,
+  IncrementalSource,
+  type Down,
+  type eventWithTime,
+  type TabId,
+} from "@mirror/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { encodeDownOnce } from "../hub/tabhub";
 import { decodeSent } from "./decode-sent.test-util";
@@ -40,6 +47,28 @@ const snapshot = (seq: number, tab = "T1", epoch = 1): Extract<Down, { t: "snaps
 afterEach(() => vi.useRealTimers());
 
 describe("ViewerConn with the live tree", () => {
+  it("gives a page from before the upgrade node ids as they are", () => {
+    const page = {
+      ...snapshot(1),
+      data: [
+        {
+          type: EventType.FullSnapshot,
+          timestamp: 1,
+          data: {
+            node: { type: 0, id: 7, childNodes: [{ type: 3, textContent: "x", id: 9 }] },
+            initialOffset: { top: 0, left: 0 },
+          },
+        } as eventWithTime,
+      ],
+    };
+    for (const plainIds of [false, true]) {
+      const socket = new MockSocket();
+      new ViewerConn(socket, () => [], { plainIds }).send(page, encodeMsg(page));
+      expect(socket.messages).toEqual([page]);
+      expect(String(socket.raw[0]).includes('"steps"')).toBe(!plainIds);
+    }
+  });
+
   it("drops a tab's live deltas while its catch-up waits, which then covers them", () => {
     vi.useFakeTimers();
     const socket = new MockSocket();
@@ -157,7 +186,7 @@ describe("ViewerConn with the live tree", () => {
     expect(viewer.cursorFor("T1")).toEqual({ epoch: 1, nextSeq: 3 });
   });
 
-  it("takes a held replay only in the epoch it sent and no further than it sent", () => {
+  it("takes a held replay from before the connection, or no further than it sent", () => {
     const socket = new MockSocket();
     const viewer = new ViewerConn(socket, () => []);
     viewer.send(snapshot(10), JSON.stringify(snapshot(10)));
@@ -166,8 +195,8 @@ describe("ViewerConn with the live tree", () => {
       { tab: "T2", epoch: 1, nextSeq: 3 },
     ]);
     expect(viewer.heldCursor("T1")).toEqual({ epoch: 1, nextSeq: 8 });
-    // Nothing was sent of T2 on this connection.
-    expect(viewer.heldCursor("T2")).toBeUndefined();
+    // Nothing was sent of T2 here: the page kept it over a lost connection.
+    expect(viewer.heldCursor("T2")).toEqual({ epoch: 1, nextSeq: 3 });
     viewer.setHeld([{ tab: "T1", epoch: 1, nextSeq: 12 }]);
     expect(viewer.heldCursor("T1")).toBeUndefined();
     viewer.setHeld([{ tab: "T1", epoch: 2, nextSeq: 5 }]);

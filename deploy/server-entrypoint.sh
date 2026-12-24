@@ -147,5 +147,7 @@ until [ -S "/tmp/.X11-unix/X$display_number" ]; do
 done
 
 # The gateway keeps about 130 MB live, but V8 sizes its heap from the host's memory and lets garbage
-# pile up to several times that before a full collection. This keeps the heap closer to what is used.
-exec node --optimize-for-size dist/main.mjs
+# pile up to several times that before a full collection. This has it collect once the heap is a third
+# larger than what is used. --optimize-for-size saves 40 MB more, and makes all of the gateway's code
+# take twice as long.
+exec node --heap-growing-percent=30 dist/main.mjs

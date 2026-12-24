@@ -71,6 +71,10 @@ export interface ClientRuntimeDeps {
   isDriver(viewerId: string, sid: string): boolean;
   /** Whether a viewer of the session has too much video waiting to take another frame. */
   backlogged(sid: string): boolean;
+  /** Whether a page that shows the session is on someone's screen. */
+  isSeen(sid: string): boolean;
+  /** Pictures nobody sees give up their places on the displays, shortly. */
+  yieldPictures(): void;
   /** Sends to one viewer of the session; false when it is not (or no longer) one. */
   sendViewer(viewerId: string, sid: string, message: Down): boolean;
   asks: Pick<PageAsks, "open">;
@@ -303,6 +307,7 @@ export async function createClientRuntime(
     acquirePixel: (tab) => pixelCapacity.acquire(sid, tab),
     releasePixel: (tab) => pixelCapacity.release(sid, tab),
     backlogged: () => deps.backlogged(sid),
+    seen: () => deps.isSeen(sid),
     standsStill: (tab) => dialogs.waits(tab),
     ...(account.zoomReady ? { browserZoom } : {}),
     unzoomable: (tab) => scoped.isTemporary(tab),
@@ -320,7 +325,11 @@ export async function createClientRuntime(
                   createJpeg: jpegGrabForDisplay(account.display.env),
                 }
               : {}),
-            acquire: () => grabSlots.acquire(sid, grabDisplay),
+            acquire() {
+              const left = grabSlots.acquire(sid, grabDisplay);
+              if (left === null) deps.yieldPictures();
+              return left;
+            },
             release: () => grabSlots.release(sid),
             available: () => grabSlots.available(grabDisplay),
           },

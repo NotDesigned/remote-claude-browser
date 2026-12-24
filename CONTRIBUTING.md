@@ -46,18 +46,18 @@ docker compose -f compose.yml -f compose.runtime.yml up -d --build
 
 CI（`.github/workflows/ci.yml`）运行每一项测试；不在 CI 里的列在 `scripts/check-repo.mjs`，写有原因。参数和变量见各个脚本。改动时先运行对应的那几项：
 
-| 改了什么                   | 运行                                                                                                                            |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| 采集脚本、注入、浏览器启动 | `pnpm test:stealth`、`pnpm test:accept`、`packages/agent/test/` 下的验收、`pnpm bench:cold-start`；另见 [AGENTS.md](AGENTS.md)  |
-| 实时树                     | `pnpm test:live-tree-accept`、`pnpm bench:live-tree`                                                                            |
-| 输入框和输入法             | `pnpm test:composer-input`、`pnpm test:input-races`、`pnpm test:ime-middle`                                                     |
-| 滚动、触摸、画面模式       | `pnpm test:scroll`、`pnpm test:mobile-input`、`pnpm test:tap-target`、`pnpm test:pixel-ui`                                      |
-| 会话、标签页               | `pnpm test:tab-switch`、`pnpm test:two-client`、`pnpm test:tab-rest`、`pnpm test:temporary-tabs`、`pnpm test:renderer-recovery` |
-| 工作台的界面               | `pnpm test:client-ui`、`pnpm test:bars`、`pnpm test:network-ui`、`pnpm test:users-ui`、`pnpm test:profiles-ui`                  |
-| 网页的对话框               | `pnpm test:page-dialogs`                                                                                                        |
-| 通行密钥                   | `pnpm test:passkey`                                                                                                             |
-| 声音和视频                 | `pnpm test:voice-echo`、`pnpm test:rtc-media`                                                                                   |
-| 镜像、出口、CPA            | `pnpm smoke:compose`、`pnpm smoke:profile-egress`、`pnpm smoke:cpa-tenancy`、`scripts/proxy-smoke.sh`                           |
+| 改了什么                   | 运行                                                                                                                                                    |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 采集脚本、注入、浏览器启动 | `pnpm test:stealth`、`pnpm test:accept`、`packages/agent/test/` 下的验收、`pnpm bench:cold-start`；另见 [AGENTS.md](AGENTS.md)                          |
+| 实时树                     | `pnpm test:live-tree-accept`、`pnpm bench:live-tree`                                                                                                    |
+| 输入框和输入法             | `pnpm test:composer-input`、`pnpm test:input-races`、`pnpm test:ime-middle`                                                                             |
+| 滚动、触摸、画面模式       | `pnpm test:scroll`、`pnpm test:mobile-input`、`pnpm test:tap-target`、`pnpm test:pixel-ui`                                                              |
+| 会话、标签页、断线         | `pnpm test:connection`、`pnpm test:tab-switch`、`pnpm test:two-client`、`pnpm test:tab-rest`、`pnpm test:temporary-tabs`、`pnpm test:renderer-recovery` |
+| 工作台的界面               | `pnpm test:client-ui`、`pnpm test:bars`、`pnpm test:network-ui`、`pnpm test:users-ui`、`pnpm test:profiles-ui`                                          |
+| 网页的对话框               | `pnpm test:page-dialogs`                                                                                                                                |
+| 通行密钥                   | `pnpm test:passkey`                                                                                                                                     |
+| 声音和视频                 | `pnpm test:voice-echo`、`pnpm test:rtc-media`                                                                                                           |
+| 镜像、出口、CPA            | `pnpm smoke:compose`、`pnpm smoke:profile-egress`、`pnpm smoke:cpa-tenancy`、`scripts/proxy-smoke.sh`                                                   |
 
 浏览器测试使用 `CHROME_PATH` 指定的 Chrome，没有设置时找本机的 Chrome。
 

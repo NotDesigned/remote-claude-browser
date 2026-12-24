@@ -6,12 +6,19 @@
  * whose cursors every connection carries.
  */
 import {
+  CAP_LINK,
   MAX_KNOWN_SHEETS,
   tryDecodeDown,
   decodePxBinary,
   decodeVidBinary,
   encodeMsg,
+  GATEWAY_STOPPING_CODE,
+  hiddenKeepMs,
+  IDS_AS_STEPS,
+  isInputUp,
+  joinPieces,
   resolveSheetRefs,
+  SESSION_ASLEEP_CODE,
   SESSION_ENDED_CODE,
   VIEWER_REPLACED_CODE,
   type SocketDown,
@@ -63,11 +70,22 @@ export interface GatewaySocket {
    * 「重新连接」 button. Does nothing while connected or in the background.
    */
   reconnect(): void;
-  /** A background page disconnects until it is visible again. */
+  /**
+   * A hidden page keeps an open connection for a while (hiddenKeepMs), and says that it is hidden.
+   * Without one it does not connect until it is shown.
+   */
   setVisible(visible: boolean): void;
+  /** A large message is on its way: some of it is here. */
+  readonly receiving: boolean;
 }
 
 export type GatewayConnectionState = "connecting" | "open" | "closed" | "replaced" | "ended";
+/** What the gateway said it closed the connection for, until there is one again. */
+export type GatewayAway = "restarting" | "asleep";
+const AWAY: Partial<Record<number, GatewayAway>> = {
+  [GATEWAY_STOPPING_CODE]: "restarting",
+  [SESSION_ASLEEP_CODE]: "asleep",
+};
 
 export interface WebSocketLike {
   readonly readyState: number;
@@ -76,12 +94,12 @@ export interface WebSocketLike {
   onclose: ((event?: { code?: number }) => void) | null;
   binaryType?: string;
   send(data: string): void;
-  close(): void;
+  close(code?: number, reason?: string): void;
 }
 
 export interface GatewaySocketOptions {
   /** Called for every state transition. `reconnected` is true after the first successful open. */
-  onStateChange?(state: GatewayConnectionState, reconnected: boolean): void;
+  onStateChange?(state: GatewayConnectionState, reconnected: boolean, away?: GatewayAway): void;
   onProtocolError?(error: Error): void;
   /** The first reconnect's delay; later ones in a row back off from it (see RECONNECT_MAX_MS). */
   reconnectDelayMs?: number;
@@ -100,6 +118,10 @@ export interface GatewaySocketOptions {
   /** Encoded cursors of the page's own input, for every connection. */
   inputParam?: () => string;
   visible?: boolean;
+  /** A phone keeps a hidden page's connection for a shorter time. */
+  phone?: boolean;
+  /** The page is hidden, or shown again, on a connection it kept, and is about to say so. */
+  onHidden?(hidden: boolean): void;
 }
 
 const OPEN = 1;
@@ -109,17 +131,40 @@ export const RTT_INTERVAL_MS = 5_000;
 /**
  * A connection the network dropped without a word, as a phone's does in the background or a
  * tunnel's after a quiet spell, still reads as open and takes what is sent to nowhere. Nothing
- * heard this long after a ping means it is gone. A large snapshot on a slow link also arrives
- * all at once, so each such reconnect soon after another waits twice as long.
+ * heard this long after a ping means it is gone: the gateway says something every 3 s, and a large
+ * message comes in pieces (CAP_LINK). Should a link be so slow that this is wrong, the next
+ * connection begins the same message anew and is silent from the start: each one given up like that,
+ * soon after another, makes the next wait twice as long.
  */
-export const STALL_MS = 20_000;
-/** Back on screen, an answer to a ping this soon says the connection survived. */
-export const PROBE_MS = 4_000;
+export const STALL_MS = 8_000;
+/** From a gateway without CAP_LINK a large message arrives all at once, after a silence. */
+export const EARLIER_STALL_MS = 20_000;
+/** Someone acts, and the gateway has not been heard for this long: the connection is checked now. */
+export const QUIET_MS = 4_000;
+/**
+ * A check of the connection (the page is back on screen, the network changed, input on a quiet
+ * link) wants its answer within four round trips, which allows for one lost packet, or this at
+ * least; before any round trip was measured, within PROBE_MAX_MS.
+ */
+export const PROBE_MIN_MS = 1_000;
+export const PROBE_MAX_MS = 4_000;
 const STALL_MEMORY_MS = 120_000;
 /** Reconnects in a row back off to at most this. */
 export const RECONNECT_MAX_MS = 10_000;
-/** A connection open this long counts as a success, and the next reconnect is quick again. */
-export const STABLE_MS = 10_000;
+/**
+ * But for so long the page tries at least this often when it is refused at the door, as while the
+ * gateway restarts, or the link breaks again: neither costs anything, unlike a gateway or a page
+ * that ends each connection for what it was sent.
+ */
+export const CHEAP_RETRY_MS = 2_000;
+export const CHEAP_RETRY_FOR_MS = 120_000;
+/** The first try after a connection that held is made at once, spread over this. */
+export const FIRST_RETRY_MS = 100;
+/**
+ * A connection open this long counts as a success, and the next reconnect is quick again: a page
+ * that fails on what it is sent does so before.
+ */
+export const STABLE_MS = 3_000;
 
 export function connectGateway(
   url: string,
@@ -136,6 +181,8 @@ export function connectGateway(
     "connectionKey",
     options.connectionKey ?? globalThis.crypto.randomUUID(),
   );
+  socketUrl.searchParams.set("ids", IDS_AS_STEPS);
+  socketUrl.searchParams.set("pieces", "1");
   let socket: WebSocketLike | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let connectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -155,6 +202,17 @@ export function connectGateway(
   /** Reconnect attempts since the last connection that held. */
   let failures = 0;
   let openedAt: number | null = null;
+  /** Since when no connection has held. */
+  let troubledSince: number | null = null;
+  /** What ended the last connection while the page was in view, and the tries since: for the log. */
+  let loss: { why: string; at: number; tries: number } | null = null;
+  let hiddenAt: number | null = null;
+  let away: GatewayAway | undefined;
+  let heardAt = 0;
+  let rtt: number | null = null;
+  let pieces = joinPieces();
+  /** The gateway has CAP_LINK. */
+  let silenceIsLoss = false;
   const random = options.random ?? Math.random;
   const patience = (ms: number) =>
     ms * 2 ** Math.min(now() - lastStallAt < STALL_MEMORY_MS ? stalls : 0, 3);
@@ -170,37 +228,41 @@ export function connectGateway(
     quietSince = null;
   };
 
-  const dropSocket = () => {
+  const dropSocket = (why?: string) => {
     const dead = socket;
     socket = null;
+    pieces = joinPieces();
+    silenceIsLoss = false;
     stopMonitoring();
     if (dead === null) return;
     dead.onopen = null;
     dead.onmessage = null;
     dead.onclose = null;
     try {
-      dead.close();
+      dead.close(1000, why);
     } catch {
       // Recovery must not wait for a dead connection's closing handshake.
     }
   };
 
   /** Whether the connection has been silent too long, in which case it is given up. */
-  const stalled = (ms: number): boolean => {
+  const stalled = (ms: number, why: string): boolean => {
     if (quietSince === null || now() - quietSince < patience(ms) || socket === null) return false;
-    stalls = now() - lastStallAt < STALL_MEMORY_MS ? stalls + 1 : 1;
+    const worked = openedAt !== null && heardAt - openedAt >= STABLE_MS;
+    if (worked) stalls = 0;
+    else stalls = now() - lastStallAt < STALL_MEMORY_MS ? stalls + 1 : 1;
     lastStallAt = now();
-    lost();
+    lost(why);
     return true;
   };
 
   const ping = () => {
     if (socket === null) return;
     if (socket.readyState !== OPEN) {
-      lost();
+      lost("closing");
       return;
     }
-    if (stalled(STALL_MS)) return;
+    if (stalled(silenceIsLoss ? STALL_MS : EARLIER_STALL_MS, "silent")) return;
     const id = nextPingId++;
     const sentTs = now();
     pendingPings.clear();
@@ -217,8 +279,26 @@ export function connectGateway(
     ping();
   };
 
+  const startTicking = () => {
+    lastTickAt = now();
+    rttTimer = setInterval(tick, RTT_INTERVAL_MS);
+  };
+
+  /** Finds out soon whether the connection is still alive. */
+  const check = () => {
+    if (probeTimer !== null) return;
+    ping();
+    if (socket === null) return;
+    const answerMs =
+      rtt === null ? PROBE_MAX_MS : Math.min(PROBE_MAX_MS, Math.max(PROBE_MIN_MS, 4 * rtt));
+    probeTimer = setTimeout(() => {
+      probeTimer = null;
+      stalled(answerMs, "unanswered");
+    }, patience(answerMs));
+  };
+
   const notify = (state: GatewayConnectionState) => {
-    options.onStateChange?.(state, hasOpened);
+    options.onStateChange?.(state, hasOpened, away);
   };
 
   const open = () => {
@@ -231,34 +311,44 @@ export function connectGateway(
     else socketUrl.searchParams.set("resume", resume);
     if (options.inputParam) socketUrl.searchParams.set("input", options.inputParam());
     socketUrl.searchParams.set("sheets", [...knownSheets.keys()].join(","));
+    if (loss === null) socketUrl.searchParams.delete("lost");
+    else {
+      loss.tries += 1;
+      socketUrl.searchParams.set("lost", `${loss.why}.${now() - loss.at}.${loss.tries}`);
+    }
     lastSent = null;
     const current = makeSocket(socketUrl.href);
     // Pixel frames arrive as binary JPEG frames; read them as ArrayBuffers, not Blobs.
     current.binaryType = "arraybuffer";
     socket = current;
     connectTimer = setTimeout(() => {
-      if (current === socket) lost();
+      if (current === socket) lost("timeout");
     }, CONNECT_MS);
 
     current.onopen = () => {
       if (disposed || current !== socket) return;
       const reconnected = hasOpened;
       hasOpened = true;
-      openedAt = now();
+      openedAt = heardAt = now();
+      loss = null;
+      away = undefined;
       stopMonitoring();
-      lastTickAt = now();
-      rttTimer = setInterval(tick, RTT_INTERVAL_MS);
+      startTicking();
       options.onStateChange?.("open", reconnected);
     };
 
     current.onmessage = (event) => {
       if (disposed || current !== socket) return;
+      heardAt = now();
       quietSince = null;
+      if (probeTimer !== null) clearTimeout(probeTimer);
+      probeTimer = null;
       try {
-        const message =
-          event.data instanceof ArrayBuffer
-            ? pixelFrame(event.data)
-            : tryDecodeDown(String(event.data));
+        const data = pieces.add(
+          event.data instanceof ArrayBuffer ? event.data : String(event.data),
+        );
+        if (data === null) return;
+        const message = typeof data === "string" ? tryDecodeDown(data) : pixelFrame(data);
         // A newer gateway's new message type: this page has no use for it, and nothing is wrong.
         if (message === null) return;
         if (message.t === "css") {
@@ -266,21 +356,23 @@ export function connectGateway(
           return;
         }
         if (message.t === "snapshot") {
-          const data = resolveSheetRefs(message.data, (hash) => knownSheets.get(hash));
-          if (data === null) {
+          const events = resolveSheetRefs(message.data, (hash) => knownSheets.get(hash));
+          if (events === null) {
             // This page lost a sheet the gateway believes it has; start over without any.
             knownSheets.clear();
             forgetAllSheets();
-            lost();
+            lost("sheets");
             return;
           }
-          message.data = data;
+          message.data = events;
         }
+        if (message.t === "hello") silenceIsLoss = message.caps?.includes(CAP_LINK) ?? false;
         if (message.t === "pong") {
           const sentTs = pendingPings.get(message.id);
           if (sentTs !== undefined && sentTs === message.sentTs) {
             pendingPings.delete(message.id);
-            options.onRttSample?.(Math.max(0, now() - message.sentTs));
+            rtt = Math.max(0, now() - message.sentTs);
+            options.onRttSample?.(rtt);
             if (typeof message.sent === "number") {
               const previous = lastSent;
               lastSent = { bytes: message.sent, at: message.serverTs };
@@ -311,26 +403,39 @@ export function connectGateway(
         notify(event.code === SESSION_ENDED_CODE ? "ended" : "replaced");
         return;
       }
-      lost();
+      away = AWAY[event?.code ?? 0] ?? away;
+      lost(`code-${event?.code ?? 1006}`);
     };
   };
 
   /**
-   * The connection is gone; try again shortly. Each failure in a row waits twice as long, up to
-   * RECONNECT_MAX_MS, with jitter so that a restarted gateway is not met by every page at once.
-   * A connection that held for STABLE_MS starts the count over.
+   * The connection is gone; try again shortly: at once after one that held for STABLE_MS. Each
+   * failure in a row waits twice as long, up to RECONNECT_MAX_MS or CHEAP_RETRY_MS, with jitter so
+   * that a restarted gateway is not met by every page at once.
    */
-  function lost() {
-    if (openedAt !== null && now() - openedAt >= STABLE_MS) failures = 0;
+  function lost(why: string) {
+    const held = openedAt !== null && now() - openedAt >= STABLE_MS;
+    const cheap = openedAt === null || why === "code-1006";
+    if (openedAt !== null) loss = visible ? { why, at: now(), tries: 0 } : null;
+    if (held) troubledSince = null;
+    troubledSince ??= now();
     openedAt = null;
-    dropSocket();
+    dropSocket(why);
     if (disposed) return;
     if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+    reconnectTimer = null;
     notify("closed");
     if (!visible) return;
-    const ceiling = Math.min(RECONNECT_MAX_MS, reconnectDelayMs * 2 ** Math.min(failures, 16));
-    failures += 1;
-    reconnectTimer = setTimeout(open, ceiling / 2 + random() * (ceiling / 2));
+    const most =
+      cheap && now() - troubledSince < CHEAP_RETRY_FOR_MS ? CHEAP_RETRY_MS : RECONNECT_MAX_MS;
+    const ceiling = Math.min(most, reconnectDelayMs * 2 ** Math.min(failures, 16));
+    failures = held ? 0 : failures + 1;
+    reconnectTimer = setTimeout(
+      open,
+      held
+        ? random() * Math.min(FIRST_RETRY_MS, reconnectDelayMs)
+        : ceiling / 2 + random() * (ceiling / 2),
+    );
   }
 
   const stored = readStoredSheets();
@@ -341,6 +446,7 @@ export function connectGateway(
     send(msg) {
       if (disposed || socket?.readyState !== OPEN) return false;
       socket.send(encodeMsg(msg));
+      if (visible && silenceIsLoss && isInputUp(msg) && now() - heardAt > QUIET_MS) check();
       return true;
     },
     probe() {
@@ -350,17 +456,7 @@ export function connectGateway(
         open();
         return;
       }
-      if (socket.readyState !== OPEN) {
-        lost();
-        return;
-      }
-      if (probeTimer !== null) return;
-      ping();
-      if (socket === null) return;
-      probeTimer = setTimeout(() => {
-        probeTimer = null;
-        stalled(PROBE_MS);
-      }, patience(PROBE_MS));
+      check();
     },
     reconnect() {
       if (disposed || !visible || socket?.readyState === OPEN) return;
@@ -370,14 +466,40 @@ export function connectGateway(
     setVisible(next) {
       if (disposed || visible === next) return;
       visible = next;
-      if (visible) {
-        open();
-      } else {
+      if (!visible && socket?.readyState === OPEN && silenceIsLoss) {
+        stopMonitoring();
+        hiddenAt = now();
+        options.onHidden?.(true);
+        socket.send(encodeMsg({ t: "visibility", hidden: true }));
+        return;
+      }
+      if (!visible) {
         if (reconnectTimer !== null) clearTimeout(reconnectTimer);
         reconnectTimer = null;
         dropSocket();
         notify("closed");
+        return;
       }
+      const hiddenMs = hiddenAt === null ? 0 : now() - hiddenAt;
+      hiddenAt = troubledSince = null;
+      // A page the browser had stopped hears of a connection closed meanwhile only later.
+      if (socket !== null && hiddenMs >= hiddenKeepMs(options.phone === true)) {
+        dropSocket("hidden");
+        notify("closed");
+      }
+      if (socket === null) {
+        open();
+        return;
+      }
+      startTicking();
+      // Before the rest: what the page lacks can be large, and its answer comes after it.
+      check();
+      if (socket === null) return;
+      options.onHidden?.(false);
+      socket.send(encodeMsg({ t: "visibility", hidden: false }));
+    },
+    get receiving() {
+      return pieces.joining;
     },
     close() {
       if (disposed) return;

@@ -149,3 +149,24 @@ it("keeps its drop policy for what waits for the bridge", () => {
   expect(sent[1]).toBe(total - MAX_QUEUED_MESSAGES + 1);
   expect(sent.at(-1)).toBe(total - 1);
 });
+
+it("holds messages back, and sends those that belong first before them", () => {
+  const payloads: string[] = [];
+  const emitter = createEmitter(7, { get: () => (payload) => payloads.push(payload) });
+  const hello = (url: string) => emitter.emit({ kind: "hello", docId: 7, url, isTop: true, ts: 1 });
+  hello("before");
+  const release = emitter.hold();
+  hello("held");
+  emitter.emitClipboard("held too");
+  expect(payloads).toHaveLength(1);
+  release(() => hello("first"));
+  hello("after");
+  const reassembler = new ChunkReassembler();
+  expect(
+    payloads.map((payload) => {
+      const message = reassembler.add(payload) as AgentMsg & { url?: string; text?: string };
+      return message.url ?? message.text;
+    }),
+  ).toEqual(["before", "first", "held", "held too", "after"]);
+  expect(ids(payloads)).toEqual([0, 1, 2, 3, 4]);
+});

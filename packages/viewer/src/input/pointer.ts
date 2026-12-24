@@ -84,7 +84,8 @@ export function resolvePointerTarget(
   return null;
 }
 
-const CLICK_CONTROL = "button,a[href],summary,[role='button'],[role='menuitem'],[role='tab']";
+export const CLICK_CONTROL =
+  "button,a[href],summary,[role='button'],[role='menuitem'],[role='tab']";
 
 /**
  * The gateway finds a pointer's place from where its target is in the remote page right now. What is

@@ -8,7 +8,9 @@
  *
  * mirror-sync.ts decides what each message does to the stream state (and documents it),
  * mirror-replayer.ts builds and destroys Replayer generations, mirror-parking.ts keeps the pages of
- * tabs left behind, and mirror-editor.ts brings an editor that went apart back in step. This file holds the state and carries out the decisions.
+ * tabs left behind, mirror-editor.ts brings an editor that went apart back in step, and
+ * mirror-parts.ts and mirror-room.ts show a large change part by part. This file holds the state and
+ * carries out the decisions.
  */
 import type { Replayer } from "@rrweb/replay";
 import {
@@ -29,10 +31,13 @@ import {
 import { deepActiveElement } from "./input/keys";
 import { createParkedPages } from "./mirror-parking";
 import { createEditorCatchUp } from "./mirror-editor";
+import { afterFrame, createChangeParts } from "./mirror-parts";
+import { createPartRoom } from "./mirror-room";
 import {
   buildLive,
   destroyLive as destroyGeneration,
   disposeRtc,
+  forgetLarge,
   isCanvasMutation,
   restoreContext,
   type LiveState,
@@ -50,10 +55,13 @@ import {
 /** How long the page in view waits for the snapshot of the tab that is replacing it. */
 const TAB_SWITCH_WAIT_MS = 1_500;
 /**
- * How long a reconnect that did not resume waits for the snapshot its join payload carries. A hub
- * with none cached asks the page itself, which normally answers well within this.
+ * How long a page in view waits for what it missed, and a reconnect that did not resume for the
+ * snapshot its join payload carries. A hub with none cached asks the page itself, which normally
+ * answers well within this.
  */
 export const RECONNECT_SNAPSHOT_WAIT_MS = 5_000;
+/** A large message is on its way, and may be what is waited for: when to look again. */
+const ARRIVING_CHECK_MS = 1_000;
 /**
  * How long a snapshot asked for, or announced, may take before it is asked for again: the request
  * can be lost (a socket that was connecting), and so can the gateway's answer.
@@ -91,6 +99,11 @@ export interface Mirror {
    *   One that is gone from the page in view, with no editor focused instead, needs nothing.
    */
   reconcileEditable(reason: string, nodeId?: number): void;
+  /**
+   * The page was hidden, or is shown again, on the same connection: what it holds stays, and the
+   * gateway says what it missed, as of a tab shown again. Videos end, as nobody sees them.
+   */
+  hidden(hidden: boolean): void;
   connectionLost(): void;
   /** `resumed`: the gateway continued this replay from its cursor, so no snapshot is needed. */
   connectionRestored(resumed?: boolean): void;
@@ -121,6 +134,8 @@ export interface MirrorOpts {
   container: HTMLElement;
   pipeline: EventPipeline;
   requestResync(tab: TabId, reason: string): void;
+  /** Some of a large message is here, and the rest on its way (GatewaySocket.receiving). */
+  arriving?(): boolean;
   now?: () => number;
   /** Shared with the typing echo (pipeline/echo.ts), so its pending edits survive a rebuild. */
   restoreHooks?: RebuildRestoreHooks;
@@ -134,6 +149,12 @@ export interface MirrorOpts {
    * or the size of pictures that have come.
    */
   applying?(tab: TabId, replayer: Replayer, resize?: "ahead" | "page" | "pictures"): () => void;
+  /** What a change that comes in parts has to know of the person's scrolls, and tell of its own. */
+  scrolls?: {
+    gliding(tab: TabId): boolean;
+    expected(replayer: Replayer, scroller: Element): void;
+    shifted(tab: TabId, replayer: Replayer, scroller: Element): void;
+  };
   onSnapshotApplied?(snapshot: Snapshot): void;
   /** The page in view reported a new viewport size between snapshots. */
   onViewportResized?(tab: TabId, size: { w: number; h: number }): void;
@@ -178,13 +199,34 @@ export function createMirror(opts: MirrorOpts): Mirror {
     activeTab: null,
     snapshotPending: false,
     catchUp: null,
+    asked: false,
   };
   let state: LiveState | null = null;
-  let switchTimer: ReturnType<typeof setTimeout> | null = null;
+  const createWait = () => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const wait = {
+      clear() {
+        if (timer !== null) clearTimeout(timer);
+        timer = null;
+      },
+      start(ms: number, over: () => void) {
+        wait.clear();
+        timer = setTimeout(over, ms);
+      },
+      /** For an answer: what is arriving is not asked for again, however slow the link is. */
+      startAnswer(ms: number, late: () => void) {
+        wait.start(ms, () =>
+          opts.arriving?.() === true ? wait.startAnswer(ARRIVING_CHECK_MS, late) : late(),
+        );
+      },
+    };
+    return wait;
+  };
+  const switchWait = createWait();
   /** Asks for a snapshot if a reconnect's join payload brought none. */
-  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  const reconnectWait = createWait();
   /** Asks again for a snapshot that is pending for too long. */
-  let overdueTimer: ReturnType<typeof setTimeout> | null = null;
+  const overdueWait = createWait();
   let pendingRestore: RebuildRestorePoint | null = null;
   /** What waits for a composition to end (opts.composition), and all that came after it. */
   let held: MirrorMessage[] | null = null;
@@ -228,7 +270,10 @@ export function createMirror(opts: MirrorOpts): Mirror {
 
   const captureInteraction = () => {
     if (state !== null)
-      pendingRestore = restoreHooks.capture(state.replayer.iframe, restoreContext(state.replayer));
+      pendingRestore = restoreHooks.capture(state.replayer.iframe, {
+        ...restoreContext(state.replayer),
+        partial: state.room.isOpen(),
+      });
   };
 
   /** Clears the visible surface, and only that: hidden pages have to stay where they are. */
@@ -279,6 +324,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
     }
     live.detachInteraction();
     live.detachInteraction = () => {};
+    live.room.stop();
     parked.park(live);
   };
 
@@ -291,18 +337,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
     renderStatus(message);
   };
 
-  const clearReconnectTimer = () => {
-    if (reconnectTimer !== null) clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-  };
-
-  const clearSwitchTimer = () => {
-    if (switchTimer !== null) clearTimeout(switchTimer);
-    switchTimer = null;
-  };
-
   const endTabSwitch = () => {
-    clearSwitchTimer();
+    switchWait.clear();
     sync.catchUp = null;
     delete opts.container.dataset.switching;
     // Without a connection the page in view stays, though another tab was chosen meanwhile.
@@ -311,43 +347,36 @@ export function createMirror(opts: MirrorOpts): Mirror {
 
   /**
    * The page is shown and takes input at once; the gateway says what it has missed, and refuses
-   * input made on a document the tab has left meanwhile (its messages name their epoch).
+   * input made on a document the tab has left meanwhile (its messages name their epoch). Without an
+   * answer the whole page is asked for, but one that comes after all is still taken.
    */
   const awaitCatchUp = (tab: TabId) => {
     sync.catchUp = "waiting";
-    switchTimer = setTimeout(() => {
-      switchTimer = null;
+    switchWait.startAnswer(RECONNECT_SNAPSHOT_WAIT_MS, () => {
       if (sync.catchUp !== "waiting") return;
-      sync.catchUp = null;
-      requestFreshSnapshot(tab, "tab selected");
-    }, TAB_SWITCH_WAIT_MS);
+      sync.asked = true;
+      opts.requestResync(tab, "tab selected");
+      awaitCatchUp(tab);
+    });
   };
 
-  const clearOverdueTimer = () => {
-    if (overdueTimer !== null) clearTimeout(overdueTimer);
-    overdueTimer = null;
-  };
-
-  const armOverdueTimer = () => {
-    clearOverdueTimer();
-    overdueTimer = setTimeout(() => {
-      overdueTimer = null;
+  const awaitOverdue = () =>
+    overdueWait.startAnswer(SNAPSHOT_OVERDUE_MS, () => {
       const tab = sync.activeTab;
       if (!sync.snapshotPending || tab === null) return;
       // Still pending: the request or its answer was lost. Without this the page would wait,
       // ignoring every delta, until the connection itself was lost.
       opts.requestResync(tab, "snapshot overdue");
-      armOverdueTimer();
-    }, SNAPSHOT_OVERDUE_MS);
-  };
+      awaitOverdue();
+    });
 
   const setSnapshotPending = (pending: boolean) => {
     const was = sync.snapshotPending;
     sync.snapshotPending = pending;
     if (pending) opts.container.dataset.resyncPending = "true";
     else delete opts.container.dataset.resyncPending;
-    if (!pending) clearOverdueTimer();
-    else if (!was) armOverdueTimer();
+    if (!pending) overdueWait.clear();
+    else if (!was) awaitOverdue();
   };
 
   const awaitSnapshot = (tab: TabId) => {
@@ -377,7 +406,10 @@ export function createMirror(opts: MirrorOpts): Mirror {
     }
     try {
       const processed = opts.pipeline.run(event, { tab: live.tab, nowMs: now() });
-      if (processed !== null) live.replayer.addEvent(processed);
+      if (processed !== null) {
+        live.replayer.addEvent(processed);
+        forgetLarge(live.replayer, processed);
+      }
       return true;
     } catch (cause) {
       const detail = cause instanceof Error ? cause.message : String(cause);
@@ -386,11 +418,17 @@ export function createMirror(opts: MirrorOpts): Mirror {
     }
   };
 
+  const parts = createChangeParts({
+    apply: (delta) => applyDelta(delta),
+    nextFrame: (shown) => afterFrame(opts.container.ownerDocument.defaultView!, shown),
+  });
+
   const rebuild = (message: Snapshot) => {
     // scripts/perf-load.mjs reads these from the page's performance timeline.
     const rebuildStart = performance.now();
     held = null;
     editor.reset();
+    parts.reset();
     endTabSwitch();
     if (message.reason === "nav" || (state !== null && state.tab !== message.tab)) {
       pendingRestore = null;
@@ -428,6 +466,19 @@ export function createMirror(opts: MirrorOpts): Mirror {
       onRestoreUnused: (point) => {
         pendingRestore = point;
       },
+      createRoom: (replayer) =>
+        createPartRoom({
+          node: (id) => replayer.getMirror().getNode(id) as Node | null,
+          gliding: () => opts.scrolls?.gliding(message.tab) === true,
+          expected: (scroller) => opts.scrolls?.expected(replayer, scroller),
+          shifted: (scroller) => opts.scrolls?.shifted(message.tab, replayer, scroller),
+          place: ({ id, x, y, end }) =>
+            void addEvent(state!, {
+              type: EventType.IncrementalSnapshot,
+              timestamp: now(),
+              data: { source: IncrementalSource.Scroll, id, x, y, ...(end && { end }) },
+            }),
+        }),
       ...(opts.watchReplayer === undefined
         ? {}
         : { watchReplayer: (replayer: Replayer) => opts.watchReplayer!(message.tab, replayer) }),
@@ -448,20 +499,24 @@ export function createMirror(opts: MirrorOpts): Mirror {
     performance.measure("mirror-rebuild", { start: rebuildStart, detail: message.tab });
   };
 
-  const applyDelta = (message: Delta) => {
+  /** Whether the page in view took it. */
+  const applyDelta = (message: Delta): boolean => {
     const { plan, catchUp } = planDelta(sync, state, message);
-    if (plan.kind === "apply" && removesComposed(state!, plan.data)) return hold(state!, message);
+    if (plan.kind === "apply" && removesComposed(state!, plan.data)) {
+      hold(state!, message);
+      return false;
+    }
     sync.catchUp = catchUp;
     switch (plan.kind) {
       case "ignore":
-        return;
+        return false;
       case "resync-unshown":
         if (sync.activeTab === null) sync.activeTab = message.tab;
         requestFreshSnapshot(message.tab, plan.reason);
-        return;
+        return false;
       case "resync":
         requestFreshSnapshot(message.tab, plan.reason);
-        return;
+        return false;
       case "apply": {
         const live = state!;
         const resize = plan.data.some((event) => viewportResize(event))
@@ -471,7 +526,10 @@ export function createMirror(opts: MirrorOpts): Mirror {
             : undefined;
         const applied = opts.applying?.(live.tab, live.replayer, resize);
         for (const event of plan.data) {
-          if (!addEvent(live, event)) return;
+          const makeRoom = live.room.applying(event);
+          if (makeRoom === null) continue;
+          if (!addEvent(live, event)) return false;
+          makeRoom();
           const size = viewportResize(event);
           if (size !== null && state === live) {
             // The replay resizes its frame; the fit and the size agreement follow it.
@@ -483,6 +541,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
         applied?.();
         live.nextSeq = plan.seq + plan.data.length;
         opts.onApplied?.(live.tab, live.epoch, live.nextSeq);
+        return true;
       }
     }
   };
@@ -515,7 +574,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
 
   /** Keeps a message, and what follows it, until the composition open in the page in view ends. */
   const hold = (live: LiveState, message: MirrorMessage) => {
-    held = [message];
+    held = [message, ...parts.drain()];
     editor.holdRebuild(live, () => {
       if (held === null) return;
       const waiting = held;
@@ -535,8 +594,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
     if (opts.composition?.open() !== true) return false;
     awaitSnapshot(message.tab);
     // It is here: nothing is overdue.
-    clearReconnectTimer();
-    clearOverdueTimer();
+    reconnectWait.clear();
+    overdueWait.clear();
     hold(live, message);
     return true;
   };
@@ -557,9 +616,12 @@ export function createMirror(opts: MirrorOpts): Mirror {
 
   const selectTab = (tab: TabId) => {
     if (tab === sync.activeTab) return;
+    parts.settle();
+    parts.reset();
     held = null;
     editor.cancel();
     sync.activeTab = tab;
+    sync.asked = false;
     pendingRestore = null;
     setSnapshotPending(false);
     endTabSwitch();
@@ -593,14 +655,13 @@ export function createMirror(opts: MirrorOpts): Mirror {
       state.stage.inert = true;
       opts.container.dataset.switching = "true";
     }
-    switchTimer = setTimeout(() => {
-      switchTimer = null;
+    switchWait.start(TAB_SWITCH_WAIT_MS, () => {
       delete opts.container.dataset.switching;
       if (sync.activeTab !== tab || state?.tab === tab) return;
       setAside("正在切换标签页…");
       // Already set when the gateway has answered and its snapshot is on the way.
       requestFreshSnapshot(tab, "tab selected");
-    }, TAB_SWITCH_WAIT_MS);
+    });
   };
 
   /** A `caught-up` (live tree): the tail the page lacked came just before it. */
@@ -630,6 +691,14 @@ export function createMirror(opts: MirrorOpts): Mirror {
 
   const mirror: Mirror = {
     handle(msg) {
+      // These say where the page stands, so all that came before them has to be there.
+      if (
+        msg.t === "snapshot" ||
+        msg.t === "resync" ||
+        msg.t === "caught-up" ||
+        msg.t === "subtree"
+      )
+        parts.settle();
       if (held !== null && ["delta", "caught-up", "subtree", "resync"].includes(msg.t)) {
         held.push(msg);
         return;
@@ -652,7 +721,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
           }
           switch (snapshotDecision(sync, state, msg)) {
             case "confirm":
-              clearSwitchTimer();
+              switchWait.clear();
               sync.catchUp = "snapshot";
               commitSnapshot(state!, msg);
               break;
@@ -664,7 +733,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
           }
           break;
         case "delta":
-          applyDelta(msg);
+          parts.take(msg);
           break;
         case "caught-up":
           // An editor's catch-up answered without its subtree: the page has removed that editor
@@ -682,18 +751,17 @@ export function createMirror(opts: MirrorOpts): Mirror {
           if (editor.awaiting(msg.tab) && state?.tab === msg.tab) break;
           switch (resyncDecision(sync, state, msg.tab)) {
             case "catch-up-answered": {
-              sync.catchUp = catchUpAnswered(sync.catchUp);
+              sync.catchUp = catchUpAnswered(sync.catchUp ?? "waiting");
+              sync.asked = false;
               // A hub with no snapshot cached answers with the resync alone, and its snapshot
               // follows when the page sends one. The page is not current until a snapshot confirms
               // it: if none comes, ask for one rather than leave it so.
-              clearSwitchTimer();
-              const tab = msg.tab;
-              switchTimer = setTimeout(() => {
-                switchTimer = null;
+              const { tab } = msg;
+              switchWait.startAnswer(RECONNECT_SNAPSHOT_WAIT_MS, () => {
                 if (sync.catchUp !== "answered" || sync.activeTab !== tab) return;
                 sync.catchUp = null;
                 requestFreshSnapshot(tab, "catch-up without snapshot");
-              }, RECONNECT_SNAPSHOT_WAIT_MS);
+              });
               break;
             }
             case "await-snapshot":
@@ -724,12 +792,25 @@ export function createMirror(opts: MirrorOpts): Mirror {
     },
     compositionEnded: editor.goOn,
     reconcileEditable: editor.reconcile,
+    hidden(hidden) {
+      if (hidden) {
+        if (state !== null) endMedia(state);
+        return;
+      }
+      // What is here already is not to be sent again.
+      parts.settle();
+      const tab = sync.activeTab;
+      if (tab === null) return;
+      if (state?.tab === tab && !state.needsSnapshot && !sync.snapshotPending) awaitCatchUp(tab);
+      notifyHeld();
+    },
     connectionLost() {
+      parts.settle();
       held = null;
       editor.cancel();
-      clearReconnectTimer();
-      parked.dropAll();
+      reconnectWait.clear();
       endTabSwitch();
+      sync.asked = false;
       if (state === null) renderStatus("连接已断开，正在重连…");
       else {
         endMedia(state);
@@ -739,7 +820,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
     },
     connectionRestored(resumed = false) {
       delete opts.container.dataset.connectionStale;
-      clearReconnectTimer();
+      reconnectWait.clear();
       const tab = sync.activeTab;
       if (tab === null) return;
       if (resumed) {
@@ -756,10 +837,9 @@ export function createMirror(opts: MirrorOpts): Mirror {
       // A connection that did not resume opens with the tab's resync and cached snapshot, so
       // asking for another would only rebuild the page twice. Ask only if none comes.
       awaitSnapshot(tab);
-      reconnectTimer = setTimeout(() => {
-        reconnectTimer = null;
+      reconnectWait.startAnswer(RECONNECT_SNAPSHOT_WAIT_MS, () => {
         if (sync.snapshotPending && sync.activeTab === tab) opts.requestResync(tab, "ws reconnect");
-      }, RECONNECT_SNAPSHOT_WAIT_MS);
+      });
     },
     resumeCursor() {
       if (state === null || state.needsSnapshot || state.tab !== sync.activeTab) return null;
@@ -788,8 +868,9 @@ export function createMirror(opts: MirrorOpts): Mirror {
     teardown() {
       held = null;
       editor.reset();
-      clearReconnectTimer();
-      clearOverdueTimer();
+      parts.reset();
+      reconnectWait.clear();
+      overdueWait.clear();
       endTabSwitch();
       parked.dropAll();
       pendingRestore = null;
@@ -797,6 +878,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
       setSnapshotPending(false);
       delete opts.container.dataset.connectionStale;
       sync.activeTab = null;
+      sync.asked = false;
     },
   };
   return mirror;

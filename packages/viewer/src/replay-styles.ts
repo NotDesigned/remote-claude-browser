@@ -3,6 +3,8 @@
  * FullSnapshot, and the cursor overlay's own enforcement. Each rule says why it is there.
  */
 
+import { PRESSED_ATTRIBUTE } from "./input/press-mark";
+
 /**
  * rrweb's cursor is useful replay chrome, but it must never become an input surface. The
  * insertStyleRules copy is installed in every rebuilt replay document; the inline enforcement
@@ -71,6 +73,9 @@ export const REPLAY_CARET_RULES = [
   "[data-caret] { display: none !important; }",
 ];
 
+/** A control pressed here, until the page has dealt with it (input/press-mark.ts): on any colour. */
+const REPLAY_PRESSED_RULE = `[${PRESSED_ATTRIBUTE}] { box-shadow: inset 0 0 0 100vmax rgb(128 128 128 / 20%) !important; }`;
+
 /** Every rule, in the order the replay document gets them. */
 export const REPLAY_STYLE_RULES: readonly string[] = [
   REPLAY_CURSOR_PASSTHROUGH_RULE,
@@ -78,4 +83,5 @@ export const REPLAY_STYLE_RULES: readonly string[] = [
   ...REPLAY_THUMBNAIL_RULES,
   ...REPLAY_ANCHOR_RULES,
   ...REPLAY_CARET_RULES,
+  REPLAY_PRESSED_RULE,
 ];

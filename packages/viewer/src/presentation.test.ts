@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EventType, type Down, type Up } from "@mirror/protocol";
 import type { Mirror } from "./mirror";
-import { createPresentation, defersViewport, editingIn } from "./presentation";
+import { BRIEF_LOSS_MS, createPresentation, defersViewport, editingIn } from "./presentation";
 
 function snapshot(tab = "a", w = 1280, h = 800): Extract<Down, { t: "snapshot" }> {
   return {
@@ -35,11 +35,16 @@ function fixture(entryTab: string | null = null) {
     clientHeight: 800,
     inert: false,
     contains: () => false,
-    ownerDocument: { defaultView: { devicePixelRatio: 1 }, activeElement: null as unknown },
+    ownerDocument: {
+      defaultView: { devicePixelRatio: 1 },
+      activeElement: null as unknown,
+      hidden: false,
+    },
   };
   const mirror = {
     handle: vi.fn(),
     reconcileEditable: vi.fn(),
+    hidden: vi.fn(),
     connectionLost: vi.fn(),
     connectionRestored: vi.fn(),
     resumeCursor: vi.fn<Mirror["resumeCursor"]>(() => ({ tab: "a", epoch: 2, nextSeq: 4 })),
@@ -58,6 +63,7 @@ function fixture(entryTab: string | null = null) {
   const send = vi.fn<(message: Up) => void>();
   const onLeaveTab = vi.fn<() => void>();
   const onInputReady = vi.fn<(ready: boolean) => void>();
+  const onGone = vi.fn<() => void>();
   const controller = createPresentation({
     host: host as unknown as HTMLElement,
     mirror,
@@ -70,6 +76,8 @@ function fixture(entryTab: string | null = null) {
     onTabMode: vi.fn(),
     onViewMode: vi.fn(),
     onInputReady,
+    hold: vi.fn(),
+    onGone,
     onPaint: vi.fn(),
   });
   const hello = (role: "driver" | "viewer" = "driver", resumed?: string[]) =>
@@ -86,7 +94,18 @@ function fixture(entryTab: string | null = null) {
     if (last.t !== "nav" || last.number === undefined) throw new Error("no numbered activation");
     return last.number;
   };
-  return { host, mirror, controller, send, hello, sent, onLeaveTab, onInputReady, click };
+  return {
+    host,
+    mirror,
+    controller,
+    send,
+    hello,
+    sent,
+    onLeaveTab,
+    onInputReady,
+    onGone,
+    click,
+  };
 }
 
 afterEach(() => vi.useRealTimers());
@@ -336,18 +355,137 @@ describe("viewer presentation", () => {
     }
   });
 
-  it("asks nothing of a new connection that was asked of the last, nor of an older gateway", () => {
-    const { controller, click, hello } = fixture();
-    click("b");
+  it("asks a new connection for the tab the last one did not answer for", () => {
+    const { controller, click, hello, sent } = fixture();
+    const number = click("b");
     controller.connectionChanged("closed", true);
-    click("b");
+    controller.connectionChanged("open", true);
+    hello();
+    const again = sent().at(-1)!;
+    expect(again).toMatchObject({ t: "nav", tab: "b", action: "activate" });
+    // The new connection's first list is from before that.
+    controller.handle(tabs("a", number));
+    expect(controller.activeTab()).toBe("b");
+    controller.handle(tabs("b", again.t === "nav" ? again.number : undefined));
+    expect(controller.activeTab()).toBe("b");
+
+    // Answered, it is not asked for again: the page may have opened another tab since.
+    controller.connectionChanged("closed", true);
     controller.connectionChanged("open", true);
     hello();
     controller.handle(tabs("a"));
     expect(controller.activeTab()).toBe("a");
+    // A gateway from before the numbers is taken at its word.
     click("b");
     controller.handle({ t: "tabs", tabs: tabs("a").tabs });
     expect(controller.activeTab()).toBe("a");
+  });
+
+  describe("a connection lost for a moment", () => {
+    const lost = () => {
+      const f = fixture();
+      f.controller.snapshotApplied(snapshot());
+      f.onInputReady.mockClear();
+      f.controller.connectionChanged("closed", true);
+      f.controller.connectionChanged("connecting", true);
+      return f;
+    };
+
+    it("changes nothing for whoever looks, and what is done meanwhile can wait", () => {
+      const { controller, host, onInputReady, onGone, hello } = lost();
+      vi.advanceTimersByTime(BRIEF_LOSS_MS - 1);
+      expect(host.inert).toBe(false);
+      expect(controller.canInput("a", "dom")).toBe(false);
+      expect(controller.brieflyLost()).toBe(true);
+      expect(controller.inputGoes("a", "dom")).toBe("later");
+      expect(controller.inputGoes("b", "dom")).toBe("nowhere");
+      expect(onInputReady).not.toHaveBeenCalled();
+      controller.connectionChanged("open", true);
+      hello("driver", ["a"]);
+      expect(controller.canInput("a", "dom")).toBe(true);
+      expect(controller.brieflyLost()).toBe(false);
+      // What waited goes now.
+      expect(onInputReady.mock.calls).toEqual([[true]]);
+      vi.advanceTimersByTime(BRIEF_LOSS_MS);
+      expect(onGone).not.toHaveBeenCalled();
+      expect(host.inert).toBe(false);
+    });
+
+    it("is said once it has lasted", () => {
+      const { controller, host, onInputReady, onGone, hello } = lost();
+      vi.advanceTimersByTime(BRIEF_LOSS_MS);
+      expect(host.inert).toBe(true);
+      expect(onInputReady.mock.calls).toEqual([[false]]);
+      expect(onGone).toHaveBeenCalledOnce();
+      expect(controller.brieflyLost()).toBe(false);
+      controller.connectionChanged("closed", true);
+      expect(controller.brieflyLost()).toBe(false);
+      controller.connectionChanged("open", true);
+      hello("driver", ["a"]);
+      expect(host.inert).toBe(false);
+    });
+
+    it("lasts from when the page is seen", () => {
+      const f = fixture();
+      f.controller.snapshotApplied(snapshot());
+      f.host.ownerDocument.hidden = true;
+      f.controller.connectionChanged("closed", true);
+      vi.advanceTimersByTime(60 * 60_000);
+      expect(f.onGone).not.toHaveBeenCalled();
+      f.host.ownerDocument.hidden = false;
+      f.controller.seen();
+      f.controller.seen();
+      vi.advanceTimersByTime(BRIEF_LOSS_MS - 1);
+      expect(f.host.inert).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(f.onGone).toHaveBeenCalledOnce();
+    });
+
+    it("is no secret when another page took over", () => {
+      const { controller, host } = lost();
+      controller.connectionChanged("replaced", true);
+      expect(controller.brieflyLost()).toBe(false);
+      expect(host.inert).toBe(true);
+      expect(controller.isDriver()).toBe(false);
+    });
+
+    it("goes unsaid too while the page in view is not usable yet, as after a switch", () => {
+      const { controller, host, onInputReady, onGone, hello, click } = fixture();
+      controller.snapshotApplied(snapshot());
+      click("b");
+      expect(host.inert).toBe(true);
+      onInputReady.mockClear();
+      controller.connectionChanged("closed", true);
+      expect(controller.brieflyLost()).toBe(true);
+      vi.advanceTimersByTime(BRIEF_LOSS_MS - 1);
+      expect(onGone).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(onGone).toHaveBeenCalledOnce();
+      expect(host.inert).toBe(true);
+      expect(onInputReady).not.toHaveBeenCalled();
+      // Without a connection there is none to lose.
+      controller.connectionChanged("closed", true);
+      expect(controller.brieflyLost()).toBe(false);
+      controller.connectionChanged("open", true);
+      hello();
+      controller.connectionChanged("closed", true);
+      expect(controller.brieflyLost()).toBe(true);
+    });
+
+    it("is said at once when the session's pages were closed", () => {
+      const { controller, host, onInputReady } = fixture();
+      controller.snapshotApplied(snapshot());
+      onInputReady.mockClear();
+      controller.connectionChanged("closed", true, "asleep");
+      expect(controller.brieflyLost()).toBe(false);
+      expect(controller.inputGoes("a", "dom")).toBe("later");
+      expect(host.inert).toBe(true);
+      expect(onInputReady.mock.calls).toEqual([[false]]);
+      // Nor does the wait begin as the page comes on screen, or with the next try.
+      controller.seen();
+      controller.connectionChanged("connecting", true, "asleep");
+      expect(controller.brieflyLost()).toBe(false);
+    });
   });
 
   it("uses pixel snapshots only for geometry and gates delayed input to the owning mode", () => {
@@ -439,6 +577,7 @@ describe("viewer presentation", () => {
       controller.snapshotApplied(snapshot());
       expect(host.inert).toBe(false);
       controller.connectionChanged("closed", true);
+      vi.advanceTimersByTime(BRIEF_LOSS_MS);
       return host.inert;
     };
     expect(lose()).toBe(true);

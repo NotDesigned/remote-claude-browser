@@ -10,7 +10,8 @@
   - a menu as Radix opens it: in a portal, placed by reading its layout, with the rest of the page
     hidden from assistive technology and closed to the pointer;
   - a route change that puts a conversation of the same size in the main column in one go, as
-    React commits it.
+    React commits it, and goes to its end;
+  - pictures, tables and the cards of artifacts between the text.
 
   Every change that answers an action carries that action's marker, "rb~<n>~", so that it can be
   found in what the recorder sends. window.bench is the bench's own access to the page.
@@ -108,7 +109,63 @@
             ),
           );
         };
-        const user = () =>
+        /** Four pictures of the page are asked for, each by many turns. */
+        const picture = () =>
+          h(
+            "figure",
+            { class: `flex ${utilities(4)}` },
+            h("img", {
+              src: `/picture/${Math.floor(random() * 4)}.svg`,
+              alt: "",
+              loading: "lazy",
+              class: `picture ${utilities(3)}`,
+            }),
+          );
+        const table = () =>
+          h(
+            "div",
+            { class: `overflow-x-auto ${utilities(3)}` },
+            h(
+              "table",
+              { class: utilities(4) },
+              h(
+                "thead",
+                {},
+                h(
+                  "tr",
+                  {},
+                  ...["File", "Before", "After"].map((name) =>
+                    h("th", { class: utilities(4) }, name),
+                  ),
+                ),
+              ),
+              h(
+                "tbody",
+                {},
+                ...[1, 2, 3, 4].map(() =>
+                  h(
+                    "tr",
+                    {},
+                    ...[1, 2, 3].map(() => h("td", { class: utilities(4) }, sentence(2))),
+                  ),
+                ),
+              ),
+            ),
+          );
+        const artifact = () =>
+          h(
+            "button",
+            { type: "button", class: `artifact ${utilities(8)}` },
+            h("div", { class: `flex ${utilities(3)}` }, icon()),
+            h(
+              "div",
+              { class: utilities(4) },
+              h("div", { class: utilities(3) }, sentence(3)),
+              h("div", { class: utilities(3) }, "Document"),
+            ),
+            iconButton("Download"),
+          );
+        const user = (index) =>
           h(
             "div",
             { class: `group turn ${utilities(5)}`, "data-testid": "user-message-row" },
@@ -119,6 +176,7 @@
                 "div",
                 { "data-testid": "user-message", class: utilities(4) },
                 h("p", { class: `whitespace-pre-wrap ${utilities(2)}` }, sentence(14)),
+                ...(index % 5 === 0 ? [picture()] : []),
               ),
             ),
             h("div", { class: `toolbar ${utilities(6)}` }, iconButton("Retry"), iconButton("Edit")),
@@ -166,6 +224,8 @@
                   ...[1, 2, 3].map(() => h("li", { class: utilities(4) }, sentence(8))),
                 ),
                 ...(index % 3 === 0 ? [code()] : []),
+                ...(index % 4 === 0 ? [artifact()] : []),
+                ...(index % 6 === 0 ? [table()] : []),
               ),
             ),
             h(
@@ -278,11 +338,17 @@
             h("header", { class: `flex ${utilities(5)}` }, title),
             scroller,
             h("div", { class: `dock ${utilities(5)}` }, toBottom, composer),
-            h("div", { id: "end", "data-end": marker }),
           );
           for (let index = 0; made - before < target - sideNodes; index += 1) {
-            thread.append(user(), reply(index));
+            thread.append(user(index), reply(index));
           }
+          element.append(
+            h("div", {
+              id: "end",
+              "data-end": marker,
+              "data-elements": String(thread.querySelectorAll("*").length),
+            }),
+          );
           return { element, scroller, thread, composer };
         };
         const show = (main, route, marker) => {
@@ -315,6 +381,7 @@
               document.querySelector(".item.current")?.classList.remove("current");
               link.classList.add("current");
               current = show(main, route, marker);
+              if (streaming !== undefined) bench.stream(true);
             });
           });
           link.addEventListener("mouseenter", (event) =>

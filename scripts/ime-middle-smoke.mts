@@ -395,10 +395,13 @@ async function moved(who: Person, round: number, wrong: string[]) {
   return gaveUp(who, reloaded ? "" : "今天", wrong);
 }
 
-/** Types without a connection, with another size to agree on once there is one again. */
+/**
+ * Types without a connection, for longer than a loss goes unsaid (BRIEF_LOSS_MS), with another size
+ * to agree on once there is one again.
+ */
 async function typeAway(who: Person, word: string): Promise<void> {
   const { page } = who.viewer;
-  void who.viewer.drop(1_000);
+  void who.viewer.drop(2_300);
   await compose(who, word);
   const { width, height } = page.viewportSize()!;
   await page.setViewportSize({ width: width - 20, height });
@@ -431,15 +434,21 @@ async function tabs(who: Person, wrong: string[]) {
     void viewer.drop(3_000);
     await compose(who, "今天");
     await strip.last().click();
-    // An attempt to connect has failed by then.
+    // The page kept of it is shown at once.
     await delay(1_300);
     await press(who, composer.x + 60, composer.y + 10);
     await delay(100);
     await compose(who, "公园");
+    // Each tab has what was typed in it: the one chosen meanwhile, and the other once it is back.
+    await viewer.shows("other");
+    await settled(who);
+    const chosen = await viewer.remote(other, COMPOSER);
+    if (chosen !== "公园") wrong.push(`the tab chosen meanwhile held ${chosen}`);
+    await strip.first().click();
     await viewer.shows("first");
     await settled(who);
     const first = await there(who, COMPOSER);
-    if (first !== "今天") wrong.push(`the tab typed in held ${first}`);
+    if (first !== "今天") wrong.push(`the tab typed in first held ${first}`);
 
     await pressField(who, "#composer");
     await typeAway(who, "天气");
@@ -448,7 +457,7 @@ async function tabs(who: Person, wrong: string[]) {
     await there(who, `void (location.href = "${pages}/?page=next")`);
     await delay(link.rttMs + 700);
     const second = await viewer.remote(other, COMPOSER);
-    if (second !== "") wrong.push(`the tab not typed in held ${second}`);
+    if (second !== "公园") wrong.push(`the tab not typed in held ${second}`);
     await strip.first().click();
     await viewer.shows("next");
     return await gaveUp(who, "", wrong);

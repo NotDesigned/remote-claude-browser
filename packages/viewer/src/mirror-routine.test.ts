@@ -52,6 +52,8 @@ const fakeRrweb = vi.hoisted(() => {
     };
     readonly iframe: HTMLIFrameElement;
     readonly added: eventWithTime[] = [];
+    /** What rrweb keeps of what it was given. */
+    readonly service: { state: { context: { events: eventWithTime[] } } };
     readonly handlers = new Map<string, Set<() => void>>();
     readonly config: {
       insertStyleRules?: string[];
@@ -74,6 +76,7 @@ const fakeRrweb = vi.hoisted(() => {
     constructor(events: eventWithTime[], config: FakeReplayer["config"]) {
       this.config = config;
       this.initialEvents = events;
+      this.service = { state: { context: { events: [...events] } } };
       this.mediaElements = FakeReplayer.nextMediaElements;
       FakeReplayer.nextMediaElements = [];
       this.iframe = {
@@ -149,6 +152,7 @@ const fakeRrweb = vi.hoisted(() => {
         throw new Error("synthetic add failure");
       }
       this.added.push(event);
+      this.service.state.context.events.push(event);
       if (event.type === EventType.FullSnapshot) {
         for (const handler of [...(this.handlers.get("fullsnapshot-rebuilded") ?? [])]) handler();
       }
@@ -307,7 +311,7 @@ describe("D10 recovery triggers", () => {
       ({
         type: EventType.IncrementalSnapshot,
         timestamp: 1001,
-        data: { source: IncrementalSource.Mutation, attributes: [{ id: 2, attributes }] },
+        data: { source: IncrementalSource.Mutation, adds: [], attributes: [{ id: 2, attributes }] },
       }) as unknown as eventWithTime;
     [delta(1001), attributes({ class: "a" }), attributes({ [NATURAL_SIZE]: "300 160" })].forEach(
       (event, index) =>
@@ -319,6 +323,86 @@ describe("D10 recovery triggers", () => {
       ["T1", replayer, undefined],
       ["T1", replayer, "pictures"],
     ]);
+    mirror.teardown();
+    fakeRrweb.FakeReplayer.instances.length = 0;
+  });
+
+  it("shows a large change part by part, and all of it before anything that says where it is", () => {
+    const frames: (() => void)[] = [];
+    const view = {
+      requestAnimationFrame: (shown: () => void) => frames.push(shown),
+      setTimeout: (run: () => void, ms: number) => void (ms === 0 && run()),
+      clearTimeout: () => {},
+    };
+    const document = Object.assign(new FakeDocument(), { defaultView: view });
+    const mirror = createMirror({
+      container: new FakeElement(document) as unknown as HTMLElement,
+      pipeline: new EventPipeline(),
+      requestResync: () => {},
+    });
+    mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [full(1000)] });
+    const { added } = fakeRrweb.FakeReplayer.instances.at(-1)!;
+    const part = (seq: number, more: boolean) =>
+      mirror.handle({
+        t: "delta",
+        tab: "T1",
+        epoch: 1,
+        seq,
+        data: [
+          {
+            type: EventType.IncrementalSnapshot,
+            timestamp: seq,
+            data: {
+              source: IncrementalSource.Mutation,
+              attributes: [],
+              adds: [],
+              ...(more && { more: [] }),
+            },
+          } as unknown as eventWithTime,
+        ],
+      });
+    for (const seq of [2, 3, 4]) part(seq, seq < 4);
+    expect(added).toHaveLength(1);
+    frames.shift()!();
+    expect([added.length, mirror.resumeCursor()?.nextSeq]).toEqual([2, 4]);
+    mirror.handle({ t: "caught-up", tab: "T1", epoch: 1, seq: 4 });
+    expect(added).toHaveLength(3);
+    // A page shown again says what it holds, and is not sent that once more.
+    for (const seq of [5, 6, 7]) part(seq, seq < 7);
+    mirror.hidden(true);
+    mirror.hidden(false);
+    expect(mirror.heldCursors()).toEqual([{ tab: "T1", epoch: 1, nextSeq: 8 }]);
+    mirror.teardown();
+    fakeRrweb.FakeReplayer.instances.length = 0;
+  });
+
+  it("keeps no large change in the replay once it is applied", () => {
+    const mirror = createMirror({
+      container: new FakeElement(new FakeDocument()) as unknown as HTMLElement,
+      pipeline: new EventPipeline(),
+      requestResync: () => {},
+    });
+    const snapshot = [meta(999, 800, 600), full(1000)];
+    mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: snapshot });
+    const { service } = fakeRrweb.FakeReplayer.instances.at(-1)!;
+    const change = (seq: number, nodes: number) => {
+      const data = {
+        source: IncrementalSource.Mutation,
+        attributes: [],
+        adds: Array.from({ length: nodes }, (_, id) => ({
+          parentId: 1,
+          nextId: null,
+          node: { id },
+        })),
+      };
+      const event = { type: EventType.IncrementalSnapshot, timestamp: 1_000 + seq, data };
+      const events = [event] as unknown as eventWithTime[];
+      mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq, data: events });
+    };
+    change(2, 3);
+    expect(service.state.context.events).toHaveLength(3);
+    change(3, 2_000);
+    expect(service.state.context.events).toEqual(snapshot);
     mirror.teardown();
     fakeRrweb.FakeReplayer.instances.length = 0;
   });
@@ -447,6 +531,8 @@ describe("D10 recovery triggers", () => {
 
   describe("returning to a tab left behind", () => {
     function tabs(parkedTabs = 2) {
+      /** A large message is on its way. */
+      const link = { arriving: false };
       vi.useFakeTimers();
       fakeRrweb.FakeReplayer.instances.length = 0;
       const container = new FakeElement(new FakeDocument());
@@ -456,6 +542,7 @@ describe("D10 recovery triggers", () => {
         container: container as unknown as HTMLElement,
         pipeline: new EventPipeline(),
         requestResync,
+        arriving: () => link.arriving,
         onSnapshotApplied: applied,
         parkedTabs,
       });
@@ -464,7 +551,7 @@ describe("D10 recovery triggers", () => {
         mirror.handle({ t: "resync", tab });
         mirror.handle({ t: "snapshot", tab, epoch, seq: 1, data: [full(at)] });
       };
-      return { container, mirror, requestResync, applied, open };
+      return { container, mirror, requestResync, applied, open, link };
     }
     const replayers = () => fakeRrweb.FakeReplayer.instances;
     afterEach(() => {
@@ -668,19 +755,69 @@ describe("D10 recovery triggers", () => {
       mirror.teardown();
     });
 
-    it("retries a silent tab switch, and rebuilds the page from the snapshot", () => {
-      const { container, mirror, requestResync, open } = tabs();
+    it("asks again about a silent tab switch, and goes by the snapshot", () => {
+      const { mirror, requestResync, open } = tabs();
       open("T1");
-      const stage = container.children[0] as unknown as { inert?: boolean };
       open("T2");
 
       mirror.selectTab("T1");
-      vi.advanceTimersByTime(1_500);
+      vi.advanceTimersByTime(RECONNECT_SNAPSHOT_WAIT_MS);
 
       expect(requestResync).toHaveBeenCalledExactlyOnceWith("T1", "tab selected");
-      mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [full(1000)] });
-      expect(container.children[0] as unknown as { inert?: boolean }).not.toBe(stage);
-      expect(mirror.resumeCursor()?.tab).toBe("T1");
+      mirror.handle({ t: "resync", tab: "T1" });
+      mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 7, data: [full(1000)] });
+      expect(mirror.getReplayer()).toBe(replayers()[2]);
+      expect(mirror.resumeCursor()).toEqual({ tab: "T1", epoch: 1, nextSeq: 8 });
+      vi.advanceTimersByTime(60_000);
+      expect(requestResync).toHaveBeenCalledOnce();
+      mirror.teardown();
+    });
+
+    it("takes what it missed however late it comes, and is not rebuilt for having asked", () => {
+      const { mirror, requestResync, open } = tabs();
+      open("T1");
+      mirror.hidden(true);
+      mirror.hidden(false);
+      vi.advanceTimersByTime(RECONNECT_SNAPSHOT_WAIT_MS);
+      expect(requestResync).toHaveBeenCalledExactlyOnceWith("T1", "tab selected");
+      // It stands where it stood: a connection lost now can go on from there.
+      expect(mirror.resumeCursor()).toEqual({ tab: "T1", epoch: 1, nextSeq: 2 });
+
+      mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq: 2, data: [delta(1001), delta(1002)] });
+      mirror.handle({ t: "caught-up", tab: "T1", epoch: 1, seq: 3 });
+      // The answer to the question, which went out before that came.
+      mirror.handle({ t: "resync", tab: "T1" });
+      mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq: 4, data: [delta(1003)] });
+      mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 4, data: [full(1000)] });
+      mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq: 5, data: [delta(1004)] });
+      expect(replayers()).toHaveLength(1);
+      expect(replayers()[0]?.added.map((event) => event.timestamp)).toEqual([
+        1001, 1002, 1003, 1004,
+      ]);
+      vi.advanceTimersByTime(60_000);
+      expect(requestResync).toHaveBeenCalledOnce();
+
+      // That was the one: the next resync is the gateway's own, and starts the tab anew.
+      mirror.handle({ t: "resync", tab: "T1" });
+      expect(mirror.resumeCursor()).toBeNull();
+      mirror.teardown();
+    });
+
+    it.each([
+      ["what a page shown again missed", "tab selected", false],
+      ["the snapshot its answer announced", "catch-up without snapshot", true],
+    ])("does not ask for %s while it is arriving", (_, reason, answered) => {
+      const { mirror, requestResync, open, link } = tabs();
+      open("T1");
+      mirror.hidden(true);
+      mirror.hidden(false);
+      if (answered) mirror.handle({ t: "resync", tab: "T1" });
+      link.arriving = true;
+      vi.advanceTimersByTime(60_000);
+      expect(requestResync).not.toHaveBeenCalled();
+      link.arriving = false;
+      vi.advanceTimersByTime(1_000);
+      expect(requestResync).toHaveBeenCalledExactlyOnceWith("T1", reason);
       mirror.teardown();
     });
 
@@ -742,7 +879,7 @@ describe("D10 recovery triggers", () => {
       mirror.teardown();
     });
 
-    it("lets go of the page of a tab that was closed, and of all of them on a lost connection", () => {
+    it("lets go of the page of a tab that was closed, and keeps the others over a lost connection", () => {
       const { mirror, open } = tabs();
       open("T1");
       open("T2");
@@ -752,7 +889,33 @@ describe("D10 recovery triggers", () => {
       expect(replayers()[1]?.destroyed).toBe(false);
 
       mirror.connectionLost();
-      expect(replayers()[1]?.destroyed).toBe(true);
+      expect(replayers()[1]?.destroyed).toBe(false);
+      mirror.selectTab("T2");
+      expect(mirror.getReplayer()).toBe(replayers()[1]);
+      mirror.teardown();
+    });
+
+    it("is what a page shown again on its own connection does: it stays, and gets what it missed", () => {
+      const { mirror, requestResync, open } = tabs();
+      open("T1");
+      mirror.hidden(true);
+      mirror.hidden(false);
+      expect(mirror.getReplayer()).toBe(replayers()[0]);
+      // What was still on its way as the page was hidden comes first, and once more in the tail.
+      mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq: 2, data: [delta(1001)] });
+      mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq: 2, data: [delta(1001), delta(1002)] });
+      mirror.handle({ t: "caught-up", tab: "T1", epoch: 1, seq: 3 });
+      expect(replayers()[0]?.added.map((event) => event.timestamp)).toEqual([1001, 1002]);
+      expect(replayers()).toHaveLength(1);
+      vi.advanceTimersByTime(5_000);
+      expect(requestResync).not.toHaveBeenCalled();
+
+      // Too much was missed: the page as it is now, built anew.
+      mirror.hidden(true);
+      mirror.hidden(false);
+      mirror.handle({ t: "resync", tab: "T1" });
+      mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 9, data: [full(2000)] });
+      expect(replayers()).toHaveLength(2);
       mirror.teardown();
     });
   });
@@ -1093,6 +1256,31 @@ describe("D10 recovery triggers", () => {
     expect(rawContainer.dataset.connectionStale).toBeUndefined();
     vi.advanceTimersByTime(RECONNECT_SNAPSHOT_WAIT_MS);
     expect(requests).toEqual(["ws reconnect"]);
+    vi.useRealTimers();
+  });
+
+  it("does not ask again for a snapshot that is arriving", () => {
+    vi.useFakeTimers();
+    fakeRrweb.FakeReplayer.instances.length = 0;
+    const requests: string[] = [];
+    let arriving = false;
+    const mirror = createMirror({
+      container: new FakeElement(new FakeDocument()) as unknown as HTMLElement,
+      pipeline: new EventPipeline(),
+      requestResync: (_tab, reason) => requests.push(reason),
+      arriving: () => arriving,
+    });
+    mirror.handle({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [full(1_000)] });
+    mirror.connectionLost();
+    mirror.connectionRestored();
+    arriving = true;
+    vi.advanceTimersByTime(60_000);
+    expect(requests).toEqual([]);
+    mirror.handle({ t: "snapshot", tab: "T1", epoch: 2, seq: 1, data: [full(2_000)] });
+    arriving = false;
+    vi.advanceTimersByTime(60_000);
+    expect(requests).toEqual([]);
+    mirror.teardown();
     vi.useRealTimers();
   });
 
@@ -1624,8 +1812,15 @@ describe("what would end an IME's composition", () => {
     let open = true;
     const requestResync = vi.fn();
     const applied: number[] = [];
+    const frames: (() => void)[] = [];
+    const defaultView = {
+      requestAnimationFrame: (shown: () => void) => frames.push(shown),
+      setTimeout: (run: () => void, ms: number) => void (ms === 0 && run()),
+      clearTimeout: () => {},
+    };
+    const document = Object.assign(new FakeDocument(), { defaultView });
     const mirror = createMirror({
-      container: new FakeElement(new FakeDocument()) as unknown as HTMLElement,
+      container: new FakeElement(document) as unknown as HTMLElement,
       pipeline: new EventPipeline(),
       requestResync,
       composition: { open: () => open, send: () => order.push("sent") },
@@ -1636,8 +1831,8 @@ describe("what would end an IME's composition", () => {
       mirror.handle({ t: "snapshot", tab: "T1", epoch, seq, data: [full(1000 + seq)] });
     const change = (seq: number) =>
       mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq, data: [delta(1000 + seq)] });
-    /** The page takes out the box with recorder id `id`. */
-    const remove = (seq: number, id: number) => {
+    /** The page takes out the box with recorder id `id`; `more` of that change is to come. */
+    const remove = (seq: number, id: number, more = false) => {
       const event = {
         type: EventType.IncrementalSnapshot,
         timestamp: 1000 + seq,
@@ -1647,6 +1842,7 @@ describe("what would end an IME's composition", () => {
           attributes: [],
           removes: [{ id, parentId: 1 }],
           adds: [],
+          ...(more && { more: [] }),
         },
       } as eventWithTime;
       mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq, data: [event] });
@@ -1668,6 +1864,7 @@ describe("what would end an IME's composition", () => {
       change,
       remove,
       comeBack,
+      frame: () => frames.splice(0).forEach((shown) => shown()),
       end: () => (open = false),
     };
   }
@@ -1740,6 +1937,31 @@ describe("what would end an IME's composition", () => {
     expect(order).toEqual(["sent"]);
     vi.advanceTimersByTime(EDITABLE_PATCH_RETRY_MS * 2);
     expect(applied).toEqual([3, 4, 5]);
+    mirror.teardown();
+  });
+
+  it("keeps the order of what waits behind the parts of a large change", () => {
+    const { mirror, applied, change, remove, frame, end } = composing();
+    const field = { nodeType: 1, tagName: "DIV" };
+    const page = fakeRrweb.FakeReplayer.instances[0]!;
+    page.nodes.set(7, { contains: (node: object) => node === field });
+    (page.iframe.contentDocument as unknown as { activeElement: object }).activeElement = field;
+    remove(2, 9, true);
+    remove(3, 9);
+    // The field goes, with a conversation in its place.
+    remove(4, 7, true);
+    remove(5, 9);
+    change(6);
+    expect(applied).toEqual([3]);
+    frame();
+    expect(applied).toEqual([3, 4]);
+    change(7);
+    expect(applied).toEqual([3, 4]);
+    end();
+    mirror.compositionEnded();
+    expect(applied).toEqual([3, 4, 5]);
+    frame();
+    expect(applied).toEqual([3, 4, 5, 6, 7, 8]);
     mirror.teardown();
   });
 

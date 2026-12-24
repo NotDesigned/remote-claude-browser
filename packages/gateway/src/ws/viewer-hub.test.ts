@@ -92,13 +92,18 @@ async function oneSession(
   const { port } = server.address() as AddressInfo;
   const runtime = {
     sid: "s1",
-    tabs: { hubs: () => [], activeTabId: "T1", tabsMessage: async () => ({ t: "tabs", tabs: [] }) },
+    tabs: {
+      hubs: () => [],
+      hubFor: () => undefined,
+      activeTabId: "T1",
+      tabsMessage: async () => ({ t: "tabs", tabs: [] }),
+    },
     recovery: { status: () => [] },
     navigation: { states: () => [ON_ITS_WAY] },
     viewport: { removeViewer: () => undefined },
     input: { valueStatusMessages: () => [] },
     acks: { greet: () => ({}) },
-    pixels: { modeFor: () => "dom" },
+    pixels: { modeFor: () => "dom", seenChanged: () => undefined },
     account: { identity: { screen: undefined } },
   };
   const hub: ViewerHub = createViewerHub({
