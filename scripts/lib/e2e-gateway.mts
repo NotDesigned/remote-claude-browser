@@ -38,8 +38,6 @@ export interface E2EGateway {
   end(): Promise<void>;
   /** The same, and the scratch directory is removed. */
   stop(): Promise<void>;
-  /** SIGTERM, and as long as it takes: another gateway may then go on with its data. */
-  end(): Promise<void>;
 }
 
 export async function startE2EGateway(options: {
@@ -122,18 +120,6 @@ export async function startE2EGateway(options: {
         await delay(pollMs);
       }
       throw new Error("Timed out waiting for gateway health");
-    },
-    async end() {
-      process.kill(-child.pid!, "SIGTERM");
-      // pnpm goes at once, and the gateway behind it once its browsers have.
-      for (;;) {
-        await delay(20);
-        try {
-          process.kill(-child.pid!, 0);
-        } catch {
-          return;
-        }
-      }
     },
     async stop() {
       await end();
