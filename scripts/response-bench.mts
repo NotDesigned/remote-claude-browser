@@ -66,6 +66,8 @@ const { values: args, positionals } = parseArgs({
     rtt: { type: "string", default: "0,40" },
     /** Chance that a piece of what is sent is lost, and comes a retransmission later. */
     loss: { type: "string", default: "0" },
+    /** What the link carries towards the viewer, in megabits a second; 0 for no limit. */
+    mbit: { type: "string", default: "0" },
     only: {
       type: "string",
       default: "hover,press,busy-hover,busy-press,route,busy-route,resize,tab",
@@ -208,7 +210,13 @@ async function muteNetworkReports(page: Page) {
 }
 
 async function scenarioRun(nodes: number, rtt: number, result: Result) {
-  link.config = { rttMs: rtt, jitterMs: 0, stallRate: 0, lossRate: Number(args.loss) };
+  link.config = {
+    rttMs: rtt,
+    jitterMs: 0,
+    stallRate: 0,
+    lossRate: Number(args.loss),
+    bytesPerMs: Number(args.mbit) * 125,
+  };
   const context = await browser.newContext({
     viewport: { width: 1280, height: 860 },
     extraHTTPHeaders: headers,
@@ -337,7 +345,8 @@ async function scenarioRun(nodes: number, rtt: number, result: Result) {
       wireKb: Math.round(percentile(wire, 0.5) ?? NaN),
     };
     const lossy = args.loss === "0" ? "" : ` loss${args.loss}`;
-    const key = `${name} ${nodes / 1000}k rtt${rtt}${lossy}`;
+    const narrow = args.mbit === "0" ? "" : ` ${args.mbit}Mbit`;
+    const key = `${name} ${nodes / 1000}k rtt${rtt}${lossy}${narrow}`;
     result[key] = row;
     const parts = Object.entries(row.stages).map(([stage, ms]) => `${stage} ${ms}`);
     console.log(
