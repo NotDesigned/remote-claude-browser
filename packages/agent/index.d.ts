@@ -63,3 +63,6 @@ export declare const AGENT_BUNDLE: string;
 
 /** Gateway-only bundle, evaluated exclusively inside its private isolated world. */
 export declare const ISOLATED_RTC_BUNDLE: string;
+
+/** Gateway-only: what of the page scrolls (src/scroll-areas.ts), for its private isolated world. */
+export declare const SCROLL_AREAS_FUNCTION: string;

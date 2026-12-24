@@ -133,7 +133,8 @@ export async function startE2EGateway(options: {
           process.kill(-child.pid, "SIGKILL");
         } catch {}
       }
-      await rm(temp, { recursive: true, force: true });
+      // Chromium may still write a last file.
+      await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     },
   };
 }

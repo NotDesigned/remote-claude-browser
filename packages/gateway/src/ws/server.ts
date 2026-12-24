@@ -541,7 +541,7 @@ export function createWsServer(opts: WsServerOpts): WsServer {
         return;
       }
       if (msg.t === "px-ack") {
-        viewer.ackPx(msg.tab);
+        viewer.ackPx(msg.tab, msg.seq);
         return;
       }
       Promise.resolve(opts.onUp?.(viewer, msg, sessionId)).catch(() =>

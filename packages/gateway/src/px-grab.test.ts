@@ -26,7 +26,12 @@ function setup(
   const hub = new TabHub({ sessionId: "session", tabId: "tab-1" });
   hub.viewport = { w: 1441, h: 900, dpr: options.dpr ?? 1 };
   const slots = { next: options.slot === undefined ? 1280 : options.slot, released: 0 };
-  const encoders: { region: GrabRegion; events: VideoEncoderEvents; closed: boolean }[] = [];
+  const encoders: {
+    region: GrabRegion;
+    events: VideoEncoderEvents;
+    closed: boolean;
+    paused: boolean;
+  }[] = [];
   const jpegs: { region: GrabRegion; events: JpegGrabEvents; closed: boolean }[] = [];
   let navigation:
     ((session: string, event: FlatSessionEventMap["Page.frameNavigated"]) => void) | undefined;
@@ -46,6 +51,7 @@ function setup(
   const published: Down[] = [];
   const errors: unknown[] = [];
   const backlog = { value: false };
+  const behind = { value: false };
   const sight = { seen: true };
   // What the page reports as its density: the browser zoom at a density of 1.
   const page = { density: options.dpr ?? 1, zoomLags: false };
@@ -79,6 +85,7 @@ function setup(
     },
     onError: (error) => errors.push(error),
     backlogged: () => backlog.value,
+    behind: () => behind.value,
     seen: () => sight.seen,
     browserZoom: {
       set: async (_target, level) => {
@@ -112,10 +119,12 @@ function setup(
         };
       },
       createEncoder: (_crf, region, events) => {
-        const encoder = { region, events, closed: false };
+        const encoder = { region, events, closed: false, paused: false };
         encoders.push(encoder);
         return {
           write: () => {},
+          pause: () => void (encoder.paused = true),
+          resume: () => void (encoder.paused = false),
           close: () => {
             encoder.closed = true;
           },
@@ -150,6 +159,7 @@ function setup(
     published,
     errors,
     backlog,
+    behind,
     sight,
     controller,
     started,
@@ -369,6 +379,28 @@ describe("screen grab", () => {
     expect(window.place).toHaveBeenLastCalledWith("tab-1", 1280, 1000, 700);
     expect(encoders[0]!.closed).toBe(true);
     expect(encoders[1]!.region).toEqual({ left: 1280, width: 1000, height: 700 });
+    controller.dispose();
+  });
+
+  it("reads the display no further while frames wait on their way to the viewer", async () => {
+    const { controller, encoders, published, behind } = setup();
+    await controller.handle(PX);
+    const [encoder] = encoders;
+    const chunk = Buffer.from([1]);
+    encoder!.events.onChunk(chunk, true);
+    expect(encoder!.paused).toBe(false);
+    behind.value = true;
+    encoder!.events.onChunk(chunk, false);
+    expect(encoder!.paused).toBe(true);
+    // One that was already on its way out still belongs to the stream.
+    encoder!.events.onChunk(chunk, false);
+    expect(published.filter((message) => message.t === "vid")).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(TICK_MS);
+    expect(encoder!.paused).toBe(true);
+    behind.value = false;
+    await vi.advanceTimersByTimeAsync(TICK_MS);
+    expect(encoder!.paused).toBe(false);
+    expect(encoders).toHaveLength(1);
     controller.dispose();
   });
 

@@ -76,16 +76,16 @@ const SAMPLES: ReadonlyArray<readonly [number, number]> = FRACTIONS.flatMap((fy)
   FRACTIONS.map((fx) => [fx, fy] as const),
 ).sort((a, b) => Math.hypot(a[0] - 0.5, a[1] - 0.5) - Math.hypot(b[0] - 0.5, b[1] - 0.5));
 
-const FRAME_TAGS = new Set(["iframe", "frame", "embed", "object"]);
+export const FRAME_TAGS = new Set(["iframe", "frame", "embed", "object"]);
 
-function scrollsVertically(element: Element, style: CSSStyleDeclaration): boolean {
+export function scrollsVertically(element: Element, style: CSSStyleDeclaration): boolean {
   const overflow = style.overflowY;
   if (overflow !== "auto" && overflow !== "scroll" && overflow !== "overlay") return false;
   return element.scrollHeight - element.clientHeight > 1;
 }
 
 /** The parent a wheel chains through: the slot a node is shown in, or a shadow root's host. */
-function flatParent(element: Element): Element | null {
+export function flatParent(element: Element): Element | null {
   const slot = (element as Element & { assignedSlot?: Element | null }).assignedSlot;
   if (slot) return slot;
   if (element.parentElement !== null) return element.parentElement;

@@ -20,15 +20,17 @@ function setup() {
   const input = vi.fn(async (_args: string[]) => {});
   const windowType = vi.fn(async () => "_NET_WM_WINDOW_TYPE_MENU");
   const listWindows = vi.fn(async () => listing.current.join("\n"));
+  const onMenu = vi.fn();
   const window = createPixelWindow({
     sendBrowser,
     raiseWindow,
     input,
     windowType,
     listWindows,
+    onMenu,
     sleep: async () => {},
   });
-  return { sendBrowser, raiseWindow, window, listing, listWindows, input, windowType };
+  return { sendBrowser, raiseWindow, window, listing, listWindows, input, windowType, onMenu };
 }
 
 const OWN = line("0x200006", "Claude - Google Chrome", "1800x1287+1280+-87");
@@ -161,6 +163,49 @@ describe("createPixelWindow", () => {
     // The menu is known from the press on: the pointer moves over it.
     expect(await window.pointer(pointer("move"))).toBe(true);
     expect(listWindows).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not look for a menu before a wheel when the regular look has just found none", async () => {
+    vi.useFakeTimers({ now: 10_000 });
+    try {
+      const { window, listing, listWindows } = setup();
+      listing.current = [OWN];
+      await window.place("t", 1280, 1800, 1200);
+      await window.keepOnTop("t");
+      listWindows.mockClear();
+      for (let wheel = 0; wheel < 10; wheel++)
+        expect(await window.pointer(pointer("wheel", 40))).toBe(false);
+      expect(listWindows).not.toHaveBeenCalled();
+
+      // A press may open one, and the regular look has not come round yet.
+      expect(await window.pointer(pointer("down"))).toBe(false);
+      expect(await window.pointer(pointer("up"))).toBe(false);
+      listing.current = [line("0x9", null, "300x600+1350+80"), OWN];
+      expect(await window.pointer(pointer("wheel", 40))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says when a menu opens over the page and when it closes", async () => {
+    const { window, listing, onMenu, windowType } = setup();
+    listing.current = [OWN];
+    await window.place("t", 1280, 1800, 1200);
+    await window.keepOnTop("t");
+    expect(onMenu).not.toHaveBeenCalled();
+    listing.current = [line("0x9", null, "300x600+1350+80"), OWN];
+    windowType.mockResolvedValue("_NET_WM_WINDOW_TYPE_TOOLTIP");
+    await window.keepOnTop("t");
+    expect(onMenu).not.toHaveBeenCalled();
+    windowType.mockResolvedValue("_NET_WM_WINDOW_TYPE_MENU");
+    await window.keepOnTop("t");
+    await window.keepOnTop("t");
+    listing.current = [OWN];
+    await window.keepOnTop("t");
+    expect(onMenu.mock.calls).toEqual([
+      ["t", true],
+      ["t", false],
+    ]);
   });
 
   it("hides the browser's own bars above the screen and raises the window", async () => {

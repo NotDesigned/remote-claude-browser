@@ -13,8 +13,13 @@ import { DEFAULT_SCREEN, type DisplayEnvironment } from "./display";
 
 const LOCATE_TIMEOUT_MS = 1_000;
 const LOCATE_POLL_MS = 25;
-/** Moves go by what was seen this recently; a press or a wheel looks again. */
+/** Moves go by what was seen this recently; a press looks again. */
 const MENU_SEEN_MS = 200;
+/**
+ * A wheel goes by what the regular look for a covered window saw, unless a press came after it:
+ * a press is what opens a menu. A look takes a process, and it held up every wheel of a scroll.
+ */
+const MENU_CHECKED_MS = 1_000;
 /** Ordinary windows open in this strip at the screen's left; the picture slots follow it. */
 const OPEN_WINDOW_AREA = 1280;
 const SLOT_SIDE = 3840;
@@ -101,7 +106,7 @@ export function parseWindows(listing: string): XWindow[] {
 
 /** Other browser windows, which belong to other clients. A page's own popups have no title. */
 const isBrowserWindow = (window: XWindow): boolean =>
-  / - (?:Google Chrome|Chromium)$/.test(window.title ?? "");
+  / - (?:Google Chrome(?: for Testing)?|Chromium)$/.test(window.title ?? "");
 
 export interface PixelWindowDeps {
   display?: DisplayEnvironment;
@@ -110,6 +115,8 @@ export interface PixelWindowDeps {
   raiseWindow?(id: string): Promise<void>;
   windowType?(id: string): Promise<string>;
   input?(args: string[]): Promise<void>;
+  /** One of the browser's own menus has opened over a tab's page, or closed. */
+  onMenu?(targetId: string, open: boolean): void;
   sleep?(ms: number): Promise<void>;
 }
 
@@ -156,28 +163,51 @@ export function createPixelWindow(deps: PixelWindowDeps): PixelWindow {
     { windowId: number; saved: Bounds; id?: string; left: number; width: number; height: number }
   >();
 
-  /** Whether one of the browser's own menus lies over the window: it opens above it, untitled. */
-  const menuOver = async (entry: { id?: string; left: number; width: number; height: number }) => {
-    const windows = parseWindows(await listWindows());
-    const own = windows.findIndex((window) => window.id === entry.id);
-    const popup = windows
-      .slice(0, Math.max(0, own))
+  type Placed = { id?: string; left: number; width: number; height: number };
+  const overlaps = (window: XWindow, entry: Placed) =>
+    window.x < entry.left + entry.width &&
+    window.x + window.width > entry.left &&
+    window.y < entry.height &&
+    window.y + window.height > 0;
+  /** What may be one of the browser's own menus over the window: it opens above it, untitled. */
+  const popupOver = (windows: XWindow[], entry: Placed): XWindow | undefined =>
+    windows
+      .slice(
+        0,
+        Math.max(
+          0,
+          windows.findIndex(({ id }) => id === entry.id),
+        ),
+      )
       .find(
         (window) =>
-          window.title === null &&
-          window.width > 1 &&
-          window.height > 1 &&
-          window.x < entry.left + entry.width &&
-          window.x + window.width > entry.left &&
-          window.y < entry.height &&
-          window.y + window.height > 0,
+          window.title === null && window.width > 1 && window.height > 1 && overlaps(window, entry),
       );
-    if (!popup) return false;
+  /** Looks whether one is open over a tab's page now. */
+  const look = async (targetId: string, entry: Placed, windows: XWindow[]): Promise<boolean> => {
+    const popup = popupOver(windows, entry);
     // One that closed since it was listed is no menu.
-    return (await windowType(popup.id).catch(() => "")).includes("_NET_WM_WINDOW_TYPE_MENU");
+    const type = popup && (await windowType(popup.id).catch(() => ""));
+    const menu = type?.includes("_NET_WM_WINDOW_TYPE_MENU") ?? false;
+    const before = menuSeen.get(targetId)?.menu ?? false;
+    if (!placed.has(targetId)) return false;
+    menuSeen.set(targetId, { at: Date.now(), menu });
+    if (menu !== before) deps.onMenu?.(targetId, menu);
+    return menu;
   };
   /** The last answer for each tab. Each takes a process, and a hand's way is sixty moves a second. */
   const menuSeen = new Map<string, { at: number; menu: boolean }>();
+  /** When a tab's page was last pressed, or a press let go. */
+  const pressedAt = new Map<string, number>();
+  const menuKnown = (message: Extract<Up, { t: "ptr" }>): boolean | undefined => {
+    const seen = menuSeen.get(message.tab);
+    if (!seen || (message.kind !== "move" && message.kind !== "wheel")) return undefined;
+    const age = Date.now() - seen.at;
+    if (message.kind === "move" && age < MENU_SEEN_MS) return seen.menu;
+    // A menu takes a moment to open.
+    const checked = seen.at - (pressedAt.get(message.tab) ?? 0) > MENU_CHECKED_MS / 2;
+    return checked && !seen.menu && age < MENU_CHECKED_MS ? false : undefined;
+  };
 
   /** Each window's last placing or restoring: one that ends a picture waits for its start. */
   const turns = new Map<string, Promise<unknown>>();
@@ -220,12 +250,12 @@ export function createPixelWindow(deps: PixelWindowDeps): PixelWindow {
       if (!entry?.id) return false;
       // The release opening a menu belongs to the original CDP press. Subsequent menu presses
       // use X11 for both halves, including the release if selecting an item already closed it.
+      if (message.kind === "up") pressedAt.set(message.tab, Date.now());
       if (message.kind === "up" && !nativePresses.has(message.tab)) return false;
       if (!nativePresses.has(message.tab)) {
-        const seen = menuSeen.get(message.tab);
-        const recent = message.kind === "move" && seen && Date.now() - seen.at < MENU_SEEN_MS;
-        const menu = recent ? seen.menu : await menuOver(entry);
-        if (!recent) menuSeen.set(message.tab, { at: Date.now(), menu });
+        const menu =
+          menuKnown(message) ?? (await look(message.tab, entry, parseWindows(await listWindows())));
+        if (message.kind === "down") pressedAt.set(message.tab, Date.now());
         if (!menu) {
           wheelRemainders.delete(message.tab);
           return false;
@@ -291,17 +321,11 @@ export function createPixelWindow(deps: PixelWindowDeps): PixelWindow {
       if (!entry?.id) return;
       const windows = parseWindows(await listWindows());
       const own = windows.findIndex((window) => window.id === entry.id);
-      if (own <= 0) return;
+      if (own < 0) return;
+      await look(targetId, entry, windows);
       const covered = windows
         .slice(0, own)
-        .some(
-          (window) =>
-            isBrowserWindow(window) &&
-            window.x < entry.left + entry.width &&
-            window.y < entry.height &&
-            window.x + window.width > entry.left &&
-            window.y + window.height > 0,
-        );
+        .some((window) => isBrowserWindow(window) && overlaps(window, entry));
       if (covered) await raiseWindow(entry.id);
     },
     restore: (targetId) =>
@@ -311,6 +335,7 @@ export function createPixelWindow(deps: PixelWindowDeps): PixelWindow {
         placed.delete(targetId);
         nativePresses.delete(targetId);
         menuSeen.delete(targetId);
+        pressedAt.delete(targetId);
         wheelRemainders.delete(targetId);
         await deps.sendBrowser("Browser.setWindowBounds", {
           windowId: entry.windowId,

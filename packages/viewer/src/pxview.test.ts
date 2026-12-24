@@ -99,7 +99,10 @@ class FakeCanvas {
 
   setAttribute() {}
   getContext(type: string) {
-    return type === "2d" ? { drawImage: this.drawImage } : null;
+    const getImageData = (_x: number, _y: number, width: number, height: number) => ({
+      data: new Uint8ClampedArray(width * height * 4),
+    });
+    return type === "2d" ? { drawImage: this.drawImage, fillRect: () => {}, getImageData } : null;
   }
   getBoundingClientRect() {
     return { left: 10, top: 20, width: 400, height: 200 };
@@ -706,6 +709,71 @@ describe("P2 viewer pixel fallback", () => {
       "data:image/jpeg;base64,pending-99",
     ]);
     view.destroy();
+  });
+
+  it("shows a still page's own picture after the video frames that came before it", () => {
+    const outputs: ((frame: unknown) => void)[] = [];
+    vi.stubGlobal(
+      "VideoDecoder",
+      class {
+        state = "unconfigured";
+        decodeQueueSize = 0;
+        constructor(private init: { output(frame: unknown): void }) {}
+        configure() {
+          this.state = "configured";
+        }
+        decode({ timestamp }: { timestamp: number }) {
+          outputs.push(() =>
+            this.init.output({ timestamp, displayWidth: 800, displayHeight: 400, close() {} }),
+          );
+        }
+        close() {
+          this.state = "closed";
+        }
+      },
+    );
+    vi.stubGlobal(
+      "EncodedVideoChunk",
+      class {
+        timestamp: number;
+        constructor({ timestamp }: { timestamp: number }) {
+          this.timestamp = timestamp;
+        }
+      },
+    );
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    const { view, container, image } = pixelInputFixture();
+    const file = (data: string) =>
+      view.handle({ t: "px", tab: "tab-1", data, w: 800, h: 400, sharp: true });
+    const video = (seq: number) =>
+      view.handle({
+        ...{ t: "vid", tab: "tab-1", seq, key: seq === 1, w: 800, h: 400 },
+        data: new Uint8Array(1),
+      });
+    view.handle({ t: "vid-cfg", tab: "tab-1", codec: "avc1.64001f", description: "" });
+    video(1);
+    video(2);
+    image.src = "";
+    file("still");
+    // Its turn has not come: two frames from before it are in the decoder.
+    expect(image.src).toBe("");
+    for (const output of outputs.splice(0)) output(undefined);
+    expect(image.src).toContain("still");
+    image.onload!();
+    expect(container.canvas.painted).toBe(image);
+
+    // One that a video frame has overtaken is of a place the page has left while a scroll is on.
+    const areas = [{ x: 0, y: 0, w: 800, h: 400, top: 100, max: 900, still: [] }];
+    view.handle({ t: "px-areas", tab: "tab-1", areas });
+    container.canvas.fire("wheel", mouse({ deltaX: 0, deltaY: 60 }));
+    file("late");
+    video(3);
+    for (const output of outputs.splice(0)) output(undefined);
+    const shown = container.canvas.drawImage.mock.calls.length;
+    image.onload!();
+    expect(container.canvas.drawImage.mock.calls.length).toBe(shown);
+    view.destroy();
+    vi.unstubAllGlobals();
   });
 
   it("preserves the last picture on decode failure and ignores late callbacks after a tab switch or destruction", async () => {

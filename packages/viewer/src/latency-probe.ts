@@ -184,7 +184,7 @@ export function createPictureLatencyProbe(options: Pick<LatencyProbeOptions, "no
       if (probe !== null && at - probe.sentAt < PROBE_TIMEOUT_MS) return;
       probe = quiet ? { tab, sentAt: at, receivedAt: null } : null;
     },
-    /** A picture that changed (not a repeat) arrived for a tab. */
+    /** A picture arrived for a tab. */
     received(tab: TabId) {
       const current = probe;
       if (current === null || current.tab !== tab || current.receivedAt !== null) return;
