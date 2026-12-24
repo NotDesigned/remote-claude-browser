@@ -38,11 +38,36 @@ export function inSight(scroller: Element): Seen[] {
 }
 
 /**
+ * What the page's own browser keeps in place in `scroller` (CSS Scroll Anchoring): the first thing
+ * that is wholly in sight, or the last one around where that would be.
+ */
+function anchorOf(scroller: Element): Seen[] {
+  const from = topOf(scroller);
+  const to = from + scroller.clientHeight;
+  const view = scroller.ownerDocument.defaultView!;
+  let anchor: Seen[] = [];
+  for (let around: Element | undefined = scroller; around !== undefined;) {
+    let inside: Element | undefined;
+    for (const child of around.children) {
+      const { top, bottom, height } = child.getBoundingClientRect();
+      if (height === 0 || bottom <= from || top >= to) continue;
+      if (/fixed|sticky/.test(view.getComputedStyle(child).position)) continue;
+      anchor = [{ element: child, top: top - from }];
+      if (top < from || bottom > to) inside = child;
+      break;
+    }
+    around = inside;
+  }
+  return anchor;
+}
+
+/**
  * Notes what is in sight in `scroller` (its document's own, or an element). To be called again once
  * the page's changes are applied: puts it back in its place. At the end the page follows what is new,
- * and says so: only with `atEndToo` is it held there.
+ * and says so, and is not held there. With `asThePage` it is held as the page's browser holds it: at
+ * the end too, and by the same element, or the two would end apart.
  */
-export function holdSight(scroller: Element, atEndToo = false): () => void {
+export function holdSight(scroller: Element, asThePage = false): () => void {
   const nothing = () => {};
   const doc = scroller.ownerDocument;
   const view = doc.defaultView;
@@ -50,8 +75,8 @@ export function holdSight(scroller: Element, atEndToo = false): () => void {
   if (view.getComputedStyle(scroller).getPropertyValue("overflow-anchor") === "auto")
     return nothing;
   const { clientHeight, scrollHeight, scrollTop } = scroller;
-  if (!atEndToo && scrollHeight - clientHeight - scrollTop <= SHIFT_PX) return nothing;
-  const seen = inSight(scroller);
+  if (!asThePage && scrollHeight - clientHeight - scrollTop <= SHIFT_PX) return nothing;
+  const seen = [...(asThePage ? anchorOf(scroller) : []), ...inSight(scroller)];
   return () => {
     // The page may have replaced some of it.
     const kept = seen.find(({ element }) => element.isConnected);

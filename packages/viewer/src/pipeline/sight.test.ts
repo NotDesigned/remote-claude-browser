@@ -13,11 +13,16 @@ function list(rows: string[], scrollTop: number, anchoring = "") {
       return rows.length * 40;
     },
     contains: (node: { row?: string }) => node.row !== undefined,
+    get children() {
+      return rows.map(element);
+    },
     getBoundingClientRect: () => ({ left: 0, top: 0 }),
     scrollTo: ({ top }: { top: number }) => void (scroller.scrollTop = top),
     ownerDocument: {
       scrollingElement: null,
-      defaultView: { getComputedStyle: () => ({ getPropertyValue: () => anchoring }) },
+      defaultView: {
+        getComputedStyle: () => ({ getPropertyValue: () => anchoring, position: "static" }),
+      },
       elementFromPoint: (_x: number, y: number) =>
         element(rows[Math.floor((scroller.scrollTop + y - topOf()) / 40)]),
     },
@@ -31,14 +36,15 @@ function list(rows: string[], scrollTop: number, anchoring = "") {
           get isConnected() {
             return rows.includes(row);
           },
-          getBoundingClientRect: () => ({
-            top: topOf() + rows.indexOf(row) * 40 - scroller.scrollTop,
-            height: 40,
-          }),
+          children: [],
+          getBoundingClientRect: () => {
+            const top = topOf() + rows.indexOf(row) * 40 - scroller.scrollTop;
+            return { top, bottom: top + 40, height: 40 };
+          },
         };
   return {
     scroller,
-    hold: (atEndToo?: boolean) => holdSight(scroller as unknown as Element, atEndToo),
+    hold: (asThePage?: boolean) => holdSight(scroller as unknown as Element, asThePage),
   };
 }
 
@@ -100,6 +106,42 @@ describe("holdSight", () => {
     shown.unshift("x");
     settle();
     expect(scroller.scrollTop).toBe(180);
+  });
+
+  it("holds the same thing as the page's browser: a turn whose last lines are out of sight stays", () => {
+    // A picture in it takes its room: the turn's own top does not move, and all below it does.
+    let picture = 0;
+    const box = (top: () => number, height: () => number, children: object[] = []) => ({
+      isConnected: true,
+      children,
+      getBoundingClientRect: () => ({
+        top: top() - scroller.scrollTop,
+        bottom: top() + height() - scroller.scrollTop,
+        height: height(),
+      }),
+    });
+    const turn = box(
+      () => 0,
+      () => 300 + picture,
+      [
+        box(
+          () => picture,
+          () => 292,
+        ),
+      ],
+    );
+    const next = box(
+      () => 300 + picture,
+      () => 60,
+    );
+    const { scroller, hold } = list([], 295);
+    Object.defineProperty(scroller, "children", { value: [turn, next] });
+    scroller.contains = () => true;
+    Object.assign(scroller.ownerDocument, { elementFromPoint: () => next });
+    const settle = hold(true);
+    picture = 200;
+    settle();
+    expect(scroller.scrollTop).toBe(295);
   });
 });
 
