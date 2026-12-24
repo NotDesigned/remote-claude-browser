@@ -269,7 +269,7 @@ export async function startFixtureServer(): Promise<FixtureServer> {
   const longConversation = await readFile(repo("scripts/fixtures/long-conversation.html"), "utf8");
   const composer = await readFile(repo("scripts/fixtures/prosemirror-composer.js"), "utf8");
   const server: Server = createServer((request, response) => {
-    const path = new URL(request.url ?? "/", "http://fixture").pathname;
+    const { pathname: path, searchParams } = new URL(request.url ?? "/", "http://fixture");
     response.setHeader("Cache-Control", "no-store");
     const send = (type: string, body: string) => {
       response.setHeader("Content-Type", type);
@@ -279,6 +279,11 @@ export async function startFixtureServer(): Promise<FixtureServer> {
     else if (path === "/fuzz") send("text/html", FUZZ_HTML);
     else if (path === "/cases") send("text/html", CASES_HTML);
     else if (path === "/conversation-frame.html") send("text/html", FRAME_HTML);
+    else if (path === "/sheet.css")
+      setTimeout(() => {
+        response.setHeader("Access-Control-Allow-Origin", "*");
+        send("text/css", `p { color: ${searchParams.get("color")} }`);
+      }, 60);
     // A picture that is on its way for as long as the page is open.
     else if (path === "/slow.png") return;
     else if (path === "/prosemirror-composer.js") send("text/javascript", composer);
@@ -480,23 +485,26 @@ export async function openReplayHarness(chromePath: string): Promise<ReplayHarne
  * no `idOf`), and what the recorder or the gateway changes.
  */
 const WRITE_DOM = `(top, idOf) => {
-  const rules = (sheet) => { try { return sheet ? [...sheet.cssRules].map((r) => r.cssText) : null; } catch { return "unreadable"; } };
+  // What a sheet imports is among its rules in a copy.
+  const rules = (sheet) => { try { return sheet ? [...sheet.cssRules].flatMap((r) => (r.styleSheet ? rules(r.styleSheet) : r.cssText)) : []; } catch { return "unreadable"; } };
   const adopted = (scope) => (scope.adoptedStyleSheets || []).map(rules);
   const children = (parent) => [...parent.childNodes].filter((node) => idOf?.(node) !== -1).map(write);
   const write = (node) => {
     switch (node.nodeType) {
       case 1: {
         const tag = node.tagName.toLowerCase();
-        const out = { t: tag, "#": idOf?.(node), a: {} };
+        const sheet = node.sheet && [...node.getRootNode().styleSheets].includes(node.sheet) ? rules(node.sheet) : [];
+        // A link is a style in a copy, with the rules of its sheet.
+        const out = { t: tag === "link" && sheet.length ? "style" : tag, "#": idOf?.(node), a: {} };
         if (tag === "script" || tag === "noscript") return { t: "script", shown: node.ownerDocument.defaultView.getComputedStyle(node).display !== "none" };
         for (const { name, value } of node.attributes)
-          if (!["style", "value", "checked", "selected", "spellcheck", "src", "srcdoc"].includes(name) && !name.startsWith("rr_")) out.a[name] = value;
+          if (!["style", "value", "checked", "selected", "spellcheck", "src", "srcdoc"].includes(name) && !name.startsWith("rr_") && !(node.sheet !== undefined && ["rel", "href", "_csstext"].includes(name))) out.a[name] = value;
         // Declarations in a stable order: set again, a property moves to the end, which changes nothing.
         if (node.style?.length) out.a.style = node.style.cssText.split(/;\\s*/).filter(Boolean).sort().join("; ");
         if (["input", "textarea", "select"].includes(tag)) out.v = node.value;
         if (node.type === "checkbox" || node.type === "radio") out.k = node.checked;
         if (tag === "option" && node.closest("select")) out.k = node.selected;
-        if (tag === "style" || tag === "link") out.r = rules(node.sheet);
+        if (sheet.length) out.r = sheet;
         if (tag === "details") out.o = node.open;
         // How far is for the Replayers to agree on: Chromium lays out a page that changed bit by bit,
         // now and then, some pixels otherwise than the same page made at once.

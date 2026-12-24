@@ -240,7 +240,7 @@ index 40e271ca6a7ec2e63fdf898fa1a007ae9bd735b2..2966c243bcadb57fe4f3b4167d82ead1
          targetHost2.shadowRoot.adoptedStyleSheets = stylesToAdopt;
        else if (targetHost2.nodeName === "#document")
 diff --git a/dist/replay.js b/dist/replay.js
-index 55c239020841f7a3340d0caeffeea1fc82a34771..46268192e8539f0cbee5dd2aaedb17831ecb8283 100644
+index 55c239020841f7a3340d0caeffeea1fc82a34771..e5f2a73db92dc312e2bf07240ea5b98c5675eaed 100644
 --- a/dist/replay.js
 +++ b/dist/replay.js
 @@ -43,11 +43,10 @@ class Mirror {
@@ -434,7 +434,17 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..46268192e8539f0cbee5dd2aaedb1783
      if (Object.keys(legacy_missingNodeMap).length) {
        Object.assign(this.legacy_missingNodeRetryMap, legacy_missingNodeMap);
      }
-@@ -12493,7 +12536,9 @@ class Replayer {
+@@ -12434,6 +12477,9 @@ class Replayer {
+         }
+         return this.warnNodeNotFound(d, mutation.id);
+       }
++      // Built again for another text (below), a stylesheet's element is as it is by then.
++      if ((target.nodeName === "LINK" || target.nodeName === "STYLE") && !("_cssText" in mutation.attributes))
++        Object.assign(mirror2.getMeta(target).attributes, mutation.attributes);
+       for (const attributeName in mutation.attributes) {
+         if (typeof attributeName === "string") {
+           const value = mutation.attributes[attributeName];
+@@ -12493,7 +12539,9 @@ class Replayer {
                    textarea.appendChild(tn);
                  }
                } else {
@@ -445,7 +455,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..46268192e8539f0cbee5dd2aaedb1783
                    attributeName,
                    value
                  );
-@@ -12570,6 +12615,11 @@ class Replayer {
+@@ -12570,6 +12618,11 @@ class Replayer {
      try {
        target.checked = d.isChecked;
        target.value = d.text;
@@ -457,7 +467,7 @@ index 55c239020841f7a3340d0caeffeea1fc82a34771..46268192e8539f0cbee5dd2aaedb1783
      } catch (error) {
      }
    }
-@@ -12710,10 +12760,21 @@ class Replayer {
+@@ -12710,10 +12763,21 @@ class Replayer {
        } catch (e2) {
        }
      });

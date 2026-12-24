@@ -197,6 +197,8 @@ async function scripted(tab: RecordedTab, harness: ReplayHarness, url: string): 
 /** Asks for a page snapshot between two changes. */
 const SNAPSHOT = "snapshot";
 
+const sheet = (color: string) => `<link rel="stylesheet" href="/sheet.css?color=${color}">`;
+
 /**
  * Every way a copy of the page once went apart from it, each at its smallest: what is in <main>
  * ($ finds an element), and what the page then does, a task for each.
@@ -562,6 +564,56 @@ const CASES: { name: string; html?: string; changes: string[] }[] = [
       `host.shadowRoot.innerHTML = '<input type="radio" name="a"><input type="radio" name="a">'`,
       `host.shadowRoot.lastChild.checked = true`,
       `host.shadowRoot.firstChild.checked = true`,
+    ],
+  },
+  {
+    name: "a stylesheet that comes later than its link",
+    changes: [`main.innerHTML = ${JSON.stringify(sheet("red"))}`],
+  },
+  {
+    name: "a link pointed to another stylesheet",
+    html: sheet("red"),
+    changes: [`$("link").href = "/sheet.css?color=blue"`],
+  },
+  {
+    name: "a link pointed to a stylesheet that is not there",
+    html: sheet("red"),
+    changes: [`$("link").href = "/none.css"`],
+  },
+  {
+    name: "a stylesheet switched off",
+    html: sheet("red"),
+    changes: [`$("link").disabled = true`],
+  },
+  {
+    name: "a stylesheet switched off, on, and with another off before a snapshot and on after it",
+    html: sheet("red") + sheet("blue"),
+    changes: [
+      `$("link").disabled = true`,
+      `$("link").disabled = false; $("link + link").disabled = true;`,
+      SNAPSHOT,
+      `$("link + link").disabled = false`,
+    ],
+  },
+  {
+    name: "a link that becomes one to a stylesheet, and another that no longer is",
+    html: '<link rel="preload" as="style" href="/sheet.css?color=red">' + sheet("blue"),
+    changes: [`$("link").rel = "stylesheet"; $("link + link").rel = "alternate";`],
+  },
+  {
+    name: "a stylesheet that imports another",
+    changes: [
+      `const style = document.createElement("style");
+       style.textContent = '@import url("/sheet.css?color=red");b{color:red}'; main.append(style);`,
+      SNAPSHOT,
+      `$("style").append('i{color:red}')`,
+    ],
+  },
+  {
+    name: "a stylesheet that imports another in a shadow root, and in a frame",
+    changes: [
+      `host.shadowRoot.innerHTML = '<style>@import url("/sheet.css?color=red");</style><p>in the root</p>';
+       frame.srcdoc = '<style>@import url("/sheet.css?color=red");</style><p>in the frame</p>';`,
     ],
   },
 ];
