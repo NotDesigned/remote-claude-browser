@@ -257,6 +257,8 @@ function createPxFramePainter(createImage: () => HTMLImageElement = () => new Im
 const logicalSizes = new WeakMap<HTMLCanvasElement, { width: number; height: number }>();
 const sharpGrids = new WeakMap<HTMLCanvasElement, TileGrid>();
 const samplers = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>();
+/** The last picture a sharp one was patched from, as it came. */
+const patches = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>();
 
 /** The page's size in CSS pixels, which pointer coordinates are expressed in. */
 function logicalSize(canvas: HTMLCanvasElement): { width: number; height: number } {
@@ -373,6 +375,12 @@ function paintPicture(
       : null;
   if (tiles && grid) {
     // A small change, such as a blinking caret, leaves the sharp picture around it intact.
+    // One copy for all of them: a video frame has its colours converted each time it is drawn.
+    const whole = patches.get(canvas) ?? canvas.ownerDocument.createElement("canvas");
+    patches.set(canvas, whole);
+    if (whole.width !== width) whole.width = width;
+    if (whole.height !== height) whole.height = height;
+    whole.getContext("2d")?.drawImage(source, 0, 0, width, height);
     const tileWidth = canvas.width / grid.columns;
     const tileHeight = canvas.height / grid.rows;
     const toSource = width / canvas.width;
@@ -381,7 +389,7 @@ function paintPicture(
       const y = Math.floor(row * tileHeight);
       const w = Math.ceil(tileWidth);
       const h = Math.ceil(tileHeight);
-      context.drawImage(source, x * toSource, y * toSource, w * toSource, h * toSource, x, y, w, h);
+      context.drawImage(whole, x * toSource, y * toSource, w * toSource, h * toSource, x, y, w, h);
     }
     sharpGrids.set(canvas, grid);
     return;
