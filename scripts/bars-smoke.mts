@@ -737,6 +737,28 @@ async function withCards(me: Person) {
   assert.deepEqual(await page.locator("#ball").boundingBox(), high);
 }
 
+/** The bars in their place again, whose menus do not go by where the ball was. */
+async function menusInPlace(me: Person) {
+  const { page, name, viewport } = me;
+  await me.drag(5, 5);
+  await me.toggle();
+  assert.equal(await me.away(), null);
+  for (const [toggle, menu] of [
+    ["#shell-status", "#shell-connection"],
+    ["#shell-menu-toggle", "#shell-menu"],
+  ] as const) {
+    await me.press(toggle);
+    const [bar, box] = await Promise.all(
+      ["#shell-bar", menu].map(async (part) => (await page.locator(part).boundingBox())!),
+    );
+    const what = `${name}: ${menu} ${JSON.stringify([bar, box])}`;
+    assert.deepEqual([bar!.x, bar!.width], [0, viewport.width], what);
+    assert(box!.x >= 0 && box!.x + box!.width <= viewport.width, what);
+    await page.keyboard.press("Escape");
+    await page.locator(menu).waitFor({ state: "detached" });
+  }
+}
+
 try {
   await gateway.ready(60_000);
   const only = process.env.BARS_SMOKE_ONLY;
@@ -756,6 +778,7 @@ try {
         show,
         pressTheLast,
         withCards,
+        menusInPlace,
       ];
       const steps = process.env.BARS_SMOKE_STEPS?.split(",");
       for (const step of all) {
