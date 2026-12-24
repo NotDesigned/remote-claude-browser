@@ -146,7 +146,7 @@ describe("an account's Chrome", () => {
   });
 
   /** A Chrome with one window per createTarget; `stuck` refuses to close them. */
-  async function setup() {
+  async function setup(claudeExtension = false) {
     const directory = await mkdtemp(join(tmpdir(), "account-pool-"));
     directories.push(directory);
     const attached = new Set<(target: TargetRef) => void>();
@@ -182,12 +182,14 @@ describe("an account's Chrome", () => {
       kill: close,
     } as unknown as BrowserHandle;
     const profiles = await createProfileStore();
+    await profiles.setClaudeExtension("default", claudeExtension);
     const pool = createAccountPool({
       e2e: true,
       defaultBrowserDirectory: directory,
       accountsDir: directory,
       headful: false,
       runtimeEnabled: false,
+      ...(claudeExtension ? { claudeStandIn: "/stand-in" } : {}),
       profiles,
       profileUser: () => undefined,
       proxyCatalog: { getNodeConfig: () => ({}) as never },
@@ -216,6 +218,24 @@ describe("an account's Chrome", () => {
     await pool.closeWorkspaceWindows("client-1", "default", runtime);
     expect(account.pool.scope("client-1").targets()).toEqual([]);
     await pool.closeAll();
+  });
+
+  it("closes once nobody used it for a while, or at once when Claude could go on in it", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    for (const [claude, left] of [
+      [false, true],
+      [true, false],
+    ] as const) {
+      const { pool, close } = await setup(claude);
+      await pool.open("default");
+      await pool.closeUnusedLocked(() => true, 60_000);
+      expect(pool.has("default")).toBe(true);
+      await pool.closeUnusedLocked(() => false, 60_000);
+      expect(pool.has("default")).toBe(left);
+      await pool.closeUnusedLocked(() => false, 0);
+      expect(pool.has("default")).toBe(false);
+      expect(close).toHaveBeenCalledOnce();
+    }
   });
 
   it("leaves nothing asking a browser it closed because the account could not be saved", async () => {

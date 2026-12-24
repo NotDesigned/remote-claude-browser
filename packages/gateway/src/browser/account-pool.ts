@@ -521,7 +521,10 @@ export function createAccountPool(deps: AccountPoolDeps) {
         await close(account);
       }
     },
-    /** Closes the browsers of profiles unused this long. */
+    /**
+     * Closes the browsers of profiles unused this long, and one with the Claude extension at once: it
+     * would go on in there, and what it opens would be in nobody's sight.
+     */
     async closeUnusedLocked(inUse: (id: string) => boolean, idleMs: number): Promise<void> {
       const now = Date.now();
       for (const account of [...accounts.values()]) {
@@ -530,10 +533,11 @@ export function createAccountPool(deps: AccountPoolDeps) {
           continue;
         }
         account.unusedSince ??= now;
-        if (now - account.unusedSince < idleMs) continue;
+        const unusedMs = now - account.unusedSince;
+        if (unusedMs < idleMs && !account.claudeExtension) continue;
         await close(account);
         console.log(
-          `idle: profile ${account.id} browser closed (unused ${Math.round(idleMs / 60_000)} min)`,
+          `idle: profile ${account.id} browser closed (unused ${Math.round(unusedMs / 60_000)} min)`,
         );
       }
     },
