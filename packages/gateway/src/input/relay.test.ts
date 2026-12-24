@@ -295,6 +295,46 @@ describe("InputRelay", () => {
     ]);
   });
 
+  it("sends wheels without waiting for the page, a few at a time, and a press only after them", async () => {
+    const answers: (() => void)[] = [];
+    const reported: (number | undefined)[] = [];
+    const h = harness({
+      cdpAnswer: (params) =>
+        params?.type === "mouseWheel"
+          ? new Promise<void>((answered) => answers.push(answered))
+          : undefined,
+      hooks: {
+        onDispatched: (_viewer, msg) => reported.push(msg.t === "ptr" ? msg.n : undefined),
+      },
+    });
+    const wheel = (n: number) => ({ ...pointer("wheel"), nodeId: -1, dx: 0, dy: 10, n });
+    const sent = () => h.cdp.map(({ params }) => params?.deltaY ?? params?.type);
+    const settled = () => new Promise((done) => setTimeout(done, 5));
+    const all: Promise<boolean>[] = [];
+    for (const n of [1, 2, 3, 4, 5, 6, 7]) {
+      all.push(h.relay("driver", wheel(n)));
+      await settled();
+    }
+    expect(sent()).toEqual([10, 10, 10, 10]);
+    all.push(h.relay("driver", { ...pointer("move"), buttons: 0 }));
+    all.push(h.relay("driver", pointer("down")));
+    const later = h.relay("driver", wheel(8));
+    // Those the page has no time for are added up, and go as soon as it has taken one.
+    answers[0]!();
+    await vi.waitFor(() => expect(sent()).toEqual([10, 10, 10, 10, 30]));
+    // What lies under a press or the pointer is what the scroll brings there.
+    for (const answer of [1, 2, 3]) answers[answer]!();
+    await settled();
+    expect(sent()).toHaveLength(5);
+    expect(reported).toEqual([1, 2, 3, 4]);
+    answers[4]!();
+    await Promise.all(all);
+    await vi.waitFor(() => expect(sent().slice(5)).toEqual(["mouseMoved", "mousePressed", 10]));
+    answers[5]!();
+    await later;
+    expect(reported).toEqual([1, 2, 3, 4, 7, undefined, undefined, 8]);
+  });
+
   it("coalesces queued hover moves while preserving click barriers", async () => {
     let release!: (value: CmdRes) => void;
     const h = harness({
