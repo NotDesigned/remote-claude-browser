@@ -253,6 +253,20 @@ describe("createNavigationController", () => {
     browser.detach(page);
     expect(controller.states()).toEqual([]);
 
+    // One that a page opened is told of without an address, and begins before its frame is known.
+    browser.attach(page);
+    browser.emit("Page.frameStartedNavigating", "session-1", {
+      frameId: "tab-1",
+      url: "https://slow.test/linked",
+      loaderId: "linked",
+      navigationType: "differentDocument",
+    });
+    await waitForMessages(messages, 3);
+    for (const message of messages.slice(1))
+      expect(message).toMatchObject({ url: "https://slow.test/linked", loading: true });
+    browser.detach(page);
+    messages.length = 1;
+
     // One that shows a page already is not on its way.
     browser.frameUrl = "https://slow.test/other";
     browser.attach({ ...page, address: "https://slow.test/chat" });

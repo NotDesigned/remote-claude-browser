@@ -34,7 +34,7 @@ interface FrameTreeResult {
 
 interface PageState {
   target: TargetRef;
-  mainFrameId?: string;
+  mainFrameId: string;
   url: string;
   /** The address failed to load, and the page in the browser is Chromium's error page. */
   failed: boolean;
@@ -267,6 +267,8 @@ export function createNavigationController(
 
     const state: PageState = {
       target,
+      // Its target's until the page says otherwise, which takes until its site has answered.
+      mainFrameId: target.targetId,
       url: "",
       failed: false,
       loading: false,
@@ -283,14 +285,17 @@ export function createNavigationController(
       const result = (await browser.send(target.sessionId, "Page.getFrameTree")) as FrameTreeResult;
       const frame = result.frameTree?.frame;
       if (typeof frame?.id === "string") state.mainFrameId = frame.id;
-      if (typeof frame?.url === "string") {
-        state.url = `${frame.url}${typeof frame.urlFragment === "string" ? frame.urlFragment : ""}`;
-      }
-      // Its site has not answered yet: a new tab says where it is going, and that it is on its way.
-      const { address = "" } = target;
-      if (/^https?:/i.test(address) && !/^(https?|chrome-error):/i.test(state.url)) {
-        state.url = address;
-        state.loading = true;
+      // One that a page opened has said where it is going (frameStartedNavigating).
+      if (state.begun === 0) {
+        if (typeof frame?.url === "string") {
+          state.url = `${frame.url}${typeof frame.urlFragment === "string" ? frame.urlFragment : ""}`;
+        }
+        // Its site has not answered yet: a new tab says where it is going, and that it is on its way.
+        const { address = "" } = target;
+        if (/^https?:/i.test(address) && !/^(https?|chrome-error):/i.test(state.url)) {
+          state.url = address;
+          state.loading = true;
+        }
       }
       await refreshHistory(state, state.url === "").catch(() => undefined);
       emitState(state);
