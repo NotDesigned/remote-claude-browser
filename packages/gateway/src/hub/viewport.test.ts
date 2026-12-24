@@ -95,6 +95,32 @@ describe("ViewportAgreement", () => {
     }
   });
 
+  it("gives the page its size after a screenshot, which ends with the size it began with", async () => {
+    vi.useFakeTimers();
+    let taken = () => {};
+    const pixelShot = new Promise<void>((resolve) => (taken = resolve));
+    const hub: ViewportHub = { viewport: null, requestSnapshot: () => undefined, pixelShot };
+    const send = vi.fn(async () => ({}));
+    const agreement = createViewportAgreement({
+      send,
+      sessionFor: () => "session-1",
+      hubFor: () => hub,
+      isDriver: () => true,
+      debounceMs: 5,
+    });
+    try {
+      agreement.handle("driver", { t: "view", tab: "t1", w: 800, h: 600, dpr: 1 });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(send).not.toHaveBeenCalled();
+      taken();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      agreement.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["viewport", "nav", "resync"] as const)(
     "recovers an old-size snapshot with matching %s geometry",
     async (reason) => {

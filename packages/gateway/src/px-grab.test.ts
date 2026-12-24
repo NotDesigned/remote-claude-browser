@@ -112,6 +112,8 @@ function setup(
           if (own !== documents) throw new Error("The document is gone");
         }
       },
+      notePlace: async () => void calls.push({ method: "note place" }),
+      takePlace: async () => void calls.push({ method: "take place" }),
     },
     createVideoEncoder: () => ({
       write: (frame: Buffer) => void videoWrites.push(frame),
@@ -288,16 +290,19 @@ describe("screen grab", () => {
       calls.flatMap(({ method, params }) =>
         method === "Emulation.setDeviceMetricsOverride"
           ? `size ${String(params?.width)}`
-          : /^(press|place|restore|resize)|clear/.test(method)
+          : /^(press|place|restore|resize|note|take)|clear/.test(method)
             ? method
             : [],
       );
     await controller.handle({ ...PX, quality: "sharp" });
-    expect(steps()).toEqual(["size 1441", "place window", "size 2882", "press 2"]);
+    expect(steps()).toEqual([
+      ...["size 1441", "place window"],
+      ...["note place", "size 2882", "press 2", "take place"],
+    ]);
     calls.length = 0;
     await controller.handle(DOM);
     expect(steps()).toEqual([
-      ...["press 1", "size 1441", "restore window"],
+      ...["note place", "press 1", "size 1441", "take place", "restore window"],
       ...["Emulation.clearDeviceMetricsOverride", "resize window"],
     ]);
     controller.dispose();

@@ -44,6 +44,7 @@ export interface ViewportHub {
   viewport: Viewport | null;
   epoch?: number;
   pixelZoom?: number;
+  pixelShot?: Promise<unknown>;
   pixelGrabbing?: boolean;
   requestSnapshot(reason: SnapshotReason): void;
   hasGeometry?(w: number, h: number): boolean;
@@ -488,6 +489,7 @@ export function createViewportAgreement(deps: ViewportAgreementDeps): ViewportAg
     state.applying = true;
     let agreed = false;
     try {
+      if (hub.pixelShot) await hub.pixelShot;
       const { width, height, fitsWindow, override } = pageMetrics(
         { ...desired, zoom: hub.pixelZoom ?? 1, grabbing: hub.pixelGrabbing === true },
         deps,

@@ -62,6 +62,39 @@ const DRAWN = `async (frames, level) => {
   for (let count = 0; count < frames; count++) await frame();
 }`;
 
+/**
+ * Where the reader is, before the page takes another shape: what lies in the middle, from the innermost
+ * element to what scrolls it, or the end of that. Kept in the private world.
+ */
+const NOTE_PLACE = `() => {
+  const scrolls = (box) =>
+    box.scrollHeight > box.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(box).overflowY);
+  const around = [];
+  let box = document.elementFromPoint(innerWidth / 2, innerHeight * 0.4);
+  for (; box && !scrolls(box); box = box.parentElement)
+    around.push([box, box.getBoundingClientRect().top]);
+  box ??= document.scrollingElement;
+  if (!box) return;
+  const atEnd = box.scrollTop > 0 && box.scrollHeight - box.clientHeight - box.scrollTop < 2;
+  globalThis.readersPlace = { box, around, atEnd };
+}`;
+const TAKE_PLACE = `async () => {
+  const { box, around, atEnd } = globalThis.readersPlace ?? {};
+  delete globalThis.readersPlace;
+  const frame = () => new Promise((drawn) => requestAnimationFrame(drawn));
+  await frame();
+  if (!box?.isConnected) return;
+  // A list that loads as it scrolls may have let go of the innermost ones meanwhile.
+  const [element, top] = around.find(([element]) => element.isConnected) ?? [];
+  const before = box.scrollTop;
+  if (atEnd) box.scrollTo({ top: box.scrollHeight, behavior: "instant" });
+  else if (element)
+    box.scrollBy({ top: element.getBoundingClientRect().top - top, behavior: "instant" });
+  if (box.scrollTop === before) return;
+  await frame();
+  await frame();
+}`;
+
 type Page = Pick<TargetRef, "targetId" | "sessionId">;
 
 export interface BrowserZoom {
@@ -73,6 +106,10 @@ export interface BrowserZoom {
    * first.
    */
   drawn(page: Page, frames: number, level?: number): Promise<unknown>;
+  /** Notes where the reader is, as another zoom makes the page wider for a moment. */
+  notePlace(page: Page): Promise<unknown>;
+  /** Scrolls back to there, and resolves once that is drawn. */
+  takePlace(page: Page): Promise<unknown>;
 }
 
 export interface BrowserZoomDeps {
@@ -98,6 +135,9 @@ export function createBrowserZoom({ attach, send, inPage }: BrowserZoomDeps): Br
     })) as { exceptionDetails?: { text: string; exception?: { description?: string } } };
     if (failed) throw new Error(failed.exception?.description ?? failed.text);
   };
+  // A page's main frame has the id of its target.
+  const inMainFrame = ({ targetId, sessionId }: Page, source: string, ...args: unknown[]) =>
+    inPage(sessionId, source, { frameId: targetId, args });
   return {
     async set({ targetId }, level) {
       const expression = `zoomPage(${JSON.stringify(targetId)}, ${level})`;
@@ -110,8 +150,8 @@ export function createBrowserZoom({ attach, send, inPage }: BrowserZoomDeps): Br
           if (!again) throw error;
         }
     },
-    // A page's main frame has the id of its target.
-    drawn: ({ targetId, sessionId }, frames, level) =>
-      inPage(sessionId, DRAWN, { frameId: targetId, args: [frames, level ?? null] }),
+    drawn: (page, frames, level) => inMainFrame(page, DRAWN, frames, level ?? null),
+    notePlace: (page) => inMainFrame(page, NOTE_PLACE),
+    takePlace: (page) => inMainFrame(page, TAKE_PLACE),
   };
 }

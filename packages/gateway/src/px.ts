@@ -43,6 +43,8 @@ const SHARP_MAX_INTERVAL_MS = 30_000;
 const BURST_GAP_MS = 150;
 /** How long a page may take to show a zoom: a busy one draws nothing until it is free. */
 const ZOOM_SETTLE_MS = 5_000;
+/** The reader's place is not worth a longer wait: a busy page answers late. */
+const PLACE_MS = 500;
 /** A new page that does not show its zoom by then is given it again. */
 const ZOOM_AGAIN_MS = 500;
 /** A page asked while it goes away has no answer; the next one is asked soon after. */
@@ -250,12 +252,10 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     const density = quality === "sharp" ? viewport.dpr : densityFor(viewport, state.beganBusy);
     return zoomLevelFor(density, viewport.w, viewport.h);
   };
-  const fullColour = (state: TabState): boolean => {
-    const { viewport } = state.hub;
-    if (!fullColourWanted || viewport === null) return false;
-    return fullColourFor(viewport, quality !== "sharp" && state.beganBusy);
-  };
+  const fullColour = ({ hub: { viewport } }: TabState): boolean =>
+    fullColourWanted && viewport !== null && fullColourFor(viewport);
   const applyMetrics = async (state: TabState, zoom: number): Promise<void> => {
+    if (state.hub.pixelShot) await state.hub.pixelShot;
     const viewport = state.hub.viewport;
     if (!viewport) return;
     const { width, height, fitsWindow, override } = pageMetrics(
@@ -293,6 +293,11 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     const before = state.hub.pixelZoom;
     if (!opts.browserZoom || zoom === before) return;
     state.hub.pixelZoom = zoom;
+    const place = (act: "notePlace" | "takePlace") =>
+      withDeadline(opts.browserZoom![act](state.target), PLACE_MS, `${act}: no answer`).catch(
+        report,
+      );
+    await place("notePlace");
     try {
       // The window is the larger of the two sizes in between, so the page never sees a narrow one.
       // It gets its size back even if the extension is gone: with the next page the zoom is, too.
@@ -305,6 +310,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
         const shown = await zoomShown(state, zoom, FRAMES_BEFORE_START, ZOOM_SETTLE_MS);
         if (!shown && current(state)) throw new Error(`Browser zoom ${zoom} did not take effect`);
       }
+      await place("takePlace");
     } catch (error) {
       report(error);
       if (zoom > 1) {
@@ -342,6 +348,15 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       return;
     }
     if (state.heldFor === navigation) letPictureGo(state);
+  };
+  const screenshot = (state: TabState, params: Record<string, unknown>): Promise<unknown> => {
+    const { hub } = state;
+    const shot = sendBounded(state, "Page.captureScreenshot", params);
+    const over = Promise.allSettled([hub.pixelShot, shot]).then(() => {
+      if (hub.pixelShot === over) delete hub.pixelShot;
+    });
+    hub.pixelShot = over;
+    return shot;
   };
   const screenshotClip = (w: number, h: number, dpr: number) => {
     return {
@@ -402,7 +417,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     if (!current(state, generation)) return;
     state.lastSharpAt = Date.now();
     try {
-      const shot = (await sendBounded(state, "Page.captureScreenshot", {
+      const shot = (await screenshot(state, {
         ...SHARP_FRAME,
         optimizeForSpeed: true,
         fromSurface: true,
@@ -863,7 +878,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
         const w = frameDimension(viewport.w, MAX_FRAME_SIDE);
         const h = frameDimension(viewport.h, MAX_FRAME_SIDE);
         const dpr = Number.isFinite(viewport.dpr) && viewport.dpr > 0 ? viewport.dpr : 1;
-        const screenshot = (await sendBounded(state, "Page.captureScreenshot", {
+        const taken = (await screenshot(state, {
           format: "jpeg",
           quality: FRAME_JPEG_QUALITY,
           fromSurface: true,
@@ -877,9 +892,9 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
         }
         // Not yet: the new page is not back at its zoom, and is asked again once it is.
         if (state.heldFor) return;
-        if (typeof screenshot.data !== "string" || screenshot.data.length === 0)
+        if (typeof taken.data !== "string" || taken.data.length === 0)
           throw new Error("Pixel first-frame capture returned no image");
-        state.lastFrame = { t: "px", tab: state.target.targetId, data: screenshot.data, w, h };
+        state.lastFrame = { t: "px", tab: state.target.targetId, data: taken.data, w, h };
         opts.publish(state.lastFrame);
       } catch (cause) {
         // A native frame arriving during the fallback wins; a late failed capture must not
