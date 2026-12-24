@@ -80,7 +80,10 @@ const fixture = createServer((request, response) => {
   response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
   response.end(
     html
-      .replace("<!doctype html>", `<!doctype html><html data-page="${searchParams.get("page")}">`)
+      .replace(
+        "<!doctype html>",
+        `<!doctype html><html data-page="${encodeURIComponent(searchParams.get("page") ?? "")}">`,
+      )
       .replace("<!-- prosemirror-composer.js -->", '<script src="/editor.js"></script>'),
   );
 });
