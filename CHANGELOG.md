@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.12.0] - 2026-12-24
+
+### 新增
+
+无
+
+### 变更
+
 - 打开另一个对话更快了：看得见的部分先显示，其余随后补上。延迟 130 毫秒时，中等长度的对话从约 0.6 秒降到约 0.4 秒，很长的对话从约 1.5 秒降到约 1 秒；网速慢时差别更大（4 Mbit/s 下从约 1.1 秒降到约 0.4 秒）。传输的数据少约三分之一。
 - 对话刚出现就可以照常往上甩、往下读、切换标签页，滑动不会被打断，也不会跳到别处；工作台的字体和页面不同时（例如 iPhone），从中间打开的对话停在和页面相同的位置。
 - 点过的按钮和链接会立刻显示为按下，直到页面处理完这次点击。
@@ -1159,7 +1177,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.11.0...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.9.2...v0.10.0
 [0.9.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.9.1...v0.9.2
