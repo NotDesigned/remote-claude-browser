@@ -277,6 +277,8 @@ export function createViewerHub(deps: ViewerHubDeps) {
         case "newtab":
         case "activate":
           return bringToFront(runtime, message);
+        case "claude":
+          return openClaudePanel(runtime, message.tab);
         case "close":
           return runtime.tabs.handle(message, async () => runtime.dialogs.onClose(message.tab));
         default:
@@ -287,6 +289,19 @@ export function createViewerHub(deps: ViewerHubDeps) {
     // that closed itself just before: the tab list says so. Letting this propagate would close the
     // viewer's connection, which is how it would hear about either.
     await run().catch((error) => report("client navigation failed", error));
+  }
+
+  /** Meanwhile everything goes on: the other tab commands, and a picture until the panel is there. */
+  async function openClaudePanel(runtime: ClientRuntime, tab: TabId) {
+    const say = (failed: boolean) => publish(runtime.sid, { t: "claude-panel", failed });
+    say(false);
+    try {
+      const panel = await runtime.browser.openClaudePanel(tab);
+      await bringToFront(runtime, { t: "nav", tab: panel, action: "activate" });
+    } catch (error) {
+      say(true);
+      throw error;
+    }
   }
 
   /** Another tab, a new one or `message.tab`, takes the place of the one in front. */

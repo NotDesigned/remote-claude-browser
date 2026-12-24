@@ -1,5 +1,6 @@
 /** Per-client CDP facade over a shared Chrome/Profile. Ownership is enforced before dispatch. */
 import type { TargetRef } from "../types";
+import type { ClaudeExtension } from "./claude-extension";
 import type {
   BrowserHandle,
   BrowserSessionEventMap,
@@ -20,6 +21,10 @@ export interface ClientBrowserScope extends BrowserHandle {
   temporaryContext(): Promise<string>;
   /** Whether a target of this scope lives in a temporary context. */
   isTemporary(targetId: string): boolean;
+  /** Opens Claude's side panel for the page its window shows, and returns it: a page of its own. */
+  openClaudePanel(targetId: string): Promise<string>;
+  /** The person did something in this page. */
+  used(targetId: string): void;
   /** Stop facade callbacks without closing the physical browser or releasing live ownership. */
   dispose(): void;
 }
@@ -76,6 +81,12 @@ export interface ClientBrowserPoolOptions {
   onLoginState?(signedIn: boolean, changed: boolean): void;
   /** New windows open this size, as a maximised window on the account's screen would be. */
   windowSize?: { width: number; height: number };
+  /**
+   * The Claude extension, where the profile has it. The tabs it opens name no opener: each is taken
+   * for opened from the panel, or a page, of its window, else from the page or panel used last. So it
+   * belongs to that session.
+   */
+  claude?: ClaudeExtension;
 }
 
 export function createClientBrowserPool(
@@ -93,6 +104,16 @@ export function createClientBrowserPool(
   const retiredTargets = new Set<string>();
   const scopes = new Map<string, ScopeState>();
   const temporaryContexts = new Map<string, TemporaryContext>();
+  /** Claude's side panels, and the page each works on. */
+  const panels = new Map<string, string>();
+  /** The panels on their way, by the page they were asked for. */
+  const openingPanels = new Map<string, Promise<string>>();
+  /** The pages and panels somebody brought to the front or did something in, the last one last. */
+  const used = new Set<string>();
+  const noteUse = (targetId: string) => {
+    used.delete(targetId);
+    used.add(targetId);
+  };
   let disposed = false;
 
   const contextOf = (targetId: string): string | undefined =>
@@ -166,6 +187,29 @@ export function createClientBrowserPool(
     }
   };
 
+  /** Finds the session of a tab that names no opener (ClientBrowserPoolOptions.claude). */
+  const adopt = async (target: TargetRef, claude: ClaudeExtension): Promise<void> => {
+    const orphan = () =>
+      !disposed &&
+      targets.get(target.targetId) === target &&
+      !owners.has(target.targetId) &&
+      !retiredTargets.has(target.targetId);
+    // A page this gateway asked for attaches before the acknowledgement that names it.
+    await Promise.allSettled([...scopes.values()].flatMap((state) => [...state.creates]));
+    if (!orphan()) return;
+    const { beside, front } = await claude.placeOf(target.targetId);
+    const opener = [
+      ...[...panels].filter(([, page]) => beside.includes(page)).map(([panel]) => panel),
+      ...beside,
+      ...[...used].reverse(),
+    ].find((id) => owners.has(id) && !retiredTargets.has(id));
+    if (!orphan() || opener === undefined) return;
+    target.openerTabId = opener;
+    if (!front) target.behind = true;
+    claim(owners.get(opener)!, target.targetId);
+  };
+  // What is there already, such as the window Chromium starts with, belongs to nobody.
+  let started = false;
   browser.onAttached((target) => {
     if (disposed) return;
     const previous = targets.get(target.targetId);
@@ -175,6 +219,16 @@ export function createClientBrowserPool(
     sessions.set(target.sessionId, target.targetId);
     if (target.type === "page" && target.browserContextId !== undefined)
       temporaryContexts.get(target.browserContextId)?.pages.add(target.targetId);
+    const worksOn = panels.get(target.targetId);
+    if (worksOn !== undefined) {
+      target.openerTabId = worksOn;
+      target.panel = true;
+      // Whoever asked for it brings it to the front.
+      target.behind = true;
+      // Nor does it report where a side panel is.
+      const { targetId, address: url = "" } = target;
+      infos.set(targetId, { targetId, type: "page", url, title: "" });
+    }
     if (retiredTargets.has(target.targetId)) return;
     const owner = owners.get(target.targetId);
     if (owner !== undefined) {
@@ -182,7 +236,11 @@ export function createClientBrowserPool(
       liveScope(owner)?.pendingCreates.get(target.targetId)?.resolve();
     } else {
       const parentOwner = inheritedOwner(target);
-      if (parentOwner === undefined) return;
+      if (parentOwner === undefined) {
+        if (options.claude && started && target.type === "page" && !isTemporary(target.targetId))
+          void adopt(target, options.claude).catch(() => undefined);
+        return;
+      }
       if (target.type !== "page") {
         claim(parentOwner, target.targetId);
         return;
@@ -195,6 +253,7 @@ export function createClientBrowserPool(
       });
     }
   });
+  started = true;
   browser.onDetached((target) => {
     if (disposed || targets.get(target.targetId)?.sessionId !== target.sessionId) return;
     const owner = owners.get(target.targetId);
@@ -206,6 +265,8 @@ export function createClientBrowserPool(
     owners.delete(target.targetId);
     createdRoots.delete(target.targetId);
     retiredTargets.delete(target.targetId);
+    panels.delete(target.targetId);
+    used.delete(target.targetId);
     if (owner !== undefined && !retired) {
       const state = liveScope(owner);
       if (state) {
@@ -430,17 +491,22 @@ export function createClientBrowserPool(
           // Do not release/reassign this SID while an already dispatched createTarget can
           // still acknowledge and produce another window. Closing forces those results to reap.
           await Promise.allSettled([...state.creates]);
+          // A side panel goes with its page.
           const pages = new Set(
             ownTargets()
-              .filter((target) => target.type === "page")
+              .filter((target) => target.type === "page" && !target.panel)
               .map((target) => target.targetId),
           );
           for (const targetId of createdRoots)
             if (owners.get(targetId) === sid) pages.add(targetId);
           const results = await Promise.allSettled(
             [...pages].map(async (targetId) => {
-              const result = (await poolSend("Target.closeTarget", { targetId })) as
-                { success?: boolean } | undefined;
+              const result = (await poolSend("Target.closeTarget", { targetId }).catch(
+                (error: unknown) => {
+                  // It has gone by itself, or is on its way since it was last told to.
+                  if (!/No target with given id/.test(String(error))) throw error;
+                },
+              )) as { success?: boolean } | undefined;
               if (result?.success === false) throw new Error("Created page did not close");
               if (!targets.has(targetId)) {
                 owners.delete(targetId);
@@ -464,6 +530,32 @@ export function createClientBrowserPool(
       targets: ownTargets,
       temporaryContext,
       isTemporary: (targetId) => ownsTarget(targetId) && isTemporary(targetId),
+      async openClaudePanel(targetId) {
+        ensureActive();
+        const { claude } = options;
+        // Extensions do not run in a temporary context.
+        if (!claude || !ownsTarget(targetId) || isTemporary(targetId))
+          throw new Error("Claude is not available for this page");
+        // Pressed for again, it is still the same one.
+        let opening = openingPanels.get(targetId);
+        if (opening === undefined) {
+          opening = (async () => {
+            // The panel opens for the page that its window shows.
+            await poolSend("Target.activateTarget", { targetId });
+            const panel = await claude.openPanel(targetId);
+            panels.set(panel, targetId);
+            // Chromium attaches to tabs by itself, and a side panel is none.
+            if (!targets.has(panel))
+              await poolSend("Target.attachToTarget", { targetId: panel, flatten: true });
+            return panel;
+          })().finally(() => openingPanels.delete(targetId));
+          openingPanels.set(targetId, opening);
+        }
+        return opening;
+      },
+      used(targetId) {
+        if (ownsTarget(targetId)) noteUse(targetId);
+      },
       async send(sessionId, method, params) {
         ensureActive();
         const targetId = sessions.get(sessionId);
@@ -505,7 +597,10 @@ export function createClientBrowserPool(
           const id = params.targetId;
           if (typeof id !== "string" || !ownsTarget(id) || targets.get(id)?.type !== "page")
             throw new Error("Page does not belong to this client");
-          return poolSend(method, { targetId: id });
+          if (method === "Target.closeTarget") return poolSend(method, { targetId: id });
+          noteUse(id);
+          // A side panel shows while its window shows the page it works on.
+          return poolSend(method, { targetId: panels.get(id) ?? id });
         }
         if (method === "Browser.getWindowForTarget") {
           const id = params.targetId;

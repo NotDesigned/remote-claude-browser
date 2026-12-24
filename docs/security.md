@@ -42,6 +42,19 @@ Remote Claude Browser（RCB）面向一小群互相信任的使用者。它不�
 - 换了 `MIRROR_AUTH_SECRET`，之前保存的就不能再用，也不再列出，网站那边要重新创建；换回原来的值又能用。
 - 删除浏览器配置或用户时一起删除。删掉的不留在数据库文件里，但还在之前的备份里。
 
+### Claude 扩展
+
+[Claude 扩展](usage.md#claude-扩展)按浏览器配置打开，默认关闭。没有打开的配置，启动参数、策略和进程都和没有这个功能时一样。打开后：
+
+- 扩展有 `debugger` 和所有网站的权限，能读取和操作这个配置里登录的每个网站，和坐在浏览器前的人一样。网页里的文字可能诱导它做你没让它做的事，它自己的权限询问是主要的防线。能打开这个配置的人都能用它，工作台不另外限制。
+- 浏览器按策略（`deploy/claude-extension-policies.json`）从 Chrome 应用商店安装和更新扩展，检查签名，经这个配置的出口下载。本仓库和镜像里没有 Anthropic 的文件，扩展更新也不经过我们审阅。
+- 同一份策略允许在扩展的页面上使用开发者工具，网关才能显示它的面板。网关只按下它的按钮、显示它打开的页面，不改它的代码和数据。
+- 登录后扩展用 WebSocket 连到 `bridge.claudeusercontent.com`，同一个 Claude 账号的程序经它请求控制这个浏览器，不需要在同一台机器上（按 1.0.123 版的代码，没有用账号验证过）。所以能登录那个 Claude 账号的人，也可能操作这个配置里的网站。
+- 任何网站都能看出装了它：它有一个文件对所有网页开放（`web_accessible_resources`），网页读得到就知道。它读取控制台时启用 CDP 的 `Runtime`，网站可能由此看出浏览器正被调试，这正是采集脚本避免的。
+- 面板开着时，网页的窗口比网页宽出一个侧边栏（约 390 像素），网站从 `outerWidth` 能看出来，和普通 Chrome 开着侧边栏一样；网页本来就接近屏幕宽时，窗口会比屏幕宽。网页和它的跨源子框架看到的屏幕仍然相同（`pnpm test:claude-extension` 用正式内核跑时检查）。
+- 扩展能打开 Chromium 自己的页面，在 `chrome://extensions` 里可以关掉网关自己的扩展（通行密钥、画面清晰度和 Claude 面板都靠它），所以策略禁止了这一页和 `chrome://settings`。
+- 最后一个会话休眠或结束后，浏览器立即关闭，不像其他配置那样再留 15 分钟：否则扩展还在里面运行，它打开的网页谁也看不见。
+
 ### 重建的 DOM 是惰性的，没有经过净化
 
 回放 iframe 设置了 `allow-same-origin` 和 `allow-scripts` 以便交互，但它继承的 CSP 是 `script-src 'none'`，网站的 JavaScript 和内联事件处理器都不会执行。沙箱不允许表单、弹窗、顶层导航和直接下载，会触发导航或请求的本地默认行为被取消。
@@ -122,6 +135,8 @@ remote-cc 的令牌只能通过工作台里的一次批准取得，属于批准�
 - 采集脚本工作时仍会调用一些页面可以事后替换的内置函数，页面替换后能看到这些调用：rrweb 记录变化时自己调用的 `Function.prototype.call` 等；开始记录一个文档时注册监听器用的 `addEventListener`；快照为网页用脚本添加的字体写样式规则时用的字符串、正则和 `URL`；每条发出的消息分块时调用的字符串和数组方法（`String.prototype.slice` 等，`this` 是整条消息）；canvas 采样时找 canvas、量尺寸用的 DOM 方法（`querySelectorAll`、`getBoundingClientRect` 等）；替换函数里的 `instanceof` 和 `Promise.prototype.then`；剪贴板的替换函数（`navigator.clipboard` 的读写）和复制、剪切时取剪贴板数据和选区用的 DOM、数组和字符串方法；只在 claude.ai 上安装的语音部分，其替换函数接上音频上下文、媒体元素和麦克风时调用的 Web Audio、媒体和数组方法（例如读取 `AudioNode` 的 `context`）。和网关之间的私有事件、`JSON.stringify`，`FontFace`、`document.fonts.add`、网页通知和 closed shadow root 的替换函数，以及常被读取的 getter（shadow root、权限状态、媒体设备和轨道），调用的内置函数和集合的方法都用页面脚本运行前取好的原生函数；这些事件的初始化参数没有原型。
 - `JSON.stringify` 序列化每条发出的消息时，会沿消息里每个对象的原型链读取 `toJSON`：页面在 `Object.prototype` 或 `Array.prototype` 上放的 `toJSON`（函数或 getter）能看到每条发出的消息，`this` 就是消息里的对象。和上一条的分块方法一样，看到的包括跨源子 frame 交给顶层文档的 rrweb 事件，也就是这些 frame 里记录下的内容（密码框的值除外）。不用 `JSON.stringify` 和字符串方法发送消息是另一项设计改动，目前没有做。
 - 向上滚动时网关在滚动容器上发一次真实的滚轮（手机身份是一次触摸滑动），容器里找不到不落在其他可滚动元素、iframe 或固定定位元素上的点时就不发，手机身份的 iframe 里也不发；这时跟随到底部的页面可能把滚动拉回去。
+
+配置装了 [Claude 扩展](#claude-扩展)时，网页另外能看出这个扩展，也可能看出它的调试连接；`pnpm test:stealth` 不包括这些。
 
 ## 已知限制
 

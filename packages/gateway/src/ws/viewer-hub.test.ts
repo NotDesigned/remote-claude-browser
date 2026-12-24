@@ -86,24 +86,27 @@ const ON_ITS_WAY: Down = {
 /** A hub over one session, s1, that anyone may open; viewers connect to it over real sockets. */
 async function oneSession(
   overrides: (hub: () => ViewerHub) => Partial<ViewerHubDeps> = () => ({}),
+  own: { browser?: object; tabs?: object; pixels?: object; dialogs?: object } = {},
 ) {
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
   const runtime = {
+    ...own,
     sid: "s1",
     tabs: {
       hubs: () => [],
       hubFor: () => undefined,
       activeTabId: "T1",
       tabsMessage: async () => ({ t: "tabs", tabs: [] }),
+      ...own.tabs,
     },
     recovery: { status: () => [] },
     navigation: { states: () => [ON_ITS_WAY] },
     viewport: { removeViewer: () => undefined },
     input: { valueStatusMessages: () => [] },
     acks: { greet: () => ({}) },
-    pixels: { modeFor: () => "dom", seenChanged: () => undefined },
+    pixels: { modeFor: () => "dom", seenChanged: () => undefined, ...own.pixels },
     account: { identity: { screen: undefined } },
   };
   const hub: ViewerHub = createViewerHub({
@@ -192,6 +195,58 @@ it("shows what a page asks to whoever drives the session, again when they come b
 
     second.socket.send(encodeMsg({ t: "page-answer", id: "p1", answer: true }));
     await vi.waitFor(() => expect(answers).toEqual([["s1", "p1", true, false]]));
+  } finally {
+    await close();
+  }
+});
+
+it("opens Claude's panel while the tabs and a picture go on, and says when it could not", async () => {
+  const steps: string[] = [];
+  let opened = (_: string) => {},
+    refused = (_: Error) => {};
+  const { connect, close } = await oneSession(
+    () => ({
+      pixelCapacity: {
+        available: () => true,
+        holder: () => ({ sid: "s1", tab: "T1" }),
+      } as unknown as ViewerHubDeps["pixelCapacity"],
+    }),
+    {
+      browser: {
+        ownsTarget: () => true,
+        openClaudePanel: (tab: string) => {
+          steps.push(`press on ${tab}`);
+          return new Promise((resolve, reject) => ((opened = resolve), (refused = reject)));
+        },
+      },
+      dialogs: { onFront: () => undefined },
+      pixels: { handle: async ({ tab }: { tab: string }) => void steps.push(`${tab} stops`) },
+      tabs: {
+        async handle({ action, tab }: { action: string; tab: string }, before: () => unknown) {
+          await before();
+          steps.push(`${action} ${tab}`);
+        },
+      },
+    },
+  );
+  try {
+    const { socket, received } = await connect("a");
+    const notices = () =>
+      received.flatMap((message) => (message.t === "claude-panel" ? [message.failed] : []));
+    const press = () => socket.send(encodeMsg({ t: "nav", tab: "T1", action: "claude" }));
+    press();
+    socket.send(encodeMsg({ t: "nav", tab: "T1", action: "activate" }));
+    await vi.waitFor(() => expect(steps).toEqual(["press on T1", "activate T1"]));
+    opened("panel");
+    await vi.waitFor(() => expect(steps.slice(2)).toEqual(["T1 stops", "activate panel"]));
+    expect(notices()).toEqual([false]);
+    // Pressed again, the last failure is nothing any more.
+    press();
+    await vi.waitFor(() => expect(steps).toHaveLength(5));
+    refused(new Error("not installed"));
+    await vi.waitFor(() => expect(notices()).toEqual([false, false, true]));
+    press();
+    await vi.waitFor(() => expect(notices()).toEqual([false, false, true, false]));
   } finally {
     await close();
   }

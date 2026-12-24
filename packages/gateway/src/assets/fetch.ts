@@ -18,6 +18,7 @@ import { ProxyAgent, request as undiciRequest, type Agent, type Dispatcher } fro
 
 import { withDeadline } from "../deadline";
 import type { CdpSend, TargetRef } from "../types";
+import { isInBrowser } from "./css-urls";
 import { withoutFragment, type AssetFrames, type Frame } from "./frame-addresses";
 import type { AssetRef } from "./token";
 import { normalizeAssetHeaders } from "./headers";
@@ -223,7 +224,7 @@ export function createAssetFetcher(deps: AssetFetcherDeps): ManagedAssetFetcher 
         });
       };
 
-      if (new URL(request.ref.url).protocol === "blob:") {
+      if (isInBrowser(request.ref.url)) {
         counts.blob += 1;
         const { owner } = await framesFor(deps.send, sessions, request.ref.documentUrl);
         return fetchBrowserObject(deps, request.ref, owner).catch((error: unknown) =>

@@ -174,6 +174,7 @@ export function registerProfileRoutes(
           exitCountry: exit.exitCountry,
           exitIp: exit.exitIp,
           checkedAt: exit.checkedAt,
+          claudeExtension: record.claudeExtension === true,
           running: accounts.has(record.id),
           signedIn,
           unavailable,
@@ -190,6 +191,7 @@ export function registerProfileRoutes(
     const sid = request.query.sid;
     return reply.header("cache-control", "no-store").send({
       accounts: describeAccounts(user),
+      claudeExtensionAvailable: accounts.claudeExtensionAvailable,
       platforms,
       defaultPlatform,
       default: userStore.defaultProfile(user.id),
@@ -337,6 +339,40 @@ export function registerProfileRoutes(
           await accountStore.setPlatform(id, platform);
         }
         return { platform };
+      });
+    },
+  );
+  app.patch<CheckedRoute<"PATCH /api/accounts/:id/claude-extension">>(
+    "/api/accounts/:id/claude-extension",
+    {
+      config: workspace.config,
+      schema: {
+        body: {
+          type: "object",
+          required: ["enabled"],
+          additionalProperties: false,
+          properties: { enabled: { type: "boolean" } },
+        },
+      },
+    },
+    async (request) => {
+      const owner = workspace.owner(request, 401, "请重新登录");
+      return await lock.run(async () => {
+        const user = requireLiveOwner(request.raw, owner);
+        const id = request.params.id;
+        access.requireOwnProfile(user.id, id);
+        const { enabled } = request.body;
+        if (enabled && !accounts.claudeExtensionAvailable)
+          throw new ClientSessionError(
+            503,
+            "CLAUDE_EXTENSION_UNAVAILABLE",
+            "当前部署未启用独立出口运行时，不能使用 Claude 扩展",
+          );
+        if ((accountStore.get(id)!.claudeExtension === true) !== enabled) {
+          await profiles.resetRuntimeLocked(id);
+          await accountStore.setClaudeExtension(id, enabled);
+        }
+        return { enabled };
       });
     },
   );

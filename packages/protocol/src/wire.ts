@@ -80,6 +80,8 @@ export interface TabMeta {
    * activating the tab opens its address again (as a new tab id, in the same place).
    */
   asleep?: boolean;
+  /** The Claude extension's side panel, which works on another of these tabs. */
+  panel?: boolean;
 }
 
 export interface PresenceEntry {
@@ -338,6 +340,8 @@ export type Down =
    */
   | { t: "input-status"; tab: TabId; failed: boolean; reason?: string }
   | { t: "cpa-oauth"; tab: TabId; status: "submitted" | "error" }
+  /** Claude's panel is being opened (`nav` with the action `claude`), or could not be. */
+  | { t: "claude-panel"; failed: boolean }
   | { t: "mode"; tab: TabId; mode: "dom" | "px" }
   /** Starts or restarts the pixel view's video stream; a keyframe follows. */
   | { t: "vid-cfg"; tab: TabId; codec: string; description: string }
@@ -544,7 +548,8 @@ export type Up =
   | {
       t: "nav";
       tab: TabId;
-      action: "go" | "back" | "fwd" | "reload" | "newtab" | "close" | "activate";
+      /** `claude`: open the panel of the Claude extension for this tab. */
+      action: "go" | "back" | "fwd" | "reload" | "newtab" | "close" | "activate" | "claude";
       url?: string;
       /** With `newtab`: open it in the session's temporary browser context (see TabMeta.temp). */
       temp?: boolean;
@@ -655,6 +660,7 @@ const SOCKET_DOWN_TAGS = tagsOf<Exclude<SocketDown, { t: "vid" }>>({
   resync: true,
   "input-status": true,
   "cpa-oauth": true,
+  "claude-panel": true,
   mode: true,
   "px-capacity": true,
   "server-status": true,

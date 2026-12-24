@@ -58,7 +58,10 @@ ln -s "/usr/share/zoneinfo/$timezone" "$root/etc/localtime"
 printf '%s\n' "$timezone" > "$root/etc/timezone"
 # This also covers native browser navigation, history and links outside the workbench URL bar.
 mkdir -p "$root/etc/chromium/policies/managed"
-printf '%s\n' '{"URLBlocklist":["file://*","filesystem:*","javascript:*"],"URLAllowlist":["about:blank"]}' > "$root/etc/chromium/policies/managed/workspace.json"
+blocked='"file://*","filesystem:*","javascript:*"'
+# The Claude extension can open Chromium's own pages, where the gateway's extension could be turned off.
+[ -z "${MIRROR_BROWSER_CLAUDE_EXTENSION:-}" ] || blocked="$blocked,\"chrome://extensions\",\"chrome://settings\""
+printf '{"URLBlocklist":[%s],"URLAllowlist":["about:blank"]}\n' "$blocked" > "$root/etc/chromium/policies/managed/workspace.json"
 # Nobody can click Chromium's own bubbles in the picture, such as "Save password?": turn them off.
 cp "$(dirname "$0")/browser-policies.json" "$root/etc/chromium/policies/managed/remote-browser.json"
 # Chromium needs Secure DNS to use ECH. Both DoH and fallback DNS stay on this profile's exit.
@@ -88,6 +91,14 @@ bind_browser_owned "$profile" "$root$profile"
 mkdir -p "$root/C:/zoom-extension"
 bind_browser_owned "$profile/zoom-extension" "$root/C:/zoom-extension"
 mount -o remount,bind,ro "$root/C:/zoom-extension"
+if [ -n "${MIRROR_BROWSER_CLAUDE_EXTENSION:-}" ]; then
+  # The browser itself fetches the extension from the Chrome Web Store, through this profile's exit,
+  # checks its signature and keeps it up to date. Without this policy it removes it, with its data.
+  cp "$(dirname "$0")/claude-extension-policies.json" \
+    "$root/etc/chromium/policies/managed/claude-extension.json"
+  mkdir -p "$root/C:/profile"
+  bind_browser_owned "$profile" "$root/C:/profile"
+fi
 chown 10001:10001 "$root/tmp/home"
 if [ -n "${DISPLAY:-}" ]; then
   display_number=${DISPLAY#:}

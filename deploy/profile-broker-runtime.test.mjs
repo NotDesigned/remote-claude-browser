@@ -49,6 +49,10 @@ require("node:http").createServer((request, response) => {
 const CHROMIUM = `#!${process.execPath}
 const fs = require("node:fs");
 const note = (what) => fs.appendFileSync(__dirname + "/log", what + " " + process.argv[3] + "\\n");
+fs.writeFileSync(__dirname + "/last-start", JSON.stringify({
+  data: process.argv.filter((arg) => arg.startsWith("--user-data-dir=")),
+  claude: process.env.MIRROR_BROWSER_CLAUDE_EXTENSION,
+}));
 note("chromium-start");
 const stop = () => setTimeout(() => { note("chromium-stop"); process.exit(0); }, 300);
 process.once("SIGTERM", stop);
@@ -209,6 +213,25 @@ test("a start waits until the browser of a cancelled one has left the profile", 
   assert.ok(await answers(body.socketPath), "the new browser's socket is there");
   await seen("chromium-start", 2);
   assert.deepEqual(await browserEvents(), ["chromium-start", "chromium-stop", "chromium-start"]);
+});
+
+test("only a profile with the Claude extension is started with it, from a drive", async (t) => {
+  const { directory, start, stop, seen } = await runtime(t);
+  let starts = 0;
+  const started = async (options) => {
+    assert.equal((await start("a", options)).status, 200);
+    await seen("chromium-start", ++starts);
+    const { data, claude } = JSON.parse(await readFile(join(directory, "last-start"), "utf8"));
+    await stop("a");
+    return [data, claude];
+  };
+  const usual = [[`--user-data-dir=${join(directory, "data", "p")}`], undefined];
+  assert.deepEqual(await started({}), usual);
+  assert.deepEqual(await started({ claudeExtension: true }), [
+    ["--user-data-dir=/C:/profile"],
+    "1",
+  ]);
+  assert.deepEqual(await started({ claudeExtension: "yes" }), usual);
 });
 
 test("a program that cannot be started fails that request, not the broker", async (t) => {

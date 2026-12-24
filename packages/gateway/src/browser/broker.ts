@@ -63,6 +63,7 @@ export async function launchBrokerBrowser(
     options: {
       userDataDir: opts.userDataDir,
       engine: opts.engine,
+      ...(opts.claudeExtension ? { claudeExtension: true } : {}),
       args: chromiumLaunchArgs(opts.args, {
         headful: opts.headful,
         enableExtensions: opts.enableExtensions,
