@@ -176,6 +176,8 @@ async function inside() {
     const claude = process.env.MIRROR_BROWSER_CLAUDE_EXTENSION === '1';
     const policy = '/etc/chromium/policies/managed/claude-extension.json';
     assert.equal(fs.existsSync(policy), claude);
+    const { URLBlocklist } = JSON.parse(fs.readFileSync('/etc/chromium/policies/managed/workspace.json', 'utf8'));
+    assert.equal(URLBlocklist.includes('chrome://extensions'), claude);
     assert.deepEqual(fs.readdirSync('/C:').sort(), claude ? ['profile', 'zoom-extension'] : ['zoom-extension']);
     if (claude) {
       assert.equal(Object.keys(JSON.parse(fs.readFileSync(policy, 'utf8')).ExtensionSettings).length, 1);
