@@ -89,9 +89,10 @@ export function Bars({ bars, status, busy, children }: BarsProps) {
       id="bars"
       ref={root}
       data-open={open || undefined}
-      data-short={height < SHORT_PX || undefined}
-      data-side={side}
-      data-half={down < 0.5 ? "upper" : "lower"}
+      data-short={(away && height < SHORT_PX) || undefined}
+      // Where the ball is; the bars in their place have no side for their menus to go by.
+      data-side={away ? side : undefined}
+      data-half={away ? (down < 0.5 ? "upper" : "lower") : undefined}
       style={{
         "--ball-down": down,
         "--visible-top": `${visible.top}px`,

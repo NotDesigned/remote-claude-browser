@@ -32,7 +32,9 @@ body {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  /* Not hidden, which a focus or a scroll into view could still scroll, and everything with it. */
   overflow: hidden;
+  overflow: clip;
   background: var(--bg);
   color: var(--ink);
   font-family: var(--font-sans);
