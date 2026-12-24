@@ -19,7 +19,7 @@ import type { TargetRef } from "./types";
 import { zoomLevelFor, type BrowserZoom } from "./browser/browser-zoom";
 import { GRAB_MAX_HEIGHT, type PixelWindow } from "./browser/pixel-window";
 import type { AreaWatch } from "./px-areas";
-import { densityFor, fullColourFor, startsLean } from "./px-density";
+import { densityFor, fullColourFor, isBusy } from "./px-density";
 import {
   createFfmpegEncoder,
   createGrabEncoder,
@@ -43,6 +43,8 @@ const SHARP_MAX_INTERVAL_MS = 30_000;
 const BURST_GAP_MS = 150;
 /** How long a page may take to show a zoom: a busy one draws nothing until it is free. */
 const ZOOM_SETTLE_MS = 5_000;
+/** A new page that does not show its zoom by then is given it again. */
+const ZOOM_AGAIN_MS = 500;
 /** A page asked while it goes away has no answer; the next one is asked soon after. */
 const ZOOM_RETRY_MS = 20;
 /**
@@ -176,8 +178,8 @@ interface TabState {
   target: TargetRef;
   hub: TabHub;
   screencasting: boolean;
-  /** This picture has fewer pixels than its viewer could have. */
-  lean: boolean;
+  /** The server had little time as this picture began, and it stays as it began. */
+  beganBusy: boolean;
   lastFrame?: PixelFrame;
   generation: number;
   queueGeneration: number;
@@ -240,17 +242,13 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     if (!viewport || !opts.browserZoom || zoomBroken || videoBroken) return 1;
     if (opts.unzoomable?.(state.target.targetId)) return 1;
     if (!videoWanted) return 1;
-    const density = quality === "sharp" ? viewport.dpr : densityFor(viewport.dpr, state.lean);
+    const density = quality === "sharp" ? viewport.dpr : densityFor(viewport, state.beganBusy);
     return zoomLevelFor(density, viewport.w, viewport.h);
   };
   const fullColour = (state: TabState): boolean => {
     const { viewport } = state.hub;
-    return (
-      fullColourWanted &&
-      (quality === "sharp" || !state.lean) &&
-      viewport !== null &&
-      fullColourFor(viewport)
-    );
+    if (!fullColourWanted || viewport === null) return false;
+    return fullColourFor(viewport, quality !== "sharp" && state.beganBusy);
   };
   const applyMetrics = async (state: TabState, zoom: number): Promise<void> => {
     const viewport = state.hub.viewport;
@@ -269,8 +267,13 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     await sendBounded(state, "Emulation.setDeviceMetricsOverride", override);
   };
   /** Whether the page comes to show a zoom that was set; one that goes leaves it to the next. */
-  const zoomShown = async (state: TabState, zoom: number, frames: number): Promise<boolean> => {
-    for (const until = Date.now() + ZOOM_SETTLE_MS; current(state) && Date.now() < until;)
+  const zoomShown = async (
+    state: TabState,
+    zoom: number,
+    frames: number,
+    waitMs: number,
+  ): Promise<boolean> => {
+    for (const until = Date.now() + waitMs; current(state) && Date.now() < until;)
       try {
         const drawn = opts.browserZoom!.drawn(state.target, frames, zoom);
         await withDeadline(drawn, until - Date.now(), "The page does not show its zoom");
@@ -287,13 +290,16 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     state.hub.pixelZoom = zoom;
     try {
       // The window is the larger of the two sizes in between, so the page never sees a narrow one.
-      if (zoom < before) await opts.browserZoom.set(state.target, zoom);
+      // It gets its size back even if the extension is gone: with the next page the zoom is, too.
+      if (zoom < before) await opts.browserZoom.set(state.target, zoom).catch(report);
       await Promise.all([
         applyMetrics(state, zoom),
         zoom > before && opts.browserZoom.set(state.target, zoom),
       ]);
-      if (zoom > 1 && !(await zoomShown(state, zoom, FRAMES_BEFORE_START)) && current(state))
-        throw new Error(`Browser zoom ${zoom} did not take effect`);
+      if (zoom > 1) {
+        const shown = await zoomShown(state, zoom, FRAMES_BEFORE_START, ZOOM_SETTLE_MS);
+        if (!shown && current(state)) throw new Error(`Browser zoom ${zoom} did not take effect`);
+      }
     } catch (error) {
       report(error);
       if (zoom > 1) {
@@ -315,8 +321,13 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   const zoomNewPage = async (state: TabState, navigation: object): Promise<void> => {
     const zoom = state.hub.pixelZoom;
     try {
-      await opts.browserZoom!.set(state.target, zoom);
-      await zoomShown(state, zoom, FRAMES_BEFORE_GOING_ON);
+      // A page tells of itself before the browser has it, and that ends a zoom set in between.
+      const until = Date.now() + ZOOM_SETTLE_MS;
+      do {
+        if (state.heldFor !== navigation) return;
+        if (Date.now() >= until) throw new Error(`Browser zoom ${zoom} did not take effect`);
+        await opts.browserZoom!.set(state.target, zoom);
+      } while (!(await zoomShown(state, zoom, FRAMES_BEFORE_GOING_ON, ZOOM_AGAIN_MS)));
     } catch (error) {
       if (state.heldFor !== navigation) return;
       report(error);
@@ -988,7 +999,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     });
     if (starting) {
       zoomBroken = false;
-      state.lean = startsLean(state.hub.viewport, opts.busy?.() ?? null);
+      state.beganBusy = isBusy(opts.busy?.() ?? null);
       clearFirstFrameTimer(state);
       state.fallback = undefined;
       delete state.lastFrame;
@@ -1047,7 +1058,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       target,
       hub,
       screencasting: false,
-      lean: false,
+      beganBusy: false,
       generation: 0,
       queueGeneration: 0,
       queue: Promise.resolve(),

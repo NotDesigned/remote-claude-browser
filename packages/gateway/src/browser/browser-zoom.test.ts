@@ -45,6 +45,7 @@ function setup(tabs = [{ id: "other", tabId: 1 }, { id: "page", tabId: 9 }, { id
           },
           getZoomSettings: async () => ({ scope: own === undefined ? "per-origin" : "per-tab" }),
           getZoom: async () => own ?? site.level,
+          query: async () => [{ id: 9 }],
         },
       },
     });
@@ -96,6 +97,18 @@ describe("browser zoom through the extension", () => {
     newPages.left = 20;
     await expect(zoom.set(PAGE, 2)).rejects.toThrow("a zoom of its own");
     expect(site.level).toBe(1);
+  });
+
+  it("leaves none there either when the next page asks for its zoom meanwhile", async () => {
+    const { zoom, site, newPages, zoomOfTab, load } = setup();
+    load("worker-1");
+    for (let steps = 0; steps < 40; steps++) {
+      newPages.left = 1;
+      const first = zoom.set(PAGE, 2);
+      for (let step = 0; step < steps; step++) await Promise.resolve();
+      await Promise.all([first, zoom.set(PAGE, 2)]);
+      expect([steps, zoomOfTab(), site.level]).toEqual([steps, 2, 1]);
+    }
   });
 
   it("frees a site from a zoom it was left with", async () => {

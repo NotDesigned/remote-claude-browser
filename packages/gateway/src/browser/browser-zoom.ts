@@ -29,20 +29,28 @@ export function zoomLevelFor(dpr: number, w: number, h: number): number {
 
 /** The extension's part. Only the debugging targets' list knows which tab a CDP target is. */
 export const ZOOM_WORKER = `
-globalThis.zoomPage = async (targetId, level) => {
+let zooming = Promise.resolve();
+// One at a time: the settings of a second would make a zoom of the whole site look like the tab's own.
+globalThis.zoomPage = (targetId, level) =>
+  (zooming = zooming.catch(() => {}).then(() => zoomTab(targetId, level)));
+const zoomTab = async (targetId, level) => {
   const targets = await chrome.debugger.getTargets();
   const { tabId } = targets.find(({ id }) => id === targetId) ?? {};
   if (tabId === undefined) throw new Error("The page has no tab the extension can see");
   // A page that comes in between ends the tab's own zoom, and the level goes to its whole site, in
   // every session of the profile and for good. It is taken back there, as is one from before.
-  const ownZoom = async () => (await chrome.tabs.getZoomSettings(tabId)).scope === "per-tab";
-  if (!(await ownZoom()) && (await chrome.tabs.getZoom(tabId)) !== 1)
-    await chrome.tabs.setZoom(tabId, 0);
+  const ownZoom = async (id) => (await chrome.tabs.getZoomSettings(id)).scope === "per-tab";
+  const freeSite = async (id) => {
+    if (!(await ownZoom(id)) && (await chrome.tabs.getZoom(id)) !== 1)
+      await chrome.tabs.setZoom(id, 0);
+  };
+  await freeSite(tabId);
   for (let turn = 0; turn < 3; turn++) {
     await chrome.tabs.setZoomSettings(tabId, { mode: "automatic", scope: "per-tab" });
     await chrome.tabs.setZoom(tabId, level);
-    if (await ownZoom()) return;
-    await chrome.tabs.setZoom(tabId, 0);
+    if (await ownZoom(tabId)) return;
+    // The tab may be on yet another site by now, so any tab of the one that has it will do.
+    for (const { id } of await chrome.tabs.query({})) await freeSite(id).catch(() => {});
   }
   throw new Error("The tab does not keep a zoom of its own");
 };

@@ -9,8 +9,8 @@
  * A phone of three for one gets two. That takes no more time than one and a half, as its page is
  * small; at three a scroll has half the pictures.
  *
- * It is settled as a picture begins. Another density is another size of the browser's window: whoever
- * reads would see the page stop, stretch and jump.
+ * Whether the server is busy is settled as a picture begins. Another density is another size of the
+ * browser's window: whoever reads would see the page stop, stretch and jump.
  */
 const MOST = 2;
 const LEAN = 1.5;
@@ -30,20 +30,19 @@ interface Viewport {
 
 const pixelsOf = ({ w, h, dpr }: Viewport): number => w * h * Math.min(dpr, MOST) ** 2;
 
-/** `busy` is null where that is not known, as before the second reading. */
-export function startsLean(viewport: Viewport | null, busy: number | null): boolean {
-  if ((busy ?? 0) > BUSY_PERCENT) return true;
-  return viewport !== null && pixelsOf(viewport) > MOST_PIXELS;
-}
+/** `percent` is null where that is not known, as before the second reading. */
+export const isBusy = (percent: number | null): boolean => (percent ?? 0) > BUSY_PERCENT;
 
-/** A phone has few pixels even at two for one, and is never leaner. */
-export const densityFor = (dpr: number, lean: boolean): number =>
-  Math.min(dpr, lean && dpr <= MOST ? LEAN : MOST);
+export function densityFor(viewport: Viewport, busy: boolean): number {
+  // A phone has few pixels even at two for one, and is never leaner.
+  if (viewport.dpr > MOST) return MOST;
+  const lean = busy || pixelsOf(viewport) > MOST_PIXELS;
+  return Math.min(viewport.dpr, lean ? LEAN : MOST);
+}
 
 /**
- * Whether each pixel of a picture that is not lean has a colour of its own. Thin strokes, as those of
- * code, are pale without; at two pixels for one they are wide enough for the shared ones.
+ * Whether each pixel of the picture has a colour of its own. Thin strokes, as those of code, are pale
+ * without; at two pixels for one they are wide enough for the shared ones.
  */
-export function fullColourFor(viewport: Viewport): boolean {
-  return viewport.dpr < 2 && pixelsOf(viewport) * FULL_COLOUR <= MOST_PIXELS;
-}
+export const fullColourFor = (viewport: Viewport, busy: boolean): boolean =>
+  !busy && viewport.dpr < 2 && pixelsOf(viewport) * FULL_COLOUR <= MOST_PIXELS;

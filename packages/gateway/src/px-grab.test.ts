@@ -569,6 +569,42 @@ describe("screen grab", () => {
     },
   );
 
+  it("zooms a new page again when the browser had not yet come to it", async () => {
+    const { controller, encoders, navigate, page } = setup({ dpr: 2 });
+    await controller.handle(PX);
+    page.zoomLags = true;
+    navigate();
+    await vi.advanceTimersByTimeAsync(100);
+    page.zoomLags = false;
+    expect(encoders[0]!.paused).toBe(true);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(page.density).toBe(2);
+    expect(encoders).toMatchObject([{ paused: false, closed: false }]);
+    controller.dispose();
+  });
+
+  it("starts over at 100% when a new page never shows its zoom", async () => {
+    const { controller, encoders, navigate, page, hub, errors } = setup({ dpr: 2 });
+    await controller.handle(PX);
+    page.zoomLags = true;
+    navigate();
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(hub.pixelZoom).toBe(1);
+    expect(encoders.at(-1)).toMatchObject({ paused: false, closed: false });
+    expect(String(errors[0])).toContain("did not take effect");
+    controller.dispose();
+  });
+
+  it("gives a page its size back even when the extension is gone", async () => {
+    const { controller, metrics, noZoom } = setup({ dpr: 2 });
+    await controller.handle(PX);
+    expect(metrics().at(-1)).toMatchObject({ width: 2882, height: 1800 });
+    noZoom.value = true;
+    await controller.handle(DOM);
+    expect(metrics().at(-1)).toMatchObject({ width: 1441, height: 900 });
+    controller.dispose();
+  });
+
   it("does not wait for a new page's old zoom once the person has chosen another quality", async () => {
     const { controller, encoders, navigate, page } = setup({ dpr: 3 });
     await controller.handle({ ...PX, quality: "sharp" });
