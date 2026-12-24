@@ -363,15 +363,15 @@ describe("createScreencast", () => {
       controller.dispose();
     });
 
-    it("marks repeated frames so the viewer can skip drawing them", async () => {
+    it("sends every frame the encoder gives: any may be the first to show a change", async () => {
       const { browser, published, encoders, controller } = await setup();
       browser.frame("cdp-1", frame(1, "AAAA"));
       await vi.advanceTimersByTimeAsync(50);
       encoders[0]!.events.onChunk(Buffer.from([9]), true);
       encoders[0]!.events.onChunk(Buffer.from([8]), false);
-      expect(published.flatMap((message) => (message.t === "vid" ? [message.repeat] : []))).toEqual(
-        [false, true],
-      );
+      expect(
+        published.flatMap((message) => (message.t === "vid" ? [[...message.data]] : [])),
+      ).toEqual([[9], [8]]);
       controller.dispose();
     });
 
@@ -399,6 +399,21 @@ describe("createScreencast", () => {
       behind = false;
       browser.frame("cdp-1", frame(2, "BBBB"));
       expect(encoders[0]!.written).toEqual(["BBBB"]);
+      controller.dispose();
+    });
+
+    it("still sends the last picture of a page that stood still while a viewer was behind", async () => {
+      let behind = false;
+      const { browser, encoders, controller } = await setup(() => behind);
+      browser.frame("cdp-1", frame(1, "AAAA"));
+      await vi.advanceTimersByTimeAsync(100);
+      behind = true;
+      browser.frame("cdp-1", frame(2, "BBBB"));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(encoders[0]!.written).toEqual(["AAAA", "AAAA"]);
+      behind = false;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(encoders[0]!.written).toEqual(["AAAA", "AAAA", "BBBB", "BBBB"]);
       controller.dispose();
     });
 
@@ -485,6 +500,19 @@ describe("createScreencast", () => {
       expect(frames().some((message) => message.t === "px" && message.data === "PNGDATA")).toBe(
         true,
       );
+      controller.dispose();
+    });
+
+    it("takes no sharp picture of a page that is being scrolled", async () => {
+      const { browser, shots, controller, hub } = await setup();
+      for (let index = 0; index < 70; index++) {
+        hub.noteInput();
+        browser.frame("cdp-1", frame(index, `scrolled-${index}`));
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      expect(shots()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(shots()).toHaveLength(1);
       controller.dispose();
     });
 

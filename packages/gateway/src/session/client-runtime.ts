@@ -4,13 +4,18 @@
  * renderer recovery, uploads, media). Started by the session registry; it reaches viewers only
  * through the publish and viewer callbacks it is given.
  */
-import { viewportWithin, type Down } from "@mirror/protocol";
+import { isIseq, viewportWithin, type Down } from "@mirror/protocol";
 import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createFrameAddresses, type FrameAddresses } from "../assets/frame-addresses";
 import type { Account } from "../browser/account-pool";
-import { agentBridgeChannel, callAgentBridge, callFrameAgent } from "../browser/bridge";
+import {
+  agentBridgeChannel,
+  callAgentBridge,
+  callFrameAgent,
+  callInBridgeWorld,
+} from "../browser/bridge";
 import { createBrowserZoom } from "../browser/browser-zoom";
 import type { ClientBrowserScope } from "../browser/client-scope";
 import type { BrowserTargetInfo } from "../browser/launch";
@@ -25,8 +30,10 @@ import { createInputRelay } from "../input/relay";
 import type { PageAsks } from "../page-asks";
 import { createPageDialogs, type PageDialogs } from "../page-dialogs";
 import { createScreencast } from "../px";
+import { createAreaReader, createAreaWatch } from "../px-areas";
 import type { createPixelCapacity } from "../px-capacity";
 import { grabEncoderForDisplay, jpegGrabForDisplay } from "../px-video";
+import { createWheelReports } from "../px-wheels";
 import { createRtcSignalRelay } from "../rtcsig";
 import type { AgentLink, TargetRef } from "../types";
 import { timed } from "../timing";
@@ -71,6 +78,7 @@ export interface ClientRuntimeDeps {
   isDriver(viewerId: string, sid: string): boolean;
   /** Whether a viewer of the session has too much video waiting to take another frame. */
   backlogged(sid: string): boolean;
+  behind(sid: string): boolean;
   /** Whether a page that shows the session is on someone's screen. */
   isSeen(sid: string): boolean;
   /** Pictures nobody sees give up their places on the displays, shortly. */
@@ -215,9 +223,25 @@ export async function createClientRuntime(
     const { screen } = account.identity;
     viewport.expect(target.targetId, viewportWithin(record.view, phone ? undefined : screen));
   });
+  const readAreas = createAreaReader({
+    call: (session, source, options) => callInBridgeWorld(browser, session, source, options),
+    send: scoped.send,
+    sessionFor: (target) => targets.get(target)?.sessionId,
+  });
+  const areas = createAreaWatch({
+    read: async (tab) => {
+      const session = targets.get(tab)?.sessionId;
+      return session === undefined ? undefined : readAreas(session);
+    },
+    publish: (tab, areas) => publish({ t: "px-areas", tab, areas }),
+  });
   const pixelWindow =
     deps.displayGrabbable && scoped.sendBrowser
-      ? createPixelWindow({ sendBrowser: scoped.sendBrowser, display: account.display?.env })
+      ? createPixelWindow({
+          sendBrowser: scoped.sendBrowser,
+          display: account.display?.env,
+          onMenu: (tab, open) => areas.covered(tab, open),
+        })
       : undefined;
   const acks = createAckScheduler({
     fence: (tab, n) => ownAgent.sendCmd(tab, { cmd: "fence", n }),
@@ -228,9 +252,20 @@ export async function createClientRuntime(
     },
     enqueue: (tab, task) => input.enqueue(tab, task),
   });
+  const wheels = createWheelReports(
+    (viewerId, message) => {
+      deps.sendViewer(viewerId, sid, message);
+    },
+    () => deps.behind(sid),
+  );
   const texts = createInsertText({ browser: scoped, targets });
   const input = createInputRelay({
-    onDispatched: acks.noteDispatched,
+    onDispatched(viewerId, message, ok) {
+      acks.noteDispatched(viewerId, message, ok);
+      if (message.t !== "ptr" || message.kind !== "wheel" || !isIseq(message.n)) return;
+      wheels.taken(viewerId, message.tab, message.n);
+      areas.scrolled(message.tab);
+    },
     onReset: acks.reset,
     onForget: acks.forget,
     onValueStatus: (tab, failed, reason) =>
@@ -308,6 +343,7 @@ export async function createClientRuntime(
     acquirePixel: (tab) => pixelCapacity.acquire(sid, tab),
     releasePixel: (tab) => pixelCapacity.release(sid, tab),
     backlogged: () => deps.backlogged(sid),
+    behind: () => deps.behind(sid),
     seen: () => deps.isSeen(sid),
     standsStill: (tab) => dialogs.waits(tab),
     ...(account.zoomReady ? { browserZoom } : {}),
@@ -336,6 +372,7 @@ export async function createClientRuntime(
           },
         }
       : {}),
+    areas,
     onError: (error) => report("client picture failed", error),
   });
   const rendererRecovery = createRendererRecovery({
@@ -357,6 +394,7 @@ export async function createClientRuntime(
     dialogs.dispose();
     rendererRecovery.dispose();
     pixels.dispose();
+    wheels.dispose();
     navigation.dispose();
     viewport.dispose();
     tabs.dispose();

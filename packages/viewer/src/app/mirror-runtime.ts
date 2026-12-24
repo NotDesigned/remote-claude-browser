@@ -868,6 +868,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       case "subtree":
       case "mode":
       case "vid-cfg":
+      case "px-areas":
+      case "px-scrolled":
       case "view-ok":
       case "rtc-sig":
       case "pong":
@@ -880,7 +882,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       case "vid":
       case "px":
         presentation.handle(message);
-        if (message.t === "px" || message.repeat !== true) pictureLatency.received(message.tab);
+        pictureLatency.received(message.tab);
         break;
       case "tabs": {
         presentation.handle(message);

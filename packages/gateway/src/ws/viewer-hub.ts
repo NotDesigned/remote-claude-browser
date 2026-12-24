@@ -528,6 +528,11 @@ export function createViewerHub(deps: ViewerHubDeps) {
         (connection) =>
           connection.sid === sid && connection.viewer.socket.bufferedAmount > VIDEO_BACKLOG_BYTES,
       ),
+    /** A viewer's video frames wait on their way to it. */
+    behind: (sid: string) =>
+      [...viewers.values()].some(
+        (connection) => connection.sid === sid && connection.viewer.videoBehind,
+      ),
     sendViewer(viewerId: string, sid: string, message: Down): boolean {
       const connection = viewers.get(viewerId);
       return connection?.sid === sid ? sendOne(connection.viewer, message) : false;

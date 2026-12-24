@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import {
   createFlvReader,
@@ -100,5 +101,33 @@ describe("ffmpegGrabArguments", () => {
     expect(args).toContain("mpdecimate=hi=0:lo=0:frac=0:max=0");
     expect(args).toContain("out_color_matrix=bt709");
     expect(args).toContain("-crf 16");
+  });
+});
+
+const ffmpeg = spawnSync("ffmpeg", ["-version"]).status === 0;
+
+describe.skipIf(!ffmpeg)("a page that scrolls, encoded", () => {
+  it("costs a small part of the page, however far it went between two pictures", () => {
+    // Every pixel black or white by chance; each picture shows it 90 rows further down.
+    const page = [
+      "nullsrc=s=640x2560:r=1:d=1",
+      "geq=lum='255*gt(random(1),0.5)':cb=128:cr=128",
+      "loop=20:1:0,setpts=N/24/TB,crop=640:720:0:n*90,trim=end_frame=16",
+    ].join(",");
+    const options = ffmpegGrabArguments(16, { left: 0, width: 640, height: 720 }, ":0");
+    const { stdout } = spawnSync(
+      "ffmpeg",
+      ["-loglevel", "error", "-f", "lavfi", "-i", page, ...options.slice(options.indexOf("-vf"))],
+      { maxBuffer: 1 << 28 },
+    );
+    const sizes: { bytes: number; key: boolean }[] = [];
+    createFlvReader({
+      onConfig() {},
+      onChunk: (data, key) => void sizes.push({ bytes: data.length, key }),
+    })(stdout);
+    expect(sizes.map(({ key }) => key)).toEqual([true, ...Array<boolean>(15).fill(false)]);
+    const moved = sizes.slice(1).reduce((sum, { bytes }) => sum + bytes, 0) / 15;
+    // An eighth of the page is new in each.
+    expect(moved).toBeLessThan(sizes[0]!.bytes * 0.3);
   });
 });

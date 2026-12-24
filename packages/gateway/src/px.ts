@@ -18,6 +18,7 @@ import type { TabHub } from "./hub/tabhub";
 import type { TargetRef } from "./types";
 import { zoomLevelFor, type BrowserZoom } from "./browser/browser-zoom";
 import { GRAB_MAX_HEIGHT, type PixelWindow } from "./browser/pixel-window";
+import type { AreaWatch } from "./px-areas";
 import {
   createFfmpegEncoder,
   createGrabEncoder,
@@ -49,10 +50,14 @@ const ZOOM_RETRY_MS = 500;
 const STATS_INTERVAL_MS = 1_000;
 /** Beyond this the held frame is pushed out; at full frame rate the next frame does it for free. */
 const VIDEO_FLUSH_MS = 50;
+/** How often it is looked whether a viewer that was behind has caught up. */
+const CATCH_UP_POLL_MS = 30;
 /** 24 fps. Chromium can produce more, which only costs CPU this view has better uses for. */
 const VIDEO_MIN_FRAME_GAP_MS = 42;
 /** A page that never stops, such as a shimmer on one row, still gets sharp around that row. */
 const SHARP_MOTION_INTERVAL_MS = 3_000;
+/** But not around a page being scrolled: that one is out of date before it is sent, and holds it up. */
+const SHARP_AFTER_INPUT_MS = 500;
 /**
  * The presets trade sharpness for frame rate, which the CPU limits on a host without a GPU. Traffic
  * is not the constraint. A zoom above the viewer's density never applies, so a normal display gets
@@ -103,6 +108,8 @@ export interface ScreencastOpts {
   firstFrameTimeoutMs?: number;
   /** A viewer cannot keep up, so frames should wait rather than be encoded and queued. */
   backlogged?(): boolean;
+  /** Frames sent to a viewer wait on their way: another would only make the picture older. */
+  behind?(): boolean;
   /** Someone sees the picture; while nobody does, it stands ready but nothing is encoded. */
   seen?(): boolean;
   /** The tab's page waits for the answer to a dialog, and draws nothing until then. */
@@ -124,6 +131,8 @@ export interface ScreencastOpts {
   /** Resizes the browser window's content area when leaving pixel grab. */
   resizeWindow?(tabId: string, width: number, height: number): Promise<void>;
   grab?: ScreenGrab;
+  /** Told when a tab's picture begins, changes and ends. */
+  areas?: AreaWatch;
   /** How long Chromium's zoom bubble stays up. Tests shorten it. */
   zoomBubbleMs?: number;
   /** Supply both hooks to track pixel ownership. Acquisition must be synchronous. */
@@ -151,9 +160,12 @@ interface VideoStream {
   h: number;
   encoder: VideoEncoder;
   flushTimer?: ReturnType<typeof setTimeout>;
-  /** Frames in the encoder, oldest first: whether each one only repeats the one before it. */
-  written: boolean[];
+  /** The newest frame has gone in a second time. */
   flushed?: boolean;
+  /** The newest frame has not gone in at all: a viewer could not keep up. */
+  missed?: boolean;
+  /** Set while the encoder is paused for a viewer that is behind. */
+  pausedTimer?: ReturnType<typeof setInterval>;
   lastFedAt?: number;
   /** A grab encoder cannot skip input, so a viewer that fell behind needs a new stream. */
   lost?: boolean;
@@ -433,7 +445,23 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     if (!video) return;
     state.video = undefined;
     clearTimeout(video.flushTimer);
+    clearInterval(video.pausedTimer);
     video.encoder.close();
+  };
+  /**
+   * What the display shows meanwhile is not read, so it need not be skipped, which an encoded stream
+   * does not allow: the next frame is of the page as it is then.
+   */
+  const pauseWhileBehind = (state: TabState, video: VideoStream): void => {
+    if (video.pausedTimer !== undefined || !video.encoder.pause || !opts.behind?.()) return;
+    video.encoder.pause();
+    video.pausedTimer = setInterval(() => {
+      if (state.video === video && opts.behind?.()) return;
+      clearInterval(video.pausedTimer);
+      delete video.pausedTimer;
+      video.encoder.resume?.();
+    }, CATCH_UP_POLL_MS);
+    video.pausedTimer.unref?.();
   };
   const startVideo = (state: TabState, w: number, h: number): void => {
     stopVideo(state);
@@ -460,10 +488,11 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
             state.stats.dropped++;
             return;
           }
+          state.stats.encoded++;
         }
-        const repeat = video.written.shift() === true;
-        if (!repeat) state.stats.encoded++;
-        opts.publish({ t: "vid", tab, seq: state.videoSeq++, key, repeat, w, h, data });
+        opts.areas?.changed(tab);
+        opts.publish({ t: "vid", tab, seq: state.videoSeq++, key, w, h, data });
+        if (grab) pauseWhileBehind(state, video);
       },
       onFailure(error) {
         if (state.video !== video) return;
@@ -481,7 +510,6 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     const video: VideoStream = {
       w,
       h,
-      written: [],
       encoder: grab?.shown
         ? (opts.grab?.createEncoder ?? createGrabEncoder)(
             VIDEO_CRF,
@@ -493,15 +521,17 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     state.video = video;
   };
   /**
-   * ffmpeg holds back one frame until the next arrives. When the next is not right behind it, the
-   * same frame goes in again to push the real one out, so a keystroke is not left waiting.
+   * ffmpeg gives one frame less than went in. When the next is not right behind it, the same frame
+   * goes in again, so that a keystroke is not left waiting. Which frame it is that comes out then is
+   * the version's own: 6.1 loses the very first one and gives each of the others at once. Every one is
+   * shown, therefore, and one that says nothing new changes nothing.
    */
   const flushVideo = (state: TabState, video: VideoStream): void => {
     clearTimeout(video.flushTimer);
     video.flushTimer = setTimeout(() => {
+      if (video.missed) return writeVideoFrame(state, video);
       if (state.video !== video || !state.lastJpeg || video.flushed) return;
       video.flushed = true;
-      video.written.push(true);
       video.encoder.write(state.lastJpeg);
     }, VIDEO_FLUSH_MS);
     video.flushTimer.unref?.();
@@ -509,12 +539,13 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   const writeVideoFrame = (state: TabState, video: VideoStream): void => {
     if (state.video !== video || !state.lastJpeg) return;
     // A frame dropped here costs nothing; one dropped after encoding would break the decoder.
-    if (opts.backlogged?.() || video.encoder.busy?.()) {
-      state.stats.dropped++;
+    if (opts.backlogged?.() || opts.behind?.() || video.encoder.busy?.()) {
+      video.missed = true;
     } else {
+      video.missed = false;
       video.lastFedAt = Date.now();
       video.flushed = false;
-      video.written.push(false);
+      state.stats.encoded++;
       video.encoder.write(state.lastJpeg);
     }
     flushVideo(state, video);
@@ -523,6 +554,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     if (state.video?.w !== w || state.video.h !== h) startVideo(state, w, h);
     const video = state.video;
     if (!video || !state.lastJpeg) return;
+    if (video.missed) state.stats.dropped++;
     // Over the frame rate limit only the newest picture waits, and it still goes out on time.
     const wait = (video.lastFedAt ?? 0) + VIDEO_MIN_FRAME_GAP_MS - Date.now();
     clearTimeout(video.flushTimer);
@@ -535,6 +567,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   };
   /** A viewer that joined or lost its place needs a new stream beginning with a keyframe. */
   const restartVideo = (state: TabState): void => {
+    opts.areas?.begin(state.target.targetId);
     const shown = state.grab?.shown;
     if (shown) {
       if (videoWanted && !videoBroken) startVideo(state, shown.w, shown.h);
@@ -560,7 +593,11 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     const whenStill = Math.max(now + SHARP_IDLE_MS, state.sharpNotBefore);
     const motionDue = state.lastSharpAt + SHARP_MOTION_INTERVAL_MS;
     // At device resolution moving frames already look like still ones.
-    const duringMotion = bursting && motionDue < whenStill && state.hub.pixelZoom <= 1;
+    const duringMotion =
+      bursting &&
+      motionDue < whenStill &&
+      state.hub.pixelZoom <= 1 &&
+      now - state.hub.lastInputAt > SHARP_AFTER_INPUT_MS;
     state.sharpTimer = setTimeout(
       () => {
         state.sharpTimer = undefined;
@@ -572,6 +609,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   };
   const invalidate = (state: TabState): boolean => {
     const wasScreencasting = state.screencasting;
+    opts.areas?.stop(state.target.targetId);
     stopVideo(state);
     delete state.lastJpeg;
     state.generation++;
@@ -687,6 +725,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
             if (opts.backlogged?.() || pictureHeld(state)) state.stats.dropped++;
             else {
               state.stats.encoded++;
+              opts.areas?.changed(target);
               opts.publish(state.lastFrame);
             }
           },
@@ -892,7 +931,10 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       if (videoWanted && !videoBroken && state.hub.mode === "px") {
         state.lastJpeg = Buffer.from(event.data, "base64");
         feedVideo(state, w, h);
-      } else if (state.hub.mode === "px") opts.publish(state.lastFrame);
+      } else if (state.hub.mode === "px") {
+        opts.areas?.changed(state.target.targetId);
+        opts.publish(state.lastFrame);
+      }
       // Retain one bounded latest frame for repeated mode requests on static pages.
       // ViewerConn still drops delivery to stalled viewers rather than queueing frames.
     },
@@ -969,6 +1011,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
 
     state.hub.mode = "px";
     opts.publish({ t: "mode", tab: state.target.targetId, mode: "px" });
+    opts.areas?.begin(state.target.targetId);
     // A first frame can precede startScreencast's acknowledgement. Publish it after the mode.
     if (state.lastFrame) opts.publish(state.lastFrame);
     else if (starting) watchFirstFrame(state, generation);

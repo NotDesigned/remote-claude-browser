@@ -1,7 +1,8 @@
-// Loaded into the gateway of scripts/response-bench.mts (node --import), never into a real one: when
-// the gateway's commands to Chromium leave and when the page's messages come in, read off the
-// debugging pipe, and how busy the event loop is. The bench collects them over HTTP on
-// RESPONSE_PROBE_PORT, and collecting starts the next count.
+// Loaded into the gateway of scripts/response-bench.mts and picture-bench.mts (node --import), never
+// into a real one: when the gateway's commands to Chromium leave, when its input is answered and when
+// the page's messages come in, read off the debugging pipe; the other programs it starts, and how
+// busy the event loop is. The bench collects them over HTTP on RESPONSE_PROBE_PORT, and collecting
+// starts the next count.
 import childProcess from "node:child_process";
 import { createServer } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
@@ -25,13 +26,24 @@ function sent(text) {
       ? /\\?"(?:type|cmd)\\?":\\?"([\w-]+)/.exec(text.slice(0, 2_000))?.[1]
       : undefined;
   note({ kind: "command", method, ...(detail === undefined ? {} : { detail }) });
+  if (!method.startsWith("Input.")) return;
+  const id = /"id":(\d+)(?:,"sessionId":"\w+")?\}\0?$/.exec(text.slice(-100))?.[1];
+  if (id !== undefined) waiting.set(id, method);
 }
+/** Input commands Chromium has not answered yet: it does once the page has handled them. */
+const waiting = new Map();
 
 /** One message from Chromium: only the page's own (the recorder's binding) are kept. */
 function received(parts) {
   const head = Buffer.concat(parts.map((part) => part.subarray(0, 400)))
     .subarray(0, 400)
     .toString("latin1");
+  const id = /^\{"id":(\d+),/.exec(head)?.[1];
+  if (id !== undefined && waiting.has(id)) {
+    note({ kind: "answer", method: waiting.get(id) });
+    waiting.delete(id);
+    return;
+  }
   if (!head.startsWith('{"method":"Runtime.bindingCalled"')) return;
   const chunk = /"M2\|(\d+\|\d+)\|(\d+)\|(\d+)\|/.exec(head);
   if (chunk === null) return;
@@ -65,9 +77,14 @@ function splitter() {
   };
 }
 
-const { spawn } = childProcess;
+const { spawn, execFile } = childProcess;
+childProcess.execFile = (...args) => {
+  note({ kind: "program", method: String(args[0]).split("/").at(-1) });
+  return execFile(...args);
+};
 childProcess.spawn = (...args) => {
   const child = spawn(...args);
+  note({ kind: "program", method: String(args[0]).split("/").at(-1) });
   const [, , , toBrowser, fromBrowser] = child.stdio ?? [];
   if (!toBrowser?.write || !fromBrowser?.on) return child;
   const write = toBrowser.write.bind(toBrowser);

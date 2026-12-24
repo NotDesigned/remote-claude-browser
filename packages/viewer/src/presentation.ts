@@ -70,7 +70,8 @@ type Viewport = Extract<SocketUp, { t: "view" }>;
 /** The messages that say what is shown and whether it takes input. */
 export type PresentationMessage =
   | MirrorMessage
-  | Extract<Down, { t: "tabs" | "mode" | "px" | "vid" | "vid-cfg" | "view-ok" | "tab-state" }>;
+  | Extract<Down, { t: "tabs" | "mode" | "px" | "vid" | "vid-cfg" | "view-ok" | "tab-state" }>
+  | Extract<Down, { t: "px-areas" | "px-scrolled" }>;
 /** Part of the page's own stream, for page mode's replay of one tab. */
 type DomUpdate = Extract<
   MirrorMessage,
@@ -213,11 +214,12 @@ export function createPresentation(options: PresentationOptions) {
     if (tab === next) return;
     if (tab !== null) options.onLeaveTab();
     releaseHeld(true);
+    // A scroll that ends with it still has a word for the page that is left.
+    pixels?.selectTab(next);
     tab = next;
     viewport = undefined;
     options.onTab(next);
     options.onViewMode(modes.get(next) ?? entryMode ?? "dom");
-    pixels?.selectTab(next);
     if (mirror.getActiveTab() !== null) mirror.selectTab(next);
     // A page this viewer kept takes input as soon as it is shown again.
     inputReady(
@@ -257,6 +259,7 @@ export function createPresentation(options: PresentationOptions) {
         else if (brief !== null && inputGoes(tab, "px") === "later" && isInputUp(message))
           options.hold(message);
       },
+      canInput: () => driver && ready,
       onEnterPx: () => mirror.teardown(),
       onPaint: options.onPaint,
     });
@@ -464,8 +467,15 @@ export function createPresentation(options: PresentationOptions) {
           ensurePixels().handle(message);
           break;
         case "vid":
+          send({ t: "px-ack", tab: message.tab, seq: message.seq });
+          ensurePixels().handle(message);
+          break;
         case "vid-cfg":
           ensurePixels().handle(message);
+          break;
+        case "px-areas":
+        case "px-scrolled":
+          pixels?.handle(message);
           break;
         case "view-ok":
           if (matchesViewport(message.tab, message.w, message.h)) inputReady(true);
