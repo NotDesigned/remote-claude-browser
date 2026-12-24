@@ -436,6 +436,22 @@ describe("createTabLifecycle", () => {
 
       await vi.waitFor(async () => expect(await active()).toBe("opener"));
     });
+
+    it("returns to the first opener when several that opened each other close at once", async () => {
+      const { browser, active } = setup();
+      const chain = ["opener", "one", "two"].map((targetId, index, all): TargetRef => ({
+        targetId,
+        sessionId: `cdp-${targetId}`,
+        type: "page",
+        ...(index > 0 ? { openerTabId: all[index - 1]! } : {}),
+      }));
+      browser.attach({ targetId: "other", sessionId: "cdp-other", type: "page" });
+      for (const target of chain) browser.attach(target);
+      await vi.waitFor(async () => expect(await active()).toBe("two"));
+      browser.detach(chain[2]!);
+      browser.detach(chain[1]!);
+      await vi.waitFor(async () => expect(await active()).toBe("opener"));
+    });
   });
 
   it("creates per-page hubs, debounces proxied tab metadata, buffers background tabs, and activates a neighbor on close", async () => {

@@ -443,7 +443,8 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     targetInfo.delete(tabId);
     // A tab put to sleep keeps its place in the strip.
     if (index >= 0 && !asleep.has(tabId)) order.splice(index, 1);
-    if (activeTabId === tabId) {
+    // Or it was the one to come there, of several that close at once.
+    if (activeTabId === tabId || (activeTabId === undefined && successor === tabId)) {
       activeTabId = undefined;
       // A window that closes, as one that only starts a download does by itself, returns to its opener.
       successor =
