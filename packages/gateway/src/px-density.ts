@@ -17,13 +17,13 @@ const LEAN = 1.5;
 
 /** The most pixels a picture may have that is not lean: 1440x815 at two for one has 4.7 million. */
 const MOST_PIXELS = 5_500_000;
-/** Narrower than this is a phone, */
+/** Narrower than this is a phone. */
 const PHONE_WIDTH = 480;
 /**
- * and from this width on many sites lay out for a tablet. A new page has the whole window for a moment,
- * until it has its zoom, and may decide by that.
+ * The most pixels a phone's picture is wide. A new page has the whole window for a moment, until it has
+ * its zoom, and many sites lay out for a tablet from 768 on.
  */
-const TABLET_WIDTH = 768;
+const PHONE_PICTURE_WIDTH = 760;
 /** What a colour for each pixel costs beside one for every four, in pixels of the latter. */
 const FULL_COLOUR = 1.5;
 /** Of all processors of the server, in percent, as a picture begins. */
@@ -42,7 +42,7 @@ export const isBusy = (percent: number | null): boolean => (percent ?? 0) > BUSY
 
 export function densityFor(viewport: Viewport, busy: boolean): number {
   const { w, dpr } = viewport;
-  if (w < PHONE_WIDTH) return Math.min(dpr, MOST, (TABLET_WIDTH - 1) / w);
+  if (w < PHONE_WIDTH) return Math.min(dpr, MOST, PHONE_PICTURE_WIDTH / w);
   const lean = busy || pixelsOf(viewport) > MOST_PIXELS;
   return Math.min(dpr, lean ? LEAN : MOST);
 }
