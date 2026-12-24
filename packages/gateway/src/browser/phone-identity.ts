@@ -27,16 +27,23 @@ export interface PhoneIdentityDeps {
   onError?(error: unknown): void;
 }
 
-/** A new window attaches before its createTarget is acknowledged, which is what names its owner. */
+/**
+ * A window that a page opened is its opener's, which the pool says only after everybody has heard of
+ * it. One that the gateway opened attaches before its createTarget is acknowledged, which is what
+ * names its owner.
+ */
 export async function waitForOwner(
   target: TargetRef,
   deps: Pick<PhoneIdentityDeps, "ownerOf" | "sleep">,
 ): Promise<string | undefined> {
   const sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
-  let owner = deps.ownerOf(target.targetId);
+  const { targetId, openerTabId } = target;
+  const known = () =>
+    deps.ownerOf(targetId) ?? (openerTabId === undefined ? undefined : deps.ownerOf(openerTabId));
+  let owner = known();
   for (let waited = 0; owner === undefined && waited < OWNER_WAIT_MS; waited += OWNER_POLL_MS) {
     await sleep(OWNER_POLL_MS);
-    owner = deps.ownerOf(target.targetId);
+    owner = known();
   }
   return owner;
 }
