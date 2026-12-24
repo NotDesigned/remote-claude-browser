@@ -221,6 +221,28 @@ describe("createScreencast", () => {
       controller.dispose();
     });
 
+    it("gives the page its size back after a screenshot, which ends with the size it began with", async () => {
+      const { browser, pressed, controller } = await setup(2, () => pressed.at(-1) ?? 1);
+      let width: unknown = 1440;
+      browser.respond = async (_session, method, params) => {
+        if (method === "Emulation.setDeviceMetricsOverride") width = params!.width;
+        if (method !== "Page.captureScreenshot") return {};
+        const before = width;
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        width = before;
+        return { data: "taken" };
+      };
+      await controller.handle(px);
+      expect(width).toBe(2880);
+      const taken = () => browser.calls.some(({ method }) => method === "Page.captureScreenshot");
+      while (!taken()) await vi.advanceTimersByTimeAsync(10);
+      const left = controller.handle({ t: "mode", tab: "tab-1", mode: "dom" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await left;
+      expect(width).toBe(1440);
+      controller.dispose();
+    });
+
     it("is lean when it begins on a busy server, and stays as it began", async () => {
       const { browser, pressed, controller, server } = await setup(2, () => pressed.at(-1) ?? 1);
       const automatic = { ...px, quality: "balanced" } as const;

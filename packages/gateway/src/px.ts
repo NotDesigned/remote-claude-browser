@@ -250,6 +250,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   const fullColour = ({ hub: { viewport } }: TabState): boolean =>
     fullColourWanted && viewport !== null && fullColourFor(viewport);
   const applyMetrics = async (state: TabState, zoom: number): Promise<void> => {
+    if (state.hub.pixelShot) await state.hub.pixelShot;
     const viewport = state.hub.viewport;
     if (!viewport) return;
     const { width, height, fitsWindow, override } = pageMetrics(
@@ -343,6 +344,15 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     }
     if (state.heldFor === navigation) letPictureGo(state);
   };
+  const screenshot = (state: TabState, params: Record<string, unknown>): Promise<unknown> => {
+    const { hub } = state;
+    const shot = sendBounded(state, "Page.captureScreenshot", params);
+    const over = Promise.allSettled([hub.pixelShot, shot]).then(() => {
+      if (hub.pixelShot === over) delete hub.pixelShot;
+    });
+    hub.pixelShot = over;
+    return shot;
+  };
   const screenshotClip = (w: number, h: number, dpr: number) => {
     return {
       x: 0,
@@ -402,7 +412,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     if (!current(state, generation)) return;
     state.lastSharpAt = Date.now();
     try {
-      const shot = (await sendBounded(state, "Page.captureScreenshot", {
+      const shot = (await screenshot(state, {
         ...SHARP_FRAME,
         optimizeForSpeed: true,
         fromSurface: true,
@@ -862,7 +872,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
         const w = frameDimension(viewport.w, MAX_FRAME_SIDE);
         const h = frameDimension(viewport.h, MAX_FRAME_SIDE);
         const dpr = Number.isFinite(viewport.dpr) && viewport.dpr > 0 ? viewport.dpr : 1;
-        const screenshot = (await sendBounded(state, "Page.captureScreenshot", {
+        const taken = (await screenshot(state, {
           format: "jpeg",
           quality: FRAME_JPEG_QUALITY,
           fromSurface: true,
@@ -876,9 +886,9 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
         }
         // Not yet: the new page is not back at its zoom, and is asked again once it is.
         if (state.heldFor) return;
-        if (typeof screenshot.data !== "string" || screenshot.data.length === 0)
+        if (typeof taken.data !== "string" || taken.data.length === 0)
           throw new Error("Pixel first-frame capture returned no image");
-        state.lastFrame = { t: "px", tab: state.target.targetId, data: screenshot.data, w, h };
+        state.lastFrame = { t: "px", tab: state.target.targetId, data: taken.data, w, h };
         opts.publish(state.lastFrame);
       } catch (cause) {
         // A native frame arriving during the fallback wins; a late failed capture must not

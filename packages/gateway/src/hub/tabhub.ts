@@ -172,6 +172,11 @@ export class TabHub implements BudgetMember {
   private hasDocument = false;
   /** Browser zoom the pixel view is using; the page sees the same geometry either way. */
   pixelZoom = 1;
+  /**
+   * Under way while Chromium itself takes a picture of the page. At its end Chromium gives the page
+   * back the size it had when that began, so whoever sets another size waits for it.
+   */
+  pixelShot?: Promise<unknown>;
   /** The pixel view reads the page off the display, where only browser zoom can add density. */
   pixelGrabbing = false;
   /**
