@@ -1,7 +1,7 @@
 /**
  * URL bar with back, forward, and reload controls.
  * (The gateway half is gateway/src/browser/nav.ts. Split at the wire: this component only sends
- * `nav` Up msgs and renders `chrome` Down msgs.)
+ * `nav` Up msgs, with an address as it was typed, and renders `chrome` Down msgs.)
  */
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Down, TabId, Up } from "@mirror/protocol";
@@ -80,8 +80,8 @@ export function UrlBar({ tab, chrome, fallbackUrl = "", send }: UrlBarProps) {
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          const url = normalizeNavigationUrl(value);
-          if (url === null) return;
+          const url = value.trim();
+          if (url === "") return;
           release();
           navigate("go", url);
         }}
@@ -107,10 +107,4 @@ export function UrlBar({ tab, chrome, fallbackUrl = "", send }: UrlBarProps) {
       </form>
     </nav>
   );
-}
-
-export function normalizeNavigationUrl(input: string): string | null {
-  const value = input.trim();
-  if (value === "") return null;
-  return /^[a-z][a-z\d+.-]*:/i.test(value) ? value : `https://${value}`;
 }
