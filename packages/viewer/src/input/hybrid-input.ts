@@ -16,7 +16,9 @@
  * page's caret is not known (a press that reached the page, a key the page handled). Selection
  * moves are sent shortly after they settle while the person is at the field, and always before the
  * next edit, Enter or a forwarded key. Enter, Tab, Escape and shortcuts that are not native edits
- * go to the page as keys, after every edit before them.
+ * go to the page as keys, after every edit before them. So do Up and Down, which also move the caret
+ * here: the page may have a menu or a history for them, and wherever they take its caret, it follows
+ * the one here.
  *
  * Convergence. While the page has not acknowledged everything sent, its changes to the field are
  * held back: a text input's or textarea's replay value is taken over only here (pageValue), an
@@ -245,6 +247,19 @@ interface Session {
   pending: boolean;
   /** Where the model's text after the last Enter in a pending field begins (handOver). */
   pendingFrom: number;
+  /** Enter picked from a menu of the page's last, whose copy of the field has not come since. */
+  picked: boolean;
+  /** An editing host whose last Enter broke the line, and sent nothing: the next does so here at once. */
+  breaks: boolean;
+  /** Up or Down was the last key: the page may have a menu open that says nothing of itself. */
+  arrowed: boolean;
+  /** And what it did to the caret here has not been looked at. */
+  arrowing: boolean;
+  /**
+   * Its caret went up or down a line that is not here yet, as Enter broke it just before: where it is
+   * only the page knows, and keys go there as they are until it has said what the field holds.
+   */
+  blind: boolean;
 }
 
 /**
@@ -262,6 +277,8 @@ interface EnterMark {
   localEnd: number;
   /** The field here at the last edit. */
   local: string;
+  /** The sent text before Enter's place in it, and after. */
+  around: [string, string];
   /**
    * `shown`: the sent text is still in the field here, untouched. `deferred`: and an edit of it
    * waits. `cleared`: an editing host was emptied here at once (clearSent) and shows only what was
@@ -274,6 +291,8 @@ interface EnterMark {
 
 /** Keys a page menu attached to the field takes while it is open. */
 const MENU_KEYS = new Set(["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"]);
+/** Others that go to the page as they are while only it knows where its caret is. */
+const BLIND_KEYS = new Set(["Backspace", "Delete", "Enter"]);
 const NATIVE_SHORTCUTS = new Set(["a", "c", "insert", "x", "z", "y"]);
 const MODIFIER_KEYS = new Set([
   "Shift",
@@ -482,6 +501,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         localSel: { anchor: read.anchor, head: read.head },
         pending: false,
         pendingFrom: 0,
+        picked: false,
+        breaks: false,
+        arrowed: false,
+        arrowing: false,
+        blind: false,
       };
       sessions.set(element, session);
     } else if (!session.composing && session.field.text() !== localText(session)) {
@@ -543,6 +567,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
    * edit, which is then made here.
    */
   const forwardPending = (session: Session, event: InputEvent): boolean => {
+    if (session.blind && event.inputType === "insertText" && event.data) {
+      sendOps([{ t: "char", text: event.data }], session.lastKey?.event ?? null);
+      return true;
+    }
     if (!session.selKnown) return false;
     const { text, anchor, head } = session.model;
     const from = Math.min(anchor, head);
@@ -582,6 +610,21 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   };
 
   /**
+   * In an editing host that was emptied here (clearSent), or whose text Enter had the page write anew
+   * (from a menu), the page's changes find other nodes than they were made in. What they leave may be no one's text, half of it there twice: it
+   * goes, and the page's word (settleBroken) or its copy says what the field holds.
+   */
+  const dropMixed = (session: Session, text: string): boolean => {
+    if (session.field.kind !== "editable") return false;
+    const edit = pageFocus();
+    const told = edit?.node === nodeId(session) && edit.hash !== "" ? edit.hash : null;
+    if (told === editHash(text)) return false;
+    if (markOf(session)?.state !== "cleared" && !(session.picked && told !== null)) return false;
+    session.field.write(localText(session), session.localSel);
+    return true;
+  };
+
+  /**
    * The field holds other text than the model while the person is not editing: the page's change,
    * applied by the replay. Taken as the page's before the person's next edit is planned.
    */
@@ -589,9 +632,26 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     // What a pending field shows lags the page: its text is the model's.
     if (session.composing || session.pending) return;
     const text = session.field.text();
-    if (text === localText(session)) return;
+    if (text === localText(session) || dropMixed(session, text)) return;
     pageChanged(session, text, idle(), true);
     if (lab) lab.adopted += 1;
+  };
+
+  /**
+   * Up or Down has moved the caret here by now, and the page's as far, unless its lines are others: the
+   * gateway looks at the next edit (CaretPlace), and the page's acknowledgement says.
+   */
+  const takeArrow = (session: Session) => {
+    if (!session.arrowing) return;
+    session.arrowing = false;
+    const local = session.field.read();
+    if (local.text !== session.model.text) {
+      session.selKnown = false;
+      return;
+    }
+    session.model = local;
+    session.localSel = { anchor: local.anchor, head: local.head };
+    session.composed = true;
   };
 
   const captureBefore = (session: Session) => {
@@ -823,6 +883,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
 
   /** Sends a moved selection: arrows from the model's to the person's. */
   const syncSelection = (session: Session) => {
+    takeArrow(session);
     if (session.composing || markOf(session) !== null) return;
     adoptDrift(session);
     const local = session.field.read();
@@ -879,6 +940,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       dropMark();
     } else if (own !== null && broken !== null) {
       // Enter sent nothing: the text is the person's to edit again.
+      session.breaks = true;
       dropMark();
     } else if (own !== null) {
       // The page changed its field otherwise (a rewrite, or text this replay showed stale): its
@@ -890,12 +952,16 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       mark =
         sent.trim() === ""
           ? null
-          : { session, sent, localEnd: sent.length, local: page, state: "shown" };
+          : {
+              ...{ session, sent, localEnd: sent.length, local: page, state: "shown" as const },
+              around: [sent, ""],
+            };
     } else if (m !== null) mark = null;
     note(
       `${old.length}->${page.length} mark=${m === null ? "none" : own !== null ? "own" : "orphan"} restore=${restore} wanted=${wanted?.length ?? "-"}`,
     );
     if (!keepCaret) session.field.write(page, sel);
+    if (page.trim() === "") session.breaks = false;
     session.model = { text: page, anchor: sel.anchor, head: sel.head };
     session.localSel = { anchor: sel.anchor, head: sel.head };
     // Where the page's caret went with its own change is not known (an acknowledgement says).
@@ -951,20 +1017,25 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   };
 
   /** With nothing outstanding, the page's field is the truth: its changes show, its caret is known. */
-  const syncPage = () => {
+  const syncPage = (copied = false) => {
     const session = watched();
     if (session === null || !active() || !idle()) return;
     if (now() < dispatchUntil) {
       scheduleSync(dispatchUntil - now());
       return;
     }
+    takeArrow(session);
     if (session.pending) {
       settlePending(session);
       // Everything sent is acknowledged, so the replay shows the page: what differs is its own.
-      session.pending = false;
+      session.pending = session.blind = false;
     }
     if (session.field.element.isConnected === false) return;
     const page = pageText(session);
+    if (!copied && page !== session.model.text && dropMixed(session, page)) {
+      verify(session, true);
+      return;
+    }
     const pageSel = pageCaret(session, page);
     if (page !== session.model.text) {
       const moved = !sameSel(session.localSel, session.model);
@@ -1019,9 +1090,26 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     return true;
   };
 
+  /**
+   * Up or Down: also to the page, where it may do something else. True when it is not to move the caret
+   * here, among lines that are the page's only.
+   */
+  const sendArrow = (session: Session, event: KeyboardEvent): boolean => {
+    const m = markOf(session);
+    const blind = m !== null && session.field.kind === "value" && !session.field.singleLine;
+    if (!forwardKey(session, event, true)) return false;
+    session.arrowed = true;
+    session.arrowing = !blind;
+    if (blind) {
+      dropMark();
+      session.pending = session.blind = true;
+    }
+    return blind;
+  };
+
   /** Enter (or Ctrl/Cmd+Enter): after every edit before it, with what the field shows. */
   const sendEnter = (session: Session, mods: number, event: KeyboardEvent | null) => {
-    const menu = menuOpenFor(session.field.element);
+    const menu = menuOpenFor(session.field.element) || session.arrowed;
     settleWaiting(session);
     // Cleared here: what was typed since is committed through it, behind the earlier text, and the
     // mark this Enter makes takes over (markSent).
@@ -1038,11 +1126,17 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (lab) lab.enters += 1;
     // Enter in a page menu picks from it: nothing is sent.
     if (menu) {
+      session.arrowed = false;
+      session.picked = true;
       if (lab) lab.menuKeys += 1;
       session.selKnown = false;
       return;
     }
     if ((mods & Mod.Shift) !== 0) return;
+    if (session.breaks && mods === 0 && session.field.text() === session.model.text) {
+      breakHere(session, true);
+      return;
+    }
     markSent(session);
     // What the page's field holds after this Enter starts here (a pending field shows none of it).
     if (session.pending) session.pendingFrom = session.model.text.length;
@@ -1082,10 +1176,12 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       return;
     }
     syncSelection(session);
-    const at = session.field.read();
-    if (at.text !== session.model.text) return;
-    const sent = sendOps([{ t: "newline" }], null);
-    const next = replaceSelection(at, "\n");
+    if (session.field.text() === session.model.text)
+      breakHere(session, sendOps([{ t: "newline" }], null));
+  };
+  /** The line break that was `sent` to the page, in the field here. */
+  const breakHere = (session: Session, sent: boolean) => {
+    const next = replaceSelection(session.field.read(), "\n");
     session.field.write(next.text, { anchor: next.anchor, head: next.head });
     session.model = next;
     session.localSel = { anchor: next.anchor, head: next.head };
@@ -1113,6 +1209,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       sent: text,
       localEnd: shown.length,
       local: shown,
+      around: [
+        text.slice(0, Math.min(session.model.anchor, session.model.head)),
+        text.slice(Math.max(session.model.anchor, session.model.head)),
+      ],
       state: "shown",
     };
     scheduleRelease();
@@ -1145,6 +1245,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     m.local = typed;
     m.localEnd = 0;
     m.state = "cleared";
+    // Behind it, wherever Enter was pressed: that is where the page's caret is now, in an empty field or
+    // after the break.
+    if (typed === "")
+      session.model = { ...session.model, anchor: m.sent.length, head: m.sent.length };
     note(`cleared ${m.sent.length} typed=${typed.length}`);
   };
 
@@ -1192,6 +1296,30 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   };
 
   /**
+   * Or it reports the text that Enter only broke in two, with what was typed after it: all of it is
+   * shown again. A break at the end is not in the report, but in what came of it here.
+   */
+  const settleBroken = (edit: SettledAck["edit"]) => {
+    const m = mark;
+    if (m?.state !== "cleared" || !edit || edit.hash === "" || m.session.composing) return;
+    const { session, local: typed } = m;
+    const [head, tail] = m.around;
+    const text = `${head}\n${typed}${tail}`;
+    if (edit.node !== nodeId(session) || edit.hash !== editHash(text)) return;
+    if (typed + tail === "" && !/^\n+$/.test(session.field.text())) return;
+    dropMark();
+    session.breaks = true;
+    const end = head.length + 1 + typed.length;
+    const caret = end - typed.length + Math.min(session.localSel.head, typed.length);
+    session.field.write(text, { anchor: caret, head: caret });
+    session.model = { text, anchor: end, head: end };
+    session.localSel = { anchor: caret, head: caret };
+    session.selKnown = true;
+    session.composed = session.native = session.unheard = true;
+    note(`broke the line ${text.length}`);
+  };
+
+  /**
    * The field being edited goes on in `element`, which stands in its place and may lack what was
    * typed last: the page has that, or will have it, at the caret the model says.
    */
@@ -1207,6 +1335,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       dirty: false,
       native: true,
       lastKey: null,
+      arrowing: false,
       // As it is now: it shows if nothing more comes of what was typed.
       pageValue: field.text(),
       unheard: false,
@@ -1259,6 +1388,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const session = sessionAt(event.target);
     if (session === null) return;
     personActs(session.field.element);
+    takeArrow(session);
     if (session.composing || isImePlaceholderKey(event)) {
       session.lastKey = null;
       // Safari names an IME's Enter, which it sends once the composition has ended.
@@ -1269,6 +1399,14 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     unnamedKey = null;
     const altGraph = event.getModifierState?.("AltGraph") === true;
     const shortcut = (event.ctrlKey || event.metaKey) && !altGraph;
+    if (session.blind && (CARET_KEYS.has(event.key) || BLIND_KEYS.has(event.key))) {
+      const tab = options.tab();
+      event.preventDefault();
+      if (tab === null) return;
+      options.send(keyEventMessage(tab, "down", event));
+      forwarded.set(event.code || event.key, event);
+      return;
+    }
     if (
       MENU_KEYS.has(event.key) &&
       !shortcut &&
@@ -1308,6 +1446,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       return;
     }
     session.lastKey = null;
+    if (/^Arrow(Up|Down)$/.test(event.key) && !shortcut && !event.shiftKey && !event.altKey) {
+      if (sendArrow(session, event)) event.preventDefault();
+      return;
+    }
     if (session.field.password && shortcut && !event.altKey && /^[yz]$/i.test(event.key)) {
       event.preventDefault();
       undoPassword(session, event.shiftKey || event.key.toLowerCase() === "y");
@@ -1332,6 +1474,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (!event.isTrusted) return;
     // It changed nothing, as a Backspace at the start: no input event ended the edit it began.
     if (current !== null && current.before !== null && !current.composing) commit(current);
+    if (current !== null) takeArrow(current);
     if (event.key === "Enter" && !event.isComposing && unnamedKey !== null) {
       const { composed } = unnamedKey;
       unnamedKey = null;
@@ -1352,6 +1495,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const session = sessionAt(event.target);
     if (session === null) return;
     personActs(session.field.element);
+    takeArrow(session);
+    session.arrowed = false;
     const type = event.inputType;
     session.field.password?.editing();
     if (
@@ -1379,7 +1524,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         }
       }
       // Any other edit is made here, on the field as it shows.
-      session.pending = false;
+      session.pending = session.blind = false;
     }
     if (!event.isComposing && !session.composing) captureBefore(session);
     session.dirty = true;
@@ -1413,7 +1558,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (session === null) return;
     personActs(session.field.element);
     if (unnamedKey !== null) unnamedKey.composed = true;
-    session.pending = false;
+    takeArrow(session);
+    session.arrowed = session.pending = session.blind = false;
     captureBefore(session);
     session.composing = session.composed = true;
     session.dirty = true;
@@ -1488,6 +1634,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   const onSelectionChange = () => {
     const session = current;
     if (!active() || session === null || session.composing) return;
+    takeArrow(session);
     if (session.field.text() !== session.model.text) return;
     const local = session.field.read();
     session.localSel = { anchor: local.anchor, head: local.head };
@@ -1589,6 +1736,12 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (!session || session.field.kind !== "value") return false;
       session.pageValue = text;
       session.unheard = false;
+      if (session.blind) {
+        // What was typed there shows as the page has it, and the caret after it.
+        const { suffix } = commonEnds(session.field.text(), text);
+        const at = text.length - suffix;
+        session.field.write(text, { anchor: at, head: at });
+      }
       if (editing) scheduleSync();
       return editing;
     },
@@ -1597,8 +1750,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (ack.final && !ack.fenced) dispatchUntil = now() + DISPATCH_WAIT_MS;
       if (ack.mode === "page") lastAck = ack;
       const tab = options.tab();
-      if (ack.mode === "page" && tab !== null && options.outstanding(tab) === 0)
+      if (ack.mode === "page" && tab !== null && options.outstanding(tab) === 0) {
         settleCleared(ack.edit);
+        settleBroken(ack.edit);
+      }
       settleLeft();
       const session = current;
       if (session === null) return;
@@ -1692,7 +1847,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         return;
       }
       if (session !== null && session.field.kind === "editable") {
-        session.native = false;
+        session.native = session.picked = false;
         // The patch puts the caret back by its distance from the end: the person's goes back.
         if (
           session === current &&
@@ -1701,7 +1856,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         )
           session.field.write(session.field.text(), session.localSel);
       }
-      syncPage();
+      syncPage(true);
     },
     idle,
     composing: () =>

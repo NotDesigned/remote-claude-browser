@@ -215,6 +215,19 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
   };
 }
 
+/** The person types `character` into a pending field: the event, prevented or not. */
+const typePending = (t: ReturnType<typeof setup>, character: string) => {
+  t.emit("keydown", { key: character, code: `Key${character.toUpperCase()}` });
+  const typed = fakeEvent("beforeinput", {
+    target: t.field,
+    inputType: "insertText",
+    data: character,
+    isComposing: false,
+  });
+  t.doc.emit(typed);
+  return typed;
+};
+
 describe("hybrid input: delivery", () => {
   it("reads an editing host's no-break spaces as spaces, as the page measures them", () => {
     const text = { nodeType: 3, nodeName: "#text", textContent: "a\u00a0b\u00a0\u00a0c" };
@@ -260,19 +273,6 @@ describe("hybrid input: delivery", () => {
     t.type("d");
     expect(t.log()).toEqual(["char:c", "char:d"]);
   });
-
-  /** The person types `character` into a pending field: the event, prevented or not. */
-  const typePending = (t: ReturnType<typeof setup>, character: string) => {
-    t.emit("keydown", { key: character, code: `Key${character.toUpperCase()}` });
-    const typed = fakeEvent("beforeinput", {
-      target: t.field,
-      inputType: "insertText",
-      data: character,
-      isComposing: false,
-    });
-    t.doc.emit(typed);
-    return typed;
-  };
 
   it("keeps a carried composer waiting while its replay shows only part of the page's text", () => {
     const t = setup({ editable: true });
@@ -979,6 +979,88 @@ describe("hybrid input: the page's changes", () => {
     });
   });
 
+  describe("sends Up and Down as they are pressed", () => {
+    /** The browser here moves the caret between the key's two events; to `head`, if it goes anywhere. */
+    const arrow = (t: ReturnType<typeof setup>, key: string, head = t.read().head) => {
+      const { defaultPrevented } = t.emit("keydown", { key, code: key });
+      if (!defaultPrevented) t.set(t.read().text, head);
+      t.emit("keyup", { key, code: key });
+      return defaultPrevented;
+    };
+
+    it("as the page may have a menu for them that does not say what it is", () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("hi @");
+      t.settle("hi @");
+      t.clear();
+      expect(arrow(t, "ArrowDown")).toBe(false);
+      expect(t.log()).toEqual(["ArrowDown"]);
+      // Enter picks from it then: what is here is not a message that was sent.
+      t.emit("keydown", { key: "Enter", code: "Enter" });
+      t.emit("keyup", { key: "Enter", code: "Enter" });
+      expect(t.read().text).toBe("hi @");
+      // What is typed after them goes where the caret is.
+      t.settle("hi @");
+      t.clear();
+      arrow(t, "ArrowUp");
+      t.type("x");
+      expect(t.log()).toEqual(["ArrowUp", "char:x"]);
+      t.settle("hi @x");
+      t.emit("keydown", { key: "Enter", code: "Enter" });
+      expect(t.read().text).toBe("");
+    });
+
+    it("and takes the page's caret where the one here went", () => {
+      const t = setup();
+      t.focus();
+      t.edit("insertFromPaste", "one\ntwo");
+      t.settle("one\ntwo");
+      t.clear();
+      arrow(t, "ArrowUp", 3);
+      t.type("x");
+      expect(t.log()).toEqual(["ArrowUp", "char:x"]);
+      // The gateway looks whether it is there.
+      expect(t.sent.find((m) => m.t === "key" && m.key === "x")).toMatchObject({
+        caret: { at: 3 },
+      });
+      expect(t.hybrid.model()?.text).toBe("onex\ntwo");
+      t.settle("onex\ntwo", [4, 4]);
+      t.clear();
+      // The page's lines are others: its caret went elsewhere.
+      arrow(t, "ArrowDown", 8);
+      t.settle("onex\ntwo", [7, 7]);
+      expect(t.log()).toEqual(["ArrowDown", "ArrowRight"]);
+    });
+
+    it("alone, while the line that Enter broke is not here yet", () => {
+      const t = setup();
+      t.focus();
+      t.type("abc");
+      t.emit("keydown", { key: "Enter", code: "Enter" });
+      t.emit("keyup", { key: "Enter", code: "Enter" });
+      t.type("abc");
+      expect(t.read().text).toBe("abcabc");
+      t.clear();
+      expect(arrow(t, "ArrowUp")).toBe(true);
+      expect(typePending(t, "1").defaultPrevented).toBe(true);
+      expect(arrow(t, "Home")).toBe(true);
+      expect(typePending(t, "2").defaultPrevented).toBe(true);
+      expect(t.log()).toEqual(["ArrowUp", "char:1", "Home", "char:2"]);
+      // Each shows once the page has it.
+      t.hybrid.pageValue(7, "abc1\nabc");
+      expect(t.read().text).toBe("abc1\nabc");
+      t.hybrid.pageValue(7, "2abc1\nabc");
+      t.settle("2abc1\nabc", [1, 1]);
+      t.advance(1);
+      expect(t.read()).toEqual({ text: "2abc1\nabc", anchor: 1, head: 1 });
+      t.clear();
+      t.type("3");
+      expect(t.read().text).toBe("23abc1\nabc");
+      expect(t.log()).toEqual(["char:3"]);
+    });
+  });
+
   it("holds an edit of the sent text after Enter, and drops it when the page cleared", () => {
     const t = setup();
     t.focus();
@@ -1515,6 +1597,101 @@ describe("hybrid input: editing hosts", () => {
     t.clear();
     t.emit("keydown", { key: "Enter", code: "Enter" });
     expect(t.read().text).toBe("");
+  });
+
+  it("does not show what the page put in place of text typed here beside that", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("hi @");
+    t.settle("hi @");
+    t.emit("keydown", { key: "ArrowDown", code: "ArrowDown" });
+    t.emit("keyup", { key: "ArrowDown", code: "ArrowDown" });
+    t.emit("keydown", { key: "Enter", code: "Enter" });
+    t.emit("keyup", { key: "Enter", code: "Enter" });
+    t.clear();
+    // The page's own nodes come; those it took away are not here.
+    t.set("hi @hi Anna ", 4);
+    t.settle("hi Anna ", [8, 8]);
+    expect(t.read().text).toBe("hi @");
+    t.type("x");
+    expect(t.log()).toEqual(["Ctrl+a", "ArrowRight", "char:x"]);
+    t.settle("hi Anna x");
+    t.set("hi Anna x", 9);
+    t.hybrid.patched();
+    expect(t.read()).toEqual({ text: "hi Anna x", anchor: 9, head: 9 });
+  });
+
+  describe("goes on in an editor whose Enter only breaks the line", () => {
+    const enter = (t: ReturnType<typeof setup>) => {
+      t.emit("keydown", { key: "Enter", code: "Enter" });
+      t.emit("keyup", { key: "Enter", code: "Enter" });
+    };
+    const started = (text: string, at = text.length) => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type(text);
+      t.settle(text);
+      t.set(text, at);
+      t.doc.emit(fakeEvent("selectionchange"));
+      t.advance(200);
+      t.settle(text, [at, at]);
+      enter(t);
+      // It is taken to be sent, at first.
+      expect(t.read().text).toBe("");
+      t.clear();
+      return t;
+    };
+
+    it("with all of its text back at the page's word, and the next line broken here at once", () => {
+      const t = started("one");
+      // The page's break comes, to a field that was emptied: it alone shows.
+      t.set("\n", 0);
+      t.settle("one\n", [3, 3]);
+      expect(t.read()).toEqual({ text: "one\n", anchor: 4, head: 4 });
+      t.type("two");
+      expect(t.log()).toEqual(["char:t", "char:w", "char:o"]);
+      t.settle("one\ntwo");
+      enter(t);
+      expect(t.read()).toEqual({ text: "one\ntwo\n", anchor: 8, head: 8 });
+      t.type("three");
+      expect(t.log().slice(3)).toEqual(
+        ["Enter", ..."three"].map((key) => (key === "Enter" ? key : `char:${key}`)),
+      );
+      expect(t.hybrid.model()?.text).toBe("one\ntwo\nthree");
+    });
+
+    it("typed into before the page has said so, in the middle of the text too", () => {
+      const t = started("onethree", 3);
+      t.type("tw");
+      // Nothing takes the page's caret from where Enter left it.
+      expect(t.log()).toEqual(["char:t", "char:w"]);
+      t.settle("one\ntwthree", [6, 6]);
+      expect(t.read()).toEqual({ text: "one\ntwthree", anchor: 6, head: 6 });
+      t.type("o");
+      expect(t.log()).toEqual(["char:t", "char:w", "char:o"]);
+    });
+
+    it("and never takes what the page's changes left here for its text", () => {
+      const t = started("one");
+      // A list, which the page made of the line, in nodes that are not here any more.
+      t.set("\n", 0);
+      t.type("t");
+      expect(t.log()).toEqual(["char:t"]);
+      expect(t.read().text).toBe("t");
+      t.set("\n- t", 4);
+      const asked = t.reconciles.length;
+      t.settle("1. one\n2. t", [11, 11]);
+      expect(t.reconciles.length).toBeGreaterThan(asked);
+      t.type("w");
+      expect(t.log()).toEqual(["char:t", "char:w"]);
+      // The page's copy says.
+      t.settle("1. one\n2. tw");
+      t.set("1. one\n2. tw", 12);
+      t.hybrid.patched();
+      expect(t.read().text).toBe("1. one\n2. tw");
+      expect(t.hybrid.model()?.text).toBe("1. one\n2. tw");
+      expect(t.log()).toEqual(["char:t", "char:w"]);
+    });
   });
 
   it("keeps the caret where the page puts the same text in other nodes under it", () => {

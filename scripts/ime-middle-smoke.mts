@@ -19,6 +19,7 @@
 // In two lines of text:
 //   lines    the second is taken back as the network goes and the viewer needs a snapshot, which has
 //            both
+//   breaks   Enter only breaks the line, and typing goes on at once, or a moment later
 // Around a message, or two fields:
 //   press    the network goes as the person presses another field, types there, goes back and presses
 //            the send button
@@ -50,6 +51,7 @@ const SCENARIOS = [
   ...MIDDLE,
   ...([
     "lines",
+    "breaks",
     "press",
     "busy",
     "remount",
@@ -311,6 +313,23 @@ async function lines(who: Person, round: number, wrong: string[]) {
   return { text: "今天中间" };
 }
 
+/** Enter as in a note: the field is not emptied for good, and each line goes after the one before. */
+async function breaks(who: Person, round: number) {
+  await there(
+    who,
+    'void composerView.dom.addEventListener("keydown", (event) => { if (event.key !== "Enter") return; event.preventDefault(); event.stopImmediatePropagation(); composerView.dispatch(composerView.state.tr.split(composerView.state.selection.from)); }, true)',
+  );
+  await compose(who, "今天");
+  for (const word of ["天气", "很好"]) {
+    if (round % 2 === 0) await settled(who);
+    await who.viewer.page.keyboard.press("Enter");
+    await delay([0, link.rttMs + 60, 60][round % 3]!);
+    await compose(who, word, { pace: 40 });
+  }
+  await settled(who);
+  return { text: "今天\n天气\n很好" };
+}
+
 /** To the page's other text field and back, and a message sent with its button. */
 async function pressOther(who: Person, round: number) {
   // As claude.ai's says what it does.
@@ -551,6 +570,7 @@ const scenes: Record<Scenario, Scene> = {
     MIDDLE.map((name): [string, Scene] => [name, (...of) => middle(name, ...of)]),
   ) as Record<(typeof MIDDLE)[number], Scene>),
   lines,
+  breaks: (who, round) => breaks(who, round),
   press: pressOther,
   busy: (who, _round, wrong) => busy(who, wrong),
   remount,
