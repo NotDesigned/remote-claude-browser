@@ -69,7 +69,12 @@ try {
   const link = { rttMs: 40, jitterMs: 0, stallRate: 0, lossRate: 0 };
   const context = { viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2 };
   viewer = await openViewer({ gateway, link, owner: "picture-tabs", context });
-  const { page, tabs, remote, shows } = viewer;
+  const { page, tabs, remote } = viewer;
+  /** The page itself, which lies under its picture until that is gone. */
+  const shows = async (colour: string) => {
+    await viewer!.shows(colour);
+    await page.locator("#mirror-host canvas.px-canvas").waitFor({ state: "detached" });
+  };
   const host = (await page.locator("#mirror-host").boundingBox())!;
   /** The four marks, and the page's colour beside each, by the page's own coordinates. */
   const middle = INSET + MARK / 2;
