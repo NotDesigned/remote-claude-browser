@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.17.2] - 2026-12-25
+
+### 新增
+
+无
+
+### 变更
+
 - 修复：网页里嵌入的其他网站内容（表单、客服窗口、求职申请等）要你选文件时，工作台没有反应，文件传不上去。现在和普通网页一样弹出选择。
 - 修复：有些网站点「下载」后什么都没有发生（用隐藏框架下载的网站）。现在文件会正常出现在下载里。
 - 修复：在网页内嵌的部分点「复制」，网站说已复制，本机剪贴板里却没有内容。
@@ -1371,7 +1389,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.1...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.2...HEAD
+[0.17.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.1...v0.17.2
 [0.17.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.15.0...v0.16.0
