@@ -1,5 +1,6 @@
 import vm from "node:vm";
 import { describe, expect, it, vi } from "vitest";
+import { PAGE_EVALUATE_TIMEOUT_MS } from "../browser/evaluate";
 import type { TargetRef } from "../types";
 import { createBusyPages, PAGE_GENERATING_EXPRESSION } from "./busy-pages";
 
@@ -51,7 +52,9 @@ describe("PAGE_GENERATING_EXPRESSION", () => {
 
 describe("busy pages", () => {
   function setup(answers: Record<string, unknown>) {
-    const send = vi.fn(async (session: string) => ({ result: { value: answers[session] } }));
+    const send = vi.fn(async (session: string): Promise<unknown> => ({
+      result: { value: answers[session] },
+    }));
     const targets = new Map<string, TargetRef>(
       Object.keys(answers).map((id) => [id, { targetId: id, sessionId: id, type: "page" }]),
     );
@@ -92,6 +95,30 @@ describe("busy pages", () => {
     waiting.clear();
     expect(await pages.page(runtime, "a")).toBe("40:5");
     expect(await pages.page(runtime, "gone")).toBe(false);
+  });
+
+  it("takes a page that does not answer for one that goes on without a change", async () => {
+    vi.useFakeTimers();
+    try {
+      const { pages, runtime, send } = setup({ hung: undefined, writing: "7:1" });
+      send.mockImplementation((session) =>
+        session === "hung"
+          ? new Promise(() => undefined)
+          : Promise.resolve({ result: { value: "7:1" } }),
+      );
+      const asked = async () => {
+        const answer = pages.session(runtime);
+        await vi.advanceTimersByTimeAsync(PAGE_EVALUATE_TIMEOUT_MS);
+        return answer;
+      };
+      const first = await asked();
+      expect(first).toEqual({ activity: expect.stringContaining("7:1") });
+      expect(await asked()).toEqual(first);
+      runtime.targets.delete("writing");
+      expect(await asked()).toEqual({ activity: expect.any(String) });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("describes a session by every page writing a reply", async () => {

@@ -17,12 +17,18 @@ type BusyRuntime = Pick<
   "account" | "browser" | "dialogs" | "metadata" | "recovery" | "sid" | "targets" | "uploads"
 >;
 
+/**
+ * What a page that does not answer is at. It may be too busy with its reply to say so, but as long
+ * as it says nothing it is like one that writes without a change: after a while it counts as stuck.
+ */
+const NO_ANSWER = "no answer";
+
 /** What closing a page or a session would cut short; the idle reaper and the tab rester ask. */
 export function createBusyPages(deps: {
   /** Whether a page at this address is authorizing CPA through the profile. */
   authorizing(profileId: string, address: string): boolean;
 }) {
-  /** True, or the page's DOM fingerprint while it writes a reply. */
+  /** True, or the page's DOM fingerprint while it writes a reply, or NO_ANSWER. */
   const page = async (runtime: BusyRuntime, tab: string): Promise<boolean | string> => {
     const address = runtime.metadata.get(tab)?.url;
     if (address && deps.authorizing(runtime.account.id, address)) return true;
@@ -33,7 +39,7 @@ export function createBusyPages(deps: {
       target.sessionId,
       PAGE_GENERATING_EXPRESSION,
       "Idle page inspection timed out",
-    );
+    ).catch(() => NO_ANSWER);
     return generating === true || typeof generating === "string" ? generating : false;
   };
   return {

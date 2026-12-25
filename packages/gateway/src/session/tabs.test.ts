@@ -1420,10 +1420,18 @@ describe("background tabs put to sleep", () => {
       expect(lifecycle.restCandidates(60_000)).toEqual(["plain"]);
       expect(await lifecycle.rest("shown")).toBe(false);
       expect(await lifecycle.rest("opener")).toBe(false);
-      lifecycle.keepAwake("plain");
+      expect(lifecycle.keepAwake("plain", true)).toBe(true);
       expect(lifecycle.restCandidates(60_000)).toEqual([]);
       advance(60_000);
       expect(lifecycle.restCandidates(60_000)).toEqual(["plain"]);
+      // At something, then at more of it; the third time at the very same: stuck.
+      expect(lifecycle.keepAwake("plain", "40:5")).toBe(true);
+      expect(lifecycle.keepAwake("plain", "40:9")).toBe(true);
+      expect(lifecycle.keepAwake("plain", "40:9")).toBe(false);
+      // Looked at meanwhile, it is asked anew.
+      await lifecycle.handle({ t: "nav", tab: "plain", action: "activate" });
+      await lifecycle.handle({ t: "nav", tab: "shown", action: "activate" });
+      expect(lifecycle.keepAwake("plain", "40:9")).toBe(true);
     } finally {
       lifecycle.dispose();
     }

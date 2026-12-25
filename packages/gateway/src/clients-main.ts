@@ -672,7 +672,7 @@ export async function startClientGateway(
             !runtime.targets.has(tab) ||
             hub.usesMic(tab) ||
             pixelCapacity.holder(sid)?.tab === tab ||
-            (await busyPages.page(runtime, tab)) !== false,
+            busyPages.page(runtime, tab),
         }
       );
     },

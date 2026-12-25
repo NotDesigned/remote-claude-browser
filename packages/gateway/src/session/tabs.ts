@@ -89,8 +89,11 @@ export interface TabLifecycle {
    * Claude's hands), and neither opened by nor the opener of an open page.
    */
   restCandidates(idleMs: number): string[];
-  /** The tab was found busy: its time in the background starts again. */
-  keepAwake(tabId: string): void;
+  /**
+   * The tab was found busy: its time in the background starts again. But not (false) if it is at the
+   * very same as when it was found so before, all that time ago: it is stuck.
+   */
+  keepAwake(tabId: string, doing: true | string): boolean;
   /** Closes a background tab's page and keeps the tab asleep in its place. Whether it did. */
   rest(tabId: string): Promise<boolean>;
   /** Adds an asleep tab for an address, at the end of the strip; returns its id. */
@@ -131,8 +134,11 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
   const asleep = new Map<string, AsleepTab>();
   /** The target that took the place of a tab woken from sleep, for who still knows it by its old id. */
   const woken = new Map<string, string>();
-  /** When each awake tab last stopped being the one shown (or opened behind it). */
-  const backgroundSince = new Map<string, number>();
+  /**
+   * When each awake tab last stopped being the one shown (or opened behind it), or was found busy
+   * there, and at what.
+   */
+  const background = new Map<string, { since: number; doing?: true | string }>();
   const now = opts.now ?? Date.now;
   const report = (error: unknown): void => opts.onError?.(error);
   const order: string[] = [];
@@ -384,8 +390,8 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
   const syncForeground = (): void => {
     for (const [id, state] of tabs) {
       state.hub.setForeground(id === activeTabId);
-      if (id === activeTabId) backgroundSince.delete(id);
-      else if (!backgroundSince.has(id)) backgroundSince.set(id, now());
+      if (id === activeTabId) background.delete(id);
+      else if (!background.has(id)) background.set(id, { since: now() });
     }
   };
 
@@ -441,7 +447,7 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     const opener = tabs.get(tabId)?.target.openerTabId;
     tabs.get(tabId)?.hub.dispose();
     tabs.delete(tabId);
-    backgroundSince.delete(tabId);
+    background.delete(tabId);
     targetInfo.delete(tabId);
     // A tab put to sleep keeps its place in the strip.
     if (index >= 0 && !asleep.has(tabId)) order.splice(index, 1);
@@ -562,7 +568,7 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
       ),
     );
     return [...tabs].flatMap(([id, { target }]) => {
-      const since = backgroundSince.get(id);
+      const since = background.get(id)?.since;
       const url = targetInfo.get(id)?.url;
       const ok =
         id !== activeTabId &&
@@ -632,8 +638,8 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     if (target.openerTabId !== undefined && !target.behind)
       afterPage(() => activate(target.targetId));
     hub.setForeground(activeTabId === target.targetId);
-    if (activeTabId !== target.targetId && !backgroundSince.has(target.targetId))
-      backgroundSince.set(target.targetId, now());
+    if (activeTabId !== target.targetId && !background.has(target.targetId))
+      background.set(target.targetId, { since: now() });
     // A verify snapshot that showed the tree was wrong is sent as ingest's messages are.
     hub.onDown((down) => {
       if (disposed || tabs.get(target.targetId) !== state) return;
@@ -691,8 +697,11 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     },
     standsForTab: (tabId) => asleep.has(tabId) || woken.has(tabId),
     restCandidates,
-    keepAwake(tabId) {
-      if (backgroundSince.has(tabId)) backgroundSince.set(tabId, now());
+    keepAwake(tabId, doing) {
+      const before = background.get(tabId)?.doing;
+      if (typeof doing === "string" && doing === before) return false;
+      if (background.has(tabId)) background.set(tabId, { since: now(), doing });
+      return true;
     },
     rest: (tabId) => inTurn(() => rest(tabId)),
     addAsleep(url, title = "") {
@@ -742,7 +751,7 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
       tabs.clear();
       asleep.clear();
       woken.clear();
-      backgroundSince.clear();
+      background.clear();
       targetInfo.clear();
       order.splice(0);
       activeTabId = undefined;
