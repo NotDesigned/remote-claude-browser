@@ -3,7 +3,13 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createProfileStore, DEFAULT_PROFILE, isProfileId, MAX_PROFILES } from "./profiles";
+import {
+  createProfileStore,
+  FIRST_PROFILE,
+  FIRST_PROFILE_NAME,
+  isProfileId,
+  MAX_PROFILES,
+} from "./profiles";
 import { browserIdentity } from "../browser/identity";
 
 let dir: string | undefined;
@@ -17,7 +23,7 @@ describe("accounts", () => {
     dir = await mkdtemp(join(tmpdir(), "profile-identity-migration-"));
     const file = join(dir, "accounts.json");
     const legacy = [
-      { id: DEFAULT_PROFILE, name: "默认账号", createdAt: 0 },
+      { id: FIRST_PROFILE, name: FIRST_PROFILE_NAME, createdAt: 0 },
       { id: "p-0123456789", name: "未打开的账号", createdAt: 1, proxyId: "proxy-123" },
     ];
     await writeFile(file, JSON.stringify(legacy));
@@ -33,14 +39,14 @@ describe("accounts", () => {
     expect(JSON.parse(await readFile(file, "utf8"))).toEqual(expected);
     expect(store.all()).toEqual(legacy);
 
-    await store.rename(DEFAULT_PROFILE, "重命名后");
+    await store.rename(FIRST_PROFILE, "重命名后");
     const reopened = await createProfileStore({
       file,
       legacyIdentitySecret: "rotated-secret",
       browserEngine: "aliasmode",
     });
     for (const record of expected) expect(reopened.identity(record.id)).toEqual(record.identity);
-    expect(reopened.get(DEFAULT_PROFILE)?.name).toBe("重命名后");
+    expect(reopened.get(FIRST_PROFILE)?.name).toBe("重命名后");
   });
 
   it("saves new profiles' independent identities without adding them to API records", async () => {
@@ -75,7 +81,7 @@ describe("accounts", () => {
         legacyIdentitySecret: "old-key",
         fingerprintPlatform: platform,
       });
-      const originalDefault = structuredClone(store.identity(DEFAULT_PROFILE));
+      const originalDefault = structuredClone(store.identity(FIRST_PROFILE));
       expect(originalDefault.fingerprint).toBeUndefined();
       const first = await store.create("第一个");
       const second = await store.create("第二个");
@@ -102,7 +108,7 @@ describe("accounts", () => {
       });
       expect(reopened.identity(first.id)).toEqual(expected[0]);
       expect(reopened.identity(second.id)).toEqual(expected[1]);
-      expect(reopened.identity(DEFAULT_PROFILE)).toEqual(originalDefault);
+      expect(reopened.identity(FIRST_PROFILE)).toEqual(originalDefault);
       expect(reopened.get(first.id)?.claudeExtension).toBe(true);
       expect(reopened.get(second.id)).not.toHaveProperty("claudeExtension");
       const native = await reopened.create("原生浏览器");
@@ -114,22 +120,22 @@ describe("accounts", () => {
     dir = await mkdtemp(join(tmpdir(), "profile-platform-"));
     const file = join(dir, "accounts.json");
     const store = await createProfileStore({ file });
-    const native = structuredClone(store.identity(DEFAULT_PROFILE));
-    await store.setProxy(DEFAULT_PROFILE, "proxy-fixed");
-    await store.setLogin(DEFAULT_PROFILE, { signedIn: true, email: "retained@example.com" });
-    const record = (await createProfileStore({ file })).get(DEFAULT_PROFILE);
-    await store.setPlatform(DEFAULT_PROFILE, "linux");
-    expect(store.identity(DEFAULT_PROFILE)).toEqual(native);
-    await store.setPlatform(DEFAULT_PROFILE, "windows");
-    const seed = store.identity(DEFAULT_PROFILE).fingerprint!.seed;
+    const native = structuredClone(store.identity(FIRST_PROFILE));
+    await store.setProxy(FIRST_PROFILE, "proxy-fixed");
+    await store.setLogin(FIRST_PROFILE, { signedIn: true, email: "retained@example.com" });
+    const record = (await createProfileStore({ file })).get(FIRST_PROFILE);
+    await store.setPlatform(FIRST_PROFILE, "linux");
+    expect(store.identity(FIRST_PROFILE)).toEqual(native);
+    await store.setPlatform(FIRST_PROFILE, "windows");
+    const seed = store.identity(FIRST_PROFILE).fingerprint!.seed;
     for (const platform of ["macos", "linux", "windows"] as const) {
-      await store.setPlatform(DEFAULT_PROFILE, platform);
+      await store.setPlatform(FIRST_PROFILE, platform);
       const reopened = await createProfileStore({ file });
-      expect(reopened.identity(DEFAULT_PROFILE)).toEqual({
+      expect(reopened.identity(FIRST_PROFILE)).toEqual({
         ...native,
         fingerprint: { engine: "aliasmode", seed, platform },
       });
-      expect(reopened.get(DEFAULT_PROFILE)).toEqual(record);
+      expect(reopened.get(FIRST_PROFILE)).toEqual(record);
     }
   });
 
@@ -149,7 +155,7 @@ describe("accounts", () => {
     expect(reopened.get(privateProfile.id)?.timeZone).toBe("Asia/Tokyo");
     expect(reopened.get(privateProfile.id)?.exitCity).toBe("Osaka");
     expect(reopened.get(privateProfile.id)?.exitCountry).toBe("Japan");
-    expect(reopened.get(DEFAULT_PROFILE)?.proxyId).toBeUndefined();
+    expect(reopened.get(FIRST_PROFILE)?.proxyId).toBeUndefined();
     await reopened.setProxy(privateProfile.id, null);
     expect(reopened.get(privateProfile.id)?.timeZone).toBeUndefined();
     expect(reopened.get(privateProfile.id)?.exitCity).toBeUndefined();
@@ -163,7 +169,7 @@ describe("accounts", () => {
     const file = join(dir, "accounts.json");
     const store = await createProfileStore({ file });
     const second = await store.create("第二个城市");
-    await store.setExitMetadata(DEFAULT_PROFILE, {
+    await store.setExitMetadata(FIRST_PROFILE, {
       timeZone: "Asia/Taipei",
       exitCity: "高雄",
       exitCountry: "台湾",
@@ -175,7 +181,7 @@ describe("accounts", () => {
     });
 
     const reopened = await createProfileStore({ file });
-    expect(reopened.get(DEFAULT_PROFILE)).toMatchObject({
+    expect(reopened.get(FIRST_PROFILE)).toMatchObject({
       timeZone: "Asia/Taipei",
       exitCity: "高雄",
       exitCountry: "台湾",
@@ -193,26 +199,26 @@ describe("accounts", () => {
       createdAt: second.createdAt,
       timeZone: "Asia/Taipei",
     });
-    await reopened.setExitMetadata(DEFAULT_PROFILE, undefined);
-    expect((await createProfileStore({ file })).get(DEFAULT_PROFILE)).toEqual({
-      id: DEFAULT_PROFILE,
-      name: "默认账号",
+    await reopened.setExitMetadata(FIRST_PROFILE, undefined);
+    expect((await createProfileStore({ file })).get(FIRST_PROFILE)).toEqual({
+      id: FIRST_PROFILE,
+      name: FIRST_PROFILE_NAME,
       createdAt: 0,
     });
   });
   it("starts with the legacy account and normalizes its display name", async () => {
     const store = await createProfileStore();
-    expect(store.all().map((record) => record.id)).toEqual([DEFAULT_PROFILE]);
-    await store.rename(DEFAULT_PROFILE, "  工作  号 ");
-    expect(store.get(DEFAULT_PROFILE)?.name).toBe("工作 号");
+    expect(store.all().map((record) => record.id)).toEqual([FIRST_PROFILE]);
+    await store.rename(FIRST_PROFILE, "  工作  号 ");
+    expect(store.get(FIRST_PROFILE)?.name).toBe("工作 号");
   });
 
   it("does not recreate a deleted legacy account when reopening an existing store", async () => {
     dir = await mkdtemp(join(tmpdir(), "removed-legacy-profile-"));
     const file = join(dir, "accounts.json");
     const store = await createProfileStore({ file });
-    const replacement = await store.create("新的默认浏览器");
-    await store.remove(DEFAULT_PROFILE);
+    const replacement = await store.create("另一个浏览器");
+    await store.remove(FIRST_PROFILE);
 
     expect((await createProfileStore({ file })).all()).toEqual([replacement]);
     await store.remove(replacement.id);
@@ -225,7 +231,7 @@ describe("accounts", () => {
     const store = await createProfileStore({ file, now: () => 42 });
     const second = await store.create("第二个");
     expect(isProfileId(second.id)).toBe(true);
-    expect(second.id).not.toBe(DEFAULT_PROFILE);
+    expect(second.id).not.toBe(FIRST_PROFILE);
 
     const reopened = await createProfileStore({ file });
     expect(reopened.get(second.id)).toEqual({ id: second.id, name: "第二个", createdAt: 42 });
@@ -256,21 +262,19 @@ describe("accounts", () => {
     dir = await mkdtemp(join(tmpdir(), "profile-login-"));
     const file = join(dir, "accounts.json");
     const store = await createProfileStore({ file });
-    await store.setLogin(DEFAULT_PROFILE, { email: "work@example.com", signedIn: true });
-    expect((await createProfileStore({ file })).get(DEFAULT_PROFILE)?.email).toBe(
-      "work@example.com",
-    );
-    await store.setLogin(DEFAULT_PROFILE, { email: null, signedIn: false, unavailable: true });
-    expect((await createProfileStore({ file })).get(DEFAULT_PROFILE)).toMatchObject({
+    await store.setLogin(FIRST_PROFILE, { email: "work@example.com", signedIn: true });
+    expect((await createProfileStore({ file })).get(FIRST_PROFILE)?.email).toBe("work@example.com");
+    await store.setLogin(FIRST_PROFILE, { email: null, signedIn: false, unavailable: true });
+    expect((await createProfileStore({ file })).get(FIRST_PROFILE)).toMatchObject({
       email: null,
       unavailable: true,
     });
-    await store.setLogin(DEFAULT_PROFILE, { email: null, signedIn: false });
-    expect((await createProfileStore({ file })).get(DEFAULT_PROFILE)).toMatchObject({
+    await store.setLogin(FIRST_PROFILE, { email: null, signedIn: false });
+    expect((await createProfileStore({ file })).get(FIRST_PROFILE)).toMatchObject({
       email: null,
       signedIn: false,
     });
-    expect((await createProfileStore({ file })).get(DEFAULT_PROFILE)?.unavailable).not.toBe(true);
+    expect((await createProfileStore({ file })).get(FIRST_PROFILE)?.unavailable).not.toBe(true);
   });
 
   it("saves a login again that could not be saved before", async () => {
@@ -280,11 +284,11 @@ describe("accounts", () => {
     await rm(join(dir, "data"), { recursive: true });
     await writeFile(join(dir, "data"), "blocks the data directory");
     const login = { email: "work@example.com", signedIn: true };
-    await expect(store.setLogin(DEFAULT_PROFILE, login)).rejects.toThrow();
-    expect(store.get(DEFAULT_PROFILE)?.email).toBeUndefined();
+    await expect(store.setLogin(FIRST_PROFILE, login)).rejects.toThrow();
+    expect(store.get(FIRST_PROFILE)?.email).toBeUndefined();
     await rm(join(dir, "data"));
     // The tracker sees the same login at its next check.
-    await store.setLogin(DEFAULT_PROFILE, login);
-    expect((await createProfileStore({ file })).get(DEFAULT_PROFILE)).toMatchObject(login);
+    await store.setLogin(FIRST_PROFILE, login);
+    expect((await createProfileStore({ file })).get(FIRST_PROFILE)).toMatchObject(login);
   });
 });

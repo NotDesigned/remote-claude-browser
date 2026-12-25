@@ -1,7 +1,6 @@
 /**
  * The accounts a session can use. Each one is a Chrome of its own with its own profile: logins,
- * cookies and storage stay apart, though host and egress fingerprints can match. The default
- * account is the profile the gateway has always used.
+ * cookies and storage stay apart, though host and egress fingerprints can match.
  */
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -16,7 +15,10 @@ import {
 } from "../browser/identity";
 import type { ClaudeLogin } from "../claude/signed-in";
 
-export const DEFAULT_PROFILE = "default";
+/** The profile an installation starts with. Its Chrome's data is in a directory of its own. */
+export const FIRST_PROFILE = "default";
+/** What it is called, and the one that each new user starts with. */
+export const FIRST_PROFILE_NAME = "浏览器 1";
 export const MAX_PROFILES = 8;
 const ID = /^p-[0-9a-f]{10}$/;
 
@@ -51,7 +53,7 @@ function exitFields(source: Partial<ExitFields> | undefined): ExitFields {
 }
 
 export function isProfileId(value: unknown): value is string {
-  return value === DEFAULT_PROFILE || (typeof value === "string" && ID.test(value));
+  return value === FIRST_PROFILE || (typeof value === "string" && ID.test(value));
 }
 
 function cleanName(value: unknown): string {
@@ -78,11 +80,11 @@ export async function createProfileStore(
   if (maxProfiles !== Infinity && (!Number.isSafeInteger(maxProfiles) || maxProfiles < 1))
     throw new Error("Invalid browser profile capacity");
   const records = new Map<string, ProfileRecord>([
-    [DEFAULT_PROFILE, { id: DEFAULT_PROFILE, name: "默认账号", createdAt: 0 }],
+    [FIRST_PROFILE, { id: FIRST_PROFILE, name: FIRST_PROFILE_NAME, createdAt: 0 }],
   ]);
   const legacyIdentity = (id: string) => browserIdentity(options.legacyIdentitySecret ?? "", id);
   const identities = new Map<string, BrowserIdentity>([
-    [DEFAULT_PROFILE, legacyIdentity(DEFAULT_PROFILE)],
+    [FIRST_PROFILE, legacyIdentity(FIRST_PROFILE)],
   ]);
   let migrateIdentities = true;
   if (options.file) {

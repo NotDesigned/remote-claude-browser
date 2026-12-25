@@ -142,7 +142,7 @@
 | `MIRROR_SCREEN_GRAB`                      | 开启                              | `0` 关闭画面模式直接截取显示内容，改用 Chromium 的截屏                                                                                                             |
 | `XVFB_SCREEN`                             | `8960x2880x24`                    | 每个浏览器配置的私有虚拟显示的尺寸。左边 1280 像素放普通窗口，之后每 3840 像素宽是一个画面模式的截取位：默认每个配置 2 个，两台设备可以同时看各自的画面；`5120x2880x24` 为 1 个，`12800x2880x24` 为 3 个。Xvfb 启动即占满整块显示的内存，默认大小约 98 MiB，每个截取位占每个运行中的配置约 42 MiB。全站同时最多 3 个画面直接截取显示，配置的截取位用完或全站已满时，画面模式改用 Chromium 的截屏（`browser/pixel-window.ts`）。高度低于 2880 时不直接截取 |
 | `MIRROR_USERS_DB`                         | `<数据目录>/profile/users.sqlite` | 用户数据库的路径；收件箱数据库放在它旁边。放在持久、受保护的存储上，并纳入[备份](deployment.md#备份)                                                               |
-| `MIRROR_ACCOUNTS_DIR`                     | `<数据目录>/profile-accounts`     | 默认配置以外的浏览器配置存放 Chrome 资料的目录                                                                                                                     |
+| `MIRROR_ACCOUNTS_DIR`                     | `<数据目录>/profile-accounts`     | ID 为 `default` 的配置（部署时自带）以外的浏览器配置存放 Chrome 资料的目录                                                                                                                     |
 | `MIRROR_PROXY_SUBSCRIPTION_ALLOW_PRIVATE` | 不设置                            | `1` 允许订阅地址指向私有、回环、链路本地和其他保留地址。不设置时，导入和刷新订阅只连接公网地址（`net/public-target.ts`），任何登录的用户都不能借订阅让网关访问内网 |
 | `MIRROR_CANVAS_SNAPSHOTS` | `0`（`compose.yml`）             | 诊断用，只在 `MIRROR_AGENT_HARDENING=0` 时起作用。不为 `0` 时，首次接入时已经加载完的页面由 rrweb 自己用 Worker 采集它的全部 canvas，这样的页面不再按 `MIRROR_CANVAS_SITES` 采样；页面还在加载时不会启动这个 Worker，所以其他页面照常按 `MIRROR_CANVAS_SITES` 采样。`0` 时和开启加固时一样，canvas 只按 `MIRROR_CANVAS_SITES` 采样 |
 | `MIRROR_LIVE_TREE_RING_EVENTS` | `2000`                      | 每个标签页留多少个最近的增量，用来只补发查看端缺的部分；更早的查看端改发合成的快照 |
@@ -188,4 +188,4 @@ Compose 把密码和签名密钥作为容器的环境变量传入。能查看容
 | `VITE_GATEWAY_URL`     | Vite 转发到的网关地址，默认 `http://127.0.0.1:3000`                              |
 | `MIRROR_E2E`           | `1` 打开测试专用的路由，并关闭全部访问控制；`NODE_ENV=production` 时网关拒绝启动 |
 | `MIRROR_E2E_CLAUDE_EXTENSION` | 只在 `MIRROR_E2E=1` 时有效：一个扩展的目录，代替 [Claude 扩展](usage.md#claude-扩展)供测试使用 |
-| `BROWSER_CDP_URL`      | 连接一个已经在运行的 Chrome 的调试地址，代替网关自己启动的浏览器；这时只能用默认配置，画面模式不能直接截取显示 |
+| `BROWSER_CDP_URL`      | 连接一个已经在运行的 Chrome 的调试地址，代替网关自己启动的浏览器；这时只能用 ID 为 `default` 的配置，画面模式不能直接截取显示 |

@@ -17,7 +17,7 @@ export interface ClientRecord {
   sleepingSince?: number;
   /** Opened from a phone, so it lives in the browser that asks for Claude's phone interface. */
   phone?: boolean;
-  /** The account it uses, when not the default one. */
+  /** The account it uses, when not the installation's first one (FIRST_PROFILE in profiles.ts). */
   profile?: string;
   /** The room its viewer last had for its pages, at which a new tab opens; saved now and then. */
   view?: Viewport;

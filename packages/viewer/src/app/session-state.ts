@@ -3,7 +3,7 @@
  * two ways it stops without this page asking (closed elsewhere, or taken over by another page).
  *
  *   picking ──picked──▶ starting ──started──▶ ready ──ending──▶ ending ──closed──▶ closed
- *                          │  ▲                 │                 │
+ *      ▲───pick-needed─────┤  ▲                 │                 │
  *                start-failed  retry            │ closed/replaced  └─end-failed─▶ error
  *                          ▼  │                 ▼
  *                         error            closed / replaced
@@ -28,6 +28,7 @@ export interface SessionState {
 export type SessionAction =
   /** The address says the session was closed: nothing starts. */
   | { type: "closed-page" }
+  /** There is no session to come back to, and several profiles to open. */
   | { type: "pick-needed" }
   | { type: "picked"; account: string }
   | { type: "starting" }

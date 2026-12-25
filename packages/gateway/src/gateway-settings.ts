@@ -65,7 +65,7 @@ export function gatewaySettings(env: NodeJS.ProcessEnv = process.env) {
     /** The first page of a new workspace. */
     startUrl: address(env, "MIRROR_START_URL", "https://claude.ai/") ?? "https://claude.ai/",
     headful,
-    /** A browser started elsewhere, used as the default profile's. */
+    /** A browser started elsewhere, used as FIRST_PROFILE's (session/profiles.ts). */
     externalBrowserUrl,
     /** The gateway's own X display; profiles of a headful gateway get one each. */
     display: env.DISPLAY ?? "",
