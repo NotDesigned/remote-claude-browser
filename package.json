@@ -60,6 +60,7 @@
     "test:passkey": "bash scripts/limited-run.sh tsx scripts/passkey-smoke.mts",
     "test:claude-extension": "bash scripts/limited-run.sh tsx scripts/claude-extension-smoke.mts",
     "test:page-dialogs": "bash scripts/limited-run.sh tsx scripts/page-dialogs-smoke.mts",
+    "test:cross-fade": "bash scripts/limited-run.sh tsx scripts/cross-fade-smoke.mts",
     "test:scroll": "bash scripts/limited-run.sh tsx scripts/scroll-smoke.mts",
     "test:two-client": "bash scripts/limited-run.sh tsx scripts/two-client-smoke.mts",
     "test:renderer-recovery": "bash scripts/limited-run.sh tsx scripts/renderer-recovery-smoke.mts",
