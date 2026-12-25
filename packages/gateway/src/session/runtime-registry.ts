@@ -263,8 +263,10 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
     beginLocked,
     teardown,
     releaseLocked,
-    /** Ends every session of an owner; one that cannot be ended is reported and the rest go on. */
-    /** Ends every session whose owner (`<user>/<device>`) is on the device, whoever the user. */
+    /**
+     * Ends every session whose owner (`<user>/<device>`) is on the device, whoever the user. One that
+     * cannot be ended is reported and the rest go on.
+     */
     releaseDevice: (device: string, onError: (error: unknown) => void) =>
       deps.lock.run(async () => {
         for (const { owner, sid } of deps.sessions.all())
