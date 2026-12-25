@@ -959,6 +959,9 @@ kbd {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto calc(2 * var(--bar-control) + var(--space-1));
 }
+[data-bars="away"] .tabstrip-tabs:has(#claude-panel) {
+  grid-template-columns: minmax(0, 1fr) auto auto calc(2 * var(--bar-control) + var(--space-1));
+}
 [data-bars="away"] .tabstrip-tabs > [role="tablist"] {
   flex-direction: column;
   grid-column: 1 / -1;
