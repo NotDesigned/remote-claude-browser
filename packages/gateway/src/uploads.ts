@@ -246,7 +246,7 @@ export async function createUploadManager(options: UploadManagerOptions): Promis
       throw new Error("file chooser did not identify an input backendNodeId");
     }
 
-    for (const pick of [...picks.values()]) abandon(pick);
+    for (const pick of [...picks.values()]) if (pick.tabId === tab.targetId) abandon(pick);
 
     const pick: Pick = {
       key: uniqueKey(createKey, picks),

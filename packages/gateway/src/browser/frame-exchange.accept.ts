@@ -203,6 +203,16 @@ try {
     await chooseFile(roaming, 1);
   }
   console.log("a frame that goes to other sites can still ask for a file");
+
+  const sending = await open(at("a"));
+  const body = new Readable({ read() {} });
+  const upload = sendFile(await askForFile(sending), body);
+  body.push("h");
+  await askForFile(await open(at("a")));
+  body.push("i");
+  body.push(null);
+  await upload;
+  console.log("an upload goes on while another tab asks for a file");
 } finally {
   uploads.close();
   await accounts.closeAll();
