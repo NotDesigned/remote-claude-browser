@@ -181,6 +181,45 @@ export function validateProxy(value: unknown): MihomoProxy {
   return structuredClone(node) as MihomoProxy;
 }
 
+/**
+ * ss://<credentials>@server:port, with "method:password" as base64 or percent-encoded, or the older
+ * form with all of "method:password@server:port" in the base64.
+ */
+function parseShadowsocksLink(text: string): Record<string, unknown> {
+  const [body = "", fragment = ""] = text.slice(5).split("#");
+  const whole = body.includes("@") ? body : decodeBase64(body);
+  const at = whole === body ? whole.indexOf("@") : whole.lastIndexOf("@");
+  // Not left to URL: it writes the "=" that ends the base64 as "%3D", which reads as more base64.
+  const uri = new URL(`ss://${whole.slice(at + 1)}`);
+  if (uri.search) throw new SubscriptionFormatError("Shadowsocks 插件参数暂不支持");
+  let credentials = whole.slice(0, at);
+  if (whole === body) {
+    credentials = decodeURIComponent(credentials);
+    if (!credentials.includes(":")) credentials = decodeBase64(credentials);
+  }
+  const split = credentials.indexOf(":");
+  if (split < 1) throw new SubscriptionFormatError("Shadowsocks 分享链接需要加密方式和密码");
+  return {
+    name: decodeURIComponent(fragment) || "Shadowsocks",
+    type: "ss",
+    server: uri.hostname.replace(/^\[|\]$/g, ""),
+    port: Number(uri.port),
+    cipher: credentials.slice(0, split),
+    password: credentials.slice(split + 1),
+    udp: true,
+  };
+}
+
+/** Text in base64 of either alphabet, padded or not. Buffer alone skips what is not base64. */
+function decodeBase64(value: string): string {
+  try {
+    if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(value)) throw new Error("not base64");
+    return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(value, "base64url"));
+  } catch {
+    throw new SubscriptionFormatError("Shadowsocks 分享链接需要有效的 base64");
+  }
+}
+
 function parseShareLink(text: string): Record<string, unknown> {
   if (text.startsWith("vmess://")) {
     let v: Record<string, string>;
@@ -218,26 +257,7 @@ function parseShareLink(text: string): Record<string, unknown> {
     }
     return result;
   }
-  if (text.startsWith("ss://")) {
-    const [body = "", fragment = ""] = text.slice(5).split("#");
-    const uri = new URL(
-      `ss://${body.includes("@") ? body : Buffer.from(body, "base64url").toString("utf8")}`,
-    );
-    if (uri.search) throw new SubscriptionFormatError("Shadowsocks 插件参数暂不支持");
-    const credentials = uri.password
-      ? `${decodeURIComponent(uri.username)}:${decodeURIComponent(uri.password)}`
-      : Buffer.from(uri.username, "base64url").toString("utf8");
-    const split = credentials.indexOf(":");
-    return {
-      name: decodeURIComponent(fragment) || "Shadowsocks",
-      type: "ss",
-      server: uri.hostname.replace(/^\[|\]$/g, ""),
-      port: Number(uri.port),
-      cipher: credentials.slice(0, split),
-      password: credentials.slice(split + 1),
-      udp: true,
-    };
-  }
+  if (text.startsWith("ss://")) return parseShadowsocksLink(text);
   const uri = new URL(text);
   const type = uri.protocol.slice(0, -1);
   const name = decodeURIComponent(uri.hash.slice(1)) || uri.hostname;

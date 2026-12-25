@@ -77,6 +77,29 @@ describe("Mihomo subscription import", () => {
       ),
     ).toHaveLength(2);
   });
+  it("reads Shadowsocks links as the tools write them, and refuses unreadable ones", () => {
+    const link = (credentials: string) => shareLink(`ss://${credentials}@proxy.example:443#SS`);
+    // Ordinary base64 of other lengths ends in padding, and may hold "+" and "/".
+    for (const password of ["passwor", "password", "password1", "ÿþ~~??ÿÿ", "a:b@c%41"])
+      for (const encoding of ["base64", "base64url"] as const)
+        expect(
+          link(Buffer.from(`aes-128-gcm:${password}`).toString(encoding)),
+          `${password} as ${encoding}`,
+        ).toMatchObject({ cipher: "aes-128-gcm", password });
+    expect(link("2022-blake3-aes-128-gcm:a%2Fb%2Bc%3D%3D")).toMatchObject({
+      cipher: "2022-blake3-aes-128-gcm",
+      password: "a/b+c==",
+    });
+    const whole = "aes-128-gcm:pa/ss?w#o@rd%41=@proxy.example:443";
+    expect(shareLink(`ss://${Buffer.from(whole).toString("base64")}#SS`)).toMatchObject({
+      name: "SS",
+      server: "proxy.example",
+      port: 443,
+      password: "pa/ss?w#o@rd%41=",
+    });
+    for (const broken of ["bm9jb2xvbg==", "YWVzOv/+", "not-base64!"])
+      expect(() => link(broken), broken).toThrow("Shadowsocks");
+  });
   it("refuses a setting given twice", () => {
     const twice =
       "{name: A, type: http, server: a.example, port: 80, password: one, password: two}";
