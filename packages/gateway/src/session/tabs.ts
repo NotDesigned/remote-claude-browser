@@ -98,10 +98,6 @@ export interface TabLifecycle {
   dispose(): void;
 }
 
-interface EvaluationResult {
-  result?: { value?: unknown };
-}
-
 /** A tab put to sleep: what the strip shows of it, and the address it opens again. */
 interface AsleepTab {
   url: string;
@@ -112,21 +108,14 @@ interface AsleepTab {
 interface TabState {
   target: TargetRef;
   hub: TabHub;
-  faviconLookup?: Promise<string | undefined>;
-  favicon?: string | undefined;
-  observedTitle?: { url: string; title: string };
+  /**
+   * What its document says of itself, each time that changes. The icon is empty when it names none,
+   * and "data:" for one that is no address.
+   */
+  observed?: { url: string; title: string; icon: string };
 }
 
 const TURN_MS = 10_000;
-const FAVICON_EVALUATION_TIMEOUT_MS = 200;
-const FAVICON_METADATA_WAIT_MS = 250;
-
-const FAVICON_EXPRESSION = `(() => {
-  const icon = document.querySelector('link[rel~="icon" i]');
-  return icon instanceof HTMLLinkElement && icon.href
-    ? icon.href
-    : new URL('/favicon.ico', location.href).href;
-})()`;
 
 export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
   const debounceMs = opts.debounceMs ?? 75;
@@ -177,19 +166,27 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
       if (!disposed) await task();
     }).catch(report);
   let broadcastTimer: ReturnType<typeof setTimeout> | undefined;
-  let broadcastVersion = 0;
   const titleBinding = `mirrorTitle_${randomUUID().replaceAll("-", "")}`;
   const titleWorld = `${titleBinding}_world`;
+  // Told by the page, as asking every page whenever one of them moves its title wakes them all.
   const titleExpression = `(() => {
     if (window.top !== window) return;
     const name = ${JSON.stringify(titleBinding)};
-    if (globalThis[name + '_installed']) return;
-    globalThis[name + '_installed'] = true;
     let previous = '';
+    // A document that comes back from the page cache is still watched: it only says all of it again.
+    if (globalThis[name + '_again']) return globalThis[name + '_again']();
+    globalThis[name + '_again'] = () => { previous = ''; publish(); };
     let watchingHead = false;
     const observer = new MutationObserver(() => { watchHead(); publish(); });
+    function icon() {
+      const link = document.querySelector('link[rel~="icon" i]');
+      if (!(link instanceof HTMLLinkElement) || !link.href) return '';
+      return /^https?:/i.test(link.href) ? link.href.slice(0, 4096) : 'data:';
+    }
     function publish() {
-      const value = JSON.stringify({ url: location.href, title: document.title });
+      const value = JSON.stringify({
+        url: location.href, title: document.title.slice(0, 4096), icon: icon(),
+      });
       if (value === previous) return;
       previous = value;
       globalThis[name](value);
@@ -198,7 +195,9 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
       if (watchingHead || !document.head) return;
       watchingHead = true;
       observer.disconnect();
-      observer.observe(document.head, { childList: true, characterData: true, subtree: true });
+      observer.observe(document.head, {
+        childList: true, characterData: true, subtree: true, attributeFilter: ['href', 'rel'],
+      });
     }
     observer.observe(document, { childList: true, subtree: true });
     watchHead();
@@ -212,12 +211,16 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
       const state = [...tabs.values()].find((item) => item.target.sessionId === sessionId);
       if (!state) return;
       try {
-        const value = JSON.parse(event.payload) as { url?: unknown; title?: unknown };
-        if (typeof value.url !== "string" || typeof value.title !== "string") return;
-        state.observedTitle = { url: value.url, title: value.title.slice(0, 4096) };
+        const { url, title, icon } = JSON.parse(event.payload) as Record<string, unknown>;
+        if (typeof url !== "string" || typeof title !== "string") return;
+        state.observed = {
+          url,
+          title: title.slice(0, 4096),
+          icon: typeof icon === "string" ? icon : "",
+        };
         scheduleTabsBroadcast();
       } catch {
-        // Only this private isolated-world binding carries document titles.
+        // Only this private isolated-world binding carries document titles and icons.
       }
     },
   );
@@ -261,7 +264,9 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     (sessionId, event) => {
       if (disposed || event.frame.parentId !== undefined) return;
       const state = [...tabs.values()].find((item) => item.target.sessionId === sessionId);
-      if (state) void watchTitle(state);
+      if (!state) return;
+      delete state.observed;
+      void watchTitle(state);
     },
   );
 
@@ -272,62 +277,21 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     return opts.browser.sendBrowser(method, params);
   };
 
-  const faviconFor = async (tabId: string, state: TabState): Promise<string | undefined> => {
-    const info = targetInfo.get(tabId);
-    let faviconUrl: string | undefined;
-    // Share a pending command even after our metadata deadline. A crashed renderer may not
-    // answer CDP at all; repeated metadata requests must not keep adding evaluations to it.
-    if (state.faviconLookup === undefined) {
-      const lookup = (async (): Promise<string | undefined> => {
-        try {
-          const evaluated = (await opts.browser.send(state.target.sessionId, "Runtime.evaluate", {
-            expression: FAVICON_EXPRESSION,
-            returnByValue: true,
-            timeout: FAVICON_EVALUATION_TIMEOUT_MS,
-          })) as EvaluationResult;
-          return typeof evaluated.result?.value === "string" ? evaluated.result.value : undefined;
-        } catch {
-          // Navigations can replace the execution context while the lookup is running.
-          return undefined;
-        }
-      })();
-      state.faviconLookup = lookup;
-      void lookup.then(() => {
-        if (state.faviconLookup === lookup) delete state.faviconLookup;
-      });
-    }
-    let deadline: ReturnType<typeof setTimeout> | undefined;
-    try {
-      faviconUrl = await Promise.race([
-        state.faviconLookup,
-        new Promise<undefined>((resolve) => {
-          deadline = setTimeout(() => resolve(undefined), FAVICON_METADATA_WAIT_MS);
-        }),
-      ]);
-    } finally {
-      if (deadline !== undefined) clearTimeout(deadline);
-    }
-    if (faviconUrl === undefined && info !== undefined) {
-      try {
-        faviconUrl = new URL("/favicon.ico", info.url).href;
-      } catch {
-        return undefined;
-      }
-    }
-    if (faviconUrl === undefined || !/^https?:/i.test(faviconUrl)) return undefined;
-    return assetPath({ url: faviconUrl, sessionId: opts.sessionId, tabId }, assetTokenKey);
+  /** The page's icon, or its site's own when it names none or has not answered yet. */
+  const faviconOf = (tabId: string, state: TabState, address: string): string | undefined => {
+    const url = state.observed?.icon || URL.parse("/favicon.ico", address)?.href;
+    if (url === undefined || !/^https?:/i.test(url)) return undefined;
+    return assetPath({ url, sessionId: opts.sessionId, tabId }, assetTokenKey);
   };
 
-  const tabEntry = (tabId: string, state: TabState, favicon: string | undefined): TabMeta => {
-    const info = targetInfo.get(tabId);
+  const tabEntry = (tabId: string, state: TabState): TabMeta => {
+    const { url = "", title = "" } = targetInfo.get(tabId) ?? {};
+    const favicon = faviconOf(tabId, state, url);
     const group = groupOf(tabId);
     return {
       id: tabId,
-      url: info?.url ?? "",
-      title:
-        state.observedTitle && state.observedTitle.url === info?.url
-          ? state.observedTitle.title
-          : (info?.title ?? ""),
+      url,
+      title: state.observed?.url === url ? state.observed.title : title,
       ...(favicon === undefined ? {} : { favicon }),
       active: tabId === activeTabId,
       ...(opts.browser.isTemporary?.(tabId) ? { temp: true } : {}),
@@ -345,14 +309,14 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     asleep: true,
   });
 
-  /** The tabs as they are at this moment, with the favicons known so far. */
+  /** The tabs as they are at this moment. */
   const listed = (): TabsMsg => ({
     t: "tabs",
     tabs: order.flatMap((id): TabMeta[] => {
       const sleeping = asleep.get(id);
       if (sleeping !== undefined) return [asleepEntry(id, sleeping)];
       const state = tabs.get(id);
-      return state === undefined ? [] : [tabEntry(id, state, state.favicon)];
+      return state === undefined ? [] : [tabEntry(id, state)];
     }),
     answered,
   });
@@ -362,17 +326,12 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
       await inTurn(async () => {
         if (order.length === 0) await create(undefined);
       });
-    await Promise.all(
-      [...tabs].map(async ([id, state]) => {
-        state.favicon = await faviconFor(id, state);
-      }),
-    );
     return listed();
   };
 
-  const publishTabs = async (version: number): Promise<void> => {
+  const publishTabs = async (): Promise<void> => {
     const message = await tabsMessage();
-    if (disposed || version !== broadcastVersion) return;
+    if (disposed) return;
     // Between two tabs in front: the next one announces itself (bringToFront).
     if (activeTabId === undefined) return;
     opts.publish(message);
@@ -384,7 +343,7 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     if (broadcastTimer !== undefined) return;
     broadcastTimer = setTimeout(() => {
       broadcastTimer = undefined;
-      void publishTabs(++broadcastVersion).catch(report);
+      void publishTabs().catch(report);
     }, debounceMs);
     broadcastTimer.unref?.();
   };
@@ -571,7 +530,7 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     const state = tabs.get(tabId);
     if (disposed || state === undefined || !restCandidates(0).includes(tabId)) return false;
     const info = targetInfo.get(tabId)!;
-    const entry = tabEntry(tabId, state, state.favicon);
+    const entry = tabEntry(tabId, state);
     asleep.set(tabId, {
       url: info.url,
       title: entry.title,
@@ -777,7 +736,6 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
       removeTitleListener();
       removeTitleNavigationListener();
       removeLossListener();
-      broadcastVersion += 1;
       if (broadcastTimer !== undefined) clearTimeout(broadcastTimer);
       broadcastTimer = undefined;
       for (const { hub } of tabs.values()) hub.dispose();
