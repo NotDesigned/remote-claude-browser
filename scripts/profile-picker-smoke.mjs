@@ -16,7 +16,7 @@ const network = fakeNetwork({
 });
 const profiles = fakeProfiles({
   accounts: [
-    profile("default", "默认配置", { platform: "linux", browserEngine: "chromium" }),
+    profile("default", "日常", { platform: "linux", browserEngine: "chromium" }),
     profile("p-0123456789", "工作", {
       running: true,
       sessions: 1,
@@ -39,7 +39,6 @@ const {
   accounts,
   admissions,
   creations,
-  defaultChanges,
   deletions,
   platformChanges,
   proxyChanges,
@@ -97,7 +96,7 @@ async function checkPasskeys(page, touch = false) {
     await press(detail.getByRole("button", { name: "关闭详情", exact: true }));
     await detail.waitFor({ state: "hidden" });
   };
-  const none = await open("默认配置");
+  const none = await open("日常");
   await none.getByText("还没有通行密钥").waitFor();
   await close(none);
   const [first] = profiles.passkeys;
@@ -403,36 +402,36 @@ try {
   await checkClaudeExtension(page);
   assert.equal(await page.locator("#shell-bar").isVisible(), false);
   // What a configuration without an exit needs is beside it, in sight.
-  await page.getByRole("button", { name: "为「默认配置」设置出口", exact: true }).click();
-  await page.getByLabel("「默认配置」的网络出口", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "为「日常」设置出口", exact: true }).click();
+  await page.getByLabel("「日常」的网络出口", { exact: true }).waitFor();
   await page.keyboard.press("Escape");
   await page.locator("form.profile-proxy-editor").waitFor({ state: "hidden" });
-  assert.equal(await page.getByRole("button", { name: /默认配置.*未登录/ }).isDisabled(), true);
-  assert.equal(await page.getByRole("button", { name: "管理「默认配置」" }).isEnabled(), true);
-  await openCardMenu(page, "默认配置");
-  await page.getByRole("button", { name: "重命名「默认配置」", exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: /日常.*未登录/ }).isDisabled(), true);
+  assert.equal(await page.getByRole("button", { name: "管理「日常」" }).isEnabled(), true);
+  await openCardMenu(page, "日常");
+  await page.getByRole("button", { name: "重命名「日常」", exact: true }).waitFor();
   assert.equal(admissions.length, 0);
   assert.equal(switches.length, 0);
   await page.keyboard.press("Escape");
   await page.locator(".more-menu .popover").waitFor({ state: "hidden" });
-  await openCardMenu(page, "默认配置");
+  await openCardMenu(page, "日常");
   await page.getByRole("heading", { name: "选择浏览器配置" }).click();
   await page.locator(".more-menu .popover").waitFor({ state: "hidden" });
-  await openCardMenu(page, "默认配置");
-  await page.getByRole("button", { name: "重命名「默认配置」", exact: true }).click();
+  await openCardMenu(page, "日常");
+  await page.getByRole("button", { name: "重命名「日常」", exact: true }).click();
   const rename = page.locator("form.profile-rename-form");
   const newName = page.getByLabel("配置新名称", { exact: true });
-  assert.equal(await newName.inputValue(), "默认配置");
+  assert.equal(await newName.inputValue(), "日常");
   await newName.fill("不保存的名字");
   await rename.getByRole("button", { name: "取消", exact: true }).click();
-  await openCardMenu(page, "默认配置");
-  await page.getByRole("button", { name: "重命名「默认配置」", exact: true }).click();
+  await openCardMenu(page, "日常");
+  await page.getByRole("button", { name: "重命名「日常」", exact: true }).click();
   await newName.fill("Escape 取消");
   await newName.press("Escape");
   await rename.waitFor({ state: "hidden" });
   assert.equal(renames.length, 0);
-  await openCardMenu(page, "默认配置");
-  await page.getByRole("button", { name: "重命名「默认配置」", exact: true }).click();
+  await openCardMenu(page, "日常");
+  await page.getByRole("button", { name: "重命名「日常」", exact: true }).click();
   assert.equal(await newName.getAttribute("maxlength"), "40");
   await newName.fill("   ");
   assert.equal(await rename.getByRole("button", { name: "保存", exact: true }).isEnabled(), false);
@@ -457,14 +456,14 @@ try {
   assert.equal(await newName.inputValue(), "失败后重试");
   assert.equal(accounts[0].name, "研究 配置");
   await page.unroute("**/api/accounts/default");
-  await newName.fill("默认配置");
+  await newName.fill("日常");
   await rename.getByRole("button", { name: "保存", exact: true }).click();
-  await page.getByRole("button", { name: "管理「默认配置」", exact: true }).waitFor();
+  await page.getByRole("button", { name: "管理「日常」", exact: true }).waitFor();
   assert.equal(admissions.length, 0, "renaming before selection must not allocate a session");
   assert.equal(switches.length, 0, "renaming must not switch configurations");
-  await openCardMenu(page, "默认配置");
+  await openCardMenu(page, "日常");
   await page.getByRole("button", { name: "设置出口", exact: true }).click();
-  const defaultProxy = page.getByLabel("「默认配置」的网络出口", { exact: true });
+  const defaultProxy = page.getByLabel("「日常」的网络出口", { exact: true });
   assert.equal(
     await defaultProxy.inputValue(),
     "",
@@ -478,7 +477,7 @@ try {
   await page.getByRole("button", { name: "保存出口", exact: true }).click();
   await page
     .getByRole("group", { name: "共享出口", exact: true })
-    .getByRole("button", { name: /默认配置.*未登录/ })
+    .getByRole("button", { name: /日常.*未登录/ })
     .waitFor();
   await page.waitForFunction(
     () => !document.querySelector('button.profile-card[data-exit-required="true"]'),
@@ -486,31 +485,6 @@ try {
   assert.equal(admissions.length, 0, "binding an exit must not open the profile");
   await checkExitWarnings(page);
   await checkPlatformSelection(page);
-  await openCardMenu(page, "工作");
-  await page.getByRole("button", { name: "设「工作」为默认", exact: true }).click();
-  await page.waitForFunction(
-    () => document.querySelector("button.profile-card .profile-name")?.textContent === "工作",
-  );
-  assert.equal(defaultChanges.at(-1), "p-0123456789");
-  await openCardMenu(page, "工作");
-  await page.getByRole("button", { name: "重命名「工作」", exact: true }).waitFor();
-  assert.equal(
-    await page.getByRole("button", { name: "设「工作」为默认", exact: true }).count(),
-    0,
-  );
-  assert.equal(await page.getByRole("button", { name: "删除「工作」", exact: true }).count(), 0);
-  await page.keyboard.press("Escape");
-  await page.locator(".more-menu .popover").waitFor({ state: "hidden" });
-  await page.reload();
-  await page.waitForFunction(
-    () => document.querySelector("button.profile-card .profile-name")?.textContent === "工作",
-  );
-  assert.equal(profiles.defaultAccount, "p-0123456789");
-  await openCardMenu(page, "默认配置");
-  await page.getByRole("button", { name: "设「默认配置」为默认", exact: true }).click();
-  await page.waitForFunction(
-    () => document.querySelector("button.profile-card .profile-name")?.textContent === "默认配置",
-  );
   accounts.push(profile("p-2222222222", "可删除配置"));
   await page
     .getByRole("button", { name: "管理「可删除配置」", exact: true })
@@ -530,7 +504,7 @@ try {
     .waitFor({ state: "hidden" });
   assert.deepEqual(deletions, ["p-2222222222"]);
   await page.reload();
-  await page.getByRole("button", { name: "管理「默认配置」", exact: true }).waitFor();
+  await page.getByRole("button", { name: "管理「日常」", exact: true }).waitFor();
   assert.equal(await page.getByText("可删除配置", { exact: true }).count(), 0);
   assert.equal(admissions.length, 0);
   assert.equal(switches.length, 0);
@@ -551,6 +525,8 @@ try {
   await screenshot(page, "profile-picker-menu-dark.png");
   await page.keyboard.press("Escape");
   await screenshot(page, "profile-picker-dark.png");
+  const names = page.locator("button.profile-card .profile-name");
+  assert.deepEqual(await names.allTextContents(), ["日常", "工作"]);
   await page.getByRole("button", { name: "新建浏览器配置" }).click();
   await page.getByLabel("浏览器配置名称").fill("临时配置");
   await page.getByRole("button", { name: "取消", exact: true }).click();
@@ -578,6 +554,7 @@ try {
   await page.getByRole("button", { name: "菜单", exact: true }).click();
   await page.getByRole("button", { name: "浏览器配置", exact: true }).click();
   await page.getByText("当前使用", { exact: true }).waitFor();
+  assert.deepEqual(await names.allTextContents(), ["工作", "日常"], "the last used is first");
   const beforeBack = admissions.length;
   await openCardMenu(page, "工作");
   await page.getByRole("button", { name: "重命名「工作」", exact: true }).click();
@@ -611,7 +588,7 @@ try {
       body: JSON.stringify({ error: "切换暂不可用" }),
     }),
   );
-  await page.getByRole("button", { name: /默认配置.*未登录/ }).click();
+  await page.getByRole("button", { name: /日常.*未登录/ }).click();
   await page.getByRole("alert").filter({ hasText: "切换暂不可用" }).waitFor();
   await page.waitForResponse((response) => new URL(response.url()).pathname === "/api/accounts");
   await page.waitForTimeout(100);
@@ -628,7 +605,7 @@ try {
     ),
     page.waitForResponse((response) => new URL(response.url()).pathname === "/s/client-1/theme"),
   ]);
-  await page.getByRole("button", { name: /默认配置.*未登录/ }).click();
+  await page.getByRole("button", { name: /日常.*未登录/ }).click();
   await moved;
   await page.locator(".profile-picker").waitFor({ state: "hidden" });
   await switchInitialized;
@@ -753,6 +730,17 @@ try {
   await resumeFailure.getByRole("heading", { name: "选择浏览器配置" }).waitFor();
   assert.equal(rejectedResumes, 1, "an unbound resume must not silently retry another exit");
   await resumeFailure.close();
+
+  const gone = await context.newPage();
+  await gone.goto(origin + "/?sid=client-1");
+  await gone.locator("[data-last=true]").getByText("上次使用", { exact: true }).waitFor();
+  const { account, sid } = admissions.at(-1);
+  assert.deepEqual([account, sid], [undefined, "client-1"]);
+  const beforeReload = admissions.length;
+  await gone.reload();
+  await gone.getByRole("heading", { name: "选择浏览器配置" }).waitFor();
+  assert.equal(admissions.length, beforeReload, "reloading the picker opens nothing");
+  await gone.close();
   await context.close();
 
   const mobile = await browser.newContext({
@@ -799,8 +787,8 @@ try {
   await phone.setViewportSize({ width: 320, height: 568 });
   await phone.getByText("配置 8", { exact: true }).waitFor({ timeout: 10_000 });
   const beforePhoneRename = { admissions: admissions.length, switches: switches.length };
-  await openCardMenu(phone, "默认配置", true);
-  await phone.getByRole("button", { name: "重命名「默认配置」", exact: true }).tap();
+  await openCardMenu(phone, "日常", true);
+  await phone.getByRole("button", { name: "重命名「日常」", exact: true }).tap();
   const phoneRename = phone.locator("form.profile-rename-form");
   const phoneName = phone.getByLabel("配置新名称", { exact: true });
   await phoneName.fill("手机配置");
@@ -824,9 +812,9 @@ try {
   await phone.getByRole("button", { name: "管理「手机配置」", exact: true }).waitFor();
   await openCardMenu(phone, "手机配置", true);
   await phone.getByRole("button", { name: "重命名「手机配置」", exact: true }).tap();
-  await phoneName.fill("默认配置");
+  await phoneName.fill("日常");
   await phoneRename.getByRole("button", { name: "保存", exact: true }).tap();
-  await phone.getByRole("button", { name: "管理「默认配置」", exact: true }).waitFor();
+  await phone.getByRole("button", { name: "管理「日常」", exact: true }).waitFor();
   assert.equal(admissions.length, beforePhoneRename.admissions);
   assert.equal(switches.length, beforePhoneRename.switches);
   await openCardMenu(phone, "新工作", true);
@@ -843,18 +831,6 @@ try {
   assert.ok(menuLayout.left >= 0 && menuLayout.right <= menuLayout.viewport + 1);
   assert.ok(menuLayout.scrollWidth <= menuLayout.clientWidth + 1);
   assert.ok(menuLayout.targets.every((height) => height >= 44));
-  await phone.getByRole("button", { name: "设「新工作」为默认", exact: true }).tap();
-  await phone.waitForFunction(
-    () => document.querySelector("button.profile-card .profile-name")?.textContent === "新工作",
-  );
-  assert.equal(profiles.defaultAccount, "p-9876543210");
-  await openCardMenu(phone, "新工作", true);
-  await phone.getByRole("button", { name: "重命名「新工作」", exact: true }).waitFor();
-  assert.equal(
-    await phone.getByRole("button", { name: "设「新工作」为默认", exact: true }).count(),
-    0,
-  );
-  assert.equal(await phone.getByRole("button", { name: "删除「新工作」", exact: true }).count(), 0);
   await phone.keyboard.press("Escape");
   await phone.locator(".more-menu .popover").waitFor({ state: "hidden" });
   // A press beside the menu's sheet closes it, and does not open the card dimmed under it.
@@ -869,15 +845,6 @@ try {
   await phone.waitForTimeout(300);
   assert.equal(admissions.length, beforePhoneRename.admissions);
   await phone.setViewportSize(small);
-  await phone.reload();
-  await phone.waitForFunction(
-    () => document.querySelector("button.profile-card .profile-name")?.textContent === "新工作",
-  );
-  await openCardMenu(phone, "默认配置", true);
-  await phone.getByRole("button", { name: "设「默认配置」为默认", exact: true }).tap();
-  await phone.waitForFunction(
-    () => document.querySelector("button.profile-card .profile-name")?.textContent === "默认配置",
-  );
   const beforePhoneDelete = deletions.length;
   const phoneConfirms = await confirmDialogs(phone);
   phoneConfirms.once((dialog) => dialog.dismiss());
@@ -965,7 +932,7 @@ try {
   const phoneMoved = phone.waitForResponse((response) =>
     new URL(response.url()).pathname.endsWith("/account"),
   );
-  await phone.getByRole("button", { name: /默认配置.*未登录/ }).tap();
+  await phone.getByRole("button", { name: /日常.*未登录/ }).tap();
   await phoneMoved;
   await phone.getByRole("button", { name: "菜单", exact: true }).tap();
   await phone.getByRole("button", { name: "浏览器配置", exact: true }).tap();
@@ -1015,9 +982,11 @@ try {
       phoneCreateLayout: createLayout,
       phoneMenuLayout: menuLayout,
       cardMenuEscapeAndOutsideClose: true,
-      defaultConfigPersistsAndSortsFirst: true,
-      nonDefaultDeleteCancelAndConfirm: true,
-      phoneDefaultAndDeleteWithoutSwitching: true,
+      lastUsedFirst: true,
+      onlyOneStays: true,
+      goneSessionReturnsToPicker: true,
+      deleteCancelAndConfirm: true,
+      phoneDeleteWithoutSwitching: true,
     }),
   );
 } finally {

@@ -1,7 +1,7 @@
 /**
- * A user's browser profiles ("accounts" in the API): list, create, rename, choose the default,
- * check and change the exit, change the system identity, delete. Changing what a profile's Chrome
- * was started with closes its workspaces' windows first.
+ * A user's browser profiles ("accounts" in the API): list, create, rename, check and change the
+ * exit, change the system identity, delete. Changing what a profile's Chrome was started with
+ * closes its workspaces' windows first.
  */
 import type { FastifyInstance } from "fastify";
 import { rm } from "node:fs/promises";
@@ -11,7 +11,7 @@ import type { BrowserPlatform } from "../browser/identity";
 import { profileSignedIn } from "../claude/signed-in";
 import { HttpError } from "../http-errors";
 import { ClientSessionError } from "../session/clients";
-import { MAX_PROFILES } from "../session/profiles";
+import { MAX_PROFILES, type ProfileRecord } from "../session/profiles";
 import type { GatewayContext } from "./context";
 
 export type ProfileActions = ReturnType<typeof createProfileActions>;
@@ -23,7 +23,6 @@ export function createProfileActions(
     | "userStore"
     | "accountStore"
     | "clientSessions"
-    | "access"
     | "registry"
     | "accounts"
     | "passkeyStore"
@@ -32,7 +31,7 @@ export function createProfileActions(
     | "report"
   >,
 ) {
-  const { userStore, accountStore, clientSessions, access, registry, accounts, exits, lock } = ctx;
+  const { userStore, accountStore, clientSessions, registry, accounts, exits, lock } = ctx;
   /**
    * Closes the profile's workspaces and its Chrome, so they start again changed. Chrome takes any
    * window that would not close with it.
@@ -46,33 +45,22 @@ export function createProfileActions(
     await accounts.closeProfile(id);
   };
   return {
-    /** The user's default profile, choosing or creating one when there is none. */
-    async defaultFor(user: FrontendUser): Promise<string> {
-      const preferred = userStore.defaultProfile(user.id);
-      if (preferred) return preferred;
-      const owned = accountStore.all().filter((record) => access.ownsProfile(user.id, record.id));
-      if (owned[0]) {
-        userStore.setDefaultProfile(user.id, owned[0].id);
-        return owned[0].id;
-      }
-      const created = await accountStore.create("默认浏览器");
+    /** A profile of the user's; nothing stays of one that could not be completed. */
+    async createLocked(
+      user: FrontendUser,
+      name: unknown,
+      platform?: BrowserPlatform,
+      proxyId?: string,
+    ): Promise<ProfileRecord> {
+      const created = await accountStore.create(name, platform);
       try {
+        if (proxyId !== undefined) await accountStore.setProxy(created.id, proxyId);
         userStore.assignProfile(created.id, user.id);
       } catch (error) {
         await accountStore.remove(created.id);
         throw error;
       }
-      return created.id;
-    },
-    /** Moves an owner's session to another of the user's profiles. */
-    async switchLocked(owner: string, sid: string, id: string): Promise<void> {
-      if (!clientSessions.owns(owner, sid))
-        throw new ClientSessionError(403, "CLIENT_FORBIDDEN", "这个会话已结束");
-      if (!accountStore.has(id))
-        throw new ClientSessionError(404, "PROFILE_UNKNOWN", "没有这个账号");
-      access.requireOwnProfile(access.userIdForOwner(owner), id);
-      accounts.requireBrowserExit(id);
-      await registry.switchProfileLocked(owner, sid, id);
+      return created;
     },
     resetRuntimeLocked,
     /** Deletes a profile nobody uses: its data first, so that a failed deletion can be retried. */
@@ -121,6 +109,7 @@ export function registerProfileRoutes(
     networkRuntime,
     platforms,
     proxyCatalog,
+    registry,
     userStore,
     workspace,
   } = ctx;
@@ -194,7 +183,6 @@ export function registerProfileRoutes(
       claudeExtensionAvailable: accounts.claudeExtensionAvailable,
       platforms,
       defaultPlatform,
-      default: userStore.defaultProfile(user.id),
       current: sid && clientSessions.owns(owner, sid) ? clientSessions.profileOf(sid) : null,
     });
   });
@@ -223,14 +211,7 @@ export function registerProfileRoutes(
             throw new ClientSessionError(400, "PROXY_REQUIRED", "请选择出口节点");
           requireNode(user, proxyId);
         }
-        const created = await accountStore.create(request.body?.name, platform);
-        try {
-          if (typeof proxyId === "string") await accountStore.setProxy(created.id, proxyId);
-          userStore.assignProfile(created.id, user.id);
-        } catch (error) {
-          await accountStore.remove(created.id);
-          throw error;
-        }
+        const created = await profiles.createLocked(user, request.body?.name, platform, proxyId);
         return { ...created, ...profileSystem(created.id) };
       });
     },
@@ -244,18 +225,6 @@ export function registerProfileRoutes(
         const user = requireLiveOwner(request.raw, owner);
         access.requireOwnProfile(user.id, request.params.id);
         return accountStore.rename(request.params.id, request.body?.name);
-      });
-    },
-  );
-  app.post<Route<"POST /api/accounts/:id/default">>(
-    "/api/accounts/:id/default",
-    { config: workspace.config },
-    async (request) => {
-      const owner = workspace.owner(request, 401, "请重新登录");
-      return await lock.run(() => {
-        const user = requireLiveOwner(request.raw, owner);
-        userStore.setDefaultProfile(user.id, request.params.id);
-        return { account: request.params.id };
       });
     },
   );
@@ -389,8 +358,6 @@ export function registerProfileRoutes(
           throw new ClientSessionError(404, "PROFILE_UNKNOWN", "没有这个账号");
         if (userStore.listOwnedProfiles(user.id).length === 1)
           throw new ClientSessionError(409, "PROFILE_LAST", "需要保留至少一个浏览器配置");
-        if (id === userStore.defaultProfile(user.id))
-          throw new ClientSessionError(409, "PROFILE_DEFAULT", "默认账号不能删除");
         const using = clientSessions
           .all()
           .filter((record) => clientSessions.profileOf(record.sid) === id);
@@ -400,8 +367,9 @@ export function registerProfileRoutes(
             "PROFILE_IN_USE",
             "别的设备正在用这个账号，请先在那边切换或结束",
           );
-        const fallback = userStore.defaultProfile(user.id)!;
-        for (const record of using) await profiles.switchLocked(owner, record.sid, fallback);
+        // Without `ended`: a page told so says it and stays; one that finds its session gone asks
+        // which configuration to open.
+        for (const { sid } of using) await registry.teardown(sid, { release: owner });
         await profiles.deleteLocked(id);
         return reply.code(204).send();
       });

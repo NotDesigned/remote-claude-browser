@@ -110,15 +110,15 @@ try {
     const click = (locator) => (mobile ? locator.tap() : locator.click());
     await page.goto(origin);
     const sessionsBeforeExit = sessions.length;
-    const profileCard = page.getByRole("button", { name: /默认配置.*未登录/ });
+    const profileCard = page.getByRole("button", { name: /日常.*未登录/ });
     await profileCard.waitFor();
     assert.equal(await profileCard.isDisabled(), true);
     await screenshot(page, `exit-required-picker-${engine}-${mobile ? "phone" : "desktop"}.png`);
     for (const proxyId of ["proxy-shared", "proxy-private", ""]) {
-      await click(page.getByRole("button", { name: "管理「默认配置」", exact: true }));
+      await click(page.getByRole("button", { name: "管理「日常」", exact: true }));
       await click(page.getByRole("button", { name: "设置出口", exact: true }));
       const editor = page.locator(".profile-proxy-editor");
-      const select = editor.getByLabel("「默认配置」的网络出口", { exact: true });
+      const select = editor.getByLabel("「日常」的网络出口", { exact: true });
       await select.waitFor();
       if (proxyId === "proxy-shared") assert.equal(await select.inputValue(), "");
       assert.equal(
@@ -153,12 +153,11 @@ try {
           .locator(".map-exit")
           .getByText(proxyId === "proxy-shared" ? "共享出口" : "私有出口", { exact: true })
           .waitFor();
-      else
-        await page.getByRole("button", { name: "为「默认配置」设置出口", exact: true }).waitFor();
+      else await page.getByRole("button", { name: "为「日常」设置出口", exact: true }).waitFor();
       assert.equal(await profileCard.isDisabled(), proxyId === "");
     }
     assert.equal(sessions.length, sessionsBeforeExit);
-    // A configured default profile is not a current browser session.
+    // A configuration is not a current browser session.
     account.proxyId = "proxy-shared";
     await page.reload();
     await page.locator(".map-exit").getByText("共享出口", { exact: true }).waitFor();
@@ -382,7 +381,7 @@ try {
       "fixture-draft",
     );
     await page.reload();
-    await page.getByRole("button", { name: /默认配置.*未登录/ }).waitFor();
+    await page.getByRole("button", { name: /日常.*未登录/ }).waitFor();
     await click(page.getByRole("button", { name: "菜单", exact: true }));
     await click(page.getByRole("button", { name: "网络与接入", exact: true }));
     await click(page.getByRole("tab", { name: "CPA 授权与 Key", exact: true }));
@@ -475,9 +474,11 @@ try {
     await screenshot(page, `network-panel-${engine}-${mobile ? "phone" : "desktop"}.png`);
     await click(panel.getByRole("button", { name: "关闭网络与接入", exact: true }));
     await panel.waitFor({ state: "hidden" });
-    await click(page.getByRole("button", { name: "管理「默认配置」", exact: true }));
+    await click(page.getByRole("button", { name: "管理「日常」", exact: true }));
+    const remove = page.getByRole("button", { name: "删除「日常」", exact: true });
+    assert.equal(await remove.count(), 0, "the only configuration stays");
     await click(page.getByRole("button", { name: "设置出口", exact: true }));
-    const openExit = page.getByLabel("「默认配置」的网络出口", { exact: true });
+    const openExit = page.getByLabel("「日常」的网络出口", { exact: true });
     assert.equal(await openExit.inputValue(), "proxy-shared");
     await openExit.selectOption("proxy-private");
     const dialogsBeforeOpenExit = dialogs.length;
@@ -486,7 +487,7 @@ try {
     assert.equal(dialogs.length, dialogsBeforeOpenExit + 1);
     assert.match(dialogs.at(-1), /IP.*风控/);
     assert.equal(sessions.length, sessionsBeforeExit);
-    await click(page.getByRole("button", { name: /默认配置.*未登录/ }));
+    await click(page.getByRole("button", { name: /日常.*未登录/ }));
     await page.waitForURL((url) => url.searchParams.has("sid"));
     await click(page.getByRole("button", { name: "菜单", exact: true }));
     await click(page.getByRole("button", { name: "浏览器配置", exact: true }));

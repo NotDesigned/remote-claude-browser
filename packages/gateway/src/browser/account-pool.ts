@@ -14,8 +14,12 @@ import type { ProxyCatalog } from "../egress/catalog";
 import { openPasskeyChannel } from "../passkey/channel";
 import type { PasskeyRelay } from "../passkey/relay";
 import { ClientSessionError } from "../session/clients";
+<<<<<<< HEAD
 import { DEFAULT_PROFILE, type createProfileStore } from "../session/profiles";
 import type { TabLifecycle } from "../session/tabs";
+=======
+import { FIRST_PROFILE, type createProfileStore } from "../session/profiles";
+>>>>>>> origin/main
 import type { TargetRef } from "../types";
 import { timed } from "../timing";
 import { createAgentLink, type VoiceAgentMsg } from "./agentlink";
@@ -94,12 +98,12 @@ const CHROME_ARGS = [
 
 export interface AccountPoolDeps {
   e2e: boolean;
-  /** Where the default profile's Chrome keeps its data, and the other profiles theirs. */
+  /** Where FIRST_PROFILE's Chrome keeps its data, and the other profiles theirs. */
   defaultBrowserDirectory: string;
   accountsDir: string;
   /** Chrome shows its windows on a display of the account's own. */
   headful: boolean;
-  /** A browser started elsewhere, used as the default profile's instead of starting one. */
+  /** A browser started elsewhere, used as FIRST_PROFILE's instead of starting one. */
   externalBrowserUrl?: string;
   /** Whether a profile broker gives profiles their own exits. */
   runtimeEnabled: boolean;
@@ -169,7 +173,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
   // The runtime sets it up; without one there is no policy of the profile's own to ask for it.
   const claudeExtensionAvailable = deps.runtimeEnabled || deps.claudeStandIn !== undefined;
   const accountDir = (id: string) =>
-    id === DEFAULT_PROFILE ? deps.defaultBrowserDirectory : join(deps.accountsDir, id);
+    id === FIRST_PROFILE ? deps.defaultBrowserDirectory : join(deps.accountsDir, id);
 
   async function buildAccount(
     id: string,
@@ -341,7 +345,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
     if (!pending) {
       pending = (async () => {
         if (!profiles.has(id)) throw new ClientSessionError(404, "PROFILE_UNKNOWN", "没有这个账号");
-        if (id !== DEFAULT_PROFILE && deps.externalBrowserUrl)
+        if (id !== FIRST_PROFILE && deps.externalBrowserUrl)
           throw new ClientSessionError(
             503,
             "PROFILE_UNSUPPORTED",

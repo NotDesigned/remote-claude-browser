@@ -15,7 +15,7 @@ async function serviceDirectory() {
   return directory;
 }
 
-describe("default browser directory migration", () => {
+describe("first profile's directory migration", () => {
   it("preserves site state while keeping management data outside the browser mount", async () => {
     const service = await serviceDirectory();
     await mkdir(join(service, "Default"));

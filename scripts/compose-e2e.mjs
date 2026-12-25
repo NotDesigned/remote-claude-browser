@@ -891,7 +891,7 @@ async function openDefaultBrowser(page) {
   await page.locator('input[name="username"]').fill(username);
   await page.locator('input[name="password"]').fill(password);
   await page.locator('button[type="submit"]').click();
-  await page.locator("button.profile-card").filter({ hasText: "默认账号" }).click();
+  await page.locator("button.profile-card").filter({ hasText: "浏览器 1" }).click();
   await page.waitForSelector("#shell-bar", { timeout: 60_000 });
 }
 

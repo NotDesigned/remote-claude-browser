@@ -5,13 +5,12 @@ import { createAccount, listAccounts, setAccountPlatform } from "./accounts";
 
 const list: AccountList = {
   claudeExtensionAvailable: true,
-  default: "default",
   platforms: ["windows", "macos", "linux"],
   defaultPlatform: "windows",
   accounts: [
     {
       id: "default",
-      name: "默认账号",
+      name: "研究",
       platform: "linux",
       browserEngine: "chromium",
       running: true,

@@ -364,7 +364,7 @@ const usedPeople = () =>
     ],
     otherSessions: [
       session("client-3", "独立会话 1", "写作", { userId: "chenmo" }),
-      session("client-4", "独立会话 1", "默认配置", { userId: "suyan", online: false }),
+      session("client-4", "独立会话 1", "日常", { userId: "suyan", online: false }),
     ],
     mailboxes: new Map([
       [

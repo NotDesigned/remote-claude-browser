@@ -34,8 +34,6 @@ export async function createAccount(
 
 export const renameAccount = (id: string, name: string) =>
   apiRequest("PATCH /api/accounts/:id", { params: { id }, body: { name } });
-export const setDefaultAccount = (id: string) =>
-  apiRequest("POST /api/accounts/:id/default", { params: { id } });
 export const deleteAccount = (id: string) =>
   apiRequest("DELETE /api/accounts/:id", { params: { id } });
 

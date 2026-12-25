@@ -597,7 +597,7 @@ export async function startClientGateway(
     report,
   };
   const profiles = createProfileActions(ctx);
-  registerSessionRoutes(app, ctx, profiles, remoteCc);
+  registerSessionRoutes(app, ctx, remoteCc);
   registerProfileRoutes(app, ctx, profiles);
   registerPasskeyRoutes(app, ctx);
   registerAdminRoutes(app, ctx, profiles);

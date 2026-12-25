@@ -41,7 +41,7 @@ async function fixture() {
     currentUser: gate.currentUser,
     currentOwner: () => `${user.id}/device-one`,
     userIdForOwner: (owner) => owner.split("/")[0],
-    profileName: () => "默认浏览器",
+    profileName: () => "浏览器 1",
     onlineSessions: () => new Set([local.sid]),
     stopSession,
     onPasswordChanged,
@@ -72,7 +72,7 @@ it("lists and ends the user's sessions across devices without exposing another u
     expect.objectContaining({
       sid: local.sid,
       currentDevice: true,
-      profileName: "默认浏览器",
+      profileName: "浏览器 1",
       online: true,
     }),
     expect.objectContaining({ sid: remote.sid, currentDevice: false, online: false }),
