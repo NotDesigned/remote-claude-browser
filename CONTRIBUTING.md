@@ -54,6 +54,7 @@ CI（`.github/workflows/ci.yml`）运行每一项测试；不在 CI 里的列在
 | 滚动、触摸、画面模式       | `pnpm test:scroll`、`pnpm test:mobile-input`、`pnpm test:tap-target`、`pnpm test:pixel-ui`、`pnpm test:picture-scroll`、`pnpm test:picture-tabs`        |
 | 会话、标签页、断线         | `pnpm test:connection`、`pnpm test:tab-switch`、`pnpm test:two-client`、`pnpm test:tab-rest`、`pnpm test:temporary-tabs`、`pnpm test:renderer-recovery` |
 | 工作台的界面               | `pnpm test:client-ui`、`pnpm test:bars`、`pnpm test:network-ui`、`pnpm test:users-ui`、`pnpm test:profiles-ui`                                          |
+| 网页自己的动画             | `pnpm test:cross-fade`、`pnpm test:mobile-input`                                                                                                        |
 | 网页的对话框               | `pnpm test:page-dialogs`                                                                                                                                |
 | 通行密钥                   | `pnpm test:passkey`                                                                                                                                     |
 | Claude 扩展的面板          | `pnpm test:claude-extension`                                                                                                                            |

@@ -8,6 +8,19 @@ export const construct = Reflect.construct;
 export const isArray = Array.isArray;
 export const NativeString = String;
 
+/**
+ * Reads through what the browser has at `name` when the agent starts: a page that wraps it later does
+ * not see the agent ask.
+ */
+export const native = <From, T, Args extends unknown[] = []>(
+  owner: object | undefined,
+  name: string,
+) => {
+  const found = owner && Object.getOwnPropertyDescriptor(owner, name);
+  const read = (found?.get ?? found?.value) as (...args: Args) => T;
+  return (of: From, ...args: Args): T => apply(read, of, args);
+};
+
 const mapProto = Map.prototype;
 const weakMapProto = WeakMap.prototype;
 const weakSetProto = WeakSet.prototype;

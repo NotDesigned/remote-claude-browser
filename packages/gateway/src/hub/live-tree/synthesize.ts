@@ -11,6 +11,7 @@
 import {
   EventType,
   IncrementalSource,
+  SCRIPT_ANIMATIONS,
   SHEET_REF_ATTRIBUTE,
   SHEET_REF_TEXT,
   SHEET_TEXT_ATTRIBUTE,
@@ -139,6 +140,17 @@ export function synthesizeFresh(tree: LiveTree): Synthesized {
   for (const list of tree.canvas.values())
     for (const event of list) events.push(restamp(event, timestamp));
   if (tree.selection !== null) events.push(restamp(tree.selection, timestamp));
+  if (tree.animated.size > 0) {
+    const payload = [...tree.animated.values()].map(({ id, animations, at }) => ({
+      id,
+      // Where each has come to since: a text that faded out would else be there again.
+      animations: animations.map((of) =>
+        of.still ? of : { ...of, time: of.time + of.rate * (timestamp - at) },
+      ),
+    }));
+    const data = { tag: SCRIPT_ANIMATIONS, payload };
+    events.push({ type: EventType.Custom, timestamp, data } as eventWithTime);
+  }
   for (const event of tree.sticky.values()) events.push(restamp(event, timestamp));
   return { events, sheets, ms: performance.now() - started };
 }

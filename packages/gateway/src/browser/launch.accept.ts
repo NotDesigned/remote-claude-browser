@@ -122,7 +122,10 @@ async function main(): Promise<void> {
         await browser.send(target.sessionId, "Runtime.enable");
         await browser.send(target.sessionId, "Runtime.runIfWaitingForDebugger");
         ready.add(target.sessionId);
-      })().catch((error: unknown) => setupErrors.push(error));
+      })().catch((error: unknown) => {
+        // One that was replaced meanwhile, as a frame that changes its process, has no answer to give.
+        if (active.get(target.targetId) === target) setupErrors.push(error);
+      });
     });
 
     await waitFor("initial page target", () => attached.size > 0);

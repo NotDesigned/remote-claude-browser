@@ -23,7 +23,7 @@ import {
   type PartScroller,
   type eventWithTime,
 } from "@mirror/protocol";
-import { apply, construct, weakMapGet, weakMapSet } from "./captured";
+import { apply, construct, native, weakMapGet, weakMapSet } from "./captured";
 
 type Mutation = Extract<
   Extract<eventWithTime, { type: EventType.IncrementalSnapshot }>["data"],
@@ -69,15 +69,6 @@ export interface SightDom {
   nextFrame(then: () => void): void;
 }
 
-/**
- * Reads through what the browser has at `name` when the agent starts: a page that wraps it later does
- * not see the agent ask.
- */
-const native = <From, T, Args extends unknown[] = []>(owner: object | undefined, name: string) => {
-  const found = owner && Object.getOwnPropertyDescriptor(owner, name);
-  const read = (found?.get ?? found?.value) as (...args: Args) => T;
-  return (of: From, ...args: Args): T => apply(read, of, args);
-};
 const ofElement = typeof Element === "undefined" ? undefined : Element.prototype;
 const ofNode = typeof Node === "undefined" ? undefined : Node.prototype;
 const ofDocument = typeof Document === "undefined" ? undefined : Document.prototype;
