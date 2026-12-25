@@ -47,10 +47,6 @@ export function createSessionAccess<R>(deps: SessionAccessDeps<R>) {
     const invite = deps.deviceSession(request);
     return invite?.role === "driver" && invite.sid.startsWith("device-") ? invite.sid : undefined;
   };
-  const ownerForUser = (request: IncomingMessage, user: FrontendUser): string | undefined => {
-    const device = knownDevice(request);
-    return device && `${user.id}/${device}`;
-  };
   const currentUser = (request: IncomingMessage): FrontendUser | null =>
     deps.e2e ? deps.bootstrapAdmin() : deps.signedInUser(request);
   const currentOwner = (request: IncomingMessage): string | undefined => {
@@ -63,7 +59,8 @@ export function createSessionAccess<R>(deps: SessionAccessDeps<R>) {
         : undefined;
     }
     const user = deps.signedInUser(request);
-    return user ? ownerForUser(request, user) : undefined;
+    const device = knownDevice(request);
+    return user && device ? `${user.id}/${device}` : undefined;
   };
   /** The user an owner key belongs to. */
   const userIdForOwner = (owner: string): string | undefined =>
@@ -88,7 +85,6 @@ export function createSessionAccess<R>(deps: SessionAccessDeps<R>) {
     currentUser,
     currentOwner,
     knownDevice,
-    ownerForUser,
     userIdForOwner,
     /** Whether the requester owns the workspace, even while it is closing. */
     ownsSession(request: IncomingMessage, sid: string): boolean {

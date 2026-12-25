@@ -1562,7 +1562,7 @@ describe("multi-user management routes", () => {
 
   it("lets an administrator act as another user, closing the login's connections on every change", async () => {
     let bob!: FrontendUser;
-    const { app } = await fixture(async (paths) => {
+    const { app, paths } = await fixture(async (paths) => {
       const users = await createUserStore({ file: paths.users, bootstrapPassword: PASSWORD });
       bob = await users.createUser({ username: "bob", password: BOB_PASSWORD });
       const bobProfile = (await (await createProfileStore({ file: paths.accounts })).create("B"))
@@ -1642,6 +1642,10 @@ describe("multi-user management routes", () => {
     expect((await api(app, admin, "GET", "/api/me")).statusCode).toBe(401);
     await vi.waitFor(() => expect(last.ended).toBe(true));
     expect(bobs.ended).toBe(false);
+    // The device is signed out: its sessions end, whoever they were opened as, and no others.
+    expect(
+      JSON.parse(await readFile(paths.sessions, "utf8")).map((item: { sid: string }) => item.sid),
+    ).toEqual(["client-3"]);
   });
 
   it("restores disabled users and deletes only their private sources and browser data", async () => {

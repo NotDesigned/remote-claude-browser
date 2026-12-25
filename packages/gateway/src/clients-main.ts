@@ -265,9 +265,11 @@ export async function startClientGateway(
     cookiesOnSuccess: (request) => [access.deviceCookie(request)],
     knownDevice: (request) => access.knownDevice(request),
     async onLogout(request, user) {
-      const owner = user && access.ownerForUser(request, user);
-      if (owner)
-        await registry.releaseOwner(owner, (error) =>
+      // The device is forgotten with this, so nobody could come back to a session on it: neither
+      // the user, nor whom he acted as, nor who was signed in here before.
+      const device = user && access.knownDevice(request);
+      if (device)
+        await registry.releaseDevice(device, (error) =>
           report("workspace of a signed-out device", error),
         );
     },
