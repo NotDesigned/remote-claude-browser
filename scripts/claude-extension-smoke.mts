@@ -132,6 +132,8 @@ async function visitor(owner: string) {
         { timeoutMs: 5_000, pollMs: 20 },
       );
     },
+    endGroup: (name: string) =>
+      strip.getByRole("button", { name: `取消标签页组 ${name}`, exact: true }).click(),
     /** What a screen reader says of a tab, beside its name. */
     async hears(tab: string) {
       const cdp = await page.context().newCDPSession(page);
@@ -307,6 +309,16 @@ try {
   await bob.sees(["Shop", PANEL, "work"], PANEL);
   await bob.groups(["Claude", "Shop", PANEL, "work"]);
   await ada.groups(["✅Raincoats compared", "work"]);
+  await ada.endGroup("Raincoats compared");
+  await ada.groups();
+  await bob.endGroup("Claude");
+  await bob.groups();
+  await bob.sees(["Shop", PANEL, "work"], PANEL);
+  await bob.goTo("Shop");
+  await bob.open.click();
+  await bob.groups(["Claude", "Shop", PANEL]);
+  passed("a person can end a group, whose tabs stay, and have Claude start another");
+
   await bob.button("Open a window");
   await bob.sees(["Shop", PANEL, "work", "window"], "window");
   await ada.sees(["Shop", PANEL, "work"], "work");

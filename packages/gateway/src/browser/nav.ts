@@ -135,6 +135,7 @@ export function createNavHandler(
       case "newtab":
       case "close":
       case "claude":
+      case "ungroup":
       case "activate":
         // Tab commands (session/tabs.ts) handle these. Keeping them out of Page navigation keeps
         // this path from guessing at target lifecycle before the browser's bookkeeping completes.
