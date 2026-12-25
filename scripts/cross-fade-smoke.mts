@@ -19,37 +19,58 @@ const BUSY_MS = 1_000;
 const MAX_BOTH_MS = 2 * FADE_MS;
 
 // "removed": faded by element.animate, and removed when that is over. "turns": two places, of which
-// the last animation of each holds the one out of sight. "transition" and "keyframes": by CSS.
+// the last animation of each holds the one out of sight. "added": the same as "removed", with
+// animations that are added to the element's own opacity. "again": two places with one animation each,
+// which gets other keyframes at every change. "transition" and "keyframes": by CSS.
 const PAGE = `<!doctype html><html data-page="lines"><meta charset="utf-8"><title>lines</title><style>
 p { display: grid; font: 16px/2 sans-serif; margin: 12px } span { grid-area: 1/1 }
 #transition span { transition: opacity ${FADE_MS}ms linear } #transition .out { opacity: 0 }
 @keyframes out { to { opacity: 0 } } @keyframes in { from { opacity: 0 } }
 #keyframes span { animation: in ${FADE_MS}ms linear }
 #keyframes .out { animation: out ${FADE_MS}ms linear forwards }
-</style><p id="removed"></p><p id="turns"></p><p id="transition"></p><p id="keyframes"></p><script>
+</style><p id="removed"></p><p id="turns"></p><p id="added"></p><p id="again"></p><p id="transition"></p><p id="keyframes"></p><script>
 let change = 0;
 const TEXTS = ["Thinking", "Running a command", "Reading a file"];
-const added = (line, text) => {
+const put = (line, text) => {
   const span = document.createElement("span");
   span.textContent = text;
   return line.appendChild(span);
 };
-for (const line of document.querySelectorAll("p")) added(line, TEXTS[0]);
-added(turns, "");
-const fade = (span, from, to, fill) =>
-  span.animate([{ opacity: from }, { opacity: to }], { duration: ${FADE_MS}, fill });
+for (const line of document.querySelectorAll("p")) put(line, TEXTS[0]);
+put(turns, "");
+put(again, "");
+const own = new Map();
+const fade = (span, from, to, fill, composite) =>
+  span.animate([{ opacity: from }, { opacity: to }], { duration: ${FADE_MS}, fill, composite });
+const fadeAgain = (span, from, to) => {
+  const animation = own.get(span) ?? fade(span, from, to, "both");
+  own.set(span, animation);
+  animation.effect.setKeyframes([{ opacity: from }, { opacity: to }]);
+  animation.currentTime = 0;
+  animation.play();
+};
 window.next = (busyMs) => {
   const text = TEXTS[++change % TEXTS.length];
   const old = removed.lastChild;
-  fade(added(removed, text), 0, 1, "none");
+  fade(put(removed, text), 0, 1, "none");
   fade(old, 1, 0, "none").finished.then(() => old.remove());
-  const [now, then] = change % 2 ? turns.children : [...turns.children].reverse();
-  then.textContent = text;
-  fade(now, 1, 0, "forwards");
-  fade(then, 0, 1, "forwards");
+  const last = added.lastChild;
+  fade(put(added, text), -1, 0, "both", "add");
+  fade(last, 0, -1, "both", "add").finished.then(() => last.remove());
+  for (const line of [turns, again]) {
+    const [now, then] = change % 2 ? line.children : [...line.children].reverse();
+    then.textContent = text;
+    if (line === again) {
+      fadeAgain(now, 1, 0);
+      fadeAgain(then, 0, 1);
+      continue;
+    }
+    fade(now, 1, 0, "forwards");
+    fade(then, 0, 1, "forwards");
+  }
   for (const line of [transition, keyframes]) {
     const last = line.lastChild;
-    const span = added(line, text);
+    const span = put(line, text);
     if (line === transition) {
       span.className = "out";
       span.getBoundingClientRect();

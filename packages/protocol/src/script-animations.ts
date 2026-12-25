@@ -5,7 +5,7 @@
 export const SCRIPT_ANIMATIONS = "mirror:script-animations";
 
 export interface ScriptAnimation {
-  /** Each with its `offset`, its `easing` and what it says of the element's style. */
+  /** Each with its `offset`, its `easing`, its `composite` and what it says of the element's style. */
   frames: Record<string, string | number>[];
   timing: {
     delay: number;
@@ -17,6 +17,8 @@ export interface ScriptAnimation {
     /** Infinity is null on the wire. */
     iterations: number | null;
   };
+  /** Whether it takes the place of the element's own style or is added to it. */
+  composite: "replace" | "add" | "accumulate";
   /** Where it was when this was told, in milliseconds. */
   time: number;
   rate: number;
