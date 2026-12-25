@@ -130,6 +130,11 @@ describe("persisted front-end user gate", () => {
       "https://evil.example/",
       "//evil.example/",
       "/\\evil.example/",
+      // Dot segments that leave the path of another site, in every spelling a browser resolves.
+      "/.//evil.example/login",
+      "/%2e//evil.example/",
+      "/x/..//evil.example/",
+      "/x/%2E%2e//evil.example/",
       "javascript:alert(1)",
       "/gate",
       "/gate/oidc/start",

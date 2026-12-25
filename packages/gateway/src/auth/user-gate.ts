@@ -39,7 +39,7 @@ function remoteCcCode(request: IncomingMessage): string | undefined {
  */
 const RETURN_COOKIE = "mirror-return";
 export function gateReturnPath(value: string | null | undefined): string | undefined {
-  if (!value || value.length > 2048 || !value.startsWith("/") || value.startsWith("//")) return;
+  if (!value || value.length > 2048 || !value.startsWith("/")) return;
   if (/[\\\u0000-\u001f\u007f]/.test(value)) return;
   let url: URL;
   try {
@@ -48,6 +48,9 @@ export function gateReturnPath(value: string | null | undefined): string | undef
     return;
   }
   if (url.origin !== "http://gate.invalid") return;
+  // Judged on what is returned: "/.//evil.example" has lost its dot segment here, and a browser
+  // would read the rest as another site.
+  if (url.pathname.startsWith("//")) return;
   if (/^\/(gate|logout)(\/|$)/.test(url.pathname)) return;
   return url.pathname + url.search;
 }
