@@ -187,7 +187,7 @@
       ["CSSMediaRule", ["insertRule", "deleteRule"]],
       ["CSSSupportsRule", ["insertRule", "deleteRule"]],
       ["CSSStyleDeclaration", ["setProperty", "removeProperty"]],
-      ["Element", ["attachShadow", "shadowRoot"]],
+      ["Element", ["animate", "attachShadow", "shadowRoot"]],
       ["ShadowRoot", ["mode", "adoptedStyleSheets"]],
       ["Document", ["adoptedStyleSheets", "hidden", "visibilityState", "hasFocus"]],
       ["HTMLCanvasElement", ["getContext"]],
@@ -279,6 +279,12 @@
     out["timer.gap:attachShadow"] = b - a;
     clearTimeout(a);
     clearTimeout(b);
+    a = setTimeout(noop);
+    host.animate({ opacity: 0 }, 100);
+    b = setTimeout(noop);
+    out["timer.gap:animate"] = b - a;
+    clearTimeout(a);
+    clearTimeout(b);
     host.remove();
     return out;
   }
@@ -311,6 +317,7 @@
     const targets = [
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set,
       CSSStyleSheet.prototype.insertRule,
+      Element.prototype.animate,
       Element.prototype.attachShadow,
       Object.getOwnPropertyDescriptor(Element.prototype, "shadowRoot").get,
       proto("FontFaceSet").add,

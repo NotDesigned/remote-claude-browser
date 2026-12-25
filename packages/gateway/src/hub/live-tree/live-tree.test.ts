@@ -5,7 +5,7 @@ import {
   IncrementalSource,
   NATURAL_SIZE,
   REMOTE_FOCUS_EVENT,
-  WORKING_MARK_ANIMATION,
+  SCRIPT_ANIMATIONS,
   type AgentMsg,
   type eventWithTime,
 } from "@mirror/protocol";
@@ -57,6 +57,12 @@ const incremental = (source: number, data: N): eventWithTime =>
     timestamp: ++clock,
     data: { source, ...data },
   } as unknown as eventWithTime);
+const custom = (tag: string, payload: unknown): eventWithTime =>
+  deepFreeze({
+    type: EventType.Custom,
+    timestamp: ++clock,
+    data: { tag, payload },
+  } as eventWithTime);
 const mutation = (data: N) =>
   incremental(IncrementalSource.Mutation, {
     texts: [],
@@ -696,20 +702,9 @@ describe("LiveTree folds", () => {
 
   it("keeps the latest selection and sticky custom events, dropping other ones", () => {
     const tree = seeded();
-    const custom = (tag: string, payload: unknown) =>
-      tree.apply(
-        deepFreeze({
-          type: EventType.Custom,
-          timestamp: ++clock,
-          data: { tag, payload },
-        } as eventWithTime),
-      );
-    expect(custom("other", 1)).toBe("ignored");
-    custom(REMOTE_FOCUS_EVENT, { id: 1 });
-    custom(REMOTE_FOCUS_EVENT, { id: 5 });
-    custom(WORKING_MARK_ANIMATION, { id: 1, tracks: [] });
-    custom(WORKING_MARK_ANIMATION, { id: 2, tracks: [] });
-    custom(WORKING_MARK_ANIMATION, { id: 1, tracks: [1] });
+    expect(tree.apply(custom("other", 1))).toBe("ignored");
+    tree.apply(custom(REMOTE_FOCUS_EVENT, { id: 1 }));
+    tree.apply(custom(REMOTE_FOCUS_EVENT, { id: 5 }));
     tree.apply(
       incremental(IncrementalSource.Selection, {
         ranges: [{ start: 6, startOffset: 0, end: 6, endOffset: 1 }],
@@ -719,18 +714,37 @@ describe("LiveTree folds", () => {
     expect(rest.map((event) => event.type)).toEqual([
       EventType.IncrementalSnapshot,
       EventType.Custom,
-      EventType.Custom,
-      EventType.Custom,
     ]);
-    expect(rest.slice(1).map((event) => (event.data as N).payload)).toEqual([
-      { id: 5 },
-      { id: 2, tracks: [] },
-      { id: 1, tracks: [1] },
-    ]);
+    expect((rest[1]!.data as N).payload).toEqual({ id: 5 });
     // All carry the last ingested timestamp.
     expect(new Set(synthesizeFresh(tree).events.map((event) => event.timestamp))).toEqual(
       new Set([clock]),
     );
+  });
+
+  it("keeps what scripts animate, of each element while it is there", () => {
+    const tree = seeded();
+    const animated = () =>
+      synthesizeFresh(tree)
+        .events.slice(2)
+        .flatMap((event) => (event.data as N).payload as N[]);
+    const running = { frames: [], timing: {}, time: 10, rate: 2, still: false };
+    const held = { ...running, still: true };
+    tree.apply(
+      custom(SCRIPT_ANIMATIONS, [
+        { id: 5, animations: [running, held] },
+        { id: 7, animations: [held] },
+      ]),
+    );
+    expect(animated()).toEqual([
+      { id: 5, animations: [running, held] },
+      { id: 7, animations: [held] },
+    ]);
+    // What runs has gone on by the time of a later change.
+    tree.apply(mutation({ removes: [{ id: 7, parentId: 4 }] }));
+    expect(animated()).toEqual([{ id: 5, animations: [{ ...running, time: 12 }, held] }]);
+    tree.apply(custom(SCRIPT_ANIMATIONS, [{ id: 5, animations: [] }]));
+    expect(animated()).toEqual([]);
   });
 });
 
