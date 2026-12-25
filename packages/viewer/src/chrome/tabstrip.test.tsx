@@ -188,6 +188,22 @@ describe("P2 viewer tab strip", () => {
     });
   });
 
+  it("brings the tab in front in sight as it gets there, and as others come before it", () => {
+    const tab = (id: string) => ({ id, title: id, url: "https://a.example/", active: id === "a" });
+    const refs = (...ids: string[]) =>
+      children(TabStrip({ tabs: ids.map(tab), send: vi.fn(), onActivate: vi.fn() }))
+        .filter((node) => node.props.className === "browser-tab")
+        .map((node) => node.ref);
+    // Preact calls a ref when an element comes, and when it has another one than before.
+    const [alone] = refs("a");
+    expect(refs("a", "b")).toEqual([alone, undefined]);
+    const [, moved] = refs("b", "a");
+    expect(moved).not.toBe(alone);
+    const scrollIntoView = vi.fn();
+    (moved as (element: unknown) => void)({ scrollIntoView });
+    expect(scrollIntoView).toHaveBeenCalledOnce();
+  });
+
   it("opens a new temporary tab from its own small button", () => {
     const sent: Up[] = [];
     const tree = TabStrip({

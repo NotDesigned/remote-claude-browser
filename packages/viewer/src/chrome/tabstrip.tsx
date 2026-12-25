@@ -60,9 +60,13 @@ function readGroup({ id, title, color }: TabGroup) {
   };
 }
 
-/** Of many tabs, or on a phone, the one that comes to the front may be out of sight. */
-const bringInSight = (tab: HTMLElement | null) =>
-  tab?.scrollIntoView({ block: "nearest", inline: "nearest" });
+/**
+ * Of many tabs, or on a phone, the one that comes to the front may be out of sight, and the one in
+ * front may get there as others come before it: a ref for each place is called again at the next.
+ */
+const bringInSight: ((tab: HTMLElement | null) => void)[] = [];
+const inSightAt = (place: number) =>
+  (bringInSight[place] ??= (tab) => tab?.scrollIntoView({ block: "nearest", inline: "nearest" }));
 
 export function TabStrip({
   tabs,
@@ -101,7 +105,7 @@ export function TabStrip({
                 data-group={!!group || undefined}
                 style={group?.colour}
                 key={tab.id}
-                ref={tab.active ? bringInSight : undefined}
+                ref={tab.active ? inSightAt(index) : undefined}
               >
                 <button
                   className="tab-activate"

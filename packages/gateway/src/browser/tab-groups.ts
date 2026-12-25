@@ -16,7 +16,7 @@ let looking = Promise.resolve();
 const lookAtGroups = () => {
   looking = looking.then(async () => {
     const groups = new Map();
-    for (const { id, title, color } of await chrome.tabGroups.query({}))
+    for (const { id, title = "", color } of await chrome.tabGroups.query({}))
       groups.set(id, { id, title, color });
     const tabs = await chrome.tabs.query({});
     const pages = new Map((await chrome.debugger.getTargets()).map((t) => [t.tabId, t.id]));
