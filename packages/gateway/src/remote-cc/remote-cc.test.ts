@@ -1,5 +1,6 @@
 import Fastify from "fastify";
-import type { ExitMetadata, FrontendUser } from "@mirror/protocol";
+import type { ExitMetadata, FrontendUser, UserChanges } from "@mirror/protocol";
+import { createUserStore } from "../auth/users";
 import { registerErrorHandler } from "../http-errors";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -17,7 +18,7 @@ import {
   normalizeUserCode,
   parseAuthorizeUrl,
 } from "./flows";
-import { accountChangeRevokesRemoteCc, registerRemoteCcRoutes } from "./routes";
+import { registerRemoteCcRoutes, revokeRemoteCcWithAccess } from "./routes";
 import { createRemoteCcStore, MAX_TOKENS, type RemoteCcStore } from "./store";
 
 const alice: FrontendUser = {
@@ -165,13 +166,27 @@ describe("remote-cc flows", () => {
     expect(() => logins.take("alice", login.id)).toThrow();
   });
 
-  it("revokes remote-cc tokens on a role change, or when disabled", () => {
-    const user = { role: "user", enabled: true } as const;
-    expect(accountChangeRevokesRemoteCc(user, user)).toBe(false);
-    expect(accountChangeRevokesRemoteCc(user, { ...user, role: "admin" })).toBe(true);
-    expect(accountChangeRevokesRemoteCc({ ...user, role: "admin" }, user)).toBe(true);
-    expect(accountChangeRevokesRemoteCc(user, { ...user, enabled: false })).toBe(true);
-    expect(accountChangeRevokesRemoteCc({ ...user, enabled: false }, user)).toBe(false);
+  it("revokes remote-cc tokens on a role change, or when disabled, and else keeps them", async () => {
+    const users = await createUserStore({
+      file: ":memory:",
+      bootstrapPassword: "owner-password-1",
+    });
+    closers.push(async () => users.close());
+    const store = await memoryStore();
+    revokeRemoteCcWithAccess(users, store);
+    const user = await users.createUser({ username: "carol", password: "carol-password" });
+    const left = async (change: UserChanges) => {
+      store.issue(user.id, "client", "Laptop");
+      await users.updateUser(user.id, change);
+      const { length } = store.list(user.id);
+      store.removeUser(user.id);
+      return length;
+    };
+    expect(await left({ username: "caroline", password: "another-password" })).toBe(1);
+    expect(await left({ role: "admin" })).toBe(0);
+    expect(await left({ role: "user" })).toBe(0);
+    expect(await left({ enabled: false })).toBe(0);
+    expect(await left({ enabled: true })).toBe(1);
   });
 
   it("signs grants that cannot be altered and expire", () => {

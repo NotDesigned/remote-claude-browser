@@ -16,6 +16,7 @@ const secondMailDomain = "inbox.example.test";
 const existingAddress = "existing@fixture.test";
 const people = fakeUsers({
   domains: [mailDomain, secondMailDomain],
+  account: { hasPassword: true, sso: { label: "使用单点登录", linked: [] } },
   sessions: [
     {
       sid: "client-1",
@@ -69,7 +70,12 @@ async function actAsReader(page, panel, press, name) {
   // On the picker its menu stays below the line, and is the user's.
   await press(page.getByRole("button", { name: "菜单", exact: true }));
   assert.equal(await page.getByRole("button", { name: "管理后台", exact: true }).count(), 0);
-  await page.keyboard.press("Escape");
+  // His account, but not his sign-in: the administrator's must not become his.
+  await press(page.getByRole("button", { name: "我的账号", exact: true }));
+  const account = page.getByRole("dialog", { name: "我的账号", exact: true });
+  await account.getByText("要由本人登录后进行").waitFor();
+  assert.equal(await account.getByRole("link", { name: "绑定单点登录账号" }).count(), 0);
+  await press(account.getByRole("button", { name: "关闭我的账号", exact: true }));
   await screenshot(page, `acting-picker-${name}.png`);
   await page.goto(`${workbench.origin}/?sid=client-1`);
   await page.locator("#mirror-host").waitFor();
@@ -357,6 +363,7 @@ try {
   await reader.getByRole("button", { name: "我的账号", exact: true }).click();
   const account = reader.getByRole("dialog", { name: "我的账号", exact: true });
   await account.getByText("手机上的会话", { exact: true }).waitFor();
+  await account.getByRole("link", { name: "绑定单点登录账号", exact: true }).waitFor();
   (await confirmDialogs(reader)).on((dialog) => dialog.accept());
   await account.getByRole("button", { name: "结束会话「手机上的会话」", exact: true }).click();
   await account

@@ -93,7 +93,7 @@ export interface Api {
   "GET /api/proxies": { reply: { proxies: ProxyNodeInfo[] } };
   "POST /api/proxies/:id/check": { reply: { health: ExitHealth } };
   "GET /api/proxy-sources": { reply: { sources: ProxySourceInfo[] } };
-  "POST /api/proxy-sources": { body: ProxySourceInput; reply: { source: ProxySourceInfo } };
+  "POST /api/proxy-sources": { body: ProxySourceInput; reply: { source: ProxySourceChange } };
   "PATCH /api/proxy-sources/:id": {
     body: Partial<ProxySourceInput>;
     reply: { source: ProxySourceChange };
@@ -376,9 +376,19 @@ export interface ProxySourceUsage {
   credentials: number;
 }
 
-/** A changed source, with the names of the nodes in use it no longer has, if any. */
+/** An entry of a list that is no node this workbench can use, and why. */
+export interface SkippedProxyNode {
+  name: string;
+  reason: string;
+}
+
+/**
+ * A new or changed source, with the names of the nodes in use it no longer has and the entries of
+ * the list it was read from that were left out, if any.
+ */
 export type ProxySourceChange = ProxySourceInfo & {
   lost?: ProxySourceUsage & { nodes: string[] };
+  skipped?: SkippedProxyNode[];
 };
 
 export interface ProxyNodeInfo {

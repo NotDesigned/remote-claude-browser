@@ -225,6 +225,7 @@ describe("upload flow", () => {
       targetId: "frame-1",
       sessionId: "frame-session",
       type: "iframe",
+      parentTargetId: "tab-1",
     });
     const published: unknown[] = [];
     const manager = await createUploadManager({
@@ -235,12 +236,19 @@ describe("upload flow", () => {
       createKey: () => "multiple-key",
     });
     managers.push(manager);
-    browser.emit("Page.fileChooserOpened", "page-session", {
+    expect(browser.send).toHaveBeenCalledWith(
+      "frame-session",
+      "Page.setInterceptFileChooserDialog",
+      { enabled: true },
+    );
+    // The frame's own session says so, and never the page's.
+    browser.emit("Page.fileChooserOpened", "frame-session", {
       frameId: "frame-1",
       mode: "selectMultiple",
       backendNodeId: 91,
     });
     await waitForFilePick(published);
+    expect(published).toMatchObject([{ t: "filepick", tab: "tab-1", multiple: true }]);
 
     const app = Fastify();
     registerUploadRoutes(app, {
@@ -329,6 +337,50 @@ describe("upload flow", () => {
     taken();
     await refused;
     expect(await readdir(uploadDir)).toEqual([]);
+  });
+
+  it("goes on receiving a file for one tab while another asks for one", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mirror-upload-test-"));
+    tempDirs.push(root);
+    const browser = new UploadBrowser();
+    browser.attach(pageTarget());
+    browser.attach({ targetId: "tab-2", sessionId: "other-session", type: "page" });
+    let keys = 0;
+    const manager = await createUploadManager({
+      sessionId: "s1",
+      browser,
+      uploadDir: join(root, "uploads"),
+      publish: () => undefined,
+      createKey: () => `key-${++keys}`,
+    });
+    managers.push(manager);
+    const ask = (session: string) =>
+      browser.emit("Page.fileChooserOpened", session, {
+        frameId: "frame",
+        mode: "selectSingle",
+        backendNodeId: 7,
+      });
+    const file = { index: 0, count: 1, size: 2, totalSize: 2, name: "a.txt", mime: "" };
+    const receive = () => {
+      const body = new Readable({ read() {} });
+      return { body, sent: manager.upload(`key-${keys}`, file, body) };
+    };
+
+    ask("page-session");
+    const first = receive();
+    first.body.push("h");
+    ask("other-session");
+    await vi.waitFor(() => expect(manager.receiving()).toBe(1));
+    first.body.push("i");
+    first.body.push(null);
+    await expect(first.sent).resolves.toBeUndefined();
+    expect(manager.receiving()).toBeUndefined();
+
+    // The same tab wants another file instead.
+    const second = receive();
+    const canceled = expect(second.sent).rejects.toMatchObject({ statusCode: 404 });
+    ask("other-session");
+    await canceled;
   });
 
   it("times out an unclaimed chooser by resolving its backend node and emitting cancel", async () => {

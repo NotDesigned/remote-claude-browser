@@ -4,7 +4,7 @@
  * openid-client verifies the ID token (signature from the provider's JWKS, issuer, audience,
  * expiry, nonce). A person is identified by issuer + subject; the email is only shown.
  */
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import * as client from "openid-client";
 import type { FrontendUser, UserRole } from "@mirror/protocol";
 import type { UserStore } from "./users";
@@ -83,6 +83,14 @@ export class OidcError extends Error {
   }
 }
 
+/**
+ * The callback of a sign-in this browser did begin, but too long ago or before an update of the
+ * gateway: beginning again loses nothing.
+ */
+export class OidcStaleError extends OidcError {}
+
+const EXPIRED = "登录已过期或不是从这个浏览器发起的，请重新登录";
+
 /** The claims this integration uses, from the ID token and the userinfo endpoint. */
 export interface OidcProfile {
   issuer: string;
@@ -91,6 +99,8 @@ export interface OidcProfile {
   emailVerified: boolean;
   names: string[];
   groups: string[];
+  /** What the ID token leaves out while the userinfo endpoint failed: unknown, not empty. */
+  unread: ("email" | "groups")[];
 }
 
 /** Whether a first sign-in may create an account. No allow-list = everyone the provider lets in. */
@@ -115,11 +125,16 @@ const strings = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : null);
 
-/** Builds the profile from ID token claims merged with userinfo (which may carry groups). */
+/** Builds the profile from ID token claims merged with userinfo, or null when that failed. */
 export function profileFrom(
   claims: Record<string, unknown>,
-  userinfo: Record<string, unknown> = {},
+  read: Record<string, unknown> | null = {},
 ): OidcProfile {
+  const userinfo = read ?? {};
+  const unread: OidcProfile["unread"] = [];
+  if (!read && claims.groups === undefined) unread.push("groups");
+  if (!read && (claims.email === undefined || claims.email_verified === undefined))
+    unread.push("email");
   const all = { ...userinfo, ...claims };
   const email = text(all.email);
   return {
@@ -134,18 +149,46 @@ export function profileFrom(
       text(all.name),
     ].filter((name): name is string => name !== null),
     groups: [...new Set([...strings(claims.groups), ...strings(userinfo.groups)])],
+    unread,
   };
 }
 
-interface Pending {
-  verifier: string;
-  nonce: string;
-  purpose: "login" | "link";
-  userId?: string;
-  createdAt: number;
-}
 const PENDING_TTL_MS = 10 * 60_000;
-const MAX_PENDING = 500;
+
+interface Pending {
+  purpose: "login" | "link";
+  /** Who links an account. */
+  userId?: string;
+}
+
+/**
+ * A sign-in under way is not kept here, where anybody could fill the room for it and a restart
+ * would lose it: its state says what it is for, under the gateway's signature, and the nonce and
+ * the PKCE verifier are made from the state with the same key.
+ */
+function createStates(key: Buffer, now: () => number) {
+  const mac = (use: string, value: string) =>
+    createHmac("sha256", key).update(`${use}\0${value}`).digest("base64url");
+  return {
+    issue({ purpose, userId = "" }: Pending): string {
+      const expires = now() + PENDING_TTL_MS;
+      const said = [randomBytes(24).toString("base64url"), expires, purpose, userId].join(".");
+      return `${said}.${mac("state", said)}`;
+    },
+    /** What the sign-in is for, or undefined when it is not one of this gateway's, or too old. */
+    read(state: string): Pending | undefined {
+      const end = state.lastIndexOf(".");
+      const signature = Buffer.from(state.slice(end + 1));
+      const expected = Buffer.from(mac("state", state.slice(0, Math.max(end, 0))));
+      if (signature.length !== expected.length || !timingSafeEqual(signature, expected)) return;
+      const [, expires, purpose, userId] = state.split(".");
+      if (Number(expires) <= now()) return;
+      return { purpose: purpose as Pending["purpose"], userId };
+    },
+    nonce: (state: string) => mac("nonce", state),
+    verifier: (state: string) => mac("verifier", state),
+  };
+}
 
 export type Oidc = ReturnType<typeof createOidc>;
 
@@ -153,13 +196,15 @@ export function createOidc(
   settings: OidcSettings,
   options: {
     store: UserStore;
+    /** Signs the states of sign-ins under way; the same after a restart, they go on. */
+    key: Buffer;
     now?: () => number;
     /** Tests reach a local provider over plain HTTP. */
     insecure?: boolean;
   },
 ) {
   const now = options.now ?? Date.now;
-  const pending = new Map<string, Pending>();
+  const states = createStates(options.key, now);
   let discovered: Promise<client.Configuration> | undefined;
   const configuration = () => {
     discovered ??= client
@@ -179,10 +224,6 @@ export function createOidc(
       });
     return discovered;
   };
-  const sweep = () => {
-    for (const [state, item] of pending)
-      if (item.createdAt + PENDING_TTL_MS <= now()) pending.delete(state);
-  };
   const store = options.store;
 
   return {
@@ -190,18 +231,13 @@ export function createOidc(
     /** The provider's authorization URL and the state to bind to this browser (cookie). */
     async start(purpose: "login" | "link", userId?: string) {
       const config = await configuration();
-      sweep();
-      if (pending.size >= MAX_PENDING) throw new OidcError(429, "正在进行的登录过多，请稍后重试");
-      const verifier = client.randomPKCECodeVerifier();
-      const state = randomBytes(24).toString("base64url");
-      const nonce = randomBytes(24).toString("base64url");
-      pending.set(state, { verifier, nonce, purpose, userId, createdAt: now() });
+      const state = states.issue({ purpose, userId });
       const url = client.buildAuthorizationUrl(config, {
         redirect_uri: settings.redirectUri,
         scope: settings.scopes,
         state,
-        nonce,
-        code_challenge: await client.calculatePKCECodeChallenge(verifier),
+        nonce: states.nonce(state),
+        code_challenge: await client.calculatePKCECodeChallenge(states.verifier(state)),
         code_challenge_method: "S256",
       });
       return { url: url.href, state };
@@ -211,12 +247,10 @@ export function createOidc(
      * (from its cookie): a callback carried to another browser is refused.
      */
     async finish(callbackUrl: URL, browserState: string | undefined) {
-      sweep();
-      const state = callbackUrl.searchParams.get("state") ?? "";
-      const item = pending.get(state);
-      if (!item || !browserState || browserState !== state)
-        throw new OidcError(400, "登录已过期或不是从这个浏览器发起的，请重新登录");
-      pending.delete(state);
+      const state = callbackUrl.searchParams.get("state");
+      if (!state || browserState !== state) throw new OidcError(400, EXPIRED);
+      const pending = states.read(state);
+      if (!pending) throw new OidcStaleError(400, EXPIRED);
       const providerError = callbackUrl.searchParams.get("error");
       if (providerError)
         throw new OidcError(
@@ -227,9 +261,9 @@ export function createOidc(
       let tokens: Awaited<ReturnType<typeof client.authorizationCodeGrant>>;
       try {
         tokens = await client.authorizationCodeGrant(config, callbackUrl, {
-          pkceCodeVerifier: item.verifier,
+          pkceCodeVerifier: states.verifier(state),
           expectedState: state,
-          expectedNonce: item.nonce,
+          expectedNonce: states.nonce(state),
           idTokenExpected: true,
         });
       } catch (error) {
@@ -241,17 +275,16 @@ export function createOidc(
       }
       const claims = tokens.claims() as Record<string, unknown> | undefined;
       if (!claims?.sub) throw new OidcError(400, "单点登录没有返回身份信息");
-      let userinfo: Record<string, unknown> = {};
-      try {
-        userinfo = (await client.fetchUserInfo(
-          config,
-          tokens.access_token,
-          String(claims.sub),
-        )) as Record<string, unknown>;
-      } catch {
-        // userinfo is optional (groups and email usually come in the ID token too).
-      }
-      return { profile: profileFrom(claims, userinfo), purpose: item.purpose, userId: item.userId };
+      let userinfo: Record<string, unknown> | null = {};
+      // Optional: groups and email usually come in the ID token too.
+      if (config.serverMetadata().userinfo_endpoint)
+        try {
+          userinfo = await client.fetchUserInfo(config, tokens.access_token, String(claims.sub));
+        } catch (error) {
+          console.error("OIDC userinfo failed:", error instanceof Error ? error.message : error);
+          userinfo = null;
+        }
+      return { profile: profileFrom(claims, userinfo), ...pending };
     },
     /**
      * The local user for a completed sign-in, provided the allow-list (still) admits the person:
@@ -259,16 +292,25 @@ export function createOidc(
      * created by sign-in in step with the admin group.
      */
     async signIn(profile: OidcProfile): Promise<FrontendUser> {
+      const { allowedDomains, allowedEmails, allowedGroups } = settings;
+      const unreadable = () =>
+        new OidcError(502, "暂时无法从单点登录读取你的用户组或邮箱，请稍后重试");
       // The allow-list applies to every sign-in, not only the first: someone removed from the
       // allowed groups or domains must not keep signing in through an identity created earlier.
       // Checked before identityLogin so a refused attempt does not count as a recent sign-in.
-      if (!admitted(settings, profile))
+      if (!admitted(settings, profile)) {
+        if (
+          (allowedGroups.length && profile.unread.includes("groups")) ||
+          (allowedDomains.length + allowedEmails.length && profile.unread.includes("email"))
+        )
+          throw unreadable();
         throw new OidcError(
           403,
           store.identity(profile.issuer, profile.subject)
             ? "你的单点登录账号已不在这个工作台的允许范围内（用户组或邮箱域名），请联系管理员"
             : "你的单点登录账号没有使用这个工作台的权限，请联系管理员",
         );
+      }
       let user = store.identityLogin(profile.issuer, profile.subject, profile.email);
       if (!user) {
         user = store.createIdentityUser({
@@ -283,6 +325,8 @@ export function createOidc(
         store.identity(profile.issuer, profile.subject)?.roleManaged
       ) {
         const role = roleFor(settings, profile);
+        // An administrator: without the groups, neither to keep the role nor to lose it.
+        if (role !== user.role && profile.unread.includes("groups")) throw unreadable();
         if (role !== user.role)
           try {
             user = await store.updateUser(user.id, { role });

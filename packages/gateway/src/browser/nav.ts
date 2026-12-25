@@ -61,7 +61,9 @@ export interface NavigationController {
 export function normalizeNavigationUrl(input: string): string {
   const url = input.trim();
   if (url === "") throw new Error("navigation URL is required");
-  if (/^[a-z][a-z\d+.-]*:/i.test(url)) {
+  // `nas.example:5001` is a host with its port, though it reads like an address with a scheme.
+  const hostAndPort = /^[a-z\d.-]+:\d+(?=[/?#]|$)/i.test(url);
+  if (!hostAndPort && /^[a-z][a-z\d+.-]*:/i.test(url)) {
     if (/^https?:\/\//i.test(url) || url === "about:blank") return url;
     throw new Error("只能打开 HTTP 或 HTTPS 网页");
   }

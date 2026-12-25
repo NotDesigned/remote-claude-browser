@@ -14,10 +14,10 @@ export const PAGE_GENERATING_EXPRESSION = `(() => /(^|\\.)claude\\.ai$/.test(loc
 
 type BusyRuntime = Pick<
   ClientRuntime,
-  "account" | "browser" | "dialogs" | "metadata" | "recovery" | "targets"
+  "account" | "browser" | "dialogs" | "metadata" | "recovery" | "sid" | "targets" | "uploads"
 >;
 
-/** Which pages closing would cut something short in; the idle reaper and the tab rester ask. */
+/** What closing a page or a session would cut short; the idle reaper and the tab rester ask. */
 export function createBusyPages(deps: {
   /** Whether a page at this address is authorizing CPA through the profile. */
   authorizing(profileId: string, address: string): boolean;
@@ -39,15 +39,19 @@ export function createBusyPages(deps: {
   return {
     page,
     async session(runtime: BusyRuntime): Promise<BusyState> {
-      // The pages writing a reply, whose fingerprints tell a stuck one apart.
-      const writing: string[] = [];
+      // The pages writing a reply and the files on their way, each with what tells a stuck one apart.
+      const working = runtime.account.downloads
+        .list(runtime.sid)
+        .flatMap(({ id, recv, state }) => (state === "active" ? [`${id}:${recv}`] : []));
+      const receiving = runtime.uploads.receiving();
+      if (receiving !== undefined) working.push(String(receiving));
       for (const target of [...runtime.targets.values()]) {
         if (target.type !== "page") continue;
         const busy = await page(runtime, target.targetId);
         if (busy === true) return true;
-        if (typeof busy === "string") writing.push(busy);
+        if (typeof busy === "string") working.push(busy);
       }
-      return writing.length > 0 && { activity: writing.join("|") };
+      return working.length > 0 && { activity: working.join("|") };
     },
   };
 }

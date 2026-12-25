@@ -7,6 +7,7 @@ import type { BrowserHandle } from "./launch";
 function browserWith(send: (method: string, params: Record<string, unknown>) => unknown) {
   return {
     onDetached: vi.fn(),
+    onSessionEvent: vi.fn(),
     send: vi.fn(async (_session: string, method: string, params: Record<string, unknown>) =>
       send(method, params),
     ),
@@ -53,6 +54,23 @@ describe("calling a frame's agent", () => {
       callFrameAgent(browser, "session", "frame", "command", [{ cmd: "ping" }]),
     ).resolves.toEqual({ result: {} });
     expect(worlds).toBe(2);
+  });
+
+  it("does not take a frame's number from another process", async () => {
+    let worlds = 100;
+    const used: unknown[] = [];
+    const browser = browserWith((method, params) => {
+      if (method === "Page.createIsolatedWorld") return { executionContextId: ++worlds };
+      used.push(params.contextId);
+      return { result: {} };
+    });
+    await callFrameAgent(browser, "session", "frame", "command", [{ cmd: "ping" }]);
+    for (const [method, listener] of vi.mocked(browser.onSessionEvent).mock.calls)
+      if (method === "Page.frameNavigated")
+        listener("session", { frame: { id: "frame" }, type: "Navigation" } as never);
+    // World 101 is there again, and of some other frame: nothing would fail.
+    await callFrameAgent(browser, "session", "frame", "command", [{ cmd: "ping" }]);
+    expect(used).toEqual([101, 102]);
   });
 
   /** The bridge in a window that shows `document`; `tick` is one turn of its timer. */
