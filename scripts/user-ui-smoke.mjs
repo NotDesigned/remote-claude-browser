@@ -21,7 +21,7 @@ const people = fakeUsers({
       sid: "client-1",
       label: "当前设备会话",
       profileId: "default",
-      profileName: "默认配置",
+      profileName: "日常",
       currentDevice: true,
       online: true,
       createdAt: 1,
@@ -41,7 +41,7 @@ const people = fakeUsers({
       sid: "client-admin-test",
       label: "待结束的会话",
       profileId: "default",
-      profileName: "默认配置",
+      profileName: "日常",
       online: false,
       createdAt: 3,
     },
@@ -49,7 +49,7 @@ const people = fakeUsers({
 });
 const { users, mailboxes, sessions: browserSessions } = people;
 const profiles = fakeProfiles({
-  accounts: [profile("default", "默认配置", { running: true, sessions: 1, onlineSessions: 1 })],
+  accounts: [profile("default", "日常", { running: true, sessions: 1, onlineSessions: 1 })],
 });
 const checks = {};
 const pageErrors = [];
@@ -399,17 +399,16 @@ try {
   await recovery.locator("#client-session-overlay").waitFor({ state: "hidden" });
   assert.equal(profiles.admissions.length, 3);
   browserSessions.length = 0;
-  await recovery
-    .locator('#client-session-overlay[data-phase="closed"]')
-    .waitFor({ timeout: 15_000 });
+  const choosing = recovery.getByRole("heading", { name: "选择浏览器配置" });
+  await choosing.waitFor({ timeout: 15_000 });
   await recovery.reload();
-  await recovery.locator('#client-session-overlay[data-phase="closed"]').waitFor();
+  await choosing.waitFor();
   assert.equal(
     profiles.admissions.length,
     3,
     "ending a session must not silently allocate another",
   );
-  checks.endedSessionStaysClosed = true;
+  checks.endedSessionReturnsToPicker = true;
   await recoveryContext.close();
   assert.deepEqual([...pageErrors, ...workbench.errors], []);
   const result = { localMockOnly: true, checks, phoneLayout: layout };

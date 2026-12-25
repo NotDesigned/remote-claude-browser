@@ -45,7 +45,6 @@ export interface Api {
   };
   "PATCH /api/accounts/:id": { body: { name: string }; reply: { name: string } };
   "DELETE /api/accounts/:id": { reply: void };
-  "POST /api/accounts/:id/default": { reply: { account: string } };
   "PATCH /api/accounts/:id/proxy": {
     body: { proxyId: string | null };
     reply: { proxyId: string | null };
@@ -267,7 +266,10 @@ export interface ClientSessionRequest {
   /** This tab's own key: the same one comes back to the same session. */
   clientKey: string;
   sid?: string;
-  /** The browser configuration a new session starts with. */
+  /**
+   * The browser configuration a new session starts with. Without it, and with no session to come
+   * back to, the only one; where there are several the answer is 409 PROFILE_REQUIRED.
+   */
   account?: string;
   /** The room there is for its pages, so that the first opens at that size. */
   view?: Viewport;
@@ -342,8 +344,6 @@ export interface AccountList {
   claudeExtensionAvailable: boolean;
   platforms: readonly BrowserPlatform[];
   defaultPlatform: BrowserPlatform;
-  /** This user's default configuration, once there is one. */
-  default?: string;
   /** The account this session uses. */
   current: string | null;
 }

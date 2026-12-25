@@ -18,7 +18,6 @@ import {
   deleteAccount,
   listAccounts,
   renameAccount,
-  setDefaultAccount,
   setAccountProxy,
   setAccountPlatform,
   setClaudeExtension,
@@ -36,7 +35,7 @@ import { localArea, readItem, writeItem } from "./storage";
 import { FormCard, FormEnd, Icon, LoadError, MoreMenu } from "./ui";
 import { WorkspaceMenu, type WorkspaceMenuProps } from "./workspace-menu";
 
-/** The configuration this device opened last, highlighted on the next picker. */
+/** The configuration this device opened last: the first of the next picker, and highlighted. */
 const LAST_ACCOUNT_KEY = "mirror.last-account";
 const PLATFORM_LABELS: Record<BrowserPlatform, string> = {
   windows: "Windows",
@@ -56,7 +55,6 @@ type CardAction =
   | "remote-cc"
   | "claude-extension"
   | "rename"
-  | "default"
   | "delete";
 
 /** The one thing open: a new configuration, or what the menu of card `id` opened below it. */
@@ -86,7 +84,8 @@ function ProfileCard(props: {
   account: AccountInfo;
   last: boolean;
   current: boolean;
-  isDefault: boolean;
+  /** The user's only one, which stays. */
+  only: boolean;
   /** This deployment can install the Claude extension. */
   claudeExtension: boolean;
   disabled: boolean;
@@ -110,7 +109,6 @@ function ProfileCard(props: {
       >
         <span class="row-title">
           <span class="profile-name">{account.name}</span>
-          {props.isDefault && <span class="badge">默认</span>}
           {props.current ? (
             <span class="badge">当前使用</span>
           ) : (
@@ -154,12 +152,7 @@ function ProfileCard(props: {
             onPick: act("claude-extension"),
           },
           { text: "重命名", label: `重命名「${account.name}」`, onPick: act("rename") },
-          !props.isDefault && {
-            text: "设为默认",
-            label: `设「${account.name}」为默认`,
-            onPick: act("default"),
-          },
-          !props.isDefault && {
+          !props.only && {
             text: "删除",
             label: `删除「${account.name}」`,
             danger: true,
@@ -336,7 +329,6 @@ export function ProfilePicker(props: {
   const loadError = polled.error;
   /** Null until the first poll answers. */
   const accounts = polled.data?.accounts ?? null;
-  const defaultId = polled.data?.default ?? null;
   const platforms = polled.data?.platforms ?? [];
   const defaultPlatform = polled.data?.defaultPlatform ?? "macos";
   const updateList = (change: (list: AccountList) => AccountList) =>
@@ -402,19 +394,13 @@ export function ProfilePicker(props: {
       changed();
     });
   };
-  const makeDefault = (id: string) =>
-    run(async () => {
-      await setDefaultAccount(id);
-      updateList((list) => ({ ...list, default: id }));
-      changed();
-    });
   const remove = async (account: AccountInfo) => {
     if (
       busy ||
       !(await confirm({
         title: `删除「${account.name}」？`,
         message:
-          "它的网站登录和浏览数据会被清除，正在使用它的本设备会话会切回默认配置。此操作不能恢复。",
+          "它的网站登录和浏览数据会被清除，本设备上正在使用它的页面会回到配置选择页。此操作不能恢复。",
         confirmLabel: "删除配置",
         danger: true,
       }))
@@ -522,7 +508,6 @@ export function ProfilePicker(props: {
     close();
     setShownExit(null);
     if (action === "proxy") void editProxy(account);
-    else if (action === "default") void makeDefault(id);
     else if (action === "delete") void remove(account);
     else if (action === "claude-extension") void switchClaudeExtension(account);
     else if (action === "platform") setOpen({ kind: action, id, value: account.platform });
@@ -565,7 +550,7 @@ export function ProfilePicker(props: {
   const visible = (accounts ?? []).filter(
     (account) => !props.requiredProxyId || account.proxyId === props.requiredProxyId,
   );
-  visible.sort((a, b) => Number(b.id === defaultId) - Number(a.id === defaultId));
+  visible.sort((a, b) => Number(b.id === last) - Number(a.id === last));
   /** By exit; a configuration without one stands alone, beside the button that sets it. */
   const groups = new Map<string, [AccountInfo, ...AccountInfo[]]>();
   for (const account of visible) {
@@ -784,7 +769,7 @@ export function ProfilePicker(props: {
                           account={account}
                           last={account.id === last}
                           current={account.id === props.current}
-                          isDefault={account.id === defaultId}
+                          only={accounts?.length === 1}
                           claudeExtension={polled.data?.claudeExtensionAvailable ?? false}
                           disabled={busy}
                           onPick={() => void run(() => openBrowser(account.id))}
