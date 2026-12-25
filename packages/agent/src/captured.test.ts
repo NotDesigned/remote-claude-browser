@@ -148,6 +148,7 @@ describe("what the agent's replacements call while the page runs", () => {
   it("the bridge: events, envelopes and outgoing messages", () => {
     const page = new EventTarget();
     vi.stubGlobal("document", page);
+    vi.stubGlobal("SubmitEvent", Event);
     const names = { ...DEFAULT_AGENT_CONFIG.bridge, inboundEventName: "in", readyEventName: "go" };
     const bridge = createMainWorldBridge(names, (start) => start(page as Document, false));
     const commands: unknown[] = [];

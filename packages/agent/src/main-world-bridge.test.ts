@@ -24,7 +24,17 @@ const navigate = () => {
   vi.stubGlobal("document", page);
   for (const start of starts) start(page as Document, false);
 };
+/** As the browser's: it takes no other submitter than an element. */
+class SubmitEvent extends Event {
+  readonly submitter: object | null;
+  constructor(type: string, { submitter }: { submitter: object | null }) {
+    super(type);
+    if (submitter !== null && !("tagName" in submitter)) throw new TypeError("no element");
+    this.submitter = submitter;
+  }
+}
 beforeEach(() => {
+  vi.stubGlobal("SubmitEvent", SubmitEvent);
   starts = [];
   navigate();
 });
@@ -132,21 +142,15 @@ it("goes on in the next document of the window, once the isolated side is ready 
   expect(calls).toEqual([["command", { cmd: "ping" }]]);
 });
 
-it("answers a node request on that node, only for a numeric id of a node it has", () => {
-  const { calls, nodes } = installed();
-  const node = new EventTarget();
-  nodes.set(5, node);
-  const answered: EventTarget[] = [];
-  node.addEventListener(names.nodeResponseEventName, (event) => answered.push(event.target!));
-  page.addEventListener(names.nodeResponseEventName, () => answered.push(page));
+it("answers a node request with that node, wherever it is, and nothing for what is no element", () => {
+  const { nodes } = installed();
+  const element = Object.assign(new EventTarget(), { tagName: "IFRAME" });
+  nodes.set(5, element).set(7, new EventTarget());
+  const answered: unknown[] = [];
+  page.addEventListener(names.nodeResponseEventName, (event) =>
+    answered.push((event as unknown as SubmitEvent).submitter),
+  );
 
-  inbound(JSON.stringify({ method: "node", args: ["5"] }));
-  inbound(JSON.stringify({ method: "node", args: [6] }));
-  expect(answered).toEqual([]);
-  inbound(JSON.stringify({ method: "node", args: [5] }));
-  expect(answered).toEqual([node]);
-  expect(calls).toEqual([
-    ["node", 6],
-    ["node", 5],
-  ]);
+  for (const id of ["5", 6, 7, 5]) inbound(JSON.stringify({ method: "node", args: [id] }));
+  expect(answered).toEqual([null, element]);
 });

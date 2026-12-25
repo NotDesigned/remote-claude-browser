@@ -14,8 +14,10 @@ import { EventType, type AgentMsg } from "@mirror/protocol";
 
 import type { TargetRef } from "../types";
 import { createAgentLink } from "./agentlink";
+import { callAgentBridge, callFrameAgent } from "./bridge";
 import { launchBrowser } from "./launch";
 import { ownDisplay } from "./own-display.test-util";
+import { resolveNode } from "./resolvenode";
 import { ScratchDirectory } from "./scratch-directory.test-util";
 
 const TIMEOUT_MS = 20_000;
@@ -79,6 +81,20 @@ function fixtureServer(): Server {
             inner.close();
           });
         </script>`);
+      return;
+    }
+    if (path === "/components") {
+      // As sign-in and payment widgets are: another site's frame in a shadow root of its own, and one
+      // more in a frame of this site there.
+      const frame = (name: string) => `<iframe src="http://localhost:${port}/${name}"></iframe>`;
+      response.end(`<!doctype html><script>
+        const add = (mode, html) =>
+          document.documentElement.appendChild(document.createElement("div"))
+            .attachShadow({ mode }).innerHTML = html;
+        add("open", ${JSON.stringify(frame("open"))});
+        add("closed", ${JSON.stringify(frame("closed"))});
+        add("open", ${JSON.stringify(`<iframe srcdoc='${frame("nested")}'></iframe>`)});
+      </script>`);
       return;
     }
     if (path === "/rewrites") {
@@ -269,6 +285,41 @@ async function main(): Promise<void> {
     }
     console.log("Injection accept: frames that are written anew are sent, and sent again");
 
+    // What the person presses in such a frame is found: the frames on the way there are, by element.
+    await browser.send(page.sessionId, "Page.navigate", {
+      url: `http://127.0.0.1:${port}/components`,
+    });
+    const inside = new Map<string, number>();
+    await messagesUntil(iterator, "the frames in shadow roots", (text) => {
+      for (const [, path, id] of text.matchAll(
+        /"data-page":"\/(open|closed|nested)"\},"childNodes":\[.*?\],"rootId":\d+,"id":(\d+)/g,
+      ))
+        inside.set(path!, Number(id));
+      return inside.size === 3;
+    });
+    for (const [name, id] of inside) {
+      const { targetId, localId, frameHops } = await resolveNode(
+        {
+          agentLink: link,
+          send: browser.send.bind(browser),
+          sessionFor: (target) => targets.get(target)?.sessionId,
+          callBridge: (session, method, args) => callAgentBridge(browser, session, method, args),
+          callFrame: (session, frame, method, args) =>
+            callFrameAgent(browser, session, frame, method, args),
+        },
+        page.targetId,
+        id,
+      );
+      assert.equal(frameHops.length, 1, `the ${name} frame was not entered`);
+      const rect = await link.sendCmd(
+        targetId,
+        { cmd: "rect", nodeId: localId },
+        frameHops[0]!.childTargetId,
+      );
+      assert.equal(rect.ok, true, `nothing found in the ${name} frame`);
+    }
+    console.log("Injection accept: a frame in a shadow root is found, and what is in it");
+
     // The window's first, blank document has the page's origin, so the page that comes and what is
     // written over it later live in its world. One recorder there, which says each of them once.
     const hellos: string[] = [];
@@ -324,7 +375,7 @@ async function main(): Promise<void> {
     );
     const shown = hellos.filter((hello) => hello !== "about:blank");
     // document.write gives the document the address of the page that wrote it.
-    assert.deepEqual(shown, [url, `http://127.0.0.1:${port}/frames`]);
+    assert.deepEqual(shown, [url, `http://127.0.0.1:${port}/components`]);
     assert(hellos.length <= 3, `more than one recorder in the opened window: ${hellos.join()}`);
     assert.equal((await link.sendCmd(opened!.targetId, { cmd: "ping" })).ok, true);
     console.log("Injection accept: an opened window is recorded, once, whatever it shows next");
