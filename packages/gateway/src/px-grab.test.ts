@@ -60,7 +60,10 @@ function setup(
       if (options.placeFails) throw new Error("no such window");
     }),
     keepOnTop: vi.fn(async () => {}),
-    stepAside: vi.fn(async (_tab: string) => void calls.push({ method: "window aside" })),
+    stepAside: vi.fn(
+      async (_tab: string, _drawn?: boolean) => void calls.push({ method: "window aside" }),
+    ),
+    wake: vi.fn(async () => void calls.push({ method: "window drawn" })),
     restore: vi.fn(async (_tab: string) => {
       calls.push({ method: "restore window" });
     }),
@@ -453,8 +456,10 @@ describe("screen grab", () => {
 
   describe("with several tabs", () => {
     const done = Promise.resolve();
+    let shares = false;
     /** The first is in front, in a zoomed picture. */
     const pictured = async (options: Parameters<typeof setup>[0] = {}) => {
+      shares = false;
       const made = setup({ dpr: 2, ...options });
       made.controller.front("tab-1");
       await made.controller.handle({ ...PX, quality: "sharp" });
@@ -480,7 +485,7 @@ describe("screen grab", () => {
       // The first one's page has seen nothing.
       const steps = calls.map(({ method }) => method);
       expect(steps.slice(0, steps.indexOf("place window"))).not.toContain("press 1");
-      expect(window.stepAside.mock.calls).toEqual([["tab-1"]]);
+      expect(window.stepAside.mock.calls).toEqual([["tab-1", false]]);
       expect(window.restore).not.toHaveBeenCalled();
       expect(hub).toMatchObject({ mode: "px", pixelZoom: 2 });
 
@@ -521,6 +526,16 @@ describe("screen grab", () => {
       await settle();
       expect(window.place).toHaveBeenLastCalledWith("tab-4", 1280, 2882, 1800, true);
       expect(running()).toBe(1);
+      controller.dispose();
+    });
+
+    it("keeps a window drawn that the side panel in front stands in", async () => {
+      const { controller, window, attach, settle } = await pictured({ sharesWindow: () => shares });
+      shares = true;
+      attach("panel");
+      controller.front("panel");
+      await settle();
+      expect(window.stepAside.mock.calls).toEqual([["tab-1", true]]);
       controller.dispose();
     });
 
@@ -569,7 +584,7 @@ describe("screen grab", () => {
     });
 
     it("gives every tab its page's size back once page mode is chosen in one", async () => {
-      const { controller, window, attach, settle, hub, modes, published } = await pictured({
+      const { controller, window, attach, settle, hub, modes, published, calls } = await pictured({
         fills: true,
       });
       attach("tab-2");
@@ -579,6 +594,9 @@ describe("screen grab", () => {
       await settle();
       expect(modes()).toEqual(["tab-2 px", "tab-2 dom", "tab-1 dom"]);
       expect(window.restore.mock.calls).toEqual([["tab-2"], ["tab-1"]]);
+      // One that draws nothing does not answer before.
+      const steps = calls.map(({ method }) => method);
+      expect(steps.lastIndexOf("window drawn")).toBeLessThan(steps.lastIndexOf("note place"));
       expect(hub).toMatchObject({ mode: "dom", pixelZoom: 1, pixelGrabbing: false });
       // Nobody looks at that one.
       expect(published.filter((down) => down.t === "resync" && down.tab === "tab-1")).toEqual([]);

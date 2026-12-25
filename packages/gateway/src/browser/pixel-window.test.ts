@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { createGrabSlots, createPixelWindow, parseWindows, screenSlots } from "./pixel-window";
 
@@ -7,18 +8,22 @@ const line = (id: string, title: string | null, geometry: string): string =>
 function setup() {
   const at = (left: number) => ({ left, top: left, width: 1050, height: 980 });
   const bounds: Record<number, ReturnType<typeof at>> = { 7: at(20) };
+  const state = { minimized: false };
   const listing = { current: [] as string[] };
   /** The window of each tab but the first, which is in 7. */
   const windows: Record<string, number> = {};
   const sendBrowser = vi.fn(async (method: string, params: Record<string, unknown>) => {
     const windowId = (params.windowId ?? windows[params.targetId as string] ?? 7) as number;
     const own = bounds[windowId]!;
+    if (method.startsWith("Browser.set") && state.minimized)
+      throw new Error("Restore window to normal state before setting content size");
     if (method === "Browser.getWindowForTarget") return { windowId, bounds: { ...own } };
     if (method === "Browser.setContentsSize") {
       own.width = params.width as number;
       own.height = (params.height as number) + 87;
     }
-    if (method === "Browser.getWindowBounds") return { bounds: { ...own } };
+    if (method === "Browser.getWindowBounds")
+      return { bounds: { ...own, windowState: state.minimized ? "minimized" : "normal" } };
     return {};
   });
   const raiseWindow = vi.fn(async () => {});
@@ -33,6 +38,11 @@ function setup() {
   });
   const extension = { current: { moveOut } as { moveOut: typeof moveOut } | undefined };
   const windowIds = new Map([["t", 7]]);
+  const minimizeWindow = vi.fn(async (_id: string, minimized: boolean) => {
+    if (minimized) state.minimized = true;
+    // Chromium hears of it a moment later.
+    else setTimeout(() => (state.minimized = false), 15);
+  });
   const onError = vi.fn();
   const window = createPixelWindow({
     sendBrowser,
@@ -40,16 +50,17 @@ function setup() {
     windowIds,
     extension: () => extension.current,
     onError,
+    minimizeWindow,
     raiseWindow,
     input,
     windowType,
     listWindows,
     onMenu,
-    sleep: async () => {},
+    sleep: (ms) => (state.minimized ? delay(ms) : Promise.resolve()),
   });
   return {
     ...{ sendBrowser, raiseWindow, window, listing, listWindows, input, windowType, onMenu },
-    ...{ windows, windowIds, moveOut, extension, onError },
+    ...{ windows, windowIds, moveOut, extension, minimizeWindow, onError },
   };
 }
 
@@ -382,7 +393,7 @@ describe("createPixelWindow", () => {
     });
 
     it("brings the window back to its first place where they cannot be parted", async () => {
-      const { window, sendBrowser, listing, windows, extension } = setup();
+      const { window, sendBrowser, listing, windows, extension, minimizeWindow } = setup();
       extension.current = undefined;
       listing.current = [OWN];
       await window.settle("t");
@@ -392,6 +403,7 @@ describe("createPixelWindow", () => {
       await window.stepAside("t");
       expect(done(sendBrowser, 7).at(-1)).toEqual(ASIDE);
       await window.place("popup", 1280, 1800, 1200);
+      expect(minimizeWindow).not.toHaveBeenCalled();
       delete windows.popup;
       await window.restore("popup");
       expect(done(sendBrowser, 7).at(-1)).toEqual({ left: 20, top: 20, width: 1050, height: 980 });
@@ -416,6 +428,33 @@ describe("createPixelWindow", () => {
       left: 0,
       top: 2880,
     });
+  });
+
+  it("is not drawn while it stands aside, unless something in it is looked at", async () => {
+    const { window, listing, minimizeWindow } = setup();
+    const { calls } = minimizeWindow.mock;
+    listing.current = [OWN];
+    await window.stepAside("t");
+    await window.place("t", 1280, 1800, 1200);
+    await window.stepAside("t", true);
+    await window.wake("t");
+    expect(calls).toEqual([]);
+    await window.stepAside("t");
+    await window.stepAside("t");
+    expect(calls.splice(0)).toEqual([["0x200006", true]]);
+    await window.place("t", 1280, 1800, 1200);
+    expect(calls.splice(0)).toEqual([["0x200006", false]]);
+    await window.stepAside("t");
+    await window.wake("t");
+    await window.restore("t");
+    expect(calls.splice(0)).toEqual([
+      ["0x200006", true],
+      ["0x200006", false],
+    ]);
+    await window.place("t", 1280, 1800, 1200);
+    await window.stepAside("t");
+    await window.restore("t");
+    expect(calls).toHaveLength(2);
   });
 
   it("returns the window to where it was, keeping the first position across resizes", async () => {

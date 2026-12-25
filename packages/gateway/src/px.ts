@@ -693,8 +693,8 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     void stopAndRelease(state, stop).catch(() => undefined);
   };
   /**
-   * Another tab is in front from now on. This one keeps its picture's zoom and size: its page
-   * sees nothing of that, and is at once as it was when it comes back.
+   * Another tab is in front from now on. This one keeps its picture's zoom and size, and draws
+   * nothing: its page sees nothing of that, and is at once as it was when it comes back.
    */
   const stepAside = async (state: TabState): Promise<void> => {
     const { heldFor, grab } = state;
@@ -703,7 +703,10 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     if (heldFor) state.heldFor = {};
     if (grab && grab.left !== null) {
       state.grab = { left: null };
-      await opts.grab!.window.stepAside(state.target.targetId).catch(reportFor(state));
+      const { targetId } = state.target;
+      // The side panel in front needs the window drawn.
+      const drawn = opts.sharesWindow?.(targetId) === true;
+      await opts.grab!.window.stepAside(targetId, drawn).catch(reportFor(state));
       opts.grab!.release();
     }
     await stopAndRelease(state, stop).catch(reportFor(state));
@@ -849,6 +852,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   const undoPicture = async (state: TabState): Promise<void> => {
     const grabbed = state.grab !== undefined;
     const zoomed = state.hub.pixelZoom > 1;
+    if (grabbed) await opts.grab!.window.wake(state.target.targetId).catch(reportFor(state));
     await syncZoom(state, 1);
     await endGrab(state);
     // Zoom stayed at 1 during the grab, so nothing above has returned the page its real density.
