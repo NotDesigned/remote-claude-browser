@@ -1,4 +1,4 @@
-import type { Box } from "@mirror/protocol";
+import type { Box, ScrollArea } from "@mirror/protocol";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createFieldHoles } from "./px-fields";
 
@@ -36,6 +36,7 @@ function setup({ glass = false, film }: { glass?: boolean; film?: Box } = {}) {
   };
   const canvas = { style: { clipPath: "" }, getBoundingClientRect: whole };
   const frame = { contentDocument: document, clientWidth: 400, getBoundingClientRect: whole };
+  const all: ScrollArea[] = [{ x: 0, y: 0, w: 400, h: 700, top: 0, max: 900, still: [] }];
   const fields = createFieldHoles({
     frame: () => frame as unknown as HTMLIFrameElement,
     canvas: () => canvas as unknown as HTMLCanvasElement,
@@ -46,7 +47,7 @@ function setup({ glass = false, film }: { glass?: boolean; film?: Box } = {}) {
     fields,
     seen: () => canvas.style.clipPath !== "",
     /** The page says how high it has the field, and where it ends there. */
-    says: (high: number, at = 600) => fields.told([{ x: 20, y: at - high, w: 360, h: high }]),
+    says: (high: number, at = 600) => fields.told([{ x: 20, y: at - high, w: 360, h: high }], all),
     grows(to: number) {
       height = to;
       fields.update();
@@ -105,7 +106,7 @@ it("goes on seeing a field that grows faster than the page says so", () => {
 });
 
 it("does not see a field that has moved before its picture shows it there", () => {
-  const { seen, says, moves } = setup();
+  const { fields, seen, says, moves } = setup();
   says(50);
   // The composer of a new conversation goes to the end of the page with the first message.
   moves(690);
@@ -113,7 +114,31 @@ it("does not see a field that has moved before its picture shows it there", () =
   expect(seen()).toBe(false);
   vi.advanceTimersByTime(1_000);
   expect(seen()).toBe(false);
+  fields.painted();
   says(50, 690);
+  expect(seen()).toBe(true);
+  // The page says so before a picture shows it.
+  moves(400);
+  vi.advanceTimersByTime(16);
+  says(50, 400);
+  expect(seen()).toBe(false);
+  fields.painted();
+  vi.advanceTimersByTime(16);
+  expect(seen()).toBe(true);
+  // Or none comes: the last one had it there already.
+  moves(690);
+  vi.advanceTimersByTime(16);
+  says(50, 690);
+  vi.advanceTimersByTime(500);
+  expect(seen()).toBe(true);
+  // With a scroll it has gone in the picture.
+  fields.scrolling(true);
+  says(50, 690);
+  moves(500);
+  vi.advanceTimersByTime(16);
+  expect(seen()).toBe(false);
+  says(50, 500);
+  fields.scrolling(false);
   expect(seen()).toBe(true);
 });
 

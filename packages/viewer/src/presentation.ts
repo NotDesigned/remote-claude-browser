@@ -319,7 +319,7 @@ export function createPresentation(options: PresentationOptions) {
       beforePress: options.beforePress,
       onPaint() {
         options.onPaint();
-        fields.update();
+        fields.painted();
         // Once it is on the screen.
         if (held) afterFrame(host.ownerDocument.defaultView!, releaseHeld);
       },

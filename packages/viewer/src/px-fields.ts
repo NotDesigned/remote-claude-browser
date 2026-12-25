@@ -141,6 +141,8 @@ export interface FieldHoles {
   scrolling(on: boolean): void;
   /** The copy has changed, or what is typed in it, or the picture is another size. */
   update(): void;
+  /** Another picture is shown. */
+  painted(): void;
   /** The copy is another one, of the same page. */
   rebuilt(): void;
   has(field: Element): boolean;
@@ -167,6 +169,9 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
   let scrolls = false;
   /** Those with a hole. */
   const shown = new Set<HTMLElement>();
+  /** Where each was seen last. One that has `left` there waits for a picture that shows it elsewhere. */
+  const seen = new WeakMap<HTMLElement, { box: Box; left?: { at: number; pictures: number } }>();
+  let pictures = 0;
   /** To look whether what was apart is the same by now. */
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** What was apart when that was looked at last, and since when it is. */
@@ -193,10 +198,24 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
     let path = "";
     for (const field of aside === undefined ? shown : []) {
       let box = placeOf(field, frame.contentDocument);
+      if (box === null) continue;
       // The picture of one moves with the hand, and the copy may not.
-      if (box === null || (scrolls && rides(box, areas))) continue;
+      if (scrolls && rides(box, areas)) {
+        seen.delete(field);
+        continue;
+      }
+      const before = seen.get(field);
+      if (before !== undefined && !goesOn(before.box, box)) {
+        const now = performance.now();
+        const { at, pictures: then } = (before.left ??= { at: now, pictures });
+        if (then === pictures && now - at < LOOK_MS) {
+          look();
+          continue;
+        }
+      }
       there &&= page.some((theirs) => alike(theirs, box!));
       if (!page.some((theirs) => goesOn(theirs, box!))) continue;
+      seen.set(field, { box });
       if (!page.some((theirs) => same(theirs, box!)))
         box = placeOf(cardOf(field), frame.contentDocument) ?? box;
       const x = Math.floor(at.left - from.left + box.x * scale);
@@ -244,6 +263,17 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
       options.onChange();
   };
 
+  const update = () => {
+    if (page.length === 0 || due) return;
+    due = true;
+    requestAnimationFrame(() => {
+      due = false;
+      // The page may put another in its place, where the first was.
+      if ([...shown].some((field) => !field.isConnected)) settle();
+      else if (!cut() || missing) look();
+    });
+  };
+
   return {
     told(boxes, scrolling = []) {
       page = boxes;
@@ -255,15 +285,10 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
       scrolls = on;
       if (shown.size > 0) cut();
     },
-    update() {
-      if (page.length === 0 || due) return;
-      due = true;
-      requestAnimationFrame(() => {
-        due = false;
-        // The page may put another in its place, where the first was.
-        if ([...shown].some((field) => !field.isConnected)) settle();
-        else if (!cut() || missing) look();
-      });
+    update,
+    painted() {
+      pictures++;
+      update();
     },
     rebuilt: () => settle(),
     has: (field) => shown.has(field as HTMLElement),
