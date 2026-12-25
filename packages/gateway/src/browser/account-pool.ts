@@ -14,12 +14,8 @@ import type { ProxyCatalog } from "../egress/catalog";
 import { openPasskeyChannel } from "../passkey/channel";
 import type { PasskeyRelay } from "../passkey/relay";
 import { ClientSessionError } from "../session/clients";
-<<<<<<< HEAD
-import { DEFAULT_PROFILE, type createProfileStore } from "../session/profiles";
-import type { TabLifecycle } from "../session/tabs";
-=======
 import { FIRST_PROFILE, type createProfileStore } from "../session/profiles";
->>>>>>> origin/main
+import type { TabLifecycle } from "../session/tabs";
 import type { TargetRef } from "../types";
 import { timed } from "../timing";
 import { createAgentLink, type VoiceAgentMsg } from "./agentlink";
