@@ -563,9 +563,9 @@ export function createAccountPool(deps: AccountPoolDeps) {
         );
       }
     },
-    /** Shutdown. */
+    /** Shutdown: all at once, as Docker kills whatever is still open when the grace period ends. */
     async closeAll(): Promise<void> {
-      for (const account of [...accounts.values()]) await close(account);
+      await Promise.all([...accounts.values()].map(close));
     },
   };
 }
