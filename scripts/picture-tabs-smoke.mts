@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { fileURLToPath } from "node:url";
 import { ownDisplay } from "../packages/gateway/src/browser/own-display.test-util";
 import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { screenshot } from "./lib/artifacts.mjs";
@@ -57,17 +58,17 @@ const gateway = await startE2EGateway({
   env: {
     MIRROR_START_URL: `http://127.0.0.1:${(site.address() as AddressInfo).port}/`,
     CHROME_HEADFUL: "1",
+    MIRROR_E2E_CLAUDE_EXTENSION: fileURLToPath(
+      new URL("fixtures/side-panel-extension", import.meta.url),
+    ),
   },
 });
 let viewer: Awaited<ReturnType<typeof openViewer>> | undefined;
 try {
   await gateway.ready(60_000);
-  viewer = await openViewer({
-    gateway,
-    link: { rttMs: 40, jitterMs: 0, stallRate: 0, lossRate: 0 },
-    owner: "picture-tabs",
-    context: { viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2 },
-  });
+  const link = { rttMs: 40, jitterMs: 0, stallRate: 0, lossRate: 0 };
+  const context = { viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2 };
+  viewer = await openViewer({ gateway, link, owner: "picture-tabs", context });
   const { page, tabs, remote, shows } = viewer;
   const host = (await page.locator("#mirror-host").boundingBox())!;
   /** The four marks, and the page's colour beside each, by the page's own coordinates. */
@@ -227,6 +228,33 @@ try {
   await delay(500);
   assert.equal(await current.getAttribute("data-view-mode"), "dom");
   passed("page mode chosen as the tab in front closes counts");
+
+  // A tab that leaves its group leaves Claude's hands (side-panel-extension stands in for it).
+  await viewer.close();
+  const switched = await fetch(`${gateway.origin}/api/accounts/default/claude-extension`, {
+    method: "PATCH",
+    headers: { "x-mirror-e2e-owner": "picture-tabs", "content-type": "application/json" },
+    body: JSON.stringify({ enabled: true }),
+  });
+  assert(switched.ok, await switched.text());
+  viewer = await openViewer({ gateway, link, owner: "picture-tabs", context });
+  const claude = viewer;
+  await claude.shows(FIRST);
+  await claude.page.getByRole("button", { name: "打开 Claude 面板" }).click();
+  await claude.mirror.getByRole("button", { name: "Work for a program" }).click();
+  const grouped = claude.page.locator("#tabstrip [data-group] .tab-title");
+  await grouped.nth(2).waitFor();
+  await claude.page.getByRole("button", { name: "Close Stand-in panel", exact: true }).click();
+  await claude.shows(FIRST);
+  await claude.page.locator(`#shell-bar [data-view-mode="px"]`).click();
+  for (const tab of [0, 1, 0]) {
+    await claude.page.locator(".tab-activate").nth(tab).click();
+    await claude.page.locator("#mirror-host canvas.px-canvas").waitFor();
+    await delay(1_000);
+  }
+  assert.equal(await grouped.count(), 2);
+  assert.equal(await claude.page.locator(".tab-group").count(), 2);
+  passed("the picture leaves the tab groups whole");
 } catch (error) {
   if (viewer) await screenshot(viewer.page, "picture-tabs-failed.png");
   console.log(gateway.logs().slice(-4_000));

@@ -35,6 +35,7 @@ function setup() {
   const moveOut = vi.fn(async (tab: string, { left }: { left: number }) => {
     windows[tab] = 8;
     bounds[8] = at(left);
+    return true;
   });
   const extension = { current: { moveOut } as { moveOut: typeof moveOut } | undefined };
   const windowIds = new Map([["t", 7]]);
@@ -379,6 +380,42 @@ describe("createPixelWindow", () => {
       await window.resize("t", 900, 600);
       expect(done(sendBrowser, 7)).toEqual([[900, 600]]);
       expect(onError).toHaveBeenCalledOnce();
+    });
+
+    it("stays with its tab group, whose window keeps the size of the picture before it", async () => {
+      const { window, sendBrowser, listing, windows, moveOut, onError } = setup();
+      moveOut.mockResolvedValue(false);
+      listing.current = [OWN];
+      await window.place("t", 1280, 1800, 1200);
+      windows.work = 7;
+      sendBrowser.mockClear();
+      await window.settle("work");
+      await window.resize("work", 900, 600);
+      expect(done(sendBrowser, 7)).toEqual([]);
+      await window.resize("t", 900, 600);
+      await window.stepAside("t");
+      await window.resize("work", 800, 600);
+      expect(done(sendBrowser, 7)).toEqual([[900, 600], ASIDE, [800, 600]]);
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it("is found where Claude has taken it, to the window of its group", async () => {
+      const { window, sendBrowser, listing, windows, moveOut, minimizeWindow } = setup();
+      listing.current = [OWN];
+      await window.place("t", 1280, 1800, 1200);
+      windows.work = 7;
+      await window.settle("work");
+      expect(windows.work).toBe(8);
+      windows.work = 7;
+      moveOut.mockResolvedValue(false);
+      sendBrowser.mockClear();
+      await window.resize("work", 900, 600);
+      expect(done(sendBrowser, 7)).toEqual([]);
+      await window.stepAside("t");
+      await window.place("work", 1280, 1800, 1200);
+      expect(done(sendBrowser, 7).at(-1)).toEqual({ left: 1280, top: -87 });
+      expect(done(sendBrowser, 8)).toEqual([]);
+      expect(minimizeWindow).not.toHaveBeenCalled();
     });
 
     it("takes its window along when it closes", async () => {

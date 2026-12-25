@@ -314,8 +314,8 @@ export function createPixelWindow(deps: PixelWindowDeps): PixelWindow {
     // refuses a place with less than half of it on the screen.
     const top = GRAB_MAX_HEIGHT - height / 2;
     try {
-      await extension.moveOut(targetId, { left: corner, top, width, height });
-      return { left: corner, top: corner };
+      const moved = await extension.moveOut(targetId, { left: corner, top, width, height });
+      return moved ? { left: corner, top: corner } : undefined;
     } catch (error) {
       deps.onError(error);
       return undefined;
@@ -396,7 +396,16 @@ export function createPixelWindow(deps: PixelWindowDeps): PixelWindow {
       }),
     async resize(targetId, width, height) {
       if (!windowIds.has(targetId)) await turns.get(targetId);
-      const windowId = windowIds.get(targetId) ?? (await windowOf(targetId)).windowId;
+      // An extension may have taken it to another one, as Claude takes a tab to its group.
+      const { windowId } = await windowOf(targetId);
+      windowIds.set(targetId, windowId);
+      // Behind the picture of another tab it has that size, until somebody looks at it.
+      if (
+        [...placed].some(
+          ([tab, entry]) => entry.windowId === windowId && !entry.aside && tab !== targetId,
+        )
+      )
+        return;
       await deps.sendBrowser("Browser.setContentsSize", { windowId, width, height });
     },
     async pointer(message) {
@@ -447,15 +456,19 @@ export function createPixelWindow(deps: PixelWindowDeps): PixelWindow {
     place: (targetId, left, width, height, zoomed) =>
       inTurn(targetId, async () => {
         let entry = placed.get(targetId);
+        const now = await windowOf(targetId);
+        if (entry && entry.windowId !== now.windowId) {
+          placed.delete(targetId);
+          entry = undefined;
+        }
         if (entry?.home.width === undefined) {
           // The size that page mode gave it, which a new window does not have.
-          const { windowId, bounds } = await windowOf(targetId);
           if (!entry) {
-            const shared = beside(targetId, windowId).length > 0;
+            const shared = beside(targetId, now.windowId).length > 0;
             // It takes its size there, as it may be larger than the part of the screen for windows.
             entry = await setAside(targetId, shared ? await part(targetId) : undefined);
           }
-          entry.home = { width: bounds.width, height: bounds.height, ...entry.home };
+          entry.home = { width: now.bounds.width, height: now.bounds.height, ...entry.home };
         }
         const { windowId } = entry;
         entry.aside = false;

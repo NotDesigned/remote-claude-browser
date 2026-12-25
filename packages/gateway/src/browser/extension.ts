@@ -24,9 +24,12 @@ const PLACE = `async (id) => {
   const others = (await chrome.tabs.query({ windowId })).filter((other) => other.id !== tab);
   return { front: active, beside: others.map((other) => pages.get(other.id)) };
 }`;
+/** A tab in a group would leave it, and with it Claude's hands (tab-groups.ts). */
 const MOVE_OUT = `async (id, bounds) => {
   const { tabId } = (await chrome.debugger.getTargets()).find((target) => target.id === id);
+  if ((await chrome.tabs.get(tabId)).groupId !== -1) return false;
   await chrome.windows.create({ tabId, focused: false, ...bounds });
+  return true;
 }`;
 
 export interface Extension extends PasskeyExtension {
@@ -34,8 +37,8 @@ export interface Extension extends PasskeyExtension {
   call(source: string, ...args: unknown[]): Promise<unknown>;
   /** Of a tab: the pages beside it in its window, and whether it is the one the window shows. */
   placeOf(targetId: string): Promise<{ beside: string[]; front: boolean }>;
-  /** Moves a tab into a new window there. */
-  moveOut(targetId: string, bounds: Required<Bounds>): Promise<unknown>;
+  /** Moves a tab into a new window there; false for one in a tab group, which stays where it is. */
+  moveOut(targetId: string, bounds: Required<Bounds>): Promise<boolean>;
 }
 
 /**
@@ -102,6 +105,6 @@ export async function installExtension(
     reload,
     call,
     placeOf: (target) => call(PLACE, target) as ReturnType<Extension["placeOf"]>,
-    moveOut: (target, bounds) => call(MOVE_OUT, target, bounds),
+    moveOut: (target, bounds) => call(MOVE_OUT, target, bounds) as Promise<boolean>,
   };
 }
