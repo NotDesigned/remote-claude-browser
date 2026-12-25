@@ -453,27 +453,35 @@ function matchNodes(sourceId: string, before: ProxyNode[], proxies: MihomoProxy[
     return there?.length === 1 && now.at.get(endpoint(config))!.length === 1 ? there[0] : undefined;
   });
   const used = new Set(byAddress);
-  const ids = new Set<string>();
-  return proxies.map((config, index) => {
-    let match = byAddress[index];
-    if (!match && now.called.get(config.name)!.length === 1) {
-      const called = old.called.get(config.name)?.filter((node) => !used.has(node));
-      if (called?.length === 1) match = called[0];
-    }
-    const id =
-      match?.id ??
-      `proxy-${createHash("sha256")
-        .update(`${sourceId}\0${endpoint(config)}\0${config.name}`)
+  const listed = new Set<string>();
+  // Not free for a new node: what is bound to a node that changed, or goes now, is not bound to it.
+  const taken = new Set(before.map((node) => node.id));
+  const newId = (config: MihomoProxy) => {
+    // The first one tried is the one this node had if it was in this source before.
+    for (let attempt = 0; ; attempt++) {
+      const id = `proxy-${createHash("sha256")
+        .update(`${sourceId}\0${named(config)}${attempt ? `\0${attempt}` : ""}`)
         .digest("hex")
         .slice(0, 24)}`;
-    if (ids.has(id))
+      if (taken.has(id)) continue;
+      taken.add(id);
+      return id;
+    }
+  };
+  return proxies.map((config, index) => {
+    if (listed.has(named(config)))
       throw new ProxyCatalogError(
         400,
         "PROXY_NODE_DUPLICATE",
         "同一代理源不能包含同名且服务器相同的重复节点",
       );
-    ids.add(id);
-    return { id, config };
+    listed.add(named(config));
+    let match = byAddress[index];
+    if (!match && now.called.get(config.name)!.length === 1) {
+      const called = old.called.get(config.name)?.filter((node) => !used.has(node));
+      if (called?.length === 1) match = called[0];
+    }
+    return { id: match?.id ?? newId(config), config };
   });
 }
 function grouped<T>(items: readonly T[], key: (item: T) => string): Map<string, T[]> {

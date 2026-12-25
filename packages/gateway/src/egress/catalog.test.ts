@@ -232,6 +232,49 @@ describe("proxy directory", () => {
     expect(onRemovedNodes).toHaveBeenCalledWith([before.get("Home 1"), before.get("Home 2")]);
   });
 
+  it("gives a new node an ID of its own when a kept or lost node has the one it would get", async () => {
+    const { store } = await fixture();
+    const at = (name: string, server: string) => node(name, "p", server);
+    const idOf = (name: string) => store.listNodes(alice).find((item) => item.name === name)!.id;
+    const input = { name: "mine", visibility: "private" as const };
+    // The kept node was renamed, and the old name comes back behind the same server.
+    const renamed = await store.importSource(alice, { ...input, content: content(at("LA", "s")) });
+    const la = idOf("LA");
+    await store.updateSource(alice, renamed.id, { content: content(at("LA 1", "s")) });
+    await store.updateSource(alice, renamed.id, {
+      content: content(at("LA 1", "s"), at("LA", "s")),
+    });
+    expect(idOf("LA 1")).toBe(la);
+    expect(idOf("LA")).not.toBe(la);
+    // It keeps that ID from then on.
+    const second = idOf("LA");
+    await store.updateSource(alice, renamed.id, {
+      content: content(at("LA", "s"), at("LA 1", "s")),
+    });
+    expect([idOf("LA 1"), idOf("LA")]).toEqual([la, second]);
+    await store.removeSource(alice, renamed.id);
+
+    // The kept node moved, and another one takes its old place: what is bound to it stays on it.
+    const moved = await store.importSource(alice, { ...input, content: content(at("HK", "a")) });
+    const hk = idOf("HK");
+    await store.updateSource(alice, moved.id, { content: content(at("HK", "b")) });
+    await store.updateSource(alice, moved.id, { content: content(at("HK 2", "b"), at("HK", "a")) });
+    expect(idOf("HK 2")).toBe(hk);
+    expect(idOf("HK")).not.toBe(hk);
+    // Also when it goes in the same change.
+    await store.updateSource(alice, moved.id, { content: content(at("HK 2", "b")) });
+    await store.updateSource(alice, moved.id, { content: content(at("HK", "a"), at("X", "x")) });
+    expect(store.listNodes(alice).map((item) => item.id)).not.toContain(hk);
+    // A node that was away for one refresh is the same one again.
+    const x = idOf("X");
+    await store.updateSource(alice, moved.id, { content: content(at("HK", "a")) });
+    await store.updateSource(alice, moved.id, { content: content(at("HK", "a"), at("X", "x")) });
+    expect(idOf("X")).toBe(x);
+    await expect(
+      store.updateSource(alice, moved.id, { content: content(at("X", "x"), at("X", "x")) }),
+    ).rejects.toMatchObject({ code: "PROXY_NODE_DUPLICATE" });
+  });
+
   it("says which nodes in use a refresh lost, and stays quiet about unused ones", async () => {
     const fetcher = vi
       .fn<typeof fetch>()
