@@ -349,6 +349,12 @@ export async function startClientGateway(
   });
   const workspacesOn = (profileId: string) =>
     [...registry.values()].filter((runtime) => runtime.account.id === profileId);
+  /** Tells each profile's display whether anybody looks at a session of the profile. */
+  function tellDisplays() {
+    const online = hub.onlineSessions();
+    for (const { id, display } of accounts.values())
+      display?.setSeen(workspacesOn(id).some(({ sid }) => online.has(sid)));
+  }
   const asks = createPageAsks({
     sendDriver: (sid, message) => hub.sendDriver(sid, message),
     publish: (sid, message) => hub.publish(sid, message),
@@ -428,7 +434,10 @@ export async function startClientGateway(
     // restarting the gateway.
     build: () => viewerBuildId(settings.viewerRoot),
     isStopping,
-    onPresence: (sid) => notifications.presenceChanged(sid),
+    onPresence(sid) {
+      notifications.presenceChanged(sid);
+      tellDisplays();
+    },
     asks,
     liveTree: liveTreeEnabled,
     report,
@@ -681,6 +690,7 @@ export async function startClientGateway(
       },
       reported("resource sampling"),
     ),
+    every(3000, tellDisplays, reported("display rates")),
     every(2000, closeDeadBrowsers, reported("browser health recovery")),
     every(idleSweepMs, idleReaper.sweep, reported("idle client cleanup")),
     every(idleSweepMs, tabRester.sweep, reported("background tab sleep")),

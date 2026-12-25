@@ -725,6 +725,17 @@ async function main(): Promise<void> {
     );
 
     const finalDiag = await rtcDiag(driver);
+
+    const drawn = (hz: string) =>
+      waitFor(`a display drawn ${hz} times a second`, () =>
+        /.* is drawn (\d+) times a second/s.exec(gateway.logs())?.[1] === hz ? true : undefined,
+      );
+    await drawn("60");
+    await driver.goto("about:blank");
+    await drawn("10");
+    await driver.goBack({ waitUntil: "domcontentloaded" });
+    await drawn("60");
+    console.log("rtc-media: the display is drawn less often while nobody looks");
     console.log(
       JSON.stringify(
         {
