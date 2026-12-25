@@ -10,7 +10,7 @@ import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-direct
 import { screenshot } from "./lib/artifacts.mjs";
 import { startE2EGateway } from "./lib/e2e-gateway.mts";
 import { openViewer } from "./lib/viewer-page.mts";
-import { waitFor, watchdog } from "./lib/wait.mts";
+import { delay, waitFor, watchdog } from "./lib/wait.mts";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through scripts/limited-run.sh");
 const timer = watchdog(120_000);
@@ -21,7 +21,9 @@ const SECOND = "#c0a0ff";
 /** Marks as far from the page's sides as these, in black; around them the page has its own colour. */
 const INSET = 20;
 const MARK = 12;
-const site = createServer((request, response) => {
+const SLOW_MS = 1_000;
+const site = createServer(async (request, response) => {
+  if (request.url!.includes("slow")) await delay(SLOW_MS);
   const colour = `#${new URL(request.url!, "http://site").searchParams.get("colour") ?? FIRST.slice(1)}`;
   const mark = (sides: string) =>
     `<i style="${sides
@@ -40,9 +42,11 @@ nav{position:fixed;top:60px;left:200px;background:#fff}nav *{display:block;width
 ${mark("top left")}${mark("top right")}${mark("bottom left")}${mark("bottom right")}
 <nav><a id="link" target="_blank" href="/?colour=${SECOND.slice(1)}">link</a>
 <button id="sized" onclick="window.open(document.getElementById('link').href, '', 'width=420,height=320')">window</button>
-<button id="press" onclick="presses++">press</button></nav>
+<button id="press" onclick="presses++">press</button>
+<a id="slow" target="_blank" href="/?slow&colour=${SECOND.slice(1)}">slow</a></nav>
 ${Array.from({ length: 200 }, (_, line) => `<p>${line} ${words}</p>`).join("")}
-<script>presses = 0; sizes = []; addEventListener("resize", () => sizes.push(innerWidth + "x" + innerHeight))</script></html>`);
+<script>presses = 0; sizes = []; addEventListener("resize", () => sizes.push(innerWidth + "x" + innerHeight));
+drawn = 0; animate = () => { document.getElementById("press").textContent = ++drawn; requestAnimationFrame(animate) }</script></html>`);
 });
 await new Promise<void>((done) => site.listen(0, "127.0.0.1", done));
 
@@ -97,10 +101,10 @@ try {
       .catch((error: Error) =>
         assert.fail(`no picture of the page in ${colour}: ${error.message}`),
       );
-  const press = async (tab: string, id: string) => {
+  const press = async (tab: string, id: string, button: "left" | "middle" = "left") => {
     const at = `(() => { const { x, y } = document.getElementById("${id}").getBoundingClientRect(); return [x, y] })()`;
     const [x, y] = (await remote(tab, at)) as [number, number];
-    await page.mouse.click(host.x + x + 20, host.y + y + 20);
+    await page.mouse.click(host.x + x + 20, host.y + y + 20, { button });
   };
   /** A tab shows its last picture at once, and takes a press once the next one is here. */
   const reached = async (tab: string) => {
@@ -122,9 +126,35 @@ try {
   const strip = page.locator(".tab-activate");
   const mode = (name: "dom" | "px") =>
     page.locator(`#shell-bar [data-view-mode="${name}"]`).click();
+  const current = page.locator("#shell-bar [data-current=true]");
+  /** A link pressed with the middle button is listed behind its page, which stays in view. */
+  const behind = async (what: string) => {
+    await reached(first);
+    await press(first, "link", "middle");
+    await opened();
+    await strip.nth(1).waitFor();
+    assert.equal(await strip.first().getAttribute("aria-selected"), "true");
+    await page.locator(".tab-close").last().click();
+    await waitFor("it to close", async () => (await tabs()).length === 1 || undefined, {
+      timeoutMs: 5_000,
+      pollMs: 20,
+    });
+    passed(what);
+  };
 
   await shows(FIRST);
   const [first] = (await tabs()) as [string];
+  await behind("a link pressed with the middle button opens a tab behind the page");
+  await press(first, "slow");
+  let second = await opened();
+  await delay(SLOW_MS / 4);
+  await mode("px");
+  await pictured(SECOND);
+  await reached(second);
+  passed("the picture asked for while a page still loads takes presses");
+  await mode("dom");
+  await remote(second, "setTimeout(close, 0); 0");
+  await shows(FIRST);
   await remote(first, "scrollTo(0, 3000); 0");
   await mode("px");
   await pictured(FIRST);
@@ -139,11 +169,18 @@ try {
     passed(how);
   };
 
+  await behind("and so it does in the picture");
+  await remote(first, "animate()");
   await press(first, "link");
-  let second = await opened();
+  second = await opened();
   await pictured(SECOND);
   await reached(second);
   passed("a link pressed in the picture opens a tab in the picture");
+  const frames = (await remote(first, "drawn")) as number;
+  await delay(1_000);
+  assert(((await remote(first, "drawn")) as number) - frames < 5);
+  assert.equal(await remote(first, "document.visibilityState"), "visible");
+  passed("the page behind it draws nothing, and is told nothing of that");
   await remote(second, "setTimeout(close, 0); 0");
   await back("the tab before is as it was when the new one has closed itself");
 
@@ -172,9 +209,24 @@ try {
   await shows(SECOND);
   await mode("px");
   await pictured(SECOND);
-  await remote(second, "setTimeout(close, 0); 0");
+  await page.evaluate(`said = [];
+    new MutationObserver(() => said.push(document.querySelector("#shell-bar [data-current=true]").dataset.viewMode))
+      .observe(document.getElementById("shell-bar"), { attributes: true, subtree: true })`);
+  await strip.first().click();
   await pictured(FIRST);
-  passed("the picture button works in a tab that a page opened in page mode");
+  assert.deepEqual(await page.evaluate("said.filter((mode) => mode !== 'px')"), []);
+  passed(
+    "the picture button works in a tab opened in page mode, and says so on the way to another",
+  );
+
+  await strip.last().click();
+  await pictured(SECOND);
+  await page.locator(".tab-close").last().click();
+  await mode("dom");
+  await shows(FIRST);
+  await delay(500);
+  assert.equal(await current.getAttribute("data-view-mode"), "dom");
+  passed("page mode chosen as the tab in front closes counts");
 } catch (error) {
   if (viewer) await screenshot(viewer.page, "picture-tabs-failed.png");
   console.log(gateway.logs().slice(-4_000));
