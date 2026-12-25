@@ -471,8 +471,10 @@ function partsOf(
   /** What there is to say of each scroller while the elements from `order` on are to come. */
   const stillToCome = (order: number): PartScroller[] => {
     const gaps: Gap[] = [];
-    for (let at = far.length - 1; at >= order; at--) {
+    // The nearest on each side, which comes first, stands beside all that is further away.
+    for (let at = order; at < far.length; at++) {
       const { add, side } = far[at]!;
+      if (gaps[side] !== undefined) continue;
       let { nextId } = far[at]!;
       for (let next = farOf(nextId); next !== null && next.order >= order; next = farOf(nextId))
         nextId = next.nextId;

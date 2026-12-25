@@ -188,6 +188,21 @@ describe("what is in sight first", () => {
     expect(replay(sent)).toEqual(replay([event]));
   });
 
+  it("takes no longer for a row of a long list than of a short one", () => {
+    const eachRow = (turns: number) => {
+      const furthest = turns * TURN - VIEW;
+      const times = Array.from({ length: 3 }, () => {
+        const { take } = page({ scrollTop: furthest, furthest });
+        const event = opened(turns);
+        const start = performance.now();
+        take(event);
+        return performance.now() - start;
+      });
+      return Math.min(...times) / turns;
+    };
+    expect(eachRow(4_000)).toBeLessThan(5 * eachRow(1_000));
+  });
+
   it("says that the page is at the top of one, wherever it was before", () => {
     const { take, sent } = page({ scrollTop: 0, furthest: 29_500 });
     take(scrolledTo(12_000));
