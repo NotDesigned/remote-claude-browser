@@ -185,10 +185,12 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
   ): ProxySourceChange => {
     const kept = new Set(after.nodes.map((node) => node.id));
     const gone = before.nodes.filter((node) => !kept.has(node.id));
-    const inUse = gone.filter((node) => {
-      const usage = options.usageForNodes([node.id]);
+    const bound = (nodes: ProxyNode[]) => {
+      const usage = options.usageForNodes(nodes.map((node) => node.id));
       return usage.profiles + usage.credentials > 0;
-    });
+    };
+    // Asked once for all first: a list of thousands that nobody uses needs no question for each.
+    const inUse = bound(gone) ? gone.filter((node) => bound([node])) : [];
     if (!inUse.length) return info(user, after);
     return {
       ...info(user, after),
@@ -437,32 +439,29 @@ function endpoint(node: MihomoProxy) {
  * new node with an ID of its own.
  */
 function matchNodes(sourceId: string, before: ProxyNode[], proxies: MihomoProxy[]): ProxyNode[] {
-  const used = new Set<string>();
+  const named = (config: MihomoProxy) => `${endpoint(config)}\0${config.name}`;
+  const old = {
+    same: new Map(before.map((node) => [named(node.config), node])),
+    at: grouped(before, (node) => endpoint(node.config)),
+    called: grouped(before, (node) => node.config.name),
+  };
+  const now = { at: grouped(proxies, endpoint), called: grouped(proxies, (node) => node.name) };
   const byAddress = proxies.map((config) => {
-    const candidates = before.filter(
-      (node) => !used.has(node.id) && endpoint(node.config) === endpoint(config),
-    );
-    const old =
-      candidates.find((node) => node.config.name === config.name) ??
-      (candidates.length === 1 &&
-      proxies.filter((node) => endpoint(node) === endpoint(config)).length === 1
-        ? candidates[0]
-        : undefined);
-    if (old) used.add(old.id);
-    return old;
+    const same = old.same.get(named(config));
+    if (same) return same;
+    const there = old.at.get(endpoint(config));
+    return there?.length === 1 && now.at.get(endpoint(config))!.length === 1 ? there[0] : undefined;
   });
+  const used = new Set(byAddress);
   const ids = new Set<string>();
   return proxies.map((config, index) => {
-    let old = byAddress[index];
-    if (!old && proxies.filter((node) => node.name === config.name).length === 1) {
-      const named = before.filter((node) => !used.has(node.id) && node.config.name === config.name);
-      if (named.length === 1) {
-        old = named[0]!;
-        used.add(old.id);
-      }
+    let match = byAddress[index];
+    if (!match && now.called.get(config.name)!.length === 1) {
+      const called = old.called.get(config.name)?.filter((node) => !used.has(node));
+      if (called?.length === 1) match = called[0];
     }
     const id =
-      old?.id ??
+      match?.id ??
       `proxy-${createHash("sha256")
         .update(`${sourceId}\0${endpoint(config)}\0${config.name}`)
         .digest("hex")
@@ -476,4 +475,13 @@ function matchNodes(sourceId: string, before: ProxyNode[], proxies: MihomoProxy[
     ids.add(id);
     return { id, config };
   });
+}
+function grouped<T>(items: readonly T[], key: (item: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const group = groups.get(key(item));
+    if (group) group.push(item);
+    else groups.set(key(item), [item]);
+  }
+  return groups;
 }

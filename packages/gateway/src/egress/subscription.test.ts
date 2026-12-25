@@ -77,6 +77,11 @@ describe("Mihomo subscription import", () => {
       ),
     ).toHaveLength(2);
   });
+  it("refuses a setting given twice", () => {
+    const twice =
+      "{name: A, type: http, server: a.example, port: 80, password: one, password: two}";
+    expect(() => parseSubscription(`proxies:\n  - ${twice}\n`)).toThrow("订阅格式错误");
+  });
   it("rejects unsupported behavior instead of silently discarding its settings", () => {
     expect(() => shareLink(`vless://${uuid}@proxy.example:443?spx=%2Fcamouflage`)).toThrow("spx");
     expect(() =>

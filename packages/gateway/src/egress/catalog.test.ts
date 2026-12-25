@@ -512,6 +512,46 @@ describe("proxy directory", () => {
   });
 });
 
+describe("very large lists", () => {
+  // Reading and matching run on the gateway's only thread: while they do, nobody's page is answered.
+  // Comparing every node (or key) with every other took 20 s and more for these.
+  const bounded = async (work: () => Promise<unknown> | unknown) => {
+    const before = performance.now();
+    await work();
+    expect(performance.now() - before).toBeLessThan(6_000);
+  };
+
+  it.each([
+    ["at one address each", (name: string) => node(name, "p", `${name}.example`)],
+    ["behind one relay", (name: string) => node(name, "p", "relay.example")],
+  ])(
+    "takes in and replaces 12,000 nodes %s without a long halt",
+    async (_, at) => {
+      const { store } = await fixture();
+      const list = (tag: string) =>
+        content(...Array.from({ length: 12_000 }, (_, index) => at(`${tag}${index}`)));
+      let id = "";
+      await bounded(async () => {
+        const input = { name: "large", visibility: "private" as const, content: list("a") };
+        id = (await store.importSource(alice, input)).id;
+      });
+      await bounded(() => store.updateSource(alice, id, { content: list("b") }));
+      expect(store.listNodes(alice)).toHaveLength(12_000);
+    },
+    120_000,
+  );
+
+  it("answers for a mapping of 40,000 keys without a long halt", async () => {
+    const { store } = await fixture();
+    const keys = Array.from({ length: 40_000 }, (_, index) => `k${index}: 1\n`).join("");
+    await bounded(() =>
+      expect(
+        store.importSource(alice, { name: "keys", visibility: "private", content: keys }),
+      ).rejects.toThrow("proxies"),
+    );
+  }, 120_000);
+});
+
 describe("subscription fetch policy", () => {
   const servers: Server[] = [];
   afterEach(async () => {

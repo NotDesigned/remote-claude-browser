@@ -1,4 +1,4 @@
-import { parse } from "yaml";
+import { isScalar, parseDocument, visit } from "yaml";
 import type { MihomoProxy, MihomoProxyType } from "./mihomo";
 
 const fields: Record<MihomoProxyType, readonly string[]> = {
@@ -100,7 +100,7 @@ function parseSubscriptionText(content: string): MihomoProxy[] {
       .map((line) => validateProxy(parseShareLink(line.trim())));
   let data: { proxies?: unknown } | unknown[];
   try {
-    data = parse(text, { maxAliasCount: 0 });
+    data = readYaml(text);
   } catch {
     throw new SubscriptionFormatError("订阅格式错误；请提供 Mihomo YAML/JSON 或代理分享链接");
   }
@@ -108,6 +108,20 @@ function parseSubscriptionText(content: string): MihomoProxy[] {
   if (!Array.isArray(nodes) || nodes.length === 0)
     throw new SubscriptionFormatError("订阅需要包含 proxies 节点列表");
   return nodes.map(validateProxy);
+}
+
+/** YAML (and so JSON) without aliases or keys given twice. */
+function readYaml(text: string) {
+  // The library compares every key with every other one of its mapping: minutes for a large file.
+  const document = parseDocument(text, { uniqueKeys: false });
+  if (document.errors[0]) throw document.errors[0];
+  visit(document, {
+    Map(_, { items }) {
+      const keys = items.map(({ key }) => (isScalar(key) ? key.value : key));
+      if (new Set(keys).size < keys.length) throw new Error("a key is given twice");
+    },
+  });
+  return document.toJS({ maxAliasCount: 0 });
 }
 
 export function validateProxy(value: unknown): MihomoProxy {
