@@ -21,10 +21,11 @@ const COLUMNS = `<style>
     @media all { .a { top: 1px } @media all { .b { top: 1px } } }
     @media print { .c { top: 7px } }
   </style><div class="a">first</div><div class="b">second</div><div class="c">third</div><div class="d">d</div>`;
-const PAGE = `<!doctype html>${COLUMNS}<p id="host"></p>
+const PAGE = `<!doctype html>${COLUMNS}<style id="extra">div { opacity: 0.1 }</style><p id="host"></p>
   <iframe srcdoc="${COLUMNS.replaceAll('"', "&quot;")}"></iframe>
   <script>
     host.attachShadow({ mode: "open" }).innerHTML = "<i>in a shadow root</i>";
+    extra.disabled = true;
     // Each change is told of these, whose rules those are and what they say.
     const [first, second, third, all, print] = [...document.styleSheets[0].cssRules].slice(1);
     const adopted = (text) => {
@@ -86,6 +87,8 @@ const CHANGES = {
     },
     1,
   ],
+  "a sheet that was off, switched on": [() => (extra.disabled = false), 1],
+  "and off again, by its sheet": [() => (extra.sheet.disabled = true), 1],
   "a sheet added to the document's": [
     () => document.adoptedStyleSheets.push(adopted("div { opacity: 0.5 }")),
     1,
