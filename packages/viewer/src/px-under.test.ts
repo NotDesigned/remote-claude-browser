@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alike, clearlyBest, likeness, type Grey } from "./px-under";
+import { alike, clearlyBest, likeness, peak, type Grey } from "./px-under";
 
 const grey = (width: number, height: number, ink: (x: number, y: number) => number): Grey => ({
   width,
@@ -75,6 +75,13 @@ describe("where a copy of the page belongs", () => {
     expect(clearlyBest(fits({ 0: 0.96, 40: 0.92, 80: 0.9 }))).toBeNull();
     // The right line is further away than was looked: all of these are wrong.
     expect(clearlyBest(fits({ [-80]: 0.75, [-40]: 0.83, 0: 0.78, 40: 0.76 }))).toBeNull();
+  });
+
+  it("is known to less than a pixel", () => {
+    const fit = (off: number) => 0.9 - 0.1 * (off - 0.3) ** 2;
+    expect(peak(fit(-1), fit(0), fit(1))).toBeCloseTo(0.3);
+    expect(peak(0.4, 0.9, 0.4)).toBeCloseTo(0);
+    expect(peak(0, 0, 0)).toBe(0);
   });
 
   it("stays where it was known to be, while nothing fits better", () => {

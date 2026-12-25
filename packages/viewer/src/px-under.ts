@@ -119,6 +119,8 @@ interface Words {
   top: number;
   x: number;
   y: number;
+  /** They are drawn that much further down in there than they are. */
+  low: number;
   drawn: Grey;
 }
 
@@ -210,6 +212,12 @@ export function clearlyBest(
   return stays && best.fit > LEAST_ALIKE ? known : null;
 }
 
+/** How far from the best of three places that are a pixel apart it would be better still. */
+export function peak(above: number, best: number, below: number): number {
+  const bend = above + below - 2 * best;
+  return bend < 0 ? Math.min(0.5, Math.max(-0.5, (above - below) / (2 * bend))) : 0;
+}
+
 /** Some of a list, from all over it. */
 const spread = <Item>(list: Item[]): Item[] =>
   list.length <= AROUND_WORDS
@@ -290,9 +298,11 @@ export function createUnder(
       pad.font = style.font;
       if (style.letterSpacing !== "normal") pad.letterSpacing = style.letterSpacing;
       const { fontBoundingBoxAscent: ascent } = pad.measureText(words);
-      pad.fillText(words, box.left - x, Math.round(box.top - y + Math.round(ascent)));
+      const line = box.top - y + Math.round(ascent);
+      pad.fillText(words, box.left - x, Math.round(line));
       const elementTop = element.getBoundingClientRect().top + top;
-      return { element, top: elementTop, x: x + left, y: y + top, drawn: grey() };
+      const low = Math.round(line) - line;
+      return { element, top: elementTop, x: x + left, y: y + top, low, drawn: grey() };
     });
   };
 
@@ -395,8 +405,6 @@ export function createUnder(
         taken = toGap(edge - known!, down);
         return;
       }
-      const heldBy = (one: Words | undefined, off: number): Held | null =>
-        one === undefined ? null : { element: one.element, at: one.top + off + at };
       /** What the page has where, if it has what is near the edge about `by` further down. */
       const near = (by: number, reach: number): Held | null => {
         const end = edge - by;
@@ -414,21 +422,23 @@ export function createUnder(
           by === known ? by : undefined,
         );
         if (rough === null) return null;
-        if (rough === known)
-          return heldBy(
-            words.find((one) => room(one, by)),
-            by,
-          );
         // Others may be the nearest then.
         if (Math.abs(rough - by) > REACH_PX) return near(rough, REACH_PX);
         const close = around.filter((off) => Math.abs(off - rough) <= SAME_PX);
-        const { off } = close
+        const { off, fit } = close
           .map((off) => together(off, 1))
           .reduce((best, one) => (one.fit > best.fit ? one : best));
+        const exactly = off + peak(together(off - 1, 1).fit, fit, together(off + 1, 1).fit);
         const nearest = words.filter((one) => room(one, off)).slice(0, LEAST_FOUND + 1);
-        const there = nearest.filter((one) => find(one, off - SAME_PX, off + SAME_PX) !== null);
+        const there = nearest.filter(
+          (one) => rough === known || find(one, off - SAME_PX, off + SAME_PX) !== null,
+        );
         const next = there.find((one) => nearest.indexOf(one) < 2);
-        return there.length < LEAST_FOUND ? null : heldBy(next, off);
+        if (next === undefined || there.length < LEAST_FOUND) return null;
+        const { element, top, low } = next;
+        // Where the pictures were found to be since may be amiss, a little more each time.
+        const stays = rough === known && Math.abs(exactly + low - by) < SAME_PX;
+        return { element, at: top + (stays ? by : exactly + low) + at };
       };
       held = null;
       const reach = sure ? REACH_PX : FIRST_REACH_PX;
