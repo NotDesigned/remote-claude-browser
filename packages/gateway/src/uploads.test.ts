@@ -225,6 +225,7 @@ describe("upload flow", () => {
       targetId: "frame-1",
       sessionId: "frame-session",
       type: "iframe",
+      parentTargetId: "tab-1",
     });
     const published: unknown[] = [];
     const manager = await createUploadManager({
@@ -235,12 +236,19 @@ describe("upload flow", () => {
       createKey: () => "multiple-key",
     });
     managers.push(manager);
-    browser.emit("Page.fileChooserOpened", "page-session", {
+    expect(browser.send).toHaveBeenCalledWith(
+      "frame-session",
+      "Page.setInterceptFileChooserDialog",
+      { enabled: true },
+    );
+    // The frame's own session says so, and never the page's.
+    browser.emit("Page.fileChooserOpened", "frame-session", {
       frameId: "frame-1",
       mode: "selectMultiple",
       backendNodeId: 91,
     });
     await waitForFilePick(published);
+    expect(published).toMatchObject([{ t: "filepick", tab: "tab-1", multiple: true }]);
 
     const app = Fastify();
     registerUploadRoutes(app, {

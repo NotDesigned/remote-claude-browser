@@ -2,13 +2,14 @@
  * Gateway side of the file-upload flow.
  * (Viewer half = viewer/src/uploads.ts, viewer domain.)
  *
- * Page.setInterceptFileChooserDialog runs on every attached page session. The resulting
- * backendNodeId is the only upload authority: a cookie-guarded, one-time 192-bit key streams
- * bounded file bodies beneath the session upload directory, then DOM.setFileInputFiles applies
- * those absolute paths on the frame session that owns the node. Client filenames are metadata,
- * never directories; every generated path component is validated or sanitized. Pending chooser
- * and partial-batch timers dispatch the same bubbling `cancel` event used by Puppeteer because
- * DOM.setFileInputFiles([]) is a Chromium no-op.
+ * Page.setInterceptFileChooserDialog runs on every attached page and frame session: Chromium asks
+ * the session of the process the input is in, and opens a dialog of its own, which nobody sees,
+ * where that one has it off. The resulting backendNodeId is the only upload authority: a
+ * cookie-guarded, one-time 192-bit key streams bounded file bodies beneath the session upload
+ * directory, then DOM.setFileInputFiles applies those absolute paths on the same session. Client
+ * filenames are metadata, never directories; every generated path component is validated or
+ * sanitized. Pending chooser and partial-batch timers dispatch the same bubbling `cancel` event
+ * used by Puppeteer because DOM.setFileInputFiles([]) is a Chromium no-op.
  */
 import {
   MAX_UPLOAD_NAME_LENGTH,
@@ -27,6 +28,7 @@ import { pipeline } from "node:stream/promises";
 
 import type { Route } from "./api-route";
 import type { BrowserHandle, FlatSessionEventMap } from "./browser/launch";
+import { pageOf } from "./browser/target-page";
 import { HttpError } from "./http-errors";
 import { uniqueKey } from "./transfer-key";
 import type { TargetRef } from "./types";
@@ -160,7 +162,7 @@ export async function createUploadManager(options: UploadManagerOptions): Promis
   await mkdir(uploadDir, { recursive: true });
 
   const enableInterception = async (target: TargetRef): Promise<void> => {
-    if (closed || target.type !== "page") return;
+    if (closed) return;
     await options.browser.send(target.sessionId, "Page.enable");
     if (closed || targetsBySession.get(target.sessionId) !== target) return;
     await options.browser.send(target.sessionId, "Page.setInterceptFileChooserDialog", {
@@ -169,9 +171,12 @@ export async function createUploadManager(options: UploadManagerOptions): Promis
   };
 
   const runEnable = (target: TargetRef): void => {
-    const enabled = enableInterception(target);
+    const enabled = enableInterception(target).catch((error: unknown) => {
+      // Many a frame is gone before it answers.
+      if (!closed && targetsBySession.get(target.sessionId) === target) throw error;
+    });
     if (collectingInitialTargets) initialEnables.push(enabled);
-    else void enabled.catch((error: unknown) => !closed && report(error));
+    else void enabled.catch(report);
   };
 
   const cancelRemoteChooser = async (pick: Pick): Promise<void> => {
@@ -230,13 +235,11 @@ export async function createUploadManager(options: UploadManagerOptions): Promis
 
   const openChooser = (
     sessionId: string,
-    event: FlatSessionEventMap["Page.fileChooserOpened"],
+    event: Omit<FlatSessionEventMap["Page.fileChooserOpened"], "frameId">,
   ): FilePickMsg => {
     if (closed) throw new UploadRequestError(404, "Upload not found");
-    const source = targetsBySession.get(sessionId);
-    // Interception is enabled only on top-level page sessions. Chromium reports an OOPIF's
-    // frameId on that page event, which selects the child flat session for the DOM command.
-    if (source?.type !== "page") {
+    const tab = pageOf(targetsBySession.get(sessionId), targetsById);
+    if (tab === undefined) {
       throw new Error(`file chooser opened on unknown CDP session ${sessionId}`);
     }
     if (!Number.isSafeInteger(event.backendNodeId) || (event.backendNodeId ?? 0) <= 0) {
@@ -245,11 +248,10 @@ export async function createUploadManager(options: UploadManagerOptions): Promis
 
     for (const pick of [...picks.values()]) abandon(pick);
 
-    const frameTarget = targetsById.get(event.frameId);
     const pick: Pick = {
       key: uniqueKey(createKey, picks),
-      tabId: source.targetId,
-      fileSessionId: frameTarget?.type === "iframe" ? frameTarget.sessionId : source.sessionId,
+      tabId: tab.targetId,
+      fileSessionId: sessionId,
       backendNodeId: event.backendNodeId!,
       multiple: event.mode === "selectMultiple",
     };
@@ -306,7 +308,7 @@ export async function createUploadManager(options: UploadManagerOptions): Promis
     }
     targetsById.set(target.targetId, target);
     targetsBySession.set(target.sessionId, target);
-    if (target.type === "page") runEnable(target);
+    runEnable(target);
   });
   collectingInitialTargets = false;
   try {
@@ -387,7 +389,6 @@ export async function createUploadManager(options: UploadManagerOptions): Promis
           (name, index) => index % 2 === 0 && name === "multiple",
         );
         return openChooser(target.sessionId, {
-          frameId: target.targetId,
           backendNodeId: node.backendNodeId,
           mode: multiple ? "selectMultiple" : "selectSingle",
         });
