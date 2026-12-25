@@ -31,6 +31,12 @@ const MOVE_OUT = `async (id, bounds) => {
   await chrome.windows.create({ tabId, focused: false, ...bounds });
   return true;
 }`;
+const UNGROUP = `async (id) => {
+  const { tabId } = (await chrome.debugger.getTargets()).find((target) => target.id === id);
+  const { groupId } = await chrome.tabs.get(tabId);
+  if (groupId === -1) return;
+  await chrome.tabs.ungroup((await chrome.tabs.query({ groupId })).map((tab) => tab.id));
+}`;
 
 export interface Extension extends PasskeyExtension {
   /** Runs a function (its source) in the worker and returns what it resolves to. */
@@ -39,6 +45,8 @@ export interface Extension extends PasskeyExtension {
   placeOf(targetId: string): Promise<{ beside: string[]; front: boolean }>;
   /** Moves a tab into a new window there; false for one in a tab group, which stays where it is. */
   moveOut(targetId: string, bounds: Required<Bounds>): Promise<boolean>;
+  /** Ends a tab's group: all of its tabs stay, in none, and Claude no longer reaches them. */
+  ungroup(targetId: string): Promise<void>;
 }
 
 /**
@@ -106,5 +114,6 @@ export async function installExtension(
     call,
     placeOf: (target) => call(PLACE, target) as ReturnType<Extension["placeOf"]>,
     moveOut: (target, bounds) => call(MOVE_OUT, target, bounds) as Promise<boolean>,
+    ungroup: (target) => call(UNGROUP, target) as Promise<void>,
   };
 }

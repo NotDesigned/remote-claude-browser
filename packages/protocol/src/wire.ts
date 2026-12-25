@@ -557,8 +557,12 @@ export type Up =
   | {
       t: "nav";
       tab: TabId;
-      /** `claude`: open the panel of the Claude extension for this tab. */
-      action: "go" | "back" | "fwd" | "reload" | "newtab" | "close" | "activate" | "claude";
+      /**
+       * `claude`: open the panel of the Claude extension for this tab. `ungroup`: all tabs of its tab
+       * group leave it.
+       */
+      action:
+        "go" | "back" | "fwd" | "reload" | "newtab" | "close" | "activate" | "claude" | "ungroup";
       url?: string;
       /** With `newtab`: open it in the session's temporary browser context (see TabMeta.temp). */
       temp?: boolean;
