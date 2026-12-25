@@ -185,6 +185,12 @@ describe("scroll command", () => {
       isConnected: true,
       scrollTop,
       ownerDocument: { scrollingElement: null },
+      // It has no size, so that nothing in it is read.
+      getBoundingClientRect: () => ({ left: 0, top: 0 }),
+      clientLeft: 0,
+      clientTop: 0,
+      clientWidth: 0,
+      clientHeight: 0,
       dispatchEvent: (event: FakeWheelEvent) => calls.push(["wheel", event.init.deltaY]),
       scrollTo({ left, top, behavior }: ScrollToOptions) {
         calls.push([behavior, left, top]);

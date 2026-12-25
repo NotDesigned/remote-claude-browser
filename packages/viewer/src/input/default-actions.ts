@@ -31,7 +31,7 @@ export function attachDefaultActionContainment(
   // The press reaches the remote page, whose answer comes back through the mirror. Toggling here too
   // would send the state as a second change, and a page that toggles on click would flip back.
   const onControlActivation = (event: MouseEvent) => {
-    if (togglesLocally(event.target)) event.preventDefault();
+    if (togglesLocally(event.target) || opensPopover(event.target)) event.preventDefault();
   };
   const onSubmit = (event: SubmitEvent) => event.preventDefault();
   const onDrop = (event: DragEvent) => {
@@ -65,6 +65,10 @@ export function togglesLocally(target: EventTarget | null): boolean {
   const type = (control as HTMLInputElement | null)?.type?.toLowerCase();
   return type === "checkbox" || type === "radio";
 }
+
+/** Something in a button that opens or closes a popover or a dialog without a script. */
+const opensPopover = (target: EventTarget | null): boolean =>
+  isElement(target) && target.closest("[popovertarget],[commandfor]") !== null;
 
 const REMOTE_ONLY_DOMAINS = ["claude.ai", "claude.com", "anthropic.com", "stripe.com"];
 

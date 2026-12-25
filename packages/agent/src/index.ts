@@ -58,6 +58,7 @@ import {
 import { markScrollEnd } from "./scroll-end";
 import { followPageFonts } from "./page-fonts";
 import { createPaintableWait } from "./paintable";
+import { followPopovers } from "./popovers";
 import { createInSightFirst } from "./in-sight";
 
 /**
@@ -162,6 +163,8 @@ const UNRECORDED_POINTER = {
     nodeOf: mirrorNode,
     tell: (event) => report(event),
   });
+
+  const popoverOpen = followPopovers(window, (event) => report(event));
 
   /** Per-document epoch (D1): random uint32, and one more for each document that follows. */
   let nextDocId = crypto.getRandomValues(new Uint32Array(1))[0]!;
@@ -282,7 +285,12 @@ const UNRECORDED_POINTER = {
           },
           eventProcessor: (event) => {
             naturalSizes.before(event);
-            const framesFound = captureDocumentContext(event, mirrorNode, naturalSizes.record);
+            const framesFound = captureDocumentContext(
+              event,
+              mirrorNode,
+              naturalSizes.record,
+              popoverOpen,
+            );
             acknowledgeAttachedDocument(event, mirrorNode);
             markScrollEnd(event, mirrorNode);
             addFonts(event);

@@ -26,6 +26,12 @@ export const MIRROR_RECORD_CLASSES = {
  */
 export const NATURAL_SIZE = "rr_naturalSize";
 
+/**
+ * On a recorded popover (an element with the `popover` attribute) while the page shows it. Nothing in
+ * the page's own attributes says so.
+ */
+export const POPOVER_OPEN = "rr_popoverOpen";
+
 /** The natural size of a picture as it is recorded, or null while it has none. */
 export const sizeOf = (width: number, height: number): string | null =>
   width > 0 && height > 0 ? `${width} ${height}` : null;

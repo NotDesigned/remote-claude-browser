@@ -123,6 +123,44 @@ function wheelReaches(
   return false;
 }
 
+const isRootScroller = (scroller: Element): boolean =>
+  scroller === scroller.ownerDocument.scrollingElement ||
+  scroller === scroller.ownerDocument.documentElement;
+
+/** Where its content shows, in its window's viewport. */
+function visiblePart(scroller: Element, isRoot: boolean) {
+  const { defaultView: view, documentElement: html } = scroller.ownerDocument;
+  // The viewport without its scrollbars.
+  const right = html?.clientWidth || view?.innerWidth || 0;
+  const bottom = html?.clientHeight || view?.innerHeight || 0;
+  if (isRoot) return { left: 0, top: 0, right, bottom };
+  const rect = scroller.getBoundingClientRect();
+  const left = rect.left + scroller.clientLeft;
+  const top = rect.top + scroller.clientTop;
+  return {
+    left: Math.max(0, left),
+    top: Math.max(0, top),
+    right: Math.min(right, left + scroller.clientWidth),
+    bottom: Math.min(bottom, top + scroller.clientHeight),
+  };
+}
+
+/**
+ * Something the person reads in `scroller`: an element in the middle of it, or else a little above or
+ * below, that is less than all of the view. A box around what is out of sight too says nothing of it.
+ */
+export function elementInView(scroller: Element, dom: WheelPointDom): Element | null {
+  const { left, top, right, bottom } = visiblePart(scroller, isRootScroller(scroller));
+  if (right - left < 2 || bottom - top < 2) return null;
+  const root = scroller.getRootNode() as Document | ShadowRoot;
+  for (const fy of FRACTIONS) {
+    const found = dom.hit(root, (left + right) / 2, top + (bottom - top) * fy);
+    if (found === null || found === scroller || !scroller.contains(found)) continue;
+    if (found.getBoundingClientRect().height < bottom - top) return found;
+  }
+  return null;
+}
+
 /**
  * The point for a wheel that scrolls `scroller` up towards `y`, or null when this is not a scroll
  * up from where the page is now, or when no visible point would wheel `scroller` itself.
@@ -136,25 +174,8 @@ export function scrollUpWheelPoint(
   const above = scroller.scrollTop - y;
   if (above <= SCROLL_UP_MIN_PX) return null;
   const document = scroller.ownerDocument;
-  const view = document.defaultView;
-  const html = document.documentElement;
-  const isRoot = scroller === document.scrollingElement || scroller === html;
-  // The viewport without its scrollbars.
-  const viewW = html?.clientWidth || view?.innerWidth || 0;
-  const viewH = html?.clientHeight || view?.innerHeight || 0;
-  let left = 0;
-  let top = 0;
-  let right = viewW;
-  let bottom = viewH;
-  if (!isRoot) {
-    const rect = scroller.getBoundingClientRect();
-    const contentLeft = rect.left + scroller.clientLeft;
-    const contentTop = rect.top + scroller.clientTop;
-    left = Math.max(left, contentLeft);
-    top = Math.max(top, contentTop);
-    right = Math.min(right, contentLeft + scroller.clientWidth);
-    bottom = Math.min(bottom, contentTop + scroller.clientHeight);
-  }
+  const isRoot = isRootScroller(scroller);
+  const { left, top, right, bottom } = visiblePart(scroller, isRoot);
   if (right - left < 2 || bottom - top < 2) return null;
   for (const [fx, fy] of SAMPLES) {
     // Whole pixels, kept a pixel inside the edges.
