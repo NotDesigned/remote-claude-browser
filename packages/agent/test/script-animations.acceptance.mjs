@@ -121,11 +121,15 @@ try {
   await next("one in a new snapshot", leaving, from, held);
 
   from = await now();
-  await page.evaluate(() => {
+  // It stands still from a frame that comes, and not at once.
+  const paused = await page.evaluate(async () => {
     window.fading.currentTime = 50;
     window.fading.pause();
+    return (await window.fading.ready).currentTime;
   });
-  await next("a pause", leaving, from, ([fade]) => fade?.still && Math.round(fade.time) === 50);
+  assert(paused >= 50 && paused < 200, `paused at ${paused}`);
+  const there = (time) => Math.round(time) === Math.round(paused);
+  await next("a pause", leaving, from, ([fade]) => fade?.still && there(fade.time));
   await page.evaluate(() => window.fading.cancel());
   await next("that it was cancelled", leaving, from, (animations) => animations.length === 0);
 
