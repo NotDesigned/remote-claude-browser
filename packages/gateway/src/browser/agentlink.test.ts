@@ -458,6 +458,28 @@ describe("createAgentLink", () => {
     }
   });
 
+  it("gives a command to the document that announces itself while the bridge is made", async () => {
+    const target: TargetRef = { targetId: "page-1", sessionId: "session-1", type: "page" };
+    const browser = new MockBrowser(target);
+    const { send } = browser;
+    let made!: () => void;
+    const making = new Promise<void>((resolve) => (made = resolve));
+    browser.send = async (session, method, params) => {
+      if (method === "Runtime.evaluate") await making;
+      return send(session, method, params);
+    };
+    const link = createAgentLink(browser);
+    browser.emit(10, 0, hello(10), 100);
+    const ping = link.sendCmd(target.targetId, { cmd: "ping" });
+    browser.emit(20, 0, hello(20), 200);
+    made();
+    await vi.waitFor(() =>
+      expect(browser.calls.some(({ method }) => method === "Runtime.callFunctionOn")).toBe(true),
+    );
+    browser.emit(20, 1, { kind: "cmdres", reqId: 1, ok: true }, 200);
+    await expect(ping).resolves.toMatchObject({ ok: true });
+  });
+
   it.each([
     ["the page does not answer", "Runtime.callFunctionOn"],
     ["its bridge does not, as behind a dialog", "Runtime.evaluate"],

@@ -18,6 +18,7 @@ import {
 
 import type { AgentLink, TargetRef } from "../types";
 import { acquireAgentBridge, agentBridgeChannel, callAgentBridge, callFrameAgent } from "./bridge";
+import { withDeadline } from "../deadline";
 import { injectAgent } from "./inject";
 import type { BrowserHandle } from "./launch";
 
@@ -402,8 +403,20 @@ export function createAgentLink(browser: BrowserHandle, options: AgentLinkOption
     async sendCmd(targetId: string, input: AgentCmdInput, frameId?: string): Promise<CmdRes> {
       const state = statesByTarget.get(targetId);
       if (state === undefined) throw detachedError(targetId);
-      if (frameId === undefined && state.docId === undefined)
-        throw new Error(`Agent target ${targetId} has not announced a document`);
+      const until = Date.now() + COMMAND_TIMEOUT_MS;
+      if (frameId === undefined) {
+        if (state.docId === undefined)
+          throw new Error(`Agent target ${targetId} has not announced a document`);
+        // That takes as long as a dialog which the page opened while it was loading. A document that
+        // announces itself meanwhile is the one the command is for.
+        if (state.bridgeReady !== undefined)
+          await withDeadline(
+            state.bridgeReady,
+            COMMAND_TIMEOUT_MS,
+            `Agent bridge of ${targetId} timed out after ${COMMAND_TIMEOUT_MS}ms`,
+          );
+        if (statesByTarget.get(targetId) !== state) throw detachedError(targetId);
+      }
 
       const reqId = state.nextReqId++;
       const cmd = { ...input, reqId } as AgentCmd;
@@ -411,7 +424,7 @@ export function createAgentLink(browser: BrowserHandle, options: AgentLinkOption
         const timer = setTimeout(() => {
           if (!state.pending.delete(reqId)) return;
           reject(new Error(`Agent command ${reqId} timed out after ${COMMAND_TIMEOUT_MS}ms`));
-        }, COMMAND_TIMEOUT_MS);
+        }, until - Date.now());
         state.pending.set(reqId, {
           docId: frameId === undefined ? state.docId! : undefined,
           timer,
@@ -419,16 +432,11 @@ export function createAgentLink(browser: BrowserHandle, options: AgentLinkOption
           reject,
         });
 
-        const { sessionId } = state.target;
-        const call = async () => {
-          if (frameId !== undefined)
-            return callFrameAgent(browser, sessionId, frameId, "command", [cmd]);
-          // It takes as long as a dialog that the page opened while it was loading.
-          await state.bridgeReady;
-          if (state.pending.has(reqId))
-            return callAgentBridge(browser, sessionId, "command", [cmd]);
-        };
-        void call().catch((cause: unknown) => {
+        void (
+          frameId === undefined
+            ? callAgentBridge(browser, state.target.sessionId, "command", [cmd])
+            : callFrameAgent(browser, state.target.sessionId, frameId, "command", [cmd])
+        ).catch((cause: unknown) => {
           const pending = state.pending.get(reqId);
           if (pending === undefined) return;
           state.pending.delete(reqId);
