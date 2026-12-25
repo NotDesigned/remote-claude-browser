@@ -114,7 +114,8 @@ export interface AccountPoolDeps {
     userId: string,
     proxyId: string,
   ): { timeZone: string; checkedAt: number } | undefined;
-  memoryShort(extraBytes: number): Promise<boolean>;
+  /** Whether memory is too short to start the profile's Chrome, which needs this much of it. */
+  memoryShort(profileId: string, extraBytes: number): Promise<boolean>;
   isPhoneSession(sid: string): boolean;
   isClosing(sid: string): boolean;
   /** The running workspaces on the account. */
@@ -371,7 +372,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
             "连接外部浏览器时只能用一个账号",
           );
         // Those starting beside it do not show in what is used yet.
-        if (!deps.e2e && (await deps.memoryShort(ACCOUNT_MEMORY_BYTES * (opening.size + 1))))
+        if (!deps.e2e && (await deps.memoryShort(id, ACCOUNT_MEMORY_BYTES * (opening.size + 1))))
           throw new ClientSessionError(
             503,
             "PROFILE_RESOURCES",
@@ -568,10 +569,11 @@ export function createAccountPool(deps: AccountPoolDeps) {
     },
     /**
      * Closes the browsers of profiles unused this long, and one with the Claude extension at once: it
-     * would go on in there, and what it opens would be in nobody's sight.
+     * would go on in there, and what it opens would be in nobody's sight. How many it closed.
      */
-    async closeUnusedLocked(inUse: (id: string) => boolean, idleMs: number): Promise<void> {
+    async closeUnusedLocked(inUse: (id: string) => boolean, idleMs: number): Promise<number> {
       const now = Date.now();
+      let closed = 0;
       for (const account of [...accounts.values()]) {
         if (inUse(account.id)) {
           account.unusedSince = null;
@@ -581,10 +583,12 @@ export function createAccountPool(deps: AccountPoolDeps) {
         const unusedMs = now - account.unusedSince;
         if (unusedMs < idleMs && !account.claudeExtension) continue;
         await close(account);
+        closed++;
         console.log(
           `idle: profile ${account.id} browser closed (unused ${Math.round(unusedMs / 60_000)} min)`,
         );
       }
+      return closed;
     },
     /** Shutdown: all at once, as Docker kills whatever is still open when the grace period ends. */
     async closeAll(): Promise<void> {

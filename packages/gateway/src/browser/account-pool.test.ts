@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FrontendUser } from "@mirror/protocol";
 import { createProfileStore, type ProfileRecord } from "../session/profiles";
-import type { TargetRef } from "../types";
 import {
   createAccountPool,
   leaveSignInPages,
@@ -15,7 +14,7 @@ import {
   type VoiceTarget,
 } from "./account-pool";
 import { ensureAgentBridgeChannel } from "./bridge";
-import type { BrowserHandle } from "./launch";
+import { fakeChrome } from "./fake-chrome.test-util";
 
 const launch = vi.hoisted(() => ({ browser: undefined as unknown }));
 vi.mock("./launch", async (importOriginal) => ({
@@ -149,42 +148,11 @@ describe("an account's Chrome", () => {
       await rm(directory, { recursive: true, force: true });
   });
 
-  /** A Chrome with one window per createTarget; `stuck` refuses to close them. */
   async function setup(claudeExtension = false) {
     const directory = await mkdtemp(join(tmpdir(), "account-pool-"));
     directories.push(directory);
-    const attached = new Set<(target: TargetRef) => void>();
-    const detached = new Set<(target: TargetRef) => void>();
-    const pages = new Map<string, TargetRef>();
-    const state = { stuck: false };
-    const sendBrowser = vi.fn(async (method: string, params: Record<string, unknown> = {}) => {
-      if (method === "Target.createTarget") {
-        const targetId = `page-${pages.size + 1}`;
-        const target: TargetRef = { targetId, sessionId: `cdp-${targetId}`, type: "page" };
-        pages.set(targetId, target);
-        for (const callback of attached) callback(target);
-        return { targetId };
-      }
-      if (method === "Target.closeTarget") {
-        if (state.stuck) return { success: false };
-        const target = pages.get(String(params.targetId))!;
-        for (const callback of detached) callback(target);
-        return { success: true };
-      }
-      return {};
-    });
-    const close = vi.fn(async () => {});
-    launch.browser = {
-      send: async () => ({}),
-      sendBrowser,
-      onAttached: (callback: (target: TargetRef) => void) => attached.add(callback),
-      onDetached: (callback: (target: TargetRef) => void) => detached.add(callback),
-      onTargetInfoChanged: () => {},
-      onSessionEvent: () => () => {},
-      onBrowserEvent: () => () => {},
-      close,
-      kill: close,
-    } as unknown as BrowserHandle;
+    const { browser, state, sendBrowser, close } = fakeChrome();
+    launch.browser = browser;
     const profiles = await createProfileStore();
     await profiles.setClaudeExtension("default", claudeExtension);
     const pool = createAccountPool({

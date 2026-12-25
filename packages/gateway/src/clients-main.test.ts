@@ -13,6 +13,7 @@ import type { Unchecked } from "./api-route";
 import { mintInvite } from "./auth/invite";
 import { SESSION_COOKIE } from "./auth/middleware";
 import { createUserStore } from "./auth/users";
+import { fakeChrome } from "./browser/fake-chrome.test-util";
 import { startClientGateway } from "./clients-main";
 import { createPasskeyStore } from "./passkey/store";
 import { ClientSessionError } from "./session/clients";
@@ -40,7 +41,7 @@ const hooks = vi.hoisted(() => ({
   launch: vi.fn(async () => {
     throw new Error("management and forbidden-session requests must never start Chrome");
   }),
-  brokerLaunch: vi.fn(async (..._args: unknown[]) => {
+  brokerLaunch: vi.fn(async (..._args: unknown[]): Promise<object> => {
     throw new Error("management and forbidden-session requests must never start a broker browser");
   }),
 }));
@@ -729,6 +730,48 @@ describe("multi-user management routes", () => {
     expect(admitted.json().code).toBe("BROWSER_TEST_BOUNDARY");
     expect(hooks.brokerLaunch).toHaveBeenCalledTimes(1);
     expect(await readFile(paths.sessions, "utf8")).toBe(previous);
+  });
+
+  it("makes room for a refused start: first a browser nobody uses closes", async () => {
+    vi.stubEnv("MIRROR_RUNTIME_SOCKET", "/broker-test-boundary.sock");
+    vi.stubEnv("CHROME_HEADFUL", undefined);
+    for (const line of ["log", "warn"] as const)
+      vi.spyOn(console, line).mockImplementation(() => undefined);
+    const chromes = new Map<string, ReturnType<typeof fakeChrome>>();
+    hooks.brokerLaunch.mockImplementation(async (id) => {
+      const chrome = fakeChrome();
+      chrome.state.extensions = false;
+      chromes.set(String(id), chrome);
+      return { browser: chrome.browser, proxyUrl: "http://exit.invalid", timeZone: "Asia/Tokyo" };
+    });
+    const { app } = await fixture();
+    const admin = await login(app);
+    await bindExit(app, admin, "default");
+    const [node] = (await api(app, admin, "GET", "/api/proxies")).json().proxies;
+    const profile = async (name: string) =>
+      (await api(app, admin, "POST", "/api/accounts", { name, proxyId: node.id })).json().id;
+    const [other, wanted] = [await profile("另一个"), await profile("要打开的")];
+    const open = (account: string) =>
+      api(app, admin, "POST", "/api/client/session", { clientKey: account, account });
+    const end = (response: Awaited<ReturnType<typeof open>>) =>
+      api(app, admin, "DELETE", `/api/client/session/${response.json().sid}`);
+    // One in use, one left behind by a session that ended, and that of the profile asked for.
+    expect((await open("default")).statusCode).toBe(200);
+    for (const account of [other, wanted]) {
+      const opened = await open(account);
+      expect(opened.statusCode).toBe(200);
+      expect((await end(opened)).statusCode).toBe(204);
+    }
+    const closed = () =>
+      ["default", other, wanted].map((id) => chromes.get(id)!.close.mock.calls.length);
+    expect(closed()).toEqual([0, 0, 0]);
+    hooks.browserMemoryBytes = 3400 * 1048576;
+    expect((await open(wanted)).json().code).toBe("CLIENT_RESOURCES");
+    // Its own browser stays: closing it would have the next try need more, not less.
+    await vi.waitFor(() => expect(closed()).toEqual([0, 1, 0]), { timeout: 1000 });
+    hooks.browserMemoryBytes = 64 * 1048576;
+    expect((await open(wanted)).statusCode).toBe(200);
+    expect(hooks.brokerLaunch).toHaveBeenCalledTimes(3);
   });
 
   it("offers configured platforms and creates each requested identity without exposing its seed", async () => {

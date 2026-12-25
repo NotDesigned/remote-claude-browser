@@ -229,12 +229,23 @@ export async function startClientGateway(
     );
   const resourceSampler = options.resourceSampler ?? createResourceSampler();
   const resources = createResourceMonitor(resourceSampler, await resourceSampler.sample());
-  /** Memory admission for a workspace or a browser; a refusal sleeps the longest idle offline one. */
-  const memoryShort = async (extraBytes?: number) => {
+  /** Memory admission for a workspace on the profile, or for its browser. */
+  const memoryShort = async (profileId: string, extraBytes?: number) => {
     const short = await resources.memoryShort(extraBytes);
-    if (short) idleReaper.pressure();
+    if (short) void makeRoom(profileId).catch(reported("making room"));
     return short;
   };
+  /**
+   * For the next try, after a refusal: the browsers nobody uses close or, where there is none, the
+   * longest idle offline workspace goes to sleep. That of the profile asked for stays, as opening it
+   * again would take more than closing it frees.
+   */
+  const makeRoom = (wanted: string) =>
+    lock.run(async () => {
+      if (stopping) return;
+      const inUse = (id: string) => id === wanted || registry.profileInUse(id);
+      if ((await accounts.closeUnusedLocked(inUse, 0)) === 0) idleReaper.pressure();
+    });
   let stopping = false;
   const isStopping = () => stopping;
   const report = (message: string, error: unknown) => {
@@ -242,6 +253,7 @@ export async function startClientGateway(
     if (error instanceof Error && error.name === "TargetCloseError") return;
     if (!stopping) console.error(message, error);
   };
+  const reported = (message: string) => (error: unknown) => report(message, error);
 
   // ---------------------------------------------------------------- who is asking
   const access = createSessionAccess<ClientRuntime>({
@@ -318,7 +330,7 @@ export async function startClientGateway(
         {
           e2e,
           sessions: clientSessions,
-          memoryShort,
+          memoryShort: () => memoryShort(clientSessions.profileOf(record.sid)),
           openAccount: (id) => accounts.open(id),
           publish: (sid, message) => hub.publish(sid, message),
           isDriver: (viewerId, sid) => hub.isDriver(viewerId, sid),
@@ -683,7 +695,6 @@ export async function startClientGateway(
       ),
     onError: (error) => report("background tab sleep", error),
   });
-  const reported = (message: string) => (error: unknown) => report(message, error);
   const idleSweepMs = e2e ? 200 : 3000;
   const cpaWatch = cpaRuntime?.watch(ownerOfInstance);
   const periodic = [
