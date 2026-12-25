@@ -9,6 +9,15 @@ import {
 import { jsonFileWriter, saveFields } from "./json-file";
 import { CodedError } from "../http-errors";
 
+/** The tabs of a session without a browser. */
+export interface SavedWindows {
+  urls: string[];
+  /** Shown while all but the active one wait asleep to be opened. */
+  titles: string[];
+  /** Which of them was in front; -1 when it was none that is kept. */
+  active: number;
+}
+
 export interface ClientRecord {
   sid: ClientSlot;
   owner: string;
@@ -19,6 +28,8 @@ export interface ClientRecord {
   phone?: boolean;
   /** The account it uses, when not the installation's first one (FIRST_PROFILE in profiles.ts). */
   profile?: string;
+  /** What opens again when it starts next on the same profile; nothing while its tabs are open. */
+  windows?: SavedWindows;
   /** The room its viewer last had for its pages, at which a new tab opens; saved now and then. */
   view?: Viewport;
 }
@@ -126,6 +137,7 @@ export async function createClientSessions(options: { file?: string; now?: () =>
     profileOf(sid: string): string {
       return records.get(sid as ClientSlot)?.profile ?? "default";
     },
+    /** Its pages do not come along: they are of the profile it leaves. */
     async setProfile(owner: string, sid: string, profile: string) {
       if (!owns(owner, sid))
         throw new ClientSessionError(403, "CLIENT_FORBIDDEN", "这个独立会话不属于当前客户端");
@@ -133,14 +145,19 @@ export async function createClientSessions(options: { file?: string; now?: () =>
         throw new ClientSessionError(404, "PROFILE_UNKNOWN", "没有这个账号");
       await saveFields(
         records.get(sid as ClientSlot)!,
-        { profile: profile === "default" ? undefined : profile },
+        { profile: profile === "default" ? undefined : profile, windows: undefined },
         persist,
       );
     },
+    /** Its browser is gone for a while; or it is open again, and with it what waited to be opened. */
     async setSleeping(record: ClientRecord, sleeping: boolean) {
-      if (sleeping === (record.sleepingSince !== undefined)) return;
-      await saveFields(record, { sleepingSince: sleeping ? now() : undefined }, persist);
+      if (sleeping && record.sleepingSince === undefined)
+        await saveFields(record, { sleepingSince: now() }, persist);
+      if (!sleeping && (record.sleepingSince !== undefined || record.windows !== undefined))
+        await saveFields(record, { sleepingSince: undefined, windows: undefined }, persist);
     },
+    setWindows: (record: ClientRecord, windows: SavedWindows) =>
+      saveFields(record, { windows }, persist),
     async release(owner: string, sid: string) {
       if (!owns(owner, sid))
         throw new ClientSessionError(403, "CLIENT_FORBIDDEN", "这个独立会话不属于当前客户端");
@@ -168,6 +185,13 @@ function isRecord(value: unknown): value is ClientRecord {
     Number.isFinite(r.createdAt) &&
     (r.sleepingSince === undefined || Number.isFinite(r.sleepingSince)) &&
     (r.profile === undefined || (typeof r.profile === "string" && PROFILE_ID.test(r.profile))) &&
+    (r.windows === undefined || isSavedWindows(r.windows)) &&
     (r.view === undefined || isViewport(r.view))
   );
+}
+function isSavedWindows(value: unknown): value is SavedWindows {
+  const texts = (list: unknown) =>
+    Array.isArray(list) && list.every((item) => typeof item === "string");
+  const { urls, titles, active } = (value ?? {}) as Partial<SavedWindows>;
+  return texts(urls) && urls!.length > 0 && texts(titles) && Number.isSafeInteger(active);
 }

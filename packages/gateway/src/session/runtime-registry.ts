@@ -10,42 +10,27 @@
 import { ClientSessionError, type ClientRecord, type createClientSessions } from "./clients";
 import type { createLifecycleLock } from "./lifecycle-lock";
 
-/** A session asleep this long is released: its record goes, and its windows are not restored. */
+/** A session asleep this long is released: its record goes, and its tabs with it. */
 export const SESSION_SLEEP_LIMIT_MS = 24 * 60 * 60 * 1000;
 
 /** What the registry needs to know of a running session's browser. */
 export interface RegisteredRuntime {
   readonly account: { readonly id: string };
   readonly tabs: {
-    readonly size: number;
-    tabsMessage(): Promise<{
-      tabs: readonly {
-        url: string;
-        title?: string;
-        active: boolean;
-        temp?: boolean;
-        panel?: boolean;
-      }[];
-    }>;
+    /** The tabs as they are, or were when the browser died. */
+    list(): readonly {
+      url: string;
+      title: string;
+      active: boolean;
+      temp?: boolean;
+      panel?: boolean;
+    }[];
   };
   stop(): Promise<void>;
 }
 
-/** The windows of a session put to sleep, reopened when it starts again on the same profile. */
-export interface SleepingWindows {
-  /** The session record they belong to; a reassigned slot does not get them. */
-  token: ClientRecord;
-  profile: string;
-  urls: string[];
-  /** The tabs' titles, shown while all but the active one wait asleep to be opened. */
-  titles?: string[];
-  active: number;
-}
-
-/** What starting a runtime is given besides the record. */
+/** What starting a runtime is given besides the record, whose `windows` it opens again. */
 export interface RuntimeStart<R> {
-  /** Windows to reopen, if the session went to sleep with some. */
-  sleeping: SleepingWindows | undefined;
   /** The runtime is reachable from here on (its first pages publish while they open). */
   attach(runtime: R): void;
   /** Starting failed after attach: it is not reachable any more. */
@@ -58,7 +43,7 @@ export interface RuntimeRegistryDeps<R extends RegisteredRuntime> {
   lock: ReturnType<typeof createLifecycleLock>;
   sessions: Pick<
     ClientSessions,
-    "get" | "all" | "owns" | "profileOf" | "release" | "setSleeping" | "setProfile"
+    "get" | "all" | "owns" | "profileOf" | "release" | "setSleeping" | "setProfile" | "setWindows"
   >;
   isStopping(): boolean;
   /** Whether a viewer is connected to the session; such a session is never put to sleep. */
@@ -82,8 +67,6 @@ export interface TeardownOptions {
   ended?: boolean;
   /** Also release the session record, which this owner holds. */
   release?: string;
-  /** Runs once the session is marked closing, before its windows close. */
-  beforeStop?: () => Promise<void>;
   /** Runs after the windows closed (and the record was released), still marked closing. */
   afterStop?: () => Promise<void>;
   /** Reports a failure to close the windows and goes on instead of failing the teardown. */
@@ -102,11 +85,29 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
   const closing = new Set<string>();
   /** Stopped, but with windows that would not close. */
   const stuck = new Set<string>();
-  const sleepingWindows = new Map<string, SleepingWindows>();
+
+  /**
+   * Notes a session's tabs on its record before its browser goes, whyever it does, to open them
+   * again when it starts next. Not those it has yet to open: they are on the record still.
+   */
+  async function saveWindows(sid: string): Promise<void> {
+    const record = deps.sessions.get(sid);
+    const runtime = stuck.has(sid) ? undefined : runtimes.get(sid);
+    if (!record || !runtime || record.windows) return;
+    // A temporary tab is not opened again: its context, and the login it held, are gone, and its
+    // address (an email sign-in link, say) must not land in the profile's own context. Nor is a
+    // side panel, which works only beside its page.
+    const tabs = runtime.tabs.list().filter((tab) => tab.url && !tab.temp && !tab.panel);
+    if (tabs.length === 0) return;
+    await deps.sessions.setWindows(record, {
+      urls: tabs.map((tab) => tab.url),
+      titles: tabs.map((tab) => tab.title),
+      active: tabs.findIndex((tab) => tab.active),
+    });
+  }
 
   /** Closes a session's windows. Only teardown calls it, with the session marked closing. */
   async function stopRuntime(sid: string, ended: boolean): Promise<void> {
-    sleepingWindows.delete(sid);
     await deps.disconnect(sid, ended);
     const runtime = await pending.get(sid)?.catch(() => undefined);
     await deps.closeWindows(sid, runtime);
@@ -115,10 +116,10 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
   /**
    * The one way a session's browser goes away: mark it closing (so nothing new reaches it), close
    * its windows, do what the caller needs while it is still closing, then forget its runtime and
-   * tell every other session the new totals.
+   * tell every other session the new totals. Unless the record is released, its tabs wait on it.
    *
-   * Its viewers are cut off and its windows closed even when the caller's `beforeStop` fails (that
-   * failure is rethrown afterwards). When closing the windows fails and the caller does not take
+   * Its viewers are cut off and its windows closed even when the tabs cannot be saved (that failure
+   * is rethrown afterwards). When closing the windows fails and the caller does not take
    * the failure (`onStopError`), the runtime stays registered as stuck: its parts are stopped but
    * its windows may still be open, so the next start closes them before it opens a second set on
    * the same scope, and the idle reaper or shutdown tries to close it again.
@@ -127,11 +128,11 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
     closing.add(sid);
     let stopped = false;
     try {
-      let beforeStopFailure: { error: unknown } | undefined;
+      let unsaved: { error: unknown } | undefined;
       try {
-        await options.beforeStop?.();
+        if (options.release === undefined) await saveWindows(sid);
       } catch (error) {
-        beforeStopFailure = { error };
+        unsaved = { error };
       }
       try {
         await stopRuntime(sid, options.ended === true);
@@ -140,7 +141,7 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
         options.onStopError(error);
       }
       stopped = true;
-      if (beforeStopFailure) throw beforeStopFailure.error;
+      if (unsaved) throw unsaved.error;
       if (options.release !== undefined) {
         await deps.sessions.release(options.release, sid);
         deps.forget(sid);
@@ -202,16 +203,10 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
     if (stuck.has(sid)) await teardown(sid);
     let started = pending.get(sid);
     if (!started) {
-      started = deps
-        .start(record, {
-          sleeping: sleepingWindows.get(sid),
-          attach: (runtime) => runtimes.set(sid, runtime),
-          detach: () => runtimes.delete(sid),
-        })
-        .then((runtime) => {
-          sleepingWindows.delete(sid);
-          return runtime;
-        });
+      started = deps.start(record, {
+        attach: (runtime) => runtimes.set(sid, runtime),
+        detach: () => runtimes.delete(sid),
+      });
       const current = started;
       pending.set(sid, current);
       void current.catch(() => {
@@ -280,39 +275,17 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
       if (deps.sessions.profileOf(sid) === profileId) return;
       await teardown(sid, { afterStop: () => deps.sessions.setProfile(owner, sid, profileId) });
     },
-    /**
-     * The idle reaper's release: an offline session's windows close, and are remembered so that
-     * it opens them again when its viewer comes back.
-     */
+    /** The idle reaper's release of an offline session, until its viewer comes back. */
     sleep: (sid: string, token: unknown) =>
       deps.lock.run(async () => {
         const current = deps.sessions.get(sid);
         if (!current || current !== token || deps.isOnline(sid)) return;
-        let tabs: Awaited<ReturnType<RegisteredRuntime["tabs"]["tabsMessage"]>> | null = null;
-        await teardown(sid, {
-          async beforeStop() {
-            const runtime = runtimes.get(sid);
-            tabs = runtime && runtime.tabs.size > 0 ? await runtime.tabs.tabsMessage() : null;
-          },
-          async afterStop() {
-            // A temporary tab is not reopened: its context, and the login it held, are gone, and
-            // its address (an email sign-in link, say) must not land in the profile's own context.
-            // Nor is a side panel, which works only beside its page.
-            const kept = tabs?.tabs.filter((tab) => !tab.temp && !tab.panel) ?? [];
-            if (kept.length > 0)
-              sleepingWindows.set(sid, {
-                token: current,
-                profile: deps.sessions.profileOf(sid),
-                urls: kept.map((tab) => tab.url),
-                titles: kept.map((tab) => tab.title ?? ""),
-                active: kept.findIndex((tab) => tab.active),
-              });
-            await deps.sessions.setSleeping(current, true);
-          },
-        });
+        await teardown(sid, { afterStop: () => deps.sessions.setSleeping(current, true) });
       }),
     /** Shutdown: stop every runtime, those still starting too, and forget them all. */
     async stopAll(report: (error: unknown) => void): Promise<void> {
+      // First of all: whatever cuts the rest short, the next gateway opens the same tabs.
+      for (const sid of runtimes.keys()) await saveWindows(sid).catch(report);
       await Promise.allSettled(pending.values());
       for (const runtime of runtimes.values()) await runtime.stop().catch(report);
       runtimes.clear();

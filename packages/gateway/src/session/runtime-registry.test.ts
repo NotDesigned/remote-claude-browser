@@ -24,13 +24,23 @@ const deferred = <T>() => {
   return { promise, resolve, reject };
 };
 
+type Registry = Awaited<ReturnType<typeof fixture>>["registry"];
+
 async function fixture(overrides: Partial<RuntimeRegistryDeps<FakeRuntime>> = {}) {
   let now = 1_000_000;
   const sessions = await createClientSessions({ now: () => now });
   const events: string[] = [];
   const online = new Set<string>();
   const starts: { record: ClientRecord; start: RuntimeStart<FakeRuntime> }[] = [];
-  const state = { stopping: false, mayRun: true };
+  const state = {
+    stopping: false,
+    mayRun: true,
+    failing: false,
+    tabs: [
+      { url: "https://a.test/", title: "A", active: false },
+      { url: "https://b.test/", title: "B", active: true },
+    ] as ReturnType<RegisteredRuntime["tabs"]["list"]>,
+  };
   const deps: RuntimeRegistryDeps<FakeRuntime> = {
     lock: createLifecycleLock(),
     sessions,
@@ -43,19 +53,16 @@ async function fixture(overrides: Partial<RuntimeRegistryDeps<FakeRuntime>> = {}
       const runtime: FakeRuntime = {
         sid: record.sid,
         account: { id: sessions.profileOf(record.sid) },
-        urls: start.sleeping?.urls ?? [],
-        tabs: {
-          size: 2,
-          tabsMessage: async () => ({
-            tabs: [
-              { url: "https://a.test/", active: false },
-              { url: "https://b.test/", active: true },
-            ],
-          }),
-        },
+        urls: record.windows?.urls ?? [],
+        tabs: { list: () => state.tabs },
         stop: vi.fn(async () => {}),
       };
       start.attach(runtime);
+      if (state.failing) {
+        start.detach();
+        throw new Error("exit unreachable");
+      }
+      await sessions.setSleeping(record, false);
       return runtime;
     },
     async disconnect(sid, ended) {
@@ -125,7 +132,7 @@ describe("session runtime registry", () => {
           sid: record.sid,
           account: { id: "default" },
           urls: [],
-          tabs: { size: 0, tabsMessage: async () => ({ tabs: [] }) },
+          tabs: { list: () => [] },
           stop: vi.fn(async () => {}),
         };
         start.attach(runtime);
@@ -228,19 +235,13 @@ describe("session runtime registry", () => {
     expect(starts).toHaveLength(2);
   });
 
-  it("still cuts the viewers off and closes the windows when the caller's first step fails", async () => {
-    const { registry, acquire, events } = await fixture();
+  it("still cuts the viewers off and closes the windows when their addresses cannot be saved", async () => {
+    const { registry, acquire, events, sessions } = await fixture();
     const record = await acquire();
     await registry.ensure(record.sid);
+    vi.spyOn(sessions, "setWindows").mockRejectedValue(new Error("disk full"));
     const afterStop = vi.fn(async () => {});
-    await expect(
-      registry.teardown(record.sid, {
-        beforeStop: async () => {
-          throw new Error("tabs unavailable");
-        },
-        afterStop,
-      }),
-    ).rejects.toThrow("tabs unavailable");
+    await expect(registry.teardown(record.sid, { afterStop })).rejects.toThrow("disk full");
     expect(events).toContain(`disconnect ${record.sid} closing=true`);
     expect(events).toContain(`close ${record.sid} closing=true`);
     expect(registry.has(record.sid)).toBe(false);
@@ -293,8 +294,8 @@ describe("session runtime registry", () => {
     expect(registry.has(record.sid)).toBe(false);
   });
 
-  it("puts an offline session to sleep with its windows and reopens them on the next start", async () => {
-    const { registry, acquire, online, sessions, starts } = await fixture();
+  it("puts an offline session to sleep, and not one that is online or has another owner", async () => {
+    const { registry, acquire, online, sessions } = await fixture();
     const record = await acquire();
     await registry.ensure(record.sid);
     online.add(record.sid);
@@ -306,54 +307,84 @@ describe("session runtime registry", () => {
     await registry.sleep(record.sid, record);
     expect(registry.has(record.sid)).toBe(false);
     expect(sessions.get(record.sid)?.sleepingSince).toBeDefined();
-    const woken = await registry.ensure(record.sid);
-    expect(starts.at(-1)!.start.sleeping).toMatchObject({
-      token: record,
-      profile: "default",
-      urls: ["https://a.test/", "https://b.test/"],
-      active: 1,
-    });
-    expect(woken.urls).toEqual(["https://a.test/", "https://b.test/"]);
-    // Once started, the remembered windows are gone.
-    await registry.teardown(record.sid);
-    await registry.ensure(record.sid);
-    expect(starts.at(-1)!.start.sleeping).toBeUndefined();
+    expect((await registry.ensure(record.sid)).urls).toEqual([
+      "https://a.test/",
+      "https://b.test/",
+    ]);
   });
 
-  it("remembers neither a temporary tab nor a panel when the session goes to sleep", async () => {
-    let tabs: { url: string; active: boolean; temp?: boolean; panel?: boolean }[] = [
-      { url: "https://a.test/", active: false },
-      { url: "chrome-extension://claude/sidepanel.html?tabId=1", active: false, panel: true },
-      { url: "https://claude.ai/magic-link#secret", active: true, temp: true },
-      { url: "https://b.test/", active: false },
-    ];
-    const { registry, acquire, starts } = await fixture({
-      async start(record, start) {
-        starts.push({ record, start });
-        const runtime: FakeRuntime = {
-          sid: record.sid,
-          account: { id: "default" },
-          urls: start.sleeping?.urls ?? [],
-          tabs: { size: tabs.length, tabsMessage: async () => ({ tabs }) },
-          stop: vi.fn(async () => {}),
-        };
-        start.attach(runtime);
-        return runtime;
-      },
-    });
+  it.each([
+    ["it slept", (r: Registry, record: ClientRecord) => r.sleep(record.sid, record)],
+    ["its browser died or was changed", (r: Registry, { sid }: ClientRecord) => r.teardown(sid)],
+    ["the gateway stopped", (r: Registry) => r.stopAll(() => {})],
+  ])("opens a session's pages again after %s", async (_, end) => {
+    const { registry, acquire, sessions } = await fixture();
+    const record = await acquire();
+    await registry.ensure(record.sid);
+    await end(registry, record);
+    const windows = {
+      urls: ["https://a.test/", "https://b.test/"],
+      titles: ["A", "B"],
+      active: 1,
+    };
+    expect(sessions.get(record.sid)?.windows).toEqual(windows);
+    expect((await registry.ensure(record.sid)).urls).toEqual(windows.urls);
+    // They are open now: what waits to be opened is what is there when it ends the next time.
+    expect(sessions.get(record.sid)?.windows).toBeUndefined();
+  });
+
+  it("keeps the pages that wait while the session cannot start", async () => {
+    const { registry, acquire, state } = await fixture();
     const record = await acquire();
     await registry.ensure(record.sid);
     await registry.sleep(record.sid, record);
+    state.failing = true;
+    state.tabs = [{ url: "https://half-open.test/", title: "", active: true }];
+    await expect(registry.ensure(record.sid)).rejects.toThrow("exit unreachable");
+    // Such as a changed exit does, whether it is asleep or still on its way.
+    await registry.teardown(record.sid);
+    state.failing = false;
+    expect((await registry.ensure(record.sid)).urls).toEqual([
+      "https://a.test/",
+      "https://b.test/",
+    ]);
+  });
+
+  it("takes no page along to another profile, nor one from a session that is over", async () => {
+    const { registry, acquire, sessions } = await fixture();
+    const record = await acquire();
     await registry.ensure(record.sid);
-    expect(starts.at(-1)!.start.sleeping).toMatchObject({
+    await registry.switchProfileLocked(record.owner, record.sid, "p-0123456789");
+    expect((await registry.ensure(record.sid)).urls).toEqual([]);
+    const save = vi.spyOn(sessions, "setWindows");
+    await registry.releaseLocked(record.owner, record.sid);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("remembers neither a temporary tab nor a panel, nor a tab without an address yet", async () => {
+    const { registry, acquire, state } = await fixture();
+    state.tabs = [
+      { url: "https://a.test/", title: "A", active: false },
+      { url: "chrome-extension://claude/sidepanel.html", title: "", active: false, panel: true },
+      { url: "https://claude.ai/magic-link#secret", title: "", active: true, temp: true },
+      { url: "", title: "", active: false },
+      { url: "https://b.test/", title: "B", active: false },
+    ];
+    const record = await acquire();
+    await registry.ensure(record.sid);
+    await registry.sleep(record.sid, record);
+    expect(record.windows).toEqual({
       urls: ["https://a.test/", "https://b.test/"],
+      titles: ["A", "B"],
       active: -1,
     });
     // Only temporary tabs: nothing to reopen, so the session starts as a new one would.
-    tabs = [{ url: "https://claude.ai/magic-link#secret", active: true, temp: true }];
-    await registry.sleep(record.sid, record);
     await registry.ensure(record.sid);
-    expect(starts.at(-1)!.start.sleeping).toBeUndefined();
+    state.tabs = [
+      { url: "https://claude.ai/magic-link#secret", title: "", active: true, temp: true },
+    ];
+    await registry.sleep(record.sid, record);
+    expect(record.windows).toBeUndefined();
   });
 
   it("releases a session asleep for a day instead of starting it", async () => {
@@ -400,7 +431,7 @@ describe("session runtime registry", () => {
           sid: record.sid,
           account: { id: "default" },
           urls: [],
-          tabs: { size: 0, tabsMessage: async () => ({ tabs: [] }) },
+          tabs: { list: () => [] },
           stop: vi.fn(async () => {}),
         };
         start.attach(runtime);

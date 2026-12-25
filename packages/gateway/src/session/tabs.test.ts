@@ -1481,6 +1481,24 @@ describe("background tabs put to sleep", () => {
     }
   });
 
+  it("names a tab that opens by the address asked for, until its page says where it is", async () => {
+    const { browser, lifecycle } = setup();
+    browser.autoAttachCreatedTarget = true;
+    browser.nextCreatedTarget = "opened";
+    await lifecycle.handle({ t: "nav", tab: "", action: "newtab", url: "https://slow.test/" });
+    expect(lifecycle.list()).toMatchObject([
+      { id: "opened", url: "https://slow.test/", title: "" },
+    ]);
+    const asleep = lifecycle.addAsleep("https://page.test/chat", "The chat");
+    browser.nextCreatedTarget = "woken";
+    await lifecycle.handle({ t: "nav", tab: asleep, action: "activate" });
+    const woken = { id: "woken", url: "https://page.test/chat", title: "The chat", active: true };
+    expect(lifecycle.list()[1]).toMatchObject(woken);
+    browser.info({ targetId: "woken", type: "page", url: "https://page.test/login", title: "" });
+    expect(lifecycle.list()[1]).toMatchObject({ url: "https://page.test/login", title: "" });
+    lifecycle.dispose();
+  });
+
   it("opens an asleep tab once however often it is activated while it opens", async () => {
     const { browser, lifecycle, page, advance } = setup();
     try {

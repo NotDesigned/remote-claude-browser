@@ -68,6 +68,8 @@ export interface TabLifecycle {
   readonly size: number;
   hubs(): IterableIterator<TabHub>;
   hubFor(tabId: string): TabHub | undefined;
+  /** The tabs as they are at this moment, in the strip's order. */
+  list(): TabMeta[];
   /** Current metadata for a newly connected viewer; lifecycle changes still publish globally. */
   tabsMessage(): Promise<TabsMsg>;
   /**
@@ -511,14 +513,20 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
         throw new Error("This browser has no temporary context");
       browserContextId = await opts.browser.temporaryContext();
     }
+    const address = url === undefined || url.trim() === "" ? NEW_TAB_URL : url;
     const result = (await sendBrowser("Target.createTarget", {
-      url: url === undefined || url.trim() === "" ? NEW_TAB_URL : url,
+      url: address,
       ...(browserContextId === undefined ? {} : { browserContextId }),
     })) as { targetId?: unknown } | undefined;
     if (typeof result?.targetId !== "string") {
       throw new Error("Target.createTarget returned no targetId");
     }
     const targetId = result.targetId;
+    // Until its page has got so far as to say it, which takes long over a slow exit.
+    if (!targetInfo.has(targetId)) {
+      const title = (replaces !== undefined && asleep.get(replaces)?.title) || "";
+      targetInfo.set(targetId, { targetId, type: "page", url: address, title });
+    }
     if (replaces !== undefined && asleep.delete(replaces)) {
       for (const [old, target] of woken) if (target === replaces) woken.set(old, targetId);
       woken.set(replaces, targetId);
@@ -688,6 +696,7 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     hubFor(tabId) {
       return tabs.get(tabId)?.hub;
     },
+    list: () => listed().tabs,
     tabsMessage,
     regroup() {
       arrange();

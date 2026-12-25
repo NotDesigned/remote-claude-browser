@@ -112,7 +112,7 @@ export interface ClientRuntimeDeps {
 export async function createClientRuntime(
   deps: ClientRuntimeDeps,
   record: ClientRecord,
-  { sleeping, attach, detach }: RuntimeStart<ClientRuntime>,
+  { attach, detach }: RuntimeStart<ClientRuntime>,
 ): Promise<ClientRuntime> {
   const { sid } = record;
   const { report } = deps;
@@ -464,11 +464,8 @@ export async function createClientRuntime(
   attach(runtime);
   try {
     if (tabs.size === 0) {
-      const urls =
-        sleeping && sleeping.token === deps.sessions.get(sid) && sleeping.profile === account.id
-          ? sleeping.urls
-          : [];
-      if (urls.length === 0)
+      const { windows } = record;
+      if (!windows)
         await timed("tab", () =>
           tabs.handle({
             t: "nav",
@@ -480,8 +477,8 @@ export async function createClientRuntime(
       else {
         // Only the tab that was shown opens now; the others come back asleep, in their places,
         // and open when activated.
-        const restored = urls.map((url, index) => tabs.addAsleep(url, sleeping!.titles?.[index]));
-        const shown = restored[sleeping!.active] ?? restored[0]!;
+        const restored = windows.urls.map((url, n) => tabs.addAsleep(url, windows.titles[n]));
+        const shown = restored[windows.active] ?? restored[0]!;
         await timed("tab", () => tabs.handle({ t: "nav", tab: shown, action: "activate" }));
       }
     }
