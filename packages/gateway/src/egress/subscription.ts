@@ -1,4 +1,5 @@
-import { parse } from "yaml";
+import type { SkippedProxyNode } from "@mirror/protocol";
+import { isScalar, parseDocument, visit } from "yaml";
 import type { MihomoProxy, MihomoProxyType } from "./mihomo";
 
 const fields: Record<MihomoProxyType, readonly string[]> = {
@@ -81,33 +82,98 @@ function asFormatError<T>(parse: () => T): T {
   }
 }
 
-/** Subscription globals are never imported: no remote rules, listeners, scripts or providers. */
-export function parseSubscription(content: string): MihomoProxy[] {
-  return asFormatError(() => parseSubscriptionText(content));
+export interface Subscription {
+  /** No two of them have the same name at the same address. */
+  nodes: MihomoProxy[];
+  /** The ones left out. The person cannot edit a provider's list: one must not cost all others. */
+  skipped: SkippedProxyNode[];
 }
 
-function parseSubscriptionText(content: string): MihomoProxy[] {
+/** What makes two entries of one list the same node. */
+export const nodeAddress = (node: MihomoProxy) => `${node.type}\0${node.server}\0${node.port}`;
+export const nodeIdentity = (node: MihomoProxy) => `${nodeAddress(node)}\0${node.name}`;
+
+/**
+ * Subscription globals are never imported: no remote rules, listeners, scripts or providers.
+ * Refused as a whole only when it is no list of nodes, or has none that can be used.
+ */
+export function parseSubscription(content: string): Subscription {
+  const nodes: MihomoProxy[] = [];
+  const skipped: SkippedProxyNode[] = [];
+  const listed = new Set<string>();
+  asFormatError(() => readEntries(content)).forEach(({ name, read }, index) => {
+    try {
+      const node = asFormatError(() => validateProxy(read()));
+      if (listed.has(nodeIdentity(node)))
+        throw new SubscriptionFormatError("和前面的一个节点同名、同服务器");
+      listed.add(nodeIdentity(node));
+      nodes.push(node);
+    } catch (error) {
+      skipped.push({ name: name || `第 ${index + 1} 个节点`, reason: (error as Error).message });
+    }
+  });
+  if (!nodes.length)
+    throw new SubscriptionFormatError(
+      `没有可用的节点。「${skipped[0]!.name}」：${skipped[0]!.reason}`,
+    );
+  return { nodes, skipped };
+}
+
+/** The entries of a list, read one by one, with the names they go by if they cannot be. */
+function readEntries(content: string): { name?: string; read(): unknown }[] {
   let text = content.trim();
   if (!text) throw new SubscriptionFormatError("代理源内容不能为空");
   if (/^[A-Za-z0-9+/_=\s-]+$/.test(text)) {
     const decoded = Buffer.from(text.replace(/\s/g, ""), "base64url").toString("utf8").trim();
     if (decoded.includes("://")) text = decoded;
   }
-  if (/^(socks5?|https?|ss|vmess|vless|trojan|hy2|hysteria2):\/\//i.test(text))
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text))
     return text
       .split(/\r?\n/)
       .filter((line) => line.trim())
-      .map((line) => validateProxy(parseShareLink(line.trim())));
+      .map((line) => ({ name: linkName(line.trim()), read: () => parseShareLink(line.trim()) }));
   let data: { proxies?: unknown } | unknown[];
   try {
-    data = parse(text, { maxAliasCount: 0 });
+    data = readYaml(text);
   } catch {
     throw new SubscriptionFormatError("订阅格式错误；请提供 Mihomo YAML/JSON 或代理分享链接");
   }
   const nodes = Array.isArray(data) ? data : data?.proxies;
   if (!Array.isArray(nodes) || nodes.length === 0)
     throw new SubscriptionFormatError("订阅需要包含 proxies 节点列表");
-  return nodes.map(validateProxy);
+  return nodes.map((node: { name?: unknown } | null) => ({
+    name: typeof node?.name === "string" ? node.name.trim() : undefined,
+    read: () => node,
+  }));
+}
+
+function linkName(link: string): string | undefined {
+  try {
+    return decodeURIComponent(link.split("#")[1] ?? "");
+  } catch {
+    return undefined;
+  }
+}
+
+/** Settings whose value is a text even when it is written like a number, as many lists do. */
+const texts = new Set<unknown>(["name", "username", "password", "obfs-password", "short-id"]);
+
+/** YAML (and so JSON) without aliases or keys given twice. */
+function readYaml(text: string) {
+  // The library compares every key with every other one of its mapping: minutes for a large file.
+  const document = parseDocument(text, { uniqueKeys: false });
+  if (document.errors[0]) throw document.errors[0];
+  visit(document, {
+    Map(_, { items }) {
+      const keys = items.map(({ key }) => (isScalar(key) ? key.value : key));
+      if (new Set(keys).size < keys.length) throw new Error("a key is given twice");
+    },
+    Pair(_, { key, value }) {
+      if (isScalar(key) && texts.has(key.value) && isScalar(value))
+        if (typeof value.value === "number") value.value = value.source;
+    },
+  });
+  return document.toJS({ maxAliasCount: 0 });
 }
 
 export function validateProxy(value: unknown): MihomoProxy {
@@ -167,6 +233,45 @@ export function validateProxy(value: unknown): MihomoProxy {
   return structuredClone(node) as MihomoProxy;
 }
 
+/**
+ * ss://<credentials>@server:port, with "method:password" as base64 or percent-encoded, or the older
+ * form with all of "method:password@server:port" in the base64.
+ */
+function parseShadowsocksLink(text: string): Record<string, unknown> {
+  const [body = "", fragment = ""] = text.slice(5).split("#");
+  const whole = body.includes("@") ? body : decodeBase64(body);
+  const at = whole === body ? whole.indexOf("@") : whole.lastIndexOf("@");
+  // Not left to URL: it writes the "=" that ends the base64 as "%3D", which reads as more base64.
+  const uri = new URL(`ss://${whole.slice(at + 1)}`);
+  if (uri.search) throw new SubscriptionFormatError("Shadowsocks 插件参数暂不支持");
+  let credentials = whole.slice(0, at);
+  if (whole === body) {
+    credentials = decodeURIComponent(credentials);
+    if (!credentials.includes(":")) credentials = decodeBase64(credentials);
+  }
+  const split = credentials.indexOf(":");
+  if (split < 1) throw new SubscriptionFormatError("Shadowsocks 分享链接需要加密方式和密码");
+  return {
+    name: decodeURIComponent(fragment) || "Shadowsocks",
+    type: "ss",
+    server: uri.hostname.replace(/^\[|\]$/g, ""),
+    port: Number(uri.port),
+    cipher: credentials.slice(0, split),
+    password: credentials.slice(split + 1),
+    udp: true,
+  };
+}
+
+/** Text in base64 of either alphabet, padded or not. Buffer alone skips what is not base64. */
+function decodeBase64(value: string): string {
+  try {
+    if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(value)) throw new Error("not base64");
+    return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(value, "base64url"));
+  } catch {
+    throw new SubscriptionFormatError("Shadowsocks 分享链接需要有效的 base64");
+  }
+}
+
 function parseShareLink(text: string): Record<string, unknown> {
   if (text.startsWith("vmess://")) {
     let v: Record<string, string>;
@@ -204,26 +309,7 @@ function parseShareLink(text: string): Record<string, unknown> {
     }
     return result;
   }
-  if (text.startsWith("ss://")) {
-    const [body = "", fragment = ""] = text.slice(5).split("#");
-    const uri = new URL(
-      `ss://${body.includes("@") ? body : Buffer.from(body, "base64url").toString("utf8")}`,
-    );
-    if (uri.search) throw new SubscriptionFormatError("Shadowsocks 插件参数暂不支持");
-    const credentials = uri.password
-      ? `${decodeURIComponent(uri.username)}:${decodeURIComponent(uri.password)}`
-      : Buffer.from(uri.username, "base64url").toString("utf8");
-    const split = credentials.indexOf(":");
-    return {
-      name: decodeURIComponent(fragment) || "Shadowsocks",
-      type: "ss",
-      server: uri.hostname.replace(/^\[|\]$/g, ""),
-      port: Number(uri.port),
-      cipher: credentials.slice(0, split),
-      password: credentials.slice(split + 1),
-      udp: true,
-    };
-  }
+  if (text.startsWith("ss://")) return parseShadowsocksLink(text);
   const uri = new URL(text);
   const type = uri.protocol.slice(0, -1);
   const name = decodeURIComponent(uri.hash.slice(1)) || uri.hostname;
@@ -252,6 +338,8 @@ function parseShareLink(text: string): Record<string, unknown> {
       ...(type.startsWith("socks") ? { udp: true } : {}),
     };
   }
+  if (!["hy2", "hysteria2", "vless", "trojan"].includes(type))
+    throw new SubscriptionFormatError("不支持的代理分享链接");
   const p = uri.searchParams;
   const supported = new Set([
     "type",
@@ -274,8 +362,9 @@ function parseShareLink(text: string): Record<string, unknown> {
     "insecure",
     "allowInsecure",
   ]);
-  for (const key of p.keys())
-    if (!supported.has(key)) throw new SubscriptionFormatError(`分享链接不支持参数 ${key}`);
+  for (const [key, value] of p)
+    if (!supported.has(key) && value && !(key === "headerType" && value === "none"))
+      throw new SubscriptionFormatError(`分享链接不支持参数 ${key}`);
   if (["hy2", "hysteria2"].includes(type))
     return {
       ...base,
@@ -285,8 +374,6 @@ function parseShareLink(text: string): Record<string, unknown> {
       ...(p.get("obfs") ? { obfs: p.get("obfs"), "obfs-password": p.get("obfs-password") } : {}),
       ...(p.get("insecure") === "1" ? { "skip-cert-verify": true } : {}),
     };
-  if (!["vless", "trojan"].includes(type))
-    throw new SubscriptionFormatError("不支持的代理分享链接");
   const result: Record<string, unknown> = {
     ...base,
     type,
