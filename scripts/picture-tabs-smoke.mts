@@ -137,10 +137,12 @@ try {
     const { x, y, width, height } = (await field.boundingBox())!;
     await page.mouse.click(x + width - 8, y + height / 2);
     await page.keyboard.type(text);
-    assert.equal(await field.inputValue(), whole);
+    // Here it shows what the page has heard of it once that has said so, a round trip later.
     await waitFor(
-      "the text to reach the page",
-      async () => (await remote(tab, "document.getElementById('field').value")) === whole,
+      "the text to reach the page, and to show here",
+      async () =>
+        (await remote(tab, "document.getElementById('field').value")) === whole &&
+        (await field.inputValue()) === whole,
       { timeoutMs: 5_000, pollMs: 50 },
     );
   };
