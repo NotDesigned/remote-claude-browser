@@ -9,8 +9,8 @@ import { fileURLToPath } from "node:url";
 
 const bootstrap = fileURLToPath(new URL("bootstrap.sh", import.meta.url));
 
-/** Runs the script in an empty directory with stand-ins for docker and curl. */
-async function run(t, settings = {}) {
+/** Runs the script in an empty directory with stand-ins for docker and curl, which gets an answer only from `reachable`. */
+async function run(t, settings = {}, published = "127.0.0.1:3010", reachable = published) {
   const directory = await mkdtemp(join(tmpdir(), "bootstrap-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const bin = join(directory, "bin");
@@ -19,11 +19,15 @@ async function run(t, settings = {}) {
     await writeFile(join(bin, name), `#!/bin/sh\n${body}\n`);
     await chmod(join(bin, name), 0o755);
   };
-  await program("docker", `case "$*" in *port*) echo 127.0.0.1:3010 ;; esac`);
-  await program("curl", `echo '{"ok":true,"browser":true}'`);
+  await program("docker", `case "$*" in *port*) echo "${published}" ;; esac`);
+  await program(
+    "curl",
+    `case "$*" in *"http://${reachable}/healthz"*) echo '{"ok":true,"browser":true}' ;; *) exit 7 ;; esac`,
+  );
   const start = () =>
     promisify(execFile)("bash", [bootstrap], {
       cwd: directory,
+      timeout: 5000,
       env: { PATH: `${bin}:${process.env.PATH}`, ...settings },
     });
   const { stdout } = await start();
@@ -49,4 +53,16 @@ test("settings given in the environment are kept in .env", async (t) => {
   assert.match(env, /^COMPOSE_FILE=compose\.yml$/m);
   assert.match(env, /^MIRROR_PUBLIC_ORIGIN=http:\/\/127\.0\.0\.1:4010$/m);
   assert.doesNotMatch(env, /^SERVER_BIND=/m);
+});
+
+test("the server is asked where it is published, on loopback when that is everywhere", async (t) => {
+  for (const [published, reachable] of [
+    ["10.0.0.5:3010", "10.0.0.5:3010"],
+    ["0.0.0.0:3010", "127.0.0.1:3010"],
+    ["[::]:3010", "127.0.0.1:3010"],
+    ["[::1]:3010", "[::1]:3010"],
+  ]) {
+    const { stdout } = await run(t, {}, published, reachable);
+    assert.ok(stdout.includes(`ready at http://${reachable}\n`), published);
+  }
 });
