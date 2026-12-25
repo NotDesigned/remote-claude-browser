@@ -3,7 +3,7 @@
  * (The gateway half is gateway/src/session/tabs.ts.)
  * Renders the tab list and forwards browser navigation actions.
  */
-import type { Down, TabId, TabMeta, Up } from "@mirror/protocol";
+import type { Down, TabGroup, TabId, TabMeta, Up } from "@mirror/protocol";
 import { Icon } from "../ui";
 
 type ChromeState = Extract<Down, { t: "chrome" }>;
@@ -30,9 +30,43 @@ export const ASLEEP_TAB_HINT = "已休眠：在后台久未查看，网页已关
 /** What the Claude extension's panel is, for its tooltip. It stands beside the page it works on. */
 const PANEL_HINT = "Claude 面板：操作它左边的那个标签页";
 
-/** Of many tabs, or on a phone, the one that comes to the front may be out of sight. */
-const bringInSight = (tab: HTMLElement | null) =>
-  tab?.scrollIntoView({ block: "nearest", inline: "nearest" });
+const GROUP_COLOURS: Record<TabGroup["color"], string> = {
+  grey: "var(--group-grey)",
+  blue: "var(--group-blue)",
+  red: "var(--group-red)",
+  yellow: "var(--group-yellow)",
+  green: "var(--group-green)",
+  pink: "var(--group-pink)",
+  purple: "var(--group-purple)",
+  cyan: "var(--group-cyan)",
+  orange: "var(--group-orange)",
+};
+/** What the Claude extension puts in front of its group's title, and what that says. */
+const GROUP_MARKS: [string, string][] = [
+  ["⌛", "进行中"],
+  ["🔔", "等你处理"],
+  ["✅", "已完成"],
+];
+
+function readGroup({ id, title, color }: TabGroup) {
+  const [mark = "", state] = GROUP_MARKS.find(([mark]) => title.startsWith(mark)) ?? [];
+  return {
+    label: `tab-group-${id}`,
+    title,
+    mark,
+    state,
+    name: title.slice(mark.length).trim(),
+    colour: { "--group": GROUP_COLOURS[color] },
+  };
+}
+
+/**
+ * Of many tabs, or on a phone, the one that comes to the front may be out of sight, and the one in
+ * front may get there as others come before it: a ref for each place is called again at the next.
+ */
+const bringInSight: ((tab: HTMLElement | null) => void)[] = [];
+const inSightAt = (place: number) =>
+  (bringInSight[place] ??= (tab) => tab?.scrollIntoView({ block: "nearest", inline: "nearest" }));
 
 export function TabStrip({
   tabs,
@@ -46,7 +80,7 @@ export function TabStrip({
     <nav id="tabstrip" aria-label="Browser tabs">
       <div className="tabstrip-tabs">
         <div role="tablist">
-          {tabs.map((tab) => {
+          {tabs.flatMap((tab, index) => {
             const chrome = chromeByTab[tab.id];
             const url = chrome?.url ?? tab.url;
             const loading = chrome?.loading ?? false;
@@ -60,15 +94,18 @@ export function TabStrip({
                 : tab.panel
                   ? PANEL_HINT
                   : url;
-            return (
+            const group = tab.group && readGroup(tab.group);
+            const shown = (
               <div
                 className="browser-tab"
                 data-active={tab.active || undefined}
                 data-loading={loading || undefined}
                 data-temp={temp || undefined}
                 data-asleep={asleep || undefined}
+                data-group={!!group || undefined}
+                style={group?.colour}
                 key={tab.id}
-                ref={tab.active ? bringInSight : undefined}
+                ref={tab.active ? inSightAt(index) : undefined}
               >
                 <button
                   className="tab-activate"
@@ -77,9 +114,15 @@ export function TabStrip({
                   aria-selected={tab.active}
                   aria-controls="mirror-host"
                   aria-label={temp ? `临时 ${label}` : asleep ? `已休眠 ${label}` : undefined}
+                  aria-describedby={group?.label}
                   title={hint}
                   onClick={() => onActivate(tab.id)}
                 >
+                  {group?.mark && (
+                    <span className="tab-mark" aria-hidden="true">
+                      {group.mark}
+                    </span>
+                  )}
                   {loading && <span className="spinner" aria-label="Loading" title="网页加载中" />}
                   {tab.favicon === undefined ? (
                     <Icon name={tab.panel ? "panel" : "globe"} />
@@ -116,6 +159,26 @@ export function TabStrip({
                 </button>
               </div>
             );
+            if (!group || tab.group?.id === tabs[index - 1]?.group?.id) return [shown];
+            return [
+              <span
+                className="tab-group"
+                role="status"
+                id={group.label}
+                data-group
+                style={group.colour}
+                title={group.title}
+                key={group.label}
+              >
+                <span className="sr-only">标签页组</span>
+                <span className="tab-group-title">
+                  {group.mark && <span aria-hidden="true">{group.mark}</span>}
+                  {group.name}
+                </span>
+                {group.state && <span className="sr-only">{group.state}</span>}
+              </span>,
+              shown,
+            ];
           })}
         </div>
         <button

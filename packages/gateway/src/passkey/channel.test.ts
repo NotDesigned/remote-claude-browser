@@ -24,6 +24,8 @@ function fakeBrowser(attaching?: Promise<void>) {
   let loads = 0;
   let alive = true;
   let hung = false;
+  /** What attaching gives after the next load, before it gives the new worker. */
+  let replaced: (() => string)[] = [];
   let refusal: string | undefined;
   let proxy: Record<string, Listener> = {};
   let context = vm.createContext({});
@@ -64,15 +66,19 @@ function fakeBrowser(attaching?: Promise<void>) {
   const channel = openPasskeyChannel(
     {
       isAlive: () => alive,
-      async send(_session, method, params) {
+      async send(session, method, params) {
         expect(method).toBe("Runtime.evaluate");
+        if (session !== `session-${loads}`) return new Promise(() => {});
         if (!alive) throw new Error("Target closed");
         if (hung) return new Promise(() => {});
         const value = (await vm.runInContext(params!.expression as string, context)) as unknown;
         return { result: { value: value === undefined ? undefined : structuredCloneOf(value) } };
       },
     },
-    { attach: async () => `session-${loads}`, reload: async () => load() },
+    {
+      attach: async () => (loads > 1 && replaced.shift()?.()) || `session-${loads}`,
+      reload: async () => load(),
+    },
     { event: (event) => events.push(event), lost },
   );
   return {
@@ -83,6 +89,15 @@ function fakeBrowser(attaching?: Promise<void>) {
     /** Chrome tells the extension something. */
     chrome: (name: string, value: unknown) => proxy[name]!(value),
     crash: () => (hung = true),
+    /** The next worker takes the place of one that runs, which is still listed for a moment. */
+    lingers() {
+      replaced = [
+        () => "session-0",
+        () => {
+          throw new Error("No target with given id found");
+        },
+      ];
+    },
     die: () => (alive = false),
     refuse: (message: string | undefined) => (refusal = message),
     get loads() {
@@ -189,6 +204,20 @@ describe("the channel to the browser's extension", () => {
     await settle();
     expect(browser.events).toEqual([{ request: 6, kind: "get", options: "{}" }]);
     expect(await browser.channel.answer("get", 6, { responseJson: "{}" })).toBeNull();
+  });
+
+  it("finds the new worker where the one it replaces is still listed", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const browser = fakeBrowser();
+    await settle();
+    browser.crash();
+    browser.lingers();
+    await vi.advanceTimersByTimeAsync(30_000);
+    browser.chrome("get", { requestId: 6, requestDetailsJson: "{}" });
+    await settle();
+    expect(browser.events).toHaveLength(1);
+    expect(browser.loads).toBe(2);
+    expect(browser.lost).toHaveBeenCalledTimes(1);
   });
 
   it("ends with the browser, and says nothing more once it is closed", async () => {

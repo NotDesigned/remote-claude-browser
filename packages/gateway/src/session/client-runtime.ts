@@ -176,6 +176,7 @@ export async function createClientRuntime(
       dialogs.onFront(tab);
       pixels.front(tab);
     },
+    groups: account.tabGroups,
   });
   const dialogs = createPageDialogs({
     sid,

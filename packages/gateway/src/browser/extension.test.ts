@@ -43,6 +43,7 @@ describe("the gateway's extension in the browser", () => {
       const worker = await readFile(join(directory, manifest.background.service_worker), "utf8");
       expect(worker).toContain("zoomPage");
       expect(worker).toContain("webAuthenticationProxy");
+      expect(worker).not.toContain("tabGroups");
     },
   );
 
@@ -85,6 +86,7 @@ describe("the gateway's extension in the browser", () => {
       "debugger",
       "webAuthenticationProxy",
       "management",
+      "tabGroups",
     ]);
     expect(await extension.call("async (a, b) => a + b", 'quo"te', "b")).toBe(42);
     expect(send).toHaveBeenCalledWith("session", "Runtime.evaluate", {

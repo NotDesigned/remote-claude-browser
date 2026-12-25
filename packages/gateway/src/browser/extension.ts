@@ -1,7 +1,8 @@
 /**
  * The gateway's one extension in each profile's browser, for what only an extension can do: zoom a
- * single tab (browser-zoom.ts), tell and change which window it is in, and answer a site's passkey
- * request (passkey/channel.ts). Pages cannot see it. It is loaded over the private debugging pipe.
+ * single tab (browser-zoom.ts), tell and change which window it is in, answer a site's passkey request
+ * (passkey/channel.ts) and, beside the Claude extension, tell the tab groups (tab-groups.ts). Pages
+ * cannot see it. It is loaded over the private debugging pipe.
  */
 import { createHash } from "node:crypto";
 import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
@@ -11,10 +12,7 @@ import { withDeadline } from "../deadline";
 import { ZOOM_WORKER } from "./browser-zoom";
 import type { BrowserHandle } from "./launch";
 import type { Bounds } from "./pixel-window";
-
-const WORKER = ZOOM_WORKER + PASSKEY_WORKER;
-/** Named after its content: Chrome keeps running the worker it registered first under a name. */
-const WORKER_FILE = `worker-${createHash("sha256").update(WORKER).digest("hex").slice(0, 12)}.js`;
+import { TAB_GROUPS_WORKER } from "./tab-groups";
 
 const ANSWER_MS = 3_000;
 
@@ -42,7 +40,7 @@ export interface Extension extends PasskeyExtension {
 
 /**
  * Rejects where the browser cannot load one, as on a remote browser. With `besideClaude` it can tell
- * whether that extension is installed (claude-extension.ts).
+ * whether that extension is installed (claude-extension.ts), and tells the tab groups.
  */
 export async function installExtension(
   browser: Pick<BrowserHandle, "send" | "sendBrowser" | "attachExtension">,
@@ -54,9 +52,12 @@ export async function installExtension(
   if (!sendBrowser) throw new Error("This browser has no root session");
   // The folder itself stays: the browser's file system has it mounted (browser-filesystem.sh).
   await mkdir(directory, { recursive: true });
+  const worker = ZOOM_WORKER + PASSKEY_WORKER + (besideClaude ? TAB_GROUPS_WORKER : "");
+  // Named after its content: Chrome keeps running the worker it registered first under a name.
+  const workerFile = `worker-${createHash("sha256").update(worker).digest("hex").slice(0, 12)}.js`;
   for (const old of await readdir(directory))
-    if (old !== WORKER_FILE) await rm(join(directory, old), { recursive: true });
-  await writeFile(join(directory, WORKER_FILE), WORKER);
+    if (old !== workerFile) await rm(join(directory, old), { recursive: true });
+  await writeFile(join(directory, workerFile), worker);
   await writeFile(
     join(directory, "manifest.json"),
     JSON.stringify({
@@ -67,9 +68,9 @@ export async function installExtension(
         "tabs",
         "debugger",
         "webAuthenticationProxy",
-        ...(besideClaude ? ["management"] : []),
+        ...(besideClaude ? ["management", "tabGroups"] : []),
       ],
-      background: { service_worker: WORKER_FILE },
+      background: { service_worker: workerFile },
     }),
   );
   const reload = () => sendBrowser("Extensions.loadUnpacked", { path: browserDirectory });
