@@ -16,7 +16,7 @@ const NOW = 20_000;
 
 class DownloadBrowser implements BrowserHandle {
   readonly send = vi.fn(async () => ({}));
-  readonly sendBrowser = vi.fn(async () => ({}));
+  readonly sendBrowser = vi.fn(async (_method: string, _params?: Record<string, unknown>) => ({}));
   private readonly browserCallbacks = new Map<string, Set<(event: never) => void>>();
 
   onSessionEvent<K extends keyof FlatSessionEventMap>(
@@ -155,7 +155,10 @@ describe("download flow", () => {
       });
     }
 
-    expect(browser.sendBrowser).toHaveBeenCalledTimes(1);
+    // Nobody will get that one.
+    expect(browser.sendBrowser.mock.calls.slice(1)).toEqual([
+      ["Browser.cancelDownload", { guid: "guid-unknown" }],
+    ]);
     expect(publish.mock.calls).toEqual([
       [
         {
@@ -484,6 +487,30 @@ describe("download flow", () => {
     );
 
     expect(await readdir(root)).toEqual([]);
+  });
+
+  it("keeps no file of a download that belongs to no session", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mirror-spool-test-"));
+    tempDirs.push(root);
+    const browser = new DownloadBrowser();
+    managers.push(
+      await createDownloadManager({
+        sessionId: "shared-browser",
+        browser,
+        downloadDir: root,
+        sessionForFrame: () => undefined,
+        publish: () => expect.unreachable(),
+      }),
+    );
+    // Chromium has finished it before it hears that nobody wants it.
+    await writeFile(join(root, "guid"), "whole");
+    browser.emit("Browser.downloadWillBegin", {
+      frameId: "unknown",
+      guid: "guid",
+      url: "https://files.test/file",
+      suggestedFilename: "report.txt",
+    });
+    await vi.waitFor(async () => expect(await readdir(root)).toEqual([]));
   });
 
   it("keeps a fully delivered file only for a short retry window", async () => {

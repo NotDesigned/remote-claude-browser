@@ -44,6 +44,7 @@
   "nat.shape:Document.hasFocus": "hardening off: removed when the agent hardening is on",
   "nat.shape:Document.hidden": "hardening off: removed when the agent hardening is on",
   "nat.shape:Document.visibilityState": "hardening off: removed when the agent hardening is on",
+  "nat.shape:Element.animate": "hardening off: removed when the agent hardening is on",
   "nat.shape:Element.attachShadow": "hardening off: removed when the agent hardening is on",
   "nat.shape:Element.attachShadow@child": "hardening off: removed when the agent hardening is on",
   "nat.shape:Element.shadowRoot": "hardening off: removed when the agent hardening is on",

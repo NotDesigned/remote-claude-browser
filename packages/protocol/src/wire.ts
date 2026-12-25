@@ -51,7 +51,7 @@ import type { PageAnswer, PageAsk } from "./asks";
 import { REMOTE_FOCUS_EVENT } from "./focus";
 import type { NotifyContent, NotifyEventType, NotifyPermission, NotifyPolicy } from "./notify";
 import type { eventWithTime } from "./rrweb";
-import { WORKING_MARK_ANIMATION } from "./working-mark";
+import { SCRIPT_ANIMATIONS } from "./script-animations";
 import { withoutSteps, withSteps } from "./node-ids";
 
 /** A tab is identified by its CDP targetId. */
@@ -161,9 +161,9 @@ export const CAP_LINK = "link1";
 
 /**
  * Custom events whose latest one is part of a page's state: a synthesized snapshot carries the
- * latest of each (per payload id for the working mark).
+ * latest of each (for script animations, of each element).
  */
-export const STICKY_CUSTOM_TAGS: readonly string[] = [REMOTE_FOCUS_EVENT, WORKING_MARK_ANIMATION];
+export const STICKY_CUSTOM_TAGS: readonly string[] = [REMOTE_FOCUS_EVENT, SCRIPT_ANIMATIONS];
 
 /** The `ids` a viewer's connection asks for when it reads node ids as steps (node-ids.ts). */
 export const IDS_AS_STEPS = "steps";
@@ -557,8 +557,12 @@ export type Up =
   | {
       t: "nav";
       tab: TabId;
-      /** `claude`: open the panel of the Claude extension for this tab. */
-      action: "go" | "back" | "fwd" | "reload" | "newtab" | "close" | "activate" | "claude";
+      /**
+       * `claude`: open the panel of the Claude extension for this tab. `ungroup`: all tabs of its tab
+       * group leave it.
+       */
+      action:
+        "go" | "back" | "fwd" | "reload" | "newtab" | "close" | "activate" | "claude" | "ungroup";
       url?: string;
       /** With `newtab`: open it in the session's temporary browser context (see TabMeta.temp). */
       temp?: boolean;

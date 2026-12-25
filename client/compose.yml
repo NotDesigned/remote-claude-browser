@@ -19,7 +19,7 @@ services:
     environment:
       SERVER_SSH_HOST: ${SERVER_SSH_HOST:?Set SERVER_SSH_HOST in .env}
       SERVER_SSH_PORT: ${SERVER_SSH_PORT:-22}
-      SERVER_SSH_USER: ${SERVER_SSH_USER:-root}
+      SERVER_SSH_USER: ${SERVER_SSH_USER:?Set SERVER_SSH_USER in .env}
       SERVER_PORT: ${SERVER_PORT:-3010}
     volumes:
       - ./ssh:/ssh:ro

@@ -765,6 +765,7 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
           case "fwd":
           case "reload":
           case "claude":
+          case "ungroup":
             throw new Error(`navigation action ${msg.action} is not a tab command`);
         }
       }),

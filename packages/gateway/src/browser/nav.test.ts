@@ -64,6 +64,19 @@ describe("createNavHandler", () => {
     expect(normalizeNavigationUrl("//scheme-relative.test/x")).toBe(
       "https://scheme-relative.test/x",
     );
+    expect(normalizeNavigationUrl("about:blank")).toBe("about:blank");
+    expect(() => normalizeNavigationUrl("file:///etc/passwd")).toThrow("HTTP");
+    expect(() => normalizeNavigationUrl("mailto:me@example.test")).toThrow("HTTP");
+  });
+
+  it("takes a host with its port for an address", () => {
+    for (const typed of [
+      "example.test:8443",
+      "nas:5001/path",
+      "localhost:3000?a#b",
+      "192.0.2.7:80",
+    ])
+      expect(normalizeNavigationUrl(typed)).toBe(`https://${typed}`);
   });
 
   it("uses history entries for back/fwd and does nothing at history boundaries", async () => {

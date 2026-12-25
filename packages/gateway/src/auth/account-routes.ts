@@ -7,7 +7,7 @@ import { ClientSessionError, type createClientSessions } from "../session/client
 import type { createLifecycleLock } from "../session/lifecycle-lock";
 import type { AttemptLimiter } from "./attempt-limiter";
 import { userSessionToken } from "./user-gate";
-import { UserStoreError, type UserStore } from "./users";
+import { usernameKey, UserStoreError, type UserStore } from "./users";
 
 /** Account routes answer `{ error: message, code }`; anything else is Fastify's default 500. */
 export const accountErrors: ErrorStyle = (error) =>
@@ -64,8 +64,12 @@ export function registerAccountRoutes(
       if (request.body?.password === undefined)
         throw new UserStoreError(400, "USER_PASSWORD", "请输入新密码");
       // The check runs outside the lifecycle lock, so a slow or repeated one holds up nobody
-      // else's sessions, and under the same per-IP and per-user limits as signing in.
-      const attempt = options.attempts.begin([request.ip, `user:${user.id}`]);
+      // else's sessions, and under the same limits as signing in.
+      const attempt = options.attempts.begin({
+        ip: request.ip,
+        name: usernameKey(user.username),
+        holder: user.id,
+      });
       if (!attempt) {
         reply.header("retry-after", "2");
         throw new UserStoreError(429, "TOO_MANY_ATTEMPTS", "尝试次数较多，请稍后再试");

@@ -7,7 +7,7 @@ import { test } from "node:test";
 
 const read = (name) => readFile(new URL(name, import.meta.url), "utf8");
 
-test("the browser never offers to save a password or other details", async () => {
+test("the browser opens no window of its own over a page", async () => {
   const policies = JSON.parse(await read("./browser-policies.json"));
   // "Save password?" and its leak warning are Chromium's own windows, which the picture shows and
   // input cannot reach. Saved site logins are cookies, which these leave alone.
@@ -18,6 +18,8 @@ test("the browser never offers to save a password or other details", async () =>
   assert.equal(policies.TranslateEnabled, false);
   // Its red lines would show in picture mode, and its dictionary comes from outside.
   assert.equal(policies.SpellcheckEnabled, false);
+  // Its preview opens where nobody sees it, and the page stands still until somebody closes it.
+  assert.equal(policies.PrintingEnabled, false);
   assert.equal(policies.DefaultNotificationsSetting, 2);
   assert.equal(policies.DefaultBrowserSettingEnabled, false);
   assert.equal(policies.BrowserSignin, 0);

@@ -229,7 +229,9 @@ try {
     await click(panel.getByRole("button", { name: `编辑来源「${sourceName}订阅」`, exact: true }));
     await subscriptionUrl.fill("https://example.com/updated-subscription");
     await click(panel.getByRole("button", { name: "保存来源", exact: true }));
-    await panel.getByText("来源已更新。", { exact: true }).waitFor();
+    await panel
+      .getByText("来源已更新。有 1 个节点不能用，没有导入：「新协议」（不支持的代理类型）。")
+      .waitFor();
     assert.equal(operations.at(-1).input.url, "https://example.com/updated-subscription");
     assert.match(dialogs.at(-1), /2 个浏览器配置、1 个 CPA 授权/);
     await click(panel.getByRole("button", { name: `刷新订阅「${sourceName}订阅」`, exact: true }));

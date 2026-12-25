@@ -22,6 +22,19 @@ it("forgets a page's frames when its main frame commits a new document or its se
   expect(frames.sessions).toBe(0);
 });
 
+it("knows a frame from its first address on, as a download shows nothing there", () => {
+  const owners = new Map<string, string>();
+  const frames = createSessionFrames(owners);
+  frames.navigated("page", { id: "main" }, "s1");
+  frames.started("page", "hidden", "s1");
+  expect(owners.get("hidden")).toBe("s1");
+  // The page is on its way to another address, and still there: that may be a download too.
+  frames.started("page", "main", "s1");
+  expect(owners.has("hidden")).toBe(true);
+  frames.navigated("page", { id: "main" }, "s1");
+  expect([...owners.keys()]).toEqual(["main"]);
+});
+
 it("keeps only the most recent frames of a page that never navigates", () => {
   const owners = new Map<string, string>();
   const frames = createSessionFrames(owners);

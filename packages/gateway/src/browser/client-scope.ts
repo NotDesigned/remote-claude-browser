@@ -24,6 +24,8 @@ export interface ClientBrowserScope extends BrowserHandle {
   isTemporary(targetId: string): boolean;
   /** Opens Claude's side panel for the page its window shows, and returns it: a page of its own. */
   openClaudePanel(targetId: string): Promise<string>;
+  /** Ends the tab group of a page, or of the page a panel works on. */
+  ungroup(targetId: string): Promise<void>;
   /** The person did something in this page. */
   used(targetId: string): void;
   /** Stop facade callbacks without closing the physical browser or releasing live ownership. */
@@ -84,6 +86,7 @@ export interface ClientBrowserPoolOptions {
   windowSize?: { width: number; height: number };
   /** The gateway's extension, where the browser has it: it tells where a tab is (adopt). */
   placeOf?: Extension["placeOf"] | undefined;
+  ungroup?: Extension["ungroup"] | undefined;
   /** The Claude extension, where the profile has it. */
   claude?: ClaudeExtension | undefined;
 }
@@ -561,6 +564,11 @@ export function createClientBrowserPool(
           openingPanels.set(targetId, opening);
         }
         return opening;
+      },
+      async ungroup(targetId) {
+        ensureActive();
+        if (!ownsTarget(targetId)) throw new Error("This page is not the session's");
+        await options.ungroup?.(panels.get(targetId) ?? targetId);
       },
       used(targetId) {
         if (ownsTarget(targetId)) noteUse(targetId);

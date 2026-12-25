@@ -9,6 +9,7 @@ import type {
   FrontendUser,
   RemoteCcTokenKind,
 } from "@mirror/protocol";
+import type { UserStore } from "../auth/users";
 import { codeAnswer, type ErrorStyle } from "../http-errors";
 import type { MihomoProxy } from "../egress/mihomo";
 import { every } from "../periodic";
@@ -90,12 +91,17 @@ export function clientProfile(record: ProfileRecord, nodeName: (id: string) => s
   };
 }
 
-/** Password changes end workbench logins. Only access changes revoke device tokens here. */
-export function accountChangeRevokesRemoteCc(
-  before: Pick<FrontendUser, "role" | "enabled"> | undefined,
-  after: Pick<FrontendUser, "role" | "enabled">,
-): boolean {
-  return before?.role !== after.role || !after.enabled;
+/**
+ * A user whose role changes or who is disabled loses the approved computers and exit hosts, whoever
+ * makes the change. Password changes end workbench logins only.
+ */
+export function revokeRemoteCcWithAccess(
+  users: Pick<UserStore, "onUserChange">,
+  store: Pick<RemoteCcStore, "removeUser">,
+): void {
+  users.onUserChange((before, after) => {
+    if (before.role !== after.role || !after.enabled) store.removeUser(after.id);
+  });
 }
 
 /** remote-cc routes answer `{ error: code, message }`; anything else is logged as a failure. */

@@ -147,6 +147,7 @@ describe("P2 viewer tab strip", () => {
     });
     const claude: TabGroup = { id: 7, title: "🔔Claude", color: "orange" };
     const other: TabGroup = { id: 8, title: "Claude (MCP)", color: "yellow" };
+    const send = vi.fn();
     const strip = TabStrip({
       tabs: [
         tab("mail"),
@@ -155,12 +156,12 @@ describe("P2 viewer tab strip", () => {
         tab("code", other),
         tab("news"),
       ],
-      send: vi.fn(),
+      send,
       onActivate: vi.fn(),
     });
     const labels = new Map(
       children(strip).flatMap((node) =>
-        node.props.className === "tab-group" ? [[node.props.id, node]] : [],
+        node.props.role === "status" ? [[node.props.id, node]] : [],
       ),
     );
     const shown = children(strip).filter(
@@ -182,10 +183,14 @@ describe("P2 viewer tab strip", () => {
       );
     expect(heard("tab-group-7")).toEqual(["标签页组", "等你处理"]);
     expect(heard("tab-group-8")).toEqual(["标签页组"]);
-    expect(labels.get("tab-group-7")!.props).toMatchObject({
+    const [group] = children(strip).filter(({ props }) => props.className === "tab-group");
+    expect(group!.props).toMatchObject({
       title: "🔔Claude",
       style: { "--group": "var(--group-orange)" },
     });
+    const end = children(group!).find(({ props }) => props["aria-label"] === "取消标签页组 Claude");
+    (end!.props.onClick as () => void)();
+    expect(send).toHaveBeenCalledWith({ t: "nav", tab: "shop", action: "ungroup" });
   });
 
   it("brings the tab in front in sight as it gets there, and as others come before it", () => {

@@ -26,6 +26,13 @@ function lostNodesMessage({ name, lost }: ProxySourceChange): string | null {
   return `「${name}」里已没有「${shown}」${more}。绑定它们的 ${bound.join("、")}失去出口，请重新选择节点。`;
 }
 
+/** Says which entries of the list were left out, and why. */
+function skippedMessage({ skipped = [] }: ProxySourceChange): string {
+  if (!skipped.length) return "";
+  const shown = skipped.slice(0, 3).map(({ name, reason }) => `「${name}」（${reason}）`);
+  return `有 ${skipped.length} 个节点不能用，没有导入：${shown.join("、")}${skipped.length > 3 ? "等" : ""}。`;
+}
+
 /** Imports a source, or changes one: its nodes stay unless something is put in their place. */
 function SourceForm(props: {
   source?: ProxySourceInfo;
@@ -192,19 +199,19 @@ export function ProxyPanel({ user, open }: { user: FrontendUser; open: boolean }
   };
   const save = (input: ProxySourceInput, source?: ProxySourceInfo) =>
     void run(async () => {
-      let lost: string | null = null;
-      if (source) {
-        if (
-          (input.visibility !== source.visibility || input.content || input.url) &&
-          !(await confirmChange(source, "update"))
-        )
-          return;
-        lost = lostNodesMessage((await proxyApi.update(source.id, input)).source);
-      } else await proxyApi.create(input);
+      if (
+        source &&
+        (input.visibility !== source.visibility || input.content || input.url) &&
+        !(await confirmChange(source, "update"))
+      )
+        return;
+      const { source: changed } = source
+        ? await proxyApi.update(source.id, input)
+        : await proxyApi.create(input);
       setForm(null);
       await reload();
-      setNotice(source ? "来源已更新。" : "代理来源已导入。");
-      setError(lost);
+      setNotice((source ? "来源已更新。" : "代理来源已导入。") + skippedMessage(changed));
+      setError(lostNodesMessage(changed));
     });
 
   const check = async (id: string) => {
@@ -286,7 +293,7 @@ export function ProxyPanel({ user, open }: { user: FrontendUser; open: boolean }
                               if (!(await confirmChange(source, "refresh"))) return;
                               const changed = await proxyApi.refresh(source.id);
                               await reload();
-                              setNotice("订阅已刷新。");
+                              setNotice(`订阅已刷新。${skippedMessage(changed.source)}`);
                               setError(lostNodesMessage(changed.source));
                             })
                           }

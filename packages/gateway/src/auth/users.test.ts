@@ -386,6 +386,23 @@ it("announces every revocation of a user's logins, once committed", async () => 
   expect(revoked).toHaveLength(6);
 });
 
+it("changes nothing about a user when what goes with the change fails", async () => {
+  const store = await memoryStore();
+  const user = await store.createUser({ username: "dora", password: PASSWORD, role: "admin" });
+  const { token } = store.issueSession(user.id);
+  const failing = { is: true };
+  store.onUserChange((before, after) => {
+    expect([before.role, after.role]).toEqual(["admin", "user"]);
+    if (failing.is) throw new Error("disk full");
+  });
+  await expect(store.updateUser(user.id, { role: "user" })).rejects.toThrow("disk full");
+  expect(store.session(token)?.role).toBe("admin");
+  failing.is = false;
+  await store.updateUser(user.id, { role: "user" });
+  expect(store.getUser(user.id)?.role).toBe("user");
+  expect(store.session(token)).toBeNull();
+});
+
 it("lets only an administrator's login act as another user, for as long as both are in place", async () => {
   const store = await memoryStore();
   const admin = store.bootstrapAdmin;

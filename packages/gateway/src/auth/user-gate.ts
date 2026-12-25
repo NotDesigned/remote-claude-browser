@@ -8,8 +8,8 @@ import { clearCookie, readCookie, secureCookie } from "./cookies";
 import { renderGatePage } from "./gate-page";
 import { isOwnOrigin } from "./origin";
 import { SESSION_COOKIE } from "./middleware";
-import { OidcError, type Oidc } from "./oidc";
-import { USER_SESSION_TTL_MS, UserStoreError, type UserStore } from "./users";
+import { OidcError, OidcStaleError, type Oidc } from "./oidc";
+import { USER_SESSION_TTL_MS, usernameKey, UserStoreError, type UserStore } from "./users";
 
 export const USER_COOKIE = "__Host-mirror-user";
 const FORM_TYPE = "application/x-www-form-urlencoded";
@@ -39,7 +39,7 @@ function remoteCcCode(request: IncomingMessage): string | undefined {
  */
 const RETURN_COOKIE = "mirror-return";
 export function gateReturnPath(value: string | null | undefined): string | undefined {
-  if (!value || value.length > 2048 || !value.startsWith("/") || value.startsWith("//")) return;
+  if (!value || value.length > 2048 || !value.startsWith("/")) return;
   if (/[\\\u0000-\u001f\u007f]/.test(value)) return;
   let url: URL;
   try {
@@ -48,6 +48,9 @@ export function gateReturnPath(value: string | null | undefined): string | undef
     return;
   }
   if (url.origin !== "http://gate.invalid") return;
+  // Judged on what is returned: "/.//evil.example" has lost its dot segment here, and a browser
+  // would read the rest as another site.
+  if (url.pathname.startsWith("//")) return;
   if (/^\/(gate|logout)(\/|$)/.test(url.pathname)) return;
   return url.pathname + url.search;
 }
@@ -65,12 +68,14 @@ export function createUserGate(options: {
   store: UserStore;
   publicOrigin?: string;
   cookiesOnSuccess?(request: IncomingMessage): readonly string[];
+  /** The device the request proves to be, when somebody has signed in on it before. */
+  knownDevice?(request: IncomingMessage): string | undefined;
   onLogout?(request: IncomingMessage, user: FrontendUser | null): Promise<void> | void;
   /** Sign-in through an OpenID Connect provider, next to username and password. */
   oidc?: Oidc;
   now?: () => number;
 }) {
-  /** Shared by every password check (sign-in, password change), keyed by IP and by user. */
+  /** Shared by every password check (sign-in, password change). */
   const attempts = createAttemptLimiter({ now: options.now });
   const currentUser = (request: IncomingMessage) =>
     options.store.session(userSessionToken(request));
@@ -182,7 +187,11 @@ export function createUserGate(options: {
         "/gate",
         { bodyLimit: 8192 },
         async (request, reply) => {
-          const attempt = attempts.begin([request.ip]);
+          const attempt = attempts.begin({
+            ip: request.ip,
+            name: usernameKey(request.body?.username),
+            holder: options.knownDevice?.(request.raw),
+          });
           if (!attempt) {
             reply.header("retry-after", "2");
             return page(reply, 429, "尝试次数较多，请稍后再试。");
@@ -229,6 +238,9 @@ export function createUserGate(options: {
         app.get("/gate/oidc/link", async (request, reply) => {
           const user = currentUser(request.raw);
           if (!user) return reply.code(302).header("location", "/gate").send();
+          // The provider knows the administrator, not the user acted as: it would be their account.
+          if (user.actedBy)
+            return page(reply, 403, "以别人的身份操作时不能绑定单点登录账号，请由本人登录后绑定");
           return begin(reply, "link", user.id);
         });
         app.get("/gate/oidc/callback", async (request, reply) => {
@@ -256,6 +268,10 @@ export function createUserGate(options: {
             const user = await oidc.signIn(done.profile);
             return signedIn(request.raw, reply, user, oidc.settings.sessionTtlMs, [clear]);
           } catch (error) {
+            // The provider still knows the person, so this takes them in without a word. Somebody
+            // signed in was linking an account, which starts only where they ask for it.
+            if (error instanceof OidcStaleError && !currentUser(request.raw))
+              return begin(reply, "login");
             reply.header("set-cookie", clear);
             if (error instanceof UserStoreError)
               return page(reply, error.statusCode, error.message);

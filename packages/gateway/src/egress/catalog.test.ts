@@ -232,6 +232,70 @@ describe("proxy directory", () => {
     expect(onRemovedNodes).toHaveBeenCalledWith([before.get("Home 1"), before.get("Home 2")]);
   });
 
+  it("gives a new node an ID of its own when a kept or lost node has the one it would get", async () => {
+    const { store } = await fixture();
+    const at = (name: string, server: string) => node(name, "p", server);
+    const idOf = (name: string) => store.listNodes(alice).find((item) => item.name === name)!.id;
+    const input = { name: "mine", visibility: "private" as const };
+    // The kept node was renamed, and the old name comes back behind the same server.
+    const renamed = await store.importSource(alice, { ...input, content: content(at("LA", "s")) });
+    const la = idOf("LA");
+    await store.updateSource(alice, renamed.id, { content: content(at("LA 1", "s")) });
+    await store.updateSource(alice, renamed.id, {
+      content: content(at("LA 1", "s"), at("LA", "s")),
+    });
+    expect(idOf("LA 1")).toBe(la);
+    expect(idOf("LA")).not.toBe(la);
+    // It keeps that ID from then on.
+    const second = idOf("LA");
+    await store.updateSource(alice, renamed.id, {
+      content: content(at("LA", "s"), at("LA 1", "s")),
+    });
+    expect([idOf("LA 1"), idOf("LA")]).toEqual([la, second]);
+    await store.removeSource(alice, renamed.id);
+
+    // The kept node moved, and another one takes its old place: what is bound to it stays on it.
+    const moved = await store.importSource(alice, { ...input, content: content(at("HK", "a")) });
+    const hk = idOf("HK");
+    await store.updateSource(alice, moved.id, { content: content(at("HK", "b")) });
+    await store.updateSource(alice, moved.id, { content: content(at("HK 2", "b"), at("HK", "a")) });
+    expect(idOf("HK 2")).toBe(hk);
+    expect(idOf("HK")).not.toBe(hk);
+    // Also when it goes in the same change.
+    await store.updateSource(alice, moved.id, { content: content(at("HK 2", "b")) });
+    await store.updateSource(alice, moved.id, { content: content(at("HK", "a"), at("X", "x")) });
+    expect(store.listNodes(alice).map((item) => item.id)).not.toContain(hk);
+    // A node that was away for one refresh is the same one again.
+    const x = idOf("X");
+    await store.updateSource(alice, moved.id, { content: content(at("HK", "a")) });
+    await store.updateSource(alice, moved.id, { content: content(at("HK", "a"), at("X", "x")) });
+    expect(idOf("X")).toBe(x);
+  });
+
+  it("refreshes the nodes it can use when the provider adds one it cannot", async () => {
+    const tuic = { name: "New", type: "tuic", server: "new.example", port: 443 };
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ proxies: [node("A")] }))
+      .mockResolvedValueOnce(Response.json({ proxies: [node("A", "rotated"), tuic] }))
+      .mockResolvedValueOnce(Response.json({ proxies: [tuic] }));
+    const { store } = await fixture({ fetcher });
+    const input = { name: "subscription", visibility: "private" as const };
+    const url = "https://subscription.example/list";
+    const source = await store.importSource(alice, { ...input, url });
+    expect(source).not.toHaveProperty("skipped");
+    const id = store.listNodes(alice)[0]!.id;
+    const skipped = [{ name: "New", reason: expect.stringContaining("不支持的代理类型") }];
+    expect(await store.refreshSource(alice, source.id)).toMatchObject({ nodeCount: 1, skipped });
+    expect(store.getNodeConfig(alice, id).password).toBe("rotated");
+    // With nothing left to use, the old nodes stay.
+    await expect(store.refreshSource(alice, source.id)).rejects.toThrow("「New」：不支持");
+    expect(store.getNodeConfig(alice, id).password).toBe("rotated");
+    expect(
+      await store.importSource(alice, { ...input, content: content(node("B"), tuic) }),
+    ).toMatchObject({ nodeCount: 1, skipped });
+  });
+
   it("says which nodes in use a refresh lost, and stays quiet about unused ones", async () => {
     const fetcher = vi
       .fn<typeof fetch>()
@@ -510,6 +574,46 @@ describe("proxy directory", () => {
     await expect(store.resolveProxyForUser(alice, id)).rejects.toMatchObject({ statusCode: 404 });
     expect(store.listNodes(admin)[0]!.id).toBe(id);
   });
+});
+
+describe("very large lists", () => {
+  // Reading and matching run on the gateway's only thread: while they do, nobody's page is answered.
+  // Comparing every node (or key) with every other took 20 s and more for these.
+  const bounded = async (work: () => Promise<unknown> | unknown) => {
+    const before = performance.now();
+    await work();
+    expect(performance.now() - before).toBeLessThan(6_000);
+  };
+
+  it.each([
+    ["at one address each", (name: string) => node(name, "p", `${name}.example`)],
+    ["behind one relay", (name: string) => node(name, "p", "relay.example")],
+  ])(
+    "takes in and replaces 12,000 nodes %s without a long halt",
+    async (_, at) => {
+      const { store } = await fixture();
+      const list = (tag: string) =>
+        content(...Array.from({ length: 12_000 }, (_, index) => at(`${tag}${index}`)));
+      let id = "";
+      await bounded(async () => {
+        const input = { name: "large", visibility: "private" as const, content: list("a") };
+        id = (await store.importSource(alice, input)).id;
+      });
+      await bounded(() => store.updateSource(alice, id, { content: list("b") }));
+      expect(store.listNodes(alice)).toHaveLength(12_000);
+    },
+    120_000,
+  );
+
+  it("answers for a mapping of 40,000 keys without a long halt", async () => {
+    const { store } = await fixture();
+    const keys = Array.from({ length: 40_000 }, (_, index) => `k${index}: 1\n`).join("");
+    await bounded(() =>
+      expect(
+        store.importSource(alice, { name: "keys", visibility: "private", content: keys }),
+      ).rejects.toThrow("proxies"),
+    );
+  }, 120_000);
 });
 
 describe("subscription fetch policy", () => {

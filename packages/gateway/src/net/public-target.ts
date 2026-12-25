@@ -174,7 +174,8 @@ function isPrivateIpv4(address: string): boolean {
   );
 }
 
-function parseIpv6(address: string): number[] | undefined {
+/** The eight 16-bit words of an IPv6 address in lower case, without a zone. */
+export function parseIpv6(address: string): number[] | undefined {
   let text = address;
   // Expand a dotted IPv4 tail (::ffff:127.0.0.1) into two hextets.
   const dotted = /(\d+\.\d+\.\d+\.\d+)$/.exec(text);

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -116,7 +116,11 @@ describe("voice and notifications for a tab", () => {
     const send = vi.fn(
       async (_session: string, _method: string, _params?: Record<string, unknown>) => ({}),
     );
-    const browser = { send, onDetached: () => {} } as unknown as VoiceTarget["browser"];
+    const browser = {
+      send,
+      onDetached: () => {},
+      onSessionEvent: () => () => {},
+    } as unknown as VoiceTarget["browser"];
     // A process swap leaves the old session mapped to another target; the tab's page is s-new.
     const account: VoiceTarget = {
       browser,
@@ -202,8 +206,17 @@ describe("an account's Chrome", () => {
       onVoice: () => {},
       report: () => {},
     });
-    return { pool, profiles, state, sendBrowser, close };
+    return { pool, directory, profiles, state, sendBrowser, close };
   }
+
+  it("starts without the files that sessions of a killed gateway were given", async () => {
+    const { pool, directory } = await setup();
+    await mkdir(join(directory, "uploads", "old-session"), { recursive: true });
+    await writeFile(join(directory, "uploads", "old-session", "passport.pdf"), "scan");
+    await pool.open("default");
+    expect(await readdir(directory)).not.toContain("uploads");
+    await pool.closeAll();
+  });
 
   it("closes a workspace's window that refused once, however its runtime stopped", async () => {
     const { pool, state } = await setup();
@@ -236,6 +249,19 @@ describe("an account's Chrome", () => {
       expect(pool.has("default")).toBe(false);
       expect(close).toHaveBeenCalledOnce();
     }
+  });
+
+  it("closes beside the others at a stop, which gives them all the same few seconds", async () => {
+    const { pool, profiles, close } = await setup();
+    const second = await profiles.create("second");
+    await pool.open("default");
+    await pool.open(second.id);
+    let finish = () => {};
+    close.mockReturnValue(new Promise<void>((resolve) => (finish = resolve)));
+    const closed = pool.closeAll();
+    expect(close).toHaveBeenCalledTimes(2);
+    finish();
+    await closed;
   });
 
   it("leaves nothing asking a browser it closed because the account could not be saved", async () => {

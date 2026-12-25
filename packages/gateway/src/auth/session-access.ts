@@ -42,11 +42,10 @@ export interface SessionAccessDeps<R> {
 export type SessionAccess<R> = ReturnType<typeof createSessionAccess<R>>;
 
 export function createSessionAccess<R>(deps: SessionAccessDeps<R>) {
-  const ownerForUser = (request: IncomingMessage, user: FrontendUser): string | undefined => {
+  /** The device somebody has signed in on before, by its signed cookie. */
+  const knownDevice = (request: IncomingMessage): string | undefined => {
     const invite = deps.deviceSession(request);
-    return invite?.role === "driver" && invite.sid.startsWith("device-")
-      ? `${user.id}/${invite.sid}`
-      : undefined;
+    return invite?.role === "driver" && invite.sid.startsWith("device-") ? invite.sid : undefined;
   };
   const currentUser = (request: IncomingMessage): FrontendUser | null =>
     deps.e2e ? deps.bootstrapAdmin() : deps.signedInUser(request);
@@ -60,7 +59,8 @@ export function createSessionAccess<R>(deps: SessionAccessDeps<R>) {
         : undefined;
     }
     const user = deps.signedInUser(request);
-    return user ? ownerForUser(request, user) : undefined;
+    const device = knownDevice(request);
+    return user && device ? `${user.id}/${device}` : undefined;
   };
   /** The user an owner key belongs to. */
   const userIdForOwner = (owner: string): string | undefined =>
@@ -84,7 +84,7 @@ export function createSessionAccess<R>(deps: SessionAccessDeps<R>) {
   return {
     currentUser,
     currentOwner,
-    ownerForUser,
+    knownDevice,
     userIdForOwner,
     /** Whether the requester owns the workspace, even while it is closing. */
     ownsSession(request: IncomingMessage, sid: string): boolean {
@@ -113,11 +113,7 @@ export function createSessionAccess<R>(deps: SessionAccessDeps<R>) {
     },
     /** A fresh device cookie, keeping the device identity the request already has. */
     deviceCookie(request: IncomingMessage): string {
-      const previous = deps.deviceSession(request);
-      const device =
-        previous?.role === "driver" && previous.sid.startsWith("device-")
-          ? previous.sid
-          : `device-${randomUUID()}`;
+      const device = knownDevice(request) ?? `device-${randomUUID()}`;
       const maxAge = USER_SESSION_TTL_MS / 1000;
       const exp = Math.floor(Date.now() / 1000) + maxAge;
       const token = mintInvite({ sid: device, role: "driver", exp }, deps.key);

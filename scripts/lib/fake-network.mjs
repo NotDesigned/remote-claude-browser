@@ -102,18 +102,20 @@ export function fakeNetwork({
         sources.splice(sources.indexOf(source), 1);
         return response.writeHead(204).end();
       }
+      const changes = {};
       if (request.method === "PATCH") {
         const input = await readJson(request, { allowEmpty: true });
         operations.at(-1).input = input;
+        // The list at the new address has an entry the workbench does not know.
+        if (input.url) changes.skipped = [{ name: "新协议", reason: "不支持的代理类型" }];
         const { url: subscriptionUrl, content: _content, ...metadata } = input;
         Object.assign(source, metadata);
         if (subscriptionUrl) source.subscription = true;
       }
       // The refreshed subscription no longer has a node in use.
-      const lost = pathname.endsWith("/refresh")
-        ? { lost: { nodes: ["家宽 1"], profiles: 2, credentials: 1 } }
-        : {};
-      return sendJson(response, { source: { ...source, canManage: true, ...lost } });
+      if (pathname.endsWith("/refresh"))
+        changes.lost = { nodes: ["家宽 1"], profiles: 2, credentials: 1 };
+      return sendJson(response, { source: { ...source, canManage: true, ...changes } });
     }
     if (pathname === "/api/cpa/instances") {
       if (request.method === "GET")
