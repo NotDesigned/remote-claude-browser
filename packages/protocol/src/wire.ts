@@ -64,24 +64,11 @@ export type TabId = string;
 export const Mod = { Alt: 1, Ctrl: 2, Meta: 4, Shift: 8 } as const;
 export type Mods = number;
 
-/** The colours a browser has for its tab groups. */
-export const TAB_GROUP_COLORS = [
-  "grey",
-  "blue",
-  "red",
-  "yellow",
-  "green",
-  "pink",
-  "purple",
-  "cyan",
-  "orange",
-] as const;
-
 /** A tab group of the browser, such as the Claude extension makes of the tabs it works in. */
 export interface TabGroup {
   id: number;
   title: string;
-  color: (typeof TAB_GROUP_COLORS)[number];
+  color: "grey" | "blue" | "red" | "yellow" | "green" | "pink" | "purple" | "cyan" | "orange";
 }
 
 export interface TabMeta {

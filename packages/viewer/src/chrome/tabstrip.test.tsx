@@ -1,6 +1,6 @@
 // @vitest-environment node
 import type { ComponentChildren, VNode } from "preact";
-import type { Down, Up } from "@mirror/protocol";
+import type { Down, TabGroup, Up } from "@mirror/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { TabStrip } from "./tabstrip";
 
@@ -135,6 +135,57 @@ describe("P2 viewer tab strip", () => {
     expect(rested?.props["aria-label"]).toBe("已休眠 Old chat");
     (rested?.props.onClick as () => void)();
     expect(onActivate).toHaveBeenCalledWith("rested");
+  });
+
+  it("puts a group's title before its tabs, and says each tab's group and how Claude gets on", () => {
+    const tab = (id: string, group?: TabGroup) => ({
+      id,
+      title: id,
+      url: "https://shop.example/",
+      active: id === "work",
+      ...(group ? { group } : {}),
+    });
+    const claude: TabGroup = { id: 7, title: "🔔Claude", color: "orange" };
+    const other: TabGroup = { id: 8, title: "Claude (MCP)", color: "yellow" };
+    const strip = TabStrip({
+      tabs: [
+        tab("mail"),
+        tab("shop", claude),
+        tab("work", claude),
+        tab("code", other),
+        tab("news"),
+      ],
+      send: vi.fn(),
+      onActivate: vi.fn(),
+    });
+    const labels = new Map(
+      children(strip).flatMap((node) =>
+        node.props.className === "tab-group" ? [[node.props.id, node]] : [],
+      ),
+    );
+    const shown = children(strip).filter(
+      ({ props }) => labels.has(props.id) || props.role === "tab",
+    );
+    expect(shown.map(({ props }) => props["aria-describedby"] ?? props.id)).toEqual([
+      undefined,
+      "tab-group-7",
+      "tab-group-7",
+      "tab-group-7",
+      "tab-group-8",
+      "tab-group-8",
+      undefined,
+    ]);
+    /** What a screen reader hears of it beside its name, in place of the mark. */
+    const heard = (id: string) =>
+      children(labels.get(id)!).flatMap(({ props }) =>
+        props.className === "sr-only" ? [props.children] : [],
+      );
+    expect(heard("tab-group-7")).toEqual(["标签页组", "等你处理"]);
+    expect(heard("tab-group-8")).toEqual(["标签页组"]);
+    expect(labels.get("tab-group-7")!.props).toMatchObject({
+      title: "🔔Claude",
+      style: { "--group": "var(--group-orange)" },
+    });
   });
 
   it("opens a new temporary tab from its own small button", () => {
