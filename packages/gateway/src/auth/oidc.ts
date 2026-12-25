@@ -99,6 +99,8 @@ export interface OidcProfile {
   emailVerified: boolean;
   names: string[];
   groups: string[];
+  /** What the ID token leaves out while the userinfo endpoint failed: unknown, not empty. */
+  unread: ("email" | "groups")[];
 }
 
 /** Whether a first sign-in may create an account. No allow-list = everyone the provider lets in. */
@@ -123,11 +125,16 @@ const strings = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : null);
 
-/** Builds the profile from ID token claims merged with userinfo (which may carry groups). */
+/** Builds the profile from ID token claims merged with userinfo, or null when that failed. */
 export function profileFrom(
   claims: Record<string, unknown>,
-  userinfo: Record<string, unknown> = {},
+  read: Record<string, unknown> | null = {},
 ): OidcProfile {
+  const userinfo = read ?? {};
+  const unread: OidcProfile["unread"] = [];
+  if (!read && claims.groups === undefined) unread.push("groups");
+  if (!read && (claims.email === undefined || claims.email_verified === undefined))
+    unread.push("email");
   const all = { ...userinfo, ...claims };
   const email = text(all.email);
   return {
@@ -142,6 +149,7 @@ export function profileFrom(
       text(all.name),
     ].filter((name): name is string => name !== null),
     groups: [...new Set([...strings(claims.groups), ...strings(userinfo.groups)])],
+    unread,
   };
 }
 
@@ -267,16 +275,15 @@ export function createOidc(
       }
       const claims = tokens.claims() as Record<string, unknown> | undefined;
       if (!claims?.sub) throw new OidcError(400, "单点登录没有返回身份信息");
-      let userinfo: Record<string, unknown> = {};
-      try {
-        userinfo = (await client.fetchUserInfo(
-          config,
-          tokens.access_token,
-          String(claims.sub),
-        )) as Record<string, unknown>;
-      } catch {
-        // userinfo is optional (groups and email usually come in the ID token too).
-      }
+      let userinfo: Record<string, unknown> | null = {};
+      // Optional: groups and email usually come in the ID token too.
+      if (config.serverMetadata().userinfo_endpoint)
+        try {
+          userinfo = await client.fetchUserInfo(config, tokens.access_token, String(claims.sub));
+        } catch (error) {
+          console.error("OIDC userinfo failed:", error instanceof Error ? error.message : error);
+          userinfo = null;
+        }
       return { profile: profileFrom(claims, userinfo), ...pending };
     },
     /**
@@ -285,16 +292,25 @@ export function createOidc(
      * created by sign-in in step with the admin group.
      */
     async signIn(profile: OidcProfile): Promise<FrontendUser> {
+      const { allowedDomains, allowedEmails, allowedGroups } = settings;
+      const unreadable = () =>
+        new OidcError(502, "暂时无法从单点登录读取你的用户组或邮箱，请稍后重试");
       // The allow-list applies to every sign-in, not only the first: someone removed from the
       // allowed groups or domains must not keep signing in through an identity created earlier.
       // Checked before identityLogin so a refused attempt does not count as a recent sign-in.
-      if (!admitted(settings, profile))
+      if (!admitted(settings, profile)) {
+        if (
+          (allowedGroups.length && profile.unread.includes("groups")) ||
+          (allowedDomains.length + allowedEmails.length && profile.unread.includes("email"))
+        )
+          throw unreadable();
         throw new OidcError(
           403,
           store.identity(profile.issuer, profile.subject)
             ? "你的单点登录账号已不在这个工作台的允许范围内（用户组或邮箱域名），请联系管理员"
             : "你的单点登录账号没有使用这个工作台的权限，请联系管理员",
         );
+      }
       let user = store.identityLogin(profile.issuer, profile.subject, profile.email);
       if (!user) {
         user = store.createIdentityUser({
@@ -309,6 +325,8 @@ export function createOidc(
         store.identity(profile.issuer, profile.subject)?.roleManaged
       ) {
         const role = roleFor(settings, profile);
+        // An administrator: without the groups, neither to keep the role nor to lose it.
+        if (role !== user.role && profile.unread.includes("groups")) throw unreadable();
         if (role !== user.role)
           try {
             user = await store.updateUser(user.id, { role });

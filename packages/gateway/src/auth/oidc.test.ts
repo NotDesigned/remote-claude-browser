@@ -3,7 +3,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { admitted, createOidc, oidcSettingsFromEnv, profileFrom, type OidcSettings } from "./oidc";
 import { createUserGate, USER_COOKIE } from "./user-gate";
 import { createUserStore } from "./users";
@@ -29,7 +29,11 @@ async function provider() {
     string,
     { person: Person; nonce: string; challenge: string; redirect: string }
   >();
+  /** Who an access token was given to. */
+  const known = new Map<string, Person>();
   const tamper = { nonce: false, signature: false, audience: false };
+  /** Leaves groups and email out of the ID token, as some providers do; and fails to answer. */
+  const userinfo = { only: false, down: false };
   let issuer = "";
   const signToken = (claims: Record<string, unknown>, key: KeyObject = privateKey) => {
     const header = b64url(JSON.stringify({ alg: "RS256", typ: "JWT", kid: "k1" }));
@@ -56,12 +60,9 @@ async function provider() {
       });
     if (url.pathname.endsWith("/jwks/")) return json(200, { keys: [jwk] });
     if (url.pathname.endsWith("/userinfo/")) {
-      const person = [...codes.values()].find(
-        (item) => `Bearer at-${item.person.sub}` === req.headers.authorization,
-      );
-      return person
-        ? json(200, { sub: person.person.sub, groups: person.person.groups })
-        : json(401, {});
+      const person = known.get(String(req.headers.authorization));
+      if (userinfo.down) return json(503, {});
+      return person ? json(200, person) : json(401, {});
     }
     if (url.pathname.endsWith("/token/")) {
       let body = "";
@@ -84,8 +85,9 @@ async function provider() {
         if (b64url(createHash("sha256").update(verifier).digest()) !== grant.challenge)
           return json(400, { error: "invalid_grant", error_description: "PKCE" });
         codes.delete(form.get("code")!);
+        known.set(`Bearer at-${grant.person.sub}`, grant.person);
         const now = Math.floor(Date.now() / 1000);
-        const { groups: _groups, ...claims } = grant.person;
+        const { sub, ...rest } = grant.person;
         const idToken = signToken(
           {
             iss: issuer,
@@ -93,8 +95,8 @@ async function provider() {
             iat: now,
             exp: now + 300,
             nonce: tamper.nonce ? "wrong" : grant.nonce,
-            ...claims,
-            ...(grant.person.groups ? { groups: grant.person.groups } : {}),
+            sub,
+            ...(userinfo.only ? {} : rest),
           },
           tamper.signature
             ? generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey
@@ -116,6 +118,7 @@ async function provider() {
   return {
     issuer,
     tamper,
+    userinfo,
     close: () => new Promise<void>((done) => server.close(() => done())),
     /** What the provider does after the user authenticates: a callback URL with a code. */
     authorize(authorizationUrl: string, person: Person) {
@@ -495,6 +498,58 @@ describe("OIDC sign-in", () => {
     expect(carol.role).toBe("admin");
     await signIn({ sub: "u-1", preferred_username: "carol", groups: [] });
     expect(store.getUser(carol.id)!.role).toBe("user");
+  });
+
+  it("decides nothing about a person on groups it could not read", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    cleanups.push(() => errors.mockRestore());
+    const { store, idp, signIn } = await fixture({ adminGroup: "rcb-admins" });
+    idp.userinfo.only = true;
+    const boss = { sub: "u-1", preferred_username: "boss", groups: ["rcb-admins"] };
+    await signIn(boss);
+    await signIn({ sub: "u-2", preferred_username: "erin" });
+    const [, admin, plain] = store.listUsers();
+    expect([admin!.role, plain!.role]).toEqual(["admin", "user"]);
+    const elsewhere = store.issueSession(admin!.id).token;
+
+    idp.userinfo.down = true;
+    const failed = await signIn(boss);
+    expect(failed.statusCode).toBe(502);
+    expect(failed.body).toContain("暂时无法从单点登录读取");
+    expect(store.getUser(admin!.id)!.role).toBe("admin");
+    expect(store.session(elsewhere)).not.toBeNull();
+    expect(errors).toHaveBeenCalledWith("OIDC userinfo failed:", expect.any(String));
+    // Nothing depends on them for who is no administrator, known or new.
+    expect((await signIn({ sub: "u-2" })).statusCode).toBe(303);
+    expect((await signIn({ sub: "u-3" })).statusCode).toBe(303);
+
+    idp.userinfo.down = false;
+    expect((await signIn(boss)).statusCode).toBe(303);
+    // Read, they count: no longer in the group.
+    expect((await signIn({ ...boss, groups: [] })).statusCode).toBe(303);
+    expect(store.getUser(admin!.id)!.role).toBe("user");
+  });
+
+  it("tells a person to try again, not that they are out, when it could not read who they are", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    cleanups.push(() => errors.mockRestore());
+    const byGroup = await fixture({ allowedGroups: ["rcb"] });
+    byGroup.idp.userinfo.only = byGroup.idp.userinfo.down = true;
+    expect((await byGroup.signIn({ sub: "u-1", groups: ["rcb"] })).statusCode).toBe(502);
+    // What the ID token says is enough, also to refuse.
+    byGroup.idp.userinfo.only = false;
+    expect((await byGroup.signIn({ sub: "u-1", groups: ["rcb"] })).statusCode).toBe(303);
+    expect((await byGroup.signIn({ sub: "u-2", groups: [] })).statusCode).toBe(403);
+
+    const byEmail = await fixture({ allowedDomains: ["corp.com"] });
+    const person = { sub: "u-1", email: "a@corp.com", email_verified: true };
+    byEmail.idp.userinfo.only = byEmail.idp.userinfo.down = true;
+    expect((await byEmail.signIn(person)).statusCode).toBe(502);
+    byEmail.idp.userinfo.down = false;
+    expect((await byEmail.signIn(person)).statusCode).toBe(303);
+    expect((await byEmail.signIn({ ...person, sub: "u-2", email: "b@else.com" })).statusCode).toBe(
+      403,
+    );
   });
 
   it("refuses a disabled account and keeps the remote-cc code across the sign-in", async () => {
