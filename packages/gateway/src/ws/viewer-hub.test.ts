@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { VIEWER_REPLACED_CODE, decodeDown, encodeMsg, type Down } from "@mirror/protocol";
+import { VIEWER_REPLACED_CODE, decodeDown, encodeMsg, type Down, type Up } from "@mirror/protocol";
 import { expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import type { VoiceTarget } from "../browser/account-pool";
@@ -86,7 +86,13 @@ const ON_ITS_WAY: Down = {
 /** A hub over one session, s1, that anyone may open; viewers connect to it over real sockets. */
 async function oneSession(
   overrides: (hub: () => ViewerHub) => Partial<ViewerHubDeps> = () => ({}),
-  own: { browser?: object; tabs?: object; pixels?: object; dialogs?: object } = {},
+  own: {
+    browser?: object;
+    tabs?: object;
+    pixels?: object;
+    dialogs?: object;
+    recovery?: object;
+  } = {},
 ) {
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -97,11 +103,11 @@ async function oneSession(
     tabs: {
       hubs: () => [],
       hubFor: () => undefined,
-      activeTabId: "T1",
+      activeTabId: "T1" as string | undefined,
       tabsMessage: async () => ({ t: "tabs", tabs: [] }),
       ...own.tabs,
     },
-    recovery: { status: () => [] },
+    recovery: { status: () => [], ...own.recovery },
     navigation: { states: () => [ON_ITS_WAY] },
     viewport: { removeViewer: () => undefined },
     input: { valueStatusMessages: () => [] },
@@ -139,6 +145,7 @@ async function oneSession(
   });
   return {
     hub,
+    runtime,
     async connect(key: string) {
       const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?sid=s1&connectionKey=${key}`, {
         headers: { origin: `http://127.0.0.1:${port}` },
@@ -200,6 +207,34 @@ it("shows what a page asks to whoever drives the session, again when they come b
   }
 });
 
+it("takes the mode chosen in a tab that has just closed for the tab that is next", async () => {
+  const modes: unknown[] = [];
+  let turn = Promise.resolve();
+  const { runtime, connect, close } = await oneSession(() => ({}), {
+    browser: { ownsTarget: (tab: string) => tab === runtime.tabs.activeTabId },
+    recovery: { isBlocked: () => false },
+    dialogs: { onClose: () => undefined, answered: async () => undefined },
+    pixels: { handle: async ({ tab, mode }: Up & { t: "mode" }) => void modes.push([tab, mode]) },
+    tabs: {
+      async handle() {
+        runtime.tabs.activeTabId = undefined;
+        turn = new Promise((done) => setTimeout(done, 20)).then(
+          () => void (runtime.tabs.activeTabId = "T2"),
+        );
+      },
+      settled: () => turn,
+    },
+  });
+  try {
+    const { socket } = await connect("a");
+    socket.send(encodeMsg({ t: "nav", tab: "T1", action: "close" }));
+    socket.send(encodeMsg({ t: "mode", tab: "T1", mode: "dom" }));
+    await vi.waitFor(() => expect(modes).toEqual([["T2", "dom"]]));
+  } finally {
+    await close();
+  }
+});
+
 it("opens Claude's panel while the tabs and a picture go on, and says when it could not", async () => {
   const steps: string[] = [];
   let opened = (_: string) => {},
@@ -238,11 +273,12 @@ it("opens Claude's panel while the tabs and a picture go on, and says when it co
     socket.send(encodeMsg({ t: "nav", tab: "T1", action: "activate" }));
     await vi.waitFor(() => expect(steps).toEqual(["press on T1", "activate T1"]));
     opened("panel");
-    await vi.waitFor(() => expect(steps.slice(2)).toEqual(["T1 stops", "activate panel"]));
+    // It is in the picture from then on, as any tab that comes to the front (px.ts).
+    await vi.waitFor(() => expect(steps.slice(2)).toEqual(["activate panel"]));
     expect(notices()).toEqual([false]);
     // Pressed again, the last failure is nothing any more.
     press();
-    await vi.waitFor(() => expect(steps).toHaveLength(5));
+    await vi.waitFor(() => expect(steps).toHaveLength(4));
     refused(new Error("not installed"));
     await vi.waitFor(() => expect(notices()).toEqual([false, false, true]));
     press();
