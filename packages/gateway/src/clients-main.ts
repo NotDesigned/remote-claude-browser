@@ -57,7 +57,11 @@ import { createResourceSampler } from "./monitor/resources";
 import { createServerStatus } from "./monitor/server-status";
 import { every } from "./periodic";
 import { createPixelCapacity } from "./px-capacity";
-import { registerRemoteCcRoutes, REMOTE_CC_TOKEN_PATH } from "./remote-cc/routes";
+import {
+  registerRemoteCcRoutes,
+  REMOTE_CC_TOKEN_PATH,
+  revokeRemoteCcWithAccess,
+} from "./remote-cc/routes";
 import { createRemoteCcStore, RemoteCcError } from "./remote-cc/store";
 import { createRemoteCcBrowser } from "./remote-cc/workspace-browser";
 import { registerAdminRoutes } from "./routes/admin-routes";
@@ -203,6 +207,7 @@ export async function startClientGateway(
     (error: unknown) => console.error("CPA exits could not be restored:", error),
   );
   const remoteCcStore = await createRemoteCcStore({ file: join(profile, "remote-cc.sqlite") });
+  revokeRemoteCcWithAccess(userStore, remoteCcStore);
   const app = Fastify({ logger: false, trustProxy: settings.trustedProxies });
   registerErrorHandler(app);
   registerSecurityHeaders(app);

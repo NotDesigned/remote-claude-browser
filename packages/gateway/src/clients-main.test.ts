@@ -1460,6 +1460,33 @@ describe("multi-user management routes", () => {
     expect((await attempt(PASSWORD, "198.51.100.1", { cookie: device })).statusCode).toBe(303);
   });
 
+  it("asks for a new approval of an exit host whose user was no administrator for a while", async () => {
+    const { app } = await fixture();
+    const admin = await login(app);
+    const bob = await createBob(app, admin, "admin");
+    const base = "/api/remote-cc";
+    const { userCode, deviceCode } = (
+      await api(app, "", "POST", `${base}/v1/devices`, { kind: "host", name: "exit" })
+    ).json();
+    const cookie = await login(app, "bob", BOB_PASSWORD);
+    await api(app, cookie, "POST", `${base}/devices/${userCode}/approve`);
+    const { token } = (
+      await api(app, "", "POST", `${base}/v1/devices/token`, { deviceCode })
+    ).json();
+    // A node it was never given: there is none, for a host that is still connected.
+    const ask = () =>
+      app.inject({
+        url: `${base}/v1/egress/nodes/none`,
+        headers: { authorization: `Bearer ${token}` },
+      });
+    expect((await ask()).statusCode).toBe(404);
+    for (const role of ["user", "admin"]) {
+      const changed = await api(app, admin, "PATCH", `/api/users/${bob.id}`, { role });
+      expect(changed.statusCode).toBe(200);
+      expect((await ask()).statusCode).toBe(401);
+    }
+  });
+
   it("preserves an enabled administrator and revokes existing logins on password and role changes", async () => {
     const { app } = await fixture();
     const admin = await login(app);

@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { admitted, createOidc, oidcSettingsFromEnv, profileFrom, type OidcSettings } from "./oidc";
 import { createUserGate, USER_COOKIE } from "./user-gate";
 import { createUserStore } from "./users";
+import { revokeRemoteCcWithAccess } from "../remote-cc/routes";
+import { createRemoteCcStore } from "../remote-cc/store";
 
 const PUBLIC_ORIGIN = "https://workspace.example";
 const CLIENT_ID = "rcb-client";
@@ -493,11 +495,22 @@ describe("OIDC sign-in", () => {
 
   it("follows the admin group for accounts it created, from the ID token or userinfo", async () => {
     const { store, signIn } = await fixture({ adminGroup: "rcb-admins" });
-    await signIn({ sub: "u-1", preferred_username: "carol", groups: ["rcb-admins"] });
+    const remoteCc = await createRemoteCcStore({ file: ":memory:" });
+    cleanups.push(() => remoteCc.close());
+    revokeRemoteCcWithAccess(store, remoteCc);
+    const boss = { sub: "u-1", preferred_username: "carol", groups: ["rcb-admins"] };
+    await signIn(boss);
     const carol = store.listUsers().find((user) => user.username === "carol")!;
     expect(carol.role).toBe("admin");
-    await signIn({ sub: "u-1", preferred_username: "carol", groups: [] });
+    remoteCc.issue(carol.id, "host", "exit");
+    await signIn(boss);
+    expect(remoteCc.list(carol.id)).toHaveLength(1);
+    await signIn({ ...boss, groups: [] });
     expect(store.getUser(carol.id)!.role).toBe("user");
+    // Her exit host is not back with the role: it has to be approved again.
+    await signIn(boss);
+    expect(store.getUser(carol.id)!.role).toBe("admin");
+    expect(remoteCc.list(carol.id)).toEqual([]);
   });
 
   it("decides nothing about a person on groups it could not read", async () => {

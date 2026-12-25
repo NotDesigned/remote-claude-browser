@@ -82,6 +82,11 @@ export interface UserStore {
    * change, or deletion) or one began or stopped acting. Returns an unsubscribe function.
    */
   onLoginsRevoked(listener: (userId: string) => void): () => void;
+  /**
+   * Called for every change of a user, whoever makes it (the user list, single sign-on, the user),
+   * before it is committed: a listener that throws prevents it.
+   */
+  onUserChange(listener: (before: FrontendUser, after: FrontendUser) => void): void;
   listUsers(): FrontendUser[];
   getUser(id: string): FrontendUser | undefined;
   createUser(input: Unchecked<NewUser>): Promise<FrontendUser>;
@@ -220,6 +225,7 @@ export async function createUserStore(options: UserStoreOptions): Promise<UserSt
     // Told after a user's logins were revoked (or the user deleted), so live connections that
     // depended on them can be closed at once instead of on the next periodic check.
     const revocationListeners = new Set<(userId: string) => void>();
+    const changeListeners: ((before: FrontendUser, after: FrontendUser) => void)[] = [];
     const loginsRevoked = (userId: string) => {
       for (const listener of revocationListeners) {
         try {
@@ -343,6 +349,9 @@ export async function createUserStore(options: UserStoreOptions): Promise<UserSt
       onLoginsRevoked(listener) {
         revocationListeners.add(listener);
         return () => revocationListeners.delete(listener);
+      },
+      onUserChange(listener) {
+        changeListeners.push(listener);
       },
       listUsers() {
         return (
@@ -473,7 +482,9 @@ export async function createUserStore(options: UserStoreOptions): Promise<UserSt
             }
             if (!enabled)
               db.prepare("UPDATE auth_sessions SET acts_as = NULL WHERE acts_as = ?").run(id);
-            return publicUser(requireUser(id));
+            const after = publicUser(requireUser(id));
+            for (const listener of changeListeners) listener(publicUser(current), after);
+            return after;
           });
           if (revoked) loginsRevoked(id);
           return updated;
