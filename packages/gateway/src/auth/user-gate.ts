@@ -238,6 +238,9 @@ export function createUserGate(options: {
         app.get("/gate/oidc/link", async (request, reply) => {
           const user = currentUser(request.raw);
           if (!user) return reply.code(302).header("location", "/gate").send();
+          // The provider knows the administrator, not the user acted as: it would be their account.
+          if (user.actedBy)
+            return page(reply, 403, "以别人的身份操作时不能绑定单点登录账号，请由本人登录后绑定");
           return begin(reply, "link", user.id);
         });
         app.get("/gate/oidc/callback", async (request, reply) => {

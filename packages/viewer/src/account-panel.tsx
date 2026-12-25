@@ -131,6 +131,8 @@ export function AccountPanel({
                 。可以在登录页点「
                 {loaded.sso.label}」登录。
               </p>
+            ) : loaded.user.actedBy ? (
+              <p class="hint">还没有绑定。绑定的是登录者自己的外部账号，要由本人登录后进行。</p>
             ) : (
               <>
                 <p class="hint">

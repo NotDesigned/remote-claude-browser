@@ -590,6 +590,32 @@ describe("OIDC sign-in", () => {
     expect(() => store.linkIdentity(eve.id, issuer, "u-9", null)).toThrow(/另一个用户/);
   });
 
+  it("links nobody's account to a user somebody else acts as", async () => {
+    const { app, idp, store, signIn, login, cookieOf } = await fixture();
+    const session = await login();
+    const token = session.split("=")[1]!;
+    const alice = await store.createUser({ username: "alice", password: "alice-password" });
+    const link = () => app.inject({ url: "/gate/oidc/link", headers: { cookie: session } });
+    const begun = await link();
+    store.actAs(token, alice.id);
+    const refused = await link();
+    expect(refused.statusCode).toBe(403);
+    expect(refused.body).toContain("本人");
+    // Nor when the acting began while the person was with the provider.
+    const back = await app.inject({
+      url: idp.authorize(String(begun.headers.location), { sub: "boss" }),
+      headers: {
+        cookie: `${cookieOf(begun.headers["set-cookie"], "mirror-oidc-state")}; ${session}`,
+      },
+    });
+    expect(back.statusCode).toBe(400);
+    expect(store.identities(alice.id)).toEqual([]);
+    store.actAs(token, null);
+    const linked = await signIn({ sub: "boss" }, session, "/gate/oidc/link");
+    expect(linked.headers.location).toBe("/?account=linked");
+    expect(store.identities(store.bootstrapAdmin.id)).toMatchObject([{ subject: "boss" }]);
+  });
+
   it("lets external-only users keep remote-cc only while they keep signing in", async () => {
     const { store, oidc, signIn, advance } = await fixture();
     await signIn({ sub: "u-1", preferred_username: "frank" });
