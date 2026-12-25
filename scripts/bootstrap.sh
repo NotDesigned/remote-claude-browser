@@ -50,7 +50,8 @@ fi
 docker compose up --detach
 
 published=$(docker compose port server 3010 | tail -n 1)
-local_origin="http://127.0.0.1:${published##*:}"
+case $published in 0.0.0.0:* | '[::]':*) published=127.0.0.1:${published##*:} ;; esac
+local_origin="http://$published"
 deadline=$((SECONDS + 300))
 until health=$(curl --fail --silent "${local_origin}/healthz" 2>/dev/null) &&
   [[ $health == *'"ok":true'* && $health == *'"browser":true'* ]]; do

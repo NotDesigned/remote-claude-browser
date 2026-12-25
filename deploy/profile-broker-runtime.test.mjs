@@ -45,7 +45,8 @@ require("node:http").createServer((request, response) => {
 }).listen(config.port, config.host);
 `;
 // browser-filesystem.sh <root> <profile> <program> <arguments>. Closing takes a moment, as
-// Chromium's does while it flushes its profile.
+// Chromium's does while it flushes its profile, or --closing=<ms>. SIGTERM ends it unsaved, as it
+// ends Chromium's process that holds the cookies.
 const CHROMIUM = `#!${process.execPath}
 const fs = require("node:fs");
 const note = (what) => fs.appendFileSync(__dirname + "/log", what + " " + process.argv[3] + "\\n");
@@ -54,8 +55,8 @@ fs.writeFileSync(__dirname + "/last-start", JSON.stringify({
   claude: process.env.MIRROR_BROWSER_CLAUDE_EXTENSION,
 }));
 note("chromium-start");
-const stop = () => setTimeout(() => { note("chromium-stop"); process.exit(0); }, 300);
-process.once("SIGTERM", stop);
+const closing = process.argv.find((arg) => arg.startsWith("--closing="))?.split("=")[1] ?? 300;
+const stop = () => setTimeout(() => { note("chromium-stop"); process.exit(0); }, closing);
 new (require("node:net").Socket)({ fd: 3 }).once("data", stop);
 `;
 
@@ -199,6 +200,18 @@ test("a second start of a profile neither shares its directory nor harms the fir
   await seen("chromium-start");
   await stop("a");
   assert.deepEqual(await browserEvents(), ["chromium-start", "chromium-stop"]);
+});
+
+test("a browser gets four seconds to save its profile, and is killed if it takes longer", async (t) => {
+  const { start, stop, seen, browserEvents } = await runtime(t);
+  assert.equal((await start("slow", { args: ["--closing=2500"] })).status, 200);
+  await seen("chromium-start");
+  await stop("slow");
+  assert.deepEqual(await browserEvents(), ["chromium-start", "chromium-stop"]);
+  assert.equal((await start("stuck", { args: ["--closing=60000"] })).status, 200);
+  await seen("chromium-start", 2);
+  await stop("stuck");
+  assert.deepEqual(await browserEvents(), ["chromium-start", "chromium-stop", "chromium-start"]);
 });
 
 test("a start waits until the browser of a cancelled one has left the profile", async (t) => {

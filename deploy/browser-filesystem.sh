@@ -135,7 +135,6 @@ cd /
 /usr/bin/setpriv --reuid=10001 --regid=10001 --clear-groups --inh-caps=-all \
   /bin/rm -f "$profile/SingletonLock" "$profile/SingletonSocket" "$profile/SingletonCookie"
 # Keep the namespace init as root: setuid clears the parent-death signal installed by unshare.
-/usr/bin/setpriv --reuid=10001 --regid=10001 --clear-groups --inh-caps=-all "$@" &
-browser_pid=$!
-trap 'kill -TERM "$browser_pid" 2>/dev/null || true' TERM INT
-wait "$browser_pid"
+code=0
+/usr/bin/setpriv --reuid=10001 --regid=10001 --clear-groups --inh-caps=-all "$@" || code=$?
+exit "$code"

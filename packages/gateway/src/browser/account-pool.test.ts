@@ -251,6 +251,19 @@ describe("an account's Chrome", () => {
     }
   });
 
+  it("closes beside the others at a stop, which gives them all the same few seconds", async () => {
+    const { pool, profiles, close } = await setup();
+    const second = await profiles.create("second");
+    await pool.open("default");
+    await pool.open(second.id);
+    let finish = () => {};
+    close.mockReturnValue(new Promise<void>((resolve) => (finish = resolve)));
+    const closed = pool.closeAll();
+    expect(close).toHaveBeenCalledTimes(2);
+    finish();
+    await closed;
+  });
+
   it("leaves nothing asking a browser it closed because the account could not be saved", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const { pool, profiles, sendBrowser, close } = await setup();

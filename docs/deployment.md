@@ -114,11 +114,17 @@ ssh-keygen -lf ssh/known_hosts   # 和服务端上看到的指纹核对
 cat ssh/id_ed25519.pub
 ```
 
-在**服务端**把这把公钥加入 `SERVER_SSH_USER` 的 `~/.ssh/authorized_keys`，前面的限制让它只能转发到网关端口，不能登录 shell：
+在**服务端**给隧道建一个专用的系统用户（`SERVER_SSH_USER`），把这把公钥装给它：
 
-```text
-restrict,port-forwarding,permitopen="127.0.0.1:3010" ssh-ed25519 AAAA... remote-claude-browser-tunnel
+```bash
+sudo useradd --system --create-home --shell /usr/sbin/nologin rcb-tunnel
+sudo install -d -m 755 ~rcb-tunnel/.ssh
+sudo install -m 644 /dev/stdin ~rcb-tunnel/.ssh/authorized_keys <<'KEY'
+restrict,port-forwarding,permitopen="127.0.0.1:3010",permitlisten="127.0.0.1:1",command="/usr/sbin/nologin" ssh-ed25519 AAAA... remote-claude-browser-tunnel
+KEY
 ```
+
+公钥前面的限制让它只能转发到网关端口：不能执行命令，也不能在服务端监听端口（`permitlisten` 只留了一个普通用户用不了的端口）。不要换成 `root` 或 `docker` 组里的用户：`permitopen` 管不到 Unix socket，那样的密钥能连上 Docker socket，等于有了服务端的 root 权限。
 
 服务端的 `sshd` 要允许 TCP 转发（`AllowTcpForwarding` 默认开启）。回到入口机：
 
