@@ -130,6 +130,11 @@ describe("persisted front-end user gate", () => {
       "https://evil.example/",
       "//evil.example/",
       "/\\evil.example/",
+      // Dot segments that leave the path of another site, in every spelling a browser resolves.
+      "/.//evil.example/login",
+      "/%2e//evil.example/",
+      "/x/..//evil.example/",
+      "/x/%2E%2e//evil.example/",
       "javascript:alert(1)",
       "/gate",
       "/gate/oidc/start",
@@ -245,7 +250,8 @@ describe("persisted front-end user gate", () => {
       expect((await app.inject({ url: "/api/private", headers: { cookie } })).statusCode).toBe(401);
     }
     expect((await login("renamed-owner", PASSWORD)).statusCode).toBe(401);
-    clock.now += 500;
+    // The second failure from here: the one under the old name still counts.
+    clock.now += 1_000;
     const replacementLogin = await login("renamed-owner", "replacement-owner-password");
     expect(replacementLogin.statusCode).toBe(303);
     const response = await app.inject({
@@ -337,6 +343,46 @@ describe("persisted front-end user gate", () => {
     expect((await login()).statusCode).toBe(429);
     clock.now += 500;
     expect((await login()).statusCode).toBe(303);
+  });
+
+  it("counts all addresses of one IPv6 network as one client", async () => {
+    const { store, login } = await fixture();
+    const authenticate = vi.spyOn(store, "authenticate");
+    const answers = await Promise.all(
+      Array.from({ length: 24 }, (_, index) => login("admin", "wrong", `2001:db8:1:2::${index}`)),
+    );
+    expect(authenticate).toHaveBeenCalledTimes(1);
+    expect(answers.filter(({ statusCode }) => statusCode === 429)).toHaveLength(23);
+    expect((await login("admin", PASSWORD, "2001:db8:1:3::1")).statusCode).toBe(303);
+  });
+
+  it("lets the owner in from a device that signed in before, whatever strangers try", async () => {
+    const { store, clock, app, login } = await fixture({
+      cookiesOnSuccess: () => ["device=known; Path=/"],
+      knownDevice: (request) =>
+        request.headers.cookie?.includes("device=known") ? "1" : undefined,
+    });
+    // Guesses at every spelling of the name, each from another network.
+    const authenticate = vi.spyOn(store, "authenticate").mockResolvedValue(null);
+    for (let index = 0; index < 120; index++)
+      await login(["admin", "ADMIN", " Admin"][index % 3], "wrong", `2001:db8:${index}::1`);
+    expect(authenticate).toHaveBeenCalledTimes(100);
+    authenticate.mockRestore();
+    expect((await login("admin", PASSWORD, "198.51.100.1")).statusCode).toBe(429);
+    const known = await app.inject({
+      method: "POST",
+      url: "/gate",
+      remoteAddress: "198.51.100.1",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        origin: PUBLIC_ORIGIN,
+        cookie: "device=known",
+      },
+      payload: new URLSearchParams({ username: "admin", password: PASSWORD }).toString(),
+    });
+    expect(known.statusCode).toBe(303);
+    clock.now += 15 * 60_000;
+    expect((await login("admin", PASSWORD, "198.51.100.1")).statusCode).toBe(303);
   });
 
   it("bounds pending expensive password checks globally and per IP, then releases capacity", async () => {

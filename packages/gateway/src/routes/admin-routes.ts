@@ -7,7 +7,6 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { IncomingMessage } from "node:http";
 import type { Route } from "../api-route";
 import { UserStoreError } from "../auth/users";
-import { accountChangeRevokesRemoteCc } from "../remote-cc/routes";
 import { ClientSessionError } from "../session/clients";
 import { FIRST_PROFILE_NAME } from "../session/profiles";
 import type { GatewayContext } from "./context";
@@ -212,7 +211,6 @@ export function registerAdminRoutes(
           previous?.enabled !== user.enabled
         )
           hub.closeUserSessions(user.id);
-        if (accountChangeRevokesRemoteCc(previous, user)) remoteCcStore.removeUser(user.id);
         if (!user.enabled)
           await closeUserWorkspacesLocked(user.id, userStore.listOwnedProfiles(user.id));
         return user;
