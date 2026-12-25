@@ -807,6 +807,62 @@ describe("multi-user management routes", () => {
     expect(hooks.brokerLaunch).not.toHaveBeenCalled();
   });
 
+  it("switches the Claude extension of an owned profile, whose browser starts again with it", async () => {
+    vi.stubEnv("MIRROR_RUNTIME_SOCKET", "/broker-test-boundary.sock");
+    const { app, paths } = await fixture(async (paths) => {
+      await writeFile(
+        paths.sessions,
+        JSON.stringify([
+          { sid: "client-1", owner: "device-claude", clientKey: "claude-tab", createdAt: 1 },
+        ]),
+      );
+    });
+    const admin = withDevice(await login(app), "device-claude");
+    await createBob(app, admin);
+    const bob = await login(app, "bob", BOB_PASSWORD);
+    const url = "/api/accounts/default/claude-extension";
+    expect((await api(app, bob, "PATCH", url, { enabled: true })).statusCode).toBe(403);
+    expect((await api(app, admin, "PATCH", url, { enabled: "yes" })).statusCode).toBe(400);
+    for (const [enabled, restarts] of [
+      [false, false],
+      [true, true],
+      [true, false],
+      [false, true],
+    ] as const) {
+      hooks.closeSession.mockClear();
+      const response = await api(app, admin, "PATCH", url, { enabled });
+      expect([response.statusCode, response.json()]).toEqual([200, { enabled }]);
+      expect(hooks.closeSession).toHaveBeenCalledTimes(restarts ? 1 : 0);
+      expect((await api(app, admin, "GET", "/api/accounts")).json()).toMatchObject({
+        claudeExtensionAvailable: true,
+        accounts: [{ claudeExtension: enabled }],
+      });
+      const [saved] = JSON.parse(await readFile(paths.accounts, "utf8"));
+      expect(saved.claudeExtension).toBe(enabled || undefined);
+    }
+    await bindExit(app, admin, "default");
+    for (const claudeExtension of [true, false]) {
+      await api(app, admin, "PATCH", url, { enabled: claudeExtension });
+      await api(app, admin, "POST", "/api/client/session", {
+        clientKey: `claude-${claudeExtension}`,
+        account: "default",
+      });
+      expect(hooks.brokerLaunch.mock.calls.at(-1)?.[2]).toMatchObject({ claudeExtension });
+    }
+  });
+
+  it("offers no Claude extension where no runtime could install it", async () => {
+    vi.stubEnv("MIRROR_RUNTIME_SOCKET", undefined);
+    const { app } = await fixture();
+    const admin = await login(app);
+    expect((await api(app, admin, "GET", "/api/accounts")).json()).toMatchObject({
+      claudeExtensionAvailable: false,
+    });
+    const url = "/api/accounts/default/claude-extension";
+    expect((await api(app, admin, "PATCH", url, { enabled: true })).statusCode).toBe(503);
+    expect((await api(app, admin, "PATCH", url, { enabled: false })).statusCode).toBe(200);
+  });
+
   it("launches a newly created fingerprint profile through the broker with its saved seed", async () => {
     vi.stubEnv("MIRROR_BROWSER_ENGINE", "aliasmode");
     vi.stubEnv("MIRROR_RUNTIME_SOCKET", "/broker-test-boundary.sock");

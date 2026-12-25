@@ -21,6 +21,7 @@ import { createAgentLink, type VoiceAgentMsg } from "./agentlink";
 import { callAgentBridge, callInBridgeWorld } from "./bridge";
 import { launchBrokerBrowser, prepareBrokerBrowser, stopBrokerBrowser } from "./broker";
 import { createBrowserZoom, type BrowserZoom } from "./browser-zoom";
+import { createClaudeExtension } from "./claude-extension";
 import { afterSignInUrl, createClientBrowserPool } from "./client-scope";
 import { createAccountDisplay, type AccountDisplay } from "./display";
 import { profileBrowserOptions } from "./engine";
@@ -45,6 +46,8 @@ export interface Account extends ExitMetadata {
   downloads: Awaited<ReturnType<typeof createDownloadManager>>;
   /** Zooms single tabs for the picture; absent when its browser takes no extension. */
   browserZoom?: BrowserZoom;
+  /** Its Chrome has Anthropic's extension "Claude" (claude-extension.ts). */
+  claudeExtension: boolean;
   /** Its sites' passkey requests; absent when its browser takes no extension. */
   passkeys?: ReturnType<PasskeyRelay["open"]>;
   frameOwners: Map<string, string>;
@@ -92,6 +95,8 @@ export interface AccountPoolDeps {
   externalBrowserUrl?: string;
   /** Whether a profile broker gives profiles their own exits. */
   runtimeEnabled: boolean;
+  /** The folder of an extension that stands in for Claude's where no broker installs it (tests). */
+  claudeStandIn?: string;
   profiles: Awaited<ReturnType<typeof createProfileStore>>;
   /** The user a profile belongs to. */
   profileUser(profileId: string): FrontendUser | undefined;
@@ -151,6 +156,8 @@ export function createAccountPool(deps: AccountPoolDeps) {
   const { profiles, report } = deps;
   const accounts = new Map<string, Account>();
   const opening = new Map<string, Promise<Account>>();
+  // The runtime sets it up; without one there is no policy of the profile's own to ask for it.
+  const claudeExtensionAvailable = deps.runtimeEnabled || deps.claudeStandIn !== undefined;
   const accountDir = (id: string) =>
     id === DEFAULT_PROFILE ? deps.defaultBrowserDirectory : join(deps.accountsDir, id);
 
@@ -160,6 +167,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
     browser: BrowserHandle,
     identity: BrowserIdentity,
     exit: ExitMetadata,
+    hasClaude: boolean,
     display?: AccountDisplay,
   ): Promise<Account> {
     const downloadDir = join(dir, "downloads");
@@ -168,6 +176,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
       browser,
       join(dir, "zoom-extension"),
       identity.fingerprint?.platform === "windows" ? "/C:/zoom-extension" : undefined,
+      hasClaude,
     ).catch((error: unknown) => {
       console.warn(
         "The picture will stop at CSS pixels, and sites get no passkey:",
@@ -175,6 +184,12 @@ export function createAccountPool(deps: AccountPoolDeps) {
       );
       return undefined;
     });
+    const standIn =
+      hasClaude && deps.claudeStandIn
+        ? ((await browser.sendBrowser!("Extensions.loadUnpacked", {
+            path: deps.claudeStandIn,
+          })) as { id: string })
+        : undefined;
     const frameOwners = new Map<string, string>();
     const sessionTargets = new Map<string, string>();
     const login = createClaudeLoginTracker(browser, sessionTargets, {
@@ -190,6 +205,9 @@ export function createAccountPool(deps: AccountPoolDeps) {
       windowSize: identity.screen,
       onSignedIn: () => leaveSignInPages(deps.workspacesOn(id), pool, report),
       onLoginState: login.observe,
+      ...(hasClaude && extension
+        ? { claude: createClaudeExtension(browser, extension, standIn?.id) }
+        : {}),
     });
     const sessionFrames = createSessionFrames(frameOwners);
     browser.onAttached((target) => sessionTargets.set(target.sessionId, target.targetId));
@@ -280,6 +298,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
           inPage: (session, source, options) =>
             callInBridgeWorld(browser, session, source, options),
         }),
+      claudeExtension: hasClaude,
       passkeys,
       frameOwners,
       sessionTargets,
@@ -319,7 +338,8 @@ export function createAccountPool(deps: AccountPoolDeps) {
         await mkdir(dir, { recursive: true, mode: 0o700 });
         const external = deps.externalBrowserUrl;
         const identity = profiles.identity(id);
-        const proxyId = profiles.get(id)!.proxyId;
+        const { proxyId, claudeExtension } = profiles.get(id)!;
+        const hasClaude = claudeExtensionAvailable && claudeExtension === true;
         let node: unknown;
         let zoneHint: string | undefined;
         if (proxyId) {
@@ -360,10 +380,13 @@ export function createAccountPool(deps: AccountPoolDeps) {
             executablePath: engine.executablePath,
             headful: deps.headful,
             enableExtensions: true,
+            claudeExtension: hasClaude,
             args: [
               ...CHROME_ARGS,
               ...engine.args,
               `--window-size=${identity.screen.width},${identity.screen.height}`,
+              // While a side panel slides, a window's page takes other sizes than it is given.
+              ...(hasClaude ? ["--animation-duration-scale=0"] : []),
             ],
             env: { ...display?.env, ...(await identityEnvironment(dir, identity)) },
           };
@@ -389,7 +412,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
                 });
           }
           account = await timed("account", () =>
-            buildAccount(id, dir, browser!, identity, exit, display),
+            buildAccount(id, dir, browser!, identity, exit, hasClaude, display),
           );
           account.proxyUrl = proxyUrl;
           await profiles.setExitMetadata(id, exit);
@@ -432,6 +455,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
     get size() {
       return accounts.size;
     },
+    claudeExtensionAvailable,
     values: () => [...accounts.values()],
     /** Where a profile's Chrome keeps its data. */
     accountDir,
@@ -499,7 +523,10 @@ export function createAccountPool(deps: AccountPoolDeps) {
         await close(account);
       }
     },
-    /** Closes the browsers of profiles unused this long. */
+    /**
+     * Closes the browsers of profiles unused this long, and one with the Claude extension at once: it
+     * would go on in there, and what it opens would be in nobody's sight.
+     */
     async closeUnusedLocked(inUse: (id: string) => boolean, idleMs: number): Promise<void> {
       const now = Date.now();
       for (const account of [...accounts.values()]) {
@@ -508,10 +535,11 @@ export function createAccountPool(deps: AccountPoolDeps) {
           continue;
         }
         account.unusedSince ??= now;
-        if (now - account.unusedSince < idleMs) continue;
+        const unusedMs = now - account.unusedSince;
+        if (unusedMs < idleMs && !account.claudeExtension) continue;
         await close(account);
         console.log(
-          `idle: profile ${account.id} browser closed (unused ${Math.round(idleMs / 60_000)} min)`,
+          `idle: profile ${account.id} browser closed (unused ${Math.round(unusedMs / 60_000)} min)`,
         );
       }
     },

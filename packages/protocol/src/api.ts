@@ -54,6 +54,10 @@ export interface Api {
     body: { platform: BrowserPlatform };
     reply: { platform: BrowserPlatform };
   };
+  "PATCH /api/accounts/:id/claude-extension": {
+    body: { enabled: boolean };
+    reply: { enabled: boolean };
+  };
   /** Through its running browser, or else through its node. */
   "POST /api/accounts/:id/exit/check": {
     reply: { scope: "browser" | "node"; health: ExitHealth };
@@ -328,10 +332,14 @@ export interface AccountInfo extends Partial<ExitMetadata> {
   /** null when the node is gone. */
   proxyName: string | null;
   proxyVisibility?: ProxyVisibility;
+  /** Whether its Chrome has Anthropic's extension "Claude". */
+  claudeExtension: boolean;
 }
 
 export interface AccountList {
   accounts: AccountInfo[];
+  /** Whether this deployment can put the Claude extension into a configuration's Chrome. */
+  claudeExtensionAvailable: boolean;
   platforms: readonly BrowserPlatform[];
   defaultPlatform: BrowserPlatform;
   /** This user's default configuration, once there is one. */

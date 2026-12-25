@@ -187,4 +187,5 @@ Compose 把密码和签名密钥作为容器的环境变量传入。能查看容
 | `VIEWER_PORT`          | Vite 的端口，默认 `5173`                                                         |
 | `VITE_GATEWAY_URL`     | Vite 转发到的网关地址，默认 `http://127.0.0.1:3000`                              |
 | `MIRROR_E2E`           | `1` 打开测试专用的路由，并关闭全部访问控制；`NODE_ENV=production` 时网关拒绝启动 |
+| `MIRROR_E2E_CLAUDE_EXTENSION` | 只在 `MIRROR_E2E=1` 时有效：一个扩展的目录，代替 [Claude 扩展](usage.md#claude-扩展)供测试使用 |
 | `BROWSER_CDP_URL`      | 连接一个已经在运行的 Chrome 的调试地址，代替网关自己启动的浏览器；这时只能用默认配置，画面模式不能直接截取显示 |

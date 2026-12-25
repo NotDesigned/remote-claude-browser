@@ -28,6 +28,7 @@ export async function createAccount(
     signedIn: false,
     unavailable: false,
     email: null,
+    claudeExtension: false,
   };
 }
 
@@ -42,6 +43,8 @@ export const setAccountProxy = (id: string, proxyId: string | null) =>
   apiRequest("PATCH /api/accounts/:id/proxy", { params: { id }, body: { proxyId } });
 export const setAccountPlatform = (id: string, platform: BrowserPlatform, fetcher?: typeof fetch) =>
   apiRequest("PATCH /api/accounts/:id/platform", { params: { id }, body: { platform }, fetcher });
+export const setClaudeExtension = (id: string, enabled: boolean) =>
+  apiRequest("PATCH /api/accounts/:id/claude-extension", { params: { id }, body: { enabled } });
 export const checkAccountExit = (id: string) =>
   apiRequest("POST /api/accounts/:id/exit/check", { params: { id } });
 

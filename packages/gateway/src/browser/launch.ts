@@ -32,6 +32,8 @@ export interface LaunchOpts {
   args?: readonly string[];
   /** Leaves Chromium able to load an extension, which it otherwise refuses by default. */
   enableExtensions?: boolean;
+  /** The runtime has the browser install the Claude extension (browser/claude-extension.ts). */
+  claudeExtension?: boolean;
   /** Extra environment for this browser only: its X display, its fontconfig. */
   env?: Record<string, string>;
 }
@@ -58,6 +60,8 @@ export interface FlatSessionEventMap {
   "Runtime.bindingCalled": Protocol.Runtime.BindingCalledEvent;
   "Page.frameNavigated": Protocol.Page.FrameNavigatedEvent;
   "Page.frameDetached": Protocol.Page.FrameDetachedEvent;
+  /** A page's main frame has another size; it does not say which. */
+  "Page.frameResized": undefined;
   "Page.frameRequestedNavigation": Protocol.Page.FrameRequestedNavigationEvent;
   "Page.frameStartedNavigating": Protocol.Page.FrameStartedNavigatingEvent;
   "Page.frameStoppedLoading": Protocol.Page.FrameStoppedLoadingEvent;
@@ -112,6 +116,7 @@ const SESSION_EVENTS = Object.keys({
   "Runtime.bindingCalled": true,
   "Page.frameNavigated": true,
   "Page.frameDetached": true,
+  "Page.frameResized": true,
   "Page.frameRequestedNavigation": true,
   "Page.frameStartedNavigating": true,
   "Page.frameStoppedLoading": true,

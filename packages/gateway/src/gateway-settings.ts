@@ -78,5 +78,7 @@ export function gatewaySettings(env: NodeJS.ProcessEnv = process.env) {
     idleKeepPerUser: idleKeepPerUser(env.MIRROR_IDLE_KEEP_PER_USER),
     idleGraceMs: sessionIdleGraceMs(env.MIRROR_IDLE_GRACE_MS, e2e),
     tabRestMs: tabRestMs(env.MIRROR_TAB_REST_MS, e2e),
+    /** Tests: the folder of an extension that stands in for Claude's. */
+    claudeStandIn: (e2e && env.MIRROR_E2E_CLAUDE_EXTENSION) || undefined,
   };
 }

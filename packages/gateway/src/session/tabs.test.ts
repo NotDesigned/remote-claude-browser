@@ -362,8 +362,34 @@ describe("createTabLifecycle", () => {
       });
       const active = () =>
         lifecycle.tabsMessage().then((message) => message.tabs.find((tab) => tab.active)?.id);
-      return { browser, active };
+      return { browser, active, lifecycle };
     };
+
+    it("stays behind when Claude opens it to work in, and Claude's panel is beside its page", async () => {
+      const { browser, active, lifecycle } = setup();
+      const attach = (targetId: string, more: Partial<TargetRef> = {}) => {
+        browser.attach({ targetId, sessionId: `cdp-${targetId}`, type: "page", ...more });
+        browser.info({ targetId, type: "page", url: "https://shop.example/", title: "" });
+      };
+      attach("shop");
+      attach("panel-shop", { openerTabId: "shop", panel: true, behind: true });
+      attach("work", { openerTabId: "panel-shop", behind: true });
+      attach("news");
+      attach("panel-work", { openerTabId: "work", panel: true, behind: true });
+      await lifecycle.settled();
+      const { tabs } = await lifecycle.tabsMessage();
+      expect(tabs.map(({ id, active, panel }) => [id, active, panel])).toEqual([
+        ["shop", true, undefined],
+        ["panel-shop", false, true],
+        ["work", false, undefined],
+        ["panel-work", false, true],
+        ["news", false, undefined],
+      ]);
+      await lifecycle.handle({ t: "nav", tab: "panel-shop", action: "activate" });
+      expect(await active()).toBe("panel-shop");
+      // Neither its page nor what it works in goes to sleep while it is open.
+      expect(lifecycle.restCandidates(0)).toEqual(["news"]);
+    });
 
     it("comes to the front, and a page opened without an opener stays behind", async () => {
       const { browser, active } = setup();
