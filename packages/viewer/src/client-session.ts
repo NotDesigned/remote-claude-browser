@@ -143,7 +143,7 @@ async function answered(request: Promise<Response>, signal?: AbortSignal): Promi
       : response.status === 403
         ? "当前设备无权使用这个会话，请重新登录或返回自己的会话。"
         : response.status === 409 && code === "EXIT_REQUIRED"
-          ? "此浏览器配置还没有设置网络出口，请返回选择配置并设置出口。"
+          ? "此浏览器配置没有可用的网络出口，请返回选择配置并设置出口。"
           : isRecord(body) && code === "USER_SESSION_LIMIT"
             ? String(body.error) // It names the limit.
             : response.status === 503 &&

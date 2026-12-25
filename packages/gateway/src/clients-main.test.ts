@@ -628,6 +628,36 @@ describe("multi-user management routes", () => {
     expect(hooks.brokerLaunch).not.toHaveBeenCalled();
   });
 
+  it("asks for another exit when a profile's node was taken away, and closes nothing for it", async () => {
+    vi.stubEnv("MIRROR_RUNTIME_SOCKET", "/broker-test-boundary.sock");
+    const { app } = await fixture(async (paths) => {
+      await writeFile(
+        paths.sessions,
+        JSON.stringify([
+          { sid: "client-1", owner: "device-here", clientKey: "here-key", createdAt: 1 },
+        ]),
+      );
+    });
+    const admin = withDevice(await login(app), "device-here");
+    const other = (await api(app, admin, "POST", "/api/accounts", { name: "另一个" })).json();
+    await bindExit(app, admin, "default");
+    const [source] = (await api(app, admin, "GET", "/api/proxy-sources")).json().sources;
+    const [node] = (await api(app, admin, "GET", "/api/proxies")).json().proxies;
+    await api(app, admin, "PATCH", `/api/accounts/${other.id}/proxy`, { proxyId: node.id });
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const removed = await api(app, admin, "DELETE", `/api/proxy-sources/${source.id}`);
+    expect(removed.statusCode).toBe(204);
+    hooks.closeSession.mockClear();
+    const resumed = await api(app, admin, "POST", "/api/client/session", { clientKey: "here-key" });
+    expect([resumed.statusCode, resumed.json().code]).toEqual([409, "EXIT_REQUIRED"]);
+    const switched = await api(app, admin, "POST", "/api/client/session/client-1/account", {
+      account: other.id,
+    });
+    expect([switched.statusCode, switched.json().code]).toEqual([409, "EXIT_REQUIRED"]);
+    expect(hooks.closeSession).not.toHaveBeenCalled();
+    expect(hooks.brokerLaunch).not.toHaveBeenCalled();
+  });
+
   it("admits an explicitly bound browser to its broker and blocks it again after unassignment", async () => {
     vi.stubEnv("MIRROR_RUNTIME_SOCKET", "/broker-test-boundary.sock");
     vi.stubEnv("CHROME_HEADFUL", undefined);

@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { createClaudeLoginTracker } from "../claude/signed-in";
 import { createThemeCopies } from "../claude/theme";
 import { createDownloadManager } from "../downloads";
-import type { ProxyCatalog } from "../egress/catalog";
+import { ProxyCatalogError, type ProxyCatalog } from "../egress/catalog";
 import { openPasskeyChannel } from "../passkey/channel";
 import type { PasskeyRelay } from "../passkey/relay";
 import { ClientSessionError } from "../session/clients";
@@ -338,10 +338,21 @@ export function createAccountPool(deps: AccountPoolDeps) {
     };
   }
 
-  /** Refuses a profile without an exit node; local fixtures (MIRROR_E2E) run without one. */
+  /**
+   * Refuses a profile without an exit node, or whose node was taken away since: either way the
+   * person has to choose another. Local fixtures (MIRROR_E2E) run without one.
+   */
   function requireBrowserExit(id: string): void {
-    if (!deps.e2e && !profiles.get(id)?.proxyId)
-      throw new ClientSessionError(409, "EXIT_REQUIRED", "请先为浏览器配置选择出口节点");
+    if (deps.e2e) return;
+    const proxyId = profiles.get(id)?.proxyId;
+    const owner = deps.profileUser(id);
+    try {
+      if (proxyId && owner) deps.proxyCatalog.getNodeConfig(owner, proxyId);
+      if (proxyId) return;
+    } catch (error) {
+      if (!(error instanceof ProxyCatalogError && error.code === "PROXY_UNKNOWN")) throw error;
+    }
+    throw new ClientSessionError(409, "EXIT_REQUIRED", "请先为浏览器配置选择出口节点");
   }
 
   /** The account's Chrome, started if it is not running. */
