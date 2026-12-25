@@ -15,6 +15,7 @@ import {
   EventType,
   MIRROR_NODE_FN_NAME,
   MIRROR_RECORD_CLASSES,
+  SCRIPT_ANIMATIONS,
   type eventWithTime,
 } from "@mirror/protocol";
 import { createEmitter, type Emitter } from "./emit";
@@ -41,7 +42,7 @@ import { addFontsToSnapshot, installFontCapture, lateFontsEvent } from "./font-c
 import { retainCheckoutIds, type ResettableIframeMirror } from "./frame-ids";
 import { captureDocumentContext } from "./document-context";
 import { followNaturalSizes } from "./natural-size";
-import { startWorkingMarkCapture } from "./working-mark";
+import { followScriptAnimations } from "./script-animations";
 import { startFocusReport } from "./focus-report";
 import {
   acknowledgeAttachedDocument,
@@ -66,7 +67,7 @@ import { createInSightFirst } from "./in-sight";
 declare const __mirrorAgentConfig: unknown;
 /** The standalone agent's guard against running twice in one document (legacy bridge only). */
 const LEGACY_GUARD_NAME = "@mirror/agent/installed";
-/** Voice and the working mark are for Claude's own page only. */
+/** Voice is for Claude's own page only. */
 const CLAUDE_HOSTNAME = "claude.ai";
 
 /**
@@ -184,13 +185,16 @@ const UNRECORDED_POINTER = {
       ? installNotificationShim(window, (message) => emitter.emitNotify(message), mask)
       : null;
   let crossOriginIframeMirror: CrossOriginIframeMirror | null = null;
-  const resetWorkingMark = onClaude
-    ? startWorkingMarkCapture(
-        (node) => record.mirror.getId(node),
-        (tag, payload) => {
-          if (recordReadiness.isStarted()) record.addCustomEvent(tag, payload);
+  // Not in a frame of another site: it may be a challenge.
+  const scriptAnimations = isTop
+    ? followScriptAnimations(window, {
+        mask,
+        idOf: (node) => record.mirror.getId(node),
+        nodeOf: mirrorNode,
+        tell: (elements) => {
+          if (recordReadiness.isStarted()) record.addCustomEvent(SCRIPT_ANIMATIONS, elements);
         },
-      )
+      })
     : undefined;
   // Fixed for this window's life, and the same test rrweb makes once for passEmitsToParent: a
   // cross-origin child records itself and passes its events up; a same-origin child is recorded,
@@ -280,6 +284,7 @@ const UNRECORDED_POINTER = {
           },
           eventProcessor: (event) => {
             naturalSizes.before(event);
+            scriptAnimations?.(event);
             const framesFound = captureDocumentContext(event, mirrorNode, naturalSizes.record);
             acknowledgeAttachedDocument(event, mirrorNode);
             markScrollEnd(event, mirrorNode);
@@ -289,7 +294,6 @@ const UNRECORDED_POINTER = {
             if (event.type === EventType.FullSnapshot) {
               addFontsToSnapshot(event.data.node, fontCapture.css());
               recordReadiness.markStarted();
-              resetWorkingMark?.();
               focusReport?.snapshotTaken();
               // A new snapshot here means new frames in the replay, so what is inside them has to
               // report after it. A request passed down before a delayed snapshot came too early.

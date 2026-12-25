@@ -24,7 +24,7 @@ import { closeReplayDocument } from "./replay-document";
 import { enforceReplayCursorPassthrough, REPLAY_STYLE_RULES } from "./replay-styles";
 import { createCanvasCompositor, type CanvasCompositor } from "./media/canvas";
 import { naturalSizeReplay } from "./natural-size";
-import { workingMarkReplay } from "./working-mark";
+import { scriptAnimationReplay } from "./script-animations";
 import { latestRemoteFocus, remoteFocusReplay } from "./remote-focus";
 import type { PartRoom } from "./mirror-room";
 
@@ -319,6 +319,7 @@ export function buildLive(options: BuildLiveOptions): BuildResult {
       change();
       applied?.();
     });
+    const scriptAnimations = scriptAnimationReplay();
     replayer = new Replayer(initialEvents, {
       root: mount,
       liveMode: true,
@@ -345,7 +346,7 @@ export function buildLive(options: BuildLiveOptions): BuildResult {
         closeNestedReplayDocuments(),
         quietMedia(options.quiet),
         naturalSizes,
-        workingMarkReplay(),
+        scriptAnimations,
         remoteFocusReplay(),
         ...(rtc === null ? [] : [rtc.controller.replayPlugin]),
       ],
@@ -383,6 +384,8 @@ export function buildLive(options: BuildLiveOptions): BuildResult {
     const lastTs = initialEvents.at(-1)?.timestamp;
     if (lastTs !== undefined) {
       replayer.play(Math.max(0, lastTs - initialEvents[0]!.timestamp + 1));
+      // rrweb leaves custom events out of a synchronous cast.
+      for (const event of initialEvents) scriptAnimations.handler(event, true, { replayer });
       mediaRestore.captureAfterSynchronousCast();
       replayer.pause();
     }

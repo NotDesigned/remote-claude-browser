@@ -27,12 +27,14 @@ import)
   # Files already there are kept (re-running adds only what is new).
   find "$src" -type f \( -iname '*.ttf' -o -iname '*.ttc' -o -iname '*.otf' \) -exec sh -c '
     for f; do [ -e "$0/${f##*/}" ] || cp "$f" "$0/"; done' "$dest/$os" {} +
+  # The browsers run as a user of their own, and read these whatever umask and modes they came with.
+  chmod -R a+rX "$dest"
   echo "$(find "$dest/$os" -type f | wc -l) font files in $dest/$os."
   echo "Restart the server (docker compose up -d --force-recreate server), then run: $0 check"
   ;;
 check)
-  # What the browsers see: the server container's font index of the mounted directory.
-  families=$(docker compose exec -T server fc-list --format '%{file}\t%{family}\n' |
+  # What the browsers see: their user's font index of the mounted directory. Root could read any file.
+  families=$(docker compose exec -T --user browser server fc-list --format '%{file}\t%{family}\n' |
     grep '^/usr/local/share/fonts/fingerprint/' || true)
   status=0
   for os in windows macos; do

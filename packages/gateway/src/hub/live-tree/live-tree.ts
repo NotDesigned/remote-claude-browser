@@ -26,8 +26,9 @@
 import {
   EventType,
   IncrementalSource,
+  SCRIPT_ANIMATIONS,
   STICKY_CUSTOM_TAGS,
-  WORKING_MARK_ANIMATION,
+  type AnimatedElement,
   type eventWithTime,
 } from "@mirror/protocol";
 import { applyStyleDiff } from "./inline-style";
@@ -214,6 +215,8 @@ export class LiveTree {
   /** Per canvas: the latest full sampled frame and the commands after it. */
   readonly canvas = new Map<number, eventWithTime[]>();
   selection: eventWithTime | null = null;
+  /** What scripts animate, by element, and when that was told. */
+  readonly animated = new Map<number, AnimatedElement & { at: number }>();
   readonly sticky = new Map<string, eventWithTime>();
   private orphans = 0;
   private readonly maxOrphans: number;
@@ -277,13 +280,9 @@ export class LiveTree {
     if (event.type === EventType.Custom) {
       const tag = (event.data as { tag?: unknown }).tag;
       if (typeof tag !== "string" || !STICKY_CUSTOM_TAGS.includes(tag)) return "ignored";
-      const payload = (event.data as { payload?: { id?: unknown } }).payload;
-      const key =
-        tag === WORKING_MARK_ANIMATION && typeof payload?.id === "number"
-          ? `${tag}:${payload.id}`
-          : tag;
-      this.sticky.delete(key);
-      this.sticky.set(key, structuredClone(event));
+      if (tag === SCRIPT_ANIMATIONS)
+        this.applyAnimations(event.data.payload as AnimatedElement[], event.timestamp);
+      else this.sticky.set(tag, structuredClone(event));
       return "ok";
     }
     if (event.type !== EventType.IncrementalSnapshot) return "ignored";
@@ -317,6 +316,14 @@ export class LiveTree {
       default:
         // MouseMove, MouseInteraction, TouchMove, Drag, Log: nothing a page snapshot holds.
         return "ignored";
+    }
+  }
+
+  private applyAnimations(elements: AnimatedElement[], at: number): void {
+    for (const { id, animations } of elements) {
+      if (animations.length > 0 && this.nodes.has(id))
+        this.animated.set(id, { id, animations: structuredClone(animations), at });
+      else this.animated.delete(id);
     }
   }
 
@@ -668,6 +675,7 @@ export class LiveTree {
         if (this.sidecarOwners.has(current.id)) this.prune(current.id);
         this.canvas.delete(current.id);
         this.frameScrolls.delete(current.id);
+        this.animated.delete(current.id);
       }
       for (const child of current.childNodes ?? []) stack.push(child);
       for (const child of current[SHADOW] ?? []) stack.push(child);

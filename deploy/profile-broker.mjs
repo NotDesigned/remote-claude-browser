@@ -220,23 +220,31 @@ async function jsonBody(request) {
   return JSON.parse(Buffer.concat(chunks).toString());
 }
 
+/**
+ * Waits until the process has ended; its group is killed if that takes longer.
+ * @param {ChildProcess} child
+ * @param {number} ms
+ */
+async function exitWithin(child, ms) {
+  const exited = new Promise((done) => child.once("exit", done));
+  const timer = setTimeout(() => {
+    try {
+      process.kill(-(/** @type {number} */ (child.pid)), "SIGKILL");
+    } catch {}
+  }, ms);
+  await exited;
+  clearTimeout(timer);
+}
+
 /** @param {ChildProcess | undefined} child */
 async function stopProcess(child) {
   if (!child?.pid || hasExited(child)) return;
-  const exited = new Promise((done) => child.once("exit", done));
   try {
     process.kill(-child.pid, "SIGTERM");
   } catch (/** @type {any} */ error) {
     if (error.code !== "ESRCH") throw error;
   }
-  const { pid } = child;
-  const timer = setTimeout(() => {
-    try {
-      process.kill(-pid, "SIGKILL");
-    } catch {}
-  }, 2000);
-  await exited;
-  clearTimeout(timer);
+  await exitWithin(child, 2000);
 }
 
 /**
@@ -251,20 +259,11 @@ const debuggingPipe = (child) => ({
 /** @param {ChildProcess} child */
 async function closeChromium(child) {
   if (hasExited(child)) return;
-  const exited = new Promise((done) => child.once("exit", done));
-  // Browser.close acknowledges before Chromium has flushed its profile. Keep the pipe alive
-  // and let the process finish instead of terminating its storage services with the gateway.
+  // Browser.close acknowledges before Chromium has flushed its profile. Keep the pipe alive and let
+  // the process finish. No SIGTERM: it ends the process that holds the cookies, which are then lost.
   const { input } = debuggingPipe(child);
   if (!input.destroyed) input.write('{"id":-1,"method":"Browser.close"}\0');
-  let timer;
-  await Promise.race([
-    exited,
-    new Promise((done) => {
-      timer = setTimeout(done, 2000);
-    }),
-  ]);
-  clearTimeout(timer);
-  await stopProcess(child);
+  await exitWithin(child, 4000);
 }
 
 /**

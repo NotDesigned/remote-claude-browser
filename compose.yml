@@ -37,7 +37,6 @@ services:
       - SYS_CHROOT
     # An empty default leaves the value to the program that reads it, the only place that states it.
     environment:
-      TINI_KILL_PROCESS_GROUP: "1"
       MIRROR_ACCESS_PASSWORD: ${MIRROR_ACCESS_PASSWORD:?Set MIRROR_ACCESS_PASSWORD in .env}
       MIRROR_ADMIN_USERNAME: ${MIRROR_ADMIN_USERNAME:-admin}
       MIRROR_AUTH_SECRET: ${MIRROR_AUTH_SECRET:?Set MIRROR_AUTH_SECRET in .env}

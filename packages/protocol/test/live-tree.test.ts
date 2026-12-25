@@ -10,7 +10,7 @@ import {
   STICKY_CUSTOM_TAGS,
   tryDecodeDown,
   tryDecodeUp,
-  WORKING_MARK_ANIMATION,
+  SCRIPT_ANIMATIONS,
   type Down,
   type Up,
 } from "../src/index";
@@ -67,8 +67,6 @@ describe("live tree wire messages", () => {
   });
 
   it("names the sticky custom events by their tags", () => {
-    expect([...STICKY_CUSTOM_TAGS].sort()).toEqual(
-      [REMOTE_FOCUS_EVENT, WORKING_MARK_ANIMATION].sort(),
-    );
+    expect([...STICKY_CUSTOM_TAGS].sort()).toEqual([REMOTE_FOCUS_EVENT, SCRIPT_ANIMATIONS].sort());
   });
 });

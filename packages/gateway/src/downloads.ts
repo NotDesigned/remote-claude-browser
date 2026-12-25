@@ -105,13 +105,16 @@ export async function createDownloadManager(
   let closed = false;
   const lifetimeMs = 30 * 60 * 1000;
   const deliveredGraceMs = 10 * 1000;
+  const removeFile = (guid: string) => {
+    for (const name of [guid, `${guid}.crdownload`])
+      void rm(join(downloadDir, name), { force: true }).catch(report);
+  };
   const removeRecord = (record: DownloadRecord) => {
     if (record.removal !== undefined) clearTimeout(record.removal);
     downloads.delete(record.guid);
     for (const [key, link] of links) if (link === record) links.delete(key);
     for (const notify of record.changed) notify();
-    void rm(join(downloadDir, record.guid), { force: true }).catch(report);
-    void rm(join(downloadDir, `${record.guid}.crdownload`), { force: true }).catch(report);
+    removeFile(record.guid);
   };
   const sweep = setInterval(() => {
     for (const record of downloads.values()) {
@@ -132,6 +135,10 @@ export async function createDownloadManager(
             : options.sessionForFrame(event.frameId);
         if (ownerSessionId === undefined) {
           report(new Error(`Download from a frame no client owns: ${event.frameId}`));
+          // No link will lead to it. A small one is finished before Chromium hears of this.
+          void sendBrowser("Browser.cancelDownload", { guid: event.guid })
+            .catch(report)
+            .then(() => removeFile(event.guid));
           return;
         }
         nonEmpty(ownerSessionId, "download sessionId");
