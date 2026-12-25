@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 export MIRROR_ACCESS_PASSWORD=placeholder-password MIRROR_AUTH_SECRET=placeholder-secret-0123456789
-export PUBLIC_HOST=browser.example.com SERVER_SSH_HOST=example.com
+export PUBLIC_HOST=browser.example.com SERVER_SSH_HOST=example.com SERVER_SSH_USER=tunnel
 export EGRESS_PROXY=socks5://127.0.0.1:1080
 export FINGERPRINT_BROWSER_DIR=/opt/aliasmode
 
