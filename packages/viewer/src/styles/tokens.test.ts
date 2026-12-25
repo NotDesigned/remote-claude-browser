@@ -22,6 +22,7 @@ const scripts = files
   .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file))
   .map(read);
 const tokens = sheets.find(({ file }) => file === TOKENS)!.css;
+const shell = sheets.find(({ file }) => file.endsWith("shell.css"))!.css;
 
 /** What each property may say outside tokens.css; `var(--…)` is already taken out of the value. */
 const RULES: [RegExp, RegExp, string][] = [
@@ -140,6 +141,18 @@ describe.each(["light", "dark"])("the %s theme", (theme) => {
     "has %s readable on %s",
     (text, surface) => {
       expect(contrast(rgb(colours[text]!), rgb(colours[surface]!))).toBeGreaterThanOrEqual(4.5);
+    },
+  );
+
+  // A group's title is written on its colour, mixed with the bar's; its line has it as it is.
+  it.each(Object.keys(colours).filter((name) => name.startsWith("group-")))(
+    "has the title and the line of a %s readable",
+    (name) => {
+      const share = Number(/--group\) (\d+)%/.exec(shell)![1]) / 100;
+      const [group, bar] = [rgb(colours[name]!), rgb(colours.surface!)];
+      const under = group.map((value, at) => share * value + (1 - share) * bar[at]!);
+      expect(contrast(rgb(colours.ink!), under)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(group, bar)).toBeGreaterThanOrEqual(3);
     },
   );
 

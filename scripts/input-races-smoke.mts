@@ -212,6 +212,20 @@ try {
     console.log(`input-races ${name}: ${failed} of ${rounds} rounds failed`);
   }
   assert.deepEqual(failures, []);
+
+  // The person's browser draws no ring of its own in the copy of the page; the page's own shows.
+  await remote(
+    first,
+    `document.body.insertAdjacentHTML("beforeend", '<style>#own:focus-visible { outline: 3px solid red }</style><div id="pane" tabindex="0">Pane</div><div id="own" tabindex="0">Own</div>')`,
+  );
+  await page.keyboard.press("ArrowDown");
+  for (const [id, wanted] of Object.entries({ pane: "none", own: "solid" })) {
+    const shown = await mirror.locator(`#${id}`).evaluate((element: HTMLElement) => {
+      element.focus();
+      return [element.matches(":focus-visible"), getComputedStyle(element).outlineStyle];
+    });
+    assert.deepEqual(shown, [true, wanted], id);
+  }
 } finally {
   clearTimeout(timer);
   await viewer.close();

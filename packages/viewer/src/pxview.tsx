@@ -25,6 +25,9 @@ type PxFrame = Extract<Down, { t: "px" }>;
 type VideoMessage = Extract<Down, { t: "vid-cfg" | "vid" }>;
 type ScrollMessage = Extract<Down, { t: "px-areas" | "px-scrolled" }>;
 
+/** How many tabs left in the picture keep their last one, each some megabytes. */
+const KEPT_PICTURES = 4;
+
 export interface PxViewOptions {
   container: HTMLElement;
   send(message: SocketUp): void;
@@ -71,8 +74,15 @@ export function createPxView(options: PxViewOptions): PxView {
   let destroyed = false;
   /** What of each tab's page scrolls: it can be told before the first picture comes. */
   const areas = new Map<TabId, Extract<ScrollMessage, { t: "px-areas" }>["areas"]>();
+  /** The last pictures of tabs that were left, the oldest first: one is there at once on return. */
+  const kept = new Map<TabId, HTMLCanvasElement>();
   /** How many video frames have come. */
   let frames = 0;
+
+  const forget = (tab: TabId) => {
+    kept.get(tab)?.remove();
+    kept.delete(tab);
+  };
 
   const reset = () => {
     video?.close();
@@ -88,6 +98,7 @@ export function createPxView(options: PxViewOptions): PxView {
   const painted = (tab: TabId, view: PixelSurface) => {
     if (view.input === undefined) {
       options.container.append(view.canvas);
+      forget(tab);
       view.input = attachPxInput({
         canvas: view.canvas,
         scroll: view.scroll,
@@ -158,7 +169,10 @@ export function createPxView(options: PxViewOptions): PxView {
       if (destroyed) return;
       if (message.t === "mode") {
         modes.set(message.tab, message.mode);
-        if (message.mode === "dom") areas.delete(message.tab);
+        if (message.mode === "dom") {
+          areas.delete(message.tab);
+          forget(message.tab);
+        }
         if (message.tab !== activeTab) return;
         if (message.mode === "dom") reset();
         else if (videoOption().video) videoStream(message.tab).needKeyframe();
@@ -190,8 +204,15 @@ export function createPxView(options: PxViewOptions): PxView {
     },
     selectTab(tab) {
       if (destroyed || tab === activeTab) return;
+      if (activeTab !== null) {
+        kept.get(activeTab)?.remove();
+        if (surface?.input && modes.get(activeTab) === "px") kept.set(activeTab, surface.canvas);
+      }
+      for (const oldest of kept.keys()) if (kept.size > KEPT_PICTURES) kept.delete(oldest);
       reset();
       activeTab = tab;
+      const last = kept.get(tab);
+      if (last) options.container.append(last);
     },
     getCanvas: () => (surface?.input === undefined ? null : surface.canvas),
     keyboard: () => surface?.input?.keyboard ?? null,
@@ -200,6 +221,7 @@ export function createPxView(options: PxViewOptions): PxView {
     destroy() {
       destroyed = true;
       reset();
+      if (activeTab !== null) forget(activeTab);
       modes.clear();
       areas.clear();
     },

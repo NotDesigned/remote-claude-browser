@@ -9,9 +9,12 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { parseArgs } from "node:util";
+import type { AccountList, BrowserSession } from "../packages/protocol/src/index";
 import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
+import { launchBrowser } from "./lib/chrome.mjs";
 import { startE2EGateway, type E2EGateway } from "./lib/e2e-gateway.mts";
 import { pageVisibility } from "./lib/page-visibility.mts";
+import { person } from "./lib/person.mts";
 import { describeLink } from "./lib/slow-link.mts";
 import { openViewer } from "./lib/viewer-page.mts";
 import { delay, waitFor, watchdog } from "./lib/wait.mts";
@@ -390,6 +393,78 @@ const scenes: Record<string, () => Promise<string>> = {
     await shown();
     await viewer.shows("chat");
     return `awake and usable after ${Math.round(performance.now() - at)} ms`;
+  },
+  /** The session is gone, or its configuration is: the page asks which one to open. */
+  async gone() {
+    const owner = "connection-smoke-gone";
+    const ask = async (path: string, body?: object) => {
+      const answer = await fetch(gateway.origin + path, {
+        method: body ? "POST" : "GET",
+        headers: { "x-mirror-e2e-owner": owner, "content-type": "application/json" },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      assert(answer.ok, await answer.clone().text());
+      return answer.json();
+    };
+    const sessions = async () =>
+      ((await ask("/api/me/sessions")) as { sessions: BrowserSession[] }).sessions
+        .filter(({ currentDevice }) => currentDevice)
+        .map(({ profileName }) => profileName);
+    const browser = await launchBrowser();
+    try {
+      await ask("/api/accounts", { name: "Work" });
+      const { page } = await person(gateway, browser, owner);
+      const context = page.context();
+      // Without a runtime there are no exits, and a card without one does not open.
+      await context.route(
+        (url) => url.pathname === "/api/accounts",
+        async (route) => {
+          const response = await route.fetch();
+          const list = (await response.json()) as AccountList;
+          for (const account of list.accounts)
+            Object.assign(account, { proxyId: "exit", proxyName: "exit" });
+          await route.fulfill({ response, json: list });
+        },
+      );
+      const picker = (of: typeof page) => of.getByRole("heading", { name: "选择浏览器配置" });
+      const usable = (of: typeof page) => of.locator('#mirror-host[data-input-ready="true"]');
+      const openWork = async (of: typeof page) => {
+        await picker(of).waitFor();
+        await of.locator("button.profile-card", { hasText: "Work" }).click();
+        await usable(of).waitFor();
+      };
+      await page.goto(gateway.origin);
+      await openWork(page);
+      const address = page.url();
+      await page.goto("about:blank");
+      await until("the session to be cleaned up", async () => {
+        await ask("/__e2e/advance-idle", { milliseconds: 24 * 60 * 60 * 1000 });
+        return (await sessions()).length === 0;
+      });
+      await page.goto(address);
+      await Promise.race([picker(page).waitFor(), usable(page).waitFor()]);
+      assert.deepEqual(await sessions(), [], "a configuration was opened that nobody chose");
+      await page.reload();
+
+      await openWork(page);
+      const beside = await context.newPage();
+      await beside.goto(gateway.origin);
+      await openWork(beside);
+      await page.getByRole("button", { name: "菜单", exact: true }).click();
+      await page.getByRole("button", { name: "浏览器配置", exact: true }).click();
+      await page.getByRole("button", { name: "管理「Work」", exact: true }).click();
+      await page.getByRole("button", { name: "删除「Work」", exact: true }).click();
+      await page.getByRole("button", { name: "删除配置", exact: true }).click();
+      await page.waitForURL("**/?new=1");
+      for (const each of [page, beside]) {
+        await picker(each).waitFor();
+        assert.equal(await each.getByText("Work", { exact: true }).count(), 0);
+      }
+      assert.deepEqual(await sessions(), [], "a configuration was opened that nobody chose");
+      return "both times the picker";
+    } finally {
+      await browser.close();
+    }
   },
   /** The gateway is updated: said as such, and the page is back soon after it is. */
   async restart() {

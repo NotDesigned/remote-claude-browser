@@ -14,10 +14,8 @@ import { HttpError } from "../http-errors";
 import type { registerRemoteCcRoutes } from "../remote-cc/routes";
 import type { ClientRuntime } from "../session/client-runtime";
 import { ClientSessionError } from "../session/clients";
-import { DEFAULT_PROFILE } from "../session/profiles";
 import { Timing, withTiming } from "../timing";
 import type { GatewayContext } from "./context";
-import type { ProfileActions } from "./profile-routes";
 
 /** The guard of a route that serves one of the requester's workspaces (`:sid`). */
 export const sessionRouteGuard =
@@ -31,7 +29,6 @@ export const sessionRouteGuard =
 export function registerSessionRoutes(
   app: FastifyInstance,
   ctx: GatewayContext,
-  profiles: ProfileActions,
   remoteCc: Pick<ReturnType<typeof registerRemoteCcRoutes>, "openLoginIn">,
 ): void {
   const {
@@ -44,11 +41,20 @@ export function registerSessionRoutes(
     idleReaper,
     lock,
     registry,
+    userStore,
     workspace,
     report,
   } = ctx;
   const { currentOwner, requireLiveOwner, userIdForOwner } = access;
   const requireSession = ctx.requireSession;
+
+  /** Where there is nothing to choose, nobody is asked. */
+  const onlyProfile = (userId: string): string => {
+    const owned = userStore.listOwnedProfiles(userId);
+    if (owned.length !== 1)
+      throw new ClientSessionError(409, "PROFILE_REQUIRED", "请选择浏览器配置");
+    return owned[0]!;
+  };
 
   /** A new session whose browser did not start is given up. */
   const rollBack = (owner: string, sid: string): Promise<void> =>
@@ -100,12 +106,11 @@ export function registerSessionRoutes(
               "USER_SESSION_LIMIT",
               `已达到会话上限（${user.maxSessions} 个），请先结束不再使用的会话`,
             );
+          const before = previous && clientSessions.profileOf(previous.sid);
           const profileId =
-            previous && access.ownsProfile(user.id, previous.profile ?? DEFAULT_PROFILE)
-              ? (previous.profile ?? DEFAULT_PROFILE)
-              : typeof chosen === "string"
-                ? chosen
-                : await profiles.defaultFor(user);
+            before !== undefined && access.ownsProfile(user.id, before)
+              ? before
+              : (chosen ?? onlyProfile(user.id));
           accounts.requireBrowserExit(profileId);
           const record = await clientSessions.acquire(
             owner,
@@ -160,11 +165,18 @@ export function registerSessionRoutes(
       const id = request.body?.account;
       if (typeof id !== "string")
         throw new ClientSessionError(404, "PROFILE_UNKNOWN", "没有这个账号");
-      await lock.run(() => {
-        requireLiveOwner(request.raw, owner);
-        return profiles.switchLocked(owner, request.params.sid, id);
+      const { sid } = request.params;
+      await lock.run(async () => {
+        const user = requireLiveOwner(request.raw, owner);
+        if (!clientSessions.owns(owner, sid))
+          throw new ClientSessionError(403, "CLIENT_FORBIDDEN", "这个会话已结束");
+        if (!accountStore.has(id))
+          throw new ClientSessionError(404, "PROFILE_UNKNOWN", "没有这个账号");
+        access.requireOwnProfile(user.id, id);
+        accounts.requireBrowserExit(id);
+        await registry.switchProfileLocked(owner, sid, id);
       });
-      return { account: clientSessions.profileOf(request.params.sid) };
+      return { account: clientSessions.profileOf(sid) };
     },
   );
   app.delete<Route<"DELETE /api/client/session/:sid">>(

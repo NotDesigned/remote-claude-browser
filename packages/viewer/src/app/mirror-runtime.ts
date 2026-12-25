@@ -214,8 +214,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   const replayNode = (id: number) => mirror.getReplayer()?.getMirror().getNode(id) ?? null;
   const replayNodeId = (node: Node) => mirror.getReplayer()?.getMirror().getId(node) ?? -1;
   /** What the replay has at a point of the page, whose picture was pressed there. */
-  const replayAt = (x: number, y: number) =>
-    mirror.getIframe()?.contentDocument?.elementFromPoint(x, y) ?? null;
+  const replayAt = (x: number, y: number) => presentation.copy()?.elementFromPoint(x, y) ?? null;
   /** The press under way serves typing, and so does its release. */
   let typingPress = false;
   /**

@@ -1390,6 +1390,41 @@ describe("shared pixel capacity hooks", () => {
     },
   );
 
+  it("waits for the place that a tab before is about to give up", async () => {
+    const browser = new MockBrowser(),
+      capacity = createPixelCapacity(),
+      published: Down[] = [];
+    let finishStop!: () => void;
+    const stop = new Promise<void>((resolve) => (finishStop = resolve));
+    browser.respond = async (session, method) => {
+      if (method === "Page.startScreencast") browser.frame(session, frame(1, "native"));
+      if (session === "cdp-1" && method === "Page.stopScreencast") await stop;
+      return {};
+    };
+    const hubs = new Map([1, 2].map((n) => [`tab-${n}`, recordedHub()]));
+    const controller = createScreencast({
+      browser,
+      hubFor: (tab) => hubs.get(tab),
+      publish: (message) => published.push(message),
+      acquirePixel: (tab) => capacity.acquire("a", tab),
+      releasePixel: (tab) => capacity.release("a", tab),
+    });
+    for (const n of [1, 2])
+      browser.attach({ targetId: `tab-${n}`, sessionId: `cdp-${n}`, type: "page" });
+    controller.front("tab-1");
+    await controller.handle({ t: "mode", tab: "tab-1", mode: "px" });
+    controller.front("tab-2");
+    void controller.handle({ t: "mode", tab: "tab-2", mode: "dom" });
+    const chosen = controller.handle({ t: "mode", tab: "tab-2", mode: "px" });
+    finishStop();
+    await chosen;
+    expect(published.filter(({ t }) => t === "mode").at(-1)).toMatchObject({
+      tab: "tab-2",
+      mode: "px",
+    });
+    controller.dispose();
+  });
+
   it("releases a synchronous reservation on reset before any queued encoder starts", async () => {
     const browser = new MockBrowser(),
       capacity = createPixelCapacity(),

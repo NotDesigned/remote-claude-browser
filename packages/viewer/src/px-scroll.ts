@@ -594,6 +594,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       schedule();
       return true;
     },
-    dispose: drop,
+    // The picture is whole again, as it may be shown once more (KEPT_PICTURES).
+    dispose: end,
   };
 }

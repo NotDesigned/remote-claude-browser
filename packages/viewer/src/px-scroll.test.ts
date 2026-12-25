@@ -286,6 +286,16 @@ describe("a picture that scrolls with the hand", () => {
     expect(rested).toHaveLength(1);
   });
 
+  it("leaves its last picture whole when the person goes to another tab", () => {
+    const { wheel, frame, canvas, scroll } = setup();
+    const before = [...canvas.pixels];
+    wheel(300);
+    frame();
+    expect(canvas.pixels).toContain(PAPER);
+    scroll.dispose();
+    expect(canvas.pixels).toEqual(before);
+  });
+
   it("forgets its pictures when the page shows something else", () => {
     const { wheel, frame, canvas, comes, scroll } = setup();
     // Darker than any line of the first page.

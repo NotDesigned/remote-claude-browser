@@ -27,6 +27,12 @@ function setup(
   const calls: { method: string; params?: Record<string, unknown> }[] = [];
   const hub = new TabHub({ sessionId: "session", tabId: "tab-1" });
   hub.viewport = { w: 1441, h: 900, dpr: options.dpr ?? 1 };
+  const newTab = (tab: string) => {
+    const made = new TabHub({ sessionId: "session", tabId: tab });
+    made.viewport = hub.viewport;
+    return made;
+  };
+  const others: Record<string, TabHub> = {};
   const slots = { next: options.slot === undefined ? 1280 : options.slot, released: 0 };
   const encoders: {
     region: GrabRegion;
@@ -47,12 +53,18 @@ function setup(
   const videoWrites: Buffer[] = [];
   const window = {
     pointer: vi.fn(async () => false),
+    settle: vi.fn(async () => {}),
+    resize: vi.fn(async () => {}),
     place: vi.fn(async (_target: string, _left: number, _w: number, _h: number) => {
       calls.push({ method: "place window" });
       if (options.placeFails) throw new Error("no such window");
     }),
     keepOnTop: vi.fn(async () => {}),
-    restore: vi.fn(async () => {
+    stepAside: vi.fn(
+      async (_tab: string, _drawn?: boolean) => void calls.push({ method: "window aside" }),
+    ),
+    wake: vi.fn(async () => void calls.push({ method: "window drawn" })),
+    restore: vi.fn(async (_tab: string) => {
       calls.push({ method: "restore window" });
     }),
   };
@@ -84,7 +96,7 @@ function setup(
         callback: (sessionId: string, event: FlatSessionEventMap[K]) => void,
       ) => () => void,
     },
-    hubFor: () => hub,
+    hubFor: (tab) => (tab === "tab-1" ? hub : (others[tab] ??= newTab(tab))),
     ...(options.sharesWindow ? { sharesWindow: options.sharesWindow } : {}),
     ...(options.fills
       ? {
@@ -165,13 +177,19 @@ function setup(
   return {
     calls,
     hub,
+    others,
     page,
     noZoom,
     slots,
     encoders,
     jpegs,
     attach: (tab: string) => attached!({ targetId: tab, sessionId: `cdp-${tab}`, type: "page" }),
-    detach: () => detached!({ targetId: "tab-1", sessionId: "cdp-1", type: "page" }),
+    detach: (tab = "tab-1") =>
+      detached!({
+        targetId: tab,
+        sessionId: tab === "tab-1" ? "cdp-1" : `cdp-${tab}`,
+        type: "page",
+      }),
     /** A new document, which starts at 100% like every one. */
     navigate: () => {
       documents++;
@@ -434,6 +452,213 @@ describe("screen grab", () => {
     expect(started()).toBe(0);
     expect(encoders).toHaveLength(1);
     controller.dispose();
+  });
+
+  describe("with several tabs", () => {
+    const done = Promise.resolve();
+    let shares = false;
+    /** The first is in front, in a zoomed picture. */
+    const pictured = async (options: Parameters<typeof setup>[0] = {}) => {
+      shares = false;
+      const made = setup({ dpr: 2, ...options });
+      made.controller.front("tab-1");
+      await made.controller.handle({ ...PX, quality: "sharp" });
+      made.calls.length = 0;
+      made.published.length = 0;
+      made.window.restore.mockClear();
+      const settle = () => vi.advanceTimersByTimeAsync(100);
+      const modes = () =>
+        made.published.flatMap((down) => (down.t === "mode" ? `${down.tab} ${down.mode}` : []));
+      const running = () => made.encoders.filter(({ closed }) => !closed).length;
+      return { ...made, settle, modes, running };
+    };
+
+    it("takes the picture along to the tab that comes to the front, and back", async () => {
+      const { controller, window, attach, calls, modes, running, settle, hub } = await pictured();
+      // A page opens it.
+      attach("tab-2");
+      controller.front("tab-2");
+      await settle();
+      expect(modes()).toEqual(["tab-2 px"]);
+      expect(window.place).toHaveBeenLastCalledWith("tab-2", 1280, 2882, 1800, true);
+      expect(running()).toBe(1);
+      // The first one's page has seen nothing.
+      const steps = calls.map(({ method }) => method);
+      expect(steps.slice(0, steps.indexOf("place window"))).not.toContain("press 1");
+      expect(window.stepAside.mock.calls).toEqual([["tab-1", false]]);
+      expect(window.restore).not.toHaveBeenCalled();
+      expect(hub).toMatchObject({ mode: "px", pixelZoom: 2 });
+
+      calls.length = 0;
+      controller.front("tab-1");
+      await settle();
+      expect(modes()).toEqual(["tab-2 px", "tab-1 px"]);
+      expect(window.place).toHaveBeenLastCalledWith("tab-1", 1280, 2882, 1800, true);
+      expect(calls.map(({ method }) => method)).not.toContain("press 2");
+      expect(running()).toBe(1);
+      controller.dispose();
+    });
+
+    it("goes on in the tab before when the one in the picture closes", async () => {
+      const { controller, window, attach, detach, settle, running, slots, errors } =
+        await pictured();
+      attach("tab-2");
+      controller.front("tab-2");
+      await settle();
+      window.restore.mockRejectedValueOnce(new Error("Browser window not found"));
+      detach("tab-2");
+      controller.front("tab-1");
+      await settle();
+      expect(window.place).toHaveBeenLastCalledWith("tab-1", 1280, 2882, 1800, true);
+      expect(running()).toBe(1);
+      expect(slots.next).toBeNull();
+      expect(errors).toEqual([]);
+      controller.dispose();
+    });
+
+    it("ends in the last of several tabs that come in a row", async () => {
+      const { controller, window, attach, settle, running } = await pictured();
+      for (const tab of ["tab-2", "tab-3", "tab-4"]) {
+        attach(tab);
+        controller.front(tab);
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      await settle();
+      expect(window.place).toHaveBeenLastCalledWith("tab-4", 1280, 2882, 1800, true);
+      expect(running()).toBe(1);
+      controller.dispose();
+    });
+
+    it("keeps a window drawn that the side panel in front stands in", async () => {
+      const { controller, window, attach, settle } = await pictured({ sharesWindow: () => shares });
+      shares = true;
+      attach("panel");
+      controller.front("panel");
+      await settle();
+      expect(window.stepAside.mock.calls).toEqual([["tab-1", true]]);
+      controller.dispose();
+    });
+
+    it("brings back the window of a tab that was left before its picture began", async () => {
+      const { controller, window, attach, settle, others } = await pictured();
+      attach("tab-2");
+      others["tab-2"]!.viewport = null;
+      controller.front("tab-2");
+      await vi.advanceTimersByTimeAsync(1);
+      controller.front("tab-1");
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(window.place.mock.calls.every(([tab]) => tab === "tab-1")).toBe(true);
+      expect(window.restore).not.toHaveBeenCalled();
+      await controller.handle(DOM);
+      await settle();
+      expect(window.restore.mock.calls).toEqual([["tab-1"], ["tab-2"]]);
+      controller.dispose();
+    });
+
+    it("has the tab in front wait for none behind it that does not get its size back", async () => {
+      const { controller, window, attach, settle, modes } = await pictured();
+      attach("tab-2");
+      controller.front("tab-2");
+      await settle();
+      window.restore.mockImplementation((tab) => (tab === "tab-1" ? new Promise(() => {}) : done));
+      await controller.handle({ ...DOM, tab: "tab-2" });
+      void controller.handle({ ...PX, tab: "tab-2", quality: "sharp" });
+      await settle();
+      expect(modes()).toEqual(["tab-2 px", "tab-2 dom", "tab-2 px"]);
+      expect(window.place).toHaveBeenLastCalledWith("tab-2", 1280, 2882, 1800, true);
+      controller.dispose();
+    });
+
+    it("says nothing of a picture that page mode was chosen over before it began", async () => {
+      const { controller, attach, settle, modes, page } = await pictured();
+      attach("tab-2");
+      Object.assign(page, { zoomLags: true, density: 1 });
+      controller.front("tab-2");
+      await settle();
+      const chosen = controller.handle({ ...DOM, tab: "tab-2" });
+      page.density = 2;
+      await settle();
+      await chosen;
+      expect(modes().sort()).toEqual(["tab-1 dom", "tab-2 dom"]);
+      controller.dispose();
+    });
+
+    it("gives every tab its page's size back once page mode is chosen in one", async () => {
+      const { controller, window, attach, settle, hub, modes, published, calls } = await pictured({
+        fills: true,
+      });
+      attach("tab-2");
+      controller.front("tab-2");
+      await settle();
+      await controller.handle({ ...DOM, tab: "tab-2" });
+      await settle();
+      expect(modes()).toEqual(["tab-2 px", "tab-2 dom", "tab-1 dom"]);
+      expect(window.restore.mock.calls).toEqual([["tab-2"], ["tab-1"]]);
+      // One that draws nothing does not answer before.
+      const steps = calls.map(({ method }) => method);
+      expect(steps.lastIndexOf("window drawn")).toBeLessThan(steps.lastIndexOf("note place"));
+      expect(hub).toMatchObject({ mode: "dom", pixelZoom: 1, pixelGrabbing: false });
+      // Nobody looks at that one.
+      expect(published.filter((down) => down.t === "resync" && down.tab === "tab-1")).toEqual([]);
+
+      controller.front("tab-1");
+      await settle();
+      expect(modes()).toHaveLength(3);
+      controller.dispose();
+    });
+
+    it("zooms a page that came while another tab was in front once its own is back", async () => {
+      const { controller, attach, settle, navigate, page, calls, encoders } = await pictured();
+      attach("tab-2");
+      controller.front("tab-2");
+      await settle();
+      navigate();
+      calls.length = 0;
+      await settle();
+      expect(calls).toEqual([]);
+      page.zoomLags = true;
+      controller.front("tab-1");
+      await settle();
+      expect(calls.map(({ method }) => method)).toContain("press 2");
+      expect(encoders.at(-1)!.paused).toBe(true);
+      page.density = 2;
+      await settle();
+      expect(encoders.at(-1)!.paused).toBe(false);
+      controller.dispose();
+    });
+
+    it("waits for a new tab's size, which would otherwise be set over the picture's", async () => {
+      const { controller, attach, settle, window, others } = await pictured();
+      attach("tab-2");
+      const own = others["tab-2"]!;
+      own.viewport = null;
+      controller.front("tab-2");
+      await settle();
+      expect(window.place).toHaveBeenCalledTimes(1);
+      own.viewport = { w: 1441, h: 900, dpr: 2 };
+      controller.resized("tab-2");
+      await settle();
+      expect(window.place).toHaveBeenLastCalledWith("tab-2", 1280, 2882, 1800, true);
+      controller.dispose();
+    });
+
+    it("casts the tab that is back at once where the display is not read", async () => {
+      const { controller, attach, settle, published, calls, cast } = await pictured({ slot: null });
+      cast("first");
+      attach("tab-2");
+      controller.front("tab-2");
+      await settle();
+      calls.length = 0;
+      published.length = 0;
+      controller.front("tab-1");
+      await settle();
+      expect(calls.map(({ method }) => method)).not.toContain("press 2");
+      const shot = calls.find(({ method }) => method === "Page.captureScreenshot");
+      // All of the zoomed page.
+      expect(shot?.params).not.toHaveProperty("clip");
+      expect(published).toContainEqual(expect.objectContaining({ t: "px", tab: "tab-1" }));
+      controller.dispose();
+    });
   });
 
   it("follows the viewer's size and keeps other windows off the picture", async () => {

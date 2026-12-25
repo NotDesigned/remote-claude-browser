@@ -130,8 +130,7 @@ export interface Mirror {
   keepTabs(tabs: readonly TabId[]): void;
   /**
    * The page's picture lies over it, or does no longer: nobody sees its videos then, and they are
-   * neither played nor asked for. One that has some is built anew with them once it is in view. The
-   * pages of other tabs go, as a picture takes memory of its own.
+   * neither played nor asked for. One that has some is built anew with them once it is in view.
    */
   pictured(on: boolean): void;
   /** Tear down the Replayer and its iframe. */
@@ -882,7 +881,6 @@ export function createMirror(opts: MirrorOpts): Mirror {
     pictured(on) {
       if (on === pictured) return;
       pictured = on;
-      if (on) parked.dropAll();
       if (state === null || state.tab !== sync.activeTab) return;
       const media = mediaIn(state.replayer.iframe.contentDocument);
       if (on) {

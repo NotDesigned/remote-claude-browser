@@ -238,12 +238,14 @@ export function createPresentation(options: PresentationOptions) {
     resizeTimer = setTimeout(() => reportViewport(), delay);
   };
 
-  const releaseHeld = () => {
-    if (!held) return;
-    const { updates, timer } = held;
+  const takeHeld = (): DomUpdate[] => {
+    const updates = held?.updates ?? [];
+    clearTimeout(held?.timer);
     held = undefined;
-    clearTimeout(timer);
-    for (const message of updates) mirror.handle(message);
+    return updates;
+  };
+  const releaseHeld = () => {
+    for (const message of takeHeld()) if (message.tab === tab) mirror.handle(message);
   };
   if (entryMode === "px") held = { updates: [], timer: setTimeout(releaseHeld, FIRST_PICTURE_MS) };
 
@@ -251,15 +253,14 @@ export function createPresentation(options: PresentationOptions) {
     if (tab === next) return;
     if (tab !== null) options.onLeaveTab();
     behind.lift();
+    fields.told([]);
     // A scroll that ends with it still has a word for the page that is left.
     pixels?.selectTab(next);
     tab = next;
     viewport = undefined;
     options.onTab(next);
-    options.onViewMode(modes.get(next) ?? entryMode ?? "dom");
     if (mirror.getActiveTab() !== null) mirror.selectTab(next);
     mirror.pictured(modeFor(next) === "px");
-    fields.told([]);
     // A page this viewer kept takes input as soon as it is shown again.
     inputReady(
       connected &&
@@ -283,21 +284,23 @@ export function createPresentation(options: PresentationOptions) {
     else send({ t: "mode", tab: target, mode });
   };
 
+  /** Page mode's copy of the page in view. That of the tab before stays in its place for a while. */
+  const frame = () =>
+    tab !== null && mirror.getEpoch(tab) !== undefined ? mirror.getIframe() : null;
+  const copy = () => frame()?.contentDocument ?? null;
   const fields = createFieldHoles({
-    frame: mirror.getIframe,
+    frame,
     canvas: () => pixels?.getCanvas() ?? null,
     typing: options.typing,
     onChange: options.onFields,
   });
-  const copy = () => mirror.getIframe()?.contentDocument ?? null;
-  /** Page mode's copy of the page, behind its picture. */
   const behind = createBehind(copy, (scroller) => {
     options.onFitted(scroller);
     fields.update();
   });
   const under = {
     document: copy,
-    width: () => mirror.getIframe()?.clientWidth ?? 0,
+    width: () => frame()?.clientWidth ?? 0,
     placed: options.onPlaced,
     released: options.onReleased,
   };
@@ -368,8 +371,13 @@ export function createPresentation(options: PresentationOptions) {
     // Select provisionally when the join snapshot arrives before the tab list.
     if (tab === null && message.t === "snapshot") follow(message.tab);
     if (tab !== null && message.tab !== tab) return;
-    // A picture takes input whether the page behind it is put together or not.
-    if (message.t === "snapshot" && modeFor(message.tab) === "px") snapshotApplied(message);
+    // A picture takes input whether the page behind it is put together or not, and the page may have
+    // taken its size while the first one is on its way.
+    if (
+      message.t === "snapshot" &&
+      (modeFor(message.tab) === "px" || (held && message.reason === "viewport"))
+    )
+      snapshotApplied(message);
     if (held) held.updates.push(message);
     else mirror.handle(message);
   };
@@ -397,6 +405,7 @@ export function createPresentation(options: PresentationOptions) {
       fields.update();
       behind.update();
     },
+    copy,
     /** The page's text fields that are seen through its picture. */
     fields,
     /** Whether a tab's page is seen: all of it, or its text fields, through its picture. */
@@ -591,7 +600,7 @@ export function createPresentation(options: PresentationOptions) {
       endBrief();
       inputReady(false);
       clearTimeout(resizeTimer);
-      clearTimeout(held?.timer);
+      takeHeld();
       fields.dispose();
       behind.lift();
       pixels?.destroy();

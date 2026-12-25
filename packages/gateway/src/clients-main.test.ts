@@ -569,15 +569,16 @@ describe("multi-user management routes", () => {
     expect(hooks.brokerLaunch).not.toHaveBeenCalled();
   });
 
-  it("refuses unassigned default and new browser configurations before allocating a session", async () => {
+  it("refuses browser configurations without an exit before allocating a session", async () => {
     const { app, paths } = await fixture(async (paths) => {
       await writeFile(paths.sessions, "[]");
     });
     const admin = await login(app);
+    const only = await api(app, admin, "POST", "/api/client/session", { clientKey: "only" });
+    expect([only.statusCode, only.json().code]).toEqual([409, "EXIT_REQUIRED"]);
     const created = (await api(app, admin, "POST", "/api/accounts", { name: "未分配出口" })).json();
     for (const payload of [
-      { clientKey: "implicit-default" },
-      { clientKey: "explicit-default", account: "default" },
+      { clientKey: "first", account: "default" },
       { clientKey: "new-profile", account: created.id },
     ]) {
       const response = await api(app, admin, "POST", "/api/client/session", payload);
@@ -922,7 +923,7 @@ describe("multi-user management routes", () => {
     const visible = (await api(gateway.app, bob, "GET", "/api/proxies")).json().proxies;
     expect(visible.map((node: { id: string }) => node.id)).not.toContain(adminNode.id);
     const profiles = (await api(gateway.app, bob, "GET", "/api/accounts")).json();
-    const profileId = profiles.default;
+    const profileId = profiles.accounts[0].id;
     expect(
       (
         await api(gateway.app, bob, "POST", "/api/accounts", {
@@ -1040,59 +1041,75 @@ describe("multi-user management routes", () => {
     ).toBe(200);
     expect(hooks.launch).not.toHaveBeenCalled();
   });
-  it("persists independent user defaults and renames, and protects the selected default", async () => {
+  it("renames only the user's own configurations, for good", async () => {
     const gateway = await fixture();
     const { app } = gateway;
     const admin = await login(app);
     await createBob(app, admin);
     const bob = await login(app, "bob", BOB_PASSWORD);
-    const initialAdmin = (await api(app, admin, "GET", "/api/accounts")).json();
-    const initialBob = (await api(app, bob, "GET", "/api/accounts")).json();
-    expect(initialAdmin.default).toBe("default");
-    expect(initialBob.default).toBe(initialBob.accounts[0].id);
-
-    const adminChoice = (
-      await api(app, admin, "POST", "/api/accounts", { name: "管理工作" })
-    ).json();
-    const bobChoice = (await api(app, bob, "POST", "/api/accounts", { name: "个人工作" })).json();
-    expect(
-      (await api(app, admin, "POST", `/api/accounts/${adminChoice.id}/default`)).json(),
-    ).toEqual({ account: adminChoice.id });
-    expect((await api(app, bob, "POST", `/api/accounts/${bobChoice.id}/default`)).json()).toEqual({
-      account: bobChoice.id,
-    });
-    expect(
-      (await api(app, bob, "POST", `/api/accounts/${adminChoice.id}/default`)).statusCode,
-    ).toBe(403);
-    expect(
-      (await api(app, admin, "POST", `/api/accounts/${bobChoice.id}/default`)).statusCode,
-    ).toBe(403);
-    const protectedChoice = await api(app, admin, "DELETE", `/api/accounts/${adminChoice.id}`);
-    expect(protectedChoice.statusCode).toBe(409);
-    expect(protectedChoice.json().code).toBe("PROFILE_DEFAULT");
-    const renamed = await api(app, admin, "PATCH", `/api/accounts/${adminChoice.id}`, {
+    const { id } = (await api(app, admin, "POST", "/api/accounts", { name: "管理工作" })).json();
+    const renamed = await api(app, admin, "PATCH", `/api/accounts/${id}`, {
       name: "  工作  浏览器  ",
     });
     expect(renamed.statusCode).toBe(200);
     expect(renamed.json().name).toBe("工作 浏览器");
     expect(
-      (await api(app, bob, "PATCH", `/api/accounts/${adminChoice.id}`, { name: "foreign" }))
-        .statusCode,
+      (await api(app, bob, "PATCH", `/api/accounts/${id}`, { name: "foreign" })).statusCode,
     ).toBe(403);
 
     await gateway.stop();
     const restarted = await startClientGateway({ listen: false, signals: false });
     gateways.push(restarted);
-    const freshAdmin = await login(restarted.app);
-    const freshBob = await login(restarted.app, "bob", BOB_PASSWORD);
-    const adminList = (await api(restarted.app, freshAdmin, "GET", "/api/accounts")).json();
-    const bobList = (await api(restarted.app, freshBob, "GET", "/api/accounts")).json();
-    expect(adminList.default).toBe(adminChoice.id);
-    expect(
-      adminList.accounts.find((account: { id: string }) => account.id === adminChoice.id).name,
-    ).toBe("工作 浏览器");
-    expect(bobList.default).toBe(bobChoice.id);
+    const list = (await api(restarted.app, await login(restarted.app), "GET", "/api/accounts"))
+      .json()
+      .accounts.map((account: { name: string }) => account.name);
+    expect(list).toEqual(["浏览器 1", "工作 浏览器"]);
     expect(hooks.launch).not.toHaveBeenCalled();
+  });
+
+  it("asks which configuration a page whose session is gone should open, unless there is only one", async () => {
+    vi.stubEnv("MIRROR_RUNTIME_SOCKET", "/broker-test-boundary.sock");
+    vi.stubEnv("CHROME_HEADFUL", undefined);
+    let used = "";
+    const { app, paths } = await fixture(async (paths) => {
+      used = (await (await createProfileStore({ file: paths.accounts })).create("工作")).id;
+      await writeFile(
+        paths.sessions,
+        JSON.stringify([
+          {
+            sid: "client-1",
+            owner: "device-here",
+            clientKey: "here-key",
+            profile: used,
+            createdAt: 1,
+            sleepingSince: 1,
+          },
+        ]),
+      );
+    });
+    const admin = withDevice(await login(app), "device-here");
+    await bindExit(app, admin, "default");
+    await bindExit(app, admin, used);
+    const open = (account?: string) =>
+      api(app, admin, "POST", "/api/client/session", {
+        clientKey: "here-key",
+        sid: "client-1",
+        account,
+      });
+    for (let turn = 0; turn < 2; turn++) {
+      const asked = await open();
+      expect([asked.statusCode, asked.json().code]).toEqual([409, "PROFILE_REQUIRED"]);
+      expect(JSON.parse(await readFile(paths.sessions, "utf8"))).toEqual([]);
+    }
+    expect(hooks.brokerLaunch).not.toHaveBeenCalled();
+    expect((await open(used)).json().code).toBe("BROWSER_TEST_BOUNDARY");
+    expect(hooks.brokerLaunch.mock.calls[0]?.[0]).toBe(used);
+
+    expect((await api(app, admin, "DELETE", "/api/accounts/default")).statusCode).toBe(204);
+    expect((await open()).json().code).toBe("BROWSER_TEST_BOUNDARY");
+    expect(hooks.brokerLaunch.mock.calls[1]?.[0]).toBe(used);
+    const last = await api(app, admin, "DELETE", `/api/accounts/${used}`);
+    expect([last.statusCode, last.json().code]).toEqual([409, "PROFILE_LAST"]);
   });
 
   it("deletes the legacy Chrome state without deleting service metadata or recreating its account", async () => {
@@ -1107,9 +1124,6 @@ describe("multi-user management routes", () => {
     const selected = (
       await api(app, admin, "POST", "/api/accounts", { name: "保留的配置" })
     ).json();
-    expect((await api(app, admin, "POST", `/api/accounts/${selected.id}/default`)).statusCode).toBe(
-      200,
-    );
     expect((await api(app, admin, "DELETE", "/api/accounts/default")).statusCode).toBe(204);
     await expect(stat(join(paths.profile, "browser-default"))).rejects.toMatchObject({
       code: "ENOENT",
@@ -1132,18 +1146,15 @@ describe("multi-user management routes", () => {
     gateways.push(restarted);
     const freshAdmin = await login(restarted.app);
     const list = (await api(restarted.app, freshAdmin, "GET", "/api/accounts")).json();
-    expect(list.default).toBe(selected.id);
     expect(list.accounts.map((account: { id: string }) => account.id)).toEqual([selected.id]);
     expect(hooks.launch).not.toHaveBeenCalled();
   });
 
-  it("blocks deleting a configuration used on another device, then moves this device's session to its chosen default", async () => {
+  it("blocks deleting a configuration used on another device, then ends this device's session", async () => {
     vi.stubEnv("MIRROR_RUNTIME_SOCKET", "/unused-for-management.sock");
-    let selectedId = "";
     let removedId = "";
     const { app, paths } = await fixture(async (paths) => {
       const profiles = await createProfileStore({ file: paths.accounts });
-      selectedId = (await profiles.create("默认目的地")).id;
       removedId = (await profiles.create("准备删除")).id;
       const removedDir = join(paths.profile, "browsers", removedId);
       await mkdir(removedDir, { recursive: true });
@@ -1175,10 +1186,6 @@ describe("multi-user management routes", () => {
       sessions: 2,
       onlineSessions: 0,
     });
-    await bindExit(app, admin, selectedId);
-    expect((await api(app, admin, "POST", `/api/accounts/${selectedId}/default`)).statusCode).toBe(
-      200,
-    );
     const refused = await api(app, admin, "DELETE", `/api/accounts/${removedId}`);
     expect(refused.statusCode).toBe(409);
     expect(refused.json().code).toBe("PROFILE_IN_USE");
@@ -1189,12 +1196,9 @@ describe("multi-user management routes", () => {
 
     expect((await api(app, away, "DELETE", "/api/client/session/client-2")).statusCode).toBe(204);
     expect((await api(app, admin, "DELETE", `/api/accounts/${removedId}`)).statusCode).toBe(204);
-    const sessions = JSON.parse(await readFile(paths.sessions, "utf8"));
-    expect(sessions).toHaveLength(1);
-    expect(sessions[0]).toMatchObject({ sid: "client-1", profile: selectedId });
+    expect(JSON.parse(await readFile(paths.sessions, "utf8"))).toEqual([]);
     const list = (await api(app, admin, "GET", "/api/accounts?sid=client-1")).json();
-    expect(list.default).toBe(selectedId);
-    expect(list.current).toBe(selectedId);
+    expect(list.current).toBeNull();
     expect(list.accounts.some((account: { id: string }) => account.id === removedId)).toBe(false);
     await expect(stat(join(paths.profile, "browsers", removedId))).rejects.toMatchObject({
       code: "ENOENT",
@@ -1760,7 +1764,7 @@ describe("multi-user management routes", () => {
     const bob = await createBob(app, admin);
     const bobCookie = await login(app, "bob", BOB_PASSWORD);
     const own = (await api(app, admin, "POST", "/api/accounts", { name: "工作" })).json().id;
-    const bobs = (await api(app, bobCookie, "GET", "/api/accounts")).json().default;
+    const bobs = (await api(app, bobCookie, "GET", "/api/accounts")).json().accounts[0].id;
     const saved = (site: string) => ({
       id: randomBytes(32).toString("base64url"),
       site,
