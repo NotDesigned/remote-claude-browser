@@ -1436,6 +1436,57 @@ describe("multi-user management routes", () => {
     },
   );
 
+  it("knows a device somebody signed in on, and lets it in while strangers guess", async () => {
+    const { app } = await fixture();
+    const cookie = await login(app);
+    const device = cookie.split("; ").find((part) => part.startsWith(`${SESSION_COOKIE}=`))!;
+    const attempt = (password: string, remoteAddress: string, headers = {}) =>
+      app.inject({
+        method: "POST",
+        url: "/gate",
+        remoteAddress,
+        headers: {
+          origin: ORIGIN,
+          "content-type": "application/x-www-form-urlencoded",
+          ...headers,
+        },
+        payload: new URLSearchParams({ username: "admin", password }).toString(),
+      });
+    for (let index = 0; index < 100; index++)
+      expect((await attempt("wrong", `203.0.113.${index}`)).statusCode).toBe(401);
+    expect((await attempt(PASSWORD, "198.51.100.1")).statusCode).toBe(429);
+    const forged = { cookie: device.replace("=", "=x") };
+    expect((await attempt(PASSWORD, "198.51.100.1", forged)).statusCode).toBe(429);
+    expect((await attempt(PASSWORD, "198.51.100.1", { cookie: device })).statusCode).toBe(303);
+  });
+
+  it("asks for a new approval of an exit host whose user was no administrator for a while", async () => {
+    const { app } = await fixture();
+    const admin = await login(app);
+    const bob = await createBob(app, admin, "admin");
+    const base = "/api/remote-cc";
+    const { userCode, deviceCode } = (
+      await api(app, "", "POST", `${base}/v1/devices`, { kind: "host", name: "exit" })
+    ).json();
+    const cookie = await login(app, "bob", BOB_PASSWORD);
+    await api(app, cookie, "POST", `${base}/devices/${userCode}/approve`);
+    const { token } = (
+      await api(app, "", "POST", `${base}/v1/devices/token`, { deviceCode })
+    ).json();
+    // A node it was never given: there is none, for a host that is still connected.
+    const ask = () =>
+      app.inject({
+        url: `${base}/v1/egress/nodes/none`,
+        headers: { authorization: `Bearer ${token}` },
+      });
+    expect((await ask()).statusCode).toBe(404);
+    for (const role of ["user", "admin"]) {
+      const changed = await api(app, admin, "PATCH", `/api/users/${bob.id}`, { role });
+      expect(changed.statusCode).toBe(200);
+      expect((await ask()).statusCode).toBe(401);
+    }
+  });
+
   it("preserves an enabled administrator and revokes existing logins on password and role changes", async () => {
     const { app } = await fixture();
     const admin = await login(app);
@@ -1538,7 +1589,7 @@ describe("multi-user management routes", () => {
 
   it("lets an administrator act as another user, closing the login's connections on every change", async () => {
     let bob!: FrontendUser;
-    const { app } = await fixture(async (paths) => {
+    const { app, paths } = await fixture(async (paths) => {
       const users = await createUserStore({ file: paths.users, bootstrapPassword: PASSWORD });
       bob = await users.createUser({ username: "bob", password: BOB_PASSWORD });
       const bobProfile = (await (await createProfileStore({ file: paths.accounts })).create("B"))
@@ -1618,6 +1669,10 @@ describe("multi-user management routes", () => {
     expect((await api(app, admin, "GET", "/api/me")).statusCode).toBe(401);
     await vi.waitFor(() => expect(last.ended).toBe(true));
     expect(bobs.ended).toBe(false);
+    // The device is signed out: its sessions end, whoever they were opened as, and no others.
+    expect(
+      JSON.parse(await readFile(paths.sessions, "utf8")).map((item: { sid: string }) => item.sid),
+    ).toEqual(["client-3"]);
   });
 
   it("restores disabled users and deletes only their private sources and browser data", async () => {
