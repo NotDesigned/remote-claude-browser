@@ -19,6 +19,7 @@ import { createProfileStore } from "../session/profiles";
 import type { TargetRef } from "../types";
 import { createUploadManager } from "../uploads";
 import { createAccountPool } from "./account-pool";
+import { callInBridgeWorld } from "./bridge";
 import { ScratchDirectory } from "./scratch-directory.test-util";
 
 const SID = "client-1";
@@ -265,6 +266,31 @@ try {
   await new Promise((resolve) => setTimeout(resolve, 500));
   assert.deepEqual(await readdir(downloadDir), kept);
   console.log("a download no session owns leaves no file");
+
+  // World numbers begin again in each process, and a frame has the third one here.
+  const crowded = await open(at("a", at("shop"), at("shop"), at("shop")), 4, 1);
+  const frames = await waitFor("three frames", () => {
+    const found = [...targets.values()].filter(
+      ({ type, parentTargetId }) => type === "iframe" && parentTargetId === crowded.targetId,
+    );
+    return found.length === 3 && found;
+  });
+  const frame = frames[2]!;
+  const address = async () =>
+    (
+      await callInBridgeWorld(account.browser, frame.sessionId, "() => location.href", {
+        frameId: frame.targetId,
+      })
+    )?.value as string;
+  assert.equal(await address(), at("shop"));
+  const bank = at("bank", at("bank"), at("bank"), at("bank"));
+  told = [];
+  await scope.send(frame.sessionId, "Runtime.evaluate", {
+    expression: `location.href = ${JSON.stringify(bank)}`,
+  });
+  await waitFor("the next site", () => told.length === 4);
+  assert.equal(await address(), bank);
+  console.log("a frame that changed site is still the one that is asked");
 } finally {
   uploads.close();
   await accounts.closeAll();

@@ -116,7 +116,11 @@ describe("voice and notifications for a tab", () => {
     const send = vi.fn(
       async (_session: string, _method: string, _params?: Record<string, unknown>) => ({}),
     );
-    const browser = { send, onDetached: () => {} } as unknown as VoiceTarget["browser"];
+    const browser = {
+      send,
+      onDetached: () => {},
+      onSessionEvent: () => () => {},
+    } as unknown as VoiceTarget["browser"];
     // A process swap leaves the old session mapped to another target; the tab's page is s-new.
     const account: VoiceTarget = {
       browser,
