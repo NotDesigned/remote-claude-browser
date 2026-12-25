@@ -413,6 +413,9 @@ describe("what the agent's replacements call while the page runs", () => {
           faces[faces.length] = face;
           return this;
         }
+        has(face: object) {
+          return faces.includes(face);
+        }
       }
       const later: (() => void)[] = [];
       const win = {
@@ -423,12 +426,13 @@ describe("what the agent's replacements call while the page runs", () => {
         setTimeout: (callback: () => void) => (later[later.length] = callback),
       };
       const onLateFont = vi.fn();
-      const capture = installFontCapture(win as unknown as Window, {
-        onLateFont,
-        ...(masked ? { mask: installNativeMask(globalThis as unknown as Window) } : {}),
-      });
-      // A snapshot went out already: a font now asks for one more, through the page's timer.
-      expect(capture.css()).toBe("");
+      const capture = installFontCapture(
+        win as unknown as Window,
+        masked ? { mask: installNativeMask(globalThis as unknown as Window) } : {},
+      );
+      capture.onLateFont = onLateFont;
+      // A snapshot went out already: a font now says so, through the page's timer.
+      expect(capture.styles(() => 1)).toEqual([]);
       const fonts = new FakeFontFaceSet();
       const bytes = new Uint16Array([0x0201, 0x0403]);
       const buffer = new Uint8Array([5, 6]).buffer;
@@ -448,7 +452,7 @@ describe("what the agent's replacements call while the page runs", () => {
       expect(faces).toHaveLength(4);
       expect(later).toHaveLength(1);
       bytes.fill(0);
-      expect(capture.css().split("\n")).toEqual([
+      expect(capture.styles(() => 1).map(({ attributes }) => attributes!._cssText)).toEqual([
         '@font-face { font-family: "Bytes"; src: url("data:font/woff2;base64,AQIDBA=="); }',
         '@font-face { font-family: "Buffer"; src: url("data:font/woff2;base64,BQY="); }',
         '@font-face { font-family: "View"; src: url("data:font/woff2;base64,Bwg="); }',

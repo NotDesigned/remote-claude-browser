@@ -3,6 +3,7 @@ import { EventType, IncrementalSource, type eventWithTime } from "@mirror/protoc
 /** A change of the page that the agent reports itself, as rrweb would report one of the page's. */
 export const mutationEvent = (changes: {
   adds?: unknown[];
+  removes?: { parentId: number; id: number }[];
   attributes?: { id: number; attributes: Record<string, string | null> }[];
 }): eventWithTime =>
   ({
