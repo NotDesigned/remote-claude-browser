@@ -16,6 +16,7 @@ vi.mock("./pxview", () => ({
         shown = tab;
       },
       getCanvas: () => null,
+      said: () => undefined,
       keyboard: () => null,
       passScrolls: () => () => {},
       destroy: () => {},
@@ -317,6 +318,17 @@ describe("viewer presentation", () => {
     expect(controller.canInput("a", "dom")).toBe(true);
     expect(host.inert).toBe(false);
     controller.handle({ t: "view-ok", tab: "a", w: 1280, h: 800 });
+    expect(controller.canInput("a", "dom")).toBe(true);
+  });
+
+  it("types at once in the fields of a tab that is back in its picture, too", () => {
+    const { controller } = fixture();
+    for (const tab of ["a", "b"]) controller.handle({ t: "mode", tab, mode: "px" });
+    controller.handle(snapshot());
+    expect(controller.canInput("a", "dom")).toBe(true);
+    controller.activate("b");
+    expect(controller.canInput("b", "dom")).toBe(false);
+    controller.activate("a");
     expect(controller.canInput("a", "dom")).toBe(true);
   });
 

@@ -865,14 +865,17 @@ describe("P2 viewer pixel fallback", () => {
       return canvas;
     };
     let image!: FakeImage;
+    const send = vi.fn();
     const view = createPxView({
       container: container as unknown as HTMLElement,
-      send: vi.fn(),
+      send,
       createImage: () => (image = new FakeImage()) as unknown as HTMLImageElement,
     });
     const picture = (tab: string) => {
       view.handle({ t: "mode", tab, mode: "px" });
       view.handle({ t: "px", tab, data: "jpeg", w: 800, h: 400 });
+      const fields = [{ x: 1, y: 2, w: 30, h: 40 }];
+      view.handle({ t: "px-areas", tab, areas: [], fields });
       image.onload!();
     };
     view.selectTab("tab-1");
@@ -883,8 +886,12 @@ describe("P2 viewer pixel fallback", () => {
 
     view.selectTab("tab-1");
     expect(container.over).toBe(canvases[0]);
-    // It is only looked at: nothing reaches the page from it.
-    expect(view.getCanvas()).toBeNull();
+    // The fields of the page are seen through it, and nothing else reaches the page from it.
+    expect(view.getCanvas()).toBe(canvases[0]);
+    expect(view.said("tab-1")).toMatchObject({ fields: [{ x: 1, y: 2, w: 30, h: 40 }] });
+    send.mockClear();
+    canvases[0]!.fire("mousedown", mouse());
+    expect(send).not.toHaveBeenCalled();
     // Left again before the next one is here.
     view.selectTab("tab-3");
     expect(container.over).toBeNull();

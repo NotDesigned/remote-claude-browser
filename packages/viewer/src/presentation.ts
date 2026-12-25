@@ -261,13 +261,10 @@ export function createPresentation(options: PresentationOptions) {
     options.onTab(next);
     if (mirror.getActiveTab() !== null) mirror.selectTab(next);
     mirror.pictured(modeFor(next) === "px");
+    if (modeFor(next) === "px") lies();
     // A page this viewer kept takes input as soon as it is shown again.
     inputReady(
-      connected &&
-        driver &&
-        modeFor(next) === "dom" &&
-        mirror.resumeCursor()?.tab === next &&
-        matchesHost(agreed.get(next)),
+      connected && driver && mirror.resumeCursor()?.tab === next && matchesHost(agreed.get(next)),
     );
     scheduleViewport();
   };
@@ -298,6 +295,12 @@ export function createPresentation(options: PresentationOptions) {
     options.onFitted(scroller);
     fields.update();
   });
+  /** It lies there, as the page in view said last what it has where. */
+  const lies = () => {
+    const said = tab === null ? undefined : pixels?.said(tab);
+    behind.lay(said?.areas ?? []);
+    fields.told(driver ? (said?.fields ?? []) : [], said?.areas);
+  };
   const under = {
     document: copy,
     width: () => frame()?.clientWidth ?? 0,
@@ -509,7 +512,7 @@ export function createPresentation(options: PresentationOptions) {
           const changed = viewerId !== null && viewerId === message.viewerId;
           if (changed === driver) break;
           driver = changed;
-          fields.told([]);
+          if (tab !== null && modeFor(tab) === "px") lies();
           viewport = undefined;
           agreed.clear();
           inputReady(false);
@@ -543,10 +546,12 @@ export function createPresentation(options: PresentationOptions) {
           else pixels?.handle(message);
           options.onTabMode(message.tab, message.mode);
           if (message.tab === tab) {
-            if (message.mode === "px") behind.lay();
-            else behind.lift();
+            if (message.mode === "px") lies();
+            else {
+              behind.lift();
+              fields.told([]);
+            }
             mirror.pictured(message.mode === "px");
-            fields.told([]);
             // Not told of the one it opens in, but refused it.
             if (message.mode === "dom" && entryMode !== "px") releaseHeld();
             options.onViewMode(message.mode);
@@ -567,9 +572,7 @@ export function createPresentation(options: PresentationOptions) {
           break;
         case "px-areas":
           pixels?.handle(message);
-          if (message.tab !== tab) break;
-          behind.lay(message.areas);
-          fields.told(driver ? (message.fields ?? []) : [], message.areas);
+          if (message.tab === tab) lies();
           break;
         case "px-scrolled":
           pixels?.handle(message);

@@ -24,6 +24,7 @@ type ModeMessage = Extract<Down, { t: "mode" }>;
 type PxFrame = Extract<Down, { t: "px" }>;
 type VideoMessage = Extract<Down, { t: "vid-cfg" | "vid" }>;
 type ScrollMessage = Extract<Down, { t: "px-areas" | "px-scrolled" }>;
+type AreasMessage = Extract<Down, { t: "px-areas" }>;
 
 /** How many tabs left in the picture keep their last one, each some megabytes. */
 const KEPT_PICTURES = 4;
@@ -48,7 +49,10 @@ export interface PxViewOptions {
 export interface PxView {
   handle(message: ModeMessage | PxFrame | VideoMessage | ScrollMessage): void;
   selectTab(tab: TabId): void;
+  /** The picture that is seen, which may be the last one of a tab that is back. */
   getCanvas(): HTMLCanvasElement | null;
+  /** What the page in a tab's picture said last of what scrolls there, and of its fields. */
+  said(tab: TabId): AreasMessage | undefined;
   /** The hidden field that takes the picture's keys. */
   keyboard(): PxKeyboard | null;
   /**
@@ -72,13 +76,15 @@ export function createPxView(options: PxViewOptions): PxView {
   let surface: PixelSurface | null = null;
   let video: VideoStream | null = null;
   let destroyed = false;
-  /** What of each tab's page scrolls: it can be told before the first picture comes. */
-  const areas = new Map<TabId, Extract<ScrollMessage, { t: "px-areas" }>["areas"]>();
+  /** Of each tab's page: it can be told before the first picture comes. */
+  const said = new Map<TabId, AreasMessage>();
   /** The last pictures of tabs that were left, the oldest first: one is there at once on return. */
   const kept = new Map<TabId, HTMLCanvasElement>();
   /** How many video frames have come. */
   let frames = 0;
 
+  const shown = () =>
+    surface?.input ? surface.canvas : (activeTab !== null && kept.get(activeTab)) || null;
   const forget = (tab: TabId) => {
     kept.get(tab)?.remove();
     kept.delete(tab);
@@ -119,7 +125,7 @@ export function createPxView(options: PxViewOptions): PxView {
     const scroll = createCanvasScroll(canvas, options);
     const painter = createPxFramePainter(options.createImage);
     const view: PixelSurface = { canvas, painter, scroll };
-    scroll.areas(areas.get(tab) ?? []);
+    scroll.areas(said.get(tab)?.areas ?? []);
     surface = view;
     return view;
   };
@@ -170,7 +176,7 @@ export function createPxView(options: PxViewOptions): PxView {
       if (message.t === "mode") {
         modes.set(message.tab, message.mode);
         if (message.mode === "dom") {
-          areas.delete(message.tab);
+          said.delete(message.tab);
           forget(message.tab);
         }
         if (message.tab !== activeTab) return;
@@ -179,7 +185,7 @@ export function createPxView(options: PxViewOptions): PxView {
         return;
       }
       if (message.t === "px-areas") {
-        areas.set(message.tab, message.areas);
+        said.set(message.tab, message);
         if (message.tab === activeTab) surface?.scroll.areas(message.areas);
         return;
       }
@@ -214,16 +220,22 @@ export function createPxView(options: PxViewOptions): PxView {
       const last = kept.get(tab);
       if (last) options.container.append(last);
     },
-    getCanvas: () => (surface?.input === undefined ? null : surface.canvas),
+    getCanvas: shown,
+    said: (tab) => said.get(tab),
     keyboard: () => surface?.input?.keyboard ?? null,
     passScrolls: (doc, scrolls) =>
-      passScrolls(doc, options.container.ownerDocument, scrolls, () => surface?.input ?? null),
+      passScrolls(
+        doc,
+        options.container.ownerDocument,
+        scrolls,
+        () => surface?.input ?? (shown() === null ? null : ONLY_SEEN),
+      ),
     destroy() {
       destroyed = true;
       reset();
       if (activeTab !== null) forget(activeTab);
       modes.clear();
-      areas.clear();
+      said.clear();
     },
   };
 }
@@ -695,6 +707,17 @@ function attachPxInput(options: PxInputOptions) {
   return { detach, keyboard, hand, wheel };
 }
 
+/** What a wheel or a finger over a picture goes to. */
+interface Scrolled {
+  hand: Pick<ReturnType<typeof createHandScroll<ModifierKeys>>, "down" | "move" | "up" | "stop">;
+  wheel(event: WheelEvent, at: Place): void;
+}
+/** The last picture of a tab that is back does not scroll: the page is not known to be there still. */
+const ONLY_SEEN: Scrolled = {
+  hand: { down: () => false, move: () => false, up: () => false, stop() {} },
+  wheel() {},
+};
+
 /** A finger that has moved less than this may still be a tap. */
 const SLOP_PX = 10;
 
@@ -702,7 +725,7 @@ function passScrolls(
   doc: Document,
   page: Document,
   scrolls: (scroller: Element) => boolean,
-  input: () => Pick<ReturnType<typeof attachPxInput>, "hand" | "wheel"> | null,
+  input: () => Scrolled | null,
 ): () => void {
   /** The place in the window that a point of the document is at. */
   const placeOf = ({ clientX, clientY }: Place): Place => {

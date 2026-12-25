@@ -581,16 +581,6 @@ async function enter(who: Person) {
   return { text: "", sent };
 }
 
-/** A tab that another took the place of is in page mode when the person is back in it. */
-async function inPicture({ viewer: { page }, phone }: Person) {
-  const canvas = page.locator(".px-canvas");
-  if ((await canvas.count()) === 0) {
-    const views = page.locator(".shell-views button:visible");
-    await views.filter({ hasText: phone ? "页面" : "画面" }).click();
-  }
-  await canvas.waitFor();
-}
-
 /** Fields through holes in the picture (viewer/src/px-fields.ts). */
 async function seen(who: Person, wrong: string[]) {
   const { page, mirror } = who.viewer;
@@ -783,7 +773,7 @@ try {
           { timeout: 20_000, polling: 50 },
         );
         await viewer.shows(id);
-        if (picture) await inPicture(who);
+        if (picture) await viewer.page.locator(".px-canvas").waitFor();
         await delay(300);
         await pressField(who, "#composer");
         // Not to another field: a person scrolls there first.

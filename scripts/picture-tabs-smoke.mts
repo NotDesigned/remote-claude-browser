@@ -144,7 +144,7 @@ try {
       { timeoutMs: 5_000, pollMs: 50 },
     );
   };
-  /** What is seen in the frame after a tab was chosen, and which page lies under it. */
+  /** What is seen in the next frame once a tab was chosen, and which page lies under it. */
   const atOnce = (tab: "first" | "last") =>
     page.evaluate(async (tab) => {
       const tabs = [...document.querySelectorAll<HTMLElement>(".tab-activate")];
@@ -160,8 +160,7 @@ try {
         (at, index) =>
           Math.abs(parseInt(page!.slice(at, at + 2), 16) - (seen?.[index] ?? NaN)) < 24,
       );
-      // It had a hole for the field, which is not known to be there yet.
-      return { page, isPicture, holes: canvas?.style.clipPath };
+      return { page, isPicture };
     }, tab);
   const opened = () =>
     waitFor("the new tab", async () => (await tabs()).find((tab) => tab !== first), {
@@ -240,13 +239,13 @@ try {
   second = await opened();
   await pictured(SECOND);
   await typed(second, "two", "two");
-  assert.deepEqual(await atOnce("first"), { page: FIRST, isPicture: true, holes: "" });
-  await back("and when the new one stays");
+  assert.deepEqual(await atOnce("first"), { page: FIRST, isPicture: true });
   await typed(first, "more", "onemore");
-  assert.deepEqual(await atOnce("last"), { page: SECOND, isPicture: true, holes: "" });
-  await pictured(SECOND);
+  await back("and when the new one stays");
+  assert.deepEqual(await atOnce("last"), { page: SECOND, isPicture: true });
   await typed(second, "more", "twomore");
-  passed("each tab is there at once: its last picture, and its own page under that");
+  await pictured(SECOND);
+  passed("each tab is there at once: its last picture, and its own page under that to type in");
 
   await mode("dom");
   await shows(SECOND);
