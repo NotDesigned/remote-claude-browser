@@ -335,6 +335,10 @@ async function runPath(path: string) {
       { timeout: 60_000, polling: 100 },
     );
     await delay(2_500);
+    if (args.check && device === "desktop") {
+      await remote("bench.renew()");
+      await delay(2_500);
+    }
     if (Number(args.busy)) await remote(`bench.busy(${Number(args.busy)})`);
     if (Number(args.play)) {
       await remote(`bench.play(${Number(args.play)})`);

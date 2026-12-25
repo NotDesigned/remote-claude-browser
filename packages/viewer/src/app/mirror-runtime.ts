@@ -532,7 +532,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       sequencer.applied(tab, epoch, nextSeq);
       // The field may have grown a line, or the page moved it.
       keyboardReveal.update();
-      presentation.fields.update();
+      presentation.changed();
       // The page may have changed the field by itself (a late clear): reseed once per frame.
       if (replayAppliedFrame === null && isDriver())
         replayAppliedFrame = requestAnimationFrame(() => {
@@ -648,10 +648,10 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         tab,
         watch(doc) {
           const stops = [options.watchInput(doc), presentation.passScrolls(doc)];
-          doc.addEventListener("input", presentation.fields.update, true);
+          doc.addEventListener("input", presentation.changed, true);
           return () => {
             for (const stop of stops) stop();
-            doc.removeEventListener("input", presentation.fields.update, true);
+            doc.removeEventListener("input", presentation.changed, true);
           };
         },
         picture: {

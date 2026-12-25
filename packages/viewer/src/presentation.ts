@@ -5,7 +5,6 @@ import {
   type Down,
   type InputUp,
   type PxQuality,
-  type ScrollArea,
   type TabId,
   type SocketUp,
 } from "@mirror/protocol";
@@ -14,7 +13,7 @@ import { extractSnapshotViewport, type Mirror, type MirrorMessage } from "./mirr
 import { afterFrame } from "./mirror-parts";
 import { createPxView, type PxView } from "./pxview";
 import { createFieldHoles } from "./px-fields";
-import { bringForward, layBehind } from "./px-behind";
+import { createBehind } from "./px-behind";
 import { createUnder } from "./px-under";
 import { videoOption } from "./px-video";
 import type { GatewayAway, GatewayConnectionState } from "./ws";
@@ -159,8 +158,6 @@ export function createPresentation(options: PresentationOptions) {
   let asked: ViewMode | null = null;
   /** The page that has come before the first picture. */
   let held: { updates: DomUpdate[]; timer: ReturnType<typeof setTimeout> } | undefined;
-  /** What of the page in the picture scrolls. */
-  let areas: readonly ScrollArea[] = [];
   host.inert = true;
   options.onInputReady(false);
 
@@ -253,7 +250,7 @@ export function createPresentation(options: PresentationOptions) {
   const follow = (next: TabId) => {
     if (tab === next) return;
     if (tab !== null) options.onLeaveTab();
-    lies(false);
+    behind.lift();
     // A scroll that ends with it still has a word for the page that is left.
     pixels?.selectTab(next);
     tab = next;
@@ -293,14 +290,11 @@ export function createPresentation(options: PresentationOptions) {
     onChange: options.onFields,
   });
   const copy = () => mirror.getIframe()?.contentDocument ?? null;
-  /** Page mode's copy of the page lies behind its picture, or no longer. */
-  const lies = (behind: boolean) => {
-    if (!behind) areas = [];
-    const document = copy();
-    if (!document) return;
-    if (behind) layBehind(document, areas, options.onFitted);
-    else bringForward(document, options.onFitted);
-  };
+  /** Page mode's copy of the page, behind its picture. */
+  const behind = createBehind(copy, (scroller) => {
+    options.onFitted(scroller);
+    fields.update();
+  });
   const under = {
     document: copy,
     width: () => mirror.getIframe()?.clientWidth ?? 0,
@@ -392,12 +386,17 @@ export function createPresentation(options: PresentationOptions) {
     snapshotApplied(snapshot: Snapshot) {
       if (modeFor(snapshot.tab) === "dom") snapshotApplied(snapshot);
       else {
-        lies(true);
+        behind.lay();
         fields.rebuilt();
       }
     },
     /** Whether the next connection is to bring the picture before the page. */
     pictureFirst: () => (tab === null ? entryMode : modeFor(tab)) === "px",
+    /** The page has changed here, or what is typed in it. */
+    changed() {
+      fields.update();
+      behind.update();
+    },
     /** The page's text fields that are seen through its picture. */
     fields,
     /** Whether a tab's page is seen: all of it, or its text fields, through its picture. */
@@ -535,7 +534,8 @@ export function createPresentation(options: PresentationOptions) {
           else pixels?.handle(message);
           options.onTabMode(message.tab, message.mode);
           if (message.tab === tab) {
-            lies(message.mode === "px");
+            if (message.mode === "px") behind.lay();
+            else behind.lift();
             mirror.pictured(message.mode === "px");
             fields.told([]);
             // Not told of the one it opens in, but refused it.
@@ -559,9 +559,8 @@ export function createPresentation(options: PresentationOptions) {
         case "px-areas":
           pixels?.handle(message);
           if (message.tab !== tab) break;
-          ({ areas } = message);
-          lies(true);
-          fields.told(driver ? (message.fields ?? []) : [], areas);
+          behind.lay(message.areas);
+          fields.told(driver ? (message.fields ?? []) : [], message.areas);
           break;
         case "px-scrolled":
           pixels?.handle(message);
@@ -594,6 +593,7 @@ export function createPresentation(options: PresentationOptions) {
       clearTimeout(resizeTimer);
       clearTimeout(held?.timer);
       fields.dispose();
+      behind.lift();
       pixels?.destroy();
       mirror.teardown();
     },

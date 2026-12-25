@@ -49,16 +49,17 @@
   };
   /** The lines of the page itself, replayed under the picture, and where each begins. */
   const replayed = (height) => {
-    const rows = page()?.querySelectorAll(".row");
-    if (!rows?.length) return [];
-    // One is asked, as the boxes between them are far above.
-    const known = 800;
-    const top = rows[known].getBoundingClientRect().top;
-    const from = Math.floor(known - top / ROW);
-    return Array.from({ length: Math.ceil(height / ROW) + 1 }, (_, at) => from + at).map((row) => ({
-      row,
-      y: Math.round(top + (row - known) * ROW),
-    }));
+    const lines = new Map();
+    for (let y = HEADER + 4; y < height - DOCK; y += ROW / 2) {
+      const line = page()
+        ?.elementFromPoint(LEFT + CELL, y)
+        ?.closest(".row");
+      if (!line || lines.has(line)) continue;
+      const bits = [...line.children].slice(1, 13);
+      const row = bits.reduce((row, bit, at) => row | (bit.className === "on" ? 1 << at : 0), 0);
+      lines.set(line, { row, y: Math.round(line.getBoundingClientRect().top) });
+    }
+    return [...lines.values()];
   };
 
   const strip = document.createElement("canvas");
@@ -162,7 +163,7 @@
   };
 
   probe.replayed = () => {
-    const [{ row, y }] = replayed(ROW);
+    const [{ row, y }] = replayed(innerHeight);
     const fitted = page().querySelectorAll("[data-mirror-bar]").length;
     return { top: row * ROW - y + HEADER, fitted };
   };

@@ -19,12 +19,15 @@ const ROUNDING_PX = 1.5;
 /** Heights of an area at which it may be on top. */
 const HEIGHTS = [0.5, 0.25, 0.75];
 
+/** How long the copy may change before it is looked whether something else scrolls there now. */
+const LOOK_MS = 250;
+
+/** The bar's width: not in the element's style, which is the page's to write. */
 const BAR = "data-mirror-bar";
-const WIDTH = "--mirror-bar";
 /** Nor is the browser to move what is held in its place here. Safari had no scrollbar-width before 18.2. */
 const RULES = `
   [${BAR}] {
-    border-right: var(${WIDTH}) solid transparent !important;
+    border-right: 0 solid transparent !important;
     scrollbar-width: none !important;
     overflow-anchor: none !important;
   }
@@ -107,25 +110,23 @@ function barOf({ scroller, left }: Found, area: ScrollArea): number | null {
   // One with a border of its own keeps that.
   if (border > 0 && !scroller.hasAttribute(BAR)) return null;
   const bar = (isRoot ? view.innerWidth : box.right) - end;
-  return bar >= 0 && bar <= MOST_PX ? bar : null;
+  return bar >= 0 && bar <= MOST_PX ? Math.round(bar * 100) / 100 : null;
 }
 
-/** `moved`: the scroller was put where it shows what it did before. */
-type Moved = (scroller: Element) => void;
-
-function setBar(scroller: HTMLElement, bar: number | null, moved: Moved) {
+/** What it shows stays in its place. */
+function setBar(scroller: HTMLElement, bar: number | null) {
   const end = atEnd(scroller);
   const seen = inSight(scroller);
-  if (bar === null) {
-    scroller.removeAttribute(BAR);
-    scroller.style.removeProperty(WIDTH);
-  } else {
-    scroller.style.setProperty(WIDTH, `${bar}px`);
-    scroller.setAttribute(BAR, "");
+  if (bar === null) scroller.removeAttribute(BAR);
+  else {
+    const sheet = sheets.get(scroller.ownerDocument)!;
+    const rule = `[${BAR}="${bar}"] { border-right-width: ${bar}px !important; }`;
+    if (![...sheet.cssRules].some(({ cssText }) => cssText === rule))
+      sheet.insertRule(rule, sheet.cssRules.length);
+    scroller.setAttribute(BAR, String(bar));
   }
   if (end) scroller.scrollTop = scroller.scrollHeight;
   else putBack(scroller, seen);
-  moved(scroller);
 }
 
 /** The documents of the copy, the page's own first. */
@@ -135,27 +136,75 @@ function* documentsIn(document: Document): Generator<Document> {
     if (contentDocument) yield* documentsIn(contentDocument);
 }
 
-/** The picture lies over the copy, and `areas` of the page scroll. To be called again as either changes. */
-export function layBehind(document: Document, areas: readonly ScrollArea[], moved: Moved) {
-  for (const one of documentsIn(document)) setRules(one, true);
-  for (const area of areas) {
-    if (area.blind) continue;
-    const x = area.x + area.w / 2;
-    for (const height of HEIGHTS) {
-      const found = scrollerAt(document, x, area.y + area.h * height, area);
-      if (found === null) continue;
-      const bar = barOf(found, area);
-      if (bar !== null) setBar(found.scroller, bar, moved);
-      break;
-    }
-  }
+export interface Behind {
+  /** The picture lies over the copy, which may be a new one. `areas` of the page scroll, or the same. */
+  lay(areas?: readonly ScrollArea[]): void;
+  /** The copy has changed. */
+  update(): void;
+  /** The copy is what the person sees again, or it is to be another page's. */
+  lift(): void;
 }
 
-/** The copy is what the person sees again. */
-export function bringForward(document: Document, moved: Moved) {
-  for (const one of documentsIn(document)) {
-    for (const scroller of one.querySelectorAll<HTMLElement>(`[${BAR}]`))
-      setBar(scroller, null, moved);
-    setRules(one, false);
-  }
+/** `moved`: a scroller got another width, and was put where it shows what it did before. */
+export function createBehind(
+  copy: () => Document | null,
+  moved: (scroller: Element) => void,
+): Behind {
+  let areas: readonly ScrollArea[] = [];
+  /** What each of them is here. */
+  let scrollers = new Map<ScrollArea, Element>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const fit = () => {
+    const document = copy();
+    scrollers = new Map();
+    if (!document) return;
+    for (const one of documentsIn(document)) setRules(one, true);
+    for (const area of areas) {
+      const x = area.x + area.w / 2;
+      for (const height of HEIGHTS) {
+        const found = scrollerAt(document, x, area.y + area.h * height, area);
+        if (found === null) continue;
+        scrollers.set(area, found.scroller);
+        const bar = barOf(found, area);
+        if (bar === null) break;
+        setBar(found.scroller, bar);
+        moved(found.scroller);
+        break;
+      }
+    }
+  };
+  const forget = () => {
+    clearTimeout(timer);
+    timer = undefined;
+  };
+  return {
+    lay(now = areas) {
+      forget();
+      areas = now.filter(({ blind }) => !blind);
+      fit();
+    },
+    update() {
+      // The page says nothing of an area that another box has taken, as in another conversation.
+      if (areas.every((area) => scrollers.get(area)?.isConnected)) return;
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        fit();
+      }, LOOK_MS);
+    },
+    lift() {
+      forget();
+      areas = [];
+      scrollers = new Map();
+      const document = copy();
+      if (!document) return;
+      for (const one of documentsIn(document)) {
+        for (const scroller of one.querySelectorAll<HTMLElement>(`[${BAR}]`)) {
+          setBar(scroller, null);
+          moved(scroller);
+        }
+        setRules(one, false);
+      }
+    },
+  };
 }

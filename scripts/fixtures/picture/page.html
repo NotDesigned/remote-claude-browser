@@ -8,7 +8,7 @@
      Far above what is scrolled over, boxes have a scrollbar here and none where the page is replayed:
      its lines are a line and a bit further up there, and those of the list ten, whose numbers look
      most alike. And they begin further to the right in a wider page: the one replayed has to be as
-     wide as this one. -->
+     wide as this one, also once another conversation has taken its place (`bench.renew`). -->
 <html lang="en">
   <head>
     <meta charset="utf-8" />
@@ -133,8 +133,8 @@
       const query = new URLSearchParams(location.search);
       const like = query.has("like");
       const numbered = query.has("numbered");
-      const scroller = document.getElementById("scroller");
-      const thread = document.getElementById("thread");
+      let scroller = document.getElementById("scroller");
+      let thread = document.getElementById("thread");
       let seed = 7;
       const word = () => words[(seed = (seed * 1103515245 + 12345) & 0x7fffffff) % words.length];
       const line = () => Array.from({ length: 30 }, word).join(" ");
@@ -155,26 +155,20 @@
       }
       thread.innerHTML = html;
       scroller.scrollTop = 40000;
-      if (like) {
+      if (like) document.body.classList.add("like");
+      let last = scroller.scrollTop;
+      let rest;
+      /** `?like`: what comes and goes with a scroll. */
+      const comeAndGo = () => {
         const down = document.getElementById("down");
-        const header = document.querySelector("header");
-        document.body.classList.add("like");
-        let last = scroller.scrollTop;
-        let rest;
-        scroller.addEventListener(
-          "scroll",
-          () => {
-            const top = scroller.scrollTop;
-            if (Math.abs(top - last) < 4) return;
-            header.classList.toggle("away", top > last);
-            last = top;
-            down.hidden = false;
-            clearTimeout(rest);
-            rest = setTimeout(() => (down.hidden = true), 700);
-          },
-          { passive: true },
-        );
-      }
+        const top = scroller.scrollTop;
+        if (Math.abs(top - last) < 4) return;
+        document.querySelector("header").classList.toggle("away", top > last);
+        last = top;
+        down.hidden = false;
+        clearTimeout(rest);
+        rest = setTimeout(() => (down.hidden = true), 700);
+      };
       const now = () => performance.timeOrigin + performance.now();
       const place = () => {
         const row = 800;
@@ -183,12 +177,25 @@
       };
       /** `place`: how far down the lines are scrolled, the boxes above them left out. */
       window.bench = { scrolls: [], presses: [], inputs: [], place };
-      scroller.addEventListener("scroll", () => bench.scrolls.push([now(), scroller.scrollTop]), {
-        passive: true,
-      });
-      scroller.addEventListener("wheel", (event) => bench.inputs.push([now(), event.deltaY]), {
-        passive: true,
-      });
+      const watch = () => {
+        const on = (event, listener) =>
+          scroller.addEventListener(event, listener, { passive: true });
+        on("scroll", () => bench.scrolls.push([now(), scroller.scrollTop]));
+        // A page writes to its own elements, and what they have for the picture is not to go with that.
+        on("scroll", () => (scroller.style.outlineOffset = `${scroller.scrollTop % 9}px`));
+        on("wheel", (event) => bench.inputs.push([now(), event.deltaY]));
+        if (like) on("scroll", comeAndGo);
+      };
+      watch();
+      /** Another conversation, whose scroller stands where this one's did. */
+      bench.renew = () => {
+        const next = scroller.cloneNode(true);
+        const top = scroller.scrollTop;
+        scroller.replaceWith(next);
+        [scroller, thread] = [next, next.firstElementChild];
+        scroller.scrollTop = top;
+        watch();
+      };
       const button = document.getElementById("button");
       button.addEventListener("mousedown", () => {
         bench.presses.push(now());
