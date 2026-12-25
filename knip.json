@@ -26,7 +26,11 @@
       "ignoreDependencies": ["prettier", "tsx", "esbuild", "undici", "ws", "prosemirror-.*"]
     },
     "packages/agent": {
-      "entry": ["src/{index,isolated-rtc,scroll-areas}.ts", "test/*.acceptance.mjs"],
+      "entry": [
+        "src/{index,isolated-rtc,scroll-areas}.ts",
+        "src/page-proof.js",
+        "test/*.acceptance.mjs"
+      ],
       "ignoreDependencies": ["puppeteer-core"]
     },
     "packages/gateway": {

@@ -7,6 +7,7 @@ import { runInNewContext } from "node:vm";
 
 await build({
   entryPoints: ["src/index.ts"],
+  inject: ["src/page-proof.js"],
   bundle: true,
   format: "iife",
   platform: "browser",

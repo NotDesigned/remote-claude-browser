@@ -65,7 +65,7 @@ index b143dd4af725e383dee82b164275c6c78cfbd5c7..6017bab9f4eaead324780dd904fcc1c5
  
  export { }
 diff --git a/dist/record.js b/dist/record.js
-index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb2589213300899b 100644
+index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..14156efde12a418b2adae6615e59451cf5578eab 100644
 --- a/dist/record.js
 +++ b/dist/record.js
 @@ -96,6 +96,60 @@ const testableMethods = {
@@ -1749,15 +1749,29 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      const adoptedStyleSheetData = {
        id: hostId,
        styleIds: []
-@@ -4531,6 +4853,7 @@ class ProcessedNodeManager {
+@@ -4531,18 +4853,11 @@ class ProcessedNodeManager {
  }
  let wrappedEmit;
  let takeFullSnapshot;
 +let nextDocument;
  let canvasManager;
  let recording = false;
- try {
-@@ -4644,6 +4967,17 @@ function record(options = {}) {
+-try {
+-  if (Array.from([1], (x) => x * 2)[0] !== 2) {
+-    const cleanFrame = document.createElement("iframe");
+-    document.body.appendChild(cleanFrame);
+-    Array.from = ((_a = cleanFrame.contentWindow) == null ? void 0 : _a.Array.from) || Array.from;
+-    document.body.removeChild(cleanFrame);
+-  }
+-} catch (err) {
+-  console.debug("Unable to override Array.from", err);
+-}
++// Array.from is the browser's own here (packages/agent/src/page-proof.js). rrweb asked once, before any
++// script of the page, and would have replaced the page's.
+ const mirror = createMirror();
+ function record(options = {}) {
+   const {
+@@ -4644,6 +4959,17 @@ function record(options = {}) {
      }
      if (inEmittingFrame) {
        emit == null ? void 0 : emit(eventProcessor(e), isCheckout);
@@ -1775,7 +1789,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      } else if (passEmitsToParent) {
        const message = {
          type: "rrweb",
-@@ -4717,7 +5051,7 @@ function record(options = {}) {
+@@ -4717,7 +5043,7 @@ function record(options = {}) {
          crossOriginIframeStyleMirror: iframeManager.crossOriginIframeStyleMirror
        });
    }
@@ -1784,7 +1798,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
    canvasManager = new CanvasManager({
      recordCanvas,
      mutationCb: wrappedCanvasMutationEmit,
-@@ -4749,7 +5083,7 @@ function record(options = {}) {
+@@ -4749,7 +5075,7 @@ function record(options = {}) {
        stylesheetManager,
        canvasManager,
        keepIframeSrcFn,
@@ -1793,7 +1807,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      },
      mirror
    });
-@@ -4769,8 +5103,12 @@ function record(options = {}) {
+@@ -4769,8 +5095,12 @@ function record(options = {}) {
        isCheckout
      );
      stylesheetManager.reset();
@@ -1807,7 +1821,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      const node = snapshot(document, {
        mirror,
        blockClass,
-@@ -4798,7 +5136,6 @@ function record(options = {}) {
+@@ -4798,7 +5128,6 @@ function record(options = {}) {
        },
        onIframeLoad: (iframe, childSn) => {
          iframeManager.attachIframe(iframe, childSn);
@@ -1815,7 +1829,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
        },
        onStylesheetLoad: (linkEl, childSn) => {
          stylesheetManager.attachLinkElement(linkEl, childSn);
-@@ -4826,8 +5163,8 @@ function record(options = {}) {
+@@ -4826,8 +5155,8 @@ function record(options = {}) {
        );
    };
    try {
@@ -1826,7 +1840,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
        var _a2;
        return callbackWrapper(initObservers)(
          {
-@@ -4922,6 +5259,7 @@ function record(options = {}) {
+@@ -4922,6 +5251,7 @@ function record(options = {}) {
            userTriggeredOnInput,
            collectFonts,
            doc,
@@ -1834,7 +1848,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
            maskInputFn,
            maskTextFn,
            keepIframeSrcFn,
-@@ -4932,7 +5270,7 @@ function record(options = {}) {
+@@ -4932,7 +5262,7 @@ function record(options = {}) {
            iframeManager,
            stylesheetManager,
            shadowDomManager,
@@ -1843,7 +1857,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
            canvasManager,
            ignoreCSSAttributes,
            plugins: ((_a2 = plugins == null ? void 0 : plugins.filter((p) => p.observer)) == null ? void 0 : _a2.map((p) => ({
-@@ -4952,18 +5290,24 @@ function record(options = {}) {
+@@ -4952,18 +5282,24 @@ function record(options = {}) {
      };
      iframeManager.addLoadListener((iframeEl) => {
        try {
@@ -1870,7 +1884,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      } else {
        handlers.push(
          on("DOMContentLoaded", () => {
-@@ -4988,7 +5332,18 @@ function record(options = {}) {
+@@ -4988,7 +5324,18 @@ function record(options = {}) {
          )
        );
      }
@@ -1889,7 +1903,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
        handlers.forEach((handler) => {
          try {
            handler();
-@@ -4999,7 +5354,8 @@ function record(options = {}) {
+@@ -4999,7 +5346,8 @@ function record(options = {}) {
            }
          }
        });
@@ -1899,7 +1913,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
        recording = false;
        unregisterErrorHandler();
      };
-@@ -5028,8 +5384,12 @@ record.takeFullSnapshot = (isCheckout) => {
+@@ -5028,8 +5376,12 @@ record.takeFullSnapshot = (isCheckout) => {
    }
    takeFullSnapshot(isCheckout);
  };
