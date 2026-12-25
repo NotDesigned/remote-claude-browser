@@ -9,10 +9,7 @@ import {
 import type { Replayer } from "@rrweb/replay";
 
 /** Null where the browser does not know something in it. */
-function play(
-  target: Element,
-  { frames, timing, composite, time, rate, still }: ScriptAnimation,
-) {
+function play(target: Element, { frames, timing, composite, time, rate, still }: ScriptAnimation) {
   try {
     const animation = target.animate(frames, {
       ...(timing as KeyframeEffectOptions),
