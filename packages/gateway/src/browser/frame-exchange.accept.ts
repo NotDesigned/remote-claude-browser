@@ -1,12 +1,13 @@
 /**
  * Live acceptance for what a page and the person hand each other, from whichever frame it comes:
- * files for the page. A real Chromium with an account around it, as a
+ * downloads and files for the page. A real Chromium with an account around it, as a
  * session has it.
  *
  * Run from the repository root (CHROME_PATH names the browser):
  *   pnpm run test:accept
  */
 import assert from "node:assert/strict";
+import { readdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -38,6 +39,7 @@ async function waitFor<T>(
 /** How far below its page's top a frame is. */
 const DEPTH = 200;
 /** Where in a page to press for what. */
+const SAVE = 50;
 const CHOOSE = 90;
 const NOTHING = 150;
 const PAGE = `<!doctype html><meta charset="utf-8"><title>Exchange</title>
@@ -46,11 +48,19 @@ const PAGE = `<!doctype html><meta charset="utf-8"><title>Exchange</title>
   button, input, iframe { position: absolute; left: 0; width: 200px; height: 30px; margin: 0; border: 0; }
   iframe { top: ${DEPTH}px; width: 600px; height: 500px; }
 </style>
+<button style="top:40px" onclick="save()">Save</button>
 <input style="top:80px" type="file" onchange="tell('has ' + this.files[0].name)">
 <script>
   const tell = (what) => navigator.sendBeacon("/told", what + " " + document.URL);
   onload = () => tell("shown");
   onclick = ({ target }) => { if (target === document.documentElement) tell("pressed"); };
+  // As many sites do it: this frame never shows anything.
+  const save = () => {
+    const frame = document.createElement("iframe");
+    frame.hidden = true;
+    frame.src = "/file";
+    document.body.append(frame);
+  };
 </script>`;
 let told: string[] = [];
 const server = createServer((request, response) => {
@@ -62,6 +72,9 @@ const server = createServer((request, response) => {
       told.push(text);
       response.end();
     });
+  } else if (pathname === "/file") {
+    response.setHeader("content-disposition", 'attachment; filename="report.txt"');
+    response.end("report");
   } else {
     response.setHeader("content-type", "text/html; charset=utf-8");
     const frames = searchParams.getAll("frame").map((url) => `<iframe src="${url}"></iframe>`);
@@ -76,6 +89,7 @@ const at = (site: string, ...frames: string[]) =>
 
 // ---------------------------------------------------------------- the session
 const scratch = await ScratchDirectory.make("mirror-frame-exchange");
+const downloadDir = join(scratch.path, "downloads");
 const published: Down[] = [];
 const errors: string[] = [];
 const accounts = createAccountPool({
@@ -188,8 +202,12 @@ try {
   ] as const) {
     const page = await open(url, documents, depth);
 
+    const saved = hearing();
+    await press(page, depth * DEPTH + SAVE);
+    await saved("download", ({ name, state }) => name === "report.txt" && state === "done");
+
     await chooseFile(page, depth);
-    console.log(`a file gets into ${frame}`);
+    console.log(`download and upload work in ${frame}`);
   }
 
   // A frame's session stays as it goes from process to process.
@@ -213,6 +231,18 @@ try {
   body.push(null);
   await upload;
   console.log("an upload goes on while another tab asks for a file");
+
+  // A session goes by what is in its own pages.
+  const kept = await readdir(downloadDir);
+  await account.browser.sendBrowser!("Target.createTarget", {
+    url: `${at("a")}`.replace("?", "file"),
+  });
+  await waitFor("the download nobody owns", () =>
+    errors.some((error) => /no client owns/.test(error)),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.deepEqual(await readdir(downloadDir), kept);
+  console.log("a download no session owns leaves no file");
 } finally {
   uploads.close();
   await accounts.closeAll();
