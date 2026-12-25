@@ -42,9 +42,18 @@ export interface MirrorInputOptions {
   scrollFilter?: ScrollFilter;
   /** Text fields in the replay are edited natively; their edits reach the page only through it. */
   hybrid: HybridInput;
+  /** The page's picture, while it lies over the page. */
+  picture?: {
+    /** The hidden field that takes the picture's keys; null without a picture. */
+    keyboard(): PxKeyboard | null;
+    /** Whether a field is seen through a hole in it (px-fields.ts). */
+    sees(field: Element): boolean;
+    onFields(listener: () => void): () => void;
+  };
   /** The page's acknowledgements for this tab (input-seq.ts). */
   acks: {
     pressOutstanding(): boolean;
+    outstanding(): boolean;
     subscribe(listener: (settled: SettledAck) => void): () => void;
   };
 }
@@ -85,12 +94,17 @@ export function attachMirrorInput(mirror: MirrorInputOptions): () => void {
   let active = true;
   const replayFrame = options.replayer.iframe;
   let hidden: PxKeyboard | null = null;
+  const pictured = () => options.picture?.keyboard() ?? null;
   const follower = createFocusFollower({
     rootDoc,
     getNode: (id) => options.replayer.getMirror().getNode(id),
     followsByItself: followsFocusByItself(replayFrame.ownerDocument?.defaultView ?? null),
+    sees: (field) => pictured() === null || options.picture!.sees(field),
     hiddenKeyboard: () => {
       if (!active) return null;
+      const picture = pictured();
+      // The picture's keeps its keys, whatever the page has focused.
+      if (picture !== null) return { ...picture, blur() {} };
       if (hidden === null) {
         hidden = attachPxKeyboard({
           canvas: replayFrame,
@@ -107,15 +121,19 @@ export function attachMirrorInput(mirror: MirrorInputOptions): () => void {
       }
       return hidden;
     },
-    focusMirror: () => replayFrame.focus?.({ preventScroll: true }),
+    focusMirror: () => {
+      if (pictured() === null) replayFrame.focus?.({ preventScroll: true });
+    },
     carry: options.hybrid.carry,
     handOver: options.hybrid.handOver,
     pressOutstanding: options.acks.pressOutstanding,
+    outstanding: options.acks.outstanding,
   });
   const stopSettling = options.acks.subscribe((settled) => {
     press.settled();
     follower.settled(settled.edit);
   });
+  const stopLooking = options.picture?.onFields(follower.look) ?? (() => {});
   const stopFollowing = onRemoteFocus(options.replayer, (reported) => {
     // The page counts a date, time or number input as a text field; here it is a control whose
     // own picker or spinner edits it (isTextEditable), never a hidden keyboard.
@@ -174,6 +192,7 @@ export function attachMirrorInput(mirror: MirrorInputOptions): () => void {
     // What is still being composed goes out before the press does (a phone keyboard keeps a word
     // composing until a space): the press may be the send button.
     const beforePointerDown = () => {
+      pictured()?.flush();
       options.hybrid.flush();
       const focused = deepActiveElement(rootDoc);
       if (focused !== null) change.flush(focused, true);
@@ -352,6 +371,7 @@ export function attachMirrorInput(mirror: MirrorInputOptions): () => void {
   return () => {
     active = false;
     press.clear();
+    stopLooking();
     stopFollowing();
     stopSettling();
     hidden?.dispose();

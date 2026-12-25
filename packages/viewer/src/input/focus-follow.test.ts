@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Up } from "@mirror/protocol";
+import { editHash, type Up } from "@mirror/protocol";
 import { createFocusFollower, followsFocusByItself, typesText } from "./focus-follow";
 import { attachKeyCapture } from "./keys";
 
@@ -91,6 +91,7 @@ function setup(
   };
   const focusMirror = vi.fn();
   const press = { outstanding: false };
+  const typed = { outstanding: false };
   const follower = createFocusFollower({
     rootDoc: doc as unknown as Document,
     getNode: (id) => (nodes.get(id) ?? null) as unknown as Node | null,
@@ -100,9 +101,10 @@ function setup(
     carry,
     handOver,
     pressOutstanding: () => press.outstanding,
+    outstanding: () => typed.outstanding,
   });
   follower.watch(doc as unknown as Document);
-  return { doc, body, field, follower, hidden, focusMirror, nodes, press };
+  return { doc, body, field, follower, hidden, focusMirror, nodes, press, typed };
 }
 
 const key = (target: FakeElement, k: string, extra: Record<string, unknown> = {}) =>
@@ -156,6 +158,32 @@ describe("focus following", () => {
     const { hidden, follower } = setup();
     follower.remoteFocus({ id: 99, editable: true });
     expect(hidden.focus).toHaveBeenCalledOnce();
+  });
+
+  it("goes on in the page's field once that shows all that was typed into the hidden one", () => {
+    const { field, follower, hidden, nodes, typed } = setup();
+    nodes.delete(5);
+    follower.remoteFocus({ id: 5, editable: true });
+    expect(hidden.hasFocus()).toBe(true);
+    nodes.set(5, field);
+    const holds = (text: string, at = text.length) =>
+      follower.settled({ node: 5, len: text.length, hash: editHash(text), sel: [at, at] });
+    let composing = true;
+    Object.assign(hidden, { composing: () => composing });
+    field.value = "one";
+    holds("one");
+    composing = false;
+    // This replay is behind, or the page's caret is not where it would be here; or more is on its way.
+    follower.settled(undefined);
+    holds("one two");
+    holds("one", 1);
+    typed.outstanding = true;
+    holds("one");
+    follower.look();
+    expect(field.focus).not.toHaveBeenCalled();
+    typed.outstanding = false;
+    follower.look();
+    expect(field.focus).toHaveBeenCalledOnce();
   });
 
   it("gives the keys back to the mirror when the remote page has no field focused", () => {

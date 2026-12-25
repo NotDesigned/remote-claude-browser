@@ -9,8 +9,10 @@ import { createPictureScroll, type PictureScroll, type PictureScrollOptions } fr
 import { createVideoStream, videoOption, type VideoStream } from "./px-video";
 import { GRID_COLUMNS, changedTiles, type TileGrid } from "./px-tiles";
 import type { Down, TabId, SocketUp } from "@mirror/protocol";
-import { attachPxKeyboard } from "./px-ime";
+import { attachPxKeyboard, type PxKeyboard } from "./px-ime";
+import { frameTransform } from "./input/keyboard-reveal";
 import { createTouchMouseFilter, MOVE_INTERVAL_MS } from "./input/pointer";
+import { scrollCandidates } from "./input/wheel";
 import {
   pointerMessage,
   type ModifierKeys,
@@ -29,6 +31,12 @@ export interface PxViewOptions {
   /** Whether this viewer's input reaches the page now. */
   canInput?(): boolean;
   under?: PictureScrollOptions["under"];
+  ahead?: PictureScrollOptions["ahead"];
+  /**
+   * A press on the picture is about to go to the page: what is typed in a field seen through it goes
+   * first. True when typing goes on there, and the hidden field is not to take over.
+   */
+  beforePress?(point: { x: number; y: number }): boolean;
   createImage?: () => HTMLImageElement;
   /** A picture reached the canvas. */
   onPaint?(): void;
@@ -38,6 +46,13 @@ export interface PxView {
   handle(message: ModeMessage | PxFrame | VideoMessage | ScrollMessage): void;
   selectTab(tab: TabId): void;
   getCanvas(): HTMLCanvasElement | null;
+  /** The hidden field that takes the picture's keys. */
+  keyboard(): PxKeyboard | null;
+  /**
+   * A wheel, or a finger that scrolls, over a document seen through the picture scrolls the picture,
+   * unless something there that `scrolls` by itself can still go that way.
+   */
+  passScrolls(doc: Document, scrolls: (scroller: Element) => boolean): () => void;
   destroy(): void;
 }
 
@@ -45,7 +60,7 @@ interface PixelSurface {
   canvas: HTMLCanvasElement;
   painter: ReturnType<typeof createPxFramePainter>;
   scroll: PictureScroll;
-  detachInput?: () => void;
+  input?: ReturnType<typeof attachPxInput>;
 }
 
 export function createPxView(options: PxViewOptions): PxView {
@@ -64,20 +79,21 @@ export function createPxView(options: PxViewOptions): PxView {
     video = null;
     if (surface === null) return;
     surface.painter.dispose();
-    surface.detachInput?.();
+    surface.input?.detach();
     surface.scroll.dispose();
     surface.canvas.remove();
     surface = null;
   };
 
   const painted = (tab: TabId, view: PixelSurface) => {
-    if (view.detachInput === undefined) {
+    if (view.input === undefined) {
       options.container.append(view.canvas);
-      view.detachInput = attachPxInput({
+      view.input = attachPxInput({
         canvas: view.canvas,
         scroll: view.scroll,
         tab,
         send: options.send,
+        beforePress: options.beforePress,
       });
     }
     options.onPaint?.();
@@ -177,7 +193,10 @@ export function createPxView(options: PxViewOptions): PxView {
       reset();
       activeTab = tab;
     },
-    getCanvas: () => (surface?.detachInput === undefined ? null : surface.canvas),
+    getCanvas: () => (surface?.input === undefined ? null : surface.canvas),
+    keyboard: () => surface?.input?.keyboard ?? null,
+    passScrolls: (doc, scrolls) =>
+      passScrolls(doc, options.container.ownerDocument, scrolls, () => surface?.input ?? null),
     destroy() {
       destroyed = true;
       reset();
@@ -282,13 +301,14 @@ function pictureGrid(
 /** The scroll that moves this canvas's picture, and shows its last one plainly when it is over. */
 function createCanvasScroll(
   canvas: HTMLCanvasElement,
-  { canInput: enabled = () => true, under }: PxViewOptions,
+  { canInput: enabled = () => true, under, ahead }: PxViewOptions,
 ): PictureScroll {
   return createPictureScroll({
     canvas,
     size: () => logicalSize(canvas),
     enabled,
     ...(under && { under }),
+    ...(ahead && { ahead }),
     rest(picture) {
       const context = canvas.getContext("2d");
       if (context === null) return;
@@ -446,6 +466,7 @@ interface PxInputOptions {
   scroll: PictureScroll;
   tab: TabId;
   send(message: SocketUp): void;
+  beforePress?: PxViewOptions["beforePress"];
   now?: () => number;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
@@ -455,8 +476,11 @@ const NO_BUTTON = { button: 0, buttons: 0, detail: 1 };
 
 type PxPointerEvent = Pick<MouseEvent, "clientX" | "clientY"> & PointerFields;
 
+/** What of an event says where it is. */
+type Place = Pick<MouseEvent, "clientX" | "clientY">;
+
 /** Attach input directly to the canvas; nodeId=-1 is the frozen wire's node-less sentinel. */
-function attachPxInput(options: PxInputOptions): () => void {
+function attachPxInput(options: PxInputOptions) {
   const now = options.now ?? Date.now;
   const schedule = options.setTimer ?? setTimeout;
   const cancel = options.clearTimer ?? clearTimeout;
@@ -489,6 +513,11 @@ function attachPxInput(options: PxInputOptions): () => void {
     if (timer !== null) cancel(timer);
     flushMove();
   };
+  const takePress = (at: Place) => {
+    keyboard.flush();
+    const { vx, vy } = rawCanvasPoint(options.canvas, at);
+    if (options.beforePress?.({ x: vx, y: vy }) !== true) keyboard.focus(at);
+  };
   const onMove = (event: MouseEvent) => {
     if (!event.isTrusted || mouseFilter.ignore(event)) return;
     const elapsed = now() - lastMoveAt;
@@ -506,8 +535,7 @@ function attachPxInput(options: PxInputOptions): () => void {
   const onDown = (event: MouseEvent) => {
     if (!event.isTrusted || mouseFilter.ignore(event)) return;
     event.preventDefault();
-    keyboard.flush();
-    keyboard.focus(event);
+    takePress(event);
     sendPendingMove();
     sendPointer(event, "down");
     // The button can come up anywhere, and the page should keep following until it does.
@@ -534,11 +562,13 @@ function attachPxInput(options: PxInputOptions): () => void {
   const onWheel = (event: WheelEvent) => {
     if (!event.isTrusted) return;
     event.preventDefault();
+    wheel(event, event, event.timeStamp);
+  };
+  const wheel = (event: WheelEvent, at: Place, time?: number) => {
     sendPendingMove();
     // With a modifier a wheel zooms, or goes sideways.
     const plain = !event.ctrlKey && !event.metaKey && !event.shiftKey;
-    const at = { x: event.clientX, y: event.clientY };
-    hand.wheel(at, event.deltaX, event.deltaY, plain, event, event.timeStamp);
+    hand.wheel(pointOf(at), event.deltaX, event.deltaY, plain, event, time);
   };
   const onContextMenu = (event: MouseEvent) => {
     if (event.isTrusted) event.preventDefault();
@@ -559,7 +589,7 @@ function attachPxInput(options: PxInputOptions): () => void {
       sendPointer(wheel, "wheel", n);
     },
   });
-  const pointOf = ({ clientX, clientY }: Touch) => ({ x: clientX, y: clientY });
+  const pointOf = ({ clientX, clientY }: Place) => ({ x: clientX, y: clientY });
   /** One finger on the picture; `stopping` when it was put down on a scroll that was gliding. */
   let touch: { stopping: boolean } | null = null;
   const onTouchStart = (event: TouchEvent) => {
@@ -592,8 +622,7 @@ function attachPxInput(options: PxInputOptions): () => void {
     if (current === null || !point) return;
     event.preventDefault();
     if (hand.up(pointOf(point), event) || current.stopping) return;
-    keyboard.flush();
-    keyboard.focus(point);
+    takePress(point);
     const pointer = {
       ...NO_BUTTON,
       clientX: point.clientX,
@@ -625,7 +654,7 @@ function attachPxInput(options: PxInputOptions): () => void {
   options.canvas.addEventListener("touchmove", onTouchMove, touchOptions);
   options.canvas.addEventListener("touchend", onTouchEnd, touchOptions);
   options.canvas.addEventListener("touchcancel", onTouchCancel, touchOptions);
-  return () => {
+  const detach = () => {
     options.canvas.removeEventListener("mousemove", onMove);
     options.canvas.removeEventListener("mousedown", onDown);
     page.removeEventListener("mouseup", onUp);
@@ -640,6 +669,88 @@ function attachPxInput(options: PxInputOptions): () => void {
     touch = null;
     hand.stop();
     if (timer !== null) cancel(timer);
+  };
+  return { detach, keyboard, hand, wheel };
+}
+
+/** A finger that has moved less than this may still be a tap. */
+const SLOP_PX = 10;
+
+function passScrolls(
+  doc: Document,
+  page: Document,
+  scrolls: (scroller: Element) => boolean,
+  input: () => Pick<ReturnType<typeof attachPxInput>, "hand" | "wheel"> | null,
+): () => void {
+  /** The place in the window that a point of the document is at. */
+  const placeOf = ({ clientX, clientY }: Place): Place => {
+    const { x, y, scale } = frameTransform(doc, page) ?? { x: 0, y: 0, scale: 1 };
+    return { clientX: x + clientX * scale, clientY: y + clientY * scale };
+  };
+  const isTaken = (target: EventTarget | null, dx: number, dy: number) =>
+    scrollCandidates(target, doc, dx, dy).some(
+      (one) => one.target !== doc.defaultView && scrolls(one.target as Element),
+    );
+  const take = (event: Event) => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  const onWheel = (event: WheelEvent) => {
+    const picture = input();
+    if (!event.isTrusted || picture === null) return;
+    if (isTaken(event.target, event.deltaX, event.deltaY)) return;
+    take(event);
+    // The document has a clock of its own.
+    picture.wheel(event, placeOf(event));
+  };
+  /** One finger, and whether it scrolls the picture. */
+  let finger: { from: Place; pans: boolean } | null = null;
+  const pointOf = (place: Place) => {
+    const { clientX: x, clientY: y } = placeOf(place);
+    return { x, y };
+  };
+  const onTouch = (event: TouchEvent) => {
+    const picture = input();
+    const touch = event.touches[0] ?? event.changedTouches[0];
+    if (!event.isTrusted || picture === null || touch === undefined) return;
+    if (event.type === "touchstart") {
+      if (finger?.pans) picture.hand.stop();
+      const { clientX, clientY } = touch;
+      finger = event.touches.length === 1 ? { from: { clientX, clientY }, pans: false } : null;
+      return;
+    }
+    if (finger === null) return;
+    if (event.type === "touchmove") {
+      const { from } = finger;
+      const dx = from.clientX - touch.clientX;
+      const dy = from.clientY - touch.clientY;
+      if (!finger.pans && isTaken(event.target, dx, dy)) {
+        finger = null;
+        return;
+      }
+      // From the first: a browser that has begun to scroll cannot be told to stop.
+      if (event.cancelable) event.preventDefault();
+      if (!finger.pans && Math.hypot(dx, dy) <= SLOP_PX) return;
+      if (!finger.pans) picture.hand.down(pointOf(from), event);
+      finger.pans = true;
+      event.stopImmediatePropagation();
+      picture.hand.move(pointOf(touch), event);
+      return;
+    }
+    if (finger.pans) {
+      take(event);
+      if (event.type === "touchend") picture.hand.up(pointOf(touch), event);
+      else picture.hand.stop();
+    }
+    finger = null;
+  };
+  const listening = { capture: true, passive: false } as const;
+  const touches = ["touchstart", "touchmove", "touchend", "touchcancel"] as const;
+  doc.addEventListener("wheel", onWheel, listening);
+  for (const type of touches) doc.addEventListener(type, onTouch, listening);
+  return () => {
+    doc.removeEventListener("wheel", onWheel, listening);
+    for (const type of touches) doc.removeEventListener(type, onTouch, listening);
   };
 }
 

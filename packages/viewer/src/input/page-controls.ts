@@ -41,11 +41,15 @@ export const SEND_BUTTON =
  */
 export function pressServesTyping(node: Node | null): boolean {
   const element = isElement(node) ? node : (node?.parentElement ?? null);
-  return (
-    element !== null &&
-    (hybridFieldElement(element) !== null || element.closest(SEND_BUTTON) !== null)
-  );
+  return element !== null && (hybridFieldElement(element) !== null || pressSends(element));
 }
+/** Whether a press there sends what is typed, and typing goes on where it is. */
+export const pressSends = (element: Element): boolean => element.closest(SEND_BUTTON) !== null;
+/** Whether a press there opens a list of the browser's own, over whatever lies beside it. */
+export const opensList = (element: Element): boolean =>
+  element.closest(
+    "select:not([multiple]), input:is([list], [type=date], [type=time], [type=month], [type=week], [type=datetime-local], [type=color])",
+  ) !== null;
 /** A control that stops a reply being written (claude.ai/code: `code-prompt-stop`, "Stop"). */
 const STOP_BUTTON =
   '[data-testid*="stop" i],[aria-label="Stop" i],[aria-label*="stop generating" i],[aria-label*="stop response" i],[aria-label*="停止"]';

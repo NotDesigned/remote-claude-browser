@@ -5,6 +5,7 @@
 //   pnpm test:ime-middle                               (300 ms round trip, 3 rounds of most)
 //   SMOKE_RTT_MS=60 IME_MIDDLE_ROUNDS=9 IME_MIDDLE_ONLY=drop,enter pnpm test:ime-middle
 //   IME_MIDDLE_SHARD=1/2 pnpm test:ime-middle          (every second scene, from the first)
+//   IME_MIDDLE_PICTURE=1 pnpm test:ime-middle          (in picture mode, through holes in the picture)
 //
 // Rounds alternate a phone, a phone whose keyboard shrinks the page, and a desktop. At the third
 // letter of the first word:
@@ -35,6 +36,11 @@
 //   left     the tab goes to another page once the connection is back, before the size is agreed
 //   tabs     it does so with another tab in view; and what is typed on a tab's page goes into no other
 //   closed   the gateway closes the session meanwhile, or is restarted
+// In picture mode alone:
+//   seen     which of the page's fields are seen through the picture: one that grows, one the page lays
+//            something over, a password, one in a frame; and a wheel over them goes to the page
+//   unseen   and a field that is not, as a drawing shows through it, takes what is typed after one that
+//            is; so do the boxes of a code, of which each takes a digit
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -61,6 +67,8 @@ const SCENARIOS = [
     "left",
     "tabs",
     "closed",
+    "seen",
+    "unseen",
   ] as const),
 ] as const;
 type Scenario = (typeof SCENARIOS)[number];
@@ -73,6 +81,9 @@ const [shard, shards] = (process.env.IME_MIDDLE_SHARD || "1/1").split("/").map(N
 ];
 assert(shard >= 1 && shard <= shards, "IME_MIDDLE_SHARD must be k/n, with 1 <= k <= n");
 const rounds = Number(process.env.IME_MIDDLE_ROUNDS ?? 3);
+const picture = process.env.IME_MIDDLE_PICTURE === "1";
+/** Chromium's own screencast: no display is needed for it. */
+const cast: Record<string, string> = picture ? { MIRROR_SCREEN_GRAB: "0" } : {};
 const link = slowLinkConfig({ SMOKE_RTT_MS: "300", ...process.env });
 const timer = watchdog(1_200_000);
 /** Changes the gateway keeps for a viewer that comes back: more of them, and it needs a snapshot. */
@@ -102,12 +113,15 @@ const gateway = await startE2EGateway({
   env: {
     MIRROR_START_URL: `${pages}/?page=start`,
     MIRROR_LIVE_TREE_RING_EVENTS: String(RING_EVENTS),
+    ...cast,
   },
   logLimit: 200_000,
 });
 await gateway.ready(60_000);
 
 const { defaultBrowserType: _browser, ...phoneContext } = devices["Pixel 7"]!;
+// Nothing here is about how sharp the picture is, and a page would be zoomed for that.
+if (picture) phoneContext.deviceScaleFactor = 1;
 interface Person {
   viewer: ViewerPage;
   tab: string;
@@ -120,6 +134,7 @@ const person = async (phone: boolean, on = gateway, start = "start"): Promise<Pe
     link,
     owner: phone ? "ime-phone" : "ime-desktop",
     context: phone ? phoneContext : { viewport: { width: 1100, height: 800 } },
+    picture,
   });
   await viewer.shows(start);
   const cdp = await viewer.page.context().newCDPSession(viewer.page);
@@ -159,6 +174,12 @@ const press = ({ viewer: { page }, phone }: Person, x: number, y: number) =>
   phone ? page.touchscreen.tap(x, y) : page.mouse.click(x, y);
 /** Presses a control or a field of the page, near its end. */
 async function pressOn(who: Person, selector: string): Promise<void> {
+  // Its fields are seen through a picture once the page has said where they are.
+  await who.viewer.page.waitForFunction(
+    () => document.querySelector<HTMLElement>("#mirror-host .px-canvas")?.style.clipPath !== "",
+    null,
+    { timeout: 20_000, polling: 50 },
+  );
   const box = (await who.viewer.mirror.locator(selector).boundingBox({ timeout: 20_000 }))!;
   await press(who, box.x + box.width * 0.9, box.y + box.height / 2);
 }
@@ -498,6 +519,7 @@ async function closed(round: number, wrong: string[]) {
     password: "ime-middle-only",
     env: {
       MIRROR_START_URL: `${pages}/?page=closed`,
+      ...cast,
       ...(restarted ? {} : { MIRROR_IDLE_GRACE_MS: "2000" }),
     },
   };
@@ -559,6 +581,150 @@ async function enter(who: Person) {
   return { text: "", sent };
 }
 
+/** A tab that another took the place of is in page mode when the person is back in it. */
+async function inPicture({ viewer: { page }, phone }: Person) {
+  const canvas = page.locator(".px-canvas");
+  if ((await canvas.count()) === 0) {
+    const views = page.locator(".shell-views button:visible");
+    await views.filter({ hasText: phone ? "页面" : "画面" }).click();
+  }
+  await canvas.waitFor();
+}
+
+/** Fields through holes in the picture (viewer/src/px-fields.ts). */
+async function seen(who: Person, wrong: string[]) {
+  const { page, mirror } = who.viewer;
+  /** Whether a press on it goes to the field here, and not to the picture. */
+  const through = async (selector: string) => {
+    const box = (await mirror.locator(selector).first().boundingBox())!;
+    return page.evaluate(
+      ([x, y]) => document.elementFromPoint(x!, y!)?.tagName === "IFRAME",
+      [box.x + box.width / 2, box.y + box.height / 2],
+    );
+  };
+  const until = async (what: string, holds: () => Promise<boolean>) => {
+    for (const end = Date.now() + 8_000; Date.now() < end; await delay(50))
+      if (await holds()) return;
+    wrong.push(`never: ${what}`);
+  };
+  for (const field of ["#composer", "#plain", "#secret"])
+    await until(`${field} is seen`, () => through(field));
+  if (who.phone) {
+    // A keyboard that takes a part of the page's box: the picture goes up with the fields in it.
+    const { width, height } = page.viewportSize()!;
+    await page.setViewportSize({ width, height: height - 260 });
+    await until("the picture goes up with its fields", () =>
+      page.evaluate(() => {
+        const [picture, copy] = [".px-canvas", ".mirror-stage:not([data-parked]) iframe"].map(
+          (part) => document.querySelector(`#mirror-host ${part}`)!.getBoundingClientRect(),
+        );
+        return picture!.top < 0 && Math.abs(picture!.top - copy!.top) < 1;
+      }),
+    );
+    await page.setViewportSize({ width, height });
+    await until("and comes back", () => through("#composer"));
+  }
+  await pressField(who, "#secret");
+  await page.keyboard.type("Pa5s!", { delay: 30 });
+  await pressField(who, "#composer");
+  await compose(who, "今天");
+  await page.keyboard.press("Shift+Enter");
+  // Long before the page's picture shows the line.
+  await until("the new line is seen at once", () =>
+    through("#composer p:last-child, #composer br"),
+  );
+  await compose(who, "公园");
+  // For longer than the page takes to say how large the field is.
+  for (let line = 0; line < 2; line++) {
+    await page.keyboard.press("Shift+Enter");
+    await compose(who, "散步", { pace: 300 });
+    if (!(await through("#composer")))
+      wrong.push(`the field is not seen as it grows, line ${line}`);
+  }
+  await settled(who);
+  await there(
+    who,
+    'void document.body.append(Object.assign(document.createElement("b"), { id: "menu", style: "position:fixed;left:0;right:0;bottom:0;height:120px;background:#cde" }))',
+  );
+  await until("what the page lays over the field is", async () => !(await through("#composer")));
+  // The page still has it focused.
+  await compose(who, "很好");
+  await there(who, 'void document.getElementById("menu").remove()');
+  await until("the field is again", () => through("#composer"));
+
+  await there(who, 'void (window.wheels = 0, addEventListener("wheel", () => window.wheels++))');
+  const field = (await mirror.locator("#composer").boundingBox())!;
+  await page.mouse.move(field.x + field.width / 2, field.y + 10);
+  await page.mouse.wheel(0, 60);
+  await until("the page gets a wheel over it", async () => (await there(who, "wheels")) !== 0);
+
+  await there(
+    who,
+    'void document.body.append(Object.assign(document.createElement("iframe"), { id: "inner", srcdoc: "<!doctype html><textarea style=\'width:180px;height:100px\'></textarea>", style: "position:fixed;left:100px;top:40px;width:220px;height:140px;background:#fff" }))',
+  );
+  const inner = mirror.frameLocator("#inner").locator("textarea");
+  await inner.waitFor();
+  const at = (await inner.boundingBox())!;
+  const point = [at.x + 90, at.y + 50] as const;
+  await until("a field in a frame is", () =>
+    page.evaluate(([x, y]) => document.elementFromPoint(x!, y!)?.tagName === "IFRAME", point),
+  );
+  await press(who, ...point);
+  await delay(200);
+  await compose(who, "插入");
+  await settled(who);
+  const [secret, framed] = (await there(
+    who,
+    '[secret.value, document.getElementById("inner").contentDocument.querySelector("textarea").value]',
+  )) as string[];
+  if (secret !== "Pa5s!") wrong.push(`the password field holds ${secret}`);
+  if (framed !== "插入") wrong.push(`the field in the frame holds ${framed}`);
+  return { text: `今天\n公园${"\n散步".repeat(2)}很好` };
+}
+
+/** Fields without a hole, which are typed into as the picture's own hidden one has it. */
+async function unseen(who: Person, wrong: string[]) {
+  const { page, mirror } = who.viewer;
+  const field = (id: string, top: number, more: string) =>
+    `<input id="${id}" style="position:absolute;left:20px;top:${top}px;width:200px;height:36px;${more}">`;
+  const sheet = `<div style="position:fixed;inset:0 0 auto;height:240px;background:#fff;z-index:9"><canvas style="position:absolute;inset:0"></canvas>${field("region", 20, 'background:#fff" maxlength="2')}${field("glass", 80, "background:#fff4")}<div id="code" style="position:absolute;left:20px;top:140px">${'<input maxlength="1" style="width:36px;height:40px">'.repeat(6)}</div></div>`;
+  await there(
+    who,
+    `void (document.body.insertAdjacentHTML("beforeend", ${JSON.stringify(sheet)}), document.querySelectorAll("#code input").forEach((box) => (box.oninput = () => box.value && box.nextElementSibling?.focus())))`,
+  );
+  await mirror.locator("#code input").last().waitFor();
+  const centre = async (selector: string) => {
+    const box = (await mirror.locator(selector).first().boundingBox())!;
+    return [box.x + box.width / 2, box.y + box.height / 2] as const;
+  };
+  const isSeen = async (selector: string) =>
+    page.evaluate(
+      ([x, y]) => document.elementFromPoint(x!, y!)?.tagName === "IFRAME",
+      await centre(selector),
+    );
+  for (const end = Date.now() + 8_000; Date.now() < end && !(await isSeen("#region"));)
+    await delay(50);
+  await pressField(who, "#region");
+  await page.keyboard.type("BY", { delay: 60 });
+  for (const selector of ["#glass", "#code input"])
+    if (await isSeen(selector)) wrong.push(`${selector} is seen through the picture`);
+  await press(who, ...(await centre("#glass")));
+  await delay(60);
+  await page.keyboard.type("Germany", { delay: 60 });
+  await press(who, ...(await centre("#code input")));
+  await delay(60);
+  await page.keyboard.type("123456", { delay: 60 });
+  await settled(who);
+  const held = (await there(
+    who,
+    '[region, glass, ...document.querySelectorAll("#code input")].map((field) => field.value).join()',
+  )) as string;
+  if (held !== "BY,Germany,1,2,3,4,5,6") wrong.push(`the fields hold ${held}`);
+  const here = await mirror.locator("#region").inputValue();
+  if (here !== "BY") wrong.push(`the first field shows ${here}`);
+  return { text: "" };
+}
+
 interface Wanted {
   text: string;
   plain?: string;
@@ -583,6 +749,8 @@ const scenes: Record<Scenario, Scene> = {
     await closed(round, wrong);
     return { text: "" };
   },
+  seen: (who, _round, wrong) => seen(who, wrong),
+  unseen: (who, _round, wrong) => unseen(who, wrong),
 };
 
 console.log(`ime-middle: ${describeLink(link)}, ${rounds} rounds`);
@@ -591,6 +759,7 @@ try {
   for (const name of SCENARIOS) {
     if (only.length > 0 && !only.includes(name)) continue;
     if (SCENARIOS.indexOf(name) % shards !== shard - 1) continue;
+    if (/seen/.test(name) && !picture) continue;
     // The desktop adds nothing to two gateways and two tabs.
     const count = name === "enter" ? 1 : Math.min(rounds, /tabs|closed/.test(name) ? 2 : rounds);
     let failed = 0;
@@ -614,10 +783,11 @@ try {
           { timeout: 20_000, polling: 50 },
         );
         await viewer.shows(id);
+        if (picture) await inPicture(who);
         await delay(300);
         await pressField(who, "#composer");
         // Not to another field: a person scrolls there first.
-        if (round % 3 === 1 && !["press", "busy"].includes(name))
+        if (round % 3 === 1 && !["press", "busy", "seen", "unseen"].includes(name))
           await viewer.page.setViewportSize({ width, height: height - 260 });
         await delay(link.rttMs + 200);
         const wanted = await scenes[name](who, round, wrong);
@@ -632,7 +802,8 @@ try {
         const { text, plain = "", sent = [] } = wanted;
         if (page.text !== text) wrong.push(`the page holds ${page.text}, wanted ${text}`);
         const here = (await shown(who)).trim();
-        if (here !== text) wrong.push(`the screen shows ${here}, wanted ${text}`);
+        if (here !== text.replaceAll("\n", ""))
+          wrong.push(`the screen shows ${here}, wanted ${text}`);
         if (page.plain !== plain) wrong.push(`the other field holds ${page.plain}`);
         if (JSON.stringify(page.sent) !== JSON.stringify(sent))
           wrong.push(`sent ${page.sent.join(" ")}, wanted ${sent.join(" ")}`);

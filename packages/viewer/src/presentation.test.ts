@@ -16,6 +16,8 @@ vi.mock("./pxview", () => ({
         shown = tab;
       },
       getCanvas: () => null,
+      keyboard: () => null,
+      passScrolls: () => () => {},
       destroy: () => {},
     };
   },
@@ -104,11 +106,14 @@ function fixture(entryTab: string | null = null, entryMode: ViewMode | null = nu
     onTabMode: vi.fn(),
     onViewMode: vi.fn(),
     onInputReady,
-    hold: vi.fn(),
+    pictureInput: send,
     onGone,
     onPaint: vi.fn(),
     onPlaced: vi.fn(),
     onReleased: vi.fn(),
+    beforePress: () => false,
+    typing: () => false,
+    onFields: vi.fn(),
     onFitted: vi.fn(),
   });
   const hello = (role: "driver" | "viewer" = "driver", resumed?: string[]) =>
@@ -531,10 +536,12 @@ describe("viewer presentation", () => {
     expect(mirror.handle.mock.calls).toEqual([[snapshot("a", 900, 650)], [snapshot()]]);
     expect(sent().at(-1)).toEqual({ t: "view-ack", tab: "a", epoch: 2 });
     expect(controller.canInput("a", "px")).toBe(true);
-    expect(controller.canInput("a", "dom")).toBe(false);
+    // Its text fields are seen through the picture.
+    expect(controller.canInput("a", "dom")).toBe(true);
 
     controller.handle({ t: "mode", tab: "a", mode: "dom" });
     expect(mirror.pictured).toHaveBeenLastCalledWith(false);
+    expect(controller.canInput("a", "px")).toBe(false);
   });
 
   it("puts the page together behind the picture it opens in once that is there", () => {

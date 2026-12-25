@@ -1,23 +1,28 @@
-import type { ScrollArea } from "@mirror/protocol";
+import type { Box, ScrollArea } from "@mirror/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createAreaReader, createAreaWatch } from "./px-areas";
+import { TEXT_FIELDS_FUNCTION } from "@mirror/agent";
+import { createAreaReader, createAreaWatch, type PageAreas } from "./px-areas";
 
-const area = (top: number): ScrollArea => ({ x: 0, y: 0, w: 10, h: 10, top, max: 100, still: [] });
+const area = (top: number): PageAreas => ({
+  areas: [{ x: 0, y: 0, w: 10, h: 10, top, max: 100, still: [] }],
+  fields: [],
+});
 
 describe("what scrolls, for a picture", () => {
   beforeEach(() => void vi.useFakeTimers());
   afterEach(() => void vi.useRealTimers());
 
-  const setup = (takes = 1) => {
-    let answer: unknown = [area(0)];
+  /** Of the time that the page takes to answer, it is so long busy with something else. */
+  const setup = (takes = 1, busy = 0) => {
+    let answer: PageAreas | undefined = area(0);
     const read = vi.fn(async () => {
       await new Promise((resolve) => setTimeout(resolve, takes));
       if (answer === undefined) throw new Error("gone");
-      return answer;
+      return { areas: answer.areas, fields: [], ms: takes - busy };
     });
     const publish = vi.fn();
     const watch = createAreaWatch({ read, publish });
-    return { watch, read, publish, answers: (next: unknown) => (answer = next) };
+    return { watch, read, publish, answers: (next?: PageAreas) => (answer = next) };
   };
 
   it("is asked for once the picture rests, and sent when it is another", async () => {
@@ -28,21 +33,21 @@ describe("what scrolls, for a picture", () => {
 
     watch.begin("tab");
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(publish).toHaveBeenCalledWith("tab", [area(0)]);
+    expect(publish).toHaveBeenCalledWith("tab", area(0));
 
     watch.changed("tab");
     await vi.advanceTimersByTimeAsync(5_000);
     expect(read).toHaveBeenCalledTimes(2);
     expect(publish).toHaveBeenCalledTimes(1);
 
-    answers([area(50)]);
+    answers(area(50));
     for (let frame = 0; frame < 10; frame++) {
       watch.changed("tab");
       await vi.advanceTimersByTimeAsync(40);
     }
     expect(read).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(publish).toHaveBeenLastCalledWith("tab", [area(50)]);
+    expect(publish).toHaveBeenLastCalledWith("tab", area(50));
 
     // Another viewer has none yet.
     watch.begin("tab");
@@ -51,8 +56,8 @@ describe("what scrolls, for a picture", () => {
   });
 
   it("is asked for less often of a page that takes long to say", async () => {
-    const changing = async (takes: number) => {
-      const { watch, read } = setup(takes);
+    const changing = async (takes: number, busy?: number) => {
+      const { watch, read } = setup(takes, busy);
       watch.begin("tab");
       for (let frame = 0; frame < 250; frame++) {
         watch.changed("tab");
@@ -63,6 +68,7 @@ describe("what scrolls, for a picture", () => {
     };
     expect(await changing(5)).toBeGreaterThan(7);
     expect(await changing(100)).toBeLessThan(6);
+    expect(await changing(100, 95)).toBeGreaterThan(7);
   });
 
   it("is asked for soon after each wheel, however long the picture goes on changing", async () => {
@@ -90,14 +96,14 @@ describe("what scrolls, for a picture", () => {
     watch.begin("tab");
     await vi.advanceTimersByTimeAsync(5_000);
     watch.covered("tab", true);
-    expect(publish).toHaveBeenLastCalledWith("tab", []);
+    expect(publish).toHaveBeenLastCalledWith("tab", { areas: [], fields: [] });
     read.mockClear();
     watch.changed("tab");
     await vi.advanceTimersByTimeAsync(5_000);
     expect(read).not.toHaveBeenCalled();
     watch.covered("tab", false);
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(publish).toHaveBeenLastCalledWith("tab", [area(0)]);
+    expect(publish).toHaveBeenLastCalledWith("tab", area(0));
   });
 
   it("is asked for again when the page could not answer, until the picture ends", async () => {
@@ -106,7 +112,7 @@ describe("what scrolls, for a picture", () => {
     watch.begin("tab");
     await vi.advanceTimersByTimeAsync(2_000);
     expect(read.mock.calls.length).toBeGreaterThan(1);
-    answers([area(0)]);
+    answers(area(0));
     await vi.advanceTimersByTimeAsync(2_000);
     expect(publish).toHaveBeenCalledTimes(1);
     answers(undefined);
@@ -127,17 +133,23 @@ describe("what scrolls inside another document", () => {
   ];
 
   /** Sessions and frames by name, and what each says. */
-  const setup = (documents: Record<string, ScrollArea[] | Error>, sessions: string[] = []) => {
+  const setup = (
+    documents: Record<string, ScrollArea[] | Error>,
+    sessions: string[] = [],
+    fields: Record<string, Box[]> = {},
+  ) => {
     const asked: string[] = [];
     const read = createAreaReader({
-      async call(session, _source, { frameId, returnByValue }) {
+      async call(session, source, { frameId, returnByValue }) {
         const name = `${session}/${frameId ?? ""}`;
         // The element at a point stands for the frame that is there: one in each document.
         if (returnByValue === false) return { objectId: name };
+        if (source === TEXT_FIELDS_FUNCTION)
+          return { value: { answer: [...(fields[name] ?? [])], ms: 1 } };
         asked.push(name);
         const answer = documents[name];
         if (answer instanceof Error) throw answer;
-        return { value: answer };
+        return { value: { answer, ms: 2 } };
       },
       send: async (_session, method, params) =>
         method === "DOM.describeNode"
@@ -159,14 +171,28 @@ describe("what scrolls inside another document", () => {
       max: 70,
       still: [{ x: 0, y: 20, w: 300, h: 30 }],
     };
-    const { read, asked } = setup({ "page/": page, "artifact-session/artifact": [inner] }, [
-      "artifact",
-    ]);
-    expect(await read()).toEqual([
-      // Cut to what of the frame is in view.
-      { ...inner, x: 101, y: 60, w: 299, h: 390, still: [{ x: 100, y: 60, w: 300, h: 30 }] },
-      ...page,
-    ]);
+    const composer = { x: 30, y: 500, w: 600, h: 40 };
+    const { read, asked } = setup(
+      { "page/": page, "artifact-session/artifact": [inner] },
+      ["artifact"],
+      {
+        "page/": [composer],
+        "artifact-session/artifact": [
+          { x: 10, y: 400, w: 200, h: 24 },
+          { x: 10, y: 900, w: 200, h: 24 },
+        ],
+      },
+    );
+    expect(await read()).toEqual({
+      areas: [
+        // Cut to what of the frame is in view.
+        { ...inner, x: 101, y: 60, w: 299, h: 390, still: [{ x: 100, y: 60, w: 300, h: 30 }] },
+        ...page,
+      ],
+      // The text fields too: the second is further down.
+      fields: [composer, { x: 111, y: 440, w: 199, h: 10 }],
+      ms: 6,
+    });
     expect(asked).toEqual(["page/", "artifact-session/artifact"]);
   });
 
@@ -180,12 +206,12 @@ describe("what scrolls inside another document", () => {
       "page/artifact": nested,
       "page/deeper": [deepest],
     });
-    expect((await read()).map(({ max }) => max)).toEqual([5, 0, 0, 900]);
+    expect((await read()).areas.map(({ max }) => max)).toEqual([5, 0, 0, 900]);
     expect(asked).toEqual(["page/", "page/artifact", "page/deeper"]);
   });
 
   it("stays unknown when the frame does not answer", async () => {
     const { read } = setup({ "page/": page, "page/artifact": new Error("navigated") });
-    expect(await read()).toEqual(page);
+    expect(await read()).toEqual({ areas: page, fields: [], ms: 3 });
   });
 });

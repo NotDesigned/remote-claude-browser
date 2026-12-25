@@ -227,7 +227,7 @@ export async function createClientRuntime(
       const session = targets.get(tab)?.sessionId;
       return session === undefined ? undefined : readAreas(session);
     },
-    publish: (tab, areas) => publish({ t: "px-areas", tab, areas }),
+    publish: (tab, areas) => publish({ t: "px-areas", tab, ...areas }),
   });
   const pixelWindow =
     deps.displayGrabbable && scoped.sendBrowser

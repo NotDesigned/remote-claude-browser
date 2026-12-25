@@ -117,6 +117,8 @@ export interface PictureScrollOptions {
   enabled(): boolean;
   /** Page mode's copy of what scrolls here, if it has it. */
   under?(x: number, y: number, area: ScrollArea): Under | null;
+  /** The picture goes ahead of the page now, or no longer does. */
+  ahead?(on: boolean): void;
   /** The picture stands still again: it is shown plainly, as one that has just come. */
   rest(picture: HTMLCanvasElement): void;
   now?(): number;
@@ -351,8 +353,10 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
   };
 
   const drop = () => {
-    scroll?.under?.end();
+    if (scroll === null) return;
+    scroll.under?.end();
     scroll = null;
+    options.ahead?.(false);
   };
   const end = () => {
     if (scroll === null) return;
@@ -442,6 +446,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       followed: false,
       returning: null,
     };
+    options.ahead?.(true);
     schedule();
     return true;
   };

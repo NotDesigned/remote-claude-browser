@@ -13,6 +13,7 @@ import type { ViewMode } from "./client-session";
 import { extractSnapshotViewport, type Mirror, type MirrorMessage } from "./mirror";
 import { afterFrame } from "./mirror-parts";
 import { createPxView, type PxView } from "./pxview";
+import { createFieldHoles } from "./px-fields";
 import { bringForward, layBehind } from "./px-behind";
 import { createUnder } from "./px-under";
 import { videoOption } from "./px-video";
@@ -52,12 +53,18 @@ export function defersViewport(
   );
 }
 
-/** A text field in the mirror or pixel mode's keyboard textarea has focus. */
+/** A text field of the page, or pixel mode's keyboard textarea, has focus. */
 function typingIn(host: HTMLElement): boolean {
   const active = deepActiveElement(host.ownerDocument);
   if (active === null || active === host.ownerDocument.body) return false;
   return (
     isTextEditable(active) && (host.contains(active) || active.ownerDocument !== host.ownerDocument)
+  );
+}
+/** The first of them: page mode's own copy of a field. */
+export function typingInPage(host: HTMLElement): boolean {
+  return (
+    typingIn(host) && deepActiveElement(host.ownerDocument)!.ownerDocument !== host.ownerDocument
   );
 }
 
@@ -102,8 +109,8 @@ interface PresentationOptions {
   onTabMode(tab: TabId, mode: ViewMode): void;
   /** Whether the tab in view takes input: what waited for it can go now. */
   onInputReady(ready: boolean): void;
-  /** Input for the tab in view, whose connection is gone for a moment: kept until it is ready. */
-  hold(message: InputUp): void;
+  /** What is done on the picture of the tab in view: `now`, or the page does not take it yet. */
+  pictureInput(message: InputUp, now: boolean): void;
   /** A lost connection took longer than a moment to be back and usable: what waited for it is over. */
   onGone(): void;
   onPaint(): void;
@@ -113,6 +120,12 @@ interface PresentationOptions {
   onReleased(): void;
   /** What of it scrolls got another width, and shows what it did before: nobody has scrolled it. */
   onFitted(scroller: Element): void;
+  /** Whether typing goes on in the page's field that has focus, after a press on the picture there. */
+  beforePress(point: { x: number; y: number }): boolean;
+  /** Whether something typed in the page's fields is still on its way to it. */
+  typing(): boolean;
+  /** Other text fields of the page than before are seen through its picture. */
+  onFields(): void;
 }
 
 /** One remote tab and one input agreement own the display, independent of the shell UI. */
@@ -154,10 +167,15 @@ export function createPresentation(options: PresentationOptions) {
   const modeFor = (target: TabId): ViewMode => modes.get(target) ?? "dom";
   /**
    * Where input to a tab goes: to the page; to the page, once the connection is back and the size
-   * agreed; or nowhere, as another tab or mode is in view, or another viewer drives.
+   * agreed; or nowhere, as another tab or mode is in view, or another viewer drives. The page itself
+   * takes input behind its picture too, through holes in that (px-fields.ts).
    */
   const inputGoes = (target: TabId, mode: ViewMode): "now" | "later" | "nowhere" =>
-    !driver || tab !== target || modeFor(target) !== mode ? "nowhere" : ready ? "now" : "later";
+    !driver || tab !== target || (mode === "px" && modeFor(target) !== "px")
+      ? "nowhere"
+      : ready
+        ? "now"
+        : "later";
   const canInput = (target: TabId, mode: ViewMode) => inputGoes(target, mode) === "now";
 
   const inputReady = (value: boolean) => {
@@ -172,8 +190,8 @@ export function createPresentation(options: PresentationOptions) {
     told = ready;
     // Making the stage inert takes focus from its field, which closes a phone's keyboard and ends
     // an IME's composition: whoever types in a field of the page goes on, and it waits.
-    const typing = tab !== null && modeFor(tab) === "dom" ? typingIn : editingIn;
-    host.inert = !ready && !typing(host);
+    const dom = tab !== null && modeFor(tab) === "dom";
+    host.inert = !ready && !(dom ? typingIn(host) : editingIn(host) || typingInPage(host));
     options.onInputReady(ready);
   };
   const countBrief = () => {
@@ -244,6 +262,7 @@ export function createPresentation(options: PresentationOptions) {
     options.onViewMode(modes.get(next) ?? entryMode ?? "dom");
     if (mirror.getActiveTab() !== null) mirror.selectTab(next);
     mirror.pictured(modeFor(next) === "px");
+    fields.told([]);
     // A page this viewer kept takes input as soon as it is shown again.
     inputReady(
       connected &&
@@ -267,6 +286,12 @@ export function createPresentation(options: PresentationOptions) {
     else send({ t: "mode", tab: target, mode });
   };
 
+  const fields = createFieldHoles({
+    frame: mirror.getIframe,
+    canvas: () => pixels?.getCanvas() ?? null,
+    typing: options.typing,
+    onChange: options.onFields,
+  });
   const copy = () => mirror.getIframe()?.contentDocument ?? null;
   /** Page mode's copy of the page lies behind its picture, or no longer. */
   const lies = (behind: boolean) => {
@@ -288,20 +313,19 @@ export function createPresentation(options: PresentationOptions) {
       container: host,
       send(message) {
         if (!("tab" in message) || message.tab !== tab) return;
-        // Decoder recovery doesn't require an input agreement.
-        if (
-          driver &&
-          modeFor(tab) === "px" &&
-          (ready || message.t === "vid-key" || message.t === "mode")
-        )
-          send(message);
-        else if (brief !== null && inputGoes(tab, "px") === "later" && isInputUp(message))
-          options.hold(message);
+        const goes = inputGoes(tab, "px");
+        if (goes === "nowhere") return;
+        if (isInputUp(message)) options.pictureInput(message, goes === "now");
+        // The decoder's recovery needs no agreement on a size.
+        else if (goes === "now" || message.t === "vid-key" || message.t === "mode") send(message);
       },
       canInput: () => driver && ready,
       under: (x, y, area) => createUnder(under, x, y, area),
+      ahead: fields.scrolling,
+      beforePress: options.beforePress,
       onPaint() {
         options.onPaint();
+        fields.update();
         // Once it is on the screen.
         if (held) afterFrame(host.ownerDocument.defaultView!, releaseHeld);
       },
@@ -367,10 +391,19 @@ export function createPresentation(options: PresentationOptions) {
     activeTab: () => tab,
     snapshotApplied(snapshot: Snapshot) {
       if (modeFor(snapshot.tab) === "dom") snapshotApplied(snapshot);
-      else lies(true);
+      else {
+        lies(true);
+        fields.rebuilt();
+      }
     },
     /** Whether the next connection is to bring the picture before the page. */
     pictureFirst: () => (tab === null ? entryMode : modeFor(tab)) === "px",
+    /** The page's text fields that are seen through its picture. */
+    fields,
+    /** Whether a tab's page is seen: all of it, or its text fields, through its picture. */
+    pictured: (target: TabId) => modeFor(target) === "px",
+    keyboard: () => pixels?.keyboard() ?? null,
+    passScrolls: (doc: Document) => ensurePixels().passScrolls(doc, fields.scrolls),
     remoteViewport: viewportDrifted,
     activate,
     requestMode(mode: ViewMode, quality: PxQuality) {
@@ -391,7 +424,11 @@ export function createPresentation(options: PresentationOptions) {
       const { w, h } = measureViewport();
       // One replayed as it is, and not a larger page fitted to the box.
       const laidOut =
-        tab !== null && canInput(tab, "dom") && w === host.clientWidth && h === host.clientHeight;
+        tab !== null &&
+        modeFor(tab) === "dom" &&
+        canInput(tab, "dom") &&
+        w === host.clientWidth &&
+        h === host.clientHeight;
       if (laidOut) mirror.resizeAhead(w, h);
       mirror.refreshViewportLayout();
       clearTimeout(resizeTimer);
@@ -399,6 +436,7 @@ export function createPresentation(options: PresentationOptions) {
     },
     resized() {
       mirror.refreshViewportLayout();
+      fields.update();
       scheduleViewport(RESIZE_SETTLE_MS);
     },
     resumeParam() {
@@ -463,6 +501,7 @@ export function createPresentation(options: PresentationOptions) {
           const changed = viewerId !== null && viewerId === message.viewerId;
           if (changed === driver) break;
           driver = changed;
+          fields.told([]);
           viewport = undefined;
           agreed.clear();
           inputReady(false);
@@ -498,6 +537,7 @@ export function createPresentation(options: PresentationOptions) {
           if (message.tab === tab) {
             lies(message.mode === "px");
             mirror.pictured(message.mode === "px");
+            fields.told([]);
             // Not told of the one it opens in, but refused it.
             if (message.mode === "dom" && entryMode !== "px") releaseHeld();
             options.onViewMode(message.mode);
@@ -521,6 +561,7 @@ export function createPresentation(options: PresentationOptions) {
           if (message.tab !== tab) break;
           ({ areas } = message);
           lies(true);
+          fields.told(driver ? (message.fields ?? []) : [], areas);
           break;
         case "px-scrolled":
           pixels?.handle(message);
@@ -552,6 +593,7 @@ export function createPresentation(options: PresentationOptions) {
       inputReady(false);
       clearTimeout(resizeTimer);
       clearTimeout(held?.timer);
+      fields.dispose();
       pixels?.destroy();
       mirror.teardown();
     },

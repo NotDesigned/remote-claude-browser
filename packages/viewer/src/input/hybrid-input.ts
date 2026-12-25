@@ -185,6 +185,8 @@ export interface HybridInput {
   composing(): boolean;
   /** Sends what is edited and not sent yet, an open composition's text too (a press elsewhere). */
   flush(): void;
+  /** What is here where the page's picture was pressed, which is no field: it may send the field. */
+  pressed(target: Element): void;
   /**
    * The text the page's field holds, as the page's: what was typed after sending (maybe nothing),
    * carried into the field the page mounted in place of the one it sent from (focus-follow.ts).
@@ -1610,18 +1612,20 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (event.type === "mousedown" && !localPressAt(event.target)) session.selKnown = false;
     }
   };
-  /** A press on a button elsewhere (a send button) may send the field, as Enter does. */
   const onPressElsewhere = (event: Event) => {
-    if (!event.isTrusted || !active() || current === null) return;
-    if (inField(current, event.target) || !isElement(event.target)) return;
-    if (event.target.closest(SEND_CONTROLS) === null) return;
+    if (event.isTrusted && isElement(event.target)) pressedElsewhere(event.target);
+  };
+  /** A press on a button elsewhere (a send button) may send the field, as Enter does. */
+  const pressedElsewhere = (target: Element) => {
+    if (!active() || current === null || inField(current, target)) return;
+    if (target.closest(SEND_CONTROLS) === null) return;
     const session = current;
     // What the person typed before the press is part of what it sends.
     commit(session, true);
     settleWaiting(session);
     if (session.composing) return;
     // Only a control that says it sends empties the field here; any other press may send it.
-    const sends = event.target.closest(SEND_BUTTON) !== null;
+    const sends = target.closest(SEND_BUTTON) !== null;
     // After a cleared Enter, another control is not taken to send: the cleared mark stays.
     if (!sends && markOf(session)?.state === "cleared") return;
     markSent(session);
@@ -1686,6 +1690,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       };
     },
     localPress: localPressAt,
+    pressed: pressedElsewhere,
     remoteFocus(focus) {
       remoteFocusId = focus === null || !focus.editable ? null : focus.id;
     },

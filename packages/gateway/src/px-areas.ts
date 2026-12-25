@@ -1,15 +1,21 @@
 /**
  * Tells the viewers of a picture what of the page scrolls, so that they can move the picture with
  * the hand before the page has answered (agent/src/scroll-areas.ts reads it, viewer/src/px-scroll.ts
- * uses it).
+ * uses it), and where its text fields are, so that one types into the viewer's own there
+ * (agent/src/text-fields.ts, viewer/src/px-fields.ts).
  *
  * The page is asked once its picture has come to rest, now and then while it keeps changing, and soon
  * after each wheel: a button to the end, or a header on the way up, comes with the scroll, and has to
- * be known no later than its picture. Asking lays the page out, so a page that takes long to answer is
- * asked less often.
+ * be known no later than its picture. Asking lays the page out, so a page that this takes long is
+ * asked less often; one that only is busy with something else is not.
  */
-import { SCROLL_AREAS_FUNCTION } from "@mirror/agent";
-import type { ScrollArea, TabId } from "@mirror/protocol";
+import { SCROLL_AREAS_FUNCTION, TEXT_FIELDS_FUNCTION } from "@mirror/agent";
+import type { Box, Down, ScrollArea, TabId } from "@mirror/protocol";
+
+/** What a page says of itself. */
+export type PageAreas = Pick<Extract<Down, { t: "px-areas" }>, "areas" | "fields">;
+/** That, and how much of its time it took to say so. */
+type Answer = Required<PageAreas> & { ms: number };
 
 const REST_MS = 120;
 const LONGEST_WAIT_MS = 1_000;
@@ -49,8 +55,8 @@ export interface AreaReaderDeps {
 }
 
 /**
- * What scrolls in a page and in the documents inside it, all in the page's own coordinates. The
- * areas of a frame come before the frame itself, whose other parts stay unknown.
+ * What scrolls in a page and in the documents inside it, and their text fields, all in the page's own
+ * coordinates. The areas of a frame come before the frame itself, whose other parts stay unknown.
  */
 export function createAreaReader(deps: AreaReaderDeps) {
   const frameAt = async (sessionId: string, frameId: string | undefined, hit: [number, number]) => {
@@ -67,15 +73,19 @@ export function createAreaReader(deps: AreaReaderDeps) {
     void deps.send(sessionId, "Runtime.releaseObject", { objectId }).catch(() => undefined);
     return node?.frameId;
   };
-  const read = async (sessionId: string, frameId?: string, depth = 1): Promise<ScrollArea[]> => {
-    const answer = await deps.call(
-      sessionId,
-      SCROLL_AREAS_FUNCTION,
-      frameId === undefined ? {} : { frameId },
-    );
-    if (!Array.isArray(answer?.value)) throw new Error("The page did not say what of it scrolls");
-    const own = answer.value as ScrollArea[];
-    if (depth === DEEPEST) return own;
+  const read = async (sessionId: string, frameId?: string, depth = 1): Promise<Answer> => {
+    let ms = 0;
+    const ask = async <Thing>(question: string) => {
+      const where = frameId === undefined ? {} : { frameId };
+      const said = (await deps.call(sessionId, question, where))?.value as
+        { answer: Thing[]; ms: number } | undefined;
+      if (!Array.isArray(said?.answer)) throw new Error("The page did not say where what of it is");
+      ms += said.ms;
+      return said.answer;
+    };
+    const own = await ask<ScrollArea>(SCROLL_AREAS_FUNCTION);
+    const fields = await ask<Box>(TEXT_FIELDS_FUNCTION);
+    if (depth === DEEPEST) return { areas: own, fields, ms };
     const asked = own
       .filter(({ blind, w, h }) => blind && w >= LEAST_SIDE_PX && h >= LEAST_SIDE_PX)
       .slice(-MOST_FRAMES);
@@ -84,35 +94,45 @@ export function createAreaReader(deps: AreaReaderDeps) {
       // One that is just going away, or has not begun, stays unknown.
       const inner = await frameAt(sessionId, frameId, frame.blind!.hit)
         .then((id) =>
-          id === undefined ? [] : read(deps.sessionFor(id) ?? sessionId, id, depth + 1),
+          id === undefined ? null : read(deps.sessionFor(id) ?? sessionId, id, depth + 1),
         )
-        .catch(() => []);
+        .catch(() => null);
+      if (inner === null) continue;
+      ms += inner.ms;
       inside.set(
         frame,
-        inner.flatMap((area) => placed(area, frame) ?? []),
+        inner.areas.flatMap((area) => placed(area, frame) ?? []),
       );
+      for (const field of inner.fields) {
+        const box = within(field, frame);
+        if (box !== null) fields.push(box);
+      }
     }
-    return own.flatMap((area) => [...(inside.get(area) ?? []), area]);
+    return { areas: own.flatMap((area) => [...(inside.get(area) ?? []), area]), fields, ms };
   };
-  return (sessionId: string): Promise<ScrollArea[]> => read(sessionId);
+  return (sessionId: string): Promise<Answer> => read(sessionId);
 }
 
 /** A box of the document that begins at the frame, where the page shows it; null when it does not. */
-function placed(area: ScrollArea, frame: ScrollArea): ScrollArea | null {
+function within(box: Box, frame: ScrollArea): Box | null {
   const from = frame.blind!;
-  const left = Math.max(frame.x, Math.ceil(area.x + from.x));
-  const top = Math.max(frame.y, Math.ceil(area.y + from.y));
-  const right = Math.min(frame.x + frame.w, Math.floor(area.x + area.w + from.x));
-  const bottom = Math.min(frame.y + frame.h, Math.floor(area.y + area.h + from.y));
+  const left = Math.max(frame.x, Math.ceil(box.x + from.x));
+  const top = Math.max(frame.y, Math.ceil(box.y + from.y));
+  const right = Math.min(frame.x + frame.w, Math.floor(box.x + box.w + from.x));
+  const bottom = Math.min(frame.y + frame.h, Math.floor(box.y + box.h + from.y));
   if (right <= left || bottom <= top) return null;
+  return { x: left, y: top, w: right - left, h: bottom - top };
+}
+
+function placed(area: ScrollArea, frame: ScrollArea): ScrollArea | null {
+  const box = within(area, frame);
+  if (box === null) return null;
+  const from = frame.blind!;
   const { blind } = area;
   return {
     ...area,
+    ...box,
     ...(blind && { blind: { ...blind, x: blind.x + from.x, y: blind.y + from.y } }),
-    x: left,
-    y: top,
-    w: right - left,
-    h: bottom - top,
     still: area.still.map((box) => ({
       ...box,
       x: Math.floor(box.x + from.x),
@@ -123,8 +143,8 @@ function placed(area: ScrollArea, frame: ScrollArea): ScrollArea | null {
 
 export interface AreaWatchDeps {
   /** Asks the page. Rejects when it is gone or takes too long. */
-  read(tab: TabId): Promise<unknown>;
-  publish(tab: TabId, areas: ScrollArea[]): void;
+  read(tab: TabId): Promise<Answer | undefined>;
+  publish(tab: TabId, areas: PageAreas): void;
   now?(): number;
 }
 
@@ -171,14 +191,14 @@ export function createAreaWatch(deps: AreaWatchDeps): AreaWatch {
     state.asking = true;
     delete state.since;
     delete state.soon;
-    const started = now();
     const answer = await deps.read(tab).catch(() => undefined);
     state.asking = false;
     if (tabs.get(tab) !== state || state.covered) return;
-    state.notBefore = now() + (now() - started) / COST_SHARE;
-    if (Array.isArray(answer)) {
-      const text = JSON.stringify(answer);
-      if (text !== state.sent) deps.publish(tab, answer as ScrollArea[]);
+    if (answer !== undefined) {
+      const { ms, ...said } = answer;
+      state.notBefore = now() + ms / COST_SHARE;
+      const text = JSON.stringify(said);
+      if (text !== state.sent) deps.publish(tab, said);
       state.sent = text;
     } else {
       state.since ??= now();
@@ -212,7 +232,7 @@ export function createAreaWatch(deps: AreaWatchDeps): AreaWatch {
       if (state === undefined) return;
       state.covered = covered;
       delete state.sent;
-      if (covered) deps.publish(tab, []);
+      if (covered) deps.publish(tab, { areas: [], fields: [] });
       else schedule(tab, state);
     },
     stop(tab) {

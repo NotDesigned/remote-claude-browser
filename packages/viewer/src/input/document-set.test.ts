@@ -162,7 +162,11 @@ class FakeDocument {
 }
 
 /** Nobody types here. */
-const acks = { pressOutstanding: () => false, subscribe: () => () => undefined };
+const acks = {
+  pressOutstanding: () => false,
+  outstanding: () => false,
+  subscribe: () => () => undefined,
+};
 const hybrid = {
   attach: () => () => undefined,
   flush: () => undefined,
