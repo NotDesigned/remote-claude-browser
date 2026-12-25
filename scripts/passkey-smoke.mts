@@ -89,7 +89,7 @@ const saved = async () => {
 };
 /** Sooner than anybody could have answered, or any time ran out. */
 const AT_ONCE_MS = 2_000;
-const SAVE = "保存到「默认账号」";
+const SAVE = "保存到「浏览器 1」";
 const USE = `用「${ACCOUNT}」登录`;
 
 let failure: unknown;
@@ -211,7 +211,7 @@ try {
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("菜单").click();
   await button("浏览器配置").click();
-  await button("管理「默认账号」").click();
+  await button("管理「浏览器 1」").click();
   await button("通行密钥").click();
   await button(`删除 localhost 的「${ACCOUNT}」`).click();
   await page.locator(".confirm-dialog .confirm-accept").click();
@@ -219,7 +219,7 @@ try {
   assert.deepEqual(await saved(), []);
   await button("返回会话").click();
   await ada.button("Sign in");
-  await ada.card.getByText("「默认账号」里没有能用的通行密钥").waitFor();
+  await ada.card.getByText("「浏览器 1」里没有能用的通行密钥").waitFor();
   await ada.answer("知道了");
   await refused("NotAllowedError");
   passed("the profile's list shows it, and what is deleted there is offered no more");
