@@ -8,6 +8,24 @@
 
 ### 新增
 
+无
+
+### 变更
+
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.17.0] - 2026-12-25
+
+### 新增
+
 - 装了 Claude 扩展的配置里，标签栏显示 Chrome 的标签页组：Claude 工作用的标签页连同面板挨在一起，前面有带颜色的标题，下面连着同色的线；标题前的 ⌛、🔔、✅ 表示正在做、等你处理、做完了。手机的标签栏放不下标题，这个标记显示在标签页图标的位置；收起顶栏时标题在标签页列表里。标签页组只能看，不能折叠、改名、拖动或自己建。没有装扩展的配置不变。
 
 ### 变更
@@ -1308,7 +1326,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.16.0...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.14.1...v0.15.0
 [0.14.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.14.0...v0.14.1
