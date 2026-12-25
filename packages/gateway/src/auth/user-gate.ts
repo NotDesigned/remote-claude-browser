@@ -9,7 +9,7 @@ import { renderGatePage } from "./gate-page";
 import { isOwnOrigin } from "./origin";
 import { SESSION_COOKIE } from "./middleware";
 import { OidcError, OidcStaleError, type Oidc } from "./oidc";
-import { USER_SESSION_TTL_MS, UserStoreError, type UserStore } from "./users";
+import { USER_SESSION_TTL_MS, usernameKey, UserStoreError, type UserStore } from "./users";
 
 export const USER_COOKIE = "__Host-mirror-user";
 const FORM_TYPE = "application/x-www-form-urlencoded";
@@ -68,12 +68,14 @@ export function createUserGate(options: {
   store: UserStore;
   publicOrigin?: string;
   cookiesOnSuccess?(request: IncomingMessage): readonly string[];
+  /** The device the request proves to be, when somebody has signed in on it before. */
+  knownDevice?(request: IncomingMessage): string | undefined;
   onLogout?(request: IncomingMessage, user: FrontendUser | null): Promise<void> | void;
   /** Sign-in through an OpenID Connect provider, next to username and password. */
   oidc?: Oidc;
   now?: () => number;
 }) {
-  /** Shared by every password check (sign-in, password change), keyed by IP and by user. */
+  /** Shared by every password check (sign-in, password change). */
   const attempts = createAttemptLimiter({ now: options.now });
   const currentUser = (request: IncomingMessage) =>
     options.store.session(userSessionToken(request));
@@ -185,7 +187,11 @@ export function createUserGate(options: {
         "/gate",
         { bodyLimit: 8192 },
         async (request, reply) => {
-          const attempt = attempts.begin([request.ip]);
+          const attempt = attempts.begin({
+            ip: request.ip,
+            name: usernameKey(request.body?.username),
+            holder: options.knownDevice?.(request.raw),
+          });
           if (!attempt) {
             reply.header("retry-after", "2");
             return page(reply, 429, "尝试次数较多，请稍后再试。");

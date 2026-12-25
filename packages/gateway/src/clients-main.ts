@@ -263,6 +263,7 @@ export async function startClientGateway(
     publicOrigin,
     oidc,
     cookiesOnSuccess: (request) => [access.deviceCookie(request)],
+    knownDevice: (request) => access.knownDevice(request),
     async onLogout(request, user) {
       const owner = user && access.ownerForUser(request, user);
       if (owner)

@@ -643,6 +643,15 @@ function cleanUsername(value: unknown): { name: string; key: string } {
   return { name, key: name.toLowerCase() };
 }
 
+/** What two spellings of one username have in common; "" for what cannot be one. */
+export function usernameKey(value: unknown): string {
+  try {
+    return cleanUsername(value).key;
+  } catch {
+    return "";
+  }
+}
+
 function cleanRole(role: unknown): UserRole {
   if (role !== "admin" && role !== "user")
     throw new UserStoreError(400, "USER_ROLE", "用户权限无效");

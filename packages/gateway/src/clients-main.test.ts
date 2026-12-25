@@ -1436,6 +1436,30 @@ describe("multi-user management routes", () => {
     },
   );
 
+  it("knows a device somebody signed in on, and lets it in while strangers guess", async () => {
+    const { app } = await fixture();
+    const cookie = await login(app);
+    const device = cookie.split("; ").find((part) => part.startsWith(`${SESSION_COOKIE}=`))!;
+    const attempt = (password: string, remoteAddress: string, headers = {}) =>
+      app.inject({
+        method: "POST",
+        url: "/gate",
+        remoteAddress,
+        headers: {
+          origin: ORIGIN,
+          "content-type": "application/x-www-form-urlencoded",
+          ...headers,
+        },
+        payload: new URLSearchParams({ username: "admin", password }).toString(),
+      });
+    for (let index = 0; index < 100; index++)
+      expect((await attempt("wrong", `203.0.113.${index}`)).statusCode).toBe(401);
+    expect((await attempt(PASSWORD, "198.51.100.1")).statusCode).toBe(429);
+    const forged = { cookie: device.replace("=", "=x") };
+    expect((await attempt(PASSWORD, "198.51.100.1", forged)).statusCode).toBe(429);
+    expect((await attempt(PASSWORD, "198.51.100.1", { cookie: device })).statusCode).toBe(303);
+  });
+
   it("preserves an enabled administrator and revokes existing logins on password and role changes", async () => {
     const { app } = await fixture();
     const admin = await login(app);
