@@ -149,6 +149,17 @@ describe("the page behind its picture", () => {
     viewer.dispose();
   });
 
+  it("does not hold back what the page changes behind the last of the pieces", () => {
+    const { sent, give, come, viewer } = setup("later");
+    give({ t: "mode", tab: "t1", mode: "px" });
+    give(large(1));
+    // A page that streams, or somebody types: more messages in a round trip than pieces go in one.
+    for (let seq = 2; seq < 42; seq++) give(delta(seq));
+    for (const _ of [1, 2]) come();
+    expect(sent.filter((what) => what === "delta")).toHaveLength(40);
+    viewer.dispose();
+  });
+
   it("waits for the first picture of a viewer that opens in it, but not for ever", () => {
     for (const comes of [true, false]) {
       const { sent, give, viewer } = setup("first");

@@ -24,6 +24,7 @@ import { serializedDown } from "../hub/tabhub";
 import {
   decodeDown,
   encodeMsg,
+  PIECE_SIZE,
   piecesOf,
   type Down,
   type ResumeCursor,
@@ -47,8 +48,8 @@ export const SLOW_VIEWER_CLOSE_CODE = 1013;
 export const PX_MAX_IN_FLIGHT = 2;
 /** Without acknowledgements (lost ack, old viewer) resume sending after this long. */
 export const PX_ACK_TIMEOUT_MS = 2_000;
-/** Of what goes behind a picture, so many pieces are on their way at a time. */
-const BEHIND_ON_THE_WAY = 2;
+/** Of what goes behind a picture, so much is on its way at a time. */
+const BEHIND_ON_THE_WAY = 2 * PIECE_SIZE;
 /** The first picture, which the page is not to hold up, may not come. */
 const FIRST_PICTURE_MS = 3_000;
 const WS_OPEN = 1;
@@ -526,17 +527,27 @@ export class ViewerConn {
 
   /** What waits goes as there is room for it beside a picture, or at once without one. */
   private sendWaiting(): void {
-    const room = () =>
-      !this.pictured || (this.firstPicture === undefined && this.onTheWay < BEHIND_ON_THE_WAY);
-    while (this.waiting.length > 0 && this.isOpen() && room()) {
-      this.put(this.waiting.shift()!);
-      if (!this.pictured) continue;
-      this.onTheWay++;
+    /** Sent, and not asked yet whether it has come. */
+    let sent = 0;
+    const askFor = () => {
+      const size = sent;
+      sent = 0;
+      this.onTheWay += size;
       this.whenHere!(() => {
-        this.onTheWay--;
+        this.onTheWay -= size;
         this.sendWaiting();
       });
+    };
+    const room = () =>
+      !this.pictured ||
+      (this.firstPicture === undefined && this.onTheWay + sent < BEHIND_ON_THE_WAY);
+    while (this.waiting.length > 0 && this.isOpen() && room()) {
+      const next = this.waiting.shift()!;
+      this.put(next);
+      if (this.pictured) sent += next.length;
+      if (sent >= PIECE_SIZE) askFor();
     }
+    if (sent > 0) askFor();
   }
 
   private markStalled(): void {
