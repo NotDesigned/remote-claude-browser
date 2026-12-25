@@ -202,24 +202,24 @@ export function createPresentation(options: PresentationOptions) {
     resizeTimer = setTimeout(() => reportViewport(), delay);
   };
 
-  const releaseHeld = (replay: boolean) => {
-    if (!held) return;
-    const { updates, timer } = held;
+  const takeHeld = (): DomUpdate[] => {
+    const updates = held?.updates ?? [];
+    clearTimeout(held?.timer);
     held = undefined;
-    clearTimeout(timer);
-    if (replay) for (const message of updates) mirror.handle(message);
+    return updates;
   };
+  /** What waited is taken as if it came now, in whichever mode the tab is by then. */
+  const releaseHeld = () => takeHeld().forEach(domUpdate);
 
   const follow = (next: TabId) => {
     if (tab === next) return;
     if (tab !== null) options.onLeaveTab();
-    releaseHeld(true);
+    releaseHeld();
     // A scroll that ends with it still has a word for the page that is left.
     pixels?.selectTab(next);
     tab = next;
     viewport = undefined;
     options.onTab(next);
-    options.onViewMode(modes.get(next) ?? entryMode ?? "dom");
     if (mirror.getActiveTab() !== null) mirror.selectTab(next);
     // A page this viewer kept takes input as soon as it is shown again.
     inputReady(
@@ -326,10 +326,10 @@ export function createPresentation(options: PresentationOptions) {
     requestMode(mode: ViewMode, quality: PxQuality) {
       if (tab === null) entryMode = mode;
       else {
-        releaseHeld(true);
+        releaseHeld();
         // Capture can temporarily change the remote page geometry before pixel mode starts.
         if (mode === "px" && modeFor(tab) === "dom")
-          held = { tab, updates: [], timer: setTimeout(() => releaseHeld(true), 8_000) };
+          held = { tab, updates: [], timer: setTimeout(releaseHeld, 8_000) };
         sendMode(tab, mode, quality);
       }
       options.onViewMode(mode);
@@ -383,7 +383,7 @@ export function createPresentation(options: PresentationOptions) {
       inputReady(false);
       clearTimeout(resizeTimer);
       if (state !== "closed") return;
-      releaseHeld(false);
+      takeHeld();
       if (tab !== null) entryMode ??= modes.get(tab) ?? null;
       if (tab === null || modeFor(tab) !== "px") mirror.connectionLost();
     },
@@ -454,7 +454,7 @@ export function createPresentation(options: PresentationOptions) {
           modes.set(message.tab, message.mode);
           if (message.mode === "px") ensurePixels().handle(message);
           else pixels?.handle(message);
-          if (held?.tab === message.tab) releaseHeld(message.mode === "dom");
+          if (held?.tab === message.tab) releaseHeld();
           options.onTabMode(message.tab, message.mode);
           if (message.tab === tab) {
             options.onViewMode(message.mode);
@@ -503,7 +503,7 @@ export function createPresentation(options: PresentationOptions) {
       endBrief();
       inputReady(false);
       clearTimeout(resizeTimer);
-      releaseHeld(false);
+      takeHeld();
       pixels?.destroy();
       mirror.teardown();
     },

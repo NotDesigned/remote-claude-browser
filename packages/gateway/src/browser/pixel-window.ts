@@ -1,5 +1,5 @@
 /**
- * Puts a client's browser window where the screen grab reads it.
+ * Sizes a client's browser windows, and puts one where the screen grab reads it.
  *
  * Copying frames out of Chromium slows the page down, while reading the X display does not. That
  * needs the page to really be on the display: the window takes the picture's size, with its tab strip
@@ -10,9 +10,12 @@
 import { execFile } from "node:child_process";
 import type { Up } from "@mirror/protocol";
 import { DEFAULT_SCREEN, type DisplayEnvironment } from "./display";
+import type { Extension } from "./extension";
 
 const LOCATE_TIMEOUT_MS = 1_000;
 const LOCATE_POLL_MS = 25;
+const WAKE_TIMEOUT_MS = 1_000;
+const WAKE_POLL_MS = 5;
 /** Moves go by what was seen this recently; a press looks again. */
 const MENU_SEEN_MS = 200;
 /**
@@ -73,12 +76,17 @@ export function createGrabSlots(perDisplay = screenSlots(), total = GRABS_AT_ONC
   };
 }
 
-interface Bounds {
+/** Windows that come out of another open 5 pixels off those the gateway opens (client-scope.ts). */
+const NEW_WINDOW = { offset: 5, step: 10, steps: 24, width: 1050, height: 980 };
+
+export interface Bounds {
   left?: number;
   top?: number;
   width?: number;
   height?: number;
 }
+
+type WindowBounds = Required<Bounds> & { windowState?: string };
 
 export interface XWindow {
   id: string;
@@ -117,8 +125,16 @@ const isBrowserWindow = (window: XWindow): boolean =>
 export interface PixelWindowDeps {
   display?: DisplayEnvironment;
   sendBrowser(method: string, params: Record<string, unknown>): Promise<unknown>;
+  /** The session's tabs. */
+  tabs(): string[];
+  /** The window of each tab that has settled in one, of every session on the browser. */
+  windowIds: Map<string, number>;
+  /** What can part this tab from others in its window; without it, it stays with them. */
+  extension(targetId: string): Pick<Extension, "moveOut"> | undefined;
+  onError(error: unknown): void;
   listWindows?(): Promise<string>;
   raiseWindow?(id: string): Promise<void>;
+  minimizeWindow?(id: string, minimized: boolean): Promise<void>;
   windowType?(id: string): Promise<string>;
   input?(args: string[]): Promise<void>;
   /** One of the browser's own menus has opened over a tab's page, or closed. */
@@ -127,6 +143,14 @@ export interface PixelWindowDeps {
 }
 
 export interface PixelWindow {
+  /**
+   * To be told of each new tab. The gateway opens each in a window of its own, but Chromium puts one
+   * that a page opens into that page's window, or, out of a window without tabs, into any. There
+   * whatever sizes the one sizes the other, and it hides what it finds.
+   */
+  settle(targetId: string): Promise<void>;
+  /** Sizes a tab's window for page mode, once the tab has settled in it. */
+  resize(targetId: string, width: number, height: number): Promise<void>;
   /** Shows exactly this many device pixels of the page from the top of the screen at `left`. */
   place(
     targetId: string,
@@ -137,6 +161,11 @@ export interface PixelWindow {
   ): Promise<void>;
   /** Raises the window again if another browser window has opened over the picture. */
   keepOnTop(targetId: string): Promise<void>;
+  /** Out of the way of the pictures, as it is, until it is placed again; if not `drawn`, it rests. */
+  stepAside(targetId: string, drawn?: boolean): Promise<void>;
+  /** Has a window that rests drawn again. Its page answers nothing that takes a frame before. */
+  wake(targetId: string): Promise<void>;
+  /** Back to where page mode has it, at the size it had there. */
   restore(targetId: string): Promise<void>;
   /** Native select menus live outside the page and do not receive CDP pointer events. */
   pointer(message: Extract<Up, { t: "ptr" }>): Promise<boolean>;
@@ -168,14 +197,38 @@ export function createPixelWindow(deps: PixelWindowDeps): PixelWindow {
   const windowType =
     deps.windowType ?? ((id) => run(deps.display, "xprop", "-id", id, "_NET_WM_WINDOW_TYPE"));
   const input = deps.input ?? (async (args) => void (await run(deps.display, "xdotool", ...args)));
+  /**
+   * This is how a window manager says that a window is minimised. There is none here, so nothing else
+   * does. Its page is told nothing: to it, it stays visible. Chromium no longer draws one from which a
+   * tab has come, whose page is then as if that tab were still over it; any other it goes on drawing.
+   */
+  const minimizeWindow =
+    deps.minimizeWindow ??
+    (async (id, minimized) => {
+      const set = ["-f", "_NET_WM_STATE", "32a", "-set", "_NET_WM_STATE", "_NET_WM_STATE_HIDDEN"];
+      const change = minimized ? set : ["-remove", "_NET_WM_STATE"];
+      await run(deps.display, "xprop", "-id", id, ...change);
+    });
   const nativePresses = new Set<string>();
   const wheelRemainders = new Map<string, number>();
-  const placed = new Map<
-    string,
-    { windowId: number; saved: Bounds; id?: string; left: number; width: number; height: number }
-  >();
 
-  type Placed = { id?: string; left: number; width: number; height: number };
+  interface Placed {
+    windowId: number;
+    /** Where page mode has it, and once it has the size of a picture, its size there. */
+    home: Bounds;
+    /** Its X window, from its first picture on. */
+    id?: string;
+    /** Below the screen, and not in a picture's place. */
+    aside: boolean;
+    left: number;
+    width: number;
+    height: number;
+  }
+  /** The windows that are not where page mode has them: a picture's, and those kept out of its way. */
+  const placed = new Map<string, Placed>();
+  /** Those of them that draw nothing: the X window of each. */
+  const minimized = new Map<number, string>();
+
   const overlaps = (window: XWindow, entry: Placed) =>
     window.x < entry.left + entry.width &&
     window.x + window.width > entry.left &&
@@ -234,6 +287,75 @@ export function createPixelWindow(deps: PixelWindowDeps): PixelWindow {
     return moved;
   };
 
+  const windowOf = async (targetId: string) =>
+    (await deps.sendBrowser("Browser.getWindowForTarget", { targetId })) as {
+      windowId: number;
+      bounds: Bounds;
+    };
+  const boundsOf = async (windowId: number) =>
+    ((await deps.sendBrowser("Browser.getWindowBounds", { windowId })) as { bounds: WindowBounds })
+      .bounds;
+  const placedIn = (windowId: number) =>
+    [...placed.values()].find((entry) => entry.windowId === windowId);
+  const { windowIds } = deps;
+  /** The other tabs in a window, of whichever session. */
+  const beside = (targetId: string, windowId: number): string[] =>
+    [...windowIds].flatMap(([tab, id]) => (id === windowId && tab !== targetId ? [tab] : []));
+  const move = (windowId: number, bounds: Bounds) =>
+    deps.sendBrowser("Browser.setWindowBounds", { windowId, bounds });
+  let parted = 0;
+  /** Gives a tab a window of its own, where that is possible, and says where it belongs. */
+  const part = async (targetId: string): Promise<Bounds | undefined> => {
+    const extension = deps.extension(targetId);
+    if (!extension) return undefined;
+    const { offset, step, steps, width, height } = NEW_WINDOW;
+    const corner = offset + (parted++ % steps) * step;
+    // It opens lower than any but the tallest pictures, as it may be wider than asked for. Chromium
+    // refuses a place with less than half of it on the screen.
+    const top = GRAB_MAX_HEIGHT - height / 2;
+    try {
+      const moved = await extension.moveOut(targetId, { left: corner, top, width, height });
+      return moved ? { left: corner, top: corner } : undefined;
+    } catch (error) {
+      deps.onError(error);
+      return undefined;
+    }
+  };
+  /** Takes a window below the screen, where it covers nobody's picture. */
+  const setAside = async (targetId: string, home?: Bounds): Promise<Placed> => {
+    let entry = placed.get(targetId);
+    if (!entry) {
+      const { windowId, bounds } = await windowOf(targetId);
+      // One it still shares has been moved for the other tab.
+      home ??= placedIn(windowId)?.home ?? { left: bounds.left, top: bounds.top };
+      entry = { windowId, home, aside: true, left: 0, width: 0, height: 0 };
+      placed.set(targetId, entry);
+      windowIds.set(targetId, windowId);
+    }
+    await move(entry.windowId, { left: 0, top: GRAB_MAX_HEIGHT });
+    entry.aside = true;
+    return entry;
+  };
+  const rest = async (targetId: string): Promise<void> => {
+    const { windowId, id, aside } = placed.get(targetId) ?? {};
+    if (!aside || windowId === undefined || id === undefined || minimized.has(windowId)) return;
+    // One that cannot be parted from it may be in front.
+    if (beside(targetId, windowId).length > 0) return;
+    await minimizeWindow(id, true);
+    minimized.set(windowId, id);
+  };
+  const wake = async (windowId: number): Promise<void> => {
+    const id = minimized.get(windowId);
+    if (id === undefined) return;
+    await minimizeWindow(id, false);
+    minimized.delete(windowId);
+    // Chromium hears of it a moment later. Until then it neither moves nor sizes the window.
+    for (let waited = 0; waited <= WAKE_TIMEOUT_MS; waited += WAKE_POLL_MS) {
+      if ((await boundsOf(windowId)).windowState !== "minimized") return;
+      await sleep(WAKE_POLL_MS);
+    }
+  };
+
   /** X applies a move a moment after the browser reports it. */
   const locate = async (
     left: number,
@@ -257,6 +379,35 @@ export function createPixelWindow(deps: PixelWindowDeps): PixelWindow {
   };
 
   return {
+    settle: (targetId) =>
+      inTurn(targetId, async () => {
+        const { windowId } = await windowOf(targetId);
+        const mine = deps.tabs();
+        const apart = beside(targetId, windowId).some(
+          (tab) => placed.has(tab) || !mine.includes(tab),
+        );
+        const home = apart ? await part(targetId) : undefined;
+        if (!home) return void windowIds.set(targetId, windowId);
+        // It follows the picture of the page that opened it.
+        if (placedIn(windowId)) return void (await setAside(targetId, home));
+        const own = (await windowOf(targetId)).windowId;
+        windowIds.set(targetId, own);
+        await move(own, home);
+      }),
+    async resize(targetId, width, height) {
+      if (!windowIds.has(targetId)) await turns.get(targetId);
+      // An extension may have taken it to another one, as Claude takes a tab to its group.
+      const { windowId } = await windowOf(targetId);
+      windowIds.set(targetId, windowId);
+      // Behind the picture of another tab it has that size, until somebody looks at it.
+      if (
+        [...placed].some(
+          ([tab, entry]) => entry.windowId === windowId && !entry.aside && tab !== targetId,
+        )
+      )
+        return;
+      await deps.sendBrowser("Browser.setContentsSize", { windowId, width, height });
+    },
     async pointer(message) {
       const entry = placed.get(message.tab);
       if (!entry?.id) return false;
@@ -305,27 +456,31 @@ export function createPixelWindow(deps: PixelWindowDeps): PixelWindow {
     place: (targetId, left, width, height, zoomed) =>
       inTurn(targetId, async () => {
         let entry = placed.get(targetId);
-        if (!entry) {
-          const { windowId, bounds } = (await deps.sendBrowser("Browser.getWindowForTarget", {
-            targetId,
-          })) as { windowId: number; bounds: Bounds };
-          entry = { windowId, saved: bounds, left, width, height };
-          placed.set(targetId, entry);
+        const now = await windowOf(targetId);
+        if (entry && entry.windowId !== now.windowId) {
+          placed.delete(targetId);
+          entry = undefined;
+        }
+        if (entry?.home.width === undefined) {
+          // The size that page mode gave it, which a new window does not have.
+          if (!entry) {
+            const shared = beside(targetId, now.windowId).length > 0;
+            // It takes its size there, as it may be larger than the part of the screen for windows.
+            entry = await setAside(targetId, shared ? await part(targetId) : undefined);
+          }
+          entry.home = { width: now.bounds.width, height: now.bounds.height, ...entry.home };
         }
         const { windowId } = entry;
+        entry.aside = false;
+        await wake(windowId);
         await deps.sendBrowser("Browser.setContentsSize", {
           windowId,
           width: zoomed ? width + ZOOM_BUBBLE_ROOM : width,
           height,
         });
-        const { bounds } = (await deps.sendBrowser("Browser.getWindowBounds", { windowId })) as {
-          bounds: Required<Bounds>;
-        };
+        const bounds = await boundsOf(windowId);
         const top = -(bounds.height - height);
-        await deps.sendBrowser("Browser.setWindowBounds", {
-          windowId,
-          bounds: { left, top },
-        });
+        await move(windowId, { left, top });
         entry.id = await locate(left, bounds.width, bounds.height, top);
         entry.left = left;
         entry.width = width;
@@ -344,6 +499,23 @@ export function createPixelWindow(deps: PixelWindowDeps): PixelWindow {
         .some((window) => isBrowserWindow(window) && overlaps(window, entry));
       if (covered) await raiseWindow(entry.id);
     },
+    async stepAside(targetId, drawn = false) {
+      const others = [...turns].flatMap(([tab, turn]) => (tab === targetId ? [] : [turn]));
+      await inTurn(targetId, async () => {
+        if (placed.get(targetId)?.aside === false) await setAside(targetId);
+      });
+      if (drawn) return;
+      // First the tab that it opened has left its window: Chromium then shows this one there again,
+      // and draws it. The next picture does not wait for that. One that fails goes on being drawn.
+      void Promise.all(others)
+        .then(() => inTurn(targetId, () => rest(targetId)))
+        .catch(() => undefined);
+    },
+    wake: (targetId) =>
+      inTurn(targetId, async () => {
+        const entry = placed.get(targetId);
+        if (entry) await wake(entry.windowId);
+      }),
     restore: (targetId) =>
       inTurn(targetId, async () => {
         const entry = placed.get(targetId);
@@ -353,15 +525,15 @@ export function createPixelWindow(deps: PixelWindowDeps): PixelWindow {
         menuSeen.delete(targetId);
         pressedAt.delete(targetId);
         wheelRemainders.delete(targetId);
-        await deps.sendBrowser("Browser.setWindowBounds", {
-          windowId: entry.windowId,
-          bounds: {
-            left: entry.saved.left,
-            top: entry.saved.top,
-            width: entry.saved.width,
-            height: entry.saved.height,
-          },
-        });
+        // One that closes with its tab would pass over another client's picture on its way back.
+        if (!deps.tabs().includes(targetId) && beside(targetId, entry.windowId).length === 0)
+          return void minimized.delete(entry.windowId);
+        await wake(entry.windowId);
+        // A tab of its group shares it, and may be in the picture again by now.
+        const inPicture = [...placed.values()].some(
+          ({ windowId, aside }) => windowId === entry.windowId && !aside,
+        );
+        if (!inPicture) await move(entry.windowId, entry.home);
       }),
   };
 }

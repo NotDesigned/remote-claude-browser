@@ -188,7 +188,7 @@ export function App() {
       >
         <ShellBar
           bars={bars}
-          viewMode={(activeTab !== null && modeByTab[activeTab]) || runtime.state.viewMode}
+          viewMode={runtime.state.viewMode}
           onViewMode={(mode) => {
             bars.setOpen(false);
             runtime.changeView(mode, pxQuality);

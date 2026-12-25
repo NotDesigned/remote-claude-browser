@@ -1,6 +1,7 @@
 /** Per-client CDP facade over a shared Chrome/Profile. Ownership is enforced before dispatch. */
 import type { TargetRef } from "../types";
 import type { ClaudeExtension } from "./claude-extension";
+import type { Extension } from "./extension";
 import type {
   BrowserHandle,
   BrowserSessionEventMap,
@@ -81,12 +82,10 @@ export interface ClientBrowserPoolOptions {
   onLoginState?(signedIn: boolean, changed: boolean): void;
   /** New windows open this size, as a maximised window on the account's screen would be. */
   windowSize?: { width: number; height: number };
-  /**
-   * The Claude extension, where the profile has it. The tabs it opens name no opener: each is taken
-   * for opened from the panel, or a page, of its window, else from the page or panel used last. So it
-   * belongs to that session.
-   */
-  claude?: ClaudeExtension;
+  /** The gateway's extension, where the browser has it: it tells where a tab is (adopt). */
+  placeOf?: Extension["placeOf"] | undefined;
+  /** The Claude extension, where the profile has it. */
+  claude?: ClaudeExtension | undefined;
 }
 
 export function createClientBrowserPool(
@@ -187,8 +186,12 @@ export function createClientBrowserPool(
     }
   };
 
-  /** Finds the session of a tab that names no opener (ClientBrowserPoolOptions.claude). */
-  const adopt = async (target: TargetRef, claude: ClaudeExtension): Promise<void> => {
+  /**
+   * Finds the session of a page that names no opener: a link pressed with the middle button or with
+   * Ctrl, or what the Claude extension opens. It is taken for opened from the panel, or a page, of its
+   * window, else from the page or panel used last.
+   */
+  const adopt = async (target: TargetRef): Promise<void> => {
     const orphan = () =>
       !disposed &&
       targets.get(target.targetId) === target &&
@@ -197,11 +200,17 @@ export function createClientBrowserPool(
     // A page this gateway asked for attaches before the acknowledgement that names it.
     await Promise.allSettled([...scopes.values()].flatMap((state) => [...state.creates]));
     if (!orphan()) return;
-    const { beside, front } = await claude.placeOf(target.targetId);
+    // A temporary context is one session's, and no extension runs in it to tell more.
+    const apart = temporaryContexts.get(target.browserContextId ?? "")?.pages;
+    const { beside, front } = apart
+      ? { beside: [...apart], front: false }
+      : await options.placeOf!(target.targetId);
+    const lately = [...used].reverse();
     const opener = [
       ...[...panels].filter(([, page]) => beside.includes(page)).map(([panel]) => panel),
+      ...lately.filter((id) => beside.includes(id)),
       ...beside,
-      ...[...used].reverse(),
+      ...(apart ? [] : lately),
     ].find((id) => owners.has(id) && !retiredTargets.has(id));
     if (!orphan() || opener === undefined) return;
     target.openerTabId = opener;
@@ -237,8 +246,8 @@ export function createClientBrowserPool(
     } else {
       const parentOwner = inheritedOwner(target);
       if (parentOwner === undefined) {
-        if (options.claude && started && target.type === "page" && !isTemporary(target.targetId))
-          void adopt(target, options.claude).catch(() => undefined);
+        const placed = options.placeOf !== undefined || isTemporary(target.targetId);
+        if (placed && started && target.type === "page") void adopt(target).catch(() => undefined);
         return;
       }
       if (target.type !== "page") {

@@ -119,6 +119,27 @@ async function visitor(owner: string) {
         { timeoutMs: 20_000, pollMs: 50 },
       );
     },
+    /** The strip shows these tab groups: the title of each, before its tabs. */
+    async groups(...wanted: [title: string, ...tabs: string[]][]) {
+      const parts = strip.locator(".tab-group-title, .browser-tab[data-group] .tab-title");
+      await waitFor(
+        `${owner} to see the groups ${JSON.stringify(wanted)}`,
+        async () => {
+          const now = await parts.allTextContents();
+          if (JSON.stringify(now) === JSON.stringify(wanted.flat())) return true;
+          throw new Error(`sees ${now}`);
+        },
+        { timeoutMs: 5_000, pollMs: 20 },
+      );
+    },
+    /** What a screen reader says of a tab, beside its name. */
+    async hears(tab: string) {
+      const cdp = await page.context().newCDPSession(page);
+      const { nodes } = await cdp.send("Accessibility.getFullAXTree");
+      await cdp.detach();
+      return nodes.find(({ role, name }) => role?.value === "tab" && name?.value === tab)
+        ?.description?.value as string;
+    },
     goTo: (title: string) => strip.getByRole("tab", { name: title, exact: true }).click(),
     close: (title: string) =>
       strip.getByRole("button", { name: `Close ${title}`, exact: true }).click(),
@@ -235,6 +256,45 @@ try {
   await ada.sees(["Shop", PANEL, "work"], "work");
   passed("a second panel stands beside the tab that it works on");
 
+  // ---------------------------------------------------------------- its tab group
+  await ada.goTo(PANEL);
+  await ada.groups(["Claude", "Shop", PANEL, "work"]);
+  for (const [title, heard] of [
+    ["⌛Claude", "标签页组 Claude 进行中"],
+    ["🔔Claude", "标签页组 Claude 等你处理"],
+    ["✅Raincoats compared", "标签页组 Raincoats compared 已完成"],
+  ] as const) {
+    await ada.button("Get on");
+    await ada.groups([title, "Shop", PANEL, "work"]);
+    assert.equal(await ada.hears(PANEL), heard);
+  }
+  await screenshot(ada.page, "claude-group.png");
+  await ada.button("Open a window");
+  await ada.reads("This is window");
+  await ada.goTo(PANEL);
+  await ada.button("Work for a program");
+  await ada.button("Open a tab to work in");
+  // What it opens comes to its own, before the tabs that are none of its.
+  await ada.sees(["Shop", PANEL, "work", "work", "window", "program"], PANEL);
+  const program = ["Claude (MCP)", "program"] as const;
+  await ada.groups(["✅Raincoats compared", "Shop", PANEL, "work", "work"], [...program]);
+  await ada.button("Let go of the page");
+  await ada.groups(["✅Raincoats compared", "work", "work"], [...program]);
+  await ada.close("program");
+  await ada.groups(["✅Raincoats compared", "work", "work"]);
+  await ada.close("window");
+  await ada.goTo("Shop");
+  await ada.page.keyboard.press("Control+Shift+Backslash");
+  await ada.page.locator("#ball > button").click();
+  await ada.groups(["✅Raincoats compared", "work", "work"]);
+  // Nothing lies over the button.
+  await ada.open.click({ trial: true });
+  await ada.page.keyboard.press("Control+Shift+Backslash");
+  await ada.page.getByRole("button", { name: "Close work", exact: true }).nth(1).click();
+  await ada.sees(["Shop", PANEL, "work"], "Shop");
+  await ada.goTo("work");
+  passed("the tabs it works in stand together, under a title that says how it gets on");
+
   // ---------------------------------------------------------------- two sessions, one browser
   const bob = await visitor("bob");
   await bob.visit();
@@ -245,6 +305,8 @@ try {
   await bob.reads("Pressed");
   await bob.button("Open a tab to work in");
   await bob.sees(["Shop", PANEL, "work"], PANEL);
+  await bob.groups(["Claude", "Shop", PANEL, "work"]);
+  await ada.groups(["✅Raincoats compared", "work"]);
   await bob.button("Open a window");
   await bob.sees(["Shop", PANEL, "work", "window"], "window");
   await ada.sees(["Shop", PANEL, "work"], "work");
@@ -274,8 +336,10 @@ try {
   );
   await ada.visit();
   await ada.sees(["Shop", "work", "window"]);
+  await ada.groups();
   await ada.open.click();
   await ada.sees(["Shop", PANEL, "work", "window"], PANEL);
+  await ada.groups(["Claude", "Shop", PANEL]);
   passed("with everybody gone Claude stops, and the tabs come back without its panel");
 
   // ---------------------------------------------------------------- its end

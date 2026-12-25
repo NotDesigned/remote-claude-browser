@@ -6,7 +6,12 @@ import type {
   BrowserTargetInfo,
   FlatSessionEventMap,
 } from "./launch";
-import { afterSignInUrl, createClientBrowserPool, type ClientBrowserScope } from "./client-scope";
+import {
+  afterSignInUrl,
+  createClientBrowserPool,
+  type ClientBrowserPoolOptions,
+  type ClientBrowserScope,
+} from "./client-scope";
 
 class FakeBrowser implements BrowserHandle {
   readonly refs = new Map<string, TargetRef>();
@@ -215,19 +220,17 @@ describe("shared-browser client scopes", () => {
     expect(pool.ownerOf("window")).toBe("a");
   });
 
-  describe("with the Claude extension", () => {
-    const setup = () => {
+  describe("a page that names no opener", () => {
+    const setup = (more: Partial<ClientBrowserPoolOptions> = {}) => {
       const browser = new FakeBrowser();
       browser.attach(page("start"));
       /** The pages beside each page in its window, and those their window does not show. */
       const windows = { beside: {} as Record<string, string[]>, hidden: ["work"] };
-      const claude = {
-        openPanel: vi.fn(async (targetId: string) => `panel-${targetId}`),
-        placeOf: vi.fn(async (targetId: string) => ({
-          beside: windows.beside[targetId] ?? [],
-          front: !windows.hidden.includes(targetId),
-        })),
-      };
+      const claude = { openPanel: vi.fn(async (targetId: string) => `panel-${targetId}`) };
+      const placeOf = vi.fn(async (targetId: string) => ({
+        beside: windows.beside[targetId] ?? [],
+        front: !windows.hidden.includes(targetId),
+      }));
       const sendBrowser = browser.sendBrowser.getMockImplementation()!;
       browser.sendBrowser.mockImplementation(async (method, params = {}) => {
         if (method === "Target.attachToTarget")
@@ -237,10 +240,30 @@ describe("shared-browser client scopes", () => {
           });
         return sendBrowser(method, params);
       });
-      const pool = createClientBrowserPool(browser, { claude });
-      return { browser, windows, claude, pool, a: pool.scope("a"), b: pool.scope("b") };
+      const pool = createClientBrowserPool(browser, { placeOf, claude, ...more });
+      return { browser, windows, claude, placeOf, pool, a: pool.scope("a"), b: pool.scope("b") };
     };
     const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+    it("is behind the page it came from, as a link pressed with the middle button is", async () => {
+      const { browser, windows, pool, a, b } = setup({ claude: undefined });
+      for (const id of ["first", "shop"]) await openPage(browser, a, page(id));
+      await openPage(browser, b, page("news"));
+      const attached = vi.fn();
+      a.onAttached(attached);
+      windows.beside.work = ["first", "shop"];
+      a.used("shop");
+      // Somebody else does something meanwhile.
+      b.used("news");
+      browser.attach(page("work"));
+      await settled();
+      expect(pool.ownerOf("work")).toBe("a");
+      expect(attached).toHaveBeenLastCalledWith(
+        expect.objectContaining({ targetId: "work", openerTabId: "shop", behind: true }),
+      );
+      expect(pool.ownerOf("start")).toBeUndefined();
+      pool.dispose();
+    });
 
     it("shows a page's panel, which its session owns, in that page's window", async () => {
       const { browser, claude, pool, a, b } = setup();
@@ -352,10 +375,10 @@ describe("shared-browser client scopes", () => {
     });
 
     it("leaves a page that a session is just opening to that session", async () => {
-      const { browser, claude, pool, a, b } = setup();
+      const { browser, placeOf, pool, a, b } = setup();
       await openPage(browser, a, page("shop"));
       await a.openClaudePanel("shop");
-      claude.placeOf.mockClear();
+      placeOf.mockClear();
       let acknowledge = (_: unknown) => {};
       browser.create = () => new Promise((resolve) => (acknowledge = resolve));
       const creating = b.sendBrowser!("Target.createTarget", { url: "about:blank" });
@@ -366,11 +389,11 @@ describe("shared-browser client scopes", () => {
       await creating;
       await settled();
       expect(pool.ownerOf("created")).toBe("b");
-      expect(claude.placeOf).not.toHaveBeenCalled();
+      expect(placeOf).not.toHaveBeenCalled();
       pool.dispose();
     });
 
-    it("has none for a temporary tab, and without it pages nobody opened stay nobody's", async () => {
+    it("has no panel for a temporary tab, and stays nobody's without the gateway's extension", async () => {
       const { browser, claude, pool, a } = setup();
       browser.sendBrowser.mockImplementation(async (method) =>
         method === "Target.createBrowserContext" ? { browserContextId: "apart" } : {},
@@ -933,13 +956,12 @@ describe("temporary contexts", () => {
       browserContextId: context,
       ...(openerTabId === undefined ? {} : { openerTabId }),
     });
-    // A page in the context that is not (yet) claimed, as after its opener's owner closed; a
-    // popup of that page; and a popup of the session's own temporary page.
+    // A link pressed there with the middle button, which names no opener; a popup of that page;
+    // and a popup of the session's own temporary page.
+    b.used(theirs);
     browser.attach(inContext("stray"));
     browser.attach(inContext("stray-popup", "stray"));
     browser.attach(inContext("popup", mine));
-    await Promise.resolve();
-    // Late metadata naming no owned opener does not hand the stray page to anyone either.
     browser.info({
       targetId: "stray",
       type: "page",
@@ -947,8 +969,7 @@ describe("temporary contexts", () => {
       title: "",
       browserContextId: context,
     });
-    expect(pool.ownerOf("stray")).toBeUndefined();
-    expect(pool.ownerOf("stray-popup")).toBeUndefined();
+    await vi.waitFor(() => expect(pool.ownerOf("stray-popup")).toBe("a"));
     expect(pool.ownerOf("popup")).toBe("a");
     expect(pool.isTemporary("stray")).toBe(true);
     expect(b.targets().map((target) => target.targetId)).toEqual([theirs]);
@@ -959,7 +980,12 @@ describe("temporary contexts", () => {
         "does not belong",
       );
     }
-    expect(a.targets().map((target) => target.targetId)).toEqual([mine, "popup"]);
+    expect(a.targets().map(({ targetId, behind }) => [targetId, behind])).toEqual([
+      [mine, undefined],
+      ["stray", true],
+      ["stray-popup", undefined],
+      ["popup", undefined],
+    ]);
     pool.dispose();
   });
 

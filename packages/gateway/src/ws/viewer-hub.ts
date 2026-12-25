@@ -191,18 +191,18 @@ export function createViewerHub(deps: ViewerHubDeps) {
     if (deps.isStopping()) return;
     for (const sid of registry.sids()) publish(sid, deps.status(sid));
   }
-  async function stopPixels(runtime: ClientRuntime, exceptTab?: string) {
-    const holder = pixelCapacity.holder(runtime.sid);
-    if (holder?.sid === runtime.sid && holder.tab !== exceptTab)
-      await runtime.pixels.handle({ t: "mode", tab: holder.tab, mode: "dom" });
+  async function stopPixels(runtime: ClientRuntime) {
+    const tab = runtime.tabs.activeTabId;
+    if (tab !== undefined) await runtime.pixels.handle({ t: "mode", tab, mode: "dom" });
   }
 
   /**
    * Whether a message names no tab, or one of this session's. An asleep tab has no target behind
-   * it; the tab strip can still activate or close it.
+   * it; the tab strip can still activate or close it. The mode is the session's, not that tab's.
    */
   const reachesTab = (runtime: ClientRuntime, message: ViewerUp): boolean =>
     !("tab" in message) ||
+    message.t === "mode" ||
     message.tab === "" ||
     runtime.browser.ownsTarget(message.tab) ||
     (message.t === "nav" &&
@@ -244,14 +244,19 @@ export function createViewerHub(deps: ViewerHubDeps) {
       case "vid-key":
         runtime.pixels.requestKeyframe(message.tab);
         return;
-      case "mode":
-        if (runtime.recovery.isBlocked(message.tab)) return;
+      case "mode": {
+        // It is for the tab in front, which may be on its way there: the one it names may have closed.
+        await runtime.tabs.settled();
+        const front = runtime.tabs.activeTabId;
+        if (front === undefined || runtime.recovery.isBlocked(front)) return;
         // Its size and its picture change once the page goes on, if both are still there then.
-        await runtime.dialogs.answered(message.tab);
-        if (!roles.isDriver(id) || !runtime.tabs.hubFor(message.tab)) return;
-        await runtime.pixels.handle(message);
+        await runtime.dialogs.answered(front);
+        const tab = runtime.tabs.activeTabId;
+        if (!roles.isDriver(id) || tab === undefined) return;
+        await runtime.pixels.handle({ ...message, tab });
         publish(runtime.sid, { t: "px-capacity", available: pixelCapacity.available() });
         return;
+      }
       case "rtc-sig":
         await runtime.rtc?.handleViewer(id, message);
         return;
@@ -307,12 +312,10 @@ export function createViewerHub(deps: ViewerHubDeps) {
   /** Another tab, a new one or `message.tab`, takes the place of the one in front. */
   const bringToFront = (runtime: ClientRuntime, message: Extract<Up, { t: "nav" }>) =>
     runtime.tabs
-      .handle(message, () => {
-        const tab = message.action === "activate" ? message.tab : undefined;
-        // First, as a page that waits for an answer would hold up what stops its picture.
-        runtime.dialogs.onFront(tab);
-        return stopPixels(runtime, tab);
-      })
+      .handle(message, async () =>
+        // First, as a page that waits for an answer would hold up what ends its picture.
+        runtime.dialogs.onFront(message.action === "activate" ? message.tab : undefined),
+      )
       // The same one as before, if it came to nothing.
       .finally(() => runtime.dialogs.onFront(runtime.tabs.activeTabId));
 
