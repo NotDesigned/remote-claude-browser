@@ -452,6 +452,7 @@ describe("screen grab", () => {
   });
 
   describe("with several tabs", () => {
+    const done = Promise.resolve();
     /** The first is in front, in a zoomed picture. */
     const pictured = async (options: Parameters<typeof setup>[0] = {}) => {
       const made = setup({ dpr: 2, ...options });
@@ -535,7 +536,35 @@ describe("screen grab", () => {
       expect(window.restore).not.toHaveBeenCalled();
       await controller.handle(DOM);
       await settle();
-      expect(window.restore.mock.calls).toContainEqual(["tab-2"]);
+      expect(window.restore.mock.calls).toEqual([["tab-1"], ["tab-2"]]);
+      controller.dispose();
+    });
+
+    it("has the tab in front wait for none behind it that does not get its size back", async () => {
+      const { controller, window, attach, settle, modes } = await pictured();
+      attach("tab-2");
+      controller.front("tab-2");
+      await settle();
+      window.restore.mockImplementation((tab) => (tab === "tab-1" ? new Promise(() => {}) : done));
+      await controller.handle({ ...DOM, tab: "tab-2" });
+      void controller.handle({ ...PX, tab: "tab-2", quality: "sharp" });
+      await settle();
+      expect(modes()).toEqual(["tab-2 px", "tab-2 dom", "tab-2 px"]);
+      expect(window.place).toHaveBeenLastCalledWith("tab-2", 1280, 2882, 1800, true);
+      controller.dispose();
+    });
+
+    it("says nothing of a picture that page mode was chosen over before it began", async () => {
+      const { controller, attach, settle, modes, page } = await pictured();
+      attach("tab-2");
+      Object.assign(page, { zoomLags: true, density: 1 });
+      controller.front("tab-2");
+      await settle();
+      const chosen = controller.handle({ ...DOM, tab: "tab-2" });
+      page.density = 2;
+      await settle();
+      await chosen;
+      expect(modes().sort()).toEqual(["tab-1 dom", "tab-2 dom"]);
       controller.dispose();
     });
 
@@ -549,7 +578,7 @@ describe("screen grab", () => {
       await controller.handle({ ...DOM, tab: "tab-2" });
       await settle();
       expect(modes()).toEqual(["tab-2 px", "tab-2 dom", "tab-1 dom"]);
-      expect(window.restore.mock.calls).toContainEqual(["tab-1"]);
+      expect(window.restore.mock.calls).toEqual([["tab-2"], ["tab-1"]]);
       expect(hub).toMatchObject({ mode: "dom", pixelZoom: 1, pixelGrabbing: false });
       // Nobody looks at that one.
       expect(published.filter((down) => down.t === "resync" && down.tab === "tab-1")).toEqual([]);

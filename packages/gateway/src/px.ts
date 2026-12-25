@@ -1096,7 +1096,8 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
         await returnToDom(state, generation, error);
         return;
       }
-      if (!current(state, generation)) return;
+      // Page mode was chosen meanwhile, and is next.
+      if (!current(state, generation) || chosen === "dom") return;
     }
 
     state.hub.mode = "px";
@@ -1132,21 +1133,23 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   };
   /** Brings every tab to what was chosen: the one in front into the picture, the others out of it. */
   const movePicture = async (): Promise<void> => {
-    for (const state of tabs.values())
-      if (chosen === "dom") await change(state, "dom");
-      else if (state.screencasting && !inFront(state))
-        await (state.queue = state.queue.then(() => stepAside(state)));
-    const state = tabs.get(front!);
-    if (state && chosen === "px" && !state.screencasting) await change(state, "px");
+    const behind = [...tabs.values()].filter((state) => !inFront(state));
+    if (chosen === "px")
+      for (const state of behind)
+        if (state.screencasting) await (state.queue = state.queue.then(() => stepAside(state)));
+    const next = tabs.get(front!);
+    if (next && !(chosen === "px" && next.screencasting)) await change(next, chosen);
+    // Nobody waits for these to get their size back, which takes long where a page hangs.
+    if (chosen === "dom") for (const state of behind) change(state, "dom").catch(reportFor(state));
   };
-  const inMove = (task: () => Promise<unknown>): void => {
+  const inMove = (task: () => Promise<unknown>): Promise<void> => {
     const turn = (moving ?? Promise.resolve())
       .then(task)
       .catch(report)
       .then(() => {
         if (moving === turn) moving = undefined;
       });
-    moving = turn;
+    return (moving = turn);
   };
 
   opts.browser.onDetached((target) => {
@@ -1158,7 +1161,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     const stopped = stopAndRelease(state, invalidate(state)).catch(() => undefined);
     // The next tab's picture needs the place on the display, and perhaps the window.
     const ended = Promise.all([stopped, endGrab(state)]);
-    inMove(() => ended);
+    void inMove(() => ended);
   });
 
   opts.browser.onAttached((target) => {
@@ -1250,6 +1253,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   return {
     handle(msg) {
       if (!tabs.has(msg.tab)) return Promise.reject(new Error(`unknown screencast tab ${msg.tab}`));
+      if (!tabs.has(front!)) front = msg.tab;
       const apply = () => {
         chosen = msg.mode;
         // Untrusted wire value: anything unknown leaves the current one in place.
@@ -1266,9 +1270,9 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
         quality = requested;
         videoWanted = videoRequested;
         fullColourWanted = fullColourRequested;
-        // The others give up the shape they kept for the picture.
-        if (msg.mode === "dom") inMove(movePicture);
-        const state = tabs.get(front ?? msg.tab);
+        // Also the others then give up the shape they kept for the picture.
+        if (msg.mode === "dom") return inMove(movePicture);
+        const state = tabs.get(front!);
         return state ? change(state, msg.mode, qualityChanged) : Promise.resolve();
       };
       // A picture on its way to another tab need not begin there.
@@ -1278,7 +1282,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     front(tabId) {
       if (front === tabId) return;
       front = tabId;
-      inMove(movePicture);
+      void inMove(movePicture);
     },
     reset(tabId) {
       const state = tabs.get(tabId);
