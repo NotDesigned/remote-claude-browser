@@ -25,8 +25,8 @@ class FakeWindow {
     this.copyListeners.get(type)?.delete(listener);
   }
 
-  getSelection(): { toString(): string } {
-    return { toString: () => this.selection };
+  getSelection(): { type: string; toString(): string } {
+    return { type: "Range", toString: () => this.selection };
   }
 
   copy(event: CopyEventLike = {}): void {
@@ -36,7 +36,6 @@ class FakeWindow {
 
 interface CopyEventLike {
   clipboardData?: { getData(format: string): string } | null;
-  target?: EventTarget | null;
 }
 
 describe("clipboard hooks", () => {

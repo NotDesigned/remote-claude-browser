@@ -15,15 +15,17 @@ interface NavigatorLike {
 }
 
 interface SelectionLike {
+  /** "Range" when something is selected, in a text field too. */
+  readonly type: string;
   toString(): string;
 }
 
 interface CopyEventLike {
   readonly clipboardData?: { getData(format: string): string; clearData?(): void } | null;
   readonly isTrusted?: boolean;
+  readonly defaultPrevented?: boolean;
   preventDefault?(): void;
   stopImmediatePropagation?(): void;
-  readonly target?: EventTarget | null;
 }
 
 interface WindowLike {
@@ -164,15 +166,21 @@ export function installClipboardHooks(options: ClipboardHookOptions): () => void
   });
 
   const onCopy = (event: CopyEventLike): void => {
-    writeVersion++;
-    items = [];
-    remember(copiedText(event, view));
+    const copied =
+      event.clipboardData?.getData("text/plain") || (view.getSelection()?.toString() ?? "");
     event.preventDefault?.();
     event.clipboardData?.clearData?.();
+    // By key the event comes with nothing selected too: what was copied before then stays.
+    if (copied === "") return;
+    writeVersion++;
+    items = [];
+    remember(copied);
   };
   const onCut = (event: CopyEventLike): void => {
+    // An editor that cuts by itself has done so, and says it by preventing the browser's cut.
+    const cuts = event.defaultPrevented !== true && view.getSelection()?.type === "Range";
     onCopy(event);
-    view.document?.execCommand("delete");
+    if (cuts) view.document?.execCommand("delete");
   };
   const onPaste = (event: CopyEventLike): void => {
     // Untrusted synthetic ClipboardEvents carry no OS clipboard data; let page listeners run.
@@ -200,31 +208,4 @@ export function installClipboardHooks(options: ClipboardHookOptions): () => void
       else Object.defineProperty(clipboard, name, previous);
     }
   };
-}
-
-function copiedText(event: CopyEventLike, view: WindowLike): string {
-  const clipboardText = event.clipboardData?.getData("text/plain");
-  if (clipboardText !== undefined && clipboardText !== "") return clipboardText;
-
-  const target = event.target;
-  if (isTextControl(target)) {
-    const start = target.selectionStart ?? 0;
-    const end = target.selectionEnd ?? start;
-    return target.value.slice(Math.min(start, end), Math.max(start, end));
-  }
-  return view.getSelection()?.toString() ?? "";
-}
-
-function isTextControl(value: EventTarget | null | undefined): value is EventTarget & {
-  value: string;
-  selectionStart: number | null;
-  selectionEnd: number | null;
-} {
-  if (typeof value !== "object" || value === null) return false;
-  const control = value as unknown as Record<string, unknown>;
-  return (
-    typeof control.value === "string" &&
-    (typeof control.selectionStart === "number" || control.selectionStart === null) &&
-    (typeof control.selectionEnd === "number" || control.selectionEnd === null)
-  );
 }
