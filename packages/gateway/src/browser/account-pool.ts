@@ -5,7 +5,7 @@
  * a while; the session registry decides what happens to their workspaces.
  */
 import type { Down, ExitMetadata, FrontendUser, TabGroup, ThemePreference } from "@mirror/protocol";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createClaudeLoginTracker } from "../claude/signed-in";
 import { createThemeCopies } from "../claude/theme";
@@ -182,6 +182,10 @@ export function createAccountPool(deps: AccountPoolDeps) {
   ): Promise<Account> {
     const downloadDir = join(dir, "downloads");
     await mkdir(downloadDir, { recursive: true });
+    // What pages were given goes with their session, but for that of a gateway that was killed.
+    await rm(join(dir, "uploads"), { recursive: true, force: true }).catch((error: unknown) =>
+      report("old uploads stay", error),
+    );
     const extension = await installExtension(
       browser,
       join(dir, "zoom-extension"),

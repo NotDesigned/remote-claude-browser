@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -206,8 +206,17 @@ describe("an account's Chrome", () => {
       onVoice: () => {},
       report: () => {},
     });
-    return { pool, profiles, state, sendBrowser, close };
+    return { pool, directory, profiles, state, sendBrowser, close };
   }
+
+  it("starts without the files that sessions of a killed gateway were given", async () => {
+    const { pool, directory } = await setup();
+    await mkdir(join(directory, "uploads", "old-session"), { recursive: true });
+    await writeFile(join(directory, "uploads", "old-session", "passport.pdf"), "scan");
+    await pool.open("default");
+    expect(await readdir(directory)).not.toContain("uploads");
+    await pool.closeAll();
+  });
 
   it("closes a workspace's window that refused once, however its runtime stopped", async () => {
     const { pool, state } = await setup();
