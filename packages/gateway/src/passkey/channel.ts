@@ -18,6 +18,8 @@ export const MAX_REQUEST_LENGTH = 64 * 1024;
 const QUIET_MS = 10_000;
 /** How long the worker gets beyond that, and for everything else, before it counts as crashed. */
 const ANSWER_MS = 5_000;
+/** How long one that starts may take to say anything, before another is looked for. */
+const START_MS = 1_000;
 /** Before it is loaded again: at first, and at most when that keeps failing. */
 const RETRY_MS = 500;
 const MAX_RETRY_MS = 60_000;
@@ -135,17 +137,19 @@ export function openPasskeyChannel(
     return result.value;
   };
   const connect = async (): Promise<string> => {
-    const until = Date.now() + ANSWER_MS;
     let id: string | undefined;
-    // The worker may not be there yet, nor, once attached to, have run its script.
-    while (
-      (id ??= await within(ANSWER_MS, extension.attach())) === undefined ||
-      (await within(ANSWER_MS, evaluate(id, "typeof nextPasskeyEvents"))) !== "function"
-    ) {
-      if (Date.now() > until) throw new Error("The extension's worker did not start");
-      await sleep(5);
+    for (const until = Date.now() + ANSWER_MS; Date.now() < until; await sleep(5)) {
+      // The worker may not be there yet, nor, once attached to, have run its script. And the one it
+      // takes the place of may still be listed: that says nothing any more.
+      id ??= await within(START_MS, extension.attach()).catch(() => undefined);
+      if (id === undefined) continue;
+      const kind = await within(START_MS, evaluate(id, "typeof nextPasskeyEvents")).catch(
+        () => undefined,
+      );
+      if (kind === "function") return id;
+      if (kind === undefined) id = undefined;
     }
-    return id;
+    throw new Error("The extension's worker did not start");
   };
   const listen = async (): Promise<void> => {
     let retryMs = RETRY_MS;
