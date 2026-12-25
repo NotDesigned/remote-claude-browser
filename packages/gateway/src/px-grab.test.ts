@@ -16,6 +16,7 @@ function setup(
     slot?: number | null;
     placeFails?: boolean;
     dpr?: number;
+    sharesWindow?: () => boolean;
     /** The page fills its window, with no override of its size. */
     fills?: boolean;
   } = {},
@@ -94,6 +95,7 @@ function setup(
     },
     ownWindow: async (tab) => void calls.push({ method: `own window ${tab}` }),
     hubFor: (tab) => (tab === "tab-1" ? hub : (others[tab] ??= newTab(tab))),
+    ...(options.sharesWindow ? { sharesWindow: options.sharesWindow } : {}),
     ...(options.fills
       ? {
           nativeScreen: true,
@@ -335,6 +337,19 @@ describe("screen grab", () => {
     await vi.advanceTimersByTimeAsync(TICK_MS);
     expect(window.place).toHaveBeenCalledWith("tab-1", 5120, 1440, 900, false);
     expect(encoders).toHaveLength(1);
+    controller.dispose();
+  });
+
+  it("uses the screencast while a side panel takes some of the window", async () => {
+    let shares = true;
+    const { controller, window, started } = setup({ sharesWindow: () => shares });
+    await controller.handle(PX);
+    expect(window.place).not.toHaveBeenCalled();
+    expect(started()).toBe(1);
+    shares = false;
+    await controller.handle(DOM);
+    await controller.handle(PX);
+    expect(window.place).toHaveBeenCalledOnce();
     controller.dispose();
   });
 

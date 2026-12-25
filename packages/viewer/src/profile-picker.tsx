@@ -21,6 +21,7 @@ import {
   setDefaultAccount,
   setAccountProxy,
   setAccountPlatform,
+  setClaudeExtension,
   checkAccountExit,
 } from "./accounts";
 import { writeLocalClipboard } from "./chrome/clipboard";
@@ -53,6 +54,7 @@ type CardAction =
   | "details"
   | "passkeys"
   | "remote-cc"
+  | "claude-extension"
   | "rename"
   | "default"
   | "delete";
@@ -85,6 +87,8 @@ function ProfileCard(props: {
   last: boolean;
   current: boolean;
   isDefault: boolean;
+  /** This deployment can install the Claude extension. */
+  claudeExtension: boolean;
   disabled: boolean;
   onPick(): void;
   onAction(action: CardAction): void;
@@ -145,6 +149,10 @@ function ProfileCard(props: {
           { text: "查看详情", onPick: act("details") },
           { text: "通行密钥", onPick: act("passkeys") },
           { text: "在 remote-cc 中使用", disabled: exitRequired, onPick: act("remote-cc") },
+          props.claudeExtension && {
+            text: account.claudeExtension ? "移除 Claude 扩展" : "安装 Claude 扩展",
+            onPick: act("claude-extension"),
+          },
           { text: "重命名", label: `重命名「${account.name}」`, onPick: act("rename") },
           !props.isDefault && {
             text: "设为默认",
@@ -486,6 +494,23 @@ export function ProfilePicker(props: {
     });
   };
 
+  const switchClaudeExtension = async (account: AccountInfo) => {
+    const message = account.claudeExtension
+      ? ["扩展和它在这个浏览器里的数据会一起删除，网站的登录状态不受影响。"]
+      : [
+          `Anthropic 的官方扩展会装进「${account.name}」的浏览器，由 Claude 在网页上替你点击和输入。`,
+          "它能操作这个配置里所有已登录的网站，每个使用这个配置的人都可以这样用；网站能看出装了它。",
+        ];
+    if (account.running) message.push("这会关闭该配置在所有设备上打开的页面。");
+    const verb = account.claudeExtension ? "移除" : "安装";
+    if (!(await confirm({ title: `${verb} Claude 扩展？`, message, confirmLabel: verb }))) return;
+    await run(async () => {
+      await setClaudeExtension(account.id, !account.claudeExtension);
+      changed();
+      if (props.current === account.id) window.location.reload();
+    });
+  };
+
   const openBrowser = async (id: string) => {
     await props.onPick(id);
     // Only a convenience: without storage the next tab simply highlights nothing.
@@ -499,6 +524,7 @@ export function ProfilePicker(props: {
     if (action === "proxy") void editProxy(account);
     else if (action === "default") void makeDefault(id);
     else if (action === "delete") void remove(account);
+    else if (action === "claude-extension") void switchClaudeExtension(account);
     else if (action === "platform") setOpen({ kind: action, id, value: account.platform });
     else if (action === "check") setOpen({ kind: action, id, asked: Date.now() });
     else {
@@ -678,6 +704,7 @@ export function ProfilePicker(props: {
                     `${account.onlineSessions} 在线 · ${account.sessions - account.onlineSessions} 休眠`,
                 ],
                 ["状态", account.running && "运行中"],
+                ["Claude 扩展", account.claudeExtension && "已安装"],
               ]}
             />
           </CardDetail>
@@ -758,6 +785,7 @@ export function ProfilePicker(props: {
                           last={account.id === last}
                           current={account.id === props.current}
                           isDefault={account.id === defaultId}
+                          claudeExtension={polled.data?.claudeExtensionAvailable ?? false}
                           disabled={busy}
                           onPick={() => void run(() => openBrowser(account.id))}
                           onAction={(action) => act(action, account)}

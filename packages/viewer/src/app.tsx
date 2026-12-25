@@ -118,6 +118,7 @@ export function App() {
   );
 
   const pixelMode = pixelModeOf(runtime.state);
+  const activeEntry = tabs.find((tab) => tab.id === activeTab);
   const activeChrome = activeTab === null ? null : (chromeByTab[activeTab] ?? null);
   const currentProfile = accountList?.accounts.find(
     (account) => account.id === accountList.current,
@@ -232,6 +233,7 @@ export function App() {
           <TabStrip
             tabs={tabs}
             chromeByTab={chromeByTab}
+            claude={currentProfile?.claudeExtension}
             onActivate={(tab) => {
               bars.setOpen(false);
               runtime.activate(tab);
@@ -240,9 +242,9 @@ export function App() {
           />
         </ShellBar>
         <UrlBar
-          tab={activeTab}
-          chrome={activeChrome}
-          fallbackUrl={tabs.find((tab) => tab.id === activeTab)?.url ?? ""}
+          tab={activeEntry?.panel ? null : activeTab}
+          chrome={activeEntry?.panel ? null : activeChrome}
+          fallbackUrl={activeEntry?.panel ? "" : activeEntry?.url}
           send={sendNav}
         />
       </Bars>
@@ -293,6 +295,7 @@ export function App() {
         }
         pageState={activeTab === null ? undefined : runtime.state.pageStates[activeTab]}
         clipboardError={runtime.state.clipboardError}
+        claudePanelFailed={runtime.state.claudePanelFailed}
         buildStale={runtime.state.buildStale}
         presence={
           fixturePath === null

@@ -333,7 +333,7 @@ docker compose up -d
 | 每人离线保留 | 每个用户同时保留页面的离线会话（所有设备都断开或切到后台、尚未休眠）最多 2 个（`MIRROR_IDLE_KEEP_PER_USER` 可改，管理员可以给每个用户单独设置，见[管理](admin.md#离线保留)）。超出时先休眠这个用户最久未用的离线会话（断开不满 1 分钟的不动）；在线和正在生成回复的会话不休眠（`session/resource-policy.ts`、`session/idle-reaper.ts`） |
 | 后台标签页休眠 | 会话里在后台 20 分钟没被查看的标签页关闭网页，在标签栏原位置保留网址和标题，点开时重新载入（`MIRROR_TAB_REST_MS` 可改，`0` 关闭）。正在生成回复或进行 CPA 授权、正在用麦克风或显示画面的标签页推迟到下一个周期；临时标签页、`http(s)` 以外的网页、弹出窗口和打开它的标签页不休眠。休眠后恢复的会话只打开原来显示的标签页，其他以休眠状态回来（`session/tabs.ts`、`clients-main.ts`） |
 | 内存紧张时回收 | 新建、恢复会话或打开浏览器配置因内存不足被拒绝时，下一轮维护（约 3 秒内）休眠一个断开满 5 分钟、最久未用、没有在生成回复的离线会话，之后重试即可（`session/idle-reaper.ts`、`clients-main.ts`） |
-| 空闲关闭         | 浏览器配置的最后一个会话休眠或结束 15 分钟后关闭 Chrome 和私有显示，网站登录资料保留；还有会话在宽限期内时不关闭（`session/resource-policy.ts`）。休眠会话和关闭浏览器都会在服务端日志里记一行，以 `idle:` 开头，写明原因（`grace` 宽限期到、`max-offline` 离线超过上限、`over-limit` 超出每人离线保留数、`memory` 内存紧张）和离线了多久；后台标签页休眠记作 `idle: <会话> background tab asleep` |
+| 空闲关闭         | 浏览器配置的最后一个会话休眠或结束 15 分钟后关闭 Chrome 和私有显示（装了 [Claude 扩展](security.md#claude-扩展)的配置立即关闭），网站登录资料保留；还有会话在宽限期内时不关闭（`session/resource-policy.ts`）。休眠会话和关闭浏览器都会在服务端日志里记一行，以 `idle:` 开头，写明原因（`grace` 宽限期到、`max-offline` 离线超过上限、`over-limit` 超出每人离线保留数、`memory` 内存紧张）和离线了多久；后台标签页休眠记作 `idle: <会话> background tab asleep` |
 | 休眠             | 休眠的会话可以恢复；连续休眠 24 小时后删除会话登记，保留配置和 Cookie。计时跨重启保留（`session/runtime-registry.ts`） |
 | 每人配置数       | 每个用户最多 8 个浏览器配置（`session/profiles.ts`） |
 | 每人会话数       | 没有全局上限；管理员可以给每个用户设置上限，见[管理](admin.md#会话上限)                                                                                                        |

@@ -13,8 +13,18 @@ export interface TargetRef {
   /** CDP flat-session id — all commands for this target go through it. */
   sessionId: string;
   type: "page" | "iframe";
-  /** targetId of the opener tab, when Chromium reports one (popups). */
+  /**
+   * targetId of the opener tab, when Chromium reports one (popups), or of the page an extension's
+   * panel or tab belongs with (client-scope.ts).
+   */
   openerTabId?: string;
+  /** Opened behind the page its window shows, as Claude opens the tabs it works in. */
+  behind?: boolean;
+  /**
+   * An extension's side panel: Chromium shows it beside `openerTabId`, in that page's window, and it
+   * has no window of its own.
+   */
+  panel?: boolean;
   /** Owning attached target for an OOPIF, taken from its parent CDP session. */
   parentTargetId?: string;
   /** The Chromium browser context, when Chromium reports one (see client-scope temporary tabs). */

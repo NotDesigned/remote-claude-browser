@@ -591,6 +591,20 @@ async function manyTabs(me: Person) {
   await me.ready();
 }
 
+/** A phone's bar has room for one tab or two: the one that comes to the front is among them. */
+async function inTheBar(me: Person) {
+  if (!me.phone) return;
+  const current = me.page.locator("#tabstrip .browser-tab[data-active]");
+  for (const title of ["一", "二", "三"]) {
+    await me.visit(`/chat?title=${title}`, title, "newtab");
+    const seen = await current.evaluate((tab) => {
+      const [of, list] = [tab, tab.parentElement!].map((box) => box.getBoundingClientRect());
+      return of!.left >= list!.left - 1 && of!.left < list!.right - 40;
+    });
+    assert(seen, `${me.name}: tab ${title} is in sight in the bar`);
+  }
+}
+
 /** In picture mode, where the picture is all there is of the page. */
 async function inPictures(me: Person) {
   const { page, name, phone, viewport, bars, panel } = me;
@@ -779,6 +793,7 @@ try {
         pressTheLast,
         withCards,
         menusInPlace,
+        inTheBar,
       ];
       const steps = process.env.BARS_SMOKE_STEPS?.split(",");
       for (const step of all) {

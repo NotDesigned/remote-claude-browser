@@ -315,6 +315,7 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
       ...(favicon === undefined ? {} : { favicon }),
       active: tabId === activeTabId,
       ...(opts.browser.isTemporary?.(tabId) ? { temp: true } : {}),
+      ...(state.target.panel ? { panel: true } : {}),
     };
   };
 
@@ -617,10 +618,15 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     const state = { target, hub };
     tabs.set(target.targetId, state);
     void watchTitle(state);
-    if (!order.includes(target.targetId)) order.push(target.targetId);
+    if (!order.includes(target.targetId)) {
+      // A side panel stands beside the page it works on.
+      const place = target.panel ? order.indexOf(target.openerTabId!) + 1 : order.length;
+      order.splice(place, 0, target.targetId);
+    }
     activeTabId ??= target.targetId;
     // A page's new window comes to the front, as it would in any browser.
-    if (target.openerTabId !== undefined) afterPage(() => activate(target.targetId));
+    if (target.openerTabId !== undefined && !target.behind)
+      afterPage(() => activate(target.targetId));
     hub.setForeground(activeTabId === target.targetId);
     if (activeTabId !== target.targetId && !backgroundSince.has(target.targetId))
       backgroundSince.set(target.targetId, now());
@@ -707,7 +713,8 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
           case "back":
           case "fwd":
           case "reload":
-            throw new Error(`navigation action ${msg.action} is handled by browser/nav.ts`);
+          case "claude":
+            throw new Error(`navigation action ${msg.action} is not a tab command`);
         }
       }),
     settled: () => inTurn(async () => undefined),

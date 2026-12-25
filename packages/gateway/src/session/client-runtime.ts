@@ -20,6 +20,7 @@ import type { ClientBrowserScope } from "../browser/client-scope";
 import type { BrowserTargetInfo } from "../browser/launch";
 import { createNavigationController } from "../browser/nav";
 import { createGrabSlots, createPixelWindow } from "../browser/pixel-window";
+import { createWindowSizes } from "../browser/window-size";
 import { createRendererRecovery } from "../browser/recovery";
 import { createClaudeTheme } from "../claude/theme";
 import { createViewportAgreement } from "../hub/viewport";
@@ -204,6 +205,11 @@ export async function createClientRuntime(
         onMenu: (tab, open) => areas.covered(tab, open),
       })
     : undefined;
+  const sizes = createWindowSizes({
+    targets,
+    send: scoped.send,
+    resizeWindow: windows?.resize ?? (async () => {}),
+  });
   const viewport = createViewportAgreement({
     send: scoped.send,
     sessionFor: (tab) => targets.get(tab)?.sessionId,
@@ -212,7 +218,7 @@ export async function createClientRuntime(
     mobile: phone,
     screen: account.identity.screen,
     nativeScreen,
-    ...(windows ? { resizeWindow: windows.resize } : {}),
+    ...(windows ? { resizeWindow: sizes.resize } : {}),
     async pageSize(sessionId) {
       const { cssLayoutViewport: shown } = (await scoped.send(
         sessionId,
@@ -281,7 +287,9 @@ export async function createClientRuntime(
     showsDocument: (tab, epoch) => tabs.hubFor(tab)?.showsDocument(epoch) === true,
     noteInput(tab, hover) {
       tabs.hubFor(tab)?.noteInput({ hover });
-      if (!hover) dialogs.used(tab);
+      if (hover) return;
+      dialogs.used(tab);
+      scoped.used(tab);
     },
     wheelScale: (tab) => tabs.hubFor(tab)?.pixelZoom ?? 1,
     nativePointer: async (message, { x, y }) => {
@@ -304,6 +312,13 @@ export async function createClientRuntime(
     const page = pages().find((target) => target.sessionId === sessionId);
     if (page) input.resetTab(page.targetId);
   });
+  // Claude's side panel takes its place from the page beside it as it opens, and leaves it as it
+  // goes; and a window is not as wide for its other tabs.
+  if (account.claudeExtension && !phone)
+    scoped.onSessionEvent("Page.frameResized", (sessionId) => {
+      for (const target of targets.values())
+        if (target.sessionId === sessionId) void viewport.renew(target.targetId);
+    });
   const navigation = createNavigationController(scoped, (message) => {
     publish(message);
     deps.onNavigated(account, sid, message);
@@ -333,11 +348,12 @@ export async function createClientRuntime(
     busy: deps.serverBusy,
     standsStill: (tab) => dialogs.waits(tab),
     ...(account.browserZoom ? { browserZoom: account.browserZoom } : {}),
-    unzoomable: (tab) => scoped.isTemporary(tab),
+    unzoomable: (tab) => scoped.isTemporary(tab) || sizes.isPanel(tab),
+    sharesWindow: (tab) => sizes.isPanel(tab) || sizes.hasPanel(tab),
     mobile: phone,
     screen: account.identity.screen,
     nativeScreen,
-    ...(windows ? { resizeWindow: windows.resize, ownWindow: windows.own } : {}),
+    ...(windows ? { resizeWindow: sizes.resize, ownWindow: windows.own } : {}),
     ...(windows && deps.displayGrabbable
       ? {
           grab: {

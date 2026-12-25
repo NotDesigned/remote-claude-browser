@@ -51,6 +51,13 @@ describe("mirror runtime state", () => {
     expect(inputFailureReasonOf({ ...blank, activeTab: "t3" })).toBe("");
   });
 
+  it("says that Claude's panel did not open, until the next press or another tab", () => {
+    const failed = run(start(), { type: "claude-panel", failed: true });
+    expect(failed.claudePanelFailed).toBe(true);
+    expect(run(failed, { type: "claude-panel", failed: false }).claudePanelFailed).toBe(false);
+    expect(run(failed, { type: "active-tab", tab: "b" }).claudePanelFailed).toBe(false);
+  });
+
   it("remembers what typing was given up in, over a new connection, until the page has more", () => {
     const lost = run(
       start(),

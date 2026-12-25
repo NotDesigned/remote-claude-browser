@@ -50,6 +50,24 @@ describe("CSS URL parsing", () => {
     );
   });
 
+  it("goes on after a class name with a quote in it, which begins no string", () => {
+    const css = ".after\\:content-\\[\\'\\'\\]:after{content:''} @font-face{src:url(/a.woff2)}";
+    expect(rewriteCssText(css, (url) => `<${url}>`, "https://site.test/x.css")).toBe(
+      css.replace("/a.woff2", "<https://site.test/a.woff2>"),
+    );
+  });
+
+  it("takes an extension's own files for its page alone", () => {
+    const css = 'i{background:url("chrome-extension://claude/a.svg")} b{background:url(b.svg)}';
+    const rewrite = (url: string) => `<${url}>`;
+    expect(rewriteCssText(css, rewrite, "chrome-extension://claude/sidepanel.html")).toBe(
+      'i{background:url("<chrome-extension://claude/a.svg>")} b{background:url(<chrome-extension://claude/b.svg>)}',
+    );
+    expect(rewriteCssText(css, rewrite, "https://site.test/")).toBe(
+      css.replace("b.svg", "<https://site.test/b.svg>"),
+    );
+  });
+
   it("rewrites quoted and url() @imports while preserving all surrounding CSS bytes", () => {
     const css =
       '@import/* keep */"theme/base.css" layer(theme);\n' +

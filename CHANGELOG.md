@@ -8,6 +8,26 @@
 
 ### 新增
 
+- 浏览器配置可以装 Anthropic 的官方 Claude 扩展（Claude in Chrome），默认不装：卡片「⋯」→「安装 Claude 扩展」。装好后点标签栏上的「打开 Claude 面板」，Claude 就能在当前网页上替你点击和输入；面板是单独的一个标签页，排在它操作的网页右边，电脑和手机都能用。需要付费的 Claude 账号。它能操作这个配置里所有已登录的网站，每个使用这个配置的人都可以这样用；网站能看出装了它。
+- Claude 扩展由浏览器自己从 Chrome 应用商店下载、检查签名和更新，经这个配置的出口。装了它的配置，最后一个会话休眠后浏览器立即关闭，Claude 随之停下。「移除 Claude 扩展」后，扩展和它的数据在浏览器下次启动时删除，网站的登录不受影响。没有安装的配置和以前完全一样。
+
+### 变更
+
+- 修复：网站样式表的类名里带转义引号时（例如 Tailwind 的 content-['']），排在它后面的字体和图片在页面模式里不显示。
+- 标签栏放不下所有标签页时，切到前面的那个会滚进视野。以前在手机上常看不到当前标签页。
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.15.0] - 2026-12-24
+
+### 新增
+
 无
 
 ### 变更
@@ -1260,7 +1280,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.14.1...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.14.1...v0.15.0
 [0.14.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.12.0...v0.13.0

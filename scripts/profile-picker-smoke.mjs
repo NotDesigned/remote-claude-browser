@@ -121,6 +121,36 @@ async function checkPasskeys(page, touch = false) {
   }
   await close(list);
 }
+/** Installed and removed again, each after a word on what that means. */
+async function checkClaudeExtension(page, touch = false) {
+  const { claudeExtensionChanges } = profiles;
+  const press = (button) => (touch ? button.tap() : button.click());
+  const confirms = await confirmDialogs(page);
+  const before = claudeExtensionChanges.length;
+  for (const [verb, says, enabled] of [
+    ["安装", /所有已登录的网站.*每个使用这个配置的人.*网站能看出装了它/s, true],
+    ["移除", /数据会一起删除/, false],
+  ])
+    for (const accept of [false, true]) {
+      confirms.once((dialog) => (accept ? dialog.accept() : dialog.dismiss()));
+      const shown = confirms.messages.length;
+      await openCardMenu(page, "工作", touch);
+      await press(page.getByRole("button", { name: `${verb} Claude 扩展`, exact: true }));
+      await confirms.waitForCount(shown + 1);
+      assert.match(confirms.messages.at(-1), says);
+      assert.match(confirms.messages.at(-1), /所有设备上打开的页面/);
+      if (!accept) continue;
+      for (const until = Date.now() + 5_000; Date.now() < until; await page.waitForTimeout(20))
+        if (claudeExtensionChanges.at(-1)?.enabled === enabled) break;
+      assert.deepEqual(claudeExtensionChanges.at(-1), { id: "p-0123456789", enabled });
+      // The menu offers the other thing once the list is read again.
+      await openCardMenu(page, "工作", touch);
+      const other = enabled ? "移除" : "安装";
+      await page.getByRole("button", { name: `${other} Claude 扩展`, exact: true }).waitFor();
+      await page.keyboard.press("Escape");
+    }
+  assert.equal(claudeExtensionChanges.length, before + 2);
+}
 async function checkExitWarnings(page, touch = false) {
   const account = accounts.find((entry) => entry.id === "p-0123456789");
   const original = { ...account };
@@ -370,6 +400,7 @@ try {
   assert.equal(admissions.length, 0, "choosing a configuration must not allocate a session");
   await checkExitHealth(page);
   await checkPasskeys(page);
+  await checkClaudeExtension(page);
   assert.equal(await page.locator("#shell-bar").isVisible(), false);
   // What a configuration without an exit needs is beside it, in sight.
   await page.getByRole("button", { name: "为「默认配置」设置出口", exact: true }).click();
@@ -749,6 +780,7 @@ try {
   await checkPlatformSelection(phone, true);
   await checkExitHealth(phone, true);
   await checkPasskeys(phone, true);
+  await checkClaudeExtension(phone, true);
   accounts[1].email = "a-very-long-email-address-to-check-mobile-layout@example.com";
   await phone.getByText(accounts[1].email, { exact: true }).waitFor({ timeout: 10_000 });
   const layout = await phone.locator(".profile-picker").evaluate((node) => ({

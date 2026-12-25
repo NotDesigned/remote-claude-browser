@@ -15,6 +15,7 @@ export function profile(id, name, fields = {}) {
     signedIn: false,
     email: null,
     proxyId: null,
+    claudeExtension: false,
     ...fields,
   };
 }
@@ -42,6 +43,7 @@ export function fakeProfiles({
     defaultChanges: [],
     proxyChanges: [],
     platformChanges: [],
+    claudeExtensionChanges: [],
     serve,
   };
   /** The configuration each client key opened. */
@@ -81,6 +83,7 @@ export function fakeProfiles({
     }
     if (pathname === "/api/accounts")
       return sendJson(response, {
+        claudeExtensionAvailable: true,
         platforms: ["macos", "windows", "linux"],
         defaultPlatform,
         accounts: accounts
@@ -118,6 +121,12 @@ export function fakeProfiles({
         Object.assign(account, { platform, browserEngine: "aliasmode" });
         profiles.platformChanges.push({ id, platform });
         return sendJson(response, { platform });
+      }
+      case "PATCH /claude-extension": {
+        const { enabled } = await readJson(request);
+        account.claudeExtension = enabled;
+        profiles.claudeExtensionChanges.push({ id, enabled });
+        return sendJson(response, { enabled });
       }
       case "GET /passkeys":
         return sendJson(response, {

@@ -4,6 +4,7 @@ import type { AccountList } from "@mirror/protocol";
 import { createAccount, listAccounts, setAccountPlatform } from "./accounts";
 
 const list: AccountList = {
+  claudeExtensionAvailable: true,
   default: "default",
   platforms: ["windows", "macos", "linux"],
   defaultPlatform: "windows",
@@ -21,6 +22,7 @@ const list: AccountList = {
       unavailable: false,
       proxyId: "proxy-a",
       proxyName: "东京",
+      claudeExtension: true,
     },
     {
       id: "p-0123456789",
@@ -35,6 +37,7 @@ const list: AccountList = {
       unavailable: false,
       proxyId: null,
       proxyName: null,
+      claudeExtension: false,
     },
   ],
   current: "default",

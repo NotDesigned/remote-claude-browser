@@ -25,6 +25,7 @@ import type {
 import { pipeline, type Readable } from "node:stream";
 
 import type { AssetCache, CachedAsset } from "./cache";
+import { isInBrowser } from "./css-urls";
 import type { AssetFetcher, AssetFetchResponse } from "./fetch";
 import { openAssetToken, type AssetRef } from "./token";
 import { rewriteFetchedStylesheet } from "./stylesheet";
@@ -185,8 +186,8 @@ export async function rejectPrivateAssetTarget(
   target: string,
   lookup: AssetTargetLookup = defaultTargetLookup,
 ): Promise<void> {
-  // Object URLs belong to this browser, not DNS or a direct HTTP fallback.
-  if (new URL(target).protocol === "blob:") return;
+  // These belong to this browser, not DNS or a direct HTTP fallback.
+  if (isInBrowser(target)) return;
   await rejectPrivateTarget(target, lookup);
 }
 

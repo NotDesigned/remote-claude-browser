@@ -320,9 +320,10 @@ describe("session runtime registry", () => {
     expect(starts.at(-1)!.start.sleeping).toBeUndefined();
   });
 
-  it("does not remember a temporary tab when the session goes to sleep", async () => {
-    let tabs = [
+  it("remembers neither a temporary tab nor a panel when the session goes to sleep", async () => {
+    let tabs: { url: string; active: boolean; temp?: boolean; panel?: boolean }[] = [
       { url: "https://a.test/", active: false },
+      { url: "chrome-extension://claude/sidepanel.html?tabId=1", active: false, panel: true },
       { url: "https://claude.ai/magic-link#secret", active: true, temp: true },
       { url: "https://b.test/", active: false },
     ];

@@ -19,7 +19,13 @@ export interface RegisteredRuntime {
   readonly tabs: {
     readonly size: number;
     tabsMessage(): Promise<{
-      tabs: readonly { url: string; title?: string; active: boolean; temp?: boolean }[];
+      tabs: readonly {
+        url: string;
+        title?: string;
+        active: boolean;
+        temp?: boolean;
+        panel?: boolean;
+      }[];
     }>;
   };
   stop(): Promise<void>;
@@ -288,7 +294,8 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
           async afterStop() {
             // A temporary tab is not reopened: its context, and the login it held, are gone, and
             // its address (an email sign-in link, say) must not land in the profile's own context.
-            const kept = tabs?.tabs.filter((tab) => tab.temp !== true) ?? [];
+            // Nor is a side panel, which works only beside its page.
+            const kept = tabs?.tabs.filter((tab) => !tab.temp && !tab.panel) ?? [];
             if (kept.length > 0)
               sleepingWindows.set(sid, {
                 token: current,

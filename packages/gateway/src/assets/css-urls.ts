@@ -71,6 +71,11 @@ export function rewriteCssText(
       continue;
     }
     const char = css[position]!;
+    // As in the class .after\:content-\[\'\'\], whose quotes begin no string.
+    if (char === "\\") {
+      position = skipCssEscape(css, position);
+      continue;
+    }
     if (char === "'" || char === '"') {
       position = skipQuoted(css, position, char);
       continue;
@@ -260,7 +265,8 @@ function addResolvedReplacement(
   if (candidate === "" || candidate.startsWith("#") || /^data:/i.test(candidate)) return;
   const url = absoluteUrl(candidate, baseUrl);
   if (url === null) return;
-  if (!/^(https?:|blob:)/i.test(url)) return;
+  // An extension's page shows files of its own; to any other page they say which extensions there are.
+  if (!/^(https?|blob):/i.test(url) && !(isExtensionUrl(url) && isExtensionUrl(baseUrl))) return;
   replacements.push({ start, end, value: rewrite(url) });
 }
 
@@ -276,6 +282,12 @@ export function rewriteUrl(
   addUrlReplacement(input, start, end, replacements, rewrite, baseUrl);
   return applyReplacements(input, replacements);
 }
+
+const isExtensionUrl = (url: string | undefined): boolean =>
+  url !== undefined && url.startsWith("chrome-extension:");
+
+/** What only the page itself can open: an object of its own, or a file of its extension. */
+export const isInBrowser = (url: string): boolean => url.startsWith("blob:") || isExtensionUrl(url);
 
 export function absoluteUrl(value: string, baseUrl?: string): string | null {
   try {

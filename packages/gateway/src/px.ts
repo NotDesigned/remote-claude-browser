@@ -124,6 +124,11 @@ export interface ScreencastOpts {
    * stay at 100% rather than have a failed zoom turn it off for every tab.
    */
   unzoomable?(tabId: string): boolean;
+  /**
+   * Tabs that do not fill the window they are in, a side panel and the page beside it: the display
+   * would show the rest of the window with them, so their pictures come from the screencast.
+   */
+  sharesWindow?(tabId: string): boolean;
   /** The page lays out as on a phone, following its viewport meta tag. */
   mobile?: boolean;
   /** The account's screen, for the page's screen metrics. */
@@ -725,6 +730,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       opts.grab &&
       viewport &&
       !grabBroken &&
+      !opts.sharesWindow?.(state.target.targetId) &&
       viewport.w * zoomWanted(state) <= MAX_FRAME_SIDE &&
       viewport.h * zoomWanted(state) <= GRAB_MAX_HEIGHT
     );
