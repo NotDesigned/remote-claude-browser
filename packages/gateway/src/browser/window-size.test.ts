@@ -25,6 +25,7 @@ it("a page takes its size from its window, also beside a side panel, which has n
   const metrics = { width: 1200, height: 800, deviceScaleFactor: 0, mobile: false };
   expect(calls).toEqual([["cdp-panel", "Emulation.setDeviceMetricsOverride", metrics]]);
 
-  expect(["shop", "panel", "news"].map(sizes.hasPanel)).toEqual([true, false, false]);
+  targets.set(...page("work", { openerTabId: "panel" }));
+  expect(["shop", "panel", "work", "news"].map(sizes.withPanel)).toEqual([true, true, true, false]);
   expect(["shop", "panel", "gone"].map(sizes.isPanel)).toEqual([false, true, false]);
 });

@@ -15,8 +15,14 @@ export function createWindowSizes({ targets, send, resizeWindow }: WindowSizeDep
   const isPanel = (tab: string) => targets.get(tab)?.panel === true;
   return {
     isPanel,
-    hasPanel: (tab: string) =>
-      [...targets.values()].some((target) => target.panel && target.openerTabId === tab),
+    /** A panel, the page it stands beside, or a tab opened from it: Claude works in its window only. */
+    withPanel(tab: string): boolean {
+      const opener = targets.get(tab)?.openerTabId;
+      return [...targets.values()].some(
+        ({ targetId, panel, openerTabId }) =>
+          panel && (targetId === tab || targetId === opener || openerTabId === tab),
+      );
+    },
     async resize(tab: string, width: number, height: number): Promise<void> {
       if (isPanel(tab)) {
         const size = { width, height, deviceScaleFactor: 0, mobile: false };

@@ -53,15 +53,15 @@ function setup(
   const videoWrites: Buffer[] = [];
   const window = {
     pointer: vi.fn(async () => false),
-    own: vi.fn(async () => {}),
+    settle: vi.fn(async () => {}),
     resize: vi.fn(async () => {}),
     place: vi.fn(async (_target: string, _left: number, _w: number, _h: number) => {
       calls.push({ method: "place window" });
       if (options.placeFails) throw new Error("no such window");
     }),
     keepOnTop: vi.fn(async () => {}),
-    stepAside: vi.fn(async () => void calls.push({ method: "window aside" })),
-    restore: vi.fn(async () => {
+    stepAside: vi.fn(async (_tab: string) => void calls.push({ method: "window aside" })),
+    restore: vi.fn(async (_tab: string) => {
       calls.push({ method: "restore window" });
     }),
   };
@@ -93,7 +93,6 @@ function setup(
         callback: (sessionId: string, event: FlatSessionEventMap[K]) => void,
       ) => () => void,
     },
-    ownWindow: async (tab) => void calls.push({ method: `own window ${tab}` }),
     hubFor: (tab) => (tab === "tab-1" ? hub : (others[tab] ??= newTab(tab))),
     ...(options.sharesWindow ? { sharesWindow: options.sharesWindow } : {}),
     ...(options.fills
@@ -111,7 +110,6 @@ function setup(
     behind: () => behind.value,
     seen: () => sight.seen,
     browserZoom: {
-      ownWindow: async () => {},
       set: async (_target, level) => {
         calls.push({ method: `press ${level}` });
         if (noZoom.value) throw new Error("Cannot zoom this page");
@@ -455,12 +453,13 @@ describe("screen grab", () => {
 
   describe("with several tabs", () => {
     /** The first is in front, in a zoomed picture. */
-    const pictured = async (options: { fills?: boolean; slot?: null } = {}) => {
+    const pictured = async (options: Parameters<typeof setup>[0] = {}) => {
       const made = setup({ dpr: 2, ...options });
       made.controller.front("tab-1");
       await made.controller.handle({ ...PX, quality: "sharp" });
       made.calls.length = 0;
       made.published.length = 0;
+      made.window.restore.mockClear();
       const settle = () => vi.advanceTimersByTimeAsync(100);
       const modes = () =>
         made.published.flatMap((down) => (down.t === "mode" ? `${down.tab} ${down.mode}` : []));
@@ -477,10 +476,10 @@ describe("screen grab", () => {
       expect(modes()).toEqual(["tab-2 px"]);
       expect(window.place).toHaveBeenLastCalledWith("tab-2", 1280, 2882, 1800, true);
       expect(running()).toBe(1);
-      // Out of the first tab's window before that moves. The first one's page has seen nothing.
+      // The first one's page has seen nothing.
       const steps = calls.map(({ method }) => method);
-      expect(steps.indexOf("own window tab-2")).toBeLessThan(steps.indexOf("window aside"));
       expect(steps.slice(0, steps.indexOf("place window"))).not.toContain("press 1");
+      expect(window.stepAside.mock.calls).toEqual([["tab-1"]]);
       expect(window.restore).not.toHaveBeenCalled();
       expect(hub).toMatchObject({ mode: "px", pixelZoom: 2 });
 
@@ -524,6 +523,22 @@ describe("screen grab", () => {
       controller.dispose();
     });
 
+    it("brings back the window of a tab that was left before its picture began", async () => {
+      const { controller, window, attach, settle, others } = await pictured();
+      attach("tab-2");
+      others["tab-2"]!.viewport = null;
+      controller.front("tab-2");
+      await vi.advanceTimersByTimeAsync(1);
+      controller.front("tab-1");
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(window.place.mock.calls.every(([tab]) => tab === "tab-1")).toBe(true);
+      expect(window.restore).not.toHaveBeenCalled();
+      await controller.handle(DOM);
+      await settle();
+      expect(window.restore.mock.calls).toContainEqual(["tab-2"]);
+      controller.dispose();
+    });
+
     it("gives every tab its page's size back once page mode is chosen in one", async () => {
       const { controller, window, attach, settle, hub, modes, published } = await pictured({
         fills: true,
@@ -534,7 +549,7 @@ describe("screen grab", () => {
       await controller.handle({ ...DOM, tab: "tab-2" });
       await settle();
       expect(modes()).toEqual(["tab-2 px", "tab-2 dom", "tab-1 dom"]);
-      expect(window.restore.mock.calls).toEqual([["tab-2"], ["tab-1"]]);
+      expect(window.restore.mock.calls).toContainEqual(["tab-1"]);
       expect(hub).toMatchObject({ mode: "dom", pixelZoom: 1, pixelGrabbing: false });
       // Nobody looks at that one.
       expect(published.filter((down) => down.t === "resync" && down.tab === "tab-1")).toEqual([]);

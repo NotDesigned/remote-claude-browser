@@ -148,7 +148,6 @@ describe("createScreencast", () => {
         busy: () => server.busy,
         createVideoEncoder: () => ({ write: () => {}, close: () => {} }),
         browserZoom: {
-          ownWindow: async () => {},
           set: async (_target, level) => void pressed.push(level),
           drawn: async (_target, _frames, level) => {
             if (level !== undefined && density() !== level) await new Promise(() => {});

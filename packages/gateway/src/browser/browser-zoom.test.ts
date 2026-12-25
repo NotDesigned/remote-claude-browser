@@ -27,8 +27,6 @@ function setup(tabs = [{ id: "other", tabId: 1 }, { id: "page", tabId: 9 }, { id
   /** So many times a new page ends the tab's own zoom just before a level is set. */
   const newPages = { left: 0 };
   let own: number | undefined;
-  /** The tabs of the window that every tab is in. */
-  const inWindow = [{ id: 1 }, { id: 9 }];
   const workers = new Map<string, vm.Context>();
   const load = (session: string) => {
     const context = vm.createContext({
@@ -47,11 +45,8 @@ function setup(tabs = [{ id: "other", tabId: 1 }, { id: "page", tabId: 9 }, { id
           },
           getZoomSettings: async () => ({ scope: own === undefined ? "per-origin" : "per-tab" }),
           getZoom: async () => own ?? site.level,
-          get: async () => ({ windowId: 4 }),
-          query: async ({ windowId }: { windowId?: number }) =>
-            windowId === undefined ? [{ id: 9 }] : inWindow,
+          query: async () => [{ id: 9 }],
         },
-        windows: { create: async (options: object) => void calls.push(["window", options]) },
       },
     });
     vm.runInContext(ZOOM_WORKER, context);
@@ -74,18 +69,7 @@ function setup(tabs = [{ id: "other", tabId: 1 }, { id: "page", tabId: 9 }, { id
       }
     },
   });
-  return {
-    inWindow,
-    zoom,
-    calls,
-    site,
-    newPages,
-    zoomOfTab: () => own,
-    workers,
-    load,
-    attach,
-    inPage,
-  };
+  return { zoom, calls, site, newPages, zoomOfTab: () => own, workers, load, attach, inPage };
 }
 
 describe("browser zoom through the extension", () => {
@@ -125,18 +109,6 @@ describe("browser zoom through the extension", () => {
       await Promise.all([first, zoom.set(PAGE, 2)]);
       expect([steps, zoomOfTab(), site.level]).toEqual([steps, 2, 1]);
     }
-  });
-
-  it("moves a tab out of a window it shares, and leaves one that has its own", async () => {
-    const { zoom, calls, inWindow, load } = setup();
-    load("worker-1");
-    const bounds = { left: 5, top: 5, width: 800, height: 600 };
-    await zoom.ownWindow("page", bounds);
-    const moved = ["window", { tabId: 9, focused: false, ...bounds }];
-    expect(JSON.parse(JSON.stringify(calls))).toEqual([moved]);
-    inWindow.shift();
-    await zoom.ownWindow("page", bounds);
-    expect(calls).toHaveLength(1);
   });
 
   it("frees a site from a zoom it was left with", async () => {

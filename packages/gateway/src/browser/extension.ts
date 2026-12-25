@@ -1,7 +1,7 @@
 /**
  * The gateway's one extension in each profile's browser, for what only an extension can do: zoom a
- * single tab (browser-zoom.ts) and answer a site's passkey request (passkey/channel.ts). Pages
- * cannot see it. It is loaded over the private debugging pipe.
+ * single tab (browser-zoom.ts), tell and change which window it is in, and answer a site's passkey
+ * request (passkey/channel.ts). Pages cannot see it. It is loaded over the private debugging pipe.
  */
 import { createHash } from "node:crypto";
 import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
@@ -10,6 +10,7 @@ import { PASSKEY_WORKER, type Extension as PasskeyExtension } from "../passkey/c
 import { withDeadline } from "../deadline";
 import { ZOOM_WORKER } from "./browser-zoom";
 import type { BrowserHandle } from "./launch";
+import type { Bounds } from "./pixel-window";
 
 const WORKER = ZOOM_WORKER + PASSKEY_WORKER;
 /** Named after its content: Chrome keeps running the worker it registered first under a name. */
@@ -25,12 +26,18 @@ const PLACE = `async (id) => {
   const others = (await chrome.tabs.query({ windowId })).filter((other) => other.id !== tab);
   return { front: active, beside: others.map((other) => pages.get(other.id)) };
 }`;
+const MOVE_OUT = `async (id, bounds) => {
+  const { tabId } = (await chrome.debugger.getTargets()).find((target) => target.id === id);
+  await chrome.windows.create({ tabId, focused: false, ...bounds });
+}`;
 
 export interface Extension extends PasskeyExtension {
   /** Runs a function (its source) in the worker and returns what it resolves to. */
-  call(source: string, ...args: string[]): Promise<unknown>;
+  call(source: string, ...args: unknown[]): Promise<unknown>;
   /** Of a tab: the pages beside it in its window, and whether it is the one the window shows. */
   placeOf(targetId: string): Promise<{ beside: string[]; front: boolean }>;
+  /** Moves a tab into a new window there. */
+  moveOut(targetId: string, bounds: Required<Bounds>): Promise<unknown>;
 }
 
 /**
@@ -94,5 +101,6 @@ export async function installExtension(
     reload,
     call,
     placeOf: (target) => call(PLACE, target) as ReturnType<Extension["placeOf"]>,
+    moveOut: (target, bounds) => call(MOVE_OUT, target, bounds),
   };
 }

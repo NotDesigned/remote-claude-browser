@@ -125,8 +125,8 @@ export interface ScreencastOpts {
    */
   unzoomable?(tabId: string): boolean;
   /**
-   * Tabs that do not fill the window they are in, a side panel and the page beside it: the display
-   * would show the rest of the window with them, so their pictures come from the screencast.
+   * Tabs in a window with a side panel, which the display would show with them: their pictures come
+   * from the screencast.
    */
   sharesWindow?(tabId: string): boolean;
   /** The page lays out as on a phone, following its viewport meta tag. */
@@ -137,8 +137,6 @@ export interface ScreencastOpts {
   nativeScreen?: boolean;
   /** Resizes the browser window's content area when leaving pixel grab. */
   resizeWindow?(tabId: string, width: number, height: number): Promise<void>;
-  /** Gives a tab a window of its own, out of that of the page that opened it. */
-  ownWindow?(tabId: string): Promise<void>;
   grab?: ScreenGrab;
   /** Told when a tab's picture begins, changes and ends. */
   areas?: AreaWatch;
@@ -695,8 +693,8 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     void stopAndRelease(state, stop).catch(() => undefined);
   };
   /**
-   * Another tab is in front from now on. This one keeps its picture's zoom and size: its page sees
-   * nothing of that, and is at once as it was when it comes back.
+   * Another tab is in front from now on. This one keeps its picture's zoom and size: its page
+   * sees nothing of that, and is at once as it was when it comes back.
    */
   const stepAside = async (state: TabState): Promise<void> => {
     const { heldFor, grab } = state;
@@ -710,10 +708,12 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     }
     await stopAndRelease(state, stop).catch(reportFor(state));
   };
-  /** Gives the display back, with the window as it was. Safe to call when it is not held. */
+  /**
+   * Gives the display back, with the window as it was. A tab that was opened from a picture and had
+   * none itself has only its window to bring back.
+   */
   const endGrab = async (state: TabState): Promise<void> => {
     const { grab } = state;
-    if (grab === undefined) return;
     delete state.grab;
     state.hub.pixelGrabbing = false;
     try {
@@ -721,7 +721,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     } catch (error) {
       reportFor(state)(error);
     } finally {
-      if (grab.left !== null) opts.grab?.release();
+      if (grab && grab.left !== null) opts.grab?.release();
     }
   };
   const canGrab = (state: TabState): boolean => {
@@ -1054,6 +1054,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     if (mode === "dom") {
       if (state.screencasting || state.hub.mode === "px" || state.pixelLease)
         await returnToDom(state, state.generation);
+      else await endGrab(state);
       return;
     }
     // A queued retry may follow a failed transition that released its first lease.
@@ -1131,9 +1132,6 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   };
   /** Brings every tab to what was chosen: the one in front into the picture, the others out of it. */
   const movePicture = async (): Promise<void> => {
-    const next = tabs.get(front!);
-    // One that the page before opened is still in its window, and hides it there.
-    if (next && chosen === "px") await opts.ownWindow?.(front!).catch(reportFor(next));
     for (const state of tabs.values())
       if (chosen === "dom") await change(state, "dom");
       else if (state.screencasting && !inFront(state))

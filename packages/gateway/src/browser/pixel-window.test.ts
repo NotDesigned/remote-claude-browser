@@ -5,18 +5,20 @@ const line = (id: string, title: string | null, geometry: string): string =>
   `     ${id} ${title === null ? "(has no name)" : `"${title}"`}: ("c" "C")  ${geometry}  +0+0`;
 
 function setup() {
-  const bounds = { left: 20, top: 20, width: 1050, height: 980, windowState: "normal" };
+  const at = (left: number) => ({ left, top: left, width: 1050, height: 980 });
+  const bounds: Record<number, ReturnType<typeof at>> = { 7: at(20) };
   const listing = { current: [] as string[] };
   /** The window of each tab but the first, which is in 7. */
   const windows: Record<string, number> = {};
   const sendBrowser = vi.fn(async (method: string, params: Record<string, unknown>) => {
-    if (method === "Browser.getWindowForTarget")
-      return { windowId: windows[params.targetId as string] ?? 7, bounds: { ...bounds } };
+    const windowId = (params.windowId ?? windows[params.targetId as string] ?? 7) as number;
+    const own = bounds[windowId]!;
+    if (method === "Browser.getWindowForTarget") return { windowId, bounds: { ...own } };
     if (method === "Browser.setContentsSize") {
-      bounds.width = params.width as number;
-      bounds.height = (params.height as number) + 87;
+      own.width = params.width as number;
+      own.height = (params.height as number) + 87;
     }
-    if (method === "Browser.getWindowBounds") return { bounds: { ...bounds } };
+    if (method === "Browser.getWindowBounds") return { bounds: { ...own } };
     return {};
   });
   const raiseWindow = vi.fn(async () => {});
@@ -24,11 +26,20 @@ function setup() {
   const windowType = vi.fn(async () => "_NET_WM_WINDOW_TYPE_MENU");
   const listWindows = vi.fn(async () => listing.current.join("\n"));
   const onMenu = vi.fn();
-  const moveOut = vi.fn(async (tab: string) => void (windows[tab] = 8));
+  const tabs = () => ["t", ...Object.keys(windows)];
+  const moveOut = vi.fn(async (tab: string, { left }: { left: number }) => {
+    windows[tab] = 8;
+    bounds[8] = at(left);
+  });
+  const extension = { current: { moveOut } as { moveOut: typeof moveOut } | undefined };
+  const windowIds = new Map([["t", 7]]);
+  const onError = vi.fn();
   const window = createPixelWindow({
     sendBrowser,
-    tabs: () => ["t", ...Object.keys(windows)],
-    moveOut,
+    tabs,
+    windowIds,
+    extension: () => extension.current,
+    onError,
     raiseWindow,
     input,
     windowType,
@@ -38,7 +49,7 @@ function setup() {
   });
   return {
     ...{ sendBrowser, raiseWindow, window, listing, listWindows, input, windowType, onMenu },
-    ...{ windows, moveOut },
+    ...{ windows, windowIds, moveOut, extension, onError },
   };
 }
 
@@ -290,10 +301,15 @@ describe("createPixelWindow", () => {
   });
 
   describe("a tab that a page opened, in that page's window", () => {
-    const sized = (calls: unknown[][]) =>
-      calls.flatMap(([method, params]) =>
-        method === "Browser.setContentsSize" ? (params as { windowId: number }).windowId : [],
+    type Calls = { mock: { calls: [string, Record<string, unknown>][] } };
+    /** What was done to a window, in this order. */
+    const done = ({ mock }: Calls, windowId: number) =>
+      mock.calls.flatMap(([method, params]) =>
+        params.windowId !== windowId || method === "Browser.getWindowBounds"
+          ? []
+          : [params.bounds ?? [params.width, params.height]],
       );
+    const ASIDE = { left: 0, top: 2880 };
 
     it("gets a window of its own before it is sized, when the other one's picture is there", async () => {
       const { window, sendBrowser, listing, windows, moveOut } = setup();
@@ -301,28 +317,57 @@ describe("createPixelWindow", () => {
       await window.place("t", 1280, 1800, 1200);
       windows.popup = 7;
       sendBrowser.mockClear();
+      void window.settle("popup");
       await window.resize("popup", 900, 600);
-      // Over that picture, and not over one of another client.
       expect(moveOut.mock.calls).toEqual([
-        ["popup", { left: 1280, top: 0, width: 1050, height: 980 }],
+        ["popup", { left: 5, top: 2390, width: 1050, height: 980 }],
       ]);
-      expect(sized(sendBrowser.mock.calls)).toEqual([8]);
+      // Nor does it cover another client's picture at that size.
+      expect(done(sendBrowser, 8)).toEqual([ASIDE, [900, 600]]);
+      expect(done(sendBrowser, 7)).toEqual([]);
+      // Left before its picture began, it goes where windows are in page mode.
+      await window.restore("popup");
+      expect(done(sendBrowser, 8).at(-1)).toEqual({ left: 5, top: 5 });
     });
 
     it("stays there in page mode, until its own picture is wanted", async () => {
       const { window, sendBrowser, listing, windows, moveOut } = setup();
       windows.popup = 7;
+      await window.settle("popup");
       await window.resize("popup", 900, 600);
       expect(moveOut).not.toHaveBeenCalled();
       listing.current = [OWN];
       await window.place("popup", 1280, 1800, 1200);
       expect(moveOut).toHaveBeenCalledTimes(1);
-      expect(sized(sendBrowser.mock.calls)).toEqual([7, 8]);
+      expect(done(sendBrowser, 7)).toEqual([[900, 600]]);
       await window.restore("popup");
-      expect(sendBrowser).toHaveBeenLastCalledWith("Browser.setWindowBounds", {
-        windowId: 8,
-        bounds: { left: 5, top: 5, width: 900, height: 687 },
-      });
+      expect(done(sendBrowser, 8)).toEqual([
+        ASIDE,
+        [1800, 1200],
+        { left: 1280, top: -87 },
+        { left: 5, top: 5, width: 900, height: 687 },
+      ]);
+    });
+
+    it("leaves another session's window before it is sized, in page mode too", async () => {
+      const { window, sendBrowser, windows, windowIds } = setup();
+      windowIds.set("theirs", 7);
+      windows.popup = 7;
+      await window.settle("popup");
+      await window.resize("popup", 900, 600);
+      await window.resize("popup", 800, 600);
+      expect(done(sendBrowser, 7)).toEqual([]);
+      expect(done(sendBrowser, 8)).toEqual([{ left: 5, top: 5 }, [900, 600], [800, 600]]);
+    });
+
+    it("is sized where it is if it cannot be moved", async () => {
+      const { window, sendBrowser, windowIds, moveOut, onError } = setup();
+      windowIds.set("theirs", 7);
+      moveOut.mockRejectedValue(new Error("no answer"));
+      await window.settle("t");
+      await window.resize("t", 900, 600);
+      expect(done(sendBrowser, 7)).toEqual([[900, 600]]);
+      expect(onError).toHaveBeenCalledOnce();
     });
 
     it("takes its window along when it closes", async () => {
@@ -333,28 +378,43 @@ describe("createPixelWindow", () => {
       delete windows.popup;
       sendBrowser.mockClear();
       await window.restore("popup");
-      expect(sendBrowser).not.toHaveBeenCalledWith("Browser.setWindowBounds", expect.anything());
+      expect(sendBrowser).not.toHaveBeenCalled();
     });
 
     it("brings the window back to its first place where they cannot be parted", async () => {
-      const { window, sendBrowser, listing, windows, moveOut } = setup();
-      moveOut.mockImplementation(async () => {});
+      const { window, sendBrowser, listing, windows, extension } = setup();
+      extension.current = undefined;
       listing.current = [OWN];
+      await window.settle("t");
       await window.place("t", 1280, 1800, 1200);
       windows.popup = 7;
+      await window.settle("popup");
       await window.stepAside("t");
-      // Below all pictures.
-      expect(sendBrowser).toHaveBeenLastCalledWith("Browser.setWindowBounds", {
-        windowId: 7,
-        bounds: { left: 0, top: 2880 },
-      });
+      expect(done(sendBrowser, 7).at(-1)).toEqual(ASIDE);
       await window.place("popup", 1280, 1800, 1200);
       delete windows.popup;
       await window.restore("popup");
-      expect(sendBrowser).toHaveBeenLastCalledWith("Browser.setWindowBounds", {
-        windowId: 7,
-        bounds: { left: 20, top: 20, width: 1050, height: 980 },
-      });
+      expect(done(sendBrowser, 7).at(-1)).toEqual({ left: 20, top: 20, width: 1050, height: 980 });
+    });
+  });
+
+  it("takes the size of a picture where it covers no other", async () => {
+    const { window, sendBrowser, listing } = setup();
+    listing.current = [OWN];
+    await window.place("t", 1280, 1800, 1200);
+    const steps = sendBrowser.mock.calls.map(([, params]) =>
+      JSON.stringify(params.bounds ?? params),
+    );
+    const aside = steps.indexOf('{"left":0,"top":2880}');
+    expect(aside).toBeGreaterThanOrEqual(0);
+    expect(aside).toBeLessThan(steps.findIndex((step) => step.includes('"width":1800')));
+    // Another size of it is seen by the one who looks, and by nobody else.
+    sendBrowser.mockClear();
+    listing.current = [line("0x200006", "Claude - Google Chrome", "900x687+1280+-87")];
+    await window.place("t", 1280, 900, 600);
+    expect(sendBrowser.mock.calls.map(([, { bounds }]) => bounds)).not.toContainEqual({
+      left: 0,
+      top: 2880,
     });
   });
 

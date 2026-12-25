@@ -194,13 +194,11 @@ export async function createClientRuntime(
     ? createPixelWindow({
         sendBrowser: scoped.sendBrowser,
         tabs: () => pages().map(({ targetId }) => targetId),
-        // Extensions do not run in a temporary tab's context.
-        moveOut: async (tab, bounds) => {
-          if (!account.browserZoom || scoped.isTemporary(tab)) return;
-          await account.browserZoom
-            .ownWindow(tab, bounds)
-            .catch((error) => report("client window failed", error));
-        },
+        windowIds: account.windowIds,
+        // Extensions do not run in a temporary tab's context, and Claude loses a tab that is moved.
+        extension: (tab) =>
+          scoped.isTemporary(tab) || sizes.withPanel(tab) ? undefined : account.extension,
+        onError: (error) => report("client window failed", error),
         display: account.display?.env,
         onMenu: (tab, open) => areas.covered(tab, open),
       })
@@ -231,7 +229,12 @@ export async function createClientRuntime(
     onView: (view) => (record.view = view),
   });
   scoped.onAttached((target) => {
-    if (target.type !== "page" || record.view === undefined) return;
+    if (target.type !== "page") return;
+    if (!target.panel)
+      void windows
+        ?.settle(target.targetId)
+        .catch((error) => targets.has(target.targetId) && report("client window failed", error));
+    if (record.view === undefined) return;
     const { screen } = account.identity;
     viewport.expect(target.targetId, viewportWithin(record.view, phone ? undefined : screen));
   });
@@ -349,11 +352,11 @@ export async function createClientRuntime(
     standsStill: (tab) => dialogs.waits(tab),
     ...(account.browserZoom ? { browserZoom: account.browserZoom } : {}),
     unzoomable: (tab) => scoped.isTemporary(tab) || sizes.isPanel(tab),
-    sharesWindow: (tab) => sizes.isPanel(tab) || sizes.hasPanel(tab),
+    sharesWindow: sizes.withPanel,
     mobile: phone,
     screen: account.identity.screen,
     nativeScreen,
-    ...(windows ? { resizeWindow: sizes.resize, ownWindow: windows.own } : {}),
+    ...(windows ? { resizeWindow: sizes.resize } : {}),
     ...(windows && deps.displayGrabbable
       ? {
           grab: {

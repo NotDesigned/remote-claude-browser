@@ -25,7 +25,7 @@ import { createClaudeExtension } from "./claude-extension";
 import { afterSignInUrl, createClientBrowserPool } from "./client-scope";
 import { createAccountDisplay, type AccountDisplay } from "./display";
 import { profileBrowserOptions } from "./engine";
-import { installExtension } from "./extension";
+import { installExtension, type Extension } from "./extension";
 import { identityEnvironment, type BrowserIdentity } from "./identity";
 import { launchBrowser, type BrowserHandle, type BrowserTargetInfo } from "./launch";
 import { createPhoneTargetPreparer, waitForOwner } from "./phone-identity";
@@ -44,7 +44,11 @@ export interface Account extends ExitMetadata {
   agent: ReturnType<typeof createAgentLink>;
   themeCopies: ReturnType<typeof createThemeCopies>;
   downloads: Awaited<ReturnType<typeof createDownloadManager>>;
-  /** Zooms single tabs for the picture; absent when its browser takes no extension. */
+  /** The gateway's own; absent when its browser takes none. */
+  extension?: Extension;
+  /** The window each tab is in (pixel-window.ts). */
+  windowIds: Map<string, number>;
+  /** Zooms single tabs for the picture; absent without the extension. */
   browserZoom?: BrowserZoom;
   /** Its Chrome has Anthropic's extension "Claude" (claude-extension.ts). */
   claudeExtension: boolean;
@@ -191,6 +195,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
           })) as { id: string })
         : undefined;
     const frameOwners = new Map<string, string>();
+    const windowIds = new Map<string, number>();
     const sessionTargets = new Map<string, string>();
     const login = createClaudeLoginTracker(browser, sessionTargets, {
       // A temporary tab's login (an email link opened there) is not the profile's. The pool is
@@ -212,6 +217,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
     const sessionFrames = createSessionFrames(frameOwners);
     browser.onAttached((target) => sessionTargets.set(target.sessionId, target.targetId));
     browser.onDetached((target) => {
+      windowIds.delete(target.targetId);
       if (sessionTargets.get(target.sessionId) === target.targetId)
         sessionTargets.delete(target.sessionId);
       sessionFrames.detached(target.sessionId);
@@ -290,6 +296,8 @@ export function createAccountPool(deps: AccountPoolDeps) {
       agent,
       themeCopies,
       downloads,
+      extension,
+      windowIds,
       browserZoom:
         extension &&
         createBrowserZoom({
