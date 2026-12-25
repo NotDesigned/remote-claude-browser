@@ -157,14 +157,20 @@ async function fixture(overrides: Partial<OidcSettings> = {}) {
     ...overrides,
   };
   let clock = Date.now();
-  const oidc = createOidc(settings, { store, insecure: true, now: () => clock });
-  const app: FastifyInstance = Fastify();
-  cleanups.push(() => app.close());
-  const gate = createUserGate({ store, publicOrigin: PUBLIC_ORIGIN, oidc });
-  app.addHook("preHandler", gate.preHandler);
-  gate.registerRoutes(app);
-  app.get("/api/me", async (request) => ({ user: gate.currentUser(request.raw) }));
-  await app.ready();
+  const key = randomBytes(32);
+  /** The gateway's sign-in as it starts: nothing but the store and its key from before. */
+  const started = async () => {
+    const oidc = createOidc(settings, { store, key, insecure: true, now: () => clock });
+    const app: FastifyInstance = Fastify();
+    cleanups.push(() => app.close());
+    const gate = createUserGate({ store, publicOrigin: PUBLIC_ORIGIN, oidc });
+    app.addHook("preHandler", gate.preHandler);
+    gate.registerRoutes(app);
+    app.get("/api/me", async (request) => ({ user: gate.currentUser(request.raw) }));
+    await app.ready();
+    return { app, oidc };
+  };
+  const { app, oidc } = await started();
   const cookieOf = (setCookie: string | string[] | undefined, name: string) =>
     ([] as string[])
       .concat(setCookie ?? [])
@@ -184,8 +190,20 @@ async function fixture(overrides: Partial<OidcSettings> = {}) {
       headers: { cookie: [state, extraCookie].filter(Boolean).join("; ") },
     });
   };
+  /** The login cookie of the owner, signed in with the password. */
+  const login = async () => {
+    const response = await app.inject({
+      method: "POST",
+      url: "/gate",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: PUBLIC_ORIGIN },
+      payload: "username=admin&password=owner-password-1",
+    });
+    return cookieOf(response.headers["set-cookie"], USER_COOKIE)!;
+  };
   return {
     app,
+    restarted: started,
+    login,
     store,
     oidc,
     idp,
@@ -327,6 +345,88 @@ describe("OIDC sign-in", () => {
     }
   });
 
+  it("starts and finishes sign-ins however many others were started", async () => {
+    const { app, signIn } = await fixture();
+    for (let index = 0; index < 600; index++)
+      expect((await app.inject({ url: "/gate/oidc/start" })).statusCode).toBe(302);
+    expect((await signIn({ sub: "u-1" })).statusCode).toBe(303);
+  });
+
+  it("finishes a sign-in that a restart of the gateway came between", async () => {
+    const first = await fixture();
+    const start = await first.app.inject({ url: "/gate/oidc/start" });
+    const state = first.cookieOf(start.headers["set-cookie"], "mirror-oidc-state")!;
+    const callback = first.idp.authorize(String(start.headers.location), { sub: "u-1" });
+    const { app } = await first.restarted();
+    const done = await app.inject({ url: callback, headers: { cookie: state } });
+    expect(done.statusCode).toBe(303);
+    expect(first.cookieOf(done.headers["set-cookie"], USER_COOKIE)).toBeDefined();
+  });
+
+  it("begins again for a browser whose sign-in the gateway cannot read, begun before an update", async () => {
+    const { app, idp, cookieOf, store, login } = await fixture();
+    // The release before kept what belongs to a state in memory, and its states were not signed.
+    const state = randomBytes(24).toString("base64url");
+    const callback = `/gate/oidc/callback?code=old&state=${state}`;
+    const cookie = `mirror-oidc-state=${state}`;
+    const again = await app.inject({ url: callback, headers: { cookie } });
+    expect(again.statusCode).toBe(302);
+    expect(String(again.headers.location)).toContain(`${idp.issuer}authorize/`);
+    const done = await app.inject({
+      url: idp.authorize(String(again.headers.location), { sub: "u-1" }),
+      headers: { cookie: cookieOf(again.headers["set-cookie"], "mirror-oidc-state")! },
+    });
+    expect(done.statusCode).toBe(303);
+    // Never for another browser, nor for somebody signed in, who may have been linking an account.
+    expect((await app.inject({ url: callback })).statusCode).toBe(400);
+    const session = await login();
+    const linking = await app.inject({
+      url: callback,
+      headers: { cookie: `${cookie}; ${session}` },
+    });
+    expect(linking.statusCode).toBe(400);
+    expect(store.identities(store.bootstrapAdmin.id)).toEqual([]);
+  });
+
+  it("refuses a state that is too old, changed, or made for another purpose", async () => {
+    const { app, idp, cookieOf, advance, store, login } = await fixture();
+    const session = await login();
+    const started = async (url: string, cookie = "") => {
+      const start = await app.inject({ url, headers: { cookie } });
+      return {
+        state: cookieOf(start.headers["set-cookie"], "mirror-oidc-state")!.split("=")[1]!,
+        callback: idp.authorize(String(start.headers.location), { sub: "u-1" }),
+      };
+    };
+    const finish = ({ state, callback }: { state: string; callback: string }) =>
+      app.inject({
+        url: callback,
+        headers: { cookie: `mirror-oidc-state=${state}; ${session}` },
+      });
+    const old = await started("/gate/oidc/start");
+    advance(10 * 60_000);
+    expect((await finish(old)).statusCode).toBe(400);
+    // A sign-in's state made into one that links the external account to somebody.
+    const forged = await started("/gate/oidc/start");
+    const changed = forged.state.replace(".login.", `.link.${store.bootstrapAdmin.id}`);
+    expect(changed).not.toBe(forged.state);
+    const response = await finish({
+      state: changed,
+      callback: forged.callback.replace(forged.state, changed),
+    });
+    expect(response.statusCode).toBe(400);
+    expect(store.identities(store.bootstrapAdmin.id)).toEqual([]);
+    // Signed out, a too old one begins again instead.
+    expect(
+      (
+        await app.inject({
+          url: old.callback,
+          headers: { cookie: `mirror-oidc-state=${old.state}` },
+        })
+      ).statusCode,
+    ).toBe(302);
+  });
+
   it("applies the allow-list to first sign-ins", async () => {
     const { signIn } = await fixture({ allowedDomains: ["corp.com"] });
     expect(
@@ -380,14 +480,8 @@ describe("OIDC sign-in", () => {
   });
 
   it("refuses an identity linked to a local user once it leaves the allow-list", async () => {
-    const { app, store, signIn, cookieOf } = await fixture({ allowedGroups: ["rcb"] });
-    const login = await app.inject({
-      method: "POST",
-      url: "/gate",
-      headers: { "content-type": "application/x-www-form-urlencoded", origin: PUBLIC_ORIGIN },
-      payload: "username=admin&password=owner-password-1",
-    });
-    const session = cookieOf(login.headers["set-cookie"], USER_COOKIE)!;
+    const { store, signIn, login } = await fixture({ allowedGroups: ["rcb"] });
+    const session = await login();
     await signIn({ sub: "u-9", groups: ["rcb"] }, session, "/gate/oidc/link");
     expect(store.identities(store.bootstrapAdmin.id)).toHaveLength(1);
     expect((await signIn({ sub: "u-9", groups: ["rcb"] })).statusCode).toBe(303);
@@ -416,14 +510,8 @@ describe("OIDC sign-in", () => {
   });
 
   it("links an external account to a signed-in local user, once", async () => {
-    const { app, store, signIn, cookieOf } = await fixture();
-    const login = await app.inject({
-      method: "POST",
-      url: "/gate",
-      headers: { "content-type": "application/x-www-form-urlencoded", origin: PUBLIC_ORIGIN },
-      payload: "username=admin&password=owner-password-1",
-    });
-    const session = cookieOf(login.headers["set-cookie"], USER_COOKIE)!;
+    const { app, store, signIn, cookieOf, login } = await fixture();
+    const session = await login();
     const linked = await signIn(
       { sub: "u-9", email: "owner@corp.com" },
       session,

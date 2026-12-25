@@ -8,7 +8,7 @@ import { clearCookie, readCookie, secureCookie } from "./cookies";
 import { renderGatePage } from "./gate-page";
 import { isOwnOrigin } from "./origin";
 import { SESSION_COOKIE } from "./middleware";
-import { OidcError, type Oidc } from "./oidc";
+import { OidcError, OidcStaleError, type Oidc } from "./oidc";
 import { USER_SESSION_TTL_MS, UserStoreError, type UserStore } from "./users";
 
 export const USER_COOKIE = "__Host-mirror-user";
@@ -259,6 +259,10 @@ export function createUserGate(options: {
             const user = await oidc.signIn(done.profile);
             return signedIn(request.raw, reply, user, oidc.settings.sessionTtlMs, [clear]);
           } catch (error) {
+            // The provider still knows the person, so this takes them in without a word. Somebody
+            // signed in was linking an account, which starts only where they ask for it.
+            if (error instanceof OidcStaleError && !currentUser(request.raw))
+              return begin(reply, "login");
             reply.header("set-cookie", clear);
             if (error instanceof UserStoreError)
               return page(reply, error.statusCode, error.message);

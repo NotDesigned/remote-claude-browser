@@ -252,7 +252,12 @@ export async function startClientGateway(
     runtimeOf: (sid): ClientRuntime | undefined => registry.get(sid),
   });
   const { currentOwner, currentUser } = access;
-  const oidc = settings.oidc && createOidc(settings.oidc, { store: userStore });
+  const oidc =
+    settings.oidc &&
+    createOidc(settings.oidc, {
+      store: userStore,
+      key: createHmac("sha256", key).update("single sign-on").digest(),
+    });
   const gate = createUserGate({
     store: userStore,
     publicOrigin,
