@@ -399,6 +399,21 @@ describe("createPixelWindow", () => {
       expect(onError).not.toHaveBeenCalled();
     });
 
+    it("keeps the window of its group in the picture as the tab before leaves it late", async () => {
+      const { window, sendBrowser, listing, windows, moveOut } = setup();
+      moveOut.mockResolvedValue(false);
+      listing.current = [OWN];
+      await window.place("t", 1280, 1800, 1200);
+      windows.work = 7;
+      await window.settle("work");
+      await window.stepAside("t");
+      await window.place("work", 1280, 1800, 1200);
+      await window.restore("work");
+      await window.place("work", 1280, 1800, 1200);
+      await window.restore("t");
+      expect(done(sendBrowser, 7).at(-1)).toEqual({ left: 1280, top: -87 });
+    });
+
     it("is found where Claude has taken it, to the window of its group", async () => {
       const { window, sendBrowser, listing, windows, moveOut, minimizeWindow } = setup();
       listing.current = [OWN];

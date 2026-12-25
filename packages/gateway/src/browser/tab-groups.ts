@@ -10,8 +10,8 @@ export type TabGroups = ReadonlyMap<string, TabGroup>;
 
 /** After the worker's part of passkey/channel.ts, which brings it to the gateway. */
 export const TAB_GROUPS_WORKER = `
-// The gateway takes a worker that has said nothing to know of none.
-let toldGroups = "[]";
+// The first look is told in any case: the gateway may still have what the worker before it said.
+let toldGroups;
 let looking = Promise.resolve();
 const lookAtGroups = () => {
   looking = looking.then(async () => {

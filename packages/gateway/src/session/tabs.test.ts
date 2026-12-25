@@ -1063,6 +1063,8 @@ describe("tab groups", () => {
           browser.attach(target(targetId, more));
           browser.info({ targetId, type: "page", url: "https://shop.example/", title: targetId });
         },
+        retitle: (targetId: string, title: string) =>
+          browser.info({ targetId, type: "page", url: "https://shop.example/", title }),
         close: (targetId: string) => browser.detach(target(targetId)),
         /** What the strip shows, with the title of the group behind each tab in one. */
         async shows() {
@@ -1119,6 +1121,36 @@ describe("tab groups", () => {
     expect(await shows()).toEqual(["shop: Claude (MCP)", "mail", "work", "news", "panel"]);
     regroup();
     expect(await shows()).toEqual(["shop", "mail", "work", "news", "panel"]);
+    lifecycle.dispose();
+  });
+
+  it("let go of a tab that was in one before it was listed", async () => {
+    const { sessions, regroup } = setup();
+    const [{ open, shows, lifecycle }] = sessions;
+    open("shop");
+    regroup(["shop", claude], ["work", claude]);
+    open("work", { openerTabId: "shop", behind: true });
+    expect(await shows()).toEqual(["shop: Claude", "work: Claude"]);
+    regroup(["shop", claude]);
+    expect(await shows()).toEqual(["shop: Claude", "work"]);
+    lifecycle.dispose();
+  });
+
+  it("are shown while the title of some page never stops changing", async () => {
+    const { sessions, regroup } = setup();
+    const [{ open, retitle, lists, lifecycle }] = sessions;
+    open("shop");
+    open("ticker");
+    const storm = async () => {
+      for (let n = 0; n < 20; n++) {
+        retitle("ticker", `${n}`);
+        await vi.advanceTimersByTimeAsync(50);
+      }
+    };
+    await storm();
+    regroup(["shop", { ...claude, title: "🔔Claude" }]);
+    await storm();
+    expect(lists.at(-1)![0]).toMatchObject({ id: "shop", group: { title: "🔔Claude" } });
     lifecycle.dispose();
   });
 

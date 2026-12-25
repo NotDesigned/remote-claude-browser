@@ -108,8 +108,7 @@ it("tells which tab is in which group, in the browser's order, as that changes",
   for (const id of [1, 2, 3]) open(id);
   load();
   await settle();
-  // A browser without groups has nothing to tell.
-  expect(heard).toEqual([]);
+  expect(heard).toEqual([[]]);
 
   group([3], 7);
   group([3], 7, "⌛Claude", "orange");
@@ -140,7 +139,7 @@ it("tells which tab is in which group, in the browser's order, as that changes",
   expect(heard.at(-1)).toEqual([]);
 });
 
-it("forgets them while its worker is lost, and has them again from the next one", async () => {
+it("keeps them while its worker is lost, until the next one tells", async () => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const { heard, open, group, crash } = fakeBrowser();
   open(1);
@@ -149,11 +148,14 @@ it("forgets them while its worker is lost, and has them again from the next one"
   group([2], 8, "Claude (MCP)", "yellow");
   await settle();
   expect(heard.at(-1)).toHaveLength(2);
+  const told = heard.length;
   crash();
-  // Nobody hears that this one has ended.
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(heard.slice(told)).toEqual([heard[told - 1]]);
+  crash();
+  await settle();
+  group([1], -1);
   group([2], -1);
-  await vi.advanceTimersByTimeAsync(15_000);
+  await vi.advanceTimersByTimeAsync(30_000);
   expect(heard.at(-1)).toEqual([]);
-  await vi.advanceTimersByTimeAsync(1_000);
-  expect(heard.at(-1)).toEqual([["page-1", "Claude", "orange"]]);
 });

@@ -1276,8 +1276,14 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
         fullColourWanted = fullColourRequested;
         // Also the others then give up the shape they kept for the picture.
         if (msg.mode === "dom") return inMove(movePicture);
-        const state = tabs.get(front!);
-        return state ? change(state, msg.mode, qualityChanged) : Promise.resolve();
+        const enter = () => {
+          const state = tabs.get(front!);
+          return state && chosen === "px" ? change(state, "px", qualityChanged) : Promise.resolve();
+        };
+        // There is one place for the picture, and a tab before may still be on its way out of it.
+        const leaving = [...tabs.values()].filter((state) => !inFront(state) && state.pixelLease);
+        if (leaving.length === 0) return enter();
+        return Promise.all(leaving.map(({ queue }) => queue)).then(enter);
       };
       // A picture on its way to another tab need not begin there.
       if (msg.mode === "dom") chosen = "dom";

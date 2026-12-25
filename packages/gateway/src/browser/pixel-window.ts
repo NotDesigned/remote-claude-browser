@@ -529,7 +529,11 @@ export function createPixelWindow(deps: PixelWindowDeps): PixelWindow {
         if (!deps.tabs().includes(targetId) && beside(targetId, entry.windowId).length === 0)
           return void minimized.delete(entry.windowId);
         await wake(entry.windowId);
-        await move(entry.windowId, entry.home);
+        // A tab of its group shares it, and may be in the picture again by now.
+        const inPicture = [...placed.values()].some(
+          ({ windowId, aside }) => windowId === entry.windowId && !aside,
+        );
+        if (!inPicture) await move(entry.windowId, entry.home);
       }),
   };
 }

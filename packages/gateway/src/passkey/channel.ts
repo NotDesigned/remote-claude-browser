@@ -172,8 +172,6 @@ export function openPasskeyChannel(
         if (!open || browser.isAlive?.() === false) return;
         console.warn("The passkey extension is loaded again:", (error as Error).message);
         listener.lost();
-        // The next worker tells them anew, and only if there are any.
-        onTabGroups(new Map());
         await sleep(retryMs);
         retryMs = Math.min(2 * retryMs, MAX_RETRY_MS);
         if (open) await within(ANSWER_MS, extension.reload()).catch(() => undefined);

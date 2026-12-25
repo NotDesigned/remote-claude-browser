@@ -380,11 +380,11 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
 
   const scheduleTabsBroadcast = (): void => {
     if (disposed) return;
-    const version = ++broadcastVersion;
-    if (broadcastTimer !== undefined) clearTimeout(broadcastTimer);
+    // One that waits already is not put off: a title that never stops moving would hold back the rest.
+    if (broadcastTimer !== undefined) return;
     broadcastTimer = setTimeout(() => {
       broadcastTimer = undefined;
-      void publishTabs(version).catch(report);
+      void publishTabs(++broadcastVersion).catch(report);
     }, debounceMs);
     broadcastTimer.unref?.();
   };
@@ -404,6 +404,13 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     });
     placed.sort((a, b) => a.start - b.start || a.rank - b.rank);
     order.splice(0, order.length, ...placed.map(({ tab }) => tab));
+  };
+
+  /** Whether the groups of these tabs are others than the last list said. */
+  const groupsChanged = (): boolean => {
+    const before = grouped;
+    grouped = JSON.stringify(order.filter(groupOf).map((tab) => [tab, groupOf(tab)]));
+    return grouped !== before;
   };
 
   const publishCatchUp = (state: TabState): void => {
@@ -658,6 +665,8 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
       const place = target.panel ? order.indexOf(target.openerTabId!) + 1 : order.length;
       order.splice(place, 0, target.targetId);
       arrange();
+      // The list that comes with it says its group.
+      groupsChanged();
     }
     activeTabId ??= target.targetId;
     // A page's new window comes to the front, as it would in any browser.
@@ -717,10 +726,8 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     tabsMessage,
     regroup() {
       arrange();
-      const now = JSON.stringify(order.filter(groupOf).map((tab) => [tab, groupOf(tab)]));
       // As a rule they are another session's on the same browser.
-      if (now === grouped) return;
-      grouped = now;
+      if (!groupsChanged()) return;
       scheduleTabsBroadcast();
     },
     standsForTab: (tabId) => asleep.has(tabId) || woken.has(tabId),
