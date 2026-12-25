@@ -112,6 +112,8 @@ export interface UploadManager {
   readonly sessionId: string;
   prepare(tabId: string): Promise<FilePickMsg>;
   cancel(key: string): void;
+  /** How many bytes have come so far, while files are on their way. */
+  receiving(): number | undefined;
   upload(key: string, metadata: UploadMetadata, body: Readable): Promise<void>;
   close(): void;
 }
@@ -158,6 +160,7 @@ export async function createUploadManager(options: UploadManagerOptions): Promis
   const initialEnables: Promise<void>[] = [];
   let collectingInitialTargets = true;
   let closed = false;
+  let received = 0;
 
   await mkdir(uploadDir, { recursive: true });
 
@@ -403,6 +406,7 @@ export async function createUploadManager(options: UploadManagerOptions): Promis
       const pick = picks.get(key);
       if (pick) abandon(pick);
     },
+    receiving: () => ([...picks.values()].some(({ batch }) => batch) ? received : undefined),
     async upload(key, metadata, body) {
       validateMetadata(metadata, { maxFiles, maxFileBytes, maxTotalBytes });
       if (!(body instanceof Readable)) throw new UploadRequestError(400, "Upload body is required");
@@ -439,7 +443,7 @@ export async function createUploadManager(options: UploadManagerOptions): Promis
       const filePath = join(fileDir, sanitizeUploadName(metadata.name));
       try {
         await mkdir(fileDir, { recursive: true });
-        const limiter = byteLimiter(metadata.size);
+        const limiter = byteLimiter(metadata.size, (bytes) => (received += bytes));
         await pipeline(body, limiter.stream, createWriteStream(filePath, { flags: "wx" }), {
           signal: receiving.signal,
         });
@@ -587,11 +591,15 @@ function validateMetadata(
   }
 }
 
-function byteLimiter(maxBytes: number): { stream: Transform; received(): number } {
+function byteLimiter(
+  maxBytes: number,
+  onBytes: (count: number) => void,
+): { stream: Transform; received(): number } {
   let received = 0;
   const stream = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
       received += chunk.length;
+      onBytes(chunk.length);
       if (received > maxBytes) {
         callback(new UploadRequestError(413, "Upload body exceeds its declared size"));
         return;
