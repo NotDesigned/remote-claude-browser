@@ -22,19 +22,9 @@ export interface ClaudeExtension {
    * while the browser is still fetching the extension, as on its first start with it.
    */
   openPanel(targetId: string): Promise<string>;
-  /** Of a tab: the pages beside it in its window, and whether it is the one the window shows. */
-  placeOf(targetId: string): Promise<{ beside: string[]; front: boolean }>;
 }
 
-// These run in the gateway's own extension: only an extension knows which target is which tab.
-const PLACE = `async (id) => {
-  const pages = new Map((await chrome.debugger.getTargets()).map((t) => [t.tabId, t.id]));
-  const tab = [...pages].find(([, page]) => page === id)[0];
-  const { windowId, active } = await chrome.tabs.get(tab);
-  const others = (await chrome.tabs.query({ windowId })).filter((other) => other.id !== tab);
-  return { front: active, beside: others.map((other) => pages.get(other.id)) };
-}`;
-/** The panel is in no tab; its address names the one it works on. */
+/** The panel is in no tab; its address names the one it works on. For the gateway's own extension. */
 const PANEL = `async (id, page) => {
   const { enabled } = await chrome.management.get(id).catch(() => ({ enabled: false }));
   const targets = await chrome.debugger.getTargets();
@@ -69,7 +59,6 @@ export function createClaudeExtension(
     return found;
   };
   return {
-    placeOf: (target) => own.call(PLACE, target) as ReturnType<ClaudeExtension["placeOf"]>,
     async openPanel(page) {
       const look = () =>
         own.call(PANEL, id, page) as Promise<{ installed: boolean; panel?: string }>;

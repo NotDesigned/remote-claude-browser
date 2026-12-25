@@ -20,6 +20,7 @@ import { TabHub, type LiveTreeOptions, type RewriteStage } from "../hub/tabhub";
 import type { TargetRef } from "../types";
 import type { BrowserHandle, BrowserTargetInfo } from "../browser/launch";
 import type { ClientBrowserScope } from "../browser/client-scope";
+import type { TabGroups } from "../browser/tab-groups";
 
 type TabNavMsg = Extract<Up, { t: "nav" }>;
 type TabsMsg = Extract<Down, { t: "tabs" }>;
@@ -56,6 +57,8 @@ export interface TabLifecycleOpts {
   catchUp?(tab: string, hub: TabHub): void;
   /** A tab came to the front. */
   onFront?(tab: string): void;
+  /** The browser's tab groups, as they are now (`regroup` tells that they changed). */
+  groups?: TabGroups;
   /** The clock for how long tabs have been in the background (tests). */
   now?: () => number;
 }
@@ -76,11 +79,14 @@ export interface TabLifecycle {
   settled(): Promise<void>;
   /** An activation that will not be carried out: the next list answers it, naming the tab in front. */
   refuse(msg: TabNavMsg): void;
+  /** The browser's tab groups changed. */
+  regroup(): void;
   /** Whether this id is a tab without a page of its own: asleep, or since woken under another id. */
   standsForTab(tabId: string): boolean;
   /**
    * Background tabs out of sight for at least `idleMs` that could be put to sleep: not temporary
-   * (their login would be gone), on http(s), and neither opened by nor the opener of an open page.
+   * (their login would be gone), on http(s), in no tab group (the tab would leave it, and with it
+   * Claude's hands), and neither opened by nor the opener of an open page.
    */
   restCandidates(idleMs: number): string[];
   /** The tab was found busy: its time in the background starts again. */
@@ -141,6 +147,15 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
   const now = opts.now ?? Date.now;
   const report = (error: unknown): void => opts.onError?.(error);
   const order: string[] = [];
+  const groups: TabGroups = opts.groups ?? new Map();
+  /** The page a tab stands for in the browser: a side panel is no tab there. */
+  const pageOf = (tabId: string): string => {
+    const target = tabs.get(tabId)?.target;
+    return target?.panel ? target.openerTabId! : tabId;
+  };
+  const groupOf = (tabId: string) => groups.get(pageOf(tabId));
+  /** The groups of this session's tabs, as they were last announced. */
+  let grouped = "[]";
   let activeTabId: string | undefined;
   /** The tab viewers were last told to show, and sent the state of. */
   let shownTabId: string | undefined;
@@ -305,6 +320,7 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
 
   const tabEntry = (tabId: string, state: TabState, favicon: string | undefined): TabMeta => {
     const info = targetInfo.get(tabId);
+    const group = groupOf(tabId);
     return {
       id: tabId,
       url: info?.url ?? "",
@@ -316,6 +332,7 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
       active: tabId === activeTabId,
       ...(opts.browser.isTemporary?.(tabId) ? { temp: true } : {}),
       ...(state.target.panel ? { panel: true } : {}),
+      ...(group ? { group } : {}),
     };
   };
 
@@ -363,13 +380,37 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
 
   const scheduleTabsBroadcast = (): void => {
     if (disposed) return;
-    const version = ++broadcastVersion;
-    if (broadcastTimer !== undefined) clearTimeout(broadcastTimer);
+    // One that waits already is not put off: a title that never stops moving would hold back the rest.
+    if (broadcastTimer !== undefined) return;
     broadcastTimer = setTimeout(() => {
       broadcastTimer = undefined;
-      void publishTabs(version).catch(report);
+      void publishTabs(++broadcastVersion).catch(report);
     }, debounceMs);
     broadcastTimer.unref?.();
+  };
+
+  /**
+   * Puts the tabs of each group beside each other, in the browser's order, where the first of them
+   * is. A panel stays right of its page: both have the same place, and sorting keeps their order.
+   */
+  const arrange = (): void => {
+    const ranks = [...groups.keys()];
+    const starts = new Map<number, number>();
+    const placed = order.map((tab, index) => {
+      const group = groupOf(tab);
+      if (group && !starts.has(group.id)) starts.set(group.id, index);
+      const start = group ? starts.get(group.id)! : index;
+      return { tab, start, rank: ranks.indexOf(pageOf(tab)) };
+    });
+    placed.sort((a, b) => a.start - b.start || a.rank - b.rank);
+    order.splice(0, order.length, ...placed.map(({ tab }) => tab));
+  };
+
+  /** Whether the groups of these tabs are others than the last list said. */
+  const groupsChanged = (): boolean => {
+    const before = grouped;
+    grouped = JSON.stringify(order.filter(groupOf).map((tab) => [tab, groupOf(tab)]));
+    return grouped !== before;
   };
 
   const publishCatchUp = (state: TabState): void => {
@@ -409,7 +450,8 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     // that tab is active, and a page's own new window, or its closing, is news to it.
     if (changed || number !== undefined) opts.publish(listed());
     const state = tabs.get(tabId);
-    if (changed && state !== undefined) publishCatchUp(state);
+    // One in the picture is shown by that.
+    if (changed && state?.hub.mode === "dom") publishCatchUp(state);
   };
 
   const activate = async (tabId: string, number?: number): Promise<void> => {
@@ -444,7 +486,8 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     targetInfo.delete(tabId);
     // A tab put to sleep keeps its place in the strip.
     if (index >= 0 && !asleep.has(tabId)) order.splice(index, 1);
-    if (activeTabId === tabId) {
+    // Or it was the one to come there, of several that close at once.
+    if (activeTabId === tabId || (activeTabId === undefined && successor === tabId)) {
       activeTabId = undefined;
       // A window that closes, as one that only starts a download does by itself, returns to its opener.
       successor =
@@ -569,6 +612,7 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
         url !== undefined &&
         /^https?:/i.test(url) &&
         opts.browser.isTemporary?.(id) !== true &&
+        !groups.has(id) &&
         !openers.has(id) &&
         !(target.openerTabId !== undefined && tabs.has(target.openerTabId));
       return ok ? [id] : [];
@@ -620,6 +664,9 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
       // A side panel stands beside the page it works on.
       const place = target.panel ? order.indexOf(target.openerTabId!) + 1 : order.length;
       order.splice(place, 0, target.targetId);
+      arrange();
+      // The list that comes with it says its group.
+      groupsChanged();
     }
     activeTabId ??= target.targetId;
     // A page's new window comes to the front, as it would in any browser.
@@ -677,6 +724,12 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
       return tabs.get(tabId)?.hub;
     },
     tabsMessage,
+    regroup() {
+      arrange();
+      // As a rule they are another session's on the same browser.
+      if (!groupsChanged()) return;
+      scheduleTabsBroadcast();
+    },
     standsForTab: (tabId) => asleep.has(tabId) || woken.has(tabId),
     restCandidates,
     keepAwake(tabId) {

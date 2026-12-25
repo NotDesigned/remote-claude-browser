@@ -39,6 +39,14 @@ const REPLAY_TEXT_FOCUS_RULE = `
 `;
 
 /**
+ * What was pressed here has the focus here, too, such as a pane that scrolls, and with a key pressed
+ * after it the browser draws its own ring around it, in the colour of the person's system. The page's
+ * browser has its own focus and draws none. Any rule of the page's outweighs this one.
+ */
+const REPLAY_FOCUS_RING_RULE =
+  "@media (forced-colors: none) { :where(:focus-visible) { outline: none; } }";
+
+/**
  * Claude paints some image thumbnails on a canvas and keeps the same image in a transparent <img>
  * beside it. Canvas pixels are not mirrored, so the replay shows that <img> instead of a blank box.
  * insertRule accepts @supports on any browser, so one without :has() only skips hiding the canvas.
@@ -80,6 +88,7 @@ const REPLAY_PRESSED_RULE = `[${PRESSED_ATTRIBUTE}] { box-shadow: inset 0 0 0 10
 export const REPLAY_STYLE_RULES: readonly string[] = [
   REPLAY_CURSOR_PASSTHROUGH_RULE,
   REPLAY_TEXT_FOCUS_RULE,
+  REPLAY_FOCUS_RING_RULE,
   ...REPLAY_THUMBNAIL_RULES,
   ...REPLAY_ANCHOR_RULES,
   ...REPLAY_CARET_RULES,

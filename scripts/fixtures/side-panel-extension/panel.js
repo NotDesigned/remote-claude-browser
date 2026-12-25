@@ -38,3 +38,20 @@ on("#work-tab", async () => {
 });
 on("#shown-tab", async () => void (await chrome.tabs.create({ url: await page("/shown") })));
 on("#window", async () => void (await chrome.windows.create({ url: await page("/window") })));
+
+// It says by the group's title how it is getting on.
+const titles = ["⌛Claude", "🔔Claude", "✅Raincoats compared"];
+on("#next", async () => {
+  const { groupId } = await chrome.tabs.get(tabId);
+  await chrome.tabGroups.update(groupId, { title: titles[0] });
+  titles.push(titles.shift());
+});
+// As for a program that is connected to it: in a tab of its own, in the window last used.
+on("#program", async () => {
+  const { id: windowId } = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
+  const { id } = await chrome.tabs.create({ windowId, url: await page("/program"), active: false });
+  const group = await chrome.tabs.group({ tabIds: [id], createProperties: { windowId } });
+  await chrome.tabGroups.update(group, { title: "Claude (MCP)", color: "yellow" });
+  say("Opened");
+});
+on("#let-go", () => chrome.tabs.ungroup(tabId));

@@ -655,9 +655,10 @@ const PLAN = {
   favicon: favicon("#5b8a72"),
   active: true,
 };
+const group = { id: 1, title: "⌛Claude", color: "orange" };
 const TABS = [
-  PLAN,
-  { id: "chat", title: "周报草稿", url: "https://claude.ai/", active: false },
+  { ...PLAN, group },
+  { id: "chat", title: "周报草稿", url: "https://claude.ai/", active: false, group },
   {
     id: "docs",
     title: "开发文档",
