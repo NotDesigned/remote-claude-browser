@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.17.1] - 2026-12-25
+
+### 新增
+
+无
+
+### 变更
+
 - 安全：登录页的 `return` 参数只能回到工作台自己的页面，之前用 `/.//` 之类的写法可以把已登录的人带到别的网站。
 - 安全：任何人反复发起单点登录，不再能让其他人无法单点登录。进行中的单点登录在网关重启后可以继续；更新到这个版本时正在登录的人会自动重新走一次。
 - 安全：猜密码的限制按 IPv6 的 /64 网段计算，并且限制同一个用户名在 15 分钟内的错误次数；用自己的账号登录不再清掉对别人账号的错误次数。登录过且没有退出登录的设备不受别人猜密码的影响。
@@ -1336,7 +1354,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.0...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.1...HEAD
+[0.17.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.14.1...v0.15.0
