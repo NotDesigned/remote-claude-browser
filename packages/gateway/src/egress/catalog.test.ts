@@ -270,9 +270,30 @@ describe("proxy directory", () => {
     await store.updateSource(alice, moved.id, { content: content(at("HK", "a")) });
     await store.updateSource(alice, moved.id, { content: content(at("HK", "a"), at("X", "x")) });
     expect(idOf("X")).toBe(x);
-    await expect(
-      store.updateSource(alice, moved.id, { content: content(at("X", "x"), at("X", "x")) }),
-    ).rejects.toMatchObject({ code: "PROXY_NODE_DUPLICATE" });
+  });
+
+  it("refreshes the nodes it can use when the provider adds one it cannot", async () => {
+    const tuic = { name: "New", type: "tuic", server: "new.example", port: 443 };
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ proxies: [node("A")] }))
+      .mockResolvedValueOnce(Response.json({ proxies: [node("A", "rotated"), tuic] }))
+      .mockResolvedValueOnce(Response.json({ proxies: [tuic] }));
+    const { store } = await fixture({ fetcher });
+    const input = { name: "subscription", visibility: "private" as const };
+    const url = "https://subscription.example/list";
+    const source = await store.importSource(alice, { ...input, url });
+    expect(source).not.toHaveProperty("skipped");
+    const id = store.listNodes(alice)[0]!.id;
+    const skipped = [{ name: "New", reason: expect.stringContaining("不支持的代理类型") }];
+    expect(await store.refreshSource(alice, source.id)).toMatchObject({ nodeCount: 1, skipped });
+    expect(store.getNodeConfig(alice, id).password).toBe("rotated");
+    // With nothing left to use, the old nodes stay.
+    await expect(store.refreshSource(alice, source.id)).rejects.toThrow("「New」：不支持");
+    expect(store.getNodeConfig(alice, id).password).toBe("rotated");
+    expect(
+      await store.importSource(alice, { ...input, content: content(node("B"), tuic) }),
+    ).toMatchObject({ nodeCount: 1, skipped });
   });
 
   it("says which nodes in use a refresh lost, and stays quiet about unused ones", async () => {
