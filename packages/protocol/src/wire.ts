@@ -64,6 +64,26 @@ export type TabId = string;
 export const Mod = { Alt: 1, Ctrl: 2, Meta: 4, Shift: 8 } as const;
 export type Mods = number;
 
+/** The colours a browser has for its tab groups. */
+export const TAB_GROUP_COLORS = [
+  "grey",
+  "blue",
+  "red",
+  "yellow",
+  "green",
+  "pink",
+  "purple",
+  "cyan",
+  "orange",
+] as const;
+
+/** A tab group of the browser, such as the Claude extension makes of the tabs it works in. */
+export interface TabGroup {
+  id: number;
+  title: string;
+  color: (typeof TAB_GROUP_COLORS)[number];
+}
+
 export interface TabMeta {
   id: TabId;
   url: string;
@@ -82,6 +102,8 @@ export interface TabMeta {
   asleep?: boolean;
   /** The Claude extension's side panel, which works on another of these tabs. */
   panel?: boolean;
+  /** Its tab group. The tabs of one stand beside each other. */
+  group?: TabGroup;
 }
 
 export interface PresenceEntry {

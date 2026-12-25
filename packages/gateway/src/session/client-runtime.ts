@@ -172,6 +172,7 @@ export async function createClientRuntime(
       ? {}
       : { catchUp: (tab: string, hub: TabHub) => deps.catchUpViewers!(sid, tab, hub) }),
     onFront: (tab) => dialogs.onFront(tab),
+    groups: account.tabGroups,
   });
   const dialogs = createPageDialogs({
     sid,

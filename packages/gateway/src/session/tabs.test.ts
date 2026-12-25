@@ -3,6 +3,8 @@ import {
   IncrementalSource,
   type AgentMsg,
   type Down,
+  type TabGroup,
+  type TabMeta,
   type eventWithTime,
 } from "@mirror/protocol";
 import { openAssetToken } from "../assets/token";
@@ -989,6 +991,135 @@ describe("createTabLifecycle", () => {
     expect(message.tabs.map(({ id, active }) => ({ id, active }))).toEqual([
       { id: "created-tab", active: true },
     ]);
+    lifecycle.dispose();
+  });
+});
+
+describe("tab groups", () => {
+  afterEach(() => vi.useRealTimers());
+  const claude: TabGroup = { id: 7, title: "Claude", color: "orange" };
+  const other: TabGroup = { id: 8, title: "Claude (MCP)", color: "yellow" };
+
+  /** Two sessions on one browser, whose groups `regroup` changes as the account pool does. */
+  function setup() {
+    vi.useFakeTimers();
+    const groups = new Map<string, TabGroup>();
+    const session = (now = 0) => {
+      const browser = new MockBrowser();
+      const lists: TabMeta[][] = [];
+      const lifecycle = createTabLifecycle({
+        browser,
+        agentLink: {
+          msgs: () => new MessageQueue(),
+          sendCmd: async () => ({ reqId: 1, ok: true }),
+        },
+        sessionId: "session",
+        assetTokenKey: Buffer.alloc(32, 7),
+        publish: (message) => void (message.t === "tabs" && lists.push(message.tabs)),
+        groups,
+        now: () => (now += 1_000),
+      });
+      const target = (targetId: string, more: Partial<TargetRef> = {}): TargetRef => ({
+        targetId,
+        sessionId: `cdp-${targetId}`,
+        type: "page",
+        ...more,
+      });
+      return {
+        lifecycle,
+        lists,
+        open(targetId: string, more?: Partial<TargetRef>) {
+          browser.attach(target(targetId, more));
+          browser.info({ targetId, type: "page", url: "https://shop.example/", title: targetId });
+        },
+        close: (targetId: string) => browser.detach(target(targetId)),
+        /** What the strip shows, with the title of the group behind each tab in one. */
+        async shows() {
+          await vi.advanceTimersByTimeAsync(400);
+          return lists.at(-1)!.map(({ id, group }) => (group ? `${id}: ${group.title}` : id));
+        },
+      };
+    };
+    const sessions = [session(), session()] as const;
+    return {
+      sessions,
+      regroup(...now: [string, TabGroup][]) {
+        groups.clear();
+        for (const [tab, group] of now) groups.set(tab, group);
+        for (const { lifecycle } of sessions) lifecycle.regroup();
+      },
+    };
+  }
+
+  it("keep their tabs beside each other in the browser's order, each with its panel", async () => {
+    const { sessions, regroup } = setup();
+    const [{ open, close, shows, lifecycle }] = sessions;
+    for (const id of ["shop", "news", "mail"]) open(id);
+    open("panel", { openerTabId: "news", panel: true, behind: true });
+    regroup(["news", claude]);
+    expect(await shows()).toEqual(["shop", "news: Claude", "panel: Claude", "mail"]);
+    // One that Claude opens may be grouped before it is attached, or after.
+    regroup(["work", claude], ["news", claude]);
+    open("work", { openerTabId: "panel", behind: true });
+    open("more", { openerTabId: "panel", behind: true });
+    regroup(["work", claude], ["news", claude], ["more", claude]);
+    expect(await shows()).toEqual([
+      "shop",
+      "work: Claude",
+      "news: Claude",
+      "panel: Claude",
+      "more: Claude",
+      "mail",
+    ]);
+    const waiting = { ...claude, title: "🔔Claude", color: "red" } as const;
+    regroup(["news", waiting], ["more", waiting], ["shop", other], ["mail", other]);
+    expect(await shows()).toEqual([
+      "shop: Claude (MCP)",
+      "mail: Claude (MCP)",
+      "work",
+      "news: 🔔Claude",
+      "panel: 🔔Claude",
+      "more: 🔔Claude",
+    ]);
+    expect(sessions[0].lists.at(-1)!.at(4)).toMatchObject({ panel: true, group: waiting });
+    // Closed, it is in no list, whatever the browser says of its group.
+    close("more");
+    regroup(["shop", other]);
+    expect(await shows()).toEqual(["shop: Claude (MCP)", "mail", "work", "news", "panel"]);
+    regroup();
+    expect(await shows()).toEqual(["shop", "mail", "work", "news", "panel"]);
+    lifecycle.dispose();
+  });
+
+  it("are shown to each session with its own tabs, and only when these are concerned", async () => {
+    const { sessions, regroup } = setup();
+    const [ada, bob] = sessions;
+    ada.open("ada");
+    ada.open("adas other");
+    bob.open("bob");
+    await ada.shows();
+    await bob.shows();
+    const before = bob.lists.length;
+    regroup(["ada", claude], ["adas other", claude]);
+    expect(await ada.shows()).toEqual(["ada: Claude", "adas other: Claude"]);
+    await bob.shows();
+    expect(bob.lists).toHaveLength(before);
+    regroup(["ada", claude], ["bob", claude], ["adas other", other]);
+    expect(await ada.shows()).toEqual(["ada: Claude", "adas other: Claude (MCP)"]);
+    expect(await bob.shows()).toEqual(["bob: Claude"]);
+    for (const { lifecycle } of sessions) lifecycle.dispose();
+  });
+
+  it("do not lose a tab to sleep", async () => {
+    const { sessions, regroup } = setup();
+    const [{ open, shows, lifecycle }] = sessions;
+    for (const id of ["shop", "news", "mail"]) open(id);
+    regroup(["news", claude]);
+    await shows();
+    expect(lifecycle.restCandidates(0)).toEqual(["mail"]);
+    expect(await lifecycle.rest("news")).toBe(false);
+    regroup();
+    expect(lifecycle.restCandidates(0)).toEqual(["news", "mail"]);
     lifecycle.dispose();
   });
 });

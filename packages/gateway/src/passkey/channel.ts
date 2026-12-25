@@ -5,9 +5,12 @@
  * (chrome.webAuthenticationProxy), and pages see their native functions. The gateway stays attached
  * to the extension's worker and asks it for the next events: a worker that is awake but not
  * attached would take a request without the gateway hearing of it. An attached one is never stopped
- * for being idle; one that does not answer has crashed and is loaded again.
+ * for being idle; one that does not answer has crashed and is loaded again. What the extension has to
+ * tell of tab groups comes the same way (browser/tab-groups.ts).
  */
+import type { TabGroup } from "@mirror/protocol";
 import type { BrowserHandle } from "../browser/launch";
+import type { TabGroups } from "../browser/tab-groups";
 
 /** The longest request the gateway takes from a page, in characters. */
 export const MAX_REQUEST_LENGTH = 64 * 1024;
@@ -116,6 +119,7 @@ export function openPasskeyChannel(
   browser: Pick<BrowserHandle, "send" | "isAlive">,
   extension: Extension,
   listener: PasskeyListener,
+  onTabGroups: (groups: TabGroups) => void = () => {},
 ): PasskeyChannel {
   let open = true;
   let session: string | undefined;
@@ -152,7 +156,10 @@ export function openPasskeyChannel(
         retryMs = RETRY_MS;
         while (open) {
           const events = await within(QUIET_MS + ANSWER_MS, evaluate(id, "nextPasskeyEvents()"));
-          if (open) for (const event of events as PasskeyEvent[]) listener.event(event);
+          if (!open) return;
+          for (const event of events as (PasskeyEvent | { groups: Iterable<[string, TabGroup]> })[])
+            if ("groups" in event) onTabGroups(new Map(event.groups));
+            else listener.event(event);
         }
       } catch (error) {
         session = undefined;
@@ -161,6 +168,8 @@ export function openPasskeyChannel(
         if (!open || browser.isAlive?.() === false) return;
         console.warn("The passkey extension is loaded again:", (error as Error).message);
         listener.lost();
+        // The next worker tells them anew, and only if there are any.
+        onTabGroups(new Map());
         await sleep(retryMs);
         retryMs = Math.min(2 * retryMs, MAX_RETRY_MS);
         if (open) await within(ANSWER_MS, extension.reload()).catch(() => undefined);
