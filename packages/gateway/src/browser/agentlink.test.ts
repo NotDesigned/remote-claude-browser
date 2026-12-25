@@ -458,11 +458,17 @@ describe("createAgentLink", () => {
     }
   });
 
-  it("rejects a command after the fixed three-second timeout", async () => {
+  it.each([
+    ["the page does not answer", "Runtime.callFunctionOn"],
+    ["its bridge does not, as behind a dialog", "Runtime.evaluate"],
+  ])("rejects a command after the fixed three-second timeout when %s", async (_, silent) => {
     vi.useFakeTimers();
     try {
       const target: TargetRef = { targetId: "page-1", sessionId: "session-1", type: "page" };
       const browser = new MockBrowser(target);
+      const { send } = browser;
+      browser.send = (session, method, params) =>
+        method === silent ? new Promise(() => {}) : send(session, method, params);
       const link = createAgentLink(browser);
       browser.emit(10, 0, hello(10), 100);
 

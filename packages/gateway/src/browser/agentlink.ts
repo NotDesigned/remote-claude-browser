@@ -401,14 +401,9 @@ export function createAgentLink(browser: BrowserHandle, options: AgentLinkOption
     },
     async sendCmd(targetId: string, input: AgentCmdInput, frameId?: string): Promise<CmdRes> {
       const state = statesByTarget.get(targetId);
-      if (state === undefined) return Promise.reject(detachedError(targetId));
-      if (frameId === undefined) {
-        if (state.docId === undefined) {
-          return Promise.reject(new Error(`Agent target ${targetId} has not announced a document`));
-        }
-        await state.bridgeReady;
-        if (statesByTarget.get(targetId) !== state) throw detachedError(targetId);
-      }
+      if (state === undefined) throw detachedError(targetId);
+      if (frameId === undefined && state.docId === undefined)
+        throw new Error(`Agent target ${targetId} has not announced a document`);
 
       const reqId = state.nextReqId++;
       const cmd = { ...input, reqId } as AgentCmd;
@@ -424,11 +419,16 @@ export function createAgentLink(browser: BrowserHandle, options: AgentLinkOption
           reject,
         });
 
-        void (
-          frameId === undefined
-            ? callAgentBridge(browser, state.target.sessionId, "command", [cmd])
-            : callFrameAgent(browser, state.target.sessionId, frameId, "command", [cmd])
-        ).catch((cause: unknown) => {
+        const { sessionId } = state.target;
+        const call = async () => {
+          if (frameId !== undefined)
+            return callFrameAgent(browser, sessionId, frameId, "command", [cmd]);
+          // It takes as long as a dialog that the page opened while it was loading.
+          await state.bridgeReady;
+          if (state.pending.has(reqId))
+            return callAgentBridge(browser, sessionId, "command", [cmd]);
+        };
+        void call().catch((cause: unknown) => {
           const pending = state.pending.get(reqId);
           if (pending === undefined) return;
           state.pending.delete(reqId);
