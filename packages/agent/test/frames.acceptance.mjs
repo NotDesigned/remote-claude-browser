@@ -1,9 +1,11 @@
 /**
  * Nested cross-origin frames send their documents once after loading, and not again for a font that a
  * script adds later: a frame's document sent again rebuilds it in the replay, under whoever is
- * already using it. AGENT_BUNDLE_PATH runs the check against another build of the agent.
+ * already using it. A frame that comes back from another site is followed. AGENT_BUNDLE_PATH runs the
+ * check against another build of the agent.
  */
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,7 +41,7 @@ const browser = await puppeteer.launch({
   ],
 });
 
-try {
+const newPage = async () => {
   const page = await browser.newPage();
   await page.evaluateOnNewDocument(() => {
     window.__mirror_chunks = [];
@@ -47,6 +49,27 @@ try {
       window.__mirror_emit = (payload) => window.__mirror_chunks.push(payload);
   });
   await page.evaluateOnNewDocument(AGENT_BUNDLE);
+  return page;
+};
+// localhost and 127.0.0.1 are two sites.
+const SITE = {
+  // Its stylesheet comes, and so its recording begins, after the frame has loaded.
+  "/shop": () =>
+    `<!doctype html><iframe src="http://localhost:${port}/bank"></iframe><link rel="stylesheet" href="/late.css">`,
+  "/bank": () => `<!doctype html><p>Bank asks</p><script>
+    onmessage = ({ data }) => data === "paid" && location.replace("http://127.0.0.1:${port}/paid");
+  </script>`,
+  "/paid": () => `<!doctype html><p>Payment accepted</p>`,
+};
+const server = createServer((request, response) => {
+  if (request.url === "/late.css") return void setTimeout(() => response.end(), 1_000);
+  response.setHeader("content-type", "text/html").end(SITE[request.url]?.() ?? "");
+});
+await new Promise((done) => server.listen(0, done));
+const { port } = server.address();
+
+try {
+  const page = await newPage();
   await page.goto(`data:text/html,${encodeURIComponent(PAGE)}`, { waitUntil: "load" });
   // Long past the ready messages and their answers, and the 250 ms between a frame's snapshots.
   await new Promise((done) => setTimeout(done, 3_000));
@@ -105,6 +128,19 @@ try {
   console.log(
     "Frames acceptance: each nested frame's document was sent once, its late font alone.",
   );
+
+  // A payment: the frame is another site's when recording begins, and then comes back to this one's.
+  const shop = await newPage();
+  await shop.goto(`http://127.0.0.1:${port}/shop`, { waitUntil: "load" });
+  await shop.waitForFunction(() => window.__mirror_chunks.join("").includes("Bank asks"));
+  await shop.evaluate(() => frames[0].postMessage("paid", "*"));
+  await shop
+    .waitForFunction(() => window.__mirror_chunks.join("").includes("Payment accepted"), {
+      timeout: 5_000,
+    })
+    .catch(() => assert.fail("the page a frame came back to was not sent"));
+  console.log("Frames acceptance: a frame that comes back to the page's own site is followed.");
 } finally {
   await browser.close();
+  server.close();
 }

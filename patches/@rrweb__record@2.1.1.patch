@@ -65,7 +65,7 @@ index b143dd4af725e383dee82b164275c6c78cfbd5c7..6017bab9f4eaead324780dd904fcc1c5
  
  export { }
 diff --git a/dist/record.js b/dist/record.js
-index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..14156efde12a418b2adae6615e59451cf5578eab 100644
+index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..745142e9d7b6b0275fbb4fa45b39e8be6a22ac8c 100644
 --- a/dist/record.js
 +++ b/dist/record.js
 @@ -96,6 +96,60 @@ const testableMethods = {
@@ -258,7 +258,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..14156efde12a418b2adae6615e59451c
        const pixelBuffer = new Uint32Array(
          // eslint-disable-next-line @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access
          originalGetImageData.call(
-@@ -839,6 +941,13 @@ function needMaskingText(node, maskTextClass, maskTextSelector, checkAncestors)
+@@ -839,11 +941,20 @@ function needMaskingText(node, maskTextClass, maskTextSelector, checkAncestors)
    }
    return false;
  }
@@ -272,7 +272,14 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..14156efde12a418b2adae6615e59451c
  function onceIframeLoaded(iframeEl, listener, iframeLoadTimeout) {
    const win = iframeEl.contentWindow;
    if (!win) {
-@@ -851,47 +960,60 @@ function onceIframeLoaded(iframeEl, listener, iframeLoadTimeout) {
+     return;
+   }
++  // Another site's document is not read here, and may give way to one of this site.
++  onIframeLoadEvent(iframeEl, listener);
+   let fired = false;
+   let readyState;
+   try {
+@@ -851,47 +962,58 @@ function onceIframeLoaded(iframeEl, listener, iframeLoadTimeout) {
    } catch (error) {
      return;
    }
@@ -300,7 +307,6 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..14156efde12a418b2adae6615e59451c
    if (win.location.href !== blankUrl || iframeEl.src === blankUrl || iframeEl.src === "") {
 -    setTimeout(listener, 0);
 -    return iframeEl.addEventListener("load", listener);
-+    onIframeLoadEvent(iframeEl, listener);
 +    const doc = win.document;
 +    return setTimeout(() => {
 +      const now = iframeEl.contentDocument;
@@ -310,12 +316,10 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..14156efde12a418b2adae6615e59451c
 +    }, 0);
    }
 -  iframeEl.addEventListener("load", listener);
--}
+ }
 -function onceStylesheetLoaded(link, listener, styleSheetLoadTimeout) {
 -  let fired = false;
 -  let styleSheetLoaded;
-+  onIframeLoadEvent(iframeEl, listener);
-+}
 +const sheetListeners = /* @__PURE__ */ new WeakMap();
 +// Whatever makes a sheet come later than its element, or another one after it: a link switched on or
 +// pointed elsewhere, a sheet that waits for one it imports. As for a frame, one listener answers.
