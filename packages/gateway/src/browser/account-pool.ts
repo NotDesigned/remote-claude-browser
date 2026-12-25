@@ -205,9 +205,9 @@ export function createAccountPool(deps: AccountPoolDeps) {
       windowSize: identity.screen,
       onSignedIn: () => leaveSignInPages(deps.workspacesOn(id), pool, report),
       onLoginState: login.observe,
-      ...(hasClaude && extension
-        ? { claude: createClaudeExtension(browser, extension, standIn?.id) }
-        : {}),
+      placeOf: extension?.placeOf,
+      claude:
+        hasClaude && extension ? createClaudeExtension(browser, extension, standIn?.id) : undefined,
     });
     const sessionFrames = createSessionFrames(frameOwners);
     browser.onAttached((target) => sessionTargets.set(target.sessionId, target.targetId));

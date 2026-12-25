@@ -17,9 +17,20 @@ const WORKER_FILE = `worker-${createHash("sha256").update(WORKER).digest("hex").
 
 const ANSWER_MS = 3_000;
 
+/** Only an extension knows which target is which tab. */
+const PLACE = `async (id) => {
+  const pages = new Map((await chrome.debugger.getTargets()).map((t) => [t.tabId, t.id]));
+  const tab = [...pages].find(([, page]) => page === id)[0];
+  const { windowId, active } = await chrome.tabs.get(tab);
+  const others = (await chrome.tabs.query({ windowId })).filter((other) => other.id !== tab);
+  return { front: active, beside: others.map((other) => pages.get(other.id)) };
+}`;
+
 export interface Extension extends PasskeyExtension {
   /** Runs a function (its source) in the worker and returns what it resolves to. */
   call(source: string, ...args: string[]): Promise<unknown>;
+  /** Of a tab: the pages beside it in its window, and whether it is the one the window shows. */
+  placeOf(targetId: string): Promise<{ beside: string[]; front: boolean }>;
 }
 
 /**
@@ -57,29 +68,31 @@ export async function installExtension(
   const reload = () => sendBrowser("Extensions.loadUnpacked", { path: browserDirectory });
   const { id } = (await reload()) as { id: string };
   const attach = async () => browser.attachExtension?.(id);
+  const call: Extension["call"] = async (source, ...args) => {
+    const session = await attach();
+    if (session === undefined) throw new Error("The extension's worker is not there");
+    try {
+      const answer = browser.send(session, "Runtime.evaluate", {
+        expression: `(${source})(${args.map((arg) => JSON.stringify(arg)).join()})`,
+        awaitPromise: true,
+        returnByValue: true,
+      }) as Promise<{ result: { value: unknown }; exceptionDetails?: { text: string } }>;
+      // A worker that is being stopped never answers.
+      const { result, exceptionDetails } = await withDeadline(
+        answer,
+        ANSWER_MS,
+        "The extension's worker did not answer",
+      );
+      if (exceptionDetails) throw new Error(exceptionDetails.text);
+      return result.value;
+    } finally {
+      await sendBrowser("Target.detachFromTarget", { sessionId: session }).catch(() => {});
+    }
+  };
   return {
     attach,
     reload,
-    async call(source, ...args) {
-      const session = await attach();
-      if (session === undefined) throw new Error("The extension's worker is not there");
-      try {
-        const answer = browser.send(session, "Runtime.evaluate", {
-          expression: `(${source})(${args.map((arg) => JSON.stringify(arg)).join()})`,
-          awaitPromise: true,
-          returnByValue: true,
-        }) as Promise<{ result: { value: unknown }; exceptionDetails?: { text: string } }>;
-        // A worker that is being stopped never answers.
-        const { result, exceptionDetails } = await withDeadline(
-          answer,
-          ANSWER_MS,
-          "The extension's worker did not answer",
-        );
-        if (exceptionDetails) throw new Error(exceptionDetails.text);
-        return result.value;
-      } finally {
-        await sendBrowser("Target.detachFromTarget", { sessionId: session }).catch(() => {});
-      }
-    },
+    call,
+    placeOf: (target) => call(PLACE, target) as ReturnType<Extension["placeOf"]>,
   };
 }
