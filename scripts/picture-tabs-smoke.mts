@@ -150,6 +150,8 @@ try {
         (await field.inputValue()) === whole,
       { timeoutMs: 5_000, pollMs: 50 },
     );
+    // Off the links: over one, the browser says in the corner of the picture where it goes.
+    await page.mouse.move(host.x + host.width / 2, host.y + host.height / 2);
   };
   /** What is seen in the next frame once a tab was chosen, and which page lies under it. */
   const atOnce = (tab: "first" | "last") =>
