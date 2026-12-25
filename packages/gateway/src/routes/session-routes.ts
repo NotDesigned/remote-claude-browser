@@ -287,16 +287,15 @@ export function registerSessionRoutes(
       });
     },
   );
+  /** Whether the server works: one person's crashed page, listed in `pages`, is theirs to reload. */
   app.get("/healthz", async (_request, reply) => {
-    const alive = accounts.allAlive(),
-      pages = [...registry.values()].flatMap((runtime) =>
-        runtime.recovery.status().map(({ state }) => state),
-      );
-    const ok = alive && pages.length === 0;
-    return reply.code(ok ? 200 : 503).send({
-      ok,
+    const alive = accounts.allAlive();
+    return reply.code(alive ? 200 : 503).send({
+      ok: alive,
       browser: alive,
-      pages,
+      pages: [...registry.values()].flatMap((runtime) =>
+        runtime.recovery.status().map(({ state }) => state),
+      ),
       clients: registry.size,
     });
   });
