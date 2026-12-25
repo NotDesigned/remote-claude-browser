@@ -464,6 +464,7 @@ describe("createReturnedDocumentCheck", () => {
           event,
           () => null,
           () => null,
+          () => false,
         ),
       );
   };
