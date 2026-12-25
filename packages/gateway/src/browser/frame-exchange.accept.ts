@@ -1,6 +1,6 @@
 /**
  * Live acceptance for what a page and the person hand each other, from whichever frame it comes:
- * downloads and files for the page. A real Chromium with an account around it, as a
+ * copied text, downloads and files for the page. A real Chromium with an account around it, as a
  * session has it.
  *
  * Run from the repository root (CHROME_PATH names the browser):
@@ -39,6 +39,7 @@ async function waitFor<T>(
 /** How far below its page's top a frame is. */
 const DEPTH = 200;
 /** Where in a page to press for what. */
+const COPY = 10;
 const SAVE = 50;
 const CHOOSE = 90;
 const NOTHING = 150;
@@ -48,12 +49,25 @@ const PAGE = `<!doctype html><meta charset="utf-8"><title>Exchange</title>
   button, input, iframe { position: absolute; left: 0; width: 200px; height: 30px; margin: 0; border: 0; }
   iframe { top: ${DEPTH}px; width: 600px; height: 500px; }
 </style>
+<button style="top:0" onclick="copy()">Copy</button>
 <button style="top:40px" onclick="save()">Save</button>
 <input style="top:80px" type="file" onchange="tell('has ' + this.files[0].name)">
 <script>
   const tell = (what) => navigator.sendBeacon("/told", what + " " + document.URL);
   onload = () => tell("shown");
   onclick = ({ target }) => { if (target === document.documentElement) tell("pressed"); };
+  // What the page says to copy counts, and not what is selected.
+  document.oncopy = (event) => {
+    event.clipboardData.setData("text/plain", "from " + document.URL);
+    event.preventDefault();
+  };
+  const copy = () => {
+    const field = document.body.appendChild(document.createElement("textarea"));
+    field.value = "selected";
+    field.select();
+    document.execCommand("copy");
+    field.remove();
+  };
   // As many sites do it: this frame never shows anything.
   const save = () => {
     const frame = document.createElement("iframe");
@@ -202,12 +216,20 @@ try {
   ] as const) {
     const page = await open(url, documents, depth);
 
+    published.length = 0;
+    const copied = hearing();
+    await press(page, depth * DEPTH + COPY);
+    await copied("clip");
+
     const saved = hearing();
     await press(page, depth * DEPTH + SAVE);
     await saved("download", ({ name, state }) => name === "report.txt" && state === "done");
+    const copies = published.flatMap((message) => (message.t === "clip" ? [message.text] : []));
+    assert.equal(copies.length, 1, copies.join());
+    assert.match(copies[0]!, /^from http:/);
 
     await chooseFile(page, depth);
-    console.log(`download and upload work in ${frame}`);
+    console.log(`copy, download and upload work in ${frame}`);
   }
 
   // A frame's session stays as it goes from process to process.

@@ -216,6 +216,52 @@ describe("createAgentLink", () => {
     expect(publishClipboard).toHaveBeenCalledWith({ t: "clip", text: "server copy" }, "page-1");
   });
 
+  it("relays what is copied in a frame that shares the page's process, once", () => {
+    vi.useFakeTimers();
+    const target: TargetRef = { targetId: "page-1", sessionId: "session-1", type: "page" };
+    const browser = new MockBrowser(target);
+    const publishClipboard = vi.fn();
+    createAgentLink(browser, { publishClipboard });
+    const copy = (docId: number, msgId: number, text: string, window: number) =>
+      browser.emit(docId, msgId, { kind: "clip", docId, text } as unknown as AgentMsg, window);
+
+    browser.emit(10, 0, hello(10), 100);
+    browser.emit(30, 0, hello(30, false), 300);
+    copy(30, 1, "in the frame", 300);
+    copy(10, 1, "in the page", 100);
+    // This window has two agents, and the second comes too late for what the page gave.
+    copy(40, 0, "twice", 400);
+    browser.emit(41, 0, hello(41, false), 400);
+    copy(41, 1, "", 400);
+    copy(40, 1, "again", 400);
+    copy(41, 2, "", 400);
+    // What a page writes itself goes by the second agent alone.
+    vi.advanceTimersByTime(1_000);
+    copy(41, 3, "written", 400);
+    vi.useRealTimers();
+
+    expect(publishClipboard.mock.calls.map(([message]) => message.text)).toEqual([
+      "in the frame",
+      "in the page",
+      "twice",
+      "again",
+      "written",
+    ]);
+  });
+
+  it("relays what is copied in a frame of another site that has frames too", () => {
+    const target: TargetRef = { targetId: "frame-1", sessionId: "session-1", type: "iframe" };
+    const browser = new MockBrowser(target);
+    const publishClipboard = vi.fn();
+    createAgentLink(browser, { publishClipboard });
+
+    browser.emit(10, 0, hello(10, false), 100);
+    browser.emit(20, 0, hello(20, false), 200);
+    browser.emit(10, 1, { kind: "clip", docId: 10, text: "code" } as unknown as AgentMsg, 100);
+
+    expect(publishClipboard).toHaveBeenCalledWith({ t: "clip", text: "code" }, "frame-1");
+  });
+
   it("relays each frame of the page's sound once, from its current document alone", () => {
     const target: TargetRef = { targetId: "page-1", sessionId: "session-1", type: "page" };
     const browser = new MockBrowser(target);
