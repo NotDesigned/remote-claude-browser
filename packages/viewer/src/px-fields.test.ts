@@ -2,8 +2,8 @@ import type { Box, ScrollArea } from "@mirror/protocol";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createFieldHoles } from "./px-fields";
 
-/** A page of 400 by 700 with one field, which is so high here and ends so far down. */
-function setup({ glass = false, film }: { glass?: boolean; film?: Box } = {}) {
+/** A page of 400 by 700 with one field, which is so high here and ends so far down; or one more `behind`. */
+function setup({ glass, film, behind }: { glass?: boolean; film?: Box; behind?: Box } = {}) {
   let height = 50;
   let end = 600;
   let typing = false;
@@ -23,17 +23,21 @@ function setup({ glass = false, film }: { glass?: boolean; film?: Box } = {}) {
     documentElement: { clientWidth: 400, clientHeight: 700 },
     defaultView: view,
     querySelectorAll: (selectors: string) =>
-      selectors === "iframe" ? [] : /video/.test(selectors) ? films : [field],
-    elementFromPoint: () => field,
+      selectors === "iframe" ? [] : /video/.test(selectors) ? films : here,
+    elementFromPoint: (_x: number, y: number) =>
+      other && (y < end - height || y >= end) ? other : field,
   };
-  const field = {
-    ownerDocument: document,
-    parentElement: null,
-    localName: "textarea",
-    isConnected: true,
-    getBoundingClientRect: () => edges({ x: 20, y: end - height, w: 360, h: height }),
-    contains: (other: unknown) => other === field,
+  const fieldAt = (box: () => Box) => {
+    const field = {
+      ...{ ownerDocument: document, parentElement: null, localName: "textarea", isConnected: true },
+      getBoundingClientRect: () => edges(box()),
+      contains: (other: unknown) => other === field,
+    };
+    return field;
   };
+  const field = fieldAt(() => ({ x: 20, y: end - height, w: 360, h: height }));
+  const other = behind && fieldAt(() => behind);
+  const here = other ? [field, other] : [field];
   const canvas = { style: { clipPath: "" }, getBoundingClientRect: whole };
   const frame = { contentDocument: document, clientWidth: 400, getBoundingClientRect: whole };
   const all: ScrollArea[] = [{ x: 0, y: 0, w: 400, h: 700, top: 0, max: 900, still: [] }];
@@ -46,6 +50,14 @@ function setup({ glass = false, film }: { glass?: boolean; film?: Box } = {}) {
   return {
     fields,
     seen: () => canvas.style.clipPath !== "",
+    /** Whether the page is seen through the picture there. */
+    open: (x: number, y: number) =>
+      [...canvas.style.clipPath.matchAll(/M(\d+) (\d+)h(\d+)v(\d+)/g)].filter((part) => {
+        const [left, top, w, h] = part.slice(1).map(Number) as [number, number, number, number];
+        return x >= left && x < left + w && y >= top && y < top + h;
+      }).length %
+        2 ===
+      0,
     /** The page says how high it has the field, and where it ends there. */
     says: (high: number, at = 600) => fields.told([{ x: 20, y: at - high, w: 360, h: high }], all),
     grows(to: number) {
@@ -166,4 +178,17 @@ it("sees no field with something in it, or behind it, that is not here", () => {
   expect(seen({ glass: true, film: { ...behind, y: 0 } })).toBe(true);
   expect(seen({ glass: true })).toBe(true);
   expect(seen({ film: behind })).toBe(true);
+});
+
+it("sees a field that comes to lie over another one, and not the other any more", () => {
+  const behind = { x: 20, y: 415, w: 360, h: 50 };
+  const { fields, open, grows } = setup({ behind });
+  fields.told([{ x: 20, y: 550, w: 360, h: 50 }, behind]);
+  expect([420, 460, 500, 560].map((y) => open(200, y))).toEqual([true, true, false, true]);
+  // Both are there at 440 and below.
+  grows(160);
+  vi.advanceTimersByTime(16);
+  expect([420, 460, 500, 560].map((y) => open(200, y))).toEqual([true, true, true, true]);
+  fields.told([{ x: 20, y: 440, w: 360, h: 160 }]);
+  expect([420, 460, 500, 560].map((y) => open(200, y))).toEqual([false, true, true, true]);
 });

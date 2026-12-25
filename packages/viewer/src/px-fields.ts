@@ -9,6 +9,7 @@
 import { fieldBox, textFields, type Box, type ScrollArea } from "@mirror/protocol";
 import { frameTransform } from "./input/keyboard-reveal";
 import { isElement } from "./input/pointer";
+import { without } from "./px-scroll";
 
 /** The page rounds for itself, and a font may be a little higher here. */
 const SAME_PX = 3;
@@ -195,7 +196,7 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
     const from = canvas.getBoundingClientRect();
     const at = frame.getBoundingClientRect();
     const scale = at.width / (frame.clientWidth || 1);
-    let path = "";
+    const holes: Box[] = [];
     for (const field of aside === undefined ? shown : []) {
       let box = placeOf(field, frame.contentDocument);
       if (box === null) continue;
@@ -218,11 +219,18 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
       seen.set(field, { box });
       if (!page.some((theirs) => same(theirs, box!)))
         box = placeOf(cardOf(field), frame.contentDocument) ?? box;
-      const x = Math.floor(at.left - from.left + box.x * scale);
-      const y = Math.floor(at.top - from.top + box.y * scale);
-      const w = Math.ceil(box.w * scale);
-      path += `M${x} ${y}h${w}v${Math.ceil(box.h * scale)}h${-w}z`;
+      holes.push({
+        x: Math.floor(at.left - from.left + box.x * scale),
+        y: Math.floor(at.top - from.top + box.y * scale),
+        w: Math.ceil(box.w * scale),
+        h: Math.ceil(box.h * scale),
+      });
     }
+    // One that comes to lie over another: twice cut out is not cut out at all.
+    const path = holes
+      .flatMap((hole, at) => without(hole, holes.slice(0, at)))
+      .map(({ x, y, w, h }) => `M${x} ${y}h${w}v${h}h${-w}z`)
+      .join("");
     const whole = `M0 0h${Math.ceil(from.width)}v${Math.ceil(from.height)}h${-Math.ceil(from.width)}z`;
     const clip = path && `path(evenodd, "${whole}${path}")`;
     if (canvas.style.clipPath !== clip) canvas.style.clipPath = clip;
@@ -247,10 +255,11 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
     const before = [...shown];
     const alikes = placesIn(document).filter(({ box }) => page.some((there) => alike(box, there)));
     const here = alikes.filter(({ field }) => standsFor(field));
+    const others = page.filter((there) => !alikes.some(({ box }) => alike(box, there)));
     for (const field of before) {
       if (here.some((place) => place.field === field)) continue;
       const box = placeOf(field, document);
-      const grows = !sure && box !== null && page.some((there) => goesOn(box, there));
+      const grows = !sure && box !== null && others.some((there) => goesOn(box, there));
       if (!grows || !standsFor(field)) shown.delete(field);
     }
     for (const { field } of here) shown.add(field);
