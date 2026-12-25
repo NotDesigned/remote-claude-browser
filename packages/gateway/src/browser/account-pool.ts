@@ -4,8 +4,8 @@
  * session belong to which workspace. Accounts close when their Chrome dies or nobody used them for
  * a while; the session registry decides what happens to their workspaces.
  */
-import type { Down, ExitMetadata, FrontendUser, ThemePreference } from "@mirror/protocol";
-import { mkdir } from "node:fs/promises";
+import type { Down, ExitMetadata, FrontendUser, TabGroup, ThemePreference } from "@mirror/protocol";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createClaudeLoginTracker } from "../claude/signed-in";
 import { createThemeCopies } from "../claude/theme";
@@ -14,7 +14,8 @@ import type { ProxyCatalog } from "../egress/catalog";
 import { openPasskeyChannel } from "../passkey/channel";
 import type { PasskeyRelay } from "../passkey/relay";
 import { ClientSessionError } from "../session/clients";
-import { DEFAULT_PROFILE, type createProfileStore } from "../session/profiles";
+import { FIRST_PROFILE, type createProfileStore } from "../session/profiles";
+import type { TabLifecycle } from "../session/tabs";
 import type { TargetRef } from "../types";
 import { timed } from "../timing";
 import { createAgentLink, type VoiceAgentMsg } from "./agentlink";
@@ -25,11 +26,12 @@ import { createClaudeExtension } from "./claude-extension";
 import { afterSignInUrl, createClientBrowserPool } from "./client-scope";
 import { createAccountDisplay, type AccountDisplay } from "./display";
 import { profileBrowserOptions } from "./engine";
-import { installExtension } from "./extension";
+import { installExtension, type Extension } from "./extension";
 import { identityEnvironment, type BrowserIdentity } from "./identity";
 import { launchBrowser, type BrowserHandle, type BrowserTargetInfo } from "./launch";
 import { createPhoneTargetPreparer, waitForOwner } from "./phone-identity";
 import { connectRemoteBrowser } from "./remote";
+import type { TabGroups } from "./tab-groups";
 
 /** One account: its Chrome, and what the gateway keeps for that Chrome. */
 export interface Account extends ExitMetadata {
@@ -44,12 +46,18 @@ export interface Account extends ExitMetadata {
   agent: ReturnType<typeof createAgentLink>;
   themeCopies: ReturnType<typeof createThemeCopies>;
   downloads: Awaited<ReturnType<typeof createDownloadManager>>;
-  /** Zooms single tabs for the picture; absent when its browser takes no extension. */
+  /** The gateway's own; absent when its browser takes none. */
+  extension?: Extension;
+  /** The window each tab is in (pixel-window.ts). */
+  windowIds: Map<string, number>;
+  /** Zooms single tabs for the picture; absent without the extension. */
   browserZoom?: BrowserZoom;
   /** Its Chrome has Anthropic's extension "Claude" (claude-extension.ts). */
   claudeExtension: boolean;
   /** Its sites' passkey requests; absent when its browser takes no extension. */
   passkeys?: ReturnType<PasskeyRelay["open"]>;
+  /** Its browser's tab groups now; none are heard of without the Claude extension. */
+  tabGroups: TabGroups;
   frameOwners: Map<string, string>;
   sessionTargets: Map<string, string>;
   /** Since when no session has used it. */
@@ -86,12 +94,12 @@ const CHROME_ARGS = [
 
 export interface AccountPoolDeps {
   e2e: boolean;
-  /** Where the default profile's Chrome keeps its data, and the other profiles theirs. */
+  /** Where FIRST_PROFILE's Chrome keeps its data, and the other profiles theirs. */
   defaultBrowserDirectory: string;
   accountsDir: string;
   /** Chrome shows its windows on a display of the account's own. */
   headful: boolean;
-  /** A browser started elsewhere, used as the default profile's instead of starting one. */
+  /** A browser started elsewhere, used as FIRST_PROFILE's instead of starting one. */
   externalBrowserUrl?: string;
   /** Whether a profile broker gives profiles their own exits. */
   runtimeEnabled: boolean;
@@ -110,7 +118,9 @@ export interface AccountPoolDeps {
   isPhoneSession(sid: string): boolean;
   isClosing(sid: string): boolean;
   /** The running workspaces on the account. */
-  workspacesOn(accountId: string): Iterable<WorkspacePages>;
+  workspacesOn(
+    accountId: string,
+  ): Iterable<WorkspacePages & { tabs: Pick<TabLifecycle, "regroup"> }>;
   themeOf(sid: string): ThemePreference;
   publish(sid: string, message: Down): void;
   /** A page started or stopped using the microphone, or sent sound. */
@@ -159,7 +169,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
   // The runtime sets it up; without one there is no policy of the profile's own to ask for it.
   const claudeExtensionAvailable = deps.runtimeEnabled || deps.claudeStandIn !== undefined;
   const accountDir = (id: string) =>
-    id === DEFAULT_PROFILE ? deps.defaultBrowserDirectory : join(deps.accountsDir, id);
+    id === FIRST_PROFILE ? deps.defaultBrowserDirectory : join(deps.accountsDir, id);
 
   async function buildAccount(
     id: string,
@@ -172,6 +182,10 @@ export function createAccountPool(deps: AccountPoolDeps) {
   ): Promise<Account> {
     const downloadDir = join(dir, "downloads");
     await mkdir(downloadDir, { recursive: true });
+    // What pages were given goes with their session, but for that of a gateway that was killed.
+    await rm(join(dir, "uploads"), { recursive: true, force: true }).catch((error: unknown) =>
+      report("old uploads stay", error),
+    );
     const extension = await installExtension(
       browser,
       join(dir, "zoom-extension"),
@@ -191,6 +205,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
           })) as { id: string })
         : undefined;
     const frameOwners = new Map<string, string>();
+    const windowIds = new Map<string, number>();
     const sessionTargets = new Map<string, string>();
     const login = createClaudeLoginTracker(browser, sessionTargets, {
       // A temporary tab's login (an email link opened there) is not the profile's. The pool is
@@ -205,21 +220,29 @@ export function createAccountPool(deps: AccountPoolDeps) {
       windowSize: identity.screen,
       onSignedIn: () => leaveSignInPages(deps.workspacesOn(id), pool, report),
       onLoginState: login.observe,
-      ...(hasClaude && extension
-        ? { claude: createClaudeExtension(browser, extension, standIn?.id) }
-        : {}),
+      placeOf: extension?.placeOf,
+      claude:
+        hasClaude && extension ? createClaudeExtension(browser, extension, standIn?.id) : undefined,
     });
     const sessionFrames = createSessionFrames(frameOwners);
     browser.onAttached((target) => sessionTargets.set(target.sessionId, target.targetId));
     browser.onDetached((target) => {
+      windowIds.delete(target.targetId);
       if (sessionTargets.get(target.sessionId) === target.targetId)
         sessionTargets.delete(target.sessionId);
       sessionFrames.detached(target.sessionId);
     });
-    browser.onSessionEvent("Page.frameNavigated", (session, event) => {
-      const target = sessionTargets.get(session),
-        owner = target ? pool.ownerOf(target) : undefined;
-      if (owner) sessionFrames.navigated(session, event.frame, owner);
+    const ownerOn = (session: string) => {
+      const target = sessionTargets.get(session);
+      return target ? pool.ownerOf(target) : undefined;
+    };
+    browser.onSessionEvent("Page.frameStartedNavigating", (session, { frameId }) => {
+      const owner = ownerOn(session);
+      if (owner) sessionFrames.started(session, frameId, owner);
+    });
+    browser.onSessionEvent("Page.frameNavigated", (session, { frame }) => {
+      const owner = ownerOn(session);
+      if (owner) sessionFrames.navigated(session, frame, owner);
     });
     const preparePhoneTarget = createPhoneTargetPreparer({
       send: browser.send,
@@ -272,10 +295,15 @@ export function createAccountPool(deps: AccountPoolDeps) {
       pool.dispose();
       throw error;
     });
+    const tabGroups = new Map<string, TabGroup>();
     const passkeys =
       extension &&
       deps.passkeys?.open(id, browser, (listener) =>
-        openPasskeyChannel(browser, extension, listener),
+        openPasskeyChannel(browser, extension, listener, (groups) => {
+          tabGroups.clear();
+          for (const [tab, group] of groups) tabGroups.set(tab, group);
+          for (const { tabs } of deps.workspacesOn(id)) tabs.regroup();
+        }),
       );
     await passkeys?.ready;
     return {
@@ -290,6 +318,8 @@ export function createAccountPool(deps: AccountPoolDeps) {
       agent,
       themeCopies,
       downloads,
+      extension,
+      windowIds,
       browserZoom:
         extension &&
         createBrowserZoom({
@@ -300,6 +330,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
         }),
       claudeExtension: hasClaude,
       passkeys,
+      tabGroups,
       frameOwners,
       sessionTargets,
       unusedSince: null,
@@ -321,7 +352,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
     if (!pending) {
       pending = (async () => {
         if (!profiles.has(id)) throw new ClientSessionError(404, "PROFILE_UNKNOWN", "没有这个账号");
-        if (id !== DEFAULT_PROFILE && deps.externalBrowserUrl)
+        if (id !== FIRST_PROFILE && deps.externalBrowserUrl)
           throw new ClientSessionError(
             503,
             "PROFILE_UNSUPPORTED",
@@ -580,29 +611,39 @@ export const MAX_FRAMES_PER_SESSION = 1024;
  */
 export function createSessionFrames(frameOwners: Map<string, string>) {
   const bySession = new Map<string, Set<string>>();
+  const framesOf = (session: string) => {
+    let frames = bySession.get(session);
+    if (!frames) bySession.set(session, (frames = new Set()));
+    return frames;
+  };
   /** A frame swapped into another process is reported by both sessions; the other keeps it. */
   const drop = (frame: string) => {
     for (const frames of bySession.values()) if (frames.has(frame)) return;
     frameOwners.delete(frame);
   };
+  const forget = (frames: Set<string>, frame: string) => {
+    frames.delete(frame);
+    drop(frame);
+  };
+  /** The frame is the session's most recent one. */
+  const started = (session: string, frame: string, owner: string): void => {
+    const frames = framesOf(session);
+    frames.delete(frame);
+    frames.add(frame);
+    frameOwners.set(frame, owner);
+    for (const oldest of frames) {
+      if (frames.size <= MAX_FRAMES_PER_SESSION) break;
+      forget(frames, oldest);
+    }
+  };
   return {
+    /** Also of a frame that never shows anything, as its address turns out to be a download. */
+    started,
     navigated(session: string, frame: { id: string; parentId?: string }, owner: string): void {
-      let frames = bySession.get(session);
-      if (!frames) bySession.set(session, (frames = new Set()));
-      const gone: string[] = [];
+      const frames = framesOf(session);
       if (frame.parentId === undefined)
-        for (const other of frames) if (other !== frame.id) gone.push(other);
-      frames.delete(frame.id);
-      frames.add(frame.id);
-      for (const oldest of frames) {
-        if (frames.size - gone.length <= MAX_FRAMES_PER_SESSION) break;
-        if (!gone.includes(oldest)) gone.push(oldest);
-      }
-      for (const other of gone) {
-        frames.delete(other);
-        drop(other);
-      }
-      frameOwners.set(frame.id, owner);
+        for (const other of frames) if (other !== frame.id) forget(frames, other);
+      started(session, frame.id, owner);
     },
     detached(session: string): void {
       const frames = bySession.get(session);

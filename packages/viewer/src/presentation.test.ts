@@ -85,6 +85,7 @@ function fixture(entryTab: string | null = null) {
   const onLeaveTab = vi.fn<() => void>();
   const onInputReady = vi.fn<(ready: boolean) => void>();
   const onGone = vi.fn<() => void>();
+  const onViewMode = vi.fn<(mode: "dom" | "px") => void>();
   const controller = createPresentation({
     host: host as unknown as HTMLElement,
     mirror,
@@ -95,7 +96,7 @@ function fixture(entryTab: string | null = null) {
     onLeaveTab,
     onTab: vi.fn(),
     onTabMode: vi.fn(),
-    onViewMode: vi.fn(),
+    onViewMode,
     onInputReady,
     hold: vi.fn(),
     onGone,
@@ -125,6 +126,7 @@ function fixture(entryTab: string | null = null) {
     onLeaveTab,
     onInputReady,
     onGone,
+    onViewMode,
     click,
   };
 }
@@ -255,6 +257,17 @@ describe("viewer presentation", () => {
     // Live deltas, caught-up and subtrees reach the mirror as snapshots do.
     controller.handle({ t: "caught-up", tab: "b", epoch: 1, seq: 4 });
     expect(mirror.handle).toHaveBeenLastCalledWith({ t: "caught-up", tab: "b", epoch: 1, seq: 4 });
+  });
+
+  it("goes on saying which mode was chosen as the tabs change, until the gateway says another", () => {
+    const { controller, onViewMode } = fixture();
+    controller.requestMode("px", "balanced");
+    controller.handle({ t: "mode", tab: "a", mode: "px" });
+    onViewMode.mockClear();
+    controller.activate("b");
+    expect(onViewMode).not.toHaveBeenCalled();
+    controller.handle({ t: "mode", tab: "b", mode: "dom" });
+    expect(onViewMode.mock.calls).toEqual([["dom"]]);
   });
 
   it("lets what is typed and not sent yet go to the tab being left", () => {
@@ -525,6 +538,27 @@ describe("viewer presentation", () => {
     controller.handle({ t: "mode", tab: "a", mode: "dom" });
     controller.handle(snapshot());
     expect(mirror.handle).toHaveBeenCalledExactlyOnceWith(snapshot());
+  });
+
+  it("agrees on a size that the page takes while its picture is awaited", () => {
+    const { controller, mirror, sent } = fixture();
+    controller.requestMode("px", "balanced");
+    mirror.handle.mockClear();
+    controller.handle(snapshot());
+    controller.handle({ t: "mode", tab: "a", mode: "px" });
+    expect(sent().at(-1)).toEqual({ t: "view-ack", tab: "a", epoch: 2 });
+    expect(controller.canInput("a", "px")).toBe(true);
+    expect(mirror.handle).not.toHaveBeenCalled();
+  });
+
+  it("drops what a page said while its picture was awaited with the connection", () => {
+    const { controller, sent } = fixture();
+    controller.requestMode("px", "balanced");
+    controller.handle(snapshot());
+    const before = sent().length;
+    controller.connectionChanged("closed", false);
+    expect(sent()).toHaveLength(before);
+    expect(controller.canInput("a", "dom")).toBe(false);
   });
 
   it("lets a scroll that ends with its tab tell that page where it ends", () => {

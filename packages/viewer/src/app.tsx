@@ -32,6 +32,9 @@ import { WorkspacePanels } from "./app/workspace-panels";
 import { NotificationPrompts } from "./notifications/notify-ui";
 import { useNotifications } from "./notifications/use-notifications";
 
+/** The page's session is gone: which configuration comes next is the person's to say. */
+const chooseAgain = () => window.location.replace("/?new=1");
+
 export function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const hostRef = useRef<HTMLElement>(null);
@@ -81,7 +84,7 @@ export function App() {
   // Observe existing sessions after a disconnect; only an explicit action opens a new one.
   useSessionWatch(
     clientPhase === "ready" && connection !== "open" ? (clientSession?.sid ?? null) : null,
-    finishSession,
+    chooseAgain,
   );
   useServerStatusPoll(
     fixturePath === null &&
@@ -185,7 +188,7 @@ export function App() {
       >
         <ShellBar
           bars={bars}
-          viewMode={(activeTab !== null && modeByTab[activeTab]) || runtime.state.viewMode}
+          viewMode={runtime.state.viewMode}
           onViewMode={(mode) => {
             bars.setOpen(false);
             runtime.changeView(mode, pxQuality);
@@ -362,7 +365,7 @@ export function App() {
               : undefined
           }
           onChanged={refreshAccounts}
-          onDeleted={() => window.location.reload()}
+          onDeleted={chooseAgain}
           workspace={workspace}
           theme={theme.preference}
           onTheme={theme.setPreference}

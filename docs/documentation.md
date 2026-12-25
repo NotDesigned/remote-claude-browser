@@ -102,6 +102,7 @@ remote-cc 一侧提供下面这些锚点，本仓库链接 remote-cc 的主题�
 | 浏览器内核           | 内核（AliasMode）                                                                                                                                 | engine                              | 指纹浏览器                                                                     |
 | 通行密钥             | 通行密钥（Windows、Apple 和 Google 的界面都这样叫）                                                                                                       | passkey                             | passkey（正文里）、密钥（单独使用时）、无密码登录                              |
 | Claude 扩展 | Claude 扩展；它显示的侧边栏叫「Claude 面板」 | Claude in Chrome、side panel | 插件、Claude 插件、侧边栏（指工作台里的标签页时） |
+| 标签页组 | 标签页组 | tab group | 标签组、分组 |
 | 部署者               | 部署者：有服务器和数据卷权限的人                                                                                                                  | deployer                            | 运维者、operator                                                               |
 | remote-cc 的两端     | 电脑（运行 remote-cc 的那台）、服务器（运行网关和容器）                                                                                           | this computer、server               | A、B、本机（用于泛指时）                                                       |
 | remote-cc 的两种主机 | 容器（命令里写作 `HOST`：`server setup` 或 `device join` 写好的 ssh 别名）、宿主机（命令里写作 `SERVER`：以 root 或 sudo 账号连接的 Docker 主机） | HOST、SERVER                        | 混用 host、主机、服务器指代这两者                                              |

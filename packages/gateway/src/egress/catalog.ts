@@ -11,7 +11,7 @@ import type {
   ProxyVisibility,
 } from "@mirror/protocol";
 import type { MihomoProxy } from "./mihomo";
-import { parseSubscription } from "./subscription";
+import { nodeAddress, nodeIdentity, parseSubscription, type Subscription } from "./subscription";
 import { createPublicOnlyAgent } from "../net/public-target";
 import { jsonFileWriter } from "../session/json-file";
 import { CodedError } from "../http-errors";
@@ -185,10 +185,12 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
   ): ProxySourceChange => {
     const kept = new Set(after.nodes.map((node) => node.id));
     const gone = before.nodes.filter((node) => !kept.has(node.id));
-    const inUse = gone.filter((node) => {
-      const usage = options.usageForNodes([node.id]);
+    const bound = (nodes: ProxyNode[]) => {
+      const usage = options.usageForNodes(nodes.map((node) => node.id));
       return usage.profiles + usage.credentials > 0;
-    });
+    };
+    // Asked once for all first: a list of thousands that nobody uses needs no question for each.
+    const inUse = bound(gone) ? gone.filter((node) => bound([node])) : [];
     if (!inUse.length) return info(user, after);
     return {
       ...info(user, after),
@@ -198,7 +200,7 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
       },
     };
   };
-  const loadSubscription = async (value: string) => {
+  const loadSubscription = async (value: string): Promise<Subscription> => {
     let url: URL;
     try {
       url = new URL(value);
@@ -246,23 +248,24 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
     }
     return parseSubscription(text);
   };
+  const leftOut = ({ skipped }: Subscription) => (skipped.length ? { skipped } : {});
   /** Saves what `revise` makes of a source, with these nodes when they were read anew. */
   const replaceSource = (
     user: FrontendUser,
     id: string,
     revise: (current: ProxySource) => ProxySource,
-    proxies: MihomoProxy[] | undefined,
+    read: Subscription | undefined,
   ): Promise<ProxySourceChange> =>
     save(() => {
       const current = sourceFor(user, id, true);
       const source = {
         ...revise(current),
-        ...(proxies ? { nodes: matchNodes(id, current.nodes, proxies) } : {}),
+        ...(read ? { nodes: matchNodes(id, current.nodes, read.nodes) } : {}),
         updatedAt: Date.now(),
       };
       return {
         next: sources.map((item) => (item.id === id ? source : item)),
-        result: changeOf(user, current, source),
+        result: { ...changeOf(user, current, source), ...(read && leftOut(read)) },
       };
     });
   const nodeFor = (user: FrontendUser, id: string) => {
@@ -297,7 +300,7 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
           })),
         );
     },
-    async importSource(user: FrontendUser, input: ProxySourceInput): Promise<ProxySourceInfo> {
+    async importSource(user: FrontendUser, input: ProxySourceInput): Promise<ProxySourceChange> {
       enabled(user);
       checkSourceInput(user, input);
       if ((input.content === undefined) === (input.url === undefined))
@@ -306,7 +309,7 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
           "PROXY_SOURCE_CONTENT",
           "请提供订阅地址或节点内容其中一项",
         );
-      const proxies =
+      const read =
         input.url === undefined
           ? parseSubscription(input.content!)
           : await loadSubscription(input.url);
@@ -318,10 +321,13 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
           visibility: input.visibility,
           ownerId: user.id,
           ...(input.url === undefined ? {} : { url: input.url }),
-          nodes: matchNodes(id, [], proxies),
+          nodes: matchNodes(id, [], read.nodes),
           updatedAt: Date.now(),
         };
-        return { next: [...sources, source], result: info(user, source) };
+        return {
+          next: [...sources, source],
+          result: { ...info(user, source), ...leftOut(read) },
+        };
       });
     },
     async updateSource(
@@ -348,19 +354,19 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
           "请提供订阅地址或节点内容其中一项",
         );
       revise(current);
-      const proxies =
+      const read =
         input.url !== undefined
           ? await loadSubscription(input.url)
           : input.content !== undefined
             ? parseSubscription(input.content)
             : undefined;
-      return replaceSource(user, id, revise, proxies);
+      return replaceSource(user, id, revise, read);
     },
     async refreshSource(user: FrontendUser, id: string): Promise<ProxySourceChange> {
       const { url, nodes } = sourceFor(user, id, true);
       if (!url)
         throw new ProxyCatalogError(400, "PROXY_SOURCE_LOCAL", "手动导入的代理源没有订阅地址");
-      const proxies = await loadSubscription(url);
+      const read = await loadSubscription(url);
       return replaceSource(
         user,
         id,
@@ -374,7 +380,7 @@ export async function createProxyCatalog(options: ProxyCatalogOptions) {
             );
           return current;
         },
-        proxies,
+        read,
       );
     },
     removeSource(user: FrontendUser, id: string): Promise<void> {
@@ -426,9 +432,6 @@ function canonical(value: unknown): string {
       .join(",")}}`;
   return JSON.stringify(value);
 }
-function endpoint(node: MihomoProxy) {
-  return `${node.type}\0${node.server}\0${node.port}`;
-}
 /**
  * Gives each node of a new subscription the ID it had before, so that the profiles and CPA
  * credentials bound to it keep it. A node is the same one when it has the same address (type,
@@ -437,43 +440,50 @@ function endpoint(node: MihomoProxy) {
  * new node with an ID of its own.
  */
 function matchNodes(sourceId: string, before: ProxyNode[], proxies: MihomoProxy[]): ProxyNode[] {
-  const used = new Set<string>();
+  const old = {
+    same: new Map(before.map((node) => [nodeIdentity(node.config), node])),
+    at: grouped(before, (node) => nodeAddress(node.config)),
+    called: grouped(before, (node) => node.config.name),
+  };
+  const now = { at: grouped(proxies, nodeAddress), called: grouped(proxies, (node) => node.name) };
   const byAddress = proxies.map((config) => {
-    const candidates = before.filter(
-      (node) => !used.has(node.id) && endpoint(node.config) === endpoint(config),
-    );
-    const old =
-      candidates.find((node) => node.config.name === config.name) ??
-      (candidates.length === 1 &&
-      proxies.filter((node) => endpoint(node) === endpoint(config)).length === 1
-        ? candidates[0]
-        : undefined);
-    if (old) used.add(old.id);
-    return old;
+    const same = old.same.get(nodeIdentity(config));
+    if (same) return same;
+    const there = old.at.get(nodeAddress(config));
+    return there?.length === 1 && now.at.get(nodeAddress(config))!.length === 1
+      ? there[0]
+      : undefined;
   });
-  const ids = new Set<string>();
-  return proxies.map((config, index) => {
-    let old = byAddress[index];
-    if (!old && proxies.filter((node) => node.name === config.name).length === 1) {
-      const named = before.filter((node) => !used.has(node.id) && node.config.name === config.name);
-      if (named.length === 1) {
-        old = named[0]!;
-        used.add(old.id);
-      }
-    }
-    const id =
-      old?.id ??
-      `proxy-${createHash("sha256")
-        .update(`${sourceId}\0${endpoint(config)}\0${config.name}`)
+  const used = new Set(byAddress);
+  // Not free for a new node: what is bound to a node that changed, or goes now, is not bound to it.
+  const taken = new Set(before.map((node) => node.id));
+  const newId = (config: MihomoProxy) => {
+    // The first one tried is the one this node had if it was in this source before.
+    for (let attempt = 0; ; attempt++) {
+      const id = `proxy-${createHash("sha256")
+        .update(`${sourceId}\0${nodeIdentity(config)}${attempt ? `\0${attempt}` : ""}`)
         .digest("hex")
         .slice(0, 24)}`;
-    if (ids.has(id))
-      throw new ProxyCatalogError(
-        400,
-        "PROXY_NODE_DUPLICATE",
-        "同一代理源不能包含同名且服务器相同的重复节点",
-      );
-    ids.add(id);
-    return { id, config };
+      if (taken.has(id)) continue;
+      taken.add(id);
+      return id;
+    }
+  };
+  return proxies.map((config, index) => {
+    let match = byAddress[index];
+    if (!match && now.called.get(config.name)!.length === 1) {
+      const called = old.called.get(config.name)?.filter((node) => !used.has(node));
+      if (called?.length === 1) match = called[0];
+    }
+    return { id: match?.id ?? newId(config), config };
   });
+}
+function grouped<T>(items: readonly T[], key: (item: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const group = groups.get(key(item));
+    if (group) group.push(item);
+    else groups.set(key(item), [item]);
+  }
+  return groups;
 }

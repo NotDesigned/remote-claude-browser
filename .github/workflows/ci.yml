@@ -145,6 +145,12 @@ jobs:
         run: |
           pnpm run test:tab-rest
           pnpm run test:renderer-recovery
+      # Read off a display, as in production: xwininfo and xdotool find and raise its windows.
+      - name: Test the picture and the tabs that pages open from it
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg x11-utils xdotool
+          pnpm run test:picture-tabs
       - name: Test cross-site frame assumptions
         run: pnpm run probe:oopif
       # Recording in a real page: nested frames, canvas, masked passwords, shadow roots, Trusted Types, voice.

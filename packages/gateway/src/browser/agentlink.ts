@@ -18,10 +18,13 @@ import {
 
 import type { AgentLink, TargetRef } from "../types";
 import { acquireAgentBridge, agentBridgeChannel, callAgentBridge, callFrameAgent } from "./bridge";
+import { withDeadline } from "../deadline";
 import { injectAgent } from "./inject";
 import type { BrowserHandle } from "./launch";
 
 const COMMAND_TIMEOUT_MS = 3_000;
+/** Two agents of one window report a copy in one turn of the page, or as their bridge gets ready. */
+const SAME_COPY_MS = 250;
 
 type ClipboardDown = Extract<Down, { t: "clip" }>;
 
@@ -116,6 +119,8 @@ interface TargetState {
   /** Per document, the next message number its agent will send; insertion-ordered for pruning. */
   nextMsgIds: Map<number, number>;
   bridgeReady?: Promise<void>;
+  /** The last copy, and the window and document it was made in. */
+  copied?: { context: number; docId: number; at: number };
 }
 
 function navigationError(targetId: string): Error {
@@ -237,12 +242,21 @@ export function createAgentLink(browser: BrowserHandle, options: AgentLinkOption
 
     const clipboard = asClipboardAgentMsg(msg);
     if (clipboard !== null) {
-      if (
-        clipboard.docId !== chunk.docId ||
-        state.docId === undefined ||
-        clipboard.docId !== state.docId
-      )
+      const { docId } = clipboard;
+      if (docId !== chunk.docId) return;
+      // The person may copy in any frame, and those of one process share a session. Only a page
+      // that another has replaced comes too late. A frame's session takes each hello in it, so
+      // there an earlier one may well be of a document that is still shown.
+      const replaced = docId !== state.docId && state.seenDocIds.has(docId);
+      if (replaced && state.target.type === "page") return;
+      // The window of a frame that began blank may have two agents, and both report each copy. The
+      // first has taken what the page gave, so the second has only what is selected.
+      const { copied } = state;
+      const context = event.executionContextId;
+      const at = Date.now();
+      if (copied?.context === context && copied.docId !== docId && at - copied.at < SAME_COPY_MS)
         return;
+      state.copied = { context, docId, at };
       options.publishClipboard?.({ t: "clip", text: clipboard.text }, state.target.targetId);
       return;
     }
@@ -388,12 +402,19 @@ export function createAgentLink(browser: BrowserHandle, options: AgentLinkOption
     },
     async sendCmd(targetId: string, input: AgentCmdInput, frameId?: string): Promise<CmdRes> {
       const state = statesByTarget.get(targetId);
-      if (state === undefined) return Promise.reject(detachedError(targetId));
+      if (state === undefined) throw detachedError(targetId);
+      const until = Date.now() + COMMAND_TIMEOUT_MS;
       if (frameId === undefined) {
-        if (state.docId === undefined) {
-          return Promise.reject(new Error(`Agent target ${targetId} has not announced a document`));
-        }
-        await state.bridgeReady;
+        if (state.docId === undefined)
+          throw new Error(`Agent target ${targetId} has not announced a document`);
+        // That takes as long as a dialog which the page opened while it was loading. A document that
+        // announces itself meanwhile is the one the command is for.
+        if (state.bridgeReady !== undefined)
+          await withDeadline(
+            state.bridgeReady,
+            COMMAND_TIMEOUT_MS,
+            `Agent bridge of ${targetId} timed out after ${COMMAND_TIMEOUT_MS}ms`,
+          );
         if (statesByTarget.get(targetId) !== state) throw detachedError(targetId);
       }
 
@@ -403,7 +424,7 @@ export function createAgentLink(browser: BrowserHandle, options: AgentLinkOption
         const timer = setTimeout(() => {
           if (!state.pending.delete(reqId)) return;
           reject(new Error(`Agent command ${reqId} timed out after ${COMMAND_TIMEOUT_MS}ms`));
-        }, COMMAND_TIMEOUT_MS);
+        }, until - Date.now());
         state.pending.set(reqId, {
           docId: frameId === undefined ? state.docId! : undefined,
           timer,

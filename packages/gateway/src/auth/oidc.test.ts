@@ -3,10 +3,12 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { admitted, createOidc, oidcSettingsFromEnv, profileFrom, type OidcSettings } from "./oidc";
 import { createUserGate, USER_COOKIE } from "./user-gate";
 import { createUserStore } from "./users";
+import { revokeRemoteCcWithAccess } from "../remote-cc/routes";
+import { createRemoteCcStore } from "../remote-cc/store";
 
 const PUBLIC_ORIGIN = "https://workspace.example";
 const CLIENT_ID = "rcb-client";
@@ -29,7 +31,11 @@ async function provider() {
     string,
     { person: Person; nonce: string; challenge: string; redirect: string }
   >();
+  /** Who an access token was given to. */
+  const known = new Map<string, Person>();
   const tamper = { nonce: false, signature: false, audience: false };
+  /** Leaves groups and email out of the ID token, as some providers do; and fails to answer. */
+  const userinfo = { only: false, down: false };
   let issuer = "";
   const signToken = (claims: Record<string, unknown>, key: KeyObject = privateKey) => {
     const header = b64url(JSON.stringify({ alg: "RS256", typ: "JWT", kid: "k1" }));
@@ -56,12 +62,9 @@ async function provider() {
       });
     if (url.pathname.endsWith("/jwks/")) return json(200, { keys: [jwk] });
     if (url.pathname.endsWith("/userinfo/")) {
-      const person = [...codes.values()].find(
-        (item) => `Bearer at-${item.person.sub}` === req.headers.authorization,
-      );
-      return person
-        ? json(200, { sub: person.person.sub, groups: person.person.groups })
-        : json(401, {});
+      const person = known.get(String(req.headers.authorization));
+      if (userinfo.down) return json(503, {});
+      return person ? json(200, person) : json(401, {});
     }
     if (url.pathname.endsWith("/token/")) {
       let body = "";
@@ -84,8 +87,9 @@ async function provider() {
         if (b64url(createHash("sha256").update(verifier).digest()) !== grant.challenge)
           return json(400, { error: "invalid_grant", error_description: "PKCE" });
         codes.delete(form.get("code")!);
+        known.set(`Bearer at-${grant.person.sub}`, grant.person);
         const now = Math.floor(Date.now() / 1000);
-        const { groups: _groups, ...claims } = grant.person;
+        const { sub, ...rest } = grant.person;
         const idToken = signToken(
           {
             iss: issuer,
@@ -93,8 +97,8 @@ async function provider() {
             iat: now,
             exp: now + 300,
             nonce: tamper.nonce ? "wrong" : grant.nonce,
-            ...claims,
-            ...(grant.person.groups ? { groups: grant.person.groups } : {}),
+            sub,
+            ...(userinfo.only ? {} : rest),
           },
           tamper.signature
             ? generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey
@@ -116,6 +120,7 @@ async function provider() {
   return {
     issuer,
     tamper,
+    userinfo,
     close: () => new Promise<void>((done) => server.close(() => done())),
     /** What the provider does after the user authenticates: a callback URL with a code. */
     authorize(authorizationUrl: string, person: Person) {
@@ -157,14 +162,20 @@ async function fixture(overrides: Partial<OidcSettings> = {}) {
     ...overrides,
   };
   let clock = Date.now();
-  const oidc = createOidc(settings, { store, insecure: true, now: () => clock });
-  const app: FastifyInstance = Fastify();
-  cleanups.push(() => app.close());
-  const gate = createUserGate({ store, publicOrigin: PUBLIC_ORIGIN, oidc });
-  app.addHook("preHandler", gate.preHandler);
-  gate.registerRoutes(app);
-  app.get("/api/me", async (request) => ({ user: gate.currentUser(request.raw) }));
-  await app.ready();
+  const key = randomBytes(32);
+  /** The gateway's sign-in as it starts: nothing but the store and its key from before. */
+  const started = async () => {
+    const oidc = createOidc(settings, { store, key, insecure: true, now: () => clock });
+    const app: FastifyInstance = Fastify();
+    cleanups.push(() => app.close());
+    const gate = createUserGate({ store, publicOrigin: PUBLIC_ORIGIN, oidc });
+    app.addHook("preHandler", gate.preHandler);
+    gate.registerRoutes(app);
+    app.get("/api/me", async (request) => ({ user: gate.currentUser(request.raw) }));
+    await app.ready();
+    return { app, oidc };
+  };
+  const { app, oidc } = await started();
   const cookieOf = (setCookie: string | string[] | undefined, name: string) =>
     ([] as string[])
       .concat(setCookie ?? [])
@@ -184,8 +195,20 @@ async function fixture(overrides: Partial<OidcSettings> = {}) {
       headers: { cookie: [state, extraCookie].filter(Boolean).join("; ") },
     });
   };
+  /** The login cookie of the owner, signed in with the password. */
+  const login = async () => {
+    const response = await app.inject({
+      method: "POST",
+      url: "/gate",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: PUBLIC_ORIGIN },
+      payload: "username=admin&password=owner-password-1",
+    });
+    return cookieOf(response.headers["set-cookie"], USER_COOKIE)!;
+  };
   return {
     app,
+    restarted: started,
+    login,
     store,
     oidc,
     idp,
@@ -327,6 +350,88 @@ describe("OIDC sign-in", () => {
     }
   });
 
+  it("starts and finishes sign-ins however many others were started", async () => {
+    const { app, signIn } = await fixture();
+    for (let index = 0; index < 600; index++)
+      expect((await app.inject({ url: "/gate/oidc/start" })).statusCode).toBe(302);
+    expect((await signIn({ sub: "u-1" })).statusCode).toBe(303);
+  });
+
+  it("finishes a sign-in that a restart of the gateway came between", async () => {
+    const first = await fixture();
+    const start = await first.app.inject({ url: "/gate/oidc/start" });
+    const state = first.cookieOf(start.headers["set-cookie"], "mirror-oidc-state")!;
+    const callback = first.idp.authorize(String(start.headers.location), { sub: "u-1" });
+    const { app } = await first.restarted();
+    const done = await app.inject({ url: callback, headers: { cookie: state } });
+    expect(done.statusCode).toBe(303);
+    expect(first.cookieOf(done.headers["set-cookie"], USER_COOKIE)).toBeDefined();
+  });
+
+  it("begins again for a browser whose sign-in the gateway cannot read, begun before an update", async () => {
+    const { app, idp, cookieOf, store, login } = await fixture();
+    // The release before kept what belongs to a state in memory, and its states were not signed.
+    const state = randomBytes(24).toString("base64url");
+    const callback = `/gate/oidc/callback?code=old&state=${state}`;
+    const cookie = `mirror-oidc-state=${state}`;
+    const again = await app.inject({ url: callback, headers: { cookie } });
+    expect(again.statusCode).toBe(302);
+    expect(String(again.headers.location)).toContain(`${idp.issuer}authorize/`);
+    const done = await app.inject({
+      url: idp.authorize(String(again.headers.location), { sub: "u-1" }),
+      headers: { cookie: cookieOf(again.headers["set-cookie"], "mirror-oidc-state")! },
+    });
+    expect(done.statusCode).toBe(303);
+    // Never for another browser, nor for somebody signed in, who may have been linking an account.
+    expect((await app.inject({ url: callback })).statusCode).toBe(400);
+    const session = await login();
+    const linking = await app.inject({
+      url: callback,
+      headers: { cookie: `${cookie}; ${session}` },
+    });
+    expect(linking.statusCode).toBe(400);
+    expect(store.identities(store.bootstrapAdmin.id)).toEqual([]);
+  });
+
+  it("refuses a state that is too old, changed, or made for another purpose", async () => {
+    const { app, idp, cookieOf, advance, store, login } = await fixture();
+    const session = await login();
+    const started = async (url: string, cookie = "") => {
+      const start = await app.inject({ url, headers: { cookie } });
+      return {
+        state: cookieOf(start.headers["set-cookie"], "mirror-oidc-state")!.split("=")[1]!,
+        callback: idp.authorize(String(start.headers.location), { sub: "u-1" }),
+      };
+    };
+    const finish = ({ state, callback }: { state: string; callback: string }) =>
+      app.inject({
+        url: callback,
+        headers: { cookie: `mirror-oidc-state=${state}; ${session}` },
+      });
+    const old = await started("/gate/oidc/start");
+    advance(10 * 60_000);
+    expect((await finish(old)).statusCode).toBe(400);
+    // A sign-in's state made into one that links the external account to somebody.
+    const forged = await started("/gate/oidc/start");
+    const changed = forged.state.replace(".login.", `.link.${store.bootstrapAdmin.id}`);
+    expect(changed).not.toBe(forged.state);
+    const response = await finish({
+      state: changed,
+      callback: forged.callback.replace(forged.state, changed),
+    });
+    expect(response.statusCode).toBe(400);
+    expect(store.identities(store.bootstrapAdmin.id)).toEqual([]);
+    // Signed out, a too old one begins again instead.
+    expect(
+      (
+        await app.inject({
+          url: old.callback,
+          headers: { cookie: `mirror-oidc-state=${old.state}` },
+        })
+      ).statusCode,
+    ).toBe(302);
+  });
+
   it("applies the allow-list to first sign-ins", async () => {
     const { signIn } = await fixture({ allowedDomains: ["corp.com"] });
     expect(
@@ -380,14 +485,8 @@ describe("OIDC sign-in", () => {
   });
 
   it("refuses an identity linked to a local user once it leaves the allow-list", async () => {
-    const { app, store, signIn, cookieOf } = await fixture({ allowedGroups: ["rcb"] });
-    const login = await app.inject({
-      method: "POST",
-      url: "/gate",
-      headers: { "content-type": "application/x-www-form-urlencoded", origin: PUBLIC_ORIGIN },
-      payload: "username=admin&password=owner-password-1",
-    });
-    const session = cookieOf(login.headers["set-cookie"], USER_COOKIE)!;
+    const { store, signIn, login } = await fixture({ allowedGroups: ["rcb"] });
+    const session = await login();
     await signIn({ sub: "u-9", groups: ["rcb"] }, session, "/gate/oidc/link");
     expect(store.identities(store.bootstrapAdmin.id)).toHaveLength(1);
     expect((await signIn({ sub: "u-9", groups: ["rcb"] })).statusCode).toBe(303);
@@ -396,11 +495,74 @@ describe("OIDC sign-in", () => {
 
   it("follows the admin group for accounts it created, from the ID token or userinfo", async () => {
     const { store, signIn } = await fixture({ adminGroup: "rcb-admins" });
-    await signIn({ sub: "u-1", preferred_username: "carol", groups: ["rcb-admins"] });
+    const remoteCc = await createRemoteCcStore({ file: ":memory:" });
+    cleanups.push(() => remoteCc.close());
+    revokeRemoteCcWithAccess(store, remoteCc);
+    const boss = { sub: "u-1", preferred_username: "carol", groups: ["rcb-admins"] };
+    await signIn(boss);
     const carol = store.listUsers().find((user) => user.username === "carol")!;
     expect(carol.role).toBe("admin");
-    await signIn({ sub: "u-1", preferred_username: "carol", groups: [] });
+    remoteCc.issue(carol.id, "host", "exit");
+    await signIn(boss);
+    expect(remoteCc.list(carol.id)).toHaveLength(1);
+    await signIn({ ...boss, groups: [] });
     expect(store.getUser(carol.id)!.role).toBe("user");
+    // Her exit host is not back with the role: it has to be approved again.
+    await signIn(boss);
+    expect(store.getUser(carol.id)!.role).toBe("admin");
+    expect(remoteCc.list(carol.id)).toEqual([]);
+  });
+
+  it("decides nothing about a person on groups it could not read", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    cleanups.push(() => errors.mockRestore());
+    const { store, idp, signIn } = await fixture({ adminGroup: "rcb-admins" });
+    idp.userinfo.only = true;
+    const boss = { sub: "u-1", preferred_username: "boss", groups: ["rcb-admins"] };
+    await signIn(boss);
+    await signIn({ sub: "u-2", preferred_username: "erin" });
+    const [, admin, plain] = store.listUsers();
+    expect([admin!.role, plain!.role]).toEqual(["admin", "user"]);
+    const elsewhere = store.issueSession(admin!.id).token;
+
+    idp.userinfo.down = true;
+    const failed = await signIn(boss);
+    expect(failed.statusCode).toBe(502);
+    expect(failed.body).toContain("暂时无法从单点登录读取");
+    expect(store.getUser(admin!.id)!.role).toBe("admin");
+    expect(store.session(elsewhere)).not.toBeNull();
+    expect(errors).toHaveBeenCalledWith("OIDC userinfo failed:", expect.any(String));
+    // Nothing depends on them for who is no administrator, known or new.
+    expect((await signIn({ sub: "u-2" })).statusCode).toBe(303);
+    expect((await signIn({ sub: "u-3" })).statusCode).toBe(303);
+
+    idp.userinfo.down = false;
+    expect((await signIn(boss)).statusCode).toBe(303);
+    // Read, they count: no longer in the group.
+    expect((await signIn({ ...boss, groups: [] })).statusCode).toBe(303);
+    expect(store.getUser(admin!.id)!.role).toBe("user");
+  });
+
+  it("tells a person to try again, not that they are out, when it could not read who they are", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    cleanups.push(() => errors.mockRestore());
+    const byGroup = await fixture({ allowedGroups: ["rcb"] });
+    byGroup.idp.userinfo.only = byGroup.idp.userinfo.down = true;
+    expect((await byGroup.signIn({ sub: "u-1", groups: ["rcb"] })).statusCode).toBe(502);
+    // What the ID token says is enough, also to refuse.
+    byGroup.idp.userinfo.only = false;
+    expect((await byGroup.signIn({ sub: "u-1", groups: ["rcb"] })).statusCode).toBe(303);
+    expect((await byGroup.signIn({ sub: "u-2", groups: [] })).statusCode).toBe(403);
+
+    const byEmail = await fixture({ allowedDomains: ["corp.com"] });
+    const person = { sub: "u-1", email: "a@corp.com", email_verified: true };
+    byEmail.idp.userinfo.only = byEmail.idp.userinfo.down = true;
+    expect((await byEmail.signIn(person)).statusCode).toBe(502);
+    byEmail.idp.userinfo.down = false;
+    expect((await byEmail.signIn(person)).statusCode).toBe(303);
+    expect((await byEmail.signIn({ ...person, sub: "u-2", email: "b@else.com" })).statusCode).toBe(
+      403,
+    );
   });
 
   it("refuses a disabled account and keeps the remote-cc code across the sign-in", async () => {
@@ -416,14 +578,8 @@ describe("OIDC sign-in", () => {
   });
 
   it("links an external account to a signed-in local user, once", async () => {
-    const { app, store, signIn, cookieOf } = await fixture();
-    const login = await app.inject({
-      method: "POST",
-      url: "/gate",
-      headers: { "content-type": "application/x-www-form-urlencoded", origin: PUBLIC_ORIGIN },
-      payload: "username=admin&password=owner-password-1",
-    });
-    const session = cookieOf(login.headers["set-cookie"], USER_COOKIE)!;
+    const { app, store, signIn, cookieOf, login } = await fixture();
+    const session = await login();
     const linked = await signIn(
       { sub: "u-9", email: "owner@corp.com" },
       session,
@@ -445,6 +601,32 @@ describe("OIDC sign-in", () => {
     const eve = store.listUsers().find((user) => user.username === "eve")!;
     const issuer = store.identities(admin.id)[0]!.issuer;
     expect(() => store.linkIdentity(eve.id, issuer, "u-9", null)).toThrow(/另一个用户/);
+  });
+
+  it("links nobody's account to a user somebody else acts as", async () => {
+    const { app, idp, store, signIn, login, cookieOf } = await fixture();
+    const session = await login();
+    const token = session.split("=")[1]!;
+    const alice = await store.createUser({ username: "alice", password: "alice-password" });
+    const link = () => app.inject({ url: "/gate/oidc/link", headers: { cookie: session } });
+    const begun = await link();
+    store.actAs(token, alice.id);
+    const refused = await link();
+    expect(refused.statusCode).toBe(403);
+    expect(refused.body).toContain("本人");
+    // Nor when the acting began while the person was with the provider.
+    const back = await app.inject({
+      url: idp.authorize(String(begun.headers.location), { sub: "boss" }),
+      headers: {
+        cookie: `${cookieOf(begun.headers["set-cookie"], "mirror-oidc-state")}; ${session}`,
+      },
+    });
+    expect(back.statusCode).toBe(400);
+    expect(store.identities(alice.id)).toEqual([]);
+    store.actAs(token, null);
+    const linked = await signIn({ sub: "boss" }, session, "/gate/oidc/link");
+    expect(linked.headers.location).toBe("/?account=linked");
+    expect(store.identities(store.bootstrapAdmin.id)).toMatchObject([{ subject: "boss" }]);
   });
 
   it("lets external-only users keep remote-cc only while they keep signing in", async () => {

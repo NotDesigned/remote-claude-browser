@@ -5,9 +5,12 @@
  * (chrome.webAuthenticationProxy), and pages see their native functions. The gateway stays attached
  * to the extension's worker and asks it for the next events: a worker that is awake but not
  * attached would take a request without the gateway hearing of it. An attached one is never stopped
- * for being idle; one that does not answer has crashed and is loaded again.
+ * for being idle; one that does not answer has crashed and is loaded again. What the extension has to
+ * tell of tab groups comes the same way (browser/tab-groups.ts).
  */
+import type { TabGroup } from "@mirror/protocol";
 import type { BrowserHandle } from "../browser/launch";
+import type { TabGroups } from "../browser/tab-groups";
 
 /** The longest request the gateway takes from a page, in characters. */
 export const MAX_REQUEST_LENGTH = 64 * 1024;
@@ -15,6 +18,8 @@ export const MAX_REQUEST_LENGTH = 64 * 1024;
 const QUIET_MS = 10_000;
 /** How long the worker gets beyond that, and for everything else, before it counts as crashed. */
 const ANSWER_MS = 5_000;
+/** How long one that starts may take to say anything, before another is looked for. */
+const START_MS = 1_000;
 /** Before it is loaded again: at first, and at most when that keeps failing. */
 const RETRY_MS = 500;
 const MAX_RETRY_MS = 60_000;
@@ -116,6 +121,7 @@ export function openPasskeyChannel(
   browser: Pick<BrowserHandle, "send" | "isAlive">,
   extension: Extension,
   listener: PasskeyListener,
+  onTabGroups: (groups: TabGroups) => void = () => {},
 ): PasskeyChannel {
   let open = true;
   let session: string | undefined;
@@ -131,17 +137,19 @@ export function openPasskeyChannel(
     return result.value;
   };
   const connect = async (): Promise<string> => {
-    const until = Date.now() + ANSWER_MS;
     let id: string | undefined;
-    // The worker may not be there yet, nor, once attached to, have run its script.
-    while (
-      (id ??= await within(ANSWER_MS, extension.attach())) === undefined ||
-      (await within(ANSWER_MS, evaluate(id, "typeof nextPasskeyEvents"))) !== "function"
-    ) {
-      if (Date.now() > until) throw new Error("The extension's worker did not start");
-      await sleep(5);
+    for (const until = Date.now() + ANSWER_MS; Date.now() < until; await sleep(5)) {
+      // The worker may not be there yet, nor, once attached to, have run its script. And the one it
+      // takes the place of may still be listed: that says nothing any more.
+      id ??= await within(START_MS, extension.attach()).catch(() => undefined);
+      if (id === undefined) continue;
+      const kind = await within(START_MS, evaluate(id, "typeof nextPasskeyEvents")).catch(
+        () => undefined,
+      );
+      if (kind === "function") return id;
+      if (kind === undefined) id = undefined;
     }
-    return id;
+    throw new Error("The extension's worker did not start");
   };
   const listen = async (): Promise<void> => {
     let retryMs = RETRY_MS;
@@ -152,7 +160,10 @@ export function openPasskeyChannel(
         retryMs = RETRY_MS;
         while (open) {
           const events = await within(QUIET_MS + ANSWER_MS, evaluate(id, "nextPasskeyEvents()"));
-          if (open) for (const event of events as PasskeyEvent[]) listener.event(event);
+          if (!open) return;
+          for (const event of events as (PasskeyEvent | { groups: Iterable<[string, TabGroup]> })[])
+            if ("groups" in event) onTabGroups(new Map(event.groups));
+            else listener.event(event);
         }
       } catch (error) {
         session = undefined;

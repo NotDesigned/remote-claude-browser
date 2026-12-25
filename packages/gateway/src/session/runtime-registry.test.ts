@@ -377,7 +377,7 @@ describe("session runtime registry", () => {
       },
     });
     const record = await acquire();
-    const releasing = registry.releaseOwner(record.owner, () => {});
+    const releasing = registry.releaseDevice(record.owner.split("/")[1]!, () => {});
     const starting = registry.ensure(record.sid).catch((error: { code?: string }) => {
       order.push(`start ${error.code}`);
     });
@@ -433,7 +433,7 @@ describe("session runtime registry", () => {
   it("ends a session that is still starting once its browser is there to close", async () => {
     const { registry, begin, events, sessions } = await slowStarts();
     const { sid, started, finish } = await begin("a");
-    const releasing = registry.releaseOwner("u/d", () => {});
+    const releasing = registry.releaseDevice("d", () => {});
     await vi.waitFor(() => expect(events.some((event) => /^disconnect/.test(event))).toBe(true));
     expect(events.some((event) => /^close/.test(event))).toBe(false);
     finish();

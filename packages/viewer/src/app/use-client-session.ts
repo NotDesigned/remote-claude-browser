@@ -95,6 +95,14 @@ export function useClientSession(): ClientSessionControl {
         dispatch({ type: "started", session });
       } catch (error) {
         if (!active || !mountedRef.current || controller.signal.aborted) return;
+        if (error instanceof ClientSessionError && error.code === "PROFILE_REQUIRED") {
+          // Another page may be given the session of this address while the person chooses.
+          const currentUrl = new URL(window.location.href);
+          currentUrl.searchParams.set("new", "1");
+          replaceAddress(currentUrl);
+          dispatch({ type: "pick-needed" });
+          return;
+        }
         dispatch({
           type: "start-failed",
           error:

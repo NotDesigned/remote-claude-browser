@@ -57,7 +57,11 @@ import { createResourceSampler } from "./monitor/resources";
 import { createServerStatus } from "./monitor/server-status";
 import { every } from "./periodic";
 import { createPixelCapacity } from "./px-capacity";
-import { registerRemoteCcRoutes, REMOTE_CC_TOKEN_PATH } from "./remote-cc/routes";
+import {
+  registerRemoteCcRoutes,
+  REMOTE_CC_TOKEN_PATH,
+  revokeRemoteCcWithAccess,
+} from "./remote-cc/routes";
 import { createRemoteCcStore, RemoteCcError } from "./remote-cc/store";
 import { createRemoteCcBrowser } from "./remote-cc/workspace-browser";
 import { registerAdminRoutes } from "./routes/admin-routes";
@@ -203,6 +207,7 @@ export async function startClientGateway(
     (error: unknown) => console.error("CPA exits could not be restored:", error),
   );
   const remoteCcStore = await createRemoteCcStore({ file: join(profile, "remote-cc.sqlite") });
+  revokeRemoteCcWithAccess(userStore, remoteCcStore);
   const app = Fastify({ logger: false, trustProxy: settings.trustedProxies });
   registerErrorHandler(app);
   registerSecurityHeaders(app);
@@ -252,16 +257,24 @@ export async function startClientGateway(
     runtimeOf: (sid): ClientRuntime | undefined => registry.get(sid),
   });
   const { currentOwner, currentUser } = access;
-  const oidc = settings.oidc && createOidc(settings.oidc, { store: userStore });
+  const oidc =
+    settings.oidc &&
+    createOidc(settings.oidc, {
+      store: userStore,
+      key: createHmac("sha256", key).update("single sign-on").digest(),
+    });
   const gate = createUserGate({
     store: userStore,
     publicOrigin,
     oidc,
     cookiesOnSuccess: (request) => [access.deviceCookie(request)],
+    knownDevice: (request) => access.knownDevice(request),
     async onLogout(request, user) {
-      const owner = user && access.ownerForUser(request, user);
-      if (owner)
-        await registry.releaseOwner(owner, (error) =>
+      // The device is forgotten with this, so nobody could come back to a session on it: neither
+      // the user, nor whom he acted as, nor who was signed in here before.
+      const device = user && access.knownDevice(request);
+      if (device)
+        await registry.releaseDevice(device, (error) =>
           report("workspace of a signed-out device", error),
         );
     },
@@ -597,7 +610,7 @@ export async function startClientGateway(
     report,
   };
   const profiles = createProfileActions(ctx);
-  registerSessionRoutes(app, ctx, profiles, remoteCc);
+  registerSessionRoutes(app, ctx, remoteCc);
   registerProfileRoutes(app, ctx, profiles);
   registerPasskeyRoutes(app, ctx);
   registerAdminRoutes(app, ctx, profiles);

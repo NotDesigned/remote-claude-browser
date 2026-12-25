@@ -215,63 +215,30 @@ describe("front-end users", () => {
     expect(store.listOwnedProfiles(admin.id)).toEqual(["default"]);
   });
 
-  it("keeps each user's default among their own profiles", async () => {
-    const store = await memoryStore();
-    const admin = store.bootstrapAdmin;
-    const user = await store.createUser({ username: "other", password: "other-user-password" });
-    store.claimLegacyProfiles(["p-0123456789", "default"], admin.id);
-    expect(store.defaultProfile(admin.id)).toBe("default");
-    expect(store.defaultProfile(user.id)).toBeUndefined();
-
-    store.assignProfile("p-bbbbbbbbbb", user.id);
-    store.assignProfile("p-aaaaaaaaaa", user.id);
-    expect(store.defaultProfile(user.id)).toBe("p-bbbbbbbbbb");
-    store.setDefaultProfile(user.id, "p-aaaaaaaaaa");
-    expect(store.defaultProfile(user.id)).toBe("p-aaaaaaaaaa");
-    expect(store.defaultProfile(admin.id)).toBe("default");
-    expect(() => store.setDefaultProfile(admin.id, "p-aaaaaaaaaa")).toThrowError(
-      expect.objectContaining({ statusCode: 403, code: "PROFILE_FORBIDDEN" }),
-    );
-    expect(store.defaultProfile(user.id)).toBe("p-aaaaaaaaaa");
-    expect(store.defaultProfile(admin.id)).toBe("default");
-  });
-
-  it("persists chosen defaults and migrates existing ownership without overwriting a choice", async () => {
+  it("drops the default profiles kept up to 0.16.0, and nothing else", async () => {
     const dir = await mkdtemp(join(tmpdir(), "user-default-profiles-"));
     directories.push(dir);
     const file = join(dir, "users.sqlite");
     const store = await createUserStore({ file, bootstrapPassword: PASSWORD });
-    stores.push(store);
     const adminId = store.bootstrapAdmin.id;
     store.claimLegacyProfiles(["default", "p-0123456789"], adminId);
-    store.setDefaultProfile(adminId, "p-0123456789");
     store.close();
+    const database = new DatabaseSync(file);
+    database.exec(`
+      CREATE TABLE user_default_profiles (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        profile_id TEXT NOT NULL UNIQUE REFERENCES profile_owners(profile_id) ON DELETE CASCADE
+      );
+      INSERT INTO user_default_profiles SELECT user_id, MAX(profile_id) FROM profile_owners;
+    `);
 
-    const reopened = await createUserStore({ file });
-    stores.push(reopened);
-    expect(reopened.defaultProfile(adminId)).toBe("p-0123456789");
-    reopened.close();
-
-    const legacy = new DatabaseSync(file);
-    legacy.exec("DROP TABLE user_default_profiles");
-    legacy.close();
     const migrated = await createUserStore({ file });
     stores.push(migrated);
-    expect(migrated.defaultProfile(adminId)).toBe("default");
-  });
-
-  it("removes defaults when their ownership or user is removed", async () => {
-    const store = await memoryStore();
-    const user = await store.createUser({ username: "other", password: "other-user-password" });
-    store.assignProfile("p-aaaaaaaaaa", user.id);
-    expect(store.defaultProfile(user.id)).toBe("p-aaaaaaaaaa");
-    store.unassignProfile("p-aaaaaaaaaa");
-    expect(store.defaultProfile(user.id)).toBeUndefined();
-    store.assignProfile("p-bbbbbbbbbb", user.id);
-    expect(store.defaultProfile(user.id)).toBe("p-bbbbbbbbbb");
-    store.deleteUser(user.id);
-    expect(store.defaultProfile(user.id)).toBeUndefined();
-    expect(store.profileOwner("p-bbbbbbbbbb")).toBeUndefined();
+    const table = "SELECT name FROM sqlite_master WHERE name = 'user_default_profiles'";
+    expect(database.prepare(table).all()).toEqual([]);
+    database.close();
+    expect(migrated.bootstrapAdmin.id).toBe(adminId);
+    expect(migrated.listOwnedProfiles(adminId)).toEqual(["default", "p-0123456789"]);
   });
 
   it("validates and normalizes usernames without exposing their password hashes", async () => {
@@ -417,6 +384,23 @@ it("announces every revocation of a user's logins, once committed", async () => 
   await store.updateUser(store.bootstrapAdmin.id, { password: "replaced-admin-password" });
   expect(store.session(token)).toBeNull();
   expect(revoked).toHaveLength(6);
+});
+
+it("changes nothing about a user when what goes with the change fails", async () => {
+  const store = await memoryStore();
+  const user = await store.createUser({ username: "dora", password: PASSWORD, role: "admin" });
+  const { token } = store.issueSession(user.id);
+  const failing = { is: true };
+  store.onUserChange((before, after) => {
+    expect([before.role, after.role]).toEqual(["admin", "user"]);
+    if (failing.is) throw new Error("disk full");
+  });
+  await expect(store.updateUser(user.id, { role: "user" })).rejects.toThrow("disk full");
+  expect(store.session(token)?.role).toBe("admin");
+  failing.is = false;
+  await store.updateUser(user.id, { role: "user" });
+  expect(store.getUser(user.id)?.role).toBe("user");
+  expect(store.session(token)).toBeNull();
 });
 
 it("lets only an administrator's login act as another user, for as long as both are in place", async () => {

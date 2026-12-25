@@ -46,6 +46,11 @@ function channelsFor(browser: BrowserHandle): Map<string, AgentBridgeChannel> {
           .catch(() => undefined);
       }
     });
+    // World numbers begin again in each process: in the one that a frame has gone to, its former
+    // number may well be another frame's.
+    browser.onSessionEvent("Page.frameNavigated", (sessionId, { frame }) => {
+      browserChannels?.get(sessionId)?.frameWorlds?.delete(frame.id);
+    });
   }
   return browserChannels;
 }
@@ -356,7 +361,7 @@ async function evaluateInFrame(
   try {
     return await evaluate(known);
   } catch {
-    // The frame navigated, which took its worlds with it.
+    // The frame has just navigated, which took its worlds with it.
     worlds.delete(frameId);
     return evaluate(await openWorld());
   }

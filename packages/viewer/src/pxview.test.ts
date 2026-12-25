@@ -100,6 +100,9 @@ class FakeCanvas {
   }
 
   setAttribute() {}
+  get isConnected() {
+    return this.parent?.child === this;
+  }
   getContext(type: string) {
     const getImageData = (_x: number, _y: number, width: number, height: number) => ({
       data: new Uint8ClampedArray(width * height * 4).fill(255, 0, this.white * 4),
@@ -865,6 +868,56 @@ describe("P2 viewer pixel fallback", () => {
     expect(container.canvas.drawImage).toHaveBeenCalledTimes(1);
     expect(images).toHaveLength(4);
     expect(view.getCanvas()).toBeNull();
+  });
+
+  it("shows a tab's last picture again at once, until its next one is here", () => {
+    const container = new FakeContainer();
+    const canvases: FakeCanvas[] = [];
+    const create = container.ownerDocument.createElement;
+    container.ownerDocument.createElement = (name: string) => {
+      if (name !== "canvas") return create(name);
+      const canvas = Object.assign(new FakeCanvas(), { ownerDocument: container.ownerDocument });
+      canvases.push(canvas);
+      return canvas;
+    };
+    let image!: FakeImage;
+    const enterDom = vi.fn();
+    const view = createPxView({
+      container: container as unknown as HTMLElement,
+      send: vi.fn(),
+      onEnterPx: () => container.replaceChildren(),
+      onEnterDom: enterDom,
+      createImage: () => (image = new FakeImage()) as unknown as HTMLImageElement,
+    });
+    const picture = (tab: string) => {
+      view.handle({ t: "mode", tab, mode: "px" });
+      view.handle({ t: "px", tab, data: "jpeg", w: 800, h: 400 });
+      image.onload!();
+    };
+    view.selectTab("tab-1");
+    picture("tab-1");
+    view.selectTab("tab-2");
+    expect(container.child).toBeNull();
+    picture("tab-2");
+
+    view.selectTab("tab-1");
+    expect(container.child).toBe(canvases[0]);
+    // It is only looked at: nothing reaches the page from it.
+    expect(view.getCanvas()).toBeNull();
+    picture("tab-1");
+    expect(container.child).toBe(view.getCanvas());
+    expect(container.child).not.toBe(canvases[0]);
+
+    view.selectTab("tab-2");
+    expect(container.child).toBe(canvases[1]);
+    view.handle({ t: "mode", tab: "tab-2", mode: "dom" });
+    expect(container.child).toBeNull();
+    expect(enterDom).toHaveBeenCalledExactlyOnceWith("tab-2");
+    // Page mode in one tab ends the pictures of the others, too.
+    view.handle({ t: "mode", tab: "tab-1", mode: "dom" });
+    view.selectTab("tab-1");
+    expect(container.child).toBeNull();
+    view.destroy();
   });
 
   it("leaves the mirror host untouched while DOM mode owns it", () => {

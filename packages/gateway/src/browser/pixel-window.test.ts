@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { createGrabSlots, createPixelWindow, parseWindows, screenSlots } from "./pixel-window";
 
@@ -5,15 +6,24 @@ const line = (id: string, title: string | null, geometry: string): string =>
   `     ${id} ${title === null ? "(has no name)" : `"${title}"`}: ("c" "C")  ${geometry}  +0+0`;
 
 function setup() {
-  const bounds = { left: 20, top: 20, width: 1050, height: 980, windowState: "normal" };
+  const at = (left: number) => ({ left, top: left, width: 1050, height: 980 });
+  const bounds: Record<number, ReturnType<typeof at>> = { 7: at(20) };
+  const state = { minimized: false };
   const listing = { current: [] as string[] };
+  /** The window of each tab but the first, which is in 7. */
+  const windows: Record<string, number> = {};
   const sendBrowser = vi.fn(async (method: string, params: Record<string, unknown>) => {
-    if (method === "Browser.getWindowForTarget") return { windowId: 7, bounds: { ...bounds } };
+    const windowId = (params.windowId ?? windows[params.targetId as string] ?? 7) as number;
+    const own = bounds[windowId]!;
+    if (method.startsWith("Browser.set") && state.minimized)
+      throw new Error("Restore window to normal state before setting content size");
+    if (method === "Browser.getWindowForTarget") return { windowId, bounds: { ...own } };
     if (method === "Browser.setContentsSize") {
-      bounds.width = params.width as number;
-      bounds.height = (params.height as number) + 87;
+      own.width = params.width as number;
+      own.height = (params.height as number) + 87;
     }
-    if (method === "Browser.getWindowBounds") return { bounds: { ...bounds } };
+    if (method === "Browser.getWindowBounds")
+      return { bounds: { ...own, windowState: state.minimized ? "minimized" : "normal" } };
     return {};
   });
   const raiseWindow = vi.fn(async () => {});
@@ -21,16 +31,38 @@ function setup() {
   const windowType = vi.fn(async () => "_NET_WM_WINDOW_TYPE_MENU");
   const listWindows = vi.fn(async () => listing.current.join("\n"));
   const onMenu = vi.fn();
+  const tabs = () => ["t", ...Object.keys(windows)];
+  const moveOut = vi.fn(async (tab: string, { left }: { left: number }) => {
+    windows[tab] = 8;
+    bounds[8] = at(left);
+    return true;
+  });
+  const extension = { current: { moveOut } as { moveOut: typeof moveOut } | undefined };
+  const windowIds = new Map([["t", 7]]);
+  const minimizeWindow = vi.fn(async (_id: string, minimized: boolean) => {
+    if (minimized) state.minimized = true;
+    // Chromium hears of it a moment later.
+    else setTimeout(() => (state.minimized = false), 15);
+  });
+  const onError = vi.fn();
   const window = createPixelWindow({
     sendBrowser,
+    tabs,
+    windowIds,
+    extension: () => extension.current,
+    onError,
+    minimizeWindow,
     raiseWindow,
     input,
     windowType,
     listWindows,
     onMenu,
-    sleep: async () => {},
+    sleep: (ms) => (state.minimized ? delay(ms) : Promise.resolve()),
   });
-  return { sendBrowser, raiseWindow, window, listing, listWindows, input, windowType, onMenu };
+  return {
+    ...{ sendBrowser, raiseWindow, window, listing, listWindows, input, windowType, onMenu },
+    ...{ windows, windowIds, moveOut, extension, minimizeWindow, onError },
+  };
 }
 
 const OWN = line("0x200006", "Claude - Google Chrome", "1800x1287+1280+-87");
@@ -278,6 +310,203 @@ describe("createPixelWindow", () => {
       windowId: 7,
       bounds: { left: 20, top: 20, width: 1050, height: 980 },
     });
+  });
+
+  describe("a tab that a page opened, in that page's window", () => {
+    type Calls = { mock: { calls: [string, Record<string, unknown>][] } };
+    /** What was done to a window, in this order. */
+    const done = ({ mock }: Calls, windowId: number) =>
+      mock.calls.flatMap(([method, params]) =>
+        params.windowId !== windowId || method === "Browser.getWindowBounds"
+          ? []
+          : [params.bounds ?? [params.width, params.height]],
+      );
+    const ASIDE = { left: 0, top: 2880 };
+
+    it("gets a window of its own before it is sized, when the other one's picture is there", async () => {
+      const { window, sendBrowser, listing, windows, moveOut } = setup();
+      listing.current = [OWN];
+      await window.place("t", 1280, 1800, 1200);
+      windows.popup = 7;
+      sendBrowser.mockClear();
+      void window.settle("popup");
+      await window.resize("popup", 900, 600);
+      expect(moveOut.mock.calls).toEqual([
+        ["popup", { left: 5, top: 2390, width: 1050, height: 980 }],
+      ]);
+      // Nor does it cover another client's picture at that size.
+      expect(done(sendBrowser, 8)).toEqual([ASIDE, [900, 600]]);
+      expect(done(sendBrowser, 7)).toEqual([]);
+      // Left before its picture began, it goes where windows are in page mode.
+      await window.restore("popup");
+      expect(done(sendBrowser, 8).at(-1)).toEqual({ left: 5, top: 5 });
+    });
+
+    it("stays there in page mode, until its own picture is wanted", async () => {
+      const { window, sendBrowser, listing, windows, moveOut } = setup();
+      windows.popup = 7;
+      await window.settle("popup");
+      await window.resize("popup", 900, 600);
+      expect(moveOut).not.toHaveBeenCalled();
+      listing.current = [OWN];
+      await window.place("popup", 1280, 1800, 1200);
+      expect(moveOut).toHaveBeenCalledTimes(1);
+      expect(done(sendBrowser, 7)).toEqual([[900, 600]]);
+      await window.restore("popup");
+      expect(done(sendBrowser, 8)).toEqual([
+        ASIDE,
+        [1800, 1200],
+        { left: 1280, top: -87 },
+        { left: 5, top: 5, width: 900, height: 687 },
+      ]);
+    });
+
+    it("leaves another session's window before it is sized, in page mode too", async () => {
+      const { window, sendBrowser, windows, windowIds } = setup();
+      windowIds.set("theirs", 7);
+      windows.popup = 7;
+      await window.settle("popup");
+      await window.resize("popup", 900, 600);
+      await window.resize("popup", 800, 600);
+      expect(done(sendBrowser, 7)).toEqual([]);
+      expect(done(sendBrowser, 8)).toEqual([{ left: 5, top: 5 }, [900, 600], [800, 600]]);
+    });
+
+    it("is sized where it is if it cannot be moved", async () => {
+      const { window, sendBrowser, windowIds, moveOut, onError } = setup();
+      windowIds.set("theirs", 7);
+      moveOut.mockRejectedValue(new Error("no answer"));
+      await window.settle("t");
+      await window.resize("t", 900, 600);
+      expect(done(sendBrowser, 7)).toEqual([[900, 600]]);
+      expect(onError).toHaveBeenCalledOnce();
+    });
+
+    it("stays with its tab group, whose window keeps the size of the picture before it", async () => {
+      const { window, sendBrowser, listing, windows, moveOut, onError } = setup();
+      moveOut.mockResolvedValue(false);
+      listing.current = [OWN];
+      await window.place("t", 1280, 1800, 1200);
+      windows.work = 7;
+      sendBrowser.mockClear();
+      await window.settle("work");
+      await window.resize("work", 900, 600);
+      expect(done(sendBrowser, 7)).toEqual([]);
+      await window.resize("t", 900, 600);
+      await window.stepAside("t");
+      await window.resize("work", 800, 600);
+      expect(done(sendBrowser, 7)).toEqual([[900, 600], ASIDE, [800, 600]]);
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it("keeps the window of its group in the picture as the tab before leaves it late", async () => {
+      const { window, sendBrowser, listing, windows, moveOut } = setup();
+      moveOut.mockResolvedValue(false);
+      listing.current = [OWN];
+      await window.place("t", 1280, 1800, 1200);
+      windows.work = 7;
+      await window.settle("work");
+      await window.stepAside("t");
+      await window.place("work", 1280, 1800, 1200);
+      await window.restore("work");
+      await window.place("work", 1280, 1800, 1200);
+      await window.restore("t");
+      expect(done(sendBrowser, 7).at(-1)).toEqual({ left: 1280, top: -87 });
+    });
+
+    it("is found where Claude has taken it, to the window of its group", async () => {
+      const { window, sendBrowser, listing, windows, moveOut, minimizeWindow } = setup();
+      listing.current = [OWN];
+      await window.place("t", 1280, 1800, 1200);
+      windows.work = 7;
+      await window.settle("work");
+      expect(windows.work).toBe(8);
+      windows.work = 7;
+      moveOut.mockResolvedValue(false);
+      sendBrowser.mockClear();
+      await window.resize("work", 900, 600);
+      expect(done(sendBrowser, 7)).toEqual([]);
+      await window.stepAside("t");
+      await window.place("work", 1280, 1800, 1200);
+      expect(done(sendBrowser, 7).at(-1)).toEqual({ left: 1280, top: -87 });
+      expect(done(sendBrowser, 8)).toEqual([]);
+      expect(minimizeWindow).not.toHaveBeenCalled();
+    });
+
+    it("takes its window along when it closes", async () => {
+      const { window, sendBrowser, listing, windows } = setup();
+      listing.current = [OWN];
+      windows.popup = 7;
+      await window.place("popup", 1280, 1800, 1200);
+      delete windows.popup;
+      sendBrowser.mockClear();
+      await window.restore("popup");
+      expect(sendBrowser).not.toHaveBeenCalled();
+    });
+
+    it("brings the window back to its first place where they cannot be parted", async () => {
+      const { window, sendBrowser, listing, windows, extension, minimizeWindow } = setup();
+      extension.current = undefined;
+      listing.current = [OWN];
+      await window.settle("t");
+      await window.place("t", 1280, 1800, 1200);
+      windows.popup = 7;
+      await window.settle("popup");
+      await window.stepAside("t");
+      expect(done(sendBrowser, 7).at(-1)).toEqual(ASIDE);
+      await window.place("popup", 1280, 1800, 1200);
+      expect(minimizeWindow).not.toHaveBeenCalled();
+      delete windows.popup;
+      await window.restore("popup");
+      expect(done(sendBrowser, 7).at(-1)).toEqual({ left: 20, top: 20, width: 1050, height: 980 });
+    });
+  });
+
+  it("takes the size of a picture where it covers no other", async () => {
+    const { window, sendBrowser, listing } = setup();
+    listing.current = [OWN];
+    await window.place("t", 1280, 1800, 1200);
+    const steps = sendBrowser.mock.calls.map(([, params]) =>
+      JSON.stringify(params.bounds ?? params),
+    );
+    const aside = steps.indexOf('{"left":0,"top":2880}');
+    expect(aside).toBeGreaterThanOrEqual(0);
+    expect(aside).toBeLessThan(steps.findIndex((step) => step.includes('"width":1800')));
+    // Another size of it is seen by the one who looks, and by nobody else.
+    sendBrowser.mockClear();
+    listing.current = [line("0x200006", "Claude - Google Chrome", "900x687+1280+-87")];
+    await window.place("t", 1280, 900, 600);
+    expect(sendBrowser.mock.calls.map(([, { bounds }]) => bounds)).not.toContainEqual({
+      left: 0,
+      top: 2880,
+    });
+  });
+
+  it("is not drawn while it stands aside, unless something in it is looked at", async () => {
+    const { window, listing, minimizeWindow } = setup();
+    const { calls } = minimizeWindow.mock;
+    listing.current = [OWN];
+    await window.stepAside("t");
+    await window.place("t", 1280, 1800, 1200);
+    await window.stepAside("t", true);
+    await window.wake("t");
+    expect(calls).toEqual([]);
+    await window.stepAside("t");
+    await window.stepAside("t");
+    expect(calls.splice(0)).toEqual([["0x200006", true]]);
+    await window.place("t", 1280, 1800, 1200);
+    expect(calls.splice(0)).toEqual([["0x200006", false]]);
+    await window.stepAside("t");
+    await window.wake("t");
+    await window.restore("t");
+    expect(calls.splice(0)).toEqual([
+      ["0x200006", true],
+      ["0x200006", false],
+    ]);
+    await window.place("t", 1280, 1800, 1200);
+    await window.stepAside("t");
+    await window.restore("t");
+    expect(calls).toHaveLength(2);
   });
 
   it("returns the window to where it was, keeping the first position across resizes", async () => {

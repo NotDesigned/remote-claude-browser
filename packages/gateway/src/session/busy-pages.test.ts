@@ -61,15 +61,21 @@ describe("busy pages", () => {
       authorizing: (profile, address) => profile === "p" && address.startsWith("https://oauth."),
     });
     const metadata = new Map<string, { url: string }>();
+    const files = { downloads: [] as object[], uploaded: undefined as number | undefined };
     const runtime = {
-      account: { id: "p" },
+      sid: "s1",
+      account: {
+        id: "p",
+        downloads: { list: (sid: string) => (sid === "s1" ? files.downloads : []) },
+      },
+      uploads: { receiving: () => files.uploaded },
       browser: { send },
       dialogs: { waits: (tab: string) => waiting.has(tab) },
       metadata,
       recovery: { isBlocked: (tab: string) => blocked.has(tab) },
       targets,
     } as unknown as Parameters<typeof pages.page>[0];
-    return { pages, runtime, send, blocked, waiting, metadata };
+    return { pages, runtime, send, blocked, waiting, metadata, files };
   }
 
   it("counts a CPA authorization without asking the page, and never asks one that cannot answer", async () => {
@@ -93,5 +99,20 @@ describe("busy pages", () => {
     expect(await writing.pages.session(writing.runtime)).toEqual({ activity: "40:5|7:1" });
     const quiet = setup({ a: false, b: undefined });
     expect(await quiet.pages.session(quiet.runtime)).toBe(false);
+  });
+
+  it("holds a session while a file is on its way, and tells whether it still comes", async () => {
+    const { pages, runtime, files } = setup({ a: false });
+    files.downloads = [
+      { id: "whole", recv: 9, state: "done" },
+      { id: "video", recv: 1, state: "active" },
+    ];
+    expect(await pages.session(runtime)).toEqual({ activity: "video:1" });
+    files.downloads = [{ id: "video", recv: 2, state: "active" }];
+    expect(await pages.session(runtime)).toEqual({ activity: "video:2" });
+    files.downloads = [];
+    expect(await pages.session(runtime)).toBe(false);
+    files.uploaded = 0;
+    expect(await pages.session(runtime)).toEqual({ activity: "0" });
   });
 });
