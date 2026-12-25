@@ -37,7 +37,7 @@ import {
   type CanvasSampler,
 } from "./canvas-sampler";
 import { record, setRecordHardening } from "@rrweb/record";
-import { addFontsToSnapshot, installFontCapture } from "./font-capture";
+import { installFontCapture } from "./font-capture";
 import { retainCheckoutIds, type ResettableIframeMirror } from "./frame-ids";
 import { captureDocumentContext } from "./document-context";
 import { followNaturalSizes } from "./natural-size";
@@ -56,6 +56,7 @@ import {
   setStitchKey,
 } from "./stitch";
 import { markScrollEnd } from "./scroll-end";
+import { followPageFonts } from "./page-fonts";
 import { createPaintableWait } from "./paintable";
 import { createInSightFirst } from "./in-sight";
 
@@ -147,16 +148,16 @@ const UNRECORDED_POINTER = {
   let focusReport: ReturnType<typeof startFocusReport> | null = null;
   let canvasSampler: CanvasSampler | null = null;
 
-  // Far from the recorder's own ids, which count up from 1.
-  let lastFontId = 1_000_000_000;
-  const newFontId = () => ++lastFontId;
-  const fontCapture = installFontCapture(window, mask === undefined ? {} : { mask });
-  // Only after a snapshot, so long after what report() needs (below) is set.
-  fontCapture.onLateFont = () => {
-    const change = fontCapture.change(record.mirror.getId(document.head), newFontId);
-    if (change !== null) report(change);
-  };
   const mirrorNode = (nodeId: number): Node | null => record.mirror.getNode(nodeId);
+  const addFonts = followPageFonts({
+    window,
+    eachDocument,
+    eventName: `${config.bridge.inboundEventName}!`,
+    fonts: installFontCapture(window, mask === undefined ? {} : { mask }),
+    nodeOf: mirrorNode,
+    idOf: (node) => record.mirror.getId(node),
+    tell: (event) => report(event),
+  });
   const naturalSizes = followNaturalSizes(window, {
     nodeOf: mirrorNode,
     tell: (event) => report(event),
@@ -284,11 +285,11 @@ const UNRECORDED_POINTER = {
             const framesFound = captureDocumentContext(event, mirrorNode, naturalSizes.record);
             acknowledgeAttachedDocument(event, mirrorNode);
             markScrollEnd(event, mirrorNode);
+            addFonts(event);
             // rrweb processes this initial snapshot in both top-level and cross-origin child
             // recorders. Waiting snapshot commands resume in a microtask, after rrweb finishes the
             // current startup call stack and flips its internal recording flag.
             if (event.type === EventType.FullSnapshot) {
-              addFontsToSnapshot(event.data.node, fontCapture.styles(newFontId));
               recordReadiness.markStarted();
               resetWorkingMark?.();
               focusReport?.snapshotTaken();
