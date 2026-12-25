@@ -517,13 +517,16 @@ export function installVoiceBridge(
         // eslint-disable-next-line prefer-rest-params
         return apply(rawGetUserMedia, this, arguments) as Promise<MediaStream>;
       }
-      if (!(await openMic()))
-        throw new target.DOMException("The microphone was not allowed", "NotAllowedError");
+      // The picture first: where there is none the page gets nothing, and nobody is asked to speak.
       const stream = constraints.video
         ? await (apply(rawGetUserMedia, this, [
             { video: constraints.video },
           ]) as Promise<MediaStream>)
         : new NativeMediaStream();
+      if (!(await openMic())) {
+        for (const track of stream.getTracks()) track.stop();
+        throw new target.DOMException("The microphone was not allowed", "NotAllowedError");
+      }
       stream.addTrack(issueTrack());
       return stream;
     };

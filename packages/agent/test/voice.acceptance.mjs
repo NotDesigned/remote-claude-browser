@@ -108,6 +108,17 @@ try {
     "live",
   );
   await pages[0].evaluate(() => window.fixtureStream.getTracks().forEach((track) => track.stop()));
+  // There is no camera, so the page gets nothing: the person's microphone may not be left on for it.
+  const both = await pages[0].evaluate(async () => {
+    window.fixtureEvents = [];
+    const error = await navigator.mediaDevices.getUserMedia({ audio: true, video: true }).then(
+      () => null,
+      ({ name }) => name,
+    );
+    return { error, mic: window.fixtureEvents.findLast(({ mic }) => mic !== undefined)?.mic };
+  });
+  assert.equal(both.error, "NotFoundError");
+  assert.notEqual(both.mic, true, "the microphone is on, and the page has no track to stop");
   console.log(
     "Voice native interfaces, denied/granted capture, real tracks and two-page isolation passed",
   );
