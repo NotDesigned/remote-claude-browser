@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.17.3] - 2026-12-25
+
+### 新增
+
+无
+
+### 变更
+
 - 修复：Claude 的状态文字更换时，旧的一行（例如「Thinking」）有时不消失，和新的一行叠在一起。现在网页用脚本播放的淡入淡出和位移动画照样显示。
 - 修复：重新打开工作台或重建页面后，Claude 的工作标记停住不动；现在继续播放。
 - 长对话里网页的负担更轻：不再为同步 Claude 的工作标记反复检查整页的动画。
@@ -1391,7 +1409,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.2...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.3...HEAD
+[0.17.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.2...v0.17.3
 [0.17.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.1...v0.17.2
 [0.17.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.16.0...v0.17.0
