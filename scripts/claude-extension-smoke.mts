@@ -50,8 +50,12 @@ ${
 const size = () => (document.querySelector("#size").textContent = innerWidth + "x" + innerHeight);
 size(); addEventListener("resize", size);
 const told = () => new Promise((resolve) => {
-  onmessage = ({ data }) => resolve({ page: own(), frame: data });
-  frames[0].postMessage("", "*");
+  // Again until it answers: the frame may still be loading.
+  const asking = setInterval(() => frames[0].postMessage("", "*"), 50);
+  onmessage = ({ data }) => {
+    clearInterval(asking);
+    resolve({ page: own(), frame: data });
+  };
 });</script>`
 }`,
   );
