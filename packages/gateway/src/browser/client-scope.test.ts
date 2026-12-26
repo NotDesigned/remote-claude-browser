@@ -386,6 +386,24 @@ describe("shared-browser client scopes", () => {
       pool.dispose();
     });
 
+    it("is of the page used last, and behind it, while the gateway's extension does not answer", async () => {
+      const { browser, placeOf, pool, a, b } = setup();
+      await openPage(browser, a, page("shop"));
+      await openPage(browser, b, page("news"));
+      const attached = vi.fn();
+      a.onAttached(attached);
+      b.used("news");
+      a.used("shop");
+      placeOf.mockRejectedValueOnce(new Error("The extension's worker is not there"));
+      browser.attach(page("link"));
+      await settled();
+      expect(pool.ownerOf("link")).toBe("a");
+      expect(attached).toHaveBeenLastCalledWith(
+        expect.objectContaining({ targetId: "link", openerTabId: "shop", behind: true }),
+      );
+      pool.dispose();
+    });
+
     it("leaves a page that a session is just opening to that session", async () => {
       const { browser, placeOf, pool, a, b } = setup();
       await openPage(browser, a, page("shop"));

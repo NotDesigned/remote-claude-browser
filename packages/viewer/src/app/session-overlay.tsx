@@ -1,7 +1,7 @@
 /** The card over the page while there is no running session: starting, ending, ended, failed. */
 import { gateUrl } from "../api";
 import { clientReturnUrl } from "../client-session";
-import type { SessionState } from "./session-state";
+import { mayPass, type SessionState } from "./session-state";
 
 export interface ClientSessionOverlayProps {
   session: SessionState;
@@ -9,27 +9,28 @@ export interface ClientSessionOverlayProps {
   onRetry(): void;
 }
 
-function title({ phase, endFailure }: SessionState): string {
+function title({ phase, error, endFailure }: SessionState): string {
   if (phase === "replaced") return "此会话已在另一页面打开";
   if (phase === "closed") return "当前会话已结束";
   if (phase === "ending") return "正在结束会话…";
   if (phase === "error") return endFailure ? "未能结束会话" : "暂时无法打开会话";
-  return "正在打开独立会话…";
+  return error ? "正在重新打开会话…" : "正在打开独立会话…";
 }
 
 function detail({ phase, error }: SessionState): string | undefined {
   if (phase === "replaced") return "可以在那里继续，或另开一个。";
-  if (phase === "error") return error?.message;
+  if (phase === "error" || phase === "starting") return error?.message;
   return undefined;
 }
 
 export function ClientSessionOverlay({ session: state, onRetry }: ClientSessionOverlayProps) {
   const { phase, error, endFailure, picked, session } = state;
   const reason = detail(state);
-  const failure = phase === "error" ? error : null;
+  const failure = phase === "error" || phase === "starting" ? error : null;
   const owned = failure?.ownedSessions ?? [];
   // Trying the same again is the last thing to do where something else would help.
-  const otherWay = owned.length > 0 || failure?.status === 401 || failure?.code === "EXIT_REQUIRED";
+  const exitFailure = failure?.code.startsWith("EXIT_") === true;
+  const otherWay = owned.length > 0 || failure?.status === 401 || exitFailure;
   return (
     <section
       id="client-session-overlay"
@@ -47,6 +48,7 @@ export function ClientSessionOverlay({ session: state, onRetry }: ClientSessionO
             {title(state)}
           </h1>
           {reason && <p class="hint">{reason}</p>}
+          {mayPass(state) && <p class="hint">会自动重试。</p>}
         </div>
         <div class="actions client-session-actions">
           {owned.map(({ sid, label }) => (
@@ -78,7 +80,7 @@ export function ClientSessionOverlay({ session: state, onRetry }: ClientSessionO
               重新登录
             </a>
           )}
-          {failure?.code === "EXIT_REQUIRED" && (
+          {exitFailure && (
             <a class="btn primary" href="/?new=1">
               重新选择配置并设置出口
             </a>
@@ -93,7 +95,7 @@ export function ClientSessionOverlay({ session: state, onRetry }: ClientSessionO
               {endFailure ? "重试结束" : "重试"}
             </button>
           )}
-          {phase === "error" && !endFailure && !otherWay && picked !== null && (
+          {failure !== null && !endFailure && !otherWay && picked !== null && (
             <a class="btn" href="/?new=1">
               重新选择配置
             </a>

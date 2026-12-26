@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { createClaudeLoginTracker } from "../claude/signed-in";
 import { createThemeCopies } from "../claude/theme";
 import { createDownloadManager } from "../downloads";
-import type { ProxyCatalog } from "../egress/catalog";
+import { ProxyCatalogError, type ProxyCatalog } from "../egress/catalog";
 import { openPasskeyChannel } from "../passkey/channel";
 import type { PasskeyRelay } from "../passkey/relay";
 import { ClientSessionError } from "../session/clients";
@@ -62,6 +62,9 @@ export interface Account extends ExitMetadata {
   sessionTargets: Map<string, string>;
   /** Since when no session has used it. */
   unusedSince: number | null;
+  /** The checks since it was asked whether it is there (killHung); 0 once it has answered. */
+  unanswered: number;
+  openedAt: number;
 }
 
 /** A workspace's pages, as the account sees them. */
@@ -73,6 +76,9 @@ export interface WorkspacePages {
 
 /** Headroom for another Chrome plus its private Xvfb display before the first page. */
 const ACCOUNT_MEMORY_BYTES = 600 * 1048576;
+
+/** How long Chrome may take over a command to close something; a healthy one needs milliseconds. */
+const UNANSWERED_MS = 10_000;
 
 const CHROME_ARGS = [
   "--disable-dev-shm-usage",
@@ -114,7 +120,8 @@ export interface AccountPoolDeps {
     userId: string,
     proxyId: string,
   ): { timeZone: string; checkedAt: number } | undefined;
-  memoryShort(extraBytes: number): Promise<boolean>;
+  /** Whether memory is too short to start the profile's Chrome, which needs this much of it. */
+  memoryShort(profileId: string, extraBytes: number): Promise<boolean>;
   isPhoneSession(sid: string): boolean;
   isClosing(sid: string): boolean;
   /** The running workspaces on the account. */
@@ -133,6 +140,12 @@ export interface AccountPoolDeps {
 }
 
 export type VoiceTarget = Pick<Account, "browser" | "sessionTargets">;
+
+/** Chrome is checked this often (killHung), and may leave this many checks in a row unanswered. */
+export const HUNG_CHECK_MS = 10_000;
+const HUNG_CHECKS = 6;
+/** A Chrome that dies this early may have been taken down by a page it opened again. */
+const SOON_MS = 120_000;
 
 export type AccountPool = ReturnType<typeof createAccountPool>;
 
@@ -165,7 +178,7 @@ export function likelyExitZone(
 export function createAccountPool(deps: AccountPoolDeps) {
   const { profiles, report } = deps;
   const accounts = new Map<string, Account>();
-  const opening = new Map<string, Promise<Account>>();
+  const opening = new Map<string, { opened: Promise<Account>; cancel: AbortController }>();
   // The runtime sets it up; without one there is no policy of the profile's own to ask for it.
   const claudeExtensionAvailable = deps.runtimeEnabled || deps.claudeStandIn !== undefined;
   const accountDir = (id: string) =>
@@ -335,13 +348,26 @@ export function createAccountPool(deps: AccountPoolDeps) {
       frameOwners,
       sessionTargets,
       unusedSince: null,
+      unanswered: 0,
+      openedAt: Date.now(),
     };
   }
 
-  /** Refuses a profile without an exit node; local fixtures (MIRROR_E2E) run without one. */
+  /**
+   * Refuses a profile without an exit node, or whose node was taken away since: either way the
+   * person has to choose another. Local fixtures (MIRROR_E2E) run without one.
+   */
   function requireBrowserExit(id: string): void {
-    if (!deps.e2e && !profiles.get(id)?.proxyId)
-      throw new ClientSessionError(409, "EXIT_REQUIRED", "请先为浏览器配置选择出口节点");
+    if (deps.e2e) return;
+    const proxyId = profiles.get(id)?.proxyId;
+    const owner = deps.profileUser(id);
+    try {
+      if (proxyId && owner) deps.proxyCatalog.getNodeConfig(owner, proxyId);
+      if (proxyId) return;
+    } catch (error) {
+      if (!(error instanceof ProxyCatalogError && error.code === "PROXY_UNKNOWN")) throw error;
+    }
+    throw new ClientSessionError(409, "EXIT_REQUIRED", "请先为浏览器配置选择出口节点");
   }
 
   /** The account's Chrome, started if it is not running. */
@@ -351,7 +377,9 @@ export function createAccountPool(deps: AccountPoolDeps) {
     if (running) return running;
     let pending = opening.get(id);
     if (!pending) {
-      pending = (async () => {
+      const cancel = new AbortController();
+      const { signal } = cancel;
+      const opened = (async () => {
         if (!profiles.has(id)) throw new ClientSessionError(404, "PROFILE_UNKNOWN", "没有这个账号");
         if (id !== FIRST_PROFILE && deps.externalBrowserUrl)
           throw new ClientSessionError(
@@ -360,7 +388,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
             "连接外部浏览器时只能用一个账号",
           );
         // Those starting beside it do not show in what is used yet.
-        if (!deps.e2e && (await deps.memoryShort(ACCOUNT_MEMORY_BYTES * (opening.size + 1))))
+        if (!deps.e2e && (await deps.memoryShort(id, ACCOUNT_MEMORY_BYTES * (opening.size + 1))))
           throw new ClientSessionError(
             503,
             "PROFILE_RESOURCES",
@@ -387,6 +415,10 @@ export function createAccountPool(deps: AccountPoolDeps) {
           node = deps.proxyCatalog.getNodeConfig(owner, proxyId);
           zoneHint = likelyExitZone(deps, id, owner.id, proxyId);
         }
+        signal.throwIfAborted();
+        // The runtime gives up a start that is told to stop, however long its exit would take.
+        if (node !== undefined)
+          signal.addEventListener("abort", () => void stopBrokerBrowser(id).catch(() => {}));
         // The exit's network and lookup start while the display does: neither needs the other.
         const preparing =
           node === undefined ? undefined : timed("prepare", () => prepareBrokerBrowser(id, node));
@@ -422,6 +454,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
             ],
             env: { ...display?.env, ...(await identityEnvironment(dir, identity)) },
           };
+          signal.throwIfAborted();
           if (node !== undefined) {
             // A likely zone lets the browser start before the lookup confirms it (see
             // startBrowser in deploy/profile-broker.mjs).
@@ -447,6 +480,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
             buildAccount(id, dir, browser!, identity, exit, hasClaude, display),
           );
           account.proxyUrl = proxyUrl;
+          signal.throwIfAborted();
           await profiles.setExitMetadata(id, exit);
           accounts.set(id, account);
           return account;
@@ -461,14 +495,39 @@ export function createAccountPool(deps: AccountPoolDeps) {
           throw error;
         }
       })();
-      opening.set(id, pending);
-      void pending
+      const current = (pending = { opened, cancel });
+      opening.set(id, current);
+      void opened
         .finally(() => {
-          if (opening.get(id) === pending) opening.delete(id);
+          if (opening.get(id) === current) opening.delete(id);
         })
         .catch(() => {});
     }
-    return pending;
+    return pending.opened;
+  }
+
+  /**
+   * Waits until Chrome has closed something. It answers at once, whatever its pages are at: one that
+   * takes so long is stuck, for every session on it, and is killed, which closes it as well. Those
+   * sessions then find it dead (closeDeadLocked) and start another. One launched here, without the
+   * runtime, is for development and left to puppeteer's own patience.
+   */
+  async function closedOrKilled({ id, browser }: Account, closing: Promise<void>): Promise<void> {
+    let killed: Promise<void> | undefined;
+    const timer = setTimeout(() => {
+      if (!deps.runtimeEnabled) return;
+      console.error(`Chrome for account ${id} does not answer; killing it`);
+      killed = browser.kill?.();
+      void killed?.catch(() => {});
+    }, UNANSWERED_MS);
+    try {
+      await closing;
+    } catch (error) {
+      if (!killed) throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+    await killed;
   }
 
   async function close(account: Account): Promise<void> {
@@ -477,8 +536,18 @@ export function createAccountPool(deps: AccountPoolDeps) {
     account.login.dispose();
     account.downloads.close();
     account.pool.dispose();
-    await account.browser.close().catch(() => {});
+    await closedOrKilled(account, account.browser.close()).catch(() => {});
     await account.display?.close().catch((error) => report("account display close failed", error));
+  }
+
+  /** Closes the profile's Chrome, and gives up one that is still starting. */
+  async function closeProfile(id: string): Promise<void> {
+    const starting = opening.get(id);
+    starting?.cancel.abort(
+      new ClientSessionError(503, "PROFILE_CLOSING", "浏览器正在关闭，请稍后重试"),
+    );
+    const account = accounts.get(id) ?? (await starting?.opened.catch(() => undefined));
+    if (account) await close(account);
   }
 
   return {
@@ -493,15 +562,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
     accountDir,
     requireBrowserExit,
     open,
-    close,
-    /** Closes the profile's Chrome, waiting for one still starting. */
-    async closeProfile(id: string, ignoreOpenFailure = false): Promise<void> {
-      const starting = opening.get(id);
-      const account =
-        accounts.get(id) ??
-        (await (ignoreOpenFailure ? starting?.catch(() => undefined) : starting));
-      if (account) await close(account);
-    },
+    closeProfile,
     /** Whether every running Chrome still answers. */
     allAlive: () =>
       [...accounts.values()].every((account) => account.browser.isAlive?.() !== false),
@@ -525,42 +586,67 @@ export function createAccountPool(deps: AccountPoolDeps) {
       const account = runtime?.account ?? accounts.get(profileId);
       account?.downloads.revokeSession(sid);
       if (!account) return;
-      let open = runtime === undefined;
-      await runtime?.stop().catch((error: unknown) => {
-        report("workspace windows left open, closing them again", error);
-        open = true;
-      });
-      if (open) await account.pool.scope(sid).close();
-      const pages = () =>
-        account.pool
-          .scope(sid)
-          .targets()
-          .some((target) => target.type === "page");
-      const deadline = Date.now() + 2000;
-      while (pages() && Date.now() < deadline)
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      if (pages()) throw new Error("Client window did not close");
+      const closeWindows = async () => {
+        let open = runtime === undefined;
+        await runtime?.stop().catch((error: unknown) => {
+          report("workspace windows left open, closing them again", error);
+          open = true;
+        });
+        if (open) await account.pool.scope(sid).close();
+        const pages = () =>
+          account.pool
+            .scope(sid)
+            .targets()
+            .some((target) => target.type === "page");
+        const deadline = Date.now() + 2000;
+        while (pages() && Date.now() < deadline)
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        if (pages()) throw new Error("Client window did not close");
+      };
+      await closedOrKilled(account, closeWindows());
       for (const [frame, session] of account.frameOwners)
         if (session === sid) account.frameOwners.delete(frame);
+    },
+    /**
+     * Kills a Chrome that has stopped answering: its connection stays open, so it does not count as
+     * dead, and every command to it waits for minutes. Not in the lifecycle lock, which may be held by
+     * just such a wait. closeDeadLocked does the rest. Checks are counted and not the time, which
+     * also passes while the gateway itself stands still.
+     */
+    killHung(): void {
+      for (const account of accounts.values()) {
+        if (account.unanswered === 0)
+          account.browser.sendBrowser!("Browser.getVersion").then(
+            () => (account.unanswered = 0),
+            () => {},
+          );
+        if (++account.unanswered <= HUNG_CHECKS) continue;
+        account.unanswered = 0;
+        console.error(`Chrome for account ${account.id} does not answer any more; killing it`);
+        account.browser.kill?.().catch((error) => report("hung browser", error));
+      }
     },
     /**
      * Closes every Chrome that died. Its workspaces are closed first (onDead); in the lifecycle
      * lock, so that no other step reuses a session or profile before the cleanup.
      */
-    async closeDeadLocked(onDead: (account: Account) => Promise<void>): Promise<void> {
+    async closeDeadLocked(
+      onDead: (account: Account, soon: boolean) => Promise<void>,
+    ): Promise<void> {
       for (const account of [...accounts.values()]) {
         if (account.browser.isAlive?.() !== false) continue;
         console.error(`Chrome for account ${account.id} died; closing its sessions`);
-        await onDead(account);
+        await onDead(account, Date.now() - account.openedAt < SOON_MS);
         await close(account);
       }
     },
     /**
      * Closes the browsers of profiles unused this long, and one with the Claude extension at once: it
-     * would go on in there, and what it opens would be in nobody's sight.
+     * would go on in there, and what it opens would be in nobody's sight. How many it closed.
      */
-    async closeUnusedLocked(inUse: (id: string) => boolean, idleMs: number): Promise<void> {
+    async closeUnusedLocked(inUse: (id: string) => boolean, idleMs: number): Promise<number> {
       const now = Date.now();
+      let closed = 0;
       for (const account of [...accounts.values()]) {
         if (inUse(account.id)) {
           account.unusedSince = null;
@@ -570,14 +656,16 @@ export function createAccountPool(deps: AccountPoolDeps) {
         const unusedMs = now - account.unusedSince;
         if (unusedMs < idleMs && !account.claudeExtension) continue;
         await close(account);
+        closed++;
         console.log(
           `idle: profile ${account.id} browser closed (unused ${Math.round(unusedMs / 60_000)} min)`,
         );
       }
+      return closed;
     },
     /** Shutdown: all at once, as Docker kills whatever is still open when the grace period ends. */
     async closeAll(): Promise<void> {
-      await Promise.all([...accounts.values()].map(close));
+      await Promise.all([...new Set([...accounts.keys(), ...opening.keys()])].map(closeProfile));
     },
   };
 }

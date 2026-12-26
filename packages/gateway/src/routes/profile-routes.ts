@@ -65,7 +65,7 @@ export function createProfileActions(
     resetRuntimeLocked,
     /** Deletes a profile nobody uses: its data first, so that a failed deletion can be retried. */
     async deleteLocked(id: string): Promise<void> {
-      await accounts.closeProfile(id, true);
+      await accounts.closeProfile(id);
       await rm(accounts.accountDir(id), { recursive: true, force: true });
       ctx.passkeyStore.removeProfile(id);
       await accountStore.remove(id);

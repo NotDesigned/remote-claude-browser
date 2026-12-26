@@ -5,8 +5,8 @@
  * any request through. The token opens only with that session's current key and must name the
  * same session.
  *
- * Target check: after the token is decrypted, its host is resolved and the request is refused if
- * any address is private, loopback, carrier-NAT, link-local or reserved, the 169.254.169.254 cloud
+ * Target check: before anything is fetched, the token's host is resolved and the request is refused
+ * if any address is private, loopback, carrier-NAT, link-local or reserved, the 169.254.169.254 cloud
  * metadata address included (see ../net/public-target.ts).
  *
  * The session's key is read again after every wait, so a session that ends or gets a new runtime
@@ -111,6 +111,16 @@ export function registerAssetRoutes(app: FastifyInstance, deps: AssetRouteDeps):
       }
       if (ref.sessionId !== sid) return gone();
 
+      const range = request.headers.range;
+      // Tokens include the sealing-key namespace as well as the reference. A reused SID and URL
+      // must never recover content cached by an earlier browser runtime or another user.
+      const cacheKey = token;
+      if (range === undefined) {
+        const cached = await deps.cache.get(cacheKey);
+        if (!stillCurrent()) return gone();
+        if (cached !== undefined) return sendCached(reply, cached);
+      }
+
       try {
         await rejectPrivateAssetTarget(ref.url, (hostname) =>
           deps.lookup ? deps.lookup(hostname, ref) : defaultTargetLookup(hostname),
@@ -120,16 +130,6 @@ export function registerAssetRoutes(app: FastifyInstance, deps: AssetRouteDeps):
           return reply.code(403).send({ error: "Private asset target rejected" });
         }
         return reply.code(502).send({ error: "Asset target could not be resolved" });
-      }
-
-      const range = request.headers.range;
-      // Tokens include the sealing-key namespace as well as the reference. A reused SID and URL
-      // must never recover content cached by an earlier browser runtime or another user.
-      const cacheKey = token;
-      if (range === undefined) {
-        const cached = await deps.cache.get(cacheKey);
-        if (!stillCurrent()) return gone();
-        if (cached !== undefined) return sendCached(reply, cached);
       }
       if (!stillCurrent()) return gone();
 

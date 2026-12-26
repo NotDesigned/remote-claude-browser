@@ -131,9 +131,19 @@ describe("client session bootstrap", () => {
     ).rejects.toMatchObject({
       status: 409,
       code: "EXIT_REQUIRED",
-      message: "此浏览器配置还没有设置网络出口，请返回选择配置并设置出口。",
+      message: "此浏览器配置没有可用的网络出口，请返回选择配置并设置出口。",
     });
     expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["EXIT_TIMEOUT", "通过所选代理检查出口超时，请检查节点连通性"],
+    ["BROWSER_ENGINE_MISSING", "此浏览器所需的 AliasMode 内核未安装，请联系管理员"],
+  ])("says what the runtime found for %s", async (code, message) => {
+    const fetcher = fetchResponse({ error: message, code }, 503);
+    await expect(requestClientSession({ clientKey: FIRST_KEY }, { fetcher })).rejects.toMatchObject(
+      { status: 503, code, message },
+    );
   });
 
   it("says that the user is at their session limit, which waiting does not change", async () => {

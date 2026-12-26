@@ -19,8 +19,20 @@ exec "$@"
 const SETPRIV = `#!/bin/sh
 # The TUN probe connects to this address; there is no TUN here to reach it through.
 case "$*" in *10.255.255.254*) exit 0 ;; esac
+echo "as-browser $$" >> "$(dirname "$0")/../log"
 while [ "\${1#--}" != "$1" ]; do shift; done
+hook="$(dirname "$0")/hook.cjs"
+if [ -e "$hook" ]; then export NODE_OPTIONS="--require $hook"; fi
 exec "$@"
+`;
+/** Lookups under .silent never end, and each holds one of the 32 threads there are. */
+const SILENT_NAMES = `const dns = require("node:dns");
+const { lookup } = dns;
+let held = 0;
+dns.lookup = (name, options, done) => {
+  if (name.endsWith(".silent")) held += 1;
+  else if (held < 32) lookup(name, options, done);
+};
 `;
 // Fails once per <directory>/fail-<action> file.
 const NETWORK = `#!/bin/sh
@@ -135,6 +147,11 @@ async function runtime(t, { node = {} } = {}) {
     bin,
     proxyPort,
     call,
+    /** The process ids of the browsers' resolvers, as they were started. */
+    resolvers: async () =>
+      (await events())
+        .filter((line) => line.startsWith("as-browser"))
+        .map((line) => Number(line.split(" ")[1])),
     browserEvents: () => steps("chromium"),
     networkEvents: () => steps("network"),
     /** Waits for a line in the log, which the stubs write as they go. */
@@ -156,6 +173,19 @@ async function runtime(t, { node = {} } = {}) {
       }),
     stop: (id) => call("DELETE", `/browsers/${id}`),
   };
+}
+
+/** Waits until a process the broker started has ended, and the broker knows. */
+async function ended(pid) {
+  for (const deadline = Date.now() + 5000; Date.now() < deadline;) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail(`process ${pid} still runs`);
 }
 
 /** Whether something accepts connections on a Unix socket. */
@@ -189,6 +219,42 @@ test("a page's hostname reaches the resolver as a name, never as an option of No
     status: 500,
     body: { error: "Browser network runtime failed" },
   });
+});
+
+test("names that nobody answers do not keep a browser from finding the others", async (t) => {
+  const { bin, call, start, resolvers } = await runtime(t);
+  await writeFile(join(bin, "hook.cjs"), SILENT_NAMES);
+  assert.equal((await start("a")).status, 200);
+  const resolve = (hostname) => call("GET", `/browsers/a/resolve?hostname=${hostname}`);
+  assert.equal((await resolve("127.0.0.1")).status, 200);
+  const names = Array.from({ length: 40 }, (_, index) => `n${index}.silent`);
+  const statuses = (await Promise.all(names.map(resolve))).map(({ status }) => status);
+  assert.ok(statuses.every((status) => status >= 500));
+  assert.equal((await resolve("127.0.0.2")).status, 200);
+  assert.equal((await resolvers()).length, 2);
+});
+
+test("one process answers a browser's lookups, however many names a page has, and ends with it", async (t) => {
+  const { call, start, stop, resolvers } = await runtime(t);
+  assert.equal((await start("a")).status, 200);
+  const names = Array.from({ length: 50 }, (_, index) => `127.0.0.${index + 1}`);
+  const resolve = (hostname) => call("GET", `/browsers/a/resolve?hostname=${hostname}`);
+  const answers = await Promise.all(names.map(resolve));
+  assert.deepEqual(
+    answers.map(({ body }) => body),
+    names.map((address) => [{ address, family: 4 }]),
+  );
+  const [first, ...others] = await resolvers();
+  assert.deepEqual(others, []);
+
+  // One that is killed, as memory runs out, is replaced.
+  process.kill(first, "SIGKILL");
+  await ended(first);
+  assert.equal((await resolve("127.0.1.1")).status, 200);
+  const [, second] = await resolvers();
+  assert.ok(second);
+  await stop("a");
+  await ended(second);
 });
 
 test("a second start of a profile neither shares its directory nor harms the first", async (t) => {

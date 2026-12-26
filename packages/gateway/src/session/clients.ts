@@ -9,8 +9,22 @@ import {
 import { jsonFileWriter, saveFields } from "./json-file";
 import { CodedError } from "../http-errors";
 
+/** A session's tabs, as they were when last saved. */
+export interface SavedWindows {
+  urls: string[];
+  /** Shown while all but the active one wait asleep to be opened. */
+  titles: string[];
+  /** Which of them was in front; -1 when it was none that is kept. */
+  active: number;
+  /** Open none of them, but the start page: the browser died soon after it had opened one. */
+  unopened?: boolean;
+}
+
 export interface ClientRecord {
+  /** Never given to another session, as an old page may still ask for this one. */
   sid: ClientSlot;
+  /** What people know it by; free again once it ended. Up to 0.18 that was the number of the sid. */
+  number?: number;
   owner: string;
   clientKey: string;
   createdAt: number;
@@ -19,6 +33,8 @@ export interface ClientRecord {
   phone?: boolean;
   /** The account it uses, when not the installation's first one (FIRST_PROFILE in profiles.ts). */
   profile?: string;
+  /** What opens again when it starts next on the same profile. */
+  windows?: SavedWindows;
   /** The room its viewer last had for its pages, at which a new tab opens; saved now and then. */
   view?: Viewport;
 }
@@ -52,10 +68,11 @@ export async function createClientSessions(options: { file?: string; now?: () =>
   }
   const owns = (owner: string | undefined, sid: string) =>
     !!owner && records.get(sid as ClientSlot)?.owner === owner;
-  const describe = (sid: ClientSlot): ClientSessionLabel => ({
-    sid,
-    label: `独立会话 ${sid.slice("client-".length)}`,
+  const describe = (record: ClientRecord): ClientSessionLabel => ({
+    sid: record.sid,
+    label: `独立会话 ${numberOf(record)}`,
   });
+  let lastId = Math.max(0, ...[...records.keys()].map(idOf));
   const findExisting = (owner: string, clientKey: unknown, requested?: unknown) => {
     if (!owner || typeof clientKey !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(clientKey))
       throw new ClientSessionError(400, "INVALID_CLIENT_KEY", "客户端标识无效，请刷新重试");
@@ -78,7 +95,7 @@ export async function createClientSessions(options: { file?: string; now?: () =>
       return records.get(sid as ClientSlot);
     },
     owned(owner: string) {
-      return [...records.values()].filter((r) => r.owner === owner).map((r) => describe(r.sid));
+      return [...records.values()].filter((r) => r.owner === owner).map(describe);
     },
     /** Rebind legacy device identities during user-account migration, retaining every session. */
     async migrateOwners(mapper: (owner: string) => string): Promise<void> {
@@ -103,11 +120,14 @@ export async function createClientSessions(options: { file?: string; now?: () =>
     async acquire(owner: string, clientKey: unknown, requested?: unknown, phone = false) {
       const current = findExisting(owner, clientKey, requested);
       if (current) return current;
-      let slot = 1;
-      while (records.has(`client-${slot}`)) slot++;
-      const sid: ClientSlot = `client-${slot}`;
+      const taken = new Set([...records.values()].map(numberOf));
+      let number = 1;
+      while (taken.has(number)) number++;
+      // By the clock, which nothing has to remember across a restart.
+      const sid: ClientSlot = `client-${(lastId = Math.max(lastId + 1, now()))}`;
       const record: ClientRecord = {
         sid,
+        number,
         owner,
         clientKey: clientKey as string,
         createdAt: now(),
@@ -126,6 +146,7 @@ export async function createClientSessions(options: { file?: string; now?: () =>
     profileOf(sid: string): string {
       return records.get(sid as ClientSlot)?.profile ?? "default";
     },
+    /** Its pages do not come along: they are of the profile it leaves. */
     async setProfile(owner: string, sid: string, profile: string) {
       if (!owns(owner, sid))
         throw new ClientSessionError(403, "CLIENT_FORBIDDEN", "这个独立会话不属于当前客户端");
@@ -133,7 +154,7 @@ export async function createClientSessions(options: { file?: string; now?: () =>
         throw new ClientSessionError(404, "PROFILE_UNKNOWN", "没有这个账号");
       await saveFields(
         records.get(sid as ClientSlot)!,
-        { profile: profile === "default" ? undefined : profile },
+        { profile: profile === "default" ? undefined : profile, windows: undefined },
         persist,
       );
     },
@@ -141,6 +162,8 @@ export async function createClientSessions(options: { file?: string; now?: () =>
       if (sleeping === (record.sleepingSince !== undefined)) return;
       await saveFields(record, { sleepingSince: sleeping ? now() : undefined }, persist);
     },
+    setWindows: (record: ClientRecord, windows: SavedWindows | undefined) =>
+      saveFields(record, { windows }, persist),
     async release(owner: string, sid: string) {
       if (!owns(owner, sid))
         throw new ClientSessionError(403, "CLIENT_FORBIDDEN", "这个独立会话不属于当前客户端");
@@ -155,12 +178,15 @@ export async function createClientSessions(options: { file?: string; now?: () =>
     },
   };
 }
+const idOf = (sid: ClientSlot): number => Number(sid.slice("client-".length));
+const numberOf = ({ sid, number }: ClientRecord): number => number ?? idOf(sid);
 const PROFILE_ID = /^(default|p-[0-9a-f]{10})$/;
 function isRecord(value: unknown): value is ClientRecord {
   if (!value || typeof value !== "object") return false;
   const r = value as ClientRecord;
   return (
     isClientSlot(r.sid) &&
+    (r.number === undefined || Number.isSafeInteger(r.number)) &&
     typeof r.owner === "string" &&
     r.owner.length > 0 &&
     typeof r.clientKey === "string" &&
@@ -168,6 +194,19 @@ function isRecord(value: unknown): value is ClientRecord {
     Number.isFinite(r.createdAt) &&
     (r.sleepingSince === undefined || Number.isFinite(r.sleepingSince)) &&
     (r.profile === undefined || (typeof r.profile === "string" && PROFILE_ID.test(r.profile))) &&
+    (r.windows === undefined || isSavedWindows(r.windows)) &&
     (r.view === undefined || isViewport(r.view))
+  );
+}
+function isSavedWindows(value: unknown): value is SavedWindows {
+  const texts = (list: unknown) =>
+    Array.isArray(list) && list.every((item) => typeof item === "string");
+  const { urls, titles, active, unopened } = (value ?? {}) as Partial<SavedWindows>;
+  return (
+    texts(urls) &&
+    urls!.length > 0 &&
+    texts(titles) &&
+    Number.isSafeInteger(active) &&
+    (unopened === undefined || typeof unopened === "boolean")
   );
 }

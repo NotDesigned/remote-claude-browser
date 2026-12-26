@@ -17,13 +17,24 @@ type BusyRuntime = Pick<
   "account" | "browser" | "dialogs" | "metadata" | "recovery" | "sid" | "targets" | "uploads"
 >;
 
+/**
+ * What a page that does not answer is at. It may be too busy with its reply to say so, but as long
+ * as it says nothing it is like one that writes without a change: after a while it counts as stuck.
+ */
+const NO_ANSWER = "no answer";
+
 /** What closing a page or a session would cut short; the idle reaper and the tab rester ask. */
 export function createBusyPages(deps: {
   /** Whether a page at this address is authorizing CPA through the profile. */
   authorizing(profileId: string, address: string): boolean;
 }) {
-  /** True, or the page's DOM fingerprint while it writes a reply. */
+  /**
+   * True, or what tells a stuck page apart: how much of a file has come while one is on its way into
+   * it, its DOM fingerprint while it writes a reply, or NO_ANSWER.
+   */
   const page = async (runtime: BusyRuntime, tab: string): Promise<boolean | string> => {
+    const received = runtime.uploads.receiving(tab);
+    if (received !== undefined) return `received ${received}`;
     const address = runtime.metadata.get(tab)?.url;
     if (address && deps.authorizing(runtime.account.id, address)) return true;
     const target = runtime.targets.get(tab);
@@ -33,18 +44,16 @@ export function createBusyPages(deps: {
       target.sessionId,
       PAGE_GENERATING_EXPRESSION,
       "Idle page inspection timed out",
-    );
+    ).catch(() => NO_ANSWER);
     return generating === true || typeof generating === "string" ? generating : false;
   };
   return {
     page,
     async session(runtime: BusyRuntime): Promise<BusyState> {
-      // The pages writing a reply and the files on their way, each with what tells a stuck one apart.
+      // The files on their way out and the busy pages, each with what tells a stuck one apart.
       const working = runtime.account.downloads
         .list(runtime.sid)
         .flatMap(({ id, recv, state }) => (state === "active" ? [`${id}:${recv}`] : []));
-      const receiving = runtime.uploads.receiving();
-      if (receiving !== undefined) working.push(String(receiving));
       for (const target of [...runtime.targets.values()]) {
         if (target.type !== "page") continue;
         const busy = await page(runtime, target.targetId);

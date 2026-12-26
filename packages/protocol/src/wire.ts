@@ -173,10 +173,12 @@ export const MAX_HELD_TABS = 8;
 
 /**
  * WebSocket close codes after which a viewer does not reconnect: another page of the same client
- * took the session over, or the session ended for good.
+ * took the session over, the session ended for good, or its browser could not be started, of which
+ * the page says more once it opens the session anew.
  */
 export const VIEWER_REPLACED_CODE = 4009;
 export const SESSION_ENDED_CODE = 4010;
+export const SESSION_UNAVAILABLE_CODE = 4013;
 /** The gateway stops, for an update as a rule: a new one takes connections shortly after. */
 export const GATEWAY_STOPPING_CODE = 1012;
 /** The page was hidden for longer than its connection is kept: it connects again when shown. */
