@@ -87,7 +87,7 @@ export async function requestClientSession(
       options.signal,
     );
   } catch (error) {
-    // A saved link can outlive its recycled slot. Ask only for our own key after that rejection.
+    // The link may be to another device's session. Ask only for our own key after that rejection.
     if (
       request.sid !== undefined &&
       error instanceof ClientSessionError &&

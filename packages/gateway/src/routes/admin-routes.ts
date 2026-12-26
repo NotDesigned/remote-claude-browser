@@ -123,7 +123,7 @@ export function registerAdminRoutes(
         const userId = userIdForOwner(record.owner);
         const profileId = clientSessions.profileOf(record.sid);
         return {
-          ...clientSessions.describe(record.sid),
+          ...clientSessions.describe(record),
           userId,
           username: users.find((user) => user.id === userId)?.username ?? "已删除用户",
           profileId,

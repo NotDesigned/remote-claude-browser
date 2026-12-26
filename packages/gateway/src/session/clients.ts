@@ -19,7 +19,10 @@ export interface SavedWindows {
 }
 
 export interface ClientRecord {
+  /** Never given to another session, as an old page may still ask for this one. */
   sid: ClientSlot;
+  /** What people know it by; free again once it ended. Up to 0.18 that was the number of the sid. */
+  number?: number;
   owner: string;
   clientKey: string;
   createdAt: number;
@@ -63,10 +66,11 @@ export async function createClientSessions(options: { file?: string; now?: () =>
   }
   const owns = (owner: string | undefined, sid: string) =>
     !!owner && records.get(sid as ClientSlot)?.owner === owner;
-  const describe = (sid: ClientSlot): ClientSessionLabel => ({
-    sid,
-    label: `独立会话 ${sid.slice("client-".length)}`,
+  const describe = (record: ClientRecord): ClientSessionLabel => ({
+    sid: record.sid,
+    label: `独立会话 ${numberOf(record)}`,
   });
+  let lastId = Math.max(0, ...[...records.keys()].map(idOf));
   const findExisting = (owner: string, clientKey: unknown, requested?: unknown) => {
     if (!owner || typeof clientKey !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(clientKey))
       throw new ClientSessionError(400, "INVALID_CLIENT_KEY", "客户端标识无效，请刷新重试");
@@ -89,7 +93,7 @@ export async function createClientSessions(options: { file?: string; now?: () =>
       return records.get(sid as ClientSlot);
     },
     owned(owner: string) {
-      return [...records.values()].filter((r) => r.owner === owner).map((r) => describe(r.sid));
+      return [...records.values()].filter((r) => r.owner === owner).map(describe);
     },
     /** Rebind legacy device identities during user-account migration, retaining every session. */
     async migrateOwners(mapper: (owner: string) => string): Promise<void> {
@@ -114,11 +118,14 @@ export async function createClientSessions(options: { file?: string; now?: () =>
     async acquire(owner: string, clientKey: unknown, requested?: unknown, phone = false) {
       const current = findExisting(owner, clientKey, requested);
       if (current) return current;
-      let slot = 1;
-      while (records.has(`client-${slot}`)) slot++;
-      const sid: ClientSlot = `client-${slot}`;
+      const taken = new Set([...records.values()].map(numberOf));
+      let number = 1;
+      while (taken.has(number)) number++;
+      // By the clock, which nothing has to remember across a restart.
+      const sid: ClientSlot = `client-${(lastId = Math.max(lastId + 1, now()))}`;
       const record: ClientRecord = {
         sid,
+        number,
         owner,
         clientKey: clientKey as string,
         createdAt: now(),
@@ -169,12 +176,15 @@ export async function createClientSessions(options: { file?: string; now?: () =>
     },
   };
 }
+const idOf = (sid: ClientSlot): number => Number(sid.slice("client-".length));
+const numberOf = ({ sid, number }: ClientRecord): number => number ?? idOf(sid);
 const PROFILE_ID = /^(default|p-[0-9a-f]{10})$/;
 function isRecord(value: unknown): value is ClientRecord {
   if (!value || typeof value !== "object") return false;
   const r = value as ClientRecord;
   return (
     isClientSlot(r.sid) &&
+    (r.number === undefined || Number.isSafeInteger(r.number)) &&
     typeof r.owner === "string" &&
     r.owner.length > 0 &&
     typeof r.clientKey === "string" &&

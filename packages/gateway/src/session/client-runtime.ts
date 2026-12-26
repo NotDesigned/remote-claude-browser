@@ -46,7 +46,7 @@ import type { LiveTreeOptions, TabHub } from "../hub/tabhub";
 
 export interface ClientRuntime {
   sid: string;
-  /** Changes whenever a workspace is recreated, including slot reuse and profile switches. */
+  /** Changes whenever a workspace is recreated, as it is when it wakes or changes its profile. */
   assetKey: Buffer;
   account: Account;
   theme: ReturnType<typeof createClaudeTheme>;

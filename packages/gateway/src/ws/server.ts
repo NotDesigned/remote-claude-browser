@@ -638,7 +638,7 @@ export function createWsServer(opts: WsServerOpts): WsServer {
       }
       const closing = [...links].filter(([, link]) => link.sessionId === sessionId);
       // Remove every old subscription before terminating any transport. Socket close events are
-      // asynchronous; the slot may already be reused when those callbacks finally run.
+      // asynchronous; the session may have new viewers when those callbacks finally run.
       for (const [viewer] of closing) drop(viewer);
       // No subscriber remains in this SID, so old pending deltas can be discarded immediately.
       fanout.flushSession(sessionId);

@@ -1315,7 +1315,10 @@ describe("multi-user management routes", () => {
     );
     expect((await stat(join(paths.profile, "browsers", removedId))).isDirectory()).toBe(true);
 
-    expect((await api(app, away, "DELETE", "/api/client/session/client-2")).statusCode).toBe(204);
+    expect((await api(app, away, "DELETE", "/api/client/session/client-1")).statusCode).toBe(403);
+    // Asked again, as when the answer was lost: it has ended, which is what was wanted.
+    for (const path of ["client/session", "client/session", "me/sessions"])
+      expect((await api(app, away, "DELETE", `/api/${path}/client-2`)).statusCode).toBe(204);
     expect((await api(app, admin, "DELETE", `/api/accounts/${removedId}`)).statusCode).toBe(204);
     expect(JSON.parse(await readFile(paths.sessions, "utf8"))).toEqual([]);
     const list = (await api(app, admin, "GET", "/api/accounts?sid=client-1")).json();

@@ -151,7 +151,7 @@ export function registerSessionRoutes(
         throw new ClientSessionError(409, "CLIENT_CLOSING", "会话正在结束");
       reply.header("server-timing", timing.header());
       return {
-        ...clientSessions.describe(record.sid),
+        ...clientSessions.describe(record),
         account: clientSessions.profileOf(record.sid),
         sharedAccount: true,
       };
@@ -185,9 +185,11 @@ export function registerSessionRoutes(
     { config: workspace.config },
     async (request, reply) => {
       const owner = workspace.owner(request, 403, "这个会话不属于当前客户端");
-      await lock.run(() => {
+      const { sid } = request.params;
+      await lock.run(async () => {
         requireLiveOwner(request.raw, owner);
-        return registry.releaseLocked(owner, request.params.sid);
+        // One that ended already is what was asked for: the answer may have been lost.
+        if (clientSessions.get(sid)) await registry.releaseLocked(owner, sid);
       });
       return reply.code(204).send();
     },
