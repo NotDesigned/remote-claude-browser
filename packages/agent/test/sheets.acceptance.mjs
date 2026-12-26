@@ -4,6 +4,7 @@
  * whichever way it does so.
  */
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -158,6 +159,48 @@ const CHANGES = {
   ],
 };
 
+/**
+ * Pages that are light and dark, by sheets from an address of their own ("") or from another host
+ * (CDN), whose rules nobody can read. A paragraph is told apart by `light.css`, `dark.css` or both.
+ */
+const LINK = (id, host, attributes) => `<link id="${id}" href="${host}/${id}.css" ${attributes}>`;
+const CHOOSE = (id) => `light.disabled = dark.disabled = true; ${id}.disabled = false;`;
+const THEMES = (host) =>
+  LINK("light", host, `rel="stylesheet" title="light"`) +
+  LINK("dark", host, `rel="alternate stylesheet" title="dark" disabled`);
+const SWAP = (on, off) => `${on}.rel = "stylesheet"; ${off}.rel = "alternate stylesheet"`;
+const PAGES = {
+  "themes of another host": [THEMES("CDN"), CHOOSE("dark"), CHOOSE("light"), CHOOSE("dark")],
+  "themes of another host by their rel": [
+    LINK("light", "CDN", `rel="stylesheet"`) + LINK("dark", "CDN", `rel="alternate stylesheet"`),
+    SWAP("dark", "light"),
+    SWAP("light", "dark"),
+  ],
+  "a theme chosen while the page loads": [
+    `${THEMES("")}<script>${CHOOSE("dark")}</script>`,
+    CHOOSE("light"),
+  ],
+  "one of another host chosen while the page loads": [
+    `${THEMES("CDN")}<script>${CHOOSE("dark")}</script>`,
+    CHOOSE("light"),
+  ],
+  "an alternate sheet that goes with the one in use": [
+    LINK("light", "", `rel="stylesheet" title="day"`) +
+      LINK("dark", "", `rel="alternate stylesheet" title="day"`),
+  ],
+  "the same sheet twice": [
+    LINK("light", "", `rel="stylesheet"`) +
+      `<link id="again" href="/light.css" rel="stylesheet" media="print">`,
+    `light.sheet.disabled = true`,
+    `again.media = "all"`,
+  ],
+};
+const colourOf = () => {
+  const { document: page } = window.replayer?.iframe.contentWindow ?? window;
+  const { color, backgroundColor } = getComputedStyle(page.querySelector("p"));
+  return `${color} on ${backgroundColor}`;
+};
+
 /** What each element of the page, its frame and its shadow root looks like. */
 const looksOf = () => {
   const { document: page } = window.replayer?.iframe.contentWindow ?? window;
@@ -195,6 +238,47 @@ try {
     assert.deepEqual(await mirror.evaluate(looksOf), after, change);
     assert.equal(events.length, count, `${change}: ${JSON.stringify(events.map((e) => e.data))}`);
   }
+  await page.close();
+
+  const site = createServer(({ url }, response) => {
+    const sheet = { "/light.css": "p { color: navy }", "/dark.css": "p { background: black }" }[
+      url
+    ];
+    if (sheet) return response.writeHead(200, { "content-type": "text/css" }).end(sheet);
+    const [head] = PAGES[decodeURIComponent(url.slice(1))] ?? [""];
+    const cdn = `http://localhost:${site.address().port}`;
+    const html = `<!doctype html><head>${head.replaceAll("CDN", cdn)}</head><p>text</p>`;
+    response.writeHead(200, { "content-type": "text/html" }).end(html);
+  });
+  await new Promise((done) => site.listen(0, done));
+  for (const [name, [, ...changes]] of Object.entries(PAGES)) {
+    const themed = await browser.newPage();
+    await themed.evaluateOnNewDocument(collectChunks);
+    await themed.evaluateOnNewDocument(AGENT_BUNDLE);
+    const address = `http://127.0.0.1:${site.address().port}/${encodeURIComponent(name)}`;
+    await themed.goto(address, { waitUntil: "load" });
+    const shown = await openReplay(browser, themed);
+    const agrees = async (when) => {
+      // The page fetches a sheet when it is switched on, and the replay one of another host.
+      await themed.waitForNetworkIdle({ idleTime: 200 });
+      const colour = await themed.evaluate(colourOf);
+      let seen;
+      for (const end = Date.now() + 2_000; Date.now() < end;) {
+        await shown.follow();
+        if ((seen = await shown.mirror.evaluate(colourOf)) === colour) return;
+      }
+      assert.equal(seen, colour, `${name}, ${when}`);
+    };
+    await agrees("at first");
+    for (const change of changes) {
+      await themed.evaluate(change);
+      await agrees(`after ${change}`);
+      await themed.evaluate(() => window.__mirror_cmd({ cmd: "snapshot", reqId: 1 }));
+      await agrees(`in a new snapshot after ${change}`);
+    }
+    for (const one of [themed, shown.mirror]) await one.close();
+  }
+  site.close();
   console.log(
     "Sheets acceptance: the replay follows each change of a rule or of the adopted sheets.",
   );
