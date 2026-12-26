@@ -416,9 +416,8 @@ async function run(
       };
       treeRuns.push(result);
       console.log(`live-tree ${JSON.stringify(result)}`);
-      // A composer holding a 60-line paste is a fifth of this small page by itself.
       assert.ok(
-        body === paste || tree.subtreeBytes.every((bytes) => bytes <= tree.fullBytes * 0.05),
+        LONG_DRAFTS.has(body) || tree.subtreeBytes.every((bytes) => bytes <= tree.fullBytes * 0.05),
         `${label} ${body.name}: a subtree was more than 5 % of the whole snapshot`,
       );
     } else
@@ -2222,6 +2221,9 @@ const TYPING_RUNS = new Set<(mirror: Mirror) => Promise<void>>([
   slashMenu,
 ]);
 
+/** Runs whose composer holds many lines, a good part of this small page by itself. */
+const LONG_DRAFTS = new Set<(mirror: Mirror) => Promise<void>>([paste, keyboard]);
+
 /**
  * Where the viewer shows the composer, against the part of the window the person sees (the
  * visual viewport), and the state of the mirror. A string, so that the bundler's helpers stay out.
@@ -2231,12 +2233,14 @@ const KEYBOARD_VIEW = String.raw`() => {
   const frame = document.querySelector("#mirror-host iframe");
   const rect = frame.getBoundingClientRect();
   const scale = frame.offsetWidth > 0 ? rect.width / frame.offsetWidth : 1;
-  const box = frame.contentDocument.querySelector("#composer").getBoundingClientRect();
+  const box = frame.contentDocument.querySelector("#scroller").getBoundingClientRect();
+  const send = frame.contentDocument.querySelector("#send").getBoundingClientRect();
   const host = document.querySelector("#mirror-host");
   return {
     top: visual.offsetTop,
     bottom: visual.offsetTop + visual.height,
     field: { top: rect.top + box.top * scale, bottom: rect.top + box.bottom * scale },
+    send: rect.top + send.bottom * scale,
     shift: host.dataset.keyboardShift ?? null,
     inert: host.inert,
     ready: host.getAttribute("data-input-ready"),
@@ -2246,6 +2250,8 @@ type KeyboardView = {
   top: number;
   bottom: number;
   field: { top: number; bottom: number };
+  /** The bottom of the page's send button, which is under the composer. */
+  send: number;
   shift: string | null;
   inert: boolean;
   ready: string | null;
@@ -2253,8 +2259,9 @@ type KeyboardView = {
 
 /**
  * A soft keyboard over the composer at the bottom of the page, as claude.ai's is: typing goes on,
- * and the caret and the composer must be above the keyboard, the focus must stay where it is, the
- * mirror must never go inert and no new viewport may be sent while typing. Two keyboards: one
+ * and the caret, the composer and the send button under it must be above the keyboard (of a draft
+ * taller than what is left, the caret's line), the focus must stay where it is, the mirror must
+ * never go inert and no new viewport may be sent while typing. Two keyboards: one
  * that shrinks only the visual viewport (iOS, Android Chrome; emulated by stubbing
  * window.visualViewport, which is what the viewer reads), and one that shrinks the window (Android
  * WebViews; emulated by resizing the viewport). Neither proves what a real iOS keyboard does to
@@ -2282,10 +2289,12 @@ async function keyboard(mirror: Mirror): Promise<void> {
       caret.caret!.y >= shown.top && caret.caret!.y <= shown.bottom,
       `${label} keyboard ${step}: the caret is behind the keyboard (${where})`,
     );
-    assert.ok(
-      shown.field.bottom <= shown.bottom + 1 && shown.field.top >= shown.top,
-      `${label} keyboard ${step}: the composer is not above the keyboard (${where})`,
-    );
+    const isTall = shown.send - shown.field.top > shown.bottom - shown.top - 100;
+    if (!isTall)
+      assert.ok(
+        shown.send <= shown.bottom + 1 && shown.field.top >= shown.top,
+        `${label} keyboard ${step}: the composer and its button are not above the keyboard (${where})`,
+      );
     assert.equal(shown.inert, false, `${label} keyboard ${step}: the mirror is inert (${where})`);
     return shown;
   };
@@ -2336,6 +2345,26 @@ async function keyboard(mirror: Mirror): Promise<void> {
     }
     await settle();
     await expectTyped("visual viewport", text);
+    // A draft that is taller than what the keyboard leaves: its last line, and then its first.
+    await remote.addStyleTag({ content: "#scroller { max-height: 600px }" });
+    await page.waitForTimeout(400);
+    for (let line = 0; line < 30; line++) {
+      await page.keyboard.press("Shift+Enter");
+      text += "\n";
+    }
+    await type("last");
+    text += "last";
+    await settle();
+    const tall = await expectAbove("the last line of a tall draft", text);
+    assert.ok(tall.field.top < tall.top, `${label} keyboard: the draft is not tall`);
+    assert.ok(tall.send <= tall.bottom + 1, `${label} keyboard: no send button under a tall draft`);
+    await page.keyboard.press("Control+Home");
+    await settle();
+    await expectAbove("the first line of a tall draft", "");
+    await page.keyboard.press("Control+a");
+    await page.keyboard.press("Backspace");
+    text = "";
+    await settle();
     await expectUndisturbed("visual viewport");
     await page.evaluate(String.raw`(() => {
       delete window.visualViewport.height;
