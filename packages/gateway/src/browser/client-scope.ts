@@ -207,7 +207,8 @@ export function createClientBrowserPool(
     const apart = temporaryContexts.get(target.browserContextId ?? "")?.pages;
     const { beside, front } = apart
       ? { beside: [...apart], front: false }
-      : await options.placeOf!(target.targetId);
+      : // Nobody would ever see or close a page left over because the extension is starting again.
+        await options.placeOf!(target.targetId).catch(() => ({ beside: [], front: false }));
     const lately = [...used].reverse();
     const opener = [
       ...[...panels].filter(([, page]) => beside.includes(page)).map(([panel]) => panel),
