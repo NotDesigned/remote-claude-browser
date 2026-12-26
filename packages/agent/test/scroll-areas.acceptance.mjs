@@ -226,6 +226,51 @@ try {
     complete >= 0 && looks.slice(complete).every(({ still }) => still === 3),
     JSON.stringify(looks),
   );
+
+  // While the page scrolls it is only asked what has come over the text since, wherever that scrolls, and
+  // what is no longer there.
+  const quick = await tab.evaluate((source) => {
+    const ask = new Function(`return (${source})`)();
+    const main = document.getElementById("s").parentElement;
+    const aside = document.querySelector("aside");
+    const over = () => ask(true).answer.map(({ x, still }) => [x, still.length]);
+    const put = (style) => {
+      const box = document.createElement("div");
+      box.style.cssText = `position:absolute;background:#f0f;${style}`;
+      main.append(box);
+      return box;
+    };
+    const said = { before: over() };
+    const button = put("right:250px;bottom:130px;width:36px;height:36px");
+    const header = put("left:0;right:0;top:50px;height:20px");
+    document.getElementById("s").scrollTop = 300;
+    said.come = over();
+    button.remove();
+    header.remove();
+    said.gone = over();
+    aside.scrollTop = 40;
+    put("left:-190px;width:190px;top:0;height:30px");
+    said.beside = over();
+    return said;
+  }, SCROLL_AREAS_FUNCTION);
+  assert.deepEqual(quick, {
+    before: [
+      [0, 0],
+      [190, 3],
+    ],
+    come: [
+      [0, 0],
+      [190, 5],
+    ],
+    gone: [
+      [0, 0],
+      [190, 3],
+    ],
+    beside: [
+      [0, 1],
+      [190, 3],
+    ],
+  });
   console.log(JSON.stringify({ ok: true, longMs: Math.round(long.ms) }));
 } finally {
   await browser.close();
