@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.19.3] - 2026-12-26
+
+### 新增
+
+无
+
+### 变更
+
 - 手机上打字时，键盘不再挡住网页的发送按钮，不用先收起键盘就能发送。
 - 输入框里本来就有草稿时按回车发送，这条消息和它的回复现在会马上显示出来，不用重新加载。
 - 在 Claude 的输入框里撤销和重做，现在按网页自己的记录来：按 Ctrl+Z（Mac 上 Cmd+Z）会退回上一步，全选删掉的文字也能找回来。
@@ -1516,7 +1534,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.2...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.3...HEAD
+[0.19.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.2...v0.19.3
 [0.19.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.1...v0.19.2
 [0.19.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.18.0...v0.19.0
