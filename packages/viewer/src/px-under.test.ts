@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alike, clearlyBest, likeness, peak, type Grey } from "./px-under";
+import { alike, clearlyBest, likeness, peak, textBetween, type Grey } from "./px-under";
 
 const grey = (width: number, height: number, ink: (x: number, y: number) => number): Grey => ({
   width,
@@ -92,5 +92,55 @@ describe("where a copy of the page belongs", () => {
     expect(clearlyBest(fits({ 0: 0.3, 40: 0.7 }), 0)).toBe(40);
     // Nothing is there at all.
     expect(clearlyBest(fits({ 0: 0.16 }), 0)).toBeNull();
+  });
+});
+
+describe("the text between two heights", () => {
+  /** A box of messages, 50 high each, that lie from `top` on; some have no place, or their own. */
+  const thread = (
+    count: number,
+    top: number,
+    { upwards = false, hidden = (_: number): boolean => false, stuck = -1 } = {},
+  ) => {
+    let measured = 0;
+    const view = {
+      getComputedStyle: ({ nth }: { nth?: number }) => ({
+        position: nth === stuck ? "sticky" : "static",
+      }),
+    };
+    const childNodes = Array.from({ length: count }, (_, nth) => ({
+      ...{ nth, nodeType: 1, ownerDocument: { defaultView: view } },
+      childNodes: [{ nodeType: 3, data: String(nth) }],
+      getBoundingClientRect() {
+        measured++;
+        if (hidden(nth)) return { top: 0, bottom: 0, height: 0 };
+        const from = nth === stuck ? 300 : top + 50 * (upwards ? count - 1 - nth : nth);
+        return { top: from, bottom: from + 50, height: 50 };
+      },
+    }));
+    const around = { childNodes, ownerDocument: { defaultView: view } } as unknown as Element;
+    return {
+      between: (from: number, to: number) =>
+        [...textBetween(around, from, to)].map(({ data }) => Number(data)),
+      measured: () => measured,
+    };
+  };
+
+  it("is found in a long conversation as fast as in a short one", () => {
+    const [short, long] = [thread(100, -2_000), thread(20_000, -500_000)];
+    expect(short.between(0, 700)).toEqual(Array.from({ length: 14 }, (_, at) => 40 + at));
+    expect(long.between(0, 700)).toEqual(Array.from({ length: 14 }, (_, at) => 10_000 + at));
+    expect(long.measured()).toBeLessThan(short.measured() + 40);
+  });
+
+  it("is all there where some have no place, lie over others, or go upwards", () => {
+    const hidden = (nth: number) => nth % 3 !== 0 || (nth > 400 && nth < 600);
+    expect(thread(1_000, -19_900, { hidden }).between(0, 700)).toEqual([399]);
+    expect(thread(1_000, -29_900, { hidden }).between(0, 700)).toEqual([600, 603, 606, 609]);
+    expect(thread(1_000, -10_000, { hidden }).between(0, 700)).toEqual([201, 204, 207, 210, 213]);
+    expect(thread(1_000, -20_000, { upwards: true }).between(0, 100)).toEqual([598, 599]);
+    expect(thread(1_000, -20_000, { stuck: 401 }).between(0, 200)).toEqual([400, 402, 403]);
+    expect(thread(1_000, 0).between(-300, -100)).toEqual([]);
+    expect(thread(1_000, -50_000).between(0, 300)).toEqual([]);
   });
 });

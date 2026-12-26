@@ -162,14 +162,52 @@ export interface UnderOptions {
   released(): void;
 }
 
+/** Of this many boxes side by side, some may have no place, or one of their own over the others. */
+const ASTRAY = 8;
+
+/**
+ * Where among what is in a box, one after the other, that begins which lies between two heights, and
+ * what is further on than that. A long conversation has thousands of messages, and each that is looked
+ * at takes time: they lie in their order, up or down, so the first is found by halves.
+ */
+function reachOf(children: NodeListOf<ChildNode>, from: number, to: number) {
+  /** The first of a few from there on that has a place. */
+  const placeFrom = (start: number): DOMRect | null => {
+    for (let at = Math.max(0, start); at < Math.min(children.length, start + ASTRAY); at++) {
+      const child = children[at]!;
+      const box = child.nodeType === 1 ? (child as Element).getBoundingClientRect() : null;
+      if (box !== null && box.height > 0) return box;
+    }
+    return null;
+  };
+  const [first, last] = [placeFrom(0), placeFrom(children.length - ASTRAY)];
+  const upwards = first !== null && last !== null && first.top > last.top;
+  const isPast = ({ top, bottom }: DOMRect) => (upwards ? bottom <= from : top >= to);
+  let [low, high] = [0, children.length];
+  while (high - low > ASTRAY) {
+    const middle = (low + high) >> 1;
+    const box = placeFrom(middle);
+    if (box !== null && (upwards ? box.top >= to : box.bottom <= from)) low = middle;
+    else high = middle;
+  }
+  return { start: Math.max(0, low - ASTRAY), isPast };
+}
+
 /** The text that lies between two heights of the window and scrolls, in the order of the page. */
-function* textBetween(around: Element, from: number, to: number): Generator<Text> {
+export function* textBetween(around: Element, from: number, to: number): Generator<Text> {
   const view = around.ownerDocument.defaultView!;
-  for (const child of around.childNodes) {
+  const children = around.childNodes;
+  const { start, isPast } = reachOf(children, from, to);
+  let past = 0;
+  for (let at = start; at < children.length; at++) {
+    const child = children[at]!;
     if (child.nodeType === 3) yield child as Text;
     if (child.nodeType !== 1) continue;
-    const { top, bottom, height } = (child as Element).getBoundingClientRect();
-    if (height === 0 || bottom <= from || top >= to) continue;
+    const box = (child as Element).getBoundingClientRect();
+    if (box.height === 0) continue;
+    past = isPast(box) ? past + 1 : 0;
+    if (past > ASTRAY) return;
+    if (box.bottom <= from || box.top >= to) continue;
     if (/fixed|sticky/.test(view.getComputedStyle(child as Element).position)) continue;
     yield* textBetween(child as Element, from, to);
   }
