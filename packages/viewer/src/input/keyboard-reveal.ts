@@ -4,11 +4,13 @@
  * claude.ai's composer, ends up behind the keyboard: on iOS and Android Chrome the keyboard covers
  * the bottom of the window (the visual viewport shrinks), and in Android WebViews the window
  * shrinks and the stage clips the bottom of the page. So the viewer moves the replay up itself: by
- * as much as the caret line and, where it fits, the bottom of the field need to be above the
- * keyboard. It never moves the page further than its bottom edge, so with no keyboard it moves
- * nothing, and it moves back when the keyboard closes or the field loses focus.
+ * as much as the caret line and, where they fit, the field and the controls below it (a composer's
+ * send button) need to be above the keyboard. It never moves the page further than its bottom edge,
+ * so with no keyboard it moves nothing, and it moves back when the keyboard closes or the field loses
+ * focus.
  */
 import { deepActiveElement, isTextEditable } from "./keys";
+import { fieldBottom } from "./page-controls";
 
 /** Space kept between the caret or field and the keyboard's edge. */
 export const REVEAL_MARGIN = 12;
@@ -25,7 +27,7 @@ export interface RevealGeometry {
   /** The caret line, as it would be without a shift. */
   caretTop: number;
   caretBottom: number;
-  /** The bottom of the focused field, as it would be without a shift (when known). */
+  /** The bottom of the focused field and its controls, as it would be without a shift. */
   fieldBottom?: number;
 }
 
@@ -101,7 +103,7 @@ export function focusedCaretLine(replay: Document, viewer: Document): CaretLine 
   return {
     top: map.y + line.top * map.scale,
     bottom: map.y + line.bottom * map.scale,
-    fieldBottom: map.y + field.bottom * map.scale,
+    fieldBottom: map.y + fieldBottom(active) * map.scale,
   };
 }
 

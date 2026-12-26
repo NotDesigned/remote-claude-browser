@@ -21,6 +21,8 @@
 //   lines    the second is taken back as the network goes and the viewer needs a snapshot, which has
 //            both
 //   breaks   Enter only breaks the line, and typing goes on at once, or a moment later
+//   undo     the last word is undone and another composed while the network is gone, and once the
+//            viewer needs a snapshot after it
 // Around a message, or two fields:
 //   press    the network goes as the person presses another field, types there, goes back and presses
 //            the send button
@@ -69,6 +71,7 @@ const SCENARIOS = [
     "closed",
     "seen",
     "unseen",
+    "undo",
   ] as const),
 ] as const;
 type Scenario = (typeof SCENARIOS)[number];
@@ -349,6 +352,18 @@ async function breaks(who: Person, round: number) {
   }
   await settled(who);
   return { text: "今天\n天气\n很好" };
+}
+
+/** Undone is the word before, however late it, the undo and the next word reach the page. */
+async function undo(who: Person, round: number) {
+  await compose(who, "今天");
+  await settled(who);
+  await disturb[round % 3 === 1 ? "rebuild" : "drop"](who, round);
+  await compose(who, "天气");
+  await who.viewer.page.keyboard.press("Control+z");
+  await compose(who, "很好");
+  await settled(who);
+  return { text: "今天很好" };
 }
 
 /** To the page's other text field and back, and a message sent with its button. */
@@ -735,6 +750,7 @@ const scenes: Record<Scenario, Scene> = {
   moved,
   left,
   tabs: (who, _round, wrong) => tabs(who, wrong),
+  undo,
   async closed(_who, round, wrong) {
     await closed(round, wrong);
     return { text: "" };

@@ -78,6 +78,11 @@ export interface ScrollFilter extends Stage {
   matched(nodeId: number, here: { x: number; y: number }, top: number): void;
   /** The page's changes left the scroller at another position here, which is nobody's scroll. */
   kept(tab: TabId, nodeId: number, x: number, y: number): void;
+  /**
+   * The page's scroller was moved for something out of sight here (scrolledFor), and is to go back to
+   * where the person has it: what it reports until it is there moves nothing.
+   */
+  back(tab: TabId, nodeId: number): void;
   /** Puts the scroller where the page has it, unless the person's own scroll is on its way there. */
   toPage(tab: TabId, nodeId: number): void;
   /** The replay got its new size before the page did, and kept the scroller at its end. */
@@ -305,6 +310,15 @@ export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
       report(tab, nodeId, x, y);
   };
 
+  filter.back = (tab, nodeId) => {
+    const at = options.position?.(nodeId);
+    if (!at) return;
+    // Never scrolled yet, the page had it here as well.
+    if (awaited.get(nodeId)?.tab !== tab) pageAt(tab, nodeId, at);
+    pageAt(tab, nodeId, at, now());
+    options.send({ t: "scroll", tab, nodeId, x: at.x, y: at.y });
+  };
+
   filter.toPage = (tab, nodeId) => {
     const page = awaited.get(nodeId);
     if (page?.tab === tab && page.sentAt === null) place(nodeId, page.last.x, page.last.y);
@@ -463,6 +477,28 @@ export function resolveScrollTarget(
     element = element.parentElement;
   }
   return null;
+}
+
+/** The scrollers around a field that its browser moves to show a line of it. */
+export function scrolledFor(field: Element, line: Pick<DOMRect, "top" | "bottom">): Element[] {
+  const doc = field.ownerDocument;
+  const view = doc.defaultView!;
+  const moved: Element[] = [];
+  let { top, bottom } = line;
+  for (let box: Element | null = field; box !== null; box = box.parentElement) {
+    const isPage = box === doc.scrollingElement;
+    if (!isPage && !/auto|scroll/.test(view.getComputedStyle(box).overflowY)) continue;
+    const seen = isPage ? { top: 0, bottom: view.innerHeight } : box.getBoundingClientRect();
+    const by = Math.max(0, bottom - seen.bottom) || Math.min(0, top - seen.top);
+    // No further than it goes. The next one out finds the line where this one shows it.
+    const end = box.scrollHeight - box.clientHeight;
+    const shift = Math.max(0, Math.min(end, box.scrollTop + by)) - box.scrollTop;
+    if (Math.abs(shift) <= SCROLL_MATCH_EPSILON_PX) continue;
+    moved.push(box);
+    top -= shift;
+    bottom -= shift;
+  }
+  return moved;
 }
 
 /** The replayed page's element that scrolls for a wire node id; 0 is the page itself. */

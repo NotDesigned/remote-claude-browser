@@ -150,6 +150,17 @@ export function walkOps(text: string, from: Sel | null, to: Sel): HybridOp[] {
   return best!;
 }
 
+/**
+ * Where in `text` the arrows of such a walk set out, the caret being at `head` before it: after Select
+ * All, which leaves the caret where it was, at an end. Null without arrows.
+ */
+export function walkStart(ops: readonly HybridOp[], text: string, head: number): number | null {
+  const arrow = ops.find((op) => op.t === "key");
+  if (arrow === undefined) return null;
+  if (arrow === ops[0]) return head;
+  return arrow.key === "ArrowLeft" ? 0 : text.length;
+}
+
 /** The way to offset `at` of `text` from its nearer end, for a caret that may be anywhere in it. */
 export function fromNearerEnd(text: string, at: number): Pick<CaretPlace, "from" | "presses"> {
   const [before, after] = [graphemeCount(text.slice(0, at)), graphemeCount(text.slice(at))];
