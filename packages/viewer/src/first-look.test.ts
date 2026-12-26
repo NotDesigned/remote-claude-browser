@@ -5,7 +5,9 @@ import { awaitStylesheets } from "./first-look";
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
-function page(...links: { media?: string; rel?: string; disabled?: boolean; sheet?: object }[]) {
+function page(
+  ...links: { href?: string; media?: string; rel?: string; disabled?: boolean; sheet?: object }[]
+) {
   const listeners = new Map<string, (event: object) => void>();
   const matchMedia = (media: string) => ({ matches: media !== "print" });
   const doc = {
@@ -14,15 +16,17 @@ function page(...links: { media?: string; rel?: string; disabled?: boolean; shee
     removeEventListener: (type: string) => listeners.delete(type),
     querySelectorAll: () => made,
   };
-  const made = links.map(({ media = "", rel = "", disabled = false, sheet = null }) => ({
-    media,
-    disabled,
-    sheet: sheet as object | null,
-    isConnected: true,
-    relList: { contains: (name: string) => name === rel },
-    hasAttribute: () => true,
-    ownerDocument: doc,
-  }));
+  const made = links.map(
+    ({ href = "/a.css", media = "", rel = "", disabled = false, sheet = null }) => ({
+      href,
+      media,
+      disabled,
+      sheet: sheet as object | null,
+      isConnected: true,
+      relList: { contains: (name: string) => name === rel },
+      ownerDocument: doc,
+    }),
+  );
   const shown = vi.fn();
   const waits = awaitStylesheets(doc as unknown as Document, shown);
   return {
@@ -66,7 +70,8 @@ it("does not wait on for one that the page has taken away, nor for long", () => 
   gone.made[0]!.sheet = {};
   gone.tell("load", gone.made[0]!);
   expect(gone.shown).toHaveBeenCalledOnce();
-  const never = page({});
+  const never = page({ href: "/never.css" });
   vi.advanceTimersByTime(5_000);
   expect(never.shown).toHaveBeenCalledOnce();
+  expect(page({ href: "/never.css" }).waits).toBe(false);
 });

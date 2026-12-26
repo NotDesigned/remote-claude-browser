@@ -6,6 +6,8 @@
 
 /** Nobody is kept from the page for longer by one that does not come. */
 const LONGEST_WAIT_MS = 5_000;
+/** The addresses of those that did not: a page is built anew often, and waits for them once. */
+const tooLate = new Set<string>();
 
 /** A sheet on its way that counts here: not one for print, nor an alternate or a disabled one. */
 function isAwaited(link: HTMLLinkElement): boolean {
@@ -14,7 +16,8 @@ function isAwaited(link: HTMLLinkElement): boolean {
     sheet === null &&
     !disabled &&
     isConnected &&
-    link.hasAttribute("href") &&
+    link.href !== "" &&
+    !tooLate.has(link.href) &&
     !relList.contains("alternate") &&
     (media === "" || link.ownerDocument.defaultView?.matchMedia(media).matches === true)
   );
@@ -40,6 +43,9 @@ export function awaitStylesheets(doc: Document, shown: () => void): boolean {
   };
   // Neither event bubbles, but both are seen on their way down.
   for (const type of ["load", "error"]) doc.addEventListener(type, settle, true);
-  timer = setTimeout(end, LONGEST_WAIT_MS);
+  timer = setTimeout(() => {
+    for (const { href } of awaited) tooLate.add(href);
+    end();
+  }, LONGEST_WAIT_MS);
   return true;
 }
