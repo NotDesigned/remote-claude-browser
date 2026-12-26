@@ -18,7 +18,8 @@
  *
  * A viewer that shows the page's picture keeps the page behind it. A whole page is large, and the
  * picture's frames would wait for it on a slow link: it goes piece by piece between them (`waiting`),
- * and no further once another tab is in front.
+ * and no further once another tab is in front. No more waits there than a stalled socket holds: what
+ * the page changes beyond that is left out (`missed`), and made up for once the rest has gone.
  */
 import { encodeWithInlineSheets, sheetsOf } from "../hub/snapshot-sheets";
 import { serializedDown } from "../hub/tabhub";
@@ -168,6 +169,8 @@ export class ViewerConn {
   private waiting: { piece: Serialized; tab: TabId | undefined; more: boolean }[] = [];
   /** Some of the text whose rest is next in there has gone. */
   private begun = false;
+  /** The tab whose changes were left out, as too much waits. */
+  private missed: TabId | undefined;
   private onTheWay = 0;
   private stalledAt = 0;
   private readonly lastCatchUpAt = new Map<TabId, number>();
@@ -250,6 +253,10 @@ export class ViewerConn {
       return false;
     }
     if (this.stalled && isDroppable(msg)) return false;
+    if (msg.t === "delta" && (this.missed === msg.tab || this.waitingSize() > STALL_BYTES)) {
+      this.missed = msg.tab;
+      return false;
+    }
     if (msg.t === "px") return this.sendPx(msg, serialized);
     if (msg.t === "mode" || msg.t === "resync") this.resetPx(msg.tab);
     if (msg.t === "vid") this.videoFlow(msg.tab).sent(msg.seq);
@@ -288,6 +295,7 @@ export class ViewerConn {
 
   /** A viewer takes nothing in of the page of a tab that it does not show, however much is on its way. */
   private leaveOthers(active: TabId | undefined): void {
+    if (this.missed !== active) this.missed = undefined;
     const isLeft = ({ tab }: { tab: TabId | undefined }) => tab !== undefined && tab !== active;
     const [next] = this.waiting;
     if (next === undefined) return;
@@ -563,6 +571,10 @@ export class ViewerConn {
     else this.socket.send(message, { compress: false, binary: true });
   }
 
+  private waitingSize(): number {
+    return this.waiting.reduce((size, { piece }) => size + piece.length, 0);
+  }
+
   /** What waits goes as there is room for it beside a picture, or at once without one. */
   private sendWaiting(): void {
     /** Sent, and not asked yet whether it has come. */
@@ -587,6 +599,9 @@ export class ViewerConn {
       if (sent >= PIECE_SIZE) askFor();
     }
     if (sent > 0) askFor();
+    if (this.missed === undefined || this.waiting.length > 0 || this.drainTimer !== null) return;
+    this.stalledAt = this.now();
+    this.scheduleDrainCheck();
   }
 
   private markStalled(): void {
@@ -610,13 +625,16 @@ export class ViewerConn {
         this.scheduleDrainCheck();
         return;
       }
+      // What it missed was of a tab that it has left since.
+      if (!this.stalled && this.missed === undefined) return;
 
-      // Keep `stalled` true during the flush: this connection drops the pending tail while its
+      // Keep `stalled` (or `missed`) during the flush: this connection drops the pending tail while its
       // healthy peers receive it, then gets that same tail exactly once from joinPayload(). The
       // deltas it dropped never advanced its cursors, so a hub that still has them sends only
       // those (a short stall), and one that does not, its current state.
       this.beforeResync?.();
       this.stalled = false;
+      this.missed = undefined;
       if (this.canCatchUp) this.sendCatchUp(this.getJoinPayload(this.cursors));
     }, this.drainPollMs);
     this.drainTimer.unref();

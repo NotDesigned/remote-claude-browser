@@ -26,6 +26,20 @@ const childrenOf = (node: Serialized): Serialized[] =>
   "childNodes" in node ? (node.childNodes as Serialized[]) : [];
 const without = (node: Serialized): Serialized =>
   "childNodes" in node ? ({ ...node, childNodes: [] } as Serialized) : node;
+/** A sheet of several texts names what is in all of them once: each that comes by itself needs its own. */
+const SPLIT = "/* rr_split */";
+function withOwnTexts(node: Serialized): Serialized {
+  if (!("tagName" in node) || node.tagName !== "style" || node.childNodes.length < 2) return node;
+  const { _cssText: css, ...attributes } = node.attributes;
+  if (typeof css !== "string") return node;
+  const texts = css.split(SPLIT);
+  const childNodes = node.childNodes.map((text, at) => ({
+    ...text,
+    textContent: texts[at] ?? "",
+    isStyle: true,
+  }));
+  return { ...node, attributes, childNodes } as Serialized;
+}
 
 /** Null for a page of another kind, such as one of frames. */
 export function inParts(full: FullSnapshot): PageInParts | null {
@@ -67,7 +81,7 @@ export function inParts(full: FullSnapshot): PageInParts | null {
     };
     /** `whole`: something around it chooses among all that is in it, as a list of options does. */
     function* add(parent: Serialized, whole: boolean): Generator<eventWithTime> {
-      for (const node of childrenOf(parent)) {
+      for (const node of childrenOf(parent).map(withOwnTexts)) {
         if (adds.length >= PART_NODES && !whole) yield take();
         adds.push({ parentId: parent.id, nextId: null, node: without(node) });
         noteScroll(node);

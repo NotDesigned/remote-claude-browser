@@ -1,6 +1,6 @@
 import { encodeMsg, joinPieces, PIECE_SIZE, type Down } from "@mirror/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PX_MAX_IN_FLIGHT, ViewerConn, type ViewerSocket } from "./viewerconn";
+import { PX_MAX_IN_FLIGHT, STALL_BYTES, ViewerConn, type ViewerSocket } from "./viewerconn";
 
 class Socket implements ViewerSocket {
   readyState = 1;
@@ -183,6 +183,37 @@ describe("the page behind its picture", () => {
     give(inFront("t2"));
     for (const _ of [1, 2, 3, 4]) come();
     expect(sent.at(-1)).toBe("snapshot");
+    viewer.dispose();
+  });
+
+  it("holds no more than a stalled socket would, and what was left out comes after that", () => {
+    const { sent, give, come, viewer } = setup("later", [delta(99)]);
+    const much = (seq: number, tab = "t1"): Down => ({
+      ...{ t: "delta", tab, epoch: 1, seq },
+      data: [{ type: 4, timestamp: seq, data: { href: "x".repeat(2 ** 20), width: 1, height: 1 } }],
+    });
+    give({ t: "mode", tab: "t1", mode: "px" });
+    give(large(1));
+    const taken = Array.from({ length: 20 }, (_, at) => give(much(at + 2)));
+    expect(taken.lastIndexOf(true)).toBe(STALL_BYTES / 2 ** 20 - 1);
+    // The picture goes on meanwhile.
+    expect(give(vid(1))).toBe(true);
+    expect(sent.at(-1)).toBe("frame");
+    // Nothing is added until it has all gone, or changes would be missing in between.
+    for (let round = 0; round < 40; round++) come();
+    expect(give(delta(98))).toBe(false);
+    for (let round = 0; round < 100; round++) come();
+    const before = sent.filter((what) => what === "delta").length;
+    expect(before).toBe(taken.filter(Boolean).length);
+    vi.advanceTimersByTime(1_000);
+    expect(sent.filter((what) => what === "delta")).toHaveLength(before + 1);
+    expect(give(delta(100))).toBe(true);
+
+    // What another tab missed is of no use in this one.
+    give(large(1));
+    for (let seq = 101; seq < 121; seq++) give(much(seq));
+    give({ t: "tabs", tabs: [{ id: "t2", title: "", url: "", active: true }] });
+    expect(give({ ...delta(1), tab: "t2" } as Down)).toBe(true);
     viewer.dispose();
   });
 

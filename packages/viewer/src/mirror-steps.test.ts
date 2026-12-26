@@ -61,6 +61,17 @@ describe("a page in parts", () => {
     expect(scrolled).toEqual([{ id: log.id, left: 0, top: 40 }]);
   });
 
+  it("gives each text of a sheet what is its own", () => {
+    const texts = [1, 2].map(() => ({ type: 3, id: ++ids, textContent: "" }));
+    const css = ".a { color: red; }/* rr_split */.b { color: blue; }";
+    const { parts } = inParts(page([element("style", texts, { _cssText: css, media: "all" })]))!;
+    const [style, ...own] = [...parts].flatMap(addsOf).map(({ node }) => node);
+    expect(style!.attributes).toEqual({ media: "all" });
+    expect(own.map((node) => (node as { textContent?: string }).textContent)).toEqual(
+      css.split("/* rr_split */"),
+    );
+  });
+
   it("is not made of a page without a body", () => {
     const frames = page([]);
     const [html] = (frames.data.node as unknown as Node).childNodes!;

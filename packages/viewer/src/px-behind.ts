@@ -184,6 +184,8 @@ export function createBehind({ copy, moved, calm }: BehindOptions): Behind {
   /** What each of them is here. */
   let scrollers = new Map<ScrollArea, Element>();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  /** The picture lies over the copy. */
+  let lies = false;
 
   const fit = () => {
     const document = copy();
@@ -210,18 +212,24 @@ export function createBehind({ copy, moved, calm }: BehindOptions): Behind {
   };
   const leave = () => {
     forget();
+    lies = false;
     areas = [];
     scrollers = new Map();
   };
   return {
     lay(now = areas) {
       forget();
+      lies = true;
       areas = now.filter(({ blind }) => !blind);
       fit();
     },
     update() {
-      // The page says nothing of an area that another box has taken, as in another conversation.
-      if (areas.every((area) => scrollers.get(area)?.isConnected)) return;
+      if (!lies) return;
+      const document = copy();
+      // The page says nothing of an area that another box has taken, as in another conversation, and
+      // the sheets it adopts take the place of the rules here.
+      const isAsBefore = document === null || isStill(document);
+      if (isAsBefore && areas.every((area) => scrollers.get(area)?.isConnected)) return;
       const waiting = (timer ??= setTimeout(
         () =>
           calm(() => {
@@ -236,7 +244,7 @@ export function createBehind({ copy, moved, calm }: BehindOptions): Behind {
     lift() {
       leave();
       const document = copy();
-      if (!document || !isStill(document)) return;
+      if (!document || !sheets.has(document)) return;
       for (const one of documentsIn(document)) {
         for (const scroller of one.querySelectorAll<HTMLElement>(`[${BAR}]`)) {
           setBar(scroller, null);
