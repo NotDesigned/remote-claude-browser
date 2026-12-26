@@ -45,6 +45,9 @@ class FakeElement {
       if (current.control) return current;
     return null;
   }
+  matches() {
+    return false;
+  }
   in(parent: FakeElement): this {
     this.parentElement = parent;
     return this;

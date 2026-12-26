@@ -18,6 +18,7 @@ export * from "./voice";
 export * from "./notify";
 export * from "./passkey";
 export * from "./asks";
+export * from "./controls";
 export * from "./script-animations";
 export * from "./focus";
 export * from "./viewport";

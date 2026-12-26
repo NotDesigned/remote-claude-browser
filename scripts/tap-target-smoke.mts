@@ -9,7 +9,7 @@
 // with and without the soft keyboard open) or a desktop (mouse). Each tap must click Edit once
 // and never the toggle.
 import assert from "node:assert/strict";
-import { chromium, type BrowserContext } from "playwright";
+import { chromium, type BrowserContext, type Page } from "playwright";
 import { type AgentMsg, type Up } from "../packages/protocol/src/index";
 import { TabHub } from "../packages/gateway/src/hub/tabhub";
 import { createInputRelay, type InputMsg } from "../packages/gateway/src/input/relay";
@@ -63,6 +63,28 @@ document.addEventListener('click',e=>{const el=e.target.closest('[id]');window.c
 for(const t of ['mousedown','mouseup','pointerenter'])document.addEventListener(t,e=>{if(t==='pointerenter'&&e.target.id!=='last')return;const el=e.target.closest&&e.target.closest('[id]');(window.events||(window.events=[])).push(t+':'+(el?el.id:null)+':'+Math.round(e.clientY)+':r'+window.renders)},true);
 const pane=document.getElementById('pane');pane.scrollTop=pane.scrollHeight;
 </script></body></html>`;
+/**
+ * A long conversation in one tall element, and a composer that lies over its end, as in a code
+ * session. The page's text is a little taller than the replay's, as with another font: far down,
+ * the same fraction of the tall element is a long way further on.
+ */
+const longFixture = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+html,body{margin:0;height:100%;font:16px/1.4 sans-serif}
+#pane{height:100%;overflow-y:auto;overflow-anchor:none}
+#list{padding-bottom:180px}
+.msg{width:60%;padding:8px 12px 16px}
+.msg p{margin:0}
+@media (min-resolution:1.5dppx){.msg p{line-height:1.385}}
+#composer{position:absolute;inset:auto 0 0;height:130px;background:#eee}
+#prompt{position:absolute;inset:0 0 56px;width:100%;box-sizing:border-box;border:0;background:none}
+#send{position:absolute;right:12px;bottom:12px;width:44px;height:40px}
+</style></head><body><div id="pane"><div id="list">
+${Array.from({ length: 60 }, (_, i) => `<div class="msg"><p>${i}: ${lorem}</p></div>`).join("")}
+</div></div><div id="composer"><textarea id="prompt" placeholder="Reply"></textarea><button id="send">Send</button></div>
+<script>
+window.clicks=[];
+document.addEventListener('click',e=>{const el=e.target.closest('[id]');window.clicks.push({id:el?el.id:null,x:Math.round(e.clientX),y:Math.round(e.clientY)})},true);
+</script></body></html>`;
 const remoteUrl = "https://claude.ai/code/tap-target-fixture";
 
 const { server, origin } = await serveViewer("Tap QA");
@@ -109,8 +131,47 @@ const EDIT_IN_VIEWER = String.raw`() => {
   };
 }`;
 
-async function scenario(device: Device, keyboard: boolean): Promise<void> {
-  const label = `${device.label}${keyboard ? " keyboard" : ""}`;
+/**
+ * Presses beside the last messages, above the Send button: nothing is there, and nothing is to be
+ * pressed in the page but the conversation.
+ */
+async function pressBlank(
+  label: string,
+  page: Page,
+  remote: Page,
+  device: Device,
+  settle: () => Promise<void>,
+): Promise<void> {
+  for (const above of [12, 40, 72, 120, 200]) {
+    const at = (await page.evaluate(`((above) => {
+      const frame = document.querySelector("#mirror-host iframe");
+      const doc = frame.contentDocument;
+      const send = doc.querySelector("#send").getBoundingClientRect();
+      const x = send.left + send.width / 2;
+      const y = doc.querySelector("#composer").getBoundingClientRect().top - above;
+      const rect = frame.getBoundingClientRect();
+      const scale = frame.offsetWidth > 0 ? rect.width / frame.offsetWidth : 1;
+      return {
+        x: rect.left + (frame.clientLeft + x) * scale,
+        y: rect.top + (frame.clientTop + y) * scale,
+        on: doc.elementFromPoint(x, y)?.id,
+      };
+    })(${above})`)) as { x: number; y: number; on: string };
+    assert.equal(at.on, "list", `${label}: something is ${above} px above the composer`);
+    if (device.phone) await page.touchscreen.tap(at.x, at.y);
+    else await page.mouse.click(at.x, at.y);
+    await settle();
+    const clicks = (await remote.evaluate(() => (window as any).clicks.splice(0))) as {
+      id: string | null;
+    }[];
+    console.log(`${label} ${above} px above the composer: ${JSON.stringify(clicks)}`);
+    if (clicks.length !== 1 || clicks[0]!.id !== "list")
+      failures.push(`${label}: ${above} px above the composer clicked ${JSON.stringify(clicks)}`);
+  }
+}
+
+async function scenario(device: Device, keyboard: boolean, blank = false): Promise<void> {
+  const label = `${device.label}${keyboard ? " keyboard" : ""}${blank ? " blank" : ""}`;
   const hub = new TabHub({ sessionId: "client-1", tabId: "tap", liveTree: false });
   const sockets = new Set<{ send(text: string): void }>();
   const dispatches: Promise<unknown>[] = [];
@@ -133,7 +194,7 @@ async function scenario(device: Device, keyboard: boolean): Promise<void> {
   try {
     const { sendCmd, cdp } = await recordPage(remote, {
       url: remoteUrl,
-      html: fixture,
+      html: blank ? longFixture : fixture,
       onMessage: (message: AgentMsg) => {
         for (const down of hub.ingest(message)) {
           if (held !== null) held.push(JSON.stringify(down));
@@ -193,10 +254,11 @@ async function scenario(device: Device, keyboard: boolean): Promise<void> {
       () => document.querySelector("#mirror-host")?.getAttribute("data-input-ready") === "true",
     );
     await page.waitForFunction(
-      () =>
+      (shown) =>
         document
           .querySelector<HTMLIFrameElement>("#mirror-host iframe")
-          ?.contentDocument?.querySelector("#edit") != null,
+          ?.contentDocument?.querySelector(shown) != null,
+      blank ? "#send" : "#edit",
     );
     const settle = async () => {
       await Promise.all(dispatches);
@@ -210,6 +272,10 @@ async function scenario(device: Device, keyboard: boolean): Promise<void> {
       pane.scrollTop = pane.scrollHeight;
     });
     await settle();
+    if (blank) {
+      await pressBlank(label, page, remote, device, settle);
+      return;
+    }
     if (keyboard) {
       // The soft keyboard comes up over the composer (as on iOS and Android Chrome).
       await local.locator("#prompt").tap();
@@ -323,6 +389,7 @@ try {
     if (only && !only.includes(device.label)) continue;
     await scenario(device, false);
     if (device.phone) await scenario(device, true);
+    await scenario(device, false, true);
   }
 } finally {
   clearTimeout(timer);

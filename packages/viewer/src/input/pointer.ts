@@ -9,7 +9,15 @@
  * nearest serialized ancestor. mousemove throttled leading+trailing (hover menus need it).
  * Re-attach after every resync rebuild (the iframe is new). Selection/copy/Ctrl-F stay local.
  */
-import type { PointerAnchor, TabId, InputUp, Up } from "@mirror/protocol";
+import {
+  AROUND,
+  CONTROLS,
+  controlName,
+  type PointerAnchor,
+  type TabId,
+  type InputUp,
+  type Up,
+} from "@mirror/protocol";
 import { pointerMessage } from "./encode";
 
 /**
@@ -171,6 +179,38 @@ export function pointerAnchors(
   return anchors;
 }
 
+/** What a press says for the case that the page no longer has its node. */
+export function standIns(
+  point: Pick<MouseEvent, "clientX" | "clientY">,
+  target: ResolvedPointerTarget | null,
+  getNodeId: (node: Node) => number,
+): Pick<Extract<Up, { t: "ptr" }>, "anchors" | "name"> {
+  const anchors = pointerAnchors(point, target, getNodeId);
+  if (anchors.length === 0) return {};
+  const pressed = target!.element.closest(CONTROLS);
+  // A box and its label are one, as in the page (agent/src/press-point.ts).
+  const control = pressed?.closest("label") ?? pressed;
+  return { anchors, name: control === null ? "" : controlName(control) };
+}
+
+/** Whether nothing can be pressed at a finger or within its reach. */
+export function isClear(
+  point: Pick<Touch, "clientX" | "clientY">,
+  target: Element,
+  doc: Document,
+): boolean {
+  const canBePressed = (element: Element | null) =>
+    element !== null &&
+    (element.closest(CONTROLS) !== null ||
+      doc.defaultView?.getComputedStyle(element).cursor === "pointer");
+  return (
+    !canBePressed(target) &&
+    AROUND.every(
+      ([dx, dy]) => !canBePressed(doc.elementFromPoint(point.clientX + dx, point.clientY + dy)),
+    )
+  );
+}
+
 /** Compose coordinates from a same-origin child viewport into the replay root viewport. */
 export function toRootViewport(
   clientX: number,
@@ -220,8 +260,9 @@ export function attachPointerCapture(options: PointerCaptureOptions): () => void
       event,
       2,
     );
-    const anchors = kind === "down" ? pointerAnchors(event, target, options.getNodeId) : [];
-    options.send(anchors.length > 0 ? { ...message, anchors } : message);
+    options.send(
+      kind === "down" ? { ...message, ...standIns(event, target, options.getNodeId) } : message,
+    );
   };
 
   const flushMove = () => {
