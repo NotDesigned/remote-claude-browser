@@ -923,7 +923,6 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       case "resync":
       case "caught-up":
       case "subtree":
-      case "mode":
       case "vid-cfg":
       case "px-areas":
       case "px-asked":
@@ -932,6 +931,11 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       case "rtc-sig":
       case "pong":
         presentation.handle(message);
+        break;
+      case "mode":
+        presentation.handle(message);
+        // The page that waits behind its picture is what is seen now.
+        if (message.mode === "dom") socket?.read();
         break;
       case "delta":
         latency.received(message);
@@ -1047,6 +1051,11 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     onSpeedSample: (sample) => dispatch({ type: "speed", bps: sample }),
     resumeParam: presentation.resumeParam,
     pictureFirst: presentation.pictureFirst,
+    readLater() {
+      if (!presentation.busy()) return false;
+      calm(() => socket?.read());
+      return true;
+    },
     inputParam: () => encodeResumeCursors(sequencer.cursors()),
     onStateChange(state, reconnected, away) {
       if (disposed) return;

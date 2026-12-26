@@ -1,3 +1,4 @@
+import { PIECE_SIZE, piecesOf } from "@mirror/protocol";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { connectGateway, RTT_INTERVAL_MS } from "./ws";
 
@@ -52,6 +53,47 @@ describe("connectGateway", () => {
 
     sockets[0]!.receive(JSON.stringify({ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [] }));
     expect(received).toEqual([{ t: "snapshot", tab: "T1", epoch: 1, seq: 1, data: [] }]);
+    gateway.close();
+  });
+
+  it("leaves a whole page unread while nobody is to wait for it, and what is said of it since", () => {
+    const socket = new FakeSocket();
+    const received: string[] = [];
+    let later = true;
+    const gateway = connectGateway(
+      "ws://example.test/ws",
+      (message) => received.push(`${message.t} ${"seq" in message ? message.seq : ""}`),
+      { socketFactory: () => socket, readLater: () => later },
+    );
+    socket.open();
+    const large = (seq: number, reason?: string) => {
+      const meta = {
+        type: 4,
+        timestamp: 1,
+        data: { href: "x".repeat(PIECE_SIZE), width: 1, height: 1 },
+      };
+      const message = { t: "snapshot", tab: "T1", epoch: 1, seq, data: [meta], reason };
+      for (const piece of piecesOf(JSON.stringify(message))) socket.receive(piece);
+    };
+    const delta = (seq: number) =>
+      socket.receive(JSON.stringify({ t: "delta", tab: "T1", epoch: 1, seq, data: [] }));
+    delta(1);
+    large(2);
+    delta(3);
+    socket.receive(JSON.stringify({ t: "driver", viewerId: "me" }));
+    expect(received).toEqual(["delta 1", "driver "]);
+    // It is not asked for once more.
+    expect(gateway.receiving).toBe(true);
+    gateway.read();
+    expect(received.splice(0)).toEqual(["delta 1", "driver ", "snapshot 2", "delta 3"]);
+    expect(gateway.receiving).toBe(false);
+    // One in a new size is answered at once, after what came before it.
+    large(4);
+    large(5, "viewport");
+    expect(received.splice(0)).toEqual(["snapshot 4", "snapshot 5"]);
+    later = false;
+    large(6);
+    expect(received).toEqual(["snapshot 6"]);
     gateway.close();
   });
 
