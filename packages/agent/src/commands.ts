@@ -20,10 +20,12 @@ import {
   SCROLL_UP_MIN_PX,
   WHEEL_MAX_PX,
   defaultWheelPointDom,
+  elementInView,
   scrollUpWheelPoint,
   type WheelPointDom,
 } from "./wheel-point";
 import { pressPlace } from "./press-point";
+import { apply } from "./captured";
 import { createFence, focusedEditingHost } from "./fence";
 import { caretFromEnd, placeCaretFromEnd, revealCaret } from "./caret-view";
 
@@ -216,6 +218,19 @@ function setNativeSelectedValues(node: HTMLSelectElement, values: string[]): voi
   for (const option of node.options) setter.call(option, selectedValues.has(option.value));
 }
 
+/** The browser's own: Prototype.js and MooTools put another scrollTo on every element. */
+const elementScrollTo = typeof Element === "undefined" ? undefined : Element.prototype.scrollTo;
+const windowScrollTo = typeof window === "undefined" ? undefined : window.scrollTo;
+
+/** `scroller` null: the page itself. */
+function scrollTo(scroller: Element | null, left: number, top: number): void {
+  // "instant": a page's `scroll-behavior: smooth` would answer each position with an animation,
+  // whose steps come back as positions nobody asked for.
+  const place: ScrollToOptions = { left, top, behavior: "instant" };
+  if (scroller === null) apply(windowScrollTo ?? window.scrollTo, window, [place]);
+  else apply(elementScrollTo ?? scroller.scrollTo, scroller, [place]);
+}
+
 /** The gateway's wheel for a scroll up lands within this long. */
 const WHEEL_SETTLE_MS = 1_000;
 /** Scroller -> the hold on its position after the latest scroll up, until the wheel has landed. */
@@ -226,36 +241,55 @@ const wheelHolds = new WeakMap<Element, () => void>();
  * start, and only wheel input tells it one did. Without this it stays at the bottom while the mirror
  * shows the place the person scrolled to, and its own "scroll to bottom" control has nothing to do.
  */
-function announceScrollUp(scroller: Element, y: number): void {
-  // Hardening: a page can see this event is not trusted. The gateway sends real wheel input for a
-  // scroll up instead (gateway/src/input/scroll-announce.ts), before this command, at the point
-  // `wheelpoint` chose from this page's live position (wheel-point.ts). Chromium may
-  // apply that wheel's scroll after the exact position below, as a further step up, so the position
-  // is put back once if the scroll that ends next leaves it at most one wheel above.
-  if (isHardened()) {
-    wheelHolds.get(scroller)?.();
-    if (y >= scroller.scrollTop - 1) return;
-    const doc = scroller.ownerDocument;
-    const target: EventTarget = scroller === doc.scrollingElement ? doc : scroller;
-    const until = performance.now() + WHEEL_SETTLE_MS;
-    const release = (): void => {
-      target.removeEventListener("scrollend", onEnd, true);
-      if (wheelHolds.get(scroller) === release) wheelHolds.delete(scroller);
-    };
-    const onEnd = (): void => {
-      if (performance.now() > until) return release();
-      const above = y - scroller.scrollTop;
-      if (above <= 0.5 || above > WHEEL_MAX_PX + 1) return;
-      release();
-      scroller.scrollTo({ left: scroller.scrollLeft, top: y, behavior: "instant" });
-    };
-    wheelHolds.set(scroller, release);
-    target.addEventListener("scrollend", onEnd, true);
-    return;
-  }
+function scrollAsPerson(scroller: Element, scroll: () => void, y: number, dom: WheelPointDom) {
   const deltaY = y - scroller.scrollTop;
-  if (deltaY >= -SCROLL_UP_MIN_PX) return;
-  scroller.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true, cancelable: true }));
+  if (!isHardened()) {
+    if (deltaY < -SCROLL_UP_MIN_PX)
+      scroller.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true, cancelable: true }));
+    return scroll();
+  }
+  // Hardening: a page can see that event is not trusted. The gateway sends real wheel input for a
+  // scroll up instead (gateway/src/input/scroll-announce.ts), before this command, at the point
+  // `wheelpoint` chose from this page's live position (wheel-point.ts).
+  wheelHolds.get(scroller)?.();
+  scroll();
+  if (deltaY < -1) holdAgainstWheel(scroller, Math.min(-deltaY, WHEEL_MAX_PX), dom);
+}
+
+/**
+ * Chromium may apply the wheel's scroll after the exact position, as a further step up: it is put
+ * back once, if the scroll that ends next has moved the scroller, and what is read with it, by at most
+ * one wheel. How far each went can differ. A list that has measured the rows above anew moves its
+ * scroller, too, to keep in place what is read: then that tells. What drifts as the page scrolls goes
+ * its own way: then the scroller tells, which is certain if nothing was measured, or if it went as far
+ * as the wheel does.
+ */
+function holdAgainstWheel(scroller: Element, wheel: number, dom: WheelPointDom): void {
+  const doc = scroller.ownerDocument;
+  const target: EventTarget = scroller === doc.scrollingElement ? doc : scroller;
+  const until = performance.now() + WHEEL_SETTLE_MS;
+  const read = elementInView(scroller, dom);
+  const place = () => (read === null ? -scroller.scrollTop : read.getBoundingClientRect().top);
+  const before = place();
+  const from = scroller.scrollTop;
+  const height = scroller.scrollHeight;
+  const release = (): void => {
+    target.removeEventListener("scrollend", onEnd, true);
+    if (wheelHolds.get(scroller) === release) wheelHolds.delete(scroller);
+  };
+  const onEnd = (): void => {
+    if (performance.now() > until || read?.isConnected === false) return release();
+    const scrolled = from - scroller.scrollTop;
+    const seen = place() - before;
+    if (Math.abs(scrolled) <= 0.5 || seen <= 0.5) return;
+    const further =
+      scroller.scrollHeight === height || Math.abs(scrolled - wheel) <= 1 ? scrolled : seen;
+    if (further <= 0.5 || further > WHEEL_MAX_PX + 1) return;
+    release();
+    scrollTo(scroller, scroller.scrollLeft, scroller.scrollTop + further);
+  };
+  wheelHolds.set(scroller, release);
+  target.addEventListener("scrollend", onEnd, true);
 }
 
 export function createCommandHandler(
@@ -383,26 +417,15 @@ export function createCommandHandler(
           return;
         }
         case "scroll": {
-          // "instant": a page's `scroll-behavior: smooth` would answer each position with an
-          // animation, whose steps come back as positions nobody asked for.
-          if (cmd.nodeId === 0) {
-            const root = document.scrollingElement;
-            if (root !== null) announceScrollUp(root, cmd.y);
-            window.scrollTo({ left: cmd.x, top: cmd.y, behavior: "instant" });
-          } else {
-            const node = getMirrorNode(nodeMirror, cmd.nodeId);
-            if (!isElement(node)) {
-              emitter.emit({
-                kind: "cmdres",
-                reqId: cmd.reqId,
-                ok: false,
-                err: missing(cmd.nodeId),
-              });
-              return;
-            }
-            announceScrollUp(node, cmd.y);
-            node.scrollTo({ left: cmd.x, top: cmd.y, behavior: "instant" });
+          const own = cmd.nodeId === 0 ? null : getMirrorNode(nodeMirror, cmd.nodeId);
+          if (cmd.nodeId !== 0 && !isElement(own)) {
+            emitter.emit({ kind: "cmdres", reqId: cmd.reqId, ok: false, err: missing(cmd.nodeId) });
+            return;
           }
+          const scroll = () => scrollTo(own as Element | null, cmd.x, cmd.y);
+          const scroller = own ?? document.scrollingElement;
+          if (scroller === null) scroll();
+          else scrollAsPerson(scroller as Element, scroll, cmd.y, wheelDom);
           emitter.emit({ kind: "cmdres", reqId: cmd.reqId, ok: true });
           return;
         }

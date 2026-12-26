@@ -3,7 +3,8 @@
  * world (gateway browser/bridge.ts), carried by DOM events on the document under the session's own
  * names. Outbound: `lane` newline `payload` on the outbound event, once the isolated side has sent
  * the ready event. Inbound: a JSON `{method, args}` envelope on the inbound event; a node request is
- * answered with the node-response event dispatched on the node itself.
+ * answered with the node-response event, whose submitter is the node. The other world reads it there
+ * whichever frame of the page or shadow root it is in; an event on the node itself would not leave it.
  *
  * The browser's own functions are taken when the bridge is made, at agent start, before any page
  * script can replace them.
@@ -30,6 +31,7 @@ export function createMainWorldBridge(
   const nativeAddEventListener = EventTarget.prototype.addEventListener;
   const nativeDispatchEvent = EventTarget.prototype.dispatchEvent;
   const NativeCustomEvent = CustomEvent;
+  const NativeSubmitEvent = SubmitEvent;
   const nativeCustomEventDetail = Object.getOwnPropertyDescriptor(
     CustomEvent.prototype,
     "detail",
@@ -107,11 +109,15 @@ export function createMainWorldBridge(
             return;
           case "node": {
             if (typeof args[0] !== "number") return;
-            const node = handlers.node(args[0]);
-            if (node !== null)
-              apply(nativeDispatchEvent, node, [
-                new NativeCustomEvent(config.nodeResponseEventName),
-              ]);
+            const init = { __proto__: null, submitter: handlers.node(args[0]) } as SubmitEventInit;
+            let answer;
+            try {
+              answer = new NativeSubmitEvent(config.nodeResponseEventName, init);
+            } catch {
+              // No HTML element. Only frames, canvases and videos are asked for.
+              return;
+            }
+            apply(nativeDispatchEvent, document, [answer]);
             return;
           }
         }

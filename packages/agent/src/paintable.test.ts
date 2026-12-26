@@ -34,7 +34,7 @@ function browser() {
     return Interface;
   };
   return {
-    Document: made("readyState"),
+    Document: made("readyState", "body"),
     Event: made("target"),
     NodeList: made("length"),
     MediaQueryList: made("matches"),
@@ -57,7 +57,7 @@ function page(links: Record<string, unknown>[] = [], styles: Record<string, unkn
       (style) => new of.HTMLStyleElement({ sheet: {}, textContent: "", ...style }),
     ),
   };
-  const document = Object.assign(new of.Document({ readyState: "loading" }), {
+  const document = Object.assign(new of.Document({ readyState: "loading", body: null }), {
     querySelectorAll: (selector: string) =>
       list<unknown>(selector === "style" ? found.styles : found.links),
   });
@@ -80,6 +80,10 @@ function page(links: Record<string, unknown>[] = [], styles: Record<string, unkn
     listening: () => document.listening + window.listening,
     settle: (type: "load" | "error", element: unknown) => fire(document, type, element),
     load: () => fire(window, "load"),
+    /** The parser has come to what is shown. */
+    body() {
+      document.is.body = {};
+    },
     reach(state: string) {
       document.is.readyState = state;
       fire(document, "readystatechange");
@@ -156,6 +160,52 @@ it("begins without a stylesheet that does not come", () => {
     loaded.reach("complete");
     vi.advanceTimersByTime(60_000);
     expect(loaded.begun).toBeCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("begins with what there is when a script keeps the rest of the document back", () => {
+  vi.useFakeTimers();
+  try {
+    const { begun, body, listening } = page();
+    vi.advanceTimersByTime(10_000);
+    expect(begun).not.toBeCalled();
+    body();
+    vi.advanceTimersByTime(3_000);
+    expect(begun).toBeCalledTimes(1);
+    expect(listening()).toBe(0);
+    vi.advanceTimersByTime(60_000);
+    expect(begun).toBeCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("waits for a stylesheet that keeps a script and the paint back, however long", () => {
+  vi.useFakeTimers();
+  try {
+    const { begun, body, settle, links } = page([{}]);
+    body();
+    vi.advanceTimersByTime(10_000);
+    expect(begun).not.toBeCalled();
+    settle("load", links[0]);
+    expect(begun).toBeCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("gives the stylesheets of a parsed document a time of their own", () => {
+  vi.useFakeTimers();
+  try {
+    const { begun, reach } = page([{}]);
+    vi.advanceTimersByTime(2_000);
+    reach("interactive");
+    vi.advanceTimersByTime(2_900);
+    expect(begun).not.toBeCalled();
+    vi.advanceTimersByTime(200);
+    expect(begun).toBeCalledTimes(1);
   } finally {
     vi.useRealTimers();
   }

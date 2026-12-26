@@ -170,7 +170,9 @@ export function createReturnedDocumentCheck(): (
     if (event.type !== EventType.IncrementalSnapshot) return false;
     if (event.data.source !== IncrementalSource.Mutation) return false;
     let returned = false;
-    for (const [index, { node }] of event.data.adds.entries()) {
+    const { adds } = event.data;
+    for (let index = 0; index < adds.length; index++) {
+      const { node } = adds[index]!;
       const found = framesFound?.[index] ?? [];
       if (node.type === SERIALIZED_DOCUMENT_NODE) {
         if (attached.has(node.id)) returned = true;

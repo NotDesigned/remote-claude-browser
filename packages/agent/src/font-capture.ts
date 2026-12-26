@@ -3,17 +3,28 @@
  *
  * rrweb starts watching for them with its first snapshot, after some scripts have run, and its
  * replayer adds them to the top document whichever frame they came from. So each document remembers
- * its own from the start, and its snapshots carry them as an ordinary stylesheet.
+ * its own from the start, and its snapshots carry each as an ordinary stylesheet. One that the page
+ * has taken out again, as a PDF reader does with those of each document, goes when the next arrives or
+ * with the next snapshot.
  */
 
 import type { eventWithTime } from "@mirror/protocol";
 import { encodeBase64 } from "./base64";
-import { apply, construct, mapHas, mapSet, NativeString, weakMapGet, weakMapSet } from "./captured";
+import {
+  apply,
+  construct,
+  mapDelete,
+  mapForEach,
+  mapHas,
+  mapSet,
+  NativeString,
+  weakMapGet,
+  weakMapSet,
+} from "./captured";
 import { mutationEvent } from "./mutation";
 import { cycleCheckedProxy, replaceMethod, type NativeMask } from "./native-mask";
 
-const SYNTHETIC_STYLE_ID = 1_000_000_000;
-/** Lets several fonts arriving together cost one more stylesheet. */
+/** Lets several fonts arriving together cost the viewer one change. */
 const LATE_FONT_DELAY_MS = 500;
 
 const DESCRIPTORS: Record<string, string> = {
@@ -124,16 +135,17 @@ function copyDescriptors(given: unknown): Record<string, unknown> | undefined {
   return copy;
 }
 
+/** The recorder never sees these elements: `newId` gives it ids that are not its own. */
 export interface FontCapture {
-  /** The rules for the fonts this document has now, for its snapshot; an empty string for none. */
-  css(): string;
-  /** The rules for the fonts added since either was last asked. */
-  late(): string;
+  /** A style element for each font the document has now, for its snapshot. */
+  styles(newId: () => number): SerializedNode[];
+  /** The change since either was last asked, in the head with that id; null for none. */
+  change(head: number, newId: () => number): eventWithTime | null;
+  /** Called after a snapshot when a font has arrived, once for each burst. */
+  onLateFont?: () => void;
 }
 
 export interface FontCaptureOptions {
-  /** A font arrived after a snapshot went out. Called once per burst. */
-  onLateFont?(): void;
   setTimer?(callback: () => void, ms: number): unknown;
   /**
    * Hardening: the replacements look native, and the font set is hooked where Chrome keeps it (it
@@ -143,11 +155,13 @@ export interface FontCaptureOptions {
   mask?: NativeMask;
 }
 
-/** A font as its FontFace was made, and its rule once a snapshot has asked for it. */
+/** A font as its FontFace was made. */
 interface PendingFont extends CapturedFontSource {
   /** The document's URL then, which a string source's relative URLs resolve against. */
   base: string;
-  rule: string | null;
+  /** The set the page added it to, and its style element once the replay has been given it. */
+  set?: FontFaceSet;
+  style?: SerializedNode;
 }
 
 /** Must run before the page's own scripts. */
@@ -155,10 +169,10 @@ export function installFontCapture(target: Window, options: FontCaptureOptions =
   const win = target as Window & typeof globalThis;
   const sources = new WeakMap<object, PendingFont>();
   const added = new Map<object, PendingFont>();
+  /** The style elements the replay has, of fonts the page has no more. */
+  let gone: number[] = [];
   let lateTimer: unknown = null;
   let snapshotTaken = false;
-  /** How many of `added`, in order, the replay has been given. */
-  let given = 0;
   const nativeSetTimeout = win.setTimeout;
   const schedule =
     options.setTimer ??
@@ -178,7 +192,6 @@ export function installFontCapture(target: Window, options: FontCaptureOptions =
             source,
             descriptors: args[2] as Record<string, unknown> | undefined,
             base: target.location.href,
-            rule: null,
           });
         return face;
       },
@@ -202,6 +215,7 @@ export function installFontCapture(target: Window, options: FontCaptureOptions =
     (mask !== undefined && win.document?.fonts
       ? (Object.getPrototypeOf(win.document.fonts) as FontFaceSet)
       : undefined);
+  const has = prototype?.has;
   if (prototype) {
     const add = prototype.add;
     const replacement = function (this: FontFaceSet, face: FontFace) {
@@ -209,11 +223,12 @@ export function installFontCapture(target: Window, options: FontCaptureOptions =
       const font = weakMapGet(sources, face);
       if (font !== undefined && !mapHas(added, face)) {
         font.descriptors = copyDescriptors(font.descriptors);
+        font.set = this;
         mapSet(added, face, font);
-        if (snapshotTaken && options.onLateFont && lateTimer === null)
+        if (snapshotTaken && capture.onLateFont && lateTimer === null)
           lateTimer = schedule(() => {
             lateTimer = null;
-            options.onLateFont?.();
+            capture.onLateFont?.();
           }, LATE_FONT_DELAY_MS);
       }
       return result;
@@ -221,27 +236,45 @@ export function installFontCapture(target: Window, options: FontCaptureOptions =
     prototype.add = replaceMethod("add", replacement, add, mask);
   }
 
-  const rulesFrom = (first: number): string => {
-    given = added.size;
-    return Array.from(added.values())
-      .slice(first)
-      .map(
-        (font) =>
-          (font.rule ??= fontFaceRule(
-            typeof font.source === "string"
-              ? { ...font, source: absoluteUrls(font.source, font.base) }
-              : font,
-          )),
-      )
-      .join("\n");
+  const forgetGone = () =>
+    mapForEach(added, (font, face) => {
+      if (apply(has!, font.set, [face])) return;
+      mapDelete(added, face);
+      if (font.style !== undefined) gone[gone.length] = font.style.id!;
+      delete font.style;
+    });
+  /** Of each font, or only of those the replay has not been given. */
+  const stylesOf = (newId: () => number, late: boolean): SerializedNode[] => {
+    const styles: SerializedNode[] = [];
+    mapForEach(added, (font) => {
+      if (late && font.style !== undefined) return;
+      const { source, base } = font;
+      font.style ??= styleNode(
+        newId(),
+        fontFaceRule(
+          typeof source === "string" ? { ...font, source: absoluteUrls(source, base) } : font,
+        ),
+      );
+      styles[styles.length] = font.style;
+    });
+    gone = [];
+    return styles;
   };
-  return {
-    css() {
+  const capture: FontCapture = {
+    styles(newId) {
       snapshotTaken = true;
-      return rulesFrom(0);
+      forgetGone();
+      return stylesOf(newId, false);
     },
-    late: () => rulesFrom(given),
+    change(head, newId) {
+      if (head < 0) return null;
+      forgetGone();
+      const removes = gone.map((id) => ({ parentId: head, id }));
+      const adds = stylesOf(newId, true).map((node) => ({ parentId: head, nextId: null, node }));
+      return adds.length + removes.length === 0 ? null : mutationEvent({ adds, removes });
+    },
   };
+  return capture;
 }
 
 interface SerializedNode {
@@ -254,31 +287,21 @@ interface SerializedNode {
 
 const ELEMENT_NODE = 2;
 
-/** Puts the rules in the head of a serialized document. Its recorder never sees this element. */
-export function addFontsToSnapshot(root: unknown, css: string): void {
-  if (css === "") return;
+/** Puts them in the head of a serialized document. */
+export function addFontsToSnapshot(root: unknown, styles: readonly SerializedNode[]): void {
   const html = (root as SerializedNode).childNodes?.find(
     (node) => node.type === ELEMENT_NODE && node.tagName === "html",
   );
   const head = html?.childNodes?.find(
     (node) => node.type === ELEMENT_NODE && node.tagName === "head",
   );
-  head?.childNodes?.push(styleNode(SYNTHETIC_STYLE_ID, css));
+  head?.childNodes?.push(...styles);
 }
 
-const styleNode = (id: number, css: string) => ({
+const styleNode = (id: number, css: string): SerializedNode => ({
   type: ELEMENT_NODE,
   tagName: "style",
   attributes: { _cssText: css },
   childNodes: [],
   id,
 });
-
-let lateStyles = 0;
-
-/** The page's change that puts the rules in its head (by the recorder's id); null for none. */
-export function lateFontsEvent(head: number, css: string): eventWithTime | null {
-  if (css === "" || head < 0) return null;
-  const node = styleNode(SYNTHETIC_STYLE_ID + ++lateStyles, css);
-  return mutationEvent({ adds: [{ parentId: head, nextId: null, node }] });
-}

@@ -5,7 +5,7 @@ import {
   addFontsToSnapshot,
   fontFaceRule,
   installFontCapture,
-  lateFontsEvent,
+  type FontCapture,
 } from "./font-capture";
 import { installNativeMask } from "./native-mask";
 
@@ -23,6 +23,12 @@ function fakeWindow() {
       set.add(face);
       return this;
     }
+    has(face: object) {
+      return set.has(face);
+    }
+    delete(face: object) {
+      return set.delete(face);
+    }
   }
   return {
     FontFace: FakeFontFace,
@@ -32,6 +38,15 @@ function fakeWindow() {
     set,
   };
 }
+
+let lastId = 1_000;
+const newId = () => ++lastId;
+/** The rules in the next snapshot. */
+const css = (capture: FontCapture) =>
+  capture
+    .styles(newId)
+    .map(({ attributes }) => attributes!._cssText)
+    .join("\n");
 
 describe("fontFaceRule", () => {
   it("writes the same font as a stylesheet rule", () => {
@@ -69,7 +84,7 @@ describe("installFontCapture", () => {
     new Uint8Array(buffer).fill(0);
     win.fonts.add(face);
     expect(win.set.has(face)).toBe(true);
-    expect(capture.css()).toBe(
+    expect(css(capture)).toBe(
       '@font-face { font-family: "Icons"; src: url("data:font/woff2;base64,AQID"); }',
     );
   });
@@ -99,28 +114,28 @@ describe("installFontCapture", () => {
     expect(reads).toEqual([]);
     win.fonts.add(face);
     expect(reads.length).toBeGreaterThan(0);
-    expect(capture.css()).toContain("font-weight: 700");
+    expect(css(capture)).toContain("font-weight: 700");
   });
 
   it("resolves a relative source against the document", () => {
     const win = fakeWindow();
     const capture = installFontCapture(win as unknown as Window);
     win.fonts.add(new win.FontFace("Icons", "url(../i.woff2)"));
-    expect(capture.css()).toContain('src: url("https://frame.test/i.woff2")');
+    expect(css(capture)).toContain('src: url("https://frame.test/i.woff2")');
   });
 
-  it("asks for one more snapshot when fonts arrive after the last one", () => {
+  it("tells once of fonts that arrive together after a snapshot", () => {
     const win = fakeWindow();
     const onLateFont = vi.fn();
     const timers: (() => void)[] = [];
     const capture = installFontCapture(win as unknown as Window, {
-      onLateFont,
       setTimer: (callback) => timers.push(callback),
     });
+    capture.onLateFont = onLateFont;
     win.fonts.add(new win.FontFace("Early", "url(a.woff2)"));
     expect(timers).toHaveLength(0);
 
-    capture.css();
+    css(capture);
     win.fonts.add(new win.FontFace("Late", "url(b.woff2)"));
     win.fonts.add(new win.FontFace("Later", "url(c.woff2)"));
     expect(timers).toHaveLength(1);
@@ -230,46 +245,75 @@ describe("addFontsToSnapshot", () => {
   const head = (root: ReturnType<typeof snapshot>) =>
     root.childNodes[1]!.childNodes![0]!.childNodes!;
 
-  it("adds a stylesheet to the head", () => {
+  const style = { type: 2, tagName: "style", attributes: { _cssText: "@font-face {}" }, id: 9 };
+
+  it("adds the stylesheets to the head", () => {
     const root = snapshot();
-    addFontsToSnapshot(root, "@font-face {}");
-    expect(head(root)).toMatchObject([
-      { type: 2, tagName: "style", attributes: { _cssText: "@font-face {}" } },
-    ]);
+    addFontsToSnapshot(root, [style]);
+    expect(head(root)).toEqual([style]);
   });
 
   it("changes nothing without fonts, or without a head", () => {
     const root = snapshot();
-    addFontsToSnapshot(root, "");
+    addFontsToSnapshot(root, []);
     expect(head(root)).toEqual([]);
-    expect(() => addFontsToSnapshot({ type: 0, childNodes: [] }, "x")).not.toThrow();
+    expect(() => addFontsToSnapshot({ type: 0, childNodes: [] }, [style])).not.toThrow();
   });
 });
 
-describe("late fonts", () => {
-  it("gives each font once: with a snapshot, or on its own after it", () => {
+describe("what has changed of the fonts", () => {
+  interface Change {
+    adds: { parentId: number; node: { id: number; attributes: { _cssText: string } } }[];
+    removes: { parentId: number; id: number }[];
+  }
+  const page = () => {
     const win = fakeWindow();
     const capture = installFontCapture(win as unknown as Window);
-    win.fonts.add(new win.FontFace("First", "url(/first.woff2)"));
-    expect(capture.css()).toContain("First");
-    expect(capture.late()).toBe("");
-    win.fonts.add(new win.FontFace("Second", "url(/second.woff2)"));
-    const late = capture.late();
-    expect(late).toContain("Second");
-    expect(late).not.toContain("First");
-    expect(capture.late()).toBe("");
-    expect(capture.css()).toMatch(/First[^]*Second/);
+    const face = (family: string) => new win.FontFace(family, `url(/${family}.woff2)`);
+    const change = (head = 7) =>
+      (capture.change(head, newId)?.data as unknown as Change | undefined) ?? null;
+    return { win, capture, face, change };
+  };
+
+  it("gives each font once: with a snapshot, or on its own after it", () => {
+    const { win, capture, face, change } = page();
+    win.fonts.add(face("First"));
+    expect(css(capture)).toContain("First");
+    expect(change()).toBeNull();
+    win.fonts.add(face("Second"));
+    win.fonts.add(face("Third"));
+    // Without a head there is no place for them yet.
+    expect(change(-1)).toBeNull();
+    const { adds, removes } = change()!;
+    expect(removes).toEqual([]);
+    expect(adds.map(({ parentId }) => parentId)).toEqual([7, 7]);
+    expect(adds.map(({ node }) => node.attributes._cssText)).toEqual([
+      expect.stringContaining("Second"),
+      expect.stringContaining("Third"),
+    ]);
+    expect(change()).toBeNull();
+    expect(css(capture)).toMatch(/First[^]*Second[^]*Third/);
   });
 
-  it("puts them in the head, each time in a style of its own", () => {
-    const [one, two] = ["a", "b"].map((css) => lateFontsEvent(7, css)) as unknown as {
-      data: { adds: { parentId: number; node: { id: number } }[] };
-    }[];
-    expect(one!.data.adds).toMatchObject([
-      { parentId: 7, node: { tagName: "style", attributes: { _cssText: "a" } } },
+  it("takes away those the page has no more, and does not send one it had only for a moment", () => {
+    const { win, capture, face, change } = page();
+    const [first, second, moment, third] = ["First", "Second", "Moment", "Third"].map(face);
+    win.fonts.add(first!);
+    win.fonts.add(second!);
+    const [, given] = capture.styles(newId);
+    for (const added of [moment!, third!]) win.fonts.add(added);
+    for (const removed of [second!, moment!]) win.fonts.delete(removed);
+    const { adds, removes } = change()!;
+    expect(adds.map(({ node }) => node.attributes._cssText)).toEqual([
+      expect.stringContaining("Third"),
     ]);
-    expect(two!.data.adds[0]!.node.id).not.toBe(one!.data.adds[0]!.node.id);
-    expect(lateFontsEvent(7, "")).toBeNull();
-    expect(lateFontsEvent(-1, "a")).toBeNull();
+    expect(removes).toEqual([{ parentId: 7, id: given!.id }]);
+    expect(change()).toBeNull();
+    win.fonts.delete(first!);
+    expect(css(capture)).not.toMatch(/First|Second|Moment/);
+    // The snapshot is without it already.
+    expect(change()).toBeNull();
+    win.fonts.add(first!);
+    expect(change()!.adds).toHaveLength(1);
   });
 });

@@ -127,7 +127,8 @@ try {
     window.fading.pause();
     return (await window.fading.ready).currentTime;
   });
-  assert(paused >= 50 && paused < 200, `paused at ${paused}`);
+  // It says 49.999999999999986 at times.
+  assert(paused > 49 && paused < 200, `paused at ${paused}`);
   const there = (time) => Math.round(time) === Math.round(paused);
   await next("a pause", leaving, from, ([fade]) => fade?.still && there(fade.time));
   await page.evaluate(() => window.fading.cancel());

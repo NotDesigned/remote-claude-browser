@@ -24,6 +24,7 @@ import { closeReplayDocument } from "./replay-document";
 import { enforceReplayCursorPassthrough, REPLAY_STYLE_RULES } from "./replay-styles";
 import { createCanvasCompositor, type CanvasCompositor } from "./media/canvas";
 import { naturalSizeReplay } from "./natural-size";
+import { popoverReplay } from "./popovers";
 import { scriptAnimationReplay } from "./script-animations";
 import { latestRemoteFocus, remoteFocusReplay } from "./remote-focus";
 import type { PartRoom } from "./mirror-room";
@@ -314,6 +315,7 @@ export function buildLive(options: BuildLiveOptions): BuildResult {
       change();
       applied?.();
     });
+    const popovers = popoverReplay();
     const scriptAnimations = scriptAnimationReplay();
     replayer = new Replayer(initialEvents, {
       root: mount,
@@ -339,6 +341,7 @@ export function buildLive(options: BuildLiveOptions): BuildResult {
       pauseAnimation: false,
       plugins: [
         closeNestedReplayDocuments(),
+        popovers,
         naturalSizes,
         scriptAnimations,
         remoteFocusReplay(),
@@ -350,6 +353,7 @@ export function buildLive(options: BuildLiveOptions): BuildResult {
     // the page's doctype goes to the parser first so it keeps the page's standards mode.
     const iframe = replayer.iframe;
     replayer.on("fullsnapshot-rebuilded", () => closeReplayDocument(iframe.contentDocument));
+    replayer.on("scroll-restore", popovers.settle);
     replayer.on("scroll-restore", naturalSizes.settle);
     restore = armRestore(
       options.restoreHooks,
