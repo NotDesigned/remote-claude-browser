@@ -24,6 +24,7 @@ interface CopyEventLike {
   readonly clipboardData?: { getData(format: string): string; clearData?(): void } | null;
   readonly isTrusted?: boolean;
   readonly defaultPrevented?: boolean;
+  composedPath?(): EventTarget[];
   preventDefault?(): void;
   stopImmediatePropagation?(): void;
 }
@@ -165,9 +166,18 @@ export function installClipboardHooks(options: ClipboardHookOptions): () => void
       : [new ClipboardItem({ "text/plain": new Blob([text], { type: "text/plain" }) })];
   });
 
+  /** What a field holds there: the selection gives it as it looks, in capitals by its style. */
+  const selectedInField = (event: CopyEventLike): string => {
+    const field = (event.composedPath?.()[0] ?? {}) as Partial<HTMLInputElement>;
+    // Some kinds have no range, and a password is not to be copied.
+    if (typeof field.selectionStart !== "number" || field.type === "password") return "";
+    return field.value!.slice(field.selectionStart, field.selectionEnd!);
+  };
   const onCopy = (event: CopyEventLike): void => {
     const copied =
-      event.clipboardData?.getData("text/plain") || (view.getSelection()?.toString() ?? "");
+      event.clipboardData?.getData("text/plain") ||
+      selectedInField(event) ||
+      (view.getSelection()?.toString() ?? "");
     event.preventDefault?.();
     event.clipboardData?.clearData?.();
     // By key the event comes with nothing selected too: what was copied before then stays.

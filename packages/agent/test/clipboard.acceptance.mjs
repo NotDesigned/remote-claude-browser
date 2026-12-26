@@ -30,6 +30,8 @@ try {
     `data:text/html,${encodeURIComponent(`<!doctype html>
       <textarea id="field">one two three</textarea>
       <input id="email" type="email" value="a@b.example">
+      <textarea id="coupon" style="text-transform: uppercase">one Two three</textarea>
+      <input id="secret" type="password" value="one two three">
       <div id="plain" contenteditable>one two three</div>
       <div id="editor" contenteditable>one two three</div>
       <script>
@@ -50,7 +52,7 @@ try {
         const element = document.getElementById(id);
         element.focus();
         if (id === "email") element.select();
-        else if (id === "field") element.setSelectionRange(start, end);
+        else if ("selectionStart" in element) element.setSelectionRange(start, end);
         else getSelection().setBaseAndExtent(element.firstChild, start, element.firstChild, end);
       },
       id,
@@ -77,6 +79,10 @@ try {
     for (const key of ["x", "c"])
       assert.deepEqual(await press(key, id, 3, 3), ["one  three"], `${key} on nothing in ${id}`);
   }
+  assert.deepEqual(await press("c", "coupon", 4, 7), ["one Two three", "Two"], "copy of capitals");
+  assert.deepEqual(await press("x", "coupon", 4, 7), ["one  three", "Two"], "cut of capitals");
+  for (const key of ["x", "c"])
+    assert.deepEqual(await press(key, "secret", 4, 7), ["one two three"], `${key} in a password`);
   assert.deepEqual(
     await press("x", "email"),
     ["", "a@b.example"],
