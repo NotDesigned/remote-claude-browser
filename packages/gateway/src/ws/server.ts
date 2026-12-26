@@ -237,7 +237,9 @@ export class Fanout {
 /** The viewer messages a session handles; the others are the connection's own. */
 export type ViewerUp = Exclude<Up, { t: "ping" | "px-ack" | "visibility" }>;
 
-export type UpgradeGuard = (request: IncomingMessage) => boolean | Promise<boolean>;
+/** Whether to let it in, or what to tell the page as it is closed. */
+type UpgradeAnswer = boolean | { code: number; reason: string };
+export type UpgradeGuard = (request: IncomingMessage) => UpgradeAnswer | Promise<UpgradeAnswer>;
 
 export interface WsServerOpts {
   /** Pass Fastify's `fastify.server`; integration retains ownership of the composition root. */
@@ -601,7 +603,16 @@ export function createWsServer(opts: WsServerOpts): WsServer {
     const order = ++nextUpgrade;
     let sessionId: string | undefined;
     try {
-      if ((await opts.authorizeUpgrade?.(request)) ?? true) {
+      const allowed = (await opts.authorizeUpgrade?.(request)) ?? true;
+      if (typeof allowed === "object") {
+        // Complete the handshake first: of one that fails, a browser tells the page nothing.
+        webSocketServer.handleUpgrade(request, socket, head, (ws) => {
+          ws.on("error", () => undefined);
+          ws.close(allowed.code, allowed.reason);
+        });
+        return;
+      }
+      if (allowed) {
         sessionId = opts.sessionForRequest(request);
         if (sessionId !== undefined) assertSessionId(sessionId);
       }
@@ -637,7 +648,7 @@ export function createWsServer(opts: WsServerOpts): WsServer {
       }
       const closing = [...links].filter(([, link]) => link.sessionId === sessionId);
       // Remove every old subscription before terminating any transport. Socket close events are
-      // asynchronous; the slot may already be reused when those callbacks finally run.
+      // asynchronous; the session may have new viewers when those callbacks finally run.
       for (const [viewer] of closing) drop(viewer);
       // No subscriber remains in this SID, so old pending deltas can be discarded immediately.
       fanout.flushSession(sessionId);

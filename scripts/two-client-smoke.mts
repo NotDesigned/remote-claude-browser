@@ -950,11 +950,16 @@ try {
     "B survives A release",
   );
   const third = await lease("c", "c-test");
-  assert.equal(third.sid, first.sid);
+  assert.notEqual(third.sid, first.sid, "an old page would come back to somebody's new session");
   const c = await new Viewer("c", third.sid).open();
-  await waitFor(async () => (await state("c", third.sid)).tabs.length > 0, "free slot reassigned");
-  assert.equal((await request("a", `/__e2e/state?sid=${third.sid}`)).status, 403);
-  assert.ok([401, 403].includes(await rejectedWs("a", third.sid)));
+  await waitFor(
+    async () => (await state("c", third.sid)).tabs.length > 0,
+    "a session in its place",
+  );
+  for (const { sid } of [first, third]) {
+    assert.equal((await request("a", `/__e2e/state?sid=${sid}`)).status, 403);
+    assert.ok([401, 403].includes(await rejectedWs("a", sid)));
+  }
   assertOnlyOwned(c, new Set([aTab, bTab]));
   assertPrivatePresence(
     b,
@@ -972,7 +977,7 @@ try {
         .flatMap((client) => (client.viewerId ? [client.viewerId] : [])),
     ),
   );
-  checks.releaseAndSlotReuse = true;
+  checks.releasedSessionIsGoneForGood = true;
   const cTab = (await state("c", third.sid)).tabs[0]!.tab;
   await waitFor(
     async () => await evaluate("c", third.sid, cTab, "!!document.querySelector('#editor')"),

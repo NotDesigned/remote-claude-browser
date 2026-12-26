@@ -138,6 +138,8 @@ export interface MirrorRuntimeOptions {
   dismissedDownloads: Set<string>;
   /** The gateway ended the session. */
   onEnded(): void;
+  /** The session is still there, but its browser could not be started. */
+  onUnavailable(): void;
   /** Another page took the session over; this runtime has stopped. */
   onReplaced(): void;
   /** The runtime exists and can be stopped, before it connects. */
@@ -1050,6 +1052,10 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       if (!presentation.brieflyLost()) dispatch(connection);
       if (state === "ended") {
         options.onEnded();
+        return;
+      }
+      if (state === "unavailable") {
+        options.onUnavailable();
         return;
       }
       if (state === "replaced") {

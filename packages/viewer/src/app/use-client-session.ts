@@ -12,10 +12,12 @@ import {
 import { myBrowserSessions } from "../users";
 import { readStoredSheets } from "../ws";
 import { replaceAddress } from "./address";
-import { initialSession, sessionReducer, type SessionState } from "./session-state";
+import { initialSession, mayPass, sessionReducer, type SessionState } from "./session-state";
 
 /** How often a session this page lost its connection to is looked for. */
 const SESSION_CHECK_INTERVAL_MS = 5_000;
+/** How long after a start that failed the next one is tried, while somebody looks. */
+const RETRY_MS = 15_000;
 
 /** The room for the session's pages, which is on the screen from the moment one is starting. */
 function pageRoom(): ClientSessionRequest["view"] {
@@ -117,6 +119,14 @@ export function useClientSession(): ClientSessionControl {
       controller.abort();
     };
   }, [state.attempt, state.picked]);
+
+  // Nobody may be there to press the button, as after an update of the server.
+  const again = mayPass(state);
+  useEffect(() => {
+    if (!again) return;
+    const timer = setInterval(() => document.hidden || dispatch({ type: "retry" }), RETRY_MS);
+    return () => clearInterval(timer);
+  }, [again]);
 
   const finish = () => {
     dispatch({ type: "closed" });

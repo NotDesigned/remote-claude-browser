@@ -1,5 +1,5 @@
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as undici from "undici";
 import { detectExitMetadata, ExitTimeZoneError } from "./timezone";
@@ -223,6 +223,27 @@ describe("exit time zone", () => {
       ).rejects.not.toThrow("private-secret");
     },
   );
+
+  it.each([
+    ["the lookup service", "http://203.0.113.1/geo"],
+    ["the node, before it opens the tunnel,", "https://203.0.113.1/geo"],
+  ])("names the timeout when %s takes the request and stays silent", async (_who, url) => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(() => timeout(100));
+    const sockets = new Set<Socket>();
+    const proxy = createServer(() => {}).on("connect", () => {});
+    proxy.on("connection", (socket) => void sockets.add(socket));
+    const proxyUrl = await listen(proxy);
+    try {
+      await expect(detectExitMetadata({ proxyUrl, url })).rejects.toMatchObject({
+        code: "EXIT_TIMEOUT",
+        message: "通过所选代理检查出口超时，请检查节点连通性",
+      });
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      proxy.close();
+    }
+  });
 
   it("uses the process route for deployments without a broker proxy", async () => {
     const origin = createServer((_request, response) => {

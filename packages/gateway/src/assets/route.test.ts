@@ -48,12 +48,16 @@ describe("asset route policy boundary", () => {
         fetcher: { fetch: fetchAsset },
       });
       const url = `/s/owned/a/${sealAssetToken(ref, key)}`;
+      const other = `/s/owned/a/${sealAssetToken({ ...ref, url: `${ref.url}?2` }, key)}`;
       try {
         expect((await app.inject({ url })).statusCode).toBe(200);
         expect(lookup).toHaveBeenCalledWith("assets.example", ref);
         address = "192.168.1.1";
-        expect((await app.inject({ url })).statusCode).toBe(403);
+        expect((await app.inject({ url: other })).statusCode).toBe(403);
         expect(fetchAsset).toHaveBeenCalledOnce();
+        // The copy was checked when it was fetched, and asks nobody again.
+        expect((await app.inject({ url })).statusCode).toBe(200);
+        expect(lookup).toHaveBeenCalledTimes(2);
       } finally {
         await app.close();
       }

@@ -2,8 +2,9 @@
  * A device's workspaces: open or resume one, switch its profile, end it, its appearance, opening
  * a CPA or remote-cc sign-in in it, the status bar's numbers, and the health check.
  */
-import { isViewport } from "@mirror/protocol";
+import { isViewport, type FrontendUser } from "@mirror/protocol";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { IncomingMessage } from "node:http";
 import { performance } from "node:perf_hooks";
 import type { CheckedRoute, Route } from "../api-route";
 import { isClaudeTheme } from "../claude/theme";
@@ -150,7 +151,7 @@ export function registerSessionRoutes(
         throw new ClientSessionError(409, "CLIENT_CLOSING", "会话正在结束");
       reply.header("server-timing", timing.header());
       return {
-        ...clientSessions.describe(record.sid),
+        ...clientSessions.describe(record),
         account: clientSessions.profileOf(record.sid),
         sharedAccount: true,
       };
@@ -184,9 +185,11 @@ export function registerSessionRoutes(
     { config: workspace.config },
     async (request, reply) => {
       const owner = workspace.owner(request, 403, "这个会话不属于当前客户端");
-      await lock.run(() => {
+      const { sid } = request.params;
+      await lock.run(async () => {
         requireLiveOwner(request.raw, owner);
-        return registry.releaseLocked(owner, request.params.sid);
+        // One that ended already is what was asked for: the answer may have been lost.
+        if (clientSessions.get(sid)) await registry.releaseLocked(owner, sid);
       });
       return reply.code(204).send();
     },
@@ -213,6 +216,14 @@ export function registerSessionRoutes(
       return { applied };
     },
   );
+  /**
+   * Whose session it is at this moment. Asked again once its browser runs: it may have changed hands
+   * while that started, which takes too long to hold the lock for.
+   */
+  const liveUser = (request: IncomingMessage, sid: string): FrontendUser =>
+    requireLiveOwner(request, access.authorizeSession(request, sid).owner);
+  const openTab = ({ tabs }: ClientRuntime, url: string): Promise<void> =>
+    tabs.handle({ t: "nav", tab: tabs.activeTabId ?? "", action: "newtab", url });
   app.post<CheckedRoute<"POST /api/client/session/:sid/cpa/oauth">>(
     "/api/client/session/:sid/cpa/oauth",
     {
@@ -232,13 +243,11 @@ export function registerSessionRoutes(
       },
     },
     async (request) => {
-      return await lock.run(async () => {
-        // Again inside the lock: the session may have changed hands while this waited.
-        const { owner } = access.authorizeSession(request.raw, request.params.sid);
-        const user = requireLiveOwner(request.raw, owner);
+      const { sid } = request.params;
+      const addressFor = (user: FrontendUser) => {
         if (!cpaRuntime) throw new CpaError(503, "CPA_DISABLED", "CPA 未启用");
         const oauth = cpaRuntime.oauthPage(user, request.body.instanceId, request.body.state);
-        const profileId = clientSessions.profileOf(request.params.sid);
+        const profileId = clientSessions.profileOf(sid);
         accounts.requireBrowserExit(profileId);
         if (accountStore.get(profileId)?.proxyId !== oauth.proxyId)
           throw new CpaError(
@@ -246,57 +255,36 @@ export function registerSessionRoutes(
             "CPA_BROWSER_EXIT",
             "当前浏览器出口与授权节点不同，请选择出口一致的浏览器配置",
           );
-        const runtime = await registry.ensureLocked(request.params.sid);
-        requireLiveOwner(request.raw, owner);
-        await runtime.tabs.handle({
-          t: "nav",
-          tab: runtime.tabs.activeTabId ?? "",
-          action: "newtab",
-          url: oauth.url,
-        });
-        return { ok: true };
-      });
+        return oauth.url;
+      };
+      addressFor(liveUser(request.raw, sid));
+      const runtime = await registry.ensure(sid);
+      await openTab(runtime, addressFor(liveUser(request.raw, sid)));
+      return { ok: true };
     },
   );
   app.post<Route<"POST /api/client/session/:sid/remote-cc/logins/:id/open">>(
     "/api/client/session/:sid/remote-cc/logins/:id/open",
     { preHandler: requireSession(), bodyLimit: 1024, config: workspace.config },
     async (request) => {
-      return await lock.run(async () => {
-        // Again inside the lock: the session may have changed hands while this waited.
-        const { owner } = access.authorizeSession(request.raw, request.params.sid);
-        const user = requireLiveOwner(request.raw, owner);
-        const sid = request.params.sid;
-        const runtime = await registry.ensureLocked(sid);
-        requireLiveOwner(request.raw, owner);
-        await remoteCc.openLoginIn(
-          user.id,
-          request.params.id,
-          clientSessions.profileOf(sid),
-          sid,
-          async (login) => {
-            await runtime.tabs.handle({
-              t: "nav",
-              tab: runtime.tabs.activeTabId ?? "",
-              action: "newtab",
-              url: login.url,
-            });
-          },
-        );
-        return { ok: true };
-      });
+      const { sid, id } = request.params;
+      const runtime = await registry.ensure(sid);
+      const user = liveUser(request.raw, sid);
+      await remoteCc.openLoginIn(user.id, id, clientSessions.profileOf(sid), sid, (login) =>
+        openTab(runtime, login.url),
+      );
+      return { ok: true };
     },
   );
+  /** Whether the server works: one person's crashed page, listed in `pages`, is theirs to reload. */
   app.get("/healthz", async (_request, reply) => {
-    const alive = accounts.allAlive(),
-      pages = [...registry.values()].flatMap((runtime) =>
-        runtime.recovery.status().map(({ state }) => state),
-      );
-    const ok = alive && pages.length === 0;
-    return reply.code(ok ? 200 : 503).send({
-      ok,
+    const alive = accounts.allAlive();
+    return reply.code(alive ? 200 : 503).send({
+      ok: alive,
       browser: alive,
-      pages,
+      pages: [...registry.values()].flatMap((runtime) =>
+        runtime.recovery.status().map(({ state }) => state),
+      ),
       clients: registry.size,
     });
   });

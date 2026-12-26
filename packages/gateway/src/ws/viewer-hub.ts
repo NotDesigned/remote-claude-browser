@@ -15,6 +15,7 @@ import {
   resyncNode,
   SESSION_ASLEEP_CODE,
   SESSION_ENDED_CODE,
+  SESSION_UNAVAILABLE_CODE,
   type Down,
   type ServerStatusMsg,
   type TabId,
@@ -31,10 +32,19 @@ import type { VoiceAgentMsg } from "../browser/agentlink";
 import type { PageAsks } from "../page-asks";
 import type { PixelCapacity } from "../px-capacity";
 import type { ClientRuntime } from "../session/client-runtime";
+import { ClientSessionError } from "../session/clients";
 import type { ClientSessions, SessionRuntimeRegistry } from "../session/runtime-registry";
 import { createRoleManager, type RoutedUp } from "./roles";
 import { createWsServer, type ViewerUp } from "./server";
 import type { ViewerConn, ViewerConnOpts } from "./viewerconn";
+
+/** A session that is only not there at this moment, or not this page's any more: it finds out. */
+const TRY_AGAIN = new Set([
+  "CLIENT_CLOSING",
+  "CLIENT_FORBIDDEN",
+  "PROFILE_CLOSING",
+  "SERVICE_STOPPING",
+]);
 
 /** Frames wait before encoding beyond this, since a viewer cannot skip one once it is encoded. */
 const VIDEO_BACKLOG_BYTES = 512 * 1024;
@@ -373,7 +383,8 @@ export function createViewerHub(deps: ViewerHubDeps) {
         return !!access.sessionGrant(request, sid);
       } catch (error) {
         report("client websocket unavailable", error);
-        return false;
+        if (error instanceof ClientSessionError && TRY_AGAIN.has(error.code)) return false;
+        return { code: SESSION_UNAVAILABLE_CODE, reason: "its browser did not start" };
       }
     },
     onConnection(viewer, request, sid, resumable) {

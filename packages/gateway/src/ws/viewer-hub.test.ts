@@ -1,9 +1,17 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { VIEWER_REPLACED_CODE, decodeDown, encodeMsg, type Down, type Up } from "@mirror/protocol";
+import {
+  SESSION_UNAVAILABLE_CODE,
+  VIEWER_REPLACED_CODE,
+  decodeDown,
+  encodeMsg,
+  type Down,
+  type Up,
+} from "@mirror/protocol";
 import { expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import type { VoiceTarget } from "../browser/account-pool";
+import { ClientSessionError } from "../session/clients";
 import { createViewerHub, type ViewerHub, type ViewerHubDeps } from "./viewer-hub";
 
 /** A hub that nobody connects to, for a session with this runtime. */
@@ -146,6 +154,17 @@ async function oneSession(
   return {
     hub,
     runtime,
+    /** What becomes of a connection that is not let in. */
+    async refused(key: string) {
+      const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?sid=s1&connectionKey=${key}`, {
+        headers: { origin: `http://127.0.0.1:${port}` },
+      });
+      socket.on("error", () => undefined);
+      return new Promise<number | undefined>((resolve) => {
+        socket.once("close", resolve);
+        socket.once("unexpected-response", (_request, { statusCode }) => resolve(statusCode));
+      });
+    },
     async connect(key: string) {
       const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?sid=s1&connectionKey=${key}`, {
         headers: { origin: `http://127.0.0.1:${port}` },
@@ -166,6 +185,31 @@ it("tells whoever connects where each tab is, which was told to those connected 
   const { connect, close } = await oneSession();
   try {
     expect((await connect("late")).received).toContainEqual(ON_ITS_WAY);
+  } finally {
+    await close();
+  }
+});
+
+it("tells a page that its session cannot open, unless it only has to try again", async () => {
+  let failure: Error = new ClientSessionError(503, "EXIT_TIMEOUT", "检查出口超时");
+  const { refused, close } = await oneSession(() => ({
+    registry: {
+      get: () => undefined,
+      ensure: async () => {
+        throw failure;
+      },
+      isClosing: () => false,
+      sids: () => [][Symbol.iterator](),
+    } as unknown as ViewerHubDeps["registry"],
+  }));
+  try {
+    expect(await refused("page")).toBe(SESSION_UNAVAILABLE_CODE);
+    failure = new Error("Chrome did not start");
+    expect(await refused("page")).toBe(SESSION_UNAVAILABLE_CODE);
+    for (const code of ["CLIENT_CLOSING", "SERVICE_STOPPING", "CLIENT_FORBIDDEN"]) {
+      failure = new ClientSessionError(503, code, "稍后重试");
+      expect(await refused("page")).toBe(401);
+    }
   } finally {
     await close();
   }

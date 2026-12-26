@@ -59,6 +59,12 @@ class MockBrowser {
     this.bindings.add(handler);
     return () => this.bindings.delete(handler);
   };
+  /** The name under which this page tells its title and icon. */
+  titleBinding(session: string) {
+    return this.sessionCalls.find(
+      ({ sessionId, method }) => sessionId === session && method === "Runtime.addBinding",
+    )?.params?.name as string | undefined;
+  }
   binding(session: string, name: string, payload: string) {
     for (const callback of this.bindings)
       callback(session, { name, payload, executionContextId: 42 });
@@ -75,7 +81,7 @@ class MockBrowser {
     if (method === "Page.createIsolatedWorld") return { executionContextId: 42 };
     if (method === "Runtime.evaluate") {
       if (this.evaluate !== undefined) return this.evaluate();
-      return { result: { value: `https://icons.test/${sessionId}.png` } };
+      return {};
     }
     return {};
   };
@@ -161,13 +167,12 @@ describe("createTabLifecycle", () => {
       );
       const binding = browser.sessionCalls.find((call) => call.method === "Runtime.addBinding")!
         .params!.name as string;
-      const pending = lifecycle.tabsMessage();
       browser.binding(
         "cdp-tab",
         binding,
         JSON.stringify({ url: info.url, title: "Current conversation" }),
       );
-      expect((await pending).tabs[0]!.title).toBe("Current conversation");
+      expect((await lifecycle.tabsMessage()).tabs[0]!.title).toBe("Current conversation");
       browser.info(info);
       expect((await lifecycle.tabsMessage()).tabs[0]!.title).toBe("Current conversation");
       browser.binding(
@@ -183,77 +188,96 @@ describe("createTabLifecycle", () => {
     }
   });
 
-  it("bounds metadata waits and shares a hung favicon evaluation while retaining target metadata", async () => {
-    vi.useFakeTimers();
-    const browser = new MockBrowser();
-    browser.evaluate = () => new Promise(() => undefined);
+  describe("the icon of a tab", () => {
     const key = Buffer.alloc(32, 13);
-    const lifecycle = createTabLifecycle({
-      browser,
-      agentLink: {
-        msgs: () => new MessageQueue(),
-        sendCmd: async () => ({ reqId: 1, ok: true }),
-      },
-      sessionId: "session",
-      assetTokenKey: key,
-      publish: () => undefined,
-    });
-    try {
-      browser.attach({ targetId: "tab", sessionId: "cdp-tab", type: "page" });
-      browser.info({
-        targetId: "tab",
-        type: "page",
-        url: "https://page.test/conversation",
-        title: "Current page",
-      });
-      const metadata = lifecycle.tabsMessage();
-      let settled = false;
-      void metadata.then(() => {
-        settled = true;
-      });
-      await vi.advanceTimersByTimeAsync(249);
-      expect(settled).toBe(false);
-      await vi.advanceTimersByTimeAsync(1);
-      const message = await metadata;
-      expect(message.tabs[0]).toMatchObject({
-        id: "tab",
-        url: "https://page.test/conversation",
-        title: "Current page",
-        active: true,
-      });
-      expect(openAssetToken(message.tabs[0]!.favicon!.split("/").at(-1)!, key)).toEqual({
-        url: "https://page.test/favicon.ico",
-        sessionId: "session",
-        tabId: "tab",
-      });
-
-      const again = lifecycle.tabsMessage();
-      await vi.advanceTimersByTimeAsync(250);
-      const next = await again;
-      expect(next.tabs[0]).toMatchObject({
-        id: "tab",
-        url: "https://page.test/conversation",
-        title: "Current page",
-        active: true,
-      });
-      expect(openAssetToken(next.tabs[0]!.favicon!.split("/").at(-1)!, key)).toEqual({
-        url: "https://page.test/favicon.ico",
-        sessionId: "session",
-        tabId: "tab",
-      });
-      expect(
-        browser.sessionCalls.filter((call) => call.method === "Runtime.evaluate"),
-      ).toHaveLength(1);
-      expect(browser.sessionCalls.find((call) => call.method === "Runtime.evaluate")).toMatchObject(
-        {
-          sessionId: "cdp-tab",
-          method: "Runtime.evaluate",
-          params: { returnByValue: true, timeout: 200 },
+    const url = "https://page.test/conversation";
+    function setup() {
+      const browser = new MockBrowser();
+      const published: Down[] = [];
+      const lifecycle = createTabLifecycle({
+        browser,
+        agentLink: {
+          msgs: () => new MessageQueue(),
+          sendCmd: async () => ({ reqId: 1, ok: true }),
         },
-      );
-    } finally {
-      lifecycle.dispose();
+        sessionId: "session",
+        assetTokenKey: key,
+        publish: (message) => published.push(message),
+        debounceMs: 0,
+      });
+      const open = (tab: string) => {
+        browser.attach({ targetId: tab, sessionId: `cdp-${tab}`, type: "page" });
+        browser.info({ targetId: tab, type: "page", url, title: "Current page" });
+      };
+      const icon = async (tab: string) => {
+        const { favicon } = (await lifecycle.tabsMessage()).tabs.find(({ id }) => id === tab)!;
+        return favicon && openAssetToken(favicon.split("/").at(-1)!, key);
+      };
+      const reads = () => browser.sessionCalls.filter((call) => call.method === "Runtime.evaluate");
+      return { browser, lifecycle, published, open, icon, reads };
     }
+
+    it("is what the page says, each time it says another", async () => {
+      const { browser, lifecycle, open, icon } = setup();
+      browser.frameTreeAvailable = true;
+      open("tab");
+      await vi.waitFor(() => expect(browser.titleBinding("cdp-tab")).toBeDefined());
+      const say = (icon: string) =>
+        browser.binding(
+          "cdp-tab",
+          browser.titleBinding("cdp-tab")!,
+          JSON.stringify({ url, title: "Current page", icon }),
+        );
+      const at = (address: string) => ({ url: address, sessionId: "session", tabId: "tab" });
+      say("https://icons.test/idle.png");
+      expect(await icon("tab")).toEqual(at("https://icons.test/idle.png"));
+      say("https://icons.test/busy.png");
+      expect(await icon("tab")).toEqual(at("https://icons.test/busy.png"));
+      // Names none: where a browser looks then. One written into the page is not fetched.
+      say("");
+      expect(await icon("tab")).toEqual(at("https://page.test/favicon.ico"));
+      say("data:");
+      expect(await icon("tab")).toBeUndefined();
+      lifecycle.dispose();
+    });
+
+    it("is the site's own for a page that does not answer, and nobody waits for it", async () => {
+      const { browser, lifecycle, open, icon, reads } = setup();
+      browser.evaluate = () => new Promise(() => undefined);
+      open("tab");
+      const expected = {
+        url: "https://page.test/favicon.ico",
+        sessionId: "session",
+        tabId: "tab",
+      };
+      expect(await icon("tab")).toEqual(expected);
+      expect(await icon("tab")).toEqual(expected);
+      expect((await lifecycle.tabsMessage()).tabs[0]).toMatchObject({
+        id: "tab",
+        url,
+        title: "Current page",
+        active: true,
+      });
+      expect(reads().length).toBeLessThanOrEqual(1);
+      lifecycle.dispose();
+    });
+
+    it("costs the other pages nothing while one page's title keeps moving", async () => {
+      const { browser, lifecycle, published, open, reads } = setup();
+      browser.frameTreeAvailable = true;
+      for (const tab of ["one", "two", "three"]) open(tab);
+      await vi.waitFor(() => expect(reads().length).toBeGreaterThanOrEqual(3));
+      const lists = () => published.filter((message) => message.t === "tabs");
+      const title = () => lists().at(-1)!.tabs[0]!.title;
+      const before = reads().length;
+      for (let step = 1; step <= 5; step++) {
+        const payload = JSON.stringify({ url, title: `${step} of 5` });
+        browser.binding("cdp-one", browser.titleBinding("cdp-one")!, payload);
+        await vi.waitFor(() => expect(title()).toBe(`${step} of 5`));
+      }
+      expect(reads().length).toBe(before);
+      lifecycle.dispose();
+    });
   });
 
   it("publishes the page behind its picture, and no background one", async () => {
@@ -591,17 +615,9 @@ describe("createTabLifecycle", () => {
     const proxied = new URL(tabsMessage.tabs[1]!.favicon!, "https://gateway.test");
     expect(proxied.pathname).toMatch(/^\/s\/session%2Fa\/a\//);
     expect(openAssetToken(proxied.pathname.split("/").at(-1)!, key)).toEqual({
-      url: "https://icons.test/cdp-2.png",
+      url: "https://popup.test/favicon.ico",
       sessionId: "session/a",
       tabId: "tab-2",
-    });
-    expect(
-      browser.sessionCalls.find(
-        ({ sessionId, method }) => sessionId === "cdp-2" && method === "Runtime.evaluate",
-      ),
-    ).toMatchObject({
-      method: "Runtime.evaluate",
-      params: { returnByValue: true, timeout: 200 },
     });
 
     await lifecycle.handle({ t: "nav", tab: "tab-1", action: "close" });
@@ -1355,7 +1371,14 @@ describe("background tabs put to sleep", () => {
       expect(lifecycle.size).toBe(2);
       expect((await lifecycle.tabsMessage()).tabs).toEqual([
         expect.objectContaining({ id: "a", active: true }),
-        { id: "b", url: "https://page.test/b", title: "Title b", active: false, asleep: true },
+        {
+          id: "b",
+          url: "https://page.test/b",
+          title: "Title b",
+          favicon: expect.any(String),
+          active: false,
+          asleep: true,
+        },
         expect.objectContaining({ id: "c", active: false }),
       ]);
       // Its target going away afterwards does not move it.
@@ -1392,10 +1415,18 @@ describe("background tabs put to sleep", () => {
       expect(lifecycle.restCandidates(60_000)).toEqual(["plain"]);
       expect(await lifecycle.rest("shown")).toBe(false);
       expect(await lifecycle.rest("opener")).toBe(false);
-      lifecycle.keepAwake("plain");
+      expect(lifecycle.keepAwake("plain", true)).toBe(true);
       expect(lifecycle.restCandidates(60_000)).toEqual([]);
       advance(60_000);
       expect(lifecycle.restCandidates(60_000)).toEqual(["plain"]);
+      // At something, then at more of it; the third time at the very same: stuck.
+      expect(lifecycle.keepAwake("plain", "40:5")).toBe(true);
+      expect(lifecycle.keepAwake("plain", "40:9")).toBe(true);
+      expect(lifecycle.keepAwake("plain", "40:9")).toBe(false);
+      // Looked at meanwhile, it is asked anew.
+      await lifecycle.handle({ t: "nav", tab: "plain", action: "activate" });
+      await lifecycle.handle({ t: "nav", tab: "shown", action: "activate" });
+      expect(lifecycle.keepAwake("plain", "40:9")).toBe(true);
     } finally {
       lifecycle.dispose();
     }
@@ -1443,6 +1474,24 @@ describe("background tabs put to sleep", () => {
     } finally {
       lifecycle.dispose();
     }
+  });
+
+  it("names a tab that opens by the address asked for, until its page says where it is", async () => {
+    const { browser, lifecycle } = setup();
+    browser.autoAttachCreatedTarget = true;
+    browser.nextCreatedTarget = "opened";
+    await lifecycle.handle({ t: "nav", tab: "", action: "newtab", url: "https://slow.test/" });
+    expect(lifecycle.list()).toMatchObject([
+      { id: "opened", url: "https://slow.test/", title: "" },
+    ]);
+    const asleep = lifecycle.addAsleep("https://page.test/chat", "The chat");
+    browser.nextCreatedTarget = "woken";
+    await lifecycle.handle({ t: "nav", tab: asleep, action: "activate" });
+    const woken = { id: "woken", url: "https://page.test/chat", title: "The chat", active: true };
+    expect(lifecycle.list()[1]).toMatchObject(woken);
+    browser.info({ targetId: "woken", type: "page", url: "https://page.test/login", title: "" });
+    expect(lifecycle.list()[1]).toMatchObject({ url: "https://page.test/login", title: "" });
+    lifecycle.dispose();
   });
 
   it("opens an asleep tab once however often it is activated while it opens", async () => {

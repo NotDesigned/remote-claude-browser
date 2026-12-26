@@ -10,7 +10,7 @@ docker compose logs --tail=200 server
 curl --verbose http://127.0.0.1:3010/healthz
 ```
 
-正常的响应包含 `"ok":true`、`"browser":true` 和一个非负的页面数。
+正常的响应包含 `"ok":true` 和 `"browser":true`。`clients` 是正在运行的会话数；`pages` 列出崩溃后还没有恢复的网页，它们不影响 `ok`，使用者刷新那个标签页即可。
 
 不要把 `docker compose config` 的输出、填好的 `.env`、浏览器配置、Cookie、私人页面快照或下载的文件贴进 issue，它们含有密钥或私人数据。
 

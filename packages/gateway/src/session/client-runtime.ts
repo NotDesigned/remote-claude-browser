@@ -19,6 +19,7 @@ import {
 import type { ClientBrowserScope } from "../browser/client-scope";
 import type { BrowserTargetInfo } from "../browser/launch";
 import { createNavigationController } from "../browser/nav";
+import { untilAborted } from "../deadline";
 import { createGrabSlots, createPixelWindow } from "../browser/pixel-window";
 import { createWindowSizes } from "../browser/window-size";
 import { createRendererRecovery } from "../browser/recovery";
@@ -45,7 +46,7 @@ import type { LiveTreeOptions, TabHub } from "../hub/tabhub";
 
 export interface ClientRuntime {
   sid: string;
-  /** Changes whenever a workspace is recreated, including slot reuse and profile switches. */
+  /** Changes whenever a workspace is recreated, as it is when it wakes or changes its profile. */
   assetKey: Buffer;
   account: Account;
   theme: ReturnType<typeof createClaudeTheme>;
@@ -112,7 +113,7 @@ export interface ClientRuntimeDeps {
 export async function createClientRuntime(
   deps: ClientRuntimeDeps,
   record: ClientRecord,
-  { sleeping, attach, detach }: RuntimeStart<ClientRuntime>,
+  { signal, attach, detach }: RuntimeStart<ClientRuntime>,
 ): Promise<ClientRuntime> {
   const { sid } = record;
   const { report } = deps;
@@ -123,7 +124,10 @@ export async function createClientRuntime(
       "CLIENT_RESOURCES",
       "内存较紧张，请等待离线会话自动回收后重试",
     );
-  const account = await timed("profile", () => deps.openAccount(deps.sessions.profileOf(sid)));
+  signal.throwIfAborted();
+  const account = await timed("profile", () =>
+    untilAborted(deps.openAccount(deps.sessions.profileOf(sid)), signal),
+  );
   const assetKey = randomBytes(32);
   const { pool, agent, themeCopies, browser } = account;
   const scoped = pool.scope(sid),
@@ -464,12 +468,13 @@ export async function createClientRuntime(
     });
   attach(runtime);
   try {
+    signal.throwIfAborted();
     if (tabs.size === 0) {
-      const urls =
-        sleeping && sleeping.token === deps.sessions.get(sid) && sleeping.profile === account.id
-          ? sleeping.urls
-          : [];
-      if (urls.length === 0)
+      const { windows } = record;
+      // Only the tab that was shown opens now; the others come back asleep, in their places,
+      // and open when activated.
+      const restored = windows?.urls.map((url, n) => tabs.addAsleep(url, windows.titles[n]));
+      if (!windows || windows.unopened)
         await timed("tab", () =>
           tabs.handle({
             t: "nav",
@@ -479,13 +484,11 @@ export async function createClientRuntime(
           }),
         );
       else {
-        // Only the tab that was shown opens now; the others come back asleep, in their places,
-        // and open when activated.
-        const restored = urls.map((url, index) => tabs.addAsleep(url, sleeping!.titles?.[index]));
-        const shown = restored[sleeping!.active] ?? restored[0]!;
+        const shown = restored![windows.active] ?? restored![0]!;
         await timed("tab", () => tabs.handle({ t: "nav", tab: shown, action: "activate" }));
       }
     }
+    signal.throwIfAborted();
     await deps.sessions.setSleeping(record, false);
     return runtime;
   } catch (error) {

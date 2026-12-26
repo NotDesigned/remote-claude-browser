@@ -87,7 +87,7 @@ export async function requestClientSession(
       options.signal,
     );
   } catch (error) {
-    // A saved link can outlive its recycled slot. Ask only for our own key after that rejection.
+    // The link may be to another device's session. Ask only for our own key after that rejection.
     if (
       request.sid !== undefined &&
       error instanceof ClientSessionError &&
@@ -143,15 +143,19 @@ async function answered(request: Promise<Response>, signal?: AbortSignal): Promi
       : response.status === 403
         ? "当前设备无权使用这个会话，请重新登录或返回自己的会话。"
         : response.status === 409 && code === "EXIT_REQUIRED"
-          ? "此浏览器配置还没有设置网络出口，请返回选择配置并设置出口。"
+          ? "此浏览器配置没有可用的网络出口，请返回选择配置并设置出口。"
           : isRecord(body) && code === "USER_SESSION_LIMIT"
             ? String(body.error) // It names the limit.
             : response.status === 503 &&
                 (code === "CLIENT_RESOURCES" || code === "PROFILE_RESOURCES")
               ? "服务器内存不足，请等待离线会话自动回收后重试。"
-              : response.status === 503
-                ? "会话服务暂时不可用，请稍后重试。"
-                : "无法完成会话请求，请稍后重试。";
+              : isRecord(body) &&
+                  typeof body.error === "string" &&
+                  (code.startsWith("EXIT_") || code === "BROWSER_ENGINE_MISSING")
+                ? body.error // The runtime's own words for what it found.
+                : response.status === 503
+                  ? "会话服务暂时不可用，请稍后重试。"
+                  : "无法完成会话请求，请稍后重试。";
   throw new ClientSessionError(response.status, code, message, ownedSessions);
 }
 

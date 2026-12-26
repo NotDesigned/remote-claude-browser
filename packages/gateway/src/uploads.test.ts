@@ -370,11 +370,12 @@ describe("upload flow", () => {
     const first = receive();
     first.body.push("h");
     ask("other-session");
-    await vi.waitFor(() => expect(manager.receiving()).toBe(1));
+    await vi.waitFor(() => expect(manager.receiving("tab-1")).toBe(1));
+    expect(manager.receiving("tab-2")).toBeUndefined();
     first.body.push("i");
     first.body.push(null);
     await expect(first.sent).resolves.toBeUndefined();
-    expect(manager.receiving()).toBeUndefined();
+    expect(manager.receiving("tab-1")).toBeUndefined();
 
     // The same tab wants another file instead.
     const second = receive();

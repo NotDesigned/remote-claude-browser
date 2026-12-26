@@ -3,8 +3,11 @@ import type { TabLifecycle } from "./tabs";
 /** What a sweep needs of one running session. */
 export interface RestingSession {
   tabs: Pick<TabLifecycle, "restCandidates" | "keepAwake" | "rest">;
-  /** Whether closing this tab's page would cut something short; a throw counts as busy. */
-  isBusy(tab: string): Promise<boolean>;
+  /**
+   * Whether closing this tab's page would cut something short: true, or what the page is at, which
+   * tells one that is stuck. A throw counts as busy.
+   */
+  isBusy(tab: string): Promise<boolean | string>;
 }
 
 export interface TabResterOptions {
@@ -32,8 +35,9 @@ export function createTabRester(options: TabResterOptions) {
           const current = () => !options.isStopping() && options.session(sid) !== undefined;
           if (!current()) break;
           try {
-            if (await session.isBusy(tab).catch(() => true)) session.tabs.keepAwake(tab);
-            else if (current() && (await session.tabs.rest(tab))) options.onRested(sid);
+            const doing = await session.isBusy(tab).catch(() => true as const);
+            if (doing !== false && session.tabs.keepAwake(tab, doing)) continue;
+            if (current() && (await session.tabs.rest(tab))) options.onRested(sid);
           } catch (error) {
             options.onError(error);
           }

@@ -20,6 +20,7 @@ import {
   resolveSheetRefs,
   SESSION_ASLEEP_CODE,
   SESSION_ENDED_CODE,
+  SESSION_UNAVAILABLE_CODE,
   VIEWER_REPLACED_CODE,
   type SocketDown,
   type SocketUp,
@@ -89,7 +90,14 @@ export interface GatewaySocket {
   readonly receiving: boolean;
 }
 
-export type GatewayConnectionState = "connecting" | "open" | "closed" | "replaced" | "ended";
+export type GatewayConnectionState =
+  "connecting" | "open" | "closed" | "replaced" | "ended" | "unavailable";
+/** The last word on a connection: there is no other after it. */
+const OVER: Partial<Record<number, GatewayConnectionState>> = {
+  [VIEWER_REPLACED_CODE]: "replaced",
+  [SESSION_ENDED_CODE]: "ended",
+  [SESSION_UNAVAILABLE_CODE]: "unavailable",
+};
 /** What the gateway said it closed the connection for, until there is one again. */
 export type GatewayAway = "restarting" | "asleep";
 const AWAY: Partial<Record<number, GatewayAway>> = {
@@ -407,15 +415,13 @@ export function connectGateway(
 
     current.onclose = (event) => {
       if (current !== socket) return;
-      if (
-        (event?.code === VIEWER_REPLACED_CODE || event?.code === SESSION_ENDED_CODE) &&
-        !disposed
-      ) {
+      const over = OVER[event?.code ?? 0];
+      if (over !== undefined && !disposed) {
         dropSocket();
         disposed = true;
         if (reconnectTimer !== null) clearTimeout(reconnectTimer);
         reconnectTimer = null;
-        notify(event.code === SESSION_ENDED_CODE ? "ended" : "replaced");
+        notify(over);
         return;
       }
       away = AWAY[event?.code ?? 0] ?? away;

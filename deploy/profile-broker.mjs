@@ -17,6 +17,7 @@ import { constants } from "node:fs";
 import { createServer as httpServer, request as httpRequest } from "node:http";
 import { createServer as socketServer, connect as connectSocket } from "node:net";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { pipeline } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { detectExitMetadata, ExitTimeZoneError } from "../packages/gateway/src/egress/timezone.ts";
@@ -72,9 +73,7 @@ import { ALIASMODE_PATH } from "../packages/gateway/src/browser/engine.ts";
  * @property {string} socketPath
  * @property {import("node:net").Socket} [connection]
  * @property {string} timeZone
- * @property {Map<string, HostLookup>} lookups
- *
- * @typedef {{ pending: ReturnType<RuntimeClient["resolveBrowser"]>, expiresAt: number }} HostLookup
+ * @property {ReturnType<typeof hostResolver>} hosts
  */
 
 const exec = promisify(execFile);
@@ -165,27 +164,9 @@ function spawnInNamespace(namespace, command, options) {
   return child;
 }
 
-/**
- * Runs a Node program as the browser's user in a namespace. The argument is only ever data.
- * @param {string} namespace
- * @param {string} program
- * @param {string} argument
- * @param {number} timeout
- */
-async function nodeAsBrowser(namespace, program, argument, timeout) {
-  const { stdout } = await exec(
-    "ip",
-    [
-      ...["netns", "exec", namespace],
-      ...["setpriv", `--reuid=${UID}`, `--regid=${UID}`, "--clear-groups"],
-      // Pages choose the hostname to look up, and "--eval=..." is a valid host: without the
-      // separator Node would take it as an option and run it.
-      ...[process.execPath, "-e", program, "--", argument],
-    ],
-    { timeout, env: { PATH: process.env.PATH, LANG: "C.UTF-8" } },
-  );
-  return stdout;
-}
+const AS_BROWSER = ["setpriv", `--reuid=${UID}`, `--regid=${UID}`, "--clear-groups"];
+/** Nothing else of the broker's own environment goes to a program that runs as the browser. */
+const browserEnv = () => ({ PATH: process.env.PATH, LANG: "C.UTF-8" });
 
 const exitStoppedError = () => new ExitTimeZoneError("EXIT_STOPPED", "出口进程已停止，请重新打开");
 /** @type {(child: ChildProcess) => Promise<never>} Rejects once a running exit's process has ended. */
@@ -263,7 +244,8 @@ async function closeChromium(child) {
   // the process finish. No SIGTERM: it ends the process that holds the cookies, which are then lost.
   const { input } = debuggingPipe(child);
   if (!input.destroyed) input.write('{"id":-1,"method":"Browser.close"}\0');
-  await exitWithin(child, 4000);
+  // On a busy host the last write of the profile takes seconds, when all browsers close at once.
+  await exitWithin(child, 10_000);
 }
 
 /**
@@ -316,21 +298,108 @@ const TUN_READY_PROBE = [
  */
 async function waitTun(namespace) {
   try {
-    await nodeAsBrowser(namespace, TUN_READY_PROBE, String(TUN_READY_MS), TUN_READY_MS + 3000);
+    await exec(
+      "ip",
+      [
+        ...["netns", "exec", namespace, ...AS_BROWSER],
+        ...[process.execPath, "-e", TUN_READY_PROBE, "--", String(TUN_READY_MS)],
+      ],
+      { timeout: TUN_READY_MS + 3000, env: browserEnv() },
+    );
     return true;
   } catch {
     return false;
   }
 }
 
-const HOST_LOOKUP = `require("node:dns").lookup(
-  process.argv[1],
-  { all: true, verbatim: true },
-  (error, addresses) => {
-    if (error) process.exit(1);
-    process.stdout.write(JSON.stringify(addresses));
-  },
-);`;
+/** Reads names from its input, one JSON string a line, and answers each; ends with its input. */
+const HOST_RESOLVER = `
+const { lookup } = require("node:dns");
+require("node:readline")
+  .createInterface({ input: process.stdin })
+  .on("line", (line) => {
+    const hostname = JSON.parse(line);
+    lookup(hostname, { all: true, verbatim: true }, (error, addresses) =>
+      process.stdout.write(JSON.stringify([hostname, addresses]) + "\\n"),
+    );
+  })
+  .on("close", () => process.exit());`;
+
+const RESOLVER_THREADS = 32;
+
+/**
+ * Looks names up as the browser does. Only a process can be in its namespace, and pages choose the
+ * names and how many there are, so one process answers them all, from the first one on.
+ * @param {string} namespace
+ */
+function hostResolver(namespace) {
+  /** @typedef {Awaited<ReturnType<RuntimeClient["resolveBrowser"]>>} Addresses */
+  /** @type {ChildProcess | undefined} */
+  let child;
+  /** Names it has not answered: each may still hold one of its threads. */
+  let unanswered = 0;
+  /** @type {Map<string, (addresses?: Addresses) => void>} */
+  const waiting = new Map();
+  /** @type {Map<string, Promise<Addresses>>} */
+  const lookups = new Map();
+
+  const started = () => {
+    if (child && !hasExited(child)) return child;
+    child = spawnInNamespace(namespace, [...AS_BROWSER, process.execPath, "-e", HOST_RESOLVER], {
+      stdio: ["pipe", "pipe", "ignore"],
+      // A lookup holds one of these threads; names that nobody answers must not hold them all.
+      env: { ...browserEnv(), UV_THREADPOOL_SIZE: String(RESOLVER_THREADS) },
+    });
+    unanswered = 0;
+    child.stdin?.on("error", () => {});
+    child.once("exit", () => {
+      for (const answer of waiting.values()) answer();
+    });
+    createInterface({ input: /** @type {import("node:stream").Readable} */ (child.stdout) }).on(
+      "line",
+      (line) => {
+        try {
+          const [hostname, addresses] = JSON.parse(line);
+          waiting.get(hostname)?.(addresses);
+        } catch {
+          // The last line of one that was killed can be cut short.
+        }
+      },
+    );
+    return child;
+  };
+
+  /** @type {(hostname: string) => Promise<Addresses>} */
+  const ask = (hostname) =>
+    new Promise((done, fail) => {
+      const timer = setTimeout(() => {
+        waiting.get(hostname)?.();
+        // With too few threads left it answers nothing: the next name starts another.
+        if (++unanswered >= RESOLVER_THREADS / 2) child?.kill("SIGKILL");
+      }, 5000);
+      waiting.set(hostname, (addresses) => {
+        clearTimeout(timer);
+        waiting.delete(hostname);
+        if (addresses) done(addresses);
+        else fail(new Error("Host lookup failed"));
+      });
+      started().stdin?.write(`${JSON.stringify(hostname)}\n`);
+    });
+
+  return {
+    /** @param {string} hostname */
+    lookup(hostname) {
+      let pending = lookups.get(hostname);
+      if (!pending) {
+        lookups.set(hostname, (pending = ask(hostname)));
+        const forget = () => lookups.delete(hostname);
+        pending.then(() => setTimeout(forget, 30_000).unref(), forget);
+      }
+      return pending;
+    },
+    stop: () => child?.stdin?.end(),
+  };
+}
 
 /**
  * @param {string} host
@@ -784,7 +853,7 @@ export async function startProfileBroker({
       server,
       socketPath: cdpPath,
       timeZone,
-      lookups: new Map(),
+      hosts: hostResolver(egress.info.name),
     };
     try {
       await listen(server, cdpPath);
@@ -803,6 +872,7 @@ export async function startProfileBroker({
   /** @param {Browser} item */
   const discardChromium = async (item) => {
     item.server.close();
+    item.hosts.stop();
     await closeChromium(item.child);
     await rm(item.socketPath, { force: true });
   };
@@ -978,18 +1048,8 @@ export async function startProfileBroker({
   /** @type {RuntimeClient["resolveBrowser"]} */
   const resolveHost = async (id, hostname) => {
     const browser = browsers.get(id);
-    const egress = networks.get(`browser-${id}`);
-    if (!browser || !egress || !hostname) throw new Error("Browser resolver unavailable");
-    let lookup = browser.lookups.get(hostname);
-    if (!lookup || Date.now() >= lookup.expiresAt) {
-      const pending = nodeAsBrowser(egress.info.name, HOST_LOOKUP, hostname, 5000).then(JSON.parse);
-      const entry = (lookup = { pending, expiresAt: Date.now() + 30_000 });
-      browser.lookups.set(hostname, entry);
-      pending.catch(() => {
-        if (browser.lookups.get(hostname) === entry) browser.lookups.delete(hostname);
-      });
-    }
-    return lookup.pending;
+    if (!browser || !hostname) throw new Error("Browser resolver unavailable");
+    return browser.hosts.lookup(hostname);
   };
   /**
    * What the gateway's client (egress/runtime-client.ts) calls, checked against its types.
