@@ -1,6 +1,7 @@
 /**
- * A page that lays out by the rules of its stylesheets, as a grid does its columns, or that adds a
- * sheet to those it has adopted, looks the same in the replay, whichever way it changes them.
+ * A page that lays out by the rules of its stylesheets, as a grid does its columns, that adds a sheet
+ * to those it has adopted, or that switches one off and another on, looks the same in the replay,
+ * whichever way it does so.
  */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -21,14 +22,19 @@ const COLUMNS = `<style>
     @media all { .a { top: 1px } @media all { .b { top: 1px } } }
     @media print { .c { top: 7px } }
   </style><div class="a">first</div><div class="b">second</div><div class="c">third</div><div class="d">d</div>`;
-const PAGE = `<!doctype html>${COLUMNS}<style id="extra">div { opacity: 0.1 }</style><p id="host"></p>
+/** A sheet that a page has only for whoever chooses it. */
+const THEME = (id, rel, z) =>
+  `<link id="${id}" rel="${rel}" title="${id}" href="data:text/css,div { z-index: ${z} }">`;
+const DARK = THEME("dark", "alternate stylesheet", 2);
+const PAGE = `<!doctype html>${DARK}${THEME("light", "stylesheet", 1)}${COLUMNS}<style id="extra">div { opacity: 0.1 }</style><p id="host"></p>
+  <link id="late" rel="alternate stylesheet" href="data:text/css,.d { z-index: 3 }">
   <link id="linked" rel="stylesheet" href="data:text/css,div { color: navy }">
-  <iframe srcdoc="${COLUMNS.replaceAll('"', "&quot;")}"></iframe>
+  <iframe srcdoc="${(DARK + COLUMNS).replaceAll('"', "&quot;")}"></iframe>
   <script>
     host.attachShadow({ mode: "open" }).innerHTML = "<i>in a shadow root</i>";
     extra.disabled = true;
     // Each change is told of these, whose rules those are and what they say.
-    const [first, second, third, all, print] = [...document.styleSheets[0].cssRules].slice(1);
+    const [first, second, third, all, print] = [...document.styleSheets[2].cssRules].slice(1);
     const adopted = (text) => {
       const sheet = new CSSStyleSheet();
       sheet.replaceSync(text);
@@ -53,7 +59,7 @@ const CHANGES = {
   "one more medium": [() => print.media.appendMedium("print"), 1],
   "rules of a frame": [
     () => {
-      const framed = frames[0].document.styleSheets[0].cssRules;
+      const framed = frames[0].document.styleSheets[1].cssRules;
       framed[2].style.left = "130px";
       framed[4].cssRules[1].cssRules[0].style.top = "4px";
     },
@@ -90,6 +96,7 @@ const CHANGES = {
   ],
   "a sheet that was off, switched on": [() => (extra.disabled = false), 1],
   "and off again, by its sheet": [() => (extra.sheet.disabled = true), 1],
+  "the medium of a sheet that is off": [() => (extra.media = "screen"), 0],
   "other text in it, which is on": [() => (extra.textContent = "div { opacity: 0.4 }"), 1],
   "the sheet of a link switched off": [() => (linked.sheet.disabled = true), 1],
   "another sheet for it, which is on": [
@@ -104,6 +111,17 @@ const CHANGES = {
     () => (document.adoptedStyleSheets[0].cssRules[0].style.opacity = "0.25"),
     1,
   ],
+  "a sheet of the document's switched off": [
+    () => (document.adoptedStyleSheets[0].disabled = true),
+    1,
+  ],
+  "a rule of it, and it switched on": [
+    () => {
+      document.adoptedStyleSheets[0].cssRules[0].style.opacity = "0.3";
+      document.adoptedStyleSheets[0].disabled = false;
+    },
+    2,
+  ],
   "a sheet added to a shadow root's": [
     () => host.shadowRoot.adoptedStyleSheets.push(adopted("i { opacity: 0.5 }")),
     1,
@@ -115,6 +133,21 @@ const CHANGES = {
     },
     2,
   ],
+  "one theme in place of the other": [
+    () => {
+      light.disabled = dark.disabled = true;
+      dark.disabled = false;
+    },
+    3,
+  ],
+  "and the first again": [
+    () => {
+      light.disabled = dark.disabled = true;
+      light.disabled = false;
+    },
+    3,
+  ],
+  "a sheet that is no alternate any more": [() => (late.rel = "stylesheet"), 2],
   "a sheet taken away again": [() => host.shadowRoot.adoptedStyleSheets.pop(), 1],
   "nothing, for all that was read": [
     () => {
@@ -130,8 +163,8 @@ const looksOf = () => {
   const { document: page } = window.replayer?.iframe.contentWindow ?? window;
   const looks = (root) =>
     [...root.querySelectorAll("div, i")].map((element) => {
-      const { left, top, color, opacity } = getComputedStyle(element);
-      return [element.className, left, top, color, opacity].join(" ");
+      const { left, top, color, opacity, zIndex } = getComputedStyle(element);
+      return [element.className, left, top, color, opacity, zIndex].join(" ");
     });
   return {
     page: looks(page),
