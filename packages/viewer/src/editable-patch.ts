@@ -95,12 +95,13 @@ export function patchEditable(options: EditablePatchOptions): boolean {
 
     const fromEnd = caretFromEnd(target);
     const document = target.ownerDocument;
+    // First, as most of the copies have the ids of the nodes they replace.
+    for (const child of target.childNodes) live.removeNodeFromMap(child);
     const copies = [...source.childNodes].map((child) => {
       const copy = document.importNode(child, true);
       adoptIds(copy, child, hidden!.getMirror(), live);
       return copy;
     });
-    for (const child of [...target.childNodes]) live.removeNodeFromMap(child);
     target.replaceChildren(...copies);
     // The page's classes and attributes on the editor itself (an empty editor's placeholder).
     if (!sameAttributes(target, source as Element)) {

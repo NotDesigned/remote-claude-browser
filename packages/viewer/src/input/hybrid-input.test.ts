@@ -12,6 +12,7 @@ import { editableFieldText, type HybridField } from "./hybrid-field";
 import type { FieldState, Sel } from "./hybrid-plan";
 import type { SettledAck } from "./input-seq";
 import { FakeDocument, FakeElement, fakeEvent } from "./fake-dom";
+import { SEND_CONTROLS } from "./page-controls";
 
 /** An editing host as hybrid input sees it: its text and selection, changed by the test. */
 function fakeEditable(element: FakeElement) {
@@ -27,6 +28,7 @@ function fakeEditable(element: FakeElement) {
       state.anchor = sel.anchor;
       state.head = sel.head;
     },
+    line: () => null,
   };
   return { state, field };
 }
@@ -56,6 +58,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
   const lab = createHybridLab();
   const echoed: number[] = [];
   const reconciles: number[] = [];
+  const passed: number[] = [];
   const pastedFiles: File[][] = [];
   const hybrid = createHybridInput({
     active: () => true,
@@ -73,6 +76,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
       input: (focus) => echoed.push(focus.nodeId),
       sent: () => undefined,
     },
+    passed: (_field, offset) => passed.push(offset),
     reconcile: () => {
       reconciles.push(stamped);
       return true;
@@ -200,6 +204,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
     lab,
     echoed,
     reconciles,
+    passed,
     pastedFiles,
     read,
     set,
@@ -654,7 +659,7 @@ describe("hybrid input: delivery", () => {
     expect(t.log()).toEqual([]);
   });
 
-  it("leaves copy, cut, paste, undo and Select All to the browser here", () => {
+  it("leaves copy, cut, paste and Select All to the browser here", () => {
     const t = setup();
     t.focus();
     t.type("a");
@@ -667,12 +672,165 @@ describe("hybrid input: delivery", () => {
       { key: "v", ctrlKey: true },
       { key: "V", metaKey: true, shiftKey: true },
       { key: "Insert", shiftKey: true },
-      { key: "z", ctrlKey: true },
-      { key: "Z", metaKey: true, shiftKey: true },
-      { key: "y", ctrlKey: true },
     ])
       expect(t.emit("keydown", init).defaultPrevented, JSON.stringify(init)).toBe(false);
     expect(t.log()).toEqual([]);
+  });
+
+  describe("undo and redo, which are the page's in an editor", () => {
+    const undo = { key: "z", code: "KeyZ", ctrlKey: true };
+
+    const asked = [
+      undo,
+      { key: "z", code: "KeyZ", metaKey: true },
+      { key: "y", code: "KeyY", ctrlKey: true },
+      { key: "Z", code: "KeyZ", ctrlKey: true, shiftKey: true },
+      { key: "Z", code: "KeyZ", metaKey: true, shiftKey: true },
+    ];
+
+    it("go to it whichever way the person asks for them, in an editor", () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("ab");
+      t.clear();
+      for (const init of asked) expect(t.emit("keydown", init).defaultPrevented).toBe(true);
+      // From a menu, or a phone's gesture: there is no key.
+      for (const inputType of ["historyUndo", "historyRedo"])
+        expect(t.emit("beforeinput", { inputType }).defaultPrevented).toBe(true);
+      // As a keyboard names the key: ProseMirror takes a "z" with Shift it has no use for as "Mod-z".
+      const redo = "Ctrl+Shift+Z";
+      expect(t.log()).toEqual(["Ctrl+z", "Ctrl+z", redo, redo, redo, "Ctrl+z", redo]);
+      expect(t.read().text).toBe("ab");
+    });
+
+    it("are made here in a text field, at once, and go to the page as the edit they are", () => {
+      for (const options of [{}, { tag: "input" }]) {
+        const t = setup(options);
+        t.focus();
+        t.type("ab");
+        t.clear();
+        for (const init of asked) expect(t.emit("keydown", init).defaultPrevented).toBe(false);
+        expect(t.emit("beforeinput", { inputType: "historyUndo" }).defaultPrevented).toBe(false);
+        t.set("a");
+        t.emit("input", { inputType: "historyUndo" });
+        expect(t.log()).toEqual(["Backspace"]);
+      }
+    });
+
+    it("come after what was done before them: an edit, a selection", () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("ab");
+      t.set("ab", 0);
+      t.emit("keydown", undo);
+      expect(t.log()).toEqual(["char:a", "char:b", "ArrowLeft", "ArrowLeft", "Ctrl+z"]);
+    });
+
+    it("show what the page made of them, and its caret", () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("one two");
+      t.settle("one two");
+      t.emit("keydown", undo);
+      t.set("one ", 0);
+      t.settle("one ", [2, 2]);
+      expect(t.read()).toEqual({ text: "one ", anchor: 2, head: 2 });
+      expect(t.log().at(-1)).toBe("Ctrl+z");
+    });
+
+    it("show at once what an editor had before, though the page's copy is still to come", () => {
+      for (const [page, shown] of [
+        ["one ", "one "],
+        // Only the copy tells this.
+        ["One two", "one two"],
+      ] as const) {
+        const t = setup({ editable: true });
+        t.focus();
+        t.type("one two");
+        t.settle("one two");
+        t.hybrid.patched();
+        const asked = t.reconciles.length;
+        t.emit("keydown", undo);
+        t.settle(page);
+        expect(t.read()).toEqual({ text: shown, anchor: shown.length, head: shown.length });
+        expect(t.reconciles).toHaveLength(asked + 1);
+        t.set(page);
+        t.hybrid.patched();
+        expect(t.hybrid.model()).toMatchObject({ text: page, anchor: page.length });
+        expect(t.log().at(-1)).toBe("Ctrl+z");
+      }
+    });
+
+    it("leave the page's caret where they put it for what is typed before the page answers", () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("one two");
+      t.clear();
+      t.emit("keydown", undo);
+      t.type("x");
+      t.emit("keydown", { key: "Backspace", code: "Backspace" });
+      t.edit("deleteContentBackward", "one two");
+      expect(t.log()).toEqual(["Ctrl+z", "char:x", "Backspace"]);
+      t.set("one ", 4);
+      t.settle("one ");
+      expect(t.hybrid.model()).toMatchObject({ text: "one ", anchor: 4, selKnown: true });
+    });
+
+    it("leave the caret where the page has it, also after one that found nothing to do", () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("one two");
+      t.settle("one two");
+      t.emit("keydown", undo);
+      t.set("", 0);
+      t.settle("");
+      for (let press = 0; press < 2; press++) {
+        t.emit("keydown", { ...undo, key: "Z", shiftKey: true });
+        // The page's text is there after the first, before the page says where its caret is.
+        t.set("one two", 0);
+      }
+      t.settle("one two", [7, 7]);
+      expect(t.read()).toEqual({ text: "one two", anchor: 7, head: 7 });
+      expect(t.log().slice(-2)).toEqual(["Ctrl+Shift+Z", "Ctrl+Shift+Z"]);
+      // The person's own move after that is theirs again.
+      t.emit("keydown", { key: "Home", code: "Home" });
+      t.set("one two", 0);
+      t.emit("keydown", undo);
+      expect(t.log().slice(-3)).not.toContain("Ctrl+Shift+Z");
+      expect(t.log().at(-1)).toBe("Ctrl+z");
+    });
+
+    it("bring back a message right after Enter sent it", () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("line");
+      t.settle("line");
+      t.emit("keydown", { key: "Enter", code: "Enter" });
+      t.emit("keyup", { key: "Enter", code: "Enter" });
+      expect(t.read().text).toBe("");
+      t.emit("keydown", undo);
+      t.set("line");
+      t.settle("line");
+      expect(t.read()).toEqual({ text: "line", anchor: 4, head: 4 });
+      t.type("s");
+      expect(t.log().slice(4)).toEqual(["Enter", "Ctrl+z", "char:s"]);
+    });
+
+    it("leave a composition alone, of which the page has nothing yet", () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("a");
+      t.clear();
+      t.emit("compositionstart", { data: "" });
+      t.set("ani");
+      t.emit("input", { isComposing: true, inputType: "insertCompositionText" });
+      const event = t.emit("beforeinput", { inputType: "historyUndo", isComposing: true });
+      expect(event.defaultPrevented).toBe(true);
+      t.set("a你");
+      t.emit("input", { isComposing: false, inputType: "insertCompositionText" });
+      t.emit("compositionend", { data: "你" });
+      expect(t.log()).toEqual(["text:你"]);
+    });
   });
 
   it("sends an IME's text once when Chrome ends its composition itself (an untrusted event)", () => {
@@ -1118,6 +1276,77 @@ describe("hybrid input: the page's changes", () => {
     expect(t.log()).toEqual(["text:next"]);
   });
 
+  describe("a control that does not say it sends", () => {
+    /** Typed, a press on one (＋, say), another in the page, and typed on in the field. */
+    const pressed = (by: string | null) => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("Hello");
+      t.settle("Hello");
+      const control = t.doc.createElement("button");
+      if (by !== null) control.closest = () => control;
+      t.doc.emit(fakeEvent("mousedown", { target: control }));
+      t.doc.emit(fakeEvent("mousedown", { target: t.doc.createElement("div") }));
+      if (by === null) expect(t.read().text).toBe("Hello");
+      t.type(" there");
+      t.settle("Hello there");
+      t.clear();
+      return t;
+    };
+
+    it("has not sent what the page still holds once the person went on from there", () => {
+      const t = pressed(null);
+      // The page empties its field by itself.
+      t.set("");
+      t.settle("");
+      expect(t.log()).toEqual([]);
+      expect(t.read().text).toBe("");
+      t.type("Next");
+      expect(t.hybrid.model()?.text).toBe("Next");
+    });
+
+    it("but not once they pressed another control, which may send as well", async () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("Hello");
+      t.settle("Hello");
+      const [menu, send] = [t.doc.createElement("button"), t.doc.createElement("button")];
+      for (const control of [menu, send])
+        control.closest = (selector: string) => (selector === SEND_CONTROLS ? control : null);
+      t.doc.emit(fakeEvent("mousedown", { target: menu }));
+      t.doc.activeElement = null;
+      t.emit("focusout");
+      await Promise.resolve();
+      t.doc.emit(fakeEvent("mousedown", { target: send }));
+      t.settle("Hello");
+      t.focus();
+      t.type("next");
+      t.settle("Hellonext");
+      t.clear();
+      t.set("");
+      t.settle("");
+      expect(t.log()).toEqual(["text:next"]);
+    });
+
+    it("unlike one that does, whose page may clear its field late", () => {
+      const t = pressed("send");
+      t.set("");
+      t.settle("");
+      expect(t.log()).toEqual(["text: there"]);
+    });
+  });
+
+  it("says where the arrows to the person's caret set out, for the page's boxes that followed", () => {
+    const t = setup();
+    t.focus();
+    t.type("first\nlast");
+    t.settle("first\nlast");
+    expect(t.passed).toEqual([]);
+    t.set("first\nlast", 7);
+    t.type("X");
+    expect(t.passed).toEqual([10]);
+  });
+
   it("moves the page's caret to the person's however late its acknowledgement says otherwise", () => {
     const t = setup();
     t.focus();
@@ -1301,10 +1530,9 @@ describe("hybrid input: the page's changes", () => {
       expect(t.emit("keydown", { key: "z", code: "KeyZ", ctrlKey: true }).defaultPrevented).toBe(
         true,
       );
-      // From a menu there is no key; what it does here is not read as an edit.
-      t.edit("historyUndo", "********", 3);
-      t.edit("historyRedo", "*******", 2);
-      expect(t.log()).toEqual(["Ctrl+z", "Ctrl+z", "Ctrl+Shift+z"]);
+      t.emit("beforeinput", { inputType: "historyUndo" });
+      t.emit("beforeinput", { inputType: "historyRedo" });
+      expect(t.log()).toEqual(["Ctrl+z", "Ctrl+z", "Ctrl+Shift+Z"]);
       // The next edit is one of what the page has then.
       t.clear();
       t.hybrid.pageValue(7, "*******");

@@ -1,6 +1,6 @@
 /**
  * What the page shows around a text field, read from the replay: an open menu that takes the
- * field's keys, and the controls that send what the field holds or stop a reply.
+ * field's keys, the controls that send what the field holds or stop a reply, and those below it.
  */
 import { hybridFieldElement } from "./keys";
 import { isElement } from "./pointer";
@@ -49,11 +49,37 @@ export function pressServesTyping(node: Node | null): boolean {
 /** A control that stops a reply being written (claude.ai/code: `code-prompt-stop`, "Stop"). */
 const STOP_BUTTON =
   '[data-testid*="stop" i],[aria-label="Stop" i],[aria-label*="stop generating" i],[aria-label*="stop response" i],[aria-label*="停止"]';
-/** How many ancestors of the field are searched for its own send and stop controls. */
+/** How many ancestors of the field are searched for its own controls. */
 const CONTROL_REACH = 8;
+/** How far under a field's text its own controls end at most, in CSS pixels. */
+const CONTROLS_BELOW_PX = 120;
 
 const isShown = (element: Element) =>
   typeof element.getClientRects !== "function" || element.getClientRects().length > 0;
+
+/**
+ * The bottom of what the person needs in sight to use the field: of its text that shows (a long draft
+ * scrolls in a box of its own), and of the controls close below that, as a composer's send button.
+ * They are the ones in its nearest ancestor that has any there, whatever they do: a composer may have
+ * its send button only once there is text.
+ */
+export function fieldBottom(field: HTMLElement): number {
+  const { body, defaultView } = field.ownerDocument;
+  const view = defaultView!;
+  let bottom = field.getBoundingClientRect().bottom;
+  let box = field.parentElement;
+  for (let depth = 0; box !== null && depth < CONTROL_REACH; depth++, box = box.parentElement) {
+    // The body's overflow, and the root's, is the window's.
+    if (!box.contains(body) && view.getComputedStyle(box).overflowY !== "visible")
+      bottom = Math.min(bottom, box.getBoundingClientRect().bottom);
+    const below = [...box.querySelectorAll(SEND_CONTROLS)]
+      .map((control) => control.getBoundingClientRect())
+      .filter((at) => at.height > 0)
+      .filter((at) => at.bottom > bottom && at.bottom <= bottom + CONTROLS_BELOW_PX);
+    if (below.length > 0) return Math.max(...below.map((at) => at.bottom));
+  }
+  return bottom;
+}
 
 /**
  * Whether Enter in this field is known not to send: next to it the page shows a stop control and

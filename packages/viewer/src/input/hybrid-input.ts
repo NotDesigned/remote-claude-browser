@@ -63,6 +63,7 @@ import {
   planHybridEdit,
   restoreOps,
   walkOps,
+  walkStart,
   type FieldState,
   type HybridOp,
   type LastKey,
@@ -79,6 +80,8 @@ export const DISPATCH_WAIT_MS = 500;
 export const RELEASE_MS = 5_000;
 /** A page change of the editing host while the person is not editing it: its copy this soon after. */
 export const MUTATION_CHECK_MS = 300;
+/** Texts of an editing host that an undo or a redo may bring back. */
+const TEXTS_KEPT = 200;
 /** Decisions the inputlab keeps, newest last. */
 const LAB_CHANGES = 200;
 
@@ -137,6 +140,11 @@ export interface HybridInputOptions {
     /** Enter went out, and may have sent the field. */
     sent(focus: EditableFocus): void;
   };
+  /**
+   * The page's caret was walked from this offset of the field to the person's: where that line is out
+   * of sight here, the page's browser scrolled to it first.
+   */
+  passed?(field: HybridField, offset: number): void;
   /** Asks for the page's copy of the focused editing host (the mirror's editable patch). */
   reconcile?(nodeId?: number): boolean;
   onPasteFiles?(files: File[]): void;
@@ -234,6 +242,9 @@ interface Session {
   pageValue: string;
   /** An edit was sent since: the page is taken to hold what it made, unless it went elsewhere. */
   unheard: boolean;
+  /** The model's texts before this one, newest last; `undone`: the page is asked for one of them. */
+  texts: string[];
+  undone: boolean;
   /** The person's selection, last seen while the field held the model's text. */
   localSel: Sel;
   /**
@@ -270,11 +281,17 @@ interface EnterMark {
    * cleared, and only the model changes. If the page kept the text, it is shown again.
    */
   state: "shown" | "deferred" | "cleared";
+  /**
+   * What may have sent it: Enter or a control that says it sends, or another control, which may have
+   * opened a menu as well. When the person has pressed something since that sends nothing (`past`) and
+   * the page still holds the text, that one did not send, and what the page does later is its own doing.
+   */
+  by: "send" | "control" | "past";
 }
 
 /** Keys a page menu attached to the field takes while it is open. */
 const MENU_KEYS = new Set(["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"]);
-const NATIVE_SHORTCUTS = new Set(["a", "c", "insert", "x", "z", "y"]);
+const NATIVE_SHORTCUTS = new Set(["a", "c", "insert", "x", "y", "z"]);
 const MODIFIER_KEYS = new Set([
   "Shift",
   "Control",
@@ -342,6 +359,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
    */
   let unnamedKey: { composed: boolean } | null = null;
   let disposed = false;
+  /** The field in which the person last did an undo or a redo: until they do more, its caret is the page's. */
+  let undoing: Session | null = null;
 
   const active = () => !disposed && options.active();
   /** A decision for the inputlab: lengths, never the text. */
@@ -461,6 +480,14 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     return sent;
   };
 
+  /** The page's field is taken to hold `next` from now on. */
+  const setModel = (session: Session, next: FieldState) => {
+    const { model, texts } = session;
+    session.model = next;
+    if (session.field.kind !== "editable" || model.text === next.text) return;
+    if (texts.push(model.text) > TEXTS_KEPT) texts.shift();
+  };
+
   const begin = (element: HTMLElement): Session | null => {
     let session = sessions.get(element);
     if (session === undefined) {
@@ -479,6 +506,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         lastKey: null,
         pageValue: read.text,
         unheard: false,
+        texts: [],
+        undone: false,
         localSel: { anchor: read.anchor, head: read.head },
         pending: false,
         pendingFrom: 0,
@@ -487,7 +516,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     } else if (!session.composing && session.field.text() !== localText(session)) {
       // The page changed the field while it was not being edited here: that is its text now.
       const read = session.field.read();
-      session.model = read;
+      setModel(session, read);
       session.localSel = { anchor: read.anchor, head: read.head };
       session.pageValue = read.text;
       session.unheard = false;
@@ -559,7 +588,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     session.lastKey = null;
     const ops = planHybridEdit(session.model, target, lastKey?.key ?? null);
     session.selKnown = sendOps(ops, lastKey?.event ?? null);
-    session.model = target;
+    setModel(session, target);
     session.localSel = { anchor: target.anchor, head: target.head };
     if (lab) lab.edits += 1;
     return true;
@@ -568,7 +597,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   /** The page's field holds `text`, typed into it as the keys came: its caret is after them. */
   const pageHolds = (session: Session, text: string) => {
     const end = { anchor: text.length, head: text.length };
-    session.model = { text, ...end };
+    setModel(session, { text, ...end });
     session.localSel = end;
     session.selKnown = true;
     session.dirty = false;
@@ -602,12 +631,15 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
 
   /** Moves the page's selection to `to`, from the model's (`place`); true when that took a press. */
   const walk = (session: Session, to: Sel, place?: CaretPlace) => {
-    const ops = walkOps(session.model.text, session.selKnown ? session.model : null, to);
-    session.model = { ...session.model, anchor: to.anchor, head: to.head };
+    const { text, head } = session.model;
+    const ops = walkOps(text, session.selKnown ? session.model : null, to);
+    setModel(session, { ...session.model, anchor: to.anchor, head: to.head });
     session.selKnown = true;
     if (ops.length === 0) return false;
     if (lab) lab.walks += 1;
     if (!sendOps(ops, null, { walk: true, place })) session.selKnown = false;
+    const start = walkStart(ops, text, head);
+    if (start !== null) options.passed?.(session.field, start);
     return true;
   };
 
@@ -687,7 +719,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       lastKey?.key ?? null,
     );
     const sent = sendOps(ops, lastKey?.event ?? null, { place });
-    session.model = target;
+    setModel(session, target);
     session.selKnown = sent;
     session.native = true;
     session.unheard = true;
@@ -810,6 +842,16 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const edit = pageFocus();
     return edit?.node === nodeId(session) && reports(edit, session, session.pageValue);
   };
+  /**
+   * What an undo left in the page's editing host, where the page's report of it is of a text the field
+   * had before. The page's copy, which this replay may need, can be a second away.
+   */
+  const undoneText = (session: Session) => {
+    const edit = session.undone ? pageFocus() : null;
+    if (!edit || edit.node !== nodeId(session) || reports(edit, session, session.model.text))
+      return;
+    return [...session.texts].reverse().find((text) => reports(edit, session, text));
+  };
   /** The page's text of the field as this replay last showed it. */
   const pageText = (session: Session) =>
     session.field.kind === "value"
@@ -818,7 +860,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         : (session.field.password?.streamed(session.pageValue, session.model.text) ??
           session.pageValue)
       : session.field.text() === localText(session)
-        ? session.model.text
+        ? (undoneText(session) ?? session.model.text)
         : session.field.text();
 
   /** Sends a moved selection: arrows from the model's to the person's. */
@@ -890,13 +932,13 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       mark =
         sent.trim() === ""
           ? null
-          : { session, sent, localEnd: sent.length, local: page, state: "shown" };
+          : { session, sent, localEnd: sent.length, local: page, state: "shown", by: own.by };
     } else if (m !== null) mark = null;
     note(
       `${old.length}->${page.length} mark=${m === null ? "none" : own !== null ? "own" : "orphan"} restore=${restore} wanted=${wanted?.length ?? "-"}`,
     );
     if (!keepCaret) session.field.write(page, sel);
-    session.model = { text: page, anchor: sel.anchor, head: sel.head };
+    setModel(session, { text: page, anchor: sel.anchor, head: sel.head });
     session.localSel = { anchor: sel.anchor, head: sel.head };
     // Where the page's caret went with its own change is not known (an acknowledgement says).
     session.selKnown = false;
@@ -909,7 +951,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (ops === null) return;
     const sent = sendOps(ops, null);
     session.field.write(wanted, { anchor: caret, head: caret });
-    session.model = { text: wanted, anchor: caret, head: caret };
+    setModel(session, { text: wanted, anchor: caret, head: caret });
     session.localSel = { anchor: caret, head: caret };
     session.selKnown = sent;
     session.unheard = true;
@@ -978,17 +1020,24 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         session.localSel = pageSel;
       }
     }
-    if (markOf(session) !== null) {
-      // A form's field, which Enter submits and leaves as it is.
-      if (session.field.singleLine) release(session);
+    const m = markOf(session);
+    if (m !== null) {
+      // The page kept it: a form's field, which Enter submits and leaves as it is, or a composer
+      // beside a control that does not send.
+      if (session.field.singleLine || (m.by === "past" && pageSel !== null)) release(session);
       return;
     }
     if (pageSel === null) return;
     if (session.selKnown && sameSel(pageSel, session.model)) return;
-    session.model = { ...session.model, ...pageSel };
+    setModel(session, { ...session.model, ...pageSel });
     session.selKnown = true;
     const local = session.field.read();
     if (local.text !== session.model.text || sameSel(local, pageSel)) return;
+    if (undoing === session) {
+      session.field.write(local.text, pageSel);
+      session.localSel = pageSel;
+      return;
+    }
     // Acks answer this viewer's own input: where the page's caret differs from the person's, those
     // inputs put it elsewhere (a vertical move, a paste's caret), however late the answer came.
     walk(session, local);
@@ -1052,19 +1101,38 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   };
 
   /**
-   * Undo and redo in a password are the page's own, all of them: what one brings back may be
-   * characters only the page knows. What it did here, if anything, shows until the page's comes.
+   * Undo and redo are the page's own in an editing host, whose editor often has a history of its own,
+   * in which an undo made here would be one more edit, and in a password, whose characters only the
+   * page knows. A text field's are made here: they show at once, and are edits like any other.
    */
-  const undoPassword = (session: Session, redo: boolean) => {
+  const pageUndoes = (session: Session) =>
+    session.field.kind === "editable" || session.field.password !== undefined;
+
+  /**
+   * What the page's undo brings back shows when its text comes. What is typed before that goes in
+   * where the undo left the page's caret, wherever the text here has it: in text just put back that is
+   * no place the person chose, and of several in a row the last may find nothing left to undo.
+   */
+  const undo = (session: Session, redo: boolean) => {
+    commit(session, true);
+    settleWaiting(session);
+    if (undoing !== session) syncSelection(session);
+    undoing = session;
     const tab = options.tab();
-    if (tab !== null)
-      sendKeyPress(options.send, tab, "z", "KeyZ", redo ? Mod.Ctrl | Mod.Shift : Mod.Ctrl);
+    if (tab === null) return;
+    // Its text says nothing any more of whether Enter sent it.
+    dropMark();
+    // As a keyboard names it: an editor may take a "z" with Shift for an undo.
+    if (redo) sendKeyPress(options.send, tab, "Z", "KeyZ", Mod.Ctrl | Mod.Shift);
+    else sendKeyPress(options.send, tab, "z", "KeyZ", Mod.Ctrl);
     const shown = session.field.read();
-    session.before = null;
-    session.dirty = false;
-    session.model = shown;
+    setModel(session, shown);
     session.localSel = { anchor: shown.anchor, head: shown.head };
-    session.selKnown = false;
+    session.selKnown = true;
+    session.pending = false;
+    session.unheard = false;
+    // Put back here (undoneText), its text is in nodes of this browser's making.
+    session.undone = session.native = true;
   };
 
   /** Shift+Enter in an editing host: sent as the key, a line break written here. */
@@ -1087,7 +1155,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const sent = sendOps([{ t: "newline" }], null);
     const next = replaceSelection(at, "\n");
     session.field.write(next.text, { anchor: next.anchor, head: next.head });
-    session.model = next;
+    setModel(session, next);
     session.localSel = { anchor: next.anchor, head: next.head };
     session.selKnown = sent;
     if (lab) lab.edits += 1;
@@ -1096,7 +1164,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   };
 
   /** The field may have been sent: its text is kept apart until the page shows what it did. */
-  const markSent = (session: Session) => {
+  const markSent = (session: Session, by: "send" | "control" = "send") => {
     const previous = mark;
     dropMark();
     const text = session.model.text;
@@ -1114,6 +1182,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       localEnd: shown.length,
       local: shown,
       state: "shown",
+      by,
     };
     scheduleRelease();
   };
@@ -1186,7 +1255,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (normalizeEditableText(typed).length !== typed.length) return;
     if (edit.hash !== editHash(typed)) return;
     dropMark();
-    session.model = { text: typed, anchor: edit.sel[0], head: edit.sel[1] };
+    setModel(session, { text: typed, anchor: edit.sel[0], head: edit.sel[1] });
     session.selKnown = true;
     note(`sent and cleared ${typed.length}`);
   };
@@ -1267,6 +1336,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       return;
     }
     unnamedKey = null;
+    if (!MODIFIER_KEYS.has(event.key) && !/^[yz]$/i.test(event.key)) undoing = null;
     const altGraph = event.getModifierState?.("AltGraph") === true;
     const shortcut = (event.ctrlKey || event.metaKey) && !altGraph;
     if (
@@ -1308,9 +1378,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       return;
     }
     session.lastKey = null;
-    if (session.field.password && shortcut && !event.altKey && /^[yz]$/i.test(event.key)) {
+    if (shortcut && !event.altKey && /^[yz]$/i.test(event.key) && pageUndoes(session)) {
       event.preventDefault();
-      undoPassword(session, event.shiftKey || event.key.toLowerCase() === "y");
+      undo(session, event.shiftKey || event.key.toLowerCase() === "y");
       return;
     }
     if (
@@ -1353,6 +1423,15 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (session === null) return;
     personActs(session.field.element);
     const type = event.inputType;
+    const composing = event.isComposing || session.composing;
+    if (/^history/.test(type) && (composing || pageUndoes(session))) {
+      // From a menu or a gesture, without a key; or past an IME, whose letters the page has not got
+      // yet: the composition goes on, as the browser would leave its caret in the wrong place.
+      event.preventDefault();
+      if (!composing) undo(session, type === "historyRedo");
+      return;
+    }
+    undoing = null;
     session.field.password?.editing();
     if (
       (type === "insertParagraph" || type === "insertLineBreak") &&
@@ -1392,10 +1471,6 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (session === null) return;
     // Not the person's: their edits of a pending field are sent, not made here.
     if (session.pending) return;
-    if (session.field.password && /^history/.test(edit.inputType)) {
-      undoPassword(session, edit.inputType === "historyRedo");
-      return;
-    }
     session.field.password?.edited();
     session.dirty = true;
     holdTyping(session, edit.inputType);
@@ -1456,6 +1531,13 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const session = current;
     if (event.type === "touchstart" || event.type === "touchend" || event.type === "touchcancel")
       touching = event.type === "touchstart";
+    if (
+      mark?.by === "control" &&
+      (event.type === "mousedown" || event.type === "touchstart") &&
+      !(isElement(event.target) && event.target.closest(SEND_CONTROLS))
+    )
+      mark.by = "past";
+    undoing = null;
     const pressed = hybridFieldElement(event.target);
     if (pressed !== null) personActs(pressed);
     if (session === null) return;
@@ -1478,7 +1560,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const sends = event.target.closest(SEND_BUTTON) !== null;
     // After a cleared Enter, another control is not taken to send: the cleared mark stays.
     if (!sends && markOf(session)?.state === "cleared") return;
-    markSent(session);
+    markSent(session, sends ? "send" : "control");
     if (sends) clearSent(session);
   };
   const onTap = (event: TouchEvent) => {
@@ -1604,6 +1686,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (session === null) return;
       if (tab === null || options.outstanding(tab) > 0) return;
       syncPage();
+      session.undone = false;
       // An editing host whose replay text differs from the page's: its copy is asked for.
       const edit = ack.mode === "page" ? ack.edit : undefined;
       if (
@@ -1655,11 +1738,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         const m = mark;
         if (shown === m.local) {
           dropMark();
-          session.model = {
+          setModel(session, {
             text: shown,
             anchor: Math.min(shown.length, session.localSel.anchor),
             head: Math.min(shown.length, session.localSel.head),
-          };
+          });
           session.selKnown = false;
           note(`patched: sent and cleared ${shown.length}`);
         } else if (shown === m.sent + m.local) {

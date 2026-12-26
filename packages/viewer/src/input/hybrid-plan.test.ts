@@ -9,8 +9,10 @@ import {
   planHybridEdit,
   restoreOps,
   walkOps,
+  walkStart,
   type FieldState,
   type HybridOp,
+  type Sel,
 } from "./hybrid-plan";
 
 const graphemes = (text: string) =>
@@ -300,6 +302,20 @@ describe("hybrid selection moves", () => {
 
   it("moves nothing when the selection is where it should be", () => {
     expect(walkOps("abc", { anchor: 1, head: 2 }, { anchor: 1, head: 2 })).toEqual([]);
+    // All of it, whichever end the caret is at: the page says 0 to 3 again after each Select All.
+    expect(walkOps("abc", { anchor: 0, head: 3 }, { anchor: 3, head: 0 })).toEqual([]);
+  });
+
+  it("knows where its arrows set out", () => {
+    const text = "x".repeat(50);
+    const start = (from: Sel | null, to: number, end = to) =>
+      walkStart(walkOps(text, from, { anchor: to, head: end }), text, from?.head ?? 0);
+    expect(start({ anchor: 30, head: 30 }, 28)).toBe(30);
+    // By way of the nearer end.
+    expect(start({ anchor: 45, head: 45 }, 3)).toBe(0);
+    expect(start(null, 48)).toBe(50);
+    // Select All alone leaves the caret, and the boxes around it, where they were.
+    expect(start({ anchor: 30, head: 30 }, 0, 50)).toBe(null);
   });
 });
 

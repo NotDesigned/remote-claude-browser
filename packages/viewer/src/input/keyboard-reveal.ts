@@ -4,11 +4,13 @@
  * claude.ai's composer, ends up behind the keyboard: on iOS and Android Chrome the keyboard covers
  * the bottom of the window (the visual viewport shrinks), and in Android WebViews the window
  * shrinks and the stage clips the bottom of the page. So the viewer moves the replay up itself: by
- * as much as the caret line and, where it fits, the bottom of the field need to be above the
- * keyboard. It never moves the page further than its bottom edge, so with no keyboard it moves
- * nothing, and it moves back when the keyboard closes or the field loses focus.
+ * as much as the caret line and, where they fit, the field and the controls below it (a composer's
+ * send button) need to be above the keyboard. It never moves the page further than its bottom edge,
+ * so with no keyboard it moves nothing, and it moves back when the keyboard closes or the field loses
+ * focus.
  */
 import { deepActiveElement, isTextEditable } from "./keys";
+import { fieldBottom } from "./page-controls";
 
 /** Space kept between the caret or field and the keyboard's edge. */
 export const REVEAL_MARGIN = 12;
@@ -25,13 +27,17 @@ export interface RevealGeometry {
   /** The caret line, as it would be without a shift. */
   caretTop: number;
   caretBottom: number;
-  /** The bottom of the focused field, as it would be without a shift (when known). */
+  /** The bottom of the focused field and its controls, as it would be without a shift. */
   fieldBottom?: number;
+  /** The shift there is for this field, its caret's line and the keyboard being where they are. */
+  held?: number;
 }
 
 /**
  * How far up to move the replay (0 or more px) so that the caret line, and the field's bottom
- * where that keeps the caret in view, are above the keyboard. Never past the page's own bottom.
+ * where that keeps the caret in view, are above the keyboard. Never past the page's own bottom. A page
+ * once moved up stays there while one types in that line: suggestions under it come and go with each
+ * letter.
  */
 export function revealShift(geometry: RevealGeometry, margin = REVEAL_MARGIN): number {
   const top = Math.max(geometry.visibleTop, geometry.hostTop);
@@ -42,8 +48,8 @@ export function revealShift(geometry: RevealGeometry, margin = REVEAL_MARGIN): n
   if (hidden <= 0) return 0;
   const room = Math.max(0, geometry.caretTop - top - margin);
   let shift = Math.max(0, geometry.caretBottom + margin - bottom);
-  if (geometry.fieldBottom !== undefined)
-    shift = Math.max(shift, Math.min(geometry.fieldBottom + margin - bottom, room));
+  const { fieldBottom = -Infinity, held = 0 } = geometry;
+  shift = Math.max(shift, Math.min(Math.max(fieldBottom + margin - bottom, held), room));
   return Math.round(Math.min(shift, hidden));
 }
 
@@ -80,6 +86,7 @@ export function frameTransform(
 
 /** The caret and its field, in viewer client coordinates. */
 interface CaretLine {
+  field?: Element;
   top: number;
   bottom: number;
   fieldBottom?: number;
@@ -99,9 +106,10 @@ export function focusedCaretLine(replay: Document, viewer: Document): CaretLine 
   // A text input's caret, or one in an empty line, has no rect: its field stands for it.
   const line = rect !== null && rect.height > 0 ? rect : field;
   return {
+    field: active,
     top: map.y + line.top * map.scale,
     bottom: map.y + line.bottom * map.scale,
-    fieldBottom: map.y + field.bottom * map.scale,
+    fieldBottom: map.y + fieldBottom(active) * map.scale,
   };
 }
 
@@ -139,6 +147,8 @@ export const SHIFT_PROPERTY = "--keyboard-shift";
 export function createKeyboardReveal(options: KeyboardRevealOptions): KeyboardReveal {
   const { view, host } = options;
   let shift = 0;
+  /** What `shift` is for. */
+  let held: { field?: Element; edge: number; line: number } | null = null;
   let frame: number | null = null;
   let followUp: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
@@ -158,11 +168,21 @@ export function createKeyboardReveal(options: KeyboardRevealOptions): KeyboardRe
   const measure = () => {
     if (disposed) return;
     if (!options.editing()) return apply(0);
-    const caret = options.caret();
     const content = options.contentBottom();
-    if (caret === null || content === null) return;
+    if (content === null) return;
     const visible = visibleArea(view);
     const rect = host.getBoundingClientRect();
+    // Nothing is hidden, as on any computer: where the field and its controls are is not asked.
+    if (content + shift - Math.min(visible.bottom, rect.bottom) < 0.5) return apply(0);
+    const caret = options.caret();
+    if (caret === null) return;
+    const line = caret.top + shift;
+    const same =
+      held !== null &&
+      held.field === caret.field &&
+      held.edge === visible.bottom &&
+      Math.abs(held.line - line) < 1;
+    held = { field: caret.field, edge: visible.bottom, line };
     // What is drawn now is already moved by `shift`: measure as if it were not.
     const next = revealShift({
       visibleTop: visible.top,
@@ -170,9 +190,10 @@ export function createKeyboardReveal(options: KeyboardRevealOptions): KeyboardRe
       hostTop: rect.top,
       hostBottom: rect.bottom,
       contentBottom: content + shift,
-      caretTop: caret.top + shift,
+      caretTop: line,
       caretBottom: caret.bottom + shift,
       ...(caret.fieldBottom === undefined ? {} : { fieldBottom: caret.fieldBottom + shift }),
+      held: same ? shift : 0,
     });
     apply(next);
   };

@@ -5,6 +5,7 @@ import {
   EDIT_REVEAL_MS,
   attachScrollSync,
   createScrollFilter,
+  scrolledFor,
   watchReplayScrollRestores,
 } from "./scroll";
 
@@ -346,6 +347,75 @@ describe("a new size that the replay has before the page", () => {
       filter.pageResized(forget ? "T1" : "T2");
       expect(sent).toEqual([]);
     }
+  });
+});
+
+describe("the page's caret walked through lines out of sight here", () => {
+  /** A box from `top` on, `height` tall, showing `scrollTop` of what it holds. */
+  const box = (top: number, height: number, scrollTop = 0, scrollHeight = height) => ({
+    scrollTop,
+    scrollHeight,
+    clientHeight: height,
+    overflowY: scrollHeight > height ? "auto" : "visible",
+    parentElement: null as unknown,
+    ownerDocument: null as unknown,
+    getBoundingClientRect: () => ({ top, bottom: top + height }),
+  });
+  /** A field, 24 lines of 20 px, in a box of 300 px in a page of 800, the lines above it scrolled off. */
+  const composer = (pageTop = 0) => {
+    const [field, inner, page] = [
+      box(361, 480),
+      box(500, 300, 139, 480),
+      box(0, 800, pageTop, 2_000),
+    ];
+    const view = {
+      innerHeight: 800,
+      getComputedStyle: ({ overflowY }: { overflowY: string }) => ({ overflowY }),
+    };
+    field.ownerDocument = { defaultView: view, scrollingElement: page };
+    field.parentElement = inner;
+    inner.parentElement = page;
+    const line = (at: number) => ({ top: 361 + at * 20, bottom: 381 + at * 20 });
+    return { inner, page, moved: (at: number) => scrolledFor(field as never, line(at)) };
+  };
+
+  it("moves the box that hides the line, and not the page, where the box then shows it", () => {
+    const { inner, moved } = composer();
+    expect(moved(23)).toEqual([inner]);
+    expect(moved(0)).toEqual([inner]);
+    expect(moved(12)).toEqual([]);
+  });
+
+  it("moves the page as well where the box is out of sight", () => {
+    const { inner, page, moved } = composer(100);
+    inner.getBoundingClientRect = () => ({ top: 700, bottom: 1_000 });
+    expect(moved(40)).toEqual([inner, page]);
+  });
+
+  it("sends the page's box back, and does not follow it meanwhile", () => {
+    const { filter, sent, where, page, scroll, wait } = setup();
+    scroll(4, 139);
+    page(4, 139);
+    wait(1_000);
+    filter.back("T1", 4);
+    expect(sent.at(-1)).toEqual({ nodeId: 4, y: 139 });
+    expect(sent).toHaveLength(2);
+    expect(page(4, 273)).toBeNull();
+    expect(page(4, 139)).toBeNull();
+    wait(5_000);
+    expect(where.get(4)).toBe(139);
+    // There again, the page's own scrolls show at once.
+    page(4, 163);
+    expect(where.get(4)).toBe(163);
+  });
+
+  it("shows the page's scroll in the end where its box had not to move after all", () => {
+    const { filter, where, page, wait } = setup({ 4: 0 });
+    filter.back("T1", 4);
+    page(4, 40);
+    expect(where.get(4)).toBe(0);
+    wait(3_000);
+    expect(where.get(4)).toBe(40);
   });
 });
 

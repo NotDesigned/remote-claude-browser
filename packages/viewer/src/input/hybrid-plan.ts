@@ -117,8 +117,9 @@ export function walkOps(text: string, from: Sel | null, to: Sel): HybridOp[] {
   const target = { anchor: clamp(to.anchor, text), head: clamp(to.head, text) };
   if (from !== null && sameSel(from, target)) return [];
   if (text.length === 0) return [];
-  if (lo(target) === 0 && hi(target) === text.length && target.anchor !== target.head)
-    return [{ t: "selectAll" }];
+  const isAll = (sel: Sel) => lo(sel) === 0 && hi(sel) === text.length;
+  // Whichever end its caret is at: Select All leaves it where the page has it.
+  if (isAll(target)) return from !== null && isAll(from) ? [] : [{ t: "selectAll" }];
   const starts: Array<{ pre: HybridOp[]; at: number }> = [
     { pre: [{ t: "selectAll" }, { t: "key", key: "ArrowLeft" }], at: 0 },
     { pre: [{ t: "selectAll" }, { t: "key", key: "ArrowRight" }], at: text.length },
@@ -148,6 +149,17 @@ export function walkOps(text: string, from: Sel | null, to: Sel): HybridOp[] {
     }
   }
   return best!;
+}
+
+/**
+ * Where in `text` the arrows of such a walk set out, the caret being at `head` before it: after Select
+ * All, which leaves the caret where it was, at an end. Null without arrows.
+ */
+export function walkStart(ops: readonly HybridOp[], text: string, head: number): number | null {
+  const arrow = ops.find((op) => op.t === "key");
+  if (arrow === undefined) return null;
+  if (arrow === ops[0]) return head;
+  return arrow.key === "ArrowLeft" ? 0 : text.length;
 }
 
 /** The way to offset `at` of `text` from its nearer end, for a caret that may be anywhere in it. */

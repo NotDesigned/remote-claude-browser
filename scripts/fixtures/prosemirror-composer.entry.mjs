@@ -1,13 +1,15 @@
 /**
  * A chat composer built on the real ProseMirror, for the Compose end-to-end check: Enter sends and
  * clears the editor in place (as claude.ai's composer does), "--" becomes an em dash and
- * **text** becomes bold as typed (input rules), and an empty editor shows a placeholder.
+ * **text** becomes bold as typed (input rules), an empty editor shows a placeholder, and undo is the
+ * editor's own (`history: false` leaves it to the browser, as an editor without that plugin does).
  *
  * prosemirror-composer.js beside it is this file bundled, so that the check needs no network:
  *
- *   npm install esbuild@0.28 prosemirror-commands@1.7.2 prosemirror-inputrules@1.7.0 \
- *     prosemirror-keymap@1.2.3 prosemirror-model@1.25.13 prosemirror-schema-basic@1.2.5 \
- *     prosemirror-state@1.4.4 prosemirror-view@1.44.0
+ *   npm install esbuild@0.28 prosemirror-commands@1.7.2 prosemirror-history@1.5.3 \
+ *     prosemirror-inputrules@1.7.0 prosemirror-keymap@1.2.3 prosemirror-model@1.25.13 \
+ *     prosemirror-schema-basic@1.2.5 prosemirror-state@1.4.4 prosemirror-transform@1.12.7 \
+ *     prosemirror-view@1.44.0
  *   npx esbuild prosemirror-composer.entry.mjs --bundle --minify --format=iife \
  *     --global-name=PMComposer --legal-comments=none --outfile=prosemirror-composer.js
  *
@@ -17,6 +19,7 @@ import { EditorState, Plugin } from "prosemirror-state";
 import { EditorView, Decoration, DecorationSet } from "prosemirror-view";
 import { Schema } from "prosemirror-model";
 import { schema as basic } from "prosemirror-schema-basic";
+import { history, redo, undo } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
 import {
   baseKeymap,
@@ -52,7 +55,7 @@ const placeholder = new Plugin({
   },
 });
 
-export function mount(place, { onSend }) {
+export function mount(place, { onSend, history: ownHistory = true }) {
   const view = new EditorView(place, {
     state: EditorState.create({
       schema,
@@ -69,6 +72,9 @@ export function mount(place, { onSend }) {
           "Shift-Enter": chainCommands(createParagraphNear, liftEmptyBlock, splitBlock),
         }),
         keymap(baseKeymap),
+        ...(ownHistory
+          ? [history(), keymap({ "Mod-z": undo, "Mod-y": redo, "Shift-Mod-z": redo })]
+          : []),
         placeholder,
       ],
     }),

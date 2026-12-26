@@ -270,6 +270,7 @@ jobs:
             run: |
               COMPOSER_SMOKE_ONLY=select-all pnpm run test:composer-input
               COMPOSER_SMOKE_ONLY=Desktop,select-all-mac pnpm run test:composer-input
+              COMPOSER_SMOKE_ONLY=undo-mac pnpm run test:composer-input
               SMOKE_DEVICE=iphone COMPOSER_SMOKE_ONLY=Phone,phone-select pnpm run test:composer-input
               SMOKE_RTT_MS=150 SMOKE_LOSS_RATE=0.02 COMPOSER_SMOKE_ONLY=slash-menu pnpm run test:composer-input
               SMOKE_RTT_MS=300 COMPOSER_SMOKE_ONLY=Desktop,midedit pnpm run test:composer-input
