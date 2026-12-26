@@ -26,6 +26,7 @@ export interface MirrorRuntimeHookOptions {
   fixturePath: string | null;
   linkTarget: LinkTarget;
   onEnded(): void;
+  onUnavailable(): void;
   onReplaced(): void;
   /** To see the presses and keys in a document of the page before the page has them. */
   watchInput(doc: Document): () => void;
@@ -137,6 +138,7 @@ export function useMirrorRuntime(options: MirrorRuntimeHookOptions): MirrorRunti
       filePicker: () => options.fileInputRef.current,
       dismissedDownloads: dismissedDownloadIdsRef.current,
       onEnded: () => latest.current.onEnded(),
+      onUnavailable: () => latest.current.onUnavailable(),
       onReplaced: () => latest.current.onReplaced(),
       watchInput: (doc) => latest.current.watchInput(doc),
       onCreated: (created) => {

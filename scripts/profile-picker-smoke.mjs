@@ -731,6 +731,34 @@ try {
   assert.equal(rejectedResumes, 1, "an unbound resume must not silently retry another exit");
   await resumeFailure.close();
 
+  // A session that slept and cannot wake: the page that waits for it says why, and stops trying.
+  const unwakeable = await context.newPage();
+  let connections = 0;
+  await unwakeable.routeWebSocket(/\/ws(?:\?|$)/, async (socket) => {
+    connections++;
+    await socket.close({ code: 4013, reason: "its browser did not start" });
+  });
+  let opened = 0;
+  await unwakeable.route("**/api/client/session", (route) => {
+    const [status, answer] =
+      ++opened === 1
+        ? [200, { sid: "client-1", label: "独立会话 1", sharedAccount: true }]
+        : [503, { code: "EXIT_TIMEOUT", error: "通过所选代理检查出口超时" }];
+    return route.fulfill({
+      status,
+      contentType: "application/json",
+      body: JSON.stringify(answer),
+    });
+  });
+  await unwakeable.goto(origin + "/?sid=client-1");
+  await unwakeable.getByText("通过所选代理检查出口超时", { exact: true }).waitFor();
+  await unwakeable
+    .getByRole("link", { name: "重新选择配置并设置出口", exact: true })
+    .waitFor({ timeout: 1000 });
+  await unwakeable.waitForTimeout(1500);
+  assert.deepEqual([opened, connections], [2, 1], "a session that cannot open is not asked again");
+  await unwakeable.close();
+
   const gone = await context.newPage();
   await gone.goto(origin + "/?sid=client-1");
   await gone.locator("[data-last=true]").getByText("上次使用", { exact: true }).waitFor();

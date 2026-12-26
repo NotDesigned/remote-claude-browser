@@ -149,9 +149,13 @@ async function answered(request: Promise<Response>, signal?: AbortSignal): Promi
             : response.status === 503 &&
                 (code === "CLIENT_RESOURCES" || code === "PROFILE_RESOURCES")
               ? "服务器内存不足，请等待离线会话自动回收后重试。"
-              : response.status === 503
-                ? "会话服务暂时不可用，请稍后重试。"
-                : "无法完成会话请求，请稍后重试。";
+              : isRecord(body) &&
+                  typeof body.error === "string" &&
+                  (code.startsWith("EXIT_") || code === "BROWSER_ENGINE_MISSING")
+                ? body.error // The runtime's own words for what it found.
+                : response.status === 503
+                  ? "会话服务暂时不可用，请稍后重试。"
+                  : "无法完成会话请求，请稍后重试。";
   throw new ClientSessionError(response.status, code, message, ownedSessions);
 }
 

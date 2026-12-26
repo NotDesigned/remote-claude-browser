@@ -584,7 +584,7 @@ async function rejectionStatus(
 }
 
 async function replacementHarness(
-  authorizeUpgrade: (request: IncomingMessage) => boolean | Promise<boolean> = () => true,
+  authorizeUpgrade: WsServerOpts["authorizeUpgrade"] = () => true,
   replaceSessionOnConnect = true,
   requireConnectionKey = false,
 ) {
@@ -675,6 +675,17 @@ describe("replacing a workspace viewer", () => {
       await vi.waitFor(() =>
         expect(other.messages.some((message) => message.t === "clip")).toBe(true),
       );
+    } finally {
+      await test.close();
+    }
+  });
+  it("says why nobody can connect, which a refused handshake keeps from the page", async () => {
+    const test = await replacementHarness(async () => ({ code: 4013, reason: "no browser" }));
+    try {
+      const page = await test.connect("a", "page");
+      expect(await page.closed).toEqual({ code: 4013, reason: "no browser" });
+      expect(page.messages).toEqual([]);
+      expect(test.peers).toEqual([]);
     } finally {
       await test.close();
     }

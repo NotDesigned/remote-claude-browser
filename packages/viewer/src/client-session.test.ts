@@ -136,6 +136,16 @@ describe("client session bootstrap", () => {
     expect(fetcher).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ["EXIT_TIMEOUT", "通过所选代理检查出口超时，请检查节点连通性"],
+    ["BROWSER_ENGINE_MISSING", "此浏览器所需的 AliasMode 内核未安装，请联系管理员"],
+  ])("says what the runtime found for %s", async (code, message) => {
+    const fetcher = fetchResponse({ error: message, code }, 503);
+    await expect(requestClientSession({ clientKey: FIRST_KEY }, { fetcher })).rejects.toMatchObject(
+      { status: 503, code, message },
+    );
+  });
+
   it("says that the user is at their session limit, which waiting does not change", async () => {
     const message = "已达到会话上限（2 个），请先结束不再使用的会话";
     const fetcher = fetchResponse({ error: message, code: "USER_SESSION_LIMIT" }, 409);

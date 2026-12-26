@@ -29,7 +29,8 @@ export function ClientSessionOverlay({ session: state, onRetry }: ClientSessionO
   const failure = phase === "error" ? error : null;
   const owned = failure?.ownedSessions ?? [];
   // Trying the same again is the last thing to do where something else would help.
-  const otherWay = owned.length > 0 || failure?.status === 401 || failure?.code === "EXIT_REQUIRED";
+  const exitFailure = failure?.code.startsWith("EXIT_") === true;
+  const otherWay = owned.length > 0 || failure?.status === 401 || exitFailure;
   return (
     <section
       id="client-session-overlay"
@@ -78,7 +79,7 @@ export function ClientSessionOverlay({ session: state, onRetry }: ClientSessionO
               重新登录
             </a>
           )}
-          {failure?.code === "EXIT_REQUIRED" && (
+          {exitFailure && (
             <a class="btn primary" href="/?new=1">
               重新选择配置并设置出口
             </a>
