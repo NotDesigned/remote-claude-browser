@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createClientSessions, type ClientRecord } from "./clients";
+import { untilAborted } from "../deadline";
 import { createLifecycleLock } from "./lifecycle-lock";
 import {
   createSessionRuntimeRegistry,
@@ -41,8 +42,9 @@ async function fixture(overrides: Partial<RuntimeRegistryDeps<FakeRuntime>> = {}
       { url: "https://b.test/", title: "B", active: true },
     ] as ReturnType<RegisteredRuntime["tabs"]["list"]>,
   };
+  const lock = createLifecycleLock();
   const deps: RuntimeRegistryDeps<FakeRuntime> = {
-    lock: createLifecycleLock(),
+    lock,
     sessions,
     isStopping: () => state.stopping,
     isOnline: (sid) => online.has(sid),
@@ -80,6 +82,7 @@ async function fixture(overrides: Partial<RuntimeRegistryDeps<FakeRuntime>> = {}
   const acquire = async (owner = "user-1/device-1", key = "key-1") => sessions.acquire(owner, key);
   return {
     registry,
+    lock,
     sessions,
     events,
     online,
@@ -186,7 +189,7 @@ describe("session runtime registry", () => {
     await vi.waitFor(() => expect(registry.isClosing(record.sid)).toBe(true));
     expect(registry.isLive(record.sid)).toBe(false);
     expect(registry.liveForProfile("default")).toEqual([]);
-    await expect(registry.ensureLocked(record.sid)).rejects.toMatchObject({
+    await expect(registry.beginLocked(record.sid)).rejects.toMatchObject({
       statusCode: 503,
       code: "CLIENT_CLOSING",
     });
@@ -419,17 +422,17 @@ describe("session runtime registry", () => {
     expect(order).toEqual([`close ${record.sid}`, "start CLIENT_FORBIDDEN"]);
   });
 
-  /** A registry whose starts go on until they are let go, by session. */
-  async function slowStarts() {
+  /** A registry whose starts go on until they are let go, by session, or are given up. */
+  async function slowStarts({ givesUp = false } = {}) {
     const starting = new Map<string, ReturnType<typeof deferred<void>>>();
     const base = await fixture({
       async start(record, start) {
         const gate = deferred<void>();
         starting.set(record.sid, gate);
-        await gate.promise;
+        await (givesUp ? untilAborted(gate.promise, start.signal) : gate.promise);
         const runtime: FakeRuntime = {
           sid: record.sid,
-          account: { id: "default" },
+          account: { id: base.sessions.profileOf(record.sid) },
           urls: [],
           tabs: { list: () => [] },
           stop: vi.fn(async () => {}),
@@ -444,7 +447,7 @@ describe("session runtime registry", () => {
       await vi.waitFor(() => expect(starting.has(sid)).toBe(true));
       return { sid, started, finish: () => starting.get(sid)!.resolve() };
     };
-    return { ...base, begin };
+    return { ...base, starting, begin };
   }
 
   it("starts browsers side by side, and lets no start hold up a running session", async () => {
@@ -461,7 +464,29 @@ describe("session runtime registry", () => {
     await slow.started;
   });
 
-  it("ends a session that is still starting once its browser is there to close", async () => {
+  it("gives up the start of a session that ends, and holds up nobody", async () => {
+    const { registry, lock, begin, sessions } = await slowStarts({ givesUp: true });
+    const { sid, started } = await begin("a");
+    const refused = expect(started).rejects.toMatchObject({ code: "CLIENT_CLOSING" });
+    const { owner } = sessions.get(sid)!;
+    await lock.run(() => registry.releaseLocked(owner, sid));
+    await refused;
+    expect(registry.isStarted(sid)).toBe(false);
+    expect(sessions.get(sid)).toBeUndefined();
+  });
+
+  it("starts anew for whoever waits, when the start was given up for a change of the session", async () => {
+    const { registry, lock, begin, starting, sessions } = await slowStarts({ givesUp: true });
+    const { sid, started } = await begin("a");
+    const first = starting.get(sid);
+    const { owner } = sessions.get(sid)!;
+    await lock.run(() => registry.switchProfileLocked(owner, sid, "p-0123456789"));
+    await vi.waitFor(() => expect(starting.get(sid)).not.toBe(first));
+    starting.get(sid)!.resolve();
+    await expect(started).resolves.toMatchObject({ account: { id: "p-0123456789" } });
+  });
+
+  it("ends a session whose browser was about to open its windows once they are there to close", async () => {
     const { registry, begin, events, sessions } = await slowStarts();
     const { sid, started, finish } = await begin("a");
     const releasing = registry.releaseDevice("d", () => {});
@@ -473,6 +498,25 @@ describe("session runtime registry", () => {
     expect(runtime.stop).toHaveBeenCalledOnce();
     expect(registry.has(sid)).toBe(false);
     expect(sessions.get(sid)).toBeUndefined();
+  });
+
+  it("closes the windows a session is still opening, which ends its start", async () => {
+    const opened = deferred<void>();
+    const { registry, lock, acquire } = await fixture({
+      async start(record, start) {
+        const stop = vi.fn(async () => opened.reject(new Error("closed while opening")));
+        const account = { id: "default" };
+        start.attach({ sid: record.sid, account, urls: [], tabs: { list: () => [] }, stop });
+        await opened.promise.finally(start.detach);
+        throw new Error("never opened");
+      },
+    });
+    const { owner, sid } = await acquire();
+    const started = expect(registry.ensure(sid)).rejects.toMatchObject({ code: "CLIENT_CLOSING" });
+    await vi.waitFor(() => expect(registry.has(sid)).toBe(true));
+    await lock.run(() => registry.releaseLocked(owner, sid));
+    await started;
+    expect(registry.isStarted(sid)).toBe(false);
   });
 
   it("waits at shutdown for a browser that is still starting, and stops it too", async () => {

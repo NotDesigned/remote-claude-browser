@@ -166,7 +166,7 @@ export function likelyExitZone(
 export function createAccountPool(deps: AccountPoolDeps) {
   const { profiles, report } = deps;
   const accounts = new Map<string, Account>();
-  const opening = new Map<string, Promise<Account>>();
+  const opening = new Map<string, { opened: Promise<Account>; cancel: AbortController }>();
   // The runtime sets it up; without one there is no policy of the profile's own to ask for it.
   const claudeExtensionAvailable = deps.runtimeEnabled || deps.claudeStandIn !== undefined;
   const accountDir = (id: string) =>
@@ -363,7 +363,9 @@ export function createAccountPool(deps: AccountPoolDeps) {
     if (running) return running;
     let pending = opening.get(id);
     if (!pending) {
-      pending = (async () => {
+      const cancel = new AbortController();
+      const { signal } = cancel;
+      const opened = (async () => {
         if (!profiles.has(id)) throw new ClientSessionError(404, "PROFILE_UNKNOWN", "没有这个账号");
         if (id !== FIRST_PROFILE && deps.externalBrowserUrl)
           throw new ClientSessionError(
@@ -399,6 +401,10 @@ export function createAccountPool(deps: AccountPoolDeps) {
           node = deps.proxyCatalog.getNodeConfig(owner, proxyId);
           zoneHint = likelyExitZone(deps, id, owner.id, proxyId);
         }
+        signal.throwIfAborted();
+        // The runtime gives up a start that is told to stop, however long its exit would take.
+        if (node !== undefined)
+          signal.addEventListener("abort", () => void stopBrokerBrowser(id).catch(() => {}));
         // The exit's network and lookup start while the display does: neither needs the other.
         const preparing =
           node === undefined ? undefined : timed("prepare", () => prepareBrokerBrowser(id, node));
@@ -434,6 +440,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
             ],
             env: { ...display?.env, ...(await identityEnvironment(dir, identity)) },
           };
+          signal.throwIfAborted();
           if (node !== undefined) {
             // A likely zone lets the browser start before the lookup confirms it (see
             // startBrowser in deploy/profile-broker.mjs).
@@ -459,6 +466,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
             buildAccount(id, dir, browser!, identity, exit, hasClaude, display),
           );
           account.proxyUrl = proxyUrl;
+          signal.throwIfAborted();
           await profiles.setExitMetadata(id, exit);
           accounts.set(id, account);
           return account;
@@ -473,14 +481,15 @@ export function createAccountPool(deps: AccountPoolDeps) {
           throw error;
         }
       })();
-      opening.set(id, pending);
-      void pending
+      const current = (pending = { opened, cancel });
+      opening.set(id, current);
+      void opened
         .finally(() => {
-          if (opening.get(id) === pending) opening.delete(id);
+          if (opening.get(id) === current) opening.delete(id);
         })
         .catch(() => {});
     }
-    return pending;
+    return pending.opened;
   }
 
   async function close(account: Account): Promise<void> {
@@ -491,6 +500,16 @@ export function createAccountPool(deps: AccountPoolDeps) {
     account.pool.dispose();
     await account.browser.close().catch(() => {});
     await account.display?.close().catch((error) => report("account display close failed", error));
+  }
+
+  /** Closes the profile's Chrome, and gives up one that is still starting. */
+  async function closeProfile(id: string): Promise<void> {
+    const starting = opening.get(id);
+    starting?.cancel.abort(
+      new ClientSessionError(503, "PROFILE_CLOSING", "浏览器正在关闭，请稍后重试"),
+    );
+    const account = accounts.get(id) ?? (await starting?.opened.catch(() => undefined));
+    if (account) await close(account);
   }
 
   return {
@@ -505,15 +524,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
     accountDir,
     requireBrowserExit,
     open,
-    close,
-    /** Closes the profile's Chrome, waiting for one still starting. */
-    async closeProfile(id: string, ignoreOpenFailure = false): Promise<void> {
-      const starting = opening.get(id);
-      const account =
-        accounts.get(id) ??
-        (await (ignoreOpenFailure ? starting?.catch(() => undefined) : starting));
-      if (account) await close(account);
-    },
+    closeProfile,
     /** Whether every running Chrome still answers. */
     allAlive: () =>
       [...accounts.values()].every((account) => account.browser.isAlive?.() !== false),
@@ -592,7 +603,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
     },
     /** Shutdown: all at once, as Docker kills whatever is still open when the grace period ends. */
     async closeAll(): Promise<void> {
-      await Promise.all([...accounts.values()].map(close));
+      await Promise.all([...new Set([...accounts.keys(), ...opening.keys()])].map(closeProfile));
     },
   };
 }

@@ -19,6 +19,7 @@ import {
 import type { ClientBrowserScope } from "../browser/client-scope";
 import type { BrowserTargetInfo } from "../browser/launch";
 import { createNavigationController } from "../browser/nav";
+import { untilAborted } from "../deadline";
 import { createGrabSlots, createPixelWindow } from "../browser/pixel-window";
 import { createWindowSizes } from "../browser/window-size";
 import { createRendererRecovery } from "../browser/recovery";
@@ -112,7 +113,7 @@ export interface ClientRuntimeDeps {
 export async function createClientRuntime(
   deps: ClientRuntimeDeps,
   record: ClientRecord,
-  { attach, detach }: RuntimeStart<ClientRuntime>,
+  { signal, attach, detach }: RuntimeStart<ClientRuntime>,
 ): Promise<ClientRuntime> {
   const { sid } = record;
   const { report } = deps;
@@ -123,7 +124,9 @@ export async function createClientRuntime(
       "CLIENT_RESOURCES",
       "内存较紧张，请等待离线会话自动回收后重试",
     );
-  const account = await timed("profile", () => deps.openAccount(deps.sessions.profileOf(sid)));
+  const account = await timed("profile", () =>
+    untilAborted(deps.openAccount(deps.sessions.profileOf(sid)), signal),
+  );
   const assetKey = randomBytes(32);
   const { pool, agent, themeCopies, browser } = account;
   const scoped = pool.scope(sid),
@@ -463,6 +466,7 @@ export async function createClientRuntime(
     });
   attach(runtime);
   try {
+    signal.throwIfAborted();
     if (tabs.size === 0) {
       const { windows } = record;
       if (!windows)
@@ -482,6 +486,7 @@ export async function createClientRuntime(
         await timed("tab", () => tabs.handle({ t: "nav", tab: shown, action: "activate" }));
       }
     }
+    signal.throwIfAborted();
     await deps.sessions.setSleeping(record, false);
     return runtime;
   } catch (error) {

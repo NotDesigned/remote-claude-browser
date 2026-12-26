@@ -41,6 +41,7 @@ const hooks = vi.hoisted(() => ({
   launch: vi.fn(async () => {
     throw new Error("management and forbidden-session requests must never start Chrome");
   }),
+  brokerStop: vi.fn(async () => {}),
   brokerLaunch: vi.fn(async (..._args: unknown[]): Promise<object> => {
     throw new Error("management and forbidden-session requests must never start a broker browser");
   }),
@@ -108,7 +109,7 @@ vi.mock("./browser/broker", async (importOriginal) => ({
   launchBrokerBrowser: hooks.brokerLaunch,
   // The exit is prepared ahead of the launch; here the launch is the runtime's boundary.
   prepareBrokerBrowser: async () => {},
-  stopBrokerBrowser: async () => {},
+  stopBrokerBrowser: hooks.brokerStop,
 }));
 vi.mock("./session/profiles", async (importOriginal) => {
   const original = await importOriginal<typeof import("./session/profiles")>();
@@ -208,6 +209,7 @@ beforeEach(() => {
   hooks.beforeRemove = undefined;
   hooks.beforeUserUpdate = undefined;
   hooks.launch.mockClear();
+  hooks.brokerStop.mockReset();
   hooks.brokerLaunch.mockReset();
   hooks.brokerLaunch.mockRejectedValue(
     new ClientSessionError(503, "BROWSER_TEST_BOUNDARY", "浏览器运行时边界"),
@@ -772,6 +774,52 @@ describe("multi-user management routes", () => {
     hooks.browserMemoryBytes = 64 * 1048576;
     expect((await open(wanted)).statusCode).toBe(200);
     expect(hooks.brokerLaunch).toHaveBeenCalledTimes(3);
+  });
+
+  it("gives up a start that a changed exit or a sign-out made pointless, and waits for none", async () => {
+    vi.stubEnv("MIRROR_RUNTIME_SOCKET", "/broker-test-boundary.sock");
+    vi.stubEnv("CHROME_HEADFUL", undefined);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { app } = await fixture();
+    const admin = withDevice(await login(app), "device-here");
+    await api(app, admin, "POST", "/api/proxy-sources", {
+      name: "出口",
+      visibility: "private",
+      content: "http://dead.invalid:8080\nhttp://good.invalid:8080",
+    });
+    const [dead, good] = (await api(app, admin, "GET", "/api/proxies")).json().proxies;
+    const exit = (proxyId: string) =>
+      api(app, admin, "PATCH", "/api/accounts/default/proxy", { proxyId });
+    await exit(dead.id);
+    // The exit never answers; only the runtime's DELETE ends such a start.
+    hooks.brokerLaunch.mockImplementation(async (_id, node) => {
+      if ((node as { server: string }).server === "dead.invalid")
+        return new Promise((_, reject) =>
+          hooks.brokerStop.mockImplementationOnce(async () => reject(new Error("cancelled"))),
+        );
+      const { browser, state } = fakeChrome();
+      state.extensions = false;
+      return { browser, proxyUrl: "http://exit.invalid", timeZone: "Asia/Tokyo" };
+    });
+    const open = (cookie: string) =>
+      api(app, cookie, "POST", "/api/client/session", { clientKey: "tab" }).then((reply) => reply);
+    const waiting = open(admin);
+    await vi.waitFor(() => expect(hooks.brokerLaunch).toHaveBeenCalledTimes(1));
+    expect((await exit(good.id)).statusCode).toBe(200);
+    // Whoever waited gets the browser on the new exit.
+    expect((await waiting).statusCode).toBe(200);
+    expect(hooks.brokerLaunch).toHaveBeenCalledTimes(2);
+
+    await exit(dead.id);
+    const elsewhere = withDevice(await login(app), "device-elsewhere");
+    const ended = open(elsewhere);
+    await vi.waitFor(() => expect(hooks.brokerLaunch).toHaveBeenCalledTimes(3));
+    const [session] = (await api(app, admin, "GET", "/api/admin/overview"))
+      .json()
+      .sessions.filter((item: { currentDevice: boolean }) => !item.currentDevice);
+    const end = await api(app, admin, "DELETE", `/api/admin/sessions/${session.sid}`);
+    expect(end.statusCode).toBe(204);
+    expect((await ended).json().code).toBe("CLIENT_CLOSING");
   });
 
   it("offers configured platforms and creates each requested identity without exposing its seed", async () => {

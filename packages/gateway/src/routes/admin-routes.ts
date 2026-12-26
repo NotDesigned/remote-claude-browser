@@ -61,10 +61,7 @@ export function registerAdminRoutes(
         })
         .catch((error: unknown) => failures.push(error));
     }
-    for (const id of profileIds) {
-      const account = accounts.get(id);
-      if (account) await accounts.close(account);
-    }
+    for (const id of profileIds) await accounts.closeProfile(id);
     // A shared CPA instance may still authorize through the node; its exit stays.
     const sharedUsesNode = (nodeId: string) =>
       cpaStore

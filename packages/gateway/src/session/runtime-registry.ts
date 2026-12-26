@@ -4,8 +4,9 @@
  * closing first, so input, page sync and new connections stop reaching it before its windows close.
  *
  * A browser takes seconds to start, and longer to fail when its exit does not answer. The lock is
- * free meanwhile, so that others start theirs and nobody waits to come back to a running one;
- * whatever ends a session or changes its profile waits for its start first (stopRuntime).
+ * free meanwhile, so that others start theirs and nobody waits to come back to a running one.
+ * Whatever ends a session or changes its profile holds the lock, so it has the start give up rather
+ * than wait for it (stopRuntime).
  */
 import { ClientSessionError, type ClientRecord, type createClientSessions } from "./clients";
 import type { createLifecycleLock } from "./lifecycle-lock";
@@ -31,10 +32,17 @@ export interface RegisteredRuntime {
 
 /** What starting a runtime is given besides the record, whose `windows` it opens again. */
 export interface RuntimeStart<R> {
+  /** Aborted when nobody wants this start any more; it fails at once if it still waits for Chrome. */
+  signal: AbortSignal;
   /** The runtime is reachable from here on (its first pages publish while they open). */
   attach(runtime: R): void;
   /** Starting failed after attach: it is not reachable any more. */
   detach(): void;
+}
+
+interface Start<R> {
+  started: Promise<R>;
+  cancel: AbortController;
 }
 
 export type ClientSessions = Awaited<ReturnType<typeof createClientSessions>>;
@@ -81,7 +89,8 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
   deps: RuntimeRegistryDeps<R>,
 ) {
   const runtimes = new Map<string, R>();
-  const pending = new Map<string, Promise<R>>();
+  /** Each session's start, under way or done. */
+  const pending = new Map<string, Start<R>>();
   const closing = new Set<string>();
   /** Stopped, but with windows that would not close. */
   const stuck = new Set<string>();
@@ -106,11 +115,15 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
     });
   }
 
-  /** Closes a session's windows. Only teardown calls it, with the session marked closing. */
+  /**
+   * Closes a session's windows. Only teardown calls it, with the session marked closing and its
+   * start given up: that ends by itself while it waits for Chrome, and with its windows after that.
+   */
   async function stopRuntime(sid: string, ended: boolean): Promise<void> {
     await deps.disconnect(sid, ended);
-    const runtime = await pending.get(sid)?.catch(() => undefined);
-    await deps.closeWindows(sid, runtime);
+    const started = pending.get(sid)?.started.catch(() => undefined);
+    await deps.closeWindows(sid, runtimes.get(sid) ?? (await started));
+    await started;
   }
 
   /**
@@ -126,6 +139,7 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
    */
   async function teardown(sid: string, options: TeardownOptions = {}): Promise<void> {
     closing.add(sid);
+    pending.get(sid)?.cancel.abort(new ClientSessionError(409, "CLIENT_CLOSING", "会话正在结束"));
     let stopped = false;
     try {
       let unsaved: { error: unknown } | undefined;
@@ -201,28 +215,41 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
     if (!record || !deps.mayRun(record) || (await expireSleepingLocked(record)))
       throw new ClientSessionError(403, "CLIENT_FORBIDDEN", "这个会话不属于当前用户");
     if (stuck.has(sid)) await teardown(sid);
-    let started = pending.get(sid);
-    if (!started) {
-      started = deps.start(record, {
+    let start = pending.get(sid);
+    if (!start) {
+      const cancel = new AbortController();
+      const started = deps.start(record, {
+        signal: cancel.signal,
         attach: (runtime) => runtimes.set(sid, runtime),
         detach: () => runtimes.delete(sid),
       });
-      const current = started;
+      const current = (start = { started, cancel });
       pending.set(sid, current);
-      void current.catch(() => {
+      void started.catch(() => {
         if (pending.get(sid) === current) pending.delete(sid);
       });
     }
-    return { started };
+    return { started: outcome(record, start) };
   }
 
-  /** Waits for the start inside the lock, for a step that goes on with the session there. */
-  const ensureLocked = async (sid: string): Promise<R> => (await beginLocked(sid)).started;
+  /**
+   * The session's browser, once it runs. A start given up because the session changed is followed by
+   * the next one; it failed only if the session is over.
+   */
+  const outcome = (record: ClientRecord, { started, cancel }: Start<R>): Promise<R> =>
+    started.catch(async (error: unknown) => {
+      if (!cancel.signal.aborted) throw error;
+      const next = await deps.lock.run(() => {
+        if (deps.sessions.get(record.sid) !== record) throw cancel.signal.reason;
+        return beginLocked(record.sid);
+      });
+      return next.started;
+    });
 
   async function ensure(sid: string): Promise<R> {
     const record = deps.sessions.get(sid);
     const running = isLive(sid) && record && deps.mayRun(record) ? pending.get(sid) : undefined;
-    if (running && !deps.isStopping()) return running;
+    if (running && !deps.isStopping()) return outcome(record!, running);
     return (await deps.lock.run(() => beginLocked(sid))).started;
   }
 
@@ -254,7 +281,6 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
       );
     },
     ensure,
-    ensureLocked,
     beginLocked,
     teardown,
     releaseLocked,
@@ -286,7 +312,10 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
     async stopAll(report: (error: unknown) => void): Promise<void> {
       // First of all: whatever cuts the rest short, the next gateway opens the same tabs.
       for (const sid of runtimes.keys()) await saveWindows(sid).catch(report);
-      await Promise.allSettled(pending.values());
+      const starts = [...pending.values()];
+      for (const { cancel } of starts)
+        cancel.abort(new ClientSessionError(503, "SERVICE_STOPPING", "服务正在重启"));
+      await Promise.allSettled(starts.map(({ started }) => started));
       for (const runtime of runtimes.values()) await runtime.stop().catch(report);
       runtimes.clear();
       pending.clear();
