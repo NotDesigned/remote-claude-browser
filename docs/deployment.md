@@ -239,7 +239,7 @@ docker compose up -d --build
 
 使用预构建镜像时，先把 `.env` 里三个镜像的标签改成同一个版本，再执行 `docker compose pull && docker compose up -d --no-build`。
 
-- 升级服务端会重启浏览器，打开的远程页面和未发送的草稿会中断；用户和网站登录资料保存在 `data` 卷里，不受影响。
+- 升级服务端会重启浏览器，打开的远程页面会按原来的网址重新载入，未发送的草稿和正在生成的回复会中断；用户和网站登录资料保存在 `data` 卷里，不受影响。
 - 用户已打开的工作台页面重新连接后可以继续用，并提示「工作台有新版本」，由他们自己决定什么时候刷新（见[使用 · 页面模式和画面模式](usage.md#页面模式和画面模式)）。
 - CPA 镜像有变化时，`cpa-broker` 随之重启，把各个 CPA 实例换成新镜像（见 [CPA](#cpa)），正在进行的 CPA 调用会中断一次。
 - 确认新版本正常后，用 `docker image prune` 删除不再有标签的旧镜像。`docker image prune -a` 会删掉所有没有容器使用的镜像，包括回退时要用的上一个版本，回退前不要执行它。
@@ -268,7 +268,7 @@ docker compose build --build-arg DEBIAN_MIRROR=https://mirrors.tuna.tsinghua.edu
 | `passkeys.sqlite`                       | 同上                                                       | 保存在浏览器配置里的通行密钥，私钥已加密，还原后要用原来的 `MIRROR_AUTH_SECRET` |
 | `mailboxes.sqlite`                      | 和 `users.sqlite` 同一目录                                 | 收件地址和邮件记录                                                         |
 | `proxy-sources.json`                    | `/data/profile/`                                           | 代理来源和节点，含节点密码和订阅地址                                       |
-| `accounts.json`、`client-sessions.json` | `/data/profile/`                                           | 浏览器配置的记录，会话的登记                                               |
+| `accounts.json`、`client-sessions.json` | `/data/profile/`                                           | 浏览器配置的记录；会话的登记，和各会话标签页的网址和标题                   |
 | 浏览器配置数据                          | `/data/profile/browser-default`、`/data/profile-accounts/` | 各配置的 Cookie、网站登录资料和下载                                        |
 | runtime 密钥                            | `/data/runtime/secret`                                     | 生成内部出口令牌的密钥。目录保持 root:root、0700，文件保持 root:root、0600 |
 | 每个用户的 CPA 卷                       | `remote-browser-<实例 ID>-config`、`-auth`、`-static`      | CPA 实例的配置、Claude 授权和面板文件                                      |
@@ -335,13 +335,14 @@ docker compose up -d
 | 项目             | 值                                                                                                                                                                             |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 工作台登录有效期 | 用户名和密码登录 60 天；单点登录 `MIRROR_OIDC_SESSION_DAYS`，默认 7 天                                                                                                         |
-| 会话宽限 | 一个会话的所有设备都断开或切到后台后 30 分钟关闭它的远程页面（休眠，`MIRROR_IDLE_GRACE_MS` 可改）。claude.ai 正在生成回复、有文件正在上传或下载、或进行 CPA 授权时不关闭，结束后才重新开始计时；页面内容和文件 10 分钟没有任何进展时视为卡住，从最后一次变化起计时；断开满 6 小时（或宽限期更长时满宽限期）后无论如何关闭（`session/resource-policy.ts`、`session/idle-reaper.ts`） |
+| 会话宽限 | 一个会话的所有设备都断开或切到后台后 30 分钟关闭它的远程页面（休眠，`MIRROR_IDLE_GRACE_MS` 可改）。claude.ai 正在生成回复、有文件正在上传或下载、或进行 CPA 授权时不关闭，结束后才重新开始计时；页面内容和文件 10 分钟没有任何进展时视为卡住，网页一直没有响应也算，从最后一次变化起计时；断开满 6 小时（或宽限期更长时满宽限期）后无论如何关闭（`session/resource-policy.ts`、`session/idle-reaper.ts`） |
 | 每人离线保留 | 每个用户同时保留页面的离线会话（所有设备都断开或切到后台、尚未休眠）最多 2 个（`MIRROR_IDLE_KEEP_PER_USER` 可改，管理员可以给每个用户单独设置，见[管理](admin.md#离线保留)）。超出时先休眠这个用户最久未用的离线会话（断开不满 1 分钟的不动）；在线、正在生成回复和正在传文件的会话不休眠（`session/resource-policy.ts`、`session/idle-reaper.ts`） |
-| 后台标签页休眠 | 会话里在后台 20 分钟没被查看的标签页关闭网页，在标签栏原位置保留网址和标题，点开时重新载入（`MIRROR_TAB_REST_MS` 可改，`0` 关闭）。正在生成回复或进行 CPA 授权、正在用麦克风或显示画面的标签页推迟到下一个周期；临时标签页、`http(s)` 以外的网页、标签页组里的标签页、弹出窗口和打开它的标签页不休眠。休眠后恢复的会话只打开原来显示的标签页，其他以休眠状态回来（`session/tabs.ts`、`clients-main.ts`） |
-| 内存紧张时回收 | 新建、恢复会话或打开浏览器配置因内存不足被拒绝时，下一轮维护（约 3 秒内）休眠一个断开满 5 分钟、最久未用、没有在生成回复或传文件的离线会话，之后重试即可（`session/idle-reaper.ts`、`clients-main.ts`） |
+| 后台标签页休眠 | 会话里在后台 20 分钟没被查看的标签页关闭网页，在标签栏原位置保留网址和标题，点开时重新载入（`MIRROR_TAB_REST_MS` 可改，`0` 关闭）。正在生成回复、正在上传文件或进行 CPA 授权、正在用麦克风或显示画面的标签页推迟到下一个周期，回复或上传整个周期毫无进展、网页一直没有响应时照样休眠；临时标签页、`http(s)` 以外的网页、标签页组里的标签页、弹出窗口和打开它的标签页不休眠。休眠后恢复的会话只打开原来显示的标签页，其他以休眠状态回来（`session/tabs.ts`、`clients-main.ts`） |
+| 内存紧张时回收 | 新建、恢复会话或打开浏览器配置因内存不足被拒绝时，马上关闭没有会话在用的浏览器，不等「空闲关闭」的时间；没有这样的浏览器时，下一轮维护（约 3 秒内）休眠一个断开满 5 分钟、最久未用、没有在生成回复或传文件的离线会话。之后重试即可（`session/idle-reaper.ts`、`clients-main.ts`） |
 | 空闲关闭         | 浏览器配置的最后一个会话休眠或结束 15 分钟后关闭 Chrome 和私有显示（装了 [Claude 扩展](security.md#claude-扩展)的配置立即关闭），网站登录资料保留；还有会话在宽限期内时不关闭（`session/resource-policy.ts`）。休眠会话和关闭浏览器都会在服务端日志里记一行，以 `idle:` 开头，写明原因（`grace` 宽限期到、`max-offline` 离线超过上限、`over-limit` 超出每人离线保留数、`memory` 内存紧张）和离线了多久；后台标签页休眠记作 `idle: <会话> background tab asleep` |
+| 没有响应的浏览器 | 关闭会话或浏览器时，某个配置的 Chrome 10 秒没有回应就结束它，服务端日志里记一行 `Chrome for account … does not answer`；这个配置的其他会话随即重新打开原来的标签页，别的配置不受影响（`browser/account-pool.ts`） |
 | 每秒画几帧 | 配置的私有显示：有人在看它的任何一个会话时 60 帧，都没有人看满 10 秒后 10 帧，有人回来时立即恢复（`browser/display-rate.ts`）。每次变化在服务端日志里记一行，例如 `display: profile p-1a2b3c is drawn 10 times a second`；显示不接受时是 `display: … keeps its rate`，稍后再试 |
-| 休眠             | 休眠的会话可以恢复；连续休眠 24 小时后删除会话登记，保留配置和 Cookie。计时跨重启保留（`session/runtime-registry.ts`） |
+| 休眠             | 休眠的会话可以恢复；连续休眠 24 小时后删除会话登记，保留配置和 Cookie。计时和标签页的网址跨重启保留（`session/runtime-registry.ts`、`session/clients.ts`） |
 | 每人配置数       | 每个用户最多 8 个浏览器配置（`session/profiles.ts`） |
 | 每人会话数       | 没有全局上限；管理员可以给每个用户设置上限，见[管理](admin.md#会话上限)                                                                                                        |
 | 内存准入         | 新建和恢复会话时，浏览器内存（容器 cgroup 的 `memory.current` 减去可回收的页缓存 `inactive_file`）超过预算减去余量（300 MiB 和预算的 10% 中较大者），或整机可用内存低于 256 MiB 时暂不启动；打开新的浏览器配置再多预留 600 MiB。已运行的会话不受影响（`monitor/headroom.ts`、`browser/account-pool.ts`） |

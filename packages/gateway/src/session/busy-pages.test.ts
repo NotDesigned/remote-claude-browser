@@ -1,5 +1,6 @@
 import vm from "node:vm";
 import { describe, expect, it, vi } from "vitest";
+import { PAGE_EVALUATE_TIMEOUT_MS } from "../browser/evaluate";
 import type { TargetRef } from "../types";
 import { createBusyPages, PAGE_GENERATING_EXPRESSION } from "./busy-pages";
 
@@ -51,7 +52,9 @@ describe("PAGE_GENERATING_EXPRESSION", () => {
 
 describe("busy pages", () => {
   function setup(answers: Record<string, unknown>) {
-    const send = vi.fn(async (session: string) => ({ result: { value: answers[session] } }));
+    const send = vi.fn(async (session: string): Promise<unknown> => ({
+      result: { value: answers[session] },
+    }));
     const targets = new Map<string, TargetRef>(
       Object.keys(answers).map((id) => [id, { targetId: id, sessionId: id, type: "page" }]),
     );
@@ -61,14 +64,14 @@ describe("busy pages", () => {
       authorizing: (profile, address) => profile === "p" && address.startsWith("https://oauth."),
     });
     const metadata = new Map<string, { url: string }>();
-    const files = { downloads: [] as object[], uploaded: undefined as number | undefined };
+    const files = { downloads: [] as object[], uploads: new Map<string, number>() };
     const runtime = {
       sid: "s1",
       account: {
         id: "p",
         downloads: { list: (sid: string) => (sid === "s1" ? files.downloads : []) },
       },
-      uploads: { receiving: () => files.uploaded },
+      uploads: { receiving: (tab: string) => files.uploads.get(tab) },
       browser: { send },
       dialogs: { waits: (tab: string) => waiting.has(tab) },
       metadata,
@@ -94,6 +97,30 @@ describe("busy pages", () => {
     expect(await pages.page(runtime, "gone")).toBe(false);
   });
 
+  it("takes a page that does not answer for one that goes on without a change", async () => {
+    vi.useFakeTimers();
+    try {
+      const { pages, runtime, send } = setup({ hung: undefined, writing: "7:1" });
+      send.mockImplementation((session) =>
+        session === "hung"
+          ? new Promise(() => undefined)
+          : Promise.resolve({ result: { value: "7:1" } }),
+      );
+      const asked = async () => {
+        const answer = pages.session(runtime);
+        await vi.advanceTimersByTimeAsync(PAGE_EVALUATE_TIMEOUT_MS);
+        return answer;
+      };
+      const first = await asked();
+      expect(first).toEqual({ activity: expect.stringContaining("7:1") });
+      expect(await asked()).toEqual(first);
+      runtime.targets.delete("writing");
+      expect(await asked()).toEqual({ activity: expect.any(String) });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("describes a session by every page writing a reply", async () => {
     const writing = setup({ a: "40:5", b: false, c: "7:1" });
     expect(await writing.pages.session(writing.runtime)).toEqual({ activity: "40:5|7:1" });
@@ -112,7 +139,19 @@ describe("busy pages", () => {
     expect(await pages.session(runtime)).toEqual({ activity: "video:2" });
     files.downloads = [];
     expect(await pages.session(runtime)).toBe(false);
-    files.uploaded = 0;
-    expect(await pages.session(runtime)).toEqual({ activity: "0" });
+  });
+
+  it("holds the tab a file is on its way into, and its session, whatever its page is at", async () => {
+    const { pages, runtime, files, blocked } = setup({ a: false, b: false });
+    files.uploads.set("a", 0);
+    const first = await pages.page(runtime, "a");
+    expect(first).toEqual(expect.any(String));
+    expect(await pages.page(runtime, "b")).toBe(false);
+    expect(await pages.session(runtime)).toEqual({ activity: first });
+    files.uploads.set("a", 9);
+    blocked.add("a");
+    const next = await pages.page(runtime, "a");
+    expect(next).toEqual(expect.any(String));
+    expect(next).not.toBe(first);
   });
 });

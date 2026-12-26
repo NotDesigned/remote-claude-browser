@@ -63,6 +63,8 @@ export function App() {
     fixturePath,
     linkTarget,
     onEnded: () => finishSession(),
+    // Opening it anew, as a reload does, says what is wrong and what helps.
+    onUnavailable: () => window.location.reload(),
     onReplaced: () => {
       clientSessionControl.replaced();
       // The in-session picker switches this session's profile, which is no longer this page's.

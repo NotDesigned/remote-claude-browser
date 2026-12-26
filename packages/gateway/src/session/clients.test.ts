@@ -21,7 +21,7 @@ describe("session identifiers", () => {
 });
 
 describe("client ownership", () => {
-  it("allocates beyond the old limit, restores ownership and reuses released identifiers", async () => {
+  it("allocates beyond the old limit and restores ownership", async () => {
     const sessions = await createClientSessions();
     const records = await Promise.all(
       Array.from({ length: 32 }, (_, i) => sessions.acquire(`device-${i}`, `tab-${i}`)),
@@ -36,16 +36,57 @@ describe("client ownership", () => {
       statusCode: 403,
     });
     await sessions.release("device-0", records[0]!.sid);
-    expect((await sessions.acquire("new-device", "new-tab")).sid).toBe(records[0]!.sid);
     expect(sessions.owns("device-1", records[1]!.sid)).toBe(true);
   });
-  it("allocates again after automatic release when the page restores its old session hint", async () => {
-    const sessions = await createClientSessions();
-    const previous = await sessions.acquire("device-a", "tab-a");
-    await sessions.release("device-a", previous.sid);
-    const next = await sessions.acquire("device-a", "tab-a", previous.sid);
-    expect(next).not.toBe(previous);
-    expect(sessions.owns("device-a", next.sid)).toBe(true);
+  it("never gives a session the identifier of one that ended, which an old page may still name", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "clients-identifiers-"));
+    try {
+      const file = join(dir, "sessions.json");
+      let time = 1000;
+      const now = () => time;
+      const sessions = await createClientSessions({ file, now });
+      const ended = await sessions.acquire("device-a", "tab-a");
+      const other = await sessions.acquire("device-a", "tab-b");
+      expect(other.sid).not.toBe(ended.sid);
+      await sessions.release("device-a", ended.sid);
+      await sessions.release("device-a", other.sid);
+      const next = await sessions.acquire("device-a", "tab-a", ended.sid);
+      await sessions.release("device-a", next.sid);
+      time += 10;
+      const restarted = await createClientSessions({ file, now });
+      const last = await restarted.acquire("device-a", "tab-c");
+      expect(new Set([ended, other, next, last].map(({ sid }) => sid)).size).toBe(4);
+      expect(restarted.owns("device-a", ended.sid)).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  it("calls a session by a small number, which is free again once it ended", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "clients-labels-"));
+    try {
+      const file = join(dir, "sessions.json");
+      // One of an earlier version, whose identifier was its number.
+      await writeFile(
+        file,
+        JSON.stringify([{ sid: "client-2", owner: "a", clientKey: "old", createdAt: 1 }]),
+      );
+      const sessions = await createClientSessions({ file });
+      const label = async (key: string) =>
+        sessions.describe(await sessions.acquire("a", key)).label;
+      expect([await label("old"), await label("one"), await label("two")]).toEqual([
+        "独立会话 2",
+        "独立会话 1",
+        "独立会话 3",
+      ]);
+      await sessions.release("a", (await sessions.acquire("a", "one")).sid);
+      expect(await label("new")).toBe("独立会话 1");
+      const restarted = await createClientSessions({ file });
+      expect(restarted.owned("a").map(({ label }) => label)).toEqual(
+        sessions.owned("a").map(({ label }) => label),
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
   it("retains ownership when releasing cannot persist, and permits a later retry", async () => {
     const dir = await mkdtemp(join(tmpdir(), "clients-release-failure-"));
@@ -79,11 +120,14 @@ describe("client ownership", () => {
     try {
       const file = join(dir, "sessions.json"),
         sessions = await createClientSessions({ file });
-      await Promise.all([sessions.acquire("a", "one"), sessions.acquire("b", "two")]);
+      const [one, two] = await Promise.all([
+        sessions.acquire("a", "one"),
+        sessions.acquire("b", "two"),
+      ]);
       const loaded = await createClientSessions({ file });
-      expect(loaded.owns("a", "client-1")).toBe(true);
-      expect(loaded.owns("b", "client-2")).toBe(true);
-      expect((await loaded.acquire("a", "one")).sid).toBe("client-1");
+      expect(loaded.owns("a", one.sid)).toBe(true);
+      expect(loaded.owns("b", two.sid)).toBe(true);
+      expect((await loaded.acquire("a", "one")).sid).toBe(one.sid);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -112,6 +156,27 @@ describe("client ownership", () => {
       expect(restarted.get(legacy.sid)).toBe(restored);
       time = 50;
       expect((await createClientSessions({ file, now })).get(legacy.sid)?.sleepingSince).toBe(40);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the pages of a session across restarts, until it moves to another profile", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "clients-windows-"));
+    try {
+      const file = join(dir, "sessions.json");
+      const sessions = await createClientSessions({ file });
+      const { sid } = await sessions.acquire("device", "tab");
+      const windows = { urls: ["https://a.test/"], titles: ["A"], active: 0 };
+      await sessions.setWindows(sessions.get(sid)!, windows);
+      const restarted = await createClientSessions({ file });
+      const record = restarted.get(sid)!;
+      await restarted.setSleeping(record, false);
+      expect(record.windows).toEqual(windows);
+      await restarted.setProfile("device", sid, "p-0123456789");
+      expect((await createClientSessions({ file })).get(sid)?.windows).toBeUndefined();
+      await writeFile(file, JSON.stringify([{ ...record, windows: { urls: "https://a.test/" } }]));
+      await expect(createClientSessions({ file })).rejects.toThrow("Invalid client session record");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

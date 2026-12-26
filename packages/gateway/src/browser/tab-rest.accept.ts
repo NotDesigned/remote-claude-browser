@@ -7,14 +7,16 @@
  *
  * It checks that resting a background tab closes its page, without the question that the page has
  * before it is left, and frees its renderer while the tab keeps its place, address and title; that activating it opens the address again in that place,
- * recorded and mirrored; and that a tab added asleep (a slept session coming back) opens only when
- * activated.
+ * recorded and mirrored; that a tab added asleep (a slept session coming back) opens only when
+ * activated; and that a page tells its title and icon itself, so that no list asks the pages.
  */
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 
 import type { Down } from "@mirror/protocol";
+
+import { openAssetToken } from "../assets/token";
 
 import { createTabLifecycle } from "../session/tabs";
 import { createAgentLink } from "./agentlink";
@@ -40,11 +42,12 @@ async function waitFor<T>(
 function fixture(seen: string[]): Server {
   return createServer((request, response) => {
     const path = new URL(request.url ?? "/", "http://fixture.invalid").pathname;
-    if (path === "/favicon.ico") return void response.writeHead(404).end();
+    if (path.startsWith("/icon")) return void response.writeHead(404).end();
     seen.push(path);
     response.setHeader("Cache-Control", "no-store");
     response.setHeader("Content-Type", "text/html; charset=utf-8");
-    response.end(`<!doctype html><title>Page ${path}</title><main>fixture-page ${path}</main>
+    response.end(`<!doctype html><title>Page ${path}</title>
+<link rel="icon" href="/icon${path}.png"><main>fixture-page ${path}</main>
 <script>onbeforeunload = (event) => event.preventDefault()</script>`);
   });
 }
@@ -66,11 +69,19 @@ async function main(): Promise<void> {
   const scope = createClientBrowserPool(browser).scope("session-a");
   const published: Down[] = [];
   let clock = Date.now();
+  let asked = 0;
+  const assetTokenKey = randomBytes(32);
   const tabs = createTabLifecycle({
-    browser: scope,
+    browser: {
+      ...scope,
+      send(sessionId, method, params) {
+        if (method === "Runtime.evaluate") asked++;
+        return scope.send(sessionId, method, params);
+      },
+    },
     agentLink: agent,
     sessionId: "session-a",
-    assetTokenKey: randomBytes(32),
+    assetTokenKey,
     publish: (message) => published.push(message),
     onError: (error) => console.warn("tab:", (error as Error).message),
     now: () => clock,
@@ -190,6 +201,46 @@ async function main(): Promise<void> {
       (await tabs.tabsMessage()).tabs.map((tab) => tab.url),
       [`${base}/shown`, `${base}/resting`, `${base}/later`],
     );
+
+    // A page tells what the strip shows of it: nobody asks it, or the others, as that changes.
+    const inPage = (expression: string) =>
+      scope.send(
+        scope.targets().find(({ targetId }) => targetId === tabs.activeTabId)!.sessionId,
+        "Runtime.evaluate",
+        { expression },
+      );
+    const strip = (title: string, icon: string) =>
+      waitFor(`the strip to show ${title} with ${icon}`, async () => {
+        const list = published.filter((message) => message.t === "tabs").at(-1);
+        const shown = list?.tabs.find((tab) => tab.active);
+        return (
+          shown?.title === title &&
+          openAssetToken(shown.favicon!.split("/").at(-1)!, assetTokenKey).url === base + icon
+        );
+      });
+    await strip("Page /later", "/icon/later.png");
+    asked = 0;
+    const lists = published.length;
+    await inPage(`for (let n = 1; n <= 20; n++) setTimeout(() => (document.title = "step " + n), n * 50);
+      setTimeout(() => (document.querySelector("link").href = "/icon/done.png"), 1100)`);
+    await strip("step 20", "/icon/done.png");
+    assert(published.slice(lists).filter(({ t }) => t === "tabs").length > 3);
+    assert.equal(asked, 0);
+    await inPage(`location.href = "/elsewhere"`);
+    await strip("Page /elsewhere", "/icon/elsewhere.png");
+    await inPage("history.back()");
+    await waitFor("the page before", async () =>
+      (await tabs.tabsMessage()).tabs.some((tab) => tab.active && tab.url === `${base}/later`),
+    );
+    // From the page cache as it was left, or loaded again.
+    await waitFor("its title and icon", async () => {
+      const shown = (await tabs.tabsMessage()).tabs.find((tab) => tab.active)!;
+      const icon = openAssetToken(shown.favicon!.split("/").at(-1)!, assetTokenKey).url;
+      return (
+        (shown.title === "step 20" && icon === `${base}/icon/done.png`) ||
+        (shown.title === "Page /later" && icon === `${base}/icon/later.png`)
+      );
+    });
     console.log(JSON.stringify({ ok: true, renderersBefore: before.length }, null, 2));
   } finally {
     tabs.dispose();

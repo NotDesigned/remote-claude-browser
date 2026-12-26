@@ -4,6 +4,7 @@ import type { ClientSession } from "@mirror/protocol";
 import { ClientSessionError } from "../client-session";
 import {
   initialSession,
+  mayPass,
   sessionReducer,
   type SessionAction,
   type SessionState,
@@ -54,7 +55,35 @@ describe("client session state", () => {
     expect(failed).toMatchObject({ phase: "error", error: failure, endFailure: false });
     const retried = run(failed, { type: "retry" });
     expect(retried.attempt).toBe(1);
-    expect(run(retried, { type: "starting" })).toMatchObject({ phase: "starting", error: null });
+    const starting = run(retried, { type: "starting" });
+    expect(starting).toMatchObject({ phase: "starting", error: failure });
+    expect(run(starting, { type: "started", session }).error).toBeNull();
+    expect(run(starting, { type: "picked", account: "work" }).error).toBeNull();
+  });
+
+  it("tries again by itself only what may pass", () => {
+    const failed = (status: number, code: string) =>
+      run(initialSession("session"), {
+        type: "start-failed",
+        error: new ClientSessionError(status, code, ""),
+      });
+    for (const [status, code] of [
+      [503, "PROFILE_RESOURCES"],
+      [504, "EXIT_TIMEOUT"],
+      [0, "CLIENT_NETWORK"],
+    ] as const)
+      expect(mayPass(failed(status, code)), code).toBe(true);
+    for (const [status, code] of [
+      [409, "EXIT_REQUIRED"],
+      [401, "CLIENT_REQUEST"],
+      [409, "USER_SESSION_LIMIT"],
+      [503, "BROWSER_ENGINE_MISSING"],
+    ] as const)
+      expect(mayPass(failed(status, code)), code).toBe(false);
+    expect(mayPass(run(failed(503, "BUSY"), { type: "starting" }))).toBe(false);
+    expect(mayPass(run(initialSession("session"), { type: "end-failed", error: failure }))).toBe(
+      false,
+    );
   });
 
   it("ends a session, and retries a failed end", () => {

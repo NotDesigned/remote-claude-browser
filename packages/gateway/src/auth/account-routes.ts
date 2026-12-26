@@ -126,7 +126,7 @@ export function registerAccountRoutes(
       .map((record) => {
         const profileId = options.sessions.profileOf(record.sid);
         return {
-          ...options.sessions.describe(record.sid),
+          ...options.sessions.describe(record),
           profileId,
           profileName: options.profileName(profileId),
           currentDevice: record.owner === options.currentOwner(request.raw),
@@ -143,8 +143,9 @@ export function registerAccountRoutes(
       await options.lifecycle.run(async () => {
         const user = userFor(request.raw);
         const record = options.sessions.get(request.params.sid);
-        if (!record || options.userIdForOwner(record.owner) !== user.id)
-          throw new ClientSessionError(403, "CLIENT_FORBIDDEN", "这个会话不属于当前用户或已结束");
+        if (!record) return; // It ended already.
+        if (options.userIdForOwner(record.owner) !== user.id)
+          throw new ClientSessionError(403, "CLIENT_FORBIDDEN", "这个会话不属于当前用户");
         await options.stopSession(record.owner, record.sid);
       });
       return reply.code(204).send();

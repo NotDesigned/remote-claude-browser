@@ -31,7 +31,7 @@ import { createAssetCache } from "./assets/cache";
 import { assetSessions, createAssetFetcher } from "./assets/fetch";
 import { registerAssetRoutes } from "./assets/route";
 import { ANY_SESSION_TAB, assetPath } from "./assets/token";
-import { createAccountPool, sendNotify } from "./browser/account-pool";
+import { createAccountPool, HUNG_CHECK_MS, sendNotify } from "./browser/account-pool";
 import { BROWSER_PLATFORMS, type BrowserPlatform } from "./browser/identity";
 import { createGrabSlots } from "./browser/pixel-window";
 import { separateDefaultProfile } from "./browser/profile-directory";
@@ -229,12 +229,23 @@ export async function startClientGateway(
     );
   const resourceSampler = options.resourceSampler ?? createResourceSampler();
   const resources = createResourceMonitor(resourceSampler, await resourceSampler.sample());
-  /** Memory admission for a workspace or a browser; a refusal sleeps the longest idle offline one. */
-  const memoryShort = async (extraBytes?: number) => {
+  /** Memory admission for a workspace on the profile, or for its browser. */
+  const memoryShort = async (profileId: string, extraBytes?: number) => {
     const short = await resources.memoryShort(extraBytes);
-    if (short) idleReaper.pressure();
+    if (short) void makeRoom(profileId).catch(reported("making room"));
     return short;
   };
+  /**
+   * For the next try, after a refusal: the browsers nobody uses close or, where there is none, the
+   * longest idle offline workspace goes to sleep. That of the profile asked for stays, as opening it
+   * again would take more than closing it frees.
+   */
+  const makeRoom = (wanted: string) =>
+    lock.run(async () => {
+      if (stopping) return;
+      const inUse = (id: string) => id === wanted || registry.profileInUse(id);
+      if ((await accounts.closeUnusedLocked(inUse, 0)) === 0) idleReaper.pressure();
+    });
   let stopping = false;
   const isStopping = () => stopping;
   const report = (message: string, error: unknown) => {
@@ -242,6 +253,7 @@ export async function startClientGateway(
     if (error instanceof Error && error.name === "TargetCloseError") return;
     if (!stopping) console.error(message, error);
   };
+  const reported = (message: string) => (error: unknown) => report(message, error);
 
   // ---------------------------------------------------------------- who is asking
   const access = createSessionAccess<ClientRuntime>({
@@ -318,7 +330,7 @@ export async function startClientGateway(
         {
           e2e,
           sessions: clientSessions,
-          memoryShort,
+          memoryShort: () => memoryShort(clientSessions.profileOf(record.sid)),
           openAccount: (id) => accounts.open(id),
           publish: (sid, message) => hub.publish(sid, message),
           isDriver: (viewerId, sid) => hub.isDriver(viewerId, sid),
@@ -645,12 +657,16 @@ export async function startClientGateway(
   const closeDeadBrowsers = () =>
     lock.run(async () => {
       if (stopping) return;
-      await accounts.closeDeadLocked(async (account) => {
+      await accounts.closeDeadLocked(async (account, soon) => {
         for (const runtime of [...registry.values()])
           if (runtime.account === account)
-            await registry.teardown(runtime.sid, {
-              onStopError: (error) => report("crashed workspace cleanup", error),
-            });
+            await registry
+              .teardown(runtime.sid, {
+                unopened: soon,
+                onStopError: (error) => report("crashed workspace cleanup", error),
+              })
+              // One whose tabs could not be saved must not keep the others and Chrome from closing.
+              .catch((error) => report("crashed workspace cleanup", error));
       });
     });
   // Revoked logins (logout, password/role/enabled change, deletion) and logins that change whom
@@ -672,7 +688,7 @@ export async function startClientGateway(
             !runtime.targets.has(tab) ||
             hub.usesMic(tab) ||
             pixelCapacity.holder(sid)?.tab === tab ||
-            (await busyPages.page(runtime, tab)) !== false,
+            busyPages.page(runtime, tab),
         }
       );
     },
@@ -683,7 +699,6 @@ export async function startClientGateway(
       ),
     onError: (error) => report("background tab sleep", error),
   });
-  const reported = (message: string) => (error: unknown) => report(message, error);
   const idleSweepMs = e2e ? 200 : 3000;
   const cpaWatch = cpaRuntime?.watch(ownerOfInstance);
   const periodic = [
@@ -704,6 +719,7 @@ export async function startClientGateway(
       reported("resource sampling"),
     ),
     every(3000, tellDisplays, reported("display rates")),
+    every(HUNG_CHECK_MS, accounts.killHung, reported("browser health check")),
     every(2000, closeDeadBrowsers, reported("browser health recovery")),
     every(idleSweepMs, idleReaper.sweep, reported("idle client cleanup")),
     every(idleSweepMs, tabRester.sweep, reported("background tab sleep")),
@@ -735,8 +751,10 @@ export async function startClientGateway(
     await cpaWatch?.stop();
     await cpaRuntime?.drain();
     await lock.run(async () => {
-      await registry.stopAll((error) => console.error("shutdown of a workspace failed", error));
-      await step("browsers", accounts.closeAll);
+      await registry.stopAll(
+        () => step("browsers", accounts.closeAll),
+        (error) => console.error("the tabs of a workspace were not saved", error),
+      );
       await remoteCc.close();
       for (const [part, store] of Object.entries({
         userStore,

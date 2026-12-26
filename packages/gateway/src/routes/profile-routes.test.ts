@@ -24,7 +24,7 @@ async function setup() {
     start: async (record, { attach }) => {
       const runtime = {
         account: { id: sessions.profileOf(record.sid) },
-        tabs: { size: 0, tabsMessage: async () => ({ tabs: [] }) },
+        tabs: { list: () => [] },
         stop: async () => {},
       };
       attach(runtime);

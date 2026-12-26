@@ -141,6 +141,7 @@ describe("connectGateway", () => {
   it.each([
     [4009, "replaced"],
     [4010, "ended"],
+    [4013, "unavailable"],
   ] as const)("stops on close code %s without reconnecting", (code, state) => {
     const sockets: FakeSocket[] = [],
       states: string[] = [];

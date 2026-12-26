@@ -16,6 +16,7 @@ import { patch } from "./patch";
 export interface SessionState {
   phase: ClientPhase;
   session: ClientSession | null;
+  /** Also while a start that failed is tried again. */
   error: ClientSessionError | null;
   /** The error is about ending the session, not starting it: retrying ends it again. */
   endFailure: boolean;
@@ -24,6 +25,14 @@ export interface SessionState {
   /** Bumped to start again after a failure. */
   attempt: number;
 }
+
+/** The start failed for something that may pass by itself: no memory, an exit that does not answer. */
+export const mayPass = ({ phase, error, endFailure }: SessionState): boolean =>
+  phase === "error" &&
+  !endFailure &&
+  error !== null &&
+  (error.status === 0 || error.status >= 500) &&
+  error.code !== "BROWSER_ENGINE_MISSING";
 
 export type SessionAction =
   /** The address says the session was closed: nothing starts. */
@@ -76,11 +85,15 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
     case "pick-needed":
       return patch(state, { phase: "picking" });
     case "picked":
-      return patch(state, { picked: action.account, phase: "starting" });
+      return patch(state, { picked: action.account, phase: "starting", error: null });
     case "starting":
-      return patch(state, { phase: "starting", error: null, endFailure: false });
+      return patch(state, {
+        phase: "starting",
+        error: state.endFailure ? null : state.error,
+        endFailure: false,
+      });
     case "started":
-      return patch(state, { session: action.session, phase: "ready" });
+      return patch(state, { session: action.session, phase: "ready", error: null });
     case "start-failed":
       return patch(state, { error: action.error, phase: "error" });
     case "retry":
