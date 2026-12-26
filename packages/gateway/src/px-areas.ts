@@ -30,7 +30,7 @@ const MOST_GONE = 8;
 const RETRY_MS = 500;
 /** Of the page's time, what asking may take, and while it scrolls: the text waits for the answers. */
 const COST_SHARE = 0.05;
-const SCROLLING_SHARE = 0.1;
+const SCROLLING_SHARE = 0.2;
 
 /** Documents inside documents that are asked too: an artifact's page is in two. */
 const DEEPEST = 3;

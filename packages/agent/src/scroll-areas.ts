@@ -25,6 +25,7 @@ const ROWS = 6;
 /** What stays is looked for this far apart, past the last of it: a button floats over a composer. */
 const STEP_PX = 24;
 const STEPS_PAST = 2;
+const STEPS_PAST_QUICKLY = 1;
 /** What has scrolled this short a time ago may do so still. */
 const SCROLLED_MS = 1_000;
 /** Asking takes the page's time: after this long only what is known already is asked about. */
@@ -144,7 +145,7 @@ export function readScrollAreas(
     started ??= performance.now();
     return hit;
   };
-  const spent = () => performance.now() - started!;
+  const spent = () => performance.now() - (started ??= performance.now());
   const html = document.documentElement;
   const root = document.scrollingElement ?? html;
   const viewport: Edges = { left: 0, top: 0, right: html.clientWidth, bottom: html.clientHeight };
@@ -182,7 +183,7 @@ export function readScrollAreas(
     }
   };
   // A dialog that opens is there.
-  ask(middle!, memory.asked + 1);
+  if (!isQuick || memory.looks === 1) ask(middle!, memory.asked + 1);
   const most = isQuick ? 0 : points.length;
   for (let nth = 0; nth < most && spent() < budget * SCROLLERS_SHARE; nth++) {
     const point = points[memory.asked % points.length]!;
@@ -357,11 +358,12 @@ export function readScrollAreas(
     /** Inwards from the top or the bottom, past what stays there. */
     const walk = (px: number, down: boolean) => {
       let py = down ? y + 2 : y + h - 3;
-      for (let past = isQuick ? 1 : 0; past <= STEPS_PAST && py >= y && py < y + h; past++) {
+      const most = isQuick ? STEPS_PAST_QUICKLY : STEPS_PAST;
+      for (let past = 0; past <= most && py >= y && py < y + h; past++) {
         const found = stillAt(px, py);
         if (still.length > MOST_STILL) return;
         if (found !== null) {
-          past = isQuick ? 0 : -1;
+          past = -1;
           py = down ? found.y + found.h : found.y - 1;
         } else py += down ? STEP_PX : -STEP_PX;
       }
