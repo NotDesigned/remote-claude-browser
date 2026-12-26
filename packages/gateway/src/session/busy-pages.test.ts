@@ -64,14 +64,14 @@ describe("busy pages", () => {
       authorizing: (profile, address) => profile === "p" && address.startsWith("https://oauth."),
     });
     const metadata = new Map<string, { url: string }>();
-    const files = { downloads: [] as object[], uploaded: undefined as number | undefined };
+    const files = { downloads: [] as object[], uploads: new Map<string, number>() };
     const runtime = {
       sid: "s1",
       account: {
         id: "p",
         downloads: { list: (sid: string) => (sid === "s1" ? files.downloads : []) },
       },
-      uploads: { receiving: () => files.uploaded },
+      uploads: { receiving: (tab: string) => files.uploads.get(tab) },
       browser: { send },
       dialogs: { waits: (tab: string) => waiting.has(tab) },
       metadata,
@@ -139,7 +139,19 @@ describe("busy pages", () => {
     expect(await pages.session(runtime)).toEqual({ activity: "video:2" });
     files.downloads = [];
     expect(await pages.session(runtime)).toBe(false);
-    files.uploaded = 0;
-    expect(await pages.session(runtime)).toEqual({ activity: "0" });
+  });
+
+  it("holds the tab a file is on its way into, and its session, whatever its page is at", async () => {
+    const { pages, runtime, files, blocked } = setup({ a: false, b: false });
+    files.uploads.set("a", 0);
+    const first = await pages.page(runtime, "a");
+    expect(first).toEqual(expect.any(String));
+    expect(await pages.page(runtime, "b")).toBe(false);
+    expect(await pages.session(runtime)).toEqual({ activity: first });
+    files.uploads.set("a", 9);
+    blocked.add("a");
+    const next = await pages.page(runtime, "a");
+    expect(next).toEqual(expect.any(String));
+    expect(next).not.toBe(first);
   });
 });

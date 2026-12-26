@@ -86,7 +86,10 @@ interface Batch {
   dir: string;
   count: number;
   totalSize: number;
+  /** Of the files that are whole. */
   receivedSize: number;
+  /** Of all there is so far. */
+  received: number;
   nextIndex: number;
   files: string[];
   /** The file being received; aborting ends it. */
@@ -112,8 +115,8 @@ export interface UploadManager {
   readonly sessionId: string;
   prepare(tabId: string): Promise<FilePickMsg>;
   cancel(key: string): void;
-  /** How many bytes have come so far, while files are on their way. */
-  receiving(): number | undefined;
+  /** How many bytes have come so far, while files are on their way into the tab. */
+  receiving(tabId: string): number | undefined;
   upload(key: string, metadata: UploadMetadata, body: Readable): Promise<void>;
   close(): void;
 }
@@ -160,7 +163,6 @@ export async function createUploadManager(options: UploadManagerOptions): Promis
   const initialEnables: Promise<void>[] = [];
   let collectingInitialTargets = true;
   let closed = false;
-  let received = 0;
 
   await mkdir(uploadDir, { recursive: true });
 
@@ -406,7 +408,8 @@ export async function createUploadManager(options: UploadManagerOptions): Promis
       const pick = picks.get(key);
       if (pick) abandon(pick);
     },
-    receiving: () => ([...picks.values()].some(({ batch }) => batch) ? received : undefined),
+    receiving: (tabId) =>
+      [...picks.values()].find((pick) => pick.tabId === tabId && pick.batch)?.batch?.received,
     async upload(key, metadata, body) {
       validateMetadata(metadata, { maxFiles, maxFileBytes, maxTotalBytes });
       if (!(body instanceof Readable)) throw new UploadRequestError(400, "Upload body is required");
@@ -423,6 +426,7 @@ export async function createUploadManager(options: UploadManagerOptions): Promis
           count: metadata.count,
           totalSize: metadata.totalSize,
           receivedSize: 0,
+          received: 0,
           nextIndex: 0,
           files: [],
         };
@@ -443,7 +447,7 @@ export async function createUploadManager(options: UploadManagerOptions): Promis
       const filePath = join(fileDir, sanitizeUploadName(metadata.name));
       try {
         await mkdir(fileDir, { recursive: true });
-        const limiter = byteLimiter(metadata.size, (bytes) => (received += bytes));
+        const limiter = byteLimiter(metadata.size, (bytes) => (batch.received += bytes));
         await pipeline(body, limiter.stream, createWriteStream(filePath, { flags: "wx" }), {
           signal: receiving.signal,
         });
