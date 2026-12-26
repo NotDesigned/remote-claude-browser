@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.19.1] - 2026-12-26
+
+### 新增
+
+无
+
+### 变更
+
 - 修复：用了 MooTools 或 Prototype.js 的老网站，在页面模式里是空白或样式全乱；现在正常显示，里面的列表能滚动，选择和勾选也会生效。
 - 修复：打开很长的列表并停在末尾时，页面会卡住很久（2 万行时超过一分钟），现在不到一秒。
 - 修复：网页组件里嵌的登录框、付款框点不动，里面的视频不播放。
@@ -1475,7 +1493,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.0...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.1...HEAD
+[0.19.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.3...v0.18.0
 [0.17.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.2...v0.17.3
