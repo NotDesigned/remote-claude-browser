@@ -17,13 +17,15 @@
  * each tab's stream stays where it was, and the viewer hub catches it up from there once it shows.
  *
  * A viewer that shows the page's picture keeps the page behind it. A whole page is large, and the
- * picture's frames would wait for it on a slow link: it goes piece by piece between them (`waiting`).
+ * picture's frames would wait for it on a slow link: it goes piece by piece between them (`waiting`),
+ * and no further once another tab is in front.
  */
 import { encodeWithInlineSheets, sheetsOf } from "../hub/snapshot-sheets";
 import { serializedDown } from "../hub/tabhub";
 import {
   decodeDown,
   encodeMsg,
+  GIVEN_UP,
   PIECE_SIZE,
   piecesOf,
   type Down,
@@ -162,8 +164,10 @@ export class ViewerConn {
   private picturedTab: TabId | undefined;
   /** Until its first picture is on its way, the page waits for that. */
   private firstPicture: NodeJS.Timeout | undefined;
-  /** What goes behind the picture, in pieces: a text begun is not to be cut by another. */
-  private waiting: Serialized[] = [];
+  /** What goes behind the picture, in pieces, and whose page it is: a text begun is not to be cut by another. */
+  private waiting: { piece: Serialized; tab: TabId | undefined; more: boolean }[] = [];
+  /** Some of the text whose rest is next in there has gone. */
+  private begun = false;
   private onTheWay = 0;
   private stalledAt = 0;
   private readonly lastCatchUpAt = new Map<TabId, number>();
@@ -250,7 +254,12 @@ export class ViewerConn {
     if (msg.t === "mode" || msg.t === "resync") this.resetPx(msg.tab);
     if (msg.t === "vid") this.videoFlow(msg.tab).sent(msg.seq);
 
-    this.write(msg.t === "snapshot" ? this.snapshotFrame(msg, serialized) : serialized, msg.t);
+    if (msg.t === "tabs") this.leaveOthers(msg.tabs.find(({ active }) => active)?.id);
+    this.write(
+      msg.t === "snapshot" ? this.snapshotFrame(msg, serialized) : serialized,
+      msg.t,
+      "tab" in msg ? msg.tab : undefined,
+    );
     this.advanceCursor(msg);
     if (msg.t === "vid") this.pictureCame();
     if (msg.t === "mode") this.modeSaid(msg);
@@ -275,6 +284,18 @@ export class ViewerConn {
     this.picturedTab = this.pictured ? tab : undefined;
     this.sendWaiting();
     if (ends && !this.keepsPage) this.sendCatchUp(this.getJoinPayload());
+  }
+
+  /** A viewer takes nothing in of the page of a tab that it does not show, however much is on its way. */
+  private leaveOthers(active: TabId | undefined): void {
+    const isLeft = ({ tab }: { tab: TabId | undefined }) => tab !== undefined && tab !== active;
+    const [next] = this.waiting;
+    if (next === undefined) return;
+    if (this.begun && isLeft(next)) {
+      this.put(GIVEN_UP);
+      this.begun = false;
+    }
+    this.waiting = this.waiting.filter((one) => !isLeft(one));
   }
 
   private pictureCame(): void {
@@ -316,6 +337,7 @@ export class ViewerConn {
           ? this.snapshotFrame(msg, serializedDown(msg))
           : (serializedDown(msg) ?? encodeMsg(msg)),
         msg.t,
+        "tab" in msg ? msg.tab : undefined,
       );
       this.advanceCursor(msg);
     }
@@ -519,7 +541,7 @@ export class ViewerConn {
     this.videoFlows.delete(tab);
   }
 
-  private write(serialized: Serialized, kind: Down["t"] | "css"): void {
+  private write(serialized: Serialized, kind: Down["t"] | "css", tab?: TabId): void {
     const whole =
       this.plainIds && typeof serialized === "string" && serialized.includes('"steps":1')
         ? JSON.stringify(decodeDown(serialized))
@@ -531,7 +553,8 @@ export class ViewerConn {
         ? PAGE.has(kind) || (large && typeof whole === "string")
         : this.pictured && this.keepsPage && large && PAGE.has(kind) && this.whenHere !== undefined;
     if (!waits) return pieces.forEach((piece) => this.put(piece));
-    this.waiting.push(...pieces);
+    const last = pieces.length - 1;
+    this.waiting.push(...pieces.map((piece, at) => ({ piece, tab, more: at < last })));
     this.sendWaiting();
   }
 
@@ -557,9 +580,10 @@ export class ViewerConn {
       !this.pictured ||
       (this.firstPicture === undefined && this.onTheWay + sent < BEHIND_ON_THE_WAY);
     while (this.waiting.length > 0 && this.isOpen() && room()) {
-      const next = this.waiting.shift()!;
-      this.put(next);
-      if (this.pictured) sent += next.length;
+      const { piece, more } = this.waiting.shift()!;
+      this.put(piece);
+      this.begun = more;
+      if (this.pictured) sent += piece.length;
       if (sent >= PIECE_SIZE) askFor();
     }
     if (sent > 0) askFor();

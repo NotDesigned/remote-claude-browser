@@ -160,6 +160,32 @@ describe("the page behind its picture", () => {
     viewer.dispose();
   });
 
+  it("goes no further once another tab is in front, whose page is next", () => {
+    const { sent, give, come, viewer } = setup("later");
+    const inFront = (tab: string): Down => ({
+      t: "tabs",
+      tabs: ["t1", "t2"].map((id) => ({ id, title: "", url: "", active: id === tab })),
+    });
+    give(inFront("t1"));
+    give({ t: "mode", tab: "t1", mode: "px" });
+    give(large(1));
+    give(delta(2));
+    give(inFront("t2"));
+    give({ ...large(2), tab: "t2" });
+    for (const _ of [1, 2, 3, 4]) come();
+    // Of the first a piece or two, then a word that it ends there; and all of the second.
+    expect(sent.slice(2)).toEqual([
+      ...["piece", "piece", "piece", "tabs"],
+      ...["piece", "piece", "piece", "piece", "snapshot"],
+    ]);
+    // The list also comes for a title that changes, with the same tab in front.
+    give({ ...large(3), tab: "t2" });
+    give(inFront("t2"));
+    for (const _ of [1, 2, 3, 4]) come();
+    expect(sent.at(-1)).toBe("snapshot");
+    viewer.dispose();
+  });
+
   it("waits for the first picture of a viewer that opens in it, but not for ever", () => {
     for (const comes of [true, false]) {
       const { sent, give, viewer } = setup("first");

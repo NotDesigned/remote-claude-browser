@@ -4,8 +4,9 @@
  * A browser hands a message over when its last byte is there. While a large one is on its way over a
  * slow link, a page hears nothing, and could not tell that from a connection that is lost. So a page
  * that asks for it (`pieces` in its address) gets a message longer than PIECE_SIZE as several, one
- * right after the other: "+" and a piece, and "=" and the last one. No whole message begins like
- * that: JSON begins with "{", a binary frame with "P" or "V".
+ * right after the other: "+" and a piece, and "=" and the last one. After some of a text, "-" says that
+ * the rest does not come. No whole message begins like that: JSON begins with "{", a binary frame with
+ * "P" or "V".
  */
 import { isHighSurrogate } from "./chunk";
 
@@ -16,6 +17,7 @@ import { isHighSurrogate } from "./chunk";
 export const PIECE_SIZE = 64 * 1024;
 const MORE = "+";
 const LAST = "=";
+export const GIVEN_UP = "-";
 
 /** The message as it is sent: whole, or in pieces. */
 export function piecesOf(message: string | Uint8Array): (string | Uint8Array)[] {
@@ -62,6 +64,10 @@ export function joinPieces(): PieceJoiner {
   };
   return {
     add(data) {
+      if (data === GIVEN_UP) {
+        text = "";
+        return null;
+      }
       const isText = typeof data === "string";
       const mark = isText ? data[0] : String.fromCharCode(new Uint8Array(data)[0] ?? 0);
       if (mark !== MORE && mark !== LAST) return data;
