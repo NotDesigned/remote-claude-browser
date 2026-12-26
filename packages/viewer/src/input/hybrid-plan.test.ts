@@ -302,6 +302,8 @@ describe("hybrid selection moves", () => {
 
   it("moves nothing when the selection is where it should be", () => {
     expect(walkOps("abc", { anchor: 1, head: 2 }, { anchor: 1, head: 2 })).toEqual([]);
+    // All of it, whichever end the caret is at: the page says 0 to 3 again after each Select All.
+    expect(walkOps("abc", { anchor: 0, head: 3 }, { anchor: 3, head: 0 })).toEqual([]);
   });
 
   it("knows where its arrows set out", () => {

@@ -302,8 +302,8 @@ interface EnterMark {
   state: "shown" | "deferred" | "cleared";
   /**
    * What may have sent it: Enter or a control that says it sends, or another control, which may have
-   * opened a menu as well. When the person has pressed something else since (`past`) and the page
-   * still holds the text, that one did not send, and what the page does later is its own doing.
+   * opened a menu as well. When the person has pressed something since that sends nothing (`past`) and
+   * the page still holds the text, that one did not send, and what the page does later is its own doing.
    */
   by: "send" | "control" | "past";
 }
@@ -312,7 +312,7 @@ interface EnterMark {
 const MENU_KEYS = new Set(["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"]);
 /** Others that go to the page as they are while only it knows where its caret is. */
 const BLIND_KEYS = new Set(["Backspace", "Delete", "Enter"]);
-const NATIVE_SHORTCUTS = new Set(["a", "c", "insert", "x"]);
+const NATIVE_SHORTCUTS = new Set(["a", "c", "insert", "x", "y", "z"]);
 const MODIFIER_KEYS = new Set([
   "Shift",
   "Control",
@@ -1190,10 +1190,16 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   };
 
   /**
-   * Undo and redo are the page's own, in every field: it has all that was done there, and its editor
-   * often a history of its own, in which an undo made here would be one more edit. What they bring
-   * back shows when the page's text comes. What is typed before that goes in where they left the
-   * page's caret, wherever the text here has it.
+   * Undo and redo are the page's own in an editing host, whose editor often has a history of its own,
+   * in which an undo made here would be one more edit, and in a password, whose characters only the
+   * page knows. A text field's are made here: they show at once, and are edits like any other.
+   */
+  const pageUndoes = (session: Session) =>
+    session.field.kind === "editable" || session.field.password !== undefined;
+
+  /**
+   * What the page's undo brings back shows when its text comes. What is typed before that goes in
+   * where the undo left the page's caret, wherever the text here has it.
    */
   const undo = (session: Session, redo: boolean) => {
     commit(session, true);
@@ -1203,7 +1209,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (tab === null) return;
     // Its text says nothing any more of whether Enter sent it.
     dropMark();
-    sendKeyPress(options.send, tab, "z", "KeyZ", redo ? Mod.Ctrl | Mod.Shift : Mod.Ctrl);
+    // As a keyboard names it: an editor may take a "z" with Shift for an undo.
+    if (redo) sendKeyPress(options.send, tab, "Z", "KeyZ", Mod.Ctrl | Mod.Shift);
+    else sendKeyPress(options.send, tab, "z", "KeyZ", Mod.Ctrl);
     const shown = session.field.read();
     setModel(session, shown);
     session.localSel = { anchor: shown.anchor, head: shown.head };
@@ -1504,7 +1512,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (sendArrow(session, event)) event.preventDefault();
       return;
     }
-    if (shortcut && !event.altKey && /^[yz]$/i.test(event.key)) {
+    if (shortcut && !event.altKey && /^[yz]$/i.test(event.key) && pageUndoes(session)) {
       event.preventDefault();
       undo(session, event.shiftKey || event.key.toLowerCase() === "y");
       return;
@@ -1552,11 +1560,12 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     takeArrow(session);
     session.arrowed = false;
     const type = event.inputType;
-    if (/^history/.test(type)) {
+    const composing = event.isComposing || session.composing;
+    if (/^history/.test(type) && (composing || pageUndoes(session))) {
       // From a menu or a gesture, without a key; or past an IME, whose letters the page has not got
       // yet: the composition goes on, as the browser would leave its caret in the wrong place.
       event.preventDefault();
-      if (!event.isComposing && !session.composing) undo(session, type === "historyRedo");
+      if (!composing) undo(session, type === "historyRedo");
       return;
     }
     session.field.password?.editing();
@@ -1659,7 +1668,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const session = current;
     if (event.type === "touchstart" || event.type === "touchend" || event.type === "touchcancel")
       touching = event.type === "touchstart";
-    if (mark?.by === "control" && (event.type === "mousedown" || event.type === "touchstart"))
+    if (
+      mark?.by === "control" &&
+      (event.type === "mousedown" || event.type === "touchstart") &&
+      !(isElement(event.target) && event.target.closest(SEND_CONTROLS))
+    )
       mark.by = "past";
     const pressed = hybridFieldElement(event.target);
     if (pressed !== null) personActs(pressed);

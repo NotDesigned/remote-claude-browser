@@ -68,15 +68,17 @@ const isShown = (element: Element) =>
  * its send button only once there is text.
  */
 export function fieldBottom(field: HTMLElement): number {
-  const view = field.ownerDocument.defaultView!;
+  const { body, defaultView } = field.ownerDocument;
+  const view = defaultView!;
   let bottom = field.getBoundingClientRect().bottom;
   let box = field.parentElement;
   for (let depth = 0; box !== null && depth < CONTROL_REACH; depth++, box = box.parentElement) {
-    if (view.getComputedStyle(box).overflowY !== "visible")
+    // The body's overflow, and the root's, is the window's.
+    if (!box.contains(body) && view.getComputedStyle(box).overflowY !== "visible")
       bottom = Math.min(bottom, box.getBoundingClientRect().bottom);
     const below = [...box.querySelectorAll(SEND_CONTROLS)]
-      .filter(isShown)
       .map((control) => control.getBoundingClientRect())
+      .filter((at) => at.height > 0)
       .filter((at) => at.bottom > bottom && at.bottom <= bottom + CONTROLS_BELOW_PX);
     if (below.length > 0) return Math.max(...below.map((at) => at.bottom));
   }
