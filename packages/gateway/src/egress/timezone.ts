@@ -87,12 +87,16 @@ async function lookupExitMetadata({
         ...(exitCountry ? { exitCountry } : {}),
       };
     } finally {
-      await dispatcher?.close();
+      // close() waits for a proxy that never answers, with everybody who asked for this exit.
+      await dispatcher?.destroy();
     }
   } catch (error) {
     if (error instanceof ExitTimeZoneError) throw error;
-    const failure = error as { code?: string; name?: string; cause?: { code?: string } };
-    const code = failure.cause?.code ?? failure.code ?? failure.name;
+    // A DOMException, as an aborted request rejects with, has a number for its code.
+    const failure = error as { code?: unknown; name?: string; cause?: { code?: unknown } };
+    const code = [failure.cause?.code, failure.code, failure.name].find(
+      (value) => typeof value === "string",
+    );
     if (code === "ENOTFOUND" || code === "EAI_AGAIN")
       throw new ExitTimeZoneError("EXIT_DNS", "出口检查的域名解析失败，请检查节点和 DNS");
     if (code === "TimeoutError" || code === "ETIMEDOUT" || code?.includes("TIMEOUT"))
