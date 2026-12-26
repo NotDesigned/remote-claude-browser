@@ -123,6 +123,8 @@ interface PresentationOptions {
   beforePress(point: { x: number; y: number }): boolean;
   /** Whether something typed in the page's fields is still on its way to it. */
   typing(): boolean;
+  /** Takes note of what has been typed: what it returns says whether the page has that. */
+  typed(): () => boolean;
   /** Other text fields of the page than before are seen through its picture. */
   onFields(): void;
   /** Calls back once nobody waits for this browser (`busy`). */
@@ -301,6 +303,7 @@ export function createPresentation(options: PresentationOptions) {
     frame,
     canvas: () => pixels?.getCanvas() ?? null,
     typing: options.typing,
+    typed: options.typed,
     calm: options.calm,
     onChange: options.onFields,
   });

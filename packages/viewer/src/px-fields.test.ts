@@ -7,6 +7,10 @@ function setup({ glass, film, behind }: { glass?: boolean; film?: Box; behind?: 
   let height = 50;
   let end = 600;
   let typing = false;
+  /** How much was typed, and what of it the page has. */
+  let typed = 0;
+  let taken = 0;
+  let resized = () => {};
   let looks = 0;
   const edges = (box: Box) => ({
     ...{ left: box.x, top: box.y, right: box.x + box.w, bottom: box.y + box.h },
@@ -14,7 +18,15 @@ function setup({ glass, film, behind }: { glass?: boolean; film?: Box; behind?: 
   });
   const whole = () => edges({ x: 0, y: 0, w: 400, h: 700 });
   const view = {
+    ResizeObserver: class {
+      constructor(callback: () => void) {
+        resized = callback;
+      }
+      observe() {}
+      disconnect() {}
+    },
     getComputedStyle: () => ({
+      boxSizing: "border-box",
       ...{ overflowX: "visible", overflowY: "visible", opacity: "1" },
       backgroundColor: glass ? "rgba(255, 255, 255, 0.2)" : "rgb(255, 255, 255)",
     }),
@@ -30,15 +42,21 @@ function setup({ glass, film, behind }: { glass?: boolean; film?: Box; behind?: 
     elementFromPoint: (_x: number, y: number) =>
       other && (y < end - height || y >= end) ? other : field,
   };
-  const fieldAt = (box: () => Box) => {
+  const fieldAt = (box: (least: number) => Box) => {
+    let least = 0;
     const field = {
       ...{ ownerDocument: document, parentElement: null, localName: "textarea", isConnected: true },
-      getBoundingClientRect: () => edges(box()),
+      setAttribute: (_name: string, height: string) => (least = Number(height)),
+      removeAttribute: () => (least = 0),
+      getBoundingClientRect: () => edges(box(least)),
       contains: (other: unknown) => other === field,
     };
     return field;
   };
-  const field = fieldAt(() => ({ x: 20, y: end - height, w: 360, h: height }));
+  const field = fieldAt((least) => {
+    const h = Math.max(height, least);
+    return { x: 20, y: end - h, w: 360, h };
+  });
   const other = behind && fieldAt(() => behind);
   const here = other ? [field, other] : [field];
   const canvas = { style: { clipPath: "" }, getBoundingClientRect: whole };
@@ -48,6 +66,10 @@ function setup({ glass, film, behind }: { glass?: boolean; film?: Box; behind?: 
     frame: () => frame as unknown as HTMLIFrameElement,
     canvas: () => canvas as unknown as HTMLCanvasElement,
     typing: () => typing,
+    typed() {
+      const last = typed;
+      return () => taken >= last;
+    },
     calm: (work) => work(),
     onChange: () => {},
   });
@@ -68,7 +90,15 @@ function setup({ glass, film, behind }: { glass?: boolean; film?: Box; behind?: 
     grows(to: number) {
       height = to;
       fields.update();
+      resized();
     },
+    /** One types or deletes something, and the page has it later. */
+    edits(to: number) {
+      typed++;
+      height = to;
+      resized();
+    },
+    pageTakes: (count = 1) => (taken += count),
     moves(to: number) {
       end = to;
       fields.update();
@@ -202,4 +232,44 @@ it("is not looked for in a page that is left without having had one", () => {
   const { fields, looks } = setup();
   fields.told([]);
   expect(looks()).toBe(0);
+});
+
+it("gets lower here only when the page has the text and its picture shows it", () => {
+  const { fields, open, says, grows, edits, pageTakes } = setup();
+  grows(200);
+  says(200);
+  /** The field is seen over all it covers, without the page above it. */
+  const isAsHighAs = (high: number) => open(200, 605 - high) && !open(200, 595 - high);
+  const tick = (ms = 16) => vi.advanceTimersByTime(ms);
+  expect(isAsHighAs(200)).toBe(true);
+  // A message is sent. Its text is gone at once, and the box around that not yet.
+  edits(20);
+  expect(isAsHighAs(200)).toBe(true);
+  // An answer streams: pictures from before that come all the time.
+  fields.painted();
+  tick(100);
+  expect(isAsHighAs(200)).toBe(true);
+  pageTakes();
+  tick();
+  expect(isAsHighAs(200)).toBe(true);
+  fields.painted();
+  tick(32);
+  expect(isAsHighAs(20)).toBe(true);
+  // The next message grows meanwhile, and then line after line of it is deleted.
+  edits(80);
+  tick();
+  expect(isAsHighAs(80)).toBe(true);
+  for (const height of [60, 40, 20]) edits(height);
+  pageTakes(2);
+  tick();
+  fields.painted();
+  tick(32);
+  // Of the lines, the first: what grew is at once as high as it is here.
+  expect(isAsHighAs(60)).toBe(true);
+  // The picture of the others is here a moment before the page's word.
+  fields.painted();
+  tick(20);
+  pageTakes(2);
+  tick(32);
+  expect(isAsHighAs(20)).toBe(true);
 });

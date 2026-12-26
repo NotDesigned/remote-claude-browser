@@ -9,6 +9,7 @@
 import { fieldBox, textFields, type Box, type ScrollArea } from "@mirror/protocol";
 import { frameTransform } from "./input/keyboard-reveal";
 import { isElement } from "./input/pointer";
+import { keepHeight } from "./px-behind";
 import { without } from "./px-scroll";
 
 /** The page rounds for itself, and a font may be a little higher here. */
@@ -24,6 +25,8 @@ const SETTLED_MS = 2_000;
 const LOOK_MS = 250;
 /** One that is further off than a line at both its ends has moved, and is not there in the picture yet. */
 const LINE_PX = 30;
+/** The picture shows what the page has taken with the next one that comes, or it has by then. */
+const NEXT_PICTURE_MS = 60;
 /** The page says that a list of the browser's own is open within this, or none has opened. */
 const ASIDE_MS = 1_000;
 /** What the copy has only the place of, or a picture from before. */
@@ -118,6 +121,17 @@ function cardOf(field: HTMLElement): HTMLElement {
   return card;
 }
 
+/** A field that got lower here, as one is whose message is sent, and is not yet in the picture. */
+interface Lower {
+  /** How high it was, and when it got lower. */
+  from: number;
+  at: number;
+  /** Whether the page has all that was typed until then. */
+  taken(): boolean;
+  /** When that was seen to be so, and how many pictures had come by then. */
+  known?: { at: number; pictures: number };
+}
+
 /** The fields on top in a document and those inside it. */
 function placesIn(document: Document, root = document): Place[] {
   const own = textFields<HTMLElement>(document).map(({ field }) => field);
@@ -159,6 +173,8 @@ export interface FieldHolesOptions {
   canvas(): HTMLCanvasElement | null;
   /** Whether something typed here is still on its way to the page. */
   typing(): boolean;
+  /** Takes note of what has been typed here: what it returns says whether the page has that. */
+  typed(): () => boolean;
   /** Calls back once nobody waits for this browser. */
   calm(work: () => void): void;
   /** Other fields than before are seen. */
@@ -169,11 +185,25 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
   let page: readonly Box[] = [];
   let areas: readonly ScrollArea[] = [];
   let scrolls = false;
-  /** Those with a hole. */
-  const shown = new Set<HTMLElement>();
+  /** Those with a hole, and what ends the watch on their size: text goes in and out in several ways. */
+  const shown = new Map<HTMLElement, () => void>();
+  const show = (field: HTMLElement) => {
+    if (shown.has(field)) return;
+    const observer = new field.ownerDocument.defaultView!.ResizeObserver(() => void cut());
+    observer.observe(field);
+    shown.set(field, () => observer.disconnect());
+  };
+  const hide = (field: HTMLElement) => {
+    shown.get(field)?.();
+    shown.delete(field);
+    keepHeight(field, null);
+  };
+  /** How high each is by itself, and where it got lower, the first time first. */
+  const heights = new WeakMap<HTMLElement, { own: number; lower: Lower[] }>();
   /** Where each was seen last. One that has `left` there waits for a picture that shows it elsewhere. */
   const seen = new WeakMap<HTMLElement, { box: Box; left?: { at: number; pictures: number } }>();
   let pictures = 0;
+  let paintedAt = -Infinity;
   /** To look whether what was apart is the same by now. */
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** What was apart when that was looked at last, and since when it is. */
@@ -188,6 +218,44 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
     aside = undefined;
   };
 
+  /**
+   * Where a field is, which gets lower only when its picture does: the page would be seen in its place
+   * with other text, and then a card in another, and the text moves when that comes in the picture.
+   */
+  const settled = (field: HTMLElement, root: Document): Box | null => {
+    keepHeight(field, null);
+    const box = placeOf(field, root);
+    if (box === null) return null;
+    const { own, lower } = heights.get(field) ?? { own: box.h, lower: [] };
+    if (box.h < own - LINES_PX)
+      lower.push({ from: own, at: performance.now(), taken: options.typed() });
+    const left = lower.filter((one) => one.from > box.h && !isSeen(one));
+    heights.set(field, { own: box.h, lower: left });
+    if (left.length === 0) return box;
+    keepHeight(field, left[0]!.from);
+    watchLower();
+    return placeOf(field, root);
+  };
+  /** Whether the picture has it by now: that mostly comes a moment before the page's word. */
+  const isSeen = (one: Lower): boolean => {
+    if (!one.taken()) return false;
+    const now = performance.now();
+    one.known ??= { at: now, pictures };
+    const isNew = paintedAt > one.at && one.known.at - paintedAt < NEXT_PICTURE_MS;
+    return isNew || pictures > one.known.pictures || now - one.known.at >= NEXT_PICTURE_MS;
+  };
+  let isWatched = false;
+  const watchLower = () => {
+    if (isWatched) return;
+    isWatched = true;
+    requestAnimationFrame(() => {
+      isWatched = false;
+      const lower = [...shown.keys()].flatMap((field) => heights.get(field)?.lower[0] ?? []);
+      if (lower.some(isSeen)) cut();
+      else if (lower.length > 0) watchLower();
+    });
+  };
+
   /** Cuts the holes where the copy has the fields now. Whether the page has them there too. */
   const cut = (): boolean => {
     const frame = options.frame();
@@ -198,8 +266,8 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
     const at = frame.getBoundingClientRect();
     const scale = at.width / (frame.clientWidth || 1);
     const holes: Box[] = [];
-    for (const field of aside === undefined ? shown : []) {
-      let box = placeOf(field, frame.contentDocument);
+    for (const field of aside === undefined ? shown.keys() : []) {
+      let box = settled(field, frame.contentDocument);
       if (box === null) continue;
       // The picture of one moves with the hand, and the copy may not.
       if (scrolls && rides(box, areas)) {
@@ -218,7 +286,7 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
       there &&= page.some((theirs) => alike(theirs, box!));
       if (!page.some((theirs) => goesOn(theirs, box!))) continue;
       seen.set(field, { box });
-      if (!page.some((theirs) => same(theirs, box!)))
+      if (heights.get(field)!.lower.length > 0 || !page.some((theirs) => same(theirs, box!)))
         box = placeOf(cardOf(field), frame.contentDocument) ?? box;
       holes.push({
         x: Math.floor(at.left - from.left + box.x * scale),
@@ -255,7 +323,7 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
   const settle = (sure = false) => {
     const document = options.frame()?.contentDocument;
     if (!document) return;
-    const before = [...shown];
+    const before = [...shown.keys()];
     // Every tab that is left in page mode comes here: there is nothing to look for then.
     if (page.length === 0 && before.length === 0) return;
     const alikes = (page.length === 0 ? [] : placesIn(document)).filter(({ box }) =>
@@ -267,9 +335,9 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
       if (here.some((place) => place.field === field)) continue;
       const box = placeOf(field, document);
       const grows = !sure && box !== null && others.some((there) => goesOn(box, there));
-      if (!grows || !standsFor(field)) shown.delete(field);
+      if (!grows || !standsFor(field)) hide(field);
     }
-    for (const { field } of here) shown.add(field);
+    for (const { field } of here) show(field);
     // What is laid out otherwise here may only have to get its text, or its style.
     missing = alikes.length < page.length;
     if (!missing) apart.sizes = "";
@@ -285,7 +353,7 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
     requestAnimationFrame(() => {
       due = false;
       // The page may put another in its place, where the first was.
-      if ([...shown].some((field) => !field.isConnected)) settle();
+      if ([...shown.keys()].some((field) => !field.isConnected)) settle();
       else if (!cut() || missing) look();
     });
   };
@@ -304,6 +372,7 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
     update,
     painted() {
       pictures++;
+      paintedAt = performance.now();
       update();
     },
     has: (field) => shown.has(field as HTMLElement),
@@ -318,7 +387,7 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
     scrolls(scroller) {
       if (!isElement(scroller)) return false;
       const height = scroller.getBoundingClientRect().height - AROUND_PX;
-      return [...shown].some(
+      return [...shown.keys()].some(
         (field) =>
           field.contains(scroller) ||
           (scroller.contains(field) && height <= (fieldBox(field)?.h ?? 0)),
@@ -327,7 +396,7 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
     dispose() {
       clearTimeout(timer);
       comeBack();
-      shown.clear();
+      for (const field of [...shown.keys()]) hide(field);
       page = [];
     },
   };

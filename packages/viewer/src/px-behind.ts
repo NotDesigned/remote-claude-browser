@@ -118,16 +118,35 @@ function barOf({ scroller, left }: Found, area: ScrollArea): number | null {
   return bar >= 0 && bar <= MOST_PX ? Math.round(bar * 100) / 100 : null;
 }
 
+function addRule(document: Document, rule: string) {
+  const sheet = sheets.get(document);
+  if (sheet === undefined || [...sheet.cssRules].some(({ cssText }) => cssText === rule)) return;
+  sheet.insertRule(rule, sheet.cssRules.length);
+}
+
+/** Nor is this in its style. */
+const TALL = "data-mirror-tall";
+/** Has a field be no lower than this, borders and all, or as high as it is by itself. */
+export function keepHeight(field: HTMLElement, height: number | null) {
+  if (height === null) return field.removeAttribute(TALL);
+  const style = field.ownerDocument.defaultView!.getComputedStyle(field);
+  const { paddingTop, paddingBottom, borderTopWidth, borderBottomWidth } = style;
+  const around = [paddingTop, paddingBottom, borderTopWidth, borderBottomWidth];
+  const own =
+    style.boxSizing === "border-box" ? 0 : around.reduce((sum, px) => sum + parseFloat(px), 0);
+  const least = Math.max(0, height - own);
+  addRule(field.ownerDocument, `[${TALL}="${least}"] { min-height: ${least}px !important; }`);
+  field.setAttribute(TALL, String(least));
+}
+
 /** What it shows stays in its place. */
 function setBar(scroller: HTMLElement, bar: number | null) {
   const end = atEnd(scroller);
   const seen = inSight(scroller);
   if (bar === null) scroller.removeAttribute(BAR);
   else {
-    const sheet = sheets.get(scroller.ownerDocument)!;
     const rule = `[${BAR}="${bar}"] { border-right-width: ${bar}px !important; }`;
-    if (![...sheet.cssRules].some(({ cssText }) => cssText === rule))
-      sheet.insertRule(rule, sheet.cssRules.length);
+    addRule(scroller.ownerDocument, rule);
     scroller.setAttribute(BAR, String(bar));
   }
   if (end) scroller.scrollTop = scroller.scrollHeight;

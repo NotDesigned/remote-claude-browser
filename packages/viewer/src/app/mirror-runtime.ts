@@ -755,6 +755,12 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       if (at) scroll.expectReplayScroll(at.nodeId, at.read().x, at.read().y);
     },
     typing: () => !hybridInput.idle(),
+    typed() {
+      const tab = activeTab();
+      if (tab === null) return () => true;
+      const last = sequencer.lastStamped(tab);
+      return () => sequencer.lastStamped(tab) - sequencer.outstanding(tab) >= last;
+    },
     calm,
     onFields: () => fieldListeners.forEach((listener) => listener()),
     beforePress({ x, y }) {

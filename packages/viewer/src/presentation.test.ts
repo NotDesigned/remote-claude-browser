@@ -131,6 +131,7 @@ function fixture(
     onReleased: vi.fn(),
     beforePress: () => false,
     typing: () => false,
+    typed: () => () => true,
     onFields: vi.fn(),
     onFitted: vi.fn(),
     calm,
