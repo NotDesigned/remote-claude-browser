@@ -1,5 +1,5 @@
 /** What a press does something to, in the page as in the copy of it that the viewer has. */
-const FIELDS =
+export const FIELDS =
   "input,select,textarea,[contenteditable]:not([contenteditable='false']),[role='textbox']";
 export const CONTROLS =
   `${FIELDS},a[href],button,summary,label,` +

@@ -6,7 +6,7 @@
  * composer lies over that element's end. So a press beside a message could press Send.
  */
 import { flatParent, type WheelPointDom } from "./wheel-point";
-import { AROUND, CONTROLS, controlName, type PressPlace } from "@mirror/protocol";
+import { AROUND, CONTROLS, FIELDS, controlName, type PressPlace } from "@mirror/protocol";
 
 /** How far apart the places are that are tried in place of the one asked for. */
 const STEP_PX = 6;
@@ -66,6 +66,8 @@ export function pressPlace(
     if (control === null || control === own) return true;
     // The viewer names the outer one of two, such as a row that holds a switch.
     if (own !== null && within(control, own)) return true;
+    // Beside the text of a field, in the box that holds it, is the field, too.
+    if (control.matches(FIELDS) && within(control, element)) return true;
     // A stand-in for a control that the page has made anew: that one is what was pressed.
     const called = control.matches(CONTROLS) ? controlName(control) : "";
     return called === name && within(control, element);
