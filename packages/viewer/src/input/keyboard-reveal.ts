@@ -29,14 +29,15 @@ export interface RevealGeometry {
   caretBottom: number;
   /** The bottom of the focused field and its controls, as it would be without a shift. */
   fieldBottom?: number;
-  /** The shift there is for this field and keyboard: kept where the caret stays in view. */
+  /** The shift there is for this field, its caret's line and the keyboard being where they are. */
   held?: number;
 }
 
 /**
  * How far up to move the replay (0 or more px) so that the caret line, and the field's bottom
  * where that keeps the caret in view, are above the keyboard. Never past the page's own bottom. A page
- * once moved up for a field stays there: suggestions under it come and go with each letter.
+ * once moved up stays there while one types in that line: suggestions under it come and go with each
+ * letter.
  */
 export function revealShift(geometry: RevealGeometry, margin = REVEAL_MARGIN): number {
   const top = Math.max(geometry.visibleTop, geometry.hostTop);
@@ -147,7 +148,7 @@ export function createKeyboardReveal(options: KeyboardRevealOptions): KeyboardRe
   const { view, host } = options;
   let shift = 0;
   /** What `shift` is for. */
-  let held: { field?: Element; edge: number } | null = null;
+  let held: { field?: Element; edge: number; line: number } | null = null;
   let frame: number | null = null;
   let followUp: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
@@ -175,8 +176,13 @@ export function createKeyboardReveal(options: KeyboardRevealOptions): KeyboardRe
     if (content + shift - Math.min(visible.bottom, rect.bottom) < 0.5) return apply(0);
     const caret = options.caret();
     if (caret === null) return;
-    const same = held?.field === caret.field && held?.edge === visible.bottom;
-    held = { field: caret.field, edge: visible.bottom };
+    const line = caret.top + shift;
+    const same =
+      held !== null &&
+      held.field === caret.field &&
+      held.edge === visible.bottom &&
+      Math.abs(held.line - line) < 1;
+    held = { field: caret.field, edge: visible.bottom, line };
     // What is drawn now is already moved by `shift`: measure as if it were not.
     const next = revealShift({
       visibleTop: visible.top,
@@ -184,7 +190,7 @@ export function createKeyboardReveal(options: KeyboardRevealOptions): KeyboardRe
       hostTop: rect.top,
       hostBottom: rect.bottom,
       contentBottom: content + shift,
-      caretTop: caret.top + shift,
+      caretTop: line,
       caretBottom: caret.bottom + shift,
       ...(caret.fieldBottom === undefined ? {} : { fieldBottom: caret.fieldBottom + shift }),
       held: same ? shift : 0,

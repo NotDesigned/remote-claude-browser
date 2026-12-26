@@ -225,7 +225,7 @@ describe("createKeyboardReveal", () => {
     expect(reveal.shift()).toBe(first + 40);
   });
 
-  it("stays when what is below the field goes, until it is another field's", () => {
+  it("stays when what is below the field goes, until the caret is elsewhere", () => {
     const { visual, state, reveal, flush } = setup();
     const look = () => {
       reveal.update();
@@ -246,12 +246,14 @@ describe("createKeyboardReveal", () => {
       expect(look()).toBe(moved);
     }
     state.below = 10;
-    // The caret's own line is never pushed out at the top.
-    state.caretTop = 80;
-    expect(look()).toBe(80 - 44 - REVEAL_MARGIN);
-    state.caretTop = 430;
+    // A long draft was sent, or the page scrolled by hand.
+    state.caretTop = 420;
+    expect(look()).toBe(0);
+    state.below = 90;
+    expect(look()).toBe(530 + REVEAL_MARGIN - 480);
+    state.below = 10;
     state.field = {} as Element;
-    expect(look()).toBe(first);
+    expect(look()).toBe(0);
   });
 
   it("does not ask where the field is while nothing is hidden", () => {

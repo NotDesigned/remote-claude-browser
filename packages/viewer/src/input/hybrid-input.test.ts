@@ -776,6 +776,30 @@ describe("hybrid input: delivery", () => {
       expect(t.hybrid.model()).toMatchObject({ text: "one ", anchor: 4, selKnown: true });
     });
 
+    it("leave the caret where the page has it, also after one that found nothing to do", () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("one two");
+      t.settle("one two");
+      t.emit("keydown", undo);
+      t.set("", 0);
+      t.settle("");
+      for (let press = 0; press < 2; press++) {
+        t.emit("keydown", { ...undo, key: "Z", shiftKey: true });
+        // The page's text is there after the first, before the page says where its caret is.
+        t.set("one two", 0);
+      }
+      t.settle("one two", [7, 7]);
+      expect(t.read()).toEqual({ text: "one two", anchor: 7, head: 7 });
+      expect(t.log().slice(-2)).toEqual(["Ctrl+Shift+Z", "Ctrl+Shift+Z"]);
+      // The person's own move after that is theirs again.
+      t.emit("keydown", { key: "Home", code: "Home" });
+      t.set("one two", 0);
+      t.emit("keydown", undo);
+      expect(t.log().slice(-3)).not.toContain("Ctrl+Shift+Z");
+      expect(t.log().at(-1)).toBe("Ctrl+z");
+    });
+
     it("bring back a message right after Enter sent it", () => {
       const t = setup({ editable: true });
       t.focus();
