@@ -276,6 +276,12 @@ interface EnterMark {
    * cleared, and only the model changes. If the page kept the text, it is shown again.
    */
   state: "shown" | "deferred" | "cleared";
+  /**
+   * What may have sent it: Enter or a control that says it sends, or another control, which may have
+   * opened a menu as well. When the person has pressed something else since (`past`) and the page
+   * still holds the text, that one did not send, and what the page does later is its own doing.
+   */
+  by: "send" | "control" | "past";
 }
 
 /** Keys a page menu attached to the field takes while it is open. */
@@ -899,7 +905,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       mark =
         sent.trim() === ""
           ? null
-          : { session, sent, localEnd: sent.length, local: page, state: "shown" };
+          : { session, sent, localEnd: sent.length, local: page, state: "shown", by: own.by };
     } else if (m !== null) mark = null;
     note(
       `${old.length}->${page.length} mark=${m === null ? "none" : own !== null ? "own" : "orphan"} restore=${restore} wanted=${wanted?.length ?? "-"}`,
@@ -987,9 +993,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         session.localSel = pageSel;
       }
     }
-    if (markOf(session) !== null) {
-      // A form's field, which Enter submits and leaves as it is.
-      if (session.field.singleLine) release(session);
+    const m = markOf(session);
+    if (m !== null) {
+      // The page kept it: a form's field, which Enter submits and leaves as it is, or a composer
+      // beside a control that does not send.
+      if (session.field.singleLine || (m.by === "past" && pageSel !== null)) release(session);
       return;
     }
     if (pageSel === null) return;
@@ -1105,7 +1113,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   };
 
   /** The field may have been sent: its text is kept apart until the page shows what it did. */
-  const markSent = (session: Session) => {
+  const markSent = (session: Session, by: "send" | "control" = "send") => {
     const previous = mark;
     dropMark();
     const text = session.model.text;
@@ -1123,6 +1131,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       localEnd: shown.length,
       local: shown,
       state: "shown",
+      by,
     };
     scheduleRelease();
   };
@@ -1465,6 +1474,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const session = current;
     if (event.type === "touchstart" || event.type === "touchend" || event.type === "touchcancel")
       touching = event.type === "touchstart";
+    if (mark?.by === "control" && (event.type === "mousedown" || event.type === "touchstart"))
+      mark.by = "past";
     const pressed = hybridFieldElement(event.target);
     if (pressed !== null) personActs(pressed);
     if (session === null) return;
@@ -1487,7 +1498,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const sends = event.target.closest(SEND_BUTTON) !== null;
     // After a cleared Enter, another control is not taken to send: the cleared mark stays.
     if (!sends && markOf(session)?.state === "cleared") return;
-    markSent(session);
+    markSent(session, sends ? "send" : "control");
     if (sends) clearSent(session);
   };
   const onTap = (event: TouchEvent) => {

@@ -1076,6 +1076,7 @@ async function pressInside({ label, softKeyboard, page, remote, type }: Mirror):
  * Typing on straight after Enter while the page clears its composer late, after some or all of
  * what was typed after Enter has reached it: the page's clear wins over the sent text, but what
  * was typed after Enter is kept and ends up in both composers, and the sent text never comes back.
+ * What the page clears by itself, after a press on a control that sends nothing, does not either.
  */
 async function afterEnter({ label, page, remote, mirrored, type }: Mirror): Promise<void> {
   const cases = [
@@ -1130,6 +1131,30 @@ async function afterEnter({ label, page, remote, mirrored, type }: Mirror): Prom
         await page.evaluate(() => (window as any).__mirrorInputLab.hybrid.lab.changes.slice(-6)),
       );
   }
+  // A control that sends nothing, and the page's own clear a while after: that empties both.
+  await type("Hello");
+  await page.waitForTimeout(1_000 + link.rttMs * 4);
+  await mirrored.locator("#mute").click();
+  await mirrored.locator("#composer").click();
+  await page.waitForTimeout(400);
+  await type(" there");
+  await page.waitForTimeout(1_000 + link.rttMs * 4);
+  const typed = await remote.evaluate(() => {
+    const view = (window as any).composerView;
+    const text = view.state.doc.textContent as string;
+    view.dispatch(view.state.tr.delete(0, view.state.doc.content.size));
+    return text;
+  });
+  await page.waitForTimeout(2_500 + link.rttMs * 4);
+  await type("next");
+  await page.waitForTimeout(2_500 + link.rttMs * 4);
+  const left = [
+    typed,
+    await remote.evaluate(() => (window as any).composerView.state.doc.textContent as string),
+    await mirrored.locator("#composer").textContent(),
+  ];
+  if (JSON.stringify(left) !== JSON.stringify(["Hello there", "next", "next"]))
+    problems.push(`${label}, cleared by the page: ${JSON.stringify(left)}`);
   textCheck.deepEqual(problems, [], `${label}: text typed after Enter was not kept`);
 }
 

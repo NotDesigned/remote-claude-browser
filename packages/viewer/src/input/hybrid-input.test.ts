@@ -1122,6 +1122,43 @@ describe("hybrid input: the page's changes", () => {
     expect(t.log()).toEqual(["text:next"]);
   });
 
+  describe("a control that does not say it sends", () => {
+    /** Typed, a press on one (＋, say), another in the page, and typed on in the field. */
+    const pressed = (by: string | null) => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("Hello");
+      t.settle("Hello");
+      const control = t.doc.createElement("button");
+      if (by !== null) control.closest = () => control;
+      t.doc.emit(fakeEvent("mousedown", { target: control }));
+      t.doc.emit(fakeEvent("mousedown", { target: t.doc.createElement("div") }));
+      if (by === null) expect(t.read().text).toBe("Hello");
+      t.type(" there");
+      t.settle("Hello there");
+      t.clear();
+      return t;
+    };
+
+    it("has not sent what the page still holds once the person went on from there", () => {
+      const t = pressed(null);
+      // The page empties its field by itself.
+      t.set("");
+      t.settle("");
+      expect(t.log()).toEqual([]);
+      expect(t.read().text).toBe("");
+      t.type("Next");
+      expect(t.hybrid.model()?.text).toBe("Next");
+    });
+
+    it("unlike one that does, whose page may clear its field late", () => {
+      const t = pressed("send");
+      t.set("");
+      t.settle("");
+      expect(t.log()).toEqual(["text: there"]);
+    });
+  });
+
   it("says where the arrows to the person's caret set out, for the page's boxes that followed", () => {
     const t = setup();
     t.focus();
