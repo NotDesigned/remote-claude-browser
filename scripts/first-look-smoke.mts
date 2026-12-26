@@ -13,20 +13,20 @@ import { delay, waitFor, watchdog } from "./lib/wait.mts";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through scripts/limited-run.sh");
 const timer = watchdog(120_000);
+/** The site's sheet, by which what is on the page has its place. */
+const SHEET = "p { position: fixed; top: 300px } input { position: fixed; top: 400px; left: 20px }";
 /** Nobody is kept from a page for longer by a sheet that does not come (viewer/src/first-look.ts). */
 const LONGEST_WAIT_MS = 5_000;
 
 const site = createServer(({ url }, response) => {
   if (url === "/site.css")
-    return response
-      .writeHead(200, { "content-type": "text/css" })
-      .end("p { position: fixed; top: 300px }");
+    return response.writeHead(200, { "content-type": "text/css" }).end(SHEET);
   const name = url === "/next" ? "next" : "shop";
   const sheet = `http://localhost:${(site.address() as AddressInfo).port}/site.css`;
   response
     .writeHead(200, { "content-type": "text/html" })
     .end(
-      `<!doctype html><html data-page="${name}"><title>${name}</title><link rel="stylesheet" href="${sheet}"><p>Text of the shop</p></html>`,
+      `<!doctype html><html data-page="${name}"><title>${name}</title><link rel="stylesheet" href="${sheet}"><p>Text of the shop</p><input></html>`,
     );
 });
 await new Promise<void>((done) => site.listen(0, done));
@@ -49,11 +49,10 @@ let answers = true;
 await page.route(/\/s\/[^/]+\/a\//, async (route) => {
   if (!answers) return;
   await delay(300);
-  const body = "p { position: fixed; top: 300px }";
   await route.fulfill({
     contentType: "text/css",
     headers: { "cache-control": "max-age=60" },
-    body,
+    body: SHEET,
   });
 });
 
@@ -77,6 +76,7 @@ const looks = async (when: string, wanted: string[]) => {
   console.log(`ok  ${when}`);
 };
 
+let pictured: Awaited<ReturnType<typeof openViewer>> | undefined;
 let failure: unknown;
 try {
   await viewer.shows("shop");
@@ -105,12 +105,53 @@ try {
   const waited = Date.now() - from;
   assert(waited > LONGEST_WAIT_MS && waited < LONGEST_WAIT_MS + 3_000, `seen after ${waited} ms`);
   console.log(`ok  a page whose stylesheet never comes is seen after ${waited} ms`);
+
+  // Under its picture nobody sees the bare text, nor is anything to be said of it there. Its field is
+  // seen through that, in the page's place, as soon as the sheet has given it the same one.
+  pictured = await openViewer({
+    ...{ gateway, owner: "first-look-picture", picture: true },
+    link: { rttMs: 100, jitterMs: 0, stallRate: 0, lossRate: 0 },
+    context: { viewport: { width: 390, height: 700 }, isMobile: true, hasTouch: true },
+  });
+  let come = () => {};
+  const asked = new Promise<void>((done) =>
+    pictured!.page.route(/\/s\/[^/]+\/a\//, async (route) => {
+      done();
+      await new Promise<void>((then) => (come = then));
+      await route.fulfill({ contentType: "text/css", body: SHEET });
+    }),
+  );
+  await pictured.page.reload();
+  await asked;
+  await pictured.shows("shop");
+  await delay(1_000);
+  const under = () =>
+    pictured!.page.evaluate(() => ({
+      told: document.querySelectorAll("#mirror-host .mirror-status").length,
+      covered: document.querySelectorAll("#mirror-host [data-unstyled]").length,
+      hole: /M20 (\d+)/.exec(
+        document
+          .querySelector<HTMLElement>("#mirror-host .px-canvas")!
+          .style.clipPath.replace("M 20", "M20"),
+      )?.[1],
+    }));
+  assert.deepEqual(await under(), { told: 0, covered: 0, hole: undefined });
+  come();
+  const hole = await waitFor("the field in its place", async () => (await under()).hole, {
+    timeoutMs: 2_000,
+    pollMs: 20,
+  });
+  assert.equal(hole, "400");
+  console.log(
+    "ok  a page under its picture says nothing of its stylesheet, and is right once that is there",
+  );
 } catch (error) {
   failure = error;
   await screenshot(page, "first-look-failure.png").catch(() => undefined);
 } finally {
   clearTimeout(timer);
   await viewer.close();
+  await pictured?.close();
   await gateway.stop();
   site.closeAllConnections();
   site.close();

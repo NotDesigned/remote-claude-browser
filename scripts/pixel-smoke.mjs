@@ -191,19 +191,23 @@ try {
   }
   checks.toolbarVisibleDesktopTabletMobile = true;
   /** The page goes on behind its picture, which covers all of it. */
-  const pictureOverPage = () =>
-    page.evaluate(() => {
+  const pictureOverPage = async () => {
+    const covered = await page.evaluate(() => {
       const box = document.querySelector("#mirror-host").getBoundingClientRect();
       const at = [0.02, 0.5, 0.98].flatMap((x) => [0.02, 0.5, 0.98].map((y) => [x, y]));
-      return (
-        document.querySelectorAll("#mirror-host iframe").length === 1 &&
-        at.every(([x, y]) =>
-          document
-            .elementFromPoint(box.left + box.width * x, box.top + box.height * y)
-            .matches(".px-canvas"),
-        )
+      return at.every(([x, y]) =>
+        document
+          .elementFromPoint(box.left + box.width * x, box.top + box.height * y)
+          .matches(".px-canvas"),
       );
     });
+    // One in a new size is put together step by step, and only then takes the place of the other.
+    await page.waitForFunction(() => {
+      const stages = [...document.querySelectorAll("#mirror-host .mirror-stage")];
+      return stages.length === 1 && !stages[0].dataset.parked && stages[0].querySelector("iframe");
+    });
+    return covered;
+  };
   await page.waitForFunction(
     () => document.querySelector("#mirror-host")?.getAttribute("data-input-ready") === "true",
   );
