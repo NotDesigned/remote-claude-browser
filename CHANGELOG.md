@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.19.0] - 2026-12-26
+
+### 新增
+
+无
+
+### 变更
+
 - 服务器更新或重启、远程浏览器崩溃，或改了浏览器配置的出口、系统身份、Claude 扩展之后，会话的标签页按原来的网址重新打开，不再只剩起始页；只先载入正在看的那个，未发送的草稿仍不保留。浏览器刚打开就崩溃时先只开起始页，标签页都留着，点开才载入。
 - 休眠的会话打不开时，页面说明原因（例如节点连不上、服务器内存不足），可以换一个配置，会自动重试，不再一直显示「唤醒中」。
 - 结束会话、退出登录或更换出口时，还在启动的浏览器会马上放弃启动，其他人打开会话不再跟着等。
@@ -1443,7 +1461,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.18.0...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.3...v0.18.0
 [0.17.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.2...v0.17.3
 [0.17.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.1...v0.17.2
