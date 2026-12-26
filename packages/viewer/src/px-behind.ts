@@ -38,7 +38,12 @@ const RULES = `
     transition: none !important;
   }`;
 const sheets = new WeakMap<Document, CSSStyleSheet>();
-const setRules = (document: Document, on: boolean) => {
+const isStill = (document: Document) => {
+  const sheet = sheets.get(document);
+  return sheet !== undefined && document.adoptedStyleSheets.includes(sheet);
+};
+/** Best before there is much in it: each element there is has its style worked out again. */
+export const setRules = (document: Document, on: boolean) => {
   let sheet = sheets.get(document);
   if (on && sheet === undefined) {
     sheet = new (document.defaultView as Window & typeof globalThis).CSSStyleSheet();
@@ -47,7 +52,7 @@ const setRules = (document: Document, on: boolean) => {
   }
   // The page's own come and go.
   const { adoptedStyleSheets: all } = document;
-  if (sheet !== undefined && all.includes(sheet) !== on)
+  if (sheet !== undefined && isStill(document) !== on)
     document.adoptedStyleSheets = on ? [...all, sheet] : all.filter((one) => one !== sheet);
 };
 
@@ -141,15 +146,21 @@ export interface Behind {
   lay(areas?: readonly ScrollArea[]): void;
   /** The copy has changed. */
   update(): void;
-  /** The copy is what the person sees again, or it is to be another page's. */
+  /** The copy is another page's from now on. The one that was stays as it lies: nobody sees it. */
+  leave(): void;
+  /** The copy is what the person sees again. */
   lift(): void;
 }
 
-/** `moved`: a scroller got another width, and was put where it shows what it did before. */
-export function createBehind(
-  copy: () => Document | null,
-  moved: (scroller: Element) => void,
-): Behind {
+export interface BehindOptions {
+  copy(): Document | null;
+  /** A scroller got another width, and was put where it shows what it did before. */
+  moved(scroller: Element): void;
+  /** Calls back once nobody waits for this browser. */
+  calm(work: () => void): void;
+}
+
+export function createBehind({ copy, moved, calm }: BehindOptions): Behind {
   let areas: readonly ScrollArea[] = [];
   /** What each of them is here. */
   let scrollers = new Map<ScrollArea, Element>();
@@ -178,6 +189,11 @@ export function createBehind(
     clearTimeout(timer);
     timer = undefined;
   };
+  const leave = () => {
+    forget();
+    areas = [];
+    scrollers = new Map();
+  };
   return {
     lay(now = areas) {
       forget();
@@ -187,17 +203,21 @@ export function createBehind(
     update() {
       // The page says nothing of an area that another box has taken, as in another conversation.
       if (areas.every((area) => scrollers.get(area)?.isConnected)) return;
-      timer ??= setTimeout(() => {
-        timer = undefined;
-        fit();
-      }, LOOK_MS);
+      const waiting = (timer ??= setTimeout(
+        () =>
+          calm(() => {
+            if (timer !== waiting) return;
+            timer = undefined;
+            fit();
+          }),
+        LOOK_MS,
+      ));
     },
+    leave,
     lift() {
-      forget();
-      areas = [];
-      scrollers = new Map();
+      leave();
       const document = copy();
-      if (!document) return;
+      if (!document || !isStill(document)) return;
       for (const one of documentsIn(document)) {
         for (const scroller of one.querySelectorAll<HTMLElement>(`[${BAR}]`)) {
           setBar(scroller, null);

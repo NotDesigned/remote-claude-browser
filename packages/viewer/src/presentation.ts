@@ -76,8 +76,8 @@ export function editingIn(host: HTMLElement): boolean {
 }
 
 /**
- * A page that opens in its picture waits this long at most for the first one before it is put together
- * behind it, which takes this browser's time.
+ * A page waits this long at most for the first picture of its tab before it is put together behind it,
+ * which takes this browser's time.
  */
 const FIRST_PICTURE_MS = 4_000;
 
@@ -125,6 +125,8 @@ interface PresentationOptions {
   typing(): boolean;
   /** Other text fields of the page than before are seen through its picture. */
   onFields(): void;
+  /** Calls back once nobody waits for this browser (`busy`). */
+  calm(work: () => void): void;
 }
 
 /** One remote tab and one input agreement own the display, independent of the shell UI. */
@@ -156,7 +158,7 @@ export function createPresentation(options: PresentationOptions) {
   let pixels: PxView | undefined;
   /** The mode asked for that has not been answered: another connection is asked for it again. */
   let asked: ViewMode | null = null;
-  /** The page that has come before the first picture. */
+  /** The first picture of the tab in view has not come: what has of the page itself, if a whole one. */
   let held: { updates: DomUpdate[]; timer: ReturnType<typeof setTimeout> } | undefined;
   host.inert = true;
   options.onInputReady(false);
@@ -247,12 +249,20 @@ export function createPresentation(options: PresentationOptions) {
   const releaseHeld = () => {
     for (const message of takeHeld()) if (message.tab === tab) mirror.handle(message);
   };
-  if (entryMode === "px") held = { updates: [], timer: setTimeout(releaseHeld, FIRST_PICTURE_MS) };
+  const awaitPicture = () => {
+    takeHeld();
+    held = { updates: [], timer: setTimeout(releaseHeld, FIRST_PICTURE_MS) };
+  };
+  if (entryMode === "px") awaitPicture();
 
   const follow = (next: TabId) => {
     if (tab === next) return;
-    if (tab !== null) options.onLeaveTab();
-    behind.lift();
+    if (tab !== null) {
+      options.onLeaveTab();
+      if (modeFor(next) === "px") awaitPicture();
+      else takeHeld();
+    }
+    behind.leave();
     fields.told([]);
     // A scroll that ends with it still has a word for the page that is left.
     pixels?.selectTab(next);
@@ -261,7 +271,9 @@ export function createPresentation(options: PresentationOptions) {
     options.onTab(next);
     if (mirror.getActiveTab() !== null) mirror.selectTab(next);
     mirror.pictured(modeFor(next) === "px");
-    if (modeFor(next) === "px") lies();
+    // Its last picture is seen first.
+    if (modeFor(next) === "px") liesSoon();
+    else behind.lift();
     // A page this viewer kept takes input as soon as it is shown again.
     inputReady(
       connected && driver && mirror.resumeCursor()?.tab === next && matchesHost(agreed.get(next)),
@@ -289,17 +301,33 @@ export function createPresentation(options: PresentationOptions) {
     frame,
     canvas: () => pixels?.getCanvas() ?? null,
     typing: options.typing,
+    calm: options.calm,
     onChange: options.onFields,
   });
-  const behind = createBehind(copy, (scroller) => {
-    options.onFitted(scroller);
-    fields.update();
+  const behind = createBehind({
+    copy,
+    moved(scroller) {
+      options.onFitted(scroller);
+      fields.update();
+    },
+    calm: options.calm,
   });
+  const busy = () => pixels?.busy() === true;
   /** It lies there, as the page in view said last what it has where. */
   const lies = () => {
+    if (busy()) return liesSoon();
     const said = tab === null ? undefined : pixels?.said(tab);
     behind.lay(said?.areas ?? []);
     fields.told(driver ? (said?.fields ?? []) : [], said?.areas);
+  };
+  let toLie = false;
+  const liesSoon = () => {
+    if (toLie) return;
+    toLie = true;
+    options.calm(() => {
+      toLie = false;
+      if (tab !== null && modeFor(tab) === "px") lies();
+    });
   };
   const under = {
     document: copy,
@@ -381,7 +409,7 @@ export function createPresentation(options: PresentationOptions) {
       (modeFor(message.tab) === "px" || (held && message.reason === "viewport"))
     )
       snapshotApplied(message);
-    if (held) held.updates.push(message);
+    if (held && (held.updates.length > 0 || message.t === "snapshot")) held.updates.push(message);
     else mirror.handle(message);
   };
 
@@ -396,11 +424,10 @@ export function createPresentation(options: PresentationOptions) {
     activeTab: () => tab,
     snapshotApplied(snapshot: Snapshot) {
       if (modeFor(snapshot.tab) === "dom") snapshotApplied(snapshot);
-      else {
-        behind.lay();
-        fields.rebuilt();
-      }
+      else lies();
     },
+    /** Whether a hand is on the picture, which nothing else is to hold up. */
+    busy,
     /** Whether the next connection is to bring the picture before the page. */
     pictureFirst: () => (tab === null ? entryMode : modeFor(tab)) === "px",
     /** The page has changed here, or what is typed in it. */
@@ -546,12 +573,13 @@ export function createPresentation(options: PresentationOptions) {
           else pixels?.handle(message);
           options.onTabMode(message.tab, message.mode);
           if (message.tab === tab) {
+            // What is put together behind the picture is there with its end.
+            mirror.pictured(message.mode === "px");
             if (message.mode === "px") lies();
             else {
               behind.lift();
               fields.told([]);
             }
-            mirror.pictured(message.mode === "px");
             // Not told of the one it opens in, but refused it.
             if (message.mode === "dom" && entryMode !== "px") releaseHeld();
             options.onViewMode(message.mode);

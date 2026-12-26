@@ -5,6 +5,16 @@ import { BRIEF_LOSS_MS, createPresentation, defersViewport, editingIn } from "./
 import type { ViewMode } from "./client-session";
 import type { PxView, PxViewOptions } from "./pxview";
 
+/** What is done to the page behind the picture, and with the picture itself, in order. */
+const done = vi.hoisted((): string[] => []);
+vi.mock("./px-behind", () => ({
+  createBehind: () => ({
+    lay: () => done.push("lay"),
+    lift: () => done.push("lift"),
+    leave: () => done.push("leave"),
+    update: () => {},
+  }),
+}));
 /** A picture that, left while it scrolls, still has a wheel for the page it showed. */
 vi.mock("./pxview", () => ({
   createPxView({ send, onPaint }: Pick<PxViewOptions, "send" | "onPaint">): PxView {
@@ -14,10 +24,12 @@ vi.mock("./pxview", () => ({
       selectTab(tab) {
         if (shown !== undefined && shown !== tab) send(lastWheel(shown));
         shown = tab;
+        done.push(`picture of ${tab}`);
       },
       getCanvas: () => null,
       said: () => undefined,
       keyboard: () => null,
+      busy: () => false,
       passScrolls: () => () => {},
       destroy: () => {},
     };
@@ -53,7 +65,11 @@ function tabs(active: string, answered = 0, ids = ["a", "b"]): Extract<Down, { t
   };
 }
 
-function fixture(entryTab: string | null = null, entryMode: ViewMode | null = null) {
+function fixture(
+  entryTab: string | null = null,
+  entryMode: ViewMode | null = null,
+  calm: (work: () => void) => void = (work) => work(),
+) {
   vi.useFakeTimers();
   const host = {
     clientWidth: 1280,
@@ -117,6 +133,7 @@ function fixture(entryTab: string | null = null, entryMode: ViewMode | null = nu
     typing: () => false,
     onFields: vi.fn(),
     onFitted: vi.fn(),
+    calm,
   });
   const hello = (role: "driver" | "viewer" = "driver", resumed?: string[]) =>
     controller.handle({ t: "hello", viewerId: "me", role, sessionId: "fixture", resumed });
@@ -627,6 +644,43 @@ describe("viewer presentation", () => {
       .slice(before)
       .filter((message) => message.t === "mode");
     expect(modes).toMatchObject([{ tab: "a", mode: "px" }]);
+  });
+
+  it("shows the picture of a chosen tab before anything is done to the page behind it", () => {
+    const waiting: (() => void)[] = [];
+    const { controller } = fixture(null, null, (work) => waiting.push(work));
+    for (const tab of ["a", "b"]) controller.handle({ t: "mode", tab, mode: "px" });
+    done.length = 0;
+    controller.activate("b");
+    // Nor is the page that is left laid out as it is without a picture: it stays behind one.
+    expect(done).toEqual(["leave", "picture of b"]);
+    waiting.splice(0).forEach((work) => work());
+    expect(done.slice(2)).toEqual(["lay"]);
+    controller.handle({ t: "mode", tab: "b", mode: "dom" });
+    done.length = 0;
+    controller.activate("a");
+    controller.activate("b");
+    // One that is seen again without its picture is as it was before it had one.
+    expect(done).toEqual(["leave", "picture of a", "leave", "picture of b", "lift"]);
+  });
+
+  it("keeps a page that comes before its picture until that is seen, also after a switch", () => {
+    const { controller, mirror } = fixture();
+    for (const tab of ["a", "b"]) controller.handle({ t: "mode", tab, mode: "px" });
+    controller.activate("b");
+    mirror.handle.mockClear();
+    const caughtUp = { t: "caught-up", tab: "b", epoch: 1, seq: 4 } as const;
+    controller.handle(caughtUp);
+    // The page that was kept of it goes on at once; a whole one takes this browser's time.
+    expect(mirror.handle).toHaveBeenCalledExactlyOnceWith(caughtUp);
+    controller.handle(snapshot("b"));
+    controller.handle(caughtUp);
+    expect(mirror.handle).toHaveBeenCalledTimes(1);
+    controller.handle({
+      ...{ t: "vid", tab: "b", seq: 1, key: true, w: 1, h: 1, data: new Uint8Array(1) },
+    });
+    vi.advanceTimersByTime(100);
+    expect(mirror.handle.mock.calls.slice(1)).toEqual([[snapshot("b")], [caughtUp]]);
   });
 
   it("agrees on a size that the page takes while its first picture is awaited", () => {

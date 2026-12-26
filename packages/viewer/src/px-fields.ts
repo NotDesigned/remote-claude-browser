@@ -145,8 +145,6 @@ export interface FieldHoles {
   update(): void;
   /** Another picture is shown. */
   painted(): void;
-  /** The copy is another one, of the same page. */
-  rebuilt(): void;
   has(field: Element): boolean;
   /** The page opens a list of its browser's own, which is not to lie under the fields. */
   stepAside(): void;
@@ -161,6 +159,8 @@ export interface FieldHolesOptions {
   canvas(): HTMLCanvasElement | null;
   /** Whether something typed here is still on its way to the page. */
   typing(): boolean;
+  /** Calls back once nobody waits for this browser. */
+  calm(work: () => void): void;
   /** Other fields than before are seen. */
   onChange(): void;
 }
@@ -239,22 +239,28 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
   };
 
   const look = () => {
-    timer ??= setTimeout(() => {
-      timer = undefined;
-      const document = options.frame()?.contentDocument;
-      if (!document) return;
-      const sizes = JSON.stringify([page, placesIn(document).map(({ box }) => box)]);
-      const now = performance.now();
-      if (options.typing() || sizes !== apart.sizes) apart = { sizes, since: now };
-      settle(now - apart.since >= SETTLED_MS);
-    }, LOOK_MS);
+    timer ??= setTimeout(() => options.calm(lookNow), LOOK_MS);
+  };
+  const lookNow = () => {
+    if (timer === undefined) return;
+    timer = undefined;
+    const document = options.frame()?.contentDocument;
+    if (!document) return;
+    const sizes = JSON.stringify([page, placesIn(document).map(({ box }) => box)]);
+    const now = performance.now();
+    if (options.typing() || sizes !== apart.sizes) apart = { sizes, since: now };
+    settle(now - apart.since >= SETTLED_MS);
   };
   /** Compares the page's fields with the copy's. `sure`: what is apart now stays so. */
   const settle = (sure = false) => {
     const document = options.frame()?.contentDocument;
     if (!document) return;
     const before = [...shown];
-    const alikes = placesIn(document).filter(({ box }) => page.some((there) => alike(box, there)));
+    // Every tab that is left in page mode comes here: there is nothing to look for then.
+    if (page.length === 0 && before.length === 0) return;
+    const alikes = (page.length === 0 ? [] : placesIn(document)).filter(({ box }) =>
+      page.some((there) => alike(box, there)),
+    );
     const here = alikes.filter(({ field }) => standsFor(field));
     const others = page.filter((there) => !alikes.some(({ box }) => alike(box, there)));
     for (const field of before) {
@@ -300,7 +306,6 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
       pictures++;
       update();
     },
-    rebuilt: () => settle(),
     has: (field) => shown.has(field as HTMLElement),
     stepAside() {
       clearTimeout(aside);

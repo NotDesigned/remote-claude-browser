@@ -31,6 +31,7 @@ import { createDownloadNotices } from "../auto-download";
 import { isStale } from "../build-skew";
 import { createClipboardWriter } from "../chrome/clipboard";
 import { clientGatewayUrl, preferredPxQuality, type ViewMode } from "../client-session";
+import { createCalm } from "../calm";
 import { createServerClock } from "../clock";
 import { attachMirrorInput } from "../input";
 import { externalLink } from "../input/default-actions";
@@ -488,6 +489,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         .map((cursor) => [cursor.tab, cursor.epoch, cursor.nextSeq] as [string, number, number]),
     });
   };
+  const calm = createCalm(window, () => presentation.busy());
   const mirror = createMirror({
     container: host,
     pipeline,
@@ -752,6 +754,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       if (at) scroll.expectReplayScroll(at.nodeId, at.read().x, at.read().y);
     },
     typing: () => !hybridInput.idle(),
+    calm,
     onFields: () => fieldListeners.forEach((listener) => listener()),
     beforePress({ x, y }) {
       hybridInput.flush();
@@ -863,6 +866,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       document.removeEventListener("keyup", revealOnInput, true);
       window.removeEventListener("resize", presentation.resized);
       options.voice()?.setSender(null);
+      calm.dispose();
       presentation.dispose();
       hybridInput.dispose();
       if (replayAppliedFrame !== null) cancelAnimationFrame(replayAppliedFrame);

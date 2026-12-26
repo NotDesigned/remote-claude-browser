@@ -55,6 +55,8 @@ export interface PxView {
   said(tab: TabId): AreasMessage | undefined;
   /** The hidden field that takes the picture's keys. */
   keyboard(): PxKeyboard | null;
+  /** Whether a hand is on the picture, or what it scrolled has not come to rest. */
+  busy(): boolean;
   /**
    * A wheel, or a finger that scrolls, over a document seen through the picture scrolls the picture,
    * unless something there that `scrolls` by itself can still go that way.
@@ -224,6 +226,7 @@ export function createPxView(options: PxViewOptions): PxView {
     getCanvas: shown,
     said: (tab) => said.get(tab),
     keyboard: () => surface?.input?.keyboard ?? null,
+    busy: () => surface?.input !== undefined && (surface.input.hand.on() || surface.scroll.on()),
     passScrolls: (doc, scrolls) =>
       passScrolls(
         doc,

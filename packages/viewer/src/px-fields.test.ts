@@ -7,6 +7,7 @@ function setup({ glass, film, behind }: { glass?: boolean; film?: Box; behind?: 
   let height = 50;
   let end = 600;
   let typing = false;
+  let looks = 0;
   const edges = (box: Box) => ({
     ...{ left: box.x, top: box.y, right: box.x + box.w, bottom: box.y + box.h },
     ...{ x: box.x, y: box.y, width: box.w, height: box.h },
@@ -22,8 +23,10 @@ function setup({ glass, film, behind }: { glass?: boolean; film?: Box; behind?: 
   const document: Record<string, unknown> = {
     documentElement: { clientWidth: 400, clientHeight: 700 },
     defaultView: view,
-    querySelectorAll: (selectors: string) =>
-      selectors === "iframe" ? [] : /video/.test(selectors) ? films : here,
+    querySelectorAll(selectors: string) {
+      looks++;
+      return selectors === "iframe" ? [] : /video/.test(selectors) ? films : here;
+    },
     elementFromPoint: (_x: number, y: number) =>
       other && (y < end - height || y >= end) ? other : field,
   };
@@ -45,10 +48,12 @@ function setup({ glass, film, behind }: { glass?: boolean; film?: Box; behind?: 
     frame: () => frame as unknown as HTMLIFrameElement,
     canvas: () => canvas as unknown as HTMLCanvasElement,
     typing: () => typing,
+    calm: (work) => work(),
     onChange: () => {},
   });
   return {
     fields,
+    looks: () => looks,
     seen: () => canvas.style.clipPath !== "",
     /** Whether the page is seen through the picture there. */
     open: (x: number, y: number) =>
@@ -191,4 +196,10 @@ it("sees a field that comes to lie over another one, and not the other any more"
   expect([420, 460, 500, 560].map((y) => open(200, y))).toEqual([true, true, true, true]);
   fields.told([{ x: 20, y: 440, w: 360, h: 160 }]);
   expect([420, 460, 500, 560].map((y) => open(200, y))).toEqual([false, true, true, true]);
+});
+
+it("is not looked for in a page that is left without having had one", () => {
+  const { fields, looks } = setup();
+  fields.told([]);
+  expect(looks()).toBe(0);
 });
