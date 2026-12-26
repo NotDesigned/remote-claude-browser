@@ -380,6 +380,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
    */
   let unnamedKey: { composed: boolean } | null = null;
   let disposed = false;
+  /** The field in which the person last did an undo or a redo: until they do more, its caret is the page's. */
+  let undoing: Session | null = null;
 
   const active = () => !disposed && options.active();
   /** A decision for the inputlab: lengths, never the text. */
@@ -1104,6 +1106,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     session.selKnown = true;
     const local = session.field.read();
     if (local.text !== session.model.text || sameSel(local, pageSel)) return;
+    if (undoing === session) {
+      session.field.write(local.text, pageSel);
+      session.localSel = pageSel;
+      return;
+    }
     // Acks answer this viewer's own input: where the page's caret differs from the person's, those
     // inputs put it elsewhere (a vertical move, a paste's caret), however late the answer came.
     walk(session, local);
@@ -1199,12 +1206,14 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
 
   /**
    * What the page's undo brings back shows when its text comes. What is typed before that goes in
-   * where the undo left the page's caret, wherever the text here has it.
+   * where the undo left the page's caret, wherever the text here has it: in text just put back that is
+   * no place the person chose, and of several in a row the last may find nothing left to undo.
    */
   const undo = (session: Session, redo: boolean) => {
     commit(session, true);
     settleWaiting(session);
-    syncSelection(session);
+    if (undoing !== session) syncSelection(session);
+    undoing = session;
     const tab = options.tab();
     if (tab === null) return;
     // Its text says nothing any more of whether Enter sent it.
@@ -1459,6 +1468,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       return;
     }
     unnamedKey = null;
+    if (!MODIFIER_KEYS.has(event.key) && !/^[yz]$/i.test(event.key)) undoing = null;
     const altGraph = event.getModifierState?.("AltGraph") === true;
     const shortcut = (event.ctrlKey || event.metaKey) && !altGraph;
     if (session.blind && (CARET_KEYS.has(event.key) || BLIND_KEYS.has(event.key))) {
@@ -1568,6 +1578,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (!composing) undo(session, type === "historyRedo");
       return;
     }
+    undoing = null;
     session.field.password?.editing();
     if (
       (type === "insertParagraph" || type === "insertLineBreak") &&
@@ -1674,6 +1685,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       !(isElement(event.target) && event.target.closest(SEND_CONTROLS))
     )
       mark.by = "past";
+    undoing = null;
     const pressed = hybridFieldElement(event.target);
     if (pressed !== null) personActs(pressed);
     if (session === null) return;
