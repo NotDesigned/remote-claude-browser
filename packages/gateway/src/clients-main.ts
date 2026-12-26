@@ -31,7 +31,7 @@ import { createAssetCache } from "./assets/cache";
 import { assetSessions, createAssetFetcher } from "./assets/fetch";
 import { registerAssetRoutes } from "./assets/route";
 import { ANY_SESSION_TAB, assetPath } from "./assets/token";
-import { createAccountPool, sendNotify } from "./browser/account-pool";
+import { createAccountPool, HUNG_CHECK_MS, sendNotify } from "./browser/account-pool";
 import { BROWSER_PLATFORMS, type BrowserPlatform } from "./browser/identity";
 import { createGrabSlots } from "./browser/pixel-window";
 import { separateDefaultProfile } from "./browser/profile-directory";
@@ -704,6 +704,7 @@ export async function startClientGateway(
       reported("resource sampling"),
     ),
     every(3000, tellDisplays, reported("display rates")),
+    every(HUNG_CHECK_MS, accounts.killHung, reported("browser health check")),
     every(2000, closeDeadBrowsers, reported("browser health recovery")),
     every(idleSweepMs, idleReaper.sweep, reported("idle client cleanup")),
     every(idleSweepMs, tabRester.sweep, reported("background tab sleep")),

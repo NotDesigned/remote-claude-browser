@@ -1,9 +1,13 @@
 import { connect as connectSocket } from "node:net";
 import type { ConnectionTransport } from "puppeteer-core";
 import { chromiumLaunchArgs, connectBrowserTransport, type LaunchOpts } from "./launch";
+import { withDeadline } from "../deadline";
 import { runtimeRequest } from "../egress/runtime-client";
 import type { ExitMetadata } from "@mirror/protocol";
 import { recordPhases, timed } from "../timing";
+
+/** What puppeteer gives a browser it starts itself; one that is connected to gets three minutes. */
+const START_TIMEOUT_MS = 30_000;
 
 export async function pipeTransport(path: string): Promise<ConnectionTransport> {
   const socket = connectSocket(path);
@@ -75,7 +79,11 @@ export async function launchBrokerBrowser(
   const stop = () => stopBrokerBrowser(id);
   try {
     const browser = await timed("cdp", async () =>
-      connectBrowserTransport(await pipeTransport(started.socketPath)),
+      withDeadline(
+        connectBrowserTransport(await pipeTransport(started.socketPath)),
+        START_TIMEOUT_MS,
+        "The browser does not answer",
+      ),
     );
     const close = browser.close.bind(browser);
     browser.close = async () => {

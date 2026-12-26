@@ -62,6 +62,8 @@ export interface Account extends ExitMetadata {
   sessionTargets: Map<string, string>;
   /** Since when no session has used it. */
   unusedSince: number | null;
+  /** The checks since it was asked whether it is there (killHung); 0 once it has answered. */
+  unanswered: number;
 }
 
 /** A workspace's pages, as the account sees them. */
@@ -133,6 +135,10 @@ export interface AccountPoolDeps {
 }
 
 export type VoiceTarget = Pick<Account, "browser" | "sessionTargets">;
+
+/** Chrome is checked this often (killHung), and may leave this many checks in a row unanswered. */
+export const HUNG_CHECK_MS = 10_000;
+const HUNG_CHECKS = 6;
 
 export type AccountPool = ReturnType<typeof createAccountPool>;
 
@@ -335,6 +341,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
       frameOwners,
       sessionTargets,
       unusedSince: null,
+      unanswered: 0,
     };
   }
 
@@ -542,6 +549,25 @@ export function createAccountPool(deps: AccountPoolDeps) {
       if (pages()) throw new Error("Client window did not close");
       for (const [frame, session] of account.frameOwners)
         if (session === sid) account.frameOwners.delete(frame);
+    },
+    /**
+     * Kills a Chrome that has stopped answering: its connection stays open, so it does not count as
+     * dead, and every command to it waits for minutes. Not in the lifecycle lock, which may be held by
+     * just such a wait. closeDeadLocked does the rest. Checks are counted and not the time, which
+     * also passes while the gateway itself stands still.
+     */
+    killHung(): void {
+      for (const account of accounts.values()) {
+        if (account.unanswered === 0)
+          account.browser.sendBrowser!("Browser.getVersion").then(
+            () => (account.unanswered = 0),
+            () => {},
+          );
+        if (++account.unanswered <= HUNG_CHECKS) continue;
+        account.unanswered = 0;
+        console.error(`Chrome for account ${account.id} does not answer any more; killing it`);
+        account.browser.kill?.().catch((error) => report("hung browser", error));
+      }
     },
     /**
      * Closes every Chrome that died. Its workspaces are closed first (onDead); in the lifecycle

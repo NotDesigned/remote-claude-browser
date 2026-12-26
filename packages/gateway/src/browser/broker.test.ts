@@ -3,8 +3,8 @@ import { createServer as createHttpServer } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { test, expect } from "vitest";
-import { pipeTransport } from "./broker";
+import { test, expect, vi } from "vitest";
+import { launchBrokerBrowser, pipeTransport } from "./broker";
 import { createRuntimeClient, runtimeRequest } from "../egress/runtime-client";
 
 test("browser startup and node checks keep sanitized exit failures across the broker socket", async () => {
@@ -31,6 +31,37 @@ test("browser startup and node checks keep sanitized exit failures across the br
     );
   } finally {
     await new Promise<void>((done) => server.close(() => done()));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a browser that never answers after its start is given up, and closed", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mirror-mute-test-"));
+  const asked = vi.fn();
+  const chromium = createServer((socket) => void socket.once("data", asked));
+  const requests: string[] = [];
+  const runtime = createHttpServer((req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    res.end(JSON.stringify({ socketPath: join(dir, "cdp.sock") }));
+  });
+  await new Promise<void>((done) => chromium.listen(join(dir, "cdp.sock"), done));
+  await new Promise<void>((done) => runtime.listen(join(dir, "runtime.sock"), done));
+  vi.stubEnv("MIRROR_RUNTIME_SOCKET", join(dir, "runtime.sock"));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const failed = vi.fn();
+    launchBrokerBrowser("a", {}, { userDataDir: dir }).catch(failed);
+    await vi.waitUntil(() => asked.mock.calls.length > 0);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(requests).toEqual(["POST /browsers/a/start"]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitUntil(() => failed.mock.calls.length > 0);
+    expect(requests).toEqual(["POST /browsers/a/start", "DELETE /browsers/a"]);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    chromium.close();
+    runtime.close();
     await rm(dir, { recursive: true, force: true });
   }
 });

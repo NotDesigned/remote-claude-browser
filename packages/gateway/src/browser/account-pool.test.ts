@@ -275,4 +275,30 @@ describe("an account's Chrome", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(sendBrowser).not.toHaveBeenCalled();
   });
+
+  it("is killed when it has answered nothing for a minute, and not when it was only slow", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { pool, sendBrowser } = await setup();
+    const kill = vi.spyOn((await pool.open("default")).browser, "kill" as never);
+    let answer = () => {};
+    sendBrowser.mockClear();
+    sendBrowser.mockImplementation(
+      () => new Promise<object>((resolve) => (answer = () => resolve({}))),
+    );
+    const checks = async (count: number) => {
+      for (let n = 0; n < count; n++) {
+        await new Promise((resolve) => setImmediate(resolve));
+        pool.killHung();
+      }
+    };
+    await checks(6);
+    // It is asked once, however long that takes it.
+    expect(sendBrowser).toHaveBeenCalledOnce();
+    answer();
+    await checks(6);
+    expect(sendBrowser).toHaveBeenCalledTimes(2);
+    expect(kill).not.toHaveBeenCalled();
+    await checks(1);
+    expect(kill).toHaveBeenCalledOnce();
+  });
 });
