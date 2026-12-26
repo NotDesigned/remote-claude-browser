@@ -9,7 +9,15 @@
  * nearest serialized ancestor. mousemove throttled leading+trailing (hover menus need it).
  * Re-attach after every resync rebuild (the iframe is new). Selection/copy/Ctrl-F stay local.
  */
-import type { PointerAnchor, TabId, InputUp, Up } from "@mirror/protocol";
+import {
+  AROUND,
+  CONTROLS,
+  controlName,
+  type PointerAnchor,
+  type TabId,
+  type InputUp,
+  type Up,
+} from "@mirror/protocol";
 import { pointerMessage } from "./encode";
 
 /**
@@ -95,12 +103,32 @@ export const CLICK_CONTROL =
 export function resolveClickTarget(
   target: EventTarget | null,
   getNodeId: (node: Node) => number,
+  press?: Pick<MouseEvent, "clientX" | "clientY">,
 ): ResolvedPointerTarget | null {
-  const control = isElement(target) ? target.closest(CLICK_CONTROL) : null;
+  const control = isElement(target)
+    ? (target.closest(CLICK_CONTROL) ?? (press ? disabledAt(target, press) : null))
+    : null;
   return resolvePointerTarget(
     control !== null && getNodeId(control) >= 0 ? control : target,
     getNodeId,
   );
+}
+
+/**
+ * A disabled button that lets presses through, as many style theirs. The page may have enabled it a
+ * moment ago: Send, pressed right after the last letter.
+ */
+function disabledAt(
+  element: Element,
+  { clientX: x, clientY: y }: Pick<MouseEvent, "clientX" | "clientY">,
+): Element | null {
+  for (const button of Array.from(
+    element.querySelectorAll("button:disabled,[aria-disabled='true']"),
+  )) {
+    const { left, top, right, bottom } = button.getBoundingClientRect();
+    if (x >= left && x < right && y >= top && y < bottom) return button;
+  }
+  return null;
 }
 
 /** DOM nodes come from the iframe realm, so parent-realm `instanceof Element` is incorrect. */
@@ -171,6 +199,38 @@ export function pointerAnchors(
   return anchors;
 }
 
+/** What a press says for the case that the page no longer has its node. */
+export function standIns(
+  point: Pick<MouseEvent, "clientX" | "clientY">,
+  target: ResolvedPointerTarget | null,
+  getNodeId: (node: Node) => number,
+): Pick<Extract<Up, { t: "ptr" }>, "anchors" | "name"> {
+  const anchors = pointerAnchors(point, target, getNodeId);
+  if (anchors.length === 0) return {};
+  const pressed = target!.element.closest(CONTROLS);
+  // A box and its label are one, as in the page (agent/src/press-point.ts).
+  const control = pressed?.closest("label") ?? pressed;
+  return { anchors, name: control === null ? "" : controlName(control) };
+}
+
+/** Whether nothing can be pressed at a finger or within its reach. */
+export function isClear(
+  point: Pick<Touch, "clientX" | "clientY">,
+  target: Element,
+  doc: Document,
+): boolean {
+  const canBePressed = (element: Element | null) =>
+    element !== null &&
+    (element.closest(CONTROLS) !== null ||
+      doc.defaultView?.getComputedStyle(element).cursor === "pointer");
+  return (
+    !canBePressed(target) &&
+    AROUND.every(
+      ([dx, dy]) => !canBePressed(doc.elementFromPoint(point.clientX + dx, point.clientY + dy)),
+    )
+  );
+}
+
 /** Compose coordinates from a same-origin child viewport into the replay root viewport. */
 export function toRootViewport(
   clientX: number,
@@ -212,7 +272,11 @@ export function attachPointerCapture(options: PointerCaptureOptions): () => void
   let localPress = false;
 
   const sendPointer = (event: MouseEvent, kind: "move" | "down" | "up") => {
-    const target = resolveClickTarget(event.target, options.getNodeId);
+    const target = resolveClickTarget(
+      event.target,
+      options.getNodeId,
+      kind === "down" ? event : undefined,
+    );
     const message = pointerMessage(
       options.tab,
       kind,
@@ -220,8 +284,9 @@ export function attachPointerCapture(options: PointerCaptureOptions): () => void
       event,
       2,
     );
-    const anchors = kind === "down" ? pointerAnchors(event, target, options.getNodeId) : [];
-    options.send(anchors.length > 0 ? { ...message, anchors } : message);
+    options.send(
+      kind === "down" ? { ...message, ...standIns(event, target, options.getNodeId) } : message,
+    );
   };
 
   const flushMove = () => {

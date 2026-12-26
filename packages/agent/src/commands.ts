@@ -23,6 +23,7 @@ import {
   scrollUpWheelPoint,
   type WheelPointDom,
 } from "./wheel-point";
+import { pressPlace } from "./press-point";
 import { createFence, focusedEditingHost } from "./fence";
 import { caretFromEnd, placeCaretFromEnd, revealCaret } from "./caret-view";
 
@@ -363,6 +364,7 @@ export function createCommandHandler(
               ...(isIframeElement(node)
                 ? { borderLeft: node.clientLeft, borderTop: node.clientTop }
                 : {}),
+              ...(cmd.press === undefined ? {} : { press: pressPlace(node, cmd.press, wheelDom) }),
             },
           });
           return;
