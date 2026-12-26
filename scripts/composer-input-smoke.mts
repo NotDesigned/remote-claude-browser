@@ -538,7 +538,7 @@ async function continuous({ label, page, remote, mirrored, cdp }: Mirror): Promi
   console.log(`${label}: continuous pinyin selection reaches the page phrase by phrase, intact.`);
 }
 
-/** Several messages in a row, typing on straight after each send. */
+/** Several messages in a row, typing on straight after each send; both sides show each of them. */
 async function rounds({ label, page, remote, mirrored, type, compose }: Mirror): Promise<void> {
   // null: Shift+Enter.
   const rounds: Array<{ parts: Array<string | [string, string] | null>; expected: string }> = [
@@ -549,7 +549,20 @@ async function rounds({ label, page, remote, mirrored, type, compose }: Mirror):
     { parts: ["fifth straight after"], expected: "fifth straight after" },
     { parts: ["line", null, ["nihao", "你好"]], expected: "line\n你好" },
   ];
-  const expected: string[] = [];
+  // First a draft the page put there. Its nodes here are the page's own, gone from here by the time
+  // the page takes them out and shows the message, which is one change.
+  const expected = ["a draft of the page"];
+  await remote.evaluate((text) => {
+    const { composerView: view } = window as any;
+    view.dispatch(view.state.tr.insertText(text));
+  }, expected[0]!);
+  await mirrored
+    .locator("#composer")
+    .filter({ hasText: expected[0]! })
+    .waitFor({ timeout: 10_000 });
+  await settled(page, 5_000, { strict: true });
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(600);
   for (const [index, round] of rounds.entries()) {
     for (const part of round.parts)
       await (part === null
@@ -583,6 +596,8 @@ async function rounds({ label, page, remote, mirrored, type, compose }: Mirror):
   );
   console.log(JSON.stringify({ label, sent, composer, pageText, failures }));
   textCheck.deepEqual(sent, expected, `${label}: messages did not reach the page as typed`);
+  const shown = await mirrored.locator("p.sent").allTextContents();
+  assert.deepEqual(shown, sent, `${label}: not every message sent is shown here`);
   assert.deepEqual(failures, [], `${label}: the field sync failed`);
   textCheck.equal(pageText, "", `${label}: the page's composer still holds text`);
   textCheck.equal(composer, "", `${label}: the composer here still shows text`);
@@ -1913,9 +1928,10 @@ async function selectAllMac(mirror: Mirror): Promise<void> {
 
 /**
  * Undo and redo by every shortcut: what they do is the page's, and both fields show it. In the
- * composer, whose editor has a history of its own, right after typing and before more of it, from a
- * menu, in an open composition, and just after a message went; in an editor that leaves undo to the
- * browser; and in a textarea. Text goes in as one insertion, so that no stall can split an undo step.
+ * composer, whose editor has a history of its own, right after typing and before more of it, with
+ * nothing to redo, from a menu, in an open composition, and just after a message went; in an editor
+ * that leaves undo to the browser; and in a textarea, whose are made here and show at once. Text goes
+ * in as one insertion, so that no stall can split an undo step.
  */
 async function undo(mirror: Mirror): Promise<void> {
   const { label, page, remote, mirrored, compose, cdp, counters } = mirror;
@@ -1963,6 +1979,8 @@ async function undo(mirror: Mirror): Promise<void> {
     problems.push("the page's own change showed only with the page's copy of the editor");
   await remote.evaluate("composerView.dispatch(composerView.state.tr.delete(14, 15))");
   await holds("the page's own changes", all);
+  await step("Control+y", all);
+  await step("Control+Shift+z", all);
 
   await step("Control+z", null);
   await step("Control+Shift+z", all);
@@ -2026,10 +2044,11 @@ async function undo(mirror: Mirror): Promise<void> {
   await holds("redone", all, "#plain");
   await step("Control+a", all, "#plain");
   await step("Delete", "", "#plain");
-  await step("Meta+z", all, "#plain");
+  for (const key of ["Control+z", "Home", "X"]) await page.keyboard.press(key);
+  await holds("undone, and typed at its start at once", `X${all}`, "#plain");
 
-  textCheck.deepEqual(problems, [], `${label}: undo is not the page's`);
-  console.log(`${label}: undo and redo are the page's own, and both fields show them.`);
+  textCheck.deepEqual(problems, [], `${label}: undo is not what it is at the page`);
+  console.log(`${label}: undo and redo do what they do at the page, and both fields show them.`);
 }
 async function undoMac(mirror: Mirror): Promise<void> {
   await undo(mirror);
