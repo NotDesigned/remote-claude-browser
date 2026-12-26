@@ -180,6 +180,7 @@ function reachOf(children: NodeListOf<ChildNode>, from: number, to: number) {
     }
     return null;
   };
+  if (children.length <= 2 * ASTRAY) return { start: 0, isPast: () => false };
   const [first, last] = [placeFrom(0), placeFrom(children.length - ASTRAY)];
   const upwards = first !== null && last !== null && first.top > last.top;
   const isPast = ({ top, bottom }: DOMRect) => (upwards ? bottom <= from : top >= to);
