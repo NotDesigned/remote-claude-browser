@@ -268,7 +268,7 @@ docker compose build --build-arg DEBIAN_MIRROR=https://mirrors.tuna.tsinghua.edu
 | `passkeys.sqlite`                       | 同上                                                       | 保存在浏览器配置里的通行密钥，私钥已加密，还原后要用原来的 `MIRROR_AUTH_SECRET` |
 | `mailboxes.sqlite`                      | 和 `users.sqlite` 同一目录                                 | 收件地址和邮件记录                                                         |
 | `proxy-sources.json`                    | `/data/profile/`                                           | 代理来源和节点，含节点密码和订阅地址                                       |
-| `accounts.json`、`client-sessions.json` | `/data/profile/`                                           | 浏览器配置的记录；会话的登记，和没有在运行的会话的标签页网址和标题         |
+| `accounts.json`、`client-sessions.json` | `/data/profile/`                                           | 浏览器配置的记录；会话的登记，和各会话标签页的网址和标题                   |
 | 浏览器配置数据                          | `/data/profile/browser-default`、`/data/profile-accounts/` | 各配置的 Cookie、网站登录资料和下载                                        |
 | runtime 密钥                            | `/data/runtime/secret`                                     | 生成内部出口令牌的密钥。目录保持 root:root、0700，文件保持 root:root、0600 |
 | 每个用户的 CPA 卷                       | `remote-browser-<实例 ID>-config`、`-auth`、`-static`      | CPA 实例的配置、Claude 授权和面板文件                                      |

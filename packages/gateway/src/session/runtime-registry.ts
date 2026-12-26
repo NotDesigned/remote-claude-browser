@@ -8,6 +8,7 @@
  * Whatever ends a session or changes its profile holds the lock, so it has the start give up rather
  * than wait for it (stopRuntime).
  */
+import { isDeepStrictEqual } from "node:util";
 import { ClientSessionError, type ClientRecord, type createClientSessions } from "./clients";
 import type { createLifecycleLock } from "./lifecycle-lock";
 
@@ -43,6 +44,8 @@ export interface RuntimeStart<R> {
 interface Start<R> {
   started: Promise<R>;
   cancel: AbortController;
+  /** Its tabs are open, so what it lists is all of them. */
+  open?: boolean;
 }
 
 export type ClientSessions = Awaited<ReturnType<typeof createClientSessions>>;
@@ -96,23 +99,26 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
   const stuck = new Set<string>();
 
   /**
-   * Notes a session's tabs on its record before its browser goes, whyever it does, to open them
-   * again when it starts next. Not those it has yet to open: they are on the record still.
+   * Notes a session's tabs on its record, to open them again when it starts next: before its browser
+   * goes, whyever it does, and now and then, as nothing can be saved once the gateway was killed.
    */
   async function saveWindows(sid: string): Promise<void> {
     const record = deps.sessions.get(sid);
-    const runtime = stuck.has(sid) ? undefined : runtimes.get(sid);
-    if (!record || !runtime || record.windows) return;
+    if (!record || stuck.has(sid) || !pending.get(sid)?.open) return;
+    const all = runtimes.get(sid)!.tabs.list();
+    // There is always one, unless its browser is going.
+    if (all.length === 0) return;
     // A temporary tab is not opened again: its context, and the login it held, are gone, and its
     // address (an email sign-in link, say) must not land in the profile's own context. Nor is a
     // side panel, which works only beside its page.
-    const tabs = runtime.tabs.list().filter((tab) => tab.url && !tab.temp && !tab.panel);
-    if (tabs.length === 0) return;
-    await deps.sessions.setWindows(record, {
+    const tabs = all.filter((tab) => tab.url && !tab.temp && !tab.panel);
+    const windows = tabs.length > 0 && {
       urls: tabs.map((tab) => tab.url),
       titles: tabs.map((tab) => tab.title),
       active: tabs.findIndex((tab) => tab.active),
-    });
+    };
+    if (!isDeepStrictEqual(record.windows ?? false, windows))
+      await deps.sessions.setWindows(record, windows || undefined);
   }
 
   /**
@@ -192,13 +198,13 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
 
   /**
    * Starts the sleep clock of sessions without a browser (one is also without after its start
-   * failed or its Chrome died), and releases those asleep for too long.
+   * failed or its Chrome died), and releases those asleep for too long. Saves the others' tabs.
    */
   async function settleSleepingLocked(onError: (error: unknown) => void): Promise<void> {
     for (const record of deps.sessions.all()) {
-      if (pending.has(record.sid)) continue;
       try {
-        if (record.sleepingSince === undefined) await deps.sessions.setSleeping(record, true);
+        if (pending.has(record.sid)) await saveWindows(record.sid);
+        else if (record.sleepingSince === undefined) await deps.sessions.setSleeping(record, true);
         else await expireSleepingLocked(record);
       } catch (error) {
         onError(error);
@@ -223,11 +229,12 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
         attach: (runtime) => runtimes.set(sid, runtime),
         detach: () => runtimes.delete(sid),
       });
-      const current = (start = { started, cancel });
+      const current: Start<R> = (start = { started, cancel });
       pending.set(sid, current);
-      void started.catch(() => {
-        if (pending.get(sid) === current) pending.delete(sid);
-      });
+      void started.then(
+        () => (current.open = true),
+        () => pending.get(sid) === current && pending.delete(sid),
+      );
     }
     return { started: outcome(record, start) };
   }

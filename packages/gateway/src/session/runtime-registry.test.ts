@@ -339,8 +339,29 @@ describe("session runtime registry", () => {
     };
     expect(sessions.get(record.sid)?.windows).toEqual(windows);
     expect((await registry.ensure(record.sid)).urls).toEqual(windows.urls);
-    // They are open now: what waits to be opened is what is there when it ends the next time.
-    expect(sessions.get(record.sid)?.windows).toBeUndefined();
+  });
+
+  it("has the pages of a running session on record, should the gateway be killed", async () => {
+    const { registry, acquire, state, sessions } = await fixture();
+    const { sid } = await acquire();
+    await registry.ensure(sid);
+    const save = vi.spyOn(sessions, "setWindows");
+    const sweep = () => registry.settleSleepingLocked(() => {});
+    await sweep();
+    expect(sessions.get(sid)?.windows?.urls).toEqual(["https://a.test/", "https://b.test/"]);
+    await sweep();
+    expect(save).toHaveBeenCalledOnce();
+    state.tabs = [{ url: "https://c.test/", title: "C", active: true }];
+    await sweep();
+    expect(sessions.get(sid)?.windows).toEqual({
+      urls: ["https://c.test/"],
+      titles: ["C"],
+      active: 0,
+    });
+    // As its windows go one by one with a browser that ends.
+    state.tabs = [];
+    await registry.teardown(sid);
+    expect(sessions.get(sid)?.windows?.urls).toEqual(["https://c.test/"]);
   });
 
   it("keeps the pages that wait while the session cannot start", async () => {
@@ -366,9 +387,9 @@ describe("session runtime registry", () => {
     await registry.ensure(record.sid);
     await registry.switchProfileLocked(record.owner, record.sid, "p-0123456789");
     expect((await registry.ensure(record.sid)).urls).toEqual([]);
-    const save = vi.spyOn(sessions, "setWindows");
+    const saved = vi.spyOn(sessions, "setWindows");
     await registry.releaseLocked(record.owner, record.sid);
-    expect(save).not.toHaveBeenCalled();
+    expect(saved).not.toHaveBeenCalled();
   });
 
   it("remembers neither a temporary tab nor a panel, nor a tab without an address yet", async () => {

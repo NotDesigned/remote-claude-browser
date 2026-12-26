@@ -9,7 +9,7 @@ import {
 import { jsonFileWriter, saveFields } from "./json-file";
 import { CodedError } from "../http-errors";
 
-/** The tabs of a session without a browser. */
+/** A session's tabs, as they were when last saved. */
 export interface SavedWindows {
   urls: string[];
   /** Shown while all but the active one wait asleep to be opened. */
@@ -28,7 +28,7 @@ export interface ClientRecord {
   phone?: boolean;
   /** The account it uses, when not the installation's first one (FIRST_PROFILE in profiles.ts). */
   profile?: string;
-  /** What opens again when it starts next on the same profile; nothing while its tabs are open. */
+  /** What opens again when it starts next on the same profile. */
   windows?: SavedWindows;
   /** The room its viewer last had for its pages, at which a new tab opens; saved now and then. */
   view?: Viewport;
@@ -149,14 +149,11 @@ export async function createClientSessions(options: { file?: string; now?: () =>
         persist,
       );
     },
-    /** Its browser is gone for a while; or it is open again, and with it what waited to be opened. */
     async setSleeping(record: ClientRecord, sleeping: boolean) {
-      if (sleeping && record.sleepingSince === undefined)
-        await saveFields(record, { sleepingSince: now() }, persist);
-      if (!sleeping && (record.sleepingSince !== undefined || record.windows !== undefined))
-        await saveFields(record, { sleepingSince: undefined, windows: undefined }, persist);
+      if (sleeping === (record.sleepingSince !== undefined)) return;
+      await saveFields(record, { sleepingSince: sleeping ? now() : undefined }, persist);
     },
-    setWindows: (record: ClientRecord, windows: SavedWindows) =>
+    setWindows: (record: ClientRecord, windows: SavedWindows | undefined) =>
       saveFields(record, { windows }, persist),
     async release(owner: string, sid: string) {
       if (!owns(owner, sid))

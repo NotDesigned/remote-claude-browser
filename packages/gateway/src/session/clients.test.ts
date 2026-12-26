@@ -117,7 +117,7 @@ describe("client ownership", () => {
     }
   });
 
-  it("keeps the pages of a session without a browser across restarts, until it wakes or moves", async () => {
+  it("keeps the pages of a session across restarts, until it moves to another profile", async () => {
     const dir = await mkdtemp(join(tmpdir(), "clients-windows-"));
     try {
       const file = join(dir, "sessions.json");
@@ -127,14 +127,8 @@ describe("client ownership", () => {
       await sessions.setWindows(sessions.get(sid)!, windows);
       const restarted = await createClientSessions({ file });
       const record = restarted.get(sid)!;
+      await restarted.setSleeping(record, false);
       expect(record.windows).toEqual(windows);
-      await restarted.setSleeping(record, false);
-      expect(record.windows).toBeUndefined();
-      // Also one that was not marked asleep yet.
-      await restarted.setWindows(record, windows);
-      await restarted.setSleeping(record, false);
-      expect((await createClientSessions({ file })).get(sid)?.windows).toBeUndefined();
-      await restarted.setWindows(record, windows);
       await restarted.setProfile("device", sid, "p-0123456789");
       expect((await createClientSessions({ file })).get(sid)?.windows).toBeUndefined();
       await writeFile(file, JSON.stringify([{ ...record, windows: { urls: "https://a.test/" } }]));
