@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.19.2] - 2026-12-26
+
+### 新增
+
+无
+
+### 变更
+
 - 修复：刚进入页面模式时，有些网站（例如小红书）先显示成没有样式的文字和链接，过一会儿才正常，网络慢时更明显。现在等样式到了再显示，最多等 5 秒。
 
 ### 移除
@@ -1493,7 +1511,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.1...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.2...HEAD
+[0.19.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.1...v0.19.2
 [0.19.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.3...v0.18.0
