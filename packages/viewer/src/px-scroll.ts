@@ -323,9 +323,9 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     return box ? without(box, now.still) : [];
   };
   /** A canvas that nothing refers to any more is drawn into again. */
-  const discard = (...pictures: (Shown | null | undefined)[]) => {
+  const discard = (...old: (Shown | null | undefined)[]) => {
     const used = [scroll, scroll?.text, asked, answered].map((one) => one?.picture);
-    for (const one of new Set(pictures.map((one) => one?.picture)))
+    for (const one of new Set(old.map((one) => one?.picture)))
       if (one && !used.includes(one) && !spare.includes(one)) spare.push(one);
     for (const one of spare.splice(SPARE)) one.width = one.height = 0;
   };
