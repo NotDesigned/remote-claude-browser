@@ -1002,11 +1002,11 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       ((msg.mods & Mod.Shift) !== 0 && msg.key === "Insert")
     )
       return;
-    // Select all goes with the page's own modifier (a Windows viewer's Ctrl+A on a Mac persona
-    // moves to the line's start there; a Mac viewer's Cmd+A on Linux does nothing), and as the
-    // editing command itself: Chromium's own key bindings follow the real OS, not the persona.
-    const selectAll = isSelectAll(msg);
-    const mods = selectAll
+    // Select all, undo and redo go with the page's own modifier (a Windows viewer's Ctrl+A on a Mac
+    // persona moves to the line's start there; a Mac viewer's Cmd+A on Linux does nothing), and as
+    // the editing command itself: Chromium's own key bindings follow the real OS, not the persona.
+    const command = editingCommand(msg);
+    const mods = command
       ? (msg.mods & ~(Mod.Ctrl | Mod.Meta)) |
         (deps.remotePlatform?.(msg.tab) === "mac" ? Mod.Meta : Mod.Ctrl)
       : msg.mods;
@@ -1038,7 +1038,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       windowsVirtualKeyCode: description.keyCode,
       location: description.location,
       isKeypad: description.location === 3,
-      ...(selectAll ? { commands: ["selectAll"] } : {}),
+      ...(command ? { commands: [command] } : {}),
     });
   }
 }
@@ -1183,13 +1183,15 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-/** Ctrl+A or Cmd+A alone (no Alt or Shift): select all, whichever the viewer's platform. */
-function isSelectAll(msg: Extract<InputMsg, { t: "key" }>): boolean {
-  return (
-    (msg.mods & (Mod.Ctrl | Mod.Meta)) !== 0 &&
-    (msg.mods & (Mod.Alt | Mod.Shift)) === 0 &&
-    (msg.code === "KeyA" || (msg.code === "" && msg.key.toLowerCase() === "a"))
-  );
+/** What Ctrl or Cmd with A, Z or Shift+Z does in a field, whichever the viewer's platform. */
+function editingCommand(
+  msg: Extract<InputMsg, { t: "key" }>,
+): "selectAll" | "undo" | "redo" | undefined {
+  if ((msg.mods & (Mod.Ctrl | Mod.Meta)) === 0 || (msg.mods & Mod.Alt) !== 0) return undefined;
+  const shift = (msg.mods & Mod.Shift) !== 0;
+  if (msg.key.toLowerCase() === "z") return shift ? "redo" : "undo";
+  const isA = msg.code === "KeyA" || (msg.code === "" && msg.key.toLowerCase() === "a");
+  return isA && !shift ? "selectAll" : undefined;
 }
 
 /** A key message's own typed text, when it is one a key could type. */

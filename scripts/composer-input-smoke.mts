@@ -29,7 +29,8 @@
 // "field-kinds" types into every kind of field a page has. In every run the page gets trusted keys
 // and text only, and whole values only for the controls "field-kinds" sets.
 // "after-enter" types on straight after Enter while the page clears its composer late: the text
-// typed after Enter must end up in both composers, and the sent text never again. "remount" has the
+// typed after Enter must end up in both composers, and the sent text never again. "undo" undoes and
+// redoes, in an editor with a history of its own and without, and in a textarea. "remount" has the
 // page mount a new composer in place of the one Enter sent from, as scripts/compose-e2e.mjs does:
 // typing on after each send, the keys keep going to the composer, each message reaches the page as
 // typed, and the mirror is not rebuilt. No run that only types and sends may rebuild the mirror
@@ -1911,6 +1912,130 @@ async function selectAllMac(mirror: Mirror): Promise<void> {
 }
 
 /**
+ * Undo and redo by every shortcut: what they do is the page's, and both fields show it. In the
+ * composer, whose editor has a history of its own, right after typing and before more of it, from a
+ * menu, in an open composition, and just after a message went; in an editor that leaves undo to the
+ * browser; and in a textarea. Text goes in as one insertion, so that no stall can split an undo step.
+ */
+async function undo(mirror: Mirror): Promise<void> {
+  const { label, page, remote, mirrored, compose, cdp, counters } = mirror;
+  const problems: string[] = [];
+  const shown = (selector: string) =>
+    selector === "#composer"
+      ? page.evaluate(() => (window as any).__mirrorInputLab.hybrid.local()?.text as string)
+      : mirrored.locator(selector).evaluate((field) => (field as HTMLTextAreaElement).value);
+  /** Both hold it, once the page has everything and the copy its answer; `text` null: both the same. */
+  const holds = async (step: string, text: string | null, selector = "#composer") => {
+    await settled(page, 15_000, { strict: true });
+    let there = "";
+    let here = "";
+    for (const until = Date.now() + 5_000; Date.now() < until; await page.waitForTimeout(50)) {
+      [there, here] = await Promise.all([pageText(remote, selector), shown(selector)]);
+      if (there === here && there === (text ?? there)) return;
+    }
+    problems.push(
+      `${selector}, ${step}: the page has ${JSON.stringify(there)}, the copy ${JSON.stringify(here)}${text === null ? "" : `, not ${JSON.stringify(text)}`}`,
+    );
+  };
+  const insert = async (text: string) => {
+    await page.keyboard.insertText(text);
+    await settled(page, 15_000, { strict: true });
+    // An editor's history takes what follows within half a second for more of the same.
+    await page.waitForTimeout(600);
+  };
+  const step = async (key: string, text: string | null, selector?: string) => {
+    await page.keyboard.press(key);
+    await holds(key, text, selector);
+  };
+  const all = "one two three";
+
+  for (const word of ["one", " two", " three"]) await insert(word);
+  // What the page changes by itself in an editor just caught up on shows without another catch-up.
+  await page.waitForTimeout(1_500 + link.rttMs * 4);
+  const asked = counters.editableResyncs;
+  await remote.evaluate("composerView.dispatch(composerView.state.tr.insertText('!', 14))");
+  await page.waitForFunction(
+    () => (window as any).__mirrorInputLab.hybrid.local()?.text === "one two three!",
+    undefined,
+    { timeout: 5_000, polling: "raf" },
+  );
+  if (counters.editableResyncs !== asked)
+    problems.push("the page's own change showed only with the page's copy of the editor");
+  await remote.evaluate("composerView.dispatch(composerView.state.tr.delete(14, 15))");
+  await holds("the page's own changes", all);
+
+  await step("Control+z", null);
+  await step("Control+Shift+z", all);
+  await step("Control+a", all);
+  await step("Backspace", "");
+  await step("Control+z", all);
+  await page.keyboard.press("ArrowLeft");
+  for (let count = 0; count < 3; count++) await page.keyboard.press("ArrowRight");
+  await insert("+");
+  await holds("typed in the middle", "one+ two three");
+  await step("Control+z", all);
+  await step("Control+y", "one+ two three");
+  await step("Meta+z", all);
+  await step("Meta+Shift+z", "one+ two three");
+  await step("Control+z", all);
+  // Nothing waits for an answer.
+  await page.keyboard.insertText("+");
+  await page.keyboard.press("Control+z");
+  await page.keyboard.insertText("X");
+  await holds("typed, undone and typed at once", "oneX two three");
+  // As a menu does, which has no key for the page.
+  await page.waitForTimeout(600);
+  await insert("Y");
+  await cdp.send("Input.dispatchKeyEvent", {
+    type: "rawKeyDown",
+    key: "Unidentified",
+    commands: ["undo"],
+  });
+  await holds("undo from a menu", "oneX two three");
+  // An IME has the key first; where one lets it through, the composition goes on.
+  await compose("tianqi", "天气");
+  await holds("composed", "oneX天气 two three");
+  await page.waitForTimeout(600);
+  await cdp.send("Input.imeSetComposition", { text: "ce", selectionStart: 2, selectionEnd: 2 });
+  await page.keyboard.press("Control+z");
+  await cdp.send("Input.insertText", { text: "测" });
+  await holds("undone in a composition", "oneX天气测 two three");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Control+z");
+  await holds("undone just after Enter", "oneX天气测 two three");
+
+  // The browser's own undo does nothing here at the page itself either.
+  await remote.evaluate(`(() => {
+    composerView.destroy();
+    composerView = PMComposer.mount(document.getElementById("scroller"), { onSend() {}, history: false });
+    composerView.focus();
+  })()`);
+  await page.waitForTimeout(1_500 + link.rttMs * 4);
+  await mirrored.locator("#composer").click();
+  await insert("one");
+  await insert(" two");
+  for (const key of ["Control+z", "Control+z", "Control+Shift+z"])
+    await step(key, null, "#composer");
+
+  await mirrored.locator("#plain").click();
+  for (const word of ["one", " two", " three"]) await insert(word);
+  await holds("typed", all, "#plain");
+  for (let count = 0; count < 3; count++) await page.keyboard.press("Control+z");
+  await holds("undone", "", "#plain");
+  for (let count = 0; count < 3; count++) await page.keyboard.press("Control+Shift+z");
+  await holds("redone", all, "#plain");
+  await step("Control+a", all, "#plain");
+  await step("Delete", "", "#plain");
+  await step("Meta+z", all, "#plain");
+
+  textCheck.deepEqual(problems, [], `${label}: undo is not the page's`);
+  console.log(`${label}: undo and redo are the page's own, and both fields show them.`);
+}
+async function undoMac(mirror: Mirror): Promise<void> {
+  await undo(mirror);
+}
+
+/**
  * One field of every kind a page has, for the field-kinds scenario. `data-text` marks the text
  * fields: the page logs their events (inputLog), which must all be trusted.
  */
@@ -2286,7 +2411,7 @@ async function midEdit(mirror: Mirror): Promise<void> {
   console.log(`${label}: edits in the middle show at once where the page then shows them.`);
 }
 /** Runs whose page is a Mac persona's. */
-const MAC_REMOTE = new Set<(mirror: Mirror) => Promise<void>>([selectAllMac]);
+const MAC_REMOTE = new Set<(mirror: Mirror) => Promise<void>>([selectAllMac, undoMac]);
 /** Runs that only type, send and wait: the mirror is never rebuilt in them. */
 const TYPING_RUNS = new Set<(mirror: Mirror) => Promise<void>>([
   rounds,
@@ -2294,6 +2419,7 @@ const TYPING_RUNS = new Set<(mirror: Mirror) => Promise<void>>([
   afterEnter,
   remount,
   slashMenu,
+  undo,
 ]);
 
 /** Runs whose composer holds many lines, a good part of this small page by itself. */
@@ -2809,6 +2935,7 @@ async function phoneSelect(mirror: Mirror): Promise<void> {
 const NAMED_ONLY = new Set([
   "select-all",
   "select-all-mac",
+  "undo-mac",
   "midedit",
   "phone-select",
   "slash-menu",
@@ -2822,6 +2949,8 @@ const leftOut: Record<string, string | false> = {
   voice: !liveTree && "voice runs only with the live tree, and MIRROR_LIVE_TREE=0 here",
   // Without it, a composer the page mounts anew is caught up on with a whole snapshot, too.
   remount: !liveTree && "remount runs only with the live tree, and MIRROR_LIVE_TREE=0 here",
+  undo: !liveTree && "undo runs only with the live tree, and MIRROR_LIVE_TREE=0 here",
+  "undo-mac": !liveTree && "undo-mac runs only with the live tree, and MIRROR_LIVE_TREE=0 here",
 };
 const allRuns: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> = [
   ["Desktop", false, rounds, "rounds"],
@@ -2844,6 +2973,8 @@ const allRuns: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string
   ["Desktop", false, afterEnter, "after-enter"],
   ["Desktop", false, remount, "remount"],
   ["Phone", true, remount, "remount"],
+  ["Desktop", false, undo, "undo"],
+  ["Desktop", false, undoMac, "undo-mac"],
   ["Desktop", false, slashMenu, "slash-menu"],
   ["Phone", true, slashMenu, "slash-menu"],
   ["Phone", true, afterEnter, "after-enter"],

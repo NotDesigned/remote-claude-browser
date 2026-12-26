@@ -563,6 +563,23 @@ describe("InputRelay", () => {
     expect(h.cdp[0]?.params).toMatchObject({ modifiers: 10 });
     expect(h.cdp[0]?.params).not.toHaveProperty("commands");
   });
+  it("undoes and redoes so too, whatever the keyboard's layout calls the key", async () => {
+    const h = harness({ remotePlatform: () => "mac" });
+    for (const [key, code, mods] of [
+      ["z", "KeyZ", 2],
+      ["Z", "KeyZ", 2 | 8],
+      // A German keyboard's z is where the Y is on an American one.
+      ["z", "KeyY", 4],
+      ["y", "KeyZ", 2],
+    ] as const)
+      await h.relay("driver", { t: "key", tab: "tab-1", kind: "down", key, code, mods });
+    expect(h.cdp.map(({ params }) => [params?.modifiers, params?.commands])).toEqual([
+      [4, ["undo"]],
+      [4 | 8, ["redo"]],
+      [4, ["undo"]],
+      [2, undefined],
+    ]);
+  });
   it("tells a newly connected viewer which tabs failed, and why, until a sync succeeds", async () => {
     let answer: CmdRes = {
       reqId: 1,

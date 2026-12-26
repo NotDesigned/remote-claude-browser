@@ -658,7 +658,7 @@ describe("hybrid input: delivery", () => {
     expect(t.log()).toEqual([]);
   });
 
-  it("leaves copy, cut, paste, undo and Select All to the browser here", () => {
+  it("leaves copy, cut, paste and Select All to the browser here", () => {
     const t = setup();
     t.focus();
     t.type("a");
@@ -671,12 +671,130 @@ describe("hybrid input: delivery", () => {
       { key: "v", ctrlKey: true },
       { key: "V", metaKey: true, shiftKey: true },
       { key: "Insert", shiftKey: true },
-      { key: "z", ctrlKey: true },
-      { key: "Z", metaKey: true, shiftKey: true },
-      { key: "y", ctrlKey: true },
     ])
       expect(t.emit("keydown", init).defaultPrevented, JSON.stringify(init)).toBe(false);
     expect(t.log()).toEqual([]);
+  });
+
+  describe("undo and redo, which are the page's", () => {
+    const undo = { key: "z", code: "KeyZ", ctrlKey: true };
+
+    it("go to it whichever way the person asks for them, in every kind of field", () => {
+      for (const options of [{}, { tag: "input" }, { editable: true }]) {
+        const t = setup(options);
+        t.focus();
+        t.type("ab");
+        t.clear();
+        for (const init of [
+          undo,
+          { key: "z", code: "KeyZ", metaKey: true },
+          { key: "y", code: "KeyY", ctrlKey: true },
+          { key: "Z", code: "KeyZ", ctrlKey: true, shiftKey: true },
+          { key: "Z", code: "KeyZ", metaKey: true, shiftKey: true },
+        ])
+          expect(t.emit("keydown", init).defaultPrevented).toBe(true);
+        // From a menu, or a phone's gesture: there is no key.
+        for (const inputType of ["historyUndo", "historyRedo"])
+          expect(t.emit("beforeinput", { inputType }).defaultPrevented).toBe(true);
+        const redo = "Ctrl+Shift+z";
+        expect(t.log()).toEqual(["Ctrl+z", "Ctrl+z", redo, redo, redo, "Ctrl+z", redo]);
+        expect(t.read().text).toBe("ab");
+      }
+    });
+
+    it("come after what was done before them: an edit, a selection", () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("ab");
+      t.set("ab", 0);
+      t.emit("keydown", undo);
+      expect(t.log()).toEqual(["char:a", "char:b", "ArrowLeft", "ArrowLeft", "Ctrl+z"]);
+    });
+
+    it("show what the page made of them, and its caret", () => {
+      for (const editable of [true, false]) {
+        const t = setup({ editable });
+        t.focus();
+        t.type("one two");
+        t.settle("one two");
+        t.emit("keydown", undo);
+        if (editable) t.set("one ", 0);
+        else t.hybrid.pageValue(7, "one ");
+        t.settle("one ", [2, 2]);
+        expect(t.read()).toEqual({ text: "one ", anchor: 2, head: 2 });
+        expect(t.log().at(-1)).toBe("Ctrl+z");
+      }
+    });
+
+    it("show at once what an editor had before, though the page's copy is still to come", () => {
+      for (const [page, shown] of [
+        ["one ", "one "],
+        // Only the copy tells this.
+        ["One two", "one two"],
+      ] as const) {
+        const t = setup({ editable: true });
+        t.focus();
+        t.type("one two");
+        t.settle("one two");
+        t.hybrid.patched();
+        const asked = t.reconciles.length;
+        t.emit("keydown", undo);
+        t.settle(page);
+        expect(t.read()).toEqual({ text: shown, anchor: shown.length, head: shown.length });
+        expect(t.reconciles).toHaveLength(asked + 1);
+        t.set(page);
+        t.hybrid.patched();
+        expect(t.hybrid.model()).toMatchObject({ text: page, anchor: page.length });
+        expect(t.log().at(-1)).toBe("Ctrl+z");
+      }
+    });
+
+    it("leave the page's caret where they put it for what is typed before the page answers", () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("one two");
+      t.clear();
+      t.emit("keydown", undo);
+      t.type("x");
+      t.emit("keydown", { key: "Backspace", code: "Backspace" });
+      t.edit("deleteContentBackward", "one two");
+      expect(t.log()).toEqual(["Ctrl+z", "char:x", "Backspace"]);
+      t.set("one ", 4);
+      t.settle("one ");
+      expect(t.hybrid.model()).toMatchObject({ text: "one ", anchor: 4, selKnown: true });
+    });
+
+    it("bring back a message right after Enter sent it", () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("line");
+      t.settle("line");
+      t.emit("keydown", { key: "Enter", code: "Enter" });
+      t.emit("keyup", { key: "Enter", code: "Enter" });
+      expect(t.read().text).toBe("");
+      t.emit("keydown", undo);
+      t.set("line");
+      t.settle("line");
+      expect(t.read()).toEqual({ text: "line", anchor: 4, head: 4 });
+      t.type("s");
+      expect(t.log().slice(4)).toEqual(["Enter", "Ctrl+z", "char:s"]);
+    });
+
+    it("leave a composition alone, of which the page has nothing yet", () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("a");
+      t.clear();
+      t.emit("compositionstart", { data: "" });
+      t.set("ani");
+      t.emit("input", { isComposing: true, inputType: "insertCompositionText" });
+      const event = t.emit("beforeinput", { inputType: "historyUndo", isComposing: true });
+      expect(event.defaultPrevented).toBe(true);
+      t.set("a你");
+      t.emit("input", { isComposing: false, inputType: "insertCompositionText" });
+      t.emit("compositionend", { data: "你" });
+      expect(t.log()).toEqual(["text:你"]);
+    });
   });
 
   it("sends an IME's text once when Chrome ends its composition itself (an untrusted event)", () => {
@@ -1353,9 +1471,8 @@ describe("hybrid input: the page's changes", () => {
       expect(t.emit("keydown", { key: "z", code: "KeyZ", ctrlKey: true }).defaultPrevented).toBe(
         true,
       );
-      // From a menu there is no key; what it does here is not read as an edit.
-      t.edit("historyUndo", "********", 3);
-      t.edit("historyRedo", "*******", 2);
+      t.emit("beforeinput", { inputType: "historyUndo" });
+      t.emit("beforeinput", { inputType: "historyRedo" });
       expect(t.log()).toEqual(["Ctrl+z", "Ctrl+z", "Ctrl+Shift+z"]);
       // The next edit is one of what the page has then.
       t.clear();
