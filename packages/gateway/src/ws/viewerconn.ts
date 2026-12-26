@@ -77,8 +77,9 @@ export interface ViewerConnOpts {
   pieces?: boolean;
   /**
    * It keeps the page behind its picture, and asks for that at once (`first`) or not yet. A page
-   * opened before the upgrade (0.14.1 and earlier) does not: until it is reloaded, the whole page
-   * comes when its picture ends.
+   * opened before the upgrade (0.19.0 and earlier) does not: until it is reloaded, the whole page
+   * comes when its picture ends. Nor can it put a text together that comes with pieces of a picture in
+   * between, so nothing it is sent waits.
    */
   picture?: "first" | "later";
   /** Calls back once what was sent so far has come. */
@@ -158,6 +159,7 @@ export class ViewerConn {
   private readonly whenHere: ViewerConnOpts["whenHere"];
   /** It shows a picture, or is about to. */
   private pictured: boolean;
+  private picturedTab: TabId | undefined;
   /** Until its first picture is on its way, the page waits for that. */
   private firstPicture: NodeJS.Timeout | undefined;
   /** What goes behind the picture, in pieces: a text begun is not to be cut by another. */
@@ -229,6 +231,7 @@ export class ViewerConn {
   send(msg: Down, serialized: Serialized): boolean {
     if (!this.isOpen()) return false;
     if (this.hidden && UNSEEN.has(msg.t)) return false;
+    if (this.missesPage(msg)) return false;
     if (msg.t === "delta" && this.wasAlreadyReplayed(msg)) return false;
     // The catch-up waiting for this tab is built when it is sent and covers these; sent now, they
     // would reach the viewer before it, and the catch-up would then go back in time. An editor's
@@ -250,15 +253,26 @@ export class ViewerConn {
     this.write(msg.t === "snapshot" ? this.snapshotFrame(msg, serialized) : serialized, msg.t);
     this.advanceCursor(msg);
     if (msg.t === "vid") this.pictureCame();
-    if (msg.t === "mode") this.modeSaid(msg.mode);
+    if (msg.t === "mode") this.modeSaid(msg);
     return true;
   }
 
-  private modeSaid(mode: "dom" | "px"): void {
+  /**
+   * Whether it is something of the page whose picture is shown, for a viewer that does not keep that
+   * behind it. A new size is not: the viewer answers for it.
+   */
+  private missesPage(msg: Down): boolean {
+    if (this.keepsPage || !PAGE.has(msg.t) || !("tab" in msg) || msg.tab !== this.picturedTab)
+      return false;
+    return msg.t !== "snapshot" || msg.reason !== "viewport";
+  }
+
+  private modeSaid({ tab, mode }: Extract<Down, { t: "mode" }>): void {
     // One that asks for its picture first is told of the mode before that.
     if (this.firstPicture !== undefined && mode === "dom") return;
     const ends = this.pictured && mode === "dom";
     this.pictured = mode === "px";
+    this.picturedTab = this.pictured ? tab : undefined;
     this.sendWaiting();
     if (ends && !this.keepsPage) this.sendCatchUp(this.getJoinPayload());
   }
@@ -296,6 +310,7 @@ export class ViewerConn {
   sendCatchUp(payload: readonly Down[]): void {
     if (!this.isOpen()) return;
     for (const msg of payload) {
+      if (this.missesPage(msg)) continue;
       this.write(
         msg.t === "snapshot"
           ? this.snapshotFrame(msg, serializedDown(msg))
@@ -514,7 +529,7 @@ export class ViewerConn {
     const waits =
       this.waiting.length > 0
         ? PAGE.has(kind) || (large && typeof whole === "string")
-        : this.pictured && large && PAGE.has(kind) && this.whenHere !== undefined;
+        : this.pictured && this.keepsPage && large && PAGE.has(kind) && this.whenHere !== undefined;
     if (!waits) return pieces.forEach((piece) => this.put(piece));
     this.waiting.push(...pieces);
     this.sendWaiting();

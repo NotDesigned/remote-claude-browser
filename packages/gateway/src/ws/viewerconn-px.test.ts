@@ -179,8 +179,20 @@ describe("the page behind its picture", () => {
     const { sent, give, viewer } = setup(undefined, [large(1)]);
     give({ t: "mode", tab: "t1", mode: "dom" });
     give({ t: "mode", tab: "t1", mode: "px" });
+    give(large(1));
+    give(delta(2));
+    viewer.sendJoinPayload();
+    expect(sent).toEqual(["mode", "mode"]);
+    // One for a new size, and the page of a tab that has no picture yet, are not cut by one.
+    for (const whole of [
+      { ...large(1), reason: "viewport" as const },
+      { ...large(1), tab: "t2" },
+    ]) {
+      give(whole);
+      expect(sent.splice(2)).toEqual(["piece", "piece", "piece", "piece", "snapshot"]);
+    }
     give({ t: "mode", tab: "t1", mode: "dom" });
-    expect(sent).toEqual(["mode", "mode", "mode", "piece", "piece", "piece", "piece", "snapshot"]);
+    expect(sent.slice(2)).toEqual(["mode", "piece", "piece", "piece", "piece", "snapshot"]);
     viewer.dispose();
   });
 });
