@@ -180,30 +180,38 @@ export function shiftBetween(
   type Place = NonNullable<ReturnType<typeof place>>;
   const middle = Math.min(most, Math.max(-most, Math.round(expected)));
   const margin = contrast * ROUGH_MARGIN;
-  let least = contrast;
-  const likely: Place[] = [];
-  for (const shift of outwards(middle, most)) {
-    const found = place(shift, rough, least + margin);
-    if (found === null) continue;
-    least = Math.min(least, found.off + found.unseen);
-    likely.push(found);
-  }
-  likely.sort((a, b) => a.off - b.off);
-
+  const isLikely = (shift: number) => shift >= low && shift <= high;
   const alike = (off: number) => off * (1 + ALIKE_SHARE) + ALIKE;
-  let best: { off: number; score: number } = { off: contrast, score: contrast };
-  const places: Place[] = [];
-  for (const { shift, off } of likely) {
-    if (off > least + margin) continue;
-    const unlikely = shift < low || shift > high ? contrast * UNLIKELY : 0;
-    const found = place(shift, fine, Math.max(alike(best.off), best.score) - unlikely);
-    if (found === null) continue;
-    found.off += unlikely;
-    places.push(found);
-    const score = found.off + found.unseen;
-    if (score < best.score) best = { off: found.off, score };
-  }
-  const alikes = places.filter(({ off }) => off <= alike(best.off));
+  /** Of these shifts, those at which the pictures are most alike, and how much they differ there. */
+  const search = (shifts: Iterable<number>) => {
+    let least = contrast;
+    const likely: Place[] = [];
+    for (const shift of shifts) {
+      const found = place(shift, rough, least + margin);
+      if (found === null) continue;
+      least = Math.min(least, found.off + found.unseen);
+      likely.push(found);
+    }
+    likely.sort((a, b) => a.off - b.off);
+    let best: { off: number; score: number } = { off: contrast, score: contrast };
+    const places: Place[] = [];
+    for (const { shift, off } of likely) {
+      if (off > least + margin) continue;
+      const unlikely = isLikely(shift) ? 0 : contrast * UNLIKELY;
+      const found = place(shift, fine, Math.max(alike(best.off), best.score) - unlikely);
+      if (found === null) continue;
+      found.off += unlikely;
+      places.push(found);
+      const score = found.off + found.unseen;
+      if (score < best.score) best = { off: found.off, score };
+    }
+    const most = Math.max(alike(best.off), best.score);
+    return { alikes: places.filter(({ off }) => off <= alike(best.off)), most };
+  };
+  // Where the page should be is looked at first: mostly it is there, and what is against any other place
+  // makes that worse than this then, however alike it is. Looking everywhere takes several times as long.
+  const near = search([...outwards(middle, most)].filter(isLikely));
+  const { alikes } = near.most < contrast * UNLIKELY ? near : search(outwards(middle, most));
   if (alikes.length === 0) return null;
   const { shift } = alikes.reduce((a, b) =>
     Math.abs(b.shift - expected) < Math.abs(a.shift - expected) ? b : a,
