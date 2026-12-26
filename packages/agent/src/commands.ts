@@ -25,6 +25,7 @@ import {
   type WheelPointDom,
 } from "./wheel-point";
 import { pressPlace } from "./press-point";
+import { apply } from "./captured";
 import { createFence, focusedEditingHost } from "./fence";
 import { caretFromEnd, placeCaretFromEnd, revealCaret } from "./caret-view";
 
@@ -217,6 +218,19 @@ function setNativeSelectedValues(node: HTMLSelectElement, values: string[]): voi
   for (const option of node.options) setter.call(option, selectedValues.has(option.value));
 }
 
+/** The browser's own: Prototype.js and MooTools put another scrollTo on every element. */
+const elementScrollTo = typeof Element === "undefined" ? undefined : Element.prototype.scrollTo;
+const windowScrollTo = typeof window === "undefined" ? undefined : window.scrollTo;
+
+/** `scroller` null: the page itself. */
+function scrollTo(scroller: Element | null, left: number, top: number): void {
+  // "instant": a page's `scroll-behavior: smooth` would answer each position with an animation,
+  // whose steps come back as positions nobody asked for.
+  const place: ScrollToOptions = { left, top, behavior: "instant" };
+  if (scroller === null) apply(windowScrollTo ?? window.scrollTo, window, [place]);
+  else apply(elementScrollTo ?? scroller.scrollTo, scroller, [place]);
+}
+
 /** The gateway's wheel for a scroll up lands within this long. */
 const WHEEL_SETTLE_MS = 1_000;
 /** Scroller -> the hold on its position after the latest scroll up, until the wheel has landed. */
@@ -272,8 +286,7 @@ function holdAgainstWheel(scroller: Element, wheel: number, dom: WheelPointDom):
       scroller.scrollHeight === height || Math.abs(scrolled - wheel) <= 1 ? scrolled : seen;
     if (further <= 0.5 || further > WHEEL_MAX_PX + 1) return;
     release();
-    const top = scroller.scrollTop + further;
-    scroller.scrollTo({ left: scroller.scrollLeft, top, behavior: "instant" });
+    scrollTo(scroller, scroller.scrollLeft, scroller.scrollTop + further);
   };
   wheelHolds.set(scroller, release);
   target.addEventListener("scrollend", onEnd, true);
@@ -409,14 +422,7 @@ export function createCommandHandler(
             emitter.emit({ kind: "cmdres", reqId: cmd.reqId, ok: false, err: missing(cmd.nodeId) });
             return;
           }
-          // "instant": a page's `scroll-behavior: smooth` would answer each position with an
-          // animation, whose steps come back as positions nobody asked for.
-          const scroll = () =>
-            ((own as Element | null) ?? window).scrollTo({
-              left: cmd.x,
-              top: cmd.y,
-              behavior: "instant",
-            });
+          const scroll = () => scrollTo(own as Element | null, cmd.x, cmd.y);
           const scroller = own ?? document.scrollingElement;
           if (scroller === null) scroll();
           else scrollAsPerson(scroller as Element, scroll, cmd.y, wheelDom);

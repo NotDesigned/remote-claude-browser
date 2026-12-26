@@ -65,7 +65,7 @@ index b143dd4af725e383dee82b164275c6c78cfbd5c7..2a425a3aa4c16643fe90eaab8816af20
  
  export { }
 diff --git a/dist/record.js b/dist/record.js
-index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a01d0f287 100644
+index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..f201f08b91caad23787af4f98e86e4258f897ab9 100644
 --- a/dist/record.js
 +++ b/dist/record.js
 @@ -96,6 +96,60 @@ const testableMethods = {
@@ -1387,7 +1387,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
      win.CSSStyleSheet.prototype.insertRule = insertRule;
      win.CSSStyleSheet.prototype.deleteRule = deleteRule;
      replace && (win.CSSStyleSheet.prototype.replace = replace);
-@@ -3080,6 +3328,61 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
+@@ -3080,22 +3328,84 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
      });
    });
  }
@@ -1449,13 +1449,27 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
  function initAdoptedStyleSheetObserver({
    mirror: mirror2,
    stylesheetManager
-@@ -3096,6 +3399,15 @@ function initAdoptedStyleSheetObserver({
-   if (hostId === null || hostId === -1 || !patchTarget || !originalPropertyDescriptor)
+ }, host2) {
+-  var _a2, _b, _c;
+   let hostId = null;
+   if (host2.nodeName === "#document") hostId = mirror2.getId(host2);
+   else hostId = mirror2.getId(index.host(host2));
+-  const patchTarget = host2.nodeName === "#document" ? (_a2 = host2.defaultView) == null ? void 0 : _a2.Document : (_c = (_b = host2.ownerDocument) == null ? void 0 : _b.defaultView) == null ? void 0 : _c.ShadowRoot;
+-  const originalPropertyDescriptor = (patchTarget == null ? void 0 : patchTarget.prototype) ? Object.getOwnPropertyDescriptor(
+-    patchTarget == null ? void 0 : patchTarget.prototype,
+-    "adoptedStyleSheets"
+-  ) : void 0;
+-  if (hostId === null || hostId === -1 || !patchTarget || !originalPropertyDescriptor)
++  // From the host itself: a page can have another Document in its window, as MooTools puts there.
++  let proto = Object.getPrototypeOf(host2);
++  while (proto && !Object.hasOwn(proto, "adoptedStyleSheets")) proto = Object.getPrototypeOf(proto);
++  const originalPropertyDescriptor = proto && Object.getOwnPropertyDescriptor(proto, "adoptedStyleSheets");
++  if (hostId === null || hostId === -1 || !originalPropertyDescriptor)
      return () => {
      };
 +  if (hardening.enabled)
 +    return observeAdoptedStyleSheets(
-+      patchTarget.prototype,
++      proto,
 +      originalPropertyDescriptor,
 +      host2,
 +      hostId,
@@ -1465,7 +1479,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
    Object.defineProperty(host2, "adoptedStyleSheets", {
      configurable: originalPropertyDescriptor.configurable,
      enumerable: originalPropertyDescriptor.enumerable,
-@@ -3128,21 +3440,74 @@ function initAdoptedStyleSheetObserver({
+@@ -3128,21 +3438,74 @@ function initAdoptedStyleSheetObserver({
  }
  function initStyleDeclarationObserver({
    styleDeclarationCb,
@@ -1542,7 +1556,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
            mirror2,
            stylesheetManager.styleMirror
          );
-@@ -3159,21 +3524,26 @@ function initStyleDeclarationObserver({
+@@ -3159,21 +3522,26 @@ function initStyleDeclarationObserver({
              index: getNestedCSSRulePositions(thisArg.parentRule)
            });
          }
@@ -1572,7 +1586,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
            mirror2,
            stylesheetManager.styleMirror
          );
-@@ -3188,11 +3558,15 @@ function initStyleDeclarationObserver({
+@@ -3188,11 +3556,15 @@ function initStyleDeclarationObserver({
              index: getNestedCSSRulePositions(thisArg.parentRule)
            });
          }
@@ -1589,7 +1603,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
      win.CSSStyleDeclaration.prototype.setProperty = setProperty;
      win.CSSStyleDeclaration.prototype.removeProperty = removeProperty;
    });
-@@ -3307,7 +3681,7 @@ function initSelectionObserver(param) {
+@@ -3307,7 +3679,7 @@ function initSelectionObserver(param) {
      selectionCb({ ranges });
    });
    updateSelection();
@@ -1598,7 +1612,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
  }
  function initCustomElementObserver({
    doc,
-@@ -3431,6 +3805,18 @@ function mergeHooks(o, hooks) {
+@@ -3431,6 +3803,18 @@ function mergeHooks(o, hooks) {
      customElementCb(...c);
    };
  }
@@ -1617,7 +1631,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
  function initObservers(o, hooks = {}) {
    const currentWindow = o.doc.defaultView;
    if (!currentWindow) {
-@@ -3447,40 +3833,52 @@ function initObservers(o, hooks = {}) {
+@@ -3447,40 +3831,52 @@ function initObservers(o, hooks = {}) {
    const mousemoveHandler = initMoveObserver(o);
    const mouseInteractionHandler = initMouseInteractionObserver(o);
    const scrollHandler = initScrollObserver(o);
@@ -1685,7 +1699,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
      cleanupMutationIframe();
      mousemoveHandler();
      mouseInteractionHandler();
-@@ -3488,12 +3886,10 @@ function initObservers(o, hooks = {}) {
+@@ -3488,12 +3884,10 @@ function initObservers(o, hooks = {}) {
      viewportResizeHandler();
      inputHandler();
      mediaInteractionHandler();
@@ -1699,7 +1713,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
      pluginHandlers.forEach((h) => h());
    });
  }
-@@ -3568,6 +3964,23 @@ class CrossOriginIframeMirror {
+@@ -3568,6 +3962,23 @@ class CrossOriginIframeMirror {
      return remoteIdToIdMap;
    }
  }
@@ -1723,7 +1737,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
  class IframeManager {
    constructor(options) {
      __publicField(this, "iframes", /* @__PURE__ */ new WeakMap());
-@@ -3591,12 +4004,19 @@ class IframeManager {
+@@ -3591,12 +4002,19 @@ class IframeManager {
        )
      );
      this.mirror = options.mirror;
@@ -1745,7 +1759,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
      if (iframeEl.contentWindow)
        this.crossOriginIframeMap.set(iframeEl.contentWindow, iframeEl);
    }
-@@ -3605,6 +4025,11 @@ class IframeManager {
+@@ -3605,6 +4023,11 @@ class IframeManager {
    }
    attachIframe(iframeEl, childSn) {
      var _a2, _b;
@@ -1757,7 +1771,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
      this.mutationCb({
        adds: [
          {
-@@ -3621,7 +4046,7 @@ class IframeManager {
+@@ -3621,7 +4044,7 @@ class IframeManager {
      if (this.recordCrossOriginIframes)
        (_a2 = iframeEl.contentWindow) == null ? void 0 : _a2.addEventListener(
          "message",
@@ -1766,7 +1780,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
        );
      (_b = this.loadListener) == null ? void 0 : _b.call(this, iframeEl);
      if (iframeEl.contentDocument && iframeEl.contentDocument.adoptedStyleSheets && iframeEl.contentDocument.adoptedStyleSheets.length > 0)
-@@ -3631,17 +4056,27 @@ class IframeManager {
+@@ -3631,17 +4054,27 @@ class IframeManager {
        );
    }
    handleMessage(message) {
@@ -1797,7 +1811,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
      );
      if (transformedEvent)
        this.wrappedEmit(
-@@ -3649,11 +4084,13 @@ class IframeManager {
+@@ -3649,11 +4082,13 @@ class IframeManager {
          crossOriginMessageEvent.data.isCheckout
        );
    }
@@ -1813,7 +1827,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
          this.crossOriginIframeStyleMirror.reset(iframeEl);
          this.replaceIdOnNode(e.data.node, iframeEl);
          const rootId = e.data.node.id;
-@@ -3734,7 +4171,7 @@ class IframeManager {
+@@ -3734,7 +4169,7 @@ class IframeManager {
            case IncrementalSource.Scroll:
            case IncrementalSource.CanvasMutation:
            case IncrementalSource.Input: {
@@ -1822,7 +1836,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
              return e;
            }
            case IncrementalSource.StyleSheetRule:
-@@ -3804,7 +4241,6 @@ class IframeManager {
+@@ -3804,7 +4239,6 @@ class IframeManager {
  }
  class ShadowDomManager {
    constructor(options) {
@@ -1830,7 +1844,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
      __publicField(this, "mutationCb");
      __publicField(this, "scrollCb");
      __publicField(this, "bypassOptions");
-@@ -3818,24 +4254,25 @@ class ShadowDomManager {
+@@ -3818,24 +4252,25 @@ class ShadowDomManager {
    }
    init() {
      this.reset();
@@ -1863,7 +1877,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
        initScrollObserver({
          ...this.bypassOptions,
          scrollCb: this.scrollCb,
-@@ -3845,13 +4282,13 @@ class ShadowDomManager {
+@@ -3845,13 +4280,13 @@ class ShadowDomManager {
          mirror: this.mirror
        })
      );
@@ -1879,7 +1893,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
          initAdoptedStyleSheetObserver(
            {
              mirror: this.mirror,
-@@ -3860,14 +4297,13 @@ class ShadowDomManager {
+@@ -3860,14 +4295,13 @@ class ShadowDomManager {
            shadowRoot2
          )
        );
@@ -1896,7 +1910,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
        iframeElement.contentWindow.Element,
        iframeElement.contentDocument
      );
-@@ -3877,20 +4313,22 @@ class ShadowDomManager {
+@@ -3877,20 +4311,22 @@ class ShadowDomManager {
     */
    patchAttachShadow(element, doc) {
      const manager = this;
@@ -1926,7 +1940,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
      );
    }
    reset() {
-@@ -3901,7 +4339,7 @@ class ShadowDomManager {
+@@ -3901,7 +4337,7 @@ class ShadowDomManager {
        }
      });
      this.restoreHandlers = [];
@@ -1935,7 +1949,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
    }
  }
  var chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-@@ -4455,20 +4893,22 @@ class StylesheetManager {
+@@ -4455,20 +4891,22 @@ class StylesheetManager {
      this.mutationCb = options.mutationCb;
      this.adoptedStyleSheetCb = options.adoptedStyleSheetCb;
    }
@@ -1972,7 +1986,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
    }
    trackLinkElement(linkEl) {
      if (this.trackedLinkElements.has(linkEl)) return;
-@@ -4476,7 +4916,8 @@ class StylesheetManager {
+@@ -4476,7 +4914,8 @@ class StylesheetManager {
      this.trackStylesheetInLinkElement(linkEl);
    }
    adoptStyleSheets(sheets, hostId) {
@@ -1982,7 +1996,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
      const adoptedStyleSheetData = {
        id: hostId,
        styleIds: []
-@@ -4531,18 +4972,11 @@ class ProcessedNodeManager {
+@@ -4531,18 +4970,11 @@ class ProcessedNodeManager {
  }
  let wrappedEmit;
  let takeFullSnapshot;
@@ -2004,7 +2018,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
  const mirror = createMirror();
  function record(options = {}) {
    const {
-@@ -4644,6 +5078,17 @@ function record(options = {}) {
+@@ -4644,6 +5076,17 @@ function record(options = {}) {
      }
      if (inEmittingFrame) {
        emit == null ? void 0 : emit(eventProcessor(e), isCheckout);
@@ -2022,7 +2036,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
      } else if (passEmitsToParent) {
        const message = {
          type: "rrweb",
-@@ -4717,7 +5162,7 @@ function record(options = {}) {
+@@ -4717,7 +5160,7 @@ function record(options = {}) {
          crossOriginIframeStyleMirror: iframeManager.crossOriginIframeStyleMirror
        });
    }
@@ -2031,7 +2045,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
    canvasManager = new CanvasManager({
      recordCanvas,
      mutationCb: wrappedCanvasMutationEmit,
-@@ -4749,7 +5194,7 @@ function record(options = {}) {
+@@ -4749,7 +5192,7 @@ function record(options = {}) {
        stylesheetManager,
        canvasManager,
        keepIframeSrcFn,
@@ -2040,7 +2054,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
      },
      mirror
    });
-@@ -4769,8 +5214,12 @@ function record(options = {}) {
+@@ -4769,8 +5212,12 @@ function record(options = {}) {
        isCheckout
      );
      stylesheetManager.reset();
@@ -2054,7 +2068,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
      const node = snapshot(document, {
        mirror,
        blockClass,
-@@ -4798,7 +5247,6 @@ function record(options = {}) {
+@@ -4798,7 +5245,6 @@ function record(options = {}) {
        },
        onIframeLoad: (iframe, childSn) => {
          iframeManager.attachIframe(iframe, childSn);
@@ -2062,7 +2076,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
        },
        onStylesheetLoad: (linkEl, childSn) => {
          stylesheetManager.attachLinkElement(linkEl, childSn);
-@@ -4826,8 +5274,8 @@ function record(options = {}) {
+@@ -4826,8 +5272,8 @@ function record(options = {}) {
        );
    };
    try {
@@ -2073,7 +2087,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
        var _a2;
        return callbackWrapper(initObservers)(
          {
-@@ -4922,6 +5370,7 @@ function record(options = {}) {
+@@ -4922,6 +5368,7 @@ function record(options = {}) {
            userTriggeredOnInput,
            collectFonts,
            doc,
@@ -2081,7 +2095,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
            maskInputFn,
            maskTextFn,
            keepIframeSrcFn,
-@@ -4932,7 +5381,7 @@ function record(options = {}) {
+@@ -4932,7 +5379,7 @@ function record(options = {}) {
            iframeManager,
            stylesheetManager,
            shadowDomManager,
@@ -2090,7 +2104,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
            canvasManager,
            ignoreCSSAttributes,
            plugins: ((_a2 = plugins == null ? void 0 : plugins.filter((p) => p.observer)) == null ? void 0 : _a2.map((p) => ({
-@@ -4952,18 +5401,24 @@ function record(options = {}) {
+@@ -4952,18 +5399,24 @@ function record(options = {}) {
      };
      iframeManager.addLoadListener((iframeEl) => {
        try {
@@ -2117,7 +2131,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
      } else {
        handlers.push(
          on("DOMContentLoaded", () => {
-@@ -4988,7 +5443,18 @@ function record(options = {}) {
+@@ -4988,7 +5441,18 @@ function record(options = {}) {
          )
        );
      }
@@ -2136,7 +2150,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
        handlers.forEach((handler) => {
          try {
            handler();
-@@ -4999,7 +5465,8 @@ function record(options = {}) {
+@@ -4999,7 +5463,8 @@ function record(options = {}) {
            }
          }
        });
@@ -2146,7 +2160,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..0639dd7c26dae9b5bfe2e22fc2f5da4a
        recording = false;
        unregisterErrorHandler();
      };
-@@ -5028,8 +5495,12 @@ record.takeFullSnapshot = (isCheckout) => {
+@@ -5028,8 +5493,12 @@ record.takeFullSnapshot = (isCheckout) => {
    }
    takeFullSnapshot(isCheckout);
  };
