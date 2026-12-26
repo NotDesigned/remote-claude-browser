@@ -11,11 +11,20 @@ import { scriptAnimationReplay } from "./script-animations";
 
 class Part {
   isConnected = true;
-  readonly running = new Set<object>();
+  readonly running = new Set<{ playState: string }>();
+  states = () => [...this.running].map(({ playState }) => playState);
   readonly asked: unknown[][] = [];
   animate(...args: unknown[]) {
     this.asked.push(args);
-    const animation = { cancel: () => void this.running.delete(animation), pause: () => undefined };
+    const { iterations } = args[1] as { iterations: number };
+    const animation = {
+      playState: "running",
+      effect: { getComputedTiming: () => ({ endTime: iterations * 900 }) },
+      cancel: () => void this.running.delete(animation),
+      pause: () => void (animation.playState = "paused"),
+      play: () => void (animation.playState = "running"),
+      finish: () => void (animation.playState = "finished"),
+    };
     this.running.add(animation);
     return animation;
   }
@@ -40,12 +49,13 @@ const pulse: ScriptAnimation = {
   still: false,
 };
 
-function replay(parts: Part[]) {
-  const { handler } = scriptAnimationReplay();
+function replay(parts: Part[], quiet = () => false) {
+  const { handler, quietened } = scriptAnimationReplay(quiet);
   const replayer = { getMirror: () => ({ getNode: (id: number) => parts[id] ?? null }) };
   const send = (event: unknown) =>
     handler(event as eventWithTime, false, { replayer: replayer as never });
   return {
+    quietened,
     tell: (id: number, animations: ScriptAnimation[]) =>
       send({
         type: EventType.Custom,
@@ -83,4 +93,24 @@ it("ends the animations of an element that is removed, and no other", () => {
   expect(gone.running.size).toBe(1);
   mutate([{}]);
   expect([gone.running.size, stays.running.size]).toEqual([0, 1]);
+});
+
+it("moves nothing while a picture lies over the page, and goes on after that", () => {
+  const [before, during] = [new Part(), new Part()];
+  const fade = { ...pulse, timing: { ...pulse.timing, iterations: 1 } };
+  let quiet = false;
+  const { tell, quietened } = replay([before, during], () => quiet);
+  tell(0, [pulse, fade, { ...pulse, still: true }]);
+  quiet = true;
+  quietened();
+  expect(before.states()).toEqual(["paused", "finished", "paused"]);
+  tell(1, [fade, pulse]);
+  expect(during.states()).toEqual(["finished", "paused"]);
+  // Another tab came between, and the picture with it.
+  quietened();
+  quiet = false;
+  quietened();
+  // What the page holds still stays so.
+  expect(before.states()).toEqual(["running", "finished", "paused"]);
+  expect(during.states()).toEqual(["finished", "running"]);
 });

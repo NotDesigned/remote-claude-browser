@@ -63,6 +63,7 @@ export interface LiveState {
   room: PartRoom;
   /** Paints sampled canvas pictures; the replayer itself is never handed canvas commands. */
   canvas: CanvasCompositor;
+  animations: Pick<ReturnType<typeof scriptAnimationReplay>, "quietened">;
 }
 
 interface MediaRestoreState {
@@ -254,7 +255,7 @@ export interface BuildLiveOptions {
   pipeline: EventPipeline;
   now(): number;
   rtc: MirrorRtcOptions | undefined;
-  /** Its videos and sounds are not to play now, nor to be asked for. */
+  /** Nothing in it is to move or to be heard now, nor are its videos to be asked for. */
   quiet(): boolean;
   restoreHooks: RebuildRestoreHooks;
   restorePoint: RebuildRestorePoint | null;
@@ -285,6 +286,7 @@ export function buildLive(options: BuildLiveOptions): BuildResult {
   let restore: ReturnType<typeof armRestore> = { apply: () => {}, cancel: () => {} };
   let mediaRestore: ReturnType<typeof armLiveMediaRestore> | null = null;
   let unwatch = () => {};
+  const scriptAnimations = scriptAnimationReplay(options.quiet);
   try {
     // Sampled canvases have their own compositor. Never send canvas commands to rrweb.
     for (const event of message.data) {
@@ -319,7 +321,6 @@ export function buildLive(options: BuildLiveOptions): BuildResult {
       change();
       applied?.();
     });
-    const scriptAnimations = scriptAnimationReplay();
     replayer = new Replayer(initialEvents, {
       root: mount,
       liveMode: true,
@@ -423,6 +424,7 @@ export function buildLive(options: BuildLiveOptions): BuildResult {
     detachReplayWatch: unwatch,
     rtc: builtRtc,
     room: options.createRoom(built),
+    animations: scriptAnimations,
     canvas: createCanvasCompositor(
       { getReplayer: () => built },
       {

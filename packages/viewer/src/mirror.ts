@@ -129,7 +129,7 @@ export interface Mirror {
   /** Lets go of hidden pages of tabs that no longer exist. */
   keepTabs(tabs: readonly TabId[]): void;
   /**
-   * The page's picture lies over it, or does no longer: nobody sees its videos then, and they are
+   * The page's picture lies over it, or does no longer: nobody sees it move then, and its videos are
    * neither played nor asked for. One that has some is built anew with them once it is in view.
    */
   pictured(on: boolean): void;
@@ -644,6 +644,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
     if (saved !== undefined) {
       const leaving = state;
       state = saved;
+      // A picture may have come over it since, or gone.
+      saved.animations.quietened();
       opts.pipeline.reset();
       if (leaving !== null) leave(leaving);
       clearForeground(saved.stage);
@@ -882,6 +884,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
       if (on === pictured) return;
       pictured = on;
       if (state === null || state.tab !== sync.activeTab) return;
+      state.animations.quietened();
       const media = mediaIn(state.replayer.iframe.contentDocument);
       if (on) {
         endStreams(state);
