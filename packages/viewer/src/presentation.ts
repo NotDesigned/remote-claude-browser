@@ -429,6 +429,10 @@ export function createPresentation(options: PresentationOptions) {
       if (modeFor(snapshot.tab) === "dom") snapshotApplied(snapshot);
       else lies();
     },
+    /** The page has its stylesheets now: what of it is where may be other than it was. */
+    styled() {
+      if (tab !== null && modeFor(tab) === "px") lies();
+    },
     /** Whether a hand is on the picture, which nothing else is to hold up. */
     busy,
     /** Whether the next connection is to bring the picture before the page. */

@@ -188,6 +188,7 @@ jobs:
               pnpm run test:passkey
               pnpm run test:page-dialogs
               pnpm run test:cross-fade
+              pnpm run test:first-look
               pnpm run test:claude-extension
           # Typing that races the page's answers, or outlives its connection, over a slow link.
           - name: "typing, 1/2"
@@ -199,10 +200,10 @@ jobs:
             run: |
               pnpm run test:ime-middle
               pnpm run test:input-races
-          # Nothing in sight moves by itself on a phone.
+          # Nothing in sight moves by itself on a phone, nor by wheel on a computer.
           - name: scrolling
             run: |
-              pnpm run test:scroll --rounds 1 --only read,older,above-changes,nobody,virtual-read,images,images-unanchored,artifact-read,artifact-jump,artifact-font,artifact-panel-picture,rebuild,open,open-middle,open-top,open-page-top,open-late,open-fling,open-read-on,open-offline,open-tab
+              pnpm run test:scroll --rounds 1 --only read,older,above-changes,nobody,drift,pinned,virtual-read,images,images-unanchored,artifact-read,artifact-jump,artifact-font,artifact-panel-picture,rebuild,open,open-middle,open-top,open-page-top,open-late,open-fling,open-read-on,open-offline,open-tab
           # Claude's voice is heard once and does not come back as the microphone.
           - name: "picture, touch, sound"
             run: |

@@ -13,7 +13,19 @@
 import { BINDING_NAME, encodeChunks, type AgentMsg } from "@mirror/protocol";
 
 /** Taken when the bundle starts: every outgoing message passes through it. */
-const stringify = JSON.stringify;
+const nativeStringify = JSON.stringify;
+const everyArray = Array.prototype as { toJSON?: unknown };
+/** Prototype.js 1.6 has arrays write themselves out, as a string: for a message they do not. */
+const stringify = (message: unknown): string => {
+  const { toJSON } = everyArray;
+  if (toJSON === undefined) return nativeStringify(message);
+  everyArray.toJSON = undefined;
+  try {
+    return nativeStringify(message);
+  } finally {
+    everyArray.toJSON = toJSON;
+  }
+};
 
 export interface Emitter {
   /** The document epoch every message of this emitter belongs to. */

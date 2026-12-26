@@ -513,6 +513,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       resync.recovered(snapshot.tab);
       presentation.snapshotApplied(snapshot);
     },
+    onStyled: () => presentation.styled(),
     onViewportResized(tab, size) {
       if (!disposed) presentation.remoteViewport(tab, size);
     },

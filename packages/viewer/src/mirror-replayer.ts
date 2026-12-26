@@ -24,6 +24,7 @@ import { closeReplayDocument } from "./replay-document";
 import { enforceReplayCursorPassthrough, REPLAY_STYLE_RULES } from "./replay-styles";
 import { createCanvasCompositor, type CanvasCompositor } from "./media/canvas";
 import { naturalSizeReplay } from "./natural-size";
+import { popoverReplay } from "./popovers";
 import { scriptAnimationReplay } from "./script-animations";
 import { latestRemoteFocus, remoteFocusReplay } from "./remote-focus";
 import type { PartRoom } from "./mirror-room";
@@ -63,6 +64,8 @@ export interface LiveState {
   rtc: LiveRtc | null;
   /** What is still to come of a large change has its room there. */
   room: PartRoom;
+  /** Some of its stylesheets are still to come (first-look.ts). */
+  unstyled: boolean;
   /** Paints sampled canvas pictures; the replayer itself is never handed canvas commands. */
   canvas: CanvasCompositor;
   animations: Pick<ReturnType<typeof scriptAnimationReplay>, "quietened">;
@@ -353,6 +356,7 @@ export function* buildLive(options: BuildLiveOptions): Generator<void, BuildResu
       change();
       applied?.();
     });
+    const popovers = popoverReplay();
     replayer = new Replayer(initialEvents, {
       root: mount,
       liveMode: true,
@@ -378,6 +382,7 @@ export function* buildLive(options: BuildLiveOptions): Generator<void, BuildResu
       plugins: [
         closeNestedReplayDocuments(),
         quietMedia(options.quiet),
+        popovers,
         naturalSizes,
         scriptAnimations,
         remoteFocusReplay(),
@@ -389,6 +394,7 @@ export function* buildLive(options: BuildLiveOptions): Generator<void, BuildResu
     // the page's doctype goes to the parser first so it keeps the page's standards mode.
     const iframe = replayer.iframe;
     replayer.on("fullsnapshot-rebuilded", () => closeReplayDocument(iframe.contentDocument));
+    replayer.on("scroll-restore", popovers.settle);
     replayer.on("scroll-restore", naturalSizes.settle);
     restore = armRestore(
       options.restoreHooks,
@@ -445,6 +451,7 @@ export function* buildLive(options: BuildLiveOptions): Generator<void, BuildResu
         since = performance.now();
       }
       yield;
+      popovers.settle();
       naturalSizes.settle();
       for (const { id, left, top } of page.scrolled)
         (nodes.getNode(id) as Element | null)?.scrollTo({ left, top, behavior: "instant" });
@@ -478,6 +485,7 @@ export function* buildLive(options: BuildLiveOptions): Generator<void, BuildResu
     rtc: builtRtc,
     room: options.createRoom(built),
     animations: scriptAnimations,
+    unstyled: false,
     canvas: createCanvasCompositor(
       { getReplayer: () => built },
       {

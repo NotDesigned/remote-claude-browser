@@ -13,6 +13,7 @@
  * carries out the decisions.
  */
 import type { Replayer } from "@rrweb/replay";
+import { awaitStylesheets } from "./first-look";
 import {
   EventType,
   IncrementalSource,
@@ -168,6 +169,8 @@ export interface MirrorOpts {
     shifted(tab: TabId, replayer: Replayer, scroller: Element): void;
   };
   onSnapshotApplied?(snapshot: Snapshot): void;
+  /** The page in view has its stylesheets now, which came after it. */
+  onStyled?(): void;
   /** The page in view reported a new viewport size between snapshots. */
   onViewportResized?(tab: TabId, size: { w: number; h: number }): void;
   /**
@@ -326,14 +329,32 @@ export function createMirror(opts: MirrorOpts): Mirror {
       if (/^mirror-/.test(child.className) && child !== keep && !hidden.has(child)) child.remove();
   };
 
-  const renderStatus = (message: string) => {
-    clearForeground();
-    opts.container.dataset.mirrorState = "waiting";
+  const addStatus = (message: string): HTMLElement => {
     const status = opts.container.ownerDocument.createElement("p");
     status.className = "mirror-status";
     status.setAttribute("role", "status");
     status.textContent = message;
     opts.container.appendChild(status);
+    return status;
+  };
+
+  const renderStatus = (message: string) => {
+    clearForeground();
+    opts.container.dataset.mirrorState = "waiting";
+    addStatus(message);
+  };
+
+  /** What is said of a page in view that has no styles yet. */
+  let unstyledStatus: HTMLElement | null = null;
+  /** Bare text is not to be seen; under a picture nobody sees it. */
+  const coverUnstyled = () => {
+    unstyledStatus?.remove();
+    unstyledStatus = null;
+    if (state === null) return;
+    if (state.unstyled && !pictured) {
+      state.stage.dataset.unstyled = "";
+      unstyledStatus = addStatus("正在显示页面…");
+    } else delete state.stage.dataset.unstyled;
   };
 
   const discard = (message: string, samePage = false) => {
@@ -570,6 +591,13 @@ export function createMirror(opts: MirrorOpts): Mirror {
     }
     live.detachInteraction = opts.attachInteraction?.(message.tab, live.replayer) ?? (() => {});
     commitSnapshot(live, message);
+    live.unstyled = awaitStylesheets(live.replayer.iframe.contentDocument!, () => {
+      live.unstyled = false;
+      if (state !== live) return void delete live.stage.dataset.unstyled;
+      coverUnstyled();
+      opts.onStyled?.();
+    });
+    coverUnstyled();
     performance.measure("mirror-rebuild", { start: rebuildStart, detail: message.tab });
   };
 
@@ -769,6 +797,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
       if (leaving !== null) leave(leaving);
       clearForeground(saved.stage);
       delete saved.stage.dataset.parked;
+      coverUnstyled();
       saved.stage.inert = false;
       saved.detachInteraction = opts.attachInteraction?.(tab, saved.replayer) ?? (() => {});
       opts.container.dataset.mirrorState = "live";
@@ -1006,6 +1035,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
       if (on === pictured) return;
       if (building !== null) show(building, finish(building));
       pictured = on;
+      coverUnstyled();
       if (state === null || state.tab !== sync.activeTab) return;
       state.animations.quietened();
       const media = mediaIn(state.replayer.iframe.contentDocument);

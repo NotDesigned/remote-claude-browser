@@ -1,5 +1,5 @@
 diff --git a/dist/index.d.cts b/dist/index.d.cts
-index b143dd4af725e383dee82b164275c6c78cfbd5c7..6017bab9f4eaead324780dd904fcc1c5c9be27e3 100644
+index b143dd4af725e383dee82b164275c6c78cfbd5c7..2a425a3aa4c16643fe90eaab8816af2010bf674a 100644
 --- a/dist/index.d.cts
 +++ b/dist/index.d.cts
 @@ -1,5 +1,26 @@
@@ -32,7 +32,7 @@ index b143dd4af725e383dee82b164275c6c78cfbd5c7..6017bab9f4eaead324780dd904fcc1c5
  
  export { }
 diff --git a/dist/index.d.ts b/dist/index.d.ts
-index b143dd4af725e383dee82b164275c6c78cfbd5c7..6017bab9f4eaead324780dd904fcc1c5c9be27e3 100644
+index b143dd4af725e383dee82b164275c6c78cfbd5c7..2a425a3aa4c16643fe90eaab8816af2010bf674a 100644
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts
 @@ -1,5 +1,26 @@
@@ -65,7 +65,7 @@ index b143dd4af725e383dee82b164275c6c78cfbd5c7..6017bab9f4eaead324780dd904fcc1c5
  
  export { }
 diff --git a/dist/record.js b/dist/record.js
-index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb2589213300899b 100644
+index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..e9641117b5ca45f76d27bf530181c5e130aed81b 100644
 --- a/dist/record.js
 +++ b/dist/record.js
 @@ -96,6 +96,60 @@ const testableMethods = {
@@ -258,7 +258,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
        const pixelBuffer = new Uint32Array(
          // eslint-disable-next-line @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access
          originalGetImageData.call(
-@@ -839,6 +941,13 @@ function needMaskingText(node, maskTextClass, maskTextSelector, checkAncestors)
+@@ -839,11 +941,20 @@ function needMaskingText(node, maskTextClass, maskTextSelector, checkAncestors)
    }
    return false;
  }
@@ -272,7 +272,14 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
  function onceIframeLoaded(iframeEl, listener, iframeLoadTimeout) {
    const win = iframeEl.contentWindow;
    if (!win) {
-@@ -851,47 +960,60 @@ function onceIframeLoaded(iframeEl, listener, iframeLoadTimeout) {
+     return;
+   }
++  // Another site's document is not read here, and may give way to one of this site.
++  onIframeLoadEvent(iframeEl, listener);
+   let fired = false;
+   let readyState;
+   try {
+@@ -851,48 +962,88 @@ function onceIframeLoaded(iframeEl, listener, iframeLoadTimeout) {
    } catch (error) {
      return;
    }
@@ -297,10 +304,11 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      return;
    }
    const blankUrl = "about:blank";
-   if (win.location.href !== blankUrl || iframeEl.src === blankUrl || iframeEl.src === "") {
+-  if (win.location.href !== blankUrl || iframeEl.src === blankUrl || iframeEl.src === "") {
 -    setTimeout(listener, 0);
 -    return iframeEl.addEventListener("load", listener);
-+    onIframeLoadEvent(iframeEl, listener);
++  const awaitsOther = iframeEl.hasAttribute("srcdoc") || iframeEl.src !== blankUrl && iframeEl.src !== "";
++  if (win.location.href !== blankUrl || !awaitsOther) {
 +    const doc = win.document;
 +    return setTimeout(() => {
 +      const now = iframeEl.contentDocument;
@@ -314,7 +322,20 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
 -function onceStylesheetLoaded(link, listener, styleSheetLoadTimeout) {
 -  let fired = false;
 -  let styleSheetLoaded;
-+  onIframeLoadEvent(iframeEl, listener);
++  onceDocumentComes(iframeEl, listener, iframeLoadTimeout);
++}
++// The first document of a frame is empty. No event says that the one it is for has come, only that
++// all in it has loaded: one slow picture would keep it out. So it is looked for, a quarter later
++// each time, as it may never come.
++function onceDocumentComes(iframeEl, listener, iframeLoadTimeout, wait = 50) {
++  const empty = iframeEl.contentDocument;
++  setTimeout(() => {
++    const now = iframeEl.contentDocument;
++    // The frame is gone or another site's, or a later snapshot has asked for it again.
++    if (!now || iframeLoadListeners.get(iframeEl) !== listener) return;
++    if (now === empty) onceDocumentComes(iframeEl, listener, iframeLoadTimeout, wait * 1.25);
++    else onceIframeLoaded(iframeEl, listener, iframeLoadTimeout);
++  }, wait);
 +}
 +const sheetListeners = /* @__PURE__ */ new WeakMap();
 +// Whatever makes a sheet come later than its element, or another one after it: a link switched on or
@@ -355,9 +376,24 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
 -  });
 +  return false;
  }
++/** Those the viewer has for no medium: no attribute says that a page has switched the sheet of one off. */
++const toldOff = /* @__PURE__ */ new WeakSet();
++/** Links that a script has switched on: an alternate one is then in use, whatever its title. */
++const switchedOn = /* @__PURE__ */ new WeakSet();
++// Also before there is a recording, as a page often chooses its theme while it loads.
++if (typeof document === "object" && typeof MutationObserver === "function")
++  new MutationObserver((changes) => {
++    for (const { target } of changes) if (target.nodeName === "LINK" && !target.hasAttribute("disabled")) switchedOn.add(target);
++  }).observe(document, { subtree: true, attributeFilter: ["disabled"] });
++const isAlternate = (element) => element.nodeName === "LINK" && ["alternate", "stylesheet"].every((rel) => element.relList.contains(rel));
++/** One with the title of a sheet that is no alternate belongs to it. */
++const goesWithAnother = ({ title, ownerDocument }) => title !== "" && Array.from(ownerDocument.styleSheets).some((sheet) => sheet.title === title && sheet.ownerNode && !isAlternate(sheet.ownerNode));
++const isUnchosen = (element) => isAlternate(element) && !switchedOn.has(element) && !goesWithAnother(element);
++const isSwitchedOff = (element, sheet = element.sheet) => Boolean(sheet && (sheet.disabled || isUnchosen(element)));
  function serializeNode(n, options) {
    const {
-@@ -1021,15 +1143,18 @@ function serializeElementNode(n, options) {
+     doc,
+@@ -1021,26 +1172,38 @@ function serializeElementNode(n, options) {
    const needBlock = _isBlockedElement(n, blockClass, blockSelector);
    const tagName = getValidTagName(n);
    let attributes = {};
@@ -383,7 +419,36 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
        );
      }
    }
-@@ -1061,7 +1186,9 @@ function serializeElementNode(n, options) {
+   if (tagName === "link" && inlineStylesheet) {
++    // Its own: another link to the same address can be on or off by itself.
+     const stylesheet = Array.from(doc.styleSheets).find((s) => {
+-      return s.href === n.href;
++      return s.ownerNode === n;
+     });
+     let cssText = null;
+     if (stylesheet) {
+       cssText = stringifyStylesheet(stylesheet);
+     }
++    // Told in either case: this goes out as it is, and is compared with what was told (onSheetChange).
++    const off = isSwitchedOff(n, stylesheet || null);
++    if (off) attributes.media = "not all";
++    toldOff[off ? "add" : "delete"](n);
++    // By its title the viewer's browser would choose among such sheets itself.
++    if (switchedOn.has(n) || cssText && isAlternate(n)) delete attributes.title;
++    // Without a title it would not count there as an alternate one that was chosen.
++    if (switchedOn.has(n)) attributes.rel = "stylesheet";
+     if (cssText) {
+       delete attributes.rel;
+       delete attributes.href;
+@@ -1057,11 +1220,17 @@ function serializeElementNode(n, options) {
+       }
+       attributes._cssText = cssText;
+     }
++    if (isSwitchedOff(n)) {
++      attributes.media = "not all";
++      toldOff.add(n);
++    }
+   }
    if (["input", "textarea", "select"].includes(tagName)) {
      const value = n.value;
      const checked = n.checked;
@@ -394,7 +459,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
        attributes.value = maskInputValue({
          element: n,
          type: getInputType(n),
-@@ -1072,6 +1199,8 @@ function serializeElementNode(n, options) {
+@@ -1072,6 +1241,8 @@ function serializeElementNode(n, options) {
        });
      } else if (checked) {
        attributes.checked = checked;
@@ -403,7 +468,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      }
    }
    if (tagName === "option") {
-@@ -1283,7 +1412,8 @@ function serializeNodeWithId(n, options) {
+@@ -1283,7 +1454,8 @@ function serializeNodeWithId(n, options) {
    } = options;
    let { needsMask } = options;
    let { preserveWhiteSpace = true } = options;
@@ -413,7 +478,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      const checkAncestors = needsMask === void 0;
      needsMask = needMaskingText(
        n,
-@@ -1367,7 +1497,7 @@ function serializeNodeWithId(n, options) {
+@@ -1367,7 +1539,7 @@ function serializeNodeWithId(n, options) {
        keepIframeSrcFn,
        cssCaptured: false
      };
@@ -422,7 +487,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      else {
        if (serializedNode.type === NodeType.Element && serializedNode.attributes._cssText !== void 0 && typeof serializedNode.attributes._cssText === "string") {
          bypassOptions.cssCaptured = true;
-@@ -1398,7 +1528,13 @@ function serializeNodeWithId(n, options) {
+@@ -1398,7 +1570,13 @@ function serializeNodeWithId(n, options) {
      onceIframeLoaded(
        n,
        () => {
@@ -436,7 +501,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
          if (iframeDoc && onIframeLoad) {
            const serializedIframeNode = serializeNodeWithId(iframeDoc, {
              doc: iframeDoc,
-@@ -1436,46 +1572,37 @@ function serializeNodeWithId(n, options) {
+@@ -1436,46 +1614,38 @@ function serializeNodeWithId(n, options) {
        iframeLoadTimeout
      );
    }
@@ -484,6 +549,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
 +    onSheetChange(n, () => {
 +      if (!mirror2.has(mirror2.getId(n))) return;
 +      const before = mirror2.getMeta(n).attributes._cssText;
++      const wasOff = toldOff.has(n);
 +      const now = serializeNodeWithId(n, {
 +        doc,
 +        mirror: mirror2,
@@ -509,12 +575,12 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
 +        stylesheetLoadTimeout,
 +        keepIframeSrcFn
 +      });
-+      if (now && now.attributes._cssText !== before) onStylesheetLoad(n, now);
++      if (now && (now.attributes._cssText !== before || wasOff !== toldOff.has(n))) onStylesheetLoad(n, now);
 +    });
    }
    return serializedNode;
  }
-@@ -1672,6 +1799,23 @@ function throttle(func, wait, options = {}) {
+@@ -1672,6 +1842,23 @@ function throttle(func, wait, options = {}) {
  }
  function hookSetter(target, key, d, isRevoked, win = window) {
    const original = win.Object.getOwnPropertyDescriptor(target, key);
@@ -538,7 +604,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
    win.Object.defineProperty(
      target,
      key,
-@@ -1926,6 +2070,8 @@ class DoubleLinkedList {
+@@ -1926,6 +2113,8 @@ class DoubleLinkedList {
      this.length--;
    }
  }
@@ -547,7 +613,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
  const moveKey = (id, parentId) => `${id}@${parentId}`;
  class MutationBuffer {
    constructor() {
-@@ -1935,8 +2081,8 @@ class MutationBuffer {
+@@ -1935,8 +2124,8 @@ class MutationBuffer {
      __publicField(this, "attributes", []);
      __publicField(this, "attributeMap", /* @__PURE__ */ new WeakMap());
      __publicField(this, "removes", []);
@@ -558,7 +624,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      /**
       * the browser MutationObserver emits multiple mutations after
       * a delay for performance reasons, making tracing added nodes hard
-@@ -1956,8 +2102,6 @@ class MutationBuffer {
+@@ -1956,8 +2145,6 @@ class MutationBuffer {
       */
      __publicField(this, "addedSet", /* @__PURE__ */ new Set());
      __publicField(this, "movedSet", /* @__PURE__ */ new Set());
@@ -567,7 +633,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      __publicField(this, "mutationCb");
      __publicField(this, "blockClass");
      __publicField(this, "blockSelector");
-@@ -1972,13 +2116,11 @@ class MutationBuffer {
+@@ -1972,13 +2159,11 @@ class MutationBuffer {
      __publicField(this, "inlineImages");
      __publicField(this, "slimDOMOptions");
      __publicField(this, "dataURLOptions");
@@ -581,7 +647,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      __publicField(this, "unattachedDoc");
      __publicField(this, "processMutations", (mutations) => {
        mutations.forEach(this.processMutation);
-@@ -1991,74 +2133,84 @@ class MutationBuffer {
+@@ -1991,74 +2176,84 @@ class MutationBuffer {
        const adds = [];
        const addedIds = /* @__PURE__ */ new Set();
        const addList = new DoubleLinkedList();
@@ -720,7 +786,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
            adds.push({
              parentId,
              nextId,
-@@ -2067,30 +2219,19 @@ class MutationBuffer {
+@@ -2067,30 +2262,19 @@ class MutationBuffer {
            addedIds.add(sn.id);
          }
        };
@@ -760,7 +826,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
            if (parentId !== -1 && nextId !== -1) {
              node = candidate;
            }
-@@ -2101,8 +2242,8 @@ class MutationBuffer {
+@@ -2101,8 +2285,8 @@ class MutationBuffer {
              const _node = tailNode;
              tailNode = tailNode.previous;
              if (_node) {
@@ -771,7 +837,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
                if (nextId === -1) continue;
                else if (parentId !== -1) {
                  node = _node;
-@@ -2112,8 +2253,8 @@ class MutationBuffer {
+@@ -2112,8 +2296,8 @@ class MutationBuffer {
                  const parent = index.parentNode(unhandledNode);
                  if (parent && parent.nodeType === Node.DOCUMENT_FRAGMENT_NODE) {
                    const shadowHost = index.host(parent);
@@ -782,7 +848,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
                      node = _node;
                      break;
                    }
-@@ -2130,7 +2271,7 @@ class MutationBuffer {
+@@ -2130,7 +2314,7 @@ class MutationBuffer {
          }
          candidate = node.previous;
          addList.removeNode(node.value);
@@ -791,7 +857,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
        }
        const payload = {
          texts: this.texts.map((text) => {
-@@ -2160,22 +2301,22 @@ class MutationBuffer {
+@@ -2160,22 +2344,22 @@ class MutationBuffer {
              attributes
            };
          }).filter((attribute) => !addedIds.has(attribute.id)).filter((attribute) => this.mirror.has(attribute.id)),
@@ -822,7 +888,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      });
      __publicField(this, "genTextAreaValueMutation", (textarea) => {
        let item = this.attributeMap.get(textarea);
-@@ -2189,16 +2330,14 @@ class MutationBuffer {
+@@ -2189,16 +2373,14 @@ class MutationBuffer {
          this.attributes.push(item);
          this.attributeMap.set(textarea, item);
        }
@@ -842,13 +908,29 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
          maskInputFn: this.maskInputFn
        });
      });
-@@ -2225,8 +2364,18 @@ class MutationBuffer {
+@@ -2206,6 +2388,12 @@ class MutationBuffer {
+       if (isIgnored(m.target, this.mirror, this.slimDOMOptions)) {
+         return;
+       }
++      // With other text a style has another sheet, and that one is on.
++      const style = m.type === "childList" ? m.target : m.type === "characterData" ? index.parentNode(m.target) : null;
++      if (toldOff.has(style) && !isSwitchedOff(style)) {
++        toldOff.delete(style);
++        this.attributes.push({ node: style, attributes: { media: style.getAttribute("media") } });
++      }
+       switch (m.type) {
+         case "characterData": {
+           const value = index.textContent(m.target);
+@@ -2225,8 +2413,21 @@ class MutationBuffer {
          }
          case "attributes": {
            const target = m.target;
 -          let attributeName = m.attributeName;
 +          let attributeName = m.attributeNamespace === XLINK ? `xlink:${m.attributeName}` : m.attributeName;
            let value = m.target.getAttribute(attributeName);
++          // The viewer has the sheet for no medium, and is told of its own once it is on.
++          if (attributeName === "media" && isSwitchedOff(target)) return;
++          if (target.tagName === "LINK" && attributeName === "disabled" && value === null) switchedOn.add(target);
 +          // The same for an input. A viewer whose field was set does not follow this, and is told
 +          // after it.
 +          if (target.tagName === "INPUT" && (attributeName === "value" || attributeName === "checked")) {
@@ -862,7 +944,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
            if (attributeName === "value") {
              const type = getInputType(target);
              value = maskInputValue({
-@@ -2241,6 +2390,8 @@ class MutationBuffer {
+@@ -2241,6 +2442,8 @@ class MutationBuffer {
            if (isBlocked(m.target, this.blockClass, this.blockSelector, false) || value === m.oldValue) {
              return;
            }
@@ -871,7 +953,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
            let item = this.attributeMap.get(m.target);
            if (target.tagName === "IFRAME" && attributeName === "src" && !this.keepIframeSrcFn(value)) {
              if (!target.contentDocument) {
-@@ -2264,7 +2415,7 @@ class MutationBuffer {
+@@ -2264,7 +2467,7 @@ class MutationBuffer {
            }
            if (!ignoreAttribute(target.tagName, attributeName)) {
              item.attributes[attributeName] = transformAttribute(
@@ -880,7 +962,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
                toLowerCase(target.tagName),
                toLowerCase(attributeName),
                value
-@@ -2274,7 +2425,7 @@ class MutationBuffer {
+@@ -2274,7 +2477,7 @@ class MutationBuffer {
                  try {
                    this.unattachedDoc = document.implementation.createHTMLDocument();
                  } catch (e) {
@@ -889,7 +971,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
                  }
                }
                const old = this.unattachedDoc.createElement("span");
-@@ -2316,29 +2467,23 @@ class MutationBuffer {
+@@ -2316,29 +2519,23 @@ class MutationBuffer {
              this.genTextAreaValueMutation(m.target);
              return;
            }
@@ -931,7 +1013,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
            });
            break;
          }
-@@ -2347,32 +2492,20 @@ class MutationBuffer {
+@@ -2347,32 +2544,20 @@ class MutationBuffer {
      /**
       * Make sure you check if `n`'s parent is blocked before calling this function
       * */
@@ -967,7 +1049,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
          }
        }
      });
-@@ -2393,17 +2526,25 @@ class MutationBuffer {
+@@ -2393,17 +2578,25 @@ class MutationBuffer {
        "inlineImages",
        "slimDOMOptions",
        "dataURLOptions",
@@ -995,7 +1077,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
    freeze() {
      this.frozen = true;
      this.canvasManager.freeze();
-@@ -2505,14 +2646,21 @@ function getEventTarget(event) {
+@@ -2505,14 +2698,21 @@ function getEventTarget(event) {
    }
    return event && event.target;
  }
@@ -1024,7 +1106,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
    observer.observe(rootEl, {
      attributes: true,
      attributeOldValue: true,
-@@ -2689,13 +2837,12 @@ function initScrollObserver({
+@@ -2689,13 +2889,12 @@ function initScrollObserver({
    blockSelector,
    sampling
  }) {
@@ -1044,7 +1126,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
          const id = mirror2.getId(target);
          if (target === doc && doc.defaultView) {
            const scrollLeftTop = getWindowScroll(doc.defaultView);
-@@ -2711,11 +2858,16 @@ function initScrollObserver({
+@@ -2711,11 +2910,16 @@ function initScrollObserver({
              y: target.scrollTop
            });
          }
@@ -1065,7 +1147,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
  }
  function initViewportResizeObserver({ viewportResizeCb }, { win }) {
    let lastH = -1;
-@@ -2740,6 +2892,16 @@ function initViewportResizeObserver({ viewportResizeCb }, { win }) {
+@@ -2740,6 +2944,16 @@ function initViewportResizeObserver({ viewportResizeCb }, { win }) {
    return on("resize", updateDimension, win);
  }
  const INPUT_TAGS = ["INPUT", "TEXTAREA", "SELECT"];
@@ -1082,7 +1164,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
  const lastInputValueMap = /* @__PURE__ */ new WeakMap();
  function initInputObserver({
    inputCb,
-@@ -2752,15 +2914,16 @@ function initInputObserver({
+@@ -2752,15 +2966,16 @@ function initInputObserver({
    maskInputOptions,
    maskInputFn,
    sampling,
@@ -1103,7 +1185,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      if (!target || !tagName || INPUT_TAGS.indexOf(tagName) < 0 || isBlocked(target, blockClass, blockSelector, true)) {
        return;
      }
-@@ -2782,44 +2945,56 @@ function initInputObserver({
+@@ -2782,44 +2997,56 @@ function initInputObserver({
          maskInputFn
        });
      }
@@ -1175,7 +1257,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
    const propertyDescriptor = currentWindow.Object.getOwnPropertyDescriptor(
      currentWindow.HTMLInputElement.prototype,
      "value"
-@@ -2841,7 +3016,7 @@ function initInputObserver({
+@@ -2841,7 +3068,7 @@ function initInputObserver({
            p[1],
            {
              set() {
@@ -1184,7 +1266,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
                  target: this,
                  isTrusted: false
                  // userTriggered to false as this could well be programmatic
-@@ -2854,9 +3029,7 @@ function initInputObserver({
+@@ -2854,34 +3081,70 @@ function initInputObserver({
        )
      );
    }
@@ -1193,9 +1275,79 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
 -  });
 +  return handlers;
  }
- function getNestedCSSRulePositions(rule) {
+-function getNestedCSSRulePositions(rule) {
++// `rulesOf` keeps the lists for whoever asks about many rules at once.
++function getNestedCSSRulePositions(rule, rulesOf = (parent) => Array.from(parent.cssRules)) {
    const positions = [];
-@@ -2882,6 +3055,8 @@ function getIdAndStyleId(sheet, mirror2, styleMirror) {
+-  function recurse(childRule, pos) {
+-    if (hasNestedCSSRule("CSSGroupingRule") && childRule.parentRule instanceof CSSGroupingRule || hasNestedCSSRule("CSSMediaRule") && childRule.parentRule instanceof CSSMediaRule || hasNestedCSSRule("CSSSupportsRule") && childRule.parentRule instanceof CSSSupportsRule || hasNestedCSSRule("CSSConditionRule") && childRule.parentRule instanceof CSSConditionRule) {
+-      const rules = Array.from(
+-        childRule.parentRule.cssRules
+-      );
+-      const index2 = rules.indexOf(childRule);
+-      pos.unshift(index2);
+-      return recurse(childRule.parentRule, pos);
+-    } else if (childRule.parentStyleSheet) {
+-      const rules = Array.from(childRule.parentStyleSheet.cssRules);
+-      const index2 = rules.indexOf(childRule);
+-      pos.unshift(index2);
++  for (let at = rule; at; at = at.parentRule) {
++    const parent = at.parentRule || at.parentStyleSheet;
++    if (parent) positions.unshift(rulesOf(parent).indexOf(at));
++  }
++  return positions;
++}
++/**
++ * Puts accessors like the browser's own in place, which tell whom a property was read from, with what
++ * it gave, and on whom it was set. What a page reads there it can change by names that cannot be
++ * wrapped: `rule.style.left = "1px"`, `document.adoptedStyleSheets.push(sheet)`.
++ */
++function followProperty(type, name, win, { seen, written }) {
++  const proto = type && type.prototype;
++  const descriptor = proto && Object.getOwnPropertyDescriptor(proto, name);
++  if (!descriptor || !descriptor.get || !descriptor.set) return () => {
++  };
++  const own = Object.getOwnPropertyDescriptor({
++    get [name]() {
++      const value = reflectApply(descriptor.get, this, []);
++      seen(this, value);
++      return value;
++    },
++    set [name](value) {
++      reflectApply(descriptor.set, this, [value]);
++      written(this);
+     }
+-    return pos;
+-  }
+-  return recurse(rule, positions);
++  }, name);
++  Object.defineProperty(proto, name, {
++    ...descriptor,
++    get: seen ? maskAs(own.get, descriptor.get, win) : descriptor.get,
++    set: written ? maskAs(own.set, descriptor.set, win) : descriptor.set
++  });
++  return () => Object.defineProperty(proto, name, descriptor);
++}
++/** What was read and may be changed, with what it was: `look` gets all of it once the script has returned. */
++function followRead(look) {
++  const read = /* @__PURE__ */ new Map();
++  const lookAtAll = () => {
++    try {
++      look(read);
++    } finally {
++      read.clear();
++    }
++  };
++  return {
++    was: (thing) => read.get(thing),
++    set(thing, was) {
++      if (read.size === 0) hardenedQueueMicrotask(lookAtAll);
++      read.set(thing, was);
++    }
++  };
+ }
+ function getIdAndStyleId(sheet, mirror2, styleMirror) {
+   let id, styleId;
    if (!sheet) return {};
    if (sheet.ownerNode) id = mirror2.getId(sheet.ownerNode);
    else styleId = styleMirror.getId(sheet);
@@ -1204,7 +1356,28 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
    return {
      styleId,
      id
-@@ -2913,10 +3088,13 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
+@@ -2892,6 +3155,20 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
+     return () => {
+     };
+   }
++  const tellSwitched = (element) => {
++    const id = mirror2.getId(element);
++    if (!mirror2.has(id)) return;
++    const off = isSwitchedOff(element);
++    const media = off ? "not all" : element.getAttribute("media");
++    toldOff[off ? "add" : "delete"](element);
++    stylesheetManager.mutationCb({ adds: [], removes: [], texts: [], attributes: [{ id, attributes: { media } }] });
++  };
++  const unfollow = [
++    followProperty(win.StyleSheet, "disabled", win, {
++      written: (sheet) => sheet.ownerNode ? tellSwitched(sheet.ownerNode) : stylesheetManager.tellAdoptersOf(sheet)
++    }),
++    followProperty(win.HTMLStyleElement, "disabled", win, { written: tellSwitched })
++  ];
+   const insertRule = win.CSSStyleSheet.prototype.insertRule;
+   win.CSSStyleSheet.prototype.insertRule = new Proxy(insertRule, {
+     apply: callbackWrapper(
+@@ -2913,10 +3190,13 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
        }
      )
    });
@@ -1219,7 +1392,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
    const deleteRule = win.CSSStyleSheet.prototype.deleteRule;
    win.CSSStyleSheet.prototype.deleteRule = new Proxy(deleteRule, {
      apply: callbackWrapper(
-@@ -2938,9 +3116,12 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
+@@ -2938,9 +3218,12 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
        }
      )
    });
@@ -1233,7 +1406,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
    let replace;
    if (win.CSSStyleSheet.prototype.replace) {
      replace = win.CSSStyleSheet.prototype.replace;
-@@ -2964,6 +3145,7 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
+@@ -2964,6 +3247,7 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
          }
        )
      });
@@ -1241,7 +1414,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
    }
    let replaceSync;
    if (win.CSSStyleSheet.prototype.replaceSync) {
-@@ -2988,6 +3170,7 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
+@@ -2988,6 +3272,7 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
          }
        )
      });
@@ -1249,7 +1422,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
    }
    const supportedNestedCSSRuleTypes = {};
    if (canMonkeyPatchNestedCSSRule("CSSGroupingRule")) {
-@@ -3068,6 +3251,8 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
+@@ -3068,8 +3353,11 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
          )
        }
      );
@@ -1257,48 +1430,47 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
 +    maskAs(type.prototype.deleteRule, unmodifiedFunctions[typeKey].deleteRule, win);
    });
    return callbackWrapper(() => {
++    unfollow.forEach((undo) => undo());
      win.CSSStyleSheet.prototype.insertRule = insertRule;
-@@ -3080,6 +3265,65 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
+     win.CSSStyleSheet.prototype.deleteRule = deleteRule;
+     replace && (win.CSSStyleSheet.prototype.replace = replace);
+@@ -3080,22 +3368,84 @@ function initStyleSheetObserver({ styleSheetRuleCb, mirror: mirror2, stylesheetM
      });
    });
  }
 +const adoptedHosts = /* @__PURE__ */ new WeakMap();
 +const adoptedPrototypes = /* @__PURE__ */ new WeakSet();
 +/**
-+ * Hardening: the setter is replaced once on Document.prototype or ShadowRoot.prototype, looking
++ * Hardening: the accessor is replaced once on Document.prototype or ShadowRoot.prototype, looking
 + * like the browser's, and reports only for the hosts being recorded. A document or shadow root
 + * never gets an own adoptedStyleSheets.
 + */
 +function installAdoptedSetter(proto, descriptor, win) {
 +  if (adoptedPrototypes.has(proto)) return;
 +  adoptedPrototypes.add(proto);
-+  {
-+    const nativeSet = descriptor.set;
-+    if (typeof nativeSet === "function") {
-+      const set = Object.getOwnPropertyDescriptor(
-+        {
-+          set adoptedStyleSheets(sheets) {
-+            reflectApply(nativeSet, this, [sheets]);
-+            const observed = adoptedHosts.get(this);
-+            if (observed) {
-+              try {
-+                observed.stylesheetManager.adoptStyleSheets(sheets, observed.hostId);
-+              } catch (e) {
-+              }
-+            }
-+          }
-+        },
-+        "adoptedStyleSheets"
-+      ).set;
-+      maskAs(set, nativeSet, win);
-+      Object.defineProperty(proto, "adoptedStyleSheets", {
-+        configurable: descriptor.configurable,
-+        enumerable: descriptor.enumerable,
-+        get: descriptor.get,
-+        set
-+      });
++  const listOf = (host2) => Array.from(reflectApply(descriptor.get, host2, []));
++  const tell = (host2, sheets) => {
++    const observed = adoptedHosts.get(host2);
++    if (!observed) return;
++    try {
++      observed.stylesheetManager.adoptStyleSheets(sheets, observed.hostId);
++    } catch (e) {
 +    }
-+  }
++  };
++  const read = followRead((hosts) => hosts.forEach((was, host2) => {
++    const sheets = listOf(host2);
++    if (sheets.length !== was.length || sheets.some((sheet, i) => sheet !== was[i])) tell(host2, sheets);
++  }));
++  followProperty({ prototype: proto }, "adoptedStyleSheets", win, {
++    seen(host2) {
++      if (adoptedHosts.has(host2) && !read.was(host2)) read.set(host2, listOf(host2));
++    },
++    written(host2) {
++      const sheets = listOf(host2);
++      tell(host2, sheets);
++      if (read.was(host2)) read.set(host2, sheets);
++    }
++  });
 +}
 +/**
 + * Hardening, at setRecordHardening: this realm's Document and ShadowRoot setters are replaced
@@ -1324,13 +1496,27 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
  function initAdoptedStyleSheetObserver({
    mirror: mirror2,
    stylesheetManager
-@@ -3096,6 +3340,15 @@ function initAdoptedStyleSheetObserver({
-   if (hostId === null || hostId === -1 || !patchTarget || !originalPropertyDescriptor)
+ }, host2) {
+-  var _a2, _b, _c;
+   let hostId = null;
+   if (host2.nodeName === "#document") hostId = mirror2.getId(host2);
+   else hostId = mirror2.getId(index.host(host2));
+-  const patchTarget = host2.nodeName === "#document" ? (_a2 = host2.defaultView) == null ? void 0 : _a2.Document : (_c = (_b = host2.ownerDocument) == null ? void 0 : _b.defaultView) == null ? void 0 : _c.ShadowRoot;
+-  const originalPropertyDescriptor = (patchTarget == null ? void 0 : patchTarget.prototype) ? Object.getOwnPropertyDescriptor(
+-    patchTarget == null ? void 0 : patchTarget.prototype,
+-    "adoptedStyleSheets"
+-  ) : void 0;
+-  if (hostId === null || hostId === -1 || !patchTarget || !originalPropertyDescriptor)
++  // From the host itself: a page can have another Document in its window, as MooTools puts there.
++  let proto = Object.getPrototypeOf(host2);
++  while (proto && !Object.hasOwn(proto, "adoptedStyleSheets")) proto = Object.getPrototypeOf(proto);
++  const originalPropertyDescriptor = proto && Object.getOwnPropertyDescriptor(proto, "adoptedStyleSheets");
++  if (hostId === null || hostId === -1 || !originalPropertyDescriptor)
      return () => {
      };
 +  if (hardening.enabled)
 +    return observeAdoptedStyleSheets(
-+      patchTarget.prototype,
++      proto,
 +      originalPropertyDescriptor,
 +      host2,
 +      hostId,
@@ -1340,7 +1526,91 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
    Object.defineProperty(host2, "adoptedStyleSheets", {
      configurable: originalPropertyDescriptor.configurable,
      enumerable: originalPropertyDescriptor.enumerable,
-@@ -3163,6 +3416,7 @@ function initStyleDeclarationObserver({
+@@ -3128,21 +3478,74 @@ function initAdoptedStyleSheetObserver({
+ }
+ function initStyleDeclarationObserver({
+   styleDeclarationCb,
++  styleSheetRuleCb,
+   mirror: mirror2,
+   ignoreCSSAttributes,
+   stylesheetManager
+ }, { win }) {
++  const tellRule = (rule, rulesOf) => {
++    const sheet = rule.parentStyleSheet;
++    const { id, styleId } = getIdAndStyleId(sheet, mirror2, stylesheetManager.styleMirror);
++    if (!(id && id !== -1 || styleId && styleId !== -1)) return;
++    const at = getNestedCSSRulePositions(rule, rulesOf);
++    const last = at.pop();
++    const index2 = (n) => at.length > 0 ? [...at, n] : n;
++    const href = sheet.href || sheet.ownerNode && sheet.ownerNode.baseURI;
++    // The viewer puts in before it takes out.
++    styleSheetRuleCb({
++      id,
++      styleId,
++      adds: [{ rule: stringifyRule(rule, href), index: index2(last + 1) }],
++      removes: [{ index: index2(last) }]
++    });
++  };
++  const textOf = ({ part, text }) => reflectApply(text, part, []);
++  const changed = (entry) => entry && textOf(entry) !== entry.was;
++  const read = followRead((rules) => {
++    // Each list is asked for once, however many of its rules have changed: that keeps them in place.
++    const lists = /* @__PURE__ */ new Map();
++    const rulesOf = (parent) => {
++      if (!lists.has(parent)) lists.set(parent, Array.from(parent.cssRules));
++      return lists.get(parent);
++    };
++    rules.forEach((entry, rule) => {
++      if (changed(entry)) tellRule(rule, rulesOf);
++    });
++  });
++  const isTold = (rule) => {
++    const entry = read.was(rule);
++    if (entry) entry.was = textOf(entry);
++  };
++  const follow = (type, name, partType, textName) => {
++    const text = partType && Object.getOwnPropertyDescriptor(partType.prototype, textName).get;
++    return followProperty(type, name, win, {
++      seen: text && ((rule, part) => {
++        if (!read.was(rule)) read.set(rule, { part, text, was: reflectApply(text, part, []) });
++      }),
++      written(rule) {
++        tellRule(rule);
++        isTold(rule);
++      }
++    });
++  };
++  const unfollow = [
++    follow(win.CSSStyleRule, "style", win.CSSStyleDeclaration, "cssText"),
++    follow(win.CSSMediaRule, "media", win.MediaList, "mediaText"),
++    follow(win.CSSStyleRule, "selectorText")
++  ];
+   const setProperty = win.CSSStyleDeclaration.prototype.setProperty;
+   win.CSSStyleDeclaration.prototype.setProperty = new Proxy(setProperty, {
+     apply: callbackWrapper(
+       (target, thisArg, argumentsList) => {
+-        var _a2;
+         const [property, value, priority] = argumentsList;
+         if (ignoreCSSAttributes.has(property)) {
+           return setProperty.apply(thisArg, [property, value, priority]);
+         }
++        const rule = thisArg.parentRule;
++        // What was set by name before this is told before it.
++        if (changed(read.was(rule))) tellRule(rule);
+         const { id, styleId } = getIdAndStyleId(
+-          (_a2 = thisArg.parentRule) == null ? void 0 : _a2.parentStyleSheet,
++          rule == null ? void 0 : rule.parentStyleSheet,
+           mirror2,
+           stylesheetManager.styleMirror
+         );
+@@ -3159,21 +3562,26 @@ function initStyleDeclarationObserver({
+             index: getNestedCSSRulePositions(thisArg.parentRule)
+           });
+         }
+-        return target.apply(thisArg, argumentsList);
++        const result = target.apply(thisArg, argumentsList);
++        isTold(rule);
++        return result;
        }
      )
    });
@@ -1348,15 +1618,39 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
    const removeProperty = win.CSSStyleDeclaration.prototype.removeProperty;
    win.CSSStyleDeclaration.prototype.removeProperty = new Proxy(removeProperty, {
      apply: callbackWrapper(
-@@ -3192,6 +3446,7 @@ function initStyleDeclarationObserver({
+       (target, thisArg, argumentsList) => {
+-        var _a2;
+         const [property] = argumentsList;
+         if (ignoreCSSAttributes.has(property)) {
+           return removeProperty.apply(thisArg, [property]);
+         }
++        const rule = thisArg.parentRule;
++        // What was set by name before this is told before it.
++        if (changed(read.was(rule))) tellRule(rule);
+         const { id, styleId } = getIdAndStyleId(
+-          (_a2 = thisArg.parentRule) == null ? void 0 : _a2.parentStyleSheet,
++          rule == null ? void 0 : rule.parentStyleSheet,
+           mirror2,
+           stylesheetManager.styleMirror
+         );
+@@ -3188,11 +3596,15 @@ function initStyleDeclarationObserver({
+             index: getNestedCSSRulePositions(thisArg.parentRule)
+           });
+         }
+-        return target.apply(thisArg, argumentsList);
++        const result = target.apply(thisArg, argumentsList);
++        isTold(rule);
++        return result;
        }
      )
    });
 +  maskAs(win.CSSStyleDeclaration.prototype.removeProperty, removeProperty, win);
    return callbackWrapper(() => {
++    unfollow.forEach((undo) => undo());
      win.CSSStyleDeclaration.prototype.setProperty = setProperty;
      win.CSSStyleDeclaration.prototype.removeProperty = removeProperty;
-@@ -3307,7 +3562,7 @@ function initSelectionObserver(param) {
+   });
+@@ -3307,7 +3719,7 @@ function initSelectionObserver(param) {
      selectionCb({ ranges });
    });
    updateSelection();
@@ -1365,7 +1659,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
  }
  function initCustomElementObserver({
    doc,
-@@ -3431,6 +3686,18 @@ function mergeHooks(o, hooks) {
+@@ -3431,6 +3843,18 @@ function mergeHooks(o, hooks) {
      customElementCb(...c);
    };
  }
@@ -1384,7 +1678,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
  function initObservers(o, hooks = {}) {
    const currentWindow = o.doc.defaultView;
    if (!currentWindow) {
-@@ -3447,40 +3714,52 @@ function initObservers(o, hooks = {}) {
+@@ -3447,40 +3871,52 @@ function initObservers(o, hooks = {}) {
    const mousemoveHandler = initMoveObserver(o);
    const mouseInteractionHandler = initMouseInteractionObserver(o);
    const scrollHandler = initScrollObserver(o);
@@ -1452,7 +1746,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      cleanupMutationIframe();
      mousemoveHandler();
      mouseInteractionHandler();
-@@ -3488,12 +3767,10 @@ function initObservers(o, hooks = {}) {
+@@ -3488,12 +3924,10 @@ function initObservers(o, hooks = {}) {
      viewportResizeHandler();
      inputHandler();
      mediaInteractionHandler();
@@ -1466,7 +1760,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      pluginHandlers.forEach((h) => h());
    });
  }
-@@ -3568,6 +3845,23 @@ class CrossOriginIframeMirror {
+@@ -3568,6 +4002,23 @@ class CrossOriginIframeMirror {
      return remoteIdToIdMap;
    }
  }
@@ -1490,7 +1784,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
  class IframeManager {
    constructor(options) {
      __publicField(this, "iframes", /* @__PURE__ */ new WeakMap());
-@@ -3591,12 +3885,19 @@ class IframeManager {
+@@ -3591,12 +4042,19 @@ class IframeManager {
        )
      );
      this.mirror = options.mirror;
@@ -1512,7 +1806,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      if (iframeEl.contentWindow)
        this.crossOriginIframeMap.set(iframeEl.contentWindow, iframeEl);
    }
-@@ -3605,6 +3906,11 @@ class IframeManager {
+@@ -3605,6 +4063,11 @@ class IframeManager {
    }
    attachIframe(iframeEl, childSn) {
      var _a2, _b;
@@ -1524,7 +1818,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      this.mutationCb({
        adds: [
          {
-@@ -3621,7 +3927,7 @@ class IframeManager {
+@@ -3621,7 +4084,7 @@ class IframeManager {
      if (this.recordCrossOriginIframes)
        (_a2 = iframeEl.contentWindow) == null ? void 0 : _a2.addEventListener(
          "message",
@@ -1533,7 +1827,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
        );
      (_b = this.loadListener) == null ? void 0 : _b.call(this, iframeEl);
      if (iframeEl.contentDocument && iframeEl.contentDocument.adoptedStyleSheets && iframeEl.contentDocument.adoptedStyleSheets.length > 0)
-@@ -3631,17 +3937,27 @@ class IframeManager {
+@@ -3631,17 +4094,27 @@ class IframeManager {
        );
    }
    handleMessage(message) {
@@ -1564,7 +1858,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      );
      if (transformedEvent)
        this.wrappedEmit(
-@@ -3649,11 +3965,13 @@ class IframeManager {
+@@ -3649,11 +4122,13 @@ class IframeManager {
          crossOriginMessageEvent.data.isCheckout
        );
    }
@@ -1580,7 +1874,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
          this.crossOriginIframeStyleMirror.reset(iframeEl);
          this.replaceIdOnNode(e.data.node, iframeEl);
          const rootId = e.data.node.id;
-@@ -3734,7 +4052,7 @@ class IframeManager {
+@@ -3734,7 +4209,7 @@ class IframeManager {
            case IncrementalSource.Scroll:
            case IncrementalSource.CanvasMutation:
            case IncrementalSource.Input: {
@@ -1589,7 +1883,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
              return e;
            }
            case IncrementalSource.StyleSheetRule:
-@@ -3804,7 +4122,6 @@ class IframeManager {
+@@ -3804,7 +4279,6 @@ class IframeManager {
  }
  class ShadowDomManager {
    constructor(options) {
@@ -1597,7 +1891,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      __publicField(this, "mutationCb");
      __publicField(this, "scrollCb");
      __publicField(this, "bypassOptions");
-@@ -3818,24 +4135,25 @@ class ShadowDomManager {
+@@ -3818,24 +4292,25 @@ class ShadowDomManager {
    }
    init() {
      this.reset();
@@ -1630,7 +1924,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
        initScrollObserver({
          ...this.bypassOptions,
          scrollCb: this.scrollCb,
-@@ -3845,13 +4163,13 @@ class ShadowDomManager {
+@@ -3845,13 +4320,13 @@ class ShadowDomManager {
          mirror: this.mirror
        })
      );
@@ -1646,7 +1940,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
          initAdoptedStyleSheetObserver(
            {
              mirror: this.mirror,
-@@ -3860,14 +4178,13 @@ class ShadowDomManager {
+@@ -3860,14 +4335,13 @@ class ShadowDomManager {
            shadowRoot2
          )
        );
@@ -1663,7 +1957,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
        iframeElement.contentWindow.Element,
        iframeElement.contentDocument
      );
-@@ -3877,20 +4194,22 @@ class ShadowDomManager {
+@@ -3877,20 +4351,22 @@ class ShadowDomManager {
     */
    patchAttachShadow(element, doc) {
      const manager = this;
@@ -1693,7 +1987,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      );
    }
    reset() {
-@@ -3901,7 +4220,7 @@ class ShadowDomManager {
+@@ -3901,7 +4377,7 @@ class ShadowDomManager {
        }
      });
      this.restoreHandlers = [];
@@ -1702,7 +1996,12 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
    }
  }
  var chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-@@ -4455,20 +4774,22 @@ class StylesheetManager {
+@@ -4452,23 +4928,27 @@ class StylesheetManager {
+     __publicField(this, "mutationCb");
+     __publicField(this, "adoptedStyleSheetCb");
+     __publicField(this, "styleMirror", new StyleSheetMirror());
++    /** The ids of what has adopted a sheet. */
++    __publicField(this, "adopters", /* @__PURE__ */ new WeakMap());
      this.mutationCb = options.mutationCb;
      this.adoptedStyleSheetCb = options.adoptedStyleSheetCb;
    }
@@ -1732,14 +2031,14 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
 +      attributes: tagName === "style" ? [] : [
 +        {
 +          id,
-+          attributes: _cssText ? { ...attributes, rel: null, href: null } : { ...attributes, _cssText: "" }
++          attributes: _cssText ? { media: null, title: null, ...attributes, rel: null, href: null } : { media: null, title: null, ...attributes, _cssText: "" }
 +        }
 +      ]
 +    });
    }
    trackLinkElement(linkEl) {
      if (this.trackedLinkElements.has(linkEl)) return;
-@@ -4476,7 +4797,8 @@ class StylesheetManager {
+@@ -4476,13 +4956,18 @@ class StylesheetManager {
      this.trackStylesheetInLinkElement(linkEl);
    }
    adoptStyleSheets(sheets, hostId) {
@@ -1749,15 +2048,55 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      const adoptedStyleSheetData = {
        id: hostId,
        styleIds: []
-@@ -4531,6 +4853,7 @@ class ProcessedNodeManager {
+     };
+     const styles = [];
+     for (const sheet of sheets) {
++      if (!this.adopters.has(sheet)) this.adopters.set(sheet, /* @__PURE__ */ new Set());
++      this.adopters.get(sheet).add(hostId);
++      // One that is switched off is as good as not there.
++      if (sheet.disabled) continue;
+       let styleId;
+       if (!this.styleMirror.has(sheet)) {
+         styleId = this.styleMirror.add(sheet);
+@@ -4499,7 +4984,15 @@ class StylesheetManager {
+     if (styles.length > 0) adoptedStyleSheetData.styles = styles;
+     this.adoptedStyleSheetCb(adoptedStyleSheetData);
+   }
++  tellAdoptersOf(sheet) {
++    for (const id of this.adopters.get(sheet) ?? []) {
++      const host = mirror.getNode(id);
++      const sheets = host && (index.shadowRoot(host) || host).adoptedStyleSheets;
++      if (sheets && sheets.includes(sheet)) this.adoptStyleSheets(sheets, id);
++    }
++  }
+   reset() {
++    this.adopters = /* @__PURE__ */ new WeakMap();
+     this.styleMirror.reset();
+     this.trackedLinkElements = /* @__PURE__ */ new WeakSet();
+   }
+@@ -4531,18 +5024,11 @@ class ProcessedNodeManager {
  }
  let wrappedEmit;
  let takeFullSnapshot;
 +let nextDocument;
  let canvasManager;
  let recording = false;
- try {
-@@ -4644,6 +4967,17 @@ function record(options = {}) {
+-try {
+-  if (Array.from([1], (x) => x * 2)[0] !== 2) {
+-    const cleanFrame = document.createElement("iframe");
+-    document.body.appendChild(cleanFrame);
+-    Array.from = ((_a = cleanFrame.contentWindow) == null ? void 0 : _a.Array.from) || Array.from;
+-    document.body.removeChild(cleanFrame);
+-  }
+-} catch (err) {
+-  console.debug("Unable to override Array.from", err);
+-}
++// Array.from is the browser's own here (packages/agent/src/page-proof.js). rrweb asked once, before any
++// script of the page, and would have replaced the page's.
+ const mirror = createMirror();
+ function record(options = {}) {
+   const {
+@@ -4644,6 +5130,17 @@ function record(options = {}) {
      }
      if (inEmittingFrame) {
        emit == null ? void 0 : emit(eventProcessor(e), isCheckout);
@@ -1775,7 +2114,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      } else if (passEmitsToParent) {
        const message = {
          type: "rrweb",
-@@ -4717,7 +5051,7 @@ function record(options = {}) {
+@@ -4717,7 +5214,7 @@ function record(options = {}) {
          crossOriginIframeStyleMirror: iframeManager.crossOriginIframeStyleMirror
        });
    }
@@ -1784,7 +2123,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
    canvasManager = new CanvasManager({
      recordCanvas,
      mutationCb: wrappedCanvasMutationEmit,
-@@ -4749,7 +5083,7 @@ function record(options = {}) {
+@@ -4749,7 +5246,7 @@ function record(options = {}) {
        stylesheetManager,
        canvasManager,
        keepIframeSrcFn,
@@ -1793,7 +2132,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      },
      mirror
    });
-@@ -4769,8 +5103,12 @@ function record(options = {}) {
+@@ -4769,8 +5266,12 @@ function record(options = {}) {
        isCheckout
      );
      stylesheetManager.reset();
@@ -1807,7 +2146,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      const node = snapshot(document, {
        mirror,
        blockClass,
-@@ -4798,7 +5136,6 @@ function record(options = {}) {
+@@ -4798,7 +5299,6 @@ function record(options = {}) {
        },
        onIframeLoad: (iframe, childSn) => {
          iframeManager.attachIframe(iframe, childSn);
@@ -1815,7 +2154,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
        },
        onStylesheetLoad: (linkEl, childSn) => {
          stylesheetManager.attachLinkElement(linkEl, childSn);
-@@ -4826,8 +5163,8 @@ function record(options = {}) {
+@@ -4826,8 +5326,8 @@ function record(options = {}) {
        );
    };
    try {
@@ -1826,7 +2165,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
        var _a2;
        return callbackWrapper(initObservers)(
          {
-@@ -4922,6 +5259,7 @@ function record(options = {}) {
+@@ -4922,6 +5422,7 @@ function record(options = {}) {
            userTriggeredOnInput,
            collectFonts,
            doc,
@@ -1834,7 +2173,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
            maskInputFn,
            maskTextFn,
            keepIframeSrcFn,
-@@ -4932,7 +5270,7 @@ function record(options = {}) {
+@@ -4932,7 +5433,7 @@ function record(options = {}) {
            iframeManager,
            stylesheetManager,
            shadowDomManager,
@@ -1843,7 +2182,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
            canvasManager,
            ignoreCSSAttributes,
            plugins: ((_a2 = plugins == null ? void 0 : plugins.filter((p) => p.observer)) == null ? void 0 : _a2.map((p) => ({
-@@ -4952,18 +5290,24 @@ function record(options = {}) {
+@@ -4952,18 +5453,24 @@ function record(options = {}) {
      };
      iframeManager.addLoadListener((iframeEl) => {
        try {
@@ -1870,7 +2209,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
      } else {
        handlers.push(
          on("DOMContentLoaded", () => {
-@@ -4988,7 +5332,18 @@ function record(options = {}) {
+@@ -4988,7 +5495,18 @@ function record(options = {}) {
          )
        );
      }
@@ -1889,7 +2228,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
        handlers.forEach((handler) => {
          try {
            handler();
-@@ -4999,7 +5354,8 @@ function record(options = {}) {
+@@ -4999,7 +5517,8 @@ function record(options = {}) {
            }
          }
        });
@@ -1899,7 +2238,7 @@ index 0ac65f2b7908bd96d3b5f4af8a30ad8630beb6fb..19d200093914c34607c2d06ecb258921
        recording = false;
        unregisterErrorHandler();
      };
-@@ -5028,8 +5384,12 @@ record.takeFullSnapshot = (isCheckout) => {
+@@ -5028,8 +5547,12 @@ record.takeFullSnapshot = (isCheckout) => {
    }
    takeFullSnapshot(isCheckout);
  };

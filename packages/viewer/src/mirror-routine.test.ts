@@ -176,6 +176,14 @@ const fakeRrweb = vi.hoisted(() => {
 });
 
 vi.mock("@rrweb/replay", () => ({ Replayer: fakeRrweb.FakeReplayer }));
+/** Whether a copy's stylesheets are on their way, and what is done once they are there. */
+const sheets = vi.hoisted(() => ({ late: false, come: () => {} }));
+vi.mock("./first-look", () => ({
+  awaitStylesheets(_document: Document, shown: () => void) {
+    sheets.come = shown;
+    return sheets.late;
+  },
+}));
 
 import { createMirror, RECONNECT_SNAPSHOT_WAIT_MS, SNAPSHOT_OVERDUE_MS } from "./mirror";
 import { EDITABLE_PATCH_RETRY_MS, EDITABLE_PATCH_WAIT_MS } from "./mirror-editor";
@@ -574,11 +582,13 @@ describe("D10 recovery triggers", () => {
       const waiting: (() => void)[] = [];
       const container = new FakeElement(new FakeDocument());
       const applied = vi.fn();
+      const styled = vi.fn();
       const mirror = createMirror({
         container: container as unknown as HTMLElement,
         pipeline: new EventPipeline(),
         requestResync: vi.fn(),
         onSnapshotApplied: applied,
+        onStyled: styled,
         parkedTabs: 1,
         calm: (work) => waiting.push(work),
       });
@@ -595,7 +605,7 @@ describe("D10 recovery triggers", () => {
           .at(-1)!
           .added.flatMap(({ data }) => (data as { adds?: { node: { id: number } }[] }).adds ?? [])
           .map(({ node }) => node.id);
-      return { mirror, container, calm, added, applied };
+      return { mirror, container, calm, added, applied, styled };
     }
     const built = () => fakeRrweb.FakeReplayer.instances;
     afterEach(() => void (built().length = 0));
@@ -635,6 +645,29 @@ describe("D10 recovery triggers", () => {
       mirror.handle(page(300, 2, "nav"));
       expect(applied).toHaveBeenCalledTimes(2);
       expect(built()[1]!.added).toEqual([]);
+      mirror.teardown();
+    });
+
+    it("is kept from sight without its stylesheets only when its picture has gone", () => {
+      const { mirror, container, calm, styled } = behind();
+      const stage = () => container.children.find(({ className }) => className === "mirror-stage")!;
+      const status = () =>
+        container.children.some(({ className }) => className === "mirror-status");
+      sheets.late = true;
+      mirror.handle(page(10));
+      calm();
+      // The picture is seen, with what the copy fills it in with as good as it is.
+      expect([stage().dataset.unstyled, status()]).toEqual([undefined, false]);
+      mirror.pictured(false);
+      expect([stage().dataset.unstyled, status()]).toEqual(["", true]);
+      mirror.pictured(true);
+      expect([stage().dataset.unstyled, status()]).toEqual([undefined, false]);
+      mirror.pictured(false);
+      sheets.come();
+      expect([stage().dataset.unstyled, status()]).toEqual([undefined, false]);
+      // What of it is where is another matter then.
+      expect(styled).toHaveBeenCalledOnce();
+      sheets.late = false;
       mirror.teardown();
     });
 
@@ -1622,6 +1655,7 @@ describe("D10 recovery triggers", () => {
     expect(fakeRrweb.FakeReplayer.instances[0]?.config.plugins).toEqual([
       expect.objectContaining({ onBuild: expect.any(Function) }),
       expect.objectContaining({ onBuild: expect.any(Function) }),
+      expect.objectContaining({ onBuild: expect.any(Function), settle: expect.any(Function) }),
       expect.objectContaining({ onBuild: expect.any(Function), settle: expect.any(Function) }),
       expect.objectContaining({ handler: expect.any(Function) }),
       expect.objectContaining({ handler: expect.any(Function) }),

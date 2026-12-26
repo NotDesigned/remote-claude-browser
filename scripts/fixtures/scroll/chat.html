@@ -15,6 +15,9 @@
   ?images=<ms>   a picture in every other turn that says no size of its own, and how long the server
                  holds each back
   ?unanchored=1  its style sheet has the browser keep nothing in place over them
+  ?drift=<px>    each turn moves by itself as it is scrolled through the view, from this far below its
+                 place to as far above it
+  ?pinned=1      a block stays in the middle of the view
   ?frame=<url>   an artifact: that page, sandboxed, over the conversation
 
   The page follows its end while it is there, and stops once it sees a person scroll up (a wheel or
@@ -67,6 +70,26 @@
       }
       .unanchored * {
         overflow-anchor: none;
+      }
+      .drift .turn {
+        animation: drift linear both;
+        animation-timeline: view();
+      }
+      @keyframes drift {
+        from {
+          translate: 0 var(--drift);
+        }
+        to {
+          translate: 0 calc(-1 * var(--drift));
+        }
+      }
+      .pinned {
+        position: sticky;
+        top: 40%;
+        height: 120px;
+        margin-bottom: -120px;
+        background: #cde;
+        z-index: 1;
       }
       #thread {
         padding: 0 16px;
@@ -130,10 +153,18 @@
         const hold = params.get("images");
         document.documentElement.classList.toggle("whole", whole);
         document.documentElement.classList.toggle("unanchored", params.has("unanchored"));
+        document.documentElement.classList.toggle("drift", params.has("drift"));
+        document.documentElement.style.setProperty("--drift", `${params.get("drift") ?? 0}px`);
         const scroller = whole ? document.scrollingElement : document.querySelector("#scroller");
         /** Where its events arrive. */
         const target = whole ? document : scroller;
         const thread = document.querySelector("#thread");
+        if (params.has("pinned")) {
+          const pinned = document.createElement("div");
+          pinned.className = "pinned";
+          pinned.textContent = "Pinned";
+          thread.before(pinned);
+        }
         const { now } = scrollProbe;
         let seed = 7;
         const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;

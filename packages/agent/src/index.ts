@@ -38,7 +38,7 @@ import {
   type CanvasSampler,
 } from "./canvas-sampler";
 import { record, setRecordHardening } from "@rrweb/record";
-import { addFontsToSnapshot, installFontCapture, lateFontsEvent } from "./font-capture";
+import { installFontCapture } from "./font-capture";
 import { retainCheckoutIds, type ResettableIframeMirror } from "./frame-ids";
 import { captureDocumentContext } from "./document-context";
 import { followNaturalSizes } from "./natural-size";
@@ -57,7 +57,9 @@ import {
   setStitchKey,
 } from "./stitch";
 import { markScrollEnd } from "./scroll-end";
+import { followPageFonts } from "./page-fonts";
 import { createPaintableWait } from "./paintable";
+import { followPopovers } from "./popovers";
 import { createInSightFirst } from "./in-sight";
 
 /**
@@ -148,19 +150,22 @@ const UNRECORDED_POINTER = {
   let focusReport: ReturnType<typeof startFocusReport> | null = null;
   let canvasSampler: CanvasSampler | null = null;
 
-  const fontCapture = installFontCapture(window, {
-    ...(mask === undefined ? {} : { mask }),
-    // Only after a snapshot, so long after what report() needs (below) is set.
-    onLateFont: () => {
-      const event = lateFontsEvent(record.mirror.getId(document.head), fontCapture.late());
-      if (event !== null) report(event);
-    },
-  });
   const mirrorNode = (nodeId: number): Node | null => record.mirror.getNode(nodeId);
+  const addFonts = followPageFonts({
+    window,
+    eachDocument,
+    eventName: `${config.bridge.inboundEventName}!`,
+    fonts: installFontCapture(window, mask === undefined ? {} : { mask }),
+    nodeOf: mirrorNode,
+    idOf: (node) => record.mirror.getId(node),
+    tell: (event) => report(event),
+  });
   const naturalSizes = followNaturalSizes(window, {
     nodeOf: mirrorNode,
     tell: (event) => report(event),
   });
+
+  const popovers = followPopovers(window, (event) => report(event));
 
   /** Per-document epoch (D1): random uint32, and one more for each document that follows. */
   let nextDocId = crypto.getRandomValues(new Uint32Array(1))[0]!;
@@ -285,14 +290,20 @@ const UNRECORDED_POINTER = {
           eventProcessor: (event) => {
             naturalSizes.before(event);
             scriptAnimations?.(event);
-            const framesFound = captureDocumentContext(event, mirrorNode, naturalSizes.record);
+            const framesFound = captureDocumentContext(
+              event,
+              mirrorNode,
+              naturalSizes.record,
+              popovers.isOpen,
+            );
+            popovers.settle();
             acknowledgeAttachedDocument(event, mirrorNode);
             markScrollEnd(event, mirrorNode);
+            addFonts(event);
             // rrweb processes this initial snapshot in both top-level and cross-origin child
             // recorders. Waiting snapshot commands resume in a microtask, after rrweb finishes the
             // current startup call stack and flips its internal recording flag.
             if (event.type === EventType.FullSnapshot) {
-              addFontsToSnapshot(event.data.node, fontCapture.css());
               recordReadiness.markStarted();
               focusReport?.snapshotTaken();
               // A new snapshot here means new frames in the replay, so what is inside them has to

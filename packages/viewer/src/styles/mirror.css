@@ -44,6 +44,17 @@
   pointer-events: none;
 }
 
+/* A new page whose stylesheets are still on their way (first-look.ts). Not hidden by `visibility`,
+   which would take the focus, and with it a phone's keyboard, from the field somebody types in. */
+.mirror-stage[data-unstyled] {
+  opacity: 0;
+}
+.mirror-stage[data-unstyled] ~ .mirror-status {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
 /* The page in view takes nothing now: it is on its way out, if the switch takes a while, or it
    stands still until the person answers it. As a whole: a picture lies over the page. */
 #mirror-host[data-switching] .mirror-stage,
@@ -108,4 +119,11 @@
   margin: 0;
   place-items: center;
   color: var(--muted);
+  /* Not for the moment that a wait mostly is. */
+  animation: mirror-status var(--motion) var(--motion-delay) backwards;
+}
+@keyframes mirror-status {
+  from {
+    opacity: 0;
+  }
 }
