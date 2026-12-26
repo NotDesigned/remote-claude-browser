@@ -42,6 +42,8 @@ import {
   isCanvasMutation,
   mediaIn,
   restoreContext,
+  type BuildLiveOptions,
+  type BuildResult,
   type LiveState,
   type MirrorRtcOptions,
 } from "./mirror-replayer";
@@ -199,6 +201,18 @@ export interface MirrorOpts {
   rtc?: MirrorRtcOptions;
   /** How many tabs left behind stay built, hidden, so that returning to them is immediate. */
   parkedTabs?: number;
+  /**
+   * Calls back once nobody waits for this browser. A page is put together behind its picture then, a
+   * step at each call; without this, at once.
+   */
+  calm?(work: () => void): void;
+}
+
+/** A page that is put together, on a stage of its own. */
+interface Building {
+  message: Snapshot;
+  stage: HTMLDivElement;
+  steps: ReturnType<typeof buildLive>;
 }
 
 export function createMirror(opts: MirrorOpts): Mirror {
@@ -244,8 +258,17 @@ export function createMirror(opts: MirrorOpts): Mirror {
   let isDriver = true;
   let viewportLimit: Extract<Down, { t: "hello" }>["viewportLimit"];
   let pictured = false;
+  /** Behind its picture, step by step; what comes for the page meanwhile is `held`. */
+  let building: Building | null = null;
 
   const destroyLive = (live: LiveState) => destroyGeneration(opts.rtc, live);
+  /** Pages that are gone, but for their end, which takes this browser's time as well: by their stages. */
+  const ending = new Map<Element, () => void>();
+  const endLater = (stage: Element, end: () => void) => {
+    if (!pictured || opts.calm === undefined) return end();
+    ending.set(stage, end);
+    opts.calm(() => ending.delete(stage) && end());
+  };
   const heldCursors = (): ResumeCursor[] => {
     const held = parked.cursors();
     if (state !== null && !state.needsSnapshot && !held.some((cursor) => cursor.tab === state!.tab))
@@ -253,7 +276,11 @@ export function createMirror(opts: MirrorOpts): Mirror {
     return held;
   };
   const notifyHeld = () => opts.onHeldChange?.(heldCursors());
-  const parked = createParkedPages(opts.parkedTabs ?? 0, destroyLive, () => notifyHeld());
+  const parked = createParkedPages(
+    opts.parkedTabs ?? 0,
+    (live) => endLater(live.stage, () => destroyLive(live)),
+    () => notifyHeld(),
+  );
 
   const applyViewportLayout = () => {
     const live = state;
@@ -293,6 +320,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
    */
   const clearForeground = (keep?: Element) => {
     const hidden = parked.stages();
+    for (const stage of ending.keys()) hidden.add(stage);
+    if (building !== null) hidden.add(building.stage);
     for (const child of [...opts.container.children])
       if (/^mirror-/.test(child.className) && child !== keep && !hidden.has(child)) child.remove();
   };
@@ -439,37 +468,24 @@ export function createMirror(opts: MirrorOpts): Mirror {
     nextFrame: (shown) => afterFrame(opts.container.ownerDocument.defaultView!, shown),
   });
 
-  const rebuild = (message: Snapshot) => {
-    // scripts/perf-load.mjs reads these from the page's performance timeline.
-    const rebuildStart = performance.now();
-    held = null;
-    editor.reset();
-    parts.reset();
-    endTabSwitch();
-    if (message.reason === "nav" || (state !== null && state.tab !== message.tab)) {
-      pendingRestore = null;
-    } else captureInteraction();
-    const restorePoint = pendingRestore;
-    const viewport = state?.tab === message.tab ? state.viewport : null;
-    pendingRestore = null;
-    // The teardown and replacement happen in one synchronous websocket task. Browsers cannot
-    // paint or run the chaos sampler between these operations, so the last good frame remains on
-    // screen until this task commits the new iframe without overlapping two rrweb instances.
-    if (state !== null && state.tab !== message.tab) setAside("正在显示页面…");
-    else discard("正在显示页面…", message.reason !== "nav");
-    parked.drop(message.tab);
-    sync.activeTab = message.tab;
+  const begin = (
+    message: Snapshot,
+    {
+      viewport = null,
+      restorePoint = null,
+      inSteps = false,
+    }: Partial<Pick<BuildLiveOptions, "viewport" | "restorePoint" | "inSteps">> = {},
+  ): Building => {
     const stage = opts.container.ownerDocument.createElement("div");
     stage.className = "mirror-stage";
     const mount = opts.container.ownerDocument.createElement("div");
     mount.className = "mirror-replayer";
     stage.appendChild(mount);
-    clearForeground();
+    if (inSteps) stage.dataset.parked = "true";
     opts.container.appendChild(stage);
-    opts.container.dataset.mirrorState = "building";
-
-    const built = buildLive({
+    const steps = buildLive({
       message,
+      inSteps,
       stage,
       mount,
       viewport,
@@ -496,7 +512,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
               data: { source: IncrementalSource.Scroll, id, x, y, ...(end && { end }) },
             }),
         }),
-      ...(opts.watchReplayer === undefined
+      // One in steps is not in view yet, and what it is told of its scrollers would be taken for that one's.
+      ...(opts.watchReplayer === undefined || inSteps
         ? {}
         : { watchReplayer: (replayer: Replayer) => opts.watchReplayer!(message.tab, replayer) }),
       copyArrives: (replayer) =>
@@ -504,16 +521,117 @@ export function createMirror(opts: MirrorOpts): Mirror {
           ? opts.applying?.(message.tab, replayer, "pictures")
           : undefined,
     });
+    return { message, stage, steps };
+  };
+
+  /** `ready`: it has been put together already. */
+  const rebuild = (message: Snapshot, ready?: { stage: HTMLDivElement; built: BuildResult }) => {
+    // scripts/perf-load.mjs reads these from the page's performance timeline.
+    const rebuildStart = performance.now();
+    if (ready === undefined) stopBuilding();
+    held = null;
+    editor.reset();
+    parts.reset();
+    endTabSwitch();
+    if (message.reason === "nav" || (state !== null && state.tab !== message.tab)) {
+      pendingRestore = null;
+    } else captureInteraction();
+    const restorePoint = pendingRestore;
+    const viewport = state?.tab === message.tab ? state.viewport : null;
+    pendingRestore = null;
+    // The teardown and replacement happen in one synchronous websocket task. Browsers cannot
+    // paint or run the chaos sampler between these operations, so the last good frame remains on
+    // screen until this task commits the new iframe without overlapping two rrweb instances.
+    if (state !== null && state.tab !== message.tab) setAside("正在显示页面…");
+    else discard("正在显示页面…", message.reason !== "nav");
+    parked.drop(message.tab);
+    sync.activeTab = message.tab;
+    building = null;
+    clearForeground(ready?.stage);
+    let built = ready?.built;
+    if (built === undefined) {
+      opts.container.dataset.mirrorState = "building";
+      built = finish(begin(message, { viewport, restorePoint }));
+    }
     if (!built.ok) {
       renderStatus("正在恢复页面…");
       setSnapshotPending(false);
       requestFreshSnapshot(message.tab, `snapshot replay: ${built.detail}`);
       return;
     }
-    state = built.live;
-    state.detachInteraction = opts.attachInteraction?.(message.tab, state.replayer) ?? (() => {});
-    commitSnapshot(state, message);
+    const { live, rest } = built;
+    state = live;
+    if (ready !== undefined) {
+      delete live.stage.dataset.parked;
+      live.detachReplayWatch = opts.watchReplayer?.(live.tab, live.replayer) ?? (() => {});
+      for (const event of rest) if (!addEvent(live, event)) break;
+      if (restorePoint !== null)
+        restoreHooks.restore(live.replayer.iframe, restorePoint, restoreContext(live.replayer));
+    }
+    live.detachInteraction = opts.attachInteraction?.(message.tab, live.replayer) ?? (() => {});
+    commitSnapshot(live, message);
     performance.measure("mirror-rebuild", { start: rebuildStart, detail: message.tab });
+  };
+
+  const finish = ({ steps }: Building): BuildResult => {
+    for (;;) {
+      const step = steps.next();
+      if (step.done) return step.value;
+    }
+  };
+
+  const stopBuilding = () => {
+    const stopped = building;
+    building = null;
+    if (stopped === null) return;
+    const { stage, steps } = stopped;
+    endLater(stage, () => {
+      steps.return({ ok: false, detail: "another page is next" });
+      stage.remove();
+    });
+  };
+
+  /** Shows a page that has been put together, and what came for it since. */
+  const show = ({ message, stage }: Building, built: BuildResult) => {
+    const since = held ?? [];
+    if (!built.ok) rebuild(message);
+    else if (holds(message)) {
+      // Somebody composes in the page that is there still.
+      building = null;
+      destroyLive(built.live);
+      return void held?.push(...since);
+    } else rebuild(message, { stage, built });
+    for (const next of since) mirror.handle(next);
+  };
+
+  /** Puts a page together behind its picture; the one that is there stays until it is ready. */
+  const buildInSteps = (message: Snapshot) => {
+    stopBuilding();
+    // What would be done to another document has no place in this one.
+    if (state?.tab === message.tab && state.epoch !== message.epoch) discard("正在显示页面…");
+    awaitSnapshot(message.tab);
+    // It is here: nothing is overdue.
+    for (const wait of [switchWait, reconnectWait, overdueWait]) wait.clear();
+    held = parts.drain();
+    const current = (building = begin(message, { inSteps: true }));
+    const goOn = () =>
+      opts.calm!(() => {
+        if (building !== current) return;
+        const step = current.steps.next();
+        if (step.done) show(current, step.value);
+        else goOn();
+      });
+    goOn();
+  };
+  /** Not while somebody types in it: that goes on in the new one, which is there at once. */
+  const mayTakeSteps = (message: Snapshot): boolean => {
+    if (!pictured || opts.calm === undefined) return false;
+    const { activeElement } = opts.container.ownerDocument;
+    return (
+      state?.tab !== message.tab ||
+      state.epoch !== message.epoch ||
+      activeElement !== state.replayer.iframe
+    );
   };
 
   /** Whether the page in view took it. */
@@ -633,6 +751,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
     if (tab === sync.activeTab) return;
     parts.settle();
     parts.reset();
+    stopBuilding();
     held = null;
     editor.cancel();
     sync.activeTab = tab;
@@ -741,7 +860,9 @@ export function createMirror(opts: MirrorOpts): Mirror {
               commitSnapshot(state!, msg);
               break;
             case "rebuild":
-              if (!holds(msg)) rebuild(msg);
+              if (holds(msg)) break;
+              if (mayTakeSteps(msg)) buildInSteps(msg);
+              else rebuild(msg);
               break;
             case "ignore":
               break;
@@ -821,6 +942,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
     },
     connectionLost() {
       parts.settle();
+      stopBuilding();
       held = null;
       editor.cancel();
       reconnectWait.clear();
@@ -882,6 +1004,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
     keepTabs: (tabs) => parked.keep(tabs),
     pictured(on) {
       if (on === pictured) return;
+      if (building !== null) show(building, finish(building));
       pictured = on;
       if (state === null || state.tab !== sync.activeTab) return;
       state.animations.quietened();
@@ -892,6 +1015,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
       } else if (media.length > 0) requestFreshSnapshot(state.tab, "its media is seen again");
     },
     teardown() {
+      stopBuilding();
       held = null;
       editor.reset();
       parts.reset();
@@ -899,6 +1023,8 @@ export function createMirror(opts: MirrorOpts): Mirror {
       overdueWait.clear();
       endTabSwitch();
       parked.dropAll();
+      for (const end of ending.values()) end();
+      ending.clear();
       pendingRestore = null;
       discard("页面已停止显示。");
       setSnapshotPending(false);

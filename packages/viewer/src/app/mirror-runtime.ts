@@ -495,6 +495,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     pipeline,
     // Each hidden tab costs this browser its page's memory, which a phone has least of.
     parkedTabs: phone ? 1 : 2,
+    calm,
     restoreHooks,
     arriving: () => socket?.receiving === true,
     rtc: {

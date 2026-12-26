@@ -27,6 +27,8 @@ import { naturalSizeReplay } from "./natural-size";
 import { scriptAnimationReplay } from "./script-animations";
 import { latestRemoteFocus, remoteFocusReplay } from "./remote-focus";
 import type { PartRoom } from "./mirror-room";
+import { inParts, sheetsFirst } from "./mirror-steps";
+import { setRules } from "./px-behind";
 
 type Snapshot = Extract<Down, { t: "snapshot" }>;
 
@@ -173,8 +175,9 @@ const LARGE_ADDS = 500;
  */
 export function forgetLarge(replayer: Replayer, { type, data }: eventWithTime): void {
   if (type !== EventType.IncrementalSnapshot || data.source !== IncrementalSource.Mutation) return;
-  if (data.adds.length >= LARGE_ADDS) replayer.service.state.context.events.splice(2);
+  if (data.adds.length >= LARGE_ADDS) forgetAll(replayer);
 }
+const forgetAll = (replayer: Replayer) => void replayer.service.state.context.events.splice(2);
 
 /** Closes a generation's WebRTC lane, telling the gateway first. */
 export function disposeRtc(
@@ -247,6 +250,11 @@ export function restoreContext(replayer: Replayer): RestoreContext {
 
 export interface BuildLiveOptions {
   message: Snapshot;
+  /**
+   * A part at a time, behind the page's picture and apart from the page in view: after each it can be
+   * left as it is. What follows the page itself in the snapshot is not done to it then, but given back.
+   */
+  inSteps?: boolean;
   /** The new generation's stage, already in the container, and the Replayer's root inside it. */
   stage: HTMLDivElement;
   mount: HTMLDivElement;
@@ -272,24 +280,48 @@ export interface BuildLiveOptions {
 }
 
 export type BuildResult =
-  | { ok: true; live: LiveState }
+  | { ok: true; live: LiveState; rest: eventWithTime[] }
   /** Everything the attempt created is gone, including `mount`. */
   | { ok: false; detail: string };
 
-/** Builds a live Replayer generation from a snapshot. */
-export function buildLive(options: BuildLiveOptions): BuildResult {
+/** A step takes no longer than this, but for its last part: a hand that comes back is heard after it. */
+const STEP_MS = 10;
+
+/** Builds a live Replayer generation from a snapshot, up to the next step at each call. */
+export function* buildLive(options: BuildLiveOptions): Generator<void, BuildResult> {
   const { message, mount, pipeline } = options;
-  const initialEvents: eventWithTime[] = [];
+  const [meta, full] = message.data;
+  const page =
+    options.inSteps && full?.type === EventType.FullSnapshot && meta?.type === EventType.Meta
+      ? inParts(full)
+      : null;
+  let rest = page === null ? [] : message.data.slice(2);
+  const initialEvents: eventWithTime[] = page === null ? [] : [meta!, page.empty];
   const initialCanvas: eventWithTime[] = [];
   let replayer: Replayer | null = null;
   let rtc: LiveRtc | null = null;
   let restore: ReturnType<typeof armRestore> = { apply: () => {}, cancel: () => {} };
   let mediaRestore: ReturnType<typeof armLiveMediaRestore> | null = null;
   let unwatch = () => {};
+  let settled = false;
+  const undo = () => {
+    settled = true;
+    restore.cancel();
+    mediaRestore?.detach();
+    unwatch();
+    disposeRtc(options.rtc, message.tab, rtc);
+    rtc = null;
+    try {
+      replayer?.destroy();
+    } catch {
+      // mount.remove() below is the final cleanup path.
+    }
+    mount.remove();
+  };
   const scriptAnimations = scriptAnimationReplay(options.quiet);
   try {
     // Sampled canvases have their own compositor. Never send canvas commands to rrweb.
-    for (const event of message.data) {
+    for (const event of page === null ? message.data : []) {
       if (isCanvasMutation(event)) initialCanvas.push(event);
       else {
         const processed = pipeline.run(event, { tab: message.tab, nowMs: options.now() });
@@ -393,19 +425,40 @@ export function buildLive(options: BuildLiveOptions): BuildResult {
     replayer.startLive(lastTs);
     mediaRestore.restoreAfterStartLive();
     restore.apply();
-  } catch (cause) {
-    restore.cancel();
-    mediaRestore?.detach();
-    unwatch();
-    disposeRtc(options.rtc, message.tab, rtc);
-    rtc = null;
-    try {
-      replayer?.destroy();
-    } catch {
-      // mount.remove() below is the final cleanup path.
+
+    if (page !== null) {
+      const nodes = replayer.getMirror();
+      const view = iframe.contentWindow!;
+      const sheets = sheetsFirst(rest, (id) => nodes.getNode(id) !== null);
+      rest = sheets.rest;
+      for (const event of sheets.sheets) replayer.addEvent(event);
+      setRules(view.document, true);
+      yield;
+      let since = performance.now();
+      for (const part of page.parts) {
+        replayer.addEvent(part);
+        forgetAll(replayer);
+        // Laid out now, its time is in this step's.
+        void view.document.documentElement.scrollHeight;
+        if (performance.now() - since < STEP_MS) continue;
+        yield;
+        since = performance.now();
+      }
+      yield;
+      naturalSizes.settle();
+      for (const { id, left, top } of page.scrolled)
+        (nodes.getNode(id) as Element | null)?.scrollTo({ left, top, behavior: "instant" });
+      view.scrollTo({ ...page.empty.data.initialOffset, behavior: "instant" });
+      // Nobody listens yet, and that these have scrolled is told before the next step.
+      yield;
     }
-    mount.remove();
+    settled = true;
+  } catch (cause) {
+    undo();
     return { ok: false, detail: cause instanceof Error ? cause.message : String(cause) };
+  } finally {
+    // Left as it is.
+    if (!settled) undo();
   }
 
   const built = replayer;
@@ -434,7 +487,7 @@ export function buildLive(options: BuildLiveOptions): BuildResult {
     ),
   };
   for (const event of initialCanvas) void live.canvas.apply(event);
-  return { ok: true, live };
+  return { ok: true, live, rest };
 }
 
 /** The videos and sounds of a page, and of the pages in it. */

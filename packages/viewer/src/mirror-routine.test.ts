@@ -79,15 +79,24 @@ const fakeRrweb = vi.hoisted(() => {
       this.service = { state: { context: { events: [...events] } } };
       this.mediaElements = FakeReplayer.nextMediaElements;
       FakeReplayer.nextMediaElements = [];
+      const contentDocument = {
+        close: vi.fn(),
+        querySelectorAll: () => this.mediaElements,
+        querySelector: () => null,
+        activeElement: null,
+        adoptedStyleSheets: [],
+        defaultView: {
+          CSSStyleSheet: class {
+            replaceSync() {}
+          },
+        },
+        documentElement: { scrollHeight: 0 },
+      };
       this.iframe = {
         sandbox: ["allow-same-origin", "allow-scripts"],
         style: { pointerEvents: "none" },
-        contentDocument: {
-          close: vi.fn(),
-          querySelectorAll: () => this.mediaElements,
-          querySelector: () => null,
-          activeElement: null,
-        },
+        contentDocument,
+        contentWindow: { document: contentDocument, scrollTo: vi.fn() },
         setAttribute: vi.fn((name: string, value: string) => {
           this.iframeAttributes.set(name, value);
         }),
@@ -536,6 +545,133 @@ describe("D10 recovery triggers", () => {
       mirror.selectTab("T2");
       mirror.handle({ t: "snapshot", tab: "T2", epoch: 1, seq: 1, data: [full(1100)] });
       expect(capture).toHaveBeenCalledOnce();
+      mirror.teardown();
+    });
+  });
+
+  describe("a page behind its picture", () => {
+    /** A page of so many paragraphs. */
+    const page = (paragraphs: number, epoch = 1, reason?: "nav") => {
+      const element = (id: number, tagName: string, childNodes: unknown[] = []) => ({
+        ...{ type: 2, id, tagName, attributes: {}, childNodes },
+      });
+      const body = Array.from({ length: paragraphs }, (_, at) =>
+        element(10 + 2 * at, "p", [{ type: 3, id: 11 + 2 * at, textContent: String(at) }]),
+      );
+      const html = element(2, "html", [element(3, "head"), element(4, "body", body)]);
+      const node = { type: 0, id: 1, childNodes: [html] };
+      const data = { node, initialOffset: { left: 0, top: 0 } };
+      return {
+        ...{ t: "snapshot" as const, tab: "T1", epoch, seq: 1, ...(reason && { reason }) },
+        data: [meta(1000, 400, 800), { type: EventType.FullSnapshot, timestamp: 1000, data }],
+      } as unknown as Extract<
+        Parameters<ReturnType<typeof createMirror>["handle"]>[0],
+        { t: "snapshot" }
+      >;
+    };
+    function behind() {
+      fakeRrweb.FakeReplayer.instances.length = 0;
+      const waiting: (() => void)[] = [];
+      const container = new FakeElement(new FakeDocument());
+      const applied = vi.fn();
+      const mirror = createMirror({
+        container: container as unknown as HTMLElement,
+        pipeline: new EventPipeline(),
+        requestResync: vi.fn(),
+        onSnapshotApplied: applied,
+        parkedTabs: 1,
+        calm: (work) => waiting.push(work),
+      });
+      mirror.selectTab("T1");
+      mirror.pictured(true);
+      /** Nobody waits for the browser, as often as something is left to do. */
+      const calm = (times = Infinity) => {
+        let steps = 0;
+        for (; waiting.length > 0 && steps < times; steps++) waiting.shift()!();
+        return steps;
+      };
+      const added = () =>
+        fakeRrweb.FakeReplayer.instances
+          .at(-1)!
+          .added.flatMap(({ data }) => (data as { adds?: { node: { id: number } }[] }).adds ?? [])
+          .map(({ node }) => node.id);
+      return { mirror, container, calm, added, applied };
+    }
+    const built = () => fakeRrweb.FakeReplayer.instances;
+    afterEach(() => void (built().length = 0));
+
+    it("is put together only while nobody waits for the browser, a part at a time", () => {
+      const { mirror, calm, added, applied } = behind();
+      // No part is so fast that the next one is made in the same step.
+      const clock = vi.spyOn(performance, "now");
+      let at = 0;
+      clock.mockImplementation(() => (at += 100));
+      mirror.handle(page(300));
+      mirror.handle({ t: "delta", tab: "T1", epoch: 1, seq: 2, data: [delta(1001)] });
+      expect(built()).toHaveLength(0);
+      calm(2);
+      const some = added().length;
+      expect(some).toBeGreaterThan(0);
+      expect(some).toBeLessThan(200);
+      expect(applied).not.toHaveBeenCalled();
+      expect(mirror.getEpoch("T1")).toBeUndefined();
+      calm();
+      clock.mockRestore();
+      expect(added()).toEqual(Array.from({ length: 600 }, (_, node) => 10 + node));
+      expect(applied).toHaveBeenCalledOnce();
+      // And what came for it meanwhile, once it is all there.
+      expect(built()[0]!.added.at(-1)!.timestamp).toBe(1001);
+      expect(mirror.resumeCursor()).toEqual({ tab: "T1", epoch: 1, nextSeq: 3 });
+      mirror.teardown();
+    });
+
+    it("is there at once when its picture ends, and as one page when it has none", () => {
+      const { mirror, calm, added, applied } = behind();
+      mirror.handle(page(300));
+      calm(1);
+      mirror.pictured(false);
+      expect(applied).toHaveBeenCalledOnce();
+      expect(added()).toHaveLength(600);
+      mirror.handle(page(300, 2, "nav"));
+      expect(applied).toHaveBeenCalledTimes(2);
+      expect(built()[1]!.added).toEqual([]);
+      mirror.teardown();
+    });
+
+    it("is given up for another tab, and for a newer page of its own", () => {
+      const { mirror, container, calm, applied } = behind();
+      mirror.handle(page(300));
+      calm(2);
+      mirror.handle(page(300, 2, "nav"));
+      calm(3);
+      expect(built().map(({ destroyed }) => destroyed)).toEqual([true, false]);
+      mirror.selectTab("T2");
+      calm();
+      expect(built().map(({ destroyed }) => destroyed)).toEqual([true, true]);
+      expect(applied).not.toHaveBeenCalled();
+      expect(container.children.filter(({ className }) => className === "mirror-stage")).toEqual(
+        [],
+      );
+      mirror.teardown();
+    });
+
+    it("leaves the one before in place until it is ready, unless that is another document", () => {
+      const { mirror, calm } = behind();
+      mirror.handle(page(10));
+      calm();
+      const first = mirror.getReplayer();
+      expect(first).toBe(built()[0]);
+      mirror.handle({ t: "resync", tab: "T1" });
+      mirror.handle(page(300));
+      calm(1);
+      expect(mirror.getReplayer()).toBe(first);
+      calm();
+      expect(mirror.getReplayer()).toBe(built()[1]);
+      mirror.handle(page(300, 2, "nav"));
+      // Nothing typed into the one that has gone would get anywhere.
+      expect(mirror.getReplayer()).toBeNull();
+      calm();
+      expect(mirror.getEpoch("T1")).toBe(2);
       mirror.teardown();
     });
   });
