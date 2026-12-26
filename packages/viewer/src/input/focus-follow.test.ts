@@ -92,6 +92,8 @@ function setup(
   const focusMirror = vi.fn();
   const press = { outstanding: false };
   const typed = { outstanding: false };
+  /** Fields that lie behind the page's picture. */
+  const unseen = new Set<FakeElement>();
   const follower = createFocusFollower({
     rootDoc: doc as unknown as Document,
     getNode: (id) => (nodes.get(id) ?? null) as unknown as Node | null,
@@ -102,9 +104,10 @@ function setup(
     handOver,
     pressOutstanding: () => press.outstanding,
     outstanding: () => typed.outstanding,
+    sees: (field) => !unseen.has(field as unknown as FakeElement),
   });
   follower.watch(doc as unknown as Document);
-  return { doc, body, field, follower, hidden, focusMirror, nodes, press, typed };
+  return { doc, body, field, follower, hidden, focusMirror, nodes, press, typed, unseen };
 }
 
 const key = (target: FakeElement, k: string, extra: Record<string, unknown> = {}) =>
@@ -298,6 +301,24 @@ describe("focus following", () => {
         expect(doc.activeElement).toBe(next);
         expect(doc.selection.setBaseAndExtent).toHaveBeenCalledWith(next, 0, next, 0);
       }
+    });
+
+    it.each([
+      ["in the same change", false],
+      ["after it", true],
+    ])("goes on in it, seen through the picture or not yet, told so %s", async (_, later) => {
+      const { doc, next, follower, hidden, nodes, unseen } = replaced(true);
+      nodes.set(6, next);
+      unseen.add(next);
+      if (later) await Promise.resolve();
+      follower.remoteFocus({ id: 6, editable: true });
+      follower.remoteFocus({ id: 6, editable: true });
+      expect(doc.activeElement).toBe(next);
+      expect(hidden.focus).not.toHaveBeenCalled();
+      // It stays behind the picture after all, and another report says that the page is there.
+      follower.look();
+      follower.remoteFocus({ id: 6, editable: true });
+      expect(hidden.focus).toHaveBeenCalled();
     });
 
     it("carries the keys as the page's text, not as typing", async () => {

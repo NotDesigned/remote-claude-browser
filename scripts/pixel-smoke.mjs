@@ -308,6 +308,12 @@ try {
   );
   assert.equal(await page.locator("#mirror-host iframe").count(), 1);
   checks.returnToDomRenegotiates = true;
+  // As in any browser, and as in its picture.
+  const ground = await page
+    .locator("#mirror-host iframe")
+    .evaluate((frame) => frame.ownerDocument.defaultView.getComputedStyle(frame).backgroundColor);
+  assert.equal(ground, "rgb(255, 255, 255)");
+  checks.pageWithoutBackgroundIsWhite = true;
   await screenshot(page.locator("#shell-status"), "toolbar-fixture.png");
   await writeArtifact(
     "pixel-smoke.json",

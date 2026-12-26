@@ -118,15 +118,17 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
   const now = options.now ?? Date.now;
   const docs = new Set<Document>();
 
+  /**
+   * The field that has just taken the place of the one typed in, and focus with that. Whether it is seen,
+   * as the one before was, is known only once the picture over it has been looked at (`look`).
+   */
+  let inPlace: Element | null = null;
   const mirrorField = (focus: RemoteFocus): Element | null => {
     if (focus.id < 0) return null;
     const node = options.getNode(focus.id);
-    return isElement(node) &&
-      node.isConnected &&
-      isTextEditable(node) &&
-      options.sees?.(node) !== false
-      ? node
-      : null;
+    if (!isElement(node) || !node.isConnected || !isTextEditable(node)) return null;
+    const isKnown = node === inPlace || takesPlace(node) || options.sees?.(node) !== false;
+    return isKnown ? node : null;
   };
   const hiddenHasFocus = () => options.hiddenKeyboard()?.hasFocus() === true;
   /** Someone selecting text here to copy it would lose the selection to a focus change. */
@@ -183,6 +185,11 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
       : ((field as HTMLInputElement).value ?? "");
   /** The field (an editing host itself) last typed in: once the page removes it, see carryInto. */
   let typedIn: Element | null = null;
+  /** Whether the page has put a field where the one was that was typed in a moment ago. */
+  const takesPlace = (field: Element): boolean =>
+    typedIn?.isConnected === false &&
+    now() - typedAt <= STRANDED_TYPING_MS &&
+    replacementOf(typedIn, field.ownerDocument) === field;
   /**
    * Keys typed after sending, before the page's new field reached this replay, went into the old
    * one, and the gateway typed them into the page's new field. They go on in `field` too, or its
@@ -190,6 +197,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
    */
   const carryInto = (field: Element, gone: Element) => {
     typedIn = null;
+    inPlace = field;
     // The replay was further behind: `gone` showed a field the page had removed already.
     if (options.handOver(gone, field)) return;
     const sent = textAtEnter.get(gone);
@@ -230,14 +238,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
         if ((field as HTMLElement).isContentEditable) caretToEnd(field as HTMLElement);
       }
       // Focus follows the page into the field it put in place of the one being typed in.
-      const gone = typedIn;
-      if (
-        gone !== null &&
-        !gone.isConnected &&
-        now() - typedAt <= STRANDED_TYPING_MS &&
-        replacementOf(gone, field.ownerDocument) === field
-      )
-        carryInto(field, gone);
+      if (takesPlace(field)) carryInto(field, typedIn!);
       return true;
     }
     const hidden = options.hiddenKeyboard();
@@ -249,6 +250,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
   const follower: FocusFollower = {
     current: () => remote,
     look() {
+      inPlace = null;
       if (remote !== null && !early && hiddenHasFocus()) follower.remoteFocus(remote);
     },
     settled(edit) {
