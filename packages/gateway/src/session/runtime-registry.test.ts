@@ -319,7 +319,14 @@ describe("session runtime registry", () => {
   it.each([
     ["it slept", (r: Registry, record: ClientRecord) => r.sleep(record.sid, record)],
     ["its browser died or was changed", (r: Registry, { sid }: ClientRecord) => r.teardown(sid)],
-    ["the gateway stopped", (r: Registry) => r.stopAll(() => {})],
+    [
+      "the gateway stopped",
+      (r: Registry) =>
+        r.stopAll(
+          async () => {},
+          () => {},
+        ),
+    ],
   ])("opens a session's pages again after %s", async (_, end) => {
     const { registry, acquire, sessions } = await fixture();
     const record = await acquire();
@@ -519,25 +526,38 @@ describe("session runtime registry", () => {
     expect(registry.isStarted(sid)).toBe(false);
   });
 
-  it("waits at shutdown for a browser that is still starting, and stops it too", async () => {
-    const { registry, begin } = await slowStarts();
-    const { started, finish } = await begin("a");
-    const stopping = registry.stopAll(() => {});
-    finish();
-    const runtime = await started;
-    await stopping;
-    expect(runtime.stop).toHaveBeenCalledOnce();
+  it("gives up the starts at shutdown, and leaves none behind", async () => {
+    const { registry, begin, state } = await slowStarts({ givesUp: true });
+    const { sid, started } = await begin("a");
+    const refused = expect(started).rejects.toMatchObject({ code: "SERVICE_STOPPING" });
+    state.stopping = true;
+    await registry.stopAll(
+      async () => {},
+      () => {},
+    );
+    await refused;
+    expect(registry.isStarted(sid)).toBe(false);
   });
 
-  it("stops every runtime at shutdown and reports failures", async () => {
-    const { registry, acquire } = await fixture();
-    const a = await registry.ensure((await acquire("u/d", "a")).sid);
-    const b = await registry.ensure((await acquire("u/d", "b")).sid);
-    a.stop.mockRejectedValueOnce(new Error("stuck"));
+  it("closes the browsers at shutdown without waiting for windows, and all of them at once", async () => {
+    const { registry, acquire, sessions } = await fixture();
+    const [a, b] = [await acquire("u/d", "a"), await acquire("u/d", "b")];
+    const runtimes = [await registry.ensure(a.sid), await registry.ensure(b.sid)];
+    // Its Chrome does not answer: only that it is killed ends the wait for its windows.
+    const killed = deferred<void>();
+    runtimes[0]!.stop.mockReturnValue(killed.promise);
+    const closeBrowsers = vi.fn(async () => {
+      expect(runtimes.map(({ stop }) => stop.mock.calls.length)).toEqual([1, 1]);
+      // Whatever cuts the rest short, the tabs are safe.
+      expect(sessions.get(a.sid)?.windows?.urls).toHaveLength(2);
+      killed.reject(new Error("Target closed"));
+      // The other browsers take a moment longer.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
     const reported: unknown[] = [];
-    await registry.stopAll((error) => reported.push(error));
-    expect(b.stop).toHaveBeenCalledOnce();
-    expect(reported).toHaveLength(1);
+    await registry.stopAll(closeBrowsers, (error) => reported.push(error));
+    expect(closeBrowsers).toHaveBeenCalledOnce();
+    expect(reported).toEqual([]);
     expect(registry.size).toBe(0);
   });
 });

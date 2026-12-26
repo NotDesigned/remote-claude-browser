@@ -308,15 +308,26 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
         if (!current || current !== token || deps.isOnline(sid)) return;
         await teardown(sid, { afterStop: () => deps.sessions.setSleeping(current, true) });
       }),
-    /** Shutdown: stop every runtime, those still starting too, and forget them all. */
-    async stopAll(report: (error: unknown) => void): Promise<void> {
+    /**
+     * Shutdown: gives up the starts and closes the browsers, which is what closes their windows; to
+     * wait for each window first could take longer than the service is given.
+     */
+    async stopAll(
+      closeBrowsers: () => Promise<void>,
+      report: (error: unknown) => void,
+    ): Promise<void> {
       // First of all: whatever cuts the rest short, the next gateway opens the same tabs.
       for (const sid of runtimes.keys()) await saveWindows(sid).catch(report);
       const starts = [...pending.values()];
       for (const { cancel } of starts)
         cancel.abort(new ClientSessionError(503, "SERVICE_STOPPING", "服务正在重启"));
-      await Promise.allSettled(starts.map(({ started }) => started));
-      for (const runtime of runtimes.values()) await runtime.stop().catch(report);
+      // A window that its browser takes along may say so; it is gone either way.
+      const ended = Promise.allSettled([
+        ...[...runtimes.values()].map((runtime) => runtime.stop()),
+        ...starts.map(({ started }) => started),
+      ]);
+      await closeBrowsers();
+      await ended;
       runtimes.clear();
       pending.clear();
       stuck.clear();

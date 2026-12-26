@@ -124,6 +124,7 @@ export async function createClientRuntime(
       "CLIENT_RESOURCES",
       "内存较紧张，请等待离线会话自动回收后重试",
     );
+  signal.throwIfAborted();
   const account = await timed("profile", () =>
     untilAborted(deps.openAccount(deps.sessions.profileOf(sid)), signal),
   );

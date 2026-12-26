@@ -746,8 +746,10 @@ export async function startClientGateway(
     await cpaWatch?.stop();
     await cpaRuntime?.drain();
     await lock.run(async () => {
-      await registry.stopAll((error) => console.error("shutdown of a workspace failed", error));
-      await step("browsers", accounts.closeAll);
+      await registry.stopAll(
+        () => step("browsers", accounts.closeAll),
+        (error) => console.error("the tabs of a workspace were not saved", error),
+      );
       await remoteCc.close();
       for (const [part, store] of Object.entries({
         userStore,
