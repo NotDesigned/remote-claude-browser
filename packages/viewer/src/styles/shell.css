@@ -191,12 +191,20 @@ body {
   cursor: default;
   user-select: none;
 }
+.tab-group > [role="status"] {
+  display: flex;
+}
+.tab-group > .tab-close {
+  width: 20px;
+  height: 20px;
+  /* At the end of the title's own ground. */
+  margin-left: calc(-1 * var(--space-5));
+}
 .tab-group-title {
   box-sizing: border-box;
-  max-width: 160px;
-  min-width: var(--space-4);
+  max-width: 180px;
   min-height: 22px;
-  padding: 0 var(--space-2);
+  padding: 0 var(--space-5) 0 var(--space-2);
   overflow: hidden;
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--group) 24%, transparent);
@@ -534,6 +542,9 @@ kbd {
     width: 1px;
     height: 1px;
     clip-path: inset(50%);
+  }
+  #shell:not([data-bars]) .tab-group > .tab-close {
+    display: none;
   }
   #shell:not([data-bars]) .tab-mark {
     display: block;

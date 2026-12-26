@@ -296,6 +296,18 @@ describe("shared-browser client scopes", () => {
       pool.dispose();
     });
 
+    it("ends the tab group of its own page only, also from the page's panel", async () => {
+      const ungroup = vi.fn(async () => {});
+      const { browser, pool, a, b } = setup({ ungroup });
+      await openPage(browser, a, page("shop"));
+      await a.openClaudePanel("shop");
+      await a.ungroup("panel-shop");
+      expect(ungroup.mock.calls).toEqual([["shop"]]);
+      await expect(b.ungroup("shop")).rejects.toThrow("not the session's");
+      expect(ungroup).toHaveBeenCalledOnce();
+      pool.dispose();
+    });
+
     it("opens one panel for two presses in a row", async () => {
       const { browser, claude, pool, a } = setup();
       await openPage(browser, a, page("shop"));

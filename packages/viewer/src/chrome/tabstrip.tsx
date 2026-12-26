@@ -163,19 +163,28 @@ export function TabStrip({
             return [
               <span
                 className="tab-group"
-                role="status"
-                id={group.label}
                 data-group
                 style={group.colour}
                 title={group.title}
                 key={group.label}
               >
-                <span className="sr-only">标签页组</span>
-                <span className="tab-group-title">
-                  {group.mark && <span aria-hidden="true">{group.mark}</span>}
-                  {group.name}
+                <span role="status" id={group.label}>
+                  <span className="sr-only">标签页组</span>
+                  <span className="tab-group-title">
+                    {group.mark && <span aria-hidden="true">{group.mark}</span>}
+                    {group.name}
+                  </span>
+                  {group.state && <span className="sr-only">{group.state}</span>}
                 </span>
-                {group.state && <span className="sr-only">{group.state}</span>}
+                <button
+                  className="tab-close"
+                  type="button"
+                  aria-label={`取消标签页组 ${group.name}`}
+                  title="取消标签页组：标签页留着，Claude 不再操作它们"
+                  onClick={() => send({ t: "nav", tab: tab.id, action: "ungroup" })}
+                >
+                  <Icon name="close" />
+                </button>
               </span>,
               shown,
             ];

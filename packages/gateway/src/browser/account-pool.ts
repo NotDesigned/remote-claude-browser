@@ -221,6 +221,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
       onSignedIn: () => leaveSignInPages(deps.workspacesOn(id), pool, report),
       onLoginState: login.observe,
       placeOf: extension?.placeOf,
+      ungroup: extension?.ungroup,
       claude:
         hasClaude && extension ? createClaudeExtension(browser, extension, standIn?.id) : undefined,
     });

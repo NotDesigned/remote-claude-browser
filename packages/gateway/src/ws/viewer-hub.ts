@@ -284,6 +284,8 @@ export function createViewerHub(deps: ViewerHubDeps) {
           return bringToFront(runtime, message);
         case "claude":
           return openClaudePanel(runtime, message.tab);
+        case "ungroup":
+          return runtime.browser.ungroup(message.tab);
         case "close":
           return runtime.tabs.handle(message, async () => runtime.dialogs.onClose(message.tab));
         default:
