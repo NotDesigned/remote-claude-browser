@@ -1,8 +1,9 @@
 /**
  * Nested cross-origin frames send their documents once after loading, and not again for a font that a
  * script adds later: a frame's document sent again rebuilds it in the replay, under whoever is
- * already using it. A frame that comes back from another site is followed. AGENT_BUNDLE_PATH runs the
- * check against another build of the agent.
+ * already using it. A frame that comes back from another site is followed. One of the page's own site is
+ * sent before its last picture is there. AGENT_BUNDLE_PATH runs the check against another build of the
+ * agent.
  */
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -60,9 +61,12 @@ const SITE = {
     onmessage = ({ data }) => data === "paid" && location.replace("http://127.0.0.1:${port}/paid");
   </script>`,
   "/paid": () => `<!doctype html><p>Payment accepted</p>`,
+  "/album": () => `<!doctype html><p>Album</p><iframe src="/photos"></iframe>`,
+  "/photos": () => `<!doctype html><p>Photos of today</p><img src="/never.png">`,
 };
 const server = createServer((request, response) => {
   if (request.url === "/late.css") return void setTimeout(() => response.end(), 1_000);
+  if (request.url === "/never.png") return;
   response.setHeader("content-type", "text/html").end(SITE[request.url]?.() ?? "");
 });
 await new Promise((done) => server.listen(0, done));
@@ -140,6 +144,15 @@ try {
     })
     .catch(() => assert.fail("the page a frame came back to was not sent"));
   console.log("Frames acceptance: a frame that comes back to the page's own site is followed.");
+
+  const album = await newPage();
+  await album.goto(`http://127.0.0.1:${port}/album`, { waitUntil: "domcontentloaded" });
+  await album
+    .waitForFunction(() => window.__mirror_chunks.join("").includes("Photos of today"), {
+      timeout: 5_000,
+    })
+    .catch(() => assert.fail("a frame waits for a picture that does not come"));
+  console.log("Frames acceptance: a frame is sent before all in it has loaded.");
 } finally {
   await browser.close();
   server.close();
