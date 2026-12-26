@@ -57,6 +57,8 @@ export interface PxView {
   keyboard(): PxKeyboard | null;
   /** Whether a hand is on the picture, or what it scrolled has not come to rest. */
   busy(): boolean;
+  /** The box that it is in has another size. */
+  resized(): void;
   /**
    * A wheel, or a finger that scrolls, over a document seen through the picture scrolls the picture,
    * unless something there that `scrolls` by itself can still go that way.
@@ -103,6 +105,15 @@ export function createPxView(options: PxViewOptions): PxView {
     surface = null;
   };
 
+  /** One that is of the page in another width, as before a phone was turned, is not the page's place. */
+  const compareWidth = () => {
+    const canvas = shown();
+    if (canvas === null) return;
+    const off = logicalSize(canvas).width - options.container.clientWidth;
+    if (Math.abs(off) > 1) canvas.dataset.otherWidth = "";
+    else delete canvas.dataset.otherWidth;
+  };
+
   const painted = (tab: TabId, view: PixelSurface) => {
     if (view.input === undefined) {
       options.container.append(view.canvas);
@@ -115,6 +126,7 @@ export function createPxView(options: PxViewOptions): PxView {
         beforePress: options.beforePress,
       });
     }
+    compareWidth();
     options.onPaint?.();
   };
 
@@ -223,6 +235,7 @@ export function createPxView(options: PxViewOptions): PxView {
       const last = kept.get(tab);
       if (last) options.container.append(last);
     },
+    resized: compareWidth,
     getCanvas: shown,
     said: (tab) => said.get(tab),
     keyboard: () => surface?.input?.keyboard ?? null,

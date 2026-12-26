@@ -477,6 +477,7 @@ export function createPresentation(options: PresentationOptions) {
     },
     resized() {
       mirror.refreshViewportLayout();
+      pixels?.resized();
       fields.update();
       scheduleViewport(RESIZE_SETTLE_MS);
     },

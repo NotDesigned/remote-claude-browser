@@ -266,7 +266,9 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
     const at = frame.getBoundingClientRect();
     const scale = at.width / (frame.clientWidth || 1);
     const holes: Box[] = [];
-    for (const field of aside === undefined ? shown.keys() : []) {
+    // A picture of the page in another width has nothing where the copy has it by now.
+    const isSeenThrough = aside === undefined && canvas.dataset.otherWidth === undefined;
+    for (const field of isSeenThrough ? shown.keys() : []) {
       let box = settled(field, frame.contentDocument);
       if (box === null) continue;
       // The picture of one moves with the hand, and the copy may not.

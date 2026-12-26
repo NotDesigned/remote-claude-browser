@@ -59,7 +59,11 @@ function setup({ glass, film, behind }: { glass?: boolean; film?: Box; behind?: 
   });
   const other = behind && fieldAt(() => behind);
   const here = other ? [field, other] : [field];
-  const canvas = { style: { clipPath: "" }, getBoundingClientRect: whole };
+  const canvas = {
+    dataset: {} as Record<string, string>,
+    style: { clipPath: "" },
+    getBoundingClientRect: whole,
+  };
   const frame = { contentDocument: document, clientWidth: 400, getBoundingClientRect: whole };
   const all: ScrollArea[] = [{ x: 0, y: 0, w: 400, h: 700, top: 0, max: 900, still: [] }];
   const fields = createFieldHoles({
@@ -75,6 +79,7 @@ function setup({ glass, film, behind }: { glass?: boolean; film?: Box; behind?: 
   });
   return {
     fields,
+    canvas,
     looks: () => looks,
     seen: () => canvas.style.clipPath !== "",
     /** Whether the page is seen through the picture there. */
@@ -272,4 +277,17 @@ it("gets lower here only when the page has the text and its picture shows it", (
   pageTakes(2);
   tick(32);
   expect(isAsHighAs(20)).toBe(true);
+});
+
+it("is not seen through a picture from before the phone was turned", () => {
+  const { fields, canvas, seen, says } = setup();
+  says(50);
+  canvas.dataset.otherWidth = "";
+  fields.update();
+  vi.advanceTimersByTime(16);
+  expect(seen()).toBe(false);
+  delete canvas.dataset.otherWidth;
+  fields.painted();
+  vi.advanceTimersByTime(16);
+  expect(seen()).toBe(true);
 });

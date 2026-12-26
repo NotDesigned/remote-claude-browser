@@ -136,6 +136,7 @@ class FakeCanvas {
 
 class FakeContainer {
   readonly dataset: Record<string, string> = {};
+  clientWidth = 800;
   /** What lies over the page. */
   over: FakeCanvas | null = null;
   readonly canvas = new FakeCanvas();
@@ -233,6 +234,28 @@ function pixelInputFixture() {
   const input = [...container.inputs][0]!;
   return { container, view, input, image, sent };
 }
+
+it("knows a picture of the page from before the phone was turned, until the next one", () => {
+  const { container, view, image } = pixelInputFixture();
+  const { dataset } = container.canvas;
+  expect(dataset.otherWidth).toBeUndefined();
+  container.clientWidth = 400;
+  view.resized();
+  expect(dataset.otherWidth).toBeDefined();
+  // One that was on its way still shows the wide page.
+  for (const [w, h] of [
+    [800, 400],
+    [400, 800],
+  ] as const) {
+    view.handle({ t: "px", tab: "tab-1", data: "next", w, h });
+    image.onload!();
+    expect(dataset.otherWidth === undefined).toBe(w === 400);
+  }
+  // A keyboard that takes some of the height does not change what the page has where.
+  view.resized();
+  expect(dataset.otherWidth).toBeUndefined();
+  view.destroy();
+});
 
 describe("selecting text in the picture", () => {
   const kinds = (sent: Up[]) =>

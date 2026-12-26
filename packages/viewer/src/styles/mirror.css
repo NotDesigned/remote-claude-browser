@@ -85,12 +85,13 @@
 
 /* A phone's soft keyboard covers the field being typed in: the page moves up above it
    (input/keyboard-reveal.ts). `translate` composes with the fitted scale's `transform`. */
-#mirror-host[data-keyboard-shift] .px-canvas,
+#mirror-host[data-keyboard-shift] .px-canvas:not([data-other-width]),
 #mirror-host[data-keyboard-shift] .mirror-stage:not([data-parked]) > .mirror-replayer {
   translate: 0 calc(-1 * var(--keyboard-shift, 0px));
 }
-/* And its picture with it, from the same place, though the keyboard may have taken some of the box. */
-#mirror-host[data-keyboard-shift] .px-canvas {
+/* And its picture with it, from the same place, though the keyboard may have taken some of the box. One
+   of the page in another width has nothing there: the phone has been turned, and its end is shown. */
+#mirror-host[data-keyboard-shift] .px-canvas:not([data-other-width]) {
   top: 0;
   bottom: auto;
 }

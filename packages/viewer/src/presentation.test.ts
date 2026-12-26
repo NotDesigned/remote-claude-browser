@@ -30,6 +30,7 @@ vi.mock("./pxview", () => ({
       said: () => undefined,
       keyboard: () => null,
       busy: () => false,
+      resized: () => {},
       passScrolls: () => () => {},
       destroy: () => {},
     };
