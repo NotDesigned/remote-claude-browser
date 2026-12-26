@@ -13,6 +13,7 @@
  * carries out the decisions.
  */
 import type { Replayer } from "@rrweb/replay";
+import { awaitStylesheets } from "./first-look";
 import {
   EventType,
   IncrementalSource,
@@ -288,14 +289,19 @@ export function createMirror(opts: MirrorOpts): Mirror {
     }
   };
 
-  const renderStatus = (message: string) => {
-    clearForeground();
-    opts.container.dataset.mirrorState = "waiting";
+  const addStatus = (message: string): HTMLElement => {
     const status = opts.container.ownerDocument.createElement("p");
     status.className = "mirror-status";
     status.setAttribute("role", "status");
     status.textContent = message;
     opts.container.appendChild(status);
+    return status;
+  };
+
+  const renderStatus = (message: string) => {
+    clearForeground();
+    opts.container.dataset.mirrorState = "waiting";
+    addStatus(message);
   };
 
   const discard = (message: string, samePage = false) => {
@@ -500,6 +506,12 @@ export function createMirror(opts: MirrorOpts): Mirror {
     state = built.live;
     state.detachInteraction = opts.attachInteraction?.(message.tab, state.replayer) ?? (() => {});
     commitSnapshot(state, message);
+    const unstyled = awaitStylesheets(state.replayer.iframe.contentDocument!, () => {
+      delete stage.dataset.unstyled;
+      status?.remove();
+    });
+    if (unstyled) stage.dataset.unstyled = "";
+    const status = unstyled ? addStatus("正在显示页面…") : null;
     performance.measure("mirror-rebuild", { start: rebuildStart, detail: message.tab });
   };
 
