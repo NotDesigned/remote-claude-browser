@@ -22,6 +22,7 @@ const COLUMNS = `<style>
     @media print { .c { top: 7px } }
   </style><div class="a">first</div><div class="b">second</div><div class="c">third</div><div class="d">d</div>`;
 const PAGE = `<!doctype html>${COLUMNS}<style id="extra">div { opacity: 0.1 }</style><p id="host"></p>
+  <link id="linked" rel="stylesheet" href="data:text/css,div { color: navy }">
   <iframe srcdoc="${COLUMNS.replaceAll('"', "&quot;")}"></iframe>
   <script>
     host.attachShadow({ mode: "open" }).innerHTML = "<i>in a shadow root</i>";
@@ -89,6 +90,12 @@ const CHANGES = {
   ],
   "a sheet that was off, switched on": [() => (extra.disabled = false), 1],
   "and off again, by its sheet": [() => (extra.sheet.disabled = true), 1],
+  "other text in it, which is on": [() => (extra.textContent = "div { opacity: 0.4 }"), 1],
+  "the sheet of a link switched off": [() => (linked.sheet.disabled = true), 1],
+  "another sheet for it, which is on": [
+    () => (linked.href = "data:text/css,div { color: teal }"),
+    2,
+  ],
   "a sheet added to the document's": [
     () => document.adoptedStyleSheets.push(adopted("div { opacity: 0.5 }")),
     1,
