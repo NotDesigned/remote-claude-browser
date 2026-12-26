@@ -32,6 +32,7 @@ import {
   type Down,
   type EditState,
   type InputUp,
+  type PressPlace,
   type RectResult,
   type Up,
   type WheelPointResult,
@@ -306,7 +307,12 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
   const ahead = new WeakMap<InputMsg, Promise<ResolvedRect>>();
   const askAhead = (state: TabInput, msg: InputMsg | undefined) => {
     if (msg?.t !== "ptr" || msg.nodeId < 0) return;
-    const answer = resolveRect(state, msg.nodeId, msg.kind === "move");
+    const answer = resolveRect(
+      state,
+      msg.nodeId,
+      msg.kind,
+      msg.kind === "down" ? pressOf(msg) : undefined,
+    );
     answer.catch(() => undefined);
     ahead.set(msg, answer);
   };
@@ -757,15 +763,29 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       reportFailure(`pointer ${msg.kind} dropped`, "the tab has left the page it was made on");
       return null;
     }
-    const targets = [
-      { nodeId: msg.nodeId, rx: msg.rx, ry: msg.ry },
+    // Workbenches before 0.18.0 say no name: their stand-ins are pressed unseen, as they were.
+    const name = typeof msg.name === "string" ? msg.name : undefined;
+    const targets: { nodeId: number; rx: number; ry: number; press?: PressPlace }[] = [
+      {
+        nodeId: msg.nodeId,
+        rx: msg.rx,
+        ry: msg.ry,
+        ...(msg.kind === "down" ? { press: pressOf(msg) } : {}),
+      },
       ...(msg.kind === "down" && Array.isArray(msg.anchors)
-        ? msg.anchors.slice(0, MAX_POINTER_ANCHORS)
+        ? msg.anchors
+            .slice(0, MAX_POINTER_ANCHORS)
+            .filter((anchor) => typeof anchor === "object" && anchor !== null)
+            .map((anchor) => ({
+              ...anchor,
+              ...(name === undefined
+                ? {}
+                : { press: { ...pressOf(msg), ...fractions(anchor), name } }),
+            }))
         : []),
     ];
     let failure: unknown;
     for (const target of targets) {
-      if (typeof target !== "object" || target === null) continue;
       if (!Number.isSafeInteger(target.nodeId) || target.nodeId < 0) continue;
       let resolvedRect: ResolvedRect;
       try {
@@ -773,13 +793,19 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
         resolvedRect = await placeRect(
           state,
           msg.kind,
-          asked ?? resolveRect(state, target.nodeId, msg.kind === "move"),
+          asked ?? resolveRect(state, target.nodeId, msg.kind, target.press),
         );
       } catch (error) {
         failure = error;
         continue;
       }
-      const point = pointWithin(msg.tab, resolvedRect, target.rx, target.ry);
+      const { press } = resolvedRect.rect;
+      if (press === null) {
+        failure = new Error("something else lies over the node");
+        continue;
+      }
+      const { rx, ry } = press ?? target;
+      const point = pointWithin(msg.tab, resolvedRect, rx, ry);
       if (point !== null) return point;
       failure = new Error("node is not shown in the page's viewport");
     }
@@ -843,23 +869,33 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
   async function resolveRect(
     { tab, rects }: TabInput,
     nodeId: number,
-    cacheable: boolean,
+    kind: Extract<InputMsg, { t: "ptr" }>["kind"],
+    press?: PressPlace,
   ): Promise<ResolvedRect> {
+    const cacheable = kind === "move";
     const now = Date.now();
     const cached = rects.get(nodeId);
     if (cacheable && cached !== undefined && now - cached.at < RECT_CACHE_MS) return cached.value;
     // Entries are only good for a moment; once there are many, the stale ones go.
     if (rects.size > RECT_CACHE_SWEEP)
       for (const [node, { at }] of rects) if (now - at >= RECT_CACHE_MS) rects.delete(node);
-    const value = await locateRect(tab, nodeId);
+    const value = await locateRect(tab, nodeId, press);
     if (cacheable) rects.set(nodeId, { at: Date.now(), value });
     return value;
   }
 
-  async function locateRect(tabId: string, nodeId: number): Promise<ResolvedRect> {
+  async function locateRect(
+    tabId: string,
+    nodeId: number,
+    press?: PressPlace,
+  ): Promise<ResolvedRect> {
     const rectOf = (targetId: string, localId: number, frameId?: string) =>
       withDeadline(
-        deps.agentLink.sendCmd(targetId, { cmd: "rect", nodeId: localId }, frameId),
+        deps.agentLink.sendCmd(
+          targetId,
+          { cmd: "rect", nodeId: localId, ...(press === undefined ? {} : { press }) },
+          frameId,
+        ),
         RECT_TIMEOUT_MS,
         "rect command timed out",
       );
@@ -1128,6 +1164,15 @@ function heldButton(buttons: number): "none" | "left" | "right" | "middle" {
   if (buttons & 2) return "right";
   if (buttons & 4) return "middle";
   return "none";
+}
+
+/** What the page is asked of a press: where in its node, and whether it stands alone. */
+function pressOf(msg: Extract<InputMsg, { t: "ptr" }>): PressPlace {
+  return { ...fractions(msg), ...(msg.clear === true ? { clear: true } : {}) };
+}
+
+function fractions({ rx, ry }: { rx: number; ry: number }): PressPlace {
+  return { rx: clamp(finiteOr(rx, 0), 0, 1), ry: clamp(finiteOr(ry, 0), 0, 1) };
 }
 
 function finiteOr(value: number | undefined, fallback: number): number {

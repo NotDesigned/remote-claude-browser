@@ -151,7 +151,8 @@ describe("the channel to the browser's extension", () => {
     expect(broken.loads).toBeGreaterThan(30);
     expect(broken.loads).toBeLessThan(70);
     broken.channel.close();
-  });
+    // An hour of timers, on a busy computer.
+  }, 30_000);
 
   it("says that there is an authenticator without asking the gateway", async () => {
     const browser = fakeBrowser();

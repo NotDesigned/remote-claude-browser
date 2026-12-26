@@ -17,6 +17,7 @@ type Listener = (event: never) => void;
 type Rect = { left: number; top: number; width: number; height: number };
 
 class FakeElement {
+  querySelectorAll = (): FakeElement[] => [];
   readonly nodeType = 1;
   parentElement: FakeElement | null = null;
   tagName = "DIV";
@@ -44,6 +45,9 @@ class FakeElement {
     for (let current: FakeElement | null = this; current; current = current.parentElement)
       if (current.control) return current;
     return null;
+  }
+  matches() {
+    return false;
   }
   in(parent: FakeElement): this {
     this.parentElement = parent;

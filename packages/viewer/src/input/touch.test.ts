@@ -7,6 +7,7 @@ import { attachTouchCapture, type TouchCaptureOptions } from "./touch";
 type Listener = (event: never) => void;
 
 class FakeElement {
+  querySelectorAll = (): FakeElement[] => [];
   readonly nodeType = 1;
   parentElement: FakeElement | null = null;
   closest(): FakeElement | null {
@@ -45,6 +46,9 @@ class FakeDocument {
   readonly listeners = new Map<string, Set<Listener>>();
   activeElement: FakeElement | null = null;
   scrollingElement: FakeElement | null = null;
+  /** What is around a finger. */
+  beside: FakeElement | null = null;
+  elementFromPoint = () => this.beside;
   readonly defaultView = {
     scrollX: 0,
     scrollY: 0,
@@ -326,6 +330,21 @@ describe("mobile input capture", () => {
     expect(() => doc.fire("touchmove", move)).not.toThrow();
     expect(sent).toHaveLength(0);
     expect(move.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it("says of a tap whether something else can be pressed within the finger's reach", () => {
+    const doc = new FakeDocument();
+    const sent: Up[] = [];
+    attachTouch(doc, sent);
+    const tap = () => {
+      const target = new FakeElement(20);
+      doc.fire("touchstart", touch(target, [{ x: 20, y: 30 }]));
+      doc.fire("touchend", touchEnd(target, { x: 20, y: 30 }));
+      return sent.splice(0)[1];
+    };
+    expect(tap()).toMatchObject({ kind: "down", clear: true });
+    doc.beside = Object.assign(new FakeElement(21), { closest: () => doc.beside });
+    expect(tap()).not.toHaveProperty("clear");
   });
 
   it("forwards one tap after hover preparation and preserves native focus", () => {
