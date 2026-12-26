@@ -27,6 +27,7 @@ function fakeEditable(element: FakeElement) {
       state.anchor = sel.anchor;
       state.head = sel.head;
     },
+    line: () => null,
   };
   return { state, field };
 }
@@ -56,6 +57,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
   const lab = createHybridLab();
   const echoed: number[] = [];
   const reconciles: number[] = [];
+  const passed: number[] = [];
   const pastedFiles: File[][] = [];
   const hybrid = createHybridInput({
     active: () => true,
@@ -73,6 +75,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
       input: (focus) => echoed.push(focus.nodeId),
       sent: () => undefined,
     },
+    passed: (_field, offset) => passed.push(offset),
     reconcile: () => {
       reconciles.push(stamped);
       return true;
@@ -200,6 +203,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
     lab,
     echoed,
     reconciles,
+    passed,
     pastedFiles,
     read,
     set,
@@ -1116,6 +1120,17 @@ describe("hybrid input: the page's changes", () => {
     t.advance(1);
     expect(t.read().text).toBe("next");
     expect(t.log()).toEqual(["text:next"]);
+  });
+
+  it("says where the arrows to the person's caret set out, for the page's boxes that followed", () => {
+    const t = setup();
+    t.focus();
+    t.type("first\nlast");
+    t.settle("first\nlast");
+    expect(t.passed).toEqual([]);
+    t.set("first\nlast", 7);
+    t.type("X");
+    expect(t.passed).toEqual([10]);
   });
 
   it("moves the page's caret to the person's however late its acknowledgement says otherwise", () => {

@@ -12,6 +12,7 @@ import {
 } from "@mirror/protocol";
 import { commonEnds, type FieldState, type Sel } from "./hybrid-plan";
 import { hybridFieldElement, isContenteditableEchoField } from "./keys";
+import { isElement } from "./pointer";
 import { isPasswordField, passwordText, type PasswordEdits } from "./password";
 
 export interface HybridField {
@@ -23,6 +24,8 @@ export interface HybridField {
   text(): string;
   /** Shows `text` (only the part that differs is written) with the selection `sel`. */
   write(text: string, sel: Sel): void;
+  /** Where the line of an offset is drawn, in its document's window; null when that is not known. */
+  line(offset: number): Pick<DOMRect, "top" | "bottom"> | null;
   /** A password: its text is not read from the replay, which shows a mask (passwordText). */
   readonly password?: PasswordEdits;
 }
@@ -118,6 +121,13 @@ export function domField(element: Element): HybridField | null {
           // Some inputs have no selection.
         }
       },
+      line(offset) {
+        // The browser does not say where a control draws its text: as far down as it is in the text.
+        const { top } = control.getBoundingClientRect();
+        const share = offset / Math.max(1, get().length);
+        const at = top + control.scrollHeight * share - control.scrollTop;
+        return { top: at, bottom: at };
+      },
     };
   }
   const doc = host.ownerDocument;
@@ -201,6 +211,17 @@ export function domField(element: Element): HybridField | null {
         }
       }
       select(sel);
+    },
+    line(offset) {
+      const at = editablePoint<Node>(host, offset);
+      if (at === null) return null;
+      const range = doc.createRange();
+      range.setStart(at.container, at.offset);
+      const [line] = range.getClientRects();
+      if (line !== undefined) return line;
+      // An empty line has none of its own.
+      const { container } = at;
+      return (isElement(container) ? container : container.parentElement!).getBoundingClientRect();
     },
   };
 }

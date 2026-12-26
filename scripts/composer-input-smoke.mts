@@ -13,7 +13,8 @@
 // the gateway and the viewers. "slow-page" has the page apply IME text 400 ms late; "textarea"
 // checks that a burst's last value is in the stream before its ack; "paste" pastes 60 lines into
 // the composer, whose box scrolls (as claude.ai's does), and checks that both boxes stay at the
-// caret, at the end, while more is typed, and stay where they are scrolled by hand. "keyboard"
+// caret, at the end, while more is typed, and stay where they are scrolled by hand; "press-inside"
+// presses a line of a draft scrolled up that way, which must not move it. "keyboard"
 // (phone) opens an emulated soft keyboard over the composer at the bottom of the page, one that
 // shrinks the visual viewport and one that shrinks the window (SMOKE_KEYBOARD=visual or window
 // picks one), and checks that the caret and the composer stay above it while typing, with no new
@@ -1020,6 +1021,55 @@ async function paste(mirror: Mirror): Promise<void> {
   await atEnd("after a key in the scrolled box", 1_500);
   textCheck.equal(await pageText(), expected, `${label} paste: the page's text after the scroll`);
   console.log(`${label}: a long paste leaves the composer at its end, there and here.`);
+}
+
+/**
+ * In a draft longer than its box, scrolled up by hand, a line in sight is pressed, far from the caret,
+ * and typed on. The arrows that take the page's caret there pass lines out of sight, and its box shows
+ * them: it must go back to where the person has it, the one here must not move at all, and what is
+ * typed goes into that line.
+ */
+async function pressInside({ label, softKeyboard, page, remote, type }: Mirror): Promise<void> {
+  for (let line = 0; line < 24; line++) {
+    if (line > 0) await page.keyboard.press("Shift+Enter");
+    await type(`r${line}`, 10);
+  }
+  await settled(page, 15_000, { strict: true, after: 1_500 });
+  const box = await page.evaluate(() => {
+    const frame = document.querySelector("#mirror-host iframe") as HTMLIFrameElement;
+    const box = frame.contentDocument!.querySelector("#scroller")!;
+    // By a finger or a wheel: a scroll of the replay's own box.
+    box.scrollTop = 120;
+    const tops: number[] = ((window as any).__boxTops = []);
+    box.addEventListener("scroll", () => tops.push(Math.round(box.scrollTop)));
+    const [outer, inner] = [frame.getBoundingClientRect(), box.getBoundingClientRect()];
+    return {
+      x: outer.left + inner.left + inner.width / 2,
+      y: outer.top + inner.top + inner.height / 2,
+    };
+  });
+  await page.waitForTimeout(1_000 + link.rttMs * 2);
+  assert.equal((await pageBox(remote)).top, 120, `${label}: the page's box did not follow`);
+  if (softKeyboard) await page.touchscreen.tap(box.x, box.y);
+  else await page.mouse.click(box.x, box.y);
+  await settled(page, 15_000, { strict: true, after: 1_000 });
+  await type("?");
+  await settled(page, 15_000, { strict: true, after: 1_000 });
+  const [there, here] = await Promise.all([pageBox(remote), replayBox(page)]);
+  const tops = (await page.evaluate(() => (window as any).__boxTops)) as number[];
+  const line = (await pageText(remote, "#composer")).split("\n").findIndex((l) => l.endsWith("?"));
+  const result = JSON.stringify({ page: there, replay: here, tops, line });
+  console.log(`press-inside ${label} ${result}`);
+  assert.deepEqual(
+    tops.filter((top) => top !== 120),
+    [],
+    `${label}: the box here jumped as a line in it was pressed (${result})`,
+  );
+  assert.ok(
+    there.top === 120 && there.caretSeen && here.caretSeen,
+    `${label}: the page's box is not where the person has it (${result})`,
+  );
+  assert.ok(line >= 6 && line <= 12, `${label}: typed into another line than pressed (${result})`);
 }
 
 /**
@@ -2222,7 +2272,7 @@ const TYPING_RUNS = new Set<(mirror: Mirror) => Promise<void>>([
 ]);
 
 /** Runs whose composer holds many lines, a good part of this small page by itself. */
-const LONG_DRAFTS = new Set<(mirror: Mirror) => Promise<void>>([paste, keyboard]);
+const LONG_DRAFTS = new Set<(mirror: Mirror) => Promise<void>>([paste, pressInside, keyboard]);
 
 /**
  * Where the viewer shows the composer, against the part of the window the person sees (the
@@ -2759,6 +2809,8 @@ const allRuns: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string
   ["Desktop", false, textarea, "textarea"],
   ["Desktop", false, paste, "paste"],
   ["Phone", true, paste, "paste"],
+  ["Desktop", false, pressInside, "press-inside"],
+  ["Phone", true, pressInside, "press-inside"],
   ["Phone", true, keyboard, "keyboard"],
   ["Desktop", false, voice, "voice"],
   ["Phone", true, voice, "voice"],

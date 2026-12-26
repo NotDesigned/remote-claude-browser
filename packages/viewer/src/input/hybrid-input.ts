@@ -63,6 +63,7 @@ import {
   planHybridEdit,
   restoreOps,
   walkOps,
+  walkStart,
   type FieldState,
   type HybridOp,
   type LastKey,
@@ -137,6 +138,11 @@ export interface HybridInputOptions {
     /** Enter went out, and may have sent the field. */
     sent(focus: EditableFocus): void;
   };
+  /**
+   * The page's caret was walked from this offset of the field to the person's: where that line is out
+   * of sight here, the page's browser scrolled to it first.
+   */
+  passed?(field: HybridField, offset: number): void;
   /** Asks for the page's copy of the focused editing host (the mirror's editable patch). */
   reconcile?(nodeId?: number): boolean;
   onPasteFiles?(files: File[]): void;
@@ -602,12 +608,15 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
 
   /** Moves the page's selection to `to`, from the model's (`place`); true when that took a press. */
   const walk = (session: Session, to: Sel, place?: CaretPlace) => {
-    const ops = walkOps(session.model.text, session.selKnown ? session.model : null, to);
+    const { text, head } = session.model;
+    const ops = walkOps(text, session.selKnown ? session.model : null, to);
     session.model = { ...session.model, anchor: to.anchor, head: to.head };
     session.selKnown = true;
     if (ops.length === 0) return false;
     if (lab) lab.walks += 1;
     if (!sendOps(ops, null, { walk: true, place })) session.selKnown = false;
+    const start = walkStart(ops, text, head);
+    if (start !== null) options.passed?.(session.field, start);
     return true;
   };
 

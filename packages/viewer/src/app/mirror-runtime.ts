@@ -54,6 +54,7 @@ import {
   replayScrollPosition,
   replayScroller,
   replayScrollerElement,
+  scrolledFor,
   watchReplayScrollRestores,
 } from "../pipeline/scroll";
 import { atEnd, holdSight, scrolledInSight } from "../pipeline/sight";
@@ -290,6 +291,14 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     getNodeId: replayNodeId,
     nodeFor: replayNode,
     echo: { input: (focus) => echo.input(focus), sent: (focus) => echo.sent(focus) },
+    passed(field, offset) {
+      const [tab, replayer, line] = [activeTab(), mirror.getReplayer(), field.line(offset)];
+      if (tab === null || replayer === null || line === null) return;
+      for (const box of scrolledFor(field.element, line)) {
+        const at = replayScroller(replayer, box);
+        if (at !== null) scroll.back(tab, at.nodeId);
+      }
+    },
     reconcile: reconcileEditor,
     onPasteFiles: (files) => uploadPastedFiles(activeTab(), files),
     ...(inputLabOn ? { lab: hybridLab } : {}),
