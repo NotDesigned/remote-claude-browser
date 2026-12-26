@@ -371,6 +371,11 @@ export type Down =
    */
   | { t: "px-areas"; tab: TabId; areas: ScrollArea[]; fields?: Box[] }
   /**
+   * The page is being asked what of it scrolls, or has said so: what was sent last holds for the
+   * pictures that were sent before it was asked.
+   */
+  | { t: "px-asked"; tab: TabId; answered: boolean }
+  /**
    * The page has taken the picture view's wheels up to number `n` (`ptr.n`). `shown`: the pictures
    * sent before this message show all that came of them.
    */
@@ -678,6 +683,7 @@ const SOCKET_DOWN_TAGS = tagsOf<Exclude<SocketDown, { t: "vid" }>>({
   css: true,
   "vid-cfg": true,
   "px-areas": true,
+  "px-asked": true,
   "px-scrolled": true,
   "px-stats": true,
   px: true,

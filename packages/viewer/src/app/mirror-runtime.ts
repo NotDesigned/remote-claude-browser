@@ -919,6 +919,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       case "mode":
       case "vid-cfg":
       case "px-areas":
+      case "px-asked":
       case "px-scrolled":
       case "view-ok":
       case "rtc-sig":

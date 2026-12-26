@@ -87,7 +87,7 @@ type Viewport = Extract<SocketUp, { t: "view" }>;
 export type PresentationMessage =
   | MirrorMessage
   | Extract<Down, { t: "tabs" | "mode" | "px" | "vid" | "vid-cfg" | "view-ok" | "tab-state" }>
-  | Extract<Down, { t: "px-areas" | "px-scrolled" }>;
+  | Extract<Down, { t: "px-areas" | "px-asked" | "px-scrolled" }>;
 /** Part of the page's own stream, for page mode's replay of one tab. */
 type DomUpdate = Extract<
   MirrorMessage,
@@ -574,6 +574,7 @@ export function createPresentation(options: PresentationOptions) {
           pixels?.handle(message);
           if (message.tab === tab) lies();
           break;
+        case "px-asked":
         case "px-scrolled":
           pixels?.handle(message);
           break;

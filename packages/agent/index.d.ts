@@ -65,8 +65,9 @@ export declare const AGENT_BUNDLE: string;
 export declare const ISOLATED_RTC_BUNDLE: string;
 
 /**
- * Gateway-only: what of the page scrolls (src/scroll-areas.ts), for its private isolated world. It
- * gives the `answer` and the `ms` of the page's time that it took.
+ * Gateway-only: what of the page scrolls (src/scroll-areas.ts), for its private isolated world; with
+ * `true`, only what has come over it since. It gives the `answer` and the `ms` of the page's time that
+ * it took.
  */
 export declare const SCROLL_AREAS_FUNCTION: string;
 

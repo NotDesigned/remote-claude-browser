@@ -11,7 +11,8 @@
  * over the page by its style, and is asked about where it is.
  *
  * Asking holds the page up, so it ends after a while. Each look begins with what the ones before have
- * found, goes on with the questions they left open, and says of the rest what they said.
+ * found, goes on with the questions they left open, and says of the rest what they said. While the page
+ * scrolls it is only asked what has come over that since (`isQuick`), many times a second.
  *
  * The gateway runs this in its isolated world (gateway/src/px-areas.ts), so no page sees it look.
  */
@@ -24,6 +25,8 @@ const ROWS = 6;
 /** What stays is looked for this far apart, past the last of it: a button floats over a composer. */
 const STEP_PX = 24;
 const STEPS_PAST = 2;
+/** What has scrolled this short a time ago may do so still. */
+const SCROLLED_MS = 1_000;
 /** Asking takes the page's time: after this long only what is known already is asked about. */
 const BUDGET_MS = 20;
 /** Longer at first, until each point of the page has been asked about once. */
@@ -97,6 +100,8 @@ interface Known {
   /** What was said of it last, and in which look. */
   said?: ScrollArea;
   look?: number;
+  /** When it was last seen to have scrolled. */
+  scrolled?: number;
 }
 /** An element, and the number of the question that found it last. */
 interface Seen {
@@ -124,6 +129,7 @@ const memoryOf = (world: { scrollAreas?: Memory }): Memory =>
 
 export function readScrollAreas(
   document: Document,
+  isQuick = false,
   dom: ScrollAreasDom = {
     hit: (x, y) => deepHit(document, x, y),
     style: (element) => getComputedStyle(element),
@@ -177,7 +183,8 @@ export function readScrollAreas(
   };
   // A dialog that opens is there.
   ask(middle!, memory.asked + 1);
-  for (let nth = 0; nth < points.length && spent() < budget * SCROLLERS_SHARE; nth++) {
+  const most = isQuick ? 0 : points.length;
+  for (let nth = 0; nth < most && spent() < budget * SCROLLERS_SHARE; nth++) {
     const point = points[memory.asked % points.length]!;
     ask(point, ++memory.asked);
   }
@@ -307,10 +314,13 @@ export function readScrollAreas(
       delete known.look;
       areas.push({ ...area, size, top: 0, max: 0, still: [], blind: { x, y, hit: [x, y] } });
     };
-    if (!must && spent() > budget) {
-      const { said } = known;
+    const { said } = known;
+    if (said !== undefined && said.top !== top) known.scrolled = performance.now();
+    const scrolls = performance.now() - (known.scrolled ?? -Infinity) < SCROLLED_MS;
+    if (!must && !scrolls && (isQuick || spent() > budget)) {
       const same = said?.x === x && said.y === y && said.w === w && said.h === h;
-      return same ? void areas.push({ ...said, size, top, max }) : unknown();
+      if (same) return void areas.push({ ...said, size, top, max });
+      if (spent() > budget) return unknown();
     }
     const still: ScrollArea["still"] = [];
     const over = new Set<Element>();
@@ -347,11 +357,11 @@ export function readScrollAreas(
     /** Inwards from the top or the bottom, past what stays there. */
     const walk = (px: number, down: boolean) => {
       let py = down ? y + 2 : y + h - 3;
-      for (let past = 0; past <= STEPS_PAST && py >= y && py < y + h; past++) {
+      for (let past = isQuick ? 1 : 0; past <= STEPS_PAST && py >= y && py < y + h; past++) {
         const found = stillAt(px, py);
         if (still.length > MOST_STILL) return;
         if (found !== null) {
-          past = -1;
+          past = isQuick ? 0 : -1;
           py = down ? found.y + found.h : found.y - 1;
         } else py += down ? STEP_PX : -STEP_PX;
       }
@@ -372,12 +382,12 @@ export function readScrollAreas(
       const large = surface(seen) > WRAPPER_SHARE * surface(box);
       if (surface(seen) === 0 || large || still.some((one) => within(one, px, py))) continue;
       if (stays(element, scroller, box, holds(px, py)) === null) continue;
-      if (++asked > MOST_ASKED || spent() > budget) break;
+      if (++asked > MOST_ASKED || (!isQuick && spent() > budget)) break;
       // Not on top there yet, or no more.
       if (surface(way) > surface(boxOf(element))) add(seen, element);
       else stillAt(px, py);
     }
-    for (let nth = 0; nth < 2 * beside.length && spent() < budget; nth++) {
+    for (let nth = 0; nth < 2 * beside.length && !isQuick && spent() < budget; nth++) {
       const way = known.walked++ % (2 * beside.length);
       walk(beside[way >> 1]!, way % 2 === 0);
     }

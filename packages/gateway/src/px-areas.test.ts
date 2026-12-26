@@ -15,14 +15,15 @@ describe("what scrolls, for a picture", () => {
   /** Of the time that the page takes to answer, it is so long busy with something else. */
   const setup = (takes = 1, busy = 0) => {
     let answer: PageAreas | undefined = area(0);
-    const read = vi.fn(async () => {
+    const read = vi.fn(async (_tab: string, isQuick: boolean) => {
       await new Promise((resolve) => setTimeout(resolve, takes));
       if (answer === undefined) throw new Error("gone");
-      return { areas: answer.areas, fields: [], ms: takes - busy };
+      return { areas: answer.areas, ...(isQuick ? {} : { fields: [] }), ms: takes - busy };
     });
     const publish = vi.fn();
-    const watch = createAreaWatch({ read, publish });
-    return { watch, read, publish, answers: (next?: PageAreas) => (answer = next) };
+    const asked = vi.fn();
+    const watch = createAreaWatch({ read, publish, asked });
+    return { watch, read, publish, asked, answers: (next?: PageAreas) => (answer = next) };
   };
 
   it("is asked for once the picture rests, and sent when it is another", async () => {
@@ -71,23 +72,53 @@ describe("what scrolls, for a picture", () => {
     expect(await changing(100, 95)).toBeGreaterThan(7);
   });
 
-  it("is asked for soon after each wheel, however long the picture goes on changing", async () => {
-    const { watch, read } = setup();
+  it("is asked for quickly after each picture of a scroll, and in full once that is over", async () => {
+    const { watch, read, publish, answers } = setup();
     watch.begin("tab");
     await vi.advanceTimersByTimeAsync(5_000);
-    const scrolling = async (frames: number) => {
-      read.mockClear();
-      for (let frame = 0; frame < frames; frame++) {
-        watch.scrolled("tab");
-        watch.changed("tab");
-        await vi.advanceTimersByTimeAsync(16);
-      }
-      return read.mock.calls.length;
+    read.mockClear();
+    publish.mockClear();
+    for (let frame = 0; frame < 50; frame++) {
+      answers(area(frame * 10));
+      watch.scrolled("tab");
+      watch.changed("tab");
+      await vi.advanceTimersByTimeAsync(40);
+    }
+    expect(read.mock.calls).toEqual(Array(50).fill(["tab", true]));
+    // Its fields are where they were, as far as that is known, and how far it is the pictures say.
+    expect(publish).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(read.mock.calls.slice(50)).toEqual([["tab", false]]);
+    expect(publish.mock.calls).toEqual([["tab", area(490)]]);
+  });
+
+  it("is said to hold for the pictures that were sent before the page was asked", async () => {
+    const { watch, publish, asked, answers } = setup(30);
+    const sent: string[] = [];
+    publish.mockImplementation(() => sent.push("areas"));
+    asked.mockImplementation((_tab, answered) => sent.push(answered ? "answered" : "asked"));
+    const picture = async (name: string, ms: number) => {
+      watch.changed("tab");
+      sent.push(name);
+      await vi.advanceTimersByTimeAsync(ms);
     };
-    // The page draws what comes with its scroll first.
-    expect(await scrolling(2)).toBe(0);
-    expect(await scrolling(2)).toBe(1);
-    expect(await scrolling(60)).toBeGreaterThan(10);
+    watch.begin("tab");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(sent.splice(0)).toEqual(["asked", "areas", "answered"]);
+    watch.scrolled("tab");
+    answers({ ...area(50), areas: area(50).areas.map((one) => ({ ...one, max: 200 })) });
+    await picture("first", 10);
+    // The page is being asked about the first still.
+    await picture("second", 2_000);
+    expect(sent.splice(0)).toEqual(
+      // Then about the second, and in full once the scroll is over.
+      ["first", "asked", "second", "areas", "answered", "asked", "answered", "asked", "answered"],
+    );
+    answers(undefined);
+    await picture("third", 100);
+    expect(sent.splice(0)).toEqual(["third"]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(sent).toEqual(["asked"]);
     watch.stop("tab");
   });
 
@@ -157,7 +188,7 @@ describe("what scrolls inside another document", () => {
           : {},
       sessionFor: (target) => (sessions.includes(target) ? `${target}-session` : undefined),
     });
-    return { read: () => read("page"), asked };
+    return { read: (isQuick = false) => read("page", isQuick), asked };
   };
 
   it("is told in the page's place, before the frame it is in", async () => {
@@ -194,6 +225,8 @@ describe("what scrolls inside another document", () => {
       ms: 6,
     });
     expect(asked).toEqual(["page/", "artifact-session/artifact"]);
+    // Quickly, nothing is said of those.
+    expect(await read(true)).not.toHaveProperty("fields");
   });
 
   it("is asked of a frame without a target of its own too, and three documents deep", async () => {

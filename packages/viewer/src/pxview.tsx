@@ -23,7 +23,7 @@ import {
 type ModeMessage = Extract<Down, { t: "mode" }>;
 type PxFrame = Extract<Down, { t: "px" }>;
 type VideoMessage = Extract<Down, { t: "vid-cfg" | "vid" }>;
-type ScrollMessage = Extract<Down, { t: "px-areas" | "px-scrolled" }>;
+type ScrollMessage = Extract<Down, { t: "px-areas" | "px-asked" | "px-scrolled" }>;
 type AreasMessage = Extract<Down, { t: "px-areas" }>;
 
 /** How many tabs left in the picture keep their last one, each some megabytes. */
@@ -184,21 +184,22 @@ export function createPxView(options: PxViewOptions): PxView {
         else if (videoOption().video) videoStream(message.tab).needKeyframe();
         return;
       }
-      if (message.t === "px-areas") {
-        said.set(message.tab, message);
-        if (message.tab === activeTab) surface?.scroll.areas(message.areas);
-        return;
-      }
-      if (message.t === "px-scrolled") {
+      if (message.t === "px-areas") said.set(message.tab, message);
+      if (message.t === "px-areas" || message.t === "px-asked" || message.t === "px-scrolled") {
         if (message.tab !== activeTab || surface === null) return;
         const { scroll, painter } = surface;
-        if (message.shown !== true) scroll.taken(message.n, false);
-        // The pictures that show it have come, but may still be in a decoder.
-        else {
-          const files = () => painter.afterFrames(() => scroll.taken(message.n, true));
-          if (video === null) files();
-          else video.afterFrames(files);
-        }
+        if (message.t === "px-scrolled" && message.shown !== true)
+          return scroll.taken(message.n, false);
+        const take = () => {
+          if (message.t === "px-areas") scroll.areas(message.areas);
+          else if (message.t === "px-scrolled") scroll.taken(message.n, true);
+          else if (message.answered) scroll.answered();
+          else scroll.asked();
+        };
+        // It is about the pictures that have come, but these may still be in a decoder.
+        const files = () => painter.afterFrames(take);
+        if (video === null) files();
+        else video.afterFrames(files);
         return;
       }
       if (message.tab !== activeTab || modes.get(message.tab) !== "px") return;

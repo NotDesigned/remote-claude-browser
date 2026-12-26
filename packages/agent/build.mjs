@@ -40,8 +40,8 @@ assert.deepStrictEqual(
   "the isolated bundle pulls in more of the agent than its own modules",
 );
 /**
- * What the gateway asks a page in its isolated world each time: `name` of a module, called there, and
- * how much of the page's time that took.
+ * What the gateway asks a page in its isolated world each time: `name` of a module, called there with
+ * the document and what else is given, and how much of the page's time that took.
  */
 const question = async (module, name) => {
   const { outputFiles } = await build({
@@ -55,7 +55,7 @@ const question = async (module, name) => {
     write: false,
     logLevel: "warning",
   });
-  return `function () { const from = performance.now(); ${outputFiles[0].text}; const answer = Answer.${name}(document); return { answer, ms: performance.now() - from }; }`;
+  return `function (...given) { const from = performance.now(); ${outputFiles[0].text}; const answer = Answer.${name}(document, ...given); return { answer, ms: performance.now() - from }; }`;
 };
 const scrollAreas = await question("src/scroll-areas.ts", "readScrollAreas");
 const textFields = await question("src/text-fields.ts", "readTextFields");

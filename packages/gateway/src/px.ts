@@ -395,6 +395,11 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   let disposed = false;
 
   const report = (error: unknown): void => opts.onError?.(error);
+  /** The page is asked about each picture that has gone out: what stays over it is not known before. */
+  const show = (picture: Extract<Down, { t: "px" | "vid" }>): void => {
+    opts.publish(picture);
+    opts.areas?.changed(picture.tab);
+  };
   /** What reads the display for this tab. It can stop and go on in the same stream. */
   const reader = (state: TabState) =>
     state.grab?.shown === undefined ? undefined : (state.video?.encoder ?? state.jpeg);
@@ -466,7 +471,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       };
       state.sharpBackoffMs = Math.min(SHARP_MAX_INTERVAL_MS, state.sharpBackoffMs * 2);
       state.sharpNotBefore = Date.now() + state.sharpBackoffMs;
-      opts.publish(state.lastFrame);
+      show(state.lastFrame);
     } catch (error) {
       if (current(state, generation)) report(error);
     }
@@ -531,8 +536,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
           }
           state.stats.encoded++;
         }
-        opts.areas?.changed(tab);
-        opts.publish({ t: "vid", tab, seq: state.videoSeq++, key, w, h, data });
+        show({ t: "vid", tab, seq: state.videoSeq++, key, w, h, data });
         if (grab) pauseWhileBehind(state, video);
       },
       onFailure(error) {
@@ -797,8 +801,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
             if (opts.backlogged?.()) state.stats.dropped++;
             else {
               state.stats.encoded++;
-              opts.areas?.changed(target);
-              opts.publish(state.lastFrame);
+              show(state.lastFrame);
             }
           },
           onFailure(error) {
@@ -950,7 +953,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
         if (typeof taken.data !== "string" || taken.data.length === 0)
           throw new Error("Pixel first-frame capture returned no image");
         state.lastFrame = { t: "px", tab: state.target.targetId, data: taken.data, w, h };
-        opts.publish(state.lastFrame);
+        show(state.lastFrame);
       } catch (cause) {
         // A native frame arriving during the fallback wins; a late failed capture must not
         // replace a working screencast or alter a newly attached/navigation generation.
@@ -1028,8 +1031,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
         state.lastJpeg = Buffer.from(event.data, "base64");
         feedVideo(state, w, h);
       } else if (state.hub.mode === "px") {
-        opts.areas?.changed(state.target.targetId);
-        opts.publish(state.lastFrame);
+        show(state.lastFrame);
       }
       // Retain one bounded latest frame for repeated mode requests on static pages.
       // ViewerConn still drops delivery to stalled viewers rather than queueing frames.
@@ -1124,7 +1126,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     opts.publish({ t: "mode", tab: state.target.targetId, mode: "px" });
     opts.areas?.begin(state.target.targetId);
     // A first frame can precede startScreencast's acknowledgement. Publish it after the mode.
-    if (state.lastFrame) opts.publish(state.lastFrame);
+    if (state.lastFrame) show(state.lastFrame);
     else if (starting && !back) watchFirstFrame(state, generation);
     else void ensureFirstFrame(state, generation);
     if (!starting && (!qualityChanged || !state.grab?.shown)) restartVideo(state);
@@ -1339,7 +1341,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
         if (opts.seen?.() === false) stopVideo(state);
         else if (jpegGrab) reapply(state);
         else if (videoWanted && !videoBroken) restartVideo(state);
-        else if (state.lastFrame) opts.publish(state.lastFrame);
+        else if (state.lastFrame) show(state.lastFrame);
       }
     },
     modeFor(tabId) {
