@@ -1,7 +1,8 @@
 /**
  * What the page shows by the popover attribute, a menu or a panel above all else, opens and closes in
  * the replay with it: in the page, in a shadow root and in a frame, and also when it is open already
- * as the recording begins. The replay closes none by itself.
+ * as the recording begins. One that goes to its chosen item as it opens is there in the replay, too.
+ * The replay closes none by itself.
  */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -18,13 +19,25 @@ const { AGENT_BUNDLE } = await import(resolve(workspace, "packages/agent/dist/in
 
 const panel = (id, attribute = "") =>
   `<div id="${id}" popover${attribute}><button>in ${id}</button></div>`;
+/** A list of items, one of which has the focus or is scrolled to as it opens. */
+const list = (id, chosen) =>
+  `<ul id="${id}" popover style="height: 90px; overflow: auto">${Array.from(
+    { length: 60 },
+    (_, at) => `<li><button ${at === 40 ? chosen : ""}>${at}</button></li>`,
+  ).join("")}</ul>`;
 const PAGE = `<!doctype html><style>[popover]:popover-open { display: grid }</style>
+  <button id="times">Times</button>${list("byScript", "id=chosen")}
+  <button id="zones" popovertarget="byFocus">Zones</button>${list("byFocus", "autofocus")}
   <button popovertarget="menu" id="opener">Menu</button>
   ${panel("menu")}${panel("other")}${panel("early", '="manual"')}
   <div id="host"></div><div id="later">no popover yet</div>
   <iframe srcdoc="${panel("framed").replaceAll('"', "&quot;")}"></iframe>
   <script>
     early.showPopover();
+    times.onclick = () => {
+      byScript.showPopover();
+      chosen.scrollIntoView();
+    };
     host.attachShadow({ mode: "closed" }).innerHTML = ${JSON.stringify(panel("shadowed"))};
   </script>`;
 
@@ -110,6 +123,29 @@ try {
   await same(["menu"], "with the menu open in a new snapshot");
   await page.keyboard.press("Escape");
   await same([], "once the person has closed it");
+  const scrolledTo = (id) =>
+    (window.replayer?.iframe.contentDocument ?? document).getElementById(id).scrollTop;
+  for (const [button, id] of [
+    ["#times", "byScript"],
+    ["#zones", "byFocus"],
+  ])
+    for (const time of ["first", "second"]) {
+      await page.bringToFront();
+      await page.click(button);
+      await same([id], `with ${id} open for the ${time} time`);
+      const there = await page.evaluate(scrolledTo, id);
+      assert(there > 500, `${id} goes to its chosen item`);
+      await mirror.bringToFront();
+      let here = 0;
+      // The replay scrolls there smoothly.
+      for (let look = 0; look < 40 && here !== there; look += 1) {
+        await new Promise((done) => setTimeout(done, 50));
+        here = await mirror.evaluate(scrolledTo, id);
+      }
+      assert.equal(here, there, `${id} for the ${time} time`);
+      await page.evaluate((id) => document.getElementById(id).hidePopover(), id);
+      await same([], `with ${id} closed`);
+    }
   console.log(
     "Popover acceptance: the replay shows those that the page shows, and closes none itself.",
   );

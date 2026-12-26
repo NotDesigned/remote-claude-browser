@@ -165,7 +165,7 @@ const UNRECORDED_POINTER = {
     tell: (event) => report(event),
   });
 
-  const popoverOpen = followPopovers(window, (event) => report(event));
+  const popovers = followPopovers(window, (event) => report(event));
 
   /** Per-document epoch (D1): random uint32, and one more for each document that follows. */
   let nextDocId = crypto.getRandomValues(new Uint32Array(1))[0]!;
@@ -294,8 +294,9 @@ const UNRECORDED_POINTER = {
               event,
               mirrorNode,
               naturalSizes.record,
-              popoverOpen,
+              popovers.isOpen,
             );
+            popovers.settle();
             acknowledgeAttachedDocument(event, mirrorNode);
             markScrollEnd(event, mirrorNode);
             addFonts(event);
