@@ -21,7 +21,18 @@ const SETPRIV = `#!/bin/sh
 case "$*" in *10.255.255.254*) exit 0 ;; esac
 echo "as-browser $$" >> "$(dirname "$0")/../log"
 while [ "\${1#--}" != "$1" ]; do shift; done
+hook="$(dirname "$0")/hook.cjs"
+if [ -e "$hook" ]; then export NODE_OPTIONS="--require $hook"; fi
 exec "$@"
+`;
+/** Lookups under .silent never end, and each holds one of the 32 threads there are. */
+const SILENT_NAMES = `const dns = require("node:dns");
+const { lookup } = dns;
+let held = 0;
+dns.lookup = (name, options, done) => {
+  if (name.endsWith(".silent")) held += 1;
+  else if (held < 32) lookup(name, options, done);
+};
 `;
 // Fails once per <directory>/fail-<action> file.
 const NETWORK = `#!/bin/sh
@@ -208,6 +219,19 @@ test("a page's hostname reaches the resolver as a name, never as an option of No
     status: 500,
     body: { error: "Browser network runtime failed" },
   });
+});
+
+test("names that nobody answers do not keep a browser from finding the others", async (t) => {
+  const { bin, call, start, resolvers } = await runtime(t);
+  await writeFile(join(bin, "hook.cjs"), SILENT_NAMES);
+  assert.equal((await start("a")).status, 200);
+  const resolve = (hostname) => call("GET", `/browsers/a/resolve?hostname=${hostname}`);
+  assert.equal((await resolve("127.0.0.1")).status, 200);
+  const names = Array.from({ length: 40 }, (_, index) => `n${index}.silent`);
+  const statuses = (await Promise.all(names.map(resolve))).map(({ status }) => status);
+  assert.ok(statuses.every((status) => status >= 500));
+  assert.equal((await resolve("127.0.0.2")).status, 200);
+  assert.equal((await resolvers()).length, 2);
 });
 
 test("one process answers a browser's lookups, however many names a page has, and ends with it", async (t) => {

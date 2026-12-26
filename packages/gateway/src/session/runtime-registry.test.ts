@@ -364,6 +364,17 @@ describe("session runtime registry", () => {
     expect(sessions.get(sid)?.windows?.urls).toEqual(["https://c.test/"]);
   });
 
+  it("notes that none of the pages is to open by itself, until the session runs again", async () => {
+    const { registry, acquire, sessions } = await fixture();
+    const { sid } = await acquire();
+    await registry.ensure(sid);
+    await registry.teardown(sid, { unopened: true });
+    expect(sessions.get(sid)?.windows).toMatchObject({ active: 1, unopened: true });
+    await registry.ensure(sid);
+    await registry.settleSleepingLocked(() => {});
+    expect(sessions.get(sid)?.windows).not.toHaveProperty("unopened");
+  });
+
   it("keeps the pages that wait while the session cannot start", async () => {
     const { registry, acquire, state } = await fixture();
     const record = await acquire();

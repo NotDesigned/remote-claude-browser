@@ -657,12 +657,16 @@ export async function startClientGateway(
   const closeDeadBrowsers = () =>
     lock.run(async () => {
       if (stopping) return;
-      await accounts.closeDeadLocked(async (account) => {
+      await accounts.closeDeadLocked(async (account, soon) => {
         for (const runtime of [...registry.values()])
           if (runtime.account === account)
-            await registry.teardown(runtime.sid, {
-              onStopError: (error) => report("crashed workspace cleanup", error),
-            });
+            await registry
+              .teardown(runtime.sid, {
+                unopened: soon,
+                onStopError: (error) => report("crashed workspace cleanup", error),
+              })
+              // One whose tabs could not be saved must not keep the others and Chrome from closing.
+              .catch((error) => report("crashed workspace cleanup", error));
       });
     });
   // Revoked logins (logout, password/role/enabled change, deletion) and logins that change whom

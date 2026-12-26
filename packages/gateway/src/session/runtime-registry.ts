@@ -78,6 +78,8 @@ export interface TeardownOptions {
   ended?: boolean;
   /** Also release the session record, which this owner holds. */
   release?: string;
+  /** None of its tabs opens by itself when it starts next (SavedWindows.unopened). */
+  unopened?: boolean;
   /** Runs after the windows closed (and the record was released), still marked closing. */
   afterStop?: () => Promise<void>;
   /** Reports a failure to close the windows and goes on instead of failing the teardown. */
@@ -102,7 +104,7 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
    * Notes a session's tabs on its record, to open them again when it starts next: before its browser
    * goes, whyever it does, and now and then, as nothing can be saved once the gateway was killed.
    */
-  async function saveWindows(sid: string): Promise<void> {
+  async function saveWindows(sid: string, unopened = false): Promise<void> {
     const record = deps.sessions.get(sid);
     if (!record || stuck.has(sid) || !pending.get(sid)?.open) return;
     const all = runtimes.get(sid)!.tabs.list();
@@ -116,6 +118,7 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
       urls: tabs.map((tab) => tab.url),
       titles: tabs.map((tab) => tab.title),
       active: tabs.findIndex((tab) => tab.active),
+      ...(unopened ? { unopened } : {}),
     };
     if (!isDeepStrictEqual(record.windows ?? false, windows))
       await deps.sessions.setWindows(record, windows || undefined);
@@ -150,7 +153,7 @@ export function createSessionRuntimeRegistry<R extends RegisteredRuntime>(
     try {
       let unsaved: { error: unknown } | undefined;
       try {
-        if (options.release === undefined) await saveWindows(sid);
+        if (options.release === undefined) await saveWindows(sid, options.unopened);
       } catch (error) {
         unsaved = { error };
       }

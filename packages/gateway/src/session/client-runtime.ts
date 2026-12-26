@@ -470,7 +470,10 @@ export async function createClientRuntime(
     signal.throwIfAborted();
     if (tabs.size === 0) {
       const { windows } = record;
-      if (!windows)
+      // Only the tab that was shown opens now; the others come back asleep, in their places,
+      // and open when activated.
+      const restored = windows?.urls.map((url, n) => tabs.addAsleep(url, windows.titles[n]));
+      if (!windows || windows.unopened)
         await timed("tab", () =>
           tabs.handle({
             t: "nav",
@@ -480,10 +483,7 @@ export async function createClientRuntime(
           }),
         );
       else {
-        // Only the tab that was shown opens now; the others come back asleep, in their places,
-        // and open when activated.
-        const restored = windows.urls.map((url, n) => tabs.addAsleep(url, windows.titles[n]));
-        const shown = restored[windows.active] ?? restored[0]!;
+        const shown = restored![windows.active] ?? restored![0]!;
         await timed("tab", () => tabs.handle({ t: "nav", tab: shown, action: "activate" }));
       }
     }

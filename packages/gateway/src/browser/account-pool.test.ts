@@ -220,8 +220,19 @@ describe("an account's Chrome", () => {
     // The others on it notice by themselves, as when it crashes.
     const onDead = vi.fn(async () => {});
     await pool.closeDeadLocked(onDead);
-    expect(onDead).toHaveBeenCalledWith(account);
+    expect(onDead).toHaveBeenCalledWith(account, true);
     expect(pool.has("default")).toBe(false);
+  });
+
+  it("tells a browser that dies soon after it opened from one that had run for a while", async () => {
+    const { pool } = await setup({ runtimeEnabled: true });
+    vi.useFakeTimers();
+    const { browser } = await pool.open("default");
+    await vi.advanceTimersByTimeAsync(180_000);
+    await browser.kill!();
+    const onDead = vi.fn(async () => {});
+    await pool.closeDeadLocked(onDead);
+    expect(onDead).toHaveBeenCalledWith(expect.anything(), false);
   });
 
   it("is killed when it does not close, which holds up nothing that comes after", async () => {

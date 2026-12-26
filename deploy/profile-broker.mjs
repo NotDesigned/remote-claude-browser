@@ -244,7 +244,8 @@ async function closeChromium(child) {
   // the process finish. No SIGTERM: it ends the process that holds the cookies, which are then lost.
   const { input } = debuggingPipe(child);
   if (!input.destroyed) input.write('{"id":-1,"method":"Browser.close"}\0');
-  await exitWithin(child, 4000);
+  // On a busy host the last write of the profile takes seconds, when all browsers close at once.
+  await exitWithin(child, 10_000);
 }
 
 /**
@@ -324,6 +325,8 @@ require("node:readline")
   })
   .on("close", () => process.exit());`;
 
+const RESOLVER_THREADS = 32;
+
 /**
  * Looks names up as the browser does. Only a process can be in its namespace, and pages choose the
  * names and how many there are, so one process answers them all, from the first one on.
@@ -333,6 +336,8 @@ function hostResolver(namespace) {
   /** @typedef {Awaited<ReturnType<RuntimeClient["resolveBrowser"]>>} Addresses */
   /** @type {ChildProcess | undefined} */
   let child;
+  /** Names it has not answered: each may still hold one of its threads. */
+  let unanswered = 0;
   /** @type {Map<string, (addresses?: Addresses) => void>} */
   const waiting = new Map();
   /** @type {Map<string, Promise<Addresses>>} */
@@ -343,8 +348,9 @@ function hostResolver(namespace) {
     child = spawnInNamespace(namespace, [...AS_BROWSER, process.execPath, "-e", HOST_RESOLVER], {
       stdio: ["pipe", "pipe", "ignore"],
       // A lookup holds one of these threads; names that nobody answers must not hold them all.
-      env: { ...browserEnv(), UV_THREADPOOL_SIZE: "32" },
+      env: { ...browserEnv(), UV_THREADPOOL_SIZE: String(RESOLVER_THREADS) },
     });
+    unanswered = 0;
     child.stdin?.on("error", () => {});
     child.once("exit", () => {
       for (const answer of waiting.values()) answer();
@@ -366,7 +372,11 @@ function hostResolver(namespace) {
   /** @type {(hostname: string) => Promise<Addresses>} */
   const ask = (hostname) =>
     new Promise((done, fail) => {
-      const timer = setTimeout(() => waiting.get(hostname)?.(), 5000);
+      const timer = setTimeout(() => {
+        waiting.get(hostname)?.();
+        // With too few threads left it answers nothing: the next name starts another.
+        if (++unanswered >= RESOLVER_THREADS / 2) child?.kill("SIGKILL");
+      }, 5000);
       waiting.set(hostname, (addresses) => {
         clearTimeout(timer);
         waiting.delete(hostname);

@@ -16,6 +16,8 @@ export interface SavedWindows {
   titles: string[];
   /** Which of them was in front; -1 when it was none that is kept. */
   active: number;
+  /** Open none of them, but the start page: the browser died soon after it had opened one. */
+  unopened?: boolean;
 }
 
 export interface ClientRecord {
@@ -199,6 +201,12 @@ function isRecord(value: unknown): value is ClientRecord {
 function isSavedWindows(value: unknown): value is SavedWindows {
   const texts = (list: unknown) =>
     Array.isArray(list) && list.every((item) => typeof item === "string");
-  const { urls, titles, active } = (value ?? {}) as Partial<SavedWindows>;
-  return texts(urls) && urls!.length > 0 && texts(titles) && Number.isSafeInteger(active);
+  const { urls, titles, active, unopened } = (value ?? {}) as Partial<SavedWindows>;
+  return (
+    texts(urls) &&
+    urls!.length > 0 &&
+    texts(titles) &&
+    Number.isSafeInteger(active) &&
+    (unopened === undefined || typeof unopened === "boolean")
+  );
 }

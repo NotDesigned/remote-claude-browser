@@ -64,6 +64,7 @@ export interface Account extends ExitMetadata {
   unusedSince: number | null;
   /** The checks since it was asked whether it is there (killHung); 0 once it has answered. */
   unanswered: number;
+  openedAt: number;
 }
 
 /** A workspace's pages, as the account sees them. */
@@ -143,6 +144,8 @@ export type VoiceTarget = Pick<Account, "browser" | "sessionTargets">;
 /** Chrome is checked this often (killHung), and may leave this many checks in a row unanswered. */
 export const HUNG_CHECK_MS = 10_000;
 const HUNG_CHECKS = 6;
+/** A Chrome that dies this early may have been taken down by a page it opened again. */
+const SOON_MS = 120_000;
 
 export type AccountPool = ReturnType<typeof createAccountPool>;
 
@@ -346,6 +349,7 @@ export function createAccountPool(deps: AccountPoolDeps) {
       sessionTargets,
       unusedSince: null,
       unanswered: 0,
+      openedAt: Date.now(),
     };
   }
 
@@ -626,11 +630,13 @@ export function createAccountPool(deps: AccountPoolDeps) {
      * Closes every Chrome that died. Its workspaces are closed first (onDead); in the lifecycle
      * lock, so that no other step reuses a session or profile before the cleanup.
      */
-    async closeDeadLocked(onDead: (account: Account) => Promise<void>): Promise<void> {
+    async closeDeadLocked(
+      onDead: (account: Account, soon: boolean) => Promise<void>,
+    ): Promise<void> {
       for (const account of [...accounts.values()]) {
         if (account.browser.isAlive?.() !== false) continue;
         console.error(`Chrome for account ${account.id} died; closing its sessions`);
-        await onDead(account);
+        await onDead(account, Date.now() - account.openedAt < SOON_MS);
         await close(account);
       }
     },
