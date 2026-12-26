@@ -90,7 +90,8 @@ const rides = ({ x, y, w, h }: Box, areas: readonly ScrollArea[]) => {
     x + w / 2 < box.x + box.w &&
     y + h / 2 >= box.y &&
     y + h / 2 < box.y + box.h;
-  return areas.some((area) => !area.blind && holds(area) && !area.still.some(holds));
+  const isOver = (area: ScrollArea) => area.still.some((one) => !one.gone && holds(one));
+  return areas.some((area) => !area.blind && holds(area) && !isOver(area));
 };
 
 /** Where the copy has the field now; null when nothing of it is in sight. */

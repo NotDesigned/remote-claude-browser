@@ -122,6 +122,46 @@ describe("what scrolls, for a picture", () => {
     watch.stop("tab");
   });
 
+  it("still has what has just gone, which the pictures on their way may show", async () => {
+    const { watch, read, publish, answers } = setup();
+    const button = (x: number) => ({ x, y: 5, w: 2, h: 2 });
+    const over = (still: ScrollArea["still"], max = 100) => ({
+      ...area(0),
+      areas: area(0).areas.map((one) => ({ ...one, max, still })),
+    });
+    const said = () => (publish.mock.lastCall![1] as PageAreas).areas[0]!.still;
+    const looks = async (next: PageAreas) => {
+      answers(next);
+      watch.scrolled("tab");
+      watch.changed("tab");
+      await vi.advanceTimersByTimeAsync(40);
+    };
+    watch.begin("tab");
+    await looks(over([button(1), button(2)]));
+    await looks(over([button(1)]));
+    expect(said()).toEqual([button(1), { ...button(2), gone: true }]);
+    // Of another area for a moment, and back; nothing is told of it twice.
+    await looks({ ...area(0), areas: [] });
+    await looks(over([button(1), button(2)]));
+    expect(said()).toEqual([button(1), button(2)]);
+    await looks(over([]));
+    await looks({ ...area(0), areas: [] });
+    await looks(over([]));
+    expect(said()).toEqual([1, 2].map((x) => ({ ...button(x), gone: true })));
+    read.mockClear();
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(said()).toHaveLength(2);
+    // It is looked again once no picture can have it, and that is that.
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(said()).toEqual([]);
+    expect(read.mock.calls.length).toBeLessThan(4);
+
+    // One that moves is a way of boxes, which are one before they are many.
+    for (let x = 0; x < 30; x++) await looks(over([button(x)]));
+    expect(said()).toEqual([button(29), { x: 0, y: 5, w: 30, h: 2, gone: true }]);
+    watch.stop("tab");
+  });
+
   it("is nothing while one of the browser's own menus lies over the page", async () => {
     const { watch, publish, read } = setup();
     watch.begin("tab");

@@ -321,8 +321,11 @@ describe("a picture that scrolls with the hand", () => {
         isNew((top += 20), there);
         expect(astray()).toEqual([]);
         expect(canvas.pixels.filter((pixel) => pixel === 2)).toHaveLength(BUTTON.h);
-        // It goes, and is on the picture that came before the page was asked again.
-        answers([area()]);
+        // It goes, and is on the picture that came before the page was asked again, and on one after that.
+        answers([area({ still: [HEADER_BOX, { ...BUTTON, y: button, gone: true }] })]);
+        expect(astray()).toEqual([]);
+        isNew((top += 20), there);
+        answers();
         expect(astray()).toEqual([]);
       }
   });
@@ -395,7 +398,7 @@ describe("a picture that scrolls with the hand", () => {
     const { wheel, frame, canvas, comes, answers } = setup();
     wheel(100);
     // It has been told to go, and is on the picture still.
-    answers([area({ still: [] })]);
+    answers([area({ still: [{ ...HEADER_BOX, gone: true }] })]);
     comes(1100);
     wheel(50);
     frame();

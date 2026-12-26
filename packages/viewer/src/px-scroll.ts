@@ -16,8 +16,8 @@
  * the page was asked is moved, once it has answered (`asked`, `answered`): all that stays over that one
  * is known then. Until then the one before it is, a little further.
  *
- * The page says where a thing may be a little before its pictures show it, too: where moved text goes,
- * each picture says whether it is on that one.
+ * What the page names may not be on a picture yet, or not any more: where moved text goes, each picture
+ * says whether it is on that one.
  *
  * A page that does not scroll as it was told (it takes wheels itself, its end came sooner) brings the
  * picture back to where the page is, and is not run ahead of again for a while.
@@ -110,7 +110,7 @@ export function areaAt(
   for (const area of areas) {
     if (!contains(area, x, y)) continue;
     if (area.blind) return null;
-    if (area.still.some((box) => box.inside !== true && contains(box, x, y))) continue;
+    if (area.still.some((box) => !box.inside && !box.gone && contains(box, x, y))) continue;
     if (dy < 0 ? area.top > 0 : area.top < area.max) return area;
   }
   return null;
@@ -165,10 +165,8 @@ export interface PictureScroll {
 }
 
 interface Still extends Rect {
-  /** Whether it lies over the newest picture; if not, the page's text is there. Unknown when new. */
-  over?: boolean;
-  /** The page has not named it any more when it was asked last. */
-  left: boolean;
+  /** Whether it lies over the newest picture; if not, the page's text is there. */
+  over: boolean;
 }
 
 /** A picture, how many have come with it, and the place of the page it shows. */
@@ -224,8 +222,6 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
   const nextFrame = options.nextFrame ?? ((callback) => void requestAnimationFrame(callback));
   const createCanvas = options.createCanvas ?? (() => canvas.ownerDocument.createElement("canvas"));
   let areas: ScrollArea[] = [];
-  /** What the page said when it was asked the time before. */
-  let earlier: ScrollArea[] = [];
   let scroll: Scroll | null = null;
   /** How many pictures have come. */
   let pictures = 0;
@@ -310,7 +306,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       const part = before !== null && before.shift !== 0 && partOf(box, area, marks.rows);
       const free = box.over === false;
       const along = part ? cameAlong(before!.marks, marks, before!.shift, part, free) : null;
-      box.over = along === null ? (box.over ?? true) : !along;
+      if (along !== null) box.over = !along;
     }
     current.open = without(
       area,
@@ -318,16 +314,13 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     );
   };
 
-  /** What of the area was text when the page was asked; null when it did not say. */
-  const textIn = (area: ScrollArea): Rect[] | null => {
+  /** What of the area is text on the pictures that the page was asked about. */
+  const textIn = (area: ScrollArea): Rect[] => {
     const now =
       areas.find((one) => !one.blind && sameBox(one, area)) ??
       areas.find((one) => !one.blind && contains(one, start.x, start.y));
     const box = now && intersection(now, area);
-    if (!box) return null;
-    // What has gone since the time before may have been on that picture still.
-    const before = earlier.find((one) => sameBox(one, now));
-    return without(box, [...now.still, ...(before?.still ?? [])]);
+    return box ? without(box, now.still) : [];
   };
   /** A canvas that nothing refers to any more is drawn into again. */
   const discard = (...pictures: (Shown | null | undefined)[]) => {
@@ -482,7 +475,11 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     if (distrusted(x, y) >= DISTRUST_TIMES) return false;
     const area = areaAt(areas, x, y, dy);
     if (area === null || canvas.width === 0 || canvas.height === 0) return false;
-    const open = without(area, area.still);
+    const still = area.still.map((box) => ({ ...box, over: !box.gone }));
+    const open = without(
+      area,
+      still.filter(({ over }) => over),
+    );
     if (open.length === 0) return false;
     start = { x, y };
     const { width, height } = canvas;
@@ -494,7 +491,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     const text =
       answered === null || place === null
         ? { ...newest, open: [] }
-        : { ...answered, at: place, open: textIn(area) ?? [] };
+        : { ...answered, at: place, open: textIn(area) };
     const next = asked && placeOf(asked, area, marks);
     asked = asked && next !== null ? { ...asked, at: next } : null;
     const before = answered;
@@ -502,7 +499,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     scroll = {
       ...newest,
       area,
-      still: area.still.map((box) => ({ ...box, over: true, left: false })),
+      still,
       open,
       text,
       wanted: 0,
@@ -569,16 +566,10 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       const now = current && next.find((area) => !area.blind && sameBox(area, current.area));
       if (!current || !now) return;
       const known = current.still;
-      const named = now.still.map((box) => ({
+      current.still = now.still.map((box) => ({
         ...box,
-        over: known.find((one) => sameBox(one, box))?.over,
-        left: false,
+        over: known.find((one) => sameBox(one, box))?.over ?? !box.gone,
       }));
-      // Its pictures take longer than its answers: what has just gone may be on the newest one.
-      const leaving = known.filter(
-        (one) => one.over && !one.left && !named.some((box) => sameBox(one, box)),
-      );
-      current.still = [...named, ...leaving.map((one) => ({ ...one, left: true }))];
       lookOver(current);
       schedule();
     },
@@ -596,14 +587,11 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       const now = asked;
       const before = scroll?.text ?? answered;
       asked = null;
-      const open = now && scroll && textIn(scroll.area);
-      if (now && scroll === null) answered = now;
-      else if (now && scroll && open) {
-        scroll.text = { ...now, open };
+      if (now && scroll) {
+        scroll.text = { ...now, open: textIn(scroll.area) };
         scroll.unseen = true;
         schedule();
-      }
-      earlier = areas;
+      } else answered = now ?? answered;
       discard(now, before);
     },
     number: () => ++count,

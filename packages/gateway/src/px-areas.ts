@@ -22,6 +22,10 @@ const REST_MS = 120;
 const LONGEST_WAIT_MS = 1_000;
 /** From a wheel's answer until the last picture that shows what came of it. */
 const SCROLLED_MS = 500;
+/** No picture is on its way for longer: what has gone from the page may be on one that comes later. */
+const ON_THE_WAY_MS = 2_000;
+/** Of that, not more than so many boxes to an area: the viewers go round each of them. */
+const MOST_GONE = 8;
 /** A page that has just been left has no one to answer yet. */
 const RETRY_MS = 500;
 /** Of the page's time, what asking may take, and while it scrolls: the text waits for the answers. */
@@ -167,6 +171,46 @@ export interface AreaWatch {
   stop(tab: TabId): void;
 }
 
+/** What the page has said to stay over an area, and since when that is not so any more. */
+interface Lying extends Box {
+  since?: number;
+}
+type Lay = Map<string, Lying[]>;
+
+/** Adds to what stays over the areas what did so until lately, and gives all of it for the next time. */
+function withGone(areas: ScrollArea[], before: Lay, at: number): { areas: ScrollArea[]; lay: Lay } {
+  const keyOf = ({ x, y, w, h }: Box) => [x, y, w, h].join();
+  const lay: Lay = new Map();
+  const goneOf = (key: string, still: readonly Box[]) =>
+    (before.get(key) ?? [])
+      .filter((one) => !still.some((box) => keyOf(box) === keyOf(one)))
+      .map((one) => ({ ...one, since: one.since ?? at }))
+      .filter(({ since }) => at - since < ON_THE_WAY_MS);
+  // An area that is not known for a moment has them, too.
+  for (const key of before.keys()) {
+    const gone = goneOf(key, []);
+    if (gone.length > 0) lay.set(key, gone);
+  }
+  const told = areas.map((area) => {
+    const key = keyOf(area);
+    const gone = goneOf(key, area.still);
+    lay.set(key, [...area.still, ...gone]);
+    const [left, top] = [Math.min(...gone.map(({ x }) => x)), Math.min(...gone.map(({ y }) => y))];
+    const all = {
+      x: left,
+      y: top,
+      w: Math.max(...gone.map(({ x, w }) => x + w)) - left,
+      h: Math.max(...gone.map(({ y, h }) => y + h)) - top,
+    };
+    const boxes = (gone.length > MOST_GONE ? [all] : gone).map(({ x, y, w, h }) => ({
+      ...{ x, y, w, h },
+      gone: true as const,
+    }));
+    return boxes.length === 0 ? area : { ...area, still: [...area.still, ...boxes] };
+  });
+  return { areas: told, lay };
+}
+
 /** How far down each area is says nothing new while the page scrolls. */
 const withoutTop = (key: string, value: unknown) => (key === "top" ? undefined : value);
 
@@ -174,6 +218,7 @@ interface Watched {
   /** What was sent last. */
   sent?: PageAreas;
   fields?: Box[];
+  lay: Lay;
   timer?: ReturnType<typeof setTimeout>;
   /** When the page first changed after it was last asked everything. */
   since?: number;
@@ -209,13 +254,16 @@ export function createAreaWatch(deps: AreaWatchDeps): AreaWatch {
     state.asking = true;
     state.hasNew = false;
     if (!isQuick) delete state.since;
+    const at = now();
     deps.asked(tab, false);
     const answer = await deps.read(tab, isQuick).catch(() => undefined);
     state.asking = false;
     if (tabs.get(tab) !== state || state.covered) return;
     if (answer !== undefined) {
-      const { ms, areas, fields = state.fields } = answer;
+      const { ms, fields = state.fields } = answer;
+      const { areas, lay } = withGone(answer.areas, state.lay, at);
       const said = { areas, ...(fields && { fields }) };
+      state.lay = lay;
       state.fields = fields;
       state.notBefore = Math.max(state.notBefore, now() + ms / COST_SHARE);
       if (isQuick) state.notQuicklyBefore = now() + ms / SCROLLING_SHARE;
@@ -230,6 +278,10 @@ export function createAreaWatch(deps: AreaWatchDeps): AreaWatch {
       state.notBefore = state.notQuicklyBefore = now() + RETRY_MS;
     }
     if (state.since !== undefined) schedule(tab, state);
+    else if ([...state.lay.values()].some((all) => all.some(({ since }) => since !== undefined))) {
+      state.timer = setTimeout(() => void ask(tab, state, false), ON_THE_WAY_MS);
+      state.timer.unref?.();
+    }
   };
 
   const changed = (tab: TabId) => {
@@ -242,7 +294,8 @@ export function createAreaWatch(deps: AreaWatchDeps): AreaWatch {
 
   return {
     begin(tab) {
-      const state = tabs.get(tab) ?? {
+      const state: Watched = tabs.get(tab) ?? {
+        lay: new Map(),
         asking: false,
         notBefore: 0,
         notQuicklyBefore: 0,
