@@ -35,6 +35,7 @@ export function controlName(control: {
   const said = control.getAttribute("aria-label") ?? control.getAttribute("title");
   // What was typed into a field is not its name.
   const text = control.matches(FIELDS) ? null : control.textContent;
-  const name = (said ?? text ?? "").replace(/\s+/g, " ").trim();
+  // A count or a clock in it goes on.
+  const name = (said ?? text ?? "").replace(/\s+/g, " ").replace(/\d+/g, "0").trim();
   return name.slice(0, NAME_LENGTH) || `<${control.localName}>`;
 }

@@ -103,12 +103,32 @@ export const CLICK_CONTROL =
 export function resolveClickTarget(
   target: EventTarget | null,
   getNodeId: (node: Node) => number,
+  press?: Pick<MouseEvent, "clientX" | "clientY">,
 ): ResolvedPointerTarget | null {
-  const control = isElement(target) ? target.closest(CLICK_CONTROL) : null;
+  const control = isElement(target)
+    ? (target.closest(CLICK_CONTROL) ?? (press ? disabledAt(target, press) : null))
+    : null;
   return resolvePointerTarget(
     control !== null && getNodeId(control) >= 0 ? control : target,
     getNodeId,
   );
+}
+
+/**
+ * A disabled button that lets presses through, as many style theirs. The page may have enabled it a
+ * moment ago: Send, pressed right after the last letter.
+ */
+function disabledAt(
+  element: Element,
+  { clientX: x, clientY: y }: Pick<MouseEvent, "clientX" | "clientY">,
+): Element | null {
+  for (const button of Array.from(
+    element.querySelectorAll("button:disabled,[aria-disabled='true']"),
+  )) {
+    const { left, top, right, bottom } = button.getBoundingClientRect();
+    if (x >= left && x < right && y >= top && y < bottom) return button;
+  }
+  return null;
 }
 
 /** DOM nodes come from the iframe realm, so parent-realm `instanceof Element` is incorrect. */
@@ -252,7 +272,11 @@ export function attachPointerCapture(options: PointerCaptureOptions): () => void
   let localPress = false;
 
   const sendPointer = (event: MouseEvent, kind: "move" | "down" | "up") => {
-    const target = resolveClickTarget(event.target, options.getNodeId);
+    const target = resolveClickTarget(
+      event.target,
+      options.getNodeId,
+      kind === "down" ? event : undefined,
+    );
     const message = pointerMessage(
       options.tab,
       kind,

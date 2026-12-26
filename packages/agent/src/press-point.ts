@@ -64,14 +64,19 @@ export function pressPlace(
     if (hit === null) return true;
     const control = controlOf(hit, dom);
     if (control === null || control === own) return true;
+    // The viewer names the outer one of two, such as a row that holds a switch.
+    if (own !== null && within(control, own)) return true;
     // A stand-in for a control that the page has made anew: that one is what was pressed.
-    return name !== undefined && within(control, element) && controlName(control) === name;
+    const called = control.matches(CONTROLS) ? controlName(control) : "";
+    return called === name && within(control, element);
   };
   /** A tap this near another control would be taken for that one's. */
   const isClear = (atY: number) =>
     AROUND.every(([dx, dy]) => isIts(topmost(element, x + dx, atY + dy, dom)));
-  if (isIts(topmost(element, x, y, dom)) && (!clear || isClear(y))) return { rx, ry };
-  let near: Pick<PressPlace, "rx" | "ry"> | null = null;
+  const its = isIts(topmost(element, x, y, dom));
+  if (its && (!clear || isClear(y))) return { rx, ry };
+  // Elsewhere, but still near another control, a tap would be no better off.
+  let near: Pick<PressPlace, "rx" | "ry"> | null = its ? { rx, ry } : null;
   for (let far = STEP_PX; y - far >= top || y + far <= bottom; far += STEP_PX) {
     for (const at of [y - far, y + far]) {
       if (at < top || at > bottom) continue;
@@ -79,7 +84,7 @@ export function pressPlace(
       if (hit === null || !within(hit, element) || !isIts(hit)) continue;
       const place = { rx, ry: (at - rect.top) / rect.height };
       if (isClear(at)) return place;
-      near ??= place;
+      if (!clear) near ??= place;
     }
   }
   return near;

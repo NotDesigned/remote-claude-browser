@@ -7,6 +7,7 @@ import { attachTouchCapture, type TouchCaptureOptions } from "./touch";
 type Listener = (event: never) => void;
 
 class FakeElement {
+  querySelectorAll = (): FakeElement[] => [];
   readonly nodeType = 1;
   parentElement: FakeElement | null = null;
   closest(): FakeElement | null {

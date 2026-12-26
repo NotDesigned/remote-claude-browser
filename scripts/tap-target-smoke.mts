@@ -274,6 +274,28 @@ async function scenario(device: Device, keyboard: boolean, blank = false): Promi
     await settle();
     if (blank) {
       await pressBlank(label, page, remote, device, settle);
+      // Send lets presses through while there is nothing to send. It is pressed right after the first
+      // letter, which the replay has not shown to enable it.
+      const enable = (enabled: boolean) =>
+        remote.evaluate((on) => {
+          const send = document.querySelector<HTMLButtonElement>("#send")!;
+          send.disabled = !on;
+          send.style.pointerEvents = on ? "" : "none";
+        }, enabled);
+      await enable(false);
+      await settle();
+      held = [];
+      await enable(true);
+      const box = (await local.locator("#send").boundingBox())!;
+      const at = [box.x + box.width / 2, box.y + box.height / 2] as const;
+      await (device.phone ? page.touchscreen.tap(...at) : page.mouse.click(...at));
+      await settle();
+      const clicks = (await remote.evaluate(() => (window as any).clicks.splice(0))) as {
+        id: string | null;
+      }[];
+      console.log(`${label} Send, enabled just now: ${JSON.stringify(clicks)}`);
+      if (clicks.length !== 1 || clicks[0]!.id !== "send")
+        failures.push(`${label}: Send, enabled just now, clicked ${JSON.stringify(clicks)}`);
       return;
     }
     if (keyboard) {

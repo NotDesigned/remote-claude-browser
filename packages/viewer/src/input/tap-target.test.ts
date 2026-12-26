@@ -17,6 +17,7 @@ type Listener = (event: never) => void;
 type Rect = { left: number; top: number; width: number; height: number };
 
 class FakeElement {
+  querySelectorAll = (): FakeElement[] => [];
   readonly nodeType = 1;
   parentElement: FakeElement | null = null;
   tagName = "DIV";
