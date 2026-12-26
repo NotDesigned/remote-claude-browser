@@ -59,7 +59,8 @@ export type AgentMsg =
 export type AgentCmd =
   | { cmd: "snapshot"; reqId: number } // record.takeFullSnapshot(true)
   | { cmd: "resolve"; reqId: number; nodeId: number } // -> ResolveResult, one OOPIF level
-  | { cmd: "rect"; reqId: number; nodeId: number } // -> RectResult, or ok:false if node gone
+  /** -> RectResult, or ok:false if node gone. With `press`, also where in it to press. */
+  | { cmd: "rect"; reqId: number; nodeId: number; press?: PressPlace }
   | { cmd: "scroll"; reqId: number; nodeId: number; x: number; y: number } // nodeId 0 = window
   /**
    * Hardening, before a `scroll`: where a trusted wheel would scroll this scroller up towards `y`,
@@ -187,6 +188,19 @@ export interface ScrollArea extends Box {
 }
 
 /** `rect` result: viewport CSS px. */
+/** Where in an element a press is, as fractions of its box. */
+export interface PressPlace {
+  rx: number;
+  ry: number;
+  /**
+   * The element stands in for one it held, which the page may have made anew: a control called this
+   * (controls.ts), or nothing to press if this is empty.
+   */
+  name?: string;
+  /** A tap with no control within a finger's reach: it is to have none there in the page, either. */
+  clear?: boolean;
+}
+
 export interface RectResult {
   x: number;
   y: number;
@@ -196,6 +210,8 @@ export interface RectResult {
   /** For a frame, how far inside its box its content starts. */
   borderLeft?: number;
   borderTop?: number;
+  /** Where to press instead of the place asked for; null: nowhere, something else lies over it. */
+  press?: Pick<PressPlace, "rx" | "ry"> | null;
 }
 
 /** `wheelpoint` result: a point in the frame's root viewport that hit-tests to the scroller. */

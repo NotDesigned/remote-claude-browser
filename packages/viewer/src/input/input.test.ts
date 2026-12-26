@@ -24,6 +24,7 @@ import { attachWheelCapture } from "./wheel";
 type Listener = (event: never) => void;
 
 class FakeElement {
+  querySelectorAll = (): FakeElement[] => [];
   readonly nodeType = 1;
   parentElement: FakeElement | null = null;
   scrollLeft = 0;

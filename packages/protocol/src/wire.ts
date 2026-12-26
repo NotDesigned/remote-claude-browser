@@ -486,6 +486,10 @@ export type Up =
        * rendered anew while the replay is a moment behind).
        */
       anchors?: PointerAnchor[];
+      /** With anchors: the name of the control pressed (controls.ts), empty if it is none. */
+      name?: string;
+      /** A finger's press beside which nothing else can be pressed (FINGER_PX). */
+      clear?: true;
       button?: 0 | 1 | 2;
       buttons: number;
       mods: Mods;

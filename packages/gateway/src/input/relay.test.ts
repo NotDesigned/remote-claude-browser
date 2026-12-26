@@ -21,6 +21,9 @@ const pointer = (kind: "move" | "down" | "up" | "wheel"): Extract<Up, { t: "ptr"
   dy: 9,
 });
 
+/** What the page is asked for a press of `pointer`. */
+const PRESSED = { cmd: "rect", nodeId: 42, press: { rx: 0.5, ry: 0.25 } };
+
 function harness(
   options: {
     resolve?: () => Promise<CmdRes>;
@@ -674,7 +677,7 @@ describe("InputRelay", () => {
     await expect(h.relay("driver", pointer("down"))).resolves.toBe(true);
 
     // A node of the top document needs one trip to the page.
-    expect(h.commands).toEqual([{ cmd: "rect", nodeId: 42 }]);
+    expect(h.commands).toEqual([PRESSED]);
     expect(h.cdp[1]?.params).toMatchObject({ type: "mousePressed", x: 60, y: 40 });
   });
 
@@ -884,7 +887,7 @@ describe("InputRelay", () => {
     releaseFirstRect();
     await expect(Promise.all([down, up])).resolves.toEqual([true, true]);
 
-    expect(h.commands).toEqual([{ cmd: "rect", nodeId: 42 }]);
+    expect(h.commands).toEqual([PRESSED]);
     expect(h.cdp.map(({ params }) => params)).toEqual([
       expect.objectContaining({
         type: "mousePressed",
@@ -995,7 +998,7 @@ describe("InputRelay", () => {
       rect: async (call) => ({ reqId: call, ok: false, err: "node not found" }),
     });
     await h.relay("driver", pointer("down"));
-    expect(h.commands).toEqual([{ cmd: "rect", nodeId: 42 }]);
+    expect(h.commands).toEqual([PRESSED]);
   });
 
   it("keeps only the latest of the scrolls of one scroller waiting behind a busy page", async () => {
@@ -1060,14 +1063,46 @@ describe("InputRelay", () => {
     });
     const down = { ...pointer("down"), anchors: [{ nodeId: 7, rx: 0.75, ry: 0.5 }] };
     await expect(h.relay("driver", down)).resolves.toBe(true);
-    expect(h.commands).toEqual([
-      { cmd: "rect", nodeId: 42 },
-      { cmd: "rect", nodeId: 7 },
-    ]);
+    expect(h.commands).toEqual([PRESSED, { cmd: "rect", nodeId: 7 }]);
     expect(h.cdp[0]?.params).toMatchObject({ type: "mousePressed", x: 250, y: 316 });
     // The release lands where the press did.
     await h.relay("driver", pointer("up"));
     expect(h.cdp[1]?.params).toMatchObject({ type: "mouseReleased", x: 250, y: 316 });
+  });
+
+  it("presses where the page says that the node can be pressed", async () => {
+    const h = harness({
+      rect: async (call) => ({
+        reqId: call,
+        ok: true,
+        data: { x: 0, y: -1000, w: 400, h: 1500, visible: true, press: { rx: 0.5, ry: 0.9 } },
+      }),
+    });
+    await expect(h.relay("driver", { ...pointer("down"), clear: true })).resolves.toBe(true);
+    expect(h.commands).toEqual([
+      { cmd: "rect", nodeId: 42, press: { rx: 0.5, ry: 0.25, clear: true } },
+    ]);
+    expect(h.cdp[0]?.params).toMatchObject({ type: "mousePressed", x: 200, y: 350 });
+  });
+
+  it("presses a named stand-in for a node with something else over it, or nothing", async () => {
+    const covered = { x: 0, y: 0, w: 400, h: 100, visible: true, press: null };
+    const down = { ...pointer("down"), anchors: [{ nodeId: 7, rx: 0.75, ry: 0.5 }], name: "Edit" };
+    const free = { ...covered, press: { rx: 0.75, ry: 0.5 } };
+    const h = harness({
+      rect: async (call) => ({ reqId: call, ok: true, data: call === 1 ? covered : free }),
+    });
+    await expect(h.relay("driver", down)).resolves.toBe(true);
+    expect(h.commands[1]).toEqual({
+      cmd: "rect",
+      nodeId: 7,
+      press: { rx: 0.75, ry: 0.5, name: "Edit" },
+    });
+    expect(h.cdp[0]?.params).toMatchObject({ type: "mousePressed", x: 300, y: 50 });
+    const none = harness({ rect: async (call) => ({ reqId: call, ok: true, data: covered }) });
+    await expect(none.relay("driver", down)).resolves.toBe(false);
+    await expect(none.relay("driver", pointer("up"))).resolves.toBe(false);
+    expect(none.cdp).toEqual([]);
   });
 
   it("tries at most three anchors, skips garbled ones, and drops the press when none is there", async () => {
@@ -1082,11 +1117,11 @@ describe("InputRelay", () => {
       { nodeId: 6, rx: 0, ry: 0 },
     ] as unknown as Extract<Up, { t: "ptr" }>["anchors"];
     await expect(h.relay("driver", { ...pointer("down"), anchors })).resolves.toBe(false);
-    expect(h.commands).toEqual([{ cmd: "rect", nodeId: 42 }]);
+    expect(h.commands).toEqual([PRESSED]);
     const many = [8, 9, 10, 11].map((nodeId) => ({ nodeId, rx: 0, ry: 0 }));
     await expect(h.relay("driver", { ...pointer("down"), anchors: many })).resolves.toBe(false);
     expect(h.commands.slice(1)).toEqual([
-      { cmd: "rect", nodeId: 42 },
+      PRESSED,
       { cmd: "rect", nodeId: 8 },
       { cmd: "rect", nodeId: 9 },
       { cmd: "rect", nodeId: 10 },
@@ -1459,7 +1494,7 @@ describe("InputRelay", () => {
     expect(relay.rectFallbacksFor("tab-1")).toBe(0);
     expect(commands).toContainEqual({
       targetId: "child-1",
-      command: { cmd: "rect", nodeId: 7 },
+      command: { cmd: "rect", nodeId: 7, press: { rx: 0, ry: 0 } },
     });
     expect(commands).toContainEqual({
       targetId: "child-1",

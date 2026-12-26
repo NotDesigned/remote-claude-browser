@@ -1,8 +1,9 @@
 import type { TabId } from "@mirror/protocol";
 import {
-  pointerAnchors,
   pointerPosition,
+  isClear,
   resolveClickTarget,
+  standIns,
   type SendInput,
   type TouchMouseFilter,
 } from "./pointer";
@@ -84,9 +85,8 @@ export function attachTouchCapture(options: TouchCaptureOptions): () => void {
     }
     if (options.localTap?.(current.target) === true) return;
     options.beforePointerDown?.();
-    const target = resolveClickTarget(current.target, options.getNodeId);
+    const target = resolveClickTarget(current.target, options.getNodeId, touch);
     const position = pointerPosition(touch, target, options.doc, options.rootDoc);
-    const anchors = pointerAnchors(touch, target, options.getNodeId);
     options.send({
       t: "ptr",
       tab: options.tab,
@@ -102,7 +102,8 @@ export function attachTouchCapture(options: TouchCaptureOptions): () => void {
       kind: "down",
       pointerType: "touch",
       ...position,
-      ...(anchors.length > 0 ? { anchors } : {}),
+      ...standIns(touch, target, options.getNodeId),
+      ...(target !== null && isClear(touch, target.element, options.doc) ? { clear: true } : {}),
       button: 0,
       buttons: 1,
       mods: eventMods(event),
@@ -133,14 +134,13 @@ export function attachTouchCapture(options: TouchCaptureOptions): () => void {
     buttons: number,
   ) => {
     const target = resolveClickTarget(current.target, options.getNodeId);
-    const anchors = kind === "down" ? pointerAnchors(point, target, options.getNodeId) : [];
     options.send({
       t: "ptr",
       tab: options.tab,
       kind,
       pointerType: "touch",
       ...pointerPosition(point, target, options.doc, options.rootDoc),
-      ...(anchors.length > 0 ? { anchors } : {}),
+      ...(kind === "down" ? standIns(point, target, options.getNodeId) : {}),
       ...(kind === "move" ? {} : { button: 0, clicks: 1 }),
       buttons,
       mods: eventMods(event),
