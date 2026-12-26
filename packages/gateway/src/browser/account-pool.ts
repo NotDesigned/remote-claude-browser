@@ -74,6 +74,9 @@ export interface WorkspacePages {
 /** Headroom for another Chrome plus its private Xvfb display before the first page. */
 const ACCOUNT_MEMORY_BYTES = 600 * 1048576;
 
+/** How long Chrome may take over a command to close something; a healthy one needs milliseconds. */
+const UNANSWERED_MS = 10_000;
+
 const CHROME_ARGS = [
   "--disable-dev-shm-usage",
   // Nobody is at this browser to click: Claude's sound starts without a gesture here, and the
@@ -492,13 +495,37 @@ export function createAccountPool(deps: AccountPoolDeps) {
     return pending.opened;
   }
 
+  /**
+   * Waits until Chrome has closed something. It answers at once, whatever its pages are at: one that
+   * takes so long is stuck, for every session on it, and is killed, which closes it as well. Those
+   * sessions then find it dead (closeDeadLocked) and start another. One launched here, without the
+   * runtime, is for development and left to puppeteer's own patience.
+   */
+  async function closedOrKilled({ id, browser }: Account, closing: Promise<void>): Promise<void> {
+    let killed: Promise<void> | undefined;
+    const timer = setTimeout(() => {
+      if (!deps.runtimeEnabled) return;
+      console.error(`Chrome for account ${id} does not answer; killing it`);
+      killed = browser.kill?.();
+      void killed?.catch(() => {});
+    }, UNANSWERED_MS);
+    try {
+      await closing;
+    } catch (error) {
+      if (!killed) throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+    await killed;
+  }
+
   async function close(account: Account): Promise<void> {
     if (accounts.get(account.id) === account) accounts.delete(account.id);
     account.passkeys?.close();
     account.login.dispose();
     account.downloads.close();
     account.pool.dispose();
-    await account.browser.close().catch(() => {});
+    await closedOrKilled(account, account.browser.close()).catch(() => {});
     await account.display?.close().catch((error) => report("account display close failed", error));
   }
 
@@ -548,21 +575,24 @@ export function createAccountPool(deps: AccountPoolDeps) {
       const account = runtime?.account ?? accounts.get(profileId);
       account?.downloads.revokeSession(sid);
       if (!account) return;
-      let open = runtime === undefined;
-      await runtime?.stop().catch((error: unknown) => {
-        report("workspace windows left open, closing them again", error);
-        open = true;
-      });
-      if (open) await account.pool.scope(sid).close();
-      const pages = () =>
-        account.pool
-          .scope(sid)
-          .targets()
-          .some((target) => target.type === "page");
-      const deadline = Date.now() + 2000;
-      while (pages() && Date.now() < deadline)
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      if (pages()) throw new Error("Client window did not close");
+      const closeWindows = async () => {
+        let open = runtime === undefined;
+        await runtime?.stop().catch((error: unknown) => {
+          report("workspace windows left open, closing them again", error);
+          open = true;
+        });
+        if (open) await account.pool.scope(sid).close();
+        const pages = () =>
+          account.pool
+            .scope(sid)
+            .targets()
+            .some((target) => target.type === "page");
+        const deadline = Date.now() + 2000;
+        while (pages() && Date.now() < deadline)
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        if (pages()) throw new Error("Client window did not close");
+      };
+      await closedOrKilled(account, closeWindows());
       for (const [frame, session] of account.frameOwners)
         if (session === sid) account.frameOwners.delete(frame);
     },

@@ -141,6 +141,7 @@ describe("voice and notifications for a tab", () => {
 });
 
 describe("an account's Chrome", () => {
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
   const directories: string[] = [];
   afterEach(async () => {
     vi.useRealTimers();
@@ -148,10 +149,10 @@ describe("an account's Chrome", () => {
       await rm(directory, { recursive: true, force: true });
   });
 
-  async function setup(claudeExtension = false) {
+  async function setup({ claudeExtension = false, runtimeEnabled = false } = {}) {
     const directory = await mkdtemp(join(tmpdir(), "account-pool-"));
     directories.push(directory);
-    const { browser, state, sendBrowser, close } = fakeChrome();
+    const { browser, state, sendBrowser, close, kill } = fakeChrome();
     launch.browser = browser;
     const profiles = await createProfileStore();
     await profiles.setClaudeExtension("default", claudeExtension);
@@ -160,7 +161,7 @@ describe("an account's Chrome", () => {
       defaultBrowserDirectory: directory,
       accountsDir: directory,
       headful: false,
-      runtimeEnabled: false,
+      runtimeEnabled,
       ...(claudeExtension ? { claudeStandIn: "/stand-in" } : {}),
       profiles,
       profileUser: () => undefined,
@@ -174,7 +175,7 @@ describe("an account's Chrome", () => {
       onVoice: () => {},
       report: () => {},
     });
-    return { pool, directory, profiles, state, sendBrowser, close };
+    return { pool, directory, profiles, state, sendBrowser, close, kill };
   }
 
   it("starts without the files that sessions of a killed gateway were given", async () => {
@@ -201,13 +202,47 @@ describe("an account's Chrome", () => {
     await pool.closeAll();
   });
 
+  it("is killed when it does not answer, which closes the windows somebody waits to see closed", async () => {
+    const { pool, state, kill } = await setup({ runtimeEnabled: true });
+    const account = await pool.open("default");
+    const scope = account.pool.scope("client-1");
+    await scope.sendBrowser!("Target.createTarget", { url: "about:blank" });
+    vi.useFakeTimers();
+    state.hung = true;
+    const closed = vi.fn();
+    const runtime = { account, stop: () => scope.close() };
+    void pool.closeWorkspaceWindows("client-1", "default", runtime).then(closed);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(kill).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(kill).toHaveBeenCalledOnce();
+    expect(closed).toHaveBeenCalledOnce();
+    // The others on it notice by themselves, as when it crashes.
+    const onDead = vi.fn(async () => {});
+    await pool.closeDeadLocked(onDead);
+    expect(onDead).toHaveBeenCalledWith(account);
+    expect(pool.has("default")).toBe(false);
+  });
+
+  it("is killed when it does not close, which holds up nothing that comes after", async () => {
+    const { pool, state, kill } = await setup({ runtimeEnabled: true });
+    await pool.open("default");
+    vi.useFakeTimers();
+    state.hung = true;
+    const closed = vi.fn();
+    void pool.closeAll().then(closed);
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(kill).toHaveBeenCalledOnce();
+    expect(closed).toHaveBeenCalledOnce();
+  });
+
   it("closes once nobody used it for a while, or at once when Claude could go on in it", async () => {
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     for (const [claude, left] of [
       [false, true],
       [true, false],
     ] as const) {
-      const { pool, close } = await setup(claude);
+      const { pool, close } = await setup({ claudeExtension: claude });
       await pool.open("default");
       await pool.closeUnusedLocked(() => true, 60_000);
       expect(pool.has("default")).toBe(true);

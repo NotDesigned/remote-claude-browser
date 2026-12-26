@@ -77,17 +77,9 @@ export async function launchBrokerBrowser(
     const browser = await timed("cdp", async () =>
       connectBrowserTransport(await pipeTransport(started.socketPath)),
     );
-    const close = browser.close.bind(browser);
-    browser.close = async () => {
-      try {
-        await close();
-      } finally {
-        await stop();
-      }
-    };
-    browser.kill = async () => {
-      await stop();
-    };
+    // The runtime asks Chromium to close, and kills one that does not within seconds.
+    const disconnect = browser.kill!.bind(browser);
+    browser.close = browser.kill = () => stop().finally(disconnect);
     return {
       browser,
       proxyUrl: started.proxyUrl,
