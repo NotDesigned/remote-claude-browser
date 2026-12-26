@@ -117,8 +117,9 @@ export function walkOps(text: string, from: Sel | null, to: Sel): HybridOp[] {
   const target = { anchor: clamp(to.anchor, text), head: clamp(to.head, text) };
   if (from !== null && sameSel(from, target)) return [];
   if (text.length === 0) return [];
-  if (lo(target) === 0 && hi(target) === text.length && target.anchor !== target.head)
-    return [{ t: "selectAll" }];
+  const isAll = (sel: Sel) => lo(sel) === 0 && hi(sel) === text.length;
+  // Whichever end its caret is at: Select All leaves it where the page has it.
+  if (isAll(target)) return from !== null && isAll(from) ? [] : [{ t: "selectAll" }];
   const starts: Array<{ pre: HybridOp[]; at: number }> = [
     { pre: [{ t: "selectAll" }, { t: "key", key: "ArrowLeft" }], at: 0 },
     { pre: [{ t: "selectAll" }, { t: "key", key: "ArrowRight" }], at: text.length },

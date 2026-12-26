@@ -12,6 +12,7 @@ import { editableFieldText, type HybridField } from "./hybrid-field";
 import type { FieldState, Sel } from "./hybrid-plan";
 import type { SettledAck } from "./input-seq";
 import { FakeDocument, FakeElement, fakeEvent } from "./fake-dom";
+import { SEND_CONTROLS } from "./page-controls";
 
 /** An editing host as hybrid input sees it: its text and selection, changed by the test. */
 function fakeEditable(element: FakeElement) {
@@ -676,29 +677,43 @@ describe("hybrid input: delivery", () => {
     expect(t.log()).toEqual([]);
   });
 
-  describe("undo and redo, which are the page's", () => {
+  describe("undo and redo, which are the page's in an editor", () => {
     const undo = { key: "z", code: "KeyZ", ctrlKey: true };
 
-    it("go to it whichever way the person asks for them, in every kind of field", () => {
-      for (const options of [{}, { tag: "input" }, { editable: true }]) {
+    const asked = [
+      undo,
+      { key: "z", code: "KeyZ", metaKey: true },
+      { key: "y", code: "KeyY", ctrlKey: true },
+      { key: "Z", code: "KeyZ", ctrlKey: true, shiftKey: true },
+      { key: "Z", code: "KeyZ", metaKey: true, shiftKey: true },
+    ];
+
+    it("go to it whichever way the person asks for them, in an editor", () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("ab");
+      t.clear();
+      for (const init of asked) expect(t.emit("keydown", init).defaultPrevented).toBe(true);
+      // From a menu, or a phone's gesture: there is no key.
+      for (const inputType of ["historyUndo", "historyRedo"])
+        expect(t.emit("beforeinput", { inputType }).defaultPrevented).toBe(true);
+      // As a keyboard names the key: ProseMirror takes a "z" with Shift it has no use for as "Mod-z".
+      const redo = "Ctrl+Shift+Z";
+      expect(t.log()).toEqual(["Ctrl+z", "Ctrl+z", redo, redo, redo, "Ctrl+z", redo]);
+      expect(t.read().text).toBe("ab");
+    });
+
+    it("are made here in a text field, at once, and go to the page as the edit they are", () => {
+      for (const options of [{}, { tag: "input" }]) {
         const t = setup(options);
         t.focus();
         t.type("ab");
         t.clear();
-        for (const init of [
-          undo,
-          { key: "z", code: "KeyZ", metaKey: true },
-          { key: "y", code: "KeyY", ctrlKey: true },
-          { key: "Z", code: "KeyZ", ctrlKey: true, shiftKey: true },
-          { key: "Z", code: "KeyZ", metaKey: true, shiftKey: true },
-        ])
-          expect(t.emit("keydown", init).defaultPrevented).toBe(true);
-        // From a menu, or a phone's gesture: there is no key.
-        for (const inputType of ["historyUndo", "historyRedo"])
-          expect(t.emit("beforeinput", { inputType }).defaultPrevented).toBe(true);
-        const redo = "Ctrl+Shift+z";
-        expect(t.log()).toEqual(["Ctrl+z", "Ctrl+z", redo, redo, redo, "Ctrl+z", redo]);
-        expect(t.read().text).toBe("ab");
+        for (const init of asked) expect(t.emit("keydown", init).defaultPrevented).toBe(false);
+        expect(t.emit("beforeinput", { inputType: "historyUndo" }).defaultPrevented).toBe(false);
+        t.set("a");
+        t.emit("input", { inputType: "historyUndo" });
+        expect(t.log()).toEqual(["Backspace"]);
       }
     });
 
@@ -712,18 +727,15 @@ describe("hybrid input: delivery", () => {
     });
 
     it("show what the page made of them, and its caret", () => {
-      for (const editable of [true, false]) {
-        const t = setup({ editable });
-        t.focus();
-        t.type("one two");
-        t.settle("one two");
-        t.emit("keydown", undo);
-        if (editable) t.set("one ", 0);
-        else t.hybrid.pageValue(7, "one ");
-        t.settle("one ", [2, 2]);
-        expect(t.read()).toEqual({ text: "one ", anchor: 2, head: 2 });
-        expect(t.log().at(-1)).toBe("Ctrl+z");
-      }
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("one two");
+      t.settle("one two");
+      t.emit("keydown", undo);
+      t.set("one ", 0);
+      t.settle("one ", [2, 2]);
+      expect(t.read()).toEqual({ text: "one ", anchor: 2, head: 2 });
+      expect(t.log().at(-1)).toBe("Ctrl+z");
     });
 
     it("show at once what an editor had before, though the page's copy is still to come", () => {
@@ -1269,6 +1281,29 @@ describe("hybrid input: the page's changes", () => {
       expect(t.hybrid.model()?.text).toBe("Next");
     });
 
+    it("but not once they pressed another control, which may send as well", async () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("Hello");
+      t.settle("Hello");
+      const [menu, send] = [t.doc.createElement("button"), t.doc.createElement("button")];
+      for (const control of [menu, send])
+        control.closest = (selector: string) => (selector === SEND_CONTROLS ? control : null);
+      t.doc.emit(fakeEvent("mousedown", { target: menu }));
+      t.doc.activeElement = null;
+      t.emit("focusout");
+      await Promise.resolve();
+      t.doc.emit(fakeEvent("mousedown", { target: send }));
+      t.settle("Hello");
+      t.focus();
+      t.type("next");
+      t.settle("Hellonext");
+      t.clear();
+      t.set("");
+      t.settle("");
+      expect(t.log()).toEqual(["text:next"]);
+    });
+
     it("unlike one that does, whose page may clear its field late", () => {
       const t = pressed("send");
       t.set("");
@@ -1473,7 +1508,7 @@ describe("hybrid input: the page's changes", () => {
       );
       t.emit("beforeinput", { inputType: "historyUndo" });
       t.emit("beforeinput", { inputType: "historyRedo" });
-      expect(t.log()).toEqual(["Ctrl+z", "Ctrl+z", "Ctrl+Shift+z"]);
+      expect(t.log()).toEqual(["Ctrl+z", "Ctrl+z", "Ctrl+Shift+Z"]);
       // The next edit is one of what the page has then.
       t.clear();
       t.hybrid.pageValue(7, "*******");

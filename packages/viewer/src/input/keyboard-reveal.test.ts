@@ -154,17 +154,29 @@ function setup() {
     },
     getBoundingClientRect: () => ({ top: 44, bottom: 800 }),
   };
-  const state = { editing: true, shift: 0, caretTop: 740, contentBottom: 800 };
+  const state = {
+    editing: true,
+    caretTop: 740,
+    contentBottom: 800,
+    /** How far the field and its controls end below the caret's line. */
+    below: 12,
+    field: {} as Element,
+    asked: 0,
+  };
   const reveal = createKeyboardReveal({
     view: view as unknown as Window,
     host: host as unknown as HTMLElement,
     editing: () => state.editing,
     // What is drawn moves with the shift, as the replay does.
-    caret: () => ({
-      top: state.caretTop - reveal.shift(),
-      bottom: state.caretTop + 20 - reveal.shift(),
-      fieldBottom: state.caretTop + 32 - reveal.shift(),
-    }),
+    caret: () => {
+      state.asked += 1;
+      return {
+        field: state.field,
+        top: state.caretTop - reveal.shift(),
+        bottom: state.caretTop + 20 - reveal.shift(),
+        fieldBottom: state.caretTop + 20 + state.below - reveal.shift(),
+      };
+    },
     contentBottom: () => state.contentBottom - reveal.shift(),
   });
   const flush = () => {
@@ -211,6 +223,45 @@ describe("createKeyboardReveal", () => {
     reveal.update();
     flush();
     expect(reveal.shift()).toBe(first + 40);
+  });
+
+  it("stays when what is below the field goes, until it is another field's", () => {
+    const { visual, state, reveal, flush } = setup();
+    const look = () => {
+      reveal.update();
+      flush();
+      return reveal.shift();
+    };
+    state.caretTop = 430;
+    state.below = 10;
+    visual.height = 480;
+    const first = look();
+    expect(first).toBe(0);
+    // Suggestions made of buttons, longer and shorter with each letter.
+    state.below = 90;
+    const moved = look();
+    expect(moved).toBe(540 + REVEAL_MARGIN - 480);
+    for (const below of [40, 10, 70]) {
+      state.below = below;
+      expect(look()).toBe(moved);
+    }
+    state.below = 10;
+    // The caret's own line is never pushed out at the top.
+    state.caretTop = 80;
+    expect(look()).toBe(80 - 44 - REVEAL_MARGIN);
+    state.caretTop = 430;
+    state.field = {} as Element;
+    expect(look()).toBe(first);
+  });
+
+  it("does not ask where the field is while nothing is hidden", () => {
+    const { state, reveal, flush } = setup();
+    for (let letter = 0; letter < 3; letter++) {
+      reveal.update();
+      flush();
+    }
+    expect(reveal.shift()).toBe(0);
+    expect(state.asked).toBe(0);
   });
 
   it("moves back when the field loses focus", () => {

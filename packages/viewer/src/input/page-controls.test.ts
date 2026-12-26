@@ -5,17 +5,22 @@ import { fieldBottom } from "./page-controls";
 interface Box {
   bottom: number;
   overflowY?: string;
+  /** It is the page's body, whose overflow is the window's. */
+  body?: boolean;
   /** The bottoms of the controls in it, those inside its inner boxes too. */
   controls?: number[];
 }
 
 /** A field that ends at `bottom`, in boxes from the innermost out. */
 function field(bottom: number, ...boxes: Box[]): HTMLElement {
-  const rect = (at: number) => ({ getBoundingClientRect: () => ({ bottom: at }) });
+  const rect = (at: number) => ({
+    getBoundingClientRect: () => ({ bottom: at, height: at && 20 }),
+  });
   const parent = boxes.reduceRight<object | null>(
     (outer, box) => ({
       ...rect(box.bottom),
       style: { overflowY: box.overflowY ?? "visible" },
+      contains: () => box.body === true,
       querySelectorAll: () => (box.controls ?? []).map(rect),
       parentElement: outer,
     }),
@@ -51,5 +56,11 @@ describe("fieldBottom", () => {
     const box = { bottom: 420, overflowY: "auto" };
     expect(fieldBottom(field(900, box))).toBe(420);
     expect(fieldBottom(field(900, box, { bottom: 480, controls: [460] }))).toBe(460);
+  });
+
+  it("is not cut by a body that clips, nor by a control that is not shown", () => {
+    const body = { bottom: 300, overflowY: "auto", body: true, controls: [0] };
+    expect(fieldBottom(field(900, body))).toBe(900);
+    expect(fieldBottom(field(-40, { bottom: 300, controls: [0] }))).toBe(-40);
   });
 });
