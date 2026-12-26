@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.18.0] - 2026-12-26
+
+### 新增
+
+无
+
+### 变更
+
 - 标签页组标题后面有一个 ×：点一下，组里的标签页都留着，只是不再归 Claude 操作。例如不小心在正在用的网页上打开了 Claude 面板时。
 - 修复：在页面模式里点长对话的空白处（例如发送框上方），会点到下面的发送按钮或输入框，手机上尤其明显。现在按下之前先确认那里实际是什么，不会误点别的按钮。
 
@@ -1410,7 +1428,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.3...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.3...v0.18.0
 [0.17.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.2...v0.17.3
 [0.17.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.1...v0.17.2
 [0.17.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.17.0...v0.17.1
