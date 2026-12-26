@@ -95,17 +95,17 @@ const record = async (library) => {
   });
   await tab.close();
   assert.deepEqual(errors, [], "the recorder failed in the page");
+  // Which of two things that happen at once is told first is chance, and so is when a scroll is.
   const told = decodeChunks(chunks).flatMap(({ kind, e }) =>
-    // A frame of the browser decides when it tells of a scroll.
-    kind === "rrweb" && e.data?.source !== 3 ? [[e.type, e.data]] : [],
+    kind === "rrweb" && e.data?.source !== 3 ? [JSON.stringify([e.type, e.data])] : [],
   );
-  return { did, told };
+  return { did, told: told.sort() };
 };
 
 try {
   const plain = await record("");
   assert.deepEqual(plain.did, { title: "large", scrollTop: 555, scrollY: 0 });
-  const text = JSON.stringify(plain.told);
+  const text = plain.told.join();
   const SENT = ["p { color: red; }", "two", "b { color: green }", "in a frame", "Early"];
   for (const sent of [...SENT, "margin: 3px"])
     assert(text.includes(sent), `${sent} is missing from the page's own recording`);
