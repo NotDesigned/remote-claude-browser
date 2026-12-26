@@ -79,6 +79,20 @@ describe("the page clearing an editor after Enter sent its text", () => {
     expect(reconcile).toHaveBeenCalledOnce();
   });
 
+  it("is no typing that the page's editor would wait for, unless somebody types on", () => {
+    for (const next of ["", "n"]) {
+      const { echo, editor, focus, at } = setup();
+      at(200);
+      echo.sent(focus);
+      expect(echo.typingWithin(400)).toBe(true);
+      // Taken out of the field here at once, before the page has done it.
+      at(250);
+      editor.textContent = next;
+      if (next !== "") echo.input(focus);
+      expect(echo.typingWithin(400)).toBe(next !== "");
+    }
+  });
+
   it("knows the text the page had put in nodes this replay never got", () => {
     const { echo, editor, focus, reconcile, at } = setup();
     // The page's own text node for what was typed, held back as an echo.
