@@ -454,10 +454,10 @@ async function openFixture(page: Page, sid: string, query: string): Promise<Remo
 
 const FRAME_MS = 1000 / 60;
 
-/** A finger on the phone, and what it did: its scrolls, for judging what was seen. */
-async function createFinger(page: Page) {
+/** A finger on the phone, or on a computer's wheel, and its scrolls, for judging what was seen. */
+async function createFinger(page: Page, wheels: boolean) {
   const gestures: Gesture[] = [];
-  const cdp = args.webkit ? undefined : await page.context().newCDPSession(page);
+  const cdp = wheels ? undefined : await page.context().newCDPSession(page);
   /** Runs at about 60 Hz, each step at its own time whatever the ones before took. */
   const steps = async (ms: number, step: (share: number, at: number) => void) => {
     const started = now();
@@ -581,7 +581,7 @@ interface Scene {
   judged: "page" | "thread" | "code" | "artifact" | "panel";
   /** Rules only the replay gets, for a browser that lays the page out differently. */
   css?: string;
-  /** Another screen than the phone's. */
+  /** Another screen than the phone's, scrolled by wheel. */
   viewport?: { width: number; height: number };
   /** The two sides cannot end at the same place, as the page scrolled away from a rebuilt view. */
   apart?: true;
@@ -680,6 +680,17 @@ const interrupted = (leave: (run: Run) => Promise<unknown>): Omit<Scene, "query"
     await settle();
   },
 });
+
+const COMPUTER = { width: 1000, height: 760 };
+const byWheel: Omit<Scene, "query"> = {
+  judged: "thread",
+  viewport: COMPUTER,
+  before: middle,
+  act: async (run) => {
+    await reads(run, THREAD);
+    await settle();
+  },
+};
 
 const SCENES: Record<string, Scene> = {
   // A long conversation at rest.
@@ -882,7 +893,7 @@ const SCENES: Record<string, Scene> = {
     }),
     query: "turns=40",
     judged: "thread",
-    viewport: { width: 1000, height: 760 },
+    viewport: COMPUTER,
     before: async (run) => {
       await opening(1).before!(run);
       const { page } = run;
@@ -1078,6 +1089,10 @@ const SCENES: Record<string, Scene> = {
       await settle();
     },
   },
+  // Up by wheel on a computer, in a page where not all goes as far as is scrolled.
+  drift: { ...byWheel, query: "turns=40&drift=60" },
+  "drift-back": { ...byWheel, query: "turns=40&drift=-60" },
+  pinned: { ...byWheel, query: "turns=40&pinned=1" },
   // An artifact: another site's page in a frame.
   "artifact-read": {
     query: artifact(),
@@ -1331,7 +1346,7 @@ try {
       const row: Row = { scene: name, rtt, runs: 0, faulty: 0, faults: 0, worst: 0, detail: [] };
       rows.push(row);
       const { context, page, sid } = await openViewer(rtt, scene.viewport ?? PHONE, scene.css);
-      const finger = await createFinger(page);
+      const finger = await createFinger(page, args.webkit || scene.viewport !== undefined);
       for (let round = 0; round < rounds; round += 1) {
         const remote = await openFixture(page, sid, scene.query);
         const run: Run = { page, remote, finger, rtt, faults: [] };

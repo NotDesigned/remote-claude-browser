@@ -145,9 +145,17 @@ function visiblePart(scroller: Element, isRoot: boolean) {
   };
 }
 
+/** Whether it stays where it is, or may, as `scroller` scrolls. */
+function isPinned(element: Element, scroller: Element, dom: WheelPointDom): boolean {
+  for (let at: Element | null = element; at !== null && at !== scroller; at = flatParent(at))
+    if (/^(sticky|fixed)$/.test(dom.style(at).position)) return true;
+  return false;
+}
+
 /**
  * Something the person reads in `scroller`: an element in the middle of it, or else a little above or
- * below, that is less than all of the view. A box around what is out of sight too says nothing of it.
+ * below, that scrolls with it and is less than all of the view. A box around what is out of sight too
+ * says nothing of it.
  */
 export function elementInView(scroller: Element, dom: WheelPointDom): Element | null {
   const { left, top, right, bottom } = visiblePart(scroller, isRootScroller(scroller));
@@ -156,7 +164,8 @@ export function elementInView(scroller: Element, dom: WheelPointDom): Element | 
   for (const fy of FRACTIONS) {
     const found = dom.hit(root, (left + right) / 2, top + (bottom - top) * fy);
     if (found === null || found === scroller || !scroller.contains(found)) continue;
-    if (found.getBoundingClientRect().height < bottom - top) return found;
+    if (found.getBoundingClientRect().height < bottom - top && !isPinned(found, scroller, dom))
+      return found;
   }
   return null;
 }

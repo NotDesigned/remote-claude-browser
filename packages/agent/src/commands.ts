@@ -239,29 +239,37 @@ function scrollAsPerson(scroller: Element, scroll: () => void, y: number, dom: W
   // `wheelpoint` chose from this page's live position (wheel-point.ts).
   wheelHolds.get(scroller)?.();
   scroll();
-  if (deltaY < -1) holdAgainstWheel(scroller, dom);
+  if (deltaY < -1) holdAgainstWheel(scroller, Math.min(-deltaY, WHEEL_MAX_PX), dom);
 }
 
 /**
  * Chromium may apply the wheel's scroll after the exact position, as a further step up: it is put
- * back once, if the scroll that ends next leaves what is read at most one wheel further down. What
- * the scroller says of its position does not tell: a list that has measured the rows above anew moves
- * it too, to keep in place what is read.
+ * back once, if the scroll that ends next has moved the scroller, and what is read with it, by at most
+ * one wheel. How far each went can differ. A list that has measured the rows above anew moves its
+ * scroller, too, to keep in place what is read: then that tells. What drifts as the page scrolls goes
+ * its own way: then the scroller tells, which is certain if nothing was measured, or if it went as far
+ * as the wheel does.
  */
-function holdAgainstWheel(scroller: Element, dom: WheelPointDom): void {
+function holdAgainstWheel(scroller: Element, wheel: number, dom: WheelPointDom): void {
   const doc = scroller.ownerDocument;
   const target: EventTarget = scroller === doc.scrollingElement ? doc : scroller;
   const until = performance.now() + WHEEL_SETTLE_MS;
   const read = elementInView(scroller, dom);
   const place = () => (read === null ? -scroller.scrollTop : read.getBoundingClientRect().top);
   const before = place();
+  const from = scroller.scrollTop;
+  const height = scroller.scrollHeight;
   const release = (): void => {
     target.removeEventListener("scrollend", onEnd, true);
     if (wheelHolds.get(scroller) === release) wheelHolds.delete(scroller);
   };
   const onEnd = (): void => {
     if (performance.now() > until || read?.isConnected === false) return release();
-    const further = place() - before;
+    const scrolled = from - scroller.scrollTop;
+    const seen = place() - before;
+    if (Math.abs(scrolled) <= 0.5 || seen <= 0.5) return;
+    const further =
+      scroller.scrollHeight === height || Math.abs(scrolled - wheel) <= 1 ? scrolled : seen;
     if (further <= 0.5 || further > WHEEL_MAX_PX + 1) return;
     release();
     const top = scroller.scrollTop + further;
