@@ -335,6 +335,11 @@ async function run(
   const page: Page = await context.newPage();
   page.on("pageerror", (error) => console.error(`${label} viewer error`, error.message));
   try {
+    if (body === rounds)
+      await remote.evaluate((text) => {
+        const { composerView: view } = window as any;
+        view.dispatch(view.state.tr.insertText(text));
+      }, DRAFT);
     await page.goto(origin + "/?sid=client-1&inputlab=1");
     await page.waitForFunction(
       () => document.querySelector("#mirror-host")?.getAttribute("data-input-ready") === "true",
@@ -538,6 +543,9 @@ async function continuous({ label, page, remote, mirrored, cdp }: Mirror): Promi
   console.log(`${label}: continuous pinyin selection reaches the page phrase by phrase, intact.`);
 }
 
+/** What the composer holds in "rounds" before the viewer opens the page. */
+const DRAFT = "a draft from before";
+
 /** Several messages in a row, typing on straight after each send; both sides show each of them. */
 async function rounds({ label, page, remote, mirrored, type, compose }: Mirror): Promise<void> {
   // null: Shift+Enter.
@@ -549,18 +557,9 @@ async function rounds({ label, page, remote, mirrored, type, compose }: Mirror):
     { parts: ["fifth straight after"], expected: "fifth straight after" },
     { parts: ["line", null, ["nihao", "你好"]], expected: "line\n你好" },
   ];
-  // First a draft the page put there. Its nodes here are the page's own, gone from here by the time
-  // the page takes them out and shows the message, which is one change.
-  const expected = ["a draft of the page"];
-  await remote.evaluate((text) => {
-    const { composerView: view } = window as any;
-    view.dispatch(view.state.tr.insertText(text));
-  }, expected[0]!);
-  await mirrored
-    .locator("#composer")
-    .filter({ hasText: expected[0]! })
-    .waitFor({ timeout: 10_000 });
-  await settled(page, 5_000, { strict: true });
+  // First the draft that was there before the copy was made: its nodes here are the page's own, and
+  // gone from here by the time the page takes them out and shows the message, which is one change.
+  const expected = [DRAFT];
   await page.keyboard.press("Enter");
   await page.waitForTimeout(600);
   for (const [index, round] of rounds.entries()) {
