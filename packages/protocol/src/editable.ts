@@ -6,6 +6,9 @@ const TRAILING_BREAK = new RegExp(`(?:^|\\s)${TRAILING_BREAK_CLASS}(?:\\s|$)`);
 /** Elements (by nodeName) that hold a line of their own in an editor. */
 export const EDITABLE_BLOCK = /^(P|DIV|LI|PRE|BLOCKQUOTE|H[1-6])$/;
 
+/** Elements that hold nothing, and no caret (ProseMirror puts an image before a break that ends a line). */
+const HOLDS_NOTHING = /^(IMG|INPUT|HR|WBR|VIDEO|AUDIO|CANVAS|IFRAME|EMBED|OBJECT)$/;
+
 export interface EditableTextNode {
   readonly nodeType: number;
   readonly nodeName: string;
@@ -131,6 +134,7 @@ export function editablePoint<T extends EditableTextNode>(
       }
       if (node.nodeName === "BR")
         return TRAILING_BREAK.test(node.getAttribute?.("class") ?? "") ? "" : "\n";
+      if (HOLDS_NOTHING.test(node.nodeName)) return "";
       const children = Array.from(node.childNodes);
       if (children.length === 1 && children[0]!.nodeName === "BR") {
         if (!textOnly && found === null && offset === before)
