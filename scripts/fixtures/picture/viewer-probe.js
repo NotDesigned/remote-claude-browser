@@ -48,19 +48,33 @@
     const page = replay?.contentDocument;
     return page?.querySelector("iframe")?.contentDocument ?? page;
   };
-  /** The lines of the page itself, replayed under the picture, and where each begins. */
-  const replayed = (height) => {
-    const lines = new Map();
-    for (let y = HEADER + 4; y < height - DOCK; y += ROW / 2) {
-      const line = page()
-        ?.elementFromPoint(LEFT + CELL, y)
-        ?.closest(".row");
-      if (!line || lines.has(line)) continue;
-      const bits = [...line.children].slice(1, 13);
-      const row = bits.reduce((row, bit, at) => row | (bit.className === "on" ? 1 << at : 0), 0);
-      lines.set(line, { row, y: Math.round(line.getBoundingClientRect().top) });
+  /**
+   * Where the lines of the page itself lie in the copy under the picture, by their numbers. Measured
+   * once, as asking the copy at each frame what is where took a slow machine a third of its frames.
+   */
+  let copied = {};
+  const linesOf = (thread) => {
+    const height = thread.scrollHeight;
+    if (copied.thread !== thread || copied.height !== height) {
+      const { top } = thread.getBoundingClientRect();
+      const rows = [...thread.querySelectorAll(".row")];
+      const tops = rows.map((row) => row.getBoundingClientRect().top - top);
+      copied = { thread, height, tops };
     }
-    return [...lines.values()];
+    return copied.tops;
+  };
+  /** Those of them that are in sight, and where each begins. */
+  const replayed = (height) => {
+    const thread = page()?.getElementById("thread");
+    if (!thread) return [];
+    const tops = linesOf(thread);
+    const from = thread.getBoundingClientRect().top;
+    // Far above, boxes may move them by a few lines from where their number would have them.
+    const near = Math.max(0, Math.floor((HEADER - from) / ROW) - 30);
+    return tops
+      .slice(near, near + Math.ceil(height / ROW) + 32)
+      .map((top, at) => ({ row: near + at, y: Math.round(from + top) }))
+      .filter(({ y }) => y > HEADER + 4 - ROW && y < height - DOCK);
   };
 
   const strip = document.createElement("canvas");
