@@ -283,10 +283,12 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     if (tab === null || !presentation.canInput(tab, "dom") || mirror.getActiveTab() !== tab)
       return false;
     const wait = isOther ? 0 : copiedAt + SAME_TEXT_COPY_MS - performance.now();
-    if (wait > 0) {
+    // The one that is typed in now: by then the focus may be in none, for which the page is built anew.
+    const typedIn = nodeId ?? hybridInput.model()?.nodeId;
+    if (wait > 0 && typedIn !== undefined) {
       copyTimer ??= setTimeout(() => {
         copyTimer = undefined;
-        reconcileEditor(nodeId);
+        if (activeTab() === tab) reconcileEditor(typedIn);
       }, wait);
       return true;
     }
@@ -847,6 +849,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       presentation.dispose();
       hybridInput.dispose();
       if (replayAppliedFrame !== null) cancelAnimationFrame(replayAppliedFrame);
+      clearTimeout(copyTimer);
       inputResync.dispose();
       resync.dispose();
       clipboard.dispose();

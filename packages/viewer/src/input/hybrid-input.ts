@@ -466,6 +466,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   /** The last line break that such a layout may come of, and where the field was. */
   let asked: (Place & { at: number; breaks: number; isTouched?: true }) | null = null;
   let layoutTimer: unknown = null;
+  /** Where the field was after the last edit of it, and the field whose text is held in one row. */
+  let row: Place | null = null;
+  let held: { session: Session; timer: unknown } | null = null;
 
   const active = () => !disposed && options.active();
   /** A decision for the inputlab: lengths, never the text. */
@@ -1421,6 +1424,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     markOf(session) === null &&
     leaves.has(placeOf(session)?.id ?? "");
   const askLayout = (session: Session) => {
+    letRowGo();
     const at = now();
     const place = placeOf(session);
     if (place === null) return;
@@ -1455,6 +1459,42 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (layoutTimer !== null) clearTimer(layoutTimer);
     wait();
   };
+  /**
+   * A line that goes round the end of the row is a second line as well, for which the page may give the
+   * field another place, a round trip later: there it may be one again. Known to do so, the text stays in
+   * its row until then.
+   */
+  const lookAtRow = (session: Session) => {
+    if (session.field.kind !== "editable" || session !== current) return;
+    const { text, anchor, head } = session.field.read();
+    const isAtEnd = !text.includes("\n") && anchor === head && head === text.length;
+    if (held !== null) {
+      if (isAtEnd) return session.field.holdRow?.(true);
+      letRowGo();
+    }
+    const last = row;
+    row = text.includes("\n") ? null : placeOf(session);
+    if (row === null || last === null || row.left !== last.left || row.width !== last.width) return;
+    if (row.bottom - row.top < (last.bottom - last.top) * 1.5) return;
+    const at = now();
+    if (asked === null || at - asked.at >= LAYOUT_CHANGE_MS) asked = { ...last, at, breaks: -1 };
+    if (!isAtEnd || !leaves.has(last.id)) return;
+    row = last;
+    const timer = setTimer(() => {
+      leaves.delete(last.id);
+      letRowGo();
+    }, LAYOUT_MS);
+    held = { session, timer };
+    session.field.holdRow?.(true);
+  };
+  const letRowGo = () => {
+    if (held === null) return;
+    const { session, timer } = held;
+    held = null;
+    clearTimer(timer);
+    session.field.holdRow?.(false);
+  };
+
   /** The page may have given the field another place, for the line break that it was asked for. */
   const lookAtLayout = () => {
     if (asked === null || current === null) return;
@@ -1487,6 +1527,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       else leaves.add(asked.id);
     }
     asked = null;
+    letRowGo();
     if (m?.late?.did === "broke") showLate(current);
   };
 
@@ -1827,7 +1868,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (remoteFocusId === nodeId(session)) settleWaiting(session);
     else dropWaiting(session);
     session.composing = false;
-    current = asked = null;
+    current = asked = row = null;
+    letRowGo();
   };
   const onFocusOut = (event: FocusEvent) => {
     const session = current;
@@ -2019,12 +2061,13 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (edit.isComposing) {
       session.composing = session.composed = true;
       session.cutAt = Number.NEGATIVE_INFINITY;
-      return;
+      return lookAtRow(session);
     }
     // Some keyboards end a composition with input alone.
     session.composing = false;
     commit(session);
     showLate(session);
+    lookAtRow(session);
   };
   const onCompositionStart = (event: CompositionEvent) => {
     if (!event.isTrusted || !active()) return;
@@ -2470,6 +2513,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (syncTimer !== null) clearTimer(syncTimer);
       if (mutationTimer !== null) clearTimer(mutationTimer);
       if (layoutTimer !== null) clearTimer(layoutTimer);
+      letRowGo();
       dropMark();
       current = null;
     },

@@ -16,7 +16,8 @@
 //   break   where the page breaks a line at Enter, that shows a round trip and ANSWER_MS later at the latest
 //   layout  what is in the composer (`card`) beside the lines, the place of the field and of its buttons and
 //           the room around them, is as on the page, no later than that; and where the page changes it for a
-//           line break, the two show in one step, STEP_MS apart at most, unless one types on or presses something
+//           line break, the two show in one step, STEP_MS apart at most, unless one types on or presses
+//           something; and so do they for a line that goes round the end of its row, also as one types on
 //   focus   it does not come back to a field that the person left by a press, unless that sent the text, they
 //           type on, or the page brings it
 //   caret   the line of the caret is in sight, CARET_MS later at the latest; and the caret stands where the
@@ -470,6 +471,16 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
       const when = at < shown.at ? "after" : "before";
       fault(shown.at, `layout: the line breaks ${ms} ms ${when} the composer moves`);
     }
+  }
+  const breaksIn = (text: string) => text.split("\n").length;
+  for (const [index, { at, text, tall, layout }] of here.looks.entries()) {
+    const last = here.looks[index - 1];
+    if (last === undefined || tall < last.tall + HALF_A_LINE_PX || !isLike(layout, last.layout))
+      continue;
+    if (breaksIn(text) !== breaksIn(last.text)) continue;
+    const wait = Math.round((steps.find((step) => step.at > at)?.at ?? Infinity) - at);
+    if (wait > STEP_MS && wait < trip + SETTLE_MS)
+      fault(at, `layout: a line goes round the row ${wait} ms before the composer moves`);
   }
   for (const { at, isField, isSend } of here.presses) {
     if (isField || isSend) continue;

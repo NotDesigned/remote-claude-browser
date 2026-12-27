@@ -127,6 +127,7 @@ const gateway = await startE2EGateway({
 await gateway.ready(60_000);
 
 type Round = [before: number, after: number, ...words: string[]];
+const LONG = "a line so long that it goes round the end of its row";
 /** The pauses around the first Enter, and three lines. */
 const ROUNDS: Round[] = [
   // What Enter does here is not known yet.
@@ -135,7 +136,8 @@ const ROUNDS: Round[] = [
   [0, 0, "hello", "next", "third"],
   [110, 110, "hello", "天气", "third"],
   [0, 0, "你好", "天气", "很好"],
-  [600, 900, "a line that is too long for one row", "next", "third"],
+  // Known from a break by then, too.
+  [600, 900, LONG, "next", "third"],
   [600, 900, "hello", "next", "third"],
 ];
 /** The page has made another text of its first line as Enter comes, the first one there. */
@@ -209,7 +211,7 @@ async function run(
         await keyboard.press("Enter");
         await type(words[2]!);
       };
-      const why = "what the page made of a list shows with its copy, which it sends once a second";
+      const why = "what the page made of a list shows with its copy";
       if (words[0]!.startsWith("- ")) await watch.allow({ why, isBehind: true }, lines);
       else await lines();
       const want = words.join("\n").replace("- ", "");

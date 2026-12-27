@@ -2352,6 +2352,85 @@ describe("hybrid input: editing hosts", () => {
       return box;
     };
 
+    describe("a line that goes round the end of a row, which the page has another layout for", () => {
+      const round = () => {
+        const t = setup({ editable: true });
+        const box = placed(t);
+        const held: boolean[] = [];
+        t.editable!.field.holdRow = (isHeld) => held.push(isHeld);
+        const plays = (now: Partial<typeof box>) => {
+          const played = t.hybrid.playing();
+          Object.assign(box, now);
+          played();
+        };
+        /** The letter that goes round, and the layout for that a round trip later. */
+        const goesRound = (letter = "b") => {
+          box.height = 48;
+          t.type(letter);
+        };
+        const back = () => {
+          t.edit("deleteContentBackward", "a");
+          plays({ width: 200, height: 24 });
+          t.edit("deleteContentBackward", "");
+          t.type("a");
+          t.advance(5_000);
+        };
+        t.focus();
+        t.type("a");
+        goesRound();
+        plays({ width: 300, height: 24 });
+        // Not known at first.
+        expect(held).toEqual([]);
+        back();
+        return { t, box, held, plays, goesRound, back };
+      };
+
+      it("stays in the row until that is here", () => {
+        const { t, box, held, plays, goesRound } = round();
+        goesRound();
+        expect(held).toEqual([true]);
+        box.height = 24;
+        t.type("c");
+        // As far as its end is by now.
+        expect(held).toEqual([true, true]);
+        plays({ width: 300 });
+        expect(held).toEqual([true, true, false]);
+        t.type("d");
+        expect(held).toHaveLength(3);
+      });
+
+      it("stays there with the letters of an IME as well", () => {
+        const { t, box, held } = round();
+        t.emit("compositionstart", { data: "" });
+        box.height = 48;
+        t.set("an");
+        t.emit("input", { isComposing: true, inputType: "insertCompositionText" });
+        expect(held).toEqual([true]);
+      });
+
+      it("goes round after a moment where the page leaves the field as it is, and from then on at once", () => {
+        const { t, held, goesRound, back } = round();
+        goesRound();
+        t.advance(LAYOUT_MS);
+        expect(held).toEqual([true, false]);
+        back();
+        goesRound();
+        expect(held).toEqual([true, false]);
+      });
+
+      it("goes round where the caret is in it, or a line is broken", () => {
+        const { t, box, held, goesRound } = round();
+        box.height = 48;
+        t.edit("insertText", "ba", 1);
+        expect(held).toEqual([]);
+        const { t: other, held: row, goesRound: again } = round();
+        again();
+        other.emit("keydown", { key: "Enter", code: "Enter", shiftKey: true });
+        expect(row).toEqual([true, false]);
+        expect(goesRound).toBeDefined();
+      });
+    });
+
     it("in one step, where the page says so soon enough", () => {
       const t = setup({ editable: true });
       t.focus();

@@ -38,6 +38,11 @@ export interface HybridField {
    * (write), the line would be two lines high, and have an empty one above what is typed there.
    */
   tidy?(): void;
+  /**
+   * An editing host only: its text stays in one row, with its end in sight as in a field of one line; or
+   * goes round the end of the row again.
+   */
+  holdRow?(isHeld: boolean): void;
   /** The caret is in an item of a list that has no text: Enter takes that out of the list there. */
   isInEmptyItem?(): boolean;
   /** Where the line of an offset is drawn, in its document's window; null when that is not known. */
@@ -174,6 +179,8 @@ export function domField(element: Element): HybridField | null {
   }
   const doc = host.ownerDocument;
   const text = () => editableFieldText(host);
+  /** What the page said of its style, while a row is held. */
+  let styled: { was: string | null } | null = null;
   const select = (sel: Sel) => {
     const anchor = editablePoint<Node>(host, sel.anchor);
     const head = editablePoint<Node>(host, sel.head);
@@ -268,6 +275,20 @@ export function domField(element: Element): HybridField | null {
       }
       host.prepend(...lines(before).slice(0, -1));
       if (below.length > 0) host.append(...lines(below.join("\n")));
+    },
+    holdRow(isHeld) {
+      if (styled !== null) {
+        if (styled.was === null) host.removeAttribute("style");
+        else host.setAttribute("style", styled.was);
+        styled = null;
+      }
+      if (!isHeld) return;
+      styled = { was: host.getAttribute("style") };
+      host.style.setProperty("white-space", "pre", "important");
+      // With room for the caret.
+      const over = host.scrollWidth - host.clientWidth + 2;
+      host.style.setProperty("text-indent", `${-Math.max(0, over)}px`, "important");
+      host.style.setProperty("clip-path", "inset(-4px 0)");
     },
     isInEmptyItem() {
       const at = doc.getSelection()?.anchorNode ?? null;
