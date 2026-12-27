@@ -206,6 +206,52 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       await send("hello\nsecond\nthird");
       await answered();
     },
+    /**
+     * The first Enter that this viewer sees, and on at once. Where it breaks the line, the text before it does
+     * not go out of sight. Where it sends, that text is gone once the page has answered, and stays away.
+     */
+    async unknown() {
+      const breaks = device === "phone";
+      const [next, why] = breaks
+        ? ["two", "what makes the list shows until the page has made it"]
+        : ["二", "it is not known that Enter sends here until the page has answered it"];
+      const made = asTyped(next).map((typed) => `\n${typed}`);
+      for (const first of ["one", "- one"]) {
+        if (!picture) {
+          // Nothing is known of the site any more.
+          await viewer.page.reload();
+          await viewer.shows((await remote("document.documentElement.dataset.page")) as string);
+          await delay(1_500);
+          watch = await watchHere();
+        }
+        await toField();
+        const texts = [...asTyped(first), ...["", "\n", ...made].map((more) => first + more)];
+        await allow(breaks ? { why, texts } : { why, isGuess: true }, async () => {
+          await type(first);
+          await keyboard.press("Enter");
+          if (breaks) await type(next);
+          else await person.compose("er", next);
+          await wait();
+        });
+        if (!breaks) sent.push("one");
+        await holds(breaks ? `one\n${next}` : next);
+        if (!picture) {
+          const { looks, enters } = (await viewer.page.evaluate("__typingWatch")) as {
+            looks: Array<{ at: number; text: string }>;
+            enters: number[];
+          };
+          const since = looks.filter(({ at }) => at >= enters[0]!);
+          const gone = since.find(({ text }) => !text.includes("one"));
+          const ms = Math.round((gone?.at ?? Infinity) - enters[0]!);
+          if (breaks && gone)
+            problems.push(`what was typed before Enter is gone ${ms} ms after it`);
+          if (!breaks && ms > RTT_MS + 250)
+            problems.push(`the message is there ${ms} ms after Enter`);
+        }
+        await answered();
+        await clear();
+      }
+    },
     /** Without a pause, and on at once after sending, beside the answer. */
     async on() {
       await toField();
@@ -248,6 +294,9 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
         await delay(RTT_MS * 2);
         await holds("hello", 1_200);
       });
+      // The empty field that was here is not the one of the next message.
+      problems.push(...(await faults()));
+      await watch?.restart();
       await remote("void (sim.options.refuse = false)");
       await toField();
       await type(" again");
@@ -255,6 +304,31 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       await send("hello again");
       await answered();
     },
+    ...(!picture && {
+      /** The page clears its field long after the press, with what was typed there since: that stays here. */
+      async late() {
+        await toField();
+        await type("hello");
+        await delay(1_500);
+        await remote("void (sim.options.clear = 1_200)");
+        const why =
+          "a message shows again that the page has still, and goes with what was typed since";
+        await allow({ why, texts: ["", ...asTyped("next"), "hellonext"] }, async () => {
+          await person.send(true);
+          sent.push("hello");
+          await type("next");
+          await delay(2_000);
+          await holds("next");
+        });
+        await remote("void (sim.options.clear = 0)");
+        await type(" word");
+        await wait();
+        await holds("next word");
+        await answered();
+        await send("next word");
+        await answered();
+      },
+    }),
     /** A word that an input method begins at once after the press on Send. */
     async word() {
       await toField();

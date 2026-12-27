@@ -10,9 +10,10 @@
 //           What Enter does in a field only the page knows: at the first one, and only there, the field
 //           may be wrong until the page has answered, a round trip and ANSWER_MS; but as long as nothing
 //           is typed after it, the text is not gone in the first HOLD_MS
-//   lines   nor is it ever taller than the page's with what was typed, or with what was typed before, or
-//           lower than that with the same text: but for a line that goes round the end of its row, which it does
-//           in the page for the moment until that has another layout for it
+//   lines   nor is it ever taller than the page's with what was typed, or with what was typed before, but for
+//           the one line that the first Enter may have broken, as one types on in that before the page has
+//           answered; or lower than that with the same text, but for a line that goes round the end of its row,
+//           which it does in the page for the moment until that has another layout for it
 //   height  its box is as high as the page's, a round trip and SETTLE_MS later at the latest
 //   break   where the page breaks a line at Enter, that shows a round trip and ANSWER_MS later at the latest
 //   layout  what is in the composer (`card`) beside the lines, the place of the field and of its buttons and
@@ -331,6 +332,17 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
     const answered = Math.max(enter + trip, here.looks.find(isDone)?.at ?? here.end);
     return allowedAt(from).some((it) => it.isGuess) && end <= answered + ANSWER_MS;
   };
+  /** The page may send that text; until it has told, that is in sight, and what is typed since is under it. */
+  const isBroken = ({ at, text, tall }: Look) =>
+    at >= first &&
+    at <= first + trip + ANSWER_MS &&
+    there.looks.some((state) => {
+      const [before, ...lines] = text.split("\n");
+      const under = state.text.slice(before!.length);
+      const isOne =
+        lines.length === 1 && state.text.startsWith(before!) && lines[0]!.endsWith(under);
+      return isOne && tall <= state.tall + 3 * HALF_A_LINE_PX;
+    });
   const right = (end: number) => {
     if (wrong === null) return;
     const { from, what, shown, has, looks } = wrong;
@@ -367,7 +379,7 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
       (state, n) => n >= at - 1 && (n <= at || state.at <= look.at + trip + SETTLE_MS),
     );
     const most = Math.max(0, ...reach.map(({ tall }) => tall));
-    const isOne = isGuessed(look.at, look.at);
+    const isOne = isGuessed(look.at, look.at) || isBroken(look);
     if (look.tall > most + HALF_A_LINE_PX && !look.isComposing && !isOne)
       fault(
         look.at,
@@ -447,7 +459,8 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
     "box",
     (one, other) => Math.abs(one.box - other.box) <= 2,
   ))
-    fault(from, `height: the field is ${look.box} px high for ${ms} ms, the page's is not`);
+    if (!isGuessed(from, look.end))
+      fault(from, `height: the field is ${look.box} px high for ${ms} ms, the page's is not`);
   for (const { look, from, ms } of follows("layout", (one, other) =>
     isLike(one.layout, other.layout),
   ))

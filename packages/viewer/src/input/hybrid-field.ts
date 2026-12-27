@@ -32,6 +32,8 @@ export interface HybridField {
    * nodes, with the caret in them: an IME may be composing there.
    */
   surround?(before: string, after: string): void;
+  /** And: takes out the lines before this offset, where the line of what an IME composes begins, or before. */
+  cutBefore?(offset: number): void;
   /**
    * And: tells the breaks that only keep an empty line open from those that are text. A browser makes one
    * as the last letter of a line is deleted. Where the page has put its own beside one that was made here
@@ -275,6 +277,16 @@ export function domField(element: Element): HybridField | null {
       }
       host.prepend(...lines(before).slice(0, -1));
       if (below.length > 0) host.append(...lines(below.join("\n")));
+    },
+    cutBefore(offset) {
+      const to = editablePoint<Node>(host, offset);
+      if (to === null) return;
+      const range = doc.createRange();
+      range.selectNodeContents(host);
+      // The text that is composed itself is not touched.
+      if (to.container.nodeType === 3 && to.offset === 0) range.setEndBefore(to.container);
+      else range.setEnd(to.container, to.offset);
+      range.deleteContents();
     },
     holdRow(isHeld) {
       if (styled !== null) {

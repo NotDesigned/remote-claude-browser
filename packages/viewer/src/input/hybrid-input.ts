@@ -510,6 +510,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (m?.isKept && m.late?.did === "sent" && !session.composing) {
       const { anchor, head } = session.field.read();
       if (isEdit || Math.min(anchor, head) < m.local.length) keepsText(m);
+    } else if (m?.late?.did === "sent" && session.enter === undefined && !session.composing) {
+      // Not known at all: a line broken, as a sent text in sight for a round trip more is less than one lost.
+      const broke = m.guesses.find(({ did }) => did === "broke");
+      if (broke) m.late = broke;
     }
     showLate(session);
   };
@@ -1014,6 +1018,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         scheduleRelease(ms);
         return;
       }
+      // In sight again by then, it may be cleared yet, and what was typed since stays apart from it.
+      if (ms < RELEASE_MS && !isEmptied(session)) return scheduleRelease();
       if (session.field.kind === "editable") {
         if (isEmptied(session)) {
           // Not known to have been sent by now (no acknowledgement showed the page cleared): the
@@ -1168,6 +1174,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (did === "kept") return;
     session.enter = did !== "broke" ? "sends" : isAtOnce && !isKept ? "breaks" : "breaks late";
     learned.set(learnedAs(session.field), session.enter);
+    // The focus may be in the one that has come for it already.
+    if (current?.field.kind === session.field.kind) current.enter = session.enter;
   };
 
   /**
@@ -1761,10 +1769,19 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const { text } = guess.page;
     const [at, before] = [guess.from - m.here, session.before];
     if (session.composing) {
-      const isAround =
-        text.slice(at, at + m.local.length) === m.local && /^$|\n$/.test(text.slice(0, at));
-      if (at < 0 || !isAround || !session.field.surround) return false;
-      session.field.surround(text.slice(0, at), text.slice(at + m.local.length));
+      if (at < 0) {
+        // The lines before it were sent, and go; not where the letters are in one of them.
+        const [gone, rest] = [m.local.slice(0, -at), m.local.slice(-at)];
+        const isAfter = before !== null && Math.min(before.anchor, before.head) >= -at;
+        if (rest !== text || !gone.endsWith("\n") || !isAfter) return false;
+        if (!session.field.cutBefore) return false;
+        session.field.cutBefore(-at);
+      } else {
+        const isAround =
+          text.slice(at, at + m.local.length) === m.local && /^$|\n$/.test(text.slice(0, at));
+        if (!isAround || !session.field.surround) return false;
+        session.field.surround(text.slice(0, at), text.slice(at + m.local.length));
+      }
     }
     lookAtCaret(session);
     session.localSel = eachEnd(session.localSel, inGuess(m, guess));
