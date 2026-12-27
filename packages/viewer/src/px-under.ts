@@ -124,6 +124,14 @@ interface Words {
   drawn: Grey;
 }
 
+/** Some words of a line of the copy. `like`: another line in the same column looks like them. */
+interface Said {
+  text: Text;
+  words: string;
+  box: DOMRect;
+  like: boolean;
+}
+
 /** A line that the picture ends within is no higher. */
 const LINE_PX = 40;
 
@@ -257,14 +265,30 @@ export function peak(above: number, best: number, below: number): number {
   return bend < 0 ? Math.min(0.5, Math.max(-0.5, (above - below) / (2 * bend))) : 0;
 }
 
-/** Some of a list, from all over it. */
-const spread = <Item>(list: Item[]): Item[] =>
-  list.length <= AROUND_WORDS
-    ? list
+/**
+ * The lines nearest to the upper or the lower end, nearest first. None when nothing tells them apart, as
+ * in a table or in code: they fit in many places, and only say whether they are where they were `known`
+ * to be. To look for them all the same was a quarter of the viewer's work while it scrolled.
+ */
+export function nearestLines<Line extends { like: boolean }>(
+  lines: Line[],
+  down: boolean,
+  known: boolean,
+): Line[] {
+  const some = down ? lines.slice(-MOST_WORDS).reverse() : lines.slice(0, MOST_WORDS);
+  return known || some.some(({ like }) => !like) ? some : [];
+}
+
+/** Some of the lines that are like no others, from all over them. */
+export function spreadLines<Line extends { like: boolean }>(all: Line[]): Line[] {
+  const lines = all.filter(({ like }) => !like);
+  return lines.length <= AROUND_WORDS
+    ? lines
     : Array.from(
         { length: AROUND_WORDS },
-        (_, at) => list[Math.floor((at * list.length) / AROUND_WORDS)]!,
+        (_, at) => lines[Math.floor((at * lines.length) / AROUND_WORDS)]!,
       );
+}
 
 /** Null where the copy has no such box to scroll. */
 export function createUnder(
@@ -302,13 +326,9 @@ export function createUnder(
    * `chosen`: the first of the line, as the further along it, the further aside they are in another
    * browser, but rather some that no other line has, or nearly.
    */
-  const wordsBetween = (
-    from: number,
-    to: number,
-    chosen: <Line>(lines: Line[]) => Line[],
-  ): Words[] => {
+  const wordsBetween = (from: number, to: number, chosen: (lines: Said[]) => Said[]): Words[] => {
     const range = scroller.ownerDocument.createRange();
-    const said: { text: Text; words: string; box: DOMRect }[] = [];
+    const said: Omit<Said, "like">[] = [];
     for (const text of textBetween(scroller, from - top, to - top))
       for (const { 0: words, index } of text.data.matchAll(WORDS)) {
         range.setStart(text, index);
@@ -321,7 +341,7 @@ export function createUnder(
         if (left + box.left < area.x || left + box.right > area.x + area.w) continue;
         said.push({ text, words, box });
       }
-    const lines = new Map<number, { text: Text; words: string; box: DOMRect; like: boolean }>();
+    const lines = new Map<number, Said>();
     const like = alike(said.map(({ words, box }) => ({ words, column: Math.round(box.left) })));
     said.forEach((one, at) => {
       const line = Math.round(one.box.top);
@@ -418,7 +438,7 @@ export function createUnder(
     if (performance.now() < again) return;
     again = performance.now() + AGAIN_MS;
     const { y, h } = area;
-    const words = wordsBetween(y - h * AROUND, y + h * (1 + AROUND), spread);
+    const words = wordsBetween(y - h * AROUND, y + h * (1 + AROUND), spreadLines);
     if (words.length === 0) return;
     const { find } = finder(words, picture, open);
     words.sort((a, b) => Math.abs(a.y - edge) - Math.abs(b.y - edge));
@@ -448,7 +468,7 @@ export function createUnder(
       const near = (by: number, reach: number): Held | null => {
         const end = edge - by;
         const words = wordsBetween(end - (down ? area.h : 0), end + (down ? 0 : area.h), (lines) =>
-          down ? lines.slice(-MOST_WORDS).reverse() : lines.slice(0, MOST_WORDS),
+          nearestLines(lines, down, by === known),
         );
         if (words.length < LEAST_FOUND) return null;
         const { find, room, together } = finder(words, picture, open);

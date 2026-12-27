@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { alike, clearlyBest, likeness, peak, textBetween, type Grey } from "./px-under";
+import {
+  alike,
+  clearlyBest,
+  likeness,
+  nearestLines,
+  peak,
+  spreadLines,
+  textBetween,
+  type Grey,
+} from "./px-under";
 
 const grey = (width: number, height: number, ink: (x: number, y: number) => number): Grey => ({
   width,
@@ -55,6 +64,23 @@ describe("which words of the page say where they are", () => {
     const words = "Order 10193 shippe";
     const said = [30, 212].map((column) => ({ words, column }));
     expect(alike(said)).toEqual([false, false]);
+  });
+
+  it("are none in a table, unless they need only be where they were", () => {
+    const table = Array.from({ length: 30 }, (_, nth) => ({ nth, like: true }));
+    expect(nearestLines(table, true, false)).toEqual([]);
+    expect(spreadLines(table)).toEqual([]);
+    expect(
+      nearestLines(table, true, true)
+        .map(({ nth }) => nth)
+        .slice(0, 3),
+    ).toEqual([29, 28, 27]);
+    // One line above it that is like no other says where all of them are, if it is near enough.
+    const under = [{ nth: -1, like: false }, ...table.slice(0, 6)];
+    expect(nearestLines(under, true, false)).toHaveLength(7);
+    expect(nearestLines([under[0]!, ...table], true, false)).toEqual([]);
+    expect(nearestLines([under[0]!, ...table], false, false)[0]!.nth).toBe(-1);
+    expect(spreadLines([under[0]!, ...table])).toEqual([under[0]]);
   });
 });
 
