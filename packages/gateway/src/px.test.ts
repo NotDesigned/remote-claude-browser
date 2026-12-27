@@ -159,6 +159,7 @@ describe("createScreencast", () => {
           },
           notePlace: async () => {},
           takePlace: async () => {},
+          wheelScale: (level) => level,
         },
         mobile,
       });
