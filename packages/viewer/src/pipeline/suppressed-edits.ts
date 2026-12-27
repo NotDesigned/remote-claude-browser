@@ -3,7 +3,6 @@
  * (pipeline/echo.ts): kept by recorder id, to know afterwards whether the two went apart. Pure but
  * for reading the replay's nodes.
  */
-import { EDITABLE_BLOCK, TRAILING_BREAK_CLASS } from "@mirror/protocol";
 import { compact } from "../input/hybrid-plan";
 
 export interface SuppressedEdits {
@@ -34,8 +33,6 @@ export function collectSerializedNodeIds(
 interface SerializedNode {
   id: number;
   type?: number;
-  tagName?: string;
-  attributes?: Record<string, unknown>;
   textContent?: string;
   childNodes?: unknown[];
 }
@@ -59,12 +56,6 @@ export function recordAddedTexts(
 export function serializedText(node: SerializedNode): string {
   if (node.type === SERIALIZED_TEXT) return node.textContent ?? "";
   return (node.childNodes ?? []).map((child) => serializedText(child as SerializedNode)).join("");
-}
-
-/** Whether a serialized node is another line of an editor: a block, or a break that is text. */
-export function isLine({ tagName = "", attributes }: SerializedNode): boolean {
-  if (tagName === "br") return !String(attributes?.class ?? "").includes(TRAILING_BREAK_CLASS);
-  return EDITABLE_BLOCK.test(tagName.toUpperCase());
 }
 
 /** The text the page had added below a node this replay never got. */

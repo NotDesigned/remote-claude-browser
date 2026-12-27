@@ -301,6 +301,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     outstanding: sequencer.outstanding,
     getNodeId: replayNodeId,
     nodeFor: replayNode,
+    site: () => /^\w+:\/\/[^/]+/.exec(pageUrls.get(activeTab() ?? "") ?? "")?.[0] ?? "",
     echo: { input: (focus) => echo.input(focus), sent: (focus) => echo.sent(focus) },
     passed(field, offset) {
       const [tab, replayer, line] = [activeTab(), mirror.getReplayer(), field.line(offset)];

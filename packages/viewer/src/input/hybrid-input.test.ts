@@ -9,7 +9,7 @@ import {
   RELEASE_MS,
 } from "./hybrid-input";
 import { editableFieldText, type HybridField } from "./hybrid-field";
-import type { FieldState, Sel } from "./hybrid-plan";
+import { play, type FieldState, type Sel } from "./hybrid-plan";
 import type { SettledAck } from "./input-seq";
 import { FakeDocument, FakeElement, fakeEvent } from "./fake-dom";
 import { SEND_CONTROLS } from "./page-controls";
@@ -166,6 +166,8 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
         // A password's hash is never told.
         hash: len === text.length ? editHash(text) : "",
         sel: len === text.length ? [Math.min(sel[0], end), Math.min(sel[1], end)] : sel,
+        // Which the gateway adds from the page's nodes (editor-breaks.ts).
+        ...(editable === null ? {} : { breaks: text.split("\n").length - 1 }),
       },
       final: until === stamped,
     };
@@ -237,6 +239,9 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
     editable,
   };
 }
+
+/** How many ways of typing each kind of field is tried with. */
+const SEEDS = Number(process.env.TYPING_SEEDS ?? 40);
 
 /** The person presses Enter: a text area breaks its line by itself, where that is left to it. */
 const pressEnter = (t: ReturnType<typeof setup>) => {
@@ -1926,7 +1931,7 @@ describe("hybrid input: editing hosts", () => {
     it("with all of its text back at the page's word, and the next line broken here at once", () => {
       const t = started("one");
       // The page's break comes, to a field that was emptied: it alone shows.
-      t.hybrid.pageMutation([7], [7]);
+      t.hybrid.pageMutation([7]);
       t.set("\n", 0);
       t.settle("one\n");
       expect(t.read()).toEqual({ text: "one\n", anchor: 4, head: 4 });
@@ -1944,7 +1949,7 @@ describe("hybrid input: editing hosts", () => {
 
     /** The page tells of the input until `iseq` only: its field held `text` by then. */
     const told = (t: ReturnType<typeof setup>, iseq: number, text: string) => {
-      t.hybrid.pageMutation([7], [7]);
+      t.hybrid.pageMutation([7]);
       t.settle(text, undefined, 7, undefined, iseq);
     };
 
@@ -2023,8 +2028,6 @@ describe("hybrid input: editing hosts", () => {
       t.type("y");
       expect(t.read().text).toBe("y");
       t.settle("\n\nx\n", undefined, 7, undefined, entered);
-      expect(t.read().text).toBe("y");
-      t.settle("\n\nx\ny");
       expect(t.read()).toEqual({ text: "\n\nx\ny", anchor: 5, head: 5 });
     });
 
@@ -2288,5 +2291,327 @@ describe("hybrid input: editing hosts", () => {
     t.hybrid.patched();
     expect(t.log()).toEqual(["text:world"]);
     expect(t.read()).toEqual({ text: "world", anchor: 5, head: 5 });
+  });
+});
+
+describe("hybrid input: a page that answers later than one types", () => {
+  type Does = "break" | "send" | "nothing";
+  /** A field that does this at Enter, and takes every other key as a browser's does. */
+  const taker = (does: (text: string) => Does, sent: string[] = [], most = Infinity) => ({
+    field: { text: "", anchor: 0, head: 0 } as FieldState,
+    sent,
+    enter() {
+      const did = does(this.field.text);
+      if (did === "break") this.type({ t: "newline", shift: true });
+      else if (did === "send") this.send();
+    },
+    send() {
+      if (this.field.text.trim() === "") return;
+      sent.push(this.field.text);
+      this.field = { text: "", anchor: 0, head: 0 };
+    },
+    type(op: Parameters<typeof play>[1]) {
+      const next = play(this.field, op);
+      if (next.text.length <= most) this.field = next;
+    },
+  });
+
+  /** The page: what was sent reaches it one by one, and it answers at an Enter and at the last. */
+  const live = (t: ReturnType<typeof setup>, does: (text: string) => Does, most?: number) => {
+    const at = taker(does, [], most);
+    let [taken, iseq, asked] = [0, 0, 0];
+    const take = () => {
+      const message = t.sent[taken++]!;
+      if ((message.t as string) === "press") return at.send();
+      if (message.t !== "key" && message.t !== "text") return;
+      iseq += 1;
+      let isFenced = false;
+      if (message.t === "text") at.type({ t: "insert", text: message.insert });
+      else if (message.kind === "down") {
+        const shift = (message.mods & 8) !== 0;
+        if (message.key === "Enter" && !shift) {
+          at.enter();
+          isFenced = true;
+        } else if (message.key === "Enter") at.type({ t: "newline", shift });
+        else if (message.key === "a" && message.mods & 2) at.type({ t: "selectAll" });
+        else if (message.text !== undefined) at.type({ t: "char", text: message.text });
+        else at.type({ t: "key", key: message.key as "Delete", shift });
+      }
+      if (!isFenced && iseq !== t.stamped()) return;
+      if (t.editable === null) t.hybrid.pageValue(7, at.field.text);
+      const { text, anchor, head } = at.field;
+      t.settle(text, [Math.min(anchor, head), Math.max(anchor, head)], 7, undefined, iseq);
+      t.advance(1);
+    };
+    /** Its copy of the editor, which comes while nothing is on its way. */
+    const patch = () => {
+      if (t.editable === null || asked === t.reconciles.length || !t.hybrid.idle()) return;
+      asked = t.reconciles.length;
+      const end = t.read().text.length - t.read().head;
+      t.set(at.field.text, Math.max(0, at.field.text.length - end));
+      t.hybrid.patched();
+    };
+    return {
+      at,
+      /** It gets the next `most` of what was sent. */
+      gets(most = Infinity) {
+        for (let n = 0; n < most && taken < t.sent.length; n++) take();
+        if (taken === t.sent.length) patch();
+      },
+    };
+  };
+
+  const breakLine = (t: ReturnType<typeof setup>) => {
+    const shiftEnter = { key: "Enter", code: "Enter", shiftKey: true };
+    if (!t.emit("keydown", shiftEnter).defaultPrevented) {
+      const { text, head } = t.read();
+      t.edit("insertLineBreak", `${text.slice(0, head)}\n${text.slice(head)}`, head + 1);
+    }
+  };
+  const backspace = (t: ReturnType<typeof setup>) => {
+    t.emit("keydown", { key: "Backspace", code: "Backspace" });
+    const { text, head } = t.read();
+    if (head > 0)
+      t.edit("deleteContentBackward", text.slice(0, head - 1) + text.slice(head), head - 1);
+    t.emit("keyup", { key: "Backspace", code: "Backspace" });
+  };
+  const caretTo = (t: ReturnType<typeof setup>, at: number) => {
+    t.emit("keydown", { key: "ArrowLeft", code: "ArrowLeft" });
+    t.set(t.read().text, at);
+    t.doc.emit(fakeEvent("selectionchange"));
+    t.emit("keyup", { key: "ArrowLeft", code: "ArrowLeft" });
+  };
+
+  it("has the letters in their order after several Enters in an empty field", () => {
+    const t = setup({ editable: true });
+    const page = live(t, () => "break");
+    t.focus();
+    pressEnter(t);
+    pressEnter(t);
+    t.type("a");
+    page.gets(2);
+    // The first Enter's break is known; the second is taken to have made one as well.
+    expect(t.read()).toEqual({ text: "\n\na", anchor: 3, head: 3 });
+    t.type("bc");
+    page.gets();
+    expect(t.read()).toEqual({ text: "\n\nabc", anchor: 5, head: 5 });
+    expect(page.at.field).toEqual({ text: "\n\nabc", anchor: 5, head: 5 });
+    expect(t.log()).toEqual(["Enter", "Enter", "char:a", "char:b", "char:c"]);
+  });
+
+  it("goes on in a text area whose last Enter sent, with no break that the page does not have", () => {
+    const t = setup();
+    const page = live(t, (text) => (text.endsWith("ef") ? "send" : "break"));
+    t.focus();
+    for (const [index, line] of ["ab", "cd", "ef"].entries()) {
+      if (index > 0) pressEnter(t);
+      t.type(line);
+    }
+    pressEnter(t);
+    t.type("gh");
+    page.gets();
+    expect(page.at.sent).toEqual(["ab\ncd\nef"]);
+    expect(t.read()).toEqual({ text: "gh", anchor: 2, head: 2 });
+    t.type("ij");
+    page.gets();
+    expect(page.at.field.text).toBe("ghij");
+    expect(t.read().text).toBe("ghij");
+  });
+
+  describe("gives the page its Enter where the browser here makes no break of it", () => {
+    for (const does of ["send", "break"] as const)
+      for (const by of ["a key", "a soft keyboard"])
+        it(`in a text area that is full, by ${by}, where Enter is to ${does}`, () => {
+          const t = setup();
+          const page = live(t, () => does, 5);
+          t.focus();
+          t.type("hello");
+          page.gets();
+          const before = t.log().length;
+          // It is let go, and no input event follows.
+          if (by === "a key") t.emit("keydown", { key: "Enter", code: "Enter" });
+          else {
+            t.emit("keydown", { key: "Unidentified", code: "" });
+            t.emit("beforeinput", { inputType: "insertLineBreak", isComposing: false });
+          }
+          t.advance(1);
+          t.emit("keyup", { key: "Enter", code: "Enter" });
+          expect(t.log().slice(before)).toEqual(["Enter"]);
+          page.gets();
+          expect(page.at.sent).toEqual(does === "send" ? ["hello"] : []);
+          expect(t.read().text).toBe(does === "send" ? "" : "hello");
+        });
+  });
+
+  it("takes an Enter in an empty field for none, not for the break that follows it", () => {
+    const t = setup({ editable: true });
+    const page = live(t, () => "send");
+    t.focus();
+    t.type("hello");
+    pressEnter(t);
+    page.gets();
+    pressEnter(t);
+    breakLine(t);
+    page.gets(2);
+    expect(t.read()).toEqual({ text: "\n", anchor: 1, head: 1 });
+    t.type("ab");
+    page.gets();
+    expect(page.at.field.text).toBe("\nab");
+    expect(t.read()).toEqual({ text: "\nab", anchor: 3, head: 3 });
+    pressEnter(t);
+    expect(t.read().text).toBe("");
+  });
+
+  it("remembers what Enter does in a site's editors, whatever was sent with its button since", () => {
+    const t = setup({ editable: true });
+    const page = live(t, () => "break");
+    t.focus();
+    t.type("ab");
+    pressEnter(t);
+    page.gets();
+    expect(t.read().text).toBe("ab\n");
+    const button = t.doc.createElement("button");
+    button.closest = () => button;
+    t.hybrid.pressed(button as never);
+    t.sent.push({ t: "press" } as never);
+    t.type("cd");
+    pressEnter(t);
+    // Before the page has said a word of the press.
+    expect(t.read().text).toBe("cd\n");
+    page.gets();
+    expect(page.at.sent).toEqual(["ab\n"]);
+    expect(page.at.field.text).toBe("cd\n");
+    expect(t.read().text).toBe("cd\n");
+  });
+
+  it("has the caret where the person put it before a press that takes the page's focus", () => {
+    const t = setup({ editable: true });
+    const page = live(t, () => "break");
+    t.focus();
+    breakLine(t);
+    page.gets();
+    caretTo(t, 0);
+    const button = t.doc.createElement("button");
+    button.closest = () => button;
+    t.clear();
+    t.hybrid.pressed(button as never);
+    expect(t.log()).toEqual(["ArrowLeft"]);
+    t.type("a");
+    expect(t.log()).toEqual(["ArrowLeft", "text:a"]);
+    expect(t.read().text).toBe("a\n");
+  });
+
+  it("sends no key that could press the button before a text has brought the focus back", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("ab");
+    t.settle("ab");
+    const button = t.doc.createElement("button");
+    button.closest = () => button;
+    t.hybrid.pressed(button as never);
+    t.clear();
+    pressEnter(t);
+    caretTo(t, 0);
+    backspace(t);
+    t.advance(1_000);
+    expect(t.log()).toEqual([]);
+    t.type("c");
+    expect(t.log()).toEqual(["text:c"]);
+  });
+
+  it("types only what is new where text comes without the focus here, as after a tap on Send", async () => {
+    const t = setup();
+    t.focus();
+    t.type("hello");
+    t.hybrid.pageValue(7, "hello");
+    t.settle("hello");
+    t.other.focus();
+    t.emit("focusout");
+    await Promise.resolve();
+    t.clear();
+    // The page took the message; a soft keyboard types on into the field that has the selection.
+    t.hybrid.pageValue(7, "");
+    t.set("", 0);
+    t.set("丙");
+    t.emit("input", { inputType: "insertText", isComposing: false });
+    expect(t.log()).toEqual(["text:丙"]);
+    expect(t.hybrid.model()?.text).toBe("丙");
+  });
+
+  /** A person's keys, chosen by a seed: how it ends is told from the same keys typed into a field there. */
+  const typeAtRandom = (seed: number, editable: boolean, does: (text: string) => Does) => {
+    let state = seed * 7919 + 13;
+    const random = (below: number) => {
+      state = (state * 1103515245 + 12345) & 0x7fffffff;
+      return Math.floor((state / 0x80000000) * below);
+    };
+    const t = setup({ editable });
+    const page = live(t, does);
+    const wanted = taker(does);
+    let next = 0x4e00;
+    const said: string[] = [];
+    /** A key that depends on where the caret is, and so on what the person sees. */
+    const seen = () => {
+      t.advance(200);
+      page.gets();
+      expect(t.read(), said.join(" ")).toEqual(wanted.field);
+    };
+    t.focus();
+    for (let n = 0; n < 40; n++) {
+      const letter = String.fromCharCode(next++);
+      const key = random(12);
+      if (key < 4) {
+        said.push(letter);
+        t.type(letter);
+        wanted.type({ t: "insert", text: letter });
+      } else if (key < 6) {
+        said.push(`ime:${letter}`);
+        t.emit("compositionstart", { data: "" });
+        for (const letters of ["z", "zh", letter]) {
+          const { text, head } = t.read();
+          const from =
+            letters.length === 2 || letters === letter ? head - (letters === "zh" ? 1 : 2) : head;
+          t.set(text.slice(0, from) + letters + text.slice(head), from + letters.length);
+          t.emit("input", { isComposing: true, inputType: "insertCompositionText" });
+          page.gets(random(6));
+        }
+        t.emit("compositionend", { data: letter });
+        wanted.type({ t: "insert", text: letter });
+      } else if (key < 9) {
+        said.push("Enter");
+        pressEnter(t);
+        wanted.enter();
+      } else if (key === 9) {
+        said.push("Shift+Enter");
+        breakLine(t);
+        wanted.type({ t: "newline", shift: true });
+      } else if (key === 10) {
+        seen();
+        said.push("Backspace");
+        backspace(t);
+        wanted.type({ t: "key", key: "Backspace" });
+      } else {
+        seen();
+        said.push("Left");
+        caretTo(t, Math.max(0, t.read().head - 1));
+        wanted.type({ t: "key", key: "ArrowLeft" });
+      }
+      page.gets(random(6));
+    }
+    seen();
+    expect(page.at, said.join(" ")).toEqual({ ...page.at, field: wanted.field, sent: wanted.sent });
+  };
+
+  describe("loses, doubles and exchanges nothing of what is typed at random", () => {
+    const pages: Record<string, (text: string) => Does> = {
+      sends: () => "send",
+      breaks: () => "break",
+      "does now this, now that": (text) => (text.length % 3 === 1 ? "send" : "break"),
+    };
+    for (const [name, does] of Object.entries(pages))
+      for (const editable of [true, false])
+        it(`into ${editable ? "an editor" : "a text area"} whose Enter ${name}`, () => {
+          for (let seed = 1; seed <= SEEDS; seed++) typeAtRandom(seed, editable, does);
+        });
   });
 });

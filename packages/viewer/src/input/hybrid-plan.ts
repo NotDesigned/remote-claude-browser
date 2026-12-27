@@ -107,23 +107,62 @@ export function commonEnds(
   return { prefix, suffix };
 }
 
+/** The length of the grapheme that ends at `at`, or begins there; 0 at that end of the text. */
+function graphemeAt(text: string, at: number, before: boolean): number {
+  // A line break is one by itself, and only what is joined to a grapheme makes one longer than this.
+  const near = before ? text.slice(Math.max(0, at - 64), at) : text.slice(at, at + 64);
+  const all = graphemes === null ? [...near] : [...graphemes.segment(near)].map((it) => it.segment);
+  return (before ? all.at(-1) : all[0])?.length ?? 0;
+}
+
+/**
+ * What a field that holds `at` holds once this is typed into it, as a browser does it: an arrow moves
+ * by a grapheme and collapses a selection to the side it points to, with Shift it moves only the head;
+ * Backspace and Delete take out a selection or a grapheme; text and a line break replace the selection.
+ */
+export function play(at: FieldState, op: HybridOp): FieldState {
+  const { text, anchor, head } = at;
+  const [from, to] = [lo(at), hi(at)];
+  const put = (start: number, end: number, insert: string): FieldState => {
+    const caret = start + insert.length;
+    return { text: text.slice(0, start) + insert + text.slice(end), anchor: caret, head: caret };
+  };
+  if (op.t === "selectAll") return { text, anchor: 0, head: text.length };
+  if (op.t === "newline") return put(from, to, "\n");
+  if (op.t !== "key") return put(from, to, op.text);
+  const isBack = op.key === "Backspace" || op.key === "ArrowLeft";
+  if (op.key === "Backspace" || op.key === "Delete") {
+    if (from !== to) return put(from, to, "");
+    const by = graphemeAt(text, head, isBack);
+    return isBack ? put(head - by, head, "") : put(head, head + by, "");
+  }
+  const by = graphemeAt(text, head, isBack);
+  const moved = head + (isBack ? -by : by);
+  if (op.shift === true) return { text, anchor, head: moved };
+  const caret = from === to ? moved : isBack ? from : to;
+  return { text, anchor: caret, head: caret };
+}
+
 /**
  * The presses that take the page's selection from `from` (null: not known) to `to`. The cheapest
  * of: walking from where it is (a selection first collapses to the end nearer the target), or from
  * either end of the field (Select All, then an arrow collapses it there), which needs no knowledge
- * of where the page's caret is. All of the text selected is Select All itself.
+ * of where the page's caret is. All of the text selected is Select All itself. While it is `open`
+ * what else the page's field has before the text, or after it, no end of that is counted from but the
+ * last one, and only where the caret is not known.
  */
-export function walkOps(text: string, from: Sel | null, to: Sel): HybridOp[] {
+export function walkOps(text: string, from: Sel | null, to: Sel, open = false): HybridOp[] {
   const target = { anchor: clamp(to.anchor, text), head: clamp(to.head, text) };
   if (from !== null && sameSel(from, target)) return [];
-  if (text.length === 0) return [];
+  if (text.length === 0 && !(open && from === null)) return [];
   const isAll = (sel: Sel) => lo(sel) === 0 && hi(sel) === text.length;
   // Whichever end its caret is at: Select All leaves it where the page has it.
-  if (isAll(target)) return from !== null && isAll(from) ? [] : [{ t: "selectAll" }];
+  if (text !== "" && isAll(target)) return from !== null && isAll(from) ? [] : [{ t: "selectAll" }];
   const starts: Array<{ pre: HybridOp[]; at: number }> = [
-    { pre: [{ t: "selectAll" }, { t: "key", key: "ArrowLeft" }], at: 0 },
     { pre: [{ t: "selectAll" }, { t: "key", key: "ArrowRight" }], at: text.length },
+    { pre: [{ t: "selectAll" }, { t: "key", key: "ArrowLeft" }], at: 0 },
   ];
+  if (open) starts.length = from === null ? 1 : 0;
   if (from !== null) {
     const current = { anchor: clamp(from.anchor, text), head: clamp(from.head, text) };
     if (current.anchor === current.head) starts.unshift({ pre: [], at: current.head });
@@ -177,19 +216,20 @@ export function planHybridEdit(
   prev: FieldState,
   next: FieldState,
   lastKey?: LastKey | null,
+  open = false,
 ): HybridOp[] {
   const prevSel = { anchor: clamp(prev.anchor, prev.text), head: clamp(prev.head, prev.text) };
   const nextSel = { anchor: clamp(next.anchor, next.text), head: clamp(next.head, next.text) };
-  if (prev.text === next.text) return walkOps(next.text, prevSel, nextSel);
+  if (prev.text === next.text) return walkOps(next.text, prevSel, nextSel, open);
   const enter = lastKey?.key === "Enter" ? lastKey : undefined;
   const from = { text: prev.text, ...prevSel };
   const to = { text: next.text, ...nextSel };
   const keyed = keyedEdit(from, to, lastKey?.key, enter);
   const { ops, caret } =
     keyed === null
-      ? replaceOps(prev.text, prevSel, next.text, enter)
+      ? replaceOps(prev.text, prevSel, next.text, enter, open)
       : { ops: keyed, caret: hi(nextSel) };
-  return [...ops, ...walkOps(next.text, { anchor: caret, head: caret }, nextSel)];
+  return [...ops, ...walkOps(next.text, { anchor: caret, head: caret }, nextSel, open)];
 }
 
 /**
@@ -241,12 +281,13 @@ function replaceOps(
   sel: Sel | null,
   after: string,
   enter?: LastKey,
+  open = false,
 ): { ops: HybridOp[]; caret: number } {
   const { prefix, suffix } = commonEnds(before, after);
   const from = prefix;
   const to = before.length - suffix;
   const inserted = after.slice(prefix, after.length - suffix);
-  const ops = walkOps(before, sel, { anchor: from, head: to });
+  const ops = walkOps(before, sel, { anchor: from, head: to }, open);
   if (inserted !== "") ops.push(...insertOps(inserted, enter));
   else if (to > from) ops.push({ t: "key", key: "Backspace" });
   return { ops, caret: from + inserted.length };

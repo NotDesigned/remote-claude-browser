@@ -7,6 +7,7 @@ import {
   holds,
   mapOffset,
   planHybridEdit,
+  play,
   restoreOps,
   walkOps,
   walkStart,
@@ -15,58 +16,9 @@ import {
   type Sel,
 } from "./hybrid-plan";
 
-const graphemes = (text: string) =>
-  Array.from(new Intl.Segmenter().segment(text), (part) => part.segment);
-/** Code units of the grapheme before `at` (0 at the start), and of the one after it. */
-const previousGrapheme = (text: string, at: number) =>
-  graphemes(text.slice(0, at)).at(-1)?.length ?? 0;
-const nextGrapheme = (text: string, at: number) => graphemes(text.slice(at))[0]?.length ?? 0;
-
-const clamp = (at: number, text: string) => Math.max(0, Math.min(at, text.length));
-
-/**
- * Applies ops to a field as a browser does: arrows move by a grapheme and collapse a selection to
- * the side they point to, Shift+arrows move only the head, Backspace and Delete remove a selection
- * or a grapheme, text replaces the selection.
- */
-function simulate(state: FieldState, ops: readonly HybridOp[]): FieldState {
-  let { text } = state;
-  let anchor = clamp(state.anchor, text);
-  let head = clamp(state.head, text);
-  const replace = (insert: string) => {
-    const from = Math.min(anchor, head);
-    const to = Math.max(anchor, head);
-    text = text.slice(0, from) + insert + text.slice(to);
-    anchor = head = from + insert.length;
-  };
-  for (const op of ops) {
-    if (op.t === "selectAll") {
-      anchor = 0;
-      head = text.length;
-    } else if (op.t === "char" || op.t === "insert") replace(op.text);
-    else if (op.t === "newline") replace("\n");
-    else if (op.key === "Backspace" || op.key === "Delete") {
-      if (anchor !== head) replace("");
-      else if (op.key === "Backspace") {
-        const step = previousGrapheme(text, head);
-        anchor = head - step;
-        replace("");
-      } else {
-        const step = nextGrapheme(text, head);
-        head += step;
-        replace("");
-      }
-    } else if (op.shift === true) {
-      head += op.key === "ArrowLeft" ? -previousGrapheme(text, head) : nextGrapheme(text, head);
-    } else if (anchor !== head) {
-      anchor = head = op.key === "ArrowLeft" ? Math.min(anchor, head) : Math.max(anchor, head);
-    } else {
-      head += op.key === "ArrowLeft" ? -previousGrapheme(text, head) : nextGrapheme(text, head);
-      anchor = head;
-    }
-  }
-  return { text, anchor, head };
-}
+/** What a field holds once it has taken the ops, one after the other. */
+const simulate = (state: FieldState, ops: readonly HybridOp[]): FieldState =>
+  ops.reduce(play, state);
 
 const at = (text: string, anchor: number, head = anchor): FieldState => ({ text, anchor, head });
 /** The edit's ops, checked to make the page's field what the person's field holds. */
@@ -300,6 +252,15 @@ describe("hybrid selection moves", () => {
     expect(count(ops, "ArrowLeft")).toBe(2);
     expect(simulate(at(text, 13), ops)).toEqual(at(text, 48));
     expect(walkOps("", null, { anchor: 0, head: 0 })).toEqual([]);
+    // Nothing is counted from an end of a text that may have more before it, or after it.
+    const from = { anchor: 40, head: 40 };
+    const near = { anchor: 1, head: 1 };
+    expect(walkOps(text, from, near)).toHaveLength(3);
+    expect(walkOps(text, from, near, true)).toEqual(Array(39).fill({ t: "key", key: "ArrowLeft" }));
+    expect(walkOps("ab", null, near, true)).toEqual([
+      ...[{ t: "selectAll" }, { t: "key", key: "ArrowRight" }],
+      { t: "key", key: "ArrowLeft" },
+    ]);
   });
 
   it("moves nothing when the selection is where it should be", () => {
