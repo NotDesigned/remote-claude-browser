@@ -2468,6 +2468,11 @@ describe("hybrid input: editing hosts", () => {
         other.emit("keydown", { key: "Backspace", code: "Backspace" });
         other.edit("deleteContentBackward", "on");
         expect(other.read().text).toBe("on");
+        // The page has it at once, and what is typed after it.
+        other.type("ly");
+        expect(other.log()).toEqual(["Backspace", "char:l", "char:y"]);
+        other.settle("only");
+        expect(other.read().text).toBe("only");
         expect([...writes, ...others]).not.toContain("");
       });
 

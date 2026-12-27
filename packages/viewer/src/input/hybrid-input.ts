@@ -499,9 +499,14 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const m = markOf(session);
     if (m?.isKept && m.late?.did === "sent" && !session.composing) {
       const { anchor, head } = session.field.read();
-      if (isEdit || Math.min(anchor, head) < m.local.length) delete m.late;
+      if (isEdit || Math.min(anchor, head) < m.local.length) keepsText(m);
     }
     showLate(session);
+  };
+  /** What Enter was taken to have sent is the person's to edit again, at once. */
+  const keepsText = (m: EnterMark) => {
+    delete m.late;
+    m.loose = true;
   };
   /** Or press something, and find the line broken that is known to be; nothing else goes for that. */
   const showBreak = (session: Session) => {
@@ -1448,7 +1453,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         // The page has its text still, and may clear it later: so it is here, until the person goes on.
         if (m?.isKept && m.late?.did === "sent") {
           if (now() < until - LAYOUT_MS + KEPT_MS) wait();
-          else delete m.late;
+          else keepsText(m);
           return;
         }
         if (now() < until) lookAtLayout();
