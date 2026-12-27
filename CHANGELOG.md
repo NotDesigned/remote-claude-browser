@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.19.4] - 2026-12-27
+
+### 新增
+
+无
+
+### 变更
+
 - 输入框里按回车只是换行时（例如手机上的 Claude），按一次回车就是换一行：打好的字不再消失一会儿，也不会先冒出几行空行。
 - 换行后打错一个字、马上删掉再接着打，上一行的字不再跟着丢失。
 - 在普通的多行输入框里连着打字，换行马上显示，正在打的那一行一直看得见。
@@ -1542,7 +1560,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.3...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.4...HEAD
+[0.19.4]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.3...v0.19.4
 [0.19.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.2...v0.19.3
 [0.19.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.1...v0.19.2
 [0.19.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.0...v0.19.1
