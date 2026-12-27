@@ -247,6 +247,11 @@ interface Session {
   /** The field before the edit under way. */
   before: FieldState | null;
   composing: boolean;
+  /**
+   * The focus went while an IME composed, and its letters were sent. What a keyboard makes of that word
+   * after it (iOS corrects it then) is no text typed since.
+   */
+  cut: boolean;
   /** The page had time to move its caret, unseen here: an IME composes, or it wrote its text anew. */
   composed: boolean;
   /**
@@ -594,6 +599,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         selKnown: false,
         before: null,
         composing: false,
+        cut: false,
         composed: false,
         dirty: false,
         native: false,
@@ -611,7 +617,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         arrowing: false,
       };
       sessions.set(element, session);
-    } else if (isTyped) {
+    } else if (isTyped && !session.cut) {
       // What the field has more than before is the person's.
       const { kind } = session.field;
       const { pageValue: text } = session;
@@ -626,7 +632,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       session.unheard = false;
     }
     // Focus came to the field: what brought it (a press, Tab, the page) put the page's caret there.
-    session.selKnown = false;
+    session.selKnown = session.cut = false;
     session.before = null;
     current = session;
     if (session.field.kind === "editable") rememberIds(session);
@@ -1581,6 +1587,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     // Typed only where the page has its focus still: it may have taken focus away by itself.
     if (remoteFocusId === nodeId(session)) settleWaiting(session);
     else dropWaiting(session);
+    session.cut = session.composing;
     session.composing = false;
     current = null;
   };
