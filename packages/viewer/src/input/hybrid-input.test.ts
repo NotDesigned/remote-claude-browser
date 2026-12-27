@@ -2583,6 +2583,26 @@ describe("hybrid input: a page that answers later than one types", () => {
     expect(t.hybrid.model()?.text).toBe("丙");
   });
 
+  it("but not what a keyboard makes of the word that was composed as Send was tapped", async () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("hello ");
+    t.emit("compositionstart", { data: "" });
+    t.set("hello wor");
+    t.emit("input", { isComposing: true, inputType: "insertCompositionText" });
+    const button = t.doc.createElement("button");
+    button.closest = () => button;
+    t.hybrid.pressed(button as never);
+    t.other.focus();
+    t.emit("focusout");
+    await Promise.resolve();
+    expect(t.log().at(-1)).toBe("text:wor");
+    t.clear();
+    t.set("hello world");
+    t.emit("input", { inputType: "insertText", isComposing: false });
+    expect(t.log()).toEqual([]);
+  });
+
   /** A person's keys, chosen by a seed: how it ends is told from the same keys typed into a field there. */
   const typeAtRandom = (seed: number, editable: boolean, does: (text: string) => Does) => {
     let state = seed * 7919 + 13;
