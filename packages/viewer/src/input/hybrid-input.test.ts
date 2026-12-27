@@ -5,6 +5,7 @@ import {
   createHybridInput,
   createHybridLab,
   ENGAGED_MS,
+  KEPT_MS,
   LATE_WORD_MS,
   LAYOUT_MS,
   MUTATION_CHECK_MS,
@@ -2374,6 +2375,47 @@ describe("hybrid input: editing hosts", () => {
       expect(t.read()).toEqual({ text: "one\n", anchor: 4, head: 4 });
     });
 
+    describe("with the text there for whoever goes on in it, where the page says that it has it still", () => {
+      const kept = () => {
+        const t = setup({ editable: true });
+        const [write, writes] = [t.editable!.field.write, [] as string[]];
+        t.focus();
+        t.type("one");
+        t.settle("one");
+        t.editable!.field.write = (text, sel) => (writes.push(text), write(text, sel));
+        enter(t);
+        t.settle("one");
+        t.clear();
+        return { t, writes };
+      };
+
+      it("at a caret in it, and with a key that takes some of it away", () => {
+        const { t, writes } = kept();
+        t.set("one", 0);
+        t.type("x");
+        expect(t.read()).toEqual({ text: "xone", anchor: 1, head: 1 });
+        const { t: other, writes: others } = kept();
+        other.emit("keydown", { key: "Backspace", code: "Backspace" });
+        other.edit("deleteContentBackward", "on");
+        expect(other.read().text).toBe("on");
+        expect([...writes, ...others]).not.toContain("");
+      });
+
+      it("at its end only once the page would have cleared it", () => {
+        const { t } = kept();
+        t.type("next");
+        expect(t.read().text).toBe("next");
+        const { t: later, writes } = kept();
+        // Frame by frame, as timers come.
+        for (let ms = 0; ms < KEPT_MS + 20; ms += 16) later.advance(16);
+        expect(later.read().text).toBe("one");
+        later.type("s");
+        expect(later.read().text).toBe("ones");
+        expect(later.log()).toEqual(["char:s"]);
+        expect(writes).not.toContain("");
+      });
+    });
+
     it("with a button pressed before the page has answered, which leaves the text as it is", () => {
       for (const isKeyUp of [true, false]) {
         const t = setup({ editable: true });
@@ -2810,6 +2852,44 @@ describe("hybrid input: editing hosts", () => {
     expect(t.hybrid.look(8)).toBe(false);
     t.hybrid.remoteFocus(null);
     expect(t.hybrid.look(7)).toBe(false);
+  });
+
+  it("has the focus come back after a click that sends, but for no tap, nor after another press", () => {
+    const t = setup({ editable: true });
+    t.hybrid.remoteFocus(null);
+    const send = t.doc.createElement("button");
+    send.closest = () => send;
+    const press = (type: string, target: unknown) =>
+      t.doc.emit(fakeEvent(type, { target: target as never }));
+    const sent = (...types: string[]) => {
+      t.focus();
+      t.type("a");
+      for (const type of types) press(type, send);
+      return t.hybrid.look(7);
+    };
+    expect(sent("mousedown")).toBe(true);
+    press("mousedown", t.other);
+    expect(t.hybrid.look(7)).toBe(false);
+    // With the click that a browser makes of a tap.
+    expect(sent("touchstart", "touchend", "mousedown")).toBe(false);
+    t.advance(2_000);
+    expect(sent("mousedown")).toBe(true);
+  });
+
+  it("takes no new editor for the one that a button was pressed beside", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("one");
+    t.settle("one");
+    const plus = t.doc.createElement("button");
+    plus.closest = ((selector: string) => (selector.includes("send") ? null : plus)) as never;
+    t.doc.emit(fakeEvent("mousedown", { target: plus }));
+    t.type("x");
+    t.clear();
+    t.doc.body.append(t.next);
+    t.next.focus();
+    expect(t.hybrid.handOver(t.field as never, t.next as never)).toBe(false);
+    expect(t.nextState.text).toBe("");
   });
 
   it("goes on, with text and caret, in the editor the page puts in place of the one typed in", () => {

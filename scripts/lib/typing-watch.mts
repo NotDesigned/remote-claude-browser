@@ -17,7 +17,8 @@
 //   layout  what is in the composer (`card`) beside the lines, the place of the field and of its buttons and
 //           the room around them, is as on the page, no later than that; and where the page changes it for a
 //           line break, the two show in one step, STEP_MS apart at most, unless one types on or presses something
-//   focus   it does not come back to a field that the person left by a press, unless the page brings it
+//   focus   it does not come back to a field that the person left by a press, unless that sent the text, they
+//           type on, or the page brings it
 //   caret   the line of the caret is in sight, CARET_MS later at the latest; and the caret stands where the
 //           page's does, once neither has changed for a round trip and REST_MS
 //   place   the field moves on the screen by no more than the height that it gains or loses, but for a new
@@ -64,7 +65,10 @@ interface Trail {
   allowed: Array<Allowance & { from: number; to: number }>;
   /** Enter was pressed at these times, and the field, or something else. */
   enters: number[];
-  presses: Array<{ at: number; isField: boolean }>;
+  presses: Array<{ at: number; isField: boolean; isSend: boolean }>;
+  /** Shift+Enter was, and any key. */
+  breaks: number[];
+  keys: number[];
   /** These messages were sent. */
   sent: Array<{ at: number; text: string }>;
   end: number;
@@ -83,7 +87,7 @@ export interface Allowance {
 
 /** A string, so that the bundler's helpers stay out of it. `where`: the document the field is in. */
 const LOOK = String.raw`(selector, where, card) => {
-  const trail = (window.__typingWatch = { looks: [], allowed: [], enters: [], presses: [], sent: [], end: 0 });
+  const trail = (window.__typingWatch = { looks: [], allowed: [], enters: [], presses: [], breaks: [], keys: [], sent: [], end: 0 });
   const BLOCK = /^(P|DIV|LI|H[1-6]|PRE|BLOCKQUOTE|UL|OL)$/;
   const textOf = (node) => {
     if (node.nodeType === 3) return node.data;
@@ -119,7 +123,13 @@ const LOOK = String.raw`(selector, where, card) => {
     const enter = () => trail.enters.push(now());
     doc.addEventListener("keydown", (event) => event.key === "Enter" && !event.shiftKey && enter(), true);
     doc.addEventListener("beforeinput", (event) => event.inputType === "insertParagraph" && enter(), true);
-    const press = ({ target }) => trail.presses.push({ at: now(), isField: !!target.closest?.(selector) });
+    const isIn = (target, selector) => !!target.closest?.(selector);
+    const press = ({ target }) => trail.presses.push({ at: now(), isField: isIn(target, selector), isSend: isIn(target, "#send") });
+    const typed = (event) => {
+      trail.keys.push(now());
+      if (event.key === "Enter" && event.shiftKey) trail.breaks.push(now());
+    };
+    for (const type of ["keydown", "beforeinput", "compositionstart"]) doc.addEventListener(type, typed, true);
     doc.addEventListener("pointerdown", press, true);
   };
   // A text area does not say where its lines are: a copy of its text does, which is not in the page.
@@ -437,7 +447,7 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
       index > 0 && !isLike(layout, here.looks[index - 1]!.layout) && at > start,
   );
   const steps = moves.filter(({ at }, index) => index === 0 || at - moves[index - 1]!.at > STEP_MS);
-  for (const enter of here.enters) {
+  for (const enter of [...here.enters, ...here.breaks]) {
     const first = here.looks.findLastIndex(({ at }) => at <= enter);
     const last = here.looks[first];
     const index = here.looks.findIndex((look, n) => n > first && look.text !== last?.text);
@@ -461,13 +471,13 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
       fault(shown.at, `layout: the line breaks ${ms} ms ${when} the composer moves`);
     }
   }
-  for (const { at, isField } of here.presses) {
-    if (isField) continue;
+  for (const { at, isField, isSend } of here.presses) {
+    if (isField || isSend) continue;
     const back = here.presses.find((press) => press.isField && press.at > at)?.at ?? Infinity;
     const since = here.looks.filter((look) => look.at >= at && look.at < back);
     const left = since.findIndex(({ isFocused }) => !isFocused);
     const again = left < 0 ? undefined : since.slice(left).find(({ isFocused }) => isFocused);
-    if (again === undefined) continue;
+    if (again === undefined || here.keys.some((key) => key > at && key <= again.at)) continue;
     const known = Math.max(again.at, at + trip);
     if (there.looks.findLast((look) => look.at <= known)?.isFocused) continue;
     fault(
