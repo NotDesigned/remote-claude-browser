@@ -1,0 +1,64 @@
+<!doctype html>
+<!--
+  A site to test on in place of the chat pages that people work in: a chat, a coding conversation and the
+  coding start page. Words, names and look are its own.
+
+    pnpm run sim                 serves it on this computer (scripts/chat-sim.mts)
+    pnpm run sim:check           compares it with what was recorded on the real pages (scripts/chat-sim-check.mts)
+    pnpm run test:chat-sim       types in it through the workbench (scripts/chat-sim-smoke.mts)
+
+  /chat                          a new chat. The first message goes on at /chat/new-…, in this document
+  /chat/garden                   a chat that is under way
+  /code                          the coding start page: a field two lines high at least
+  /code/garden                   a coding conversation: its composer is one row until it has two lines
+
+  ?messages=<n>                  turns that are there already (40)
+  ?speed=<n>                     words of the answer a second (25)
+  ?think=<ms>                    until the answer begins (600)
+  ?trip=<ms>                     the page's own round trip: until a message sent shows (70)
+  ?work=<ms>                     how long the page is busy when its composer gets a line more or less (90)
+  ?clear=<ms>                    how long the text stays in the field after it was sent (0)
+  ?refuse=1                      a message is not taken, as at a limit, and stays in the field
+  ?focus=0|1                     the page focuses its composer after sending (1 on a computer)
+  ?layout=class|eased|move       the second line changes the classes of three boxes; or that a frame later and bit by
+                                 bit; or it puts the editor elsewhere
+
+  editor.js is the editor (the real ProseMirror): lists, code, what Enter does. composer.js is the card round it:
+  its two layouts, the buttons, the menu of commands, the draft. conversation.js has the turns and the answer
+  that comes word by word. app.js puts them together. A finger as the pointer makes it a phone: Enter breaks the
+  line there and the button sends; on a computer Enter sends and Shift+Enter breaks.
+
+  Measured on the real pages, and the same here: the boxes of the three composers on a phone, and of the coding
+  conversation's on a computer; and for that one every frame while a line, a break and a line that wraps are typed.
+  Chosen so that this comes out the same: `work`, for the one Enter that was answered 100 ms after its line was there;
+  and the size of the type, so that a line wraps at the same letter. All else is as people, and the scripts that typed
+  there, saw it.
+
+  What the real pages have, and this has not:
+  - React, which renders between a key and what it changes; several elements for each button, long lists of classes, a
+    large script. `work` stands for all that, at one place only.
+  - Turns that leave the page when they are far from the view (scroll/chat.html), blocks of thinking and of tools that
+    open and close, pictures, artifacts and other frames, menus and dialogs in a layer of their own.
+  - Files and pictures in the composer, a long paste that becomes a file, the menu of an "@", dictation
+    (composer.html), a spoken conversation. The buttons for these do nothing.
+  - Their fonts, their dark look, and whatever moves there bit by bit.
+
+  What nobody has looked at there, and is a guess here:
+  - when a new conversation mounts its other composer (here as the message is sent), and whether that gets the focus
+    on a phone (`focus`);
+  - what Enter alone does in a list and in code on a computer (it sends);
+  - whether a message can join an answer that is being written (a chat's waits, a coding one's goes).
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Garden</title>
+    <link rel="stylesheet" crossorigin href="{styles}/look.css" />
+    <script src="/prosemirror-composer.js"></script>
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <main></main>
+  </body>
+</html>

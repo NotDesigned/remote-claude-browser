@@ -139,9 +139,10 @@ export interface EchoFilterOptions {
   clearTimer?: typeof clearTimeout;
   /**
    * A contenteditable's replay went apart from the page; once until the next reset. Returns false
-   * when nothing could be sent (no input to this tab right now): it is asked again later.
+   * when nothing could be sent (no input to this tab right now): it is asked again later. `isOther`: the
+   * page's text is another, not only its nodes.
    */
-  onContenteditableReconcile?: () => boolean | void;
+  onContenteditableReconcile?: (isOther: boolean) => boolean | void;
   /** The replay's node for an rrweb id, to compare local text with what the page reports. */
   nodeFor?: (id: number) => Node | null;
   /** Input acks: with `enabled()`, they decide when typing has settled instead of DECAY_MS. */
@@ -235,13 +236,17 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
    */
   let lastEnter: { element: HTMLElement; text: string } | null = null;
 
-  const requestReconcile = () => {
+  /** The copy that is wanted has another text, and not only other nodes. */
+  let isTextOther = false;
+  const requestReconcile = (isOther = false) => {
+    isTextOther ||= isOther;
     if (copy.state === "asked") {
       copy.again = true;
       return;
     }
     if (copy.state === "unsent" && copy.timer !== null) return;
-    if (options.onContenteditableReconcile?.() !== false) {
+    if (options.onContenteditableReconcile?.(isTextOther) !== false) {
+      isTextOther = false;
       copy = { state: "asked", again: false };
       return;
     }
@@ -392,7 +397,7 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
         if (lastEnter.element.isConnected === false) lastEnter = null;
         else if (clearsSentText(lastEnter, data, nodeFor)) {
           lastEnter = null;
-          requestReconcile();
+          requestReconcile(true);
         }
       }
       // Suppression lasts only the echo window after local typing, focus or not: past it, the
@@ -477,7 +482,7 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
         sentTexts.delete(state.element);
         if (sentAck?.element === state.element) sentAck = null;
         if (lastEnter?.element === state.element) lastEnter = null;
-        requestReconcile();
+        requestReconcile(true);
       }
       // A change held back now is not in a catch-up that may already be on its way.
       if (copy.state === "asked" && changed.size > 0) copy.again = true;
@@ -670,7 +675,7 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
       return;
     }
     clearState(nodeId);
-    requestReconcile();
+    requestReconcile(true);
   };
 
   /** Whether a final ack without a fence puts the filter on its timers, or a fenced one back. */
@@ -721,7 +726,7 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
       ) {
         sentAck = null;
         if (lastEnter?.element === sent.element) lastEnter = null;
-        requestReconcile();
+        requestReconcile(true);
       } else if (settled.final) sentAck = null;
     }
     if (!settled.final || (acks?.outstanding() ?? 0) > 0) return;

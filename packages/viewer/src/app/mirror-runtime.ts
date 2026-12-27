@@ -190,8 +190,10 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     onError: () =>
       dispatch({ type: "clipboard-error", message: "复制失败，请允许浏览器访问剪贴板" }),
   });
-  /** Text typed this recently may not have reached the page yet. */
+  /** Text typed this recently may not have reached the page yet, where nothing tells of it. */
   const EDITABLE_TYPING_MS = 400;
+  /** An editor's text is the page's, and only its nodes are this browser's: no more often than this. */
+  const SAME_TEXT_COPY_MS = 1_000;
   const inputLabOn = new URLSearchParams(window.location.search).get("inputlab") === "1";
   /** One message on the wire; false without a connection to take it. */
   const transmit = (message: SocketUp): boolean => {
@@ -273,15 +275,31 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   };
   /**
    * Asks for the page's copy of the focused editor (mirror.reconcileEditable). False when this
-   * viewer cannot type in the active tab, so there is nothing to reconcile.
+   * viewer cannot type in the active tab, so there is nothing to reconcile. `isOther`: the page has
+   * another text there, as when it makes a list of what is typed.
    */
-  const reconcileEditor = (nodeId?: number): boolean => {
+  const reconcileEditor = (nodeId?: number, isOther = false): boolean => {
     const tab = presentation.activeTab();
     if (tab === null || !presentation.canInput(tab, "dom") || mirror.getActiveTab() !== tab)
       return false;
+    const wait = isOther ? 0 : copiedAt + SAME_TEXT_COPY_MS - performance.now();
+    // The one that is typed in now: by then the focus may be in none, for which the page is built anew.
+    const typedIn = nodeId ?? hybridInput.model()?.nodeId;
+    if (wait > 0 && typedIn !== undefined) {
+      copyTimer ??= setTimeout(() => {
+        copyTimer = undefined;
+        if (activeTab() === tab) reconcileEditor(typedIn);
+      }, wait);
+      return true;
+    }
+    clearTimeout(copyTimer);
+    copyTimer = undefined;
+    copiedAt = performance.now();
     mirror.reconcileEditable(LOCAL_RESYNC_REASON, nodeId);
     return true;
   };
+  let copiedAt = Number.NEGATIVE_INFINITY;
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
   const hybridLab = createHybridLab();
   const hybridInput: HybridInput = createHybridInput({
     active: isDriver,
@@ -358,10 +376,10 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     },
     // The reason asks the gateway to answer this page alone from its cached state, not every
     // viewer from a new page snapshot; the mirror takes only the focused editor from it.
-    onContenteditableReconcile: () => {
+    onContenteditableReconcile: (isOther) => {
       // The page's copy is taken only once every input is acknowledged.
       if (isDriver() && !hybridInput.idle()) return false;
-      return reconcileEditor();
+      return reconcileEditor(undefined, isOther);
     },
     nodeFor: replayNode,
     ownsValue: (id, text) => hybridInput.pageValue(id, text),
@@ -542,7 +560,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     // Synchronous, so that it always comes before the tab activation it may precede.
     onHeldChange: (cursors) => sendHeld(cursors),
     editableBusy: () =>
-      echo.typingWithin(EDITABLE_TYPING_MS) || (isDriver() && !hybridInput.idle()),
+      isDriver() ? !hybridInput.takesCopy() : echo.typingWithin(EDITABLE_TYPING_MS),
     onApplied: (tab, epoch, nextSeq) => {
       sequencer.applied(tab, epoch, nextSeq);
       // The field may have grown a line, or the page moved it.
@@ -831,6 +849,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       presentation.dispose();
       hybridInput.dispose();
       if (replayAppliedFrame !== null) cancelAnimationFrame(replayAppliedFrame);
+      clearTimeout(copyTimer);
       inputResync.dispose();
       resync.dispose();
       clipboard.dispose();

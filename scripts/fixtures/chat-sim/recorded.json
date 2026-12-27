@@ -1,0 +1,125 @@
+{
+  "phone": {
+    "layouts": {
+      "row": {
+        "field": [60, 672, 332, 22],
+        "plus": [20, 667, 32, 32],
+        "send": [360, 667, 32, 32],
+        "card": [12, 659, 388, 80]
+      },
+      "wide, two lines": {
+        "field": [28, 610, 364, 44],
+        "plus": [20, 667, 32, 32],
+        "send": [360, 667, 32, 32],
+        "card": [12, 597, 388, 142]
+      },
+      "row, two lines": {
+        "field": [60, 650, 332, 44],
+        "plus": [20, 667, 32, 32],
+        "send": [360, 667, 32, 32],
+        "card": [12, 637, 388, 102]
+      },
+      "wide, one line": {
+        "field": [28, 632, 364, 22],
+        "plus": [20, 667, 32, 32],
+        "send": [360, 667, 32, 32],
+        "card": [12, 619, 388, 120]
+      }
+    },
+    "acts": {
+      "one line typed": [
+        [9, "h", "row"],
+        [293, "hello", "row"]
+      ],
+      "first Enter": [
+        [8, "", "row"],
+        [75, "/", "wide, two lines"],
+        [175, "hello/", "wide, two lines"]
+      ],
+      "second message, Enter and typed on": [
+        [5, "a", "row"],
+        [872, "again/", "row, two lines"],
+        [939, "again/n", "wide, two lines"],
+        [1155, "again/next", "wide, two lines"]
+      ],
+      "wrapped by typing": [
+        [2, "a", "row"],
+        [2736, "a line that goes on until it wraps in t", "row, two lines"],
+        [2820, "a line that goes on until it wraps in th", "wide, one line"],
+        [3603, "a line that goes on until it wraps in the small box", "wide, one line"]
+      ]
+    }
+  },
+  "computer": {
+    "layouts": {
+      "row": {
+        "field": [76, 703, 844, 21],
+        "plus": [40, 699, 28, 28],
+        "send": [892, 699, 28, 28],
+        "card": [32, 691, 896, 76]
+      },
+      "row, two lines": {
+        "field": [76, 682, 844, 42],
+        "plus": [40, 699, 28, 28],
+        "send": [892, 699, 28, 28],
+        "card": [32, 670, 896, 97]
+      },
+      "wide, two lines": {
+        "field": [48, 646, 872, 42],
+        "plus": [40, 699, 28, 28],
+        "send": [892, 699, 28, 28],
+        "card": [32, 634, 896, 133]
+      }
+    },
+    "acts": {
+      "one line typed": [
+        [15, "h", "row"],
+        [298, "hello", "row"]
+      ],
+      "first Enter": [
+        [9, "hello/", "row, two lines"],
+        [77, "hello/", "wide, two lines"]
+      ],
+      "second message, Enter and typed on": [
+        [9, "a", "row"],
+        [876, "again/", "row, two lines"],
+        [942, "again/n", "wide, two lines"],
+        [1159, "again/next", "wide, two lines"]
+      ],
+      "wrapped by typing": [
+        [5, "a", "row"],
+        [3638, "a line that goes on until it wraps in the small box", "row"]
+      ]
+    }
+  },
+  "phone pages": {
+    "/chat": {
+      "hello": {
+        "field": [33, 624, 354, 24],
+        "plus": [25, 661, 32, 32],
+        "send": [355, 661, 32, 32],
+        "card": [16, 610, 380, 132]
+      },
+      "hello/next/third": {
+        "field": [33, 576, 354, 72],
+        "plus": [25, 661, 32, 32],
+        "send": [355, 661, 32, 32],
+        "card": [16, 562, 380, 180]
+      }
+    },
+    "/code": {
+      "hello": {
+        "field": [28, 345, 364, 52],
+        "plus": [20, 404, 32, 32],
+        "send": [360, 404, 32, 32],
+        "card": [12, 332, 388, 112]
+      },
+      "hello/": {
+        "field": [28, 345, 364, 52],
+        "plus": [20, 404, 32, 32],
+        "send": [360, 404, 32, 32],
+        "card": [12, 332, 388, 112]
+      }
+    }
+  }
+}

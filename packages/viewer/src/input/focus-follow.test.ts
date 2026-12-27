@@ -242,20 +242,34 @@ describe("focus following", () => {
 
   describe("when the page replaces the field someone is typing in, in one change", () => {
     /** A composer being typed in, removed with a new one just like it put in its place. */
-    function replaced(followsByItself: boolean, label = "Write your prompt") {
+    function replaced(
+      followsByItself: boolean,
+      other: { label?: string; name?: string; tag?: string; type?: string } = {},
+      /** What the message was sent by, if it was, and whether the new one was there by then. */
+      sent: { by?: "Enter" | "press"; isThere?: boolean } = {},
+    ) {
+      const { label = "Write your prompt", name = "composer", tag = "DIV", type = "text" } = other;
       const ctx = setup(followsByItself);
-      const make = (aria: string) => {
-        const editor = new FakeElement("DIV", ctx.doc);
-        editor.isContentEditable = true;
-        editor.attributes.set("id", "composer");
-        editor.attributes.set("aria-label", aria);
-        return editor;
+      const make = (label: string, name: string) => {
+        const field = new FakeElement(tag, ctx.doc);
+        field.isContentEditable = tag === "DIV";
+        if (name !== "") field.attributes.set("data-testid", name);
+        field.attributes.set("aria-label", label);
+        return field;
       };
-      const old = make("Write your prompt");
-      const next = make(label);
-      ctx.doc.fields = [old, next];
+      const old = make("Write your prompt", name && "composer");
+      const next = make(label, name);
+      next.type = type;
+      ctx.doc.fields = sent.isThere ? [old, next] : [old];
       old.focus();
-      ctx.doc.fire("keydown", { target: old });
+      ctx.doc.fire("keydown", { type: "keydown", key: "a", target: old });
+      const button = new FakeElement("BUTTON", ctx.doc);
+      button.closest = () => button as never;
+      if (sent.by === "press") {
+        ctx.doc.fire("pointerdown", { target: button });
+        ctx.doc.fire("pointerup", {});
+      } else if (sent.by) ctx.doc.fire("keydown", { type: "keydown", key: "Enter", target: old });
+      ctx.doc.fields = [old, next];
       old.isConnected = false;
       ctx.doc.activeElement = ctx.body;
       ctx.doc.fire("focusout", { target: old, relatedTarget: null });
@@ -303,7 +317,7 @@ describe("focus following", () => {
     });
 
     /** Hybrid input's view of carrying: a composer typed on in after Enter, then removed. */
-    function carrying(handOver?: (gone: Element, field: Element) => boolean) {
+    function carrying(handOver?: (gone: Element, field: Element) => boolean, tag = "TEXTAREA") {
       const carried: Array<[unknown, string]> = [];
       const ctx = setup(
         true,
@@ -314,12 +328,14 @@ describe("focus following", () => {
         handOver,
       );
       const make = () => {
-        const editor = new FakeElement("TEXTAREA", ctx.doc);
+        const editor = new FakeElement(tag, ctx.doc);
+        editor.isContentEditable = tag === "DIV";
         editor.attributes.set("id", "composer");
         return editor;
       };
       const old = make();
       const next = make();
+      ctx.doc.fields = [old];
       old.focus();
       old.value = "sent text";
       ctx.doc.fire("keydown", { type: "keydown", key: "Enter", target: old });
@@ -368,10 +384,33 @@ describe("focus following", () => {
       expect(carried).toEqual([]);
     });
 
-    it("leaves a field that does not look the same alone", async () => {
-      const { next } = replaced(true, "Search");
+    const REPLY = { label: "Write a reply" };
+    it.each([
+      // A composer says something else in a conversation, which begins with the message sent.
+      ["a composer of another label", REPLY, { by: "Enter" }, true],
+      ["the same, after a press on Send", REPLY, { by: "press" }, true],
+      ["the same where nothing was sent", REPLY, {}, false],
+      ["one that was there as the other sent", REPLY, { by: "Enter", isThere: true }, false],
+      ["one without a name", { ...REPLY, name: "" }, { by: "Enter" }, false],
+      ["the next step of a form", { ...REPLY, tag: "INPUT" }, { by: "Enter" }, false],
+      ["a password", { tag: "INPUT", type: "password" }, { by: "Enter" }, false],
+      ["an input like it", { tag: "INPUT" }, { by: "Enter" }, true],
+    ] as const)("goes on in one that takes its place, and in no other: %s", async (...given) => {
+      const [, other, sent, isNext] = given;
+      const { next } = replaced(false, other, sent);
       await Promise.resolve();
-      expect(next.focus).not.toHaveBeenCalled();
+      expect(next.focus).toHaveBeenCalledTimes(isNext ? 1 : 0);
+    });
+
+    it("hands over to the one that the page has its focus in, also as the old one is there still", () => {
+      const handOver = vi.fn(() => true);
+      const { doc, old, next, follower, nodes } = carrying(handOver, "DIV");
+      old.isConnected = true;
+      doc.fields = [old, next];
+      nodes.set(9, next);
+      doc.activeElement = old;
+      follower.remoteFocus({ id: 9, editable: true });
+      expect(handOver).toHaveBeenCalledWith(old, next);
     });
   });
 

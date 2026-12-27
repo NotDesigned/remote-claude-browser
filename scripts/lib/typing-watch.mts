@@ -11,12 +11,14 @@
 //           may be wrong until the page has answered, a round trip and ANSWER_MS; but as long as nothing
 //           is typed after it, the text is not gone in the first HOLD_MS
 //   lines   nor is it ever taller than the page's with what was typed, or with what was typed before, or
-//           lower than that with the same text
+//           lower than that with the same text: but for a line that goes round the end of its row, which it does
+//           in the page for the moment until that has another layout for it
 //   height  its box is as high as the page's, a round trip and SETTLE_MS later at the latest
 //   break   where the page breaks a line at Enter, that shows a round trip and ANSWER_MS later at the latest
 //   layout  what is in the composer (`card`) beside the lines, the place of the field and of its buttons and
 //           the room around them, is as on the page, no later than that; and where the page changes it for a
-//           line break, the two show in one step, STEP_MS apart at most, unless one types on or presses something
+//           line break, the two show in one step, STEP_MS apart at most, unless one types on or presses
+//           something; and so do they for a line that goes round the end of its row, also as one types on
 //   focus   it does not come back to a field that the person left by a press, unless that sent the text, they
 //           type on, or the page brings it
 //   caret   the line of the caret is in sight, CARET_MS later at the latest; and the caret stands where the
@@ -292,7 +294,7 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
 
   /**
    * What the page's field holds; without a message sent from it that it has not cleared yet; and with
-   * what a page took along that cleared it late, until it is typed there again.
+   * what a page took along that cleared it late, until it is typed there again. Each from when it does.
    */
   let typedOn: string[] = [];
   let taken = "";
@@ -300,10 +302,12 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
     const next = there.looks[index + 1]?.at ?? Infinity;
     if (look.text === "") taken = typedOn.at(-1) ?? taken;
     else if (look.text.startsWith(taken)) taken = "";
-    typedOn = there.sent
+    const sent = there.sent
       .filter(({ at, text }) => at < next && look.at - at < 10_000 && look.text.startsWith(text))
-      .map(({ text }) => look.text.slice(text.length));
-    return { ...look, texts: [look.text, taken + look.text, ...typedOn] };
+      .map(({ at, text }) => ({ text: look.text.slice(text.length), from: at }));
+    typedOn = sent.map(({ text }) => text);
+    const whole = [look.text, taken + look.text].map((text) => ({ text, from: look.at }));
+    return { ...look, texts: [...whole, ...sent] };
   });
   let at = 0;
   /** Since when the field has shown what is not the page's, and what of it is worst. */
@@ -352,7 +356,11 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
       (state, n) =>
         n >= at &&
         state.at <= next + trip + TAKEN_MS &&
-        state.texts.some((text) => isSame(text, look.text)),
+        // An empty field is not one whose text is sent much later.
+        state.texts.some(
+          ({ text, from }) =>
+            from <= Math.max(state.at, look.at + trip + TAKEN_MS) && isSame(text, look.text),
+        ),
     );
     // Taller than what the page has now, or will have of what is typed: never, not even at first.
     const reach = states.filter(
@@ -367,7 +375,12 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
       );
     // Not against a page that has a sent message still, which is gone here.
     const same = states[later];
-    const least = same !== undefined && isSame(same.text, look.text) ? same.tall : 0;
+    const moved = there.looks.find(
+      (state) => same !== undefined && state.at > same.at && !isLike(state.layout, same.layout),
+    );
+    const isPassing = same !== undefined && moved !== undefined && moved.at - same.at < SETTLE_MS;
+    const isLower = same !== undefined && isSame(same.text, look.text) && !isPassing;
+    const least = isLower ? same.tall : 0;
     if (look.tall < least - HALF_A_LINE_PX && !look.isComposing && !behind(look))
       fault(
         look.at,
@@ -470,6 +483,16 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
       const when = at < shown.at ? "after" : "before";
       fault(shown.at, `layout: the line breaks ${ms} ms ${when} the composer moves`);
     }
+  }
+  const breaksIn = (text: string) => text.split("\n").length;
+  for (const [index, { at, text, tall, layout }] of here.looks.entries()) {
+    const last = here.looks[index - 1];
+    if (last === undefined || tall < last.tall + HALF_A_LINE_PX || !isLike(layout, last.layout))
+      continue;
+    if (breaksIn(text) !== breaksIn(last.text)) continue;
+    const wait = Math.round((steps.find((step) => step.at > at)?.at ?? Infinity) - at);
+    if (wait > STEP_MS && wait < trip + SETTLE_MS)
+      fault(at, `layout: a line goes round the row ${wait} ms before the composer moves`);
   }
   for (const { at, isField, isSend } of here.presses) {
     if (isField || isSend) continue;
