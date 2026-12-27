@@ -18,6 +18,7 @@ const options = {
   work: number("work", 90),
   focus: params.has("focus") ? params.get("focus") === "1" : !isPhone,
   layout: params.get("layout") ?? "class",
+  refuse: params.get("refuse") === "1",
 };
 
 /** The colours of code are the page's own, not the style sheet's. */
@@ -93,6 +94,7 @@ const delay = (ms) => new Promise((done) => setTimeout(done, ms));
 
 /** Takes the message; how long its text stays in the field, null when that field is gone. */
 function send(text) {
+  if (options.refuse) return Infinity;
   window.sentMessages.push(text);
   const isFirst = page.conversation === null;
   if (isFirst) {

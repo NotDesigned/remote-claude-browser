@@ -292,6 +292,8 @@ describe("page changes and Enter", () => {
     expect(mapOffset("ab cd", "ab cde", 1)).toBe(1);
     // A change around the caret puts it after the new text.
     expect(mapOffset("# title", "title", 1)).toBe(0);
+    // Letters that the page writes otherwise are where they were.
+    expect(mapOffset("hello", "HELLO", 2)).toBe(2);
   });
 
   it("types back only what the page lost of the text typed after Enter", () => {

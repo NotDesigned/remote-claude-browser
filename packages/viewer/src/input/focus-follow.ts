@@ -134,15 +134,25 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
     return active === null || !isTextEditable(active);
   };
 
+  /** The editor that sent last, by Enter or a press, and those that were there then. */
+  let lastSent: { from: Element; beside: WeakSet<Element> } | null = null;
+  const sends = (from: Element, doc: Document) => {
+    lastSent = { from, beside: new WeakSet(doc.querySelectorAll?.("[contenteditable]") ?? []) };
+  };
+  /** An editor that has come since `gone` sent. */
+  const isSince = (gone: Element, field: Element) =>
+    lastSent?.from === gone &&
+    (field as HTMLElement).isContentEditable &&
+    !lastSent.beside.has(field);
   /**
-   * The one field in `doc` that stands where `gone` stood: of the same kind and name, or labels where the
-   * page has no name for it. A composer says something else to who begins and to who replies.
+   * The one field in `doc` that stands where `gone` stood: same kind, id and labels. A composer says
+   * something else to who begins and to who replies: what comes for a message that was sent is known by its
+   * name alone. An editor that was there before is another, as a box to comment in beside one to reply in.
    */
   const replacementOf = (gone: Element, doc: Document): HTMLElement | null => {
-    const same = (name: string, field: Element) =>
-      field.getAttribute(name) === gone.getAttribute(name);
+    const same = (field: Element, ...names: string[]) =>
+      names.every((name) => field.getAttribute(name) === gone.getAttribute(name));
     const isNamed = ["id", "data-testid"].some((name) => gone.getAttribute(name) !== null);
-    const labels = isNamed ? [] : ["role", "aria-label", "placeholder", "data-placeholder"];
     let found: HTMLElement | null = null;
     for (const field of doc.querySelectorAll?.("input, textarea, [contenteditable]") ?? []) {
       if (field === gone || !field.isConnected || !isTextEditable(field)) continue;
@@ -150,7 +160,10 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
       if ((field.parentElement as HTMLElement | null)?.isContentEditable === true) continue;
       if (
         field.tagName !== gone.tagName ||
-        !["id", "data-testid", ...labels].every((name) => same(name, field))
+        (field as HTMLInputElement).type !== (gone as HTMLInputElement).type ||
+        !same(field, "id") ||
+        (!same(field, "role", "aria-label", "placeholder", "data-placeholder") &&
+          !(isNamed && same(field, "data-testid") && isSince(gone, field)))
       )
         continue;
       if (found !== null) return null;
@@ -174,7 +187,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
   const carryInto = (field: Element, gone: Element) => {
     typedIn = null;
     // The replay was further behind: `gone` showed a field the page had removed already.
-    if (options.handOver(gone, field)) return;
+    if (options.handOver(gone, field) || gone.isConnected) return;
     const sent = textAtEnter.get(gone);
     if (sent === undefined) return;
     const typedSince = textOf(gone);
@@ -208,7 +221,8 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
       const gone = typedIn;
       if (
         gone !== null &&
-        !gone.isConnected &&
+        // It may go a moment after the page's focus.
+        (!gone.isConnected || isSince(gone, field)) &&
         now() - typedAt <= STRANDED_TYPING_MS &&
         replacementOf(gone, field.ownerDocument) === field
       )
@@ -266,8 +280,10 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
       // A press elsewhere is where the person went: no longer typing.
       const down = ({ target }: Event) => {
         pointerHeld = true;
-        // One types on after sending.
-        if (!isElement(target) || !pressSends(target)) typedAt = Number.NEGATIVE_INFINITY;
+        // One types on in an editor after sending (hybrid-input.ts).
+        const isEditor = typedIn !== null && (typedIn as HTMLElement).isContentEditable;
+        if (isEditor && isElement(target) && pressSends(target)) sends(typedIn!, doc);
+        else typedAt = Number.NEGATIVE_INFINITY;
       };
       const up = () => (pointerHeld = false);
       // A release outside this document never reaches it; a move without a button tells.
@@ -284,6 +300,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
         if (key.type !== "keydown" || key.key !== "Enter" || key.shiftKey || key.isComposing)
           return;
         textAtEnter.set(host, textOf(host));
+        sends(host, doc);
       };
       // A removed field blurs while the replay applies the page's change; what the change adds
       // in its place is there once that change is applied, which is before the next task.

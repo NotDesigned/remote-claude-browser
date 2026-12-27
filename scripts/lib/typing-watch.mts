@@ -294,7 +294,7 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
 
   /**
    * What the page's field holds; without a message sent from it that it has not cleared yet; and with
-   * what a page took along that cleared it late, until it is typed there again.
+   * what a page took along that cleared it late, until it is typed there again. Each from when it does.
    */
   let typedOn: string[] = [];
   let taken = "";
@@ -302,10 +302,12 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
     const next = there.looks[index + 1]?.at ?? Infinity;
     if (look.text === "") taken = typedOn.at(-1) ?? taken;
     else if (look.text.startsWith(taken)) taken = "";
-    typedOn = there.sent
+    const sent = there.sent
       .filter(({ at, text }) => at < next && look.at - at < 10_000 && look.text.startsWith(text))
-      .map(({ text }) => look.text.slice(text.length));
-    return { ...look, texts: [look.text, taken + look.text, ...typedOn] };
+      .map(({ at, text }) => ({ text: look.text.slice(text.length), from: at }));
+    typedOn = sent.map(({ text }) => text);
+    const whole = [look.text, taken + look.text].map((text) => ({ text, from: look.at }));
+    return { ...look, texts: [...whole, ...sent] };
   });
   let at = 0;
   /** Since when the field has shown what is not the page's, and what of it is worst. */
@@ -354,7 +356,11 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
       (state, n) =>
         n >= at &&
         state.at <= next + trip + TAKEN_MS &&
-        state.texts.some((text) => isSame(text, look.text)),
+        // An empty field is not one whose text is sent much later.
+        state.texts.some(
+          ({ text, from }) =>
+            from <= Math.max(state.at, look.at + trip + TAKEN_MS) && isSame(text, look.text),
+        ),
     );
     // Taller than what the page has now, or will have of what is typed: never, not even at first.
     const reach = states.filter(

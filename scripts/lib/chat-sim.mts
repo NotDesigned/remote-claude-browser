@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname } from "node:path";
-import { devices } from "playwright";
+import { devices, type CDPSession } from "playwright";
 import type { E2EGateway } from "./e2e-gateway.mts";
 import type { SlowLinkConfig } from "./slow-link.mts";
 import { openViewer } from "./viewer-page.mts";
@@ -25,6 +25,7 @@ export interface SimParams {
   trip?: number;
   work?: number;
   clear?: number;
+  refuse?: 1;
   focus?: 0 | 1;
   layout?: "class" | "eased" | "move";
 }
@@ -125,6 +126,14 @@ export async function openSim(
     const [atX, atY] = [x + width / 2, y + height / 2];
     await (phone ? viewer.page.touchscreen.tap(atX, atY) : viewer.page.mouse.click(atX, atY));
   };
+  const hasKeyboard = () =>
+    viewer.page.evaluate(() => {
+      let at = document.activeElement;
+      while (at?.tagName === "IFRAME")
+        at = (at as HTMLIFrameElement).contentDocument?.activeElement ?? null;
+      return at?.matches("input, textarea, [contenteditable]") === true;
+    });
+  let cdp: CDPSession | undefined;
   return {
     viewer,
     keyboard,
@@ -137,15 +146,29 @@ export async function openSim(
     toField: () => press(".window"),
     async type(text: string, paceMs = 70) {
       for (const letter of text) {
-        // A phone's keyboard names no keys.
-        await (phone ? keyboard.insertText(letter) : keyboard.type(letter));
+        // A phone's keyboard names no keys, and closes where no field has the focus.
+        if (!phone) await keyboard.type(letter);
+        else if (await hasKeyboard()) await keyboard.insertText(letter);
         await delay(paceMs);
       }
     },
+    /** The letters of a word that an input method composes, and the word that is picked for them, if any. */
+    async compose(letters: string, word?: string, paceMs = 70) {
+      cdp ??= await viewer.page.context().newCDPSession(viewer.page);
+      for (let end = 1; end <= letters.length; end++) {
+        const placeholder = { key: "Process", code: "KeyA", windowsVirtualKeyCode: 229 };
+        if (!phone)
+          await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...placeholder });
+        const text = letters.slice(0, end);
+        await cdp.send("Input.imeSetComposition", { text, selectionStart: end, selectionEnd: end });
+        await delay(paceMs);
+      }
+      if (word !== undefined) await cdp.send("Input.insertText", { text: word });
+    },
     /** Another line; which key makes one, the device says. */
     breakLine: () => keyboard.press(phone ? "Enter" : "Shift+Enter"),
-    /** Which way a message is sent, the device says. */
-    async send() {
+    /** Which way a message is sent, the device says, or that it is by the button. */
+    async send(isPressed = phone) {
       const isThere = async () =>
         picture
           ? await remote(`document.querySelector("#send:enabled") !== null`)
@@ -154,7 +177,7 @@ export async function openSim(
       await waitFor("the button to send", async () => (await isThere()) || undefined, soon);
       // Nobody presses it in the frame in which it comes.
       await delay(150);
-      await (phone ? press("#send") : keyboard.press("Enter"));
+      await (isPressed ? press("#send") : keyboard.press("Enter"));
     },
   };
 }
