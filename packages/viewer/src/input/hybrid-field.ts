@@ -22,8 +22,11 @@ export interface HybridField {
   readonly singleLine: boolean;
   read(): FieldState;
   text(): string;
-  /** Shows `text` (only the part that differs is written) with the selection `sel`. */
-  write(text: string, sel: Sel): void;
+  /**
+   * Shows `text` (only the part that differs is written) with the selection `sel`. In an editing host
+   * that the person has left (`isAway`) that stays where it is, as it would bring the focus back.
+   */
+  write(text: string, sel: Sel, isAway?: boolean): void;
   /**
    * An editing host only: puts text before (whole lines) and after what it holds, which stays in its
    * nodes, with the caret in them: an IME may be composing there.
@@ -200,7 +203,7 @@ export function domField(element: Element): HybridField | null {
       return { text: value, anchor, head };
     },
     text,
-    write(next, sel) {
+    write(next, sel, isAway) {
       const current = text();
       if (next === "" && current !== "") {
         // Emptied as an editor leaves an empty field: one block holding the placeholder break,
@@ -212,6 +215,7 @@ export function domField(element: Element): HybridField | null {
         for (const child of [...host.childNodes]) if (child !== block) child.remove();
         if (block.parentNode !== host) host.append(block);
         block.replaceChildren(trailingBreak(doc));
+        if (isAway) return;
         try {
           doc.getSelection()?.setBaseAndExtent(block, 0, block, 0);
         } catch {
@@ -247,7 +251,7 @@ export function domField(element: Element): HybridField | null {
           }
         }
       }
-      select(sel);
+      if (!isAway) select(sel);
     },
     surround(before, after) {
       const lines = (text: string) => text.split("\n").map((line) => lineOf(doc, line));

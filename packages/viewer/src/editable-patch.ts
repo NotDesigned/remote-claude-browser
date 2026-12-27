@@ -16,7 +16,7 @@
  */
 import { Replayer } from "@rrweb/replay";
 import { EventType, MIRROR_RECORD_CLASSES, type eventWithTime } from "@mirror/protocol";
-import { caretFromEnd, caretToEnd, placeCaretFromEnd } from "./input/caret-tail";
+import { caretFromEnd, placeCaretFromEnd } from "./input/caret-tail";
 
 type ReplayMirror = ReturnType<Replayer["getMirror"]>;
 
@@ -113,10 +113,8 @@ export function patchEditable(options: EditablePatchOptions): boolean {
         if (target.getAttribute(attribute.name) !== attribute.value)
           target.setAttribute(attribute.name, attribute.value);
     }
-    // Where the editor has no focus (a press on a button took it), the caret in it is from before that. It
-    // brings the focus back with it, and typing goes on at the end.
+    // An editor that the person has left gets no caret, which would bring the focus back with it.
     if (fromEnd !== null && isFocused) placeCaretFromEnd(target, fromEnd);
-    else if (fromEnd !== null) caretToEnd(target);
     return true;
   } catch {
     return false;
