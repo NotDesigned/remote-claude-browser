@@ -1,8 +1,10 @@
 import {
+  editHash,
   EventType,
   IncrementalSource,
   type AgentMsg,
   type Down,
+  type EditState,
   type eventWithTime,
 } from "@mirror/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -280,6 +282,32 @@ describe("TabHub with the live tree", () => {
     tab.ingest({ kind: "fence", docId: DOC, n: 1, edit: null });
     expect(await tab.whenFenced(1, 10)).toMatchObject({ epoch: 1, seq: 2 });
     expect(snapshotOf(tab.joinPayload())).toMatchObject({ epoch: 1, seq: 2 });
+  });
+
+  it("says with a fence how many lines the page's editor has, the empty ones at its end too", async () => {
+    const { tab } = opened();
+    const line = (id: number, text?: string) => ({
+      ...{ type: 2, id, tagName: "p", attributes: {} },
+      childNodes: [
+        text === undefined
+          ? { type: 2, id: id + 1, tagName: "br", attributes: {}, childNodes: [] }
+          : { type: 3, id: id + 1, textContent: text },
+      ],
+    });
+    const editor = { type: 2, id: 50, tagName: "div", attributes: { contenteditable: "true" } };
+    const childNodes = [line(60, "one"), line(70), line(80)];
+    const add = { parentId: 4, nextId: null, node: { ...editor, childNodes } };
+    tab.ingest(rrweb(mutation({ adds: [add] })));
+    const told = async (n: number, edit: EditState) => {
+      tab.ingest({ kind: "fence", docId: DOC, n, edit });
+      return ((await tab.whenFenced(n, 10)) as { edit: EditState }).edit;
+    };
+    const edit: EditState = { node: 50, len: 3, hash: editHash("one"), sel: [3, 3] };
+    expect(await told(1, edit)).toEqual({ ...edit, breaks: 2 });
+    // The page's text is another than its nodes here say, or the field is no editor.
+    const other = { ...edit, hash: editHash("two") };
+    expect(await told(2, other)).toEqual(other);
+    expect(await told(3, { ...edit, node: 4 })).toEqual({ ...edit, node: 4 });
   });
 
   it("asks the page for a snapshot when its tree breaks, and opens a new epoch with it", () => {

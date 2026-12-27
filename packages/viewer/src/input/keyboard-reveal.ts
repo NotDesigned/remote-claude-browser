@@ -9,6 +9,7 @@
  * so with no keyboard it moves nothing, and it moves back when the keyboard closes or the field loses
  * focus.
  */
+import { lineAt } from "./caret-tail";
 import { deepActiveElement, isTextEditable } from "./keys";
 import { fieldBottom } from "./page-controls";
 
@@ -101,10 +102,10 @@ export function focusedCaretLine(replay: Document, viewer: Document): CaretLine 
   const field = active.getBoundingClientRect();
   const selection = active.ownerDocument.getSelection();
   const range = selection !== null && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
-  const rect =
-    range !== null && active.contains(range.endContainer) ? range.getBoundingClientRect() : null;
-  // A text input's caret, or one in an empty line, has no rect: its field stands for it.
-  const line = rect !== null && rect.height > 0 ? rect : field;
+  const at = range !== null && active.contains(range.endContainer) ? range : null;
+  const rect = at?.collapsed ? lineAt(at.endContainer, at.endOffset) : at?.getBoundingClientRect();
+  // A text input's caret has no rect: its field stands for it.
+  const line = rect !== undefined && rect.height > 0 ? rect : field;
   return {
     field: active,
     top: map.y + line.top * map.scale,

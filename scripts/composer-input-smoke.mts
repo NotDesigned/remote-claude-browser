@@ -28,13 +28,18 @@
 //
 // "field-kinds" types into every kind of field a page has. In every run the page gets trusted keys
 // and text only, and whole values only for the controls "field-kinds" sets.
+// "lines" types line after line into a textarea: each must show at once, with the caret in sight.
 // "after-enter" types on straight after Enter while the page clears its composer late: the text
 // typed after Enter must end up in both composers, and the sent text never again. "undo" undoes and
 // redoes, in an editor with a history of its own and without, and in a textarea. "remount" has the
 // page mount a new composer in place of the one Enter sent from, as scripts/compose-e2e.mjs does:
 // typing on after each send, the keys keep going to the composer, each message reaches the page as
-// typed, and the mirror is not rebuilt. No run that only types and sends may rebuild the mirror
-// (performance "mirror-rebuild").
+// typed, and the mirror is not rebuilt. "breaks" (when named) types line after line into an editor
+// whose Enter only breaks the line, as claude.ai's on a phone, by a key, by a keyboard that names none
+// and between words of an IME; then into one whose Enter does now this and now that. "draft" (phone)
+// has a draft of many lines over the soft keyboard. No run that only types and sends may rebuild the mirror (performance
+// "mirror-rebuild"), and in each the field here is looked at in every frame (scripts/lib/typing-watch.mts):
+// no typed text goes for a moment, no line shows that nobody typed.
 // SMOKE_DEVICE=desktop|iphone|pixel picks the viewer device (Playwright's descriptors, on
 // Chromium).
 // Unless MIRROR_LIVE_TREE=0, the hub keeps the page's live tree, as the gateway does: hello says
@@ -79,6 +84,7 @@ import {
   recordPage,
 } from "./lib/fixture-mirror.mts";
 import { describeLink, slowLinkConfig, slowSocket, type SlowSocket } from "./lib/slow-link.mts";
+import { watchTyping, type Allowance, type TypingWatch } from "./lib/typing-watch.mts";
 import {
   coverageProblems,
   createAckHarness,
@@ -152,6 +158,8 @@ interface Mirror {
   sentInput: Up[];
   /** Has the page take a whole snapshot, as a viewport change does: the replay is rebuilt. */
   resnapshot(): void;
+  /** In TYPING_RUNS. */
+  watch: TypingWatch | null;
 }
 
 /** The text checks; SMOKE_STRICT_TEXT=0 measures them without failing, for experiments. */
@@ -206,7 +214,7 @@ async function run(
         if (active?.id === "plain") return (active as HTMLTextAreaElement).value;
         if (active?.closest("#composer")) {
           const view = (window as any).composerView;
-          return view.state.doc.textBetween(0, view.state.doc.content.size, "\n") as string;
+          return view.state.doc.textBetween(0, view.state.doc.content.size, "\n", "\n") as string;
         }
         return null;
       }),
@@ -369,6 +377,12 @@ async function run(
       await cdp.send("Input.insertText", { text });
     };
     const rebuildsBefore = await rebuildCount(page);
+    remote.on("pageerror", (error) => assert.fail(`${label} ${body.name}: ${error.stack}`));
+    const selector = body === lines ? "#plain" : "#composer";
+    const watch = TYPING_RUNS.has(body)
+      ? await watchTyping(page, remote, { link, selector })
+      : null;
+    let failed: unknown = null;
     await body({
       label,
       softKeyboard,
@@ -383,7 +397,14 @@ async function run(
       hold,
       sentInput,
       resnapshot: () => hub.requestSnapshot("viewport"),
-    });
+      watch,
+    }).catch((error: unknown) => void (failed = error));
+    // What a person saw while they typed says more than how it ended.
+    const seen = (await watch?.faults()) ?? [];
+    for (const fault of seen) console.log(`${label} ${body.name} watched: ${fault}`);
+    if (failed !== null && seen.length > 0) console.error(failed);
+    assert.deepEqual(seen.slice(0, 8), [], `${label} ${body.name}: seen in the field while typing`);
+    if (failed !== null) throw failed;
     await checkAcks(label, body.name, page, acks);
     await checkTrusted(label, body.name, remote, sentInput);
     const rebuilds = await rebuildCount(page);
@@ -547,8 +568,9 @@ async function continuous({ label, page, remote, mirrored, cdp }: Mirror): Promi
 const DRAFT = "a draft from before";
 
 /** Several messages in a row, typing on straight after each send; both sides show each of them. */
-async function rounds({ label, page, remote, mirrored, type, compose }: Mirror): Promise<void> {
-  // null: Shift+Enter.
+async function rounds(mirror: Mirror): Promise<void> {
+  const { label, page, remote, mirrored, type, compose, hold } = mirror;
+  // null: Shift+Enter; "\b": Backspace.
   const rounds: Array<{ parts: Array<string | [string, string] | null>; expected: string }> = [
     { parts: ["first message goes out once"], expected: "first message goes out once" },
     { parts: ["second -- with a dash"], expected: "second — with a dash" },
@@ -556,19 +578,40 @@ async function rounds({ label, page, remote, mirrored, type, compose }: Mirror):
     { parts: ["pinyin ", ["nihao", "你好"], " done"], expected: "pinyin 你好 done" },
     { parts: ["fifth straight after"], expected: "fifth straight after" },
     { parts: ["line", null, ["nihao", "你好"]], expected: "line\n你好" },
+    { parts: ["one", null, "x", "\b", "two"], expected: "one\ntwo" },
   ];
   // First the draft that was there before the copy was made: its nodes here are the page's own, and
   // gone from here by the time the page takes them out and shows the message, which is one change.
   const expected = [DRAFT];
   await page.keyboard.press("Enter");
   await page.waitForTimeout(600);
+  // A round trip before the page takes its placeholder away, none stands under what was typed.
+  const placeholder = () =>
+    mirrored
+      .locator("#composer p")
+      .first()
+      .evaluate((line) => getComputedStyle(line, "::before").content);
+  await waitFor("the placeholder", async () => (await placeholder()) !== "none" || undefined, {
+    timeoutMs: 5_000,
+    pollMs: 50,
+  });
+  // Emptied here and by the page, the line has one break that keeps it open.
+  assert.equal(await mirrored.locator("#composer br").count(), 1, `${label}: an empty line is two`);
+  hold(true);
+  await type("f");
+  assert.equal(await placeholder(), "none", `${label}: the placeholder stands with what was typed`);
+  await page.keyboard.press("Backspace");
+  assert.notEqual(await placeholder(), "none", `${label}: an empty composer has no placeholder`);
+  hold(false);
   for (const [index, round] of rounds.entries()) {
     for (const part of round.parts)
       await (part === null
         ? page.keyboard.press("Shift+Enter")
-        : typeof part === "string"
-          ? type(part)
-          : compose(part[0], part[1]));
+        : part === "\b"
+          ? page.keyboard.press("Backspace")
+          : typeof part === "string"
+            ? type(part)
+            : compose(part[0], part[1]));
     if (index === 0) {
       // The page takes its placeholder class off once there is text; the replay must follow
       // while the field is still focused, or the placeholder shows over the typed text.
@@ -610,7 +653,7 @@ async function rounds({ label, page, remote, mirrored, type, compose }: Mirror):
  * page that clears its composer only after a round trip.
  */
 async function sends(mirror: Mirror) {
-  const { label, softKeyboard, page, remote, mirrored, type, compose, cdp } = mirror;
+  const { label, softKeyboard, page, remote, mirrored, type, compose, cdp, watch } = mirror;
   const cases: Array<{
     name: string;
     text: Array<string | [string, string]>;
@@ -622,6 +665,7 @@ async function sends(mirror: Mirror) {
     clearDelay: number | null;
     typeDelay?: number;
     pause?: number;
+    allows?: Allowance;
   }> = [
     {
       name: "fast, Enter at once",
@@ -700,10 +744,16 @@ async function sends(mirror: Mirror) {
       how: "button",
       clearDelay: 300,
       beforeSend: () => setComposition("wor"),
-      afterSend: async () => {
-        await page.waitForTimeout(150);
-        await cdp.send("Input.insertText", { text: "world" });
-      },
+      afterSend: () => lateWord(),
+    },
+    {
+      name: "send button with a word still composing, cleared at once",
+      text: ["hello "],
+      expected: "hello wor",
+      how: "button",
+      clearDelay: null,
+      beforeSend: () => setComposition("wor"),
+      afterSend: () => lateWord(),
     },
     // Autocorrect replacing a word just after the send button took the message.
     {
@@ -713,6 +763,10 @@ async function sends(mirror: Mirror) {
       how: "button",
       clearDelay: 300,
       afterSend: () => replaceWord("teh", "the", 150),
+      allows: {
+        why: "the correction is the person's, and only the page knows that the text is gone",
+        texts: ["see the"],
+      },
     },
     {
       name: "autocorrect just after Enter",
@@ -734,6 +788,10 @@ async function sends(mirror: Mirror) {
       },
     },
   ];
+  const lateWord = async () => {
+    await page.waitForTimeout(150);
+    await cdp.send("Input.insertText", { text: "world" });
+  };
   const setComposition = async (text: string) => {
     for (let length = 1; length <= text.length; length++)
       await cdp.send("Input.imeSetComposition", {
@@ -789,8 +847,11 @@ async function sends(mirror: Mirror) {
     } else if (scenario.how === "ctrl-enter") await page.keyboard.press("Control+Enter");
     else if (softKeyboard) await mirrored.locator("#send").tap();
     else await mirrored.locator("#send").click();
-    await scenario.afterSend?.();
-    await page.waitForTimeout(3_500);
+    const goOn = async () => {
+      await scenario.afterSend?.();
+      await page.waitForTimeout(3_500);
+    };
+    await (scenario.allows ? watch!.allow(scenario.allows, goOn) : goOn());
     const sent = await remote.evaluate(
       (from) => ((window as any).sentMessages as string[]).slice(from),
       before,
@@ -1174,12 +1235,153 @@ async function afterEnter({ label, page, remote, mirrored, type }: Mirror): Prom
 }
 
 /**
+ * An editor whose Enter only breaks the line, as claude.ai's on a phone: in a line of its own ("split")
+ * or by a <br>. What Enter does only the page knows, and the first one tells: whatever is pressed, and
+ * however fast one types on, no text goes and no line shows that nobody typed (typing-watch.mts).
+ */
+type EnterBy = "key" | "soft" | "ime";
+const breaks = (by: EnterBy, kind: "split" | "br") =>
+  Object.defineProperty(
+    async (mirror: Mirror) => {
+      const { label, softKeyboard, page, remote, mirrored, type, compose, cdp, watch } = mirror;
+      await remote.evaluate((kind) => {
+        const { composerView: view } = window as any;
+        view.setProps({
+          handleKeyDown(_view: unknown, event: KeyboardEvent) {
+            if (event.key !== "Enter" || event.shiftKey) return false;
+            if ((window as any).enterSends) {
+              // At once, or a moment later.
+              if (kind === "br") document.getElementById("send")!.click();
+              else {
+                (window as any).sentMessages.push(view.state.doc.textContent);
+                view.dispatch(view.state.tr.delete(0, view.state.doc.content.size));
+              }
+              return true;
+            }
+            const { tr, schema, selection } = view.state;
+            if (kind === "split") tr.deleteSelection().split(selection.from);
+            else tr.replaceSelectionWith(schema.nodes.hard_break.create());
+            view.dispatch(tr.scrollIntoView());
+            return true;
+          },
+        });
+      }, kind);
+      // Before the caret, and after it.
+      let [text, below] = ["", ""];
+      let said = 0;
+      const words: Array<[string, string]> = [
+        ["nihao", "你好"],
+        ["jintian", "今天"],
+        ["xianzai", "现在"],
+      ];
+      const say = async (letters: string) => {
+        const [pinyin, word] = words[said++ % words.length]!;
+        await (by === "ime" ? compose(pinyin, word) : type(letters));
+        text += by === "ime" ? word : letters;
+      };
+      const enter = async () => {
+        if (by === "soft") {
+          // The Return of a keyboard that names none of its keys.
+          const unnamed = { key: "Unidentified", windowsVirtualKeyCode: 229 };
+          const commands = ["insertNewline"];
+          await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...unnamed, commands });
+          await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...unnamed });
+        } else await page.keyboard.press("Enter");
+      };
+      const breakLine = async () => {
+        await enter();
+        text += "\n";
+      };
+      const backspace = async () => {
+        await page.keyboard.press("Backspace");
+        text = text.slice(0, -1);
+      };
+      const read = () => page.waitForTimeout(600 + link.rttMs * 2);
+      // One Enter, and nothing for a while after it.
+      await say("hello");
+      await read();
+      await breakLine();
+      await read();
+      // Typed on at once, before the page has it.
+      await say("second");
+      await breakLine();
+      await say("third");
+      await breakLine();
+      await breakLine();
+      await say("after two");
+      // A line taken back, and the draft grows past what its box shows.
+      await breakLine();
+      await backspace();
+      await say(" on");
+      for (const line of ["five", "six", "seven", "eighth"]) {
+        await breakLine();
+        await say(line);
+      }
+      // Up to the end of the line above, which is shorter, and a line put in there.
+      await page.keyboard.press("ArrowUp");
+      [text, below] = [text.slice(0, text.lastIndexOf("\n")), text.slice(text.lastIndexOf("\n"))];
+      await page.waitForTimeout(100);
+      await breakLine();
+      await say("between");
+      await read();
+      await page.keyboard.press("Control+End");
+      [text, below] = [text + below, ""];
+      await breakLine();
+      await read();
+      const sent = [text];
+      await (softKeyboard ? mirrored.locator("#send").tap() : mirrored.locator("#send").click());
+      text = "";
+      await read();
+      // A tap takes the focus here.
+      if (softKeyboard) await mirrored.locator("#composer").tap();
+      // In an empty field, where ProseMirror keeps an image before a <br>.
+      for (let count = 0; count < 2; count++) {
+        await breakLine();
+        await read();
+        await backspace();
+      }
+      await say("a message");
+      await read();
+      // The page's Enter sends from now on, and one types on without a pause.
+      await remote.evaluate(() => ((window as any).enterSends = true));
+      const why = "what Enter does has changed, which only the page knows";
+      await watch!.allow({ why, isGuess: true }, async () => {
+        await enter();
+        sent.push(text);
+        text = "";
+        for (const word of ["typed", " on", " at", " once"]) await say(word);
+        await read();
+      });
+      await remote.evaluate(() => ((window as any).enterSends = false));
+      await watch!.allow({ why, isGuess: true }, async () => {
+        await breakLine();
+        for (const word of ["and", " the", " next"]) await say(word);
+        await read();
+      });
+      await settled(page, 15_000, { strict: true, after: 1_500 });
+      const result = {
+        sent: await remote.evaluate(() => (window as any).sentMessages as string[]),
+        page: await pageText(remote, "#composer"),
+        here: await page.evaluate(
+          () => (window as any).__mirrorInputLab.hybrid.local()?.text as string,
+        ),
+      };
+      console.log(`breaks ${JSON.stringify({ label, by, kind, ...result })}`);
+      const what = `${label}: what was typed into an editor whose Enter breaks the line (${by}, ${kind})`;
+      textCheck.deepEqual(result, { sent, page: text, here: text }, what);
+    },
+    "name",
+    { value: `breaks-${by}-${kind}` },
+  );
+
+/**
  * A page that mounts a new composer in place of the one Enter sent from and focuses it, while a
  * reply streams in (scripts/compose-e2e.mjs has the same page through the deployed stack). Typing
  * on straight after each send, every message must reach the page as typed, the keys must keep
  * going to the composer (in the replay's frame too), and the mirror must never be rebuilt.
  */
-async function remount({ label, page, remote, mirrored, type }: Mirror): Promise<void> {
+async function remount(mirror: Mirror): Promise<void> {
+  const { label, page, remote, mirrored, type, watch } = mirror;
   await remote.evaluate(() => ((window as any).remountOnSend = true));
   await mirrored.locator("#composer").click();
   await page.waitForTimeout(500);
@@ -1188,7 +1390,7 @@ async function remount({ label, page, remote, mirrored, type }: Mirror): Promise
   // Each animation frame: where the keys would go, and whether the replay's frame was replaced.
   await page.evaluate(FOCUS_TRAIL);
   const expected: string[] = [];
-  try {
+  const talk = async () => {
     for (let round = 0; round < 4; round++) {
       const text = `message ${round} goes out whole ${"x".repeat(round + 1)}`;
       await type(text);
@@ -1199,6 +1401,10 @@ async function remount({ label, page, remote, mirrored, type }: Mirror): Promise
       await page.waitForTimeout(round % 2 ? 30 : 250);
     }
     await page.waitForTimeout(4_000 + link.rttMs * 4);
+  };
+  try {
+    const why = "a composer that the page has mounted anew shows what is typed as the page has it";
+    await watch!.allow({ why, isBehind: true }, talk);
   } finally {
     await remote.evaluate(() => ((window as any).remountOnSend = false));
   }
@@ -1302,7 +1508,7 @@ async function checkTrusted(label: string, name: string, remote: Page, sentInput
  * Up, Down and Enter typed while it is open go to the page's menu, not the caret here. "/" opens
  * it; Down, Down, Up make "beta" active; Enter puts "beta " in the composer and sends nothing.
  */
-async function slashMenu({ label, page, remote, mirrored, type }: Mirror): Promise<void> {
+async function slashMenu({ label, page, remote, mirrored, type, watch }: Mirror): Promise<void> {
   const settle = () => settled(page, 10_000, { before: 400, after: 300 + link.rttMs * 2 });
   await mirrored.locator("#composer").click();
   await remote.evaluate(() => {
@@ -1325,8 +1531,16 @@ async function slashMenu({ label, page, remote, mirrored, type }: Mirror): Promi
   const picked = await remote.evaluate(
     () => (window as any).composerView.state.doc.textContent as string,
   );
-  await type("x");
-  await settle();
+  const here = async () => (await mirrored.locator("#composer").textContent()) ?? "";
+  // Only the page's copy has what the menu put there, where its nodes are none that the replay knows. It
+  // is sent once a second at most, and later where a packet is lost, but it comes by itself.
+  const why = "what a menu put into the page's editor shows with the page's copy of that";
+  await watch!.allow({ why, texts: ["/", "/x"] }, async () => {
+    await type("x");
+    await settle();
+    for (const end = Date.now() + 5_000; Date.now() < end && (await here()) !== "beta x";)
+      await page.waitForTimeout(50);
+  });
   const result = {
     label,
     active,
@@ -1335,7 +1549,7 @@ async function slashMenu({ label, page, remote, mirrored, type }: Mirror): Promi
     pageText: await remote.evaluate(
       () => (window as any).composerView.state.doc.textContent as string,
     ),
-    here: (await mirrored.locator("#composer").textContent()) ?? "",
+    here: await here(),
     sent: await remote.evaluate(
       (from) => ((window as any).sentMessages as string[]).slice(from),
       before,
@@ -1364,10 +1578,10 @@ async function textarea({ label, page, remote, mirrored, type }: Mirror): Promis
   await mirrored.locator("#plain").click();
   await page.waitForTimeout(300);
   const typed: string[] = [];
-  // Enter breaks the line here; what is typed once the break has come back goes after it.
   const bursts = ["first burst", " and a second", " then a third, with a comma", "\n", "a line"];
   for (const burst of bursts) {
-    await type(burst, 15);
+    if (burst === "\n") await page.keyboard.press("Enter");
+    else await type(burst, 15);
     typed.push(burst);
     await page.waitForTimeout(500);
   }
@@ -1381,9 +1595,54 @@ async function textarea({ label, page, remote, mirrored, type }: Mirror): Promis
   console.log(`${label}: a plain textarea follows bursts of typing.`);
 }
 
+/**
+ * Line after line into a plain textarea without a pause: each shows as it is typed, a round trip before
+ * the page has it, and that the caret is in, the last one, is in sight; also once the page has put a dash
+ * for two hyphens, and the text was written anew.
+ */
+async function lines({ label, page, remote, mirrored, type }: Mirror): Promise<void> {
+  const plain = mirrored.locator("#plain");
+  await plain.click();
+  await page.waitForTimeout(300);
+  await remote.evaluate(() => {
+    const area = document.getElementById("plain") as HTMLTextAreaElement;
+    area.addEventListener("input", () => {
+      if (!area.value.includes("--")) return;
+      area.value = area.value.replace("--", "—");
+      area.setSelectionRange(area.value.length, area.value.length);
+    });
+  });
+  let typed = "";
+  const check = async (what: string) => {
+    const { text, below } = await plain.evaluate((area: HTMLTextAreaElement) => ({
+      text: area.value,
+      below: Math.round(area.scrollHeight - area.clientHeight - area.scrollTop),
+    }));
+    textCheck.equal(text, typed, `${label}: the textarea here ${what}`);
+    // Its padding may be out of it.
+    assert.ok(below < 10, `${label}: the caret is ${below} px under the textarea ${what}`);
+  };
+  for (let line = 0; line < 6; line++) {
+    if (line > 0) await page.keyboard.press("Enter");
+    await type(`line ${line}`, 70);
+    typed += `${line > 0 ? "\n" : ""}line ${line}`;
+    await check(`while line ${line} is typed`);
+  }
+  await type(" --", 70);
+  typed += " —";
+  await page.waitForTimeout(1_000 + link.rttMs * 4);
+  await check("after the page wrote it anew");
+  const value = await remote.evaluate(
+    () => (document.getElementById("plain") as HTMLTextAreaElement).value,
+  );
+  assert.equal(value, typed, `${label}: the textarea did not get what was typed`);
+  console.log(`${label}: a plain textarea shows its lines as they are typed, and stays at them.`);
+}
+
 /** The ack checks for one run. */
 async function checkAcks(label: string, name: string, page: Page, acks: AckHarness) {
-  await page.waitForTimeout(500);
+  // The last answer may be on its way still, behind a stall; one that never comes is told below.
+  await settled(page, 5_000, { before: 500, after: 0 });
   await acks.settle();
   const report = await page.evaluate(readLabScript, "composer");
   const finals = report.settled.filter((settled) => settled.final);
@@ -1445,15 +1704,16 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
     `${label} ${name}: the editor's text came after its ack ${JSON.stringify(acks.richOrdering)}`,
   );
   // Something was checked: the field's node in the acks is the one rrweb's events name.
-  if (name === "textarea" || name === "fieldKinds")
+  if (name === "textarea" || name === "lines" || name === "fieldKinds")
     assert.ok(acks.ordering.inOrder >= 3, `${label} ${name}: no burst's value was ordered`);
   else assert.ok(acks.richOrdering.inOrder > 0, `${label} ${name}: no burst's text was ordered`);
   assert.ok(
     result.maxAckDeflated <= 160,
     `${label} ${name}: an ack took ${result.maxAckDeflated} bytes deflated`,
   );
-  // The select-all runs type 150 characters in one go: a burst that long is fenced every 64.
-  if (result.fencesPerBurst !== null && !name.startsWith("selectAll"))
+  // The select-all runs type 150 characters in one go: a burst that long is fenced every 64. And the
+  // page is asked about each Enter, of which "breaks" has several in one.
+  if (result.fencesPerBurst !== null && !/^(selectAll|breaks)/.test(name))
     assert.ok(
       result.fencesPerBurst <= 2,
       `${label} ${name}: ${result.fencesPerBurst} fences per burst (${fences} for ${finals.length})`,
@@ -1475,7 +1735,7 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
   // sends what is typed into a composer the page mounted anew without writing it here, until
   // everything is acknowledged: nothing is held back there, and the window of the first composer
   // ends with its removal when a late ack had not closed it yet.
-  if (!(name === "caret" && label === "Phone") && name !== "textarea" && name !== "remount")
+  if (!(name === "caret" && label === "Phone") && !/^(textarea|lines|remount)$/.test(name))
     assert.ok(windowMs.length > 0, `${label} ${name}: no echo window closed`);
   // At the end of each burst the page reports its own field's text: all of it for the textarea,
   // at least 99 % for ProseMirror (which may still be rendering). Over a lossy link input
@@ -1843,7 +2103,7 @@ const pageText = (remote: Page, selector: string) =>
   remote.evaluate((selector) => {
     if (selector === "#composer") {
       const view = (window as any).composerView;
-      return view.state.doc.textBetween(0, view.state.doc.content.size, "\n") as string;
+      return view.state.doc.textBetween(0, view.state.doc.content.size, "\n", "\n") as string;
     }
     const field = document.querySelector(selector) as HTMLInputElement;
     // A plain editing host: its lines as shown.
@@ -1933,7 +2193,7 @@ async function selectAllMac(mirror: Mirror): Promise<void> {
  * in as one insertion, so that no stall can split an undo step.
  */
 async function undo(mirror: Mirror): Promise<void> {
-  const { label, page, remote, mirrored, compose, cdp, counters } = mirror;
+  const { label, page, remote, mirrored, compose, cdp, counters, watch } = mirror;
   const problems: string[] = [];
   const shown = (selector: string) =>
     selector === "#composer"
@@ -1996,10 +2256,13 @@ async function undo(mirror: Mirror): Promise<void> {
   await step("Meta+Shift+z", "one+ two three");
   await step("Control+z", all);
   // Nothing waits for an answer.
-  await page.keyboard.insertText("+");
-  await page.keyboard.press("Control+z");
-  await page.keyboard.insertText("X");
-  await holds("typed, undone and typed at once", "oneX two three");
+  const why = "keys right after an undo go by the text before it, until the page's copy comes";
+  await watch!.allow({ why, texts: ["one+X two three"] }, async () => {
+    await page.keyboard.insertText("+");
+    await page.keyboard.press("Control+z");
+    await page.keyboard.insertText("X");
+    await holds("typed, undone and typed at once", "oneX two three");
+  });
   // As a menu does, which has no key for the page.
   await page.waitForTimeout(600);
   await insert("Y");
@@ -2430,6 +2693,14 @@ async function midEdit(mirror: Mirror): Promise<void> {
 }
 /** Runs whose page is a Mac persona's. */
 const MAC_REMOTE = new Set<(mirror: Mirror) => Promise<void>>([selectAllMac, undoMac]);
+type Run = [string, boolean, (mirror: Mirror) => Promise<void>, string];
+/** A desktop has no keyboard that does not name its Enter. */
+const BREAKS = (["split", "br"] as const).flatMap((kind) =>
+  (["key", "soft", "ime"] as const).flatMap((by): Run[] => [
+    ...(by === "soft" ? [] : [["Desktop", false, breaks(by, kind), "breaks"] satisfies Run]),
+    ["Phone", true, breaks(by, kind), "breaks"],
+  ]),
+);
 /** Runs that only type, send and wait: the mirror is never rebuilt in them. */
 const TYPING_RUNS = new Set<(mirror: Mirror) => Promise<void>>([
   rounds,
@@ -2438,10 +2709,20 @@ const TYPING_RUNS = new Set<(mirror: Mirror) => Promise<void>>([
   remount,
   slashMenu,
   undo,
+  undoMac,
+  draft,
+  lines,
+  ...BREAKS.map(([, , body]) => body),
 ]);
 
 /** Runs whose composer holds many lines, a good part of this small page by itself. */
-const LONG_DRAFTS = new Set<(mirror: Mirror) => Promise<void>>([paste, pressInside, keyboard]);
+const LONG_DRAFTS = new Set<(mirror: Mirror) => Promise<void>>([
+  paste,
+  pressInside,
+  keyboard,
+  draft,
+  ...BREAKS.map(([, , body]) => body),
+]);
 
 /**
  * Where the viewer shows the composer, against the part of the window the person sees (the
@@ -2475,6 +2756,40 @@ type KeyboardView = {
   inert: boolean;
   ready: string | null;
 };
+
+/** iOS and Android Chrome: the keyboard covers the bottom of the window. */
+const openKeyboard = (page: Page) =>
+  page.evaluate(String.raw`((height) => {
+    const visual = window.visualViewport;
+    Object.defineProperty(visual, "height", { configurable: true, get: () => height });
+    Object.defineProperty(visual, "offsetTop", { configurable: true, get: () => 0 });
+    visual.dispatchEvent(new Event("resize"));
+  })(${Math.round(page.viewportSize()!.height * 0.55)})`);
+
+/**
+ * A draft over a phone's keyboard that grows line by line past what its box shows, and shrinks again: it
+ * stays where it is on the screen but for the height of a line, as does the send button under it.
+ */
+async function draft({ label, page, remote, type, watch }: Mirror): Promise<void> {
+  await remote.addStyleTag({ content: "#scroller { max-height: 220px }" });
+  await openKeyboard(page);
+  await page.waitForTimeout(800 + link.rttMs * 2);
+  await watch!.restart();
+  let text = "";
+  for (let line = 0; line < 16; line++) {
+    await type(`line ${line}`);
+    await page.keyboard.press("Shift+Enter");
+    text += `line ${line}\n`;
+    await page.waitForTimeout(80);
+  }
+  await page.waitForTimeout(500 + link.rttMs * 2);
+  for (; text.length > "line 0\nline 1".length; text = text.slice(0, -1)) {
+    await page.keyboard.press("Backspace");
+    await page.waitForTimeout(25);
+  }
+  await settled(page, 15_000, { strict: true, after: 1_000 });
+  textCheck.equal(await pageText(remote, "#composer"), text, `${label}: the page's draft`);
+}
 
 /**
  * A soft keyboard over the composer at the bottom of the page, as claude.ai's is: typing goes on,
@@ -2547,13 +2862,7 @@ async function keyboard(mirror: Mirror): Promise<void> {
   const keyboards = (process.env.SMOKE_KEYBOARD ?? "visual,window").split(",");
 
   if (keyboards.includes("visual")) {
-    // iOS and Android Chrome: the keyboard covers the bottom of the window.
-    await page.evaluate(String.raw`((height) => {
-      const visual = window.visualViewport;
-      Object.defineProperty(visual, "height", { configurable: true, get: () => height });
-      Object.defineProperty(visual, "offsetTop", { configurable: true, get: () => 0 });
-      visual.dispatchEvent(new Event("resize"));
-    })(${Math.round(size.height * 0.55)})`);
+    await openKeyboard(page);
     await page.waitForTimeout(400);
     await expectAbove("open (visual viewport)", text);
     for (const part of ["typed above ", "the keyboard"]) {
@@ -2957,6 +3266,7 @@ const NAMED_ONLY = new Set([
   "midedit",
   "phone-select",
   "slash-menu",
+  "breaks",
 ]);
 
 const only = (process.env.COMPOSER_SMOKE_ONLY ?? "").split(",").filter(Boolean);
@@ -2970,7 +3280,7 @@ const leftOut: Record<string, string | false> = {
   undo: !liveTree && "undo runs only with the live tree, and MIRROR_LIVE_TREE=0 here",
   "undo-mac": !liveTree && "undo-mac runs only with the live tree, and MIRROR_LIVE_TREE=0 here",
 };
-const allRuns: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string]> = [
+const allRuns: Run[] = [
   ["Desktop", false, rounds, "rounds"],
   ["Phone", true, rounds, "rounds"],
   ["Desktop", false, continuous, "continuous"],
@@ -2979,11 +3289,13 @@ const allRuns: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string
   ["Phone", true, sends, "sends"],
   ["Desktop", false, slowPage, "slow-page"],
   ["Desktop", false, textarea, "textarea"],
+  ["Desktop", false, lines, "lines"],
   ["Desktop", false, paste, "paste"],
   ["Phone", true, paste, "paste"],
   ["Desktop", false, pressInside, "press-inside"],
   ["Phone", true, pressInside, "press-inside"],
   ["Phone", true, keyboard, "keyboard"],
+  ["Phone", true, draft, "draft"],
   ["Desktop", false, voice, "voice"],
   ["Phone", true, voice, "voice"],
   ["Desktop", false, caret, "caret"],
@@ -2996,6 +3308,7 @@ const allRuns: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string
   ["Desktop", false, slashMenu, "slash-menu"],
   ["Phone", true, slashMenu, "slash-menu"],
   ["Phone", true, afterEnter, "after-enter"],
+  ...BREAKS,
   ["Desktop", false, selectAll, "select-all"],
   ["Phone", true, selectAll, "select-all"],
   ["Desktop", false, selectAllMac, "select-all-mac"],

@@ -55,6 +55,7 @@ function setup(tabs = [{ id: "other", tabId: 1 }, { id: "page", tabId: 9 }, { id
   const attach = vi.fn(async () => [...workers.keys()].at(-1));
   const inPage = vi.fn(async () => undefined);
   const zoom = createBrowserZoom({
+    v8: "15.9.128.73",
     attach,
     inPage,
     async send(session, _method, params) {
@@ -160,5 +161,14 @@ describe("browser zoom through the extension", () => {
     expect(frames).toBe(5);
     await drawn(3, null);
     expect(frames).toBe(8);
+  });
+
+  it("scales a wheel only for a browser that counts it in pixels of the window", () => {
+    const wheel = (v8: string) =>
+      createBrowserZoom({ v8, attach: vi.fn(), send: vi.fn(), inPage: vi.fn() }).wheelScale(1.75);
+    expect(wheel("14.9.207.21")).toBe(1.75);
+    expect(wheel("15.7.99.1")).toBe(1.75);
+    expect(wheel("15.8.62.84")).toBe(1);
+    expect(wheel("16.0.5.1")).toBe(1);
   });
 });

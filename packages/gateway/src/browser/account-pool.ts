@@ -337,6 +337,8 @@ export function createAccountPool(deps: AccountPoolDeps) {
       browserZoom:
         extension &&
         createBrowserZoom({
+          v8: ((await browser.sendBrowser!("Browser.getVersion")) as { jsVersion: string })
+            .jsVersion,
           attach: extension.attach,
           send: browser.send,
           inPage: (session, source, options) =>

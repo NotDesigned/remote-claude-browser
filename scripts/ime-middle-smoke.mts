@@ -19,6 +19,9 @@
 // In two lines of text:
 //   lines    the second is taken back as the network goes and the viewer needs a snapshot, which has
 //            both
+//   breaks   Enter only breaks the line, and typing goes on at once, or a moment later: the lines before
+//            show again with the page's first word on that, also while a word is composed, and from then
+//            on they stay; and the field is looked at in every frame (lib/typing-watch.mts)
 //   undo     the last word is undone and another composed while the network is gone, and once the
 //            viewer needs a snapshot after it
 // Around a message, or two fields:
@@ -43,6 +46,7 @@ import { devices, type CDPSession } from "playwright";
 import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { startE2EGateway } from "./lib/e2e-gateway.mts";
 import { describeLink, slowLinkConfig } from "./lib/slow-link.mts";
+import { watchTyping } from "./lib/typing-watch.mts";
 import { openViewer, type ViewerPage } from "./lib/viewer-page.mts";
 import { delay, watchdog } from "./lib/wait.mts";
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through scripts/limited-run.sh");
@@ -52,6 +56,7 @@ const SCENARIOS = [
   ...MIDDLE,
   ...([
     "lines",
+    "breaks",
     "press",
     "busy",
     "remount",
@@ -186,7 +191,7 @@ const caret = ({ viewer: { page } }: Person): Promise<number> =>
   page.evaluate(() => (window as any).__mirrorInputLab.hybrid.local()?.head ?? -1);
 const there = ({ viewer, tab }: Person, expression: string) => viewer.remote(tab, expression);
 const COMPOSER =
-  'composerView.state.doc.textBetween(0, composerView.state.doc.content.size, "\\n")';
+  'composerView.state.doc.textBetween(0, composerView.state.doc.content.size, "\\n", "\\n")';
 /** Everything typed has reached the page, and what the page made of it is shown. */
 const settled = async ({ viewer: { page } }: Person) => {
   await page.waitForFunction(
@@ -312,6 +317,47 @@ async function lines(who: Person, round: number, wrong: string[]) {
   if (here !== "今天中间") wrong.push(`rebuilt with ${JSON.stringify(here)}`);
   await settled(who);
   return { text: "今天中间" };
+}
+
+/** Enter as in a note: each line goes after the one before, and all of them show. */
+async function breaks(who: Person, round: number, wrong: string[]) {
+  const { page } = who.viewer;
+  // By a <br>, or in a line of its own.
+  const broken = ["replaceSelectionWith(schema.nodes.hard_break.create())", "split(from)"];
+  await there(
+    who,
+    `void composerView.dom.addEventListener("keydown", (event) => { if (event.key !== "Enter") return; event.preventDefault(); event.stopImmediatePropagation(); const { tr, schema, selection: { from } } = composerView.state; composerView.dispatch(tr.${broken[round % 2]}); }, true)`,
+  );
+  const remote = { evaluate: (expression: string) => there(who, expression) };
+  const watch = await watchTyping(page, remote, { link });
+  let text = "今天";
+  await compose(who, text);
+  for (const word of ["中间", "很好"]) {
+    if (round % 2 === 0) await settled(who);
+    if (round % 3 === 2) {
+      // The Return of a keyboard that names none of its keys.
+      const unnamed = { key: "Unidentified", windowsVirtualKeyCode: 229 };
+      const down = { type: "rawKeyDown" as const, ...unnamed, commands: ["insertNewline"] };
+      await who.cdp.send("Input.dispatchKeyEvent", down);
+      await who.cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...unnamed });
+    } else await page.keyboard.press("Enter");
+    const entered = performance.now();
+    await delay([0, link.rttMs + 60, 60][round % 3]!);
+    await compose(who, word, {
+      pace: 120,
+      async each(letters) {
+        // The first is taken to have sent the text, until the page says that it did not.
+        if (word === "中间" && performance.now() - entered < link.rttMs + 400) return;
+        const now = await page.evaluate(() => (window as any).__mirrorInputLab.hybrid.local().text);
+        if (now !== `${text}\n${letters}`)
+          wrong.push(`composing ${letters}: ${JSON.stringify(now)}`);
+      },
+    });
+    text += `\n${word}`;
+  }
+  await settled(who);
+  wrong.push(...(await watch.faults()));
+  return { text };
 }
 
 /** Undone is the word before, however late it, the undo and the next word reach the page. */
@@ -566,6 +612,7 @@ const scenes: Record<Scenario, Scene> = {
     MIDDLE.map((name): [string, Scene] => [name, (...of) => middle(name, ...of)]),
   ) as Record<(typeof MIDDLE)[number], Scene>),
   lines,
+  breaks,
   press: pressOther,
   busy: (who, _round, wrong) => busy(who, wrong),
   remount,
@@ -628,7 +675,8 @@ try {
         const { text, plain = "", sent = [] } = wanted;
         if (page.text !== text) wrong.push(`the page holds ${page.text}, wanted ${text}`);
         const here = (await shown(who)).trim();
-        if (here !== text) wrong.push(`the screen shows ${here}, wanted ${text}`);
+        if (here !== text.replaceAll("\n", ""))
+          wrong.push(`the screen shows ${here}, wanted ${text}`);
         if (page.plain !== plain) wrong.push(`the other field holds ${page.plain}`);
         if (JSON.stringify(page.sent) !== JSON.stringify(sent))
           wrong.push(`sent ${page.sent.join(" ")}, wanted ${sent.join(" ")}`);

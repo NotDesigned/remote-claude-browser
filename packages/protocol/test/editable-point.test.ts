@@ -54,6 +54,16 @@ describe("editablePoint, the inverse of editableOffset", () => {
     expect(editablePoint(root, 3)).toEqual({ container: empty, offset: 0 });
   });
 
+  it("puts nothing into an image, which ProseMirror keeps before a break that ends a line", () => {
+    const line = el("P", el("IMG"), el("BR"), trailing());
+    const root = el("DIV", line);
+    roundTrips(root);
+    expect(editablePoint(root, 0)).toEqual({ container: line, offset: 1 });
+    expect(editablePoint(root, 1)).toEqual({ container: line, offset: 2 });
+    const empty = el("P", el("IMG"), trailing());
+    expect(editablePoint(el("DIV", empty), 0)).toEqual({ container: empty, offset: 1 });
+  });
+
   it("round-trips an empty editor", () => {
     const empty = el("P", trailing());
     const root = el("DIV", empty);

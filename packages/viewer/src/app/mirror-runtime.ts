@@ -55,6 +55,7 @@ import {
   replayScroller,
   replayScrollerElement,
   scrolledFor,
+  showsField,
   watchReplayScrollRestores,
 } from "../pipeline/scroll";
 import { atEnd, holdSight, scrolledInSight } from "../pipeline/sight";
@@ -290,13 +291,24 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     outstanding: sequencer.outstanding,
     getNodeId: replayNodeId,
     nodeFor: replayNode,
+    site: () => /^\w+:\/\/[^/]+/.exec(pageUrls.get(activeTab() ?? "") ?? "")?.[0] ?? "",
     echo: { input: (focus) => echo.input(focus), sent: (focus) => echo.sent(focus) },
     passed(field, offset) {
       const [tab, replayer, line] = [activeTab(), mirror.getReplayer(), field.line(offset)];
       if (tab === null || replayer === null || line === null) return;
-      for (const box of scrolledFor(field.element, line)) {
+      for (const { box } of scrolledFor(field.element, line)) {
         const at = replayScroller(replayer, box);
         if (at !== null) scroll.back(tab, at.nodeId);
+      }
+    },
+    broke(field, offset) {
+      const [replayer, line] = [mirror.getReplayer(), field.line(offset)];
+      if (replayer === null || line === null) return;
+      for (const { box, to } of scrolledFor(field.element, line)) {
+        const at = showsField(box, field.element) ? replayScroller(replayer, box) : null;
+        if (at === null) continue;
+        box.scrollTop = to;
+        scroll.expectReplayScroll(at.nodeId, at.read().x, at.read().y);
       }
     },
     reconcile: reconcileEditor,
@@ -352,7 +364,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     },
     nodeFor: replayNode,
     ownsValue: (id, text) => hybridInput.pageValue(id, text),
-    onMutation: (ids) => hybridInput.pageMutation(ids),
+    onMutation: hybridInput.pageMutation,
   });
   // A file input in the mirror opens its own picker, and the same click reaches the remote page.
   let mirrorPickerOpenedAt = Number.NEGATIVE_INFINITY;
@@ -382,6 +394,12 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     end(nodeId) {
       const scroller = replayScrollerElement(mirror.getReplayer(), nodeId);
       return scroller && scroller.scrollHeight - scroller.clientHeight;
+    },
+    typing(nodeId) {
+      if (hybridInput.idle()) return false;
+      const field = replayNode(hybridInput.model()?.nodeId ?? -1) as Element | null;
+      const scroller = replayScrollerElement(mirror.getReplayer(), nodeId);
+      return field !== null && scroller !== null && showsField(scroller, field);
     },
     place(nodeId, x, y) {
       placed = nodeId;
@@ -542,6 +560,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         hybridInput.composing(),
       send: hybridInput.flush,
     },
+    onEditablePatching: hybridInput.look,
     onEditablePatched: () => {
       echo.settled();
       hybridInput.patched();

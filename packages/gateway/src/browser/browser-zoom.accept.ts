@@ -48,7 +48,11 @@ async function main(): Promise<void> {
     );
     const { attach } = await installExtension(browser, join(profile.path, "extension"));
     await until("the extension", attach);
+    const { jsVersion } = (await browser.sendBrowser!("Browser.getVersion")) as {
+      jsVersion: string;
+    };
     const zoom = createBrowserZoom({
+      v8: jsVersion,
       attach,
       send: browser.send,
       inPage: (session, source, options) => callInBridgeWorld(browser, session, source, options),
@@ -107,6 +111,20 @@ async function main(): Promise<void> {
       assert(Math.abs(await left()) < 2, `the end at ${level}`);
     }
 
+    // A wheel takes the page as far as it says, whichever pixels this browser counts it in.
+    for (const level of [ZOOM, 1]) {
+      await change(level);
+      await at("3000");
+      await browser.send(page.sessionId, "Input.dispatchMouseEvent", {
+        ...{ type: "mouseWheel", x: 100, y: 100 },
+        ...{ deltaX: 0, deltaY: 200 * zoom.wheelScale(level) },
+      });
+      await until("the wheel", async () => (await evaluate("scroller.scrollTop")) !== 3000);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const gone = (await evaluate<number>("scroller.scrollTop")) - 3000;
+      assert(Math.abs(gone - 200) < 2, `a wheel of 200 went ${gone} at ${level}`);
+    }
+
     // The innermost element is gone by then, as from a list that keeps only what is near.
     await at("3000");
     await zoom.notePlace(page);
@@ -116,7 +134,9 @@ async function main(): Promise<void> {
     })()`);
     await zoom.takePlace(page);
     assert.equal(await evaluate("scroller.scrollTop"), 3000);
-    console.log("Browser zoom: one tab alone, and its reader stays where they were.");
+    console.log(
+      "Browser zoom: one tab alone, its reader stays, and a wheel goes as far as it says.",
+    );
   } finally {
     await browser.close();
     server.close();

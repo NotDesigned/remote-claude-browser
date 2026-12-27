@@ -200,6 +200,8 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
       : at - state.lastKeyTs < DECAY_MS;
   /** When a field was last typed into, or a key went down in one. */
   let lastTyped = Number.NEGATIVE_INFINITY;
+  /** The last Enter that may have sent something. */
+  let entered: { element: HTMLElement; at: number } | null = null;
   const nodes = new Map<number, EditingState>();
   let focused: EditableFocus | null = null;
   /** Nodes the page added while their additions were suppressed: this replay never had them. */
@@ -589,6 +591,7 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
     // until the ordinary reconciliation window; a delayed echo may be a prefix.
     // What it may have sent is remembered, to know the page's clearing of it when it comes.
     const { element, nodeId } = focus;
+    entered = { element, at: lastTyped };
     const text = element.textContent ?? "";
     sentTexts.set(element, { text, at: now() });
     if (!ackMode()) return;
@@ -603,10 +606,12 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
     // viewer) must not hold an editor's catch-up off for good.
     if (ackMode() && (acks?.outstanding() ?? 0) > 0)
       for (const state of nodes.values()) if (at - state.lastKeyTs < ACK_LIVENESS_MS) return true;
-    for (const state of nodes.values()) if (at - state.lastKeyTs < ms) return true;
+    // What went with Enter is not being typed any more once it is gone from the field here.
+    const gone = entered !== null && localFieldText(entered.element).trim() === "";
+    const isRecent = (typed: number) => at - typed < ms && !(gone && typed <= entered!.at);
+    for (const state of nodes.values()) if (isRecent(state.lastKeyTs)) return true;
     // An ack may have let go of the field already: the person typing still counts.
-    if (ackMode() && at - lastTyped < ms) return true;
-    return false;
+    return ackMode() && isRecent(lastTyped);
   };
   filter.settled = () => {
     for (const state of nodes.values()) state.suppressed = undefined;
