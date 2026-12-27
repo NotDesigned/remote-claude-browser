@@ -316,7 +316,9 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
         look.at,
         `lines: the field shows ${show(look.text)} ${look.tall} px high, the page has no more than ${most} px (${show(states[at]?.text ?? "")})`,
       );
-    const least = states[later]?.tall ?? 0;
+    // Not against a page that has a sent message still, which is gone here.
+    const same = states[later];
+    const least = same !== undefined && isSame(same.text, look.text) ? same.tall : 0;
     if (look.tall < least - HALF_A_LINE_PX && !look.isComposing && !behind(look))
       fault(
         look.at,
