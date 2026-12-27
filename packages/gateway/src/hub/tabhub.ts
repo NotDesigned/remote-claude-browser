@@ -42,6 +42,7 @@ import { DeltaRing } from "./delta-ring";
 import { FenceLog, type FenceResult } from "./fences";
 import { sharedTreeBudget, type BudgetMember, type TreeBudget } from "./live-tree/budget";
 import { compareTrees, significantMismatches, type Mismatch } from "./live-tree/compare";
+import { editorBreaks } from "./live-tree/editor-breaks";
 import { LiveTree, TreeBroken } from "./live-tree/live-tree";
 import {
   logTree,
@@ -299,7 +300,11 @@ export class TabHub implements BudgetMember {
     // Not part of the page: a fence is never sent on nor buffered.
     if (msg.kind === "fence") {
       const { n, edit } = msg;
-      this.fences.note({ n, epoch: this.epoch, seq: this.seq, edit });
+      const breaks = this.treeState === "live" && edit ? editorBreaks(this.tree!, edit) : null;
+      this.fences.note({
+        ...{ n, epoch: this.epoch, seq: this.seq },
+        edit: breaks === null ? edit : { ...edit!, breaks },
+      });
       return [];
     }
 

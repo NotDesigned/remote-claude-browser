@@ -120,12 +120,15 @@ export const LOCAL_RESYNC_REASON = "editable";
  * cross-origin frame), the length and editHash of its normalized text, and the selection as
  * offsets into that text, [anchor, focus]: a backward selection has the larger offset first
  * (agents before that sent [start, end]). A password field reports its length only (hash "").
+ * `breaks`: how many line breaks an editor's whole text has. The normalized text lacks those at its
+ * end, and with them says nothing of an Enter there. The gateway counts them in its live tree.
  */
 export interface EditState {
   node: number;
   len: number;
   hash: string;
   sel: [number, number];
+  breaks?: number;
 }
 
 /**
