@@ -309,7 +309,8 @@ export function mapOffset(before: string, after: string, offset: number): number
   const { prefix, suffix } = commonEnds(before, after);
   if (offset <= prefix) return clamp(offset, after);
   if (offset >= before.length - suffix) return clamp(offset + after.length - before.length, after);
-  return after.length - suffix;
+  // Letters written otherwise, as in capitals, are where they were.
+  return before.length === after.length ? offset : after.length - suffix;
 }
 
 export function mapSel(before: string, after: string, sel: Sel): Sel {

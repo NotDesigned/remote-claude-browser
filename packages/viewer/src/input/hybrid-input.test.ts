@@ -2385,6 +2385,24 @@ describe("hybrid input: editing hosts", () => {
         return { t, box, held, plays, goesRound, back };
       };
 
+      it("stays in the row with the first edit since the focus came", async () => {
+        const { t, box, held, plays, goesRound, back } = round();
+        goesRound();
+        plays({ width: 300, height: 24 });
+        back();
+        held.length = 0;
+        t.other.focus();
+        t.emit("focusout");
+        await Promise.resolve();
+        t.focus();
+        const letter = { inputType: "insertText", data: "b", isComposing: false };
+        t.emit("beforeinput", letter);
+        box.height = 48;
+        t.set("ab");
+        t.emit("input", letter);
+        expect(held).toEqual([true]);
+      });
+
       it("stays in the row until that is here", () => {
         const { t, box, held, plays, goesRound } = round();
         goesRound();
@@ -2988,7 +3006,17 @@ describe("hybrid input: editing hosts", () => {
     expect(t.hybrid.look(7)).toBe(false);
   });
 
-  it("keeps the focus in the field over a press that sends, and over no other", () => {
+  it("keeps the focus in an editor over a press that sends, and over no other", () => {
+    // A form's button has the focus then, also where the page stays: the next keys are not for the field.
+    const form = setup();
+    form.focus();
+    form.type("one");
+    const submit = form.doc.createElement("button");
+    submit.closest = () => submit;
+    const click = fakeEvent("mousedown", { target: submit });
+    form.doc.emit(click);
+    expect(click.defaultPrevented).toBe(false);
+
     const t = setup({ editable: true });
     t.focus();
     t.type("one");
@@ -3009,10 +3037,11 @@ describe("hybrid input: editing hosts", () => {
     expect(press("mousedown", t.field)).toBe(false);
   });
 
-  it("leaves the field after a tap on Send where the page does, unless one has typed on", () => {
+  it("leaves the field after a tap on Send where the page does, and what was typed since with it", () => {
     for (const [type, typed, node, isLeft] of [
       ["touchend", "", null, true],
-      ["touchend", "x", null, false],
+      ["touchend", "x", null, true],
+      ["touchend", "x", 7, false],
       ["touchend", "", 7, false],
       ["mousedown", "", null, false],
     ] as const) {
@@ -3024,9 +3053,94 @@ describe("hybrid input: editing hosts", () => {
       send.closest = () => send;
       t.doc.emit(fakeEvent(type, { target: send }));
       t.type(typed);
+      t.others.length = 0;
       if (node === null) t.settleOutside();
-      else t.settle("");
+      else t.settle(typed);
       expect(t.doc.activeElement).toBe(isLeft ? null : t.field);
+      // It is nowhere in the page, whose copy says what the field has.
+      if (isLeft) expect(t.others).toEqual(typed === "" ? [] : [true]);
+    }
+  });
+
+  it("has a text that the page writes in capitals to edit again once Enter has broken its line", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("one");
+    pressEnter(t);
+    t.type("two");
+    t.settle("ONE\nTWO");
+    t.set("ONE\nTWO", 7);
+    t.hybrid.patched();
+    t.clear();
+    t.set("ONE\nTWO", 7, 4);
+    t.type("n");
+    expect(t.read().text).toBe("ONE\nn");
+    expect(t.log().at(-1)).toBe("char:n");
+  });
+
+  it("leaves no word that an IME has begun after a tap on Send", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("one");
+    t.settle("one");
+    const send = t.doc.createElement("button");
+    send.closest = () => send;
+    t.doc.emit(fakeEvent("touchend", { target: send }));
+    t.emit("compositionstart", { data: "" });
+    t.set("t");
+    t.emit("input", { inputType: "insertCompositionText", data: "t", isComposing: true });
+    t.settleOutside();
+    expect(t.doc.activeElement).toBe(t.field);
+    t.clear();
+    t.set("天");
+    t.emit("compositionend", { data: "天" });
+    expect(t.log()).toEqual(["text:天"]);
+    t.settle("天");
+    expect(t.doc.activeElement).toBe(t.field);
+  });
+
+  it("shows a message again soon that the page has not taken from its button", async () => {
+    for (const isTap of [true, false]) {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("one");
+      t.settle("one");
+      const send = t.doc.createElement("button");
+      send.closest = () => send;
+      t.doc.emit(fakeEvent(isTap ? "touchend" : "mousedown", { target: send }));
+      expect(t.read().text).toBe("");
+      t.settleOutside();
+      if (isTap) t.emit("focusout");
+      await Promise.resolve();
+      t.others.length = 0;
+      t.advance(KEPT_MS + 1);
+      expect(t.others).toEqual([true]);
+      // Its copy has it still.
+      t.set("one");
+      t.hybrid.patched();
+      expect(t.read().text).toBe("one");
+    }
+  });
+
+  it("lets a new editor go that has come without the page's focus", () => {
+    for (const told of ["there", "nowhere", "reported"] as const) {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("one");
+      t.settle("one");
+      pressEnter(t);
+      t.doc.body.append(t.next);
+      t.next.focus();
+      if (told === "reported") t.hybrid.remoteFocus({ id: -1, editable: true });
+      expect(t.hybrid.handOver(t.field as never, t.next as never)).toBe(true);
+      const letter = { target: t.next, inputType: "insertText", data: "x", isComposing: false };
+      t.emit("beforeinput", letter);
+      Object.assign(t.nextState, { text: "x", anchor: 1, head: 1 });
+      t.emit("input", letter);
+      t.others.length = 0;
+      if (told === "there") t.settle("x", [1, 1], -1);
+      else t.settleOutside();
+      expect(t.doc.activeElement).toBe(told === "nowhere" ? null : t.next);
     }
   });
 
@@ -3054,6 +3168,7 @@ describe("hybrid input: editing hosts", () => {
     t.clear();
     // Once out of the page, the old one has no caret any more.
     Object.assign(t.doc, { getSelection: () => ({ anchorNode: null }) });
+    t.field.isConnected = false;
     t.set("jakl", 4);
     t.hybrid.playing();
     // The page's new editor holds the text from before the last key.
@@ -3561,7 +3676,7 @@ describe("hybrid input: a page that answers later than one types", () => {
       t.type("hello ");
       t.emit("compositionstart", { data: "" });
       t.set("hello wor");
-      t.emit("input", { isComposing: true, inputType: "insertCompositionText" });
+      t.emit("input", { isComposing: true, inputType: "insertCompositionText", data: "wor" });
       const ends = () => t.emit("compositionend", { data: "wor", isTrusted: by === "IME" });
       if (by === "IME") ends();
       const button = t.doc.createElement("button");
@@ -3602,6 +3717,23 @@ describe("hybrid input: a page that answers later than one types", () => {
             expect(page.at.field.text).toBe("world");
           });
 
+    it.each(["😊", "？", "Thanks ", "well "])(
+      "takes nothing else for that word: %s",
+      async (text) => {
+        const { t, page, inserts } = await pressed(true, "tap", "kept");
+        page.gets();
+        inserts(text);
+        page.gets();
+        // One that begins as the word does may be that word, once.
+        const isLost = text === "well ";
+        expect(t.read().text).toBe(isLost ? "" : text);
+        inserts(text);
+        page.gets();
+        expect(page.at.field.text).toBe(isLost ? text : text + text);
+        expect(t.read().text).toBe(page.at.field.text);
+      },
+    );
+
     /** The focus stays in the field; what an IME makes of its letters goes where they are, if they are. */
     const pressed = async (editable: boolean, by: "tap" | "click", focus: "kept" | "back") => {
       const t = setup({ editable });
@@ -3610,7 +3742,7 @@ describe("hybrid input: a page that answers later than one types", () => {
       t.type("hello ");
       t.emit("compositionstart", { data: "" });
       t.set("hello wor");
-      t.emit("input", { isComposing: true, inputType: "insertCompositionText" });
+      t.emit("input", { isComposing: true, inputType: "insertCompositionText", data: "wor" });
       const button = t.doc.createElement("button");
       button.closest = () => button;
       // One that does not say that it sends takes the focus.
@@ -3663,7 +3795,7 @@ describe("hybrid input: a page that answers later than one types", () => {
             expect(page.at.sent).toEqual(["hello wor"]);
             expect(page.at.field.text).toBe("");
             expect(t.read().text).toBe("");
-            // The next message, by letters, by an IME, and by a whole word later.
+            // The next message, at once: by letters, by an IME, and by the same word.
             inserts("a");
             t.emit("compositionstart", { data: "" });
             t.set("a你");

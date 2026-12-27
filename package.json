@@ -54,6 +54,7 @@
     "test:mobile-input": "bash scripts/limited-run.sh tsx scripts/mobile-input-smoke.mts",
     "test:composer-input": "bash scripts/limited-run.sh tsx scripts/composer-input-smoke.mts",
     "test:input-races": "bash scripts/limited-run.sh tsx scripts/input-races-smoke.mts",
+    "test:forms": "bash scripts/limited-run.sh tsx scripts/forms-smoke.mts",
     "test:composer-layout": "bash scripts/limited-run.sh tsx scripts/composer-layout-smoke.mts",
     "test:chat-sim": "bash scripts/limited-run.sh tsx scripts/chat-sim-smoke.mts",
     "sim": "bash scripts/limited-run.sh tsx scripts/chat-sim.mts",

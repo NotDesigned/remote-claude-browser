@@ -57,7 +57,8 @@ const html = (hint) => `
 /**
  * Puts a composer into `place`. `kind`: "chat", "start" (two lines high at least) or "coding" (one row
  * with one line). `draft`: where its text is kept over a reload. `onSend(text)` says how long the text
- * stays in the field, or null when the field is gone. `onLines()`: the text has more lines, or fewer.
+ * stays in the field, for ever if it is not taken, or null when the field is gone. `onLines()`: the text
+ * has more lines, or fewer.
  */
 export function mountComposer(place, options) {
   const { kind, layout, draft, hint, enterBreaks, onSend, onStop, onLines } = options;
@@ -179,7 +180,7 @@ export function mountComposer(place, options) {
     const clearsIn = onSend(text);
     if (clearsIn === null) localStorage.removeItem(draft);
     else if (clearsIn === 0) clear(view);
-    else setTimeout(() => clear(view), clearsIn);
+    else if (clearsIn !== Infinity) setTimeout(() => clear(view), clearsIn);
   };
   part("card").addEventListener("submit", (event) => {
     event.preventDefault();

@@ -16,6 +16,7 @@ import { parseArgs } from "node:util";
 import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { openSim, startChatSim, type Device } from "./lib/chat-sim.mts";
 import { startE2EGateway } from "./lib/e2e-gateway.mts";
+import { slowLinkConfig } from "./lib/slow-link.mts";
 import { watchTyping, type Allowance, type TypingWatch } from "./lib/typing-watch.mts";
 import { delay, waitFor, watchdog } from "./lib/wait.mts";
 
@@ -30,8 +31,8 @@ const { values: args } = parseArgs({
   },
 });
 const { picture } = args;
-const RTT_MS = 130;
-const LINK = { rttMs: RTT_MS, jitterMs: 0, stallRate: 0, lossRate: 0, handshakes: 2 };
+const LINK = { ...slowLinkConfig({ SMOKE_RTT_MS: "130", ...process.env }), handshakes: 2 };
+const RTT_MS = LINK.rttMs;
 const timer = watchdog(420_000);
 
 const sim = await startChatSim();
@@ -59,7 +60,7 @@ const differs = (text: unknown, want: string) => {
  * Who mends one takes it out here.
  */
 const OPEN: Array<{ scene: RegExp; problem: RegExp; fault: string }> = [];
-let failures = 0;
+let [failures, ran] = [0, 0];
 function report(scene: string, ms: number, problems: string[]) {
   const faultOf = (problem: string) =>
     picture
@@ -72,6 +73,7 @@ function report(scene: string, ms: number, problems: string[]) {
   for (const fault of new Set(open.map(faultOf))) console.log(`     open: ${fault}`);
   for (const problem of open) console.log(`       ${problem}`);
   failures += failed.length;
+  ran += 1;
 }
 
 async function work(device: Device, page: "chat" | "code"): Promise<void> {
@@ -120,7 +122,7 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
   const wait = () => delay(RTT_MS * 2 + 600);
 
   /** The field, here and in the page, comes to hold this. */
-  const holds = async (want: string) => {
+  const holds = async (want: string, withinMs = 6_000) => {
     const both = async () => {
       const there = await remote("sim.composer.text()");
       if (watch === undefined) return [there, there];
@@ -129,13 +131,14 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
     await waitFor(
       "the text",
       async () => (await both()).every((text) => text === want) || undefined,
-      { timeoutMs: 6_000, pollMs: 50 },
+      { timeoutMs: withinMs, pollMs: 50 },
     ).catch(async () => {
       const [there, here] = await both();
       if (there !== want) problems.push(`the page's field has ${differs(there, want)}`);
       if (here !== want) problems.push(`the field here has ${differs(here, want)}`);
     });
   };
+  const { keyboard } = viewer.page;
   /** Sends what the field holds, and types on at once. */
   const send = async (text: string, next = "") => {
     await person.send();
@@ -187,7 +190,6 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
     await wait();
   };
 
-  const { keyboard } = viewer.page;
   const scenes: Record<string, () => Promise<void>> = {
     /** The first message: what Enter does here is not known yet. A new chat goes on at another address. */
     async first() {
@@ -233,6 +235,63 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       await send("typed on");
       await answered();
     },
+    /** The page does not take the message, as at a limit: it is here again soon, and one goes on with it. */
+    async refused() {
+      const why = "a message is gone here until it is known that the page has it still";
+      await toField();
+      await type("hello");
+      // No copy of the text is on its way by then, which would show it again.
+      await delay(1_500);
+      await remote("void (sim.options.refuse = true)");
+      await allow({ why, texts: [""] }, async () => {
+        await person.send(true);
+        await delay(RTT_MS * 2);
+        await holds("hello", 1_200);
+      });
+      await remote("void (sim.options.refuse = false)");
+      await toField();
+      await type(" again");
+      await holds("hello again");
+      await send("hello again");
+      await answered();
+    },
+    /** A word that an input method begins at once after the press on Send. */
+    async word() {
+      await toField();
+      await type("hello");
+      await wait();
+      await person.send(true);
+      sent.push("hello");
+      await delay(40);
+      await person.compose("tianqi", "天气");
+      await wait();
+      await holds("天气");
+      await answered();
+      await send("天气");
+      await answered();
+    },
+    /** A press on Send in the middle of a word: what the keyboard makes of that goes with it, and no more. */
+    async cut() {
+      // Open: on a picture, a word that comes late is taken for the next message.
+      const rounds = [...(picture ? [] : [["你好", "on"]]), ["", "😊"]] as Array<[string, string]>;
+      for (const [late, next] of rounds) {
+        await toField();
+        // An editor has nothing to send as long as a word is composed.
+        await type("I say ");
+        await wait();
+        await person.compose("nihao");
+        await person.send(true);
+        sent.push("I say nihao");
+        await delay(100);
+        if (late !== "") await keyboard.insertText(late);
+        await keyboard.insertText(next);
+        await wait();
+        await holds(next);
+        await answered();
+        await send(next);
+        await answered();
+      }
+    },
     /** A line longer than the row, and taken back to one that fits. */
     async wrap() {
       const line = "this line is so long that it goes round the end of the row on a phone";
@@ -245,6 +304,30 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       await holds(line.slice(0, -40));
       await clear();
     },
+    ...(device === "phone" && {
+      /** The page gives its new composer no focus: what is typed goes nowhere, and stays nowhere here. */
+      async unfocused() {
+        const start = page === "chat" ? "/chat" : "/code";
+        await person.visit(sim.address(start, { speed: 80, focus: 0 }));
+        await begin();
+        await toField();
+        await type("hello");
+        await wait();
+        const why = "what is typed shows until it is known that the page has no field for it";
+        await allow({ why, texts: asTyped("typed on") }, async () => {
+          await person.send();
+          sent.push("hello");
+          await type("typed on");
+          await holds("", 1_000);
+        });
+        await toField();
+        await type("again");
+        await holds("again");
+        await answered();
+        await send("again");
+        await answered();
+      },
+    }),
     async list() {
       const why = "what makes the list shows until the page has made it";
       const texts = asTyped("- first item");
@@ -345,7 +428,9 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
   try {
     await begin();
     await delay(1_500);
-    for (const name of args.only?.split(",") ?? Object.keys(scenes)) {
+    const names = Object.keys(scenes);
+    // Not every scene is one of either device.
+    for (const name of args.only?.split(",").filter((it) => names.includes(it)) ?? names) {
       const began = Date.now();
       await watch?.restart();
       [sent, before] = [[], Number(await remote("sentMessages.length"))];
@@ -373,7 +458,7 @@ try {
           .filter((device) => (args.device ?? device) === device)
           .map((device) => work(device, page)),
       );
-  process.exitCode = failures > 0 ? 1 : 0;
+  process.exitCode = failures > 0 || ran === 0 ? 1 : 0;
 } finally {
   clearTimeout(timer);
   await gateway.stop();

@@ -200,6 +200,7 @@ jobs:
             run: |
               pnpm run test:ime-middle
               pnpm run test:input-races
+              pnpm run test:forms
               pnpm run test:composer-layout
           # Work in chat pages like the ones that people use, in page mode and on the picture.
           - name: "chat pages"
