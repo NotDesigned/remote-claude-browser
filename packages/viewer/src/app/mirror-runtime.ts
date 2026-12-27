@@ -56,6 +56,7 @@ import {
   replayScroller,
   replayScrollerElement,
   scrolledFor,
+  showsField,
   watchReplayScrollRestores,
 } from "../pipeline/scroll";
 import { atEnd, holdSight, scrolledInSight } from "../pipeline/sight";
@@ -396,6 +397,12 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     end(nodeId) {
       const scroller = replayScrollerElement(mirror.getReplayer(), nodeId);
       return scroller && scroller.scrollHeight - scroller.clientHeight;
+    },
+    typing(nodeId) {
+      if (hybridInput.idle()) return false;
+      const field = replayNode(hybridInput.model()?.nodeId ?? -1) as Element | null;
+      const scroller = replayScrollerElement(mirror.getReplayer(), nodeId);
+      return field !== null && scroller !== null && showsField(scroller, field);
     },
     place(nodeId, x, y) {
       placed = nodeId;

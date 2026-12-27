@@ -24,6 +24,7 @@ function setup(at: Record<number, number> = {}, heights: Record<number, number> 
   const timers = new Map<number, { due: number; run: () => void }>();
   let ids = 0;
   const where = new Map(Object.entries(at).map(([id, y]) => [Number(id), y]));
+  const typing = new Set<number>();
   const filter = createScrollFilter({
     send: ({ nodeId, y }) => sent.push({ nodeId, y }),
     now: () => clock.now,
@@ -34,6 +35,7 @@ function setup(at: Record<number, number> = {}, heights: Record<number, number> 
     clearTimer: ((id: number) => timers.delete(id)) as unknown as typeof clearTimeout,
     position: (nodeId) => (where.has(nodeId) ? { x: 0, y: where.get(nodeId)! } : null),
     end: (nodeId) => heights[nodeId] ?? null,
+    typing: (nodeId) => typing.has(nodeId),
     place(nodeId, _x, y) {
       where.set(nodeId, Math.min(y, heights[nodeId] ?? y));
       return true;
@@ -43,6 +45,7 @@ function setup(at: Record<number, number> = {}, heights: Record<number, number> 
     filter,
     sent,
     where,
+    typing,
     /** Time goes by, and the timers that are due run. */
     wait(ms: number) {
       for (const until = clock.now + ms; ;) {
@@ -198,6 +201,21 @@ describe("the page's scroll", () => {
     expect(sent).toEqual([]);
     filter.localScroll("T1", 8, 0, 3_990);
     expect(sent).toEqual([{ nodeId: 8, y: 3_990 }]);
+  });
+
+  it("waits where the person types, whose browser keeps the caret in sight, until the page has that", () => {
+    const { page, where, typing, wait } = setup({ 7: 90 });
+    typing.add(7);
+    // For the line before.
+    expect(page(7, 72)).toBeNull();
+    wait(400);
+    expect(where.get(7)).toBe(90);
+    page(8, 30);
+    expect(where.get(8)).toBe(30);
+    page(7, 91);
+    typing.clear();
+    wait(100);
+    expect(where.get(7)).toBe(91);
   });
 
   it("ends where a shorter scroller here ends, which is not the person's either", () => {
