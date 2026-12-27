@@ -1463,10 +1463,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const { place, width } = placeOf(current);
     if (m?.late?.did === "sent") {
       // Its answer to the first Enter can come well after what it does for that: a line has been broken
-      // where the page's own is here, or the field has got wider.
+      // where the page's own is here, or the field with its text has got wider.
       const broke = m.guesses.find(({ did }) => did === "broke");
-      const isHere = broke !== undefined && current.field.text() === broke.page.text;
-      if (!isHere && width <= asked.width) return;
+      const here = current.field.text();
+      const isHere = here === broke?.page.text;
+      if (!isHere && (here !== m.local || width <= asked.width)) return;
       m.late = broke;
       if (isHere) showLate(current);
     }
