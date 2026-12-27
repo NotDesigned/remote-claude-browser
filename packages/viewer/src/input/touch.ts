@@ -31,6 +31,8 @@ export interface TouchCaptureOptions {
 }
 
 const TOUCH_SLOP_PX = 10;
+/** A finger that scrolled leaves the page gliding no longer than this. */
+const GLIDE_MS = 5_000;
 /** A swipe this many times wider than tall is sideways. */
 const SIDEWAYS_RATIO = 2;
 
@@ -53,6 +55,8 @@ export function attachTouchCapture(options: TouchCaptureOptions): () => void {
   const settleMs = options.settleMs ?? 80;
   const afterEvent = options.afterEvent ?? afterFrame(options.doc);
   let gesture: TouchGesture | null = null;
+  /** A finger was last lifted from a scroll then: what scrolls long after is typing, or the page. */
+  let scrolledAt = Number.NEGATIVE_INFINITY;
   let active = true;
 
   const forwardWheel = (
@@ -181,7 +185,7 @@ export function attachTouchCapture(options: TouchCaptureOptions): () => void {
       lastX: touch.clientX,
       lastY: touch.clientY,
       target: touch.target,
-      stops: options.gliding?.() === true,
+      stops: now() - scrolledAt < GLIDE_MS && options.gliding?.() === true,
       latestEvent: null,
       latestTouch: null,
       verifyConsumed: null,
@@ -296,6 +300,7 @@ export function attachTouchCapture(options: TouchCaptureOptions): () => void {
     if (!event.isTrusted) return;
     const current = gesture;
     const touch = event.changedTouches[0];
+    if (current?.mode === "scroll-pan") scrolledAt = now();
     if (current?.mode === "drag") {
       // No click follows a drag.
       event.preventDefault();
@@ -319,6 +324,8 @@ export function attachTouchCapture(options: TouchCaptureOptions): () => void {
   const cancelGesture = (event: TouchEvent) => {
     if (!event.isTrusted) return;
     if (event.changedTouches[0]) options.mouseFilter?.touch(event.changedTouches[0]);
+    // The browser takes the finger for its own scroll.
+    scrolledAt = now();
     releaseDrag(event);
     gesture = null;
   };

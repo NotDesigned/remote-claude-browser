@@ -11,7 +11,8 @@
 //           may be wrong until the page has answered, a round trip and ANSWER_MS; but as long as nothing
 //           is typed after it, the text is not gone in the first HOLD_MS
 //   lines   nor is it ever taller than the page's with what was typed, or with what was typed before, or
-//           lower than that with the same text
+//           lower than that with the same text: but for a line that goes round the end of its row, which it does
+//           in the page for the moment until that has another layout for it
 //   height  its box is as high as the page's, a round trip and SETTLE_MS later at the latest
 //   break   where the page breaks a line at Enter, that shows a round trip and ANSWER_MS later at the latest
 //   layout  what is in the composer (`card`) beside the lines, the place of the field and of its buttons and
@@ -368,7 +369,12 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
       );
     // Not against a page that has a sent message still, which is gone here.
     const same = states[later];
-    const least = same !== undefined && isSame(same.text, look.text) ? same.tall : 0;
+    const moved = there.looks.find(
+      (state) => same !== undefined && state.at > same.at && !isLike(state.layout, same.layout),
+    );
+    const isPassing = same !== undefined && moved !== undefined && moved.at - same.at < SETTLE_MS;
+    const isLower = same !== undefined && isSame(same.text, look.text) && !isPassing;
+    const least = isLower ? same.tall : 0;
     if (look.tall < least - HALF_A_LINE_PX && !look.isComposing && !behind(look))
       fault(
         look.at,

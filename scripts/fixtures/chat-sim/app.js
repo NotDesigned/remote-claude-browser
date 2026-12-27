@@ -65,7 +65,8 @@ function show() {
   const composer = mountComposer(dock, {
     kind: !isCode ? "chat" : isNew ? "start" : "coding",
     layout: options.layout,
-    draft: `draft ${path}`,
+    // Two devices of a test have one storage.
+    draft: `draft ${path}${isPhone ? " on a phone" : ""}`,
     hint: isNew ? "Write something to begin" : "Write a reply",
     enterBreaks: isPhone,
     onSend: send,

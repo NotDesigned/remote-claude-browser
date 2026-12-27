@@ -88,7 +88,8 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
   });
   const { viewer, remote, type, breakLine } = person;
   const problems: string[] = [];
-  const watchHere = () => watchTyping(viewer.page, { evaluate: remote }, { link: LINK });
+  const watchHere = () =>
+    watchTyping(viewer.page, { evaluate: remote }, { link: LINK, card: ".composer" });
   /** None on a picture. */
   let watch: TypingWatch | undefined;
   const allow = (what: Allowance, body: () => Promise<void>) =>
@@ -97,9 +98,12 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
    * The coding composer's text goes to another place with its second line, in the page as well: how far a
    * field may move is what the watch knows of one that stays where it is.
    */
-  const faults = async () =>
+  const faults = async (isLong = false) =>
     ((await watch?.faults()) ?? []).filter(
-      (what) => page === "chat" || !what.includes(": place: the field"),
+      (what) =>
+        (page === "chat" || !what.includes(": place: the field")) &&
+        // A long draft's bar to scroll with takes some of its width on a computer, in the page alone.
+        !(isLong && device === "computer" && what.includes(": layout: the composer is")),
     );
   let sent: string[] = [];
   /** How many messages the page had been sent before those. */
@@ -325,7 +329,7 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       }
       await wait();
       await holds(lines.join("\n"));
-      problems.push(...(await faults()));
+      problems.push(...(await faults(true)));
       await person.reload();
       await begin();
       await holds(lines.join("\n"));
@@ -346,7 +350,7 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       await watch?.restart();
       [sent, before] = [[], Number(await remote("sentMessages.length"))];
       await scenes[name]!().catch((error: Error) => problems.push(error.message));
-      problems.push(...(await faults()));
+      problems.push(...(await faults(name === "draft")));
       const messages = JSON.stringify(await remote(`sentMessages.slice(${before})`));
       if (messages !== JSON.stringify(sent))
         problems.push(`what was sent is ${differs(messages, JSON.stringify(sent))}`);
