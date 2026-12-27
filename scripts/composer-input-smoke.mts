@@ -213,7 +213,7 @@ async function run(
         if (active?.id === "plain") return (active as HTMLTextAreaElement).value;
         if (active?.closest("#composer")) {
           const view = (window as any).composerView;
-          return view.state.doc.textBetween(0, view.state.doc.content.size, "\n") as string;
+          return view.state.doc.textBetween(0, view.state.doc.content.size, "\n", "\n") as string;
         }
         return null;
       }),
@@ -1234,9 +1234,9 @@ const breaks = (by: EnterBy, kind: "split" | "br") =>
           handleKeyDown(_view: unknown, event: KeyboardEvent) {
             if (event.key !== "Enter" || event.shiftKey) return false;
             const { tr, schema, selection } = view.state;
-            const br = () => tr.replaceSelectionWith(schema.nodes.hard_break.create());
-            const broken = kind === "br" ? br() : tr.deleteSelection().split(selection.from);
-            view.dispatch(broken.scrollIntoView());
+            if (kind === "split") tr.deleteSelection().split(selection.from);
+            else tr.replaceSelectionWith(schema.nodes.hard_break.create());
+            view.dispatch(tr.scrollIntoView());
             return true;
           },
         });
