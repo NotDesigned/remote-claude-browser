@@ -1508,7 +1508,7 @@ async function checkTrusted(label: string, name: string, remote: Page, sentInput
  * Up, Down and Enter typed while it is open go to the page's menu, not the caret here. "/" opens
  * it; Down, Down, Up make "beta" active; Enter puts "beta " in the composer and sends nothing.
  */
-async function slashMenu({ label, page, remote, mirrored, type }: Mirror): Promise<void> {
+async function slashMenu({ label, page, remote, mirrored, type, watch }: Mirror): Promise<void> {
   const settle = () => settled(page, 10_000, { before: 400, after: 300 + link.rttMs * 2 });
   await mirrored.locator("#composer").click();
   await remote.evaluate(() => {
@@ -1531,8 +1531,16 @@ async function slashMenu({ label, page, remote, mirrored, type }: Mirror): Promi
   const picked = await remote.evaluate(
     () => (window as any).composerView.state.doc.textContent as string,
   );
-  await type("x");
-  await settle();
+  const here = async () => (await mirrored.locator("#composer").textContent()) ?? "";
+  // Only the page's copy has what the menu put there, where its nodes are none that the replay knows. It
+  // is sent once a second at most, and later where a packet is lost, but it comes by itself.
+  const why = "what a menu put into the page's editor shows with the page's copy of that";
+  await watch!.allow({ why, texts: ["/", "/x"] }, async () => {
+    await type("x");
+    await settle();
+    for (const end = Date.now() + 5_000; Date.now() < end && (await here()) !== "beta x";)
+      await page.waitForTimeout(50);
+  });
   const result = {
     label,
     active,
@@ -1541,7 +1549,7 @@ async function slashMenu({ label, page, remote, mirrored, type }: Mirror): Promi
     pageText: await remote.evaluate(
       () => (window as any).composerView.state.doc.textContent as string,
     ),
-    here: (await mirrored.locator("#composer").textContent()) ?? "",
+    here: await here(),
     sent: await remote.evaluate(
       (from) => ((window as any).sentMessages as string[]).slice(from),
       before,
