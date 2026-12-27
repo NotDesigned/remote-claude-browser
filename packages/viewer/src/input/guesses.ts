@@ -79,10 +79,32 @@ export function take(guess: Guess, op: HybridOp, iseq: number): void {
   if (last && guess.page.text !== text) guess.steps.push({ ...last, iseq, text: guess.page.text });
 }
 
+/** What a guess holds once the page has taken the input up to `iseq`, for each way that led to it. */
+function stepsAt({ steps }: Guess, iseq: number): Guess["steps"] {
+  const last = steps.filter((step) => step.iseq <= iseq).at(-1)?.iseq;
+  return steps.filter((step) => step.iseq === last);
+}
+
+/**
+ * The guess of a text that was sent, where the page cleared its field a moment later, and with it some of
+ * what was typed there since; and what it left.
+ */
+export function clearedLate(
+  guesses: readonly Guess[],
+  iseq: number,
+  isReported: (text: string) => boolean,
+): { guess: Guess; left: string } | null {
+  for (const guess of guesses)
+    for (const { did, text } of stepsAt(guess, iseq))
+      for (let at = 1; did === "sent" && at <= text.length; at++)
+        if (isReported(text.slice(at))) return { guess, left: text.slice(at) };
+  return null;
+}
+
 /**
  * The guesses that the page's report of its field is of, once it has taken the input up to `iseq`, and
  * what the last Enter by then did, where that is told. None while the page may be at it still, or has
- * its text yet, which it may clear later.
+ * its text yet (`kept`), which it may clear later.
  */
 export function told(
   guesses: readonly Guess[],
@@ -92,14 +114,13 @@ export function told(
   const did = new Set<Did>();
   let isEnter = true;
   const right = guesses.filter((guess) => {
-    const last = guess.steps.filter((step) => step.iseq <= iseq).at(-1)?.iseq;
-    const now = guess.steps.filter((step) => step.iseq === last && isReported(step.text));
+    const now = stepsAt(guess, iseq).filter((step) => isReported(step.text));
     for (const step of now) {
       did.add(step.did);
       isEnter &&= step.by === "enter";
     }
     return now.length > 0;
   });
-  if (did.has("kept")) return { guesses: [] };
-  return isEnter && did.size === 1 ? { guesses: right, enter: [...did][0]! } : { guesses: right };
+  const enter = isEnter && did.size === 1 ? { enter: [...did][0]! } : {};
+  return { guesses: did.has("kept") ? [] : right, ...enter };
 }

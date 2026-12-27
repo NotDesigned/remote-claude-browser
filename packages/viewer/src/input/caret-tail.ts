@@ -11,6 +11,7 @@
  */
 import { editablePoint, editableText } from "@mirror/protocol";
 import { editingHostOf } from "./keys";
+import { isElement } from "./pointer";
 
 /**
  * How many characters of the editor's text (as Range.toString counts them) follow the caret, or
@@ -35,6 +36,19 @@ export function caretFromEnd(editor: HTMLElement, end = false): number | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Where the line of a point in an editor is drawn. An empty one has no rectangle at its text: the break
+ * that keeps it open has, or the line.
+ */
+export function lineAt(node: Node, offset: number): DOMRect | undefined {
+  const point = node.ownerDocument!.createRange();
+  point.setStart(node, offset);
+  const [line] = point.getClientRects();
+  if (line !== undefined && line.height > 0) return line;
+  const there = [node.childNodes[offset] ?? null, node, node.parentElement].find(isElement);
+  return there?.getBoundingClientRect();
 }
 
 /** Puts a collapsed caret `fromEnd` characters before the end of the editor's text. */

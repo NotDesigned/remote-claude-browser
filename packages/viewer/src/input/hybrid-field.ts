@@ -10,9 +10,9 @@ import {
   TRAILING_BREAK_CLASS,
   type EditablePoint,
 } from "@mirror/protocol";
+import { lineAt } from "./caret-tail";
 import { commonEnds, type FieldState, type Sel } from "./hybrid-plan";
 import { hybridFieldElement, isContenteditableEchoField } from "./keys";
-import { isElement } from "./pointer";
 import { isPasswordField, passwordText, type PasswordEdits } from "./password";
 
 export interface HybridField {
@@ -272,15 +272,7 @@ export function domField(element: Element): HybridField | null {
     },
     line(offset) {
       const at = editablePoint<Node>(host, offset);
-      if (at === null) return null;
-      const range = doc.createRange();
-      range.setStart(at.container, at.offset);
-      const [line] = range.getClientRects();
-      if (line !== undefined) return line;
-      // An empty line has none of its own: the break that keeps it open does.
-      const { container } = at;
-      const there = [container.childNodes[at.offset] ?? null, container].find(isElement);
-      return (there ?? container.parentElement!).getBoundingClientRect();
+      return (at && lineAt(at.container, at.offset)) ?? null;
     },
   };
 }
