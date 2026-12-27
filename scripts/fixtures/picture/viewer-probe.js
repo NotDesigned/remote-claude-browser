@@ -49,31 +49,32 @@
     return page?.querySelector("iframe")?.contentDocument ?? page;
   };
   /**
-   * Where the lines of the page itself lie in the copy under the picture, by their numbers. Measured
-   * once, as asking the copy at each frame what is where took a slow machine a third of its frames.
+   * The lines that the copy under the picture has, which may be only some of the page's, and where
+   * they lie in it. Measured again only when there are others (the copy is as high as the page before
+   * it has them all): asking it at each frame what is where took a slow machine a third of its frames.
    */
   let copied = {};
   const linesOf = (thread) => {
-    const height = thread.scrollHeight;
-    if (copied.thread !== thread || copied.height !== height) {
+    const [height, count] = [thread.scrollHeight, thread.childElementCount];
+    if (copied.thread !== thread || copied.height !== height || copied.count !== count) {
       const { top } = thread.getBoundingClientRect();
-      const rows = [...thread.querySelectorAll(".row")];
-      const tops = rows.map((row) => row.getBoundingClientRect().top - top);
-      copied = { thread, height, tops };
+      const lines = Array.from(thread.querySelectorAll(".row"), (line) => {
+        const bits = [...line.children].slice(1, 13);
+        const row = bits.reduce((row, bit, at) => row | (bit.className === "on" ? 1 << at : 0), 0);
+        return { row, top: line.getBoundingClientRect().top - top };
+      });
+      copied = { thread, height, count, lines };
     }
-    return copied.tops;
+    return copied.lines;
   };
   /** Those of them that are in sight, and where each begins. */
   const replayed = (height) => {
     const thread = page()?.getElementById("thread");
     if (!thread) return [];
-    const tops = linesOf(thread);
+    const lines = linesOf(thread);
     const from = thread.getBoundingClientRect().top;
-    // Far above, boxes may move them by a few lines from where their number would have them.
-    const near = Math.max(0, Math.floor((HEADER - from) / ROW) - 30);
-    return tops
-      .slice(near, near + Math.ceil(height / ROW) + 32)
-      .map((top, at) => ({ row: near + at, y: Math.round(from + top) }))
+    return lines
+      .map(({ row, top }) => ({ row, y: Math.round(from + top) }))
       .filter(({ y }) => y > HEADER + 4 - ROW && y < height - DOCK);
   };
 
