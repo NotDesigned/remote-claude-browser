@@ -269,6 +269,11 @@ export function domField(element: Element): HybridField | null {
         (last as Element).className ||= TRAILING_BREAK_CLASS;
       for (const kept of host.querySelectorAll(TRAILING_BREAK))
         if (kept.nextSibling !== null) kept.remove();
+      // Beside text that is typed here, the image that ProseMirror keeps before a break is one more place
+      // for the caret, where an arrow stops and nothing is seen to move.
+      for (const image of host.querySelectorAll("img.ProseMirror-separator"))
+        if (image.previousSibling?.nodeType === 3 || image.nextSibling?.nodeType === 3)
+          image.remove();
     },
     line(offset) {
       const at = editablePoint<Node>(host, offset);

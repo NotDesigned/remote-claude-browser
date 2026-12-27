@@ -88,6 +88,11 @@ export const DISPATCH_WAIT_MS = 500;
 export const RELEASE_MS = 5_000;
 /** A page change of the editing host while the person is not editing it: its copy this soon after. */
 export const MUTATION_CHECK_MS = 300;
+/** A line break waits so long for the layout that the page is known to give its field with it. */
+export const LAYOUT_MS = 400;
+const FRAME_MS = 16;
+/** A field that is in another place this long after a line break is there for that. */
+const LAYOUT_CHANGE_MS = 2_000;
 /** What a keyboard makes of a word that a press cut off comes with that press, or this soon after it. */
 export const LATE_WORD_MS = 1_000;
 /** Texts of an editing host that an undo or a redo may bring back. */
@@ -321,8 +326,9 @@ interface EnterMark {
    * What may have sent it: Enter, a control that says it sends, or another control, which may have
    * opened a menu as well. When the person has pressed something since that sends nothing (`past`) and
    * the page still holds the text, that one did not send, and what the page does later is its own doing.
+   * Shift+Enter is known to break the line (`break`), which only shows later.
    */
-  by: "enter" | "send" | "control" | "past";
+  by: "enter" | "send" | "control" | "past" | "break";
   /** The number of the Enter, or of the last input before the press. */
   iseq: number;
   guesses: Guess[];
@@ -336,7 +342,7 @@ interface EnterMark {
   shown: Guess;
   /** The page has said that nothing came of it yet. */
   isKept?: true;
-  /** The one to show once an IME is done with the word that it composes. */
+  /** The one to show once an IME is done with the word that it composes, or the page has answered. */
   late?: Guess | undefined;
   /** Enter is known to break the line here, or had nothing to send: any edit goes at once. */
   loose: boolean;
@@ -440,6 +446,14 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   let away: { session: Session; text: number | null } | null = null;
   /** What Enter did last in the editors, and the text areas, of a site: a page mounts new ones. */
   const learned = new Map<string, EnterDoes>();
+  /**
+   * Where a site has its fields when a line break has it put them elsewhere, or make them wider: a
+   * composer of one row gets another layout with its second line. A break shown before that is a jump more.
+   */
+  const leaves = new Set<string>();
+  /** The last line break that such a layout may come of, and where the field was. */
+  let asked: { place: string; width: number; at: number; breaks: number } | null = null;
+  let layoutTimer: unknown = null;
 
   const active = () => !disposed && options.active();
   /** A decision for the inputlab: lengths, never the text. */
@@ -460,6 +474,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   const personActs = (field: Element) => {
     personAt = now();
     personIn = field;
+    // What they do next is done to what the page will have.
+    if (current?.field.element === field) showLate(current);
   };
 
   const editableFocus = (session: Session): EditableFocus => ({
@@ -1136,12 +1152,18 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
           )
         : session.localSel;
     const broken = brokenLines(old, page, personSel);
+    // What is typed after a text that is gone here stands at its end, or where the page's caret is.
+    const isAfter = own !== null && isEmptied(session) && page.endsWith(old);
+    const pageSel = isAfter && sameSel(personSel, session.model) ? pageCaret(session, page) : null;
+    const after = isAfter
+      ? (pageSel ?? eachEnd(personSel, (offset) => offset + page.length - old.length))
+      : null;
     // About to edit: the caret is where the person put it in what the field shows now.
     const sel = keepCaret
       ? session.field.read()
       : own !== null && guess
         ? eachEnd(session.localSel, inGuess(own, guess))
-        : (broken ?? mapSel(old, page, personSel));
+        : (broken ?? after ?? mapSel(old, page, personSel));
     let wanted: string | null = null;
     let caret = 0;
     const typed = own === null ? "" : typedSince(own);
@@ -1384,7 +1406,12 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     // A menu that says nothing of itself may have taken Up or Down before, and takes the Enter then.
     const isKept = isFull || (arrowed && !breaks);
     const did = isKept ? "kept" : breaks ? "broke" : emptiesAt(session);
-    entered(session, mods === 0 ? "enter" : "send", did, iseq);
+    // The first Enter in a site's fields: what it does shows once, when it is known.
+    const isNew = session.enter === undefined && did === "sent" && markOf(session) === null;
+    const waits = isNew || (did === "broke" && awaitsLayout(session));
+    askLayout(session);
+    entered(session, mods === 0 ? "enter" : "send", waits ? "kept" : did, iseq);
+    if (waits) showLater(did);
     if (isFull && mark !== null) mark.loose = true;
     showModel(session);
     if (did === "broke") {
@@ -1392,6 +1419,67 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       session.native = true;
       holdEcho(session);
     }
+  };
+
+  const placeOf = ({ field }: Session) => {
+    const { left = 0, width = 0 } = field.element.getBoundingClientRect?.() ?? {};
+    return { place: `${learnedAs(field)} ${Math.round(left)} ${Math.round(width)}`, width };
+  };
+  /** Whether a break in the field shows with the layout that comes of it, in one step. */
+  const awaitsLayout = (session: Session) =>
+    session.field.kind === "editable" &&
+    markOf(session) === null &&
+    leaves.has(placeOf(session).place);
+  const askLayout = (session: Session) => {
+    const at = now();
+    if (asked !== null) {
+      if (at - asked.at < LAYOUT_CHANGE_MS) return;
+      leaves.delete(asked.place);
+    }
+    asked = { ...placeOf(session), at, breaks: breaksIn(session.model.text) };
+  };
+  /** The field here shows what an Enter `did` once the page has answered, or the person goes on. */
+  const showLater = (did: Did) => {
+    if (mark === null) return;
+    const { session } = mark;
+    mark.late = mark.guesses.find((guess) => guess.did === did);
+    const until = now() + LAYOUT_MS;
+    // Frame by frame: a page may move its field bit by bit (a transition).
+    const wait = () => {
+      layoutTimer = setTimer(() => {
+        layoutTimer = null;
+        if (now() < until) lookAtLayout();
+        else showLate(session);
+        if (markOf(session)?.late !== undefined && !session.composing) wait();
+      }, FRAME_MS);
+    };
+    if (layoutTimer !== null) clearTimer(layoutTimer);
+    wait();
+  };
+  /** The page may have given the field another place, for the line break that it was asked for. */
+  const lookAtLayout = () => {
+    if (asked === null || current === null) return;
+    const m = markOf(current);
+    const { place, width } = placeOf(current);
+    if (m?.late?.did === "sent") {
+      // Its answer to the first Enter can come well after what it does for that: a line has been broken
+      // where the page's own is here, or the field has got wider.
+      const broke = m.guesses.find(({ did }) => did === "broke");
+      const isHere = broke !== undefined && current.field.text() === broke.page.text;
+      if (!isHere && width <= asked.width) return;
+      m.late = broke;
+      if (isHere) showLate(current);
+    }
+    const { text } = (m?.late ?? m?.shown)?.page ?? current.model;
+    // Not for the text going, which it may do as well.
+    const isBroken = breaksIn(text) > asked.breaks;
+    if (!isBroken && m !== null) return;
+    if (isBroken && now() - asked.at < LAYOUT_CHANGE_MS) {
+      if (place === asked.place) return;
+      leaves.add(asked.place);
+    }
+    asked = null;
+    if (m?.late?.did === "broke") showLate(current);
   };
 
   /** What a field shows that has probably been sent: an editing host is empty at once. */
@@ -1464,19 +1552,40 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     commit(session, true);
     if (markOf(session) !== null) return typeBreak(session, true);
     syncSelection(session);
-    if (session.field.text() === session.model.text)
-      breakHere(session, sendOps(session, [{ t: "newline", shift: true }], null));
+    if (session.field.text() !== session.model.text) return;
+    const waits = awaitsLayout(session);
+    const sent = sendOps(session, [{ t: "newline", shift: true }], null);
+    askLayout(session);
+    if (!waits) return breakHere(session, sent);
+    const page = replaceSelection(session.field.read(), "\n");
+    const { anchor, text } = page;
+    const iseq = options.lastStamped(options.tab()!);
+    const broke: Guess = {
+      ...{ did: "broke", page, from: anchor },
+      steps: [{ iseq, text, did: "broke", by: "button" }],
+    };
+    const shown = sure(session.model);
+    mark = {
+      ...{ session, by: "break", iseq, guesses: [broke], shown, loose: false },
+      ...{ local: shown.page.text, here: shown.from, typed: 0 },
+    };
+    session.native = true;
+    holdEcho(session);
+    showLater("broke");
   };
-  /** A line break as an edit like any other, sent as Shift+Enter (`isKey`) or as text. */
-  const typeBreak = (session: Session, isKey: boolean) => {
+  /** Text typed here in the browser's place. */
+  const typeText = (session: Session, text: string, lastKey: Session["lastKey"] = null) => {
     const at = session.field.read();
     session.before = at;
     session.dirty = true;
-    const next = replaceSelection(at, "\n");
+    const next = replaceSelection(at, text);
     writeLines(session, next.text, { anchor: next.anchor, head: next.head });
-    session.lastKey = isKey ? { key: { key: "Enter", shift: true }, event: null } : null;
+    session.lastKey = lastKey;
     commit(session);
   };
+  /** A line break as an edit like any other, sent as Shift+Enter (`isKey`) or as text. */
+  const typeBreak = (session: Session, isKey: boolean) =>
+    typeText(session, "\n", isKey ? { key: { key: "Enter", shift: true }, event: null } : null);
   /** The line break that was `sent` to the page, in the field here. */
   const breakHere = (session: Session, sent: boolean) => {
     const next = replaceSelection(session.field.read(), "\n");
@@ -1567,8 +1676,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       const kept = m.guesses.find((guess) => guess.did === "kept");
       const isMore = kept && edit.breaks !== undefined && edit.breaks > breaksIn(kept.page.text);
       // It broke the line of a text that the page had made something else of, as a list: its copy says.
-      if (isMore && isEmptied(session) && idle()) {
-        if (m.by === "enter") learnEnter(m, "broke");
+      // And where nothing was typed since, the text stays until then.
+      const isOther = m.late?.did === "sent" && enter === undefined && iseq >= m.iseq;
+      if (isMore && m.by === "enter") learnEnter(m, "broke");
+      if ((isOther || (isMore && isEmptied(session))) && idle()) {
+        delete m.late;
         verify(session, true);
       }
       if (enter === "kept" && iseq >= m.iseq) {
@@ -1590,6 +1702,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     }
     if (enter !== undefined) learnEnter(m, enter, true);
     m.guesses = guesses;
+    // The page has broken the line, and the layout for that is on its way.
+    const isAwaited =
+      m.late?.did === "broke" && layoutTimer !== null && asked !== null && leaves.has(asked.place);
     delete m.late;
     // What a later one did is open still, but likely the same.
     const isOpen = iseq < m.iseq;
@@ -1602,8 +1717,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     } else if (right === m.shown && isWaiting(m)) {
       // Known to be the page's, the text is the person's to edit again.
       if (!session.composing) release(session);
-    } else if (right === m.shown || show(m, right)) dropMark();
+    } else if (right === m.shown || (!isAwaited && show(m, right))) dropMark();
     else m.late = right;
+    lookAtLayout();
   };
   /** An IME is done with its word: what the page told meanwhile shows now. */
   const showLate = (session: Session) => {
@@ -1617,9 +1733,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
 
   /**
    * The field being edited goes on in `element`, which stands in its place and may lack what was
-   * typed last: the page has that, or will have it, at the caret the model says.
+   * typed last: the page has that, or will have it, at the caret the model says. Unless
+   * it `isBehind`, what it holds is the page's word.
    */
-  const goOnIn = (old: Session, element: HTMLElement): Session | null => {
+  const goOnIn = (old: Session, element: HTMLElement, isBehind = true): Session | null => {
     const field = fieldFor(element);
     if (field === null) return null;
     const session: Session = {
@@ -1636,14 +1753,37 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       pageValue: field.text(),
       unheard: false,
     };
-    // A carried field goes on waiting for the page's text.
-    if (!old.pending) field.write(localText(old), old.localSel);
+    const text = localText(old);
     if (mark?.session === old) mark.session = session;
     if (personIn === old.field.element) personIn = element;
     sessions.set(element, session);
+    // Before it is written, which may bring the focus to it.
     current = session;
+    // A carried field goes on waiting for the page's text.
+    if (!old.pending && isBehind) field.write(text, old.localSel);
     scheduleSync();
     return session;
+  };
+  /**
+   * The page has put the field being edited in another place, as for a composer that gets wider with its
+   * second line: the replay has it anew, and typing goes on in it as if it had stayed.
+   */
+  const follow = (old: Session, id: number, hadFocus: boolean) => {
+    const element = options.nodeFor?.(id) as HTMLElement | null | undefined;
+    if (!element?.isConnected) return;
+    // The letters of a composition stay, which has ended with the old one.
+    if (old.composing) commit(old, true);
+    const isBehind = options.outstanding(options.tab() ?? "") > 0;
+    const session = goOnIn(old, element, isBehind);
+    if (session === null) return;
+    if (hadFocus) element.focus({ preventScroll: true });
+    if (isBehind) holdEcho(session);
+    if (!session.pending) {
+      const { text } = session.field.read();
+      const end = { anchor: text.length, head: text.length };
+      session.field.write(text, text === localText(session) ? session.localSel : end);
+    }
+    note(`followed ${session.model.text.length}`);
   };
 
   const inField = (session: Session, target: EventTarget | null) =>
@@ -1665,7 +1805,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (remoteFocusId === nodeId(session)) settleWaiting(session);
     else dropWaiting(session);
     session.composing = false;
-    current = null;
+    current = asked = null;
   };
   const onFocusOut = (event: FocusEvent) => {
     const session = current;
@@ -1801,6 +1941,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (!event.isTrusted || !active()) return;
     const session = sessionAt(event.target);
     if (session === null) return;
+    const isLate = !session.composing && markOf(session)?.late !== undefined;
     personActs(session.field.element);
     takeArrow(session);
     session.arrowed = false;
@@ -1816,6 +1957,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       return;
     }
     undoing = null;
+    // Written just now, without a key before it: the browser would type where its caret was.
+    if (isLate && type === "insertText" && event.data !== null) {
+      event.preventDefault();
+      return typeText(session, event.data);
+    }
     session.field.password?.editing();
     if (isBreak && !composing) {
       // A soft keyboard's Return comes without a key event.
@@ -1979,6 +2125,15 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (engaged()) scheduleSelection();
   };
 
+  const carry = (target: Element, text: string) => {
+    const session = active() ? sessionAt(target) : null;
+    if (session === null || session.composing) return;
+    // Nothing typed since, every input acknowledged: the replay shows the page's field already.
+    if (text === "" && idle()) return;
+    pageHolds(session, text);
+    note(`carried ${text.length}`);
+  };
+
   const localPressAt = (target: EventTarget | null) => {
     const session = current;
     if (!active() || session === null || !inField(session, target)) return false;
@@ -2131,12 +2286,18 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     },
     playing() {
       const session = watched();
-      if (session?.field.kind !== "editable") return () => {};
-      const { element } = session.field;
+      if (session === null) return () => {};
+      const { element, kind } = session.field;
       const at = element.ownerDocument.getSelection?.()?.anchorNode;
       const wasIn = at != null && element.contains(at);
-      if (wasIn && session === current) lookAtCaret(session);
+      if (session === current && (wasIn || kind === "value")) lookAtCaret(session);
+      const id = nodeId(session);
+      const focused = element.ownerDocument.activeElement;
+      const hadFocus = focused !== null && inField(session, focused);
       return () => {
+        if (session === current && !element.isConnected) follow(session, id, hadFocus);
+        lookAtLayout();
+        if (kind !== "editable" || !element.isConnected) return;
         session.field.tidy?.();
         if (isLeft(session, session.field.text()))
           session.field.write(localText(session), session.localSel);
@@ -2204,6 +2365,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
           session.field.write(session.field.text(), session.localSel);
       }
       syncPage(true);
+      lookAtLayout();
     },
     idle,
     composing: () =>
@@ -2213,22 +2375,34 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       commit(current, true);
       settleWaiting(current);
     },
-    carry(target, text) {
-      const session = active() ? sessionAt(target) : null;
-      if (session === null || session.composing) return;
-      // Nothing typed since, every input acknowledged: the replay shows the page's field already.
-      if (text === "" && idle()) return;
-      pageHolds(session, text);
-      note(`carried ${text.length}`);
-    },
+    carry,
     handOver(gone, target) {
       if (!active()) return false;
       const from = sessions.get(gone);
       if (from === undefined) return false;
       sessions.delete(gone);
+      // The same one, in another place: gone on in already (playing).
+      if (
+        current?.field.element === target &&
+        nodeId(from) >= 0 &&
+        nodeId(from) === nodeId(current)
+      )
+        return true;
       if (!from.pending) {
         const tab = options.tab();
-        if (markOf(from) !== null || tab === null || options.outstanding(tab) === 0) return false;
+        const m = markOf(from);
+        const text = fieldFor(target)?.text() ?? "";
+        // Mounted for the line that Enter broke, it holds the text; any other is for what Enter sent.
+        const same = m?.guesses.find(
+          ({ did, steps }) => did !== "sent" && steps.some((step) => step.text === text),
+        );
+        if (m?.by === "enter" && same === undefined) {
+          if (text === "") learnEnter(m, "sent");
+          carry(target, typedSince(m));
+          return true;
+        }
+        if (m !== null && same?.did === "broke") show(m, same);
+        if (tab === null || (m === null && options.outstanding(tab) === 0)) return false;
         const session = goOnIn(from, target as HTMLElement);
         if (session !== null) holdEcho(session);
         note(`went on ${from.model.text.length}`);
@@ -2278,6 +2452,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (selectionTimer !== null) clearTimer(selectionTimer);
       if (syncTimer !== null) clearTimer(syncTimer);
       if (mutationTimer !== null) clearTimer(mutationTimer);
+      if (layoutTimer !== null) clearTimer(layoutTimer);
       dropMark();
       current = null;
     },
