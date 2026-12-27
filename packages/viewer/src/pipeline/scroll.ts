@@ -4,7 +4,8 @@
  * A scroll here goes to the page at once, as a position, and the page reports it back a round trip
  * later, with the positions it passed on its way. Those reports are the person's own scroll and move
  * nothing here (`awaited`). Any other position is the page's own scroll: it is put in place at once,
- * or, while the person is scrolling, once they have stopped.
+ * or, while the person is scrolling, once they have stopped. Where they type, it waits for the page to
+ * have that.
  *
  * Window scroll is nodeId 0; iframes have their own scrollers.
  */
@@ -54,6 +55,8 @@ const THROTTLE_MS = 100;
 const SUPPRESS_MS = 500;
 /** Momentum scrolls in every frame: after this long without, it is over. */
 const GLIDE_GAP_MS = 100;
+/** What is typed there is looked at again this soon, to see whether the page has it. */
+const TYPED_MS = 50;
 /** A position sent and not reported back by then never will be: the page had not to move for it. */
 const AWAIT_MS = 3_000;
 /** Browser/scaling/anchoring differences below this distance are the same semantic position. */
@@ -108,6 +111,11 @@ export interface ScrollFilterOptions {
   position?(nodeId: number): Position | null;
   /** How far down that scroller goes here. */
   end?(nodeId: number): number | null;
+  /**
+   * The person types into the field that the scroller shows, and the page has not all of that yet: its
+   * scroll is one for an earlier line, and the browser here keeps the caret in sight by itself.
+   */
+  typing?(nodeId: number): boolean;
   /** Puts a scroller of the page in view there, without an animation; false when there is none. */
   place(nodeId: number, x: number, y: number): boolean;
 }
@@ -195,13 +203,14 @@ export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
     return true;
   };
 
-  /** How long the page's own scrolls wait: for the person to stop, and the page to know where. */
+  /** How long the page's own scrolls wait: for the person to stop, and the page to know of it. */
   const heldFor = (tab: TabId, nodeId: number): number => {
     const local = userScrolling.get(nodeId);
     const sent = awaits(tab, nodeId);
     return Math.max(
       local?.tab === tab ? local.lastLocalTs + SUPPRESS_MS - now() : 0,
       sent?.sentAt == null ? 0 : sent.sentAt + AWAIT_MS - now(),
+      options.typing?.(nodeId) === true ? TYPED_MS : 0,
     );
   };
 
@@ -465,11 +474,11 @@ export function resolveScrollTarget(
   return null;
 }
 
-/** The scrollers around a field that its browser moves to show a line of it. */
-export function scrolledFor(field: Element, line: Pick<DOMRect, "top" | "bottom">): Element[] {
+/** The scrollers around a field that its browser moves to show a line of it, and how far down. */
+export function scrolledFor(field: Element, line: Pick<DOMRect, "top" | "bottom">) {
   const doc = field.ownerDocument;
   const view = doc.defaultView!;
-  const moved: Element[] = [];
+  const moved: { box: Element; to: number }[] = [];
   let { top, bottom } = line;
   for (let box: Element | null = field; box !== null; box = box.parentElement) {
     const isPage = box === doc.scrollingElement;
@@ -480,11 +489,19 @@ export function scrolledFor(field: Element, line: Pick<DOMRect, "top" | "bottom"
     const end = box.scrollHeight - box.clientHeight;
     const shift = Math.max(0, Math.min(end, box.scrollTop + by)) - box.scrollTop;
     if (Math.abs(shift) <= SCROLL_MATCH_EPSILON_PX) continue;
-    moved.push(box);
+    moved.push({ box, to: box.scrollTop + shift });
     top -= shift;
     bottom -= shift;
   }
   return moved;
+}
+
+/** What a box that scrolls is higher at most than the field in it that it is there for. */
+const AROUND_FIELD_PX = 40;
+/** Whether a scroller shows a text field and little else: the field itself, or the box it is in. */
+export function showsField(scroller: Element, field: Element): boolean {
+  const height = (element: Element) => element.getBoundingClientRect().height;
+  return scroller.contains(field) && height(scroller) <= height(field) + AROUND_FIELD_PX;
 }
 
 /** The replayed page's element that scrolls for a wire node id; 0 is the page itself. */
