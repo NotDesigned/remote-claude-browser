@@ -47,7 +47,9 @@ describe("what the page's field may hold after Enter", () => {
 
   it("is told nothing while the page has its text still, which it may clear later", () => {
     const { guesses } = enter([], sure(at("ab")), 1, "sent");
-    expect(told(guesses, 1, is("ab"))).toEqual({ guesses: [] });
+    expect(told(guesses, 1, is("ab"))).toEqual({ guesses: [], enter: "kept" });
+    // Unless how many lines the text ends in is not in the report.
+    expect(told(guesses, 1, (text) => text.trim() === "ab")).toEqual({ guesses: [] });
     // Nor by a report that is of none of them.
     expect(told(guesses, 1, is("another")).guesses).toEqual([]);
   });
