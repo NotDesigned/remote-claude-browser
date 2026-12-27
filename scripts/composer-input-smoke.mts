@@ -548,7 +548,8 @@ async function continuous({ label, page, remote, mirrored, cdp }: Mirror): Promi
 const DRAFT = "a draft from before";
 
 /** Several messages in a row, typing on straight after each send; both sides show each of them. */
-async function rounds({ label, page, remote, mirrored, type, compose }: Mirror): Promise<void> {
+async function rounds(mirror: Mirror): Promise<void> {
+  const { label, page, remote, mirrored, type, compose, hold } = mirror;
   // null: Shift+Enter; "\b": Backspace.
   const rounds: Array<{ parts: Array<string | [string, string] | null>; expected: string }> = [
     { parts: ["first message goes out once"], expected: "first message goes out once" },
@@ -564,6 +565,24 @@ async function rounds({ label, page, remote, mirrored, type, compose }: Mirror):
   const expected = [DRAFT];
   await page.keyboard.press("Enter");
   await page.waitForTimeout(600);
+  // A round trip before the page takes its placeholder away, none stands under what was typed.
+  const placeholder = () =>
+    mirrored
+      .locator("#composer p")
+      .first()
+      .evaluate((line) => getComputedStyle(line, "::before").content);
+  await waitFor("the placeholder", async () => (await placeholder()) !== "none" || undefined, {
+    timeoutMs: 5_000,
+    pollMs: 50,
+  });
+  // Emptied here and by the page, the line has one break that keeps it open.
+  assert.equal(await mirrored.locator("#composer br").count(), 1, `${label}: an empty line is two`);
+  hold(true);
+  await type("f");
+  assert.equal(await placeholder(), "none", `${label}: the placeholder stands with what was typed`);
+  await page.keyboard.press("Backspace");
+  assert.notEqual(await placeholder(), "none", `${label}: an empty composer has no placeholder`);
+  hold(false);
   for (const [index, round] of rounds.entries()) {
     for (const part of round.parts)
       await (part === null

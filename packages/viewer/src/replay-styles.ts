@@ -81,6 +81,14 @@ export const REPLAY_CARET_RULES = [
   "[data-caret] { display: none !important; }",
 ];
 
+/**
+ * An editor says which words stand in its empty line (tiptap's Placeholder), and the page takes them
+ * away once it has some text: a round trip after that is typed here, or as long as an IME composes it.
+ * A line with text has lost the break that keeps an empty one open.
+ */
+const REPLAY_PLACEHOLDER_RULE =
+  "@supports selector(:has(a)) { [contenteditable] [data-placeholder]:not(:empty, :has(br))::before { content: none !important; } }";
+
 /** A control pressed here, until the page has dealt with it (input/press-mark.ts): on any colour. */
 const REPLAY_PRESSED_RULE = `[${PRESSED_ATTRIBUTE}] { box-shadow: inset 0 0 0 100vmax rgb(128 128 128 / 20%) !important; }`;
 
@@ -92,5 +100,6 @@ export const REPLAY_STYLE_RULES: readonly string[] = [
   ...REPLAY_THUMBNAIL_RULES,
   ...REPLAY_ANCHOR_RULES,
   ...REPLAY_CARET_RULES,
+  REPLAY_PLACEHOLDER_RULE,
   REPLAY_PRESSED_RULE,
 ];
