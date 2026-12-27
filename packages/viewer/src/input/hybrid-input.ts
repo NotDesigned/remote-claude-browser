@@ -1617,9 +1617,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
 
   /**
    * The field being edited goes on in `element`, which stands in its place and may lack what was
-   * typed last: the page has that, or will have it, at the caret the model says.
+   * typed last: the page has that, or will have it, at the caret the model says. Unless
+   * it `isBehind`, what it holds is the page's word.
    */
-  const goOnIn = (old: Session, element: HTMLElement): Session | null => {
+  const goOnIn = (old: Session, element: HTMLElement, isBehind = true): Session | null => {
     const field = fieldFor(element);
     if (field === null) return null;
     const session: Session = {
@@ -1636,14 +1637,37 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       pageValue: field.text(),
       unheard: false,
     };
-    // A carried field goes on waiting for the page's text.
-    if (!old.pending) field.write(localText(old), old.localSel);
+    const text = localText(old);
     if (mark?.session === old) mark.session = session;
     if (personIn === old.field.element) personIn = element;
     sessions.set(element, session);
+    // Before it is written, which may bring the focus to it.
     current = session;
+    // A carried field goes on waiting for the page's text.
+    if (!old.pending && isBehind) field.write(text, old.localSel);
     scheduleSync();
     return session;
+  };
+  /**
+   * The page has put the field being edited in another place, as for a composer that gets wider with its
+   * second line: the replay has it anew, and typing goes on in it as if it had stayed.
+   */
+  const follow = (old: Session, id: number, hadFocus: boolean) => {
+    const element = options.nodeFor?.(id) as HTMLElement | null | undefined;
+    if (!element?.isConnected) return;
+    // The letters of a composition stay, which has ended with the old one.
+    if (old.composing) commit(old, true);
+    const isBehind = options.outstanding(options.tab() ?? "") > 0;
+    const session = goOnIn(old, element, isBehind);
+    if (session === null) return;
+    if (hadFocus) element.focus({ preventScroll: true });
+    if (isBehind) holdEcho(session);
+    if (!session.pending) {
+      const { text } = session.field.read();
+      const end = { anchor: text.length, head: text.length };
+      session.field.write(text, text === localText(session) ? session.localSel : end);
+    }
+    note(`followed ${session.model.text.length}`);
   };
 
   const inField = (session: Session, target: EventTarget | null) =>
@@ -2119,12 +2143,17 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     },
     playing() {
       const session = watched();
-      if (session?.field.kind !== "editable") return () => {};
-      const { element } = session.field;
+      if (session === null) return () => {};
+      const { element, kind } = session.field;
       const at = element.ownerDocument.getSelection?.()?.anchorNode;
       const wasIn = at != null && element.contains(at);
-      if (wasIn && session === current) lookAtCaret(session);
+      if (session === current && (wasIn || kind === "value")) lookAtCaret(session);
+      const id = nodeId(session);
+      const focused = element.ownerDocument.activeElement;
+      const hadFocus = focused !== null && inField(session, focused);
       return () => {
+        if (session === current && !element.isConnected) return follow(session, id, hadFocus);
+        if (kind !== "editable") return;
         session.field.tidy?.();
         if (isLeft(session, session.field.text()))
           session.field.write(localText(session), session.localSel);
@@ -2214,6 +2243,13 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       const from = sessions.get(gone);
       if (from === undefined) return false;
       sessions.delete(gone);
+      // The same one, in another place: gone on in already (playing).
+      if (
+        current?.field.element === target &&
+        nodeId(from) >= 0 &&
+        nodeId(from) === nodeId(current)
+      )
+        return true;
       if (!from.pending) {
         const tab = options.tab();
         if (markOf(from) !== null || tab === null || options.outstanding(tab) === 0) return false;

@@ -107,7 +107,19 @@ async function run(device: "phone" | "computer", how: "class" | "place"): Promis
     await viewer.shows(how);
     const field = viewer.mirror.locator("#composer");
     const { keyboard } = viewer.page;
+    const cdp = await viewer.page.context().newCDPSession(viewer.page);
     const type = async (text: string) => {
+      // An IME composes its words, which the page's answer comes in the middle of.
+      if (/^\p{Script=Han}/u.test(text)) {
+        for (let count = 1; count <= 5; count++) {
+          const letters = "tianq".slice(0, count);
+          const caret = { selectionStart: count, selectionEnd: count };
+          await cdp.send("Input.imeSetComposition", { text: letters, ...caret });
+          await delay(45);
+        }
+        await cdp.send("Input.insertText", { text });
+        return;
+      }
       // A phone's keyboard names no keys.
       for (const letter of text) {
         await (phone ? keyboard.insertText(letter) : keyboard.type(letter));
@@ -116,19 +128,25 @@ async function run(device: "phone" | "computer", how: "class" | "place"): Promis
     };
     await viewer.page.evaluate(WATCH);
     // The second message is the first of which is known here that Enter breaks its line.
-    for (const pause of [600, 0, 110, 600]) {
+    for (const [pause, ...words] of [
+      [600, "hello", "next", "third"],
+      [0, "hello", "next", "third"],
+      [110, "hello", "天气", "third"],
+      [0, "你好", "天气", "很好"],
+      [600, "hello", "next", "third"],
+    ] as [number, ...string[]][]) {
       await (phone ? field.tap() : field.click());
       await delay(RTT_MS * 2);
       await viewer.page.evaluate("void (window.seen.length = 0)");
       await remote("void (layouts.length = 0)");
-      await type("hello");
+      await type(words[0]!);
       await delay(pause);
       await keyboard.press("Enter");
       await delay(pause);
-      await type("next");
+      await type(words[1]!);
       await keyboard.press("Enter");
-      await type("third");
-      const want = "hello\nnext\nthird";
+      await type(words[2]!);
+      const want = words.join("\n");
       const both = async () => {
         const here = await field.innerText({ timeout: 1_000 }).catch(() => "no composer");
         return [String(await remote("text()")), here.replace(/\n+/g, "\n")];

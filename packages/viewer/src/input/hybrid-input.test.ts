@@ -49,7 +49,9 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
   doc.body.append(field);
   const other = doc.createElement("button");
   doc.body.append(other);
-  const editable = options.editable ? fakeEditable(field) : null;
+  let editable = options.editable ? fakeEditable(field) : null;
+  /** The field, and what it was before the page put it in another place: the replay calls each by one id. */
+  const sameFields = [field];
   // A second editing host, for a composer the page mounts in place of the first.
   const next = doc.createElement("div");
   next.isContentEditable = true;
@@ -77,7 +79,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
     },
     lastStamped: () => stamped,
     outstanding: () => stamped - settledTo,
-    getNodeId: (node) => (node === (field as never) ? 7 : -1),
+    getNodeId: (node) => (sameFields.includes(node as never) ? 7 : -1),
     nodeFor: (id) => (id === 7 ? (field as never) : null),
     echo: {
       input: (focus) => echoed.push(focus.nodeId),
@@ -94,7 +96,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
       ? {}
       : {
           fieldFor: (element: Element) =>
-            element === (next as never) ? nextEditable.field : editable.field,
+            element === (next as never) ? nextEditable.field : editable!.field,
         }),
     lab,
     now: () => clock,
@@ -213,6 +215,23 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
       hybrid.restoreHook.restore({} as never, state, { getNode: () => built as never });
       hybrid.attach(doc as never);
     },
+    /** The page puts the field in another place, where it holds `text`: the replay has it anew. */
+    moved: (text: string) => {
+      const played = hybrid.playing();
+      field.remove();
+      if (doc.activeElement === field) doc.activeElement = null;
+      const anew = doc.createElement(field.tagName);
+      anew.isContentEditable = field.isContentEditable;
+      for (const [name, value] of field.attributes) anew.setAttribute(name, value);
+      doc.body.append(anew);
+      sameFields.push((field = anew));
+      if (editable === null) field.value = text;
+      else {
+        editable = fakeEditable(field);
+        editable.state.text = text;
+      }
+      played();
+    },
     doc,
     get field() {
       return field;
@@ -240,7 +259,9 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
     clear,
     outstanding: () => stamped - settledTo,
     stamped: () => stamped,
-    editable,
+    get editable() {
+      return editable;
+    },
   };
 }
 
@@ -2427,6 +2448,67 @@ describe("hybrid input: editing hosts", () => {
     expect(t.hybrid.model()).toMatchObject({ text: "jakl", anchor: 2, head: 2, selKnown: true });
     expect(t.log()).toEqual([]);
   });
+
+  describe.each([true, false])(
+    "in a field that the page puts in another place (editor: %s)",
+    (editable) => {
+      it("goes on at the caret, with what the page has not got yet", () => {
+        const t = setup({ editable });
+        t.focus();
+        t.type("hello");
+        t.settle("hello");
+        t.set("hello", 2);
+        t.type("ab");
+        t.clear();
+        const old = t.field;
+        t.moved("heallo");
+        expect(t.read()).toEqual({ text: "heabllo", anchor: 4, head: 4 });
+        expect(t.doc.activeElement).toBe(t.field);
+        // Told later that the page has its focus there, it is not taken for a new one.
+        expect(t.hybrid.handOver(old as never, t.field as never)).toBe(true);
+        t.type("c");
+        expect(t.log()).toEqual(["char:c"]);
+        expect(t.hybrid.model()).toMatchObject({ text: "heabcllo", anchor: 5, head: 5 });
+      });
+
+      it("goes on at the caret where the page has everything", () => {
+        const t = setup({ editable });
+        t.focus();
+        t.type("hello");
+        t.settle("hello");
+        t.clear();
+        t.moved("hello");
+        t.type("!");
+        expect(t.log()).toEqual(["char:!"]);
+        expect(t.read()).toEqual({ text: "hello!", anchor: 6, head: 6 });
+      });
+
+      it("takes the page's word for its text once nothing is on its way", () => {
+        const t = setup({ editable });
+        t.focus();
+        t.type("hello");
+        t.settle("hello");
+        t.moved("");
+        expect(t.read().text).toBe("");
+      });
+
+      it("keeps the letters of an open composition, which ends there", () => {
+        const t = setup({ editable });
+        t.focus();
+        t.type("a");
+        t.settle("a");
+        t.clear();
+        t.emit("compositionstart", { data: "" });
+        t.set("ani");
+        t.emit("input", { isComposing: true, inputType: "insertCompositionText" });
+        t.moved("a");
+        expect(t.read()).toEqual({ text: "ani", anchor: 3, head: 3 });
+        expect(t.log()).toEqual(["text:ni"]);
+        t.type("b");
+        expect(t.log()).toEqual(["text:ni", "char:b"]);
+      });
+    },
+  );
 
   it("takes the page's word for an editor put in place of one with nothing on its way", () => {
     const t = setup({ editable: true });
