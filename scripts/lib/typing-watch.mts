@@ -159,9 +159,11 @@ const stretches = ({ looks, end }: Trail, key: keyof Look) =>
 
 /** What of the field typed in here broke a rule, first things first. */
 export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[] {
-  const slack = 2 * link.jitterMs + (link.stallRate > 0 ? 600 : 0);
+  // Both ways may stand still for once (slow-link.mts).
+  const stalled = link.stallRate > 0 ? 1_200 : 0;
   const lost = link.lossRate > 0 ? 2 * Math.max(200, 2 * link.rttMs) : 0;
-  const trip = link.rttMs + slack + lost;
+  const late = 2 * link.jitterMs + stalled + lost;
+  const trip = link.rttMs + late;
   const faults: Array<{ at: number; what: string }> = [];
   const start = here.looks[0]?.at ?? 0;
   const first = here.enters[0] ?? Infinity;
@@ -185,7 +187,7 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
     wrong = null;
     // Until the page has answered the first Enter, and no longer.
     if (from >= first && end <= first + trip + ANSWER_MS) return;
-    if (here.excused.some((it) => it.from <= from && end <= Math.min(it.to, from + it.most)))
+    if (here.excused.some((it) => it.from <= from && end <= Math.min(it.to, from + it.most + late)))
       return;
     const since =
       from >= first ? `, from ${Math.round(from - first)} ms after the first Enter` : "";
