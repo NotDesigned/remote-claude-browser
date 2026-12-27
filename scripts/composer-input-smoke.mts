@@ -1575,7 +1575,8 @@ async function lines({ label, page, remote, mirrored, type }: Mirror): Promise<v
 
 /** The ack checks for one run. */
 async function checkAcks(label: string, name: string, page: Page, acks: AckHarness) {
-  await page.waitForTimeout(500);
+  // The last answer may be on its way still, behind a stall; one that never comes is told below.
+  await settled(page, 5_000, { before: 500, after: 0 });
   await acks.settle();
   const report = await page.evaluate(readLabScript, "composer");
   const finals = report.settled.filter((settled) => settled.final);
