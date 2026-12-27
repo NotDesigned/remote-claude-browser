@@ -376,6 +376,7 @@ async function run(
       await cdp.send("Input.insertText", { text });
     };
     const rebuildsBefore = await rebuildCount(page);
+    remote.on("pageerror", (error) => assert.fail(`${label} ${body.name}: ${error.stack}`));
     const watch = TYPING_RUNS.has(body) ? await watchTyping(page, remote, { link }) : null;
     let failed: unknown = null;
     await body({
