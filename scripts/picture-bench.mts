@@ -145,7 +145,7 @@ interface Picture {
 }
 interface Trace {
   sent: { at: number; kind: string; bytes: number }[];
-  got: { at: number; seq?: number; bytes: number }[];
+  got: { at: number; seq?: number; bytes: number; answer?: boolean }[];
   decoded: (Partial<Picture> & { at: number; seq?: number })[];
   shown: Picture[];
   events: { at: number; type: string; y: number; dy?: number }[];
@@ -186,6 +186,7 @@ const result: Result = {};
 const wrong: string[] = [];
 /** Far below the round trip a check is made at, and above what a slow machine takes for a frame. */
 const AT_ONCE_MS = 150;
+const MOST_BACK_PX = 3;
 const expectation = (key: string, what: string, holds: boolean) => {
   if (args.check && !holds) wrong.push(`${key}: ${what}`);
 };
@@ -605,7 +606,7 @@ async function run(scene: Scene, name: "wheels" | "drag") {
   >;
   expectation(`${key} ${name}`, `${late} ms behind the hand`, late! < AT_ONCE_MS);
   expectation(`${key} ${name}`, `${smeared} frames with a moved header or button`, smeared === 0);
-  expectation(`${key} ${name}`, `went back by ${back} px`, back! <= 3);
+  expectation(`${key} ${name}`, `went back by ${back} px`, back! <= MOST_BACK_PX);
   expectation(`${key} ${name}`, `${torn} lines in the wrong place`, torn! <= 2);
   expectation(`${key} ${name}`, `came to rest ${offPage} px off the page`, offPage! <= 2);
   // Little or nothing tells lines apart that are alike: what no picture shows of them stays blank.
@@ -672,8 +673,21 @@ function measure(
   const fast = changes.filter(({ gone }) => Math.abs(last - gone) > 20);
   const gaps = fast.slice(1).map(({ at }, index) => at - fast[index]!.at);
   let back = 0;
-  for (let index = 1; index < moving.length; index += 1)
-    back = Math.max(back, moving[index - 1]!.gone - moving[index]!.gone);
+  for (let index = 1; index < moving.length; index += 1) {
+    const by = moving[index - 1]!.gone - moving[index]!.gone;
+    if (by > MOST_BACK_PX && args.check)
+      console.log(
+        `back by ${by}: ` +
+          moving
+            .slice(Math.max(0, index - 6), index + 4)
+            .map(
+              ({ at, gone, covered, torn }) =>
+                `${Math.round(at - began)}ms ${Math.round(gone)}px ${Math.round(100 * covered)}% ${torn}`,
+            )
+            .join(", "),
+      );
+    back = Math.max(back, by);
+  }
   const input = events.filter(({ method }) => method === "Input.dispatchMouseEvent");
   return {
     first: first === undefined ? NaN : first.at - began,
@@ -700,6 +714,10 @@ function measure(
     ).length,
     programs: events.filter(({ kind }) => kind === "program").length,
     frames: trace.decoded.length,
+    /** How often the page said, while it moved, what lies over its text. */
+    answers: trace.got.filter(
+      ({ at, answer }) => answer === true && at >= began && at <= (lastChange?.at ?? 0),
+    ).length,
   };
 }
 

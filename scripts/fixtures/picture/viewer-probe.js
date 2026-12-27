@@ -31,7 +31,8 @@
         if (entry.binary) {
           const view = new DataView(data);
           if (view.getUint8(0) === 0x56) entry.seq = view.getUint32(4 + view.getUint16(2) + 4);
-        }
+        } else if (data.startsWith('{"t":"px-asked"'))
+          entry.answer = data.includes('"answered":true');
         probe.got.push(entry);
       });
     }
