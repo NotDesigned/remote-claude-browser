@@ -1,0 +1,161 @@
+// The site to test on (fixtures/chat-sim, whose index.html says what it is): served, its styles from another host,
+// and opened in the viewer by somebody who types on a phone or a computer.
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { extname } from "node:path";
+import { devices } from "playwright";
+import type { E2EGateway } from "./e2e-gateway.mts";
+import type { SlowLinkConfig } from "./slow-link.mts";
+import { openViewer } from "./viewer-page.mts";
+import { delay, waitFor } from "./wait.mts";
+
+const FILES = new URL("../fixtures/chat-sim/", import.meta.url);
+const EDITOR = "prosemirror-composer.js";
+const TYPES = { ".js": "text/javascript", ".css": "text/css", ".html": "text/html" };
+
+/** The device that a person types on; the page finds out by itself. */
+export type Device = "phone" | "computer";
+export type SimPage = "/chat" | `/chat/${string}` | "/code" | `/code/${string}`;
+/** What the address may say; index.html has the meanings. */
+export interface SimParams {
+  messages?: number;
+  speed?: number;
+  think?: number;
+  trip?: number;
+  work?: number;
+  clear?: number;
+  focus?: 0 | 1;
+  layout?: "class" | "eased" | "move";
+}
+
+export async function startChatSim(port = 0) {
+  const server = createServer(async ({ url }, response) => {
+    const { pathname } = new URL(url ?? "/", "http://sim.test");
+    const isPage = /^\/(chat|code)(\/|$)/.test(pathname);
+    const name = isPage ? "index.html" : pathname.slice(1);
+    if (!/^[\w-]+\.(js|css|html)$/.test(name)) return void response.writeHead(404).end();
+    const text = await readFile(new URL(name === EDITOR ? `../${EDITOR}` : name, FILES), "utf8");
+    response
+      .writeHead(200, {
+        "content-type": `${TYPES[extname(name) as keyof typeof TYPES]}; charset=utf-8`,
+        "access-control-allow-origin": "*",
+      })
+      .end(text.replace("{styles}", styles));
+  });
+  await new Promise<void>((done) => server.listen(port, "127.0.0.1", done));
+  const { port: at } = server.address() as AddressInfo;
+  const origin = `http://127.0.0.1:${at}`;
+  const styles = `http://localhost:${at}`;
+  return {
+    address: (page: SimPage, params: SimParams = {}) => {
+      const said = Object.entries(params).map(([name, value]) => [name, String(value)]);
+      return `${origin}${page}${said.length ? `?${new URLSearchParams(said)}` : ""}`;
+    },
+    close: () => void server.close(),
+  };
+}
+
+/** A computer's window that shows a coding conversation as wide as it was recorded. */
+const WINDOW = { width: 1280, height: 860 };
+const { defaultBrowserType: _, ...PHONE } = devices["Pixel 7"]!;
+
+/** Opens an address of the site in a viewer of its own, `owner`'s; `picture`: and looks at its picture. */
+export async function openSim(
+  address: string,
+  options: {
+    gateway: E2EGateway;
+    device: Device;
+    owner: string;
+    link: SlowLinkConfig;
+    picture?: boolean;
+  },
+) {
+  const { gateway, device, owner, link, picture = false } = options;
+  const phone = device === "phone";
+  const context = phone ? PHONE : { viewport: WINDOW };
+  const viewer = await openViewer({ gateway, owner, link, context });
+  const [tab] = await waitFor(
+    "the session's tab",
+    async () => {
+      const tabs = await viewer.tabs();
+      return tabs.length > 0 ? tabs : undefined;
+    },
+    { timeoutMs: 20_000, pollMs: 50 },
+  );
+  const remote = (expression: string) => viewer.remote(tab!, expression);
+  /** Goes where this leads, until the site is there, and its copy in place of the one that was. */
+  const load = async (way: string) => {
+    const copy = viewer.mirror.locator("html");
+    if (!picture) await copy.evaluate((root) => void (root.dataset.was = ""));
+    await remote(`void (window.sim = undefined, ${way})`);
+    const isThere = async () => (await remote("window.sim !== undefined")) || undefined;
+    await waitFor("the site", isThere, { timeoutMs: 20_000, pollMs: 50 });
+    if (picture) return;
+    await viewer.mirror.locator("html:not([data-was]) #composer").waitFor({ timeout: 20_000 });
+    await viewer.shows((await remote("document.documentElement.dataset.page")) as string);
+  };
+  const visit = (address: string) => load(`location.href = ${JSON.stringify(address)}`);
+  const { keyboard } = viewer.page;
+  const canvas = viewer.page.locator("canvas.px-canvas").first();
+  if (picture) {
+    await viewer.shows((await remote("document.documentElement.dataset.page")) as string);
+    // On a phone it is in a menu.
+    await viewer.page.locator('[data-view-mode="px"]').first().dispatchEvent("click");
+    await canvas.waitFor({ timeout: 20_000 });
+  } else await viewer.mirror.locator("#composer").waitFor({ timeout: 60_000 });
+  await visit(address);
+  /** Where something of the page is on the person's screen. */
+  const boxOf = async (selector: string) => {
+    if (!picture) return (await viewer.mirror.locator(selector).boundingBox())!;
+    const shown = (await canvas.boundingBox())!;
+    const [x, y, width, height, scale] = (await remote(
+      `(({ x, y, width, height }) => [x, y, width, height, ${shown.width} / innerWidth])(document.querySelector("${selector}").getBoundingClientRect())`,
+    )) as [number, number, number, number, number];
+    return {
+      x: shown.x + x * scale,
+      y: shown.y + y * scale,
+      width: width * scale,
+      height: height * scale,
+    };
+  };
+  /** Where a person presses: in the middle of what is in sight of it. */
+  const press = async (selector: string) => {
+    const { x, y, width, height } = await boxOf(selector);
+    const [atX, atY] = [x + width / 2, y + height / 2];
+    await (phone ? viewer.page.touchscreen.tap(atX, atY) : viewer.page.mouse.click(atX, atY));
+  };
+  return {
+    viewer,
+    keyboard,
+    phone,
+    /** The value of an expression in the page. */
+    remote,
+    visit,
+    reload: () => load("location.reload()"),
+    /** Into the field, whose text may be higher than the box that it scrolls in. */
+    toField: () => press(".window"),
+    async type(text: string, paceMs = 70) {
+      for (const letter of text) {
+        // A phone's keyboard names no keys.
+        await (phone ? keyboard.insertText(letter) : keyboard.type(letter));
+        await delay(paceMs);
+      }
+    },
+    /** Another line; which key makes one, the device says. */
+    breakLine: () => keyboard.press(phone ? "Enter" : "Shift+Enter"),
+    /** Which way a message is sent, the device says. */
+    async send() {
+      const isThere = async () =>
+        picture
+          ? await remote(`document.querySelector("#send:enabled") !== null`)
+          : (await viewer.mirror.locator("#send:enabled").count()) > 0;
+      const soon = { timeoutMs: 5_000, pollMs: 20 };
+      await waitFor("the button to send", async () => (await isThere()) || undefined, soon);
+      // Nobody presses it in the frame in which it comes.
+      await delay(150);
+      await (phone ? press("#send") : keyboard.press("Enter"));
+    },
+  };
+}
+export type Sim = Awaited<ReturnType<typeof openSim>>;
