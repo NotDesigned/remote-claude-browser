@@ -26,7 +26,7 @@ export interface SimParams {
   work?: number;
   clear?: number;
   focus?: 0 | 1;
-  layout?: "class" | "move";
+  layout?: "class" | "eased" | "move";
 }
 
 export async function startChatSim(port = 0) {
@@ -60,12 +60,18 @@ export async function startChatSim(port = 0) {
 const WINDOW = { width: 1280, height: 860 };
 const { defaultBrowserType: _, ...PHONE } = devices["Pixel 7"]!;
 
-/** Opens an address of the site in a viewer of its own, `owner`'s. */
+/** Opens an address of the site in a viewer of its own, `owner`'s; `picture`: and looks at its picture. */
 export async function openSim(
   address: string,
-  options: { gateway: E2EGateway; device: Device; owner: string; link: SlowLinkConfig },
+  options: {
+    gateway: E2EGateway;
+    device: Device;
+    owner: string;
+    link: SlowLinkConfig;
+    picture?: boolean;
+  },
 ) {
-  const { gateway, device, owner, link } = options;
+  const { gateway, device, owner, link, picture = false } = options;
   const phone = device === "phone";
   const context = phone ? PHONE : { viewport: WINDOW };
   const viewer = await openViewer({ gateway, owner, link, context });
@@ -78,29 +84,57 @@ export async function openSim(
     { timeoutMs: 20_000, pollMs: 50 },
   );
   const remote = (expression: string) => viewer.remote(tab!, expression);
-  const { pathname } = new URL(address);
-  await remote(`void (location.href = ${JSON.stringify(address)})`);
-  const isThere = `location.pathname === "${pathname}" && window.sim !== undefined`;
-  await waitFor("the site", async () => (await remote(isThere)) || undefined, {
-    timeoutMs: 20_000,
-    pollMs: 50,
-  });
-  await viewer.shows((await remote("document.documentElement.dataset.page")) as string);
+  /** Goes where this leads, until the site is there, and its copy in place of the one that was. */
+  const load = async (way: string) => {
+    const copy = viewer.mirror.locator("html");
+    if (!picture) await copy.evaluate((root) => void (root.dataset.was = ""));
+    await remote(`void (window.sim = undefined, ${way})`);
+    const isThere = async () => (await remote("window.sim !== undefined")) || undefined;
+    await waitFor("the site", isThere, { timeoutMs: 20_000, pollMs: 50 });
+    if (picture) return;
+    await viewer.mirror.locator("html:not([data-was]) #composer").waitFor({ timeout: 20_000 });
+    await viewer.shows((await remote("document.documentElement.dataset.page")) as string);
+  };
+  const visit = (address: string) => load(`location.href = ${JSON.stringify(address)}`);
   const { keyboard } = viewer.page;
-  const field = viewer.mirror.locator("#composer");
-  const press = (selector: string) => {
-    const at = viewer.mirror.locator(selector);
-    return phone ? at.tap() : at.click();
+  const canvas = viewer.page.locator("canvas.px-canvas").first();
+  if (picture) {
+    await viewer.shows((await remote("document.documentElement.dataset.page")) as string);
+    // On a phone it is in a menu.
+    await viewer.page.locator('[data-view-mode="px"]').first().dispatchEvent("click");
+    await canvas.waitFor({ timeout: 20_000 });
+  } else await viewer.mirror.locator("#composer").waitFor({ timeout: 60_000 });
+  await visit(address);
+  /** Where something of the page is on the person's screen. */
+  const boxOf = async (selector: string) => {
+    if (!picture) return (await viewer.mirror.locator(selector).boundingBox())!;
+    const shown = (await canvas.boundingBox())!;
+    const [x, y, width, height, scale] = (await remote(
+      `(({ x, y, width, height }) => [x, y, width, height, ${shown.width} / innerWidth])(document.querySelector("${selector}").getBoundingClientRect())`,
+    )) as [number, number, number, number, number];
+    return {
+      x: shown.x + x * scale,
+      y: shown.y + y * scale,
+      width: width * scale,
+      height: height * scale,
+    };
+  };
+  /** Where a person presses: in the middle of what is in sight of it. */
+  const press = async (selector: string) => {
+    const { x, y, width, height } = await boxOf(selector);
+    const [atX, atY] = [x + width / 2, y + height / 2];
+    await (phone ? viewer.page.touchscreen.tap(atX, atY) : viewer.page.mouse.click(atX, atY));
   };
   return {
     viewer,
     keyboard,
-    /** The composer's field in the copy. */
-    field,
     phone,
     /** The value of an expression in the page. */
     remote,
-    press,
+    visit,
+    reload: () => load("location.reload()"),
+    /** Into the field, whose text may be higher than the box that it scrolls in. */
+    toField: () => press(".window"),
     async type(text: string, paceMs = 70) {
       for (const letter of text) {
         // A phone's keyboard names no keys.
@@ -110,7 +144,16 @@ export async function openSim(
     },
     /** Another line; which key makes one, the device says. */
     breakLine: () => keyboard.press(phone ? "Enter" : "Shift+Enter"),
-    send: () => (phone ? press("#send") : keyboard.press("Enter")),
+    /** As soon as the button is there; which way a message is sent, the device says. */
+    async send() {
+      const isThere = async () =>
+        picture
+          ? await remote(`document.querySelector("#send:enabled") !== null`)
+          : (await viewer.mirror.locator("#send:enabled").count()) > 0;
+      const soon = { timeoutMs: 5_000, pollMs: 20 };
+      await waitFor("the button to send", async () => (await isThere()) || undefined, soon);
+      await (phone ? press("#send") : keyboard.press("Enter"));
+    },
   };
 }
 export type Sim = Awaited<ReturnType<typeof openSim>>;

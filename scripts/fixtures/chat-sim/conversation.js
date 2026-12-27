@@ -125,9 +125,16 @@ export function mountConversation(place, { messages, said, kind }) {
 
   // ------------------------------------------------------------------ the end is followed
   let isAtEnd = true;
+  let last = 0;
+  /** How far the end is under the view. */
+  const below = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
   const goToEnd = () => (scroller.scrollTop = scroller.scrollHeight);
   scroller.addEventListener("scroll", () => {
-    isAtEnd = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 24;
+    const top = scroller.scrollTop;
+    // An answer that grows leaves the end further down, a reader goes up.
+    if (below() < 24) isAtEnd = true;
+    else if (top < last) isAtEnd = false;
+    last = top;
     toEnd.hidden = isAtEnd;
   });
   toEnd.addEventListener("click", goToEnd);
@@ -136,7 +143,7 @@ export function mountConversation(place, { messages, said, kind }) {
   goToEnd();
 
   return {
-    scroller,
+    below,
     ask(text) {
       question(text);
       goToEnd();

@@ -203,6 +203,9 @@ aside {
   --before: calc(var(--button) + 8px);
   --after: calc(2 * var(--button) + 20px);
 }
+.eased .words {
+  transition: padding 100ms;
+}
 .words.slim {
   padding-left: var(--before);
 }
@@ -249,13 +252,13 @@ aside {
 .slim .ProseMirror {
   padding-right: var(--after);
 }
-.copy {
+/* The copy of the text that is measured: as wide as the row's text, and no part of the page. */
+.behind {
   position: absolute;
-  top: 0;
-  right: var(--after);
-  left: var(--before);
+  z-index: -1;
+  inset: 0 var(--after) 0 var(--before);
+  overflow: hidden;
   visibility: hidden;
-  pointer-events: none;
 }
 .hint {
   position: absolute;

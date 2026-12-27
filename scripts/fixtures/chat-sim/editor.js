@@ -100,10 +100,12 @@ export function mountEditor(place, options) {
     onSend();
     return true;
   };
+  const kept = doc && schema.nodeFromJSON(doc);
   const view = new EditorView(place, {
     state: EditorState.create({
       schema,
-      doc: doc && schema.nodeFromJSON(doc),
+      doc: kept,
+      selection: kept && TextSelection.atEnd(kept),
       plugins: [
         new Plugin({ props: { handleKeyDown: (_, event) => onKey(event) } }),
         rules,

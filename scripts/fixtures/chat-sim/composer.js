@@ -4,9 +4,10 @@
  * With one line of text the coding conversation's is one row: plus, the text, dictate, send. With a
  * second one, by Enter or because the text wraps, three boxes round the editor change their classes
  * (`words`, `backdrop`, `controls`): the text gets the whole width and the buttons a row of their own.
- * No node moves, unless `layout` is "move". Whether there is a second line, an invisible copy of the
- * text says, as wide as the row's: so the text that has the whole width does not go back into the row
- * because it fits in one line now.
+ * They do in one step, unless `layout` is "eased", and no node moves, unless it is "move".
+ *
+ * Whether there is a second line, an invisible copy of the text says, as wide as the row's: so the
+ * text that has the whole width does not go back into the row because it fits in one line now.
  */
 import { beforeCaret, clear, mountEditor, replaceBeforeCaret, textOf } from "./editor.js";
 
@@ -44,7 +45,7 @@ const html = (hint) => `
           </div>
         </div>
       </div>
-      <span class="copy" aria-hidden="true"></span>
+      <div class="behind" aria-hidden="true"><div class="copy"></div></div>
       <div class="controls row">
         <div class="leading">${PLUS}</div>
         <div class="trailing">${DICTATE}<div class="seat">${SEND}${STOP}</div></div>
@@ -61,7 +62,7 @@ const html = (hint) => `
 export function mountComposer(place, options) {
   const { kind, layout, draft, hint, enterBreaks, onSend, onStop, onLines } = options;
   const root = document.createElement("div");
-  root.className = `composer ${kind}`;
+  root.className = `composer ${kind} ${layout}`;
   root.innerHTML = html(hint);
   place.replaceChildren(root);
   const part = (name) => root.querySelector(`.${name}`);
@@ -80,6 +81,10 @@ export function mountComposer(place, options) {
     const wantsTall = kind !== "coding" || lines > 1;
     if (wantsTall === isTall) return;
     isTall = wantsTall;
+    if (layout === "eased") requestAnimationFrame(changeLayout);
+    else changeLayout();
+  };
+  const changeLayout = () => {
     words.className = isTall ? "words tall" : "words slim";
     backdrop.className = isTall ? "backdrop tall" : "backdrop slim";
     controls.className = isTall ? "controls row" : "controls inline";

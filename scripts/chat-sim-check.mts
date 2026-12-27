@@ -101,7 +101,7 @@ async function at(page: SimPage, device: Device) {
   const there = await openSim(sim.address(page, { messages: 60 }), options);
   await there.viewer.page.evaluate(WATCH);
   await delay(1_500);
-  await there.press("#composer");
+  await there.toField();
   await delay(900);
   return there;
 }
