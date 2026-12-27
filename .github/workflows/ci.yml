@@ -200,6 +200,7 @@ jobs:
             run: |
               pnpm run test:ime-middle
               pnpm run test:input-races
+              pnpm run test:composer-layout
           # Nothing in sight moves by itself on a phone, nor by wheel on a computer.
           - name: scrolling
             run: |

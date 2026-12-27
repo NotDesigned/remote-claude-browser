@@ -379,13 +379,15 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
           ...data.texts.map((mutation) => mutation.id),
           ...data.attributes.map((mutation) => mutation.id),
         ]);
-      // The page removed an editing host itself (a chat composer mounted anew after sending):
+      // The page removed an editing host itself (a chat composer mounted anew after sending), or put it
+      // in another place, with what is around it (a composer that gets wider with its second line):
       // that is not an echo of typing. Kept here, the old editor would keep focus and take keys
       // the page has nowhere to put, so its removal, and anything it adds in its place, show.
-      for (const mutation of data.removes) {
-        const state = nodes.get(mutation.id);
-        if (state !== undefined && state.subtreeNodeIds !== undefined) clearState(mutation.id);
-      }
+      for (const id of [
+        ...data.removes.map((mutation) => mutation.id),
+        ...data.adds.map((mutation) => mutation.node.id),
+      ])
+        if (nodes.get(id)?.subtreeNodeIds !== undefined) clearState(id);
       if (ackMode() && lastEnter !== null) {
         if (lastEnter.element.isConnected === false) lastEnter = null;
         else if (clearsSentText(lastEnter, data, nodeFor)) {

@@ -5,7 +5,9 @@ import {
   createHybridInput,
   createHybridLab,
   ENGAGED_MS,
+  KEPT_MS,
   LATE_WORD_MS,
+  LAYOUT_MS,
   MUTATION_CHECK_MS,
   RELEASE_MS,
 } from "./hybrid-input";
@@ -39,7 +41,9 @@ function fakeEditable(element: FakeElement) {
   return { state, field };
 }
 
-function setup(options: { editable?: boolean; tag?: string } = {}) {
+function setup(
+  options: { editable?: boolean; tag?: string; pressOutstanding?: () => boolean } = {},
+) {
   const doc = new FakeDocument();
   let field = doc.createElement(options.editable ? "div" : (options.tag ?? "textarea"));
   if (options.editable) {
@@ -49,7 +53,9 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
   doc.body.append(field);
   const other = doc.createElement("button");
   doc.body.append(other);
-  const editable = options.editable ? fakeEditable(field) : null;
+  let editable = options.editable ? fakeEditable(field) : null;
+  /** The field, and what it was before the page put it in another place: the replay calls each by one id. */
+  const sameFields = [field];
   // A second editing host, for a composer the page mounts in place of the first.
   const next = doc.createElement("div");
   next.isContentEditable = true;
@@ -77,7 +83,8 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
     },
     lastStamped: () => stamped,
     outstanding: () => stamped - settledTo,
-    getNodeId: (node) => (node === (field as never) ? 7 : -1),
+    pressOutstanding: options.pressOutstanding ?? (() => false),
+    getNodeId: (node) => (sameFields.includes(node as never) ? 7 : -1),
     nodeFor: (id) => (id === 7 ? (field as never) : null),
     echo: {
       input: (focus) => echoed.push(focus.nodeId),
@@ -94,7 +101,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
       ? {}
       : {
           fieldFor: (element: Element) =>
-            element === (next as never) ? nextEditable.field : editable.field,
+            element === (next as never) ? nextEditable.field : editable!.field,
         }),
     lab,
     now: () => clock,
@@ -213,6 +220,23 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
       hybrid.restoreHook.restore({} as never, state, { getNode: () => built as never });
       hybrid.attach(doc as never);
     },
+    /** The page puts the field in another place, where it holds `text`: the replay has it anew. */
+    moved: (text: string) => {
+      const played = hybrid.playing();
+      field.remove();
+      if (doc.activeElement === field) doc.activeElement = null;
+      const anew = doc.createElement(field.tagName);
+      anew.isContentEditable = field.isContentEditable;
+      for (const [name, value] of field.attributes) anew.setAttribute(name, value);
+      doc.body.append(anew);
+      sameFields.push((field = anew));
+      if (editable === null) field.value = text;
+      else {
+        editable = fakeEditable(field);
+        editable.state.text = text;
+      }
+      played();
+    },
     doc,
     get field() {
       return field;
@@ -240,7 +264,9 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
     clear,
     outstanding: () => stamped - settledTo,
     stamped: () => stamped,
-    editable,
+    get editable() {
+      return editable;
+    },
   };
 }
 
@@ -870,6 +896,7 @@ describe("hybrid input: delivery", () => {
       t.type("line");
       t.settle("line");
       pressEnter(t);
+      t.advance(LAYOUT_MS);
       expect(t.read().text).toBe("");
       t.emit("keydown", undo);
       t.set("line");
@@ -1873,6 +1900,9 @@ describe("hybrid input: editing hosts", () => {
     t.type("line");
     t.settle("line");
     pressEnter(t);
+    // The page has a moment to say what Enter does in it.
+    expect(t.read().text).toBe("line");
+    t.advance(LAYOUT_MS);
     // Shown as the page will show it once it has sent.
     expect(t.read().text).toBe("");
     // The page still holds it at first: no copy is asked for, nothing is put back yet.
@@ -1962,9 +1992,10 @@ describe("hybrid input: editing hosts", () => {
     t.type("line");
     t.settle("line");
     pressEnter(t);
-    expect(t.read().text).toBe("");
+    expect(t.read().text).toBe("line");
     // Straight into the next sentence's pinyin.
     t.emit("compositionstart");
+    expect(t.read().text).toBe("");
     t.set("xia", 3);
     t.emit("input", { inputType: "insertCompositionText", data: "xia", isComposing: true });
     // The page sent and cleared: its acknowledgement shows an empty field. Nothing is written
@@ -2022,7 +2053,9 @@ describe("hybrid input: editing hosts", () => {
       t.advance(200);
       t.settle(text, [at, at]);
       enter(t);
-      // It is taken to be sent, at first.
+      // It is taken to be sent, where the page does not say what it did.
+      expect(t.read().text).toBe(text);
+      t.advance(LAYOUT_MS);
       expect(t.read().text).toBe("");
       t.clear();
       return t;
@@ -2177,6 +2210,20 @@ describe("hybrid input: editing hosts", () => {
       expect(t.read().text).toBe("one\ntwo\n");
     });
 
+    it("at the page's caret in that copy, where nothing was typed since", () => {
+      for (const after of ["", "three"]) {
+        const t = started(`- one${after}`, 5);
+        t.settle(`one\n${after}`, [4, 4]);
+        // Put there around the caret of an empty field.
+        t.set(`one\n${after}`, 0);
+        t.hybrid.patched();
+        expect(t.read()).toEqual({ text: `one\n${after}`, anchor: 4, head: 4 });
+        t.type("t");
+        expect(t.read().text).toBe(`one\nt${after}`);
+        expect(t.log().at(-1)).toBe("char:t");
+      }
+    });
+
     it("at the caret, which was moved since", () => {
       const t = started("onethree", 3);
       const entered = t.stamped();
@@ -2306,6 +2353,393 @@ describe("hybrid input: editing hosts", () => {
       expect(t.log()).toEqual(["char:t", "char:w", "char:o"]);
     });
 
+    /** Where the field is, for the test to move. */
+    const placed = (t: ReturnType<typeof setup>) => {
+      const box = { left: 40, top: 600, width: 200, height: 24 };
+      const placedAt = () => ({ ...box, bottom: box.top + box.height });
+      Object.assign(t.field, { getBoundingClientRect: placedAt });
+      return box;
+    };
+
+    it("in one step, where the page says so soon enough", () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("one");
+      t.settle("one");
+      const [write, writes] = [t.editable!.field.write, [] as string[]];
+      t.editable!.field.write = (text, sel) => (writes.push(text), write(text, sel));
+      enter(t);
+      t.settle("one\n");
+      t.advance(LAYOUT_MS);
+      expect(writes).toEqual(["one\n"]);
+      expect(t.read()).toEqual({ text: "one\n", anchor: 4, head: 4 });
+    });
+
+    describe("with the text there for whoever goes on in it, where the page says that it has it still", () => {
+      const kept = () => {
+        const t = setup({ editable: true });
+        const [write, writes] = [t.editable!.field.write, [] as string[]];
+        t.focus();
+        t.type("one");
+        t.settle("one");
+        t.editable!.field.write = (text, sel) => (writes.push(text), write(text, sel));
+        enter(t);
+        t.settle("one");
+        t.clear();
+        return { t, writes };
+      };
+
+      it("at a caret in it, and with a key that takes some of it away", () => {
+        const { t, writes } = kept();
+        t.set("one", 0);
+        t.type("x");
+        expect(t.read()).toEqual({ text: "xone", anchor: 1, head: 1 });
+        const { t: other, writes: others } = kept();
+        other.emit("keydown", { key: "Backspace", code: "Backspace" });
+        other.edit("deleteContentBackward", "on");
+        expect(other.read().text).toBe("on");
+        expect([...writes, ...others]).not.toContain("");
+      });
+
+      it("at its end only once the page would have cleared it", () => {
+        const { t } = kept();
+        t.type("next");
+        expect(t.read().text).toBe("next");
+        const { t: later, writes } = kept();
+        // Frame by frame, as timers come.
+        for (let ms = 0; ms < KEPT_MS + 20; ms += 16) later.advance(16);
+        expect(later.read().text).toBe("one");
+        later.type("s");
+        expect(later.read().text).toBe("ones");
+        expect(later.log()).toEqual(["char:s"]);
+        expect(writes).not.toContain("");
+      });
+    });
+
+    it("with a button pressed before the page has answered, which leaves the text as it is", () => {
+      for (const isKeyUp of [true, false]) {
+        const t = setup({ editable: true });
+        t.focus();
+        t.type("one");
+        t.settle("one");
+        enter(t);
+        const button = t.doc.createElement("button");
+        button.closest = ((selector: string) =>
+          selector.includes("send") ? null : button) as never;
+        for (const type of ["touchstart", "touchend"])
+          t.doc.emit(fakeEvent(type, { target: button }));
+        t.advance(LAYOUT_MS);
+        expect(t.read().text).toBe("one");
+        // Of the key going down only, at first.
+        if (!isKeyUp) t.settle("one\n", undefined, 7, undefined, t.stamped() - 1);
+        else t.settle("one\n");
+        expect(t.read()).toEqual({ text: "one\n", anchor: 4, head: 4 });
+        t.settle("one\n");
+        expect(t.read()).toEqual({ text: "one\n", anchor: 4, head: 4 });
+      }
+    });
+
+    it("with the page's break or layout, which can come before its answer", () => {
+      for (const by of ["text", "width"]) {
+        const t = setup({ editable: true });
+        const box = placed(t);
+        t.focus();
+        t.type("one");
+        t.settle("one");
+        enter(t);
+        const played = t.hybrid.playing();
+        // Held back while one types, but told.
+        t.hybrid.pageMutation([7]);
+        if (by === "text") t.set("one\n", 3);
+        else box.width = 300;
+        played();
+        expect(t.read()).toEqual({ text: "one\n", anchor: 4, head: 4 });
+        t.settle("one\n");
+        t.edit("deleteContentBackward", "one");
+        expect(t.log().at(-1)).toBe("Backspace");
+        // Known now.
+        box.width = 200;
+        enter(t);
+        expect(t.read().text).toBe(by === "text" ? "one\n" : "one");
+      }
+    });
+
+    it("but not where the page clears a field that gets wider", () => {
+      const t = setup({ editable: true });
+      const box = placed(t);
+      t.focus();
+      t.type("one");
+      t.settle("one");
+      enter(t);
+      const played = t.hybrid.playing();
+      t.hybrid.pageMutation([7]);
+      t.set("", 0);
+      box.width = 300;
+      played();
+      expect(t.read().text).toBe("");
+      t.settle("");
+      expect(t.read().text).toBe("");
+      expect(t.hybrid.model()?.text).toBe("");
+    });
+
+    it("nor where it makes the field wider as it sends, and clears it later", () => {
+      for (const isTouched of [false, true]) {
+        const t = setup({ editable: true });
+        const box = placed(t);
+        t.focus();
+        t.type("one");
+        t.settle("one");
+        enter(t);
+        const played = t.hybrid.playing();
+        // As the last letters do that come there, or a class.
+        if (isTouched) t.hybrid.pageMutation([7]);
+        box.width = 300;
+        played();
+        if (!isTouched) expect(t.read().text).toBe("one");
+        // It has the text still.
+        t.settle("one");
+        t.advance(LAYOUT_MS);
+        expect(t.read().text).toBe(isTouched ? "" : "one");
+        t.clear();
+        t.type("next");
+        expect(t.read().text).toBe("next");
+        t.settle("next");
+        expect(t.read().text).toBe("next");
+        expect(t.log()).toEqual([..."next"].map((key) => `char:${key}`));
+      }
+    });
+
+    it("and knows so from a break in a text that the page had made something else of", () => {
+      const t = setup({ editable: true });
+      const box = placed(t);
+      t.focus();
+      t.type("- one");
+      enter(t);
+      const played = t.hybrid.playing();
+      t.hybrid.pageMutation([7]);
+      box.width = 300;
+      played();
+      expect(t.read().text).toBe("- one\n");
+      t.settle("one\n");
+      t.set("one\n");
+      t.hybrid.patched();
+      t.type("two");
+      enter(t);
+      expect(t.read().text).toBe("one\ntwo\n");
+    });
+
+    it("with the text there until the page's copy, where that has made something else of it", () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("- one");
+      t.settle("one");
+      const [write, writes] = [t.editable!.field.write, [] as string[]];
+      t.editable!.field.write = (text, sel) => (writes.push(text), write(text, sel));
+      enter(t);
+      t.reconciles.length = 0;
+      // A list, whose second item is empty yet.
+      t.settle("one\n");
+      expect(t.reconciles.length).toBeGreaterThan(0);
+      t.advance(LAYOUT_MS);
+      expect(t.read().text).toBe("- one");
+      t.set("one\n");
+      t.hybrid.patched();
+      expect(t.read()).toEqual({ text: "one\n", anchor: 4, head: 4 });
+      expect(writes).not.toContain("");
+      t.type("two");
+      expect(t.read().text).toBe("one\ntwo");
+      expect(t.hybrid.model()?.text).toBe("one\ntwo");
+      t.settle("one\ntwo");
+      enter(t);
+      expect(t.read().text).toBe("one\ntwo\n");
+    });
+
+    describe.each(["Enter", "Shift+Enter"])(
+      "in a field that gets wider with its second line (%s)",
+      (key) => {
+        const wider = () => {
+          const t = setup({ editable: true });
+          const box = placed(t);
+          const press = () => {
+            if (key === "Enter") return enter(t);
+            t.emit("keydown", { key: "Enter", code: "Enter", shiftKey: true });
+            t.emit("keyup", { key: "Enter", code: "Enter", shiftKey: true });
+          };
+          /** Some of the page's stream is played, with the field so wide after it, or a frame later. */
+          const plays = (now: number, isAtOnce = true) => {
+            const played = t.hybrid.playing();
+            if (isAtOnce) box.width = now;
+            played();
+            box.width = now;
+          };
+          t.focus();
+          if (key !== "Enter") plays(200);
+          // The first draft: the page answers, and gives the field its layout after that.
+          t.type("one");
+          t.settle("one");
+          press();
+          t.settle("one\n");
+          expect(t.read().text).toBe("one\n");
+          plays(300);
+          t.edit("deleteContentBackward", "one");
+          t.settle("one");
+          plays(200);
+          t.clear();
+          return { t, box, press, plays };
+        };
+
+        it("shows the break with the page's layout, and every one after it at once", () => {
+          const { t, press, plays } = wider();
+          press();
+          expect(t.log()).toEqual([key]);
+          expect(t.read().text).toBe("one");
+          t.settle("one\n");
+          expect(t.read().text).toBe("one");
+          plays(300);
+          expect(t.read()).toEqual({ text: "one\n", anchor: 4, head: 4 });
+          expect(t.hybrid.model()).toMatchObject({ text: "one\n", anchor: 4, selKnown: true });
+          press();
+          expect(t.read().text).toBe("one\n\n");
+        });
+
+        it("shows it with a layout that comes bit by bit", () => {
+          const { t, press, plays } = wider();
+          press();
+          t.settle("one\n");
+          plays(204, false);
+          expect(t.read().text).toBe("one");
+          t.advance(16);
+          expect(t.read().text).toBe("one\n");
+        });
+
+        it("shows it as the person goes on, however soon, or after a moment", () => {
+          for (const goesOn of [true, false]) {
+            const { t, press } = wider();
+            press();
+            if (goesOn) t.type("two");
+            else t.advance(LAYOUT_MS);
+            expect(t.read().text).toBe(goesOn ? "one\ntwo" : "one\n");
+            expect(t.log()).toEqual(goesOn ? [key, "char:t", "char:w", "char:o"] : [key]);
+            t.settle(t.read().text);
+            expect(t.read().text).toBe(goesOn ? "one\ntwo" : "one\n");
+            t.edit("deleteContentBackward", goesOn ? "one\ntw" : "one");
+            expect(t.log().at(-1)).toBe("Backspace");
+          }
+        });
+
+        it("shows it with a layout that leaves the field its width, too", () => {
+          const { t, box, press, plays } = wider();
+          press();
+          box.top = 560;
+          plays(200);
+          expect(t.read().text).toBe("one\n");
+        });
+
+        it("does not take a line more for another place", () => {
+          for (const isAbove of [true, false]) {
+            const t = setup({ editable: true });
+            const box = placed(t);
+            const breaks = () =>
+              key === "Enter" ? enter(t) : t.emit("keydown", { key: "Enter", shiftKey: true });
+            t.focus();
+            t.type("one");
+            t.settle("one");
+            enter(t);
+            // The page's own line, in a composer that stands on its bottom, or in the middle.
+            const played = t.hybrid.playing();
+            t.set("one\n", 3);
+            Object.assign(box, { top: isAbove ? 576 : 588, height: 48 });
+            played();
+            expect(t.read().text).toBe("one\n");
+            t.settle("one\n");
+            t.edit("deleteContentBackward", "one");
+            t.settle("one");
+            Object.assign(box, { top: 600, height: 24 });
+            breaks();
+            expect(t.read().text).toBe("one\n");
+          }
+        });
+
+        it("shows it before a press, wherever that is, which finds the field as the page has it", () => {
+          const { t, press } = wider();
+          press();
+          const button = t.doc.createElement("button");
+          button.closest = ((selector: string) =>
+            selector.includes("send") ? null : button) as never;
+          t.doc.emit(fakeEvent("touchstart", { target: button }));
+          expect(t.read()).toEqual({ text: "one\n", anchor: 4, head: 4 });
+          t.doc.emit(fakeEvent("touchend", { target: button }));
+          t.settle("one\n");
+          expect(t.read()).toEqual({ text: "one\n", anchor: 4, head: 4 });
+          t.type("two");
+          expect(t.log()).toEqual([key, "char:t", "char:w", "char:o"]);
+        });
+
+        it("shows it in a field that the person has left, and leaves the caret where they went", async () => {
+          const { t, press } = wider();
+          press();
+          t.other.focus();
+          t.emit("focusout");
+          await Promise.resolve();
+          const [write, writes] = [t.editable!.field.write, [] as [string, boolean][]];
+          t.editable!.field.write = (text, sel, isAway = false) => (
+            writes.push([text, isAway]),
+            write(text, sel)
+          );
+          t.settle("one\n");
+          t.advance(LAYOUT_MS);
+          expect(t.read().text).toBe("one\n");
+          expect(writes).toEqual([["one\n", true]]);
+        });
+
+        it("does not wait where the page moved the field for something else, or it was not there", () => {
+          const { t, box, press, plays } = wider();
+          const back = () => {
+            t.edit("deleteContentBackward", "one");
+            t.settle("one");
+            plays(200);
+            t.advance(5_000);
+          };
+          box.left = 60;
+          press();
+          t.settle("one\n");
+          // Once, by chance.
+          plays(260);
+          back();
+          press();
+          t.settle("one\n");
+          expect(t.read().text).toBe("one");
+          t.advance(LAYOUT_MS);
+          t.advance(5_000);
+          plays(200);
+          back();
+          press();
+          expect(t.read().text).toBe("one\n");
+          plays(0);
+          t.settle("one\n");
+          back();
+          press();
+          expect(t.read().text).toBe("one\n");
+        });
+
+        it("shows it at once again where the page has left the field as it was", () => {
+          const { t, press } = wider();
+          press();
+          t.advance(LAYOUT_MS);
+          t.settle("one\n");
+          t.edit("deleteContentBackward", "one");
+          t.settle("one");
+          t.advance(5_000);
+          press();
+          t.settle("one\n");
+          t.edit("deleteContentBackward", "one");
+          t.settle("one");
+          press();
+          expect(t.read().text).toBe("one\n");
+        });
+      },
+    );
+
     it("and never takes what the page's changes left here for its text", () => {
       const t = started("one");
       // A list, which the page made of the line, in nodes that are not here any more.
@@ -2384,7 +2818,7 @@ describe("hybrid input: editing hosts", () => {
     t.type("abcd");
     t.settle("abcd");
     t.set("abcd", 3);
-    t.hybrid.look();
+    t.hybrid.look(7);
     // Its nodes are new, and the caret somewhere in them.
     t.set("abcd", 0);
     t.hybrid.patched();
@@ -2399,13 +2833,63 @@ describe("hybrid input: editing hosts", () => {
     t.other.focus();
     t.emit("focusout");
     await Promise.resolve();
-    t.hybrid.look();
+    // The page has its focus there still, as with a button that takes none.
+    expect(t.hybrid.look(7)).toBe(true);
     // As the caret is put into the new nodes, the browser moves the focus there, before the caret.
     t.set("ab\n", 0);
     t.focus();
     t.set("ab\n", 3);
     t.hybrid.patched();
     expect(t.read()).toEqual({ text: "ab\n", anchor: 3, head: 3 });
+  });
+
+  it("has the focus come back to no other editor than the page's, once that has the last press", () => {
+    let isPressed = true;
+    const t = setup({ editable: true, pressOutstanding: () => isPressed });
+    expect(t.hybrid.look(7)).toBe(false);
+    isPressed = false;
+    expect(t.hybrid.look(7)).toBe(true);
+    expect(t.hybrid.look(8)).toBe(false);
+    t.hybrid.remoteFocus(null);
+    expect(t.hybrid.look(7)).toBe(false);
+  });
+
+  it("has the focus come back after a click that sends, but for no tap, nor after another press", () => {
+    const t = setup({ editable: true });
+    t.hybrid.remoteFocus(null);
+    const send = t.doc.createElement("button");
+    send.closest = () => send;
+    const press = (type: string, target: unknown) =>
+      t.doc.emit(fakeEvent(type, { target: target as never }));
+    const sent = (...types: string[]) => {
+      t.focus();
+      t.type("a");
+      for (const type of types) press(type, send);
+      return t.hybrid.look(7);
+    };
+    expect(sent("mousedown")).toBe(true);
+    press("mousedown", t.other);
+    expect(t.hybrid.look(7)).toBe(false);
+    // With the click that a browser makes of a tap.
+    expect(sent("touchstart", "touchend", "mousedown")).toBe(false);
+    t.advance(2_000);
+    expect(sent("mousedown")).toBe(true);
+  });
+
+  it("takes no new editor for the one that a button was pressed beside", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("one");
+    t.settle("one");
+    const plus = t.doc.createElement("button");
+    plus.closest = ((selector: string) => (selector.includes("send") ? null : plus)) as never;
+    t.doc.emit(fakeEvent("mousedown", { target: plus }));
+    t.type("x");
+    t.clear();
+    t.doc.body.append(t.next);
+    t.next.focus();
+    expect(t.hybrid.handOver(t.field as never, t.next as never)).toBe(false);
+    expect(t.nextState.text).toBe("");
   });
 
   it("goes on, with text and caret, in the editor the page puts in place of the one typed in", () => {
@@ -2426,6 +2910,107 @@ describe("hybrid input: editing hosts", () => {
     expect(t.nextState).toEqual({ text: "jakl", anchor: 2, head: 2 });
     expect(t.hybrid.model()).toMatchObject({ text: "jakl", anchor: 2, head: 2, selKnown: true });
     expect(t.log()).toEqual([]);
+  });
+
+  describe.each([true, false])(
+    "in a field that the page puts in another place (editor: %s)",
+    (editable) => {
+      it("goes on at the caret, with what the page has not got yet", () => {
+        const t = setup({ editable });
+        t.focus();
+        t.type("hello");
+        t.settle("hello");
+        t.set("hello", 2);
+        t.type("ab");
+        t.clear();
+        const old = t.field;
+        t.moved("heallo");
+        expect(t.read()).toEqual({ text: "heabllo", anchor: 4, head: 4 });
+        expect(t.doc.activeElement).toBe(t.field);
+        // Told later that the page has its focus there, it is not taken for a new one.
+        expect(t.hybrid.handOver(old as never, t.field as never)).toBe(true);
+        t.type("c");
+        expect(t.log()).toEqual(["char:c"]);
+        expect(t.hybrid.model()).toMatchObject({ text: "heabcllo", anchor: 5, head: 5 });
+      });
+
+      it("goes on at the caret where the page has everything", () => {
+        const t = setup({ editable });
+        t.focus();
+        t.type("hello");
+        t.settle("hello");
+        t.clear();
+        t.moved("hello");
+        t.type("!");
+        expect(t.log()).toEqual(["char:!"]);
+        expect(t.read()).toEqual({ text: "hello!", anchor: 6, head: 6 });
+      });
+
+      it("takes the page's word for its text once nothing is on its way", () => {
+        const t = setup({ editable });
+        t.focus();
+        t.type("hello");
+        t.settle("hello");
+        t.moved("");
+        expect(t.read().text).toBe("");
+      });
+
+      it("keeps the letters of an open composition, which ends there", () => {
+        const t = setup({ editable });
+        t.focus();
+        t.type("a");
+        t.settle("a");
+        t.clear();
+        t.emit("compositionstart", { data: "" });
+        t.set("ani");
+        t.emit("input", { isComposing: true, inputType: "insertCompositionText" });
+        t.moved("a");
+        expect(t.read()).toEqual({ text: "ani", anchor: 3, head: 3 });
+        expect(t.log()).toEqual(["text:ni"]);
+        t.type("b");
+        expect(t.log()).toEqual(["text:ni", "char:b"]);
+      });
+    },
+  );
+
+  it("goes on after what was typed since Enter in the editor that the page mounts for the next message", () => {
+    for (const typed of ["", "mess"]) {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("one");
+      t.settle("one");
+      pressEnter(t);
+      t.type(typed);
+      t.clear();
+      t.doc.body.append(t.next);
+      t.next.focus();
+      t.emit("focusin", { target: t.next });
+      expect(t.hybrid.handOver(t.field as never, t.next as never)).toBe(true);
+      const caret = typed.length;
+      expect(t.hybrid.model()).toMatchObject({ text: typed, anchor: caret, selKnown: true });
+      expect(t.log()).toEqual([]);
+    }
+  });
+
+  it("goes on in the editor that the page mounts with the text for a line break", () => {
+    for (const typed of ["", "t"]) {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("one");
+      t.settle("one");
+      pressEnter(t);
+      t.type(typed);
+      t.clear();
+      t.doc.body.append(t.next);
+      t.next.focus();
+      Object.assign(t.nextState, { text: "one\n", anchor: 0, head: 0 });
+      t.emit("focusin", { target: t.next });
+      expect(t.hybrid.handOver(t.field as never, t.next as never)).toBe(true);
+      const [text, caret] = [`one\n${typed}`, 4 + typed.length];
+      expect(t.nextState).toEqual({ text, anchor: caret, head: caret });
+      expect(t.hybrid.model()).toMatchObject({ text, anchor: caret, selKnown: true });
+      expect(t.log()).toEqual([]);
+    }
   });
 
   it("takes the page's word for an editor put in place of one with nothing on its way", () => {
@@ -2601,7 +3186,7 @@ describe("hybrid input: a page that answers later than one types", () => {
     page.gets();
     pressEnter(t);
     breakLine(t);
-    expect(t.broke).toEqual([0, 3, 4, 5]);
+    expect(t.broke).toEqual([3, 4, 5]);
   });
 
   it("goes on in a text area whose last Enter sent, with no break that the page does not have", () => {

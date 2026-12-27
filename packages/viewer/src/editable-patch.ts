@@ -30,6 +30,8 @@ export interface EditablePatchOptions {
    * (Meta and a FullSnapshot of the path to the node).
    */
   events: readonly eventWithTime[];
+  /** The page has its focus in the editor: where it was left here, the focus comes back. */
+  isFocusedThere: boolean;
   /** Where the hidden replay is built for the moment it takes. */
   host: HTMLElement;
 }
@@ -114,9 +116,9 @@ export function patchEditable(options: EditablePatchOptions): boolean {
           target.setAttribute(attribute.name, attribute.value);
     }
     // Where the editor has no focus (a press on a button took it), the caret in it is from before that. It
-    // brings the focus back with it, and typing goes on at the end.
+    // brings the focus back with it, and typing goes on at the end: not where the person has gone elsewhere.
     if (fromEnd !== null && isFocused) placeCaretFromEnd(target, fromEnd);
-    else if (fromEnd !== null) caretToEnd(target);
+    else if (fromEnd !== null && options.isFocusedThere) caretToEnd(target);
     return true;
   } catch {
     return false;

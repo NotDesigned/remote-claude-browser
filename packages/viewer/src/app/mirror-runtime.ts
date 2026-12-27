@@ -289,6 +289,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     send: sendDomInput,
     lastStamped: sequencer.lastStamped,
     outstanding: sequencer.outstanding,
+    pressOutstanding: sequencer.pressOutstanding,
     getNodeId: replayNodeId,
     nodeFor: replayNode,
     site: () => /^\w+:\/\/[^/]+/.exec(pageUrls.get(activeTab() ?? "") ?? "")?.[0] ?? "",

@@ -8,14 +8,21 @@
 //   text    the field here shows no text that the page's neither has had nor gets: none is gone that was
 //           typed and not sent, none is there twice, and no message that was sent is there again.
 //           What Enter does in a field only the page knows: at the first one, and only there, the field
-//           may be wrong until the page has answered, a round trip and ANSWER_MS
+//           may be wrong until the page has answered, a round trip and ANSWER_MS; but as long as nothing
+//           is typed after it, the text is not gone in the first HOLD_MS
 //   lines   nor is it ever taller than the page's with what was typed, or with what was typed before, or
 //           lower than that with the same text
 //   height  its box is as high as the page's, a round trip and SETTLE_MS later at the latest
+//   break   where the page breaks a line at Enter, that shows a round trip and ANSWER_MS later at the latest
+//   layout  what is in the composer (`card`) beside the lines, the place of the field and of its buttons and
+//           the room around them, is as on the page, no later than that; and where the page changes it for a
+//           line break, the two show in one step, STEP_MS apart at most, unless one types on or presses something
+//   focus   it does not come back to a field that the person left by a press, unless that sent the text, they
+//           type on, or the page brings it
 //   caret   the line of the caret is in sight, CARET_MS later at the latest; and the caret stands where the
 //           page's does, once neither has changed for a round trip and REST_MS
-//   place   the field moves on the screen by no more than the height that it gains or loses, also over a
-//           phone's keyboard, and the page's send button stays in sight
+//   place   the field moves on the screen by no more than the height that it gains or loses, but for a new
+//           layout, also over a phone's keyboard, and the page's send button stays in sight
 // Letters that an IME composes are not the page's yet: what they are put in place of counts. Where a run knows better, it says
 // so (`allow`), and why: which texts the field may show that the page never has, or that it may be behind
 // the page.
@@ -24,6 +31,8 @@ import type { SlowLinkConfig } from "./slow-link.mts";
 
 const ANSWER_MS = 100;
 const SETTLE_MS = 300;
+const HOLD_MS = 300;
+const STEP_MS = 50;
 const CARET_MS = 100;
 /** The person's caret is told once it stands still (SELECTION_SETTLE_MS), and then walked there. */
 const REST_MS = 900;
@@ -39,6 +48,9 @@ interface Look {
   /** How high its text is, and its box. */
   tall: number;
   box: number;
+  /** The composer beside its lines: how much higher it is, and where the field and the buttons are in it. */
+  layout: string;
+  isFocused: boolean;
   /** Where in the text the caret is; null while the field has no focus. */
   caret: number | null;
   /** Its line is in the part that shows, and that part is there on the screen. */
@@ -51,8 +63,13 @@ interface Look {
 interface Trail {
   looks: Look[];
   allowed: Array<Allowance & { from: number; to: number }>;
-  /** Enter was pressed at these times, and these messages were sent. */
+  /** Enter was pressed at these times, and the field, or something else. */
   enters: number[];
+  presses: Array<{ at: number; isField: boolean; isSend: boolean }>;
+  /** Shift+Enter was, and any key. */
+  breaks: number[];
+  keys: number[];
+  /** These messages were sent. */
   sent: Array<{ at: number; text: string }>;
   end: number;
 }
@@ -69,8 +86,8 @@ export interface Allowance {
 }
 
 /** A string, so that the bundler's helpers stay out of it. `where`: the document the field is in. */
-const LOOK = String.raw`(selector, where) => {
-  const trail = (window.__typingWatch = { looks: [], allowed: [], enters: [], sent: [], end: 0 });
+const LOOK = String.raw`(selector, where, card) => {
+  const trail = (window.__typingWatch = { looks: [], allowed: [], enters: [], presses: [], breaks: [], keys: [], sent: [], end: 0 });
   const BLOCK = /^(P|DIV|LI|H[1-6]|PRE|BLOCKQUOTE|UL|OL)$/;
   const textOf = (node) => {
     if (node.nodeType === 3) return node.data;
@@ -106,6 +123,14 @@ const LOOK = String.raw`(selector, where) => {
     const enter = () => trail.enters.push(now());
     doc.addEventListener("keydown", (event) => event.key === "Enter" && !event.shiftKey && enter(), true);
     doc.addEventListener("beforeinput", (event) => event.inputType === "insertParagraph" && enter(), true);
+    const isIn = (target, selector) => !!target.closest?.(selector);
+    const press = ({ target }) => trail.presses.push({ at: now(), isField: isIn(target, selector), isSend: isIn(target, "#send") });
+    const typed = (event) => {
+      trail.keys.push(now());
+      if (event.key === "Enter" && event.shiftKey) trail.breaks.push(now());
+    };
+    for (const type of ["keydown", "beforeinput", "compositionstart"]) doc.addEventListener(type, typed, true);
+    doc.addEventListener("pointerdown", press, true);
   };
   // A text area does not say where its lines are: a copy of its text does, which is not in the page.
   const ruler = document.createElement("div");
@@ -175,11 +200,24 @@ const LOOK = String.raw`(selector, where) => {
     const onScreen = (y) => Math.round((outer?.top ?? 0) + y * scale);
     const seen = field.value === undefined && part ? part : box;
     const send = doc.querySelector("#send")?.getBoundingClientRect();
+    const around = card && field.closest(card)?.getBoundingClientRect();
+    const placed = around
+      ? [
+          around.height - (seen.bottom - seen.top),
+          ...[box.left - around.left, box.width, around.bottom - seen.bottom],
+          ...[...field.closest(card).querySelectorAll("button")].flatMap((node) => {
+            const it = node.getBoundingClientRect();
+            return [it.left - around.left, it.width, it.height, around.bottom - it.bottom];
+          }),
+        ]
+      : [];
     const visible = window.visualViewport;
     const next = {
       text: text.replace(/\u00a0/g, " "),
       tall: Math.round(tall),
       box: Math.round(box.height),
+      layout: placed.map(Math.round).join(" "),
+      isFocused,
       caret: isFocused && !composed ? caret : null,
       isCaretSeen,
       top: onScreen(seen.top),
@@ -205,8 +243,8 @@ const LOOK = String.raw`(selector, where) => {
 /** The field here: the replay's own, whichever it is by then. */
 const HERE = `document.querySelector("#mirror-host .mirror-stage:not([data-parked]) iframe")?.contentDocument`;
 /** The page's, looked at after every change: several keys may come to it within one frame. */
-const THERE = String.raw`(selector, sentIn) => {
-  const { look, trail, now } = (${LOOK})(selector, () => document);
+const THERE = String.raw`(selector, sentIn, card) => {
+  const { look, trail, now } = (${LOOK})(selector, () => document, card);
   let told = window[sentIn]?.length ?? 0;
   const see = () => {
     for (const text of (window[sentIn] ?? []).slice(told)) trail.sent.push({ at: now(), text });
@@ -221,8 +259,15 @@ const THERE = String.raw`(selector, sentIn) => {
 
 const isSame = (a: string, b: string) => {
   // What the fixture's input rules make other text of, once the page has it.
-  const plain = (text: string) => text.replace(/[-—*]/g, "");
+  const plain = (text: string) => text.replace(/^- /gm, "").replace(/[-—*]/g, "");
   return plain(a) === plain(b);
+};
+/** The same, but for what rounding makes of it. */
+const isLike = (one: string, other: string) => {
+  const [here, there] = [one, other].map((layout) => layout.split(" ").map(Number));
+  return (
+    here!.length === there!.length && here!.every((px, index) => Math.abs(px - there![index]!) <= 2)
+  );
 };
 const show = (text: string) => JSON.stringify(text.length > 60 ? `${text.slice(0, 60)}…` : text);
 
@@ -287,7 +332,9 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
     const { from, what, shown, has, looks } = wrong;
     wrong = null;
     // Until the page has answered the first Enter, and no longer.
-    if (from >= first && end <= first + trip + ANSWER_MS) return;
+    const isGone = looks.some(({ text, isComposing }) => text === "" && !isComposing);
+    const isEarly = from < first + HOLD_MS && isGone;
+    if (from >= first && end <= first + trip + ANSWER_MS && !isEarly) return;
     const isAllowed = ({ texts }: Allowance) => looks.every(({ text }) => texts?.includes(text));
     if (isGuessed(from, end) || allowedAt(from).some(isAllowed)) return;
     const since =
@@ -299,10 +346,12 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
     );
   };
   for (const [index, look] of here.looks.entries()) {
+    // Nothing comes to the page while the link is down.
+    const next = there.looks.find((state) => state.at > look.at)?.at ?? look.at;
     const later = states.findIndex(
       (state, n) =>
         n >= at &&
-        state.at <= look.at + trip + TAKEN_MS &&
+        state.at <= next + trip + TAKEN_MS &&
         state.texts.some((text) => isSame(text, look.text)),
     );
     // Taller than what the page has now, or will have of what is typed: never, not even at first.
@@ -347,9 +396,9 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
   for (const { at, isSendSeen, end } of stretches(here, "isSendSeen"))
     if (!isSendSeen && here.looks[0]!.isSendSeen)
       fault(at, `place: the send button is out of sight for ${Math.round(end - at)} ms`);
-  for (const [index, { at, top, bottom }] of here.looks.entries()) {
+  for (const [index, { at, top, bottom, layout }] of here.looks.entries()) {
     const last = here.looks[index - 1];
-    if (last === undefined) continue;
+    if (last === undefined || !isLike(last.layout, layout)) continue;
     const [up, down] = [top - last.top, bottom - last.bottom];
     const grown = Math.abs(bottom - top - (last.bottom - last.top));
     if (Math.max(Math.abs(up), Math.abs(down)) > grown + 2)
@@ -366,17 +415,75 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
           `caret: it stands at ${one.caret} of ${show(one.text)}, the page's at ${other.caret}`,
         );
     }
-  // Every moment here, against all the heights the page's box has around it.
-  const boxes = stretches(there, "box");
-  for (const { at, box, end } of stretches(here, "box")) {
-    let from = at;
-    for (const [index, state] of boxes.entries()) {
-      const isLast = index === boxes.length - 1;
-      if (Math.abs(state.box - box) > 2 || state.at - trip - SETTLE_MS > from) continue;
-      from = isLast ? Infinity : Math.max(from, state.end + trip + SETTLE_MS);
+  /** Every moment here, against all that the page has around it. */
+  const follows = (key: "box" | "layout", isNear: (here: Look, there: Look) => boolean) => {
+    const theirs = stretches(there, key);
+    return stretches(here, key).flatMap((look) => {
+      if (allowedAt(look.at).some((it) => it.isBehind)) return [];
+      let from = look.at;
+      for (const [index, state] of theirs.entries()) {
+        const isLast = index === theirs.length - 1;
+        if (!isNear(look, state) || state.at - trip - SETTLE_MS > from) continue;
+        from = isLast ? Infinity : Math.max(from, state.end + trip + SETTLE_MS);
+      }
+      const ms = Math.round(look.end - from);
+      return ms > 0 ? [{ look, from, ms }] : [];
+    });
+  };
+  for (const { look, from, ms } of follows(
+    "box",
+    (one, other) => Math.abs(one.box - other.box) <= 2,
+  ))
+    fault(from, `height: the field is ${look.box} px high for ${ms} ms, the page's is not`);
+  for (const { look, from, ms } of follows("layout", (one, other) =>
+    isLike(one.layout, other.layout),
+  ))
+    // Shorter than that it is on its way (a transition).
+    if (ms > STEP_MS)
+      fault(from, `layout: the composer is ${look.layout} for ${ms} ms, the page's is not`);
+  /** The looks with another layout than before; not those that go on with that, bit by bit. */
+  const moves = here.looks.filter(
+    ({ at, layout }, index) =>
+      index > 0 && !isLike(layout, here.looks[index - 1]!.layout) && at > start,
+  );
+  const steps = moves.filter(({ at }, index) => index === 0 || at - moves[index - 1]!.at > STEP_MS);
+  for (const enter of [...here.enters, ...here.breaks]) {
+    const first = here.looks.findLastIndex(({ at }) => at <= enter);
+    const last = here.looks[first];
+    const index = here.looks.findIndex((look, n) => n > first && look.text !== last?.text);
+    const shown = here.looks[index];
+    if (last === undefined || allowedAt(enter).length > 0) continue;
+    const isBreak = ({ text }: Look, n: number, all: Look[]) => text === `${all[n - 1]?.text}\n`;
+    const theirs = there.looks.find((look, n, all) => look.at >= enter && isBreak(look, n, all));
+    // Typed on, or another key than that one's.
+    if (theirs === undefined || shown?.text !== `${last.text}\n` || shown.isComposing) continue;
+    const due = Math.max(enter + trip, theirs.at + link.rttMs / 2 + late);
+    if (shown.at > due + ANSWER_MS)
+      fault(enter, `break: the line breaks ${Math.round(shown.at - enter)} ms after Enter`);
+    const next = here.looks.slice(index).find(({ text }) => text !== shown.text)?.at ?? Infinity;
+    const until = Math.min(next, shown.at + trip + SETTLE_MS);
+    for (const { at } of steps) {
+      if (at < enter || at > until || Math.abs(at - shown.at) <= STEP_MS) continue;
+      // Nor after a press, before which the field shows all that it will.
+      if (here.presses.some((press) => press.at > enter && press.at < at)) continue;
+      const ms = Math.round(Math.abs(at - shown.at));
+      const when = at < shown.at ? "after" : "before";
+      fault(shown.at, `layout: the line breaks ${ms} ms ${when} the composer moves`);
     }
-    const ms = Math.round(end - from);
-    if (ms > 0) fault(from, `height: the field is ${box} px high for ${ms} ms, the page's is not`);
+  }
+  for (const { at, isField, isSend } of here.presses) {
+    if (isField || isSend) continue;
+    const back = here.presses.find((press) => press.isField && press.at > at)?.at ?? Infinity;
+    const since = here.looks.filter((look) => look.at >= at && look.at < back);
+    const left = since.findIndex(({ isFocused }) => !isFocused);
+    const again = left < 0 ? undefined : since.slice(left).find(({ isFocused }) => isFocused);
+    if (again === undefined || here.keys.some((key) => key > at && key <= again.at)) continue;
+    const known = Math.max(again.at, at + trip);
+    if (there.looks.findLast((look) => look.at <= known)?.isFocused) continue;
+    fault(
+      again.at,
+      `focus: it is in the field again ${Math.round(again.at - at)} ms after a press elsewhere`,
+    );
   }
   return faults.sort((a, b) => a.at - b.at).map(({ what }) => what);
 }
@@ -385,10 +492,11 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
 export async function watchTyping(
   viewer: Page,
   page: { evaluate(expression: string): Promise<unknown> },
-  { selector = "#composer", sentIn = "sentMessages", link }: WatchOptions,
+  { selector = "#composer", sentIn = "sentMessages", card = "", link }: WatchOptions,
 ) {
-  await page.evaluate(`(${THERE})(${JSON.stringify(selector)}, ${JSON.stringify(sentIn)})`);
-  await viewer.evaluate(`(${LOOK})(${JSON.stringify(selector)}, () => ${HERE}).look()`);
+  const [field, sent, around] = [selector, sentIn, card].map((name) => JSON.stringify(name));
+  await page.evaluate(`(${THERE})(${field}, ${sent}, ${around})`);
+  await viewer.evaluate(`(${LOOK})(${field}, () => ${HERE}, ${around}).look()`);
   const trailOf = `JSON.stringify(window.__typingWatch)`;
   /** What broke a rule. */
   const faults = async (): Promise<string[]> => {
@@ -422,5 +530,7 @@ interface WatchOptions {
   selector?: string;
   /** The page's list of the messages sent, by its name on the window. */
   sentIn?: string;
+  /** What the field stands in with its buttons. */
+  card?: string;
   link: SlowLinkConfig;
 }
