@@ -793,7 +793,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       return;
     }
     const by = local.head - session.model.head;
-    session.arrowMoved = by !== 0;
+    session.arrowMoved ||= by !== 0;
     for (const guess of markOf(session)?.guesses ?? []) {
       const caret = Math.max(0, Math.min(guess.page.text.length, guess.page.head + by));
       guess.page = { ...guess.page, anchor: caret, head: caret };
@@ -1323,6 +1323,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
 
   /** Up or Down: also to the page, where it may do something else. */
   const sendArrow = (session: Session, event: KeyboardEvent) => {
+    if (!session.arrowed) session.arrowMoved = false;
     if (forwardKey(session, event, true)) session.arrowed = session.arrowing = true;
   };
 
@@ -1336,8 +1337,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     event: KeyboardEvent | null,
     isFull = false,
   ) => {
-    const isMoved = session.arrowed && session.arrowMoved;
-    const menu = menuOpenFor(session.field.element) || (session.arrowed && !isMoved);
+    const menu = menuOpenFor(session.field.element);
+    const { arrowed } = session;
     settleWaiting(session);
     commit(session, true);
     syncSelection(session, true);
@@ -1357,7 +1358,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     else options.send(keyMessage(tab, "up", "Enter", "Enter", mods));
     if (lab) lab.enters += 1;
     session.arrowed = false;
-    if (menu || isMoved) session.rewritten = true;
+    if (menu || arrowed) session.rewritten = true;
     // Enter in a page menu picks from it: nothing is sent.
     if (menu) {
       if (lab) lab.menuKeys += 1;
@@ -1372,8 +1373,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (session.field.kind === "editable") options.echo?.sent(editableFocus(session));
     if (session.field.text() !== session.model.text) return dropMark();
     const breaks = mods === 0 && breaksLine(session);
-    // Nor is a text let go that a menu may take the Enter for.
-    const did = breaks && !isFull ? "broke" : isFull || isMoved ? "kept" : emptiesAt(session);
+    // A menu that says nothing of itself may have taken Up or Down before, and takes the Enter then.
+    const isKept = isFull || (arrowed && !breaks);
+    const did = isKept ? "kept" : breaks ? "broke" : emptiesAt(session);
     entered(session, mods === 0 ? "enter" : "send", did, iseq);
     if (isFull && mark !== null) mark.loose = true;
     showModel(session);

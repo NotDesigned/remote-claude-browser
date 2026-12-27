@@ -1310,6 +1310,20 @@ describe("hybrid input: the page's changes", () => {
       expect(t.read()).toEqual({ text: "ab\nx\ncd", anchor: 4, head: 4 });
     });
 
+    it("and shows a break at the page's word where a menu might have taken the arrow", () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("ab");
+      t.settle("ab");
+      arrow(t, "ArrowDown");
+      pressEnter(t);
+      const entered = t.stamped();
+      t.type("cd");
+      expect(t.read().text).toBe("abcd");
+      t.settle("ab\n", undefined, 7, undefined, entered);
+      expect(t.read()).toEqual({ text: "ab\ncd", anchor: 5, head: 5 });
+    });
+
     it("and takes the page's caret along where the text ends in an empty line", () => {
       const t = setup();
       t.focus();
@@ -1971,8 +1985,9 @@ describe("hybrid input: editing hosts", () => {
     t.set("hi @hi Anna ", 4);
     t.settle("hi Anna ", [8, 8]);
     expect(t.read().text).toBe("hi @");
+    // It goes in where the pick has left the page's caret.
     t.type("x");
-    expect(t.log()).toEqual(["Ctrl+a", "ArrowRight", "char:x"]);
+    expect(t.log()).toEqual(["char:x"]);
     t.settle("hi Anna x");
     t.set("hi Anna x", 9);
     t.hybrid.patched();
