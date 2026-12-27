@@ -306,9 +306,19 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     passed(field, offset) {
       const [tab, replayer, line] = [activeTab(), mirror.getReplayer(), field.line(offset)];
       if (tab === null || replayer === null || line === null) return;
-      for (const box of scrolledFor(field.element, line)) {
+      for (const { box } of scrolledFor(field.element, line)) {
         const at = replayScroller(replayer, box);
         if (at !== null) scroll.back(tab, at.nodeId);
+      }
+    },
+    broke(field, offset) {
+      const [replayer, line] = [mirror.getReplayer(), field.line(offset)];
+      if (replayer === null || line === null) return;
+      for (const { box, to } of scrolledFor(field.element, line)) {
+        const at = showsField(box, field.element) ? replayScroller(replayer, box) : null;
+        if (at === null) continue;
+        box.scrollTop = to;
+        scroll.expectReplayScroll(at.nodeId, at.read().x, at.read().y);
       }
     },
     reconcile: reconcileEditor,

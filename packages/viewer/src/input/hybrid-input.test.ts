@@ -64,6 +64,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
   const echoed: number[] = [];
   const reconciles: number[] = [];
   const passed: number[] = [];
+  const broke: number[] = [];
   const pastedFiles: File[][] = [];
   const hybrid = createHybridInput({
     active: () => true,
@@ -82,6 +83,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
       sent: () => undefined,
     },
     passed: (_field, offset) => passed.push(offset),
+    broke: (_field, offset) => broke.push(offset),
     reconcile: () => {
       reconciles.push(stamped);
       return true;
@@ -223,6 +225,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
     echoed,
     reconciles,
     passed,
+    broke,
     pastedFiles,
     read,
     set,
@@ -2397,6 +2400,18 @@ describe("hybrid input: a page that answers later than one types", () => {
     expect(t.read()).toEqual({ text: "\n\nabc", anchor: 5, head: 5 });
     expect(page.at.field).toEqual({ text: "\n\nabc", anchor: 5, head: 5 });
     expect(t.log()).toEqual(["Enter", "Enter", "char:a", "char:b", "char:c"]);
+  });
+
+  it("has the line shown that it breaks itself, as a browser does only for what is typed", () => {
+    const t = setup({ editable: true });
+    const page = live(t, () => "break");
+    t.focus();
+    t.type("ab");
+    pressEnter(t);
+    page.gets();
+    pressEnter(t);
+    breakLine(t);
+    expect(t.broke).toEqual([0, 3, 4, 5]);
   });
 
   it("goes on in a text area whose last Enter sent, with no break that the page does not have", () => {

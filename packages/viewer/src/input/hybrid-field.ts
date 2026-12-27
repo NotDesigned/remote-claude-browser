@@ -252,8 +252,9 @@ export function domField(element: Element): HybridField | null {
     surround(before, after) {
       const lines = (text: string) => text.split("\n").map((line) => lineOf(doc, line));
       const [rest = "", ...below] = after.split("\n");
-      const last = host.lastElementChild;
-      const line = last !== null && EDITABLE_BLOCK.test(last.nodeName) ? last : host;
+      // Text stands beside the lines where a browser took the last of them out (Backspace).
+      const last = host.lastChild;
+      const line = last !== null && EDITABLE_BLOCK.test(last.nodeName) ? (last as Element) : host;
       if (rest !== "") {
         dropPlaceholder(line);
         line.append(rest);
@@ -276,9 +277,10 @@ export function domField(element: Element): HybridField | null {
       range.setStart(at.container, at.offset);
       const [line] = range.getClientRects();
       if (line !== undefined) return line;
-      // An empty line has none of its own.
+      // An empty line has none of its own: the break that keeps it open does.
       const { container } = at;
-      return (isElement(container) ? container : container.parentElement!).getBoundingClientRect();
+      const there = [container.childNodes[at.offset] ?? null, container].find(isElement);
+      return (there ?? container.parentElement!).getBoundingClientRect();
     },
   };
 }

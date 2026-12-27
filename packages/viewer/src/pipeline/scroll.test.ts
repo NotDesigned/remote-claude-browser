@@ -399,15 +399,15 @@ describe("the page's caret walked through lines out of sight here", () => {
 
   it("moves the box that hides the line, and not the page, where the box then shows it", () => {
     const { inner, moved } = composer();
-    expect(moved(23)).toEqual([inner]);
-    expect(moved(0)).toEqual([inner]);
+    expect(moved(23)).toEqual([{ box: inner, to: 180 }]);
+    expect(moved(0)).toEqual([{ box: inner, to: 0 }]);
     expect(moved(12)).toEqual([]);
   });
 
   it("moves the page as well where the box is out of sight", () => {
     const { inner, page, moved } = composer(100);
     inner.getBoundingClientRect = () => ({ top: 700, bottom: 1_000 });
-    expect(moved(40)).toEqual([inner, page]);
+    expect(moved(40).map(({ box }) => box)).toEqual([inner, page]);
   });
 
   it("sends the page's box back, and does not follow it meanwhile", () => {

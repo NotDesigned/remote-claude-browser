@@ -488,11 +488,11 @@ export function resolveScrollTarget(
   return null;
 }
 
-/** The scrollers around a field that its browser moves to show a line of it. */
-export function scrolledFor(field: Element, line: Pick<DOMRect, "top" | "bottom">): Element[] {
+/** The scrollers around a field that its browser moves to show a line of it, and how far down. */
+export function scrolledFor(field: Element, line: Pick<DOMRect, "top" | "bottom">) {
   const doc = field.ownerDocument;
   const view = doc.defaultView!;
-  const moved: Element[] = [];
+  const moved: { box: Element; to: number }[] = [];
   let { top, bottom } = line;
   for (let box: Element | null = field; box !== null; box = box.parentElement) {
     const isPage = box === doc.scrollingElement;
@@ -503,7 +503,7 @@ export function scrolledFor(field: Element, line: Pick<DOMRect, "top" | "bottom"
     const end = box.scrollHeight - box.clientHeight;
     const shift = Math.max(0, Math.min(end, box.scrollTop + by)) - box.scrollTop;
     if (Math.abs(shift) <= SCROLL_MATCH_EPSILON_PX) continue;
-    moved.push(box);
+    moved.push({ box, to: box.scrollTop + shift });
     top -= shift;
     bottom -= shift;
   }

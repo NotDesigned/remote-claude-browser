@@ -155,6 +155,11 @@ export interface HybridInputOptions {
    * of sight here, the page's browser scrolled to it first.
    */
   passed?(field: HybridField, offset: number): void;
+  /**
+   * Lines were written into an editing host here, and the caret is there now: a browser keeps it in
+   * sight only where the person types.
+   */
+  broke?(field: HybridField, offset: number): void;
   /** Asks for the page's copy of the focused editing host (the mirror's editable patch). */
   reconcile?(nodeId?: number): boolean;
   onPasteFiles?(files: File[]): void;
@@ -1341,6 +1346,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   const writeLines = (session: Session, text: string, sel: Sel) => {
     session.localSel = sel;
     session.field.write(text, sel);
+    if (session.field.kind === "editable") options.broke?.(session.field, sel.head);
   };
   /** The field here shows the model, with its caret where that is once Enter has changed the text. */
   const showModel = (session: Session) => {
