@@ -53,6 +53,7 @@ import {
   collectSerializedNodeIds,
   diverged,
   forgetSubtree,
+  isLine,
   noSuppressedEdits,
   recordAddedTexts,
   serializedText,
@@ -163,8 +164,11 @@ export interface EchoFilterOptions {
    * the replay does not apply it.
    */
   ownsValue?(nodeId: number, text: string): boolean;
-  /** Every page change of the document's nodes (the ids it removes, adds under, changes), as it comes. */
-  onMutation?(ids: readonly number[]): void;
+  /**
+   * Every page change of the document's nodes (the ids it removes, adds under, changes), as it comes, and
+   * the editors, or nodes of one, that it puts another line into.
+   */
+  onMutation?(ids: readonly number[], lines: readonly number[]): void;
 }
 
 /** A field's text as the page's editHash sees it. */
@@ -358,6 +362,12 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
     }, remaining);
   };
 
+  /** The editor typed into that a node of the page's is in, which this replay may never have got. */
+  const hostOf = (id: number): number => {
+    for (const [nodeId, { subtreeNodeIds }] of nodes) if (subtreeNodeIds?.has(id)) return nodeId;
+    return id;
+  };
+
   const filter = ((event: eventWithTime, ctx: PipelineCtx): eventWithTime | null => {
     if (event.type !== EventType.IncrementalSnapshot) return event;
     const data = event.data;
@@ -372,13 +382,16 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
     }
     if (data.source === IncrementalSource.Mutation) {
       if (options.onMutation !== undefined)
-        options.onMutation([
-          ...data.removes.map((mutation) => mutation.id),
-          ...data.removes.map((mutation) => mutation.parentId),
-          ...data.adds.map((mutation) => mutation.parentId),
-          ...data.texts.map((mutation) => mutation.id),
-          ...data.attributes.map((mutation) => mutation.id),
-        ]);
+        options.onMutation(
+          [
+            ...data.removes.map((mutation) => mutation.id),
+            ...data.removes.map((mutation) => mutation.parentId),
+            ...data.adds.map((mutation) => mutation.parentId),
+            ...data.texts.map((mutation) => mutation.id),
+            ...data.attributes.map((mutation) => mutation.id),
+          ],
+          data.adds.filter(({ node }) => isLine(node)).map(({ parentId }) => hostOf(parentId)),
+        );
       // The page removed an editing host itself (a chat composer mounted anew after sending):
       // that is not an echo of typing. Kept here, the old editor would keep focus and take keys
       // the page has nowhere to put, so its removal, and anything it adds in its place, show.

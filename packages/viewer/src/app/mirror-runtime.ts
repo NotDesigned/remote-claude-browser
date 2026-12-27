@@ -362,7 +362,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     },
     nodeFor: replayNode,
     ownsValue: (id, text) => hybridInput.pageValue(id, text),
-    onMutation: (ids) => hybridInput.pageMutation(ids),
+    onMutation: hybridInput.pageMutation,
   });
   // A file input in the mirror opens its own picker, and the same click reaches the remote page.
   let mirrorPickerOpenedAt = Number.NEGATIVE_INFINITY;

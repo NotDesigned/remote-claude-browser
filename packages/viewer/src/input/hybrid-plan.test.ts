@@ -211,7 +211,9 @@ describe("hybrid edit plans", () => {
   });
 
   it("sends Shift+Enter's line break as the key", () => {
-    expect(plan(at("ab", 2), at("ab\n", 3), "Enter", true)).toEqual([{ t: "newline" }]);
+    expect(plan(at("ab", 2), at("ab\n", 3), "Enter", true)).toEqual([
+      { t: "newline", shift: true },
+    ]);
   });
 
   it("edits a multi-paragraph editing host, a paragraph break counting as one", () => {

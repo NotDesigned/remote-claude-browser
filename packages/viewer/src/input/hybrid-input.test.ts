@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { editHash, type Up } from "@mirror/protocol";
+import { editHash, normalizeEditableText, type Up } from "@mirror/protocol";
 import {
   createHybridInput,
   createHybridLab,
@@ -27,6 +27,11 @@ function fakeEditable(element: FakeElement) {
       state.text = text;
       state.anchor = sel.anchor;
       state.head = sel.head;
+    },
+    surround(before: string, after: string) {
+      state.text = before + state.text + after;
+      state.anchor += before.length;
+      state.head += before.length;
     },
     line: () => null,
   };
@@ -136,22 +141,33 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
     set(text, anchor, head);
     emit("input", { inputType, isComposing: false });
   };
-  /** The page acknowledges everything sent; its field `node` holds `text`, selected at `sel`. */
+  /**
+   * The page acknowledges everything sent, or all `until` there; its field `node` holds `text`, selected
+   * at `sel`.
+   */
   const settle = (
     text: string,
     sel: [number, number] = [text.length, text.length],
     node = 7,
     len = text.length,
+    until = stamped,
   ) => {
-    settledTo = stamped;
+    settledTo = until;
+    // As the agent says it (fence.ts): nothing of line breaks at the end.
+    const end = normalizeEditableText(text).length;
     const ack: SettledAck = {
       tab: "t",
-      iseq: stamped,
+      iseq: until,
       mode: "page",
       fenced: true,
-      // A password's hash is never told.
-      edit: { node, len, hash: len === text.length ? editHash(text) : "", sel },
-      final: true,
+      edit: {
+        node,
+        len: len === text.length ? end : len,
+        // A password's hash is never told.
+        hash: len === text.length ? editHash(text) : "",
+        sel: len === text.length ? [Math.min(sel[0], end), Math.min(sel[1], end)] : sel,
+      },
+      final: until === stamped,
     };
     hybrid.settled(ack);
   };
@@ -217,8 +233,24 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
     log,
     clear,
     outstanding: () => stamped - settledTo,
+    stamped: () => stamped,
+    editable,
   };
 }
+
+/** The person presses Enter: a text area breaks its line by itself, where that is left to it. */
+const pressEnter = (t: ReturnType<typeof setup>) => {
+  if (!t.emit("keydown", { key: "Enter", code: "Enter" }).defaultPrevented) {
+    const { text, anchor, head } = t.read();
+    const from = Math.min(anchor, head);
+    t.edit(
+      "insertLineBreak",
+      `${text.slice(0, from)}\n${text.slice(Math.max(anchor, head))}`,
+      from + 1,
+    );
+  }
+  t.emit("keyup", { key: "Enter", code: "Enter" });
+};
 
 /** The person types `character` into a pending field: the event, prevented or not. */
 const typePending = (t: ReturnType<typeof setup>, character: string) => {
@@ -546,27 +578,32 @@ describe("hybrid input: delivery", () => {
     expect(t.log()).toEqual(["Ctrl+a", "ArrowRight", "char:!"]);
   });
 
-  it("sends Enter after the edits before it, naming the field it was pressed in", () => {
-    const t = setup();
-    t.focus();
-    t.type("hi");
-    const enter = t.emit("keydown", { key: "Enter", code: "Enter" });
-    expect(enter.defaultPrevented).toBe(true);
-    const down = t.sent.at(-1) as Extract<Up, { t: "key" }>;
-    expect(down).toMatchObject({ key: "Enter", kind: "down" });
-    expect(down.expect).toEqual({ node: 7 });
-    t.emit("keyup", { key: "Enter", code: "Enter" });
-    expect(t.sent.at(-1)).toMatchObject({ key: "Enter", kind: "up" });
-  });
+  it.each([true, false])(
+    "sends Enter after the edits before it, naming the field it was pressed in (an editor: %s)",
+    (editable) => {
+      const t = setup({ editable });
+      t.focus();
+      t.type("hi");
+      pressEnter(t);
+      const [down, up] = t.sent.slice(-2);
+      expect(down).toMatchObject({ key: "Enter", kind: "down", mods: 0, expect: { node: 7 } });
+      expect(up).toMatchObject({ key: "Enter", kind: "up" });
+      expect(t.log()).toEqual(["char:h", "char:i", "Enter"]);
+    },
+  );
 
   it("sends a soft keyboard's Return without a key as Enter", () => {
-    const t = setup();
-    t.focus();
-    t.type("hi");
-    t.clear();
-    const event = t.emit("beforeinput", { inputType: "insertParagraph", isComposing: false });
-    expect(event.defaultPrevented).toBe(true);
-    expect(t.log()).toEqual(["Enter"]);
+    for (const editable of [true, false]) {
+      const t = setup({ editable });
+      t.focus();
+      t.type("hi");
+      t.clear();
+      const event = t.emit("beforeinput", { inputType: "insertParagraph", isComposing: false });
+      // A text area breaks its line by itself.
+      expect(event.defaultPrevented).toBe(editable);
+      if (!editable) t.edit("insertLineBreak", "hi\n");
+      expect(t.log()).toEqual(["Enter"]);
+    }
   });
 
   describe("Enter that a keyboard names only as it comes up (Sogou, Baidu on Android)", () => {
@@ -805,8 +842,7 @@ describe("hybrid input: delivery", () => {
       t.focus();
       t.type("line");
       t.settle("line");
-      t.emit("keydown", { key: "Enter", code: "Enter" });
-      t.emit("keyup", { key: "Enter", code: "Enter" });
+      pressEnter(t);
       expect(t.read().text).toBe("");
       t.emit("keydown", undo);
       t.set("line");
@@ -856,8 +892,7 @@ describe("hybrid input: delivery", () => {
       expect(event.defaultPrevented).toBe(true);
       t.emit("keyup", { key, code: key });
     }
-    t.emit("keydown", { key: "Enter", code: "Enter" });
-    t.emit("keyup", { key: "Enter", code: "Enter" });
+    pressEnter(t);
     expect(t.log()).toEqual(["ArrowDown", "ArrowUp", "Escape", "Enter"]);
     expect(t.lab.menuKeys).toBe(4);
     // Enter picked from the menu: the page's rewrite shows, nothing is typed back.
@@ -932,10 +967,9 @@ describe("hybrid input: the page's changes", () => {
     t.focus();
     t.type("hello");
     t.settle("hello");
-    t.emit("keydown", { key: "Enter", code: "Enter" });
-    t.emit("keyup", { key: "Enter", code: "Enter" });
+    pressEnter(t);
     t.type("world");
-    expect(t.read().text).toBe("helloworld");
+    expect(t.read().text).toBe("hello\nworld");
     t.clear();
     t.hybrid.pageValue(7, "world");
     t.settle("world");
@@ -947,8 +981,7 @@ describe("hybrid input: the page's changes", () => {
     const t = setup();
     t.focus();
     t.type("hello");
-    t.emit("keydown", { key: "Enter", code: "Enter" });
-    t.emit("keyup", { key: "Enter", code: "Enter" });
+    pressEnter(t);
     t.type("world");
     // The page had not cleared yet when it acknowledged everything.
     t.hybrid.pageValue(7, "helloworld");
@@ -972,8 +1005,7 @@ describe("hybrid input: the page's changes", () => {
     const t = setup();
     t.focus();
     t.type("one");
-    t.emit("keydown", { key: "Enter", code: "Enter" });
-    t.emit("keyup", { key: "Enter", code: "Enter" });
+    pressEnter(t);
     t.type("two");
     t.clear();
     t.hybrid.pageValue(7, "");
@@ -1002,8 +1034,7 @@ describe("hybrid input: the page's changes", () => {
     const t = setup();
     t.focus();
     t.type("hello");
-    t.emit("keydown", { key: "Enter", code: "Enter" });
-    t.emit("keyup", { key: "Enter", code: "Enter" });
+    pressEnter(t);
     t.type("world");
     t.clear();
     // The page cleared after "wor" had landed: it holds "ld".
@@ -1017,8 +1048,7 @@ describe("hybrid input: the page's changes", () => {
     const t = setup();
     t.focus();
     t.type("late ab");
-    t.emit("keydown", { key: "Enter", code: "Enter" });
-    t.emit("keyup", { key: "Enter", code: "Enter" });
+    pressEnter(t);
     t.clear();
     // A slow page: its field lacked "ab" when it answered, applied it later, then cleared.
     t.hybrid.pageValue(7, "late ");
@@ -1035,8 +1065,7 @@ describe("hybrid input: the page's changes", () => {
     const t = setup();
     t.focus();
     t.type("hello");
-    t.emit("keydown", { key: "Enter", code: "Enter" });
-    t.emit("keyup", { key: "Enter", code: "Enter" });
+    pressEnter(t);
     t.type("x");
     t.clear();
     t.hybrid.pageValue(7, "hello\nx");
@@ -1048,8 +1077,7 @@ describe("hybrid input: the page's changes", () => {
   describe("goes on after the line break Enter made in a textarea", () => {
     /** The person presses Enter; the page breaks the line there, and it has come back. */
     const enter = (t: ReturnType<typeof setup>, text: string, at: number) => {
-      t.emit("keydown", { key: "Enter", code: "Enter" });
-      t.emit("keyup", { key: "Enter", code: "Enter" });
+      pressEnter(t);
       t.hybrid.pageValue(7, text);
       t.settle(text, [at, at]);
       t.advance(1);
@@ -1064,8 +1092,7 @@ describe("hybrid input: the page's changes", () => {
       expect(t.read()).toEqual({ text: "one\n", anchor: 4, head: 4 });
       t.type("two");
       expect(t.read().text).toBe("one\ntwo");
-      // Where the page has its caret after a last line break is not reported.
-      expect(t.log()).toEqual(["Ctrl+a", "ArrowRight", "char:t", "char:w", "char:o"]);
+      expect(t.log()).toEqual(["char:t", "char:w", "char:o"]);
     });
 
     it("and in the lines before it, which Enter did not send", () => {
@@ -1073,8 +1100,7 @@ describe("hybrid input: the page's changes", () => {
       t.focus();
       t.type("on");
       t.settle("on");
-      t.emit("keydown", { key: "Enter", code: "Enter" });
-      t.emit("keyup", { key: "Enter", code: "Enter" });
+      pressEnter(t);
       t.type("two");
       t.hybrid.pageValue(7, "on\ntwo");
       t.settle("on\ntwo");
@@ -1092,15 +1118,14 @@ describe("hybrid input: the page's changes", () => {
       enter(t, "\n\n", 2);
       expect(t.read()).toEqual({ text: "\n\n", anchor: 2, head: 2 });
       t.type("x");
-      expect(t.log()).toEqual(["Ctrl+a", "ArrowRight", "char:x"]);
+      expect(t.log()).toEqual(["char:x"]);
     });
 
     it("pressed twice before either has come back", () => {
       const t = setup();
       t.focus();
       t.type("one");
-      t.emit("keydown", { key: "Enter", code: "Enter" });
-      t.emit("keyup", { key: "Enter", code: "Enter" });
+      pressEnter(t);
       enter(t, "one\n\n", 5);
       expect(t.read()).toEqual({ text: "one\n\n", anchor: 5, head: 5 });
       t.type("two");
@@ -1119,14 +1144,60 @@ describe("hybrid input: the page's changes", () => {
       expect(t.log()).toEqual(["char:t", "char:w", "char:o"]);
     });
 
+    it("at once, and sends it as the key that makes it there", () => {
+      const t = setup();
+      t.focus();
+      t.type("one");
+      pressEnter(t);
+      const entered = t.stamped();
+      t.type("two");
+      expect(t.read()).toEqual({ text: "one\ntwo", anchor: 7, head: 7 });
+      expect(t.log().slice(3)).toEqual(["Enter", "char:t", "char:w", "char:o"]);
+      // What was typed since is still on its way.
+      t.hybrid.pageValue(7, "one\n");
+      t.settle("one\n", undefined, 7, undefined, entered);
+      t.clear();
+      // The line is the person's to edit again.
+      t.set("one\ntwo", 3);
+      t.edit("deleteContentBackward", "on\ntwo", 2);
+      expect(t.log().at(-1)).toBe("Backspace");
+      expect(t.hybrid.model()?.text).toBe("on\ntwo");
+    });
+
+    it("unless the page has sent the text at Enter before", () => {
+      const t = setup();
+      t.focus();
+      t.type("one");
+      pressEnter(t);
+      const entered = t.stamped();
+      t.type("two");
+      t.hybrid.pageValue(7, "");
+      t.settle("", undefined, 7, undefined, entered);
+      // However much is on its way still.
+      expect(t.read()).toEqual({ text: "two", anchor: 3, head: 3 });
+      t.type("!");
+      pressEnter(t);
+      expect(t.read().text).toBe("two!");
+      expect(t.hybrid.model()?.text).toBe("two!");
+      // And now it only broke the line.
+      const again = t.stamped();
+      t.type("x");
+      t.hybrid.pageValue(7, "two!\n");
+      t.clear();
+      t.settle("two!\n", undefined, 7, undefined, again);
+      expect(t.read()).toEqual({ text: "two!\nx", anchor: 6, head: 6 });
+      pressEnter(t);
+      expect(t.read().text).toBe("two!\nx\n");
+      expect(t.log()).toEqual(["Enter"]);
+    });
+
     it("typed there before the break has come back", () => {
       const t = setup();
       t.focus();
       t.type("onethree");
       t.set("onethree", 3);
       t.settle("onethree", [8, 8]);
-      t.emit("keydown", { key: "Enter", code: "Enter" });
-      t.emit("keyup", { key: "Enter", code: "Enter" });
+      pressEnter(t);
       t.clear();
       t.type("two");
       // The page's caret is after the break already, or in the field it cleared.
@@ -1155,8 +1226,7 @@ describe("hybrid input: the page's changes", () => {
       expect(arrow(t, "ArrowDown")).toBe(false);
       expect(t.log()).toEqual(["ArrowDown"]);
       // Enter picks from it then: what is here is not a message that was sent.
-      t.emit("keydown", { key: "Enter", code: "Enter" });
-      t.emit("keyup", { key: "Enter", code: "Enter" });
+      pressEnter(t);
       expect(t.read().text).toBe("hi @");
       // What is typed after them goes where the caret is.
       t.settle("hi @");
@@ -1191,31 +1261,18 @@ describe("hybrid input: the page's changes", () => {
       expect(t.log()).toEqual(["ArrowDown", "ArrowRight"]);
     });
 
-    it("alone, while the line that Enter broke is not here yet", () => {
+    it("into the line that Enter has just broken", () => {
       const t = setup();
       t.focus();
       t.type("abc");
-      t.emit("keydown", { key: "Enter", code: "Enter" });
-      t.emit("keyup", { key: "Enter", code: "Enter" });
+      pressEnter(t);
       t.type("abc");
-      expect(t.read().text).toBe("abcabc");
       t.clear();
-      expect(arrow(t, "ArrowUp")).toBe(true);
-      expect(typePending(t, "1").defaultPrevented).toBe(true);
-      expect(arrow(t, "Home")).toBe(true);
-      expect(typePending(t, "2").defaultPrevented).toBe(true);
-      expect(t.log()).toEqual(["ArrowUp", "char:1", "Home", "char:2"]);
-      // Each shows once the page has it.
-      t.hybrid.pageValue(7, "abc1\nabc");
+      expect(arrow(t, "ArrowUp", 3)).toBe(false);
+      t.type("1");
       expect(t.read().text).toBe("abc1\nabc");
-      t.hybrid.pageValue(7, "2abc1\nabc");
-      t.settle("2abc1\nabc", [1, 1]);
-      t.advance(1);
-      expect(t.read()).toEqual({ text: "2abc1\nabc", anchor: 1, head: 1 });
-      t.clear();
-      t.type("3");
-      expect(t.read().text).toBe("23abc1\nabc");
-      expect(t.log()).toEqual(["char:3"]);
+      expect(t.log()).toEqual(["ArrowUp", "char:1"]);
+      expect(t.hybrid.model()?.text).toBe("abc1\nabc");
     });
   });
 
@@ -1224,8 +1281,7 @@ describe("hybrid input: the page's changes", () => {
     t.focus();
     t.type("meet teh");
     t.settle("meet teh");
-    t.emit("keydown", { key: "Enter", code: "Enter" });
-    t.emit("keyup", { key: "Enter", code: "Enter" });
+    pressEnter(t);
     t.clear();
     // A keyboard's late autocorrect of the message just sent.
     t.edit("insertReplacementText", "meet the", 8);
@@ -1237,35 +1293,40 @@ describe("hybrid input: the page's changes", () => {
   });
 
   it("sends a held edit of the sent text once the page kept it, and drops it at an early Enter", () => {
-    const t = setup();
-    t.focus();
-    t.type("line");
-    t.settle("line");
-    t.emit("keydown", { key: "Enter", code: "Enter" });
-    t.emit("keyup", { key: "Enter", code: "Enter" });
-    t.edit("deleteContentBackward", "lin");
-    t.settle("line");
-    t.clear();
-    t.advance(RELEASE_MS + 1);
-    expect(t.log()).toEqual(["Backspace"]);
-    // Again, and Enter comes before the page has answered: the held edit is not sent into a
-    // field that may hold something else by now; the field shows what the page was sent.
-    t.settle("lin");
-    t.emit("keydown", { key: "Enter", code: "Enter" });
-    t.emit("keyup", { key: "Enter", code: "Enter" });
-    t.edit("deleteContentBackward", "li");
-    t.clear();
-    t.emit("keydown", { key: "Enter", code: "Enter" });
-    expect(t.log()).toEqual(["Enter"]);
-    expect(t.read().text).toBe("lin");
+    const held = () => {
+      const t = setup();
+      t.focus();
+      t.type("line");
+      t.settle("line");
+      pressEnter(t);
+      t.clear();
+      t.edit("deleteContentBackward", "line");
+      expect(t.log()).toEqual([]);
+      return t;
+    };
+    const kept = held();
+    kept.hybrid.pageValue(7, "line\n");
+    kept.settle("line\n");
+    expect(kept.log()).toEqual(["Backspace"]);
+    expect(kept.hybrid.model()?.text).toBe("line");
+    // Without the page's word on it, after a while.
+    const unknown = held();
+    unknown.settle("line");
+    unknown.advance(RELEASE_MS + 1);
+    expect(unknown.log()).toEqual(["Backspace"]);
+    // Enter comes before the page has answered: the held edit is not sent into a field that may
+    // hold something else by now; the field shows what the page was sent.
+    const early = held();
+    pressEnter(early);
+    expect(early.log()).toEqual(["Enter"]);
+    expect(early.read().text).toBe("line\n\n");
   });
 
   it("sends an edit of a single-line field at once where Enter left its text there", () => {
     const t = setup({ tag: "input" });
     t.focus();
     t.type("a@b.con");
-    t.emit("keydown", { key: "Enter", code: "Enter" });
-    t.emit("keyup", { key: "Enter", code: "Enter" });
+    pressEnter(t);
     t.clear();
     // Before the page has answered it may have cleared the field: the edit waits.
     t.edit("deleteContentBackward", "a@b.co");
@@ -1284,15 +1345,14 @@ describe("hybrid input: the page's changes", () => {
       const t = setup();
       t.focus();
       t.type("see teh");
-      t.emit("keydown", { key: "Enter", code: "Enter" });
-      t.emit("keyup", { key: "Enter", code: "Enter" });
+      pressEnter(t);
       t.settle("see teh");
       t.clear();
-      t.edit("insertReplacementText", "see the");
+      t.edit("insertReplacementText", "see the\n");
       expect(t.log()).toEqual([]);
       return t;
     };
-    const sent = ["Backspace", "Backspace", "text:he"];
+    const sent = [...Array(3).fill("Backspace"), "text:he\n"];
 
     it("a press on a button", () => {
       const t = waiting();
@@ -1321,7 +1381,7 @@ describe("hybrid input: the page's changes", () => {
         await Promise.resolve();
         expect(t.log()).toEqual(there ? sent : []);
         // The field never goes on showing what the page does not have.
-        expect(t.read().text).toBe(there ? "see the" : "see teh");
+        expect(t.read().text).toBe(there ? "see the\n" : "see teh\n");
       }
     });
   });
@@ -1338,7 +1398,7 @@ describe("hybrid input: the page's changes", () => {
     t.clear();
     t.emit("keydown", { key: "Enter", code: "Enter" });
     expect(t.log()).toEqual(["Enter"]);
-    expect(t.read().text).toBe("see tehmeet teh");
+    expect(t.read().text).toBe("see tehmeet teh\n");
   });
 
   it("keeps what was typed after a send button the page cleared late", () => {
@@ -1589,9 +1649,8 @@ describe("hybrid input: the page's changes", () => {
 
     it("and no more than that after Enter, for a login the page refused", () => {
       const t = masked(3);
-      t.emit("keydown", { key: "Enter", code: "Enter" });
-      t.emit("keyup", { key: "Enter", code: "Enter" });
-      t.settle("", [3, 3]);
+      pressEnter(t);
+      t.settle("", [3, 3], 7, 8);
       t.clear();
       t.edit("deleteContentBackward", "*******", 2);
       t.emit("keydown", { key: "Enter", code: "Enter" });
@@ -1709,8 +1768,7 @@ describe("hybrid input: editing hosts", () => {
     t.focus();
     t.type("line");
     t.settle("line");
-    t.emit("keydown", { key: "Enter", code: "Enter" });
-    t.emit("keyup", { key: "Enter", code: "Enter" });
+    pressEnter(t);
     // Shown as the page will show it once it has sent.
     expect(t.read().text).toBe("");
     // The page still holds it at first: no copy is asked for, nothing is put back yet.
@@ -1759,8 +1817,7 @@ describe("hybrid input: editing hosts", () => {
     t.focus();
     t.type("line");
     t.settle("line");
-    t.emit("keydown", { key: "Enter", code: "Enter" });
-    t.emit("keyup", { key: "Enter", code: "Enter" });
+    pressEnter(t);
     t.doc.activeElement = null;
     t.emit("focusout");
     await Promise.resolve();
@@ -1782,8 +1839,7 @@ describe("hybrid input: editing hosts", () => {
     t.focus();
     t.type("line");
     t.settle("line");
-    t.emit("keydown", { key: "Enter", code: "Enter" });
-    t.emit("keyup", { key: "Enter", code: "Enter" });
+    pressEnter(t);
     t.settle("line");
     t.clear();
     t.advance(RELEASE_MS + 1);
@@ -1801,8 +1857,7 @@ describe("hybrid input: editing hosts", () => {
     t.focus();
     t.type("line");
     t.settle("line");
-    t.emit("keydown", { key: "Enter", code: "Enter" });
-    t.emit("keyup", { key: "Enter", code: "Enter" });
+    pressEnter(t);
     expect(t.read().text).toBe("");
     // Straight into the next sentence's pinyin.
     t.emit("compositionstart");
@@ -1834,8 +1889,7 @@ describe("hybrid input: editing hosts", () => {
     t.settle("hi @");
     t.emit("keydown", { key: "ArrowDown", code: "ArrowDown" });
     t.emit("keyup", { key: "ArrowDown", code: "ArrowDown" });
-    t.emit("keydown", { key: "Enter", code: "Enter" });
-    t.emit("keyup", { key: "Enter", code: "Enter" });
+    pressEnter(t);
     t.clear();
     // The page's own nodes come; those it took away are not here.
     t.set("hi @hi Anna ", 4);
@@ -1851,8 +1905,7 @@ describe("hybrid input: editing hosts", () => {
 
   describe("goes on in an editor whose Enter only breaks the line", () => {
     const enter = (t: ReturnType<typeof setup>) => {
-      t.emit("keydown", { key: "Enter", code: "Enter" });
-      t.emit("keyup", { key: "Enter", code: "Enter" });
+      pressEnter(t);
     };
     const started = (text: string, at = text.length) => {
       const t = setup({ editable: true });
@@ -1873,8 +1926,9 @@ describe("hybrid input: editing hosts", () => {
     it("with all of its text back at the page's word, and the next line broken here at once", () => {
       const t = started("one");
       // The page's break comes, to a field that was emptied: it alone shows.
+      t.hybrid.pageMutation([7], [7]);
       t.set("\n", 0);
-      t.settle("one\n", [3, 3]);
+      t.settle("one\n");
       expect(t.read()).toEqual({ text: "one\n", anchor: 4, head: 4 });
       t.type("two");
       expect(t.log()).toEqual(["char:t", "char:w", "char:o"]);
@@ -1886,6 +1940,228 @@ describe("hybrid input: editing hosts", () => {
         ["Enter", ..."three"].map((key) => (key === "Enter" ? key : `char:${key}`)),
       );
       expect(t.hybrid.model()?.text).toBe("one\ntwo\nthree");
+    });
+
+    /** The page tells of the input until `iseq` only: its field held `text` by then. */
+    const told = (t: ReturnType<typeof setup>, iseq: number, text: string) => {
+      t.hybrid.pageMutation([7], [7]);
+      t.settle(text, undefined, 7, undefined, iseq);
+    };
+
+    it("at the page's word on that Enter, however much typed since is on its way", () => {
+      const t = started("one");
+      const entered = t.stamped();
+      t.type("two");
+      expect(t.read().text).toBe("two");
+      told(t, entered, "one\n");
+      expect(t.read()).toEqual({ text: "one\ntwo", anchor: 7, head: 7 });
+      expect(t.hybrid.model()).toMatchObject({ text: "one\ntwo", anchor: 7, selKnown: true });
+      t.type("!");
+      expect(t.log()).toEqual([..."two!"].map((key) => `char:${key}`));
+    });
+
+    it("but not at a word that says nothing of a break: the page may clear its field late", () => {
+      const t = started("one");
+      const entered = t.stamped();
+      t.type("two");
+      t.settle("one", undefined, 7, undefined, entered);
+      expect(t.read().text).toBe("two");
+      t.settle("onetwo");
+      expect(t.read().text).toBe("two");
+      t.settle("two");
+      expect(t.hybrid.model()?.text).toBe("two");
+    });
+
+    it("with every line that was broken before the page told of the first", () => {
+      const t = started("a");
+      const entered = t.stamped();
+      t.type("b");
+      enter(t);
+      t.type("c");
+      expect(t.read().text).toBe("c");
+      told(t, entered, "a\n");
+      expect(t.read()).toEqual({ text: "a\nb\nc", anchor: 5, head: 5 });
+      expect(t.hybrid.model()).toMatchObject({ text: "a\nb\nc", anchor: 5 });
+    });
+
+    it("in a field without text, where a page that sends does nothing", () => {
+      for (const breaks of [true, false]) {
+        const t = setup({ editable: true });
+        t.focus();
+        enter(t);
+        const entered = t.stamped();
+        t.type("ab");
+        expect(t.read().text).toBe("ab");
+        if (breaks) told(t, entered, "\n");
+        else t.settle("", undefined, 7, undefined, entered);
+        expect(t.read().text).toBe(breaks ? "\nab" : "ab");
+        expect(t.hybrid.model()?.text).toBe(breaks ? "\nab" : "ab");
+        enter(t);
+        expect(t.read().text).toBe(breaks ? "\nab\n" : "");
+      }
+    });
+
+    it("and in lines without text, which are the person's to delete at once", () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.emit("keydown", { key: "Enter", code: "Enter", shiftKey: true });
+      enter(t);
+      expect(t.read().text).toBe("\n");
+      t.clear();
+      t.edit("deleteContentBackward", "");
+      expect(t.log()).toEqual(["Backspace"]);
+    });
+
+    it("with the lines before the first text, too", () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.emit("keydown", { key: "Enter", code: "Enter", shiftKey: true });
+      enter(t);
+      t.type("x");
+      enter(t);
+      const entered = t.stamped();
+      t.type("y");
+      expect(t.read().text).toBe("y");
+      t.settle("\n\nx\n", undefined, 7, undefined, entered);
+      expect(t.read().text).toBe("y");
+      t.settle("\n\nx\ny");
+      expect(t.read()).toEqual({ text: "\n\nx\ny", anchor: 5, head: 5 });
+    });
+
+    it("and with an empty one at the end, which only the page's copy tells of", () => {
+      const t = started("a");
+      told(t, t.stamped(), "a\n");
+      t.settle("a\n");
+      t.emit("keydown", { key: "Enter", code: "Enter", shiftKey: true });
+      enter(t);
+      t.settle("a\n\n\n");
+      t.hybrid.patched();
+      // The page empties its field by itself, a while after: that is not what Enter did.
+      t.set("", 0);
+      t.hybrid.patched();
+      t.type("b");
+      enter(t);
+      expect(t.read().text).toBe("b\n");
+    });
+
+    it("but not for a line typed before, whose place in the page comes after Enter", () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("a");
+      t.settle("a");
+      t.emit("keydown", { key: "Enter", code: "Enter", shiftKey: true });
+      enter(t);
+      const entered = t.stamped();
+      t.type("next");
+      // The page holds its message until its server has it.
+      told(t, entered, "a\n");
+      expect(t.read().text).toBe("next");
+      t.settle("next");
+      expect(t.hybrid.model()?.text).toBe("next");
+    });
+
+    it("with the page's copy of a text it had changed itself, without waiting for a late clear", () => {
+      const t = started("- one");
+      t.type("two");
+      t.reconciles.length = 0;
+      told(t, t.stamped(), "one\ntwo");
+      expect(t.reconciles).toHaveLength(1);
+      t.set("one\ntwo");
+      t.hybrid.patched();
+      expect(t.read().text).toBe("one\ntwo");
+      t.settle("one\ntwo");
+      enter(t);
+      expect(t.read().text).toBe("one\ntwo\n");
+    });
+
+    it("at the caret, which was moved since", () => {
+      const t = started("onethree", 3);
+      const entered = t.stamped();
+      t.type("two");
+      t.set("two", 1);
+      told(t, entered, "one\nthree");
+      expect(t.read()).toEqual({ text: "one\ntwothree", anchor: 5, head: 5 });
+      // The next line is broken here, and what is typed goes behind all of the text.
+      enter(t);
+      const next = t.stamped();
+      expect(t.read()).toEqual({ text: "one\nt\nwothree", anchor: 6, head: 6 });
+      t.set("one\nt\nwothree");
+      t.type("!");
+      told(t, next, "one\nt\nwothree");
+      expect(t.read()).toEqual({ text: "one\nt\nwothree!", anchor: 14, head: 14 });
+      expect(t.hybrid.model()?.text).toBe("one\nt\nwothree!");
+    });
+
+    it("around the letters that an IME is composing", () => {
+      const t = started("onethree", 3);
+      const entered = t.stamped();
+      t.emit("compositionstart", { data: "" });
+      t.set("er", 2);
+      t.emit("input", { isComposing: true, inputType: "insertCompositionText" });
+      const [write, writes] = [t.editable!.field.write, [] as string[]];
+      t.editable!.field.write = (text, sel) => (writes.push(text), write(text, sel));
+      told(t, entered, "one\nthree");
+      expect(t.read()).toEqual({ text: "one\nerthree", anchor: 6, head: 6 });
+      expect(writes).toEqual([]);
+      t.set("one\n二three", 5);
+      t.emit("input", { isComposing: true, inputType: "insertCompositionText" });
+      t.emit("compositionend", { data: "二" });
+      expect(t.log()).toEqual(["text:二"]);
+      expect(t.hybrid.model()).toMatchObject({ text: "one\n二three", anchor: 5 });
+    });
+
+    it("also once a message was sent from there, and in the editor the page mounts instead", () => {
+      const t = started("one");
+      told(t, t.stamped(), "one\n");
+      const send = t.doc.createElement("button");
+      send.closest = () => send;
+      const press = () => {
+        t.doc.emit(fakeEvent("mousedown", { target: send }));
+        t.set("", 0);
+        t.settle("");
+      };
+      press();
+      t.type("two");
+      enter(t);
+      expect(t.read().text).toBe("two\n");
+      press();
+      t.doc.body.append(t.next);
+      Object.assign(t.nextState, { text: "three", anchor: 5, head: 5 });
+      t.next.focus();
+      t.emit("focusin", { target: t.next });
+      t.emit("keydown", { target: t.next, key: "Enter", code: "Enter" });
+      expect(t.nextState.text).toBe("three\n");
+    });
+
+    it("until it sends: what was typed on is the next message, and the next Enter empties it", () => {
+      const t = started("one");
+      told(t, t.stamped(), "one\n");
+      t.type("two");
+      t.settle("one\ntwo");
+      enter(t);
+      const entered = t.stamped();
+      t.type("next");
+      expect(t.read().text).toBe("one\ntwo\nnext");
+      t.clear();
+      t.settle("", undefined, 7, undefined, entered);
+      expect(t.read()).toEqual({ text: "next", anchor: 4, head: 4 });
+      expect(t.hybrid.model()).toMatchObject({ text: "next", anchor: 4 });
+      expect(t.log()).toEqual([]);
+      enter(t);
+      expect(t.read().text).toBe("");
+    });
+
+    it("and types back what a page took along that cleared its field late", () => {
+      const t = started("one");
+      told(t, t.stamped(), "one\n");
+      enter(t);
+      t.type("next");
+      t.settle("one\nnext");
+      t.clear();
+      t.set("", 0);
+      t.hybrid.patched();
+      expect(t.read().text).toBe("next");
+      expect(t.log()).toEqual(["text:next"]);
     });
 
     it("typed into before the page has said so, in the middle of the text too", () => {
@@ -1979,8 +2255,7 @@ describe("hybrid input: editing hosts", () => {
     const t = setup({ editable: true });
     t.focus();
     t.type("hello");
-    t.emit("keydown", { key: "Enter", code: "Enter" });
-    t.emit("keyup", { key: "Enter", code: "Enter" });
+    pressEnter(t);
     t.type("world");
     t.settle("helloworld");
     t.clear();

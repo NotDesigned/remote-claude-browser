@@ -28,6 +28,7 @@
 //
 // "field-kinds" types into every kind of field a page has. In every run the page gets trusted keys
 // and text only, and whole values only for the controls "field-kinds" sets.
+// "lines" types line after line into a textarea: each must show at once, with the caret in sight.
 // "after-enter" types on straight after Enter while the page clears its composer late: the text
 // typed after Enter must end up in both composers, and the sent text never again. "undo" undoes and
 // redoes, in an editor with a history of its own and without, and in a textarea. "remount" has the
@@ -1364,10 +1365,10 @@ async function textarea({ label, page, remote, mirrored, type }: Mirror): Promis
   await mirrored.locator("#plain").click();
   await page.waitForTimeout(300);
   const typed: string[] = [];
-  // Enter breaks the line here; what is typed once the break has come back goes after it.
   const bursts = ["first burst", " and a second", " then a third, with a comma", "\n", "a line"];
   for (const burst of bursts) {
-    await type(burst, 15);
+    if (burst === "\n") await page.keyboard.press("Enter");
+    else await type(burst, 15);
     typed.push(burst);
     await page.waitForTimeout(500);
   }
@@ -1379,6 +1380,50 @@ async function textarea({ label, page, remote, mirrored, type }: Mirror): Promis
   assert.equal(value, typed.join(""), `${label}: the textarea did not get what was typed`);
   textCheck.equal(here, value, `${label}: the textarea here differs from the page's`);
   console.log(`${label}: a plain textarea follows bursts of typing.`);
+}
+
+/**
+ * Line after line into a plain textarea without a pause: each shows as it is typed, a round trip before
+ * the page has it, and that the caret is in, the last one, is in sight; also once the page has put a dash
+ * for two hyphens, and the text was written anew.
+ */
+async function lines({ label, page, remote, mirrored, type }: Mirror): Promise<void> {
+  const plain = mirrored.locator("#plain");
+  await plain.click();
+  await page.waitForTimeout(300);
+  await remote.evaluate(() => {
+    const area = document.getElementById("plain") as HTMLTextAreaElement;
+    area.addEventListener("input", () => {
+      if (!area.value.includes("--")) return;
+      area.value = area.value.replace("--", "—");
+      area.setSelectionRange(area.value.length, area.value.length);
+    });
+  });
+  let typed = "";
+  const check = async (what: string) => {
+    const { text, below } = await plain.evaluate((area: HTMLTextAreaElement) => ({
+      text: area.value,
+      below: Math.round(area.scrollHeight - area.clientHeight - area.scrollTop),
+    }));
+    textCheck.equal(text, typed, `${label}: the textarea here ${what}`);
+    // Its padding may be out of it.
+    assert.ok(below < 10, `${label}: the caret is ${below} px under the textarea ${what}`);
+  };
+  for (let line = 0; line < 6; line++) {
+    if (line > 0) await page.keyboard.press("Enter");
+    await type(`line ${line}`, 70);
+    typed += `${line > 0 ? "\n" : ""}line ${line}`;
+    await check(`while line ${line} is typed`);
+  }
+  await type(" --", 70);
+  typed += " —";
+  await page.waitForTimeout(1_000 + link.rttMs * 4);
+  await check("after the page wrote it anew");
+  const value = await remote.evaluate(
+    () => (document.getElementById("plain") as HTMLTextAreaElement).value,
+  );
+  assert.equal(value, typed, `${label}: the textarea did not get what was typed`);
+  console.log(`${label}: a plain textarea shows its lines as they are typed, and stays at them.`);
 }
 
 /** The ack checks for one run. */
@@ -1445,7 +1490,7 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
     `${label} ${name}: the editor's text came after its ack ${JSON.stringify(acks.richOrdering)}`,
   );
   // Something was checked: the field's node in the acks is the one rrweb's events name.
-  if (name === "textarea" || name === "fieldKinds")
+  if (name === "textarea" || name === "lines" || name === "fieldKinds")
     assert.ok(acks.ordering.inOrder >= 3, `${label} ${name}: no burst's value was ordered`);
   else assert.ok(acks.richOrdering.inOrder > 0, `${label} ${name}: no burst's text was ordered`);
   assert.ok(
@@ -1475,7 +1520,7 @@ async function checkAcks(label: string, name: string, page: Page, acks: AckHarne
   // sends what is typed into a composer the page mounted anew without writing it here, until
   // everything is acknowledged: nothing is held back there, and the window of the first composer
   // ends with its removal when a late ack had not closed it yet.
-  if (!(name === "caret" && label === "Phone") && name !== "textarea" && name !== "remount")
+  if (!(name === "caret" && label === "Phone") && !/^(textarea|lines|remount)$/.test(name))
     assert.ok(windowMs.length > 0, `${label} ${name}: no echo window closed`);
   // At the end of each burst the page reports its own field's text: all of it for the textarea,
   // at least 99 % for ProseMirror (which may still be rendering). Over a lossy link input
@@ -2979,6 +3024,7 @@ const allRuns: Array<[string, boolean, (mirror: Mirror) => Promise<void>, string
   ["Phone", true, sends, "sends"],
   ["Desktop", false, slowPage, "slow-page"],
   ["Desktop", false, textarea, "textarea"],
+  ["Desktop", false, lines, "lines"],
   ["Desktop", false, paste, "paste"],
   ["Phone", true, paste, "paste"],
   ["Desktop", false, pressInside, "press-inside"],

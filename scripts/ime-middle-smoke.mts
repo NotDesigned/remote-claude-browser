@@ -20,7 +20,9 @@
 // In two lines of text:
 //   lines    the second is taken back as the network goes and the viewer needs a snapshot, which has
 //            both
-//   breaks   Enter only breaks the line, and typing goes on at once, or a moment later
+//   breaks   Enter only breaks the line, and typing goes on at once, or a moment later: the lines before
+//            show again with the page's first word on that, also while a word is composed, and from then
+//            on they stay
 //   undo     the last word is undone and another composed while the network is gone, and once the
 //            viewer needs a snapshot after it
 // Around a message, or two fields:
@@ -337,21 +339,34 @@ async function lines(who: Person, round: number, wrong: string[]) {
   return { text: "今天中间" };
 }
 
-/** Enter as in a note: the field is not emptied for good, and each line goes after the one before. */
-async function breaks(who: Person, round: number) {
+/** Enter as in a note: each line goes after the one before, and all of them show. */
+async function breaks(who: Person, round: number, wrong: string[]) {
+  const { page } = who.viewer;
   await there(
     who,
     'void composerView.dom.addEventListener("keydown", (event) => { if (event.key !== "Enter") return; event.preventDefault(); event.stopImmediatePropagation(); composerView.dispatch(composerView.state.tr.split(composerView.state.selection.from)); }, true)',
   );
-  await compose(who, "今天");
-  for (const word of ["天气", "很好"]) {
+  let text = "今天";
+  await compose(who, text);
+  for (const word of ["中间", "很好"]) {
     if (round % 2 === 0) await settled(who);
-    await who.viewer.page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    const entered = performance.now();
     await delay([0, link.rttMs + 60, 60][round % 3]!);
-    await compose(who, word, { pace: 40 });
+    await compose(who, word, {
+      pace: 120,
+      async each(letters) {
+        // The first is taken to have sent the text, until the page says that it did not.
+        if (word === "中间" && performance.now() - entered < link.rttMs + 400) return;
+        const now = await page.evaluate(() => (window as any).__mirrorInputLab.hybrid.local().text);
+        if (now !== `${text}\n${letters}`)
+          wrong.push(`composing ${letters}: ${JSON.stringify(now)}`);
+      },
+    });
+    text += `\n${word}`;
   }
   await settled(who);
-  return { text: "今天\n天气\n很好" };
+  return { text };
 }
 
 /** Undone is the word before, however late it, the undo and the next word reach the page. */
@@ -741,7 +756,7 @@ const scenes: Record<Scenario, Scene> = {
     MIDDLE.map((name): [string, Scene] => [name, (...of) => middle(name, ...of)]),
   ) as Record<(typeof MIDDLE)[number], Scene>),
   lines,
-  breaks: (who, round) => breaks(who, round),
+  breaks,
   press: pressOther,
   busy: (who, _round, wrong) => busy(who, wrong),
   remount,

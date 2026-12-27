@@ -39,8 +39,8 @@ export type HybridOp =
   | { t: "insert"; text: string }
   /** Ctrl/Cmd+A (the gateway sends the page's own shortcut and the selectAll command). */
   | { t: "selectAll" }
-  /** Shift+Enter: a line break, as the page's editor makes one. */
-  | { t: "newline" };
+  /** Enter, or Shift+Enter: a line break, as the page's field makes one. */
+  | { t: "newline"; shift: boolean };
 
 /** The key the person pressed just before an edit, if it types what the edit inserted. */
 export interface LastKey {
@@ -181,13 +181,13 @@ export function planHybridEdit(
   const prevSel = { anchor: clamp(prev.anchor, prev.text), head: clamp(prev.head, prev.text) };
   const nextSel = { anchor: clamp(next.anchor, next.text), head: clamp(next.head, next.text) };
   if (prev.text === next.text) return walkOps(next.text, prevSel, nextSel);
-  const shiftEnter = lastKey?.key === "Enter" && lastKey.shift;
+  const enter = lastKey?.key === "Enter" ? lastKey : undefined;
   const from = { text: prev.text, ...prevSel };
   const to = { text: next.text, ...nextSel };
-  const keyed = keyedEdit(from, to, shiftEnter ? undefined : lastKey?.key, shiftEnter);
+  const keyed = keyedEdit(from, to, lastKey?.key, enter);
   const { ops, caret } =
     keyed === null
-      ? replaceOps(prev.text, prevSel, next.text, shiftEnter)
+      ? replaceOps(prev.text, prevSel, next.text, enter)
       : { ops: keyed, caret: hi(nextSel) };
   return [...ops, ...walkOps(next.text, { anchor: caret, head: caret }, nextSel)];
 }
@@ -204,7 +204,7 @@ function keyedEdit(
   prev: FieldState,
   next: FieldState,
   typed: string | undefined,
-  shiftEnter: boolean,
+  enter: LastKey | undefined,
 ): HybridOp[] | null {
   const [start, end] = [lo(prev), hi(prev)];
   // Up to the caret: a character typed before one like it is not taken for typed after that one.
@@ -226,7 +226,7 @@ function keyedEdit(
   if (inserted !== "") {
     if (inserted === typed && graphemeCount(inserted) === 1)
       ops.push({ t: "char", text: inserted });
-    else ops.push(...insertOps(inserted, shiftEnter));
+    else ops.push(...insertOps(inserted, enter));
   }
   ops.push(...arrows(next.text, from + inserted.length, hi(next), false));
   return ops.filter((op) => op.t === "key").length > MAX_EDIT_PRESSES ? null : ops;
@@ -240,21 +240,21 @@ function replaceOps(
   before: string,
   sel: Sel | null,
   after: string,
-  shiftEnter: boolean,
+  enter?: LastKey,
 ): { ops: HybridOp[]; caret: number } {
   const { prefix, suffix } = commonEnds(before, after);
   const from = prefix;
   const to = before.length - suffix;
   const inserted = after.slice(prefix, after.length - suffix);
   const ops = walkOps(before, sel, { anchor: from, head: to });
-  if (inserted !== "") ops.push(...insertOps(inserted, shiftEnter));
+  if (inserted !== "") ops.push(...insertOps(inserted, enter));
   else if (to > from) ops.push({ t: "key", key: "Backspace" });
   return { ops, caret: from + inserted.length };
 }
 
-/** Text as it is typed: Shift+Enter's line break as that key, the rest as Input.insertText. */
-function insertOps(text: string, shiftEnter: boolean): HybridOp[] {
-  if (shiftEnter && text === "\n") return [{ t: "newline" }];
+/** Text as it is typed: the line break of an Enter as that key, the rest as Input.insertText. */
+function insertOps(text: string, enter?: LastKey): HybridOp[] {
+  if (enter !== undefined && text === "\n") return [{ t: "newline", shift: enter.shift }];
   return [{ t: "insert", text }];
 }
 
@@ -314,8 +314,8 @@ export function restoreOps(
   caret: number,
 ): HybridOp[] | null {
   if (page === wanted || HIDDEN.test(wanted) || !holds(wanted, page)) return null;
-  // Typed as text, a line break included: this is no Shift+Enter of the person's.
-  const { ops, caret: at } = replaceOps(page, pageSel, wanted, false);
+  // Typed as text, a line break included: this is no Enter of the person's.
+  const { ops, caret: at } = replaceOps(page, pageSel, wanted);
   ops.push(...walkOps(wanted, { anchor: at, head: at }, { anchor: caret, head: caret }));
   return ops;
 }

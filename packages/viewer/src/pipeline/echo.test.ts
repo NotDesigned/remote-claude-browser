@@ -112,6 +112,32 @@ function manualTimers() {
   };
 }
 
+it("tells which nodes the page puts another line of an editor into, also while it is typed in", () => {
+  const told: (readonly number[])[] = [];
+  const filter = createEchoFilter({ onMutation: (_ids, lines) => told.push(lines) });
+  const element = new FakeContenteditable();
+  filter.input({ element: element as never, nodeId: 7, subtreeNodeIds: new Set([7, 10, 12]) });
+  const node = (id: number, tagName: string, name = "") => ({
+    ...{ id, type: 2, tagName, attributes: { class: name }, childNodes: [] },
+  });
+  const adds = [
+    { parentId: 7, nextId: null, node: node(8, "p") },
+    // What keeps a line open is none, nor is a mark in one.
+    { parentId: 8, nextId: null, node: node(9, "br", "ProseMirror-trailingBreak") },
+    { parentId: 10, nextId: null, node: node(11, "strong") },
+    { parentId: 12, nextId: null, node: node(13, "br") },
+  ];
+  const event = mutationEvent([], adds);
+  const pipeline = new EventPipeline().use(filter);
+  expect(pipeline.run(event, { tab: "T1", nowMs: Date.now() })).toBeNull();
+  expect(told).toEqual([[7, 7]]);
+  // Into a list that this replay never got.
+  const list = mutationEvent([], [{ parentId: 7, nextId: null, node: node(14, "ul") }]);
+  const item = mutationEvent([], [{ parentId: 14, nextId: null, node: node(15, "li") }]);
+  for (const event of [list, item]) pipeline.run(event, { tab: "T1", nowMs: Date.now() });
+  expect(told.slice(1)).toEqual([[], [7]]);
+});
+
 describe("F5 native local typing echo", () => {
   it("suppresses server input during a native-input burst at simulated 150ms RTT", () => {
     let now = 0;

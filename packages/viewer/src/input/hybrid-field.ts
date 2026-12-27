@@ -24,6 +24,11 @@ export interface HybridField {
   text(): string;
   /** Shows `text` (only the part that differs is written) with the selection `sel`. */
   write(text: string, sel: Sel): void;
+  /**
+   * An editing host only: puts text before (whole lines) and after what it holds, which stays in its
+   * nodes, with the caret in them: an IME may be composing there.
+   */
+  surround?(before: string, after: string): void;
   /** Where the line of an offset is drawn, in its document's window; null when that is not known. */
   line(offset: number): Pick<DOMRect, "top" | "bottom"> | null;
   /** A password: its text is not read from the replay, which shows a mask (passwordText). */
@@ -40,6 +45,13 @@ function trailingBreak(doc: Document): HTMLBRElement {
   const br = doc.createElement("br");
   br.className = TRAILING_BREAK_CLASS;
   return br;
+}
+
+/** A line of an editor. */
+function lineOf(doc: Document, text: string): HTMLElement {
+  const line = doc.createElement("p");
+  line.append(text === "" ? trailingBreak(doc) : text);
+  return line;
 }
 
 /** The break that keeps an empty line open goes with its first text, as in a browser. */
@@ -81,6 +93,19 @@ function deleteBetween(host: Node, from: EditablePoint<Node>, to: EditablePoint<
   return range;
 }
 
+/**
+ * A text area that is given another text goes to its top: back to where it was, and as far down as the
+ * line of the caret, which is the last one of the text up to there.
+ */
+function keepInSight(area: HTMLInputElement | HTMLTextAreaElement, caret: number, top: number) {
+  const { value, clientHeight } = area;
+  if (area.scrollHeight <= clientHeight) return;
+  area.value = value.slice(0, caret);
+  const bottom = area.scrollHeight;
+  area.value = value;
+  area.scrollTop = Math.max(top, bottom - clientHeight);
+}
+
 /** The replay element's field, as hybrid input reads and writes it. */
 export function domField(element: Element): HybridField | null {
   const host = hybridFieldElement(element);
@@ -109,7 +134,11 @@ export function domField(element: Element): HybridField | null {
       text: get,
       ...rest,
       write(text, sel) {
-        if (get() !== text) set(text);
+        if (get() !== text) {
+          const top = control.scrollTop;
+          set(text);
+          if (control.tagName === "TEXTAREA") keepInSight(control, sel.head, top);
+        }
         try {
           const backward = sel.head < sel.anchor;
           control.setSelectionRange(
@@ -211,6 +240,18 @@ export function domField(element: Element): HybridField | null {
         }
       }
       select(sel);
+    },
+    surround(before, after) {
+      const lines = (text: string) => text.split("\n").map((line) => lineOf(doc, line));
+      const [rest = "", ...below] = after.split("\n");
+      const last = host.lastElementChild;
+      const line = last !== null && EDITABLE_BLOCK.test(last.nodeName) ? last : host;
+      if (rest !== "") {
+        dropPlaceholder(line);
+        line.append(rest);
+      }
+      host.prepend(...lines(before).slice(0, -1));
+      if (below.length > 0) host.append(...lines(below.join("\n")));
     },
     line(offset) {
       const at = editablePoint<Node>(host, offset);
