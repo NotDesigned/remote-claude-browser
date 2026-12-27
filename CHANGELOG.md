@@ -12,8 +12,27 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.19.6] - 2026-12-27
+
+### 新增
+
+无
+
+### 变更
+
 - 新对话发出第一条消息后马上接着打字，只要网页把光标放进新的输入框，字就按顺序留在那里。
-- 用「- 」写列表、用「```」写代码块，停下来马上就显示成列表和代码块；在列表里换行、结束列表、发送后，输入框不再多出空行，前面的内容也不会先消失一会儿。
+- 用「- 」写列表、用「```」写代码块，停下来马上就显示成列表和代码块；在列表里换行、结束列表、发送后，输入框不再多出空行。
+- 发送时还没打完的词后面马上打的表情和标点不再丢掉。
 - 在电脑上，点 Claude 这类聊天输入框的发送按钮后，光标留在输入框里，可以直接接着打字。
 - 一行写满时（例如手机上的 Claude Code），字留在这一行里，直到网页换成大框，不再先挤成两行、再跳回一行。
 
@@ -1583,7 +1602,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.5...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.6...HEAD
+[0.19.6]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.5...v0.19.6
 [0.19.5]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.4...v0.19.5
 [0.19.4]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.3...v0.19.4
 [0.19.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.2...v0.19.3
