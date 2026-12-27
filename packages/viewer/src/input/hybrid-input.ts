@@ -411,7 +411,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
    * the focus there, which would take the keys, and a space or an Enter would press it again. Text goes in
    * where the page's selection is all the same, which is still in its field, and brings the focus back.
    * `text`: the number of the first since. Nothing but that goes before it, as any key may move the
-   * selection out of the field, and no key for a letter until the page has told that its focus is there.
+   * selection out of the field, and no key for a letter; until the page has told that its focus is there,
+   * with that text, or with the press where nothing is typed.
    */
   let away: { session: Session; text: number | null } | null = null;
   /** What Enter did last in the editors, and the text areas, of a site: a page mounts new ones. */
@@ -1990,8 +1991,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (ack.mode === "page") lastAck = ack;
       const tab = options.tab();
       if (ack.mode === "page") settleEnter(ack);
-      if (away && away.text !== null && ack.iseq >= away.text)
-        if (ack.edit?.node === nodeId(away.session)) away = null;
+      if (away !== null && ack.edit?.node === nodeId(away.session)) {
+        const isSince =
+          away.text === null ? tab && !options.outstanding(tab) : ack.iseq >= away.text;
+        if (isSince) away = null;
+      }
       settleLeft();
       const session = current;
       if (session === null) return;

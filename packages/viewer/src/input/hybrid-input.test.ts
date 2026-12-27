@@ -2550,6 +2550,14 @@ describe("hybrid input: a page that answers later than one types", () => {
     expect(t.log()).toEqual([]);
     t.type("c");
     expect(t.log()).toEqual(["text:c"]);
+    // Nor after the page has answered the press, unless its focus is in the field.
+    for (const node of [9, 7]) {
+      t.hybrid.pressed(button as never);
+      t.settle("abc", undefined, node);
+      t.clear();
+      pressEnter(t);
+      expect(t.log()).toEqual(node === 9 ? [] : ["Enter"]);
+    }
   });
 
   it("types only what is new where text comes without the focus here, as after a tap on Send", async () => {
