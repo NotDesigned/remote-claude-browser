@@ -950,7 +950,9 @@ const COMPOSER_BOX = String.raw`(doc) => {
     const at = doc.createRange();
     at.setStart(selection.focusNode, selection.focusOffset);
     at.collapse(true);
-    const rect = at.getClientRects()[0];
+    // Between two lines, or after the last one, a caret has no box of its own.
+    const line = selection.focusNode.childNodes[selection.focusOffset - 1];
+    const rect = at.getClientRects()[0] ?? line?.getBoundingClientRect?.();
     const seen = box.getBoundingClientRect();
     caretSeen = rect !== undefined && rect.bottom > seen.top && rect.top < seen.bottom;
   }
@@ -1340,6 +1342,29 @@ const breaks = (by: EnterBy, kind: "split" | "br") =>
         await read();
         await backspace();
       }
+      // A line put above another keeps such an image. Beside what is typed there, no arrow stops at it.
+      await say("below");
+      await read();
+      await page.keyboard.press("Home");
+      await breakLine();
+      await page.keyboard.press("ArrowUp");
+      await read();
+      await type("c", 60);
+      await page.keyboard.press("Home");
+      await type("ab", 60);
+      await page.keyboard.press("ArrowRight");
+      await type("d", 60);
+      await read();
+      const stepped = await pageText(remote, "#composer");
+      textCheck.equal(
+        stepped,
+        `abcd\n${text.trim()}`,
+        `${label}: an arrow beside the image (${by}, ${kind})`,
+      );
+      await page.keyboard.press("Control+a");
+      await page.keyboard.press("Backspace");
+      text = "";
+      await read();
       await say("a message");
       await read();
       // The page's Enter sends from now on, and one types on without a pause.
@@ -2280,6 +2305,8 @@ async function undo(mirror: Mirror): Promise<void> {
   await page.keyboard.press("Control+z");
   await cdp.send("Input.insertText", { text: "测" });
   await holds("undone in a composition", "oneX天气测 two three");
+  // An editor's history takes what follows within half a second for more of the same.
+  await page.waitForTimeout(600);
   await page.keyboard.press("Enter");
   await page.keyboard.press("Control+z");
   await holds("undone just after Enter", "oneX天气测 two three");
