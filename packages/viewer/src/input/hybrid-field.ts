@@ -267,8 +267,8 @@ export function domField(element: Element): HybridField | null {
       const last = at !== null && host.contains(at) ? at.lastChild : null;
       if (last?.nodeName === "BR" && last.previousSibling?.nodeName === "BR")
         (last as Element).className ||= TRAILING_BREAK_CLASS;
-      for (const later of host.querySelectorAll(`${TRAILING_BREAK} + ${TRAILING_BREAK}`))
-        later.previousElementSibling!.remove();
+      for (const kept of host.querySelectorAll(TRAILING_BREAK))
+        if (kept.nextSibling !== null) kept.remove();
     },
     line(offset) {
       const at = editablePoint<Node>(host, offset);
