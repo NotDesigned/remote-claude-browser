@@ -170,13 +170,20 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
   const fault = (at: number, what: string) =>
     faults.push({ at, what: `${Math.round(at - start)} ms: ${what}` });
 
-  /** What the page's field holds, and without a message sent from it that it has not cleared yet. */
+  /**
+   * What the page's field holds; without a message sent from it that it has not cleared yet; and with
+   * what a page took along that cleared it late, until it is typed there again.
+   */
+  let typedOn: string[] = [];
+  let taken = "";
   const states = there.looks.map((look, index) => {
-    const isNext = there.looks[index + 1]?.at ?? Infinity;
-    const texts = there.sent
-      .filter(({ at, text }) => at < isNext && look.at - at < 10_000 && look.text.startsWith(text))
+    const next = there.looks[index + 1]?.at ?? Infinity;
+    if (look.text === "") taken = typedOn.at(-1) ?? taken;
+    else if (look.text.startsWith(taken)) taken = "";
+    typedOn = there.sent
+      .filter(({ at, text }) => at < next && look.at - at < 10_000 && look.text.startsWith(text))
       .map(({ text }) => look.text.slice(text.length));
-    return { ...look, texts: [look.text, ...texts] };
+    return { ...look, texts: [look.text, taken + look.text, ...typedOn] };
   });
   let at = 0;
   /** Since when the field has shown what is not the page's, and what of it is worst. */
