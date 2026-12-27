@@ -1,5 +1,6 @@
 import {
   EventType,
+  Mod,
   UNKNOWN_FENCE_ERROR,
   editHash,
   type AgentCmdInput,
@@ -165,6 +166,26 @@ describe("input acks", () => {
         edit: { node: 9, len: 3, hash: editHash("abc"), sel: [3, 3] },
         final: true,
       },
+    ]);
+  });
+
+  it("fences Enter at once, however fast one types on, and the end of that as ever", async () => {
+    const { acks, relay, text } = page();
+    const enter = (kind: "down" | "up", iseq: number, mods = 0) =>
+      relay("driver", { t: "key", tab: TAB, kind, key: "Enter", code: "Enter", mods, iseq });
+    void text("a");
+    void enter("down", 2);
+    void enter("up", 3);
+    await settle(QUIET_FENCE_MS - 20);
+    expect(acks.map(([, ack]) => [ack.iseq, ack.final])).toEqual([[3, undefined]]);
+    // Shift+Enter only breaks the line, wherever it is pressed.
+    void enter("down", 4, Mod.Shift);
+    await settle(QUIET_FENCE_MS - 20);
+    expect(acks).toHaveLength(1);
+    await settle();
+    expect(acks.map(([, ack]) => [ack.iseq, ack.final])).toEqual([
+      [3, undefined],
+      [4, true],
     ]);
   });
 

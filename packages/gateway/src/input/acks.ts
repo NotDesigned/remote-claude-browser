@@ -12,10 +12,11 @@
  * A burst of input gets one fence, the quiet fence (`final`), 60 ms after its last input. Only
  * input that keeps coming gets more: one 2 s after the first input not yet fenced, or after 64 of
  * them. Each fence costs a round trip through the page, which holds the tab's input queue and
- * reads the focused field; one per keystroke would cost that for every key. An
- * agent from before fences (it answers "unknown command: fence") and a fence that does not come
- * back in time give `mode: "dispatch"` acks: the inputs were dispatched, nothing more is known.
- * The quiet fence's ack is final either way, so the viewer stops waiting for one.
+ * reads the focused field; one per keystroke would cost that for every key. Enter gets one at once,
+ * however much is typed on: whether it sent the text or broke its line decides what the viewer shows
+ * of that. An agent from before fences (it answers "unknown command: fence") and a fence that does
+ * not come back in time give `mode: "dispatch"` acks: the inputs were dispatched, nothing more is
+ * known. The quiet fence's ack is final either way, so the viewer stops waiting for one.
  *
  * A page's numbers go on across its connections. What came in on one is dispatched also when that
  * connection is gone by then, so its last number says all a page needs when it comes back: `hello`
@@ -38,6 +39,7 @@
  * refused at once, and the final ack, with what the field holds, follows when the page goes on.
  */
 import {
+  Mod,
   UNKNOWN_FENCE_ERROR,
   isAckedInput,
   isIseq,
@@ -388,6 +390,10 @@ export function createAckScheduler(deps: AckSchedulerDeps): AckScheduler {
       if (outcome === "refused" && isTyping(msg) && !seen && page?.inputs.has(msg) === true)
         page.lost.set(tab, Math.max(iseq, page.lost.get(tab) ?? 0));
       note(viewerId, tab, iseq, isAckedInput(msg), outcome === "done");
+      const state = tabs.get(tab);
+      const maySend = msg.t === "key" && msg.kind === "down" && msg.key === "Enter";
+      if (maySend && (msg.mods & Mod.Shift) === 0 && outcome === "done")
+        if (state?.viewerId === viewerId) enqueueFence(tab, state, false);
     },
 
     refuse(viewerId, msg) {
