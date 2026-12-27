@@ -118,7 +118,7 @@ function beforeInput(target: FakeElement, inputType: string) {
 function attachTouch(
   doc: FakeDocument,
   sent: Up[],
-  timing: Pick<TouchCaptureOptions, "now" | "settleMs" | "afterEvent"> = {},
+  timing: Pick<TouchCaptureOptions, "now" | "settleMs" | "afterEvent" | "gliding"> = {},
 ) {
   return attachTouchCapture({
     doc: doc as unknown as Document,
@@ -366,6 +366,29 @@ describe("mobile input capture", () => {
     ]);
     expect(end.preventDefault).not.toHaveBeenCalled();
     expect(start.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it("takes a tap for one that stops a glide only after a finger has scrolled", () => {
+    const doc = new FakeDocument();
+    const scroller = new FakeElement(10);
+    Object.assign(scroller, { overflowY: "scroll", scrollHeight: 200, clientHeight: 100 });
+    const sent: Up[] = [];
+    let now = 0;
+    // Something scrolls all the time: a long draft goes up as one types.
+    attachTouch(doc, sent, { gliding: () => true, now: () => now, afterEvent: () => {} });
+    const tap = () => {
+      sent.length = 0;
+      doc.fire("touchstart", touch(scroller, [{ x: 20, y: 30 }]));
+      doc.fire("touchend", touchEnd(scroller, { x: 20, y: 30 }));
+      return sent.length > 0;
+    };
+    expect(tap()).toBe(true);
+    doc.fire("touchstart", touch(scroller, [{ x: 40, y: 80 }]));
+    doc.fire("touchmove", touch(scroller, [{ x: 40, y: 50 }]));
+    doc.fire("touchend", touchEnd(scroller, { x: 40, y: 50 }));
+    expect(tap()).toBe(false);
+    now = 10_000;
+    expect(tap()).toBe(true);
   });
 
   it("does not click after touch cancellation or an untrusted touch", () => {

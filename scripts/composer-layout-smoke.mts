@@ -3,6 +3,7 @@
 //   class  by a class, at once
 //   eased  by a class in its next frame, and the text gets its place bit by bit (a transition)
 //   place  by putting the editor in another place
+//   sends  as Enter sends, for as long as that takes, and not with a second line
 // It is looked at in every frame, here and on the page (lib/typing-watch.mts). The composer is never gone,
 // the page's layout comes with the line break that it is for, and no letter is lost or in another place.
 import assert from "node:assert/strict";
@@ -36,6 +37,7 @@ const page = (how: string) => `<!doctype html><html data-page="${how}"><meta cha
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>${how}</title>
 <style>
   body { margin: 0; font: 16px/24px sans-serif }
+  #thread { height: 300px }
   #card { position: fixed; bottom: 8px; left: 8px; right: 8px; padding: 8px; border: 1px solid; border-radius: 16px }
   #row, #wide { position: relative }
   /* The text is read in a scroll box, over a copy of it that tells how wide it would be. */
@@ -50,6 +52,7 @@ const page = (how: string) => `<!doctype html><html data-page="${how}"><meta cha
   .wide #scroller { padding: 6px 4px 46px }
   .eased #scroller { transition: padding 100ms }
 </style>
+<div id="thread">Something to read</div><input id="other" aria-label="Search">
 <div id="card" class="${how === "eased" ? how : ""}">
   <div id="wide"></div>
   <div id="row"><div id="scroller"><div id="box"></div></div><span id="measure"></span></div>
@@ -65,6 +68,15 @@ view.setProps({
   // Enter breaks the line, as Shift+Enter does.
   handleKeyDown(_, event) {
     if (event.key !== "Enter" || event.shiftKey) return false;
+    if ("${how}" === "sends") {
+      card.classList.add("wide");
+      setTimeout(() => {
+        sentMessages.push(text());
+        empty();
+        card.classList.remove("wide");
+      }, 700);
+      return true;
+    }
     view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, keyCode: 13, bubbles: true, cancelable: true }));
     return true;
   },
@@ -76,8 +88,10 @@ view.setProps({
     return true;
   },
 });
+const sentMessages = (window.sentMessages = []);
 let layouts = 0;
 const fit = () => {
+  if ("${how}" === "sends") return;
   measure.textContent = text();
   const isWide = view.state.doc.childCount > 1 || measure.offsetWidth > row.clientWidth - 96;
   if (isWide === card.classList.contains("wide")) return;
@@ -113,6 +127,7 @@ const gateway = await startE2EGateway({
 await gateway.ready(60_000);
 
 type Round = [before: number, after: number, ...words: string[]];
+const LONG = "a line so long that it goes round the end of its row";
 /** The pauses around the first Enter, and three lines. */
 const ROUNDS: Round[] = [
   // What Enter does here is not known yet.
@@ -121,16 +136,23 @@ const ROUNDS: Round[] = [
   [0, 0, "hello", "next", "third"],
   [110, 110, "hello", "天气", "third"],
   [0, 0, "你好", "天气", "很好"],
-  [600, 900, "a line that is too long for one row", "next", "third"],
+  // Known from a break by then, too.
+  [600, 900, LONG, "next", "third"],
   [600, 900, "hello", "next", "third"],
 ];
 /** The page has made another text of its first line as Enter comes, the first one there. */
 const LIST: Round = [0, 2_500, "- hello", "next", "third"];
 
+/** Pressed while the first break of a draft is on its way, and long before that. */
+const PRESSED = ["#plus", "#other", "#thread"].flatMap((selector) =>
+  [30, 100].map((after) => [selector, after] as const),
+);
+
 async function run(
   device: "phone" | "computer",
-  how: "class" | "eased" | "place",
+  how: "class" | "eased" | "place" | "sends",
   rounds = ROUNDS,
+  pressed: typeof PRESSED = [],
 ): Promise<string[]> {
   const phone = device === "phone";
   const { defaultBrowserType: _, ...pixel } = devices["Pixel 7"]!;
@@ -189,7 +211,7 @@ async function run(
         await keyboard.press("Enter");
         await type(words[2]!);
       };
-      const why = "what the page made of a list shows with its copy, which it sends once a second";
+      const why = "what the page made of a list shows with its copy";
       if (words[0]!.startsWith("- ")) await watch.allow({ why, isBehind: true }, lines);
       else await lines();
       const want = words.join("\n").replace("- ", "");
@@ -210,6 +232,42 @@ async function run(
       await remote("empty()");
       await delay(RTT_MS * 2 + 1_000);
     }
+    if (how === "sends") {
+      // The first Enter there, which is taken neither for a line break nor for a message gone.
+      const label = `${device}, ${how}`;
+      await field.tap();
+      await delay(RTT_MS * 2);
+      await watch.restart();
+      await type("hello");
+      await delay(600);
+      await keyboard.press("Enter");
+      await delay(RTT_MS + 2_000);
+      problems.push(...(await watch.faults()).map((fault) => `${label}: ${fault}`));
+      const left = [await remote("sentMessages.join() + text()"), (await field.innerText()).trim()];
+      if (left.join() !== "hello,") problems.push(`${label}: left is ${JSON.stringify(left)}`);
+    }
+    for (const [selector, after] of pressed) {
+      const label = `${device}, ${how}, ${selector} pressed ${after} ms after Enter`;
+      const press = (what: string) => {
+        const target = viewer.mirror.locator(what);
+        return phone ? target.tap() : target.click();
+      };
+      await press("#composer");
+      await delay(RTT_MS * 2);
+      await watch.restart();
+      await type("hello");
+      await delay(600);
+      await keyboard.press("Enter");
+      await delay(after);
+      await press(selector);
+      await delay(RTT_MS + 1_000);
+      problems.push(...(await watch.faults()).map((fault) => `${label}: ${fault}`));
+      const texts = [await remote("text()"), await field.innerText()].map(String);
+      if (texts.some((text) => text.replace(/\n+/g, "\n") !== "hello\n"))
+        problems.push(`${label}: the text is ${JSON.stringify(texts)}`);
+      await remote("empty()");
+      await delay(RTT_MS * 2 + 1_000);
+    }
   } finally {
     await viewer.close();
   }
@@ -219,10 +277,11 @@ async function run(
 try {
   const runs = [
     run("phone", "place"),
-    run("phone", "eased"),
+    run("phone", "eased", ROUNDS, PRESSED),
     run("computer", "class", [LIST, ...ROUNDS.slice(1)]),
     // With its last letters on their way still.
     run("computer", "place", [[0, 900, "hello", "next", "third"]]),
+    run("phone", "sends", []),
   ];
   assert.deepEqual((await Promise.all(runs)).flat(), []);
   console.log("ok  a composer that changes its layout stays, keeps up, and loses no letter");

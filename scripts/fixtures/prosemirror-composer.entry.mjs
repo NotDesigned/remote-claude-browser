@@ -3,22 +3,25 @@
  * clears the editor in place (as claude.ai's composer does), "--" becomes an em dash and
  * **text** becomes bold as typed (input rules), an empty editor shows a placeholder, and undo is the
  * editor's own (`history: false` leaves it to the browser, as an editor without that plugin does).
+ * `parts` has ProseMirror itself, for the page that puts an editor of its own together
+ * (chat-sim/editor.js).
  *
  * prosemirror-composer.js beside it is this file bundled, so that the check needs no network:
  *
  *   npm install esbuild@0.28 prosemirror-commands@1.7.2 prosemirror-history@1.5.3 \
  *     prosemirror-inputrules@1.7.0 prosemirror-keymap@1.2.3 prosemirror-model@1.25.13 \
- *     prosemirror-schema-basic@1.2.5 prosemirror-state@1.4.4 prosemirror-transform@1.12.7 \
- *     prosemirror-view@1.44.0
+ *     prosemirror-schema-basic@1.2.5 prosemirror-schema-list@1.6.1 prosemirror-state@1.4.4 \
+ *     prosemirror-transform@1.12.7 prosemirror-view@1.44.0
  *   npx esbuild prosemirror-composer.entry.mjs --bundle --minify --format=iife \
  *     --global-name=PMComposer --legal-comments=none --outfile=prosemirror-composer.js
  *
  * ProseMirror is MIT licensed (Marijn Haverbeke and others).
  */
-import { EditorState, Plugin } from "prosemirror-state";
+import { EditorState, Plugin, TextSelection } from "prosemirror-state";
 import { EditorView, Decoration, DecorationSet } from "prosemirror-view";
 import { Schema } from "prosemirror-model";
 import { schema as basic } from "prosemirror-schema-basic";
+import { addListNodes, splitListItem } from "prosemirror-schema-list";
 import { history, redo, undo } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
 import {
@@ -26,9 +29,42 @@ import {
   chainCommands,
   createParagraphNear,
   liftEmptyBlock,
+  newlineInCode,
   splitBlock,
 } from "prosemirror-commands";
-import { inputRules, InputRule } from "prosemirror-inputrules";
+import {
+  inputRules,
+  InputRule,
+  textblockTypeInputRule,
+  wrappingInputRule,
+} from "prosemirror-inputrules";
+
+export const parts = {
+  Decoration,
+  DecorationSet,
+  EditorState,
+  EditorView,
+  InputRule,
+  Plugin,
+  Schema,
+  TextSelection,
+  addListNodes,
+  baseKeymap,
+  basicSchema: basic,
+  chainCommands,
+  createParagraphNear,
+  history,
+  inputRules,
+  keymap,
+  liftEmptyBlock,
+  newlineInCode,
+  redo,
+  splitBlock,
+  splitListItem,
+  textblockTypeInputRule,
+  undo,
+  wrappingInputRule,
+};
 
 const schema = new Schema({ nodes: basic.spec.nodes, marks: basic.spec.marks });
 

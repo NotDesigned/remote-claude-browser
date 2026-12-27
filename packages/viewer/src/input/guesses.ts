@@ -104,13 +104,13 @@ export function clearedLate(
 /**
  * The guesses that the page's report of its field is of, once it has taken the input up to `iseq`, and
  * what the last Enter by then did, where that is told. None while the page may be at it still, or has
- * its text yet (`kept`), which it may clear later.
+ * its text yet, which it may clear later: the one of that text (`kept`).
  */
 export function told(
   guesses: readonly Guess[],
   iseq: number,
   isReported: (text: string) => boolean,
-): { guesses: Guess[]; enter?: Did } {
+): { guesses: Guess[]; enter?: Did; kept?: Guess | undefined } {
   const did = new Set<Did>();
   let isEnter = true;
   const right = guesses.filter((guess) => {
@@ -122,5 +122,6 @@ export function told(
     return now.length > 0;
   });
   const enter = isEnter && did.size === 1 ? { enter: [...did][0]! } : {};
-  return { guesses: did.has("kept") ? [] : right, ...enter };
+  if (!did.has("kept")) return { guesses: right, ...enter };
+  return { guesses: [], ...enter, kept: right.find((guess) => guess.did === "kept") };
 }

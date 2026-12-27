@@ -25,6 +25,26 @@
 
 无
 
+## [0.19.5] - 2026-12-27
+
+### 新增
+
+无
+
+### 变更
+
+- 修复：网页随着换行改变输入框的布局时（例如手机上的 Claude，第二行起输入框变宽），输入框不会消失，接着打的字也不会跑到最前面。
+- 输入框里第一次换行时，换行和网页的新布局一起出现，不再先挤在一行宽的小框里、再跳到大框里。
+- 第一次在一个网站的输入框里按回车时，打好的字不再先消失再回来，写列表（「- 」开头）时也一样。
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
 ## [0.19.4] - 2026-12-27
 
 ### 新增
@@ -1563,7 +1583,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.4...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.5...HEAD
+[0.19.5]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.4...v0.19.5
 [0.19.4]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.3...v0.19.4
 [0.19.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.2...v0.19.3
 [0.19.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.1...v0.19.2

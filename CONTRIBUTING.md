@@ -50,7 +50,7 @@ CI（`.github/workflows/ci.yml`）运行每一项测试；不在 CI 里的列在
 | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 采集脚本、注入、浏览器启动 | `pnpm test:stealth`、`pnpm test:accept`、`packages/agent/test/` 下的验收、`pnpm bench:cold-start`；另见 [AGENTS.md](AGENTS.md)                                                                |
 | 实时树                     | `pnpm test:live-tree-accept`、`pnpm bench:live-tree`                                                                                                                                          |
-| 输入框和输入法             | `pnpm test:composer-input`、`pnpm test:composer-layout`、`pnpm test:input-races`、`pnpm test:ime-middle`                                                                                      |
+| 输入框和输入法             | `pnpm test:composer-input`、`pnpm test:composer-layout`、`pnpm test:input-races`、`pnpm test:ime-middle`、`pnpm test:chat-sim`                                                                |
 | 滚动、触摸、画面模式       | `pnpm test:scroll`、`pnpm test:mobile-input`、`pnpm test:tap-target`、`pnpm test:pixel-ui`、`pnpm test:picture-scroll`、`pnpm test:picture-tabs`、`IME_MIDDLE_PICTURE=1 pnpm test:ime-middle` |
 | 会话、标签页、断线         | `pnpm test:connection`、`pnpm test:tab-switch`、`pnpm test:two-client`、`pnpm test:tab-rest`、`pnpm test:temporary-tabs`、`pnpm test:renderer-recovery`                                       |
 | 工作台的界面               | `pnpm test:client-ui`、`pnpm test:bars`、`pnpm test:network-ui`、`pnpm test:users-ui`、`pnpm test:profiles-ui`                                                                                |
@@ -63,6 +63,12 @@ CI（`.github/workflows/ci.yml`）运行每一项测试；不在 CI 里的列在
 | 镜像、出口、CPA            | `pnpm smoke:compose`、`pnpm smoke:profile-egress`、`pnpm smoke:cpa-tenancy`、`scripts/proxy-smoke.sh`                                                                                         |
 
 浏览器测试使用 `CHROME_PATH` 指定的 Chrome，没有设置时找本机的 Chrome。
+
+**仿真的聊天页面**：`scripts/fixtures/chat-sim/` 是一个小网站，行为照着使用者常用的聊天页和编程会话页做，文字和样子是自己的。它像什么、不像什么、网址能带哪些参数，写在它的 `index.html` 里。
+
+- `pnpm sim` 在本机提供它，用浏览器打开看。
+- `pnpm test:chat-sim` 在工作台里用它打字、发送，逐帧比较这边和网页的输入框；加 `--picture` 则在画面模式里做同样的事。它找到而还没有修的问题列在脚本的 `OPEN` 里，修好一个就删掉一个。
+- 改了它的输入框，运行 `pnpm sim:check --product <0.19.4 的目录>`：真实页面上每一帧的记录是用 0.19.4 做的。`--faults` 说出某个版本里几个已知问题各持续多久。
 
 改了界面，运行 `pnpm gallery`，看 `artifacts/gallery/`：每个界面的浅色和深色、桌面和手机截图。
 

@@ -55,6 +55,7 @@ for (const [file, version] of [
 const NOT_IN_CI = {
   "check:fingerprint": "asks live fingerprinting sites, through a running server's exit",
   "check:host": "inspects the deployer's own host",
+  "sim:check": "compares every frame with what version 0.19.4 showed: a busy machine is late",
   gallery: "takes pictures for a person to look at",
   "test:profiles-webkit": "needs Playwright's WebKit; test:profiles-ui covers the same in Chrome",
   "test:remote": "drives a deployed server, while nobody uses it",

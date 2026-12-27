@@ -273,17 +273,17 @@ describe("focus following", () => {
 
   describe("when the page replaces the field someone is typing in, in one change", () => {
     /** A composer being typed in, removed with a new one just like it put in its place. */
-    function replaced(followsByItself: boolean, label = "Write your prompt") {
+    function replaced(followsByItself: boolean, label = "Write your prompt", id = "composer") {
       const ctx = setup(followsByItself);
-      const make = (aria: string) => {
+      const make = (aria: string, name: string) => {
         const editor = new FakeElement("DIV", ctx.doc);
         editor.isContentEditable = true;
-        editor.attributes.set("id", "composer");
+        if (name !== "") editor.attributes.set("id", name);
         editor.attributes.set("aria-label", aria);
         return editor;
       };
-      const old = make("Write your prompt");
-      const next = make(label);
+      const old = make("Write your prompt", id && "composer");
+      const next = make(label, id);
       ctx.doc.fields = [old, next];
       old.focus();
       ctx.doc.fire("keydown", { target: old });
@@ -417,10 +417,21 @@ describe("focus following", () => {
       expect(carried).toEqual([]);
     });
 
-    it("leaves a field that does not look the same alone", async () => {
-      const { next } = replaced(true, "Search");
+    it("leaves a field that is another one alone, by its name, or its labels where it has none", async () => {
+      for (const [label, id] of [
+        ["Write your prompt", "search"],
+        ["Search", ""],
+      ] as const) {
+        const { next } = replaced(true, label, id);
+        await Promise.resolve();
+        expect(next.focus).not.toHaveBeenCalled();
+      }
+    });
+
+    it("knows a composer by its name, which says something else in a conversation", async () => {
+      const { next } = replaced(false, "Write a reply");
       await Promise.resolve();
-      expect(next.focus).not.toHaveBeenCalled();
+      expect(next.focus).toHaveBeenCalled();
     });
   });
 

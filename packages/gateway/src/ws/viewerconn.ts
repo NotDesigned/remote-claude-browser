@@ -45,6 +45,8 @@ export const HARD_CAP_BYTES = 64 * 1024 * 1024;
 export const STALL_CLOSE_MS = 30_000;
 /** The shortest time between two of one viewer's own catch-ups for a tab. */
 export const CATCH_UP_INTERVAL_MS = 1_000;
+/** And between two of an editor alone, which is small: the page has made something else of what is typed. */
+export const EDITOR_CATCH_UP_INTERVAL_MS = 100;
 /** Close code for a viewer too slow to keep: "try again later". */
 export const SLOW_VIEWER_CLOSE_CODE = 1013;
 /** Unacknowledged pixel frames allowed per tab; newer frames replace a single waiting one. */
@@ -156,6 +158,7 @@ export class ViewerConn {
   private readonly pxAckTimeoutMs: number;
   private readonly now: () => number;
   private readonly catchUpIntervalMs: number;
+  private readonly editorIntervalMs: number;
   private readonly stallCloseMs: number;
   private readonly onSlow: ViewerConnOpts["onSlow"];
   private readonly keepsPage: boolean;
@@ -173,7 +176,8 @@ export class ViewerConn {
   private missed: TabId | undefined;
   private onTheWay = 0;
   private stalledAt = 0;
-  private readonly lastCatchUpAt = new Map<TabId, number>();
+  /** When the last one of a tab was sent, and whether it had all of the page. */
+  private readonly lastCatchUp = new Map<TabId, { at: number; isWhole: boolean }>();
   private readonly pendingCatchUps = new Map<
     TabId,
     { payload: () => readonly Down[]; timer: NodeJS.Timeout; holds: boolean }
@@ -192,6 +196,7 @@ export class ViewerConn {
     this.pxAckTimeoutMs = opts.pxAckTimeoutMs ?? PX_ACK_TIMEOUT_MS;
     this.now = opts.now ?? Date.now;
     this.catchUpIntervalMs = opts.catchUpIntervalMs ?? CATCH_UP_INTERVAL_MS;
+    this.editorIntervalMs = Math.min(this.catchUpIntervalMs, EDITOR_CATCH_UP_INTERVAL_MS);
     this.stallCloseMs = opts.stallCloseMs ?? STALL_CLOSE_MS;
     this.plainIds = opts.plainIds ?? false;
     this.onSlow = opts.onSlow;
@@ -412,14 +417,16 @@ export class ViewerConn {
       pending.holds ||= !editor;
       return;
     }
-    const wait = (this.lastCatchUpAt.get(tab) ?? Number.NEGATIVE_INFINITY) + this.catchUpIntervalMs;
+    const last = this.lastCatchUp.get(tab);
+    const interval =
+      editor && last?.isWhole === false ? this.editorIntervalMs : this.catchUpIntervalMs;
+    const wait = (last?.at ?? Number.NEGATIVE_INFINITY) + interval;
     const delay = Math.max(
       wait - this.now(),
       this.socket.bufferedAmount >= RESUME_BYTES ? this.drainPollMs : 0,
     );
     if (delay <= 0) {
-      this.lastCatchUpAt.set(tab, this.now());
-      this.sendCatchUp(payload());
+      this.sendOwnCatchUp(tab, payload());
       return;
     }
     const timer = setTimeout(() => {
@@ -440,11 +447,16 @@ export class ViewerConn {
       this.beforeResync?.();
       if (this.pendingCatchUps.get(tab)?.timer !== timer) return;
       this.pendingCatchUps.delete(tab);
-      this.lastCatchUpAt.set(tab, this.now());
-      this.sendCatchUp(current.payload());
+      this.sendOwnCatchUp(tab, current.payload());
     }, delay);
     timer.unref?.();
     this.pendingCatchUps.set(tab, { payload, timer, holds: !editor });
+  }
+
+  private sendOwnCatchUp(tab: TabId, payload: readonly Down[]): void {
+    const isWhole = payload.some(({ t }) => t === "snapshot");
+    this.lastCatchUp.set(tab, { at: this.now(), isWhole });
+    this.sendCatchUp(payload);
   }
 
   /** Whether the viewer is behind with the video it is sent, for frames that wait on their way. */

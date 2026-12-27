@@ -1980,6 +1980,24 @@ describe("an editor's catch-up", () => {
     mirror.teardown();
   });
 
+  it("asks again for one that comes while the person types, once, and not after another request", () => {
+    for (const isAsked of [false, true]) {
+      const { mirror, requestCatchUp } = editing({ busy: () => true });
+      const copy = () =>
+        mirror.handle({ t: "subtree", tab: "T1", epoch: 1, seq: 1, node: 7, data: [full(1000)] });
+      mirror.reconcileEditable("editable", 7);
+      copy();
+      // As they pause, their acknowledgement asks.
+      if (isAsked) {
+        mirror.reconcileEditable("editable", 7);
+        mirror.handle({ t: "caught-up", tab: "T1", epoch: 1, seq: 1 });
+      }
+      vi.advanceTimersByTime(EDITABLE_PATCH_RETRY_MS);
+      expect(requestCatchUp).toHaveBeenCalledTimes(2);
+      mirror.teardown();
+    }
+  });
+
   it("rebuilds for an editor it could not bring back in step only once typing pauses", () => {
     let busy = true;
     const { mirror, requestResync } = editing({ busy: () => busy });
