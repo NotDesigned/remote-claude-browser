@@ -290,6 +290,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     outstanding: sequencer.outstanding,
     getNodeId: replayNodeId,
     nodeFor: replayNode,
+    site: () => /^\w+:\/\/[^/]+/.exec(pageUrls.get(activeTab() ?? "") ?? "")?.[0] ?? "",
     echo: { input: (focus) => echo.input(focus), sent: (focus) => echo.sent(focus) },
     passed(field, offset) {
       const [tab, replayer, line] = [activeTab(), mirror.getReplayer(), field.line(offset)];
@@ -352,7 +353,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     },
     nodeFor: replayNode,
     ownsValue: (id, text) => hybridInput.pageValue(id, text),
-    onMutation: (ids) => hybridInput.pageMutation(ids),
+    onMutation: hybridInput.pageMutation,
   });
   // A file input in the mirror opens its own picker, and the same click reaches the remote page.
   let mirrorPickerOpenedAt = Number.NEGATIVE_INFINITY;

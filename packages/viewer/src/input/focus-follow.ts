@@ -175,7 +175,8 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
     if (sent === undefined) return;
     const typedSince = textOf(gone);
     if (!typedSince.startsWith(sent)) return;
-    options.carry(field, typedSince.slice(sent.length));
+    // Without the line break that a text area makes of Enter by itself.
+    options.carry(field, typedSince.slice(sent.length).replace(/^\n/, ""));
   };
   /** The focused field was just removed while someone typed in it: take the one put in its place. */
   const replaceRemoved = (gone: Element, doc: Document) => {
