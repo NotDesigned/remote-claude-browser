@@ -1039,9 +1039,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         ? session.model.text
         : (session.field.password?.streamed(session.pageValue, session.model.text) ??
           session.pageValue)
-      : session.field.text() === localText(session)
-        ? (undoneText(session) ?? session.model.text)
-        : session.field.text();
+      : (undoneText(session) ??
+        (session.field.text() === localText(session) ? session.model.text : session.field.text()));
 
   /** Sends a moved selection: arrows from the model's to the person's. */
   const syncSelection = (session: Session, beforeEnter = false) => {
@@ -1397,8 +1396,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     session.selKnown = true;
     session.pending = false;
     session.unheard = false;
+    // The page's changes do not find their nodes among those made here, and wait for its word.
+    if (session.native) holdEcho(session);
     // Put back here (undoneText), its text is in nodes of this browser's making.
-    session.undone = session.native = true;
+    session.undone = session.native = session.rewritten = true;
   };
 
   /** Shift+Enter in an editing host: sent as the key, a line break written here. */

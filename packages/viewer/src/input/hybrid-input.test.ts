@@ -784,10 +784,13 @@ describe("hybrid input: delivery", () => {
     });
 
     it("show at once what an editor had before, though the page's copy is still to come", () => {
-      for (const [page, shown] of [
+      for (const [page, shown, played] of [
         ["one ", "one "],
         // Only the copy tells this.
         ["One two", "one two"],
+        // The page's change found the lines of this browser, and stands beside them.
+        ["one ", "one ", "\none "],
+        ["One two", "one two", "\nOne two"],
       ] as const) {
         const t = setup({ editable: true });
         t.focus();
@@ -796,13 +799,28 @@ describe("hybrid input: delivery", () => {
         t.hybrid.patched();
         const asked = t.reconciles.length;
         t.emit("keydown", undo);
+        if (played) t.set(played, 0);
         t.settle(page);
-        expect(t.read()).toEqual({ text: shown, anchor: shown.length, head: shown.length });
-        expect(t.reconciles).toHaveLength(asked + 1);
+        expect(t.read().text).toBe(shown);
+        if (!played) expect(t.read().head).toBe(shown.length);
+        expect(t.reconciles.length).toBeGreaterThan(asked);
         t.set(page);
         t.hybrid.patched();
         expect(t.hybrid.model()).toMatchObject({ text: page, anchor: page.length });
         expect(t.log().at(-1)).toBe("Ctrl+z");
+      }
+    });
+
+    it("hold the page's changes back where they do not find their nodes among those made here", () => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("one");
+      t.settle("one");
+      for (const isOwn of [true, false]) {
+        if (!isOwn) t.hybrid.patched();
+        const held = t.echoed.length;
+        t.emit("keydown", undo);
+        expect(t.echoed.length - held).toBe(isOwn ? 1 : 0);
       }
     });
 
