@@ -185,6 +185,8 @@ export interface MirrorOpts {
   composition?: { open(): boolean; send(): void };
   /** An editor was brought back in step in place: what held it apart is settled. */
   onEditablePatched?(): void;
+  /** It is about to be: its nodes go, with the caret in them. */
+  onEditablePatching?(): void;
   /**
    * The live replay of `tab` has been given its stream up to `nextSeq - 1` of `epoch` (a delta
    * applied, or a snapshot shown); input acks wait for this (input/input-seq.ts).
@@ -583,6 +585,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
     },
     busy: () => opts.editableBusy?.() === true,
     composing: () => opts.composition?.open() === true,
+    patching: () => opts.onEditablePatching?.(),
     patched: () => opts.onEditablePatched?.(),
   });
 

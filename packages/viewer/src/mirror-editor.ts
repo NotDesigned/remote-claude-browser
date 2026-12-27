@@ -35,7 +35,9 @@ export interface EditorCatchUpOptions {
   busy(): boolean;
   /** An IME's composition is open in the page, which a rebuild would end. */
   composing(): boolean;
-  /** An editor was brought back in step. */
+  /** An editor is about to be brought back in step, with new nodes under the caret. */
+  patching(): void;
+  /** And was. */
   patched(): void;
 }
 
@@ -171,6 +173,7 @@ export function createEditorCatchUp(options: EditorCatchUpOptions): EditorCatchU
         }, EDITABLE_PATCH_RETRY_MS);
         return true;
       }
+      options.patching();
       const patched = patchEditable({
         replayer: live.replayer,
         nodeId: asked.nodeId,

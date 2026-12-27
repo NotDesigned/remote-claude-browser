@@ -201,6 +201,11 @@ export interface HybridInput {
   playing(): () => void;
   /** The replay applied more of the page's stream. */
   replayApplied(): void;
+  /**
+   * The nodes under the caret are about to go. It is where the browser has it by now, which may not have
+   * told of a move yet (selectionchange).
+   */
+  look(): void;
   /** The focused editing host was patched from the page's copy. */
   patched(): void;
   /** Nothing sent is unacknowledged and the person is not in the middle of an edit. */
@@ -1245,6 +1250,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       return;
     }
     takeArrow(session);
+    if (session === current) lookAtCaret(session);
     if (session.pending) {
       settlePending(session);
       // Everything sent is acknowledged, so the replay shows the page: what differs is its own.
@@ -2130,6 +2136,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (!active() || current === null || current.field.kind !== "editable") return;
       settlePending(current);
       syncPage();
+    },
+    look() {
+      if (active() && current !== null && !current.composing) lookAtCaret(current);
     },
     patched() {
       if (!active()) return;

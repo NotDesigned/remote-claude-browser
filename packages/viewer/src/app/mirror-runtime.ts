@@ -560,6 +560,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         hybridInput.composing(),
       send: hybridInput.flush,
     },
+    onEditablePatching: hybridInput.look,
     onEditablePatched: () => {
       echo.settled();
       hybridInput.patched();

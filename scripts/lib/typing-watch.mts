@@ -10,7 +10,7 @@
 //           What Enter does in a field only the page knows: at the first one, and only there, the field
 //           may be wrong until the page has answered, a round trip and ANSWER_MS
 //   lines   nor is it ever taller than the page's with what was typed, or with what was typed before, or
-//           lower than both
+//           lower than that with the same text
 //   height  its box is as high as the page's, a round trip and SETTLE_MS later at the latest
 //   caret   the line of the caret is in sight, CARET_MS later at the latest; and the caret stands where the
 //           page's does, once neither has changed for a round trip and REST_MS
@@ -310,17 +310,17 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
       (state, n) => n >= at - 1 && (n <= at || state.at <= look.at + trip + SETTLE_MS),
     );
     const most = Math.max(0, ...reach.map(({ tall }) => tall));
-    const least = Math.min(...reach.map(({ tall }) => tall));
     const isOne = isGuessed(look.at, look.at);
     if (look.tall > most + HALF_A_LINE_PX && !look.isComposing && !isOne)
       fault(
         look.at,
         `lines: the field shows ${show(look.text)} ${look.tall} px high, the page has no more than ${most} px (${show(states[at]?.text ?? "")})`,
       );
-    if (look.tall < least - HALF_A_LINE_PX && !look.isComposing && !isOne)
+    const least = states[later]?.tall ?? 0;
+    if (look.tall < least - HALF_A_LINE_PX && !look.isComposing && !behind(look))
       fault(
         look.at,
-        `lines: the field shows ${show(look.text)} ${look.tall} px high, the page has no less than ${least} px`,
+        `lines: the field shows ${show(look.text)} ${look.tall} px high, and the page ${least} px`,
       );
     if (behind(look) || later >= 0) {
       if (!behind(look)) at = later;

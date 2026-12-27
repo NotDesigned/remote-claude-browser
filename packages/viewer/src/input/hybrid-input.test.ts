@@ -2378,6 +2378,19 @@ describe("hybrid input: editing hosts", () => {
     expect(t.read()).toEqual({ text: "abcd", anchor: 0, head: 0 });
   });
 
+  it("keeps a caret that has just moved, as the browser has not told yet, in a patched editor", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("abcd");
+    t.settle("abcd");
+    t.set("abcd", 3);
+    t.hybrid.look();
+    // Its nodes are new, and the caret somewhere in them.
+    t.set("abcd", 0);
+    t.hybrid.patched();
+    expect(t.read()).toEqual({ text: "abcd", anchor: 3, head: 3 });
+  });
+
   it("goes on, with text and caret, in the editor the page puts in place of the one typed in", () => {
     const t = setup({ editable: true });
     t.focus();
