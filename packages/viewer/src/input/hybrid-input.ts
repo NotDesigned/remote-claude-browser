@@ -425,6 +425,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
    */
   let unnamedKey: { composed: boolean } | null = null;
   let disposed = false;
+  /** The field that had the focus as its nodes were about to go (look). */
+  let looked: Session | null = null;
   /** The field in which the person last did an undo or a redo: until they do more, its caret is the page's. */
   let undoing: Session | null = null;
   /**
@@ -2139,11 +2141,14 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     },
     look() {
       if (active() && current !== null && !current.composing) lookAtCaret(current);
+      looked = current;
     },
     patched() {
       if (!active()) return;
       const session = watched();
       note(`patched ${session?.field.text().length ?? -1}`);
+      // The focus came to the field with its new nodes, and the caret after it.
+      if (session !== null && session === current && session !== looked) lookAtCaret(session);
       if (session !== null && session.field.kind === "editable") rememberIds(session);
       const m = session === null ? null : markOf(session);
       if (session !== null && m !== null && !isWaiting(m) && !session.composing) {

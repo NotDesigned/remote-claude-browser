@@ -2391,6 +2391,23 @@ describe("hybrid input: editing hosts", () => {
     expect(t.read()).toEqual({ text: "abcd", anchor: 3, head: 3 });
   });
 
+  it("goes on at the end of an editor that the focus comes back to with its new nodes", async () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("ab");
+    t.settle("ab");
+    t.other.focus();
+    t.emit("focusout");
+    await Promise.resolve();
+    t.hybrid.look();
+    // As the caret is put into the new nodes, the browser moves the focus there, before the caret.
+    t.set("ab\n", 0);
+    t.focus();
+    t.set("ab\n", 3);
+    t.hybrid.patched();
+    expect(t.read()).toEqual({ text: "ab\n", anchor: 3, head: 3 });
+  });
+
   it("goes on, with text and caret, in the editor the page puts in place of the one typed in", () => {
     const t = setup({ editable: true });
     t.focus();

@@ -16,7 +16,7 @@
  */
 import { Replayer } from "@rrweb/replay";
 import { EventType, MIRROR_RECORD_CLASSES, type eventWithTime } from "@mirror/protocol";
-import { caretFromEnd, placeCaretFromEnd } from "./input/caret-tail";
+import { caretFromEnd, caretToEnd, placeCaretFromEnd } from "./input/caret-tail";
 
 type ReplayMirror = ReturnType<Replayer["getMirror"]>;
 
@@ -94,6 +94,7 @@ export function patchEditable(options: EditablePatchOptions): boolean {
     if ((source as Element).tagName !== target.tagName) return false;
 
     const fromEnd = caretFromEnd(target);
+    const isFocused = target.contains(target.ownerDocument.activeElement);
     const document = target.ownerDocument;
     // First, as most of the copies have the ids of the nodes they replace.
     for (const child of target.childNodes) live.removeNodeFromMap(child);
@@ -112,7 +113,10 @@ export function patchEditable(options: EditablePatchOptions): boolean {
         if (target.getAttribute(attribute.name) !== attribute.value)
           target.setAttribute(attribute.name, attribute.value);
     }
-    if (fromEnd !== null) placeCaretFromEnd(target, fromEnd);
+    // Where the editor has no focus (a press on a button took it), the caret in it is from before that. It
+    // brings the focus back with it, and typing goes on at the end.
+    if (fromEnd !== null && isFocused) placeCaretFromEnd(target, fromEnd);
+    else if (fromEnd !== null) caretToEnd(target);
     return true;
   } catch {
     return false;
