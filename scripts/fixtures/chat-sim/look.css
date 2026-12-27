@@ -1,0 +1,418 @@
+/* A line of the composer, the space over and under its text, and its buttons: larger for a finger. */
+:root {
+  --line: 21px;
+  --over: 3.5px;
+  --button: 28px;
+  --type: 14px;
+  --side: 32px;
+  --ink: #1d2b26;
+  --soft: #64756e;
+  --edge: #c9d6cf;
+  --paper: #f3f7f4;
+  --card: #fff;
+  --accent: #14705a;
+}
+@media (pointer: coarse) {
+  :root {
+    --line: 22px;
+    --over: 5px;
+    --button: 32px;
+    --type: 16px;
+    --side: 12px;
+  }
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font:
+    15px/1.6 Arial,
+    sans-serif;
+  overflow: hidden;
+}
+button {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+[hidden] {
+  display: none !important;
+}
+
+/* The page: the conversation takes all of it, the header and the composer lie over its ends. */
+main {
+  position: relative;
+  height: 100%;
+}
+header {
+  position: absolute;
+  z-index: 1;
+  inset: 0 14px auto 0;
+  height: 48px;
+  padding: 0 var(--side);
+  background: linear-gradient(var(--paper) 70%, transparent);
+  font-weight: bold;
+  line-height: 48px;
+}
+.middle {
+  position: relative;
+  height: 100%;
+}
+.scroller {
+  height: 100%;
+  overflow-y: auto;
+  outline: none;
+}
+.thread {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 56px var(--side) calc(var(--dock, 100px) + 24px);
+}
+.dock {
+  position: absolute;
+  z-index: 1;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding: 0 var(--side) 8px;
+  background: linear-gradient(transparent, var(--paper) 16px);
+}
+.to-end {
+  position: absolute;
+  z-index: 1;
+  bottom: calc(var(--dock, 100px) + 12px);
+  left: calc(50% - 18px);
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--edge);
+  border-radius: 50%;
+  background: var(--card);
+}
+.to-end::before {
+  content: "↓";
+}
+h1 {
+  margin: 0;
+  padding: 25vh var(--side) 24px;
+  font-size: 24px;
+  text-align: center;
+}
+/* A new conversation has its composer in the middle of a coding page, at the end of a chat's. */
+main.coding-start .dock {
+  top: 332px;
+  bottom: auto;
+}
+
+/* Beside a coding conversation, where there is room: what it has done. */
+aside {
+  display: none;
+}
+@media (width >= 1000px) {
+  main:is(.coding, .coding-start) aside {
+    position: absolute;
+    display: block;
+    inset: 0 0 0 auto;
+    width: 320px;
+    padding: 12px 20px;
+    border-left: 1px solid var(--edge);
+    color: var(--soft);
+    font-size: 13px;
+  }
+  main:is(.coding, .coding-start) {
+    padding-right: 320px;
+  }
+  main:is(.coding, .coding-start) :is(.dock, header) {
+    right: 320px;
+  }
+}
+
+/* The turns. */
+.turn {
+  margin: 0 0 20px;
+  overflow-wrap: break-word;
+}
+.asked {
+  width: fit-content;
+  max-width: 85%;
+  margin-left: auto;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: #dcebe3;
+}
+.asked p {
+  min-height: 1lh;
+  margin: 0;
+}
+.answered > * {
+  margin: 0 0 12px;
+}
+.answered pre {
+  padding: 12px;
+  border-radius: 8px;
+  background: #e6ede9;
+  font: 13px/20px monospace;
+  overflow-x: auto;
+}
+.answered table {
+  border-collapse: collapse;
+}
+.answered td {
+  padding: 4px 10px;
+  border: 1px solid var(--edge);
+}
+.line {
+  min-height: 1lh;
+  white-space: pre;
+}
+.tool,
+.tools {
+  color: var(--soft);
+  font-size: 13px;
+}
+
+/* The composer: the card, and a line of facts under it. */
+.composer {
+  position: relative;
+  max-width: 896px;
+  margin: 0 auto;
+}
+.card {
+  position: relative;
+  padding: 8px;
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: 0 0 0 1px var(--edge);
+}
+.inner,
+.flow {
+  position: relative;
+}
+.flow {
+  display: flow-root;
+}
+.inner {
+  /* What the buttons take of the row, at its two ends. */
+  --before: calc(var(--button) + 8px);
+  --after: calc(2 * var(--button) + 20px);
+}
+.words.slim {
+  padding-left: var(--before);
+}
+.words.tall {
+  padding-bottom: calc(var(--button) + 8px);
+}
+/* The text scrolls when it is long. Its box reaches to the edge of the card. */
+.window {
+  max-height: 384px;
+  margin-top: -8px;
+  padding: calc(var(--over) + 8px) 0 var(--over);
+  overflow-y: auto;
+}
+.slim .window {
+  margin-bottom: -8px;
+  padding-bottom: calc(var(--over) + 8px);
+}
+.tall .window {
+  padding-left: 8px;
+}
+.backdrop {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+}
+.backdrop.slim {
+  clip-path: inset(0 0 0 -8px);
+}
+.ProseMirror,
+.copy,
+.hint {
+  font-size: var(--type);
+  line-height: var(--line);
+  white-space: break-spaces;
+  overflow-wrap: break-word;
+  font-variant-ligatures: none;
+}
+.ProseMirror {
+  position: relative;
+  min-height: var(--line);
+  outline: none;
+}
+/* In the row the text ends before the buttons. */
+.slim .ProseMirror {
+  padding-right: var(--after);
+}
+.copy {
+  position: absolute;
+  top: 0;
+  right: var(--after);
+  left: var(--before);
+  visibility: hidden;
+  pointer-events: none;
+}
+.hint {
+  position: absolute;
+  top: var(--over);
+  color: var(--soft);
+  pointer-events: none;
+  user-select: none;
+}
+.tall .hint {
+  left: 8px;
+}
+.hint.gone {
+  opacity: 0;
+}
+.ProseMirror p,
+.ProseMirror ul,
+.ProseMirror ol,
+.ProseMirror pre {
+  margin: 0;
+}
+.ProseMirror ul,
+.ProseMirror ol {
+  padding-left: 24px;
+}
+.ProseMirror pre {
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #e6ede9;
+  font: 13px/20px monospace;
+  white-space: pre-wrap;
+}
+.ProseMirror .is-empty::before {
+  float: left;
+  height: 0;
+  color: var(--soft);
+  content: attr(data-placeholder);
+  pointer-events: none;
+}
+
+/* The buttons: at the ends of the row, or in a row of their own. */
+.controls.inline {
+  display: contents;
+}
+.controls.row {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: var(--button);
+}
+.leading,
+.trailing {
+  position: absolute;
+  bottom: 0;
+  display: flex;
+  gap: 8px;
+}
+.trailing {
+  right: 0;
+}
+.round {
+  width: var(--button);
+  height: var(--button);
+  padding: 0;
+  border-radius: 9px;
+}
+.round svg {
+  display: block;
+  width: 20px;
+  margin: auto;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+.seat {
+  display: grid;
+}
+.seat > * {
+  grid-area: 1 / 1;
+  transition:
+    opacity 50ms,
+    visibility 50ms;
+}
+.seat > [inert] {
+  visibility: hidden;
+  opacity: 0;
+}
+.send,
+.stop,
+.voice {
+  background: var(--accent);
+  color: #fff;
+}
+.send:disabled {
+  background: var(--edge);
+}
+.facts {
+  display: flex;
+  gap: 12px;
+  height: 32px;
+  padding: 8px 8px 0;
+  color: var(--soft);
+  font-size: 13px;
+  line-height: 24px;
+}
+.model {
+  margin-left: auto;
+}
+
+/* The menu of commands stands on the card. */
+.menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  left: 0;
+  padding: 6px;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: var(--card);
+}
+.menu > * {
+  padding: 6px 10px;
+  border-radius: 7px;
+}
+.menu [aria-selected="true"] {
+  background: #dcebe3;
+}
+
+/* A chat's composer: larger lines, an edge, always the whole width. */
+.composer.chat {
+  --line: 24px;
+  --over: 5px;
+  --type: 16px;
+  max-width: 712px;
+}
+main:is(.chat, .chat-start) .dock {
+  right: 4px;
+  left: 4px;
+  padding-bottom: 5px;
+}
+.chat .card {
+  border: 1px solid var(--edge);
+  box-shadow: none;
+}
+.chat .facts {
+  height: 40px;
+  padding-top: 12px;
+}
+
+/* The start page's: two lines at least, the buttons close under them, no facts. */
+.start .ProseMirror {
+  min-height: 52px;
+}
+.start .words.tall {
+  padding-bottom: calc(var(--button) + 2px);
+}
+.start .facts {
+  display: none;
+}
