@@ -1,7 +1,10 @@
-// A composer that is one row (a button, the text, send) and a wide one of its own once it has two lines,
-// as a chat's on a phone. The page changes its layout by itself, by a class or by putting the editor in
-// another place, and one types on meanwhile. Looked at in every frame: the composer is never gone from
-// the copy, it has the page's layout a round trip after the page, and no letter is lost.
+// A composer that is one row (a button, the text, send) and gets a wide layout with its second line, as a
+// chat's on a phone: the page measures its text, and changes the layout by itself while one types on.
+//   class  by a class, at once
+//   eased  by a class in its next frame, and the text gets its place bit by bit (a transition)
+//   place  by putting the editor in another place
+// It is looked at in every frame, here and on the page (lib/typing-watch.mts). The composer is never gone,
+// the page's layout comes with the line break that it is for, and no letter is lost or in another place.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -10,51 +13,87 @@ import { devices } from "playwright";
 import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { startE2EGateway } from "./lib/e2e-gateway.mts";
 import { openViewer } from "./lib/viewer-page.mts";
+import { watchTyping } from "./lib/typing-watch.mts";
 import { delay, waitFor, watchdog } from "./lib/wait.mts";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through scripts/limited-run.sh");
 const timer = watchdog(240_000);
 const RTT_MS = 130;
-/** What a slow machine may need on top of the round trip. */
-const LATE_MS = RTT_MS + 400;
+const LINK = { rttMs: RTT_MS, jitterMs: 0, stallRate: 0, lossRate: 0, handshakes: 2 };
+
+/** Whether the composer has been away from the copy since. */
+const GONE = `(() => {
+  window.isGone = false;
+  const look = () => {
+    const copy = document.querySelector("#mirror-host .mirror-stage:not([data-parked]) iframe")?.contentDocument;
+    if (copy?.querySelector("#card") && !copy.querySelector("#composer")) window.isGone = true;
+    requestAnimationFrame(look);
+  };
+  look();
+})()`;
 
 const page = (how: string) => `<!doctype html><html data-page="${how}"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>${how}</title>
 <style>
   body { margin: 0; font: 16px/24px sans-serif }
-  #card { position: fixed; bottom: 0; left: 0; right: 0; display: flex; align-items: end; gap: 8px; padding: 8px }
-  #box { flex: 1; min-width: 0 }
+  #card { position: fixed; bottom: 8px; left: 8px; right: 8px; padding: 8px; border: 1px solid; border-radius: 16px }
+  #row, #wide { position: relative }
+  /* The text is read in a scroll box, over a copy of it that tells how wide it would be. */
+  #scroller { overflow-y: auto; max-height: 240px; padding: 6px 48px }
+  #measure { position: absolute; top: 0; left: 0; visibility: hidden; white-space: pre; pointer-events: none }
+  #plus, #tools { position: absolute; bottom: 8px }
+  #plus { left: 8px }
+  #tools { right: 8px }
   button { width: 36px; height: 36px }
-  .ProseMirror { padding: 6px; white-space: pre-wrap; word-break: break-word }
+  .ProseMirror { white-space: pre-wrap; word-break: break-word; outline: none }
   .ProseMirror p { margin: 0 }
-  #card.wide { flex-wrap: wrap }
-  #card.wide #box { flex: 1 0 100%; order: -1 }
-  #card.wide #plus { display: none }
+  .wide #scroller { padding: 6px 4px 46px }
+  .eased #scroller { transition: padding 100ms }
 </style>
-<div id="card"><button id="plus">+</button><div id="box"></div><button id="send" aria-label="Send message">S</button></div>
+<div id="card" class="${how === "eased" ? how : ""}">
+  <div id="wide"></div>
+  <div id="row"><div id="scroller"><div id="box"></div></div><span id="measure"></span></div>
+  <button id="plus" aria-label="Add files">+</button>
+  <div id="tools"><button id="send" aria-label="Send message">S</button></div>
+</div>
 <script src="/editor.js"></script>
 <script>
 const view = PMComposer.mount(box, { onSend() {} });
 const text = () => view.state.doc.textBetween(0, view.state.doc.content.size, "\\n");
 const empty = () => view.dispatch(view.state.tr.delete(0, view.state.doc.content.size));
-// Enter breaks the line, as Shift+Enter does.
-view.setProps({ handleKeyDown(_, event) {
-  if (event.key !== "Enter" || event.shiftKey) return false;
-  view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, keyCode: 13, bubbles: true, cancelable: true }));
-  return true;
-} });
-const layouts = [];
-new MutationObserver(() => {
-  const wide = view.state.doc.childCount > 1;
-  if (wide === card.classList.contains("wide")) return;
-  card.classList.toggle("wide", wide);
+view.setProps({
+  // Enter breaks the line, as Shift+Enter does.
+  handleKeyDown(_, event) {
+    if (event.key !== "Enter" || event.shiftKey) return false;
+    view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, keyCode: 13, bubbles: true, cancelable: true }));
+    return true;
+  },
+  // A dash and a space begin a list, whose text is without them.
+  handleTextInput(_, from, to, typed) {
+    const { $from } = view.state.selection;
+    if (typed !== " " || $from.parent.textContent !== "-") return false;
+    view.dispatch(view.state.tr.delete($from.start(), from));
+    return true;
+  },
+});
+let layouts = 0;
+const fit = () => {
+  measure.textContent = text();
+  const isWide = view.state.doc.childCount > 1 || measure.offsetWidth > row.clientWidth - 96;
+  if (isWide === card.classList.contains("wide")) return;
+  card.classList.toggle("wide", isWide);
   if ("${how}" === "place") {
-    if (wide) card.prepend(box);
-    else card.insertBefore(box, send);
+    (isWide ? wide : row).prepend(scroller);
     view.focus();
+    // Then it is busy for a while, and its answer to the key comes after that.
+    setTimeout(() => {
+      for (const from = Date.now(); Date.now() < from + 100;);
+    });
   }
-  layouts.push([Date.now(), card.className]);
-}).observe(view.dom, { childList: true });
+  layouts++;
+};
+new MutationObserver(() => ("${how}" === "eased" ? requestAnimationFrame(fit) : fit()))
+  .observe(view.dom, { childList: true, characterData: true, subtree: true });
 </script></html>`;
 
 const editor = await readFile(new URL("fixtures/prosemirror-composer.js", import.meta.url), "utf8");
@@ -73,29 +112,32 @@ const gateway = await startE2EGateway({
 });
 await gateway.ready(60_000);
 
-/** The composer of the copy, each time it became something else. */
-const WATCH = `(() => {
-  const seen = (window.seen = []);
-  let was;
-  const look = () => {
-    const copy = document.querySelector("#mirror-host .mirror-stage:not([data-parked]) iframe")?.contentDocument;
-    const card = copy?.querySelector("#card");
-    const now = card && JSON.stringify([card.className, card.querySelector("#composer") !== null]);
-    if (now && now !== was) seen.push([Date.now(), ...JSON.parse(now)]);
-    was = now ?? was;
-    requestAnimationFrame(look);
-  };
-  look();
-})()`;
-type Look = [at: number, layout: string, isThere: boolean];
+type Round = [before: number, after: number, ...words: string[]];
+/** The pauses around the first Enter, and three lines. */
+const ROUNDS: Round[] = [
+  // What Enter does here is not known yet.
+  [600, 900, "hello", "next", "third"],
+  [600, 900, "hello", "next", "third"],
+  [0, 0, "hello", "next", "third"],
+  [110, 110, "hello", "天气", "third"],
+  [0, 0, "你好", "天气", "很好"],
+  [600, 900, "a line that is too long for one row", "next", "third"],
+  [600, 900, "hello", "next", "third"],
+];
+/** The page has made another text of its first line as Enter comes, the first one there. */
+const LIST: Round = [0, 2_500, "- hello", "next", "third"];
 
-async function run(device: "phone" | "computer", how: "class" | "place"): Promise<string[]> {
+async function run(
+  device: "phone" | "computer",
+  how: "class" | "eased" | "place",
+  rounds = ROUNDS,
+): Promise<string[]> {
   const phone = device === "phone";
   const { defaultBrowserType: _, ...pixel } = devices["Pixel 7"]!;
   const viewer = await openViewer({
     gateway,
     owner: `${device}-${how}`,
-    link: { rttMs: RTT_MS, jitterMs: 0, stallRate: 0, lossRate: 0, handshakes: 2 },
+    link: LINK,
     context: phone ? pixel : { viewport: { width: 420, height: 800 } },
   });
   const problems: string[] = [];
@@ -126,27 +168,31 @@ async function run(device: "phone" | "computer", how: "class" | "place"): Promis
         await delay(45);
       }
     };
-    await viewer.page.evaluate(WATCH);
-    // The second message is the first of which is known here that Enter breaks its line.
-    for (const [pause, ...words] of [
-      [600, "hello", "next", "third"],
-      [0, "hello", "next", "third"],
-      [110, "hello", "天气", "third"],
-      [0, "你好", "天气", "很好"],
-      [600, "hello", "next", "third"],
-    ] as [number, ...string[]][]) {
+    const watch = await watchTyping(
+      viewer.page,
+      { evaluate: remote },
+      { link: LINK, card: "#card" },
+    );
+    for (const [before, after, ...words] of rounds) {
+      const label = `${device}, ${how}, ${JSON.stringify(words)} after ${after} ms`;
       await (phone ? field.tap() : field.click());
       await delay(RTT_MS * 2);
-      await viewer.page.evaluate("void (window.seen.length = 0)");
-      await remote("void (layouts.length = 0)");
-      await type(words[0]!);
-      await delay(pause);
-      await keyboard.press("Enter");
-      await delay(pause);
-      await type(words[1]!);
-      await keyboard.press("Enter");
-      await type(words[2]!);
-      const want = words.join("\n");
+      const lines = async () => {
+        await watch.restart();
+        await viewer.page.evaluate(GONE);
+        await remote("void (layouts = 0)");
+        await type(words[0]!);
+        await delay(before);
+        await keyboard.press("Enter");
+        await delay(after);
+        await type(words[1]!);
+        await keyboard.press("Enter");
+        await type(words[2]!);
+      };
+      const why = "what the page made of a list shows with its copy, which it sends once a second";
+      if (words[0]!.startsWith("- ")) await watch.allow({ why, isBehind: true }, lines);
+      else await lines();
+      const want = words.join("\n").replace("- ", "");
       const both = async () => {
         const here = await field.innerText({ timeout: 1_000 }).catch(() => "no composer");
         return [String(await remote("text()")), here.replace(/\n+/g, "\n")];
@@ -155,28 +201,29 @@ async function run(device: "phone" | "computer", how: "class" | "place"): Promis
       await waitFor("the text", async () => (await same()) || undefined, {
         timeoutMs: 5_000,
         pollMs: 50,
-      }).catch(async () => problems.push(`the text is ${JSON.stringify(await both())}`));
-      await delay(LATE_MS);
-      const seen = (await viewer.page.evaluate("window.seen")) as Look[];
-      if (seen.some(([, , isThere]) => !isThere)) problems.push("the composer was gone here");
-      for (const [at, layout] of (await remote("layouts")) as [number, string][]) {
-        const shown = seen.find((look) => look[0] >= at && look[1] === layout)?.[0];
-        if (shown === undefined || shown - at > LATE_MS)
-          problems.push(
-            `"${layout}" came here ${shown === undefined ? "never" : `${shown - at} ms late`}`,
-          );
-      }
+      }).catch(async () => problems.push(`${label}: the text is ${JSON.stringify(await both())}`));
+      await delay(RTT_MS + 1_000);
+      problems.push(...(await watch.faults()).map((fault) => `${label}: ${fault}`));
+      if (await viewer.page.evaluate("window.isGone"))
+        problems.push(`${label}: the composer was gone here`);
+      if ((await remote("layouts")) !== 1) problems.push(`${label}: the page kept its layout`);
       await remote("empty()");
       await delay(RTT_MS * 2 + 1_000);
     }
   } finally {
     await viewer.close();
   }
-  return problems.map((problem) => `${device}, by ${how}: ${problem}`);
+  return problems;
 }
 
 try {
-  const runs = [run("phone", "place"), run("phone", "class"), run("computer", "place")];
+  const runs = [
+    run("phone", "place"),
+    run("phone", "eased"),
+    run("computer", "class", [LIST, ...ROUNDS.slice(1)]),
+    // With its last letters on their way still.
+    run("computer", "place", [[0, 900, "hello", "next", "third"]]),
+  ];
   assert.deepEqual((await Promise.all(runs)).flat(), []);
   console.log("ok  a composer that changes its layout stays, keeps up, and loses no letter");
 } finally {
