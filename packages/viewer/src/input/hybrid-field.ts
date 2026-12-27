@@ -29,11 +29,19 @@ export interface HybridField {
    * nodes, with the caret in them: an IME may be composing there.
    */
   surround?(before: string, after: string): void;
+  /**
+   * And: tells the breaks that only keep an empty line open from those that are text. A browser makes one
+   * as the last letter of a line is deleted. Where the page has put its own beside one that was made here
+   * (write), the line would be two lines high, and have an empty one above what is typed there.
+   */
+  tidy?(): void;
   /** Where the line of an offset is drawn, in its document's window; null when that is not known. */
   line(offset: number): Pick<DOMRect, "top" | "bottom"> | null;
   /** A password: its text is not read from the replay, which shows a mask (passwordText). */
   readonly password?: PasswordEdits;
 }
+
+const TRAILING_BREAK = `br.${TRAILING_BREAK_CLASS}`;
 
 /** An editing host's text as the page measures it, a no-break space read as a space. */
 export function editableFieldText(host: Node): string {
@@ -252,6 +260,14 @@ export function domField(element: Element): HybridField | null {
       }
       host.prepend(...lines(before).slice(0, -1));
       if (below.length > 0) host.append(...lines(below.join("\n")));
+    },
+    tidy() {
+      const at = doc.getSelection()?.anchorNode ?? null;
+      const last = at !== null && host.contains(at) ? at.lastChild : null;
+      if (last?.nodeName === "BR" && last.previousSibling?.nodeName === "BR")
+        (last as Element).className ||= TRAILING_BREAK_CLASS;
+      for (const later of host.querySelectorAll(`${TRAILING_BREAK} + ${TRAILING_BREAK}`))
+        later.previousElementSibling!.remove();
     },
     line(offset) {
       const at = editablePoint<Node>(host, offset);

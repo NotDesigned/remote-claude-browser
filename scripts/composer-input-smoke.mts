@@ -549,7 +549,7 @@ const DRAFT = "a draft from before";
 
 /** Several messages in a row, typing on straight after each send; both sides show each of them. */
 async function rounds({ label, page, remote, mirrored, type, compose }: Mirror): Promise<void> {
-  // null: Shift+Enter.
+  // null: Shift+Enter; "\b": Backspace.
   const rounds: Array<{ parts: Array<string | [string, string] | null>; expected: string }> = [
     { parts: ["first message goes out once"], expected: "first message goes out once" },
     { parts: ["second -- with a dash"], expected: "second — with a dash" },
@@ -557,6 +557,7 @@ async function rounds({ label, page, remote, mirrored, type, compose }: Mirror):
     { parts: ["pinyin ", ["nihao", "你好"], " done"], expected: "pinyin 你好 done" },
     { parts: ["fifth straight after"], expected: "fifth straight after" },
     { parts: ["line", null, ["nihao", "你好"]], expected: "line\n你好" },
+    { parts: ["one", null, "x", "\b", "two"], expected: "one\ntwo" },
   ];
   // First the draft that was there before the copy was made: its nodes here are the page's own, and
   // gone from here by the time the page takes them out and shows the message, which is one change.
@@ -567,9 +568,11 @@ async function rounds({ label, page, remote, mirrored, type, compose }: Mirror):
     for (const part of round.parts)
       await (part === null
         ? page.keyboard.press("Shift+Enter")
-        : typeof part === "string"
-          ? type(part)
-          : compose(part[0], part[1]));
+        : part === "\b"
+          ? page.keyboard.press("Backspace")
+          : typeof part === "string"
+            ? type(part)
+            : compose(part[0], part[1]));
     if (index === 0) {
       // The page takes its placeholder class off once there is text; the replay must follow
       // while the field is still focused, or the placeholder shows over the typed text.

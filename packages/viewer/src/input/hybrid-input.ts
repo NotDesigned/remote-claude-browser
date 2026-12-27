@@ -183,7 +183,8 @@ export interface HybridInput {
   settled(ack: SettledAck): void;
   /**
    * The replay is about to play some of the page's stream. What this returns, called after it, puts
-   * the person's caret back where the page has put other nodes with the same text under it.
+   * the person's caret back where the page has put other nodes with the same text under it, and takes
+   * out what was put here in place of what the page has put there now.
    */
   playing(): () => void;
   /** The replay applied more of the page's stream. */
@@ -789,6 +790,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     // One that goes on (flush) may still outlast a move of the page's caret.
     const composed = session.composed;
     session.composed = session.composing;
+    if (!session.composing) session.field.tidy?.();
     const next = session.field.read();
     const marked = markOf(session);
     const previous = marked === null ? session.model.text : marked.local;
@@ -2008,12 +2010,15 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       }
     },
     playing() {
-      const session = current;
-      const at = session?.field.element.ownerDocument.getSelection?.()?.anchorNode;
-      if (session?.field.kind !== "editable" || !at || !session.field.element.contains(at))
-        return () => {};
+      const session = watched();
+      if (session?.field.kind !== "editable") return () => {};
+      const { element } = session.field;
+      const at = element.ownerDocument.getSelection?.()?.anchorNode;
+      const wasIn = at != null && element.contains(at);
       return () => {
-        if (at.isConnected || session.field.text() !== localText(session)) return;
+        session.field.tidy?.();
+        if (session !== current || !wasIn || at.isConnected) return;
+        if (session.field.text() !== localText(session)) return;
         session.field.write(localText(session), session.localSel);
         session.composed = true;
       };
