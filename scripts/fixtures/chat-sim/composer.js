@@ -177,8 +177,8 @@ export function mountComposer(place, options) {
     const text = textOf(view);
     if (text.trim() === "" || part("send").disabled) return;
     const clearsIn = onSend(text);
-    if (clearsIn === null) return;
-    if (clearsIn === 0) clear(view);
+    if (clearsIn === null) localStorage.removeItem(draft);
+    else if (clearsIn === 0) clear(view);
     else setTimeout(() => clear(view), clearsIn);
   };
   part("card").addEventListener("submit", (event) => {
@@ -198,7 +198,6 @@ export function mountComposer(place, options) {
   });
   show(textOf(view));
   return {
-    root,
     view,
     text: () => textOf(view),
     answering(on) {
@@ -207,7 +206,6 @@ export function mountComposer(place, options) {
     },
     unmount() {
       clearTimeout(saving);
-      localStorage.removeItem(draft);
       view.destroy();
     },
   };

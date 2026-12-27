@@ -144,7 +144,7 @@ export async function openSim(
     },
     /** Another line; which key makes one, the device says. */
     breakLine: () => keyboard.press(phone ? "Enter" : "Shift+Enter"),
-    /** As soon as the button is there; which way a message is sent, the device says. */
+    /** Which way a message is sent, the device says. */
     async send() {
       const isThere = async () =>
         picture
@@ -152,6 +152,8 @@ export async function openSim(
           : (await viewer.mirror.locator("#send:enabled").count()) > 0;
       const soon = { timeoutMs: 5_000, pollMs: 20 };
       await waitFor("the button to send", async () => (await isThere()) || undefined, soon);
+      // Nobody presses it in the frame in which it comes.
+      await delay(150);
       await (phone ? press("#send") : keyboard.press("Enter"));
     },
   };
