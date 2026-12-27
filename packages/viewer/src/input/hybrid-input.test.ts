@@ -40,7 +40,9 @@ function fakeEditable(element: FakeElement) {
   return { state, field };
 }
 
-function setup(options: { editable?: boolean; tag?: string } = {}) {
+function setup(
+  options: { editable?: boolean; tag?: string; pressOutstanding?: () => boolean } = {},
+) {
   const doc = new FakeDocument();
   let field = doc.createElement(options.editable ? "div" : (options.tag ?? "textarea"));
   if (options.editable) {
@@ -80,6 +82,7 @@ function setup(options: { editable?: boolean; tag?: string } = {}) {
     },
     lastStamped: () => stamped,
     outstanding: () => stamped - settledTo,
+    pressOutstanding: options.pressOutstanding ?? (() => false),
     getNodeId: (node) => (sameFields.includes(node as never) ? 7 : -1),
     nodeFor: (id) => (id === 7 ? (field as never) : null),
     echo: {
@@ -2773,11 +2776,40 @@ describe("hybrid input: editing hosts", () => {
     t.type("abcd");
     t.settle("abcd");
     t.set("abcd", 3);
-    t.hybrid.look();
+    t.hybrid.look(7);
     // Its nodes are new, and the caret somewhere in them.
     t.set("abcd", 0);
     t.hybrid.patched();
     expect(t.read()).toEqual({ text: "abcd", anchor: 3, head: 3 });
+  });
+
+  it("goes on at the end of an editor that the focus comes back to with its new nodes", async () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("ab");
+    t.settle("ab");
+    t.other.focus();
+    t.emit("focusout");
+    await Promise.resolve();
+    // The page has its focus there still, as with a button that takes none.
+    expect(t.hybrid.look(7)).toBe(true);
+    // As the caret is put into the new nodes, the browser moves the focus there, before the caret.
+    t.set("ab\n", 0);
+    t.focus();
+    t.set("ab\n", 3);
+    t.hybrid.patched();
+    expect(t.read()).toEqual({ text: "ab\n", anchor: 3, head: 3 });
+  });
+
+  it("has the focus come back to no other editor than the page's, once that has the last press", () => {
+    let isPressed = true;
+    const t = setup({ editable: true, pressOutstanding: () => isPressed });
+    expect(t.hybrid.look(7)).toBe(false);
+    isPressed = false;
+    expect(t.hybrid.look(7)).toBe(true);
+    expect(t.hybrid.look(8)).toBe(false);
+    t.hybrid.remoteFocus(null);
+    expect(t.hybrid.look(7)).toBe(false);
   });
 
   it("goes on, with text and caret, in the editor the page puts in place of the one typed in", () => {

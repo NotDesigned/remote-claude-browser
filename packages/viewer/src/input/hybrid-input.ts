@@ -146,6 +146,8 @@ export interface HybridInputOptions {
   send(message: InputUp): boolean;
   lastStamped(tab: TabId): number;
   outstanding(tab: TabId): number;
+  /** The page has not acknowledged a press: where it has its focus after that is not known. */
+  pressOutstanding?(tab: TabId): boolean;
   getNodeId(node: Node): number;
   /** The replay node of a recorder id. */
   nodeFor?(id: number): Node | null;
@@ -207,10 +209,11 @@ export interface HybridInput {
   /** The replay applied more of the page's stream. */
   replayApplied(): void;
   /**
-   * The nodes under the caret are about to go. It is where the browser has it by now, which may not have
-   * told of a move yet (selectionchange).
+   * The nodes under the caret are about to go, in this editing host (a recorder id). It is where the
+   * browser has it by now, which may not have told of a move yet (selectionchange). Whether the page has
+   * its focus there, once it has all the presses here.
    */
-  look(): void;
+  look(nodeId: number): boolean;
   /** The focused editing host was patched from the page's copy. */
   patched(): void;
   /** Nothing sent is unacknowledged and the person is not in the middle of an edit. */
@@ -439,6 +442,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
    */
   let unnamedKey: { composed: boolean } | null = null;
   let disposed = false;
+  /** The field that had the focus as its nodes were about to go (look). */
+  let looked: Session | null = null;
   /** The field in which the person last did an undo or a redo: until they do more, its caret is the page's. */
   let undoing: Session | null = null;
   /**
@@ -2345,13 +2350,18 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       settlePending(current);
       syncPage();
     },
-    look() {
+    look(id) {
       if (active() && current !== null && !current.composing) lookAtCaret(current);
+      looked = current;
+      const tab = options.tab();
+      return remoteFocusId === id && tab !== null && options.pressOutstanding?.(tab) !== true;
     },
     patched() {
       if (!active()) return;
       const session = watched();
       note(`patched ${session?.field.text().length ?? -1}`);
+      // The focus came to the field with its new nodes, and the caret after it.
+      if (session !== null && session === current && session !== looked) lookAtCaret(session);
       if (session !== null && session.field.kind === "editable") rememberIds(session);
       const m = session === null ? null : markOf(session);
       if (session !== null && m !== null && !isWaiting(m) && !session.composing) {

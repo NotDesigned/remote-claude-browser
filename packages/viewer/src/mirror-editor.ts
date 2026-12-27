@@ -35,8 +35,11 @@ export interface EditorCatchUpOptions {
   busy(): boolean;
   /** An IME's composition is open in the page, which a rebuild would end. */
   composing(): boolean;
-  /** An editor is about to be brought back in step, with new nodes under the caret. */
-  patching(): void;
+  /**
+   * An editor is about to be brought back in step, with new nodes under the caret. Whether the page has
+   * its focus there.
+   */
+  patching(nodeId: number): boolean;
   /** And was. */
   patched(): void;
 }
@@ -173,11 +176,12 @@ export function createEditorCatchUp(options: EditorCatchUpOptions): EditorCatchU
         }, EDITABLE_PATCH_RETRY_MS);
         return true;
       }
-      options.patching();
+      const isFocusedThere = options.patching(asked.nodeId);
       const patched = patchEditable({
         replayer: live.replayer,
         nodeId: asked.nodeId,
         events: message.data,
+        isFocusedThere,
         host: options.container,
       });
       if (!patched) {
