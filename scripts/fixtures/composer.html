@@ -140,7 +140,7 @@
   // with window.clearDelay set, Enter, Ctrl/Cmd+Enter and the send button send now and clear later.
   window.clearDelay = null;
   const sendLater = () => {
-    const text = view.state.doc.textBetween(0, view.state.doc.content.size, "\n");
+    const text = view.state.doc.textBetween(0, view.state.doc.content.size, "\n", "\n");
     if (text.trim() === "") return;
     send(text);
     setTimeout(

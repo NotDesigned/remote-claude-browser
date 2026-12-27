@@ -266,6 +266,11 @@ jobs:
           - name: "stalls"
             run: |
               SMOKE_RTT_MS=300 SMOKE_JITTER_MS=60 SMOKE_STALL_RATE=0.02 COMPOSER_SMOKE_ONLY=Desktop pnpm run test:composer-input
+          # An editor whose Enter only breaks the line, as claude.ai's on a phone.
+          - name: "lines that Enter breaks"
+            run: |
+              SMOKE_RTT_MS=130 COMPOSER_SMOKE_ONLY=breaks pnpm run test:composer-input
+              SMOKE_RTT_MS=300 COMPOSER_SMOKE_ONLY=breaks pnpm run test:composer-input
           - name: "selection, edits in the middle, live tree off"
             run: |
               COMPOSER_SMOKE_ONLY=select-all pnpm run test:composer-input
