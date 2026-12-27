@@ -57,7 +57,7 @@ import {
 import { isElement } from "./pointer";
 import type { SettledAck } from "./input-seq";
 import { sameField, type RebuildRestoreHook } from "../rebuild-restore";
-import { menuOpenFor, SEND_BUTTON, SEND_CONTROLS, sendBlockedFor } from "./page-controls";
+import { menuOpenFor, pressSends, SEND_CONTROLS, sendBlockedFor } from "./page-controls";
 import { domField, type HybridField } from "./hybrid-field";
 import {
   brokenLines,
@@ -196,8 +196,11 @@ export interface HybridInput {
   composing(): boolean;
   /** Sends what is edited and not sent yet, an open composition's text too (a press elsewhere). */
   flush(): void;
-  /** What is here where the page's picture was pressed, which is no field: it may send the field. */
-  pressed(target: Element): void;
+  /**
+   * What is here where the page's picture was pressed, which is no field: it may send the field. Whether
+   * it does, by what it says of itself, and typing goes on where it is.
+   */
+  pressed(target: Element): boolean;
   /**
    * The text the page's field holds, as the page's: what was typed after sending (maybe nothing),
    * carried into the field the page mounted in place of the one it sent from (focus-follow.ts).
@@ -402,6 +405,12 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   let disposed = false;
   /** The field in which the person last did an undo or a redo: until they do more, its caret is the page's. */
   let undoing: Session | null = null;
+  /**
+   * A button that sends was pressed on the page's picture, after this input, and typing goes on here. In
+   * the page the button may keep the focus, and would take the keys. Text goes in where the page's
+   * selection is all the same, which is still in the field, and brings the focus back there.
+   */
+  let sentFrom: { session: Session; after: number } | null = null;
   /** The field that last told what Enter does in it: a page mounts its composer anew now and then. */
   let learned: { element: HTMLElement; enter: "breaks" | "sends" } | null = null;
 
@@ -529,7 +538,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         session.broke = options.lastStamped(tab);
         send(keyMessage(tab, "up", "Enter", "Enter", mods));
         if (lab && !op.shift) lab.enters += 1;
-      } else if (op.t === "char" && keyEvent !== null) {
+      } else if (op.t === "char" && keyEvent !== null && sentFrom?.session !== session) {
         const mods = eventMods(keyEvent);
         send(keyMessage(tab, "down", keyEvent.key, keyEvent.code, mods, op.text));
         send(keyMessage(tab, "up", keyEvent.key, keyEvent.code, mods));
@@ -1829,6 +1838,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (pressed !== null) personActs(pressed);
     if (session === null) return;
     if (inField(session, event.target)) {
+      sentFrom = null;
       // A press that reaches the page puts its caret under the pointer, not where it is here.
       if (event.type === "mousedown" && !localPressAt(event.target)) session.selKnown = false;
     }
@@ -1846,7 +1856,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     settleWaiting(session);
     if (session.composing) return;
     // Only a control that says it sends empties the field here; any other press may send it.
-    const sends = target.closest(SEND_BUTTON) !== null;
+    const sends = pressSends(target);
     // After a cleared Enter, another control is not taken to send: the cleared mark stays.
     if (!sends && markOf(session)?.state === "cleared") return;
     markSent(session, sends ? "send" : "control");
@@ -1910,7 +1920,13 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       };
     },
     localPress: localPressAt,
-    pressed: pressedElsewhere,
+    pressed(target) {
+      pressedElsewhere(target);
+      const tab = options.tab();
+      if (!active() || current === null || tab === null || !pressSends(target)) return false;
+      sentFrom = { session: current, after: options.lastStamped(tab) };
+      return true;
+    },
     remoteFocus(focus) {
       remoteFocusId = focus === null || !focus.editable ? null : focus.id;
     },
@@ -1964,6 +1980,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (ack.mode === "page") lastAck = ack;
       const tab = options.tab();
       if (ack.mode === "page") settleEnter(ack);
+      if (sentFrom && ack.iseq > sentFrom.after && ack.edit?.node === nodeId(sentFrom.session))
+        sentFrom = null;
       settleLeft();
       const session = current;
       if (session === null) return;

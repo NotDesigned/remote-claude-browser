@@ -2198,6 +2198,30 @@ describe("hybrid input: editing hosts", () => {
     });
   });
 
+  it("types on after a press that sends, where the page's button keeps the focus", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("one");
+    t.settle("one");
+    const button = t.doc.createElement("button");
+    expect(t.hybrid.pressed(button as never)).toBe(false);
+    button.closest = () => button;
+    t.clear();
+    expect(t.hybrid.pressed(button as never)).toBe(true);
+    // The button would take the keys: a space presses it again.
+    t.type("a b");
+    expect(t.log()).toEqual(["text:a", "text: ", "text:b"]);
+    expect(t.read().text).toBe("a b");
+    // An answer to something from before the press says nothing, nor does one from the button.
+    t.settle("one", undefined, 7, undefined, 0);
+    t.settle("", undefined, 9, undefined, t.stamped() - 1);
+    t.type("c");
+    expect(t.log().at(-1)).toBe("text:c");
+    t.settle("a bc");
+    t.type("d");
+    expect(t.log().at(-1)).toBe("char:d");
+  });
+
   it("keeps the caret where the page puts the same text in other nodes under it", () => {
     const t = setup({ editable: true });
     const nodes = [t.doc.createElement("p"), t.doc.createElement("p")];

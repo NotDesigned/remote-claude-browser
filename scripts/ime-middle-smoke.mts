@@ -45,6 +45,7 @@
 //            something over, a password, one in a frame; and a wheel over them goes to the page
 //   unseen   and a field that is not, as a drawing shows through it, takes what is typed after one that
 //            is; so do the boxes of a code, of which each takes a digit
+//   button   the page leaves its focus on its send button, and typing goes on in its composer all the same
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -73,6 +74,7 @@ const SCENARIOS = [
     "closed",
     "seen",
     "unseen",
+    "button",
     "undo",
   ] as const),
 ] as const;
@@ -367,6 +369,25 @@ async function breaks(who: Person, round: number, wrong: string[]) {
   }
   await settled(who);
   return { text };
+}
+
+/** With keys, which the button would take: a space presses it again. */
+async function button(who: Person) {
+  await there(
+    who,
+    `void ((send) => {
+      send.ariaLabel = "Send message";
+      document.addEventListener("mousedown", (event) => { if (event.target === send) event.stopImmediatePropagation(); }, true);
+    })(document.getElementById("send"))`,
+  );
+  await who.viewer.mirror.locator("#send[aria-label]").waitFor();
+  const { keyboard } = who.viewer.page;
+  await keyboard.type("one", { delay: 40 });
+  await settled(who);
+  await pressOn(who, "#send");
+  await keyboard.type("two and three", { delay: 40 });
+  await settled(who);
+  return { text: "two and three", sent: ["one"] };
 }
 
 /** Undone is the word before, however late it, the undo and the next word reach the page. */
@@ -757,6 +778,7 @@ const scenes: Record<Scenario, Scene> = {
   ) as Record<(typeof MIDDLE)[number], Scene>),
   lines,
   breaks,
+  button,
   press: pressOther,
   busy: (who, _round, wrong) => busy(who, wrong),
   remount,
@@ -780,7 +802,7 @@ try {
   for (const name of SCENARIOS) {
     if (only.length > 0 && !only.includes(name)) continue;
     if (SCENARIOS.indexOf(name) % shards !== shard - 1) continue;
-    if (/seen/.test(name) && !picture) continue;
+    if (/seen|button/.test(name) && !picture) continue;
     // The desktop adds nothing to two gateways and two tabs.
     const count = name === "enter" ? 1 : Math.min(rounds, /tabs|closed/.test(name) ? 2 : rounds);
     let failed = 0;

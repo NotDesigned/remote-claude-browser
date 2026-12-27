@@ -44,7 +44,7 @@ import {
   type HybridLab,
 } from "../input/hybrid-input";
 import { createKeyboardReveal, focusedCaretLine } from "../input/keyboard-reveal";
-import { opensList, pressSends, pressServesTyping } from "../input/page-controls";
+import { opensList, pressServesTyping } from "../input/page-controls";
 import { FIXTURE_TAB, replayFixture } from "./fixture-replay";
 import type { VoiceLink } from "../media/voice";
 import { createMirror } from "../mirror";
@@ -784,10 +784,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       hybridInput.flush();
       const at = replayAt(x, y);
       if (at !== null && opensList(at)) presentation.fields.stepAside();
-      if (!typingInPage(host) || at === null) return false;
-      hybridInput.pressed(at);
       // A field that is pressed on the picture is not seen through it: the hidden one types there.
-      return pressSends(at);
+      return typingInPage(host) && at !== null && hybridInput.pressed(at);
     },
     onPaint: () => {
       paintedFrames++;
