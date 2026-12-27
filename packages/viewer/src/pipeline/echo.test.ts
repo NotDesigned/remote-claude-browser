@@ -605,6 +605,36 @@ describe("F5 native local typing echo", () => {
     expect(reconcile).not.toHaveBeenCalled();
   });
 
+  it("shows an editor that the page puts in another place with what is around it, even while typing", () => {
+    const field = new FakeContenteditable();
+    const echo = createEchoFilter({ now: () => 0, nodeFor: field.nodeFor });
+    const focus = {
+      element: field as unknown as HTMLElement,
+      nodeId: 20,
+      subtreeNodeIds: new Set([20, 21]),
+    };
+    echo.setFocused(focus);
+    echo.input(focus);
+    // rrweb names the outermost node as removed, and adds each node that went with it by itself.
+    const node = (id: number) => ({ id, type: 2, tagName: "div", attributes: {}, childNodes: [] });
+    const moved = {
+      type: EventType.IncrementalSnapshot,
+      timestamp: 1,
+      data: {
+        source: IncrementalSource.Mutation,
+        texts: [],
+        attributes: [],
+        removes: [{ parentId: 10, id: 19 }],
+        adds: [
+          { parentId: 11, nextId: null, node: node(19) },
+          { parentId: 19, nextId: null, node: node(20) },
+          { parentId: 20, nextId: null, node: node(21) },
+        ],
+      },
+    } as unknown as eventWithTime;
+    expect(echo(moved, { tab: "T1", nowMs: 0 })).toBe(moved);
+  });
+
   it("asks for a reconcile again after an editor patched in place settled the last one", () => {
     let time = 0;
     const reconcile = vi.fn(() => true);
