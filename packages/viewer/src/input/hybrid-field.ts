@@ -38,6 +38,8 @@ export interface HybridField {
    * (write), the line would be two lines high, and have an empty one above what is typed there.
    */
   tidy?(): void;
+  /** The caret is in an item of a list that has no text: Enter takes that out of the list there. */
+  isInEmptyItem?(): boolean;
   /** Where the line of an offset is drawn, in its document's window; null when that is not known. */
   line(offset: number): Pick<DOMRect, "top" | "bottom"> | null;
   /** A password: its text is not read from the replay, which shows a mask (passwordText). */
@@ -209,9 +211,10 @@ export function domField(element: Element): HybridField | null {
         // Emptied as an editor leaves an empty field: one block holding the placeholder break,
         // the caret inside it. Deleting the text alone leaves a bare block the caret falls out
         // of, and what is typed next lands beside it, outside any paragraph.
+        // Not a list or a code block, which goes with its text in an editor.
         const first = host.firstElementChild;
-        const block =
-          first !== null && EDITABLE_BLOCK.test(first.tagName) ? first : doc.createElement("p");
+        const isLine = first !== null && /^(P|DIV)$/.test(first.tagName);
+        const block = isLine ? first : doc.createElement("p");
         for (const child of [...host.childNodes]) if (child !== block) child.remove();
         if (block.parentNode !== host) host.append(block);
         block.replaceChildren(trailingBreak(doc));
@@ -265,6 +268,11 @@ export function domField(element: Element): HybridField | null {
       }
       host.prepend(...lines(before).slice(0, -1));
       if (below.length > 0) host.append(...lines(below.join("\n")));
+    },
+    isInEmptyItem() {
+      const at = doc.getSelection()?.anchorNode ?? null;
+      const item = (at?.nodeType === 1 ? (at as Element) : at?.parentElement)?.closest("li");
+      return item != null && host.contains(item) && item.textContent === "";
     },
     tidy() {
       const at = doc.getSelection()?.anchorNode ?? null;

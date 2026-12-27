@@ -22,6 +22,7 @@
 import { editableText, type EditState, type RemoteFocus } from "@mirror/protocol";
 import { caretToEnd } from "./caret-tail";
 import { deepActiveElement, editingHostOf, isTextEditable } from "./keys";
+import { pressSends } from "./page-controls";
 import { isElement } from "./pointer";
 
 export interface HiddenKeyboard {
@@ -133,10 +134,15 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
     return active === null || !isTextEditable(active);
   };
 
-  /** The one field in `doc` that stands where `gone` stood: same kind, id and labels. */
+  /**
+   * The one field in `doc` that stands where `gone` stood: of the same kind and name, or labels where the
+   * page has no name for it. A composer says something else to who begins and to who replies.
+   */
   const replacementOf = (gone: Element, doc: Document): HTMLElement | null => {
     const same = (name: string, field: Element) =>
       field.getAttribute(name) === gone.getAttribute(name);
+    const isNamed = ["id", "data-testid"].some((name) => gone.getAttribute(name) !== null);
+    const labels = isNamed ? [] : ["role", "aria-label", "placeholder", "data-placeholder"];
     let found: HTMLElement | null = null;
     for (const field of doc.querySelectorAll?.("input, textarea, [contenteditable]") ?? []) {
       if (field === gone || !field.isConnected || !isTextEditable(field)) continue;
@@ -144,9 +150,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
       if ((field.parentElement as HTMLElement | null)?.isContentEditable === true) continue;
       if (
         field.tagName !== gone.tagName ||
-        !["id", "role", "aria-label", "placeholder", "data-placeholder"].every((name) =>
-          same(name, field),
-        )
+        !["id", "data-testid", ...labels].every((name) => same(name, field))
       )
         continue;
       if (found !== null) return null;
@@ -260,9 +264,10 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
       const start = () => (composing = true);
       const end = () => (composing = false);
       // A press elsewhere is where the person went: no longer typing.
-      const down = () => {
+      const down = ({ target }: Event) => {
         pointerHeld = true;
-        typedAt = Number.NEGATIVE_INFINITY;
+        // One types on after sending.
+        if (!isElement(target) || !pressSends(target)) typedAt = Number.NEGATIVE_INFINITY;
       };
       const up = () => (pointerHeld = false);
       // A release outside this document never reaches it; a move without a button tells.

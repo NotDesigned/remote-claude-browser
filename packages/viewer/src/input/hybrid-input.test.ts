@@ -70,6 +70,8 @@ function setup(
   const lab = createHybridLab();
   const echoed: number[] = [];
   const reconciles: number[] = [];
+  /** For another text than there is here. */
+  const others: boolean[] = [];
   const passed: number[] = [];
   const broke: number[] = [];
   const pastedFiles: File[][] = [];
@@ -92,8 +94,9 @@ function setup(
     },
     passed: (_field, offset) => passed.push(offset),
     broke: (_field, offset) => broke.push(offset),
-    reconcile: () => {
+    reconcile: (_node, isOther = false) => {
       reconciles.push(stamped);
+      others.push(isOther);
       return true;
     },
     onPasteFiles: (files) => pastedFiles.push(files),
@@ -183,6 +186,12 @@ function setup(
     };
     hybrid.settled(ack);
   };
+  /** And it has its focus in no field by then. */
+  const settleOutside = () => {
+    settledTo = stamped;
+    const ack = { tab: "t", iseq: stamped, mode: "page", fenced: true, edit: null, final: true };
+    hybrid.settled(ack as unknown as SettledAck);
+  };
   const advance = (ms: number) => {
     clock += ms;
     for (const [id, timer] of [...timers].sort((a, b) => a[1].at - b[1].at)) {
@@ -249,6 +258,7 @@ function setup(
     lab,
     echoed,
     reconciles,
+    others,
     passed,
     broke,
     pastedFiles,
@@ -259,6 +269,7 @@ function setup(
     type,
     edit,
     settle,
+    settleOutside,
     advance,
     log,
     clear,
@@ -287,19 +298,6 @@ const pressEnter = (t: ReturnType<typeof setup>) => {
   t.emit("keyup", { key: "Enter", code: "Enter" });
 };
 
-/** The person types `character` into a pending field: the event, prevented or not. */
-const typePending = (t: ReturnType<typeof setup>, character: string) => {
-  t.emit("keydown", { key: character, code: `Key${character.toUpperCase()}` });
-  const typed = fakeEvent("beforeinput", {
-    target: t.field,
-    inputType: "insertText",
-    data: character,
-    isComposing: false,
-  });
-  t.doc.emit(typed);
-  return typed;
-};
-
 describe("hybrid input: delivery", () => {
   it("reads an editing host's no-break spaces as spaces, as the page measures them", () => {
     const text = { nodeType: 3, nodeName: "#text", textContent: "a\u00a0b\u00a0\u00a0c" };
@@ -315,101 +313,70 @@ describe("hybrid input: delivery", () => {
     expect(t.hybrid.model()).toMatchObject({ text: "hi", anchor: 2, head: 2, selKnown: true });
   });
 
-  it("takes text carried into a composer the page mounted anew as the page's, not as typing", () => {
+  it("shows text carried into a composer the page mounted anew as the page's, not as typing", () => {
     const t = setup({ editable: true });
     t.focus();
-    // What was typed after sending reached the page's new composer already (focus-follow.ts);
-    // its replay brings it, in the page's own nodes.
+    t.type("x");
+    t.clear();
+    // What was typed after sending reached the page's new composer already (focus-follow.ts), whose
+    // first letter came with it. The rest is on its way, and is held back.
+    t.set("a", 0);
+    t.echoed.length = 0;
     t.hybrid.carry(t.field as never, "ab");
-    expect(t.read().text).toBe("");
+    expect(t.read()).toEqual({ text: "ab", anchor: 2, head: 2 });
+    expect(t.echoed.length).toBeGreaterThan(0);
     expect(t.log()).toEqual([]);
-    // Typed meanwhile: sent after it, and left to the replay to show.
-    t.emit("keydown", { key: "c", code: "KeyC" });
-    const typed = fakeEvent("beforeinput", {
-      target: t.field,
-      inputType: "insertText",
-      data: "c",
-      isComposing: false,
-    });
-    t.doc.emit(typed);
-    expect(typed.defaultPrevented).toBe(true);
+    t.type("c");
+    expect(t.read().text).toBe("abc");
     expect(t.log()).toEqual(["char:c"]);
     expect(t.hybrid.model()).toMatchObject({ text: "abc", anchor: 3, selKnown: true });
-    // The page's text shows, but "c" is not acknowledged yet: the replay may be further behind.
-    t.set("abc", 0);
-    t.hybrid.replayApplied();
-    expect(t.read()).toEqual({ text: "abc", anchor: 0, head: 0 });
-    // Once it is, the caret goes after the page's text, and typing is made here again.
+    // Its own nodes come with its copy.
     t.settle("abc");
-    expect(t.read()).toEqual({ text: "abc", anchor: 3, head: 3 });
-    t.type("d");
-    expect(t.log()).toEqual(["char:c", "char:d"]);
+    expect(t.reconciles.length).toBeGreaterThan(0);
   });
 
-  it("keeps a carried composer waiting while its replay shows only part of the page's text", () => {
-    const t = setup({ editable: true });
-    t.focus();
-    t.type("x");
-    // The page's echo of "a" came with its new composer; "b" is on its way.
-    t.set("a", 0);
-    t.hybrid.carry(t.field as never, "ab");
-    expect(typePending(t, "c").defaultPrevented).toBe(true);
-    // The replay plays "b" with the caret where its change left it: typing still goes on at the end.
-    t.set("ab", 0);
-    t.hybrid.replayApplied();
-    expect(typePending(t, "d").defaultPrevented).toBe(true);
-    expect(t.log()).toEqual(["char:x", "char:c", "char:d"]);
-    expect(t.hybrid.model()).toMatchObject({ text: "abcd", anchor: 4, head: 4 });
-  });
-
-  it("never takes a sent message's text, shown late in a carried composer, for the page's", () => {
-    const t = setup({ editable: true });
-    t.focus();
-    t.type("x");
-    // Enter twice before the replay showed the page's first new composer: it holds nothing the
-    // page still has, and the replay fills it with the second message, which the page sent.
-    t.hybrid.carry(t.field as never, "");
-    t.set("second", 2);
-    t.hybrid.replayApplied();
-    typePending(t, "t");
-    typePending(t, "h");
-    // Typed after the second Enter: nothing else, and no arrow to the replay's caret.
-    expect(t.log()).toEqual(["char:x", "char:t", "char:h"]);
-    expect(t.hybrid.model()).toMatchObject({ text: "th", anchor: 2 });
-    t.set("th", 0);
-    t.settle("th");
-    expect(t.read()).toEqual({ text: "th", anchor: 2, head: 2 });
-  });
-
-  it("hands what waits over to the composer the page mounts after the one shown", () => {
+  it("hands what was typed since on to the composer the page mounts after the one shown", () => {
     const t = setup({ editable: true });
     t.focus();
     t.type("x");
     // The replay shows the page's first new composer late; meanwhile "one" went out with Enter
     // and "tw" was typed after it, all into the page's second new composer.
     t.hybrid.carry(t.field as never, "");
-    typePending(t, "o");
-    t.emit("keydown", { key: "Enter", code: "Enter" });
-    typePending(t, "t");
-    typePending(t, "w");
+    t.type("o");
+    pressEnter(t);
+    t.type("tw");
     // Now the replay shows that composer, with the page's echo of "t" only.
     t.doc.body.append(t.next);
     t.next.focus();
     t.nextState.text = "t";
     expect(t.hybrid.handOver(t.field as never, t.next as never)).toBe(true);
     expect(t.hybrid.model()).toMatchObject({ text: "tw", anchor: 2, head: 2, selKnown: true });
-    const typed = fakeEvent("beforeinput", {
-      target: t.next,
-      inputType: "insertText",
-      data: "o",
-      isComposing: false,
-    });
-    t.emit("keydown", { target: t.next, key: "o", code: "KeyO" });
-    t.doc.emit(typed);
-    expect(typed.defaultPrevented).toBe(true);
-    expect(t.log()).toEqual(["char:x", "char:o", "Enter", "char:t", "char:w", "char:o"]);
-    // Nothing waits in a composer handed over already, nor in one that never waited.
+    expect(t.nextState).toEqual({ text: "tw", anchor: 2, head: 2 });
+    expect(t.log()).toEqual(["char:x", "char:o", "Enter", "char:t", "char:w"]);
+    // Once only.
     expect(t.hybrid.handOver(t.field as never, t.next as never)).toBe(false);
+  });
+
+  it("hands on what was typed after a press on Send, where the new composer has no more than that", () => {
+    for (const [text, isNext] of [
+      ["", true],
+      ["t", true],
+      ["draft", false],
+    ] as const) {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("one");
+      t.settle("one");
+      const send = t.doc.createElement("button");
+      send.closest = () => send;
+      t.doc.emit(fakeEvent("touchend", { target: send }));
+      t.type("tw");
+      t.doc.body.append(t.next);
+      t.next.focus();
+      t.nextState.text = text;
+      expect(t.hybrid.handOver(t.field as never, t.next as never)).toBe(isNext);
+      expect(t.nextState.text).toBe(isNext ? "tw" : "draft");
+    }
   });
 
   it("leaves a composer alone that nothing was carried into, once everything is acknowledged", () => {
@@ -2164,6 +2131,30 @@ describe("hybrid input: editing hosts", () => {
       expect(t.read()).toEqual({ text: "\n\nx\ny", anchor: 5, head: 5 });
     });
 
+    it("but not in an item of a list without text, which Enter takes out of the list", () => {
+      for (const shiftKey of [false, true]) {
+        const t = started("one");
+        told(t, t.stamped(), "one\n");
+        t.settle("one\n");
+        t.editable!.field.isInEmptyItem = () => true;
+        const press = { key: "Enter", code: "Enter", shiftKey };
+        t.clear();
+        t.others.length = 0;
+        t.emit("keydown", press);
+        t.emit("keyup", press);
+        expect(t.read()).toEqual({ text: "one\n", anchor: 4, head: 4 });
+        expect(t.log()).toEqual([shiftKey ? "Shift+Enter" : "Enter"]);
+        // The same text, in other nodes: they are asked for at once.
+        t.settle("one\n");
+        expect(t.others).toContain(true);
+        t.editable!.field.isInEmptyItem = () => false;
+        t.type("u");
+        expect(t.read().text).toBe("one\nu");
+        expect(t.log().at(-1)).toBe("char:u");
+        expect(t.hybrid.model()?.text).toBe("one\nu");
+      }
+    });
+
     it("and with an empty one at the end, which only the page's copy tells of", () => {
       const t = started("a");
       told(t, t.stamped(), "a\n");
@@ -2843,6 +2834,35 @@ describe("hybrid input: editing hosts", () => {
     expect(t.read()).toEqual({ text: "ab\n", anchor: 3, head: 3 });
   });
 
+  it("asks for the page's copy at once where that has another text, and not for its nodes alone", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("- a");
+    t.settle("- a");
+    expect(t.others).toEqual([false]);
+    t.settle("a");
+    expect(t.others).toEqual([false, true]);
+  });
+
+  it("keeps the one line of a field that it has emptied, whatever the page puts beside it", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("one");
+    t.settle("one");
+    const send = t.doc.createElement("button");
+    send.closest = () => send;
+    t.doc.emit(fakeEvent("mousedown", { target: send }));
+    for (const [text, shown] of [
+      ["\n", ""],
+      ["another", "another"],
+    ] as const) {
+      const played = t.hybrid.playing();
+      t.set(text, 0);
+      played();
+      expect(t.read().text).toBe(shown);
+    }
+  });
+
   it("has the focus come back to no other editor than the page's, once that has the last press", () => {
     let isPressed = true;
     const t = setup({ editable: true, pressOutstanding: () => isPressed });
@@ -2854,26 +2874,46 @@ describe("hybrid input: editing hosts", () => {
     expect(t.hybrid.look(7)).toBe(false);
   });
 
-  it("has the focus come back after a click that sends, but for no tap, nor after another press", () => {
+  it("keeps the focus in the field over a press that sends, and over no other", () => {
     const t = setup({ editable: true });
-    t.hybrid.remoteFocus(null);
+    t.focus();
+    t.type("one");
     const send = t.doc.createElement("button");
     send.closest = () => send;
-    const press = (type: string, target: unknown) =>
-      t.doc.emit(fakeEvent(type, { target: target as never }));
-    const sent = (...types: string[]) => {
-      t.focus();
-      t.type("a");
-      for (const type of types) press(type, send);
-      return t.hybrid.look(7);
+    const press = (type: string, target: unknown) => {
+      const event = fakeEvent(type, { target: target as never });
+      t.doc.emit(event);
+      return event.defaultPrevented;
     };
-    expect(sent("mousedown")).toBe(true);
-    press("mousedown", t.other);
-    expect(t.hybrid.look(7)).toBe(false);
-    // With the click that a browser makes of a tap.
-    expect(sent("touchstart", "touchend", "mousedown")).toBe(false);
+    // A tap, with the click that a browser makes of it, is one press.
+    expect(press("touchstart", send) || press("touchend", send)).toBe(false);
+    expect(press("mousedown", send)).toBe(true);
+    expect(t.lab.changes.filter((change) => change.startsWith("send"))).toHaveLength(1);
     t.advance(2_000);
-    expect(sent("mousedown")).toBe(true);
+    expect(press("mousedown", send)).toBe(true);
+    expect(press("mousedown", t.other)).toBe(false);
+    expect(press("mousedown", t.field)).toBe(false);
+  });
+
+  it("leaves the field after a tap on Send where the page does, unless one has typed on", () => {
+    for (const [type, typed, node, isLeft] of [
+      ["touchend", "", null, true],
+      ["touchend", "x", null, false],
+      ["touchend", "", 7, false],
+      ["mousedown", "", null, false],
+    ] as const) {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("one");
+      t.settle("one");
+      const send = t.doc.createElement("button");
+      send.closest = () => send;
+      t.doc.emit(fakeEvent(type, { target: send }));
+      t.type(typed);
+      if (node === null) t.settleOutside();
+      else t.settle("");
+      expect(t.doc.activeElement).toBe(isLeft ? null : t.field);
+    }
   });
 
   it("takes no new editor for the one that a button was pressed beside", () => {

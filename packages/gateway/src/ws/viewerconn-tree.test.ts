@@ -9,7 +9,14 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { encodeDownOnce } from "../hub/tabhub";
 import { decodeSent } from "./decode-sent.test-util";
-import { STALL_BYTES, ViewerConn, type ReplayCursor, type ViewerSocket } from "./viewerconn";
+import {
+  CATCH_UP_INTERVAL_MS,
+  EDITOR_CATCH_UP_INTERVAL_MS,
+  STALL_BYTES,
+  ViewerConn,
+  type ReplayCursor,
+  type ViewerSocket,
+} from "./viewerconn";
 
 class MockSocket implements ViewerSocket {
   readyState = 1;
@@ -148,6 +155,22 @@ describe("ViewerConn with the live tree", () => {
     viewer.requestCatchUp("T1", editor, true);
     viewer.requestCatchUp("T1", () => [snapshot(4)]);
     expect(viewer.send(delta(4), JSON.stringify(delta(4)))).toBe(false);
+    viewer.dispose();
+  });
+
+  it("sends an editor's catch-up soon after the last, unless that had the whole page", () => {
+    vi.useFakeTimers();
+    const socket = new MockSocket();
+    const viewer = new ViewerConn(socket, () => []);
+    const editor = (): Down[] => [{ t: "caught-up", tab: "T1", epoch: 1, seq: 1 }];
+    viewer.requestCatchUp("T1", editor, true);
+    for (const payload of [editor, () => [snapshot(1)], editor]) {
+      viewer.requestCatchUp("T1", payload, true);
+      vi.advanceTimersByTime(EDITOR_CATCH_UP_INTERVAL_MS);
+    }
+    expect(socket.messages.map(({ t }) => t)).toEqual(["caught-up", "caught-up", "snapshot"]);
+    vi.advanceTimersByTime(CATCH_UP_INTERVAL_MS);
+    expect(socket.messages.at(-1)!.t).toBe("caught-up");
     viewer.dispose();
   });
 

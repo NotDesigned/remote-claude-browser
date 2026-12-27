@@ -899,8 +899,8 @@ describe.each([
         final: true,
         edit: { node: 20, len: 2, hash: editHash("a—"), sel: [2, 2] },
       });
-      // At once, on the page's own hash: no timer.
-      expect(reconcile).toHaveBeenCalledOnce();
+      // At once, on the page's own hash: no timer. And it says that the text is another.
+      expect(reconcile).toHaveBeenCalledExactlyOnceWith(true);
     } else {
       clock.to(1_200);
       expect(reconcile).toHaveBeenCalledOnce();

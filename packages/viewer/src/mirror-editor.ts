@@ -73,6 +73,8 @@ export function createEditorCatchUp(options: EditorCatchUpOptions): EditorCatchU
     /** Asked for again while this one was on its way: the page changed since it was taken. */
     again?: boolean;
   } | null = null;
+  /** One came while the person typed, and another is asked for once they pause. */
+  let retry: ReturnType<typeof setTimeout> | undefined;
   /** The editor last caught up, and the page it is in. */
   let last: { live: LiveState; nodeId: number } | null = null;
   /** A rebuild waiting for the person to pause: when it looks again, and how. */
@@ -81,6 +83,7 @@ export function createEditorCatchUp(options: EditorCatchUpOptions): EditorCatchU
   const cancel = () => {
     if (pending !== null) clearTimeout(pending.timer);
     pending = null;
+    clearTimeout(retry);
   };
   const cancelRebuild = () => {
     if (rebuild !== null) clearTimeout(rebuild.timer);
@@ -171,7 +174,7 @@ export function createEditorCatchUp(options: EditorCatchUpOptions): EditorCatchU
       // The rest of the page is the same in both: the replay has applied all it was given.
       if (options.busy()) {
         // Text typed since is not in the catch-up: taking it now would take those keys away.
-        setTimeout(() => {
+        retry = setTimeout(() => {
           if (options.inView(live)) reconcile(asked.reason, asked.nodeId);
         }, EDITABLE_PATCH_RETRY_MS);
         return true;
