@@ -45,7 +45,8 @@
 //            something over, a password, one in a frame; and a wheel over them goes to the page
 //   unseen   and a field that is not, as a drawing shows through it, takes what is typed after one that
 //            is; so do the boxes of a code, of which each takes a digit
-//   button   the page leaves its focus on its send button, and typing goes on in its composer all the same
+//   button   the page leaves its focus on its send button, and typing goes on in its composer all the
+//            same, also where the press comes in the middle of a word
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -384,7 +385,7 @@ async function breaks(who: Person, round: number, wrong: string[]) {
 }
 
 /** With keys, which the button would take: a space presses it again. */
-async function button(who: Person) {
+async function button(who: Person, round: number) {
   await there(
     who,
     `void ((send) => {
@@ -399,7 +400,14 @@ async function button(who: Person) {
   await pressOn(who, "#send");
   await keyboard.type("two and three", { delay: 40 });
   await settled(who);
-  return { text: "two and three", sent: ["one"] };
+  // In the middle of a word, as an IME goes on composing after it.
+  const letters = { text: "ni", selectionStart: 2, selectionEnd: 2 };
+  await who.cdp.send("Input.imeSetComposition", letters);
+  await pressOn(who, "#send");
+  if (round % 2 === 1) await delay(link.rttMs + 300);
+  await compose(who, "天气", { pace: 40 });
+  await settled(who);
+  return { text: "天气", sent: ["one", "two and threeni"] };
 }
 
 /** Undone is the word before, however late it, the undo and the next word reach the page. */

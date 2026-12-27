@@ -2025,7 +2025,19 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     localPress: localPressAt,
     pressed(target) {
       pressedElsewhere(target);
-      return active() && current !== null && pressSends(target);
+      const session = current;
+      if (!active() || session === null || !pressSends(target)) return false;
+      if (!session.composing) return true;
+      // The focus stays in the field, and an IME would go on with a word that has been sent. Writing the
+      // field ends its composition: the next letters are a word of the next message.
+      session.composing = false;
+      showLate(session);
+      if (session.field.kind === "value") {
+        const { text, anchor, head } = session.field.read();
+        session.field.write("", { anchor: 0, head: 0 });
+        session.field.write(text, { anchor, head });
+      }
+      return true;
     },
     remoteFocus(focus) {
       remoteFocusId = focus === null || !focus.editable ? null : focus.id;

@@ -2863,6 +2863,48 @@ describe("hybrid input: a page that answers later than one types", () => {
             expect(page.at.field.text).toBe("world");
           });
 
+    for (const editable of [true, false])
+      it(`is done with where a press on a picture leaves the focus in the field (${editable ? "editor" : "text area"})`, () => {
+        const t = setup({ editable });
+        const page = live(t, () => "send");
+        t.focus();
+        t.type("hello ");
+        // An IME's letters stand for those before, until the field is written.
+        let word = "";
+        let isIme = false;
+        const compose = (letters: string, isComposing = true) => {
+          const { text } = t.read();
+          isIme = true;
+          t.set(
+            (word !== "" && text.endsWith(word) ? text.slice(0, -word.length) : text) + letters,
+          );
+          isIme = false;
+          word = letters;
+          t.emit("input", { isComposing, inputType: "insertCompositionText" });
+        };
+        let { value } = t.field;
+        Object.defineProperty(t.field, "value", {
+          get: () => value,
+          set(text: string) {
+            if (!isIme && text !== value) word = "";
+            value = text;
+          },
+        });
+        t.emit("compositionstart", { data: "" });
+        compose("ni");
+        const button = t.doc.createElement("button");
+        button.closest = () => button;
+        t.hybrid.pressed(button as never);
+        t.sent.push({ t: "press" } as never);
+        compose("hao");
+        page.gets();
+        compose("好", false);
+        page.gets();
+        expect(page.at.sent).toEqual(["hello ni"]);
+        expect(page.at.field.text).toBe("好");
+        expect(t.read().text).toBe("好");
+      });
+
     it("is another's than the one that comes next, where the IME was done with it", async () => {
       const { t, page } = await tapped(true, "IME");
       corrects(t);
