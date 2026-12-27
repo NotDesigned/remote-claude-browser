@@ -95,7 +95,7 @@ export interface InputRelayDeps {
    * (a move with no button held) is activity, but not input the picture view turns sharp for.
    */
   noteInput(tabId: string, hover: boolean): void;
-  /** Browser zoom divides scroll distances, unlike pointer coordinates. */
+  /** Browser zoom may divide scroll distances, unlike pointer coordinates (BrowserZoom.wheelScale). */
   wheelScale?(tabId: string): number;
   /**
    * Pixel-mode pointer input through the browser's own window (the pixel window), scaled by its

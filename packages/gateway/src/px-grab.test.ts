@@ -126,6 +126,7 @@ function setup(
       },
       notePlace: async () => void calls.push({ method: "note place" }),
       takePlace: async () => void calls.push({ method: "take place" }),
+      wheelScale: (level) => level,
     },
     createVideoEncoder: () => ({
       write: (frame: Buffer) => void videoWrites.push(frame),
