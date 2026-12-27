@@ -300,7 +300,7 @@ export async function createClientRuntime(
       dialogs.used(tab);
       scoped.used(tab);
     },
-    wheelScale: (tab) => tabs.hubFor(tab)?.pixelZoom ?? 1,
+    wheelScale: (tab) => account.browserZoom?.wheelScale(tabs.hubFor(tab)?.pixelZoom ?? 1) ?? 1,
     nativePointer: async (message, { x, y }) => {
       const zoom = tabs.hubFor(message.tab)?.pixelZoom ?? 1;
       return (await windows?.pointer({ ...message, vx: x * zoom, vy: y * zoom })) ?? false;

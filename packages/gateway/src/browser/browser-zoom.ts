@@ -110,9 +110,23 @@ export interface BrowserZoom {
   notePlace(page: Page): Promise<unknown>;
   /** Scrolls back to there, and resolves once that is drawn. */
   takePlace(page: Page): Promise<unknown>;
+  /** What the distance of a wheel is to be multiplied by for a page at this level, to scroll it so far. */
+  wheelScale(level: number): number;
+}
+
+/**
+ * Up to Chromium 157 a wheel sent to a zoomed page is in pixels of the window, and scrolls that many
+ * times less; from 158 on it is in the page's own. The engine says its version by V8's, 15.8 for 158,
+ * whoever the browser says that it is.
+ */
+function scalesWheels(v8: string): boolean {
+  const [major = 0, minor = 0] = v8.split(".").map(Number);
+  return major < 15 || (major === 15 && minor < 8);
 }
 
 export interface BrowserZoomDeps {
+  /** The version of the browser's V8. */
+  v8: string;
   /** Attaches to the extension's worker; undefined while that is not there. */
   attach(): Promise<string | undefined>;
   send: CdpSend;
@@ -124,7 +138,7 @@ export interface BrowserZoomDeps {
   ): Promise<unknown>;
 }
 
-export function createBrowserZoom({ attach, send, inPage }: BrowserZoomDeps): BrowserZoom {
+export function createBrowserZoom({ v8, attach, send, inPage }: BrowserZoomDeps): BrowserZoom {
   let session: Promise<string | undefined> | undefined;
   const ask = async (expression: string): Promise<void> => {
     const worker = await (session ??= attach());
@@ -153,5 +167,6 @@ export function createBrowserZoom({ attach, send, inPage }: BrowserZoomDeps): Br
     drawn: (page, frames, level) => inMainFrame(page, DRAWN, frames, level ?? null),
     notePlace: (page) => inMainFrame(page, NOTE_PLACE),
     takePlace: (page) => inMainFrame(page, TAKE_PLACE),
+    wheelScale: (level) => (scalesWheels(v8) ? level : 1),
   };
 }

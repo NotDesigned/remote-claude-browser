@@ -145,7 +145,7 @@ interface Picture {
 }
 interface Trace {
   sent: { at: number; kind: string; bytes: number }[];
-  got: { at: number; seq?: number; bytes: number }[];
+  got: { at: number; seq?: number; bytes: number; answer?: boolean }[];
   decoded: (Partial<Picture> & { at: number; seq?: number })[];
   shown: Picture[];
   events: { at: number; type: string; y: number; dy?: number }[];
@@ -186,6 +186,11 @@ const result: Result = {};
 const wrong: string[] = [];
 /** Far below the round trip a check is made at, and above what a slow machine takes for a frame. */
 const AT_ONCE_MS = 150;
+const MOST_BACK_PX = 3;
+/** A round in which the picture stood still for longer, while it was to move, is told in the log. */
+const LONG_GAP_MS = 500;
+/** So often a moment. */
+const TOLD_MS = 100;
 const expectation = (key: string, what: string, holds: boolean) => {
   if (args.check && !holds) wrong.push(`${key}: ${what}`);
 };
@@ -605,7 +610,7 @@ async function run(scene: Scene, name: "wheels" | "drag") {
   >;
   expectation(`${key} ${name}`, `${late} ms behind the hand`, late! < AT_ONCE_MS);
   expectation(`${key} ${name}`, `${smeared} frames with a moved header or button`, smeared === 0);
-  expectation(`${key} ${name}`, `went back by ${back} px`, back! <= 3);
+  expectation(`${key} ${name}`, `went back by ${back} px`, back! <= MOST_BACK_PX);
   expectation(`${key} ${name}`, `${torn} lines in the wrong place`, torn! <= 2);
   expectation(`${key} ${name}`, `came to rest ${offPage} px off the page`, offPage! <= 2);
   // Little or nothing tells lines apart that are alike: what no picture shows of them stays blank.
@@ -618,6 +623,20 @@ async function run(scene: Scene, name: "wheels" | "drag") {
       Object.entries(row)
         .map(([measure, value]) => `${measure} ${value}`)
         .join("  "),
+  );
+}
+
+/** What the screen showed a few times a second, and each picture that came: how far, and how much of it. */
+function story(way: number, start: number, began: number, trace: Trace): string {
+  const tell = ({ at, top, covered }: { at: number; top?: number; covered?: number }) =>
+    `${Math.round(at - began)}:${top === undefined ? "-" : Math.round(way * (top - start))}` +
+    `/${Math.round(100 * (covered ?? 0))}`;
+  let last = -Infinity;
+  const seen = trace.shown.filter(({ at }) => at - last >= TOLD_MS && (last = at));
+  const answers = trace.got.filter(({ at, answer }) => answer === true && at >= began);
+  return (
+    `the screen ${seen.map(tell).join(" ")} | pictures ${trace.decoded.map(tell).join(" ")}` +
+    ` | answers ${answers.map(({ at }) => Math.round(at - began)).join(" ")}`
   );
 }
 
@@ -674,13 +693,18 @@ function measure(
   let back = 0;
   for (let index = 1; index < moving.length; index += 1)
     back = Math.max(back, moving[index - 1]!.gone - moving[index]!.gone);
+  const worstGap = percentile(gaps, 1) ?? NaN;
+  if (args.check && (back > MOST_BACK_PX || worstGap > LONG_GAP_MS))
+    console.log(
+      `back by ${Math.round(back)}, ${Math.round(worstGap)} ms still: ${story(way, start, began, trace)}`,
+    );
   const input = events.filter(({ method }) => method === "Input.dispatchMouseEvent");
   return {
     first: first === undefined ? NaN : first.at - began,
     late: percentile(late, 0.5) ?? NaN,
     behindPx: percentile(behind, 0.5) ?? NaN,
     fps: moving.length > 1 ? (changes.length * 1000) / (lastChange!.at - first!.at) : NaN,
-    worstGap: percentile(gaps, 1) ?? NaN,
+    worstGap,
     /** Beyond the hand's own way, and for how long after it: momentum. */
     glidePx: (shown.at(-1)?.gone ?? NaN) - reach,
     restMs: lastChange === undefined ? NaN : lastChange.at - released,
@@ -700,6 +724,10 @@ function measure(
     ).length,
     programs: events.filter(({ kind }) => kind === "program").length,
     frames: trace.decoded.length,
+    /** How often the page said, while it moved, what lies over its text. */
+    answers: trace.got.filter(
+      ({ at, answer }) => answer === true && at >= began && at <= (lastChange?.at ?? 0),
+    ).length,
   };
 }
 

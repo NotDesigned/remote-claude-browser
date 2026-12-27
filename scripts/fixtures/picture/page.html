@@ -25,7 +25,10 @@
         overflow: hidden;
       }
       body {
-        font: 15px/20px sans-serif;
+        /* The copy is placed by its words, and the bench reads the boxes they stand in. At this size
+           both are the same distance apart in either browser: at 15px the page's zoom rounds the
+           font's height by a pixel more. */
+        font: 14px/20px sans-serif;
         color: #222;
         background: #fff;
       }
