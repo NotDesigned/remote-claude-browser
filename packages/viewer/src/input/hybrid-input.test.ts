@@ -2387,6 +2387,24 @@ describe("hybrid input: editing hosts", () => {
       }
     });
 
+    it("but not where the page clears a field that gets wider", () => {
+      const t = setup({ editable: true });
+      let width = 200;
+      Object.assign(t.field, { getBoundingClientRect: () => ({ left: 40, width }) });
+      t.focus();
+      t.type("one");
+      t.settle("one");
+      enter(t);
+      const played = t.hybrid.playing();
+      t.set("", 0);
+      width = 300;
+      played();
+      expect(t.read().text).toBe("");
+      t.settle("");
+      expect(t.read().text).toBe("");
+      expect(t.hybrid.model()?.text).toBe("");
+    });
+
     it("and knows so from a break in a text that the page had made something else of", () => {
       const t = setup({ editable: true });
       let width = 200;
