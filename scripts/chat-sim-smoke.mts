@@ -95,13 +95,16 @@ const OPEN: Array<{ scene: RegExp; problem: RegExp; fault: string }> = [
 ];
 let failures = 0;
 function report(scene: string, ms: number, problems: string[]) {
-  const open = (problem: string) =>
-    picture ? undefined : OPEN.find((it) => it.scene.test(scene) && it.problem.test(problem));
-  const failed = problems.filter((problem) => open(problem) === undefined);
-  const known = new Set(problems.flatMap((problem) => open(problem)?.fault ?? []));
+  const faultOf = (problem: string) =>
+    picture
+      ? undefined
+      : OPEN.find((it) => it.scene.test(scene) && it.problem.test(problem))?.fault;
+  const failed = problems.filter((problem) => faultOf(problem) === undefined);
+  const open = problems.filter((problem) => faultOf(problem) !== undefined);
   console.log(`${failed.length === 0 ? "ok  " : "WRONG"} ${scene} (${ms} ms)`);
   for (const problem of failed) console.log(`     ${problem}`);
-  for (const fault of known) console.log(`     open: ${fault}`);
+  for (const fault of new Set(open.map(faultOf))) console.log(`     open: ${fault}`);
+  for (const problem of open) console.log(`       ${problem}`);
   failures += failed.length;
 }
 
