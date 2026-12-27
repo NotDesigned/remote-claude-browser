@@ -2277,6 +2277,10 @@ describe("hybrid input: editing hosts", () => {
     t.set("jkl", 1);
     t.type("a");
     t.clear();
+    // Once out of the page, the old one has no caret any more.
+    Object.assign(t.doc, { getSelection: () => ({ anchorNode: null }) });
+    t.set("jakl", 4);
+    t.hybrid.playing();
     // The page's new editor holds the text from before the last key.
     t.doc.body.append(t.next);
     t.next.focus();

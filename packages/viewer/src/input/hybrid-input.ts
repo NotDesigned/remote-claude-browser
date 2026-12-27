@@ -2027,7 +2027,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       const { element } = session.field;
       const at = element.ownerDocument.getSelection?.()?.anchorNode;
       const wasIn = at != null && element.contains(at);
-      if (session === current) lookAtCaret(session);
+      if (wasIn && session === current) lookAtCaret(session);
       return () => {
         session.field.tidy?.();
         if (session !== current || !wasIn || at.isConnected) return;
