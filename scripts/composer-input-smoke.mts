@@ -1334,6 +1334,12 @@ const breaks = (by: EnterBy, kind: "split" | "br") =>
       await read();
       // A tap takes the focus here.
       if (softKeyboard) await mirrored.locator("#composer").tap();
+      // In an empty field, where ProseMirror keeps an image before a <br>.
+      for (let count = 0; count < 2; count++) {
+        await breakLine();
+        await read();
+        await backspace();
+      }
       await say("a message");
       await read();
       // The page's Enter sends from now on, and one types on without a pause.

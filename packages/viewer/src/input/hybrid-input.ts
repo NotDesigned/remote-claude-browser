@@ -1837,6 +1837,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       session.pending = false;
     }
     if (!event.isComposing && !session.composing) captureBefore(session);
+    // A browser would take the line out of an empty editor, which keeps one.
+    if (type.startsWith("delete") && session.field.kind === "editable")
+      if (session.field.text() === "") return event.preventDefault();
     session.dirty = true;
     holdTyping(session, type);
   };

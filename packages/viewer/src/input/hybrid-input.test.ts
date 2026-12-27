@@ -1043,6 +1043,20 @@ describe("hybrid input: the page's changes", () => {
     expect(t.read().text).toBe("");
   });
 
+  it("leaves an empty editor its line at a Backspace, which a browser would take out", () => {
+    for (const [text, isKept] of [
+      ["", true],
+      ["a", false],
+    ] as const) {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type(text);
+      t.emit("keydown", { key: "Backspace", code: "Backspace" });
+      const deleted = t.emit("beforeinput", { inputType: "deleteContentBackward" });
+      expect(deleted.defaultPrevented).toBe(isKept);
+    }
+  });
+
   it("shows the page's changes after a Backspace that had nothing to delete", () => {
     const t = setup();
     t.focus();
