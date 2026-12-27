@@ -322,8 +322,8 @@ async function lines(who: Person, round: number, wrong: string[]) {
 /** Enter as in a note: each line goes after the one before, and all of them show. */
 async function breaks(who: Person, round: number, wrong: string[]) {
   const { page } = who.viewer;
-  // In a line of its own, or by a <br>.
-  const broken = ["split(from)", "replaceSelectionWith(schema.nodes.hard_break.create())"];
+  // By a <br>, or in a line of its own.
+  const broken = ["replaceSelectionWith(schema.nodes.hard_break.create())", "split(from)"];
   await there(
     who,
     `void composerView.dom.addEventListener("keydown", (event) => { if (event.key !== "Enter") return; event.preventDefault(); event.stopImmediatePropagation(); const { tr, schema, selection: { from } } = composerView.state; composerView.dispatch(tr.${broken[round % 2]}); }, true)`,
