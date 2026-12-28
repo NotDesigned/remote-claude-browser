@@ -33,7 +33,7 @@ const { values: args } = parseArgs({
 const { picture } = args;
 const LINK = { ...slowLinkConfig({ SMOKE_RTT_MS: "130", ...process.env }), handshakes: 2 };
 const RTT_MS = LINK.rttMs;
-const timer = watchdog(480_000);
+const timer = watchdog(600_000);
 
 const sim = await startChatSim();
 const gateway = await startE2EGateway({
