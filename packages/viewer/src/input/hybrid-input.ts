@@ -67,6 +67,7 @@ import {
   commonEnds,
   fromNearerEnd,
   holds,
+  inBlock,
   mapOffset,
   mapSel,
   planHybridEdit,
@@ -955,7 +956,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       start = m.shown.from = prefix;
     const [was, long] = [start, length];
     const isInside = prefix >= start && end <= start + length;
-    if (isInside || (prefix < start + length && end > start)) {
+    // A key pressed over a selection that ends where one types is no edit of the text before it, as what a
+    // keyboard puts in place of a word is.
+    const isOver =
+      key !== null && end === start && before !== null && before.anchor !== before.head;
+    if (isInside || (prefix < start + length && end > start) || isOver) {
       const last = Math.max(start + length, end) + grown;
       start = Math.min(start, prefix);
       length = last - start;
@@ -1214,6 +1219,12 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
           )
         : session.localSel;
     const broken = brokenLines(old, page, personSel);
+    const isMore = own !== null && !guess && hasMoreLines(own, breaksIn(page));
+    // Of a line that was broken, or may have been, the page may have made a block.
+    const broke = isMore ? own.guesses.find(({ did }) => did === "broke") : undefined;
+    const block = broke
+      ? inBlock(broke.page.text, page, eachEnd(session.localSel, inGuess(own!, broke)))
+      : inBlock(old, page, personSel);
     // What is typed after a text that is gone here stands at its end, or where the page's caret is.
     const isAfter = own !== null && isEmptied(session) && page.endsWith(old);
     const pageSel = isAfter && sameSel(personSel, session.model) ? pageCaret(session, page) : null;
@@ -1225,7 +1236,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       ? session.field.read()
       : own !== null && guess
         ? eachEnd(session.localSel, inGuess(own, guess))
-        : (broken ?? after ?? mapSel(old, page, personSel));
+        : (broken ?? block ?? after ?? mapSel(old, page, personSel));
     let wanted: string | null = null;
     let caret = 0;
     const typed = own === null ? "" : typedSince(own);
@@ -1235,14 +1246,14 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     } else if (own !== null && guess) {
       if (own.by === "enter") learnEnter(own, guess.did);
       dropMark();
-    } else if (m !== null && holds(typed, page)) {
+    } else if (m !== null && !isMore && holds(typed, page)) {
       // The page holds nothing but (part of) what was typed after Enter: it took the sent text
       // away, and edits of it that waited go with it.
       caret = Math.max(0, Math.min(typed.length, session.localSel.head - m.here));
       if (restore && typed.trim() !== "" && page !== typed) wanted = typed;
       if (m.by === "enter") learnEnter(m, "sent");
       dropMark();
-    } else if (own !== null && (broken !== null || hasMoreLines(own, breaksIn(page)))) {
+    } else if (own !== null && (broken !== null || isMore || own.by === "break")) {
       // Enter sent nothing: the text is the person's to edit again.
       if (own.by === "enter") learnEnter(own, "broke");
       dropMark();
@@ -1280,7 +1291,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     // Where the page's caret went with its own change is not known (an acknowledgement says).
     if (guess) setModel(session, guess.page);
     else setModel(session, { text: page, ...session.localSel });
-    session.selKnown &&= guess !== undefined;
+    session.selKnown &&= guess !== undefined || block !== null;
     session.pageValue = page;
     session.unheard = false;
     if (lab) lab.pageApplied += 1;
@@ -1993,7 +2004,12 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     unbroken();
     const session = sessionAt(event.target);
     if (session === null) return;
-    typesOn(session, !typesText(event) && !MODIFIER_KEYS.has(event.key));
+    const altGraph = event.getModifierState?.("AltGraph") === true;
+    const shortcut = (event.ctrlKey || event.metaKey) && !altGraph;
+    const undoes = shortcut && !event.altKey && /^[yz]$/i.test(event.key) && pageUndoes(session);
+    // Neither goes on in what an Enter has left: an undo takes back what that did.
+    if (MODIFIER_KEYS.has(event.key) || undoes) personActs(session.field.element);
+    else typesOn(session, !typesText(event));
     takeArrow(session);
     if (session.composing || isImePlaceholderKey(event)) {
       session.lastKey = null;
@@ -2004,8 +2020,6 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     }
     unnamedKey = null;
     if (!MODIFIER_KEYS.has(event.key) && !/^[yz]$/i.test(event.key)) undoing = null;
-    const altGraph = event.getModifierState?.("AltGraph") === true;
-    const shortcut = (event.ctrlKey || event.metaKey) && !altGraph;
     if (
       MENU_KEYS.has(event.key) &&
       !shortcut &&
@@ -2051,7 +2065,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       sendArrow(session, event);
       return;
     }
-    if (shortcut && !event.altKey && /^[yz]$/i.test(event.key) && pageUndoes(session)) {
+    if (undoes) {
       event.preventDefault();
       undo(session, event.shiftKey || event.key.toLowerCase() === "y");
       return;
@@ -2463,8 +2477,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         const text = session.field.text();
         if (isLeft(session, text) || isLineMore(session, text))
           writeIn(session, localText(session), session.localSel);
-        if (session !== current || !wasIn || at.isConnected) return;
-        if (session.field.text() !== localText(session)) return;
+        if (session !== current || !wasIn || session.field.text() !== localText(session)) return;
+        // Its node may be there still with less text, as where the page makes two lines of one.
+        const isMoved = !session.composing && !sameSel(session.field.read(), session.localSel);
+        if (at.isConnected && !isMoved) return;
         session.field.write(localText(session), session.localSel);
         session.composed = true;
       };

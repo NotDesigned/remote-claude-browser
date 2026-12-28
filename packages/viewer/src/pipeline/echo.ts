@@ -426,7 +426,7 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
         entry.added += added;
         changed.set(state, entry);
       };
-      const adds = data.adds.filter((mutation) => {
+      let adds = data.adds.filter((mutation) => {
         const state = owner(mutation.parentId) ?? owner(mutation.node.id);
         if (state === undefined) return true;
         collectSerializedNodeIds(mutation.node, state.subtreeNodeIds!);
@@ -436,7 +436,7 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
         return false;
       });
       // Adds can introduce ids referenced by another record in the same rrweb mutation batch.
-      const texts = data.texts.filter((mutation) => {
+      let texts = data.texts.filter((mutation) => {
         const state = owner(mutation.id);
         if (state === undefined) return true;
         const edits = record(state);
@@ -458,7 +458,7 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
           owner(mutation.id) === undefined ||
           (!unmapped.has(mutation.id) && nodeFor(mutation.id) !== null),
       );
-      const removes = data.removes.filter((mutation) => {
+      let removes = data.removes.filter((mutation) => {
         const state = owner(mutation.id) ?? owner(mutation.parentId);
         if (state === undefined) return true;
         const edits = record(state);
@@ -487,27 +487,29 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
       // A change held back now is not in a catch-up that may already be on its way.
       if (copy.state === "asked" && changed.size > 0) copy.again = true;
 
-      // What passes and names a node this replay never got cannot be applied here.
-      if (
-        unmapped.size > 0 &&
-        (texts.some((mutation) => unmapped.has(mutation.id)) ||
-          attributes.some((mutation) => unmapped.has(mutation.id)) ||
-          removes.some(
-            (mutation) => unmapped.has(mutation.id) || unmapped.has(mutation.parentId),
-          ) ||
-          adds.some(
-            (mutation) =>
-              unmapped.has(mutation.parentId) ||
-              (mutation.nextId !== null && unmapped.has(mutation.nextId)),
-          ))
-      ) {
+      // What passes and names a node this replay never got cannot be applied here. Nor is the rest of that
+      // change in the editor, which would show a text twice until the page's copy comes.
+      const focusedEditor =
+        focused !== null && isContenteditableEchoField(focused.element) ? focused.element : null;
+      const names = (...ids: Array<number | null>) => ids.some((id) => unmapped.has(id!));
+      const isPart =
+        texts.some(({ id }) => names(id)) ||
+        attributes.some(({ id }) => names(id)) ||
+        removes.some(({ id, parentId }) => names(id, parentId)) ||
+        adds.some(({ parentId, nextId }) => names(parentId, nextId));
+      if (isPart) {
         requestReconcile();
+        const isOutside = (id: number) =>
+          !unmapped.has(id) && focusedEditor?.contains(nodeFor(id)) !== true;
+        for (const { parentId, node } of adds)
+          if (!isOutside(parentId)) collectSerializedNodeIds(node, unmapped);
+        texts = texts.filter(({ id }) => isOutside(id));
+        removes = removes.filter(({ parentId }) => isOutside(parentId));
+        adds = adds.filter(({ parentId }) => isOutside(parentId));
       }
 
       // Setting a text node's data, even to what it already holds, moves a caret inside it to
       // the start. An echo that arrives after its window changes nothing but that.
-      const focusedEditor =
-        focused !== null && isContenteditableEchoField(focused.element) ? focused.element : null;
       const unchanged = (mutation: { id: number; value: string | null }) => {
         if (focusedEditor === null) return false;
         const node = nodeFor(mutation.id);

@@ -333,6 +333,26 @@ export function brokenLines(before: string, after: string, sel: Sel): Sel | null
     : null;
 }
 
+/**
+ * Where a selection of `before` is in `after` when the page made a block of the lines under one that said so,
+ * as "```" does of code: that line is gone, and an empty one stands under the block. Null when anything else
+ * changed: under a rule that the page makes of "---", one types in the empty line.
+ */
+export function inBlock(before: string, after: string, sel: Sel): Sel | null {
+  if (!after.endsWith("\n")) return null;
+  const lines = before.split("\n");
+  let start = 0;
+  for (const [nth, line] of lines.entries()) {
+    const end = start + line.length + 1;
+    if (end > lo(sel)) return null;
+    const rest = lines.filter((_, index) => index !== nth);
+    if (/^(```|~~~)/.test(line) && after === `${rest.join("\n")}\n`)
+      return { anchor: sel.anchor - end + start, head: sel.head - end + start };
+    start = end;
+  }
+  return null;
+}
+
 /** Text without its whitespace, which editors spread over blocks and spaces as they like. */
 export function compact(text: string): string {
   return text.replace(/[\s\u00a0]+/g, "");

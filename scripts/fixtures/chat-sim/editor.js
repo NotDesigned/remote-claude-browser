@@ -20,27 +20,42 @@ const {
   inputRules,
   keymap,
   liftEmptyBlock,
-  newlineInCode,
   redo,
   splitBlock,
   splitListItem,
-  textblockTypeInputRule,
   undo,
   wrappingInputRule,
 } = PMComposer.parts;
 
+/** Each line of code is a box of its own. */
+const nodes = basicSchema.spec.nodes
+  .update("code_block", {
+    content: "code_line+",
+    group: "block",
+    code: true,
+    defining: true,
+    parseDOM: [{ tag: "pre", preserveWhitespace: "full" }],
+    toDOM: () => ["div", ["pre", ["code", 0]]],
+  })
+  .addToEnd("code_line", {
+    content: "text*",
+    marks: "",
+    code: true,
+    parseDOM: [{ tag: "div", context: "code_block/" }],
+    toDOM: () => ["div", 0],
+  });
 const schema = new Schema({
-  nodes: addListNodes(basicSchema.spec.nodes, "paragraph block*", "block"),
+  nodes: addListNodes(nodes, "paragraph block*", "block"),
   marks: basicSchema.spec.marks,
 });
-const { bullet_list, ordered_list, list_item, code_block, hard_break, paragraph } = schema.nodes;
+const { bullet_list, ordered_list, list_item, code_block, code_line, hard_break, paragraph } =
+  schema.nodes;
 
 /** What is typed becomes something else as its last character comes. */
 const rules = inputRules({
   rules: [
     wrappingInputRule(/^\s*[-+*]\s$/, bullet_list),
     wrappingInputRule(/^(\d+)\.\s$/, ordered_list, ([, order]) => ({ order: Number(order) })),
-    textblockTypeInputRule(/^```$/, code_block),
     marked(/\*\*([^*]+)\*\*$/, schema.marks.strong),
     marked(/`([^`]+)`$/, schema.marks.code),
   ],
@@ -51,22 +66,79 @@ function marked(pattern, mark) {
   );
 }
 
+/** Enter after "```" makes a code block of the line, and "```js" one of that language. */
+const openCode = (state, dispatch) => {
+  const { $from, empty } = state.selection;
+  const line = $from.parent;
+  const isAtEnd = empty && $from.parentOffset === line.content.size;
+  if (line.type !== paragraph || !isAtEnd || !/^```\w*$/.test(line.textContent)) return false;
+  const at = $from.before();
+  const change = state.tr.replaceWith(
+    at,
+    $from.after(),
+    code_block.create(null, code_line.create()),
+  );
+  dispatch?.(change.setSelection(TextSelection.create(change.doc, at + 2)).scrollIntoView());
+  return true;
+};
+/** Under a code block there is a paragraph at all times: nobody could go on after it otherwise. */
+const paragraphUnderCode = new Plugin({
+  appendTransaction(_changes, _before, { doc, tr }) {
+    if (doc.lastChild.type !== code_block) return null;
+    return tr.insert(doc.content.size, paragraph.create());
+  },
+});
 /** Enter in the second empty line at the end of a code block goes on under it. */
 const leaveCode = (state, dispatch) => {
   const { $from, empty } = state.selection;
-  const code = $from.parent;
-  const isAtEnd = empty && $from.parentOffset === code.content.size;
-  if (code.type !== code_block || !isAtEnd || !code.textContent.endsWith("\n\n")) return false;
-  const change = state.tr.delete($from.pos - 2, $from.pos);
-  const under = change.selection.$from.after();
-  change.insert(under, paragraph.create());
+  if (!empty || $from.parent.type !== code_line || $from.parent.content.size > 0) return false;
+  const code = $from.node(-1);
+  const nth = $from.index(-1);
+  const isSecond = nth === code.childCount - 1 && code.maybeChild(nth - 1)?.content.size === 0;
+  if (!isSecond) return false;
+  const change = state.tr.delete($from.before() - 2, $from.after());
+  const under = change.mapping.map($from.after(-1));
   dispatch?.(change.setSelection(TextSelection.create(change.doc, under + 1)).scrollIntoView());
   return true;
 };
+/** The words of the language get elements of their own, a moment after they were typed. */
+const COLOURED_AFTER_MS = 150;
+const colours = new Plugin({
+  state: {
+    init: () => DecorationSet.empty,
+    apply: (change, set) => change.getMeta("colours") ?? set.map(change.mapping, change.doc),
+  },
+  props: {
+    decorations: (state) => colours.getState(state),
+  },
+  view() {
+    let timer;
+    const colour = (view) => {
+      const { doc, tr } = view.state;
+      const words = [];
+      doc.descendants((node, at) => {
+        if (node.type !== code_line) return;
+        for (const { index, 0: word } of node.textContent.matchAll(/\b(let|const|return|\d+)\b/g)) {
+          const from = at + 1 + index;
+          words.push(Decoration.inline(from, from + word.length, { class: "word" }));
+        }
+      });
+      view.dispatch(tr.setMeta("colours", DecorationSet.create(doc, words)));
+    };
+    return {
+      update(view, before) {
+        if (view.state.doc.eq(before.doc)) return;
+        clearTimeout(timer);
+        timer = setTimeout(colour, COLOURED_AFTER_MS, view);
+      },
+      destroy: () => clearTimeout(timer),
+    };
+  },
+});
 /** A new paragraph; in a list the next item, or out of it from an empty one; in code a new line. */
 const breakLine = chainCommands(
+  openCode,
   leaveCode,
-  newlineInCode,
   splitListItem(list_item),
   createParagraphNear,
   liftEmptyBlock,
@@ -109,6 +181,8 @@ export function mountEditor(place, options) {
       plugins: [
         new Plugin({ props: { handleKeyDown: (_, event) => onKey(event) } }),
         rules,
+        paragraphUnderCode,
+        colours,
         keymap({
           Enter: enterBreaks ? breakLine : send,
           "Shift-Enter": enterBreaks ? breakInside : breakLine,

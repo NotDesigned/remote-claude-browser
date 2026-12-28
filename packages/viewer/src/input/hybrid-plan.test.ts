@@ -5,6 +5,7 @@ import {
   commonEnds,
   compact,
   holds,
+  inBlock,
   mapOffset,
   planHybridEdit,
   play,
@@ -327,6 +328,26 @@ describe("lines Enter broke in the page's field", () => {
     const { text, ...sel } = field(before);
     const { text: page, ...wanted } = field(after);
     expect(brokenLines(text, page, sel)).toEqual(wanted);
+  });
+
+  it.each([
+    ["with nothing in it", "```js\n|", "|\n"],
+    ["with a line", "```\nlet a;|", "let a;|\n"],
+    ["with lines, under others", "one\n```\na\nb|c", "one\na\nb|c\n"],
+  ])("keeps the caret in a block that they make: %s", (_name, before, after) => {
+    const { text, ...sel } = field(before);
+    const { text: page, ...wanted } = field(after);
+    expect(inBlock(text, page, sel)).toEqual(wanted);
+  });
+
+  it("knows a list, and an empty line more, from a block", () => {
+    const end = (length: number) => ({ anchor: length, head: length });
+    expect(inBlock("- one\n", "one\n", end(6))).toBeNull();
+    expect(inBlock("one\ntwo", "one\ntwo\n", end(7))).toBeNull();
+    // The caret is above it.
+    expect(inBlock("one\n```\na", "one\na\n", end(3))).toBeNull();
+    // A rule, which has no lines.
+    expect(inBlock("one\n---\n", "one\n\n", end(8))).toBeNull();
   });
 
   it("knows any other change", () => {

@@ -2011,6 +2011,79 @@ describe("hybrid input: editing hosts", () => {
     expect(t.log().slice(-4)).toEqual(["char:t", "char:w", "char:o", "char:!"]);
   });
 
+  it.each(["Enter", "Shift+Enter"])("types on in the code that the page makes at %s", (by) => {
+    for (const early of ["", "le"]) {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("```");
+      t.settle("```");
+      if (by === "Enter") pressEnter(t);
+      else t.emit("keydown", { key: "Enter", code: "Enter", shiftKey: true });
+      t.type(early);
+      // The line is gone, and an empty one stands under the block. The page says nothing of its caret there.
+      t.settle(`${early}\n`);
+      t.set(`${early}\n`);
+      t.hybrid.patched();
+      expect(t.read()).toEqual({ text: `${early}\n`, anchor: early.length, head: early.length });
+      t.clear();
+      t.type("t");
+      // Where the page has its caret: that is not moved to find the place.
+      expect(t.log()).toEqual(["char:t"]);
+      expect(t.read().text).toBe(`${early}t\n`);
+    }
+  });
+
+  it.each([
+    ["sends", "", "x"],
+    ["breaks the line", "one\n", "x"],
+  ])("has what is typed over all the text right after an Enter that %s", (_does, left, wanted) => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("one");
+    t.settle("one");
+    pressEnter(t);
+    t.emit("keydown", { key: "a", code: "KeyA", ctrlKey: true });
+    t.set(t.read().text, 0, t.read().text.length);
+    t.type("x");
+    expect(t.read().text).toBe("x");
+    expect(t.log().at(-1)).toBe("char:x");
+    t.settle(`${left}x`);
+    if (left !== "") t.advance(RELEASE_MS + 1);
+    expect(t.read().text).toBe(wanted);
+    expect(t.hybrid.model()?.text).toBe(wanted);
+  });
+
+  it("does not type a word again that a keyboard corrects right after an Enter that sends", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("teh");
+    t.settle("teh");
+    pressEnter(t);
+    t.set("teh", 0, 3);
+    t.clear();
+    t.edit("insertReplacementText", "the");
+    t.settle("");
+    t.advance(RELEASE_MS + 1);
+    expect(t.read().text).toBe("");
+    expect(t.log()).toEqual([]);
+  });
+
+  it("shows no line for an Enter that is undone at once, before the page has told what it did", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("one");
+    t.settle("one");
+    pressEnter(t);
+    for (const key of ["Control", "z"]) {
+      t.emit("keydown", { key, code: key, ctrlKey: true });
+      expect(t.read().text).toBe("one");
+    }
+    t.advance(LAYOUT_MS + 1);
+    expect(t.read().text).toBe("one");
+    t.settle("one");
+    expect(t.read().text).toBe("one");
+  });
+
   it("does not show what the page put in place of text typed here beside that", () => {
     const t = setup({ editable: true });
     t.focus();
@@ -2957,11 +3030,11 @@ describe("hybrid input: editing hosts", () => {
     t.set("abcd", 0);
     played();
     expect(t.read()).toEqual({ text: "abcd", anchor: 2, head: 2 });
-    // Where the nodes stay, a caret that moves is the page's or the person's.
+    // And where its node stays, with less text: nobody moves the caret while the replay plays.
     const again = t.hybrid.playing();
     t.set("abcd", 0);
     again();
-    expect(t.read()).toEqual({ text: "abcd", anchor: 0, head: 0 });
+    expect(t.read()).toEqual({ text: "abcd", anchor: 2, head: 2 });
   });
 
   it("keeps a caret that has just moved, as the browser has not told yet, in a patched editor", () => {

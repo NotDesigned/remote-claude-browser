@@ -328,6 +328,32 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       await answered();
     },
     ...(device === "computer" && {
+      /** The first Enter of a site taken back at once: the message is there again, and one goes on behind it. */
+      async undone() {
+        // With the first message a chat gets another composer, which has nothing to take back.
+        await toField();
+        await type("first");
+        await send("first");
+        await answered();
+        for (const pauseMs of [300, 700]) {
+          await forget();
+          await toField();
+          await type("hello");
+          await delay(1_000);
+          const why = "what Enter did shows, and the undo of it, as the page tells of them";
+          await allow({ why, texts: ["", "hello\n", "hello"], isGuess: true }, async () => {
+            await keyboard.press("Enter");
+            sent.push("hello");
+            await keyboard.press("Control+z");
+            await delay(pauseMs);
+            await type("x");
+            await wait();
+          });
+          await holds("hellox");
+          await answered();
+          await clear();
+        }
+      },
       /** The first Enter of a site, which the page does not take, and what was typed since taken back. */
       async back() {
         await forget();
@@ -513,20 +539,43 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       await send("/remember water");
       await answered();
     },
+    /** Enter makes the block, over a paragraph that stays there: what is typed goes into the block. */
+    /** Its words get elements of their own as the page colours them, under the caret as well. */
     async code() {
       const why = "what makes the code block shows until the page has made it";
-      await toField();
-      await allow({ why, texts: asTyped("```") }, async () => {
-        await type("```");
-        await delay(2_000);
-      });
-      await type("const a = 1");
-      await breakLine();
-      await type("const b = 2");
-      await wait();
-      await holds("const a = 1\nconst b = 2");
-      await send("const a = 1\nconst b = 2");
-      await answered();
+      const paste = async (text: string) => {
+        await viewer.page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+        await viewer.page.evaluate((copied) => navigator.clipboard.writeText(copied), text);
+        await keyboard.press("Control+v");
+      };
+      const line = "let a = 1";
+      for (const pauseMs of [1_200, 0]) {
+        await toField();
+        const made = ["", "\n", ...asTyped(line).map((typed) => `\n${typed}`)];
+        const texts = [...asTyped("```js"), ...made.map((more) => "```js" + more)];
+        await allow({ why, texts, isBehind: true }, async () => {
+          await type("```js");
+          await delay(pauseMs);
+          await breakLine();
+          await delay(pauseMs);
+          await type(line);
+          await wait();
+        });
+        await type(";");
+        await wait();
+        await holds("let a = 1;\n");
+        await breakLine();
+        await type("let b");
+        await wait();
+        await paste(" = 2;\nlet c = 3;\n\nreturn 4");
+        await wait();
+        await type(";");
+        await wait();
+        const code = "let a = 1;\nlet b = 2;\nlet c = 3;\n\nreturn 4;";
+        await holds(`${code}\n`);
+        await send(code);
+        await answered();
+      }
     },
     /** Longer than the field shows, and kept by the page over a reload. */
     async draft() {
