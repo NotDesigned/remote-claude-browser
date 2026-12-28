@@ -2,6 +2,10 @@
  * A change of thousands of nodes comes in parts, and what is in sight is in the first (PartOfChange).
  * The browser shows each part before the next one is built: that one, and whatever comes after it,
  * waits its turn for a frame. Once the page is seen to have gone on from there, they wait no longer.
+ *
+ * A page under its picture that nobody does anything to is seen by nobody: what comes for it waits a
+ * moment and is applied together, so that a browser lays it out once a second and not with each word of an
+ * answer.
  */
 import {
   EventType,
@@ -15,15 +19,48 @@ import {
 
 type Delta = Extract<Down, { t: "delta" }>;
 
+/** So long what comes for a page that nobody sees waits for more of it. */
+export const TOGETHER_MS = 1_000;
+/** More than so many changes, or letters, is not kept waiting: somebody who comes back would wait for it. */
+const MOST_TOGETHER = { changes: 400, letters: 100_000 };
+
 const isMutation = (event: eventWithTime) =>
   event.type === EventType.IncrementalSnapshot && event.data.source === IncrementalSource.Mutation;
 const hasMore = (event: eventWithTime) => (event.data as PartOfChange).more !== undefined;
+
+/** The nodes that an event changes something of, or in. */
+export function changedIn(event: eventWithTime): number[] {
+  if (event.type !== EventType.IncrementalSnapshot) return [];
+  const { data } = event;
+  if (data.source !== IncrementalSource.Mutation)
+    return "id" in data && typeof data.id === "number" ? [data.id] : [];
+  const { adds, removes, texts, attributes } = data;
+  return [...adds, ...removes]
+    .map((one) => one.parentId)
+    .concat([...texts, ...attributes].map((one) => one.id));
+}
+
+/** How much there is to do for a change, and to keep of it. */
+function sizeOf({ data }: Delta): { changes: number; letters: number } {
+  let [changes, letters] = [0, 0];
+  for (const event of data) {
+    changes += Math.max(1, changedIn(event).length);
+    if (event.type !== EventType.IncrementalSnapshot) continue;
+    if (event.data.source !== IncrementalSource.Mutation) continue;
+    for (const { value } of event.data.texts) letters += value?.length ?? 0;
+    for (const { node } of event.data.adds)
+      if ("textContent" in node) letters += node.textContent.length;
+  }
+  return { changes, letters };
+}
 
 export interface ChangeParts {
   /** Applies the delta, now or when its turn comes. */
   take(delta: Delta): void;
   /** Applies all that waits, now. */
   settle(): void;
+  /** Somebody is there: applies what waited for more, and only the parts of a large change wait on. */
+  wake(): void;
   /** Gives up all that waits: it waits for something else now. */
   drain(): Delta[];
   /** Forgets it: the page it was for is gone. */
@@ -35,6 +72,8 @@ export function createChangeParts(options: {
   apply(delta: Delta): boolean;
   /** Calls back once the browser has shown what is there now. */
   nextFrame(shown: () => void): void;
+  /** Whether nobody sees what this changes, nor waits for it. */
+  rests?(delta: Delta): boolean;
 }): ChangeParts {
   let waiting: Delta[] = [];
   /** Where the page was as its change went out, while more of that is still to come. */
@@ -42,6 +81,8 @@ export function createChangeParts(options: {
   let shown = true;
   /** Frames asked for before a reset say nothing about the page after it. */
   let generation = 0;
+  let together: ReturnType<typeof setTimeout> | undefined;
+  let held = { changes: 0, letters: 0 };
 
   /** What is not the next part needs no frame. */
   const mayGo = (delta: Delta) => shown || unfinished === null || !delta.data.some(isMutation);
@@ -75,16 +116,36 @@ export function createChangeParts(options: {
     });
   };
 
+  const stop = () => {
+    clearTimeout(together);
+    together = undefined;
+    held = { changes: 0, letters: 0 };
+  };
+  const wake = () => {
+    stop();
+    while (waiting.length > 0 && mayGo(waiting[0]!)) apply(waiting.shift()!);
+  };
   return {
     take(delta) {
-      if (waiting.length === 0 && mayGo(delta)) apply(delta);
-      else waiting.push(delta);
+      waiting.push(delta);
+      if (options.rests?.(delta) !== true) return wake();
+      const { changes, letters } = sizeOf(delta);
+      held = { changes: held.changes + changes, letters: held.letters + letters };
+      const { changes: most, letters: longest } = MOST_TOGETHER;
+      if (held.changes > most || held.letters > longest) wake();
+      else together ??= setTimeout(wake, TOGETHER_MS);
     },
     settle() {
+      stop();
       while (waiting.length > 0) apply(waiting.shift()!);
     },
-    drain: () => waiting.splice(0),
+    wake,
+    drain() {
+      stop();
+      return waiting.splice(0);
+    },
     reset() {
+      stop();
       waiting = [];
       unfinished = null;
       shown = true;

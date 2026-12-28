@@ -160,6 +160,8 @@ export interface FieldHoles {
   /** Another picture is shown. */
   painted(): void;
   has(field: Element): boolean;
+  /** Whether this is in one of them, or around it: a change there is seen through the picture. */
+  touches(node: Node | null): boolean;
   /** The page opens a list of its browser's own, which is not to lie under the fields. */
   stepAside(): void;
   /** Whether this scrolls one of them: the field itself, or what is just around it. */
@@ -378,6 +380,9 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
       update();
     },
     has: (field) => shown.has(field as HTMLElement),
+    touches: (node) =>
+      node !== null &&
+      [...shown.keys()].some((field) => field.contains(node) || node.contains(field)),
     stepAside() {
       clearTimeout(aside);
       aside = setTimeout(() => {

@@ -136,6 +136,8 @@ export interface Mirror {
    * neither played nor asked for. One that has some is built anew with them once it is in view.
    */
   pictured(on: boolean): void;
+  /** Somebody does something: what waits for a page under its picture (`rests`) is there from now on. */
+  wake(): void;
   /** Tear down the Replayer and its iframe. */
   teardown(): void;
 }
@@ -211,6 +213,11 @@ export interface MirrorOpts {
    * step at each call; without this, at once.
    */
   calm?(work: () => void): void;
+  /**
+   * Whether nobody does anything here, nor waits for an answer, nor sees any of this change to a page that
+   * lies under its picture: it waits a moment then.
+   */
+  rests?(replayer: Replayer, data: readonly eventWithTime[]): boolean;
 }
 
 /** A page that is put together, on a stage of its own. */
@@ -489,6 +496,7 @@ export function createMirror(opts: MirrorOpts): Mirror {
   const parts = createChangeParts({
     apply: (delta) => applyDelta(delta),
     nextFrame: (shown) => afterFrame(opts.container.ownerDocument.defaultView!, shown),
+    rests: ({ data }) => pictured && state !== null && opts.rests?.(state.replayer, data) === true,
   });
 
   const begin = (
@@ -1034,8 +1042,10 @@ export function createMirror(opts: MirrorOpts): Mirror {
       settle?.();
     },
     keepTabs: (tabs) => parked.keep(tabs),
+    wake: parts.wake,
     pictured(on) {
       if (on === pictured) return;
+      parts.wake();
       if (building !== null) show(building, finish(building));
       pictured = on;
       coverUnstyled();

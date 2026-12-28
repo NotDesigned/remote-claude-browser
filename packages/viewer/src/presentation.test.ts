@@ -106,6 +106,7 @@ function fixture(
     keepTabs: vi.fn(),
     compositionEnded: vi.fn(),
     pictured: vi.fn(),
+    wake: vi.fn(),
     teardown: vi.fn(),
   } satisfies Mirror;
   const send = vi.fn<(message: Up) => void>();

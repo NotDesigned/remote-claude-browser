@@ -31,7 +31,8 @@ import { createDownloadNotices } from "../auto-download";
 import { isStale } from "../build-skew";
 import { createClipboardWriter } from "../chrome/clipboard";
 import { clientGatewayUrl, preferredPxQuality, type ViewMode } from "../client-session";
-import { createCalm } from "../calm";
+import { createCalm, STIRS, type Calm } from "../calm";
+import { changedIn } from "../mirror-parts";
 import { createServerClock } from "../clock";
 import { attachMirrorInput } from "../input";
 import { externalLink } from "../input/default-actions";
@@ -535,13 +536,25 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         .map((cursor) => [cursor.tab, cursor.epoch, cursor.nextSeq] as [string, number, number]),
     });
   };
-  const calm = createCalm(window, () => presentation.busy());
+  const calm: Calm = createCalm(
+    window,
+    () => presentation.busy(),
+    () => mirror.wake(),
+  );
   const mirror = createMirror({
     container: host,
     pipeline,
     // Each hidden tab costs this browser its page's memory, which a phone has least of.
     parkedTabs: phone ? 1 : 2,
     calm,
+    rests: (replayer, data) =>
+      calm.still() &&
+      hybridInput.idle() &&
+      !data.some((event) =>
+        changedIn(event).some((id) =>
+          presentation.fields.touches(replayer.getMirror().getNode(id) as Node | null),
+        ),
+      ),
     restoreHooks,
     arriving: () => socket?.receiving === true,
     rtc: {
@@ -666,6 +679,12 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       const unlock = () => options.voice()?.unlock();
       frame?.addEventListener("pointerdown", unlock, true);
       frame?.addEventListener("keydown", unlock, true);
+      // What is done to the page itself, as in a field that is seen through its picture, finds it as it is.
+      const touched = (event: Event) => {
+        calm.stir(event);
+        mirror.wake();
+      };
+      for (const type of STIRS) frame?.addEventListener(type, touched, true);
       const compositionChange = () => (composedAt = performance.now());
       const compositionEnd = () => {
         if (composedAt === null) return;
@@ -689,6 +708,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         if (hybridInput.composing()) sequencer.lose(tab);
         frame?.removeEventListener("pointerdown", unlock, true);
         frame?.removeEventListener("keydown", unlock, true);
+        for (const type of STIRS) frame?.removeEventListener(type, touched, true);
         frame?.removeEventListener("compositionstart", compositionChange, true);
         frame?.removeEventListener("compositionupdate", compositionChange, true);
         frame?.removeEventListener("compositionend", compositionEnd, true);
@@ -812,6 +832,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     calm,
     onFields: () => fieldListeners.forEach((listener) => listener()),
     beforePress({ x, y }) {
+      // What is under the hand is looked for in the page as it is now.
+      mirror.wake();
       hybridInput.flush();
       const at = replayAt(x, y);
       if (at !== null && opensList(at)) presentation.fields.stepAside();
@@ -1092,6 +1114,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     visible: !document.hidden,
     phone,
     onHidden(hidden) {
+      mirror.wake();
       mirror.hidden(hidden);
       if (!hidden) presentation.shown();
     },

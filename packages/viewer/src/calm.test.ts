@@ -13,10 +13,11 @@ function setup() {
     requestAnimationFrame: (frame: () => void) => setTimeout(frame, FRAME_MS),
   }) as unknown as Window;
   const hand = { on: false };
-  const calm = createCalm(view, () => hand.on);
+  const stirred = vi.fn();
+  const calm = createCalm(view, () => hand.on, stirred);
   const done: string[] = [];
   return {
-    ...{ page, hand, calm, done },
+    ...{ page, hand, calm, done, stirred },
     add: (...names: string[]) => names.forEach((name) => calm(() => void done.push(name))),
   };
 }
@@ -57,4 +58,26 @@ it("does nothing more once it is over", () => {
   calm.dispose();
   vi.advanceTimersByTime(1_000);
   expect(done).toEqual([]);
+});
+
+it("says that somebody does something after a rest: a key before it is heard, a hand once it is answered", () => {
+  const { page, hand, calm, stirred } = setup();
+  const isTold = (type: string) => {
+    stirred.mockClear();
+    page.dispatchEvent(new Event(type));
+    const atOnce = stirred.mock.calls.length;
+    vi.advanceTimersByTime(2 * FRAME_MS);
+    return [atOnce, stirred.mock.calls.length];
+  };
+  vi.advanceTimersByTime(REST_MS);
+  expect(calm.still()).toBe(true);
+  expect(isTold("keydown")).toEqual([1, 1]);
+  expect(calm.still()).toBe(false);
+  // Once only, until they rest again.
+  expect(isTold("pointerdown")).toEqual([0, 0]);
+  vi.advanceTimersByTime(REST_MS);
+  expect(isTold("wheel")).toEqual([0, 1]);
+  vi.advanceTimersByTime(REST_MS);
+  hand.on = true;
+  expect(calm.still()).toBe(false);
 });

@@ -78,8 +78,7 @@ function setup({ glass, film, behind }: { glass?: boolean; film?: Box; behind?: 
     onChange: () => {},
   });
   return {
-    fields,
-    canvas,
+    ...{ fields, field, canvas },
     looks: () => looks,
     seen: () => canvas.style.clipPath !== "",
     /** Whether the page is seen through the picture there. */
@@ -290,4 +289,23 @@ it("is not seen through a picture from before the phone was turned", () => {
   fields.painted();
   vi.advanceTimersByTime(16);
   expect(seen()).toBe(true);
+});
+
+it("knows a change in one of its fields, or around it, from any other", () => {
+  const { fields, says, field } = setup();
+  const [inside, beside] = [{}, {}];
+  const around = { contains: (other: unknown) => other === field };
+  Object.assign(field, { contains: (other: unknown) => other === field || other === inside });
+  Object.assign(beside, { contains: () => false });
+  const touched = (node: unknown) => fields.touches(node as Node | null);
+  says(50);
+  expect([field, inside, around, beside, null].map(touched)).toEqual([
+    true,
+    true,
+    true,
+    false,
+    false,
+  ]);
+  fields.told([]);
+  expect(touched(field)).toBe(false);
 });
