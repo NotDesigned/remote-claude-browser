@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.20.1] - 2026-12-28
+
+### 新增
+
+无
+
+### 变更
+
 - 第一次在一个网站的输入框里按回车后，网络再慢，文字也留在原处直到网页回应，不再先消失再回来；马上接着打字或再按一次回车，新的字在新的一行里，不再先挤在同一行。
 - 刚打完字就点输入框外面（例如「+」），里面的文字不再短暂显示两遍。
 - 修复：在手机的页面模式里，点网页中嵌入的其他网站的内容（例如卡号输入框、嵌入的登录框）没有反应，打的字也到不了网页。
@@ -1666,7 +1684,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.0...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.1...HEAD
+[0.20.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.8...v0.20.0
 [0.19.8]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.7...v0.19.8
 [0.19.7]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.6...v0.19.7
