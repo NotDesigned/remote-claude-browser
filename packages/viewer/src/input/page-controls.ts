@@ -55,6 +55,8 @@ const CONTROLS_BELOW_PX = 120;
 
 const isShown = (element: Element) =>
   typeof element.getClientRects !== "function" || element.getClientRects().length > 0;
+/** Not one that is faded out under another, which the page has in its place and nobody can press. */
+const isThere = (button: Element) => isShown(button) && button.closest("[inert]") === null;
 
 /**
  * The bottom of what the person needs in sight to use the field: of its text that shows (a long draft
@@ -89,10 +91,10 @@ export function sendBlockedFor(field: HTMLElement): boolean {
   let box: Element | null = field.parentElement;
   for (let depth = 0; box !== null && depth < CONTROL_REACH; depth++, box = box.parentElement) {
     if (typeof box.querySelectorAll !== "function") return false;
-    const stops = [...box.querySelectorAll(STOP_BUTTON)].filter(isShown);
+    const stops = [...box.querySelectorAll(STOP_BUTTON)].filter(isThere);
     const sends = [...box.querySelectorAll(SEND_BUTTON)].filter(
       (button) =>
-        isShown(button) &&
+        isThere(button) &&
         !(button as HTMLButtonElement).disabled &&
         button.getAttribute("aria-disabled") !== "true",
     );

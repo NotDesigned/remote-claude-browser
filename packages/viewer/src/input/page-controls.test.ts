@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { fieldBottom } from "./page-controls";
+import { fieldBottom, sendBlockedFor } from "./page-controls";
 
 interface Box {
   bottom: number;
@@ -62,5 +62,40 @@ describe("fieldBottom", () => {
     const body = { bottom: 300, overflowY: "auto", body: true, controls: [0] };
     expect(fieldBottom(field(900, body))).toBe(900);
     expect(fieldBottom(field(-40, { bottom: 300, controls: [0] }))).toBe(-40);
+  });
+});
+
+describe("sendBlockedFor", () => {
+  interface Button {
+    does: "send" | "stop";
+    is?: "inert" | "disabled" | "hidden";
+  }
+  /** Whether Enter sends nothing from a field that has these beside it. */
+  const blocked = (...buttons: Button[]) => {
+    const shown = buttons.map(({ does, is }) => ({
+      does,
+      disabled: is === "disabled",
+      getAttribute: () => null,
+      getClientRects: () => (is === "hidden" ? [] : [{}]),
+      closest: () => (is === "inert" ? {} : null),
+    }));
+    const box = {
+      querySelectorAll: (selector: string) =>
+        shown.filter(({ does }) => selector.includes(`="${does}`)),
+      parentElement: null,
+    };
+    return sendBlockedFor({ parentElement: box } as unknown as HTMLElement);
+  };
+
+  it("is so while a reply is written that nothing can join", () => {
+    expect(blocked({ does: "stop" })).toBe(true);
+    expect(blocked({ does: "stop" }, { does: "send", is: "disabled" })).toBe(true);
+    expect(blocked({ does: "stop" }, { does: "send" })).toBe(false);
+  });
+
+  it("is not so where the page has its button to stop out of the way, and the text not yet", () => {
+    for (const is of ["inert", "hidden"] as const)
+      expect(blocked({ does: "stop", is }, { does: "send", is: "disabled" })).toBe(false);
+    expect(blocked({ does: "stop" }, { does: "send", is: "inert" })).toBe(true);
   });
 });
