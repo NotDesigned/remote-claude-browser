@@ -175,7 +175,8 @@ export function mountComposer(place, options) {
     saving = setTimeout(saveDraft, DRAFT_SAVED_MS);
   };
   const send = () => {
-    const text = textOf(view);
+    // Without the empty line under a code block.
+    const text = textOf(view).trimEnd();
     if (text.trim() === "" || part("send").disabled) return;
     const clearsIn = onSend(text);
     if (clearsIn === null) localStorage.removeItem(draft);

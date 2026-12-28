@@ -223,9 +223,10 @@ export function domField(element: Element): HybridField | null {
         // Emptied as an editor leaves an empty field: one block holding the placeholder break,
         // the caret inside it. Deleting the text alone leaves a bare block the caret falls out
         // of, and what is typed next lands beside it, outside any paragraph.
-        // Not a list or a code block, which goes with its text in an editor.
+        // Not a list or a code block, which goes with its text in an editor, nor a box round one.
         const first = host.firstElementChild;
-        const isLine = first !== null && /^(P|DIV)$/.test(first.tagName);
+        const holdsLines = [...(first?.children ?? [])].some((e) => EDITABLE_BLOCK.test(e.tagName));
+        const isLine = first !== null && /^(P|DIV)$/.test(first.tagName) && !holdsLines;
         const block = isLine ? first : doc.createElement("p");
         for (const child of [...host.childNodes]) if (child !== block) child.remove();
         if (block.parentNode !== host) host.append(block);
@@ -239,8 +240,14 @@ export function domField(element: Element): HybridField | null {
         return;
       }
       if (current !== next) {
-        // Only the part that differs: the rest keeps its nodes and their replay ids.
-        const { prefix, suffix } = commonEnds(current, next);
+        // Only the part that differs: the rest keeps its nodes and their replay ids. A line broken before
+        // an empty one is the one at the caret, which may be in another block than that.
+        const ends = commonEnds(current, next);
+        const grown = Math.max(0, next.length - current.length);
+        const before = Math.max(0, Math.min(sel.anchor, sel.head) - grown);
+        const atCaret = commonEnds(current, next, before);
+        const isAsMuch = atCaret.prefix + atCaret.suffix === ends.prefix + ends.suffix;
+        const { prefix, suffix } = isAsMuch ? atCaret : ends;
         const from = editablePoint<Node>(host, prefix);
         const to = editablePoint<Node>(host, current.length - suffix);
         const inserted = next.slice(prefix, next.length - suffix);

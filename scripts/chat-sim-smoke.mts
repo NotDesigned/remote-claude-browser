@@ -513,20 +513,30 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       await send("/remember water");
       await answered();
     },
+    /** Enter makes the block, over a paragraph that stays there: what is typed goes into the block. */
     async code() {
       const why = "what makes the code block shows until the page has made it";
-      await toField();
-      await allow({ why, texts: asTyped("```") }, async () => {
-        await type("```");
-        await delay(2_000);
-      });
-      await type("const a = 1");
-      await breakLine();
-      await type("const b = 2");
-      await wait();
-      await holds("const a = 1\nconst b = 2");
-      await send("const a = 1\nconst b = 2");
-      await answered();
+      const lines = ["let a = 1;", "let b = 2;"];
+      const [first, code] = [lines[0]!, lines.join("\n")];
+      for (const pauseMs of [1_200, 0]) {
+        await toField();
+        const made = ["", "\n", ...asTyped(first).map((typed) => `\n${typed}`)];
+        const texts = [...asTyped("```js"), ...made.map((more) => "```js" + more)];
+        await allow({ why, texts, isBehind: true }, async () => {
+          await type("```js");
+          await delay(pauseMs);
+          await breakLine();
+          await delay(pauseMs);
+          await type(first);
+          await wait();
+        });
+        await breakLine();
+        await type(lines[1]!);
+        await wait();
+        await holds(`${code}\n`);
+        await send(code);
+        await answered();
+      }
     },
     /** Longer than the field shows, and kept by the page over a reload. */
     async draft() {
