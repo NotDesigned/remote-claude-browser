@@ -1285,6 +1285,9 @@ describe("hybrid input: the page's changes", () => {
       expect(t.log()).toEqual(["ArrowUp", "char:x"]);
       t.settle("hi @x");
       t.emit("keydown", { key: "Enter", code: "Enter" });
+      // The first that is not for a menu.
+      expect(t.read().text).toBe("hi @x");
+      t.settle("");
       expect(t.read().text).toBe("");
     });
 
@@ -1927,6 +1930,22 @@ describe("hybrid input: editing hosts", () => {
     expect(t.read().text).toBe(`${shown}two`);
   });
 
+  it("keeps the text in sight after a press on another button, too, which sent nothing", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("one");
+    t.settle("one");
+    const button = t.doc.createElement("button");
+    button.closest = ((selector: string) => (selector.includes("send") ? null : button)) as never;
+    t.doc.emit(fakeEvent("mousedown", { target: button }));
+    t.settle("one");
+    pressEnter(t);
+    t.advance(LAYOUT_MS + 1);
+    expect(t.read().text).toBe("one");
+    t.settle("");
+    expect(t.read().text).toBe("");
+  });
+
   it("breaks the line where one types on while a reply is written, too, which Enter cannot join", () => {
     const t = setup({ editable: true });
     const stop = { getAttribute: () => null, closest: () => null };
@@ -2294,7 +2313,7 @@ describe("hybrid input: editing hosts", () => {
       enter(t);
       const entered = t.stamped();
       t.type("y");
-      expect(t.read().text).toBe("y");
+      expect(t.read().text).toBe("\nx\ny");
       t.settle("\n\nx\n", undefined, 7, undefined, entered);
       expect(t.read()).toEqual({ text: "\n\nx\ny", anchor: 5, head: 5 });
     });

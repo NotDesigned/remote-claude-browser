@@ -1488,7 +1488,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     // The first Enter in a site's fields: what it does shows once, when it is known. The page's button may
     // not send yet as far as is known here, only because the text has not come to it.
     const isUnknown = session.enter === undefined && session.field.kind === "editable";
-    const isNew = isUnknown && !isKept && !breaks && markOf(session) === null;
+    const isNew = isUnknown && !isKept && !breaks;
     const waits = isNew || (did === "broke" && awaitsLayout(session));
     askLayout(session);
     entered(session, mods === 0 ? "enter" : "send", waits ? "kept" : did, iseq);
