@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { editHash, normalizeEditableText, type Up } from "@mirror/protocol";
 import {
   createHybridInput,
@@ -35,6 +35,11 @@ function fakeEditable(element: FakeElement) {
       state.text = before + state.text + after;
       state.anchor += before.length;
       state.head += before.length;
+    },
+    cutBefore(offset: number) {
+      state.text = state.text.slice(offset);
+      state.anchor -= offset;
+      state.head -= offset;
     },
     line: () => null,
   };
@@ -1905,9 +1910,11 @@ describe("hybrid input: editing hosts", () => {
     t.clear();
     t.type("x");
     expect(t.log()).toEqual(["Ctrl+a", "ArrowRight", "char:x"]);
-    expect(t.read().text).toBe("x");
+    // Not known yet: as if the line was broken.
+    expect(t.read().text).toBe("line\nx");
     // The page sent it by the time that came.
     t.settle("x");
+    expect(t.read().text).toBe("x");
     t.type("y");
     expect(t.log().slice(3)).toEqual(["char:y"]);
     expect(t.hybrid.model()?.text).toBe("xy");
@@ -1962,11 +1969,11 @@ describe("hybrid input: editing hosts", () => {
     expect(t.read().text).toBe("line");
     // Straight into the next sentence's pinyin.
     t.emit("compositionstart");
-    expect(t.read().text).toBe("");
-    t.set("xia", 3);
+    expect(t.read().text).toBe("line\n");
+    t.set("line\nxia", 8);
     t.emit("input", { inputType: "insertCompositionText", data: "xia", isComposing: true });
-    // The page sent and cleared: its acknowledgement shows an empty field. Nothing is written
-    // here (the composition stays as it is) and nothing is sent.
+    // The page sent and cleared: its acknowledgement shows an empty field. What was sent goes, the
+    // composition stays as it is, and nothing is sent.
     t.clear();
     t.settle("");
     expect(t.read()).toEqual({ text: "xia", anchor: 3, head: 3 });
@@ -1982,6 +1989,26 @@ describe("hybrid input: editing hosts", () => {
     t.clear();
     t.emit("keydown", { key: "Enter", code: "Enter" });
     expect(t.read().text).toBe("");
+  });
+
+  it("has the text in sight that Enter may have sent, as one types on before the page has told", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("- one");
+    t.settle("- one");
+    pressEnter(t);
+    t.type("tw");
+    expect(t.read().text).toBe("- one\ntw");
+    // The page has made a list of it, which none of the guesses is.
+    t.settle("one\nt", [5, 5], 7, undefined, t.stamped() - 1);
+    t.type("o");
+    expect(t.read().text).toBe("- one\ntwo");
+    t.settle("one\ntwo");
+    t.set("one\ntwo");
+    t.hybrid.patched();
+    t.type("!");
+    expect(t.read().text).toBe("one\ntwo!");
+    expect(t.log().slice(-4)).toEqual(["char:t", "char:w", "char:o", "char:!"]);
   });
 
   it("does not show what the page put in place of text typed here beside that", () => {
@@ -2251,7 +2278,7 @@ describe("hybrid input: editing hosts", () => {
       expect(t.hybrid.model()).toMatchObject({ text: "one\n二three", anchor: 5 });
     });
 
-    it("until it sends, which shows as soon as an IME is done with its word", () => {
+    it("until it sends, which shows as well while an IME composes the next word", () => {
       const t = started("one");
       told(t, t.stamped(), "one\n");
       t.type("two");
@@ -2267,9 +2294,11 @@ describe("hybrid input: editing hosts", () => {
         if (isDone) t.emit("compositionend", { data: letters });
       };
       compose("x", false);
-      // Nothing is written into what it composes.
+      // Nothing is written into what it composes, and what was sent goes from before that.
+      const write = vi.spyOn(t.editable!.field, "write");
       told(t, entered, "");
-      expect(t.read().text).toBe("one\ntwo\nx");
+      expect(t.read().text).toBe("x");
+      expect(write).not.toHaveBeenCalled();
       compose("下", true);
       expect(t.read()).toEqual({ text: "下", anchor: 1, head: 1 });
       expect(t.hybrid.model()).toMatchObject({ text: "下", anchor: 1 });
@@ -3120,6 +3149,93 @@ describe("hybrid input: editing hosts", () => {
       t.hybrid.patched();
       expect(t.read().text).toBe("one");
     }
+  });
+
+  it("has what was typed since a press on Send, however late the page clears its field", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("one");
+    t.settle("one");
+    const send = t.doc.createElement("button");
+    send.closest = () => send;
+    t.doc.emit(fakeEvent("mousedown", { target: send }));
+    t.type("two");
+    t.settle("onetwo");
+    t.set("onetwo");
+    t.hybrid.patched();
+    t.advance(KEPT_MS + 1);
+    t.clear();
+    t.set("");
+    t.settle("");
+    t.hybrid.replayApplied();
+    expect(t.log()).toEqual(["text:two"]);
+    expect(t.read().text).toBe("two");
+  });
+
+  it("sends an edit of a text that the page did not take, however soon one sends it again", () => {
+    for (const shows of ["copy", "timer"] as const) {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("hello");
+      t.settle("hello");
+      const send = t.doc.createElement("button");
+      send.closest = () => send;
+      const press = () => t.doc.emit(fakeEvent("mousedown", { target: send }));
+      press();
+      t.type("x");
+      t.settle("hellox");
+      if (shows === "timer") t.advance(KEPT_MS + 1);
+      t.set("hellox");
+      t.hybrid.patched();
+      if (shows === "copy") t.advance(KEPT_MS + 1);
+      expect(t.read().text).toBe("hellox");
+      t.clear();
+      for (const text of ["hello", "hell", "hel"]) t.edit("deleteContentBackward", text);
+      t.advance(20);
+      press();
+      expect([shows, t.log()]).toEqual([shows, ["Backspace", "Backspace", "Backspace"]]);
+    }
+  });
+
+  it("takes no text that the page has cleared for an edit that waits, as one comes back to the field", async () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("hello");
+    t.settle("hello");
+    const control = t.doc.createElement("button");
+    control.closest = (selector: string) => (selector === SEND_CONTROLS ? control : null) as never;
+    t.doc.emit(fakeEvent("mousedown", { target: control }));
+    t.doc.activeElement = null;
+    t.emit("focusout");
+    await Promise.resolve();
+    t.clear();
+    t.set("");
+    t.focus();
+    t.hybrid.patched();
+    t.advance(KEPT_MS);
+    t.hybrid.patched();
+    expect([t.read().text, t.log()]).toEqual(["", []]);
+  });
+
+  it("shows an edit that waits also as the page's copy comes, and sends it at the next press", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("hello");
+    t.settle("hello");
+    pressEnter(t);
+    t.settle("hello");
+    t.type("x");
+    t.settle("hellox");
+    t.set("hellox");
+    t.hybrid.patched();
+    t.clear();
+    for (const text of ["hello", "hell"]) t.edit("deleteContentBackward", text);
+    t.settle("hello");
+    t.set("hello");
+    t.hybrid.patched();
+    expect([t.read().text, t.log()]).toEqual(["hell", ["Backspace"]]);
+    pressEnter(t);
+    expect(t.log()).toEqual(["Backspace", "Backspace", "Enter"]);
   });
 
   it("lets a new editor go that has come without the page's focus", () => {
