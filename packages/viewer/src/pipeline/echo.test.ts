@@ -563,7 +563,10 @@ describe("F5 native local typing echo", () => {
     echo.reset();
   });
 
-  it("shows no part of a change that takes away a node which this replay never got", () => {
+  it.each([
+    ["", false],
+    [", though the focus has left the editor", true],
+  ])("shows no part of a change that names a node which this replay never got%s", (_, hasLeft) => {
     let time = 0;
     const reconcile = vi.fn();
     const field = new FakeContenteditable();
@@ -586,6 +589,7 @@ describe("F5 native local typing echo", () => {
     });
     time = 100;
     echo(mutationEvent([], [text(31, "let a")]), { nowMs: time } as never);
+    if (hasLeft) echo.setFocused(null);
     // The page colours the word: the text in one node goes, and comes again in two.
     time = 3_000;
     const coloured = mutationEvent(
