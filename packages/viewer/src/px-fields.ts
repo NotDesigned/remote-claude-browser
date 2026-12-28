@@ -8,6 +8,7 @@
  */
 import { fieldBox, textFields, type Box, type ScrollArea } from "@mirror/protocol";
 import { frameTransform } from "./input/keyboard-reveal";
+import { isPasswordField } from "./input/password";
 import { isElement } from "./input/pointer";
 import { keepHeight } from "./px-behind";
 import { without } from "./px-scroll";
@@ -85,6 +86,10 @@ function standsFor(field: HTMLElement): boolean {
     (other) => (ground === null || ground.contains(other)) && meet(box, boxOf(other)),
   );
 }
+
+/** A password that the page shows. Its letters are only there and in the picture: the copy has none of them. */
+const isShownPassword = (field: HTMLElement) =>
+  field.localName === "input" && isPasswordField(field) && field.type !== "password";
 
 /** Whether a box moves with one of the areas when that scrolls, as a composer over it does not. */
 const rides = ({ x, y, w, h }: Box, areas: readonly ScrollArea[]) => {
@@ -275,6 +280,7 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
     // A picture of the page in another width has nothing where the copy has it by now.
     const isSeenThrough = aside === undefined && canvas.dataset.otherWidth === undefined;
     for (const field of isSeenThrough ? shown.keys() : []) {
+      if (isShownPassword(field)) continue;
       let box = settled(field, frame.contentDocument);
       if (box === null) continue;
       // The picture of one moves with the hand, and the copy may not.
@@ -378,7 +384,7 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
       paintedAt = performance.now();
       update();
     },
-    has: (field) => shown.has(field as HTMLElement),
+    has: (field) => shown.has(field as HTMLElement) && !isShownPassword(field as HTMLElement),
     touches(node) {
       if (node === null) return false;
       // What stands beside a field, or beside what that is in, may move it or come to lie over it.

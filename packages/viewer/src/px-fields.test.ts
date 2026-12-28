@@ -333,3 +333,22 @@ it("asks for what has moved the page's fields, as often as they have moved", () 
   says(50, 578);
   expect(moved).toHaveLength(2);
 });
+
+it("shows a password that the page shows as the picture has it, and hides it again", () => {
+  const { fields, says, field, seen } = setup();
+  const password = Object.assign(field, {
+    ...{ localName: "input", tagName: "INPUT", type: "password" },
+    getAttribute: () => null,
+  });
+  const has = () => fields.has(password as unknown as Element);
+  const becomes = (type: string) => {
+    password.type = type;
+    fields.update();
+    vi.advanceTimersByTime(16);
+    return [seen(), has()];
+  };
+  says(50);
+  expect([seen(), has()]).toEqual([true, true]);
+  expect(becomes("text")).toEqual([false, false]);
+  expect(becomes("password")).toEqual([true, true]);
+});
