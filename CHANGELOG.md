@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.19.8] - 2026-12-28
+
+### 新增
+
+无
+
+### 变更
+
 - 用「```」写代码块：按回车后停一下再打字，字进到代码块里，不再跑到代码块下面的空行。
 - 第一次在一个网站的输入框里按回车后，马上全选并接着打字，第一个字不再丢失。
 - 代码块上色、换行或粘贴几行之后，光标留在刚才的位置，不再跳到行首或代码块下面，文字也不再短暂显示两遍。
@@ -1624,7 +1642,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.7...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.8...HEAD
+[0.19.8]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.7...v0.19.8
 [0.19.7]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.6...v0.19.7
 [0.19.6]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.5...v0.19.6
 [0.19.5]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.4...v0.19.5
