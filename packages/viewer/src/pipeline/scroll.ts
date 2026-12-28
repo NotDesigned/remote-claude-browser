@@ -74,6 +74,11 @@ export interface ScrollFilter extends Stage {
    * what is in sight back in its place): the native scroll event on its way is not the person's.
    */
   expectReplayScroll(nodeId: number, x: number, y: number): void;
+  /**
+   * As `expectReplayScroll`, to what the page shows at `top`: laid out otherwise here, it is further up
+   * or down, and so is what is near it, until the person scrolls here.
+   */
+  matched(nodeId: number, here: { x: number; y: number }, top: number): void;
   /** The page's changes left the scroller at another position here, which is nobody's scroll. */
   kept(tab: TabId, nodeId: number, x: number, y: number): void;
   /**
@@ -130,6 +135,8 @@ export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
   const written = new Map<number, Position & { until: number }>();
   const documentScrollNodes = new Map<number, { nodeId: number; token: object }>();
   const pendingServerSnaps = new Map<number, PendingServerSnap>();
+  /** How much further down a scroller has here what the page has at a position. */
+  const apart = new Map<number, number>();
   /** Scrollers kept at their end here that the page is still to be told of. */
   const keptEnds = new Map<number, TabId>();
   let scrolled: { tab: TabId; nodeId: number } | null = null;
@@ -235,7 +242,7 @@ export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
     const nodeId = documentScrollNodes.get(data.id)?.nodeId ?? data.id;
     // The page's end is the end here, whatever the number.
     const end = (data as ScrollAtEnd).end === true ? options.end?.(nodeId) : null;
-    const { x, y } = { x: data.x, y: end ?? data.y };
+    const { x, y } = { x: data.x, y: end ?? data.y + (data.y > 0 ? (apart.get(nodeId) ?? 0) : 0) };
     if (isEcho(ctx.tab, nodeId, x, y)) return null;
     // The page's own. It moves on from there to what it is still to get.
     const sent = awaits(ctx.tab, nodeId);
@@ -290,6 +297,7 @@ export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
       if (put.until >= now() && near(put, x, y)) return;
       written.delete(nodeId);
     }
+    apart.delete(nodeId);
     stateOf(tab, nodeId).lastLocalTs = now();
     scrolled = { tab, nodeId };
     report(tab, nodeId, x, y);
@@ -297,6 +305,11 @@ export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
 
   filter.expectReplayScroll = (nodeId, x, y) => {
     written.set(nodeId, { x, y, until: now() + WRITTEN_MS });
+  };
+
+  filter.matched = (nodeId, { x, y }, top) => {
+    filter.expectReplayScroll(nodeId, x, y);
+    apart.set(nodeId, y - top);
   };
 
   filter.kept = (tab, nodeId, x, y) => {
@@ -367,6 +380,7 @@ export function createScrollFilter(options: ScrollFilterOptions): ScrollFilter {
     for (const pending of pendingServerSnaps.values()) cancel(pending.timer);
     keptEnds.clear();
     written.clear();
+    apart.clear();
     documentScrollNodes.clear();
     pendingServerSnaps.clear();
   };

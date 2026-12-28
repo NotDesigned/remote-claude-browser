@@ -58,6 +58,8 @@ export interface HandScroll<Event> {
   up(to: Point, event: Event): boolean;
   /** Ends whatever goes on: another finger, another tab. */
   stop(): void;
+  /** Whether a hand is there, or what it moved still glides. */
+  on(): boolean;
 }
 
 /** One scroll of a hand, from where it began. */
@@ -271,5 +273,6 @@ export function createHandScroll<Event>(options: HandScrollOptions<Event>): Hand
       return true;
     },
     stop: () => void stop(),
+    on: () => finger !== null || glides !== null,
   };
 }

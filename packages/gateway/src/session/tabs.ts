@@ -417,8 +417,8 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     // that tab is active, and a page's own new window, or its closing, is news to it.
     if (changed || number !== undefined) opts.publish(listed());
     const state = tabs.get(tabId);
-    // One in the picture is shown by that.
-    if (changed && state?.hub.mode === "dom") publishCatchUp(state);
+    // Also for one in the picture, which a viewer shows the page itself beside.
+    if (changed && state !== undefined) publishCatchUp(state);
   };
 
   const activate = async (tabId: string, number?: number): Promise<void> => {
@@ -652,7 +652,7 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
     hub.onDown((down) => {
       if (disposed || tabs.get(target.targetId) !== state) return;
       if (down.t === "snapshot") opts.onSnapshot?.(down);
-      if (activeTabId === target.targetId && hub.mode === "dom") opts.publish(down);
+      if (activeTabId === target.targetId) opts.publish(down);
     });
     hub.onNeedSnapshot(() =>
       opts.agentLink.sendCmd(target.targetId, { cmd: "snapshot" }).then((result) => {
@@ -667,14 +667,8 @@ export function createTabLifecycle(opts: TabLifecycleOpts): TabLifecycle {
           if (disposed || tabs.get(target.targetId) !== state) return;
           for (const down of hub.ingest(msg)) {
             if (down.t === "snapshot") opts.onSnapshot?.(down);
-            // Pixel views still need the authoritative viewport epoch to acknowledge geometry.
-            // Keep ordinary DOM updates suppressed while allowing that control-plane snapshot.
-            if (
-              activeTabId === target.targetId &&
-              (hub.mode === "dom" || (down.t === "snapshot" && down.reason === "viewport"))
-            ) {
-              opts.publish(down);
-            }
+            // Also behind its picture, which a viewer shows the page itself beside.
+            if (activeTabId === target.targetId) opts.publish(down);
           }
         }
       } catch (error) {

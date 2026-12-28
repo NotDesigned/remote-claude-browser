@@ -44,7 +44,7 @@ ${mark("top left")}${mark("top right")}${mark("bottom left")}${mark("bottom righ
 <nav><a id="link" target="_blank" href="/?colour=${SECOND.slice(1)}">link</a>
 <button id="sized" onclick="window.open(document.getElementById('link').href, '', 'width=420,height=320')">window</button>
 <button id="press" onclick="presses++">press</button>
-<a id="slow" target="_blank" href="/?slow&colour=${SECOND.slice(1)}">slow</a></nav>
+<a id="slow" target="_blank" href="/?slow&colour=${SECOND.slice(1)}">slow</a><input id="field"></nav>
 ${Array.from({ length: 200 }, (_, line) => `<p>${line} ${words}</p>`).join("")}
 <script>presses = 0; sizes = []; addEventListener("resize", () => sizes.push(innerWidth + "x" + innerHeight));
 drawn = 0; animate = () => { document.getElementById("press").textContent = ++drawn; requestAnimationFrame(animate) }</script></html>`);
@@ -69,7 +69,12 @@ try {
   const link = { rttMs: 40, jitterMs: 0, stallRate: 0, lossRate: 0 };
   const context = { viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2 };
   viewer = await openViewer({ gateway, link, owner: "picture-tabs", context });
-  const { page, tabs, remote, shows } = viewer;
+  const { page, tabs, remote } = viewer;
+  /** The page itself, which lies under its picture until that is gone. */
+  const shows = async (colour: string) => {
+    await viewer!.shows(colour);
+    await page.locator("#mirror-host canvas.px-canvas").waitFor({ state: "detached" });
+  };
   const host = (await page.locator("#mirror-host").boundingBox())!;
   /** The four marks, and the page's colour beside each, by the page's own coordinates. */
   const middle = INSET + MARK / 2;
@@ -119,6 +124,53 @@ try {
       { timeoutMs: 5_000, pollMs: 50 },
     );
   };
+  /** Typed into the field of the page itself, which is seen through its picture. */
+  const typed = async (tab: string, text: string, whole: string) => {
+    const field = viewer!.mirror.locator("#field");
+    await waitFor(
+      "the field to be seen through the picture",
+      async () => {
+        const { x, y, width, height } = (await field.boundingBox())!;
+        const at = [x + width / 2, y + height / 2];
+        return page.evaluate(
+          ([x, y]) => document.elementFromPoint(x!, y!)?.tagName === "IFRAME" || undefined,
+          at,
+        );
+      },
+      { timeoutMs: 5_000, pollMs: 50 },
+    );
+    const { x, y, width, height } = (await field.boundingBox())!;
+    await page.mouse.click(x + width - 8, y + height / 2);
+    await page.keyboard.type(text);
+    // Here it shows what the page has heard of it once that has said so, a round trip later.
+    await waitFor(
+      "the text to reach the page, and to show here",
+      async () =>
+        (await remote(tab, "document.getElementById('field').value")) === whole &&
+        (await field.inputValue()) === whole,
+      { timeoutMs: 5_000, pollMs: 50 },
+    );
+    // Off the links: over one, the browser says in the corner of the picture where it goes.
+    await page.mouse.move(host.x + host.width / 2, host.y + host.height / 2);
+  };
+  /** What is seen in the next frame once a tab was chosen, and which page lies under it. */
+  const atOnce = (tab: "first" | "last") =>
+    page.evaluate(async (tab) => {
+      const tabs = [...document.querySelectorAll<HTMLElement>(".tab-activate")];
+      tabs.at(tab === "first" ? 0 : -1)!.click();
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const canvas = document.querySelector<HTMLCanvasElement>("#mirror-host canvas.px-canvas");
+      const seen = canvas?.getContext("2d")!.getImageData(4, 4, 1, 1).data;
+      const copy = document.querySelector<HTMLIFrameElement>(
+        "#mirror-host .mirror-stage:not([data-parked]) iframe",
+      );
+      const { page } = copy!.contentDocument!.documentElement.dataset;
+      const isPicture = [1, 3, 5].every(
+        (at, index) =>
+          Math.abs(parseInt(page!.slice(at, at + 2), 16) - (seen?.[index] ?? NaN)) < 24,
+      );
+      return { page, isPicture };
+    }, tab);
   const opened = () =>
     waitFor("the new tab", async () => (await tabs()).find((tab) => tab !== first), {
       timeoutMs: 10_000,
@@ -191,14 +243,18 @@ try {
   await page.locator(".tab-close").last().click();
   await back("and when the person has closed a window with a size");
 
+  await typed(first, "one", "one");
   await press(first, "link");
   second = await opened();
   await pictured(SECOND);
-  await strip.first().click();
+  await typed(second, "two", "two");
+  assert.deepEqual(await atOnce("first"), { page: FIRST, isPicture: true });
+  await typed(first, "more", "onemore");
   await back("and when the new one stays");
-  await strip.last().click();
+  assert.deepEqual(await atOnce("last"), { page: SECOND, isPicture: true });
+  await typed(second, "more", "twomore");
   await pictured(SECOND);
-  await reached(second);
+  passed("each tab is there at once: its last picture, and its own page under that to type in");
 
   await mode("dom");
   await shows(SECOND);

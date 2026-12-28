@@ -46,7 +46,7 @@
  * viewer stalled for STALL_CLOSE_MS (30 s), or whose backlog passes HARD_CAP_BYTES (64 MiB), is
  * closed and reconnects. Slow viewers cost O(1) memory and never hold back the others.
  */
-import type { ScrollArea } from "./agent";
+import type { Box, ScrollArea } from "./agent";
 import type { PageAnswer, PageAsk } from "./asks";
 import { REMOTE_FOCUS_EVENT } from "./focus";
 import type { NotifyContent, NotifyEventType, NotifyPermission, NotifyPolicy } from "./notify";
@@ -370,10 +370,16 @@ export type Down =
       data: Uint8Array;
     }
   /**
-   * What of the page in the picture scrolls, the innermost first. Sent again when it changes, and
-   * after a scroll, whose end moves `top`.
+   * What of the page in the picture scrolls, the innermost first, and what is in sight of its text
+   * fields that lie on top (text-fields.ts). Sent again when it changes, and after a scroll, whose end
+   * moves `top`.
    */
-  | { t: "px-areas"; tab: TabId; areas: ScrollArea[] }
+  | { t: "px-areas"; tab: TabId; areas: ScrollArea[]; fields?: Box[] }
+  /**
+   * The page is being asked what of it scrolls, or has said so: what was sent last holds for the
+   * pictures that were sent before it was asked.
+   */
+  | { t: "px-asked"; tab: TabId; answered: boolean }
   /**
    * The page has taken the picture view's wheels up to number `n` (`ptr.n`). `shown`: the pictures
    * sent before this message show all that came of them.
@@ -690,6 +696,7 @@ const SOCKET_DOWN_TAGS = tagsOf<Exclude<SocketDown, { t: "vid" }>>({
   css: true,
   "vid-cfg": true,
   "px-areas": true,
+  "px-asked": true,
   "px-scrolled": true,
   "px-stats": true,
   px: true,

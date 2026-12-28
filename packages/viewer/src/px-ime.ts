@@ -194,6 +194,7 @@ export function attachPxKeyboard(options: PxKeyboardOptions) {
     focus,
     flush,
     hasFocus: () => input.ownerDocument.activeElement === input,
+    composing: () => guard.composing,
     blur: () => input.blur(),
     dispose() {
       flush();

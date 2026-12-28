@@ -74,6 +74,8 @@ const FRAME_JPEG_QUALITY = 80;
 const VIDEO_CRF = 16;
 /** Without the encoder every frame goes to the viewer, so fewer of them are taken. */
 const JPEG_EVERY_NTH_FRAME = 2;
+/** A frame that is this share higher or lower than the page is no picture of it. */
+const OTHER_SHAPE = 0.02;
 const SHARP_FRAME = { format: "png" } as const;
 /** How long a new tab's picture waits for the tab to have its size. */
 const SIZE_WAIT_MS = 2_000;
@@ -218,6 +220,8 @@ interface TabState {
   lastJpeg?: Buffer;
   frameCount: number;
   lastCastData?: string;
+  /** The last frame that was of another shape than the page. */
+  lastOddData?: string;
   fallback?: { generation: number; promise: Promise<void> };
   queue: Promise<void>;
   /** Told once the page has been given a size. */
@@ -391,6 +395,11 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
   let disposed = false;
 
   const report = (error: unknown): void => opts.onError?.(error);
+  /** The page is asked about each picture that has gone out: what stays over it is not known before. */
+  const show = (picture: Extract<Down, { t: "px" | "vid" }>): void => {
+    opts.publish(picture);
+    opts.areas?.changed(picture.tab);
+  };
   /** What reads the display for this tab. It can stop and go on in the same stream. */
   const reader = (state: TabState) =>
     state.grab?.shown === undefined ? undefined : (state.video?.encoder ?? state.jpeg);
@@ -462,7 +471,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       };
       state.sharpBackoffMs = Math.min(SHARP_MAX_INTERVAL_MS, state.sharpBackoffMs * 2);
       state.sharpNotBefore = Date.now() + state.sharpBackoffMs;
-      opts.publish(state.lastFrame);
+      show(state.lastFrame);
     } catch (error) {
       if (current(state, generation)) report(error);
     }
@@ -472,6 +481,9 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       delete state.sharpShot;
     });
   };
+  /** Once the one being taken is done. */
+  const takeNext = (state: TabState): void =>
+    void state.queue.then(() => state.sharpShot).then(() => takeSharp(state));
   const stopVideo = (state: TabState): void => {
     state.jpeg?.close();
     delete state.jpeg;
@@ -524,8 +536,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
           }
           state.stats.encoded++;
         }
-        opts.areas?.changed(tab);
-        opts.publish({ t: "vid", tab, seq: state.videoSeq++, key, w, h, data });
+        show({ t: "vid", tab, seq: state.videoSeq++, key, w, h, data });
         if (grab) pauseWhileBehind(state, video);
       },
       onFailure(error) {
@@ -790,8 +801,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
             if (opts.backlogged?.()) state.stats.dropped++;
             else {
               state.stats.encoded++;
-              opts.areas?.changed(target);
-              opts.publish(state.lastFrame);
+              show(state.lastFrame);
             }
           },
           onFailure(error) {
@@ -860,8 +870,8 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     if (zoomed) await recorded(state);
   };
   /**
-   * The page was wide for a moment on its way back, and its recorder may have told of that first. Who
-   * joins then lays the page out twice, and may be left at another place of it than the page is at.
+   * The page was wide for a moment on its way back, and its recorder may have told of that first: who
+   * looks sees the page itself once the picture goes, and is not to see it like that.
    */
   const recorded = async (state: TabState): Promise<void> => {
     const { hub } = state;
@@ -890,7 +900,6 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       await Promise.race([undone, new Promise((resolve) => setTimeout(resolve, RESHAPE_WAIT_MS))]);
     // Restore the UI before awaiting best-effort cleanup of a potentially hung renderer.
     opts.publish({ t: "mode", tab: state.target.targetId, mode: "dom" });
-    if (inFront(state)) for (const down of state.hub.joinPayload()) opts.publish(down);
     try {
       await stopAndRelease(state, stop);
     } catch (cause) {
@@ -944,7 +953,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
         if (typeof taken.data !== "string" || taken.data.length === 0)
           throw new Error("Pixel first-frame capture returned no image");
         state.lastFrame = { t: "px", tab: state.target.targetId, data: taken.data, w, h };
-        opts.publish(state.lastFrame);
+        show(state.lastFrame);
       } catch (cause) {
         // A native frame arriving during the fallback wins; a late failed capture must not
         // replace a working screencast or alter a newly attached/navigation generation.
@@ -999,8 +1008,18 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       const { deviceWidth, deviceHeight } = event.metadata;
       const w = frameDimension(viewport?.w, deviceWidth);
       const h = frameDimension(viewport?.h, deviceHeight);
-      // Of the size the page had before: the picture being taken now is the one to show.
-      if (state.sharpShot && Math.abs((deviceHeight * w) / deviceWidth - h) > 1) return;
+      // Of the size the page had before: the picture being taken now is the one to show. Or of a
+      // browser window's own shape, into which Chromium puts a smaller page at times, for as long as
+      // it likes: pictures are taken of the page then.
+      const amiss = Math.abs((deviceHeight * w) / deviceWidth - h);
+      if (amiss > h * OTHER_SHAPE) {
+        if (event.data === state.lastOddData) return;
+        state.lastOddData = event.data;
+        opts.areas?.changed(state.target.targetId);
+        takeNext(state);
+        return;
+      }
+      if (state.sharpShot && amiss > 1) return;
       if (state.heldFor) {
         state.stats.dropped++;
         return;
@@ -1012,8 +1031,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
         state.lastJpeg = Buffer.from(event.data, "base64");
         feedVideo(state, w, h);
       } else if (state.hub.mode === "px") {
-        opts.areas?.changed(state.target.targetId);
-        opts.publish(state.lastFrame);
+        show(state.lastFrame);
       }
       // Retain one bounded latest frame for repeated mode requests on static pages.
       // ViewerConn still drops delivery to stalled viewers rather than queueing frames.
@@ -1108,7 +1126,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     opts.publish({ t: "mode", tab: state.target.targetId, mode: "px" });
     opts.areas?.begin(state.target.targetId);
     // A first frame can precede startScreencast's acknowledgement. Publish it after the mode.
-    if (state.lastFrame) opts.publish(state.lastFrame);
+    if (state.lastFrame) show(state.lastFrame);
     else if (starting && !back) watchFirstFrame(state, generation);
     else void ensureFirstFrame(state, generation);
     if (!starting && (!qualityChanged || !state.grab?.shown)) restartVideo(state);
@@ -1310,7 +1328,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       // The encoder is not to start again with the picture before.
       delete state.lastJpeg;
       // Chromium often casts no picture of a page that takes a size and stands still in it.
-      void state.queue.then(() => state.sharpShot).then(() => takeSharp(state));
+      takeNext(state);
     },
     requestKeyframe(tabId) {
       const state = tabs.get(tabId);
@@ -1323,7 +1341,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
         if (opts.seen?.() === false) stopVideo(state);
         else if (jpegGrab) reapply(state);
         else if (videoWanted && !videoBroken) restartVideo(state);
-        else if (state.lastFrame) opts.publish(state.lastFrame);
+        else if (state.lastFrame) show(state.lastFrame);
       }
     },
     modeFor(tabId) {

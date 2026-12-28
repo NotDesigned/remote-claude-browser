@@ -316,6 +316,8 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       const start = page === "chat" ? "/chat" : "/code";
       await person.visit(sim.address(start, { speed: 80, focus: 1 }));
       await begin();
+      // As one looks at the page first, its field is seen through a picture by then.
+      if (picture) await delay(1_000);
       await toField();
       await type("hello");
       await wait();
@@ -324,6 +326,29 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       await send("typed on");
       await answered();
     },
+    ...(picture && {
+      /** A word that is composed as the new composer comes: it stays whole, and ends there. */
+      async whole() {
+        const start = page === "chat" ? "/chat" : "/code";
+        for (const pauseMs of [150, 300]) {
+          await person.visit(sim.address(start, { speed: 80, focus: 1, mount: 400 }));
+          await begin();
+          await delay(1_000);
+          await toField();
+          await type("hello");
+          await wait();
+          await person.send(true);
+          sent.push("hello");
+          await delay(pauseMs);
+          await person.compose("zhongguoren", "中国人");
+          await wait();
+          await holds("中国人");
+          await answered();
+          await send("中国人");
+          await answered();
+        }
+      },
+    }),
     /** The page does not take the message, as at a limit: it is here again soon, and one goes on with it. */
     async refused() {
       const why = "a message is gone here until it is known that the page has it still";

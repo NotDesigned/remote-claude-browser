@@ -15,12 +15,19 @@
  *
  * A hidden page keeps its connection but gets nothing that has to be seen (UNSEEN). Its place in
  * each tab's stream stays where it was, and the viewer hub catches it up from there once it shows.
+ *
+ * A viewer that shows the page's picture keeps the page behind it. A whole page is large, and the
+ * picture's frames would wait for it on a slow link: it goes piece by piece between them (`waiting`),
+ * and no further once another tab is in front. No more waits there than a stalled socket holds: what
+ * the page changes beyond that is left out (`missed`), and made up for once the rest has gone.
  */
 import { encodeWithInlineSheets, sheetsOf } from "../hub/snapshot-sheets";
 import { serializedDown } from "../hub/tabhub";
 import {
   decodeDown,
   encodeMsg,
+  GIVEN_UP,
+  PIECE_SIZE,
   piecesOf,
   type Down,
   type ResumeCursor,
@@ -46,6 +53,10 @@ export const SLOW_VIEWER_CLOSE_CODE = 1013;
 export const PX_MAX_IN_FLIGHT = 2;
 /** Without acknowledgements (lost ack, old viewer) resume sending after this long. */
 export const PX_ACK_TIMEOUT_MS = 2_000;
+/** Of what goes behind a picture, so much is on its way at a time. */
+const BEHIND_ON_THE_WAY = 2 * PIECE_SIZE;
+/** The first picture, which the page is not to hold up, may not come. */
+const FIRST_PICTURE_MS = 3_000;
 const WS_OPEN = 1;
 
 export interface ViewerSocket {
@@ -69,6 +80,15 @@ export interface ViewerConnOpts {
   plainIds?: boolean;
   /** It takes a large message in pieces (protocol's pieces.ts). */
   pieces?: boolean;
+  /**
+   * It keeps the page behind its picture, and asks for that at once (`first`) or not yet. A page
+   * opened before the upgrade (0.19.0 and earlier) does not: until it is reloaded, the whole page
+   * comes when its picture ends. Nor can it put a text together that comes with pieces of a picture in
+   * between, so nothing it is sent waits.
+   */
+  picture?: "first" | "later";
+  /** Calls back once what was sent so far has come. */
+  whenHere?: (callback: () => void) => void;
   catchUpIntervalMs?: number;
   stallCloseMs?: number;
   /** It is closed for being too slow: what was the matter. */
@@ -92,6 +112,16 @@ const UNSEEN: ReadonlySet<Down["t"]> = new Set([
   "server-status",
   "clip",
 ] satisfies Down["t"][]);
+
+/** The page itself, whose messages have to come in order. */
+const PAGE: ReadonlySet<Down["t"] | "css"> = new Set([
+  "css",
+  "snapshot",
+  "delta",
+  "resync",
+  "caught-up",
+  "subtree",
+] satisfies (Down["t"] | "css")[]);
 
 type PxMsg = Extract<Down, { t: "px" }>;
 type SnapshotDown = Extract<Down, { t: "snapshot" }>;
@@ -131,6 +161,20 @@ export class ViewerConn {
   private readonly editorIntervalMs: number;
   private readonly stallCloseMs: number;
   private readonly onSlow: ViewerConnOpts["onSlow"];
+  private readonly keepsPage: boolean;
+  private readonly whenHere: ViewerConnOpts["whenHere"];
+  /** It shows a picture, or is about to. */
+  private pictured: boolean;
+  private picturedTab: TabId | undefined;
+  /** Until its first picture is on its way, the page waits for that. */
+  private firstPicture: NodeJS.Timeout | undefined;
+  /** What goes behind the picture, in pieces, and whose page it is: a text begun is not to be cut by another. */
+  private waiting: { piece: Serialized; tab: TabId | undefined; more: boolean }[] = [];
+  /** Some of the text whose rest is next in there has gone. */
+  private begun = false;
+  /** The tab whose changes were left out, as too much waits. */
+  private missed: TabId | undefined;
+  private onTheWay = 0;
   private stalledAt = 0;
   /** When the last one of a tab was sent, and whether it had all of the page. */
   private readonly lastCatchUp = new Map<TabId, { at: number; isWhole: boolean }>();
@@ -158,6 +202,14 @@ export class ViewerConn {
     this.onSlow = opts.onSlow;
     this.knownSheets = opts.knownSheets ? new Set(opts.knownSheets) : undefined;
     this.pieces = opts.pieces ?? false;
+    this.whenHere = opts.whenHere;
+    this.keepsPage = opts.picture !== undefined;
+    this.pictured = opts.picture === "first";
+    if (this.pictured)
+      this.firstPicture = setTimeout(() => {
+        this.pictured = false;
+        this.pictureCame();
+      }, FIRST_PICTURE_MS).unref();
   }
 
   get isStalled(): boolean {
@@ -191,6 +243,7 @@ export class ViewerConn {
   send(msg: Down, serialized: Serialized): boolean {
     if (!this.isOpen()) return false;
     if (this.hidden && UNSEEN.has(msg.t)) return false;
+    if (this.missesPage(msg)) return false;
     if (msg.t === "delta" && this.wasAlreadyReplayed(msg)) return false;
     // The catch-up waiting for this tab is built when it is sent and covers these; sent now, they
     // would reach the viewer before it, and the catch-up would then go back in time. An editor's
@@ -205,13 +258,64 @@ export class ViewerConn {
       return false;
     }
     if (this.stalled && isDroppable(msg)) return false;
+    if (msg.t === "delta" && (this.missed === msg.tab || this.waitingSize() > STALL_BYTES)) {
+      this.missed = msg.tab;
+      return false;
+    }
     if (msg.t === "px") return this.sendPx(msg, serialized);
     if (msg.t === "mode" || msg.t === "resync") this.resetPx(msg.tab);
     if (msg.t === "vid") this.videoFlow(msg.tab).sent(msg.seq);
 
-    this.write(msg.t === "snapshot" ? this.snapshotFrame(msg, serialized) : serialized);
+    if (msg.t === "tabs") this.leaveOthers(msg.tabs.find(({ active }) => active)?.id);
+    this.write(
+      msg.t === "snapshot" ? this.snapshotFrame(msg, serialized) : serialized,
+      msg.t,
+      "tab" in msg ? msg.tab : undefined,
+    );
     this.advanceCursor(msg);
+    if (msg.t === "vid") this.pictureCame();
+    if (msg.t === "mode") this.modeSaid(msg);
     return true;
+  }
+
+  /**
+   * Whether it is something of the page whose picture is shown, for a viewer that does not keep that
+   * behind it. A new size is not: the viewer answers for it.
+   */
+  private missesPage(msg: Down): boolean {
+    if (this.keepsPage || !PAGE.has(msg.t) || !("tab" in msg) || msg.tab !== this.picturedTab)
+      return false;
+    return msg.t !== "snapshot" || msg.reason !== "viewport";
+  }
+
+  private modeSaid({ tab, mode }: Extract<Down, { t: "mode" }>): void {
+    // One that asks for its picture first is told of the mode before that.
+    if (this.firstPicture !== undefined && mode === "dom") return;
+    const ends = this.pictured && mode === "dom";
+    this.pictured = mode === "px";
+    this.picturedTab = this.pictured ? tab : undefined;
+    this.sendWaiting();
+    if (ends && !this.keepsPage) this.sendCatchUp(this.getJoinPayload());
+  }
+
+  /** A viewer takes nothing in of the page of a tab that it does not show, however much is on its way. */
+  private leaveOthers(active: TabId | undefined): void {
+    if (this.missed !== active) this.missed = undefined;
+    const isLeft = ({ tab }: { tab: TabId | undefined }) => tab !== undefined && tab !== active;
+    const [next] = this.waiting;
+    if (next === undefined) return;
+    if (this.begun && isLeft(next)) {
+      this.put(GIVEN_UP);
+      this.begun = false;
+    }
+    this.waiting = this.waiting.filter((one) => !isLeft(one));
+  }
+
+  private pictureCame(): void {
+    if (this.firstPicture === undefined) return;
+    clearTimeout(this.firstPicture);
+    this.firstPicture = undefined;
+    this.sendWaiting();
   }
 
   /** Sends the stylesheets this client lacks, then returns the snapshot frame that refers to them. */
@@ -222,7 +326,7 @@ export class ViewerConn {
     for (const [hash, text] of sheets) {
       if (this.knownSheets.has(hash)) continue;
       this.knownSheets.add(hash);
-      this.write(encodeMsg({ t: "css", hash, text }));
+      this.write(encodeMsg({ t: "css", hash, text }), "css");
     }
     return serialized ?? encodeMsg(msg);
   }
@@ -240,10 +344,13 @@ export class ViewerConn {
   sendCatchUp(payload: readonly Down[]): void {
     if (!this.isOpen()) return;
     for (const msg of payload) {
+      if (this.missesPage(msg)) continue;
       this.write(
         msg.t === "snapshot"
           ? this.snapshotFrame(msg, serializedDown(msg))
           : (serializedDown(msg) ?? encodeMsg(msg)),
+        msg.t,
+        "tab" in msg ? msg.tab : undefined,
       );
       this.advanceCursor(msg);
     }
@@ -379,6 +486,8 @@ export class ViewerConn {
     this.pendingCatchUps.clear();
     if (this.drainTimer !== null) clearTimeout(this.drainTimer);
     this.drainTimer = null;
+    clearTimeout(this.firstPicture);
+    this.waiting = [];
   }
 
   private videoFlow(tab: TabId): ReturnType<typeof createVideoFlow> {
@@ -413,7 +522,8 @@ export class ViewerConn {
   private writePx(flow: PxFlow, serialized: Serialized): void {
     flow.inFlight++;
     flow.lastSentAt = this.now();
-    this.write(serialized);
+    this.write(serialized, "px");
+    this.pictureCame();
   }
 
   private flushPx(tab: TabId, flow: PxFlow): void {
@@ -451,14 +561,59 @@ export class ViewerConn {
     this.videoFlows.delete(tab);
   }
 
-  private write(serialized: Serialized): void {
+  private write(serialized: Serialized, kind: Down["t"] | "css", tab?: TabId): void {
     const whole =
       this.plainIds && typeof serialized === "string" && serialized.includes('"steps":1')
         ? JSON.stringify(decodeDown(serialized))
         : serialized;
-    for (const message of this.pieces ? piecesOf(whole) : [whole])
-      if (typeof message === "string") this.socket.send(message);
-      else this.socket.send(message, { compress: false, binary: true });
+    const pieces = this.pieces ? piecesOf(whole) : [whole];
+    const large = pieces.length > 1;
+    const waits =
+      this.waiting.length > 0
+        ? PAGE.has(kind) || (large && typeof whole === "string")
+        : this.pictured && this.keepsPage && large && PAGE.has(kind) && this.whenHere !== undefined;
+    if (!waits) return pieces.forEach((piece) => this.put(piece));
+    const last = pieces.length - 1;
+    this.waiting.push(...pieces.map((piece, at) => ({ piece, tab, more: at < last })));
+    this.sendWaiting();
+  }
+
+  private put(message: Serialized): void {
+    if (typeof message === "string") this.socket.send(message);
+    else this.socket.send(message, { compress: false, binary: true });
+  }
+
+  private waitingSize(): number {
+    return this.waiting.reduce((size, { piece }) => size + piece.length, 0);
+  }
+
+  /** What waits goes as there is room for it beside a picture, or at once without one. */
+  private sendWaiting(): void {
+    /** Sent, and not asked yet whether it has come. */
+    let sent = 0;
+    const askFor = () => {
+      const size = sent;
+      sent = 0;
+      this.onTheWay += size;
+      this.whenHere!(() => {
+        this.onTheWay -= size;
+        this.sendWaiting();
+      });
+    };
+    const room = () =>
+      !this.pictured ||
+      (this.firstPicture === undefined && this.onTheWay + sent < BEHIND_ON_THE_WAY);
+    while (this.waiting.length > 0 && this.isOpen() && room()) {
+      const { piece, more } = this.waiting.shift()!;
+      this.put(piece);
+      this.begun = more;
+      if (this.pictured) sent += piece.length;
+      if (sent >= PIECE_SIZE) askFor();
+    }
+    if (sent > 0) askFor();
+    if (this.missed === undefined || this.waiting.length > 0 || this.drainTimer !== null) return;
+    this.stalledAt = this.now();
+    this.scheduleDrainCheck();
   }
 
   private markStalled(): void {
@@ -482,13 +637,16 @@ export class ViewerConn {
         this.scheduleDrainCheck();
         return;
       }
+      // What it missed was of a tab that it has left since.
+      if (!this.stalled && this.missed === undefined) return;
 
-      // Keep `stalled` true during the flush: this connection drops the pending tail while its
+      // Keep `stalled` (or `missed`) during the flush: this connection drops the pending tail while its
       // healthy peers receive it, then gets that same tail exactly once from joinPayload(). The
       // deltas it dropped never advanced its cursors, so a hub that still has them sends only
       // those (a short stall), and one that does not, its current state.
       this.beforeResync?.();
       this.stalled = false;
+      this.missed = undefined;
       if (this.canCatchUp) this.sendCatchUp(this.getJoinPayload(this.cursors));
     }, this.drainPollMs);
     this.drainTimer.unref();

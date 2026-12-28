@@ -17,6 +17,7 @@ import {
   IDS_AS_STEPS,
   isInputUp,
   joinPieces,
+  PIECE_SIZE,
   resolveSheetRefs,
   SESSION_ASLEEP_CODE,
   SESSION_ENDED_CODE,
@@ -86,8 +87,10 @@ export interface GatewaySocket {
    * Without one it does not connect until it is shown.
    */
   setVisible(visible: boolean): void;
-  /** A large message is on its way: some of it is here. */
+  /** A large message is on its way, or has come and is not read yet: some of it is here. */
   readonly receiving: boolean;
+  /** Reads what waits for that (GatewaySocketOptions.readLater). */
+  read(): void;
 }
 
 export type GatewayConnectionState =
@@ -133,6 +136,8 @@ export interface GatewaySocketOptions {
   connectionKey?: string;
   /** Encoded resume cursors for the next (re)connect, or null to request a full rebuild. */
   resumeParam?: () => string | null;
+  /** The page's picture is what is wanted first: the page itself goes behind it. */
+  pictureFirst?: () => boolean;
   /** Encoded cursors of the page's own input, for every connection. */
   inputParam?: () => string;
   visible?: boolean;
@@ -140,7 +145,19 @@ export interface GatewaySocketOptions {
   phone?: boolean;
   /** The page is hidden, or shown again, on a connection it kept, and is about to say so. */
   onHidden?(hidden: boolean): void;
+  /**
+   * A whole page has come, which takes this browser a while to read: true for `read` to be called
+   * once nobody waits for it. What comes for the page after it waits with it.
+   */
+  readLater?(): boolean;
 }
+
+/** What is said of the page itself, whose messages have to stay in order. */
+const isOfPage = (text: string) =>
+  /^\{"t":"(?:snapshot|delta|resync|caught-up|subtree)"/.test(text);
+/** The page in a new size, which is answered at once. */
+const isAnswered = (text: string) =>
+  /"reason":"viewport"/.test(text.slice(0, 200) + text.slice(-60));
 
 const OPEN = 1;
 const CONNECTING = 0;
@@ -229,6 +246,8 @@ export function connectGateway(
   let heardAt = 0;
   let rtt: number | null = null;
   let pieces = joinPieces();
+  /** Texts of the page that have come and are not read yet. */
+  let unread: string[] = [];
   /** The gateway has CAP_LINK. */
   let silenceIsLoss = false;
   const random = options.random ?? Math.random;
@@ -250,6 +269,7 @@ export function connectGateway(
     const dead = socket;
     socket = null;
     pieces = joinPieces();
+    unread = [];
     silenceIsLoss = false;
     stopMonitoring();
     if (dead === null) return;
@@ -319,6 +339,52 @@ export function connectGateway(
     options.onStateChange?.(state, hasOpened, away);
   };
 
+  const read = (data: string | ArrayBuffer) => {
+    try {
+      const message = typeof data === "string" ? tryDecodeDown(data) : pixelFrame(data);
+      // A newer gateway's new message type: this page has no use for it, and nothing is wrong.
+      if (message === null) return;
+      if (message.t === "css") {
+        rememberSheet(message.hash, message.text);
+        storeSheet(message.hash, message.text);
+        return;
+      }
+      if (message.t === "snapshot") {
+        const events = resolveSheetRefs(message.data, useSheet);
+        if (events === null) {
+          // This page lost a sheet the gateway believes it has; start over without any.
+          knownSheets.clear();
+          forgetAllSheets();
+          lost("sheets");
+          return;
+        }
+        message.data = events;
+      }
+      if (message.t === "hello") silenceIsLoss = message.caps?.includes(CAP_LINK) ?? false;
+      if (message.t === "pong") {
+        const sentTs = pendingPings.get(message.id);
+        if (sentTs !== undefined && sentTs === message.sentTs) {
+          pendingPings.delete(message.id);
+          rtt = Math.max(0, now() - message.sentTs);
+          options.onRttSample?.(rtt);
+          if (typeof message.sent === "number") {
+            const previous = lastSent;
+            lastSent = { bytes: message.sent, at: message.serverTs };
+            const elapsedMs = previous ? message.serverTs - previous.at : 0;
+            if (previous && elapsedMs > 0 && message.sent >= previous.bytes)
+              options.onSpeedSample?.(((message.sent - previous.bytes) * 1000) / elapsedMs);
+          }
+        }
+      }
+      onDown(message);
+    } catch (cause) {
+      options.onProtocolError?.(
+        cause instanceof Error ? cause : new Error("Down message decode failed", { cause }),
+      );
+    }
+  };
+  const readAll = () => unread.splice(0).forEach(read);
+
   const open = () => {
     if (disposed || !visible || socket !== null) return;
     if (reconnectTimer !== null) clearTimeout(reconnectTimer);
@@ -327,6 +393,7 @@ export function connectGateway(
     const resume = hasOpened ? (options.resumeParam?.() ?? null) : null;
     if (resume === null) socketUrl.searchParams.delete("resume");
     else socketUrl.searchParams.set("resume", resume);
+    socketUrl.searchParams.set("picture", options.pictureFirst?.() ? "first" : "later");
     if (options.inputParam) socketUrl.searchParams.set("input", options.inputParam());
     trimSheets();
     socketUrl.searchParams.set("sheets", [...knownSheets.keys()].join(","));
@@ -362,52 +429,14 @@ export function connectGateway(
       quietSince = null;
       if (probeTimer !== null) clearTimeout(probeTimer);
       probeTimer = null;
-      try {
-        const data = pieces.add(
-          event.data instanceof ArrayBuffer ? event.data : String(event.data),
-        );
-        if (data === null) return;
-        const message = typeof data === "string" ? tryDecodeDown(data) : pixelFrame(data);
-        // A newer gateway's new message type: this page has no use for it, and nothing is wrong.
-        if (message === null) return;
-        if (message.t === "css") {
-          rememberSheet(message.hash, message.text);
-          storeSheet(message.hash, message.text);
-          return;
-        }
-        if (message.t === "snapshot") {
-          const events = resolveSheetRefs(message.data, useSheet);
-          if (events === null) {
-            // This page lost a sheet the gateway believes it has; start over without any.
-            knownSheets.clear();
-            forgetAllSheets();
-            lost("sheets");
-            return;
-          }
-          message.data = events;
-        }
-        if (message.t === "hello") silenceIsLoss = message.caps?.includes(CAP_LINK) ?? false;
-        if (message.t === "pong") {
-          const sentTs = pendingPings.get(message.id);
-          if (sentTs !== undefined && sentTs === message.sentTs) {
-            pendingPings.delete(message.id);
-            rtt = Math.max(0, now() - message.sentTs);
-            options.onRttSample?.(rtt);
-            if (typeof message.sent === "number") {
-              const previous = lastSent;
-              lastSent = { bytes: message.sent, at: message.serverTs };
-              const elapsedMs = previous ? message.serverTs - previous.at : 0;
-              if (previous && elapsedMs > 0 && message.sent >= previous.bytes)
-                options.onSpeedSample?.(((message.sent - previous.bytes) * 1000) / elapsedMs);
-            }
-          }
-        }
-        onDown(message);
-      } catch (cause) {
-        options.onProtocolError?.(
-          cause instanceof Error ? cause : new Error("Down message decode failed", { cause }),
-        );
+      const data = pieces.add(event.data instanceof ArrayBuffer ? event.data : String(event.data));
+      if (data === null) return;
+      if (typeof data === "string" && isOfPage(data)) {
+        if (unread.length > 0 && isAnswered(data)) readAll();
+        const isLater = data.length > PIECE_SIZE && !isAnswered(data) && options.readLater?.();
+        if (unread.length > 0 || isLater) return void unread.push(data);
       }
+      read(data);
     };
 
     current.onclose = (event) => {
@@ -517,8 +546,9 @@ export function connectGateway(
       socket.send(encodeMsg({ t: "visibility", hidden: false }));
     },
     get receiving() {
-      return pieces.joining;
+      return pieces.joining || unread.length > 0;
     },
+    read: readAll,
     close() {
       if (disposed) return;
       disposed = true;

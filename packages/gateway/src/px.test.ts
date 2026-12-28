@@ -91,15 +91,20 @@ function rrweb(docId: number, e: eventWithTime): AgentMsg {
   return { kind: "rrweb", docId, e };
 }
 
-function frame(sessionId: number, data: string): Protocol.Page.ScreencastFrameEvent {
+function frame(
+  sessionId: number,
+  data: string,
+  deviceWidth = 1920,
+  deviceHeight = 1080,
+): Protocol.Page.ScreencastFrameEvent {
   return {
     sessionId,
     data,
     metadata: {
       offsetTop: 0,
       pageScaleFactor: 1,
-      deviceWidth: 1920,
-      deviceHeight: 1080,
+      deviceWidth,
+      deviceHeight,
       scrollOffsetX: 0,
       scrollOffsetY: 0,
     },
@@ -250,7 +255,7 @@ describe("createScreencast", () => {
       const page = { t: "mode", tab: "tab-1", mode: "dom" } as const;
       const move = async () => {
         for (let picture = 0; picture < 60; picture++) {
-          browser.frame("cdp-1", frame(picture, `${picture}`));
+          browser.frame("cdp-1", frame(picture, `${picture}`, 1440, 900));
           await vi.advanceTimersByTimeAsync(1_000);
         }
       };
@@ -453,7 +458,7 @@ describe("createScreencast", () => {
       expect(encoders[0]!.closed).toBe(true);
       expect(encoders[1]!.written).toEqual(["AAAA"]);
       hub.viewport = { w: 800, h: 600, dpr: 1 };
-      browser.frame("cdp-1", frame(2, "BBBB"));
+      browser.frame("cdp-1", frame(2, "BBBB", 800, 600));
       expect(encoders).toHaveLength(3);
       controller.dispose();
     });
@@ -838,7 +843,7 @@ describe("createScreencast", () => {
     controller.dispose();
   });
 
-  it("bounds a hung start, restores DOM and join state, and leaves the mode queue usable", async () => {
+  it("bounds a hung start, restores DOM, and leaves the mode queue usable", async () => {
     vi.useFakeTimers();
     const browser = new MockBrowser();
     browser.respond = async (_session, method) =>
@@ -863,7 +868,7 @@ describe("createScreencast", () => {
     expect(onError).toHaveBeenCalledWith(
       expect.objectContaining({ message: "Page.startScreencast timed out after 100ms" }),
     );
-    expect(sent.map((message) => message.t)).toEqual(["mode", "resync", "snapshot"]);
+    expect(sent.map((message) => message.t)).toEqual(["mode"]);
     expect(hub.mode).toBe("dom");
     browser.respond = async (session, method) => {
       if (method === "Page.startScreencast") browser.frame(session, frame(2, "recovered"));
@@ -898,7 +903,7 @@ describe("createScreencast", () => {
     const stopping = controller.handle({ t: "mode", tab: "tab-1", mode: "dom" });
     await vi.advanceTimersByTimeAsync(0);
     expect(hub.mode).toBe("dom");
-    expect(sent.at(-1)?.t).toBe("snapshot");
+    expect(sent.at(-1)).toEqual({ t: "mode", tab: "tab-1", mode: "dom" });
     browser.frame("cdp-1", frame(2, "after-stop"));
     expect(sent.some((message) => message.t === "px" && message.data === "after-stop")).toBe(false);
     await vi.advanceTimersByTimeAsync(100);
@@ -946,7 +951,7 @@ describe("createScreencast", () => {
     expect(browser.calls.filter(({ method }) => method === "Page.captureScreenshot")).toHaveLength(
       1,
     );
-    browser.frame("cdp-1", frame(3, "native-after-fallback"));
+    browser.frame("cdp-1", frame(3, "native-after-fallback", 4000, 2000));
     expect(sent.at(-1)).toMatchObject({ t: "px", data: "native-after-fallback" });
     controller.dispose();
   });
@@ -966,11 +971,7 @@ describe("createScreencast", () => {
       publish: (message) => sent.push(message),
     });
     const cast = (id: number, data: string, deviceHeight: number) =>
-      browser.frame("cdp-1", {
-        sessionId: id,
-        data,
-        metadata: { ...frame(id, data).metadata, deviceWidth: 390, deviceHeight },
-      });
+      browser.frame("cdp-1", frame(id, data, 390, deviceHeight));
     const pictures = () => sent.flatMap((message) => (message.t === "px" ? [message] : []));
     const resize = async (h: number) => {
       hub.viewport = { w: 390, h, dpr: 2 };
@@ -1002,6 +1003,49 @@ describe("createScreencast", () => {
     shots[2]!({ data: "older" });
     await new Promise((done) => setImmediate(done));
     expect(pictures().slice(2)).toMatchObject([{ data: "drawn", w: 390, h: 844 }]);
+    controller.dispose();
+  });
+
+  it("takes a picture of the page when Chromium casts it in its window's shape", async () => {
+    const browser = new MockBrowser();
+    const shots: ((shot: { data: string }) => void)[] = [];
+    browser.respond = (_session, method) =>
+      method === "Page.captureScreenshot"
+        ? new Promise((resolve) => shots.push(resolve))
+        : Promise.resolve({});
+    const hub = recordedHub();
+    hub.viewport = { w: 412, h: 750, dpr: 1 };
+    const sent: Down[] = [];
+    const controller = createScreencast({
+      browser,
+      hubFor: () => hub,
+      publish: (message) => sent.push(message),
+    });
+    const cast = (...of: Parameters<typeof frame>) => browser.frame("cdp-1", frame(...of));
+    const pictures = () =>
+      sent.flatMap((message) => (message.t === "px" ? [[message.data, message.h]] : []));
+    const turn = () => new Promise((done) => setImmediate(done));
+    browser.attach({ targetId: "tab-1", sessionId: "cdp-1", type: "page" });
+    await controller.handle({ t: "mode", tab: "tab-1", mode: "px" });
+    cast(1, "whole", 412, 750);
+    cast(2, "squeezed", 2560, 1457);
+    await turn();
+    // What is drawn while that is taken may not be on it.
+    cast(3, "squeezed too", 2560, 1457);
+    expect(shots).toHaveLength(1);
+    shots[0]!({ data: "taken" });
+    await vi.waitFor(() => expect(shots).toHaveLength(2));
+    shots[1]!({ data: "taken again" });
+    await turn();
+    // Taking one has the last one cast again.
+    cast(4, "squeezed too", 2560, 1457);
+    await turn();
+    expect(shots).toHaveLength(2);
+    expect(pictures()).toEqual([
+      ["whole", 750],
+      ["taken", 750],
+      ["taken again", 750],
+    ]);
     controller.dispose();
   });
 
@@ -1103,7 +1147,7 @@ describe("createScreencast", () => {
     await controller.handle({ t: "mode", tab: "tab-1", mode: "px" });
     await vi.advanceTimersByTimeAsync(120);
     expect(hub.mode).toBe("dom");
-    expect(sent.slice(-3).map((message) => message.t)).toEqual(["mode", "resync", "snapshot"]);
+    expect(sent.slice(-1).map((message) => message.t)).toEqual(["mode"]);
     expect(sent.some((message) => message.t === "px")).toBe(false);
     expect(onError).toHaveBeenCalledWith(
       expect.objectContaining({ message: "Page.captureScreenshot timed out after 100ms" }),
@@ -1175,7 +1219,7 @@ describe("createScreencast", () => {
     await vi.advanceTimersByTimeAsync(0);
     controller.reset("tab-1");
     expect(hub.mode).toBe("dom");
-    expect(sent.map((message) => message.t)).toEqual(["mode", "resync", "snapshot"]);
+    expect(sent.map((message) => message.t)).toEqual(["mode"]);
     browser.frame("cdp-1", frame(10, "crashed-frame"));
     finishStart({});
     await Promise.all([toPx, queuedPx]);

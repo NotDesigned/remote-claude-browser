@@ -2,6 +2,7 @@ import type { ScrollArea } from "@mirror/protocol";
 import { describe, expect, it } from "vitest";
 import { MARK_COLUMNS } from "./px-shift";
 import { areaAt, createPictureScroll, without } from "./px-scroll";
+import type { Under } from "./px-under";
 
 const WIDTH = 100;
 const HEIGHT = 600;
@@ -12,6 +13,10 @@ const ink = (y: number) => {
   return 40 + ((Math.imul(mixed ^ (mixed >>> 13), 0x297a2d39) >>> 24) % 199);
 };
 const PAPER = 250;
+/** Lines that a header or a button stands out from. */
+const light = (y: number) => 120 + ink(y) / 2;
+/** The page itself is seen there, under the picture. */
+const CLEAR = 0;
 
 /** A canvas that is one column of brightness, drawn into like a real one. */
 class FakeCanvas {
@@ -36,6 +41,9 @@ class FakeCanvas {
       fillStyle: "",
       fillRect: (_x: number, y: number, _w: number, h: number) => {
         for (let row = y; row < y + h; row++) at(row, PAPER);
+      },
+      clearRect: (_x: number, y: number, _w: number, h: number) => {
+        for (let row = y; row < y + h; row++) at(row, CLEAR);
       },
       drawImage: (source: FakeCanvas, ...box: number[]) => {
         const [sy, sh, dy, dh] =
@@ -62,8 +70,10 @@ const BUTTON = { x: 0, y: 300, w: WIDTH, h: 40 };
 
 interface Look {
   line?: (y: number) => number;
-  header?: boolean;
-  button?: boolean;
+  /** As much of it as this has slid in, or all. */
+  header?: boolean | number;
+  /** Whether it is there, or this far down. */
+  button?: boolean | number;
   /** Pixels of the picture to one of the page. */
   sharp?: number;
 }
@@ -75,8 +85,9 @@ function pictureAt(top: number, { line = ink, header = true, button, sharp = 1 }
   canvas.height = HEIGHT * sharp;
   canvas.pixels = canvas.pixels.map((_, row) => {
     const y = Math.floor(row / sharp);
-    if (header && y < HEADER) return 1;
-    if (button && y >= BUTTON.y && y < BUTTON.y + BUTTON.h) return 2;
+    if (header && y < (header === true ? HEADER : header)) return 1;
+    const at = button === true ? BUTTON.y : button;
+    if (at && y >= at && y < at + BUTTON.h) return 2;
     return line(y + top);
   });
   return canvas;
@@ -93,7 +104,7 @@ const area = (over: Partial<ScrollArea> = {}): ScrollArea => ({
   ...over,
 });
 
-function setup(areas = [area()], enabled = true, look: Look = {}) {
+function setup(areas = [area()], enabled = true, look: Look = {}, under?: Under | (() => Under)) {
   let clock = 0;
   const frames: (() => void)[] = [];
   const canvas = pictureAt(1000, look);
@@ -102,6 +113,7 @@ function setup(areas = [area()], enabled = true, look: Look = {}) {
     canvas: canvas as unknown as HTMLCanvasElement,
     size: () => ({ width: WIDTH, height: HEIGHT }),
     enabled: () => enabled,
+    ...(under && { under: typeof under === "function" ? under : () => under }),
     rest(picture) {
       rested.push(picture as unknown as FakeCanvas);
       canvas.pixels = [...(picture as unknown as FakeCanvas).pixels];
@@ -109,9 +121,24 @@ function setup(areas = [area()], enabled = true, look: Look = {}) {
     now: () => clock,
     nextFrame: (callback) => frames.push(callback),
   });
-  scroll.areas(areas);
+  /** The page is asked, and answers, with something new or as before. */
+  const answers = (next?: ScrollArea[]) => {
+    scroll.asked();
+    if (next) scroll.areas(next);
+    scroll.answered();
+  };
+  /** A picture that the page has not been asked about yet. */
+  const isNew = (top: number, look: Look = {}) => {
+    const picture = pictureAt(top, look);
+    const shown = scroll.picture(picture as unknown as CanvasImageSource, WIDTH, HEIGHT);
+    if (!shown) canvas.pixels = picture.pixels;
+    return shown;
+  };
+  answers(areas);
   return {
     scroll,
+    answers,
+    isNew,
     canvas,
     rested,
     frame(ms = 16) {
@@ -127,8 +154,12 @@ function setup(areas = [area()], enabled = true, look: Look = {}) {
       }
       return n;
     },
-    comes: (top: number, look: Look = {}) =>
-      scroll.picture(pictureAt(top, look) as unknown as CanvasImageSource, WIDTH, HEIGHT),
+    /** A picture, and the page is asked right after it. */
+    comes(top: number, look: Look = {}) {
+      const shown = isNew(top, look);
+      answers();
+      return shown;
+    },
   };
 }
 
@@ -159,6 +190,7 @@ describe("a picture that scrolls with the hand", () => {
     // The page has got to the first wheel: the hand stays where it is.
     expect(comes(1100)).toBe(true);
     expect(canvas.pixels[200]).toBe(ink(200 + 1150));
+    frame();
     expect(canvas.pixels[HEIGHT - 51]).toBe(ink(HEIGHT - 51 + 1150));
     expect(canvas.pixels[HEIGHT - 50]).toBe(PAPER);
     expect(comes(1150)).toBe(true);
@@ -168,65 +200,239 @@ describe("a picture that scrolls with the hand", () => {
     expect(comes(1150)).toBe(false);
   });
 
-  it("shows earlier pictures again when the hand turns back", () => {
-    const { wheel, frame, canvas, comes } = setup();
-    wheel(300);
-    comes(1300);
-    wheel(-300);
+  it("shows the page itself where no picture is, once that knows what is there", () => {
+    let knows: number | null = null;
+    const asked: unknown[] = [];
+    const { wheel, frame, canvas, comes } = setup(
+      [area()],
+      true,
+      {},
+      {
+        look: (_picture, at, down) => void asked.push(["look", at, down]),
+        show: (to) => (asked.push(to), knows),
+        lost: () => void asked.push("lost"),
+        stands: () => true,
+        end: () => {},
+      },
+    );
+    wheel(60);
     frame();
-    expect(canvas.pixels.slice(HEADER + 300)).toEqual(pictureAt(1000).pixels.slice(HEADER + 300));
-    expect(canvas.pixels[200]).toBe(ink(200 + 1000));
+    // The hand is followed before anything is looked for.
+    expect(asked).toEqual([]);
+    expect(canvas.pixels[HEIGHT - 61]).toBe(ink(HEIGHT - 61 + 1060));
+    wheel(40);
+    asked.length = 0;
+    frame();
+    expect(asked).toEqual([["look", 0, true], 100]);
+    expect(canvas.pixels.slice(HEIGHT - 100)).toEqual(Array<number>(100).fill(PAPER));
+    knows = 0;
+    frame();
+    // Without the last rows of the picture, which what lies next to it shades.
+    expect(canvas.pixels.slice(HEIGHT - 103)).toEqual(Array<number>(103).fill(CLEAR));
+    expect(canvas.pixels[HEIGHT - 104]).toBe(ink(HEIGHT - 104 + 1100));
+    expect(canvas.pixels[HEADER - 1]).toBe(1);
+    // Nor with the line that the picture ends within, which the page here has whole.
+    knows = 12;
+    frame();
+    expect(canvas.pixels.slice(HEIGHT - 112)).toEqual(Array<number>(112).fill(CLEAR));
+    expect(canvas.pixels[HEIGHT - 113]).toBe(ink(HEIGHT - 113 + 1100));
+    // Each picture says anew where the page is, and the hand may have turned back.
+    comes(1100);
+    wheel(-200);
+    asked.length = 0;
+    frame();
+    expect(asked).toEqual([["look", 100, false], -100]);
+    expect(canvas.pixels[HEADER]).toBe(CLEAR);
+    comes(1100, { line: (y) => ink(y + 77777) });
+    expect(asked).toContain("lost");
   });
 
-  it("shows an earlier picture at the size of the one that moves", () => {
-    // A page at rest has a picture with all the pixels of the screen; one that moves has fewer.
-    const { wheel, frame, canvas, comes } = setup([area()], true, { sharp: 3 });
-    wheel(260);
-    comes(1260);
-    wheel(-260);
-    frame();
-    expect(canvas.height).toBe(HEIGHT);
-    for (const y of [HEADER, 150, 299, 400]) expect(canvas.pixels[y]).toBe(ink(y + 1000));
+  it.each([
+    ["finds the place of the page itself while nobody scrolls", ink, true, 1],
+    // It shows another page, or another part of this one: what was found is none of it.
+    ["finds it again once another picture has come", (y: number) => ink(y + 77777), true, 2],
+    ["finds it again once the page has put another thread there", ink, false, 2],
+  ])("%s", (_, line, stands, places) => {
+    const asked: unknown[] = [];
+    let made = 0;
+    const { scroll, wheel, frame, isNew, comes, answers } = setup([area()], true, {}, () => {
+      const nth = ++made;
+      return {
+        look: () => void asked.push(`${nth} looks`),
+        show: () => (asked.push(`${nth} shows`), null),
+        lost: () => {},
+        stands: () => stands,
+        end: () => {},
+      };
+    });
+    isNew(1000);
+    // The page has not said yet what of this picture is its own.
+    scroll.prepare();
+    expect(asked).toEqual([]);
+    answers();
+    scroll.prepare();
+    expect(asked).toEqual(["1 looks"]);
+    if (line !== ink) comes(1000, { line });
+    for (let at = 0; at < 2; at++) {
+      wheel(-50);
+      frame();
+    }
+    expect(asked.slice(1)).toEqual([`${places} looks`, `${places} shows`]);
   });
 
   it("leaves in its place what comes over the page only as it scrolls", () => {
-    const { wheel, frame, canvas, comes, scroll } = setup();
+    const { wheel, frame, canvas, comes, isNew, answers } = setup();
     wheel(100);
     // On the picture before the page has named it, and on the next one.
-    comes(1100, { button: true });
-    scroll.areas([area({ still: [HEADER_BOX, BUTTON] })]);
+    isNew(1100, { button: true });
+    answers([area({ still: [HEADER_BOX, BUTTON] })]);
     wheel(60);
     frame();
     const shown = () =>
       canvas.pixels.map((pixel, y) => (pixel === 2 ? y : -1)).filter((y) => y >= 0);
     const place = Array.from({ length: BUTTON.h }, (_, at) => BUTTON.y + at);
     expect(shown()).toEqual(place);
-    // The text it lies over now is on an earlier picture.
-    expect(canvas.pixels[250]).toBe(ink(250 + 1160));
+    // The text it lies over on the picture is on none.
+    expect(canvas.pixels[250]).toBe(PAPER);
     comes(1160, { button: true });
     wheel(150);
     frame();
     expect(shown()).toEqual(place);
-    // The text it lay over then is on the first picture alone.
-    expect(canvas.pixels[150]).toBe(ink(150 + 1310));
+  });
+
+  it("moves the text of a picture once the page has answered about it, and of the one before till then", () => {
+    const { wheel, frame, canvas, isNew, answers, scroll } = setup();
+    /** The last row of the page's text on the canvas, the hand 300 px down. */
+    const end = () => {
+      frame();
+      return canvas.pixels.reduce((last, pixel, y) => (pixel === ink(y + 1300) ? y : last), 0);
+    };
+    wheel(300);
+    expect(end()).toBe(HEIGHT - 301);
+    isNew(1050);
+    expect(end()).toBe(HEIGHT - 301);
+    // It says nothing of what came after it was asked.
+    scroll.asked();
+    isNew(1100);
+    scroll.answered();
+    expect(end()).toBe(HEIGHT - 251);
+    answers();
+    expect(end()).toBe(HEIGHT - 201);
+  });
+
+  it("never moves what has come over the page, whatever the page has said of it so far", () => {
+    for (const button of [300, 470, 550])
+      for (const steps of [
+        [100, 100, 100],
+        [0, 0, 100, 60],
+        [4, 4, 4, 4, 4, 4],
+        [0, 30, 0, 30],
+      ]) {
+        const { wheel, frame, canvas, isNew, answers, scroll } = setup([area()], true, {
+          line: light,
+        });
+        const there = { button, line: light };
+        const place = Array.from({ length: BUTTON.h }, (_, at) => button + at);
+        const astray = () => {
+          frame();
+          return canvas.pixels.flatMap((pixel, y) => (pixel === 2 && !place.includes(y) ? y : []));
+        };
+        wheel(500);
+        let top = 1000;
+        const said = area({ still: [HEADER_BOX, { ...BUTTON, y: button }] });
+        steps.forEach((step, nth) => {
+          // Asked before it was there first, and answered after its picture has come.
+          scroll.asked();
+          isNew((top += step), there);
+          expect(astray(), `${button} ${steps.join(",")}`).toEqual([]);
+          if (nth === 1) scroll.areas([said]);
+          scroll.answered();
+          expect(astray(), `${button} ${steps.join(",")}`).toEqual([]);
+        });
+        // The text around it was on the pictures before.
+        expect(canvas.pixels[60]).toBe(light(60 + 1500));
+        answers();
+        isNew((top += 20), there);
+        expect(astray()).toEqual([]);
+        expect(canvas.pixels.filter((pixel) => pixel === 2)).toHaveLength(BUTTON.h);
+        // It goes, and is on the picture that came before the page was asked again, and on one after that.
+        answers([area({ still: [HEADER_BOX, { ...BUTTON, y: button, gone: true }] })]);
+        expect(astray()).toEqual([]);
+        isNew((top += 20), there);
+        answers();
+        expect(astray()).toEqual([]);
+      }
+  });
+
+  it("never moves a header that slides in", () => {
+    for (const slides of [
+      [10, 25, 35, 40],
+      [40, 40, 40, 40],
+      [3, 6, 9, 12, 15],
+    ])
+      for (const step of [6, 12, 25, 90]) {
+        const { wheel, frame, canvas, isNew, answers } = setup([area({ still: [] })], true, {
+          header: false,
+          line: light,
+        });
+        wheel(-400);
+        frame();
+        let top = 1000;
+        slides.forEach((header, nth) => {
+          isNew((top -= step), { header, line: light });
+          if (nth === 2) answers([area()]);
+          frame();
+          const seen = canvas.pixels.flatMap((pixel, y) => (pixel === 1 ? y : []));
+          expect(Math.max(-1, ...seen), `${slides.join(",")} ${step}`).toBeLessThan(header);
+        });
+      }
+  });
+
+  it("moves nothing that has come over the page since it was asked, when a scroll begins", () => {
+    const button = { button: true, line: light };
+    const seen = (canvas: FakeCanvas) => canvas.pixels.filter((pixel) => pixel === 2).length;
+    const { wheel, frame, canvas, comes, isNew, scroll } = setup([area()], true, { line: light });
+    isNew(1000, button);
+    let n = wheel(80);
+    frame();
+    expect(seen(canvas)).toBe(0);
+    // The rest of the page is as it was.
+    for (const y of [100, 480]) expect(canvas.pixels[y]).toBe(light(y + 1080));
+    // One scroll after the other, before the page has said more.
+    comes(1060, { line: light });
+    isNew(1080, button);
+    scroll.taken(n, true);
+    expect(isNew(1080, button)).toBe(false);
+    scroll.asked();
+    n = wheel(80);
+    frame();
+    expect(seen(canvas)).toBe(0);
+    for (const y of [100, 470]) expect(canvas.pixels[y]).toBe(light(y + 1160));
+    // Asked before the scroll, about the picture that this has begun on.
+    scroll.areas([area({ top: 1080, still: [HEADER_BOX, BUTTON] })]);
+    scroll.answered();
+    frame();
+    for (const y of [100, 510]) expect(canvas.pixels[y]).toBe(light(y + 1160));
+    expect(canvas.pixels.flatMap((pixel, y) => (pixel === 2 ? y : []))[0]).toBe(BUTTON.y);
+    expect(seen(canvas)).toBe(BUTTON.h);
   });
 
   it("does not go back when something comes over the page far ahead of its picture", () => {
-    const { wheel, frame, canvas, scroll } = setup();
+    const { wheel, frame, canvas, answers } = setup();
     wheel(390);
     frame();
     const before = canvas.pixels[60];
     expect(before).toBe(ink(60 + 1390));
-    scroll.areas([area({ still: [HEADER_BOX, BUTTON] })]);
+    answers([area({ still: [HEADER_BOX, BUTTON] })]);
     frame();
     expect(canvas.pixels[60]).toBe(before);
   });
 
   it("takes for text again what a header that has gone lay over, once a picture says so", () => {
-    const { wheel, frame, canvas, comes, scroll } = setup();
+    const { wheel, frame, canvas, comes, answers } = setup();
     wheel(100);
     // It has been told to go, and is on the picture still.
-    scroll.areas([area({ still: [] })]);
+    answers([area({ still: [{ ...HEADER_BOX, gone: true }] })]);
     comes(1100);
     wheel(50);
     frame();
@@ -254,6 +460,16 @@ describe("a picture that scrolls with the hand", () => {
     comes(1540, { line });
     scroll.taken(last, true);
     expect(rested).toHaveLength(1);
+  });
+
+  it("leaves its last picture whole when the person goes to another tab", () => {
+    const { wheel, frame, canvas, scroll } = setup();
+    const before = [...canvas.pixels];
+    wheel(300);
+    frame();
+    expect(canvas.pixels).toContain(PAPER);
+    scroll.dispose();
+    expect(canvas.pixels).toEqual(before);
   });
 
   it("forgets its pictures when the page shows something else", () => {

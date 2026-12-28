@@ -113,18 +113,16 @@ const READ = `(document) => Object.fromEntries([...document.querySelectorAll("p[
 ]))`;
 const COPY = `document.querySelector("#mirror-host .mirror-stage:not([data-parked]) iframe").contentDocument`;
 type Lines = Record<string, string[]>;
-/** Until each line rests on one text, and then: the copy is as the page. */
+/** Until each line rests on one text, which a fade that has just begun looks like: the copy is as the page. */
 async function rests(tab: string, when: string) {
-  const inPage = await waitFor(
+  const inPage = async () => (await viewer.remote(tab, `(${READ})(document)`)) as Lines;
+  await waitFor(
     `the page ${when}`,
-    async () => {
-      const lines = (await viewer.remote(tab, `(${READ})(document)`)) as Lines;
-      return Object.values(lines).every((texts) => texts.length === 1) ? lines : undefined;
-    },
+    async () => Object.values(await inPage()).every((texts) => texts.length === 1) || undefined,
     { timeoutMs: 10_000, pollMs: 50 },
   );
   await delay(1_000);
-  assert.deepEqual(await page.evaluate(`(${READ})(${COPY})`), inPage, `the copy ${when}`);
+  assert.deepEqual(await page.evaluate(`(${READ})(${COPY})`), await inPage(), `the copy ${when}`);
   console.log(`ok  ${when}`);
 }
 /** How long each line of the copy had two texts to read, in the seconds after the page's change. */
@@ -158,6 +156,37 @@ try {
       assert(ms <= MAX_BOTH_MS, `${what}: "${line}" had two texts to read for ${ms} ms`);
     await rests(lines, `after ${what}`);
   }
+  // The copy goes on behind the page's picture, where nobody sees it move.
+  const pictured = (on: boolean) =>
+    viewer
+      .send({ t: "mode", tab: lines, mode: on ? "px" : "dom" })
+      .then(() =>
+        page.waitForSelector("canvas.px-canvas", { state: on ? "attached" : "detached" }),
+      );
+  const moving = () =>
+    page.evaluate(
+      `${COPY}.getAnimations({ subtree: true }).filter((one) => one.playState === "running").length`,
+    );
+  await viewer.remote(
+    lines,
+    "turns.animate({ rotate: ['0deg', '1deg'] }, { duration: 500, iterations: Infinity }); 0",
+  );
+  await waitFor("what never ends", async () => (await moving()) === 1 || undefined, {
+    timeoutMs: 5_000,
+    pollMs: 50,
+  });
+  await pictured(true);
+  assert.equal(await moving(), 0, "something moves behind the picture");
+  await viewer.remote(lines, "next(0); 0");
+  await delay(100);
+  assert.equal(await moving(), 0, "something begins to move behind the picture");
+  await rests(lines, "behind its picture");
+  // The copy has the page's last changes as it is seen again, long after the page has shown them.
+  await viewer.remote(lines, "next(0); 0");
+  await delay(500);
+  await pictured(false);
+  assert.equal(await moving(), 1, "what never ends goes on");
+  await rests(lines, "after its picture");
   await page.reload();
   await viewer.shows("lines");
   await rests(lines, "in a workbench opened later");

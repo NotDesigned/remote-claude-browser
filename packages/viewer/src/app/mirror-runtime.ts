@@ -31,6 +31,8 @@ import { createDownloadNotices } from "../auto-download";
 import { isStale } from "../build-skew";
 import { createClipboardWriter } from "../chrome/clipboard";
 import { clientGatewayUrl, preferredPxQuality, type ViewMode } from "../client-session";
+import { createCalm, STIRS, type Calm } from "../calm";
+import { changedIn } from "../mirror-parts";
 import { createServerClock } from "../clock";
 import { attachMirrorInput } from "../input";
 import { externalLink } from "../input/default-actions";
@@ -43,7 +45,7 @@ import {
   type HybridLab,
 } from "../input/hybrid-input";
 import { createKeyboardReveal, focusedCaretLine } from "../input/keyboard-reveal";
-import { pressServesTyping } from "../input/page-controls";
+import { opensList, pressServesTyping } from "../input/page-controls";
 import { FIXTURE_TAB, replayFixture } from "./fixture-replay";
 import type { VoiceLink } from "../media/voice";
 import { createMirror } from "../mirror";
@@ -59,7 +61,7 @@ import {
   watchReplayScrollRestores,
 } from "../pipeline/scroll";
 import { atEnd, holdSight, scrolledInSight } from "../pipeline/sight";
-import { createPresentation, editingIn } from "../presentation";
+import { createPresentation, editingIn, typingInPage } from "../presentation";
 import {
   createLatencyProbe,
   createPictureLatencyProbe,
@@ -76,6 +78,8 @@ import { viewStorage } from "./view-storage";
 
 /** How long after a click on a mirror file input the page's file request belongs to that click. */
 const MIRROR_PICKER_WINDOW_MS = 5_000;
+/** The page has answered by then what somebody did last, as with a menu, and that is here. */
+const ANSWERED_MS = 2_000;
 /** Acks the inputlab keeps for smokes to read, newest last. */
 const INPUT_LAB_LOG = 4_000;
 /**
@@ -219,6 +223,8 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   const isDriver = () => presentation.isDriver();
   const replayNode = (id: number) => mirror.getReplayer()?.getMirror().getNode(id) ?? null;
   const replayNodeId = (node: Node) => mirror.getReplayer()?.getMirror().getId(node) ?? -1;
+  /** What the replay has at a point of the page, whose picture was pressed there. */
+  const replayAt = (x: number, y: number) => presentation.copy()?.elementFromPoint(x, y) ?? null;
   /** The press under way serves typing, and so does its release. */
   let typingPress = false;
   /**
@@ -230,6 +236,13 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   const sendDomInput = (input: InputUp): boolean => {
     const goes = presentation.inputGoes(input.tab, "dom");
     if (goes === "nowhere") return false;
+    // Behind its picture the page is scrolled by that, but for what a field there scrolls itself.
+    if (
+      input.t === "scroll" &&
+      presentation.pictured(input.tab) &&
+      !presentation.fields.scrolls(replayNode(input.nodeId))
+    )
+      return false;
     const epoch = mirror.getEpoch(input.tab);
     // Another tab was chosen, and the page still in view until its own comes is not that tab's.
     if (epoch === undefined) {
@@ -405,8 +418,12 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       }
     },
   });
+  /** Who wants to know that other text fields are seen through the page's picture. */
+  const fieldListeners = new Set<() => void>();
   /** The scroller that the page moved last. */
   let placed: number | null = null;
+  /** The one that is where a scroll of the picture over it is. */
+  let underPicture: Element | null = null;
   const scroll = createScrollFilter({
     send: sendDomInput,
     position: (nodeId) => replayScrollPosition(mirror.getReplayer(), nodeId),
@@ -423,6 +440,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     place(nodeId, x, y) {
       placed = nodeId;
       const scroller = replayScrollerElement(mirror.getReplayer(), nodeId);
+      if (scroller !== null && scroller === underPicture) return true;
       scroller?.scrollTo({ left: x, top: y, behavior: "instant" });
       return scroller !== null;
     },
@@ -520,11 +538,25 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         .map((cursor) => [cursor.tab, cursor.epoch, cursor.nextSeq] as [string, number, number]),
     });
   };
+  const calm: Calm = createCalm(
+    window,
+    () => presentation.busy(),
+    () => mirror.wake(),
+  );
   const mirror = createMirror({
     container: host,
     pipeline,
     // Each hidden tab costs this browser its page's memory, which a phone has least of.
     parkedTabs: phone ? 1 : 2,
+    calm,
+    rests: (replayer, data) =>
+      calm.still(ANSWERED_MS) &&
+      hybridInput.idle() &&
+      !data.some((event) =>
+        changedIn(event).some((id) =>
+          presentation.fields.touches(replayer.getMirror().getNode(id) as Node | null),
+        ),
+      ),
     restoreHooks,
     arriving: () => socket?.receiving === true,
     rtc: {
@@ -542,6 +574,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       resync.recovered(snapshot.tab);
       presentation.snapshotApplied(snapshot);
     },
+    onStyled: () => presentation.styled(),
     onViewportResized(tab, size) {
       if (!disposed) presentation.remoteViewport(tab, size);
     },
@@ -565,6 +598,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       sequencer.applied(tab, epoch, nextSeq);
       // The field may have grown a line, or the page moved it.
       keyboardReveal.update();
+      presentation.changed();
       // The page may have changed the field by itself (a late clear): reseed once per frame.
       if (replayAppliedFrame === null && isDriver())
         replayAppliedFrame = requestAnimationFrame(() => {
@@ -647,6 +681,12 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       const unlock = () => options.voice()?.unlock();
       frame?.addEventListener("pointerdown", unlock, true);
       frame?.addEventListener("keydown", unlock, true);
+      // What is done to the page itself, as in a field that is seen through its picture, finds it as it is.
+      const touched = (event: Event) => {
+        calm.stir(event);
+        mirror.wake();
+      };
+      for (const type of STIRS) frame?.addEventListener(type, touched, true);
       const compositionChange = () => (composedAt = performance.now());
       const compositionEnd = () => {
         if (composedAt === null) return;
@@ -670,6 +710,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
         if (hybridInput.composing()) sequencer.lose(tab);
         frame?.removeEventListener("pointerdown", unlock, true);
         frame?.removeEventListener("keydown", unlock, true);
+        for (const type of STIRS) frame?.removeEventListener(type, touched, true);
         frame?.removeEventListener("compositionstart", compositionChange, true);
         frame?.removeEventListener("compositionupdate", compositionChange, true);
         frame?.removeEventListener("compositionend", compositionEnd, true);
@@ -679,10 +720,26 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       const detachInput = attachMirrorInput({
         replayer,
         tab,
-        watch: options.watchInput,
+        watch(doc) {
+          const stops = [options.watchInput(doc), presentation.passScrolls(doc)];
+          doc.addEventListener("input", presentation.changed, true);
+          return () => {
+            for (const stop of stops) stop();
+            doc.removeEventListener("input", presentation.changed, true);
+          };
+        },
+        picture: {
+          keyboard: () => presentation.keyboard(),
+          sees: (field) => presentation.fields.has(field),
+          onFields(listener) {
+            fieldListeners.add(listener);
+            return () => fieldListeners.delete(listener);
+          },
+        },
         hybrid: hybridInput,
         acks: {
           pressOutstanding: () => sequencer.pressOutstanding(tab),
+          outstanding: () => sequencer.outstanding(tab) > 0,
           subscribe: (listener) =>
             sequencer.subscribe((settled) => {
               if (settled.tab === tab) listener(settled);
@@ -720,11 +777,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   const presentation = createPresentation({
     host,
     mirror,
-    // The picture's input: a point in it, or a key for it, is only good now.
-    send: (message) =>
-      isInputUp(message) && isAckedInput(message)
-        ? sequencer.push({ msg: message, now: true, epoch: undefined, keep: false })
-        : transmit(message),
+    send: transmit,
     entryTab: new URLSearchParams(window.location.search).get("tab"),
     entryMode: options.entryMode,
     preferredQuality: () => preferredPxQuality(viewStorage()),
@@ -732,7 +785,21 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     onTab: (tab) => dispatch({ type: "active-tab", tab }),
     onViewMode: (mode) => dispatch({ type: "view-mode", mode }),
     onTabMode: (tab, mode) => dispatch({ type: "tab-mode", tab, mode }),
-    hold,
+    pictureInput(message, now) {
+      // Only a press that sends what is typed leaves the page's field its focus (beforePress).
+      if (message.t === "ptr" && message.kind === "down") typingPress = typingInPage(host);
+      // A point in the picture, or a key for it, is good now, or a moment later. A press that sends
+      // what is typed waits with that, in its turn.
+      const waits = message.t === "ptr" && isAckedInput(message) && typingPress;
+      if (!now && !waits) {
+        if (presentation.brieflyLost()) hold(message);
+        return;
+      }
+      if (!isAckedInput(message)) return void transmit(message);
+      const epoch = now ? undefined : mirror.getEpoch(message.tab);
+      const msg = message.t === "ptr" ? { ...message, epoch } : message;
+      sequencer.push({ msg, now, epoch, keep: waits });
+    },
     onGone() {
       waiting = [];
       dispatch(connection);
@@ -744,6 +811,36 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       else waiting = [];
       // Said once more as the runtime stops, when nothing takes input any longer.
       if (options.isMounted()) options.dispatch({ type: "input-ready", ready });
+    },
+    onPlaced(scroller, top) {
+      underPicture = scroller;
+      const replayer = mirror.getReplayer();
+      const at = replayer && replayScroller(replayer, scroller);
+      if (at) scroll.matched(at.nodeId, at.read(), top);
+    },
+    onReleased: () => (underPicture = null),
+    onFitted(scroller) {
+      const replayer = mirror.getReplayer();
+      const at = replayer && replayScroller(replayer, scroller);
+      if (at) scroll.expectReplayScroll(at.nodeId, at.read().x, at.read().y);
+    },
+    typing: () => !hybridInput.idle(),
+    typed() {
+      const tab = activeTab();
+      if (tab === null) return () => true;
+      const last = sequencer.lastStamped(tab);
+      return () => sequencer.lastStamped(tab) - sequencer.outstanding(tab) >= last;
+    },
+    calm,
+    onFields: () => fieldListeners.forEach((listener) => listener()),
+    beforePress({ x, y }) {
+      // What is under the hand is looked for in the page as it is now.
+      mirror.wake();
+      hybridInput.flush();
+      const at = replayAt(x, y);
+      if (at !== null && opensList(at)) presentation.fields.stepAside();
+      // A field that is pressed on the picture is not seen through it: the hidden one types there.
+      return typingInPage(host) && at !== null && hybridInput.pressed(at);
     },
     onPaint: () => {
       paintedFrames++;
@@ -846,6 +943,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       document.removeEventListener("keyup", revealOnInput, true);
       window.removeEventListener("resize", presentation.resized);
       options.voice()?.setSender(null);
+      calm.dispose();
       presentation.dispose();
       hybridInput.dispose();
       if (replayAppliedFrame !== null) cancelAnimationFrame(replayAppliedFrame);
@@ -902,14 +1000,19 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
       case "resync":
       case "caught-up":
       case "subtree":
-      case "mode":
       case "vid-cfg":
       case "px-areas":
+      case "px-asked":
       case "px-scrolled":
       case "view-ok":
       case "rtc-sig":
       case "pong":
         presentation.handle(message);
+        break;
+      case "mode":
+        presentation.handle(message);
+        // The page that waits behind its picture is what is seen now.
+        if (message.mode === "dom") socket?.read();
         break;
       case "delta":
         latency.received(message);
@@ -1013,6 +1116,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     visible: !document.hidden,
     phone,
     onHidden(hidden) {
+      mirror.wake();
       mirror.hidden(hidden);
       if (!hidden) presentation.shown();
     },
@@ -1024,6 +1128,12 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     },
     onSpeedSample: (sample) => dispatch({ type: "speed", bps: sample }),
     resumeParam: presentation.resumeParam,
+    pictureFirst: presentation.pictureFirst,
+    readLater() {
+      if (!presentation.busy()) return false;
+      calm(() => socket?.read());
+      return true;
+    },
     inputParam: () => encodeResumeCursors(sequencer.cursors()),
     onStateChange(state, reconnected, away) {
       if (disposed) return;

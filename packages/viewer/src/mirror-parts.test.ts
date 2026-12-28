@@ -1,7 +1,7 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventType, IncrementalSource, type Down, type eventWithTime } from "@mirror/protocol";
-import { createChangeParts } from "./mirror-parts";
+import { changedIn, createChangeParts, TOGETHER_MS } from "./mirror-parts";
 
 type Delta = Extract<Down, { t: "delta" }>;
 
@@ -18,6 +18,7 @@ const delta = (seq: number, ...data: object[]): Delta => ({
 /** One of those of a change that left the page's scroller 8 at 500. */
 const part = (more = true) => ({
   source: IncrementalSource.Mutation,
+  ...{ adds: [], removes: [], texts: [], attributes: [] },
   ...(more && { more: [{ id: 8, x: 0, y: 500, height: 9_000 }] }),
 });
 const scroll = (y = 500, id = 8) => ({ source: IncrementalSource.Scroll, id, x: 0, y });
@@ -25,14 +26,15 @@ const scroll = (y = 500, id = 8) => ({ source: IncrementalSource.Scroll, id, x: 
 function setup() {
   const applied: number[] = [];
   let frames: (() => void)[] = [];
+  const page = { rests: false };
   const parts = createChangeParts({
+    rests: () => page.rests,
     // Those from 100 on are for another tab.
     apply: ({ seq }) => seq < 100 && applied.push(seq) > 0,
     nextFrame: (shown) => void frames.push(shown),
   });
   return {
-    parts,
-    applied,
+    ...{ page, parts, applied },
     /** The browser shows what is there. */
     frame() {
       const due = frames;
@@ -104,5 +106,93 @@ describe("the parts of a large change", () => {
     expect(applied).toEqual([1, 2, 3, 4, 6]);
     frame();
     expect(applied).toEqual([1, 2, 3, 4, 6, 7]);
+  });
+});
+
+describe("the changes of a page that nobody sees", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+  const texts = (count: number, value = "a word") => ({
+    source: IncrementalSource.Mutation,
+    ...{ adds: [], removes: [], attributes: [] },
+    texts: Array.from({ length: count }, (_, id) => ({ id, value })),
+  });
+  /** Of a page at rest that has taken the first three. */
+  const resting = () => {
+    const all = setup();
+    all.page.rests = true;
+    for (const seq of [1, 2, 3]) all.parts.take(delta(seq, texts(1)));
+    expect(all.applied).toEqual([]);
+    return all;
+  };
+
+  it("are applied together after a while, in their order", () => {
+    const { parts, applied } = resting();
+    vi.advanceTimersByTime(TOGETHER_MS - 1);
+    expect(applied).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(applied).toEqual([1, 2, 3]);
+    parts.take(delta(4, texts(1)));
+    vi.advanceTimersByTime(TOGETHER_MS);
+    expect(applied).toEqual([1, 2, 3, 4]);
+  });
+
+  it("are there at once when somebody does something, or something else comes that is seen", () => {
+    const woken = resting();
+    woken.parts.wake();
+    expect(woken.applied).toEqual([1, 2, 3]);
+    const { page, parts, applied } = resting();
+    page.rests = false;
+    parts.take(delta(4, texts(1)));
+    expect(applied).toEqual([1, 2, 3, 4]);
+    vi.advanceTimersByTime(TOGETHER_MS);
+    expect(applied).toHaveLength(4);
+  });
+
+  it("do not wait when there are many of them, or much text", () => {
+    for (const much of [texts(400), texts(1, "a".repeat(100_000))]) {
+      const { parts, applied } = resting();
+      parts.take(delta(4, much));
+      expect(applied).toEqual([1, 2, 3, 4]);
+    }
+    // Counted anew then.
+    const { parts, applied } = resting();
+    parts.wake();
+    parts.take(delta(4, texts(399)));
+    expect(applied).toEqual([1, 2, 3]);
+  });
+
+  it("are applied when something asks where the page stands, given up once, and forgotten with it", () => {
+    const settled = resting();
+    settled.parts.settle();
+    expect(settled.applied).toEqual([1, 2, 3]);
+    const drained = resting();
+    expect(drained.parts.drain().map(({ seq }) => seq)).toEqual([1, 2, 3]);
+    const forgotten = resting();
+    forgotten.parts.reset();
+    vi.advanceTimersByTime(2 * TOGETHER_MS);
+    expect([drained.applied, forgotten.applied]).toEqual([[], []]);
+  });
+
+  it("show the parts of a large change a frame each all the same", () => {
+    const { parts, applied, frame } = resting();
+    parts.take(delta(4, part()));
+    parts.take(delta(5, part(false)));
+    parts.wake();
+    expect(applied).toEqual([1, 2, 3, 4]);
+    frame();
+    expect(applied).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it("say what they change something of, or in", () => {
+    const mutation = {
+      source: IncrementalSource.Mutation,
+      adds: [{ parentId: 1, nextId: null, node: { id: 9 } }],
+      removes: [{ parentId: 2, id: 8 }],
+      texts: [{ id: 3, value: "" }],
+      attributes: [{ id: 4, attributes: {} }],
+    };
+    const [first, second] = delta(1, mutation, { source: IncrementalSource.Input, id: 5 }).data;
+    expect([changedIn(first!), changedIn(second!)]).toEqual([[1, 2, 3, 4], [5]]);
   });
 });

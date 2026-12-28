@@ -14,6 +14,7 @@ export * from "./wire";
 export * from "./api";
 export * from "./editable";
 export * from "./sheets";
+export * from "./text-fields";
 export * from "./voice";
 export * from "./notify";
 export * from "./passkey";

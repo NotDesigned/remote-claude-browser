@@ -23,6 +23,27 @@
 
 无
 
+## [0.20.0] - 2026-12-28
+
+### 新增
+
+- 画面模式下可以直接在网页的输入框里打字：字马上出现，拼音直接显示在输入框里，断线时打的字也会保留。
+
+### 变更
+
+- 滚动时，画面还没到的地方先显示网页内容，不再是大片空白。
+- 切换标签页，马上看到上次的画面；连续切换几个标签页时，要看的页面来得更快。
+- 从画面模式切回页面模式更快，网页已经在后面准备好了。
+- 手机键盘弹出时，网页的发送按钮不再被挡住。
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
 ## [0.19.8] - 2026-12-28
 
 ### 新增
@@ -1643,7 +1664,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.8...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.8...v0.20.0
 [0.19.8]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.7...v0.19.8
 [0.19.7]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.6...v0.19.7
 [0.19.6]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.5...v0.19.6

@@ -2070,6 +2070,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     }
     if ([...event.key].length === 1 && !shortcut) {
       session.lastKey = { key: { key: event.key, shift: event.shiftKey }, event };
+      // One of its own, be it the same as a word that was sent in the middle.
+      session.cutAt = Number.NEGATIVE_INFINITY;
       return;
     }
     session.lastKey = null;
@@ -2299,11 +2301,17 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const did = sends ? emptiesAt(session) : "kept";
     entered(session, sends ? "send" : "control", session.composing ? "kept" : did);
     if (mark !== null && session.composing) {
-      // The word is sent as it stands. An editor's IME, which has the focus still, would go on with it: its
-      // composition ends as the field is written, and its next letters are of the next message.
+      // The word is sent as it stands. The IME of a field that has the focus still, as an editor, or any on a
+      // picture, would go on with it: its composition ends as the field is written, and its next letters are
+      // of the next message.
       mark.late = mark.guesses.find((guess) => guess.did === did);
       session.composing = false;
       showLate(session);
+      if (session.field.kind === "value") {
+        const { text, anchor, head } = session.field.read();
+        session.field.write("", { anchor: 0, head: 0 });
+        session.field.write(text, { anchor, head });
+      }
     }
     showModel(session);
     if (!sends) return;

@@ -38,7 +38,7 @@ describe("parked pages", () => {
     const b2 = page("b");
     parked.park(b2);
     expect(destroyed).toEqual(["a", "b"]);
-    expect(parked.peek("b")).toBe(b2);
+    expect(parked.take("b")).toBe(b2);
   });
 
   it("hands a page back, and lets go of tabs that are gone", () => {

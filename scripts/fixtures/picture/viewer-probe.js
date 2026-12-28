@@ -31,7 +31,8 @@
         if (entry.binary) {
           const view = new DataView(data);
           if (view.getUint8(0) === 0x56) entry.seq = view.getUint32(4 + view.getUint16(2) + 4);
-        }
+        } else if (data.startsWith('{"t":"px-asked"'))
+          entry.answer = data.includes('"answered":true');
         probe.got.push(entry);
       });
     }
@@ -40,6 +41,41 @@
       if (kind) probe.sent.push({ at: now(), kind, bytes: data.length });
       super.send(data);
     }
+  };
+
+  const page = () => {
+    const replay = document.querySelector("#mirror-host .mirror-stage:not([data-parked]) iframe");
+    const page = replay?.contentDocument;
+    return page?.querySelector("iframe")?.contentDocument ?? page;
+  };
+  /**
+   * The lines that the copy under the picture has, which may be only some of the page's, and where
+   * they lie in it. Measured again only when there are others (the copy is as high as the page before
+   * it has them all): asking it at each frame what is where took a slow machine a third of its frames.
+   */
+  let copied = {};
+  const linesOf = (thread) => {
+    const [height, count] = [thread.scrollHeight, thread.childElementCount];
+    if (copied.thread !== thread || copied.height !== height || copied.count !== count) {
+      const { top } = thread.getBoundingClientRect();
+      const lines = Array.from(thread.querySelectorAll(".row"), (line) => {
+        const bits = [...line.children].slice(1, 13);
+        const row = bits.reduce((row, bit, at) => row | (bit.className === "on" ? 1 << at : 0), 0);
+        return { row, top: line.getBoundingClientRect().top - top };
+      });
+      copied = { thread, height, count, lines };
+    }
+    return copied.lines;
+  };
+  /** Those of them that are in sight, and where each begins. */
+  const replayed = (height) => {
+    const thread = page()?.getElementById("thread");
+    if (!thread) return [];
+    const lines = linesOf(thread);
+    const from = thread.getBoundingClientRect().top;
+    return lines
+      .map(({ row, top }) => ({ row, y: Math.round(from + top) }))
+      .filter(({ y }) => y > HEADER + 4 - ROW && y < height - DOCK);
   };
 
   const strip = document.createElement("canvas");
@@ -53,6 +89,8 @@
     ink.drawImage(source, LEFT * scale, 0, shown * scale, sourceHeight, 0, 0, shown, height);
     const { data } = ink.getImageData(0, 0, strip.width, height);
     const dark = (cell, y) => data[(y * strip.width + cell * CELL + CELL / 2) * 4] < 128;
+    /** The page itself is seen there, under the picture. */
+    const clear = (y) => data[(y * strip.width + CELL / 2) * 4 + 3] === 0;
     const tops = [];
     let covered = 0;
     const first = HEADER + 2;
@@ -61,6 +99,7 @@
       // The clock goes from white to black where a line begins.
       if (!dark(0, y) || dark(0, y - 1)) continue;
       const at = Math.min(y + 12, last - 1);
+      if (clear(y) || clear(at)) continue;
       let row = 0;
       let parity = 0;
       for (let bit = 0; bit < 12; bit++)
@@ -72,6 +111,12 @@
       covered += Math.min(ROW, last - y);
       tops.push(row * ROW - y + HEADER);
     }
+    if (Array.from({ length: last - first }, (_, y) => first + y).some(clear))
+      for (const { row, y } of replayed(height)) {
+        if (y <= first || y >= last || !clear(y)) continue;
+        covered += Math.min(ROW, last - y);
+        tops.push(row * ROW - y + HEADER);
+      }
     const pixel = (x, y) => [
       ...data.slice((y * strip.width + x) * 4, (y * strip.width + x) * 4 + 3),
     ];
@@ -131,6 +176,12 @@
         pixels: at.canvas.width,
       }
     );
+  };
+
+  probe.replayed = () => {
+    const [{ row, y }] = replayed(innerHeight);
+    const fitted = page().querySelectorAll("[data-mirror-bar]").length;
+    return { top: row * ROW - y + HEADER, fitted };
   };
 
   if (window.VideoDecoder) {
