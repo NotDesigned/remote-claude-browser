@@ -25,6 +25,7 @@ export interface SimParams {
   trip?: number;
   work?: number;
   clear?: number;
+  mount?: number;
   refuse?: 1;
   focus?: 0 | 1;
   layout?: "class" | "eased" | "move";

@@ -260,13 +260,24 @@ describe("what scrolls inside another document", () => {
         { ...inner, x: 101, y: 60, w: 299, h: 390, still: [{ x: 100, y: 60, w: 300, h: 30 }] },
         ...page,
       ],
-      // The text fields too: the second is further down.
-      fields: [composer, { x: 111, y: 440, w: 199, h: 10 }],
+      // Not its text fields: what is typed in the copy of another origin's page does not reach that.
+      fields: [composer],
       ms: 6,
     });
     expect(asked).toEqual(["page/", "artifact-session/artifact"]);
     // Quickly, nothing is said of those.
     expect(await read(true)).not.toHaveProperty("fields");
+  });
+
+  it("has the text fields of a frame of the same origin, cut to what is in view", async () => {
+    const { read } = setup({ "page/": page, "page/artifact": [] }, [], {
+      "page/artifact": [
+        { x: 10, y: 400, w: 200, h: 24 },
+        { x: 10, y: 900, w: 200, h: 24 },
+      ],
+    });
+    // The second is further down.
+    expect((await read()).fields).toEqual([{ x: 111, y: 440, w: 199, h: 10 }]);
   });
 
   it("is asked of a frame without a target of its own too, and three documents deep", async () => {

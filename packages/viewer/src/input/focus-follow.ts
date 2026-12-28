@@ -248,10 +248,14 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
     carryInto(field, gone);
   };
 
-  /** The field here lacks some of what the hidden one was given, or its caret is not at the end of it. */
+  /**
+   * The field here lacks some of what the hidden one was given, or its caret is not at the end of it. A word
+   * that is composed there still ends as the focus goes: its letters would stand in the page as they are.
+   */
   const isBehind = (focus: RemoteFocus): boolean => {
     const field = hiddenHasFocus() ? mirrorField(focus) : null;
     if (field === null) return false;
+    if (options.hiddenKeyboard()?.composing?.() === true) return true;
     if (options.outstanding() || told === undefined) return true;
     if (told?.node !== focus.id) return false;
     const text = textOf(field);

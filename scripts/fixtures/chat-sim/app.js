@@ -19,6 +19,7 @@ const options = {
   focus: params.has("focus") ? params.get("focus") === "1" : !isPhone,
   layout: params.get("layout") ?? "class",
   refuse: params.get("refuse") === "1",
+  mount: number("mount", 0),
 };
 
 /** The colours of code are the page's own, not the style sheet's. */
@@ -96,15 +97,28 @@ const delay = (ms) => new Promise((done) => setTimeout(done, ms));
 function send(text) {
   if (options.refuse) return Infinity;
   window.sentMessages.push(text);
-  const isFirst = page.conversation === null;
-  if (isFirst) {
+  if (page.conversation === null) {
     // The first message makes the conversation: another address and another composer, in this document.
-    history.pushState(null, "", `${page.path}/new-${Date.now().toString(36)}${location.search}`);
-    show();
+    const path = `${page.path}/new-${Date.now().toString(36)}${location.search}`;
+    const begin = () => {
+      history.pushState(null, "", path);
+      show();
+      goOn(text);
+    };
+    if (options.mount === 0) begin();
+    else {
+      page.composer.unmount();
+      page = null;
+      setTimeout(begin, options.mount);
+    }
+    return null;
   }
+  goOn(text);
+  return options.clear;
+}
+function goOn(text) {
   if (options.focus) page.composer.view.focus();
   void converse(page, text);
-  return isFirst ? null : options.clear;
 }
 
 async function converse(page, text) {

@@ -88,6 +88,8 @@ function setup(
     focus: vi.fn(() => (hiddenFocused = true)),
     hasFocus: () => hiddenFocused,
     blur: vi.fn(() => (hiddenFocused = false)),
+    isComposing: false,
+    composing: () => hidden.isComposing,
   };
   const focusMirror = vi.fn();
   const press = { outstanding: false };
@@ -284,6 +286,22 @@ describe("focus following", () => {
       follower.look();
       expect(next.focus).not.toHaveBeenCalled();
       typed.outstanding = false;
+      follower.settled({ node: 6, len: 0, hash: editHash(""), sel: [0, 0] });
+      expect(next.focus).toHaveBeenCalledOnce();
+    });
+
+    it("ends no word that is composed in the hidden field as the new one comes", async () => {
+      const { doc, field, follower, hidden, nodes, picture } = stranded(false);
+      picture.lies = true;
+      doc.fire("focusout", { target: field, relatedTarget: null });
+      await Promise.resolve();
+      hidden.isComposing = true;
+      const next = new FakeElement("INPUT", doc);
+      nodes.set(6, next);
+      follower.settled({ node: 6, len: 0, hash: editHash(""), sel: [0, 0] });
+      follower.remoteFocus({ id: 6, editable: true });
+      expect(next.focus).not.toHaveBeenCalled();
+      hidden.isComposing = false;
       follower.settled({ node: 6, len: 0, hash: editHash(""), sel: [0, 0] });
       expect(next.focus).toHaveBeenCalledOnce();
     });
