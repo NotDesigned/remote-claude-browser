@@ -346,6 +346,8 @@ describe("lines Enter broke in the page's field", () => {
     expect(inBlock("one\ntwo", "one\ntwo\n", end(7))).toBeNull();
     // The caret is above it.
     expect(inBlock("one\n```\na", "one\na\n", end(3))).toBeNull();
+    // A rule, which has no lines.
+    expect(inBlock("one\n---\n", "one\n\n", end(8))).toBeNull();
   });
 
   it("knows any other change", () => {

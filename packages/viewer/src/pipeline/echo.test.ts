@@ -68,6 +68,7 @@ function mutationEvent(
     nextId: number | null;
     node: { id: number; type: number; textContent?: string };
   }> = [],
+  removes: Array<{ id: number; parentId: number }> = [],
 ): eventWithTime {
   return {
     type: EventType.IncrementalSnapshot,
@@ -76,7 +77,7 @@ function mutationEvent(
       source: IncrementalSource.Mutation,
       texts,
       attributes: [],
-      removes: [],
+      removes,
       adds,
     },
   } as eventWithTime;
@@ -559,6 +560,47 @@ describe("F5 native local typing echo", () => {
     // Sent: latched until the rebuild that answers it.
     echo(mutationEvent([{ id: 31, value: "xyz" }]), { nowMs: time } as never);
     expect(reconcile).toHaveBeenCalledTimes(3);
+    echo.reset();
+  });
+
+  it("shows no part of a change that takes away a node which this replay never got", () => {
+    let time = 0;
+    const reconcile = vi.fn();
+    const field = new FakeContenteditable();
+    // The line that they are in, which this replay has.
+    field.children.set(21, { textContent: "" });
+    const echo = createEchoFilter({
+      now: () => time,
+      onContenteditableReconcile: reconcile,
+      nodeFor: field.nodeFor,
+    });
+    echo.input({
+      element: field as unknown as HTMLElement,
+      nodeId: 20,
+      subtreeNodeIds: new Set([20, 21]),
+    });
+    const text = (id: number, textContent: string) => ({
+      parentId: 21,
+      nextId: null,
+      node: { id, type: 3, textContent },
+    });
+    time = 100;
+    echo(mutationEvent([], [text(31, "let a")]), { nowMs: time } as never);
+    // The page colours the word: the text in one node goes, and comes again in two.
+    time = 3_000;
+    const coloured = mutationEvent(
+      [],
+      [text(32, "let"), text(33, " a")],
+      [{ id: 31, parentId: 21 }],
+    );
+    expect(echo(coloured, { nowMs: time } as never)).toBeNull();
+    expect(reconcile).toHaveBeenCalledOnce();
+    // Nor what changes in those later.
+    expect(echo(mutationEvent([{ id: 33, value: " ab" }]), { nowMs: time } as never)).toBeNull();
+    echo.settled();
+    expect(
+      echo(mutationEvent([{ id: 33, value: " abc" }]), { nowMs: time } as never),
+    ).not.toBeNull();
     echo.reset();
   });
 

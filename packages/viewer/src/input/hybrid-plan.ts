@@ -336,7 +336,7 @@ export function brokenLines(before: string, after: string, sel: Sel): Sel | null
 /**
  * Where a selection of `before` is in `after` when the page made a block of the lines under one that said so,
  * as "```" does of code: that line is gone, and an empty one stands under the block. Null when anything else
- * changed.
+ * changed: under a rule that the page makes of "---", one types in the empty line.
  */
 export function inBlock(before: string, after: string, sel: Sel): Sel | null {
   if (!after.endsWith("\n")) return null;
@@ -346,7 +346,7 @@ export function inBlock(before: string, after: string, sel: Sel): Sel | null {
     const end = start + line.length + 1;
     if (end > lo(sel)) return null;
     const rest = lines.filter((_, index) => index !== nth);
-    if (line !== "" && after === `${rest.join("\n")}\n`)
+    if (/^(```|~~~)/.test(line) && after === `${rest.join("\n")}\n`)
       return { anchor: sel.anchor - end + start, head: sel.head - end + start };
     start = end;
   }
