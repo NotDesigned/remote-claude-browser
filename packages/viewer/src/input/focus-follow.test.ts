@@ -88,6 +88,7 @@ function setup(
     focus: vi.fn(() => (hiddenFocused = true)),
     hasFocus: () => hiddenFocused,
     blur: vi.fn(() => (hiddenFocused = false)),
+    type: vi.fn(),
     isComposing: false,
     composing: () => hidden.isComposing,
   };
@@ -375,10 +376,12 @@ describe("focus following", () => {
       follower.remoteFocus({ id: 6, editable: true });
       expect(doc.activeElement).toBe(next);
       expect(hidden.focus).not.toHaveBeenCalled();
-      // It stays behind the picture after all, and another report says that the page is there.
+      // It is behind the picture still as that is looked at, and one types on in it.
+      doc.fire("keydown", { type: "keydown", key: "b", target: next });
       follower.look();
       follower.remoteFocus({ id: 6, editable: true });
-      expect(hidden.focus).toHaveBeenCalled();
+      expect(doc.activeElement).toBe(next);
+      expect(hidden.focus).not.toHaveBeenCalled();
     });
 
     it("carries the keys as the page's text, not as typing", async () => {
@@ -553,6 +556,13 @@ describe("typing outside any mirror field", () => {
     expect(hidden.focus).toHaveBeenCalledOnce();
     expect(sent).toEqual([]);
     doc.fire("keyup", key(body, "Process", { code: "Process", keyCode: 229 }));
+    expect(sent).toEqual([]);
+    expect(hidden.type).not.toHaveBeenCalled();
+    // The browser types no letter whose focus goes to another document in its keydown.
+    const letter = key(body, "j");
+    doc.fire("keydown", letter);
+    expect(hidden.type).toHaveBeenCalledExactlyOnceWith("j");
+    expect(letter.preventDefault).toHaveBeenCalled();
     expect(sent).toEqual([]);
   });
 

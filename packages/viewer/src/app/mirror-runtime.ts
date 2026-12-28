@@ -320,6 +320,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     send: sendDomInput,
     lastStamped: sequencer.lastStamped,
     outstanding: sequencer.outstanding,
+    onItsWay: sequencer.onItsWay,
     pressOutstanding: sequencer.pressOutstanding,
     getNodeId: replayNodeId,
     nodeFor: replayNode,

@@ -72,7 +72,9 @@ import {
   inBlock,
   mapOffset,
   mapSel,
+  MODIFIER_KEYS,
   planHybridEdit,
+  playInput,
   restoreOps,
   walkOps,
   walkStart,
@@ -154,6 +156,8 @@ export interface HybridInputOptions {
   send(message: InputUp): boolean;
   lastStamped(tab: TabId): number;
   outstanding(tab: TabId): number;
+  /** And which those are, oldest first. */
+  onItsWay(tab: TabId): readonly InputUp[];
   /** The page has not acknowledged a press: where it has its focus after that is not known. */
   pressOutstanding?(tab: TabId): boolean;
   getNodeId(node: Node): number;
@@ -243,14 +247,15 @@ export interface HybridInput {
   /**
    * The text the page's field holds, as the page's: what was typed after sending (maybe nothing),
    * carried into the field the page mounted in place of the one it sent from (focus-follow.ts).
-   * Never sent. It shows at once, and the page's own changes there are held back until its copy comes.
+   * Never sent. It shows at once, and the page's own changes there are held back until its copy comes. Once
+   * all input is acknowledged, its field is here as it is, and nothing is carried.
    */
   carry(target: Element, text: string): void;
   /**
    * The page put `target` in place of `gone`. Where it did so for what was sent from there, `target` holds
-   * what was typed since (carry). Where nothing was sent, or a line was broken, the person goes on in
-   * `target` with their text and caret, as what they typed last is still on its way to it. False when
-   * neither is so.
+   * what was typed since (carry), but for what the page took before it had that field. Where nothing was
+   * sent, or a line was broken, the person goes on in `target` with their text and caret, as what they typed
+   * last is still on its way to it. False when neither is so.
    */
   handOver(gone: Element, target: Element): boolean;
   /**
@@ -378,18 +383,6 @@ const typedSince = (m: EnterMark) => m.local.slice(m.here, m.here + m.typed);
 /** Keys a page menu attached to the field takes while it is open. */
 const MENU_KEYS = new Set(["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"]);
 const NATIVE_SHORTCUTS = new Set(["a", "c", "insert", "x", "y", "z"]);
-const MODIFIER_KEYS = new Set([
-  "Shift",
-  "Control",
-  "Alt",
-  "AltGraph",
-  "Meta",
-  "CapsLock",
-  "NumLock",
-  "ScrollLock",
-  "Fn",
-  "OS",
-]);
 
 /** `at` with its selection replaced by `text`, the caret after it. */
 function replaceSelection(at: FieldState, text: string): FieldState {
@@ -401,6 +394,9 @@ function replaceSelection(at: FieldState, text: string): FieldState {
     head: caret,
   };
 }
+
+/** A field with this text, and its caret after it. */
+const atEnd = (text: string): FieldState => ({ text, anchor: text.length, head: text.length });
 
 const sameSel = (a: Sel, b: Sel) => a.anchor === b.anchor && a.head === b.head;
 const eachEnd = ({ anchor, head }: Sel, to: (offset: number) => number): Sel => ({
@@ -471,6 +467,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
    * phone's keyboard closes with it, and what was typed since is nowhere.
    */
   let away: { session: Session; text: number | null; goes: boolean } | null = null;
+  /** The editor that has come for the next message, until the page has told that it has what is here. */
+  let coming: Session | null = null;
   /** What Enter did last in the editors, and the text areas, of a site: a page mounts new ones. */
   const learned = new Map<string, EnterDoes>();
   /**
@@ -767,10 +765,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     return current === null || !personDirty(current);
   };
 
-  /** The page's field holds `text`, or will: typed into it as the keys came, its caret is after them. */
-  const pageHolds = (session: Session, text: string) => {
-    const end = { anchor: text.length, head: text.length };
-    setModel(session, { text, ...end });
+  /** The page's field holds this, or will: typed into it as the keys came. */
+  const pageHolds = (session: Session, page: FieldState) => {
+    const { text, ...end } = page;
+    setModel(session, page);
     session.localSel = end;
     session.selKnown = true;
     session.dirty = false;
@@ -814,14 +812,15 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     return true;
   };
 
+  const hasDrifted = (session: Session) => session.field.text() !== localText(session);
   /**
    * The field holds other text than the model while the person is not editing: the page's change,
    * applied by the replay. Taken as the page's before the person's next edit is planned.
    */
   const adoptDrift = (session: Session) => {
-    if (session.composing) return;
+    if (session.composing || !hasDrifted(session)) return;
     const text = session.field.text();
-    if (text === localText(session) || dropMixed(session, text)) return;
+    if (dropMixed(session, text)) return;
     pageChanged(session, text, idle(), true);
     if (lab) lab.adopted += 1;
   };
@@ -1174,11 +1173,26 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     walk(session, local);
   };
 
+  /**
+   * What was on its way as one came into the field, as from the picture's hidden one, is put there behind the
+   * caret: one that stood at the end stays there.
+   */
+  const goBehind = (session: Session) => {
+    const { field, composing, localSel } = session;
+    const [was, text] = [localText(session), field.text()];
+    if (composing || markOf(session) !== null || options.outstanding(options.tab() ?? "") === 0)
+      return;
+    if (!text.startsWith(was) || Math.min(localSel.anchor, localSel.head) < was.length) return;
+    field.write(text, atEnd(text));
+  };
   const scheduleSelection = () => {
     if (selectionTimer !== null) clearTimer(selectionTimer);
     selectionTimer = setTimer(() => {
       selectionTimer = null;
-      if (active() && current !== null && engaged()) syncSelection(current);
+      if (!active() || current === null || !engaged()) return;
+      // The page has changed the field since, and the caret with it: its acknowledgement says where that is.
+      if (options.outstanding(options.tab() ?? "") > 0 && hasDrifted(current)) return;
+      syncSelection(current);
     }, SELECTION_SETTLE_MS);
   };
 
@@ -1338,8 +1352,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (!idle() || pageFocus() === undefined) return;
     for (const session of edited) {
       if (session === current || session.field.element.isConnected === false) continue;
-      if (session.field.kind === "editable") verify(session);
-      else {
+      if (session.field.kind === "editable") {
+        const edit = pageFocus();
+        const isIt = edit?.node === nodeId(session);
+        verify(session, isIt && !reports(edit, session, session.field.text()));
+      } else {
         const page = pageText(session);
         session.field.write(page, { anchor: page.length, head: page.length });
       }
@@ -2338,13 +2355,81 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (engaged()) scheduleSelection();
   };
 
-  const carry = (target: Element, text: string) => {
+  /**
+   * What the page's field that has come in place of the one of `from` will hold, with `here` in it by now:
+   * what it had as the page told last, and all that is on its way since. What the page had taken by then and
+   * is not here went nowhere, as it had no field for it. Null where that does not come to what is here.
+   */
+  const inNext = (from: Session, target: Element, here: string): FieldState | null => {
+    const tab = options.tab();
+    if (tab === null) return null;
+    const inputs = options.onItsWay(tab);
+    const sends = (input: InputUp) =>
+      input.t === "ptr" ||
+      (input.t === "key" &&
+        input.key === "Enter" &&
+        !(input.mods & Mod.Shift) &&
+        !breaksLine(from));
+    const reached = (start: string, taken: readonly InputUp[]): FieldState | null => {
+      let field = atEnd(start);
+      let isHere = start === here;
+      for (const input of taken) {
+        const next = sends(input) ? atEnd("") : playInput(field, input);
+        if (next === null) return null;
+        isHere ||= next.text === here;
+        field = next;
+      }
+      return isHere ? field : null;
+    };
+    const edit = lastAck?.iseq === options.lastStamped(tab) - inputs.length ? lastAck.edit : null;
+    if (edit?.node === options.getNodeId(target))
+      for (let at = 0; at <= here.length; at++) {
+        const start = here.slice(0, at);
+        const field = editHash(start) === edit.hash ? reached(start, inputs) : null;
+        if (field !== null) return field;
+      }
+    // Of those on their way, too, the first may have come to the page before its field.
+    for (let gone = 0; gone <= inputs.length; gone++) {
+      const field = reached("", inputs.slice(gone));
+      if (field !== null) return field;
+    }
+    return null;
+  };
+  const carry = (target: Element, page: FieldState | null) => {
     const session = active() ? sessionAt(target) : null;
-    if (session === null || session.composing) return;
-    // Nothing typed since, every input acknowledged: the replay shows the page's field already.
-    if (text === "" && idle()) return;
-    pageHolds(session, text);
-    note(`carried ${text.length}`);
+    if (session === null || session.composing || page === null) return;
+    // Every input acknowledged, the replay shows the page's field: what is not there went nowhere.
+    if (idle()) return;
+    pageHolds(session, page);
+    coming = session;
+    edited.add(session);
+    note(`carried ${page.text.length}`);
+  };
+  /**
+   * The page has told more of its field that has come for the next message: what it had taken before that
+   * was there went nowhere, and goes here.
+   */
+  const settleNext = ({ edit }: SettledAck) => {
+    const session = coming;
+    const tab = options.tab();
+    if (session === null || tab === null) return;
+    if (session !== current || markOf(session) !== null) return void (coming = null);
+    if (personDirty(session)) return;
+    const { text, anchor, head } = session.model;
+    const rest = options
+      .onItsWay(tab)
+      .reduce<FieldState | null>((at, input) => at && playInput(at, input), atEnd(""));
+    if (rest === null || !text.endsWith(rest.text)) return;
+    const had = text.slice(0, text.length - rest.text.length);
+    const isThere = edit?.node === nodeId(session);
+    const hash = isThere ? edit.hash : editHash("");
+    let gone = 0;
+    while (gone <= had.length && editHash(had.slice(gone)) !== hash) gone++;
+    if (gone === 0 && isThere) coming = null;
+    if (gone === 0 || gone > had.length) return;
+    const to = (offset: number) => Math.max(0, offset - gone);
+    pageHolds(session, { text: text.slice(gone), anchor: to(anchor), head: to(head) });
+    note(`${gone} went nowhere`);
   };
 
   const localPressAt = (target: EventTarget | null) => {
@@ -2456,7 +2541,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (ack.final && !ack.fenced) dispatchUntil = now() + DISPATCH_WAIT_MS;
       if (ack.mode === "page") lastAck = ack;
       const tab = options.tab();
-      if (ack.mode === "page") settleEnter(ack);
+      if (ack.mode === "page") {
+        settleEnter(ack);
+        settleNext(ack);
+      }
       settleAway();
       settleLeft();
       const session = current;
@@ -2502,7 +2590,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         const text = session.field.text();
         if (isLeft(session, text) || isLineMore(session, text))
           writeIn(session, localText(session), session.localSel);
-        if (session !== current || !wasIn || session.field.text() !== localText(session)) return;
+        if (session !== current || !wasIn) return;
+        if (hasDrifted(session)) return goBehind(session);
         // Its node may be there still with less text, as where the page makes two lines of one.
         const isMoved = !session.composing && !sameSel(session.field.read(), session.localSel);
         if (at.isConnected && !isMoved) return;
@@ -2579,7 +2668,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       commit(current, true);
       settleWaiting(current);
     },
-    carry,
+    carry: (target, text) => carry(target, atEnd(text)),
     handOver(gone, target) {
       if (!active()) return false;
       const from = sessions.get(gone);
@@ -2598,17 +2687,17 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       const m = markOf(from);
       const text = fieldFor(target)?.text() ?? "";
       // Mounted for the line that Enter broke, it holds the text; any other is for what was sent.
+      const isKept = ({ did }: { did: Did }) => did === "broke" || did === "kept";
       const same = m?.guesses.find(
-        ({ did, steps }) =>
-          (did === "broke" || did === "kept") && steps.some((step) => step.text === text),
+        (guess) => isKept(guess) && guess.steps.some((step) => isKept(step) && step.text === text),
       );
       if (m !== null && m.by !== "break" && same === undefined) {
-        const typed = typedSince(m);
+        if (m.by === "enter" && text === "") learnEnter(m, "sent");
+        const next = inNext(from, target, text);
         // A button that says nothing of sending has nothing to do with it; and one that sends has where
         // no more is in it than was typed since.
-        if (m.by !== "enter" && !(m.by === "send" && typed.startsWith(text))) return false;
-        if (m.by === "enter" && text === "") learnEnter(m, "sent");
-        carry(target, typed);
+        if (m.by !== "enter" && !(m.by === "send" && (next !== null || text === ""))) return false;
+        carry(target, next);
         const session = current;
         if (session?.field.element !== target || tab === null) return true;
         // The page may have mounted it without its focus, and has told of that if it has it there.
@@ -2619,7 +2708,13 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (m !== null && m.by !== "enter" && m.by !== "break") return false;
       if (m !== null && same?.did === "broke") show(m, same);
       if (tab === null || (m === null && options.outstanding(tab) === 0)) return false;
-      const session = goOnIn(from, target as HTMLElement);
+      // With none of the texts that the editor before had, it is one for the next message.
+      const isOld = text !== "" && [...from.texts, from.model.text].includes(text);
+      if (m === null && from.field.kind === "editable" && !isOld) {
+        carry(target, inNext(from, target, text));
+        return true;
+      }
+      const session = goOnIn(from, target as HTMLElement, !idle() || text === localText(from));
       if (session !== null) holdEcho(session);
       note(`went on ${from.model.text.length}`);
       return session !== null;

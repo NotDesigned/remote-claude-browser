@@ -10,7 +10,7 @@
  * new text over it.
  */
 
-import type { CaretPlace } from "@mirror/protocol";
+import { Mod, type CaretPlace, type InputUp } from "@mirror/protocol";
 
 /** A selection as offsets into a field's text: the anchor stays, the head moves. */
 export interface Sel {
@@ -141,6 +141,36 @@ export function play(at: FieldState, op: HybridOp): FieldState {
   if (op.shift === true) return { text, anchor, head: moved };
   const caret = from === to ? moved : isBack ? from : to;
   return { text, anchor: caret, head: caret };
+}
+
+/** They type nothing. */
+export const MODIFIER_KEYS = new Set([
+  "Shift",
+  "Control",
+  "Alt",
+  "AltGraph",
+  "Meta",
+  "CapsLock",
+  "NumLock",
+  "ScrollLock",
+  "Fn",
+  "OS",
+]);
+
+/** The same for an input as it goes to the page; null for one that is no typing. */
+export function playInput(at: FieldState, input: InputUp): FieldState | null {
+  if (input.t === "text") return play(at, { t: "insert", text: input.insert });
+  if (input.t !== "key") return null;
+  const { kind, key, mods } = input;
+  if (kind === "up" || MODIFIER_KEYS.has(key)) return at;
+  const [isPlain, shift] = [(mods & ~Mod.Shift) === 0, (mods & Mod.Shift) !== 0];
+  const text = input.text ?? (isPlain && [...key].length === 1 ? key : undefined);
+  if (text !== undefined) return play(at, { t: "insert", text });
+  if (mods === Mod.Ctrl && key === "a") return play(at, { t: "selectAll" });
+  if (!isPlain) return null;
+  if (key === "Enter") return play(at, { t: "newline", shift });
+  if (key === "Backspace" || key === "Delete") return play(at, { t: "key", key });
+  return key === "ArrowLeft" || key === "ArrowRight" ? play(at, { t: "key", key, shift }) : null;
 }
 
 /**

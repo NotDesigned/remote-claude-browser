@@ -108,6 +108,8 @@ export interface InputSequencer {
   lastStamped(tab: TabId): number;
   /** Inputs of the tab not acknowledged yet, sent or waiting. */
   outstanding(tab: TabId): number;
+  /** Those, oldest first. */
+  onItsWay(tab: TabId): readonly InputUp[];
   /** The tab's newest press or release is not settled: the page's focus may still move for it. */
   pressOutstanding(tab: TabId): boolean;
   /** Feed every `input-ack`. */
@@ -339,6 +341,7 @@ export function createInputSequencer(options: InputSequencerOptions): InputSeque
     },
     lastStamped: (tab) => tabs.get(tab)?.stamped ?? 0,
     outstanding: (tab) => tabs.get(tab)?.kept.length ?? 0,
+    onItsWay: (tab) => tabs.get(tab)?.kept.map(({ msg }) => msg) ?? [],
     pressOutstanding: (tab) => tabs.get(tab)?.kept.some(({ msg }) => msg.t === "ptr") ?? false,
     onAck(ack) {
       counters.acks += 1;

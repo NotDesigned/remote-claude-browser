@@ -29,6 +29,8 @@ export interface HiddenKeyboard {
   focus(point?: { clientX: number; clientY: number }): void;
   hasFocus(): boolean;
   blur(): void;
+  /** Types this as one would there. */
+  type(text: string): void;
   composing?(): boolean;
 }
 
@@ -102,10 +104,12 @@ export function followsFocusByItself(view: Window | null): boolean {
   return true;
 }
 
+/** A key that an input method has taken: what it types comes later. */
+const isImeKey = (event: KeyboardEvent) => event.key === "Process" || event.keyCode === 229;
 /** A printable key a field would insert, or the IME's placeholder; never a shortcut. */
 export function typesText(event: KeyboardEvent): boolean {
   if (event.ctrlKey || event.metaKey || event.altKey) return false;
-  if (event.key === "Process" || event.keyCode === 229) return true;
+  if (isImeKey(event)) return true;
   return [...event.key].length === 1;
 }
 
@@ -121,16 +125,13 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
   const now = options.now ?? Date.now;
   const docs = new Set<Document>();
 
-  /**
-   * The field that has just taken the place of the one typed in, and focus with that. Whether it is seen,
-   * as the one before was, is known only once the picture over it has been looked at (`look`).
-   */
-  let inPlace: Element | null = null;
   const mirrorField = (focus: RemoteFocus): Element | null => {
     if (focus.id < 0) return null;
     const node = options.getNode(focus.id);
     if (!isElement(node) || !node.isConnected || !isTextEditable(node)) return null;
-    const isKnown = node === inPlace || takesPlace(node) || options.sees?.(node) !== false;
+    // One that has the focus here keeps it: come in place of another, it is seen only in a moment.
+    const hasFocus = node === deepActiveElement(options.rootDoc);
+    const isKnown = hasFocus || takesPlace(node) || options.sees?.(node) !== false;
     return isKnown ? node : null;
   };
   const hiddenHasFocus = () => options.hiddenKeyboard()?.hasFocus() === true;
@@ -220,7 +221,6 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
    */
   const carryInto = (field: Element, gone: Element) => {
     typedIn = null;
-    inPlace = field;
     // The replay was further behind: `gone` showed a field the page had removed already.
     if (options.handOver(gone, field) || gone.isConnected) return;
     const sent = textAtEnter.get(gone);
@@ -286,7 +286,6 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
   const follower: FocusFollower = {
     current: () => remote,
     look() {
-      inPlace = null;
       if (remote !== null && !early && hiddenHasFocus()) follower.remoteFocus(remote);
     },
     settled(edit) {
@@ -327,7 +326,13 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
     routeTyping(event) {
       if (remote === null || !remote.editable || !typesText(event) || composing) return false;
       if (isElement(event.target) && isTextEditable(event.target)) return false;
-      return moveTo(remote);
+      if (!moveTo(remote)) return false;
+      // Chromium types nothing for a key in which the focus goes to another document.
+      if (hiddenHasFocus() && !isImeKey(event)) {
+        event.preventDefault();
+        options.hiddenKeyboard()?.type(event.key);
+      }
+      return true;
     },
     watch(doc) {
       docs.add(doc);
