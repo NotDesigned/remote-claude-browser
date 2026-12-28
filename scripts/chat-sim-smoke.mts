@@ -33,7 +33,7 @@ const { values: args } = parseArgs({
 const { picture } = args;
 const LINK = { ...slowLinkConfig({ SMOKE_RTT_MS: "130", ...process.env }), handshakes: 2 };
 const RTT_MS = LINK.rttMs;
-const timer = watchdog(420_000);
+const timer = watchdog(600_000);
 
 const sim = await startChatSim();
 const gateway = await startE2EGateway({
@@ -81,17 +81,19 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
   // A chat of its own begins with the first message; the coding conversation is a long one.
   const more = Object.fromEntries(new URLSearchParams(args.with));
   const address = sim.address(start, { messages: 200, speed: 80, ...more });
+  /** Their own: a scene may make it slower. */
+  const link = { ...LINK };
   const person = await openSim(address, {
     gateway,
     device,
     owner: `${device}-${page}`,
-    link: LINK,
+    link,
     picture,
   });
   const { viewer, remote, type, breakLine } = person;
   const problems: string[] = [];
   const watchHere = () =>
-    watchTyping(viewer.page, { evaluate: remote }, { link: LINK, card: ".composer" });
+    watchTyping(viewer.page, { evaluate: remote }, { link, card: ".composer" });
   /** None on a picture. */
   let watch: TypingWatch | undefined;
   const allow = (what: Allowance, body: () => Promise<void>) =>
@@ -254,6 +256,45 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
         await clear();
       }
     },
+    /**
+     * The first Enter that this viewer sees, answered late, as nobody types on or a second one comes before
+     * that: nothing goes out of sight but what the page has sent.
+     */
+    ...(!picture &&
+      page === "chat" && {
+        async slow() {
+          const breaks = device === "phone";
+          link.rttMs = 600;
+          const answer = () => delay(link.rttMs * 2 + 400);
+          try {
+            for (const text of breaks ? ["one\n", "one\ntwo\nthree", "- one\ntwo"] : ["one"]) {
+              await forget();
+              await toField();
+              await answer();
+              // Its copy is asked for with the answer, and comes a round trip after that.
+              const why = "what makes the list shows until the page's list is here";
+              const isBehind = text.startsWith("- ") || undefined;
+              await allow({ why, texts: asTyped(text), isBehind }, async () => {
+                for (const [nth, line] of text.split("\n").entries()) {
+                  if (nth > 0) await keyboard.press("Enter");
+                  await type(line);
+                  // The page's button is ready to send by then, or it is not.
+                  if (nth === 0 && !isBehind) await answer();
+                }
+                if (!breaks) await keyboard.press("Enter");
+                await answer();
+              });
+              if (!breaks) sent.push(text);
+              await holds(breaks ? text.replace("- ", "") : "");
+              await answered();
+              problems.push(...(await faults()));
+              await clear();
+            }
+          } finally {
+            link.rttMs = RTT_MS;
+          }
+        },
+      }),
     /** Without a pause, and on at once after sending, beside the answer. */
     async on() {
       await toField();
@@ -601,6 +642,25 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
         await send(code);
         await answered();
       }
+    },
+    /** The focus leaves the field before the page has coloured what was typed. */
+    async left() {
+      const why = "what makes the code block shows until the page has made it";
+      await toField();
+      await allow({ why, texts: asTyped("```js\n"), isBehind: true }, async () => {
+        await type("```js");
+        await breakLine();
+        await wait();
+      });
+      await type("let a = 1");
+      await person.press(".plus");
+      await wait();
+      await holds("let a = 1\n");
+      await person.send(true);
+      sent.push("let a = 1");
+      await wait();
+      await holds("");
+      await answered();
     },
     /** Longer than the field shows, and kept by the page over a reload. */
     async draft() {

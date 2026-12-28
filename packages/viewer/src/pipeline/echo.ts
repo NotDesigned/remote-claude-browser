@@ -205,8 +205,13 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
   let entered: { element: HTMLElement; at: number } | null = null;
   const nodes = new Map<number, EditingState>();
   let focused: EditableFocus | null = null;
-  /** Nodes the page added while their additions were suppressed: this replay never had them. */
-  const unmapped = new Set<number>();
+  /** Nodes the page added while their additions were suppressed, with the editor: this replay never had them. */
+  const unmapped = new Map<number, HTMLElement>();
+  const holdBack = (node: { id: number; childNodes?: unknown[] }, editor: HTMLElement) => {
+    const ids = new Set<number>();
+    collectSerializedNodeIds(node, ids);
+    for (const id of ids) unmapped.set(id, editor);
+  };
   /** Text mutations let through to a focused editor, by node, to know none is still buffered. */
   const passedTexts = new Map<number, number>();
   /**
@@ -430,7 +435,7 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
         const state = owner(mutation.parentId) ?? owner(mutation.node.id);
         if (state === undefined) return true;
         collectSerializedNodeIds(mutation.node, state.subtreeNodeIds!);
-        collectSerializedNodeIds(mutation.node, unmapped);
+        holdBack(mutation.node, state.element);
         recordAddedTexts(record(state), mutation.node, mutation.parentId);
         change(state, "", serializedText(mutation.node));
         return false;
@@ -489,25 +494,28 @@ export function createEchoFilter(options: EchoFilterOptions = {}): EchoFilter {
 
       // What passes and names a node this replay never got cannot be applied here. Nor is the rest of that
       // change in the editor, which would show a text twice until the page's copy comes.
-      const focusedEditor =
-        focused !== null && isContenteditableEchoField(focused.element) ? focused.element : null;
-      const names = (...ids: Array<number | null>) => ids.some((id) => unmapped.has(id!));
-      const isPart =
-        texts.some(({ id }) => names(id)) ||
-        attributes.some(({ id }) => names(id)) ||
-        removes.some(({ id, parentId }) => names(id, parentId)) ||
-        adds.some(({ parentId, nextId }) => names(parentId, nextId));
-      if (isPart) {
+      const named = () => [
+        ...[...texts, ...attributes].map(({ id }) => id),
+        ...removes.flatMap(({ id, parentId }) => [id, parentId]),
+        ...adds.flatMap(({ parentId, nextId }) => [parentId, nextId]),
+      ];
+      const editors =
+        unmapped.size > 0 ? [...new Set(named().flatMap((id) => unmapped.get(id!) ?? []))] : [];
+      if (editors.length > 0) {
         requestReconcile();
-        const isOutside = (id: number) =>
-          !unmapped.has(id) && focusedEditor?.contains(nodeFor(id)) !== true;
-        for (const { parentId, node } of adds)
-          if (!isOutside(parentId)) collectSerializedNodeIds(node, unmapped);
-        texts = texts.filter(({ id }) => isOutside(id));
-        removes = removes.filter(({ parentId }) => isOutside(parentId));
-        adds = adds.filter(({ parentId }) => isOutside(parentId));
+        const editorOf = (id: number) =>
+          unmapped.get(id) ?? editors.find((editor) => editor.contains(nodeFor(id)));
+        for (const { parentId, node } of adds) {
+          const editor = editorOf(parentId);
+          if (editor) holdBack(node, editor);
+        }
+        texts = texts.filter(({ id }) => !editorOf(id));
+        removes = removes.filter(({ parentId }) => !editorOf(parentId));
+        adds = adds.filter(({ parentId }) => !editorOf(parentId));
       }
 
+      const focusedEditor =
+        focused !== null && isContenteditableEchoField(focused.element) ? focused.element : null;
       // Setting a text node's data, even to what it already holds, moves a caret inside it to
       // the start. An echo that arrives after its window changes nothing but that.
       const unchanged = (mutation: { id: number; value: string | null }) => {

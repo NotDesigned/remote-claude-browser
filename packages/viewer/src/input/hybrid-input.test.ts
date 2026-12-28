@@ -289,6 +289,15 @@ function setup(
 /** How many ways of typing each kind of field is tried with. */
 const SEEDS = Number(process.env.TYPING_SEEDS ?? 40);
 
+/** The person sends a message, as the page tells: the next Enter there is taken to do the same. */
+const sendsOne = (t: ReturnType<typeof setup>) => {
+  t.type("sent");
+  t.settle("sent");
+  pressEnter(t);
+  t.settle("");
+  t.clear();
+};
+
 /** The person presses Enter: a text area breaks its line by itself, where that is left to it. */
 const pressEnter = (t: ReturnType<typeof setup>) => {
   if (!t.emit("keydown", { key: "Enter", code: "Enter" }).defaultPrevented) {
@@ -865,10 +874,10 @@ describe("hybrid input: delivery", () => {
     it("bring back a message right after Enter sent it", () => {
       const t = setup({ editable: true });
       t.focus();
+      sendsOne(t);
       t.type("line");
       t.settle("line");
       pressEnter(t);
-      t.advance(LAYOUT_MS);
       expect(t.read().text).toBe("");
       t.emit("keydown", undo);
       t.set("line");
@@ -1276,6 +1285,9 @@ describe("hybrid input: the page's changes", () => {
       expect(t.log()).toEqual(["ArrowUp", "char:x"]);
       t.settle("hi @x");
       t.emit("keydown", { key: "Enter", code: "Enter" });
+      // The first that is not for a menu.
+      expect(t.read().text).toBe("hi @x");
+      t.settle("");
       expect(t.read().text).toBe("");
     });
 
@@ -1869,12 +1881,10 @@ describe("hybrid input: editing hosts", () => {
   it("empties an editing host at Enter, and shows the text again when the page kept it", () => {
     const t = setup({ editable: true });
     t.focus();
+    sendsOne(t);
     t.type("line");
     t.settle("line");
     pressEnter(t);
-    // The page has a moment to say what Enter does in it.
-    expect(t.read().text).toBe("line");
-    t.advance(LAYOUT_MS);
     // Shown as the page will show it once it has sent.
     expect(t.read().text).toBe("");
     // The page still holds it at first: no copy is asked for, nothing is put back yet.
@@ -1894,6 +1904,106 @@ describe("hybrid input: editing hosts", () => {
     t.advance(RELEASE_MS + 1);
     t.edit("deleteContentBackward", "lin");
     expect(t.log()).toEqual(["Backspace"]);
+  });
+
+  it.each([
+    ["sends", "", ""],
+    ["breaks the line", "one\n", "one\n"],
+    ["does nothing yet", "one", "one"],
+  ])("keeps the text in sight until the page has told that its Enter %s", (_, told, shown) => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("one");
+    t.settle("one");
+    pressEnter(t);
+    // However slow the link is.
+    for (let at = 0; at < 50; at++) {
+      t.advance(LAYOUT_MS / 10);
+      expect(t.read().text).toBe("one");
+    }
+    t.settle(told);
+    expect(t.read().text).toBe(shown);
+    t.advance(RELEASE_MS + 1);
+    t.type("two");
+    expect(t.read().text).toBe(`${shown}two`);
+    t.settle(`${told}two`);
+    expect(t.read().text).toBe(`${shown}two`);
+  });
+
+  it("keeps the text in sight after a press on another button, too, which sent nothing", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("one");
+    t.settle("one");
+    const button = t.doc.createElement("button");
+    button.closest = ((selector: string) => (selector.includes("send") ? null : button)) as never;
+    t.doc.emit(fakeEvent("mousedown", { target: button }));
+    t.settle("one");
+    pressEnter(t);
+    t.advance(LAYOUT_MS + 1);
+    expect(t.read().text).toBe("one");
+    t.settle("");
+    expect(t.read().text).toBe("");
+  });
+
+  it("asks for the page's copy at once where that has its focus nowhere after the first Enter", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("one");
+    t.settle("one");
+    pressEnter(t);
+    pressEnter(t);
+    t.reconciles.length = 0;
+    t.settleOutside();
+    expect(t.reconciles).toHaveLength(1);
+    t.set("", 0);
+    t.hybrid.patched();
+    expect(t.read().text).toBe("");
+    t.type("two");
+    t.settle("two");
+    pressEnter(t);
+    expect(t.read().text).toBe("");
+  });
+
+  it("breaks the line where one types on while a reply is written, too, which Enter cannot join", () => {
+    const t = setup({ editable: true });
+    const defaultView = {
+      getComputedStyle: () => ({ visibility: "visible", pointerEvents: "auto" }),
+    };
+    const stop = { getAttribute: () => null, closest: () => null, ownerDocument: { defaultView } };
+    const querySelectorAll = (selector: string) => (selector.includes("stop") ? [stop] : []);
+    Object.assign(t.field, { parentElement: { querySelectorAll, parentElement: null } });
+    t.focus();
+    t.type("one");
+    t.settle("one");
+    pressEnter(t);
+    t.advance(LAYOUT_MS + 1);
+    expect(t.read().text).toBe("one");
+    t.type("t");
+    expect(t.read().text).toBe("one\nt");
+    // It did nothing.
+    t.settle("onet");
+    expect(t.read().text).toBe("onet");
+  });
+
+  it.each([
+    ["sends", "", "c"],
+    ["breaks the line", "a\n", "a\nb\nc"],
+  ])("breaks a line for each Enter until the page has told that the first %s", (_, told, shown) => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("a");
+    t.settle("a");
+    pressEnter(t);
+    const first = t.stamped();
+    t.type("b");
+    pressEnter(t);
+    expect(t.read().text).toBe("a\nb\n");
+    t.type("c");
+    t.advance(LAYOUT_MS + 1);
+    expect(t.read().text).toBe("a\nb\nc");
+    t.settle(told, undefined, 7, undefined, first);
+    expect(t.read().text).toBe(shown);
   });
 
   it("never sends the text again when the person is back in the field before the page cleared it", async () => {
@@ -2110,9 +2220,11 @@ describe("hybrid input: editing hosts", () => {
     const enter = (t: ReturnType<typeof setup>) => {
       pressEnter(t);
     };
+    /** Of a page whose Enter is known to send: so one there is taken to have done, until the page says else. */
     const started = (text: string, at = text.length) => {
       const t = setup({ editable: true });
       t.focus();
+      sendsOne(t);
       t.type(text);
       t.settle(text);
       t.set(text, at);
@@ -2120,9 +2232,6 @@ describe("hybrid input: editing hosts", () => {
       t.advance(200);
       t.settle(text, [at, at]);
       enter(t);
-      // It is taken to be sent, where the page does not say what it did.
-      expect(t.read().text).toBe(text);
-      t.advance(LAYOUT_MS);
       expect(t.read().text).toBe("");
       t.clear();
       return t;
@@ -2226,7 +2335,7 @@ describe("hybrid input: editing hosts", () => {
       enter(t);
       const entered = t.stamped();
       t.type("y");
-      expect(t.read().text).toBe("y");
+      expect(t.read().text).toBe("\nx\ny");
       t.settle("\n\nx\n", undefined, 7, undefined, entered);
       expect(t.read()).toEqual({ text: "\n\nx\ny", anchor: 5, head: 5 });
     });

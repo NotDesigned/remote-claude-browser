@@ -144,6 +144,7 @@ export async function openSim(
     remote,
     visit,
     reload: () => load("location.reload()"),
+    press,
     /** Into the field, whose text may be higher than the box that it scrolls in. */
     toField: () => press(".window"),
     async type(text: string, paceMs = 70) {

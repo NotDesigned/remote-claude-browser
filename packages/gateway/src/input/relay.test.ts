@@ -1432,6 +1432,85 @@ describe("InputRelay", () => {
     });
   });
 
+  describe("a finger in a frame", () => {
+    /** Its element 5 is at 100, 50 in the page, and the node pressed at 10, 20 in it, 40 by 40. */
+    const framed = (hasOwnProcess: boolean) => {
+      const cdp: { method: string; params?: Record<string, unknown> }[] = [];
+      const inner = { x: 10, y: 20, w: 40, h: 40, visible: true };
+      const outer = { x: 100, y: 50, w: 300, h: 300, visible: true };
+      const relay = createInputRelay({
+        agentLink: {
+          async *msgs(): AsyncIterable<AgentMsg> {},
+          async sendCmd(targetId, command, frameId) {
+            const isTop = targetId === "tab-1" && frameId === undefined;
+            if (command.cmd === "resolve")
+              return {
+                ...{ reqId: 1, ok: true },
+                data: isTop ? { kind: "remote", iframeNodeId: 5, remoteId: 8 } : { kind: "local" },
+              };
+            const isFrame = "nodeId" in command && command.nodeId === 5;
+            if (isTop && !isFrame) return { reqId: 1, ok: false, err: NODE_IN_FRAME_ERROR };
+            return { reqId: 1, ok: true, data: isTop ? outer : inner };
+          },
+        },
+        async send(_sessionId, method, params) {
+          if (method.startsWith("Input.")) cdp.push({ method, ...(params && { params }) });
+          return method === "DOM.describeNode" ? { node: { frameId: "frame-1" } } : {};
+        },
+        callBridge: async () => ({ result: { objectId: "iframe-object" } }),
+        callFrame: async () => ({ result: { objectId: "iframe-object" } }),
+        sessionFor: (id) =>
+          id === "tab-1" || (hasOwnProcess && id === "frame-1") ? id : undefined,
+        ...{ isDriver: () => true, allowsInput: () => true, noteInput: () => {} },
+        viewportFor: () => ({ w: 640, h: 480 }),
+      });
+      const finger = (kind: "move" | "down" | "up", moved = 0) =>
+        relay("driver", {
+          ...{ ...pointer(kind), pointerType: "touch", clicks: 1, mods: 0 },
+          ...{ rx: 0.5, ry: 0.5, vx: 700 + moved },
+        });
+      const told = () => cdp.map(({ params }) => params?.type);
+      return { relay, cdp, finger, told };
+    };
+
+    it("that has a process of its own taps with a mouse, as Chromium makes no tap of its touch", async () => {
+      const { cdp, finger, told } = framed(true);
+      await finger("down");
+      await finger("up");
+      expect(told()).toEqual(["mouseMoved", "mousePressed", "mouseReleased"]);
+      for (const { params } of cdp) expect(params).toMatchObject({ x: 130, y: 90 });
+      expect(cdp[1]?.params).toMatchObject({ button: "left", buttons: 1, clickCount: 1 });
+    });
+
+    it("drags there as a finger, from where it was put down", async () => {
+      const { cdp, finger, told } = framed(true);
+      await finger("down");
+      await finger("move", 30);
+      await finger("up", 30);
+      expect(told()).toEqual(["touchStart", "touchMove", "touchEnd"]);
+      expect(cdp.map(({ params }) => params?.touchPoints)).toEqual([
+        [{ x: 130, y: 90, id: 0 }],
+        [{ x: 160, y: 90, id: 0 }],
+        [],
+      ]);
+    });
+
+    it("is not down yet for a page that goes meanwhile", async () => {
+      const { relay, finger, told } = framed(true);
+      await finger("down");
+      relay.resetTab("tab-1");
+      await finger("up");
+      expect(told()).not.toContain("mousePressed");
+    });
+
+    it("of the page's own process touches", async () => {
+      const { finger, told } = framed(false);
+      await finger("down");
+      await finger("up");
+      expect(told()).toEqual(["touchStart", "touchEnd"]);
+    });
+  });
+
   it("composes and clamps OOPIF rects while routing rect, value, and scroll to the child", async () => {
     const commands: { targetId: string; command: AgentCmdInput }[] = [];
     const cdp: { sessionId: string; method: string; params?: Record<string, unknown> }[] = [];

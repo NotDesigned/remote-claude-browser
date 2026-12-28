@@ -34,7 +34,9 @@
  * line only the page knows, and typing goes on meanwhile: the field here shows at once what Enter
  * did in it the last time (Session.enter), all else that it may have done is kept beside that
  * (guesses.ts), and the first acknowledgement after Enter puts the field right (settleEnter), however
- * much was typed since and is still on its way.
+ * much was typed since and is still on its way. At the first Enter in a site's fields nothing is known:
+ * the text stays as it is until that acknowledgement, with a line more once one types on or presses Enter
+ * again.
  */
 import {
   normalizeEditableText,
@@ -345,6 +347,8 @@ interface EnterMark {
    * cannot be written under, and a continuous IME is composing nearly all the time.
    */
   shown: Guess;
+  /** Nothing is known of what Enter does in the site's fields. */
+  isNew?: boolean;
   /** The page has said that nothing came of it yet. */
   isKept?: true;
   /** The one to show once an IME is done with the word that it composes, or the page has answered. */
@@ -513,8 +517,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     if (m?.isKept && m.late?.did === "sent" && !session.composing) {
       const { anchor, head } = session.field.read();
       if (isEdit || Math.min(anchor, head) < m.local.length) keepsText(m);
-    } else if (m?.late?.did === "sent" && session.enter === undefined && !session.composing) {
-      // Not known at all: a line broken, as a sent text in sight for a round trip more is less than one lost.
+    } else if (m?.isNew && !m.isKept && m.shown.did === "kept" && !session.composing) {
+      // A line broken, as a sent text in sight for a round trip more is less than one lost.
       const broke = m.guesses.find(({ did }) => did === "broke");
       if (broke) m.late = broke;
     }
@@ -1473,19 +1477,23 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     // The echo filter knows the page's clear by what Enter may have sent.
     if (session.field.kind === "editable") options.echo?.sent(editableFocus(session));
     if (session.field.text() !== session.model.text) return dropMark();
-    const breaks = mods === 0 && breaksLine(session);
+    // Another one before the page has told of the first goes on as the first does.
+    const goesOn = session.enter === undefined && markOf(session)?.shown.did === "broke";
+    const breaks = mods === 0 && (breaksLine(session) || goesOn);
     // A menu that says nothing of itself may have taken Up or Down before, and takes the Enter then.
     const isItemLeft = session.field.isInEmptyItem?.() === true;
     if (isItemLeft) session.rewritten = true;
     const isKept = isFull || (arrowed && !breaks) || isItemLeft;
     const did = isKept ? "kept" : breaks ? "broke" : emptiesAt(session);
-    // The first Enter in a site's fields: what it does shows once, when it is known.
-    const isNew = session.enter === undefined && did === "sent" && markOf(session) === null;
+    // The first Enter in a site's fields: what it does shows once, when it is known. The page's button may
+    // not send yet as far as is known here, only because the text has not come to it.
+    const isUnknown = session.enter === undefined && session.field.kind === "editable";
+    const isNew = isUnknown && !isKept && !breaks;
     const waits = isNew || (did === "broke" && awaitsLayout(session));
     askLayout(session);
     entered(session, mods === 0 ? "enter" : "send", waits ? "kept" : did, iseq);
-    if (waits) showLater(did);
-    if (isFull && mark !== null) mark.loose = true;
+    if (waits && did !== "kept") showLater(did);
+    if (mark !== null) Object.assign(mark, { isNew, ...(isFull && { loose: true }) });
     showModel(session);
     if (did === "broke") {
       if (lab) lab.edits += 1;
@@ -1534,7 +1542,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     mark.late = mark.guesses.find((guess) => guess.did === did);
     const until = now() + LAYOUT_MS;
     // Frame by frame: a page may move its field bit by bit (a transition).
-    const wait = () => {
+    const wait = (ms = FRAME_MS) => {
       layoutTimer = setTimer(() => {
         layoutTimer = null;
         const m = markOf(session);
@@ -1544,10 +1552,14 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
           else keepsText(m);
           return;
         }
-        if (now() < until) lookAtLayout();
-        else showLate(session);
-        if (markOf(session)?.late !== undefined && !session.composing) wait();
-      }, FRAME_MS);
+        const isOver = now() >= until;
+        // What the first Enter in a site's fields does shows with the page's answer, however late that is.
+        const isAwaited = isOver && m?.late?.did === "sent" && session.enter === undefined;
+        if (!isOver) lookAtLayout();
+        else if (!isAwaited) showLate(session);
+        if (markOf(session)?.late !== undefined && !session.composing)
+          wait(isAwaited ? LAYOUT_MS : FRAME_MS);
+      }, ms);
     };
     if (layoutTimer !== null) clearTimer(layoutTimer);
     wait();
@@ -1830,6 +1842,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
    */
   const settleEnter = ({ iseq, edit }: SettledAck) => {
     const m = mark;
+    // Nothing is known of Enter, and the page has its focus in no field any more, as one that takes it away
+    // when it sends: its copy tells.
+    const isUnknown = m?.by === "enter" && m.session.enter === undefined;
+    if (isUnknown && edit === null && m.session.field.kind === "editable" && idle())
+      return void verify(m.session, true);
     if (m === null || !edit || edit.hash === "" || edit.node !== nodeId(m.session)) return;
     const { session } = m;
     const isIt = isReport(edit, session);
