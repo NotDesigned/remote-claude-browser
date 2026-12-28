@@ -2485,8 +2485,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         const text = session.field.text();
         if (isLeft(session, text) || isLineMore(session, text))
           writeIn(session, localText(session), session.localSel);
-        if (session !== current || !wasIn || at.isConnected) return;
-        if (session.field.text() !== localText(session)) return;
+        if (session !== current || !wasIn || session.field.text() !== localText(session)) return;
+        // Its node may be there still with less text, as where the page makes two lines of one.
+        const isMoved = !session.composing && !sameSel(session.field.read(), session.localSel);
+        if (at.isConnected && !isMoved) return;
         session.field.write(localText(session), session.localSel);
         session.composed = true;
       };

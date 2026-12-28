@@ -3030,11 +3030,11 @@ describe("hybrid input: editing hosts", () => {
     t.set("abcd", 0);
     played();
     expect(t.read()).toEqual({ text: "abcd", anchor: 2, head: 2 });
-    // Where the nodes stay, a caret that moves is the page's or the person's.
+    // And where its node stays, with less text: nobody moves the caret while the replay plays.
     const again = t.hybrid.playing();
     t.set("abcd", 0);
     again();
-    expect(t.read()).toEqual({ text: "abcd", anchor: 0, head: 0 });
+    expect(t.read()).toEqual({ text: "abcd", anchor: 2, head: 2 });
   });
 
   it("keeps a caret that has just moved, as the browser has not told yet, in a patched editor", () => {
