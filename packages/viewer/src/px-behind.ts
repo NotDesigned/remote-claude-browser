@@ -21,6 +21,8 @@ const HEIGHTS = [0.5, 0.25, 0.75];
 
 /** How long the copy may change before it is looked whether something else scrolls there now. */
 const LOOK_MS = 250;
+/** The page's last changes come to the copy that much later (mirror-parts.ts), and what they move is over. */
+const LATE_MS = 1_000;
 
 /** The bar's width: not in the element's style, which is the page's to write. */
 const BAR = "data-mirror-bar";
@@ -251,6 +253,12 @@ export function createBehind({ copy, moved, calm }: BehindOptions): Behind {
           moved(scroller);
         }
         setRules(one, false);
+        // A line that the picture showed would else fade in again.
+        for (const animation of one.getAnimations()) {
+          const { effect, currentTime, playbackRate, playState } = animation;
+          const left = Number(effect!.getComputedTiming().endTime) - Number(currentTime);
+          if (playState === "running" && playbackRate > 0 && left <= LATE_MS) animation.finish();
+        }
       }
     },
   };

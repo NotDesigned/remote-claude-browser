@@ -181,6 +181,9 @@ try {
   await delay(100);
   assert.equal(await moving(), 0, "something begins to move behind the picture");
   await rests(lines, "behind its picture");
+  // The copy has the page's last changes as it is seen again, long after the page has shown them.
+  await viewer.remote(lines, "next(0); 0");
+  await delay(500);
   await pictured(false);
   assert.equal(await moving(), 1, "what never ends goes on");
   await rests(lines, "after its picture");
