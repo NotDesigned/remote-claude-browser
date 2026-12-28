@@ -83,6 +83,15 @@ describe("a hole in the picture", () => {
     expect(holes.glass.style.clipPath).toBe("");
   });
 
+  it("is not cut again where it is, though the browser names its path in its own way", () => {
+    const { canvas, holes } = setup();
+    holes.cut([HOLE]);
+    holes.glass.style.clipPath = 'path(evenodd, "M 0 0 h 10 v 5 h -10 Z M 2 1 h 3 v 2 h -3 Z")';
+    const last = canvas.rows;
+    holes.cut([{ ...HOLE }]);
+    expect(canvas.rows).toBe(last);
+  });
+
   it("is where it was in a picture with more pixels", () => {
     const { canvas, holes, draws } = setup();
     holes.cut([HOLE]);

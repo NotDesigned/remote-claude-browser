@@ -32,6 +32,8 @@ export function createPictureHoles(
   const glass = page.createElement("div");
   glass.className = "px-glass";
   let holes: readonly Box[] = [];
+  /** Where the glass has them. It says so itself in other words than it was told. */
+  let clip = "";
   /** As large the picture was on the screen when they were cut. */
   let shown = { width: 0, height: 0 };
   /** What the canvas would show without them. */
@@ -62,8 +64,9 @@ export function createPictureHoles(
       const { width, height } = canvas.getBoundingClientRect();
       const path = next.map(({ x, y, w, h }) => `M${x} ${y}h${w}v${h}h${-w}z`).join("");
       const [right, bottom] = [Math.ceil(width), Math.ceil(height)];
-      const clip = path && `path(evenodd, "M0 0h${right}v${bottom}h${-right}z${path}")`;
-      if (glass.style.clipPath === clip) return;
+      const last = clip;
+      clip = path && `path(evenodd, "M0 0h${right}v${bottom}h${-right}z${path}")`;
+      if (clip === last) return;
       glass.style.clipPath = clip;
       if (whole === null && next.length > 0) draw(canvas, (whole = page.createElement("canvas")));
       holes = next;
