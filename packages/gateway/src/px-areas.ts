@@ -104,19 +104,18 @@ export function createAreaReader(deps: AreaReaderDeps) {
     const inside = new Map<ScrollArea, ScrollArea[]>();
     for (const frame of asked) {
       // One that is just going away, or has not begun, stays unknown.
-      const id = await frameAt(sessionId, frameId, frame.blind!.hit).catch(() => undefined);
-      if (id === undefined) continue;
-      const other = deps.sessionFor(id);
-      const inner = await read(other ?? sessionId, isQuick, id, depth + 1).catch(() => null);
+      const inner = await frameAt(sessionId, frameId, frame.blind!.hit)
+        .then((id) =>
+          id === undefined ? null : read(deps.sessionFor(id) ?? sessionId, isQuick, id, depth + 1),
+        )
+        .catch(() => null);
       if (inner === null) continue;
       ms += inner.ms;
       inside.set(
         frame,
         inner.areas.flatMap((area) => placed(area, frame) ?? []),
       );
-      // What a phone types in the copy of a page of another origin does not reach that: the picture's does.
-      if (other === undefined || other === sessionId)
-        fields?.push(...(inner.fields ?? []).flatMap((field) => within(field, frame) ?? []));
+      fields?.push(...(inner.fields ?? []).flatMap((field) => within(field, frame) ?? []));
     }
     return all(own.flatMap((area) => [...(inside.get(area) ?? []), area]));
   };
