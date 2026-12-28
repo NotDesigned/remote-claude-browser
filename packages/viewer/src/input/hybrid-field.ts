@@ -32,6 +32,8 @@ export interface HybridField {
    * nodes, with the caret in them: an IME may be composing there.
    */
   surround?(before: string, after: string): void;
+  /** And: takes out the lines before this offset, where the line of what an IME composes begins, or before. */
+  cutBefore?(offset: number): void;
   /**
    * And: tells the breaks that only keep an empty line open from those that are text. A browser makes one
    * as the last letter of a line is deleted. Where the page has put its own beside one that was made here
@@ -96,6 +98,9 @@ function deleteBetween(host: Node, from: EditablePoint<Node>, to: EditablePoint<
   range.setStart(from.container, from.offset);
   range.setEnd(to.container, to.offset);
   range.deleteContents();
+  // An empty text beside the break of a line that is emptied would make that a line of its own (editableText).
+  for (const { container } of [from, to])
+    if (container.nodeType === 3 && container.textContent === "") (container as Text).remove();
   if (first === null || last === null || first.contains(last) || last.contains(first)) return range;
   dropPlaceholder(first);
   dropPlaceholder(last);
@@ -238,9 +243,18 @@ export function domField(element: Element): HybridField | null {
         const { prefix, suffix } = commonEnds(current, next);
         const from = editablePoint<Node>(host, prefix);
         const to = editablePoint<Node>(host, current.length - suffix);
-        if (from !== null && to !== null) {
+        const inserted = next.slice(prefix, next.length - suffix);
+        const isInOne = from !== null && from.container === to?.container;
+        if (
+          isInOne &&
+          from.container.nodeType === 3 &&
+          inserted !== "" &&
+          !inserted.includes("\n")
+        ) {
+          // In the text itself, as a browser edits it: it goes with that where the page takes it away.
+          (from.container as Text).replaceData(from.offset, to!.offset - from.offset, inserted);
+        } else if (from !== null && to !== null) {
           const range = deleteBetween(host, from, to);
-          const inserted = next.slice(prefix, next.length - suffix);
           if (inserted !== "") {
             dropPlaceholder(range.startContainer);
             // Line breaks as <br>, as a browser makes them; one that ends its block gets the
@@ -275,6 +289,16 @@ export function domField(element: Element): HybridField | null {
       }
       host.prepend(...lines(before).slice(0, -1));
       if (below.length > 0) host.append(...lines(below.join("\n")));
+    },
+    cutBefore(offset) {
+      const to = editablePoint<Node>(host, offset);
+      if (to === null) return;
+      const range = doc.createRange();
+      range.selectNodeContents(host);
+      // The text that is composed itself is not touched.
+      if (to.container.nodeType === 3 && to.offset === 0) range.setEndBefore(to.container);
+      else range.setEnd(to.container, to.offset);
+      range.deleteContents();
     },
     holdRow(isHeld) {
       if (styled !== null) {
