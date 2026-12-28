@@ -98,6 +98,9 @@ function deleteBetween(host: Node, from: EditablePoint<Node>, to: EditablePoint<
   range.setStart(from.container, from.offset);
   range.setEnd(to.container, to.offset);
   range.deleteContents();
+  // An empty text beside the break of a line that is emptied would make that a line of its own (editableText).
+  for (const { container } of [from, to])
+    if (container.nodeType === 3 && container.textContent === "") (container as Text).remove();
   if (first === null || last === null || first.contains(last) || last.contains(first)) return range;
   dropPlaceholder(first);
   dropPlaceholder(last);

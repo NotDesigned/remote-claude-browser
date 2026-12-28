@@ -182,6 +182,14 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       );
     });
   };
+  /** Nothing is known here any more of what Enter does on the site. */
+  const forget = async () => {
+    if (picture) return;
+    await viewer.page.reload();
+    await viewer.shows((await remote("document.documentElement.dataset.page")) as string);
+    await delay(1_500);
+    watch = await watchHere();
+  };
   const clear = async () => {
     await toField();
     await viewer.page.keyboard.press("Control+a");
@@ -217,13 +225,7 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
         : ["二", "it is not known that Enter sends here until the page has answered it"];
       const made = asTyped(next).map((typed) => `\n${typed}`);
       for (const first of ["one", "- one"]) {
-        if (!picture) {
-          // Nothing is known of the site any more.
-          await viewer.page.reload();
-          await viewer.shows((await remote("document.documentElement.dataset.page")) as string);
-          await delay(1_500);
-          watch = await watchHere();
-        }
+        await forget();
         await toField();
         const texts = [...asTyped(first), ...["", "\n", ...made].map((more) => first + more)];
         await allow(breaks ? { why, texts } : { why, isGuess: true }, async () => {
@@ -304,6 +306,56 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       await send("hello again");
       await answered();
     },
+    /** Typed on at once, and then the text itself put right: what is sent the next time is what one sees. */
+    async corrected() {
+      const why = "a message is gone here until it is known that the page has it still";
+      await toField();
+      await type("hello");
+      await delay(1_500);
+      await remote("void (sim.options.refuse = true)");
+      await allow({ why, texts: ["", "x"] }, async () => {
+        await person.send(true);
+        await type("x");
+        await holds("hellox", 2_000);
+      });
+      problems.push(...(await faults()));
+      await watch?.restart();
+      await toField();
+      for (let count = 0; count < 3; count++) await keyboard.press("Backspace");
+      await delay(200);
+      await remote("void (sim.options.refuse = false)");
+      await send("hel");
+      await answered();
+    },
+    ...(device === "computer" && {
+      /** The first Enter of a site, which the page does not take, and what was typed since taken back. */
+      async back() {
+        await forget();
+        await toField();
+        await type("hello");
+        await delay(1_500);
+        await remote("void (sim.options.refuse = true)");
+        const texts = ["", "n", "ne", "x"].flatMap((typed) => [typed, `hello\n${typed}`]);
+        const why = "a message is gone here until it is known that the page has it still";
+        await allow({ why, texts, isGuess: true }, async () => {
+          await keyboard.press("Enter");
+          await type("ne");
+          // The page has answered: the text before is gone, and what was typed since is taken back.
+          await delay(RTT_MS);
+          for (let count = 0; count < 2; count++) {
+            await keyboard.press("Backspace");
+            await delay(80);
+          }
+          await type("x");
+          await delay(2_000);
+          await holds("hellox");
+        });
+        problems.push(...(await faults()));
+        await watch?.restart();
+        await remote("void (sim.options.refuse = false)");
+        await clear();
+      },
+    }),
     ...(!picture && {
       /** The page clears its field long after the press, with what was typed there since: that stays here. */
       async late() {

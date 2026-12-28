@@ -3172,6 +3172,52 @@ describe("hybrid input: editing hosts", () => {
     expect(t.read().text).toBe("two");
   });
 
+  it("sends an edit of a text that the page did not take, however soon one sends it again", () => {
+    for (const shows of ["copy", "timer"] as const) {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("hello");
+      t.settle("hello");
+      const send = t.doc.createElement("button");
+      send.closest = () => send;
+      const press = () => t.doc.emit(fakeEvent("mousedown", { target: send }));
+      press();
+      t.type("x");
+      t.settle("hellox");
+      if (shows === "timer") t.advance(KEPT_MS + 1);
+      t.set("hellox");
+      t.hybrid.patched();
+      if (shows === "copy") t.advance(KEPT_MS + 1);
+      expect(t.read().text).toBe("hellox");
+      t.clear();
+      for (const text of ["hello", "hell", "hel"]) t.edit("deleteContentBackward", text);
+      t.advance(20);
+      press();
+      expect([shows, t.log()]).toEqual([shows, ["Backspace", "Backspace", "Backspace"]]);
+    }
+  });
+
+  it("shows an edit that waits also as the page's copy comes, and sends it at the next press", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("hello");
+    t.settle("hello");
+    pressEnter(t);
+    t.settle("hello");
+    t.type("x");
+    t.settle("hellox");
+    t.set("hellox");
+    t.hybrid.patched();
+    t.clear();
+    for (const text of ["hello", "hell"]) t.edit("deleteContentBackward", text);
+    t.settle("hello");
+    t.set("hello");
+    t.hybrid.patched();
+    expect([t.read().text, t.log()]).toEqual(["hell", ["Backspace"]]);
+    pressEnter(t);
+    expect(t.log()).toEqual(["Backspace", "Backspace", "Enter"]);
+  });
+
   it("lets a new editor go that has come without the page's focus", () => {
     for (const told of ["there", "nowhere", "reported"] as const) {
       const t = setup({ editable: true });

@@ -332,17 +332,22 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
     const answered = Math.max(enter + trip, here.looks.find(isDone)?.at ?? here.end);
     return allowedAt(from).some((it) => it.isGuess) && end <= answered + ANSWER_MS;
   };
-  /** The page may send that text; until it has told, that is in sight, and what is typed since is under it. */
-  const isBroken = ({ at, text, tall }: Look) =>
-    at >= first &&
-    at <= first + trip + ANSWER_MS &&
-    there.looks.some((state) => {
-      const [before, ...lines] = text.split("\n");
-      const under = state.text.slice(before!.length);
-      const isOne =
-        lines.length === 1 && state.text.startsWith(before!) && lines[0]!.endsWith(under);
-      return isOne && tall <= state.tall + 3 * HALF_A_LINE_PX;
+  /**
+   * The page may send that text; until it has told, that is in sight, and under it what was typed since,
+   * which the page gets as a line of its own, as all that it has, or after a text that it kept.
+   */
+  const isBroken = ({ at, text, tall }: Look) => {
+    const [before, line, ...more] = text.split("\n");
+    if (at < first || at > first + trip + ANSWER_MS || !line || more.length > 0) return false;
+    const isTyped = there.looks.some((state) => {
+      const isKept = state.text.startsWith(before!);
+      const rest = isKept ? state.text.slice(before!.length) : state.text;
+      return [rest, ...state.text.split("\n").slice(1)].some((part) => part.startsWith(line));
     });
+    const isHigh = ({ tall: high, text: has }: Look) =>
+      has.startsWith(before!) && tall <= high + 3 * HALF_A_LINE_PX;
+    return isTyped && there.looks.some(isHigh);
+  };
   const right = (end: number) => {
     if (wrong === null) return;
     const { from, what, shown, has, looks } = wrong;

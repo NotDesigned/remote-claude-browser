@@ -350,6 +350,8 @@ interface EnterMark {
   late?: Guess | undefined;
   /** Enter is known to break the line here, or had nothing to send: any edit goes at once. */
   loose: boolean;
+  /** When that was. */
+  at: number;
   /** The field here at the last edit: other than the model where an edit of the sent text waits. */
   local: string;
   /** What was typed since lies there, so long; in the model it begins at `shown.from`. */
@@ -564,10 +566,17 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   /** The mark, if it is about this field. */
   const markOf = (session: Session): EnterMark | null =>
     mark !== null && mark.session === session ? mark : null;
+  /** Any edit goes at once: also where the page has had the time to clear the field, and has the text still. */
+  const isLoose = (m: EnterMark) =>
+    m.loose ||
+    (m.shown.did === "kept" &&
+      now() - m.at >= KEPT_MS &&
+      lastAck !== null &&
+      lastAck.iseq >= m.iseq);
   /** The same, where the text that may be sent is kept apart from what is typed. */
   const apartIn = (session: Session): EnterMark | null => {
     const m = markOf(session);
-    return m?.loose ? null : m;
+    return m !== null && isLoose(m) ? null : m;
   };
   /** The field was emptied here, and the page may have its text still. */
   const isEmptied = (session: Session) => markOf(session)?.shown.did === "sent";
@@ -950,7 +959,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     // Enter is no edit of the text, and what is typed where the page's caret is goes there in any case.
     const isEnter = key?.key === "Enter" && !key.shift;
     const isThere = prefix === end && m.session.selKnown && sameSel(before ?? next, m.shown.page);
-    const waits = waited || !(isInside || m.loose || isEnter || isThere);
+    const waits = waited || !(isInside || isLoose(m) || isEnter || isThere);
     ({
       here: m.here,
       typed: m.typed,
@@ -1252,7 +1261,12 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       mark =
         page.slice(0, from).trim() === ""
           ? null
-          : { ...{ session, by: own.by, iseq: own.iseq }, guesses: [shown, sent], shown, ...rest };
+          : {
+              ...{ session, by: own.by, iseq: own.iseq, at: own.at },
+              guesses: [shown, sent],
+              shown,
+              ...rest,
+            };
     } else if (m !== null) mark = null;
     note(
       `${old.length}->${page.length} mark=${m === null ? "none" : own !== null ? "own" : "orphan"} restore=${restore} wanted=${wanted?.length ?? "-"}`,
@@ -1690,7 +1704,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     };
     const shown = sure(session.model);
     mark = {
-      ...{ session, by: "break", iseq, guesses: [broke], shown, loose: false },
+      ...{ session, by: "break", iseq, at: now(), guesses: [broke], shown, loose: false },
       ...{ local: shown.page.text, here: shown.from, typed: 0 },
     };
     session.native = true;
@@ -1738,7 +1752,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     dropMark();
     const { page, from } = next.shown;
     mark = {
-      ...{ session, by, iseq, ...next, loose: isKnown(session, next.shown) },
+      ...{ session, by, iseq, at: now(), ...next, loose: isKnown(session, next.shown) },
       ...{ local: page.text, here: from, typed: 0 },
     };
     // In an empty field the caret is where it is, and after the first break in one.
@@ -2486,18 +2500,16 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       const check = releaseCheck;
       releaseCheck = false;
       if (
-        check &&
         session !== null &&
         mark !== null &&
         mark.session === session &&
         isWaiting(mark) &&
         session.field.text() === session.model.text
       ) {
-        // The page still holds the sent text: the edits of it that waited are shown and sent.
+        // The page still holds the sent text: the edits of it that wait are shown, and sent at the release.
         session.native = false;
         writeIn(session, mark.local, session.localSel);
-        release(session);
-        return;
+        if (check || isLoose(mark)) return release(session);
       }
       if (session !== null && session.field.kind === "editable") {
         session.native = session.rewritten = false;
