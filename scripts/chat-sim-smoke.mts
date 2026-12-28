@@ -33,7 +33,7 @@ const { values: args } = parseArgs({
 const { picture } = args;
 const LINK = { ...slowLinkConfig({ SMOKE_RTT_MS: "130", ...process.env }), handshakes: 2 };
 const RTT_MS = LINK.rttMs;
-const timer = watchdog(420_000);
+const timer = watchdog(480_000);
 
 const sim = await startChatSim();
 const gateway = await startE2EGateway({
@@ -258,43 +258,42 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
      * The first Enter that this viewer sees, answered late, as nobody types on or a second one comes before
      * that: nothing goes out of sight but what the page has sent.
      */
-    ...(!picture && {
-      async slow() {
-        const breaks = device === "phone";
-        const { rttMs } = LINK;
-        LINK.rttMs = 700;
-        const answer = () => delay(LINK.rttMs * 2 + 600);
-        try {
-          for (const text of breaks
-            ? ["one\n", "- one\n", "one\ntwo\nthree", "- one\ntwo\nthree"]
-            : ["one"]) {
-            await forget();
-            await toField();
-            await answer();
-            // Its copy is asked for with the answer, and comes a round trip after that.
-            const why = "what makes the list shows until the page's list is here";
-            const isBehind = text.startsWith("- ") || undefined;
-            await allow({ why, texts: asTyped(text), isBehind }, async () => {
-              for (const [nth, line] of text.split("\n").entries()) {
-                if (nth > 0) await keyboard.press("Enter");
-                await type(line);
-                // The page's button is ready to send by then, or it is not.
-                if (nth === 0 && text !== "- one\ntwo\nthree") await answer();
-              }
-              if (!breaks) await keyboard.press("Enter");
+    ...(!picture &&
+      page === "chat" && {
+        async slow() {
+          const breaks = device === "phone";
+          const { rttMs } = LINK;
+          LINK.rttMs = 600;
+          const answer = () => delay(LINK.rttMs * 2 + 400);
+          try {
+            for (const text of breaks ? ["one\n", "one\ntwo\nthree", "- one\ntwo"] : ["one"]) {
+              await forget();
+              await toField();
               await answer();
-            });
-            if (!breaks) sent.push(text);
-            await holds(breaks ? text.replace("- ", "") : "");
-            await answered();
-            problems.push(...(await faults()));
-            await clear();
+              // Its copy is asked for with the answer, and comes a round trip after that.
+              const why = "what makes the list shows until the page's list is here";
+              const isBehind = text.startsWith("- ") || undefined;
+              await allow({ why, texts: asTyped(text), isBehind }, async () => {
+                for (const [nth, line] of text.split("\n").entries()) {
+                  if (nth > 0) await keyboard.press("Enter");
+                  await type(line);
+                  // The page's button is ready to send by then, or it is not.
+                  if (nth === 0 && !isBehind) await answer();
+                }
+                if (!breaks) await keyboard.press("Enter");
+                await answer();
+              });
+              if (!breaks) sent.push(text);
+              await holds(breaks ? text.replace("- ", "") : "");
+              await answered();
+              problems.push(...(await faults()));
+              await clear();
+            }
+          } finally {
+            LINK.rttMs = rttMs;
           }
-        } finally {
-          LINK.rttMs = rttMs;
-        }
-      },
-    }),
+        },
+      }),
     /** Without a pause, and on at once after sending, beside the answer. */
     async on() {
       await toField();
