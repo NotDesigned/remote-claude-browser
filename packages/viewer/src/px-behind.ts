@@ -34,6 +34,8 @@ const RULES = `
     overflow-anchor: none !important;
   }
   [${BAR}]::-webkit-scrollbar { display: none !important; }
+  /* Two fingers in a field seen through the picture would zoom the workbench, and none on that undo it. */
+  html { touch-action: pan-x pan-y !important; }
   *, *::before, *::after {
     animation-duration: 0s !important;
     animation-delay: 0s !important;
