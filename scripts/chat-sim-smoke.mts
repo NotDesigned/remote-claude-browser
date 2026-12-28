@@ -275,6 +275,8 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       const start = page === "chat" ? "/chat" : "/code";
       await person.visit(sim.address(start, { speed: 80, focus: 1 }));
       await begin();
+      // As one looks at the page first, its field is seen through a picture by then.
+      if (picture) await delay(1_000);
       await toField();
       await type("hello");
       await wait();

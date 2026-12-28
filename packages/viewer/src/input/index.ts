@@ -100,6 +100,7 @@ export function attachMirrorInput(mirror: MirrorInputOptions): () => void {
     getNode: (id) => options.replayer.getMirror().getNode(id),
     followsByItself: followsFocusByItself(replayFrame.ownerDocument?.defaultView ?? null),
     sees: (field) => pictured() === null || options.picture!.sees(field),
+    pictured: () => pictured() !== null,
     hiddenKeyboard: () => {
       if (!active) return null;
       const picture = pictured();

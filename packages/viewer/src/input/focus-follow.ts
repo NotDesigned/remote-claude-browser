@@ -37,6 +37,8 @@ export interface FocusFollowOptions {
   getNode(id: number): Node | null;
   /** Whether the person sees the field; not every one behind the page's picture. */
   sees?(field: Element): boolean;
+  /** A picture lies over the page: its hidden field takes the keys of any that is not seen, on a phone too. */
+  pictured?(): boolean;
   /** Created on first use, in the document around the replay. */
   hiddenKeyboard(): HiddenKeyboard | null;
   /** Desktop only: focus follows the remote page by itself. */
@@ -149,10 +151,12 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
     options.hiddenKeyboard()?.composing?.() === true ||
     pointerHeld ||
     selectingLocally();
+  /** The picture's hidden field has it instead, and so keeps a phone's keyboard open. */
+  let isHeld = false;
   /** Typing a moment ago, and no field here has focus any more: the page took it away. */
   const stranded = () => {
     if (now() - typedAt > STRANDED_TYPING_MS || pointerHeld) return false;
-    if (hiddenHasFocus()) return false;
+    if (hiddenHasFocus()) return isHeld;
     const active = deepActiveElement(options.rootDoc);
     return active === null || !isTextEditable(active);
   };
@@ -234,7 +238,11 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
     if (active !== null && isTextEditable(active)) return;
     const field = replacementOf(gone, doc);
     // Its replacement may come in a later change: focus follows the page there (moveTo).
-    if (field === null) return;
+    if (field === null) {
+      isHeld = options.pictured?.() === true;
+      if (isHeld) options.hiddenKeyboard()?.focus();
+      return;
+    }
     field.focus({ preventScroll: true });
     if (field.isContentEditable) caretToEnd(field);
     carryInto(field, gone);
@@ -255,6 +263,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
   const moveTo = (focus: RemoteFocus): boolean => {
     const field = mirrorField(focus);
     if (field !== null) {
+      isHeld = false;
       if (deepActiveElement(options.rootDoc) !== field) {
         (field as HTMLElement).focus({ preventScroll: true });
         // An editing host takes focus with its caret at the start; typing continues at the end.
@@ -300,8 +309,10 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
         return;
       }
       if (stranded()) {
-        // Only to a field the mirror shows: a phone must not get a hidden one instead.
-        if (mirrorField(focus) !== null || options.followsByItself) moveTo(focus);
+        // Only to a field the mirror shows: a phone must not get a hidden one instead, but the picture's.
+        const isShown = mirrorField(focus) !== null;
+        if (isShown ? !isBehind(focus) : options.followsByItself || options.pictured?.())
+          moveTo(focus);
         return;
       }
       early = options.pressOutstanding();

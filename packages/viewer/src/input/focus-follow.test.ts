@@ -94,6 +94,7 @@ function setup(
   const typed = { outstanding: false };
   /** Fields that lie behind the page's picture. */
   const unseen = new Set<FakeElement>();
+  const picture = { lies: false };
   const follower = createFocusFollower({
     rootDoc: doc as unknown as Document,
     getNode: (id) => (nodes.get(id) ?? null) as unknown as Node | null,
@@ -105,9 +106,10 @@ function setup(
     pressOutstanding: () => press.outstanding,
     outstanding: () => typed.outstanding,
     sees: (field) => !unseen.has(field as unknown as FakeElement),
+    pictured: () => picture.lies,
   });
   follower.watch(doc as unknown as Document);
-  return { doc, body, field, follower, hidden, focusMirror, nodes, press, typed, unseen };
+  return { doc, body, field, follower, hidden, focusMirror, nodes, press, typed, unseen, picture };
 }
 
 const key = (target: FakeElement, k: string, extra: Record<string, unknown> = {}) =>
@@ -263,6 +265,27 @@ describe("focus following", () => {
       const { hidden, follower } = stranded(false);
       follower.remoteFocus({ id: 99, editable: true });
       expect(hidden.focus).not.toHaveBeenCalled();
+    });
+
+    it("keeps a phone's keyboard open in the picture's hidden field, until the new one is seen", async () => {
+      const { doc, field, follower, hidden, nodes, typed, unseen, picture } = stranded(false);
+      picture.lies = true;
+      doc.fire("focusout", { target: field, relatedTarget: null });
+      await Promise.resolve();
+      expect(hidden.focus).toHaveBeenCalledOnce();
+      const next = new FakeElement("INPUT", doc);
+      nodes.set(6, next);
+      unseen.add(next);
+      follower.remoteFocus({ id: 6, editable: true });
+      expect(hidden.hasFocus()).toBe(true);
+      // What was typed there meanwhile is on its way.
+      unseen.delete(next);
+      typed.outstanding = true;
+      follower.look();
+      expect(next.focus).not.toHaveBeenCalled();
+      typed.outstanding = false;
+      follower.settled({ node: 6, len: 0, hash: editHash(""), sel: [0, 0] });
+      expect(next.focus).toHaveBeenCalledOnce();
     });
 
     it("does not follow once the person pressed somewhere else", () => {
