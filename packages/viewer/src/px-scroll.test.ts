@@ -211,6 +211,7 @@ describe("a picture that scrolls with the hand", () => {
         look: (_picture, at, down) => void asked.push(["look", at, down]),
         show: (to) => (asked.push(to), knows),
         lost: () => void asked.push("lost"),
+        stands: () => true,
         end: () => {},
       },
     );
@@ -247,10 +248,11 @@ describe("a picture that scrolls with the hand", () => {
   });
 
   it.each([
-    ["finds the place of the page itself while nobody scrolls", ink, 1],
+    ["finds the place of the page itself while nobody scrolls", ink, true, 1],
     // It shows another page, or another part of this one: what was found is none of it.
-    ["finds it again once another picture has come", (y: number) => ink(y + 77777), 2],
-  ])("%s", (_, line, places) => {
+    ["finds it again once another picture has come", (y: number) => ink(y + 77777), true, 2],
+    ["finds it again once the page has put another thread there", ink, false, 2],
+  ])("%s", (_, line, stands, places) => {
     const asked: unknown[] = [];
     let made = 0;
     const { scroll, wheel, frame, isNew, comes, answers } = setup([area()], true, {}, () => {
@@ -259,6 +261,7 @@ describe("a picture that scrolls with the hand", () => {
         look: () => void asked.push(`${nth} looks`),
         show: () => (asked.push(`${nth} shows`), null),
         lost: () => {},
+        stands: () => stands,
         end: () => {},
       };
     });
@@ -269,7 +272,7 @@ describe("a picture that scrolls with the hand", () => {
     answers();
     scroll.prepare();
     expect(asked).toEqual(["1 looks"]);
-    if (places > 1) comes(1000, { line });
+    if (line !== ink) comes(1000, { line });
     for (let at = 0; at < 2; at++) {
       wheel(-50);
       frame();

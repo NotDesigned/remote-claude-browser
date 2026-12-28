@@ -155,6 +155,8 @@ export interface Under {
   show(to: number): number | null;
   /** The page shows something else than before. */
   lost(): void;
+  /** Whether the copy still has what scrolls there: a page may put another in its place that looks as it. */
+  stands(): boolean;
   /** The scroll is over, and the copy follows the page by itself again. */
   end(): void;
 }
@@ -519,6 +521,7 @@ export function createUnder(
     lost() {
       held = null;
     },
+    stands: () => scroller.isConnected && scroller.ownerDocument.defaultView !== null,
     end: options.released,
   };
 }

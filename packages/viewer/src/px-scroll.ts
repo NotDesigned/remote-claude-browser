@@ -420,7 +420,8 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
   const foundFor = ({ area, text }: Scroll): Under | null => {
     const found = prepared;
     prepared = null;
-    return found && found.nth === text.nth && sameBox(found.area, area) ? found.under : null;
+    const isThis = found?.nth === text.nth && sameBox(found.area, area) && found.under.stands();
+    return isThis ? found.under : null;
   };
   const prepare = () => {
     if (scroll !== null || !options.enabled()) return;
