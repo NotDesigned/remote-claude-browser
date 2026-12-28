@@ -273,10 +273,13 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
             await answer();
             // Its copy is asked for with the answer, and comes a round trip after that.
             const why = "what makes the list shows until the page's list is here";
-            await allow({ why, texts: asTyped(text), isBehind: true }, async () => {
+            const isBehind = text.startsWith("- ") || undefined;
+            await allow({ why, texts: asTyped(text), isBehind }, async () => {
               for (const [nth, line] of text.split("\n").entries()) {
                 if (nth > 0) await keyboard.press("Enter");
                 await type(line);
+                // The page's button is ready to send by then, or it is not.
+                if (nth === 0 && text !== "- one\ntwo\nthree") await answer();
               }
               if (!breaks) await keyboard.press("Enter");
               await answer();
