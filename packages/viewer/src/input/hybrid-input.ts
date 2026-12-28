@@ -507,9 +507,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   };
   /**
    * They type on, in what the page will have. Where that has said that it has the text still (`isKept`), a
-   * caret in the text, or a key that is for it (`isEdit`), can only mean the text that is there.
+   * caret in the text, or a key that is for it (`isEdit`), can only mean the text that is there. True where
+   * the field here was written for that.
    */
-  const typesOn = (session: Session, isEdit = false) => {
+  const typesOn = (session: Session, isEdit = false): boolean => {
     personActs(session.field.element);
     const m = markOf(session);
     if (m?.isKept && m.late?.did === "sent" && !session.composing) {
@@ -520,7 +521,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       const broke = m.guesses.find(({ did }) => did === "broke");
       if (broke) m.late = broke;
     }
-    showLate(session);
+    return showLate(session);
   };
   /** What Enter was taken to have sent is the person's to edit again, at once. */
   const keepsText = (m: EnterMark) => {
@@ -1923,14 +1924,15 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     else m.late = right;
     lookAtLayout();
   };
-  /** An IME is done with its word: what the page told meanwhile shows now. */
-  const showLate = (session: Session) => {
+  /** An IME is done with its word: what the page told meanwhile shows now. True where something does. */
+  const showLate = (session: Session): boolean => {
     const m = markOf(session);
-    if (m?.late === undefined || session.composing) return;
+    if (m?.late === undefined || session.composing) return false;
     const { late } = m;
     delete m.late;
-    if (m.guesses.includes(late) && show(m, late))
-      if (m.guesses.every(({ page }) => page.text === late.page.text)) dropMark();
+    if (!m.guesses.includes(late) || !show(m, late)) return false;
+    if (m.guesses.every(({ page }) => page.text === late.page.text)) dropMark();
+    return true;
   };
 
   /**
@@ -2149,8 +2151,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const isLast = isOfCutWord(session, event);
     session.cutAt = Number.NEGATIVE_INFINITY;
     if (isLast) return event.preventDefault();
-    const isLate = !session.composing && markOf(session)?.late !== undefined;
-    typesOn(session, event.inputType.startsWith("delete"));
+    const isWritten = typesOn(session, event.inputType.startsWith("delete"));
     takeArrow(session);
     session.arrowed = false;
     const type = event.inputType;
@@ -2166,7 +2167,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     }
     undoing = null;
     // Written just now, without a key before it: the browser would type where its caret was.
-    if (isLate && type === "insertText" && event.data !== null) {
+    if (isWritten && type === "insertText" && event.data !== null) {
       event.preventDefault();
       return typeText(session, event.data);
     }

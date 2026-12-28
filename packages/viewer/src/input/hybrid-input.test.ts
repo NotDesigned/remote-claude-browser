@@ -1973,6 +1973,25 @@ describe("hybrid input: editing hosts", () => {
     expect(t.read().text).toBe("");
   });
 
+  it("writes the letter itself behind a line that it breaks only then, where a keyboard names no key", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("- one");
+    t.settle("one");
+    pressEnter(t);
+    // The page has made a list of it. Its copy is asked for, and on its way.
+    t.settle("one\n");
+    expect(t.read().text).toBe("- one");
+    t.clear();
+    const letter = { inputType: "insertText", data: "t", isComposing: false };
+    const event = fakeEvent("beforeinput", { target: t.field, ...letter });
+    t.doc.emit(event);
+    // The browser would type where its caret was before the line was broken.
+    expect(event.defaultPrevented).toBe(true);
+    expect(t.read()).toEqual({ text: "- one\nt", anchor: 7, head: 7 });
+    expect(t.log()).toEqual(["text:t"]);
+  });
+
   it("breaks the line where one types on while a reply is written, too, which Enter cannot join", () => {
     const t = setup({ editable: true });
     const defaultView = {
