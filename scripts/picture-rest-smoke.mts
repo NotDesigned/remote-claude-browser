@@ -114,6 +114,23 @@ try {
     pollMs: 20,
   });
 
+  // What this browser finds or copies in the page begins with a key, and with this one alone.
+  await delay(1_000);
+  await change("s");
+  await page.keyboard.down("Control");
+  await isThere("the key of a shortcut");
+  await page.keyboard.up("Control");
+
+  // The field is seen through the picture: what the page does in it is seen at once, and nothing out of its turn.
+  await delay(1_000);
+  await change("p");
+  await remote(`document.querySelector("#field p").textContent = "hello page"`);
+  await delay(RTT_MS + 250);
+  assert.equal((await field()).trim(), "hello page");
+  await isThere("the page writes in the field");
+  // Its copy is asked for, as nobody typed that, and all that waits is there with it.
+  await delay(1_000);
+
   // The other button is now where the copy that waits has the one that sends.
   await decided();
   await change("c", 1);
@@ -126,7 +143,7 @@ try {
     [],
     "a press beside the button that sends is taken for one on it",
   );
-  assert.equal((await field()).trim(), "hellox");
+  assert.equal((await field()).trim(), "hello page");
   // Into the field again, which that press has left.
   await press("#field p");
   await delay(300);
