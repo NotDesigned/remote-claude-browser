@@ -14,8 +14,8 @@ export const STIRS = [...HAND, "keydown", "beforeinput", "compositionstart"];
 
 export interface Calm {
   (work: () => void): void;
-  /** Whether somebody has been still for a moment. */
-  still(): boolean;
+  /** Whether somebody has been still for a moment, or for so long. */
+  still(ms?: number): boolean;
   /** Somebody does something, where the window does not hear of it. */
   stir(event: Pick<Event, "type">): void;
   dispose(): void;
@@ -31,7 +31,7 @@ export function createCalm(view: Window, busy: () => boolean, stirred = () => {}
   /** When somebody did something last, or waited for something. */
   let last = -Infinity;
   const noted = () => (last = view.performance.now());
-  const still = () => !busy() && view.performance.now() - last >= REST_MS;
+  const still = (ms = REST_MS) => !busy() && view.performance.now() - last >= ms;
   const stir = ({ type }: Pick<Event, "type">) => {
     const was = still();
     noted();

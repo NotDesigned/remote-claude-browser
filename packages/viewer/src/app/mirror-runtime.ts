@@ -78,6 +78,8 @@ import { viewStorage } from "./view-storage";
 
 /** How long after a click on a mirror file input the page's file request belongs to that click. */
 const MIRROR_PICKER_WINDOW_MS = 5_000;
+/** The page has answered by then what somebody did last, as with a menu, and that is here. */
+const ANSWERED_MS = 2_000;
 /** Acks the inputlab keeps for smokes to read, newest last. */
 const INPUT_LAB_LOG = 4_000;
 /**
@@ -548,7 +550,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     parkedTabs: phone ? 1 : 2,
     calm,
     rests: (replayer, data) =>
-      calm.still() &&
+      calm.still(ANSWERED_MS) &&
       hybridInput.idle() &&
       !data.some((event) =>
         changedIn(event).some((id) =>

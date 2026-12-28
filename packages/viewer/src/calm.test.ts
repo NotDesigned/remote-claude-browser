@@ -81,3 +81,13 @@ it("says that somebody does something after a rest: a key before it is heard, a 
   hand.on = true;
   expect(calm.still()).toBe(false);
 });
+
+it("knows how long somebody has been still", () => {
+  const { page, calm } = setup();
+  vi.advanceTimersByTime(5_000);
+  page.dispatchEvent(new Event("pointerdown"));
+  vi.advanceTimersByTime(REST_MS);
+  expect([calm.still(), calm.still(2_000)]).toEqual([true, false]);
+  vi.advanceTimersByTime(2_000);
+  expect(calm.still(2_000)).toBe(true);
+});

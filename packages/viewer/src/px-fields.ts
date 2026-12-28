@@ -160,7 +160,7 @@ export interface FieldHoles {
   /** Another picture is shown. */
   painted(): void;
   has(field: Element): boolean;
-  /** Whether this is in one of them, or around it: a change there is seen through the picture. */
+  /** Whether this is in one of them, around it or beside it: a change there is seen through the picture. */
   touches(node: Node | null): boolean;
   /** The page opens a list of its browser's own, which is not to lie under the fields. */
   stepAside(): void;
@@ -183,6 +183,8 @@ export interface FieldHolesOptions {
   calm(work: () => void): void;
   /** Other fields than before are seen. */
   onChange(): void;
+  /** The page has its fields elsewhere now: the copy is to have what has moved them, too. */
+  onMoved(): void;
 }
 
 export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
@@ -360,6 +362,7 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
 
   return {
     told(boxes, scrolling = []) {
+      if (JSON.stringify(boxes) !== JSON.stringify(page)) options.onMoved();
       page = boxes;
       areas = scrolling;
       comeBack();
@@ -376,9 +379,12 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
       update();
     },
     has: (field) => shown.has(field as HTMLElement),
-    touches: (node) =>
-      node !== null &&
-      [...shown.keys()].some((field) => field.contains(node) || node.contains(field)),
+    touches(node) {
+      if (node === null) return false;
+      // What stands beside a field, or beside what that is in, may move it or come to lie over it.
+      const around = (isElement(node) ? node : node.parentNode)?.parentNode ?? node;
+      return [...shown.keys()].some((field) => field.contains(node) || around.contains(field));
+    },
     stepAside() {
       clearTimeout(aside);
       aside = setTimeout(() => {

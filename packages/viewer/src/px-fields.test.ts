@@ -64,6 +64,7 @@ function setup({ glass, film, behind }: { glass?: boolean; film?: Box; behind?: 
     getBoundingClientRect: whole,
   };
   let holes: readonly Box[] = [];
+  const moved: number[] = [];
   const frame = { contentDocument: document, clientWidth: 400, getBoundingClientRect: whole };
   const all: ScrollArea[] = [{ x: 0, y: 0, w: 400, h: 700, top: 0, max: 900, still: [] }];
   const fields = createFieldHoles({
@@ -77,9 +78,10 @@ function setup({ glass, film, behind }: { glass?: boolean; film?: Box; behind?: 
     },
     calm: (work) => work(),
     onChange: () => {},
+    onMoved: () => void moved.push(typed),
   });
   return {
-    ...{ fields, field, canvas },
+    ...{ fields, field, canvas, moved },
     looks: () => looks,
     seen: () => holes.length > 0,
     /** Whether the page is seen through the picture there. */
@@ -289,21 +291,45 @@ it("is not seen through a picture from before the phone was turned", () => {
   expect(seen()).toBe(true);
 });
 
-it("knows a change in one of its fields, or around it, from any other", () => {
+it("knows a change in one of its fields, around it or beside it, from any other", () => {
   const { fields, says, field } = setup();
-  const [inside, beside] = [{}, {}];
-  const around = { contains: (other: unknown) => other === field };
-  Object.assign(field, { contains: (other: unknown) => other === field || other === inside });
-  Object.assign(beside, { contains: () => false });
-  const touched = (node: unknown) => fields.touches(node as Node | null);
+  type Fake = { nodeType: number; parentNode: Fake | null; contains(other: unknown): boolean };
+  const under = (parentNode: Fake | null, nodeType = 1): Fake => {
+    const node: Fake = {
+      ...{ nodeType, parentNode },
+      contains: (other) => {
+        for (let at = other as Fake | null; at; at = at.parentNode) if (at === node) return true;
+        return false;
+      },
+    };
+    return node;
+  };
+  const body = under(null);
+  const card = under(body);
+  const row = under(card);
+  const own = Object.assign(field, under(row)) as unknown as Fake;
+  own.contains = (other) => other === own || (other as Fake | null)?.parentNode === own;
+  const note = under(card);
+  const menu = under(body);
+  const thread = under(body);
+  const message = under(thread);
+  const touched = (node: Fake | null) => fields.touches(node as unknown as Node | null);
   says(50);
-  expect([field, inside, around, beside, null].map(touched)).toEqual([
-    true,
-    true,
-    true,
-    false,
-    false,
-  ]);
+  const seen = { own, line: under(own), row, card, note, words: under(note, 3), menu, thread };
+  for (const [name, node] of Object.entries(seen))
+    expect([name, touched(node)]).toEqual([name, true]);
+  const others = { message, text: under(message, 3), item: under(menu), none: null };
+  for (const [name, node] of Object.entries(others))
+    expect([name, touched(node)]).toEqual([name, false]);
   fields.told([]);
-  expect(touched(field)).toBe(false);
+  expect(touched(own)).toBe(false);
+});
+
+it("asks for what has moved the page's fields, as often as they have moved", () => {
+  const { says, moved } = setup();
+  says(50);
+  says(50);
+  expect(moved).toHaveLength(1);
+  says(50, 578);
+  expect(moved).toHaveLength(2);
 });

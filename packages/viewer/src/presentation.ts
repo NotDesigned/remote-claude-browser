@@ -307,6 +307,7 @@ export function createPresentation(options: PresentationOptions) {
     typed: options.typed,
     calm: options.calm,
     onChange: options.onFields,
+    onMoved: () => mirror.wake(),
   });
   const behind = createBehind({
     copy,
