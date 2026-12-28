@@ -240,7 +240,7 @@ try {
       canvas?.getContext("2d").getImageData(0, 0, 1, 1).data[3] === 255
     );
   });
-  await canvas.click();
+  await page.locator(".px-glass").click();
   await page.waitForTimeout(100);
   assert(
     inputs.some(
