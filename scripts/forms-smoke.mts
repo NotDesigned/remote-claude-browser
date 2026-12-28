@@ -3,6 +3,8 @@
 // there first, with the same keys at the same pace. The page has to come to the same through the viewer, over a slow
 // link, and what is shown here has to be what the page has: its texts, and the field that one types in.
 //
+// And a field in a frame of another site, as one for a card is, in page mode and on the picture.
+//
 //   pnpm run test:forms [--device phone|computer] [--only <part of a scene's name>]
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -72,6 +74,28 @@ window.show = (boxes) => {
   document.querySelector("main").replaceChildren(...boxes.map(make));
 };
 window.sentOf = () => [...sent];
+</script></html>`;
+
+/** A page with a form in a frame of another site, which tells it what the field holds and what was sent. */
+const FRAMED = `<!doctype html><html data-page="framed"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>framed</title>
+<p>Pay</p><iframe src="ELSEWHERE" style="width:300px;height:120px"></iframe><script>
+let told = [];
+addEventListener("message", ({ data }) => (told = data));
+window.toldOf = () => told;
+</script></html>`;
+const FRAME = `<!doctype html><html><meta charset="utf-8"><title>frame</title>
+<form style="margin:20px 0"><input class="field" aria-label="Card number"><button>Go</button></form><script>
+const field = document.querySelector("input");
+const sent = [];
+const tell = () => parent.postMessage([field.value, ...sent], "*");
+field.oninput = tell;
+document.querySelector("form").onsubmit = (event) => {
+  event.preventDefault();
+  sent.push(field.value);
+  field.value = "";
+  tell();
+};
 </script></html>`;
 
 /** What the fields of a document hold, a password's length alone, and which of them has the focus. */
@@ -241,9 +265,62 @@ async function work(device: "phone" | "computer"): Promise<number> {
   return failures;
 }
 
-const site = createServer((_, response) =>
-  response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(PAGE),
-);
+/** The page's own field takes what is typed, and its button is pressed, though the page cannot look in there. */
+async function inFrame(device: "phone" | "computer", isPicture: boolean): Promise<number> {
+  const phone = device === "phone";
+  const { defaultBrowserType: _, ...pixel } = devices["Pixel 7"]!;
+  const owner = `framed-${device}-${isPicture}`;
+  const context = phone ? pixel : { viewport: { width: 1000, height: 700 } };
+  const viewer = await openViewer({ gateway, owner, link, context, picture: isPicture });
+  try {
+    await viewer.shows("forms");
+    const [tab] = await viewer.tabs();
+    await viewer.remote(tab!, `void (location.href = ${JSON.stringify(`${address}framed`)})`);
+    await viewer.shows("framed");
+    const frame = viewer.mirror.frameLocator("iframe");
+    await frame.locator(".field").waitFor({ timeout: 10_000 });
+    // The picture has its hole over the field by then.
+    await delay(1_500 + STALLED_MS);
+    const trail: unknown[] = [];
+    const { page } = viewer;
+    const press = async (selector: string) => {
+      const box = (await frame.locator(selector).boundingBox())!;
+      const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+      await (phone ? page.touchscreen.tap(x, y) : page.mouse.click(x, y));
+      await delay(300 + RTT_MS + STALLED_MS);
+    };
+    const type = async (text: string) => {
+      for (const letter of text) {
+        await (phone ? page.keyboard.insertText(letter) : page.keyboard.type(letter));
+        await delay(60);
+      }
+      await delay(500 + RTT_MS + STALLED_MS);
+      trail.push(await viewer.remote(tab!, "toldOf()"), await frame.locator(".field").inputValue());
+    };
+    await press(".field");
+    await type("4242");
+    await press("button");
+    await press(".field");
+    await type("1");
+    const [has, want] = [trail, [["4242"], "4242", ["1", "4242"], "1"]].map((it) =>
+      JSON.stringify(it),
+    );
+    const name = `${device}, in a frame of another site, ${isPicture ? "on the picture" : "in the page"}`;
+    console.log(`${has === want ? "ok  " : "WRONG"} ${name}`);
+    if (has !== want) console.log(`     the frame and its copy had ${has}, not ${want}`);
+    return has === want ? 0 : 1;
+  } finally {
+    await viewer.close();
+  }
+}
+
+const site = createServer(({ url, headers }, response) => {
+  const port = headers.host?.split(":")[1];
+  const page = { "/framed": FRAMED, "/frame": FRAME }[url!] ?? PAGE;
+  response
+    .writeHead(200, { "content-type": "text/html; charset=utf-8" })
+    .end(page.replace("ELSEWHERE", `http://localhost:${port}/frame`));
+});
 await new Promise<void>((done) => site.listen(0, "127.0.0.1", done));
 const address = `http://127.0.0.1:${(site.address() as AddressInfo).port}/`;
 const gateway = await startE2EGateway({
@@ -255,6 +332,9 @@ await gateway.ready(60_000);
 try {
   const all = (["computer", "phone"] as const).filter((it) => (args.device ?? it) === it);
   const failures = await Promise.all(all.map(work));
+  if ("in a frame of another site".includes(args.only))
+    for (const device of all)
+      for (const isPicture of [false, true]) failures.push(await inFrame(device, isPicture));
   process.exitCode = failures.some((count) => count > 0) ? 1 : 0;
 } finally {
   clearTimeout(timer);
