@@ -185,6 +185,11 @@ describe("focus following", () => {
     follower.look();
     expect(field.focus).not.toHaveBeenCalled();
     typed.outstanding = false;
+    // Which of the two lines the caret is in nobody knows.
+    field.value = "one\n";
+    follower.look();
+    expect(field.focus).not.toHaveBeenCalled();
+    field.value = "one";
     follower.look();
     expect(field.focus).toHaveBeenCalledOnce();
   });

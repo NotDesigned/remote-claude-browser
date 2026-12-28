@@ -246,7 +246,10 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
     if (field === null) return false;
     if (options.outstanding() || told === undefined) return true;
     if (told?.node !== focus.id) return false;
-    return told.hash !== editHash(textOf(field)) || told.sel[1] < told.len;
+    const text = textOf(field);
+    // In which of the lines at its end that are empty the page's caret is, as in or under a code block, it
+    // does not say.
+    return told.hash !== editHash(text) || told.sel[1] < told.len || text.endsWith("\n");
   };
 
   const moveTo = (focus: RemoteFocus): boolean => {
