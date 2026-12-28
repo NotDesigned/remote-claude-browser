@@ -254,6 +254,44 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
         await clear();
       }
     },
+    /**
+     * The first Enter that this viewer sees, answered late, as nobody types on or a second one comes before
+     * that: nothing goes out of sight but what the page has sent.
+     */
+    ...(!picture && {
+      async slow() {
+        const breaks = device === "phone";
+        const { rttMs } = LINK;
+        LINK.rttMs = 700;
+        const answer = () => delay(LINK.rttMs * 2 + 600);
+        try {
+          for (const text of breaks
+            ? ["one\n", "- one\n", "one\ntwo\nthree", "- one\ntwo\nthree"]
+            : ["one"]) {
+            await forget();
+            await toField();
+            await answer();
+            // Its copy is asked for with the answer, and comes a round trip after that.
+            const why = "what makes the list shows until the page's list is here";
+            await allow({ why, texts: asTyped(text), isBehind: true }, async () => {
+              for (const [nth, line] of text.split("\n").entries()) {
+                if (nth > 0) await keyboard.press("Enter");
+                await type(line);
+              }
+              if (!breaks) await keyboard.press("Enter");
+              await answer();
+            });
+            if (!breaks) sent.push(text);
+            await holds(breaks ? text.replace("- ", "") : "");
+            await answered();
+            problems.push(...(await faults()));
+            await clear();
+          }
+        } finally {
+          LINK.rttMs = rttMs;
+        }
+      },
+    }),
     /** Without a pause, and on at once after sending, beside the answer. */
     async on() {
       await toField();
@@ -570,9 +608,12 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
         await paste(" = 2;\nlet c = 3;\n\nreturn 4");
         await wait();
         await type(";");
+        // The focus leaves the field before the page has coloured that.
+        await person.press(".plus");
         await wait();
         const code = "let a = 1;\nlet b = 2;\nlet c = 3;\n\nreturn 4;";
         await holds(`${code}\n`);
+        await toField();
         await send(code);
         await answered();
       }

@@ -8,8 +8,8 @@
 //   text    the field here shows no text that the page's neither has had nor gets: none is gone that was
 //           typed and not sent, none is there twice, and no message that was sent is there again.
 //           What Enter does in a field only the page knows: at the first one, and only there, the field
-//           may be wrong until the page has answered, a round trip and ANSWER_MS; but as long as nothing
-//           is typed after it, the text is not gone in the first HOLD_MS
+//           may have broken a line that the page did not, until that has answered, a round trip and
+//           ANSWER_MS
 //   lines   nor is it ever taller than the page's with what was typed, or with what was typed before, but for
 //           the one line that the first Enter may have broken, as one types on in that before the page has
 //           answered; or lower than that with the same text, but for a line that goes round the end of its row,
@@ -34,7 +34,6 @@ import type { SlowLinkConfig } from "./slow-link.mts";
 
 const ANSWER_MS = 100;
 const SETTLE_MS = 300;
-const HOLD_MS = 300;
 const STEP_MS = 50;
 const CARET_MS = 100;
 /** The person's caret is told once it stands still (SELECTION_SETTLE_MS), and then walked there. */
@@ -352,10 +351,7 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
     if (wrong === null) return;
     const { from, what, shown, has, looks } = wrong;
     wrong = null;
-    // Until the page has answered the first Enter, and no longer.
-    const isGone = looks.some(({ text, isComposing }) => text === "" && !isComposing);
-    const isEarly = from < first + HOLD_MS && isGone;
-    if (from >= first && end <= first + trip + ANSWER_MS && !isEarly) return;
+    if (end <= first + trip + ANSWER_MS && looks.every(isBroken)) return;
     const isAllowed = ({ texts }: Allowance) => looks.every(({ text }) => texts?.includes(text));
     if (isGuessed(from, end) || allowedAt(from).some(isAllowed)) return;
     const since =
@@ -449,7 +445,6 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
   const follows = (key: "box" | "layout", isNear: (here: Look, there: Look) => boolean) => {
     const theirs = stretches(there, key);
     return stretches(here, key).flatMap((look) => {
-      if (allowedAt(look.at).some((it) => it.isBehind)) return [];
       let from = look.at;
       for (const [index, state] of theirs.entries()) {
         const isLast = index === theirs.length - 1;
@@ -457,7 +452,8 @@ export function judge(here: Trail, there: Trail, link: SlowLinkConfig): string[]
         from = isLast ? Infinity : Math.max(from, state.end + trip + SETTLE_MS);
       }
       const ms = Math.round(look.end - from);
-      return ms > 0 ? [{ look, from, ms }] : [];
+      const isAllowed = [look.at, from].some((at) => allowedAt(at).some((it) => it.isBehind));
+      return ms > 0 && !isAllowed ? [{ look, from, ms }] : [];
     });
   };
   for (const { look, from, ms } of follows(
