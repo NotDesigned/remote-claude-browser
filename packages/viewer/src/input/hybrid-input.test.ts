@@ -3923,15 +3923,29 @@ describe("hybrid input: a page that answers later than one types", () => {
       },
     );
 
+    it("is no letter that is typed after it, be it the same", async () => {
+      const { t, page, inserts } = await pressed(true, "click", "kept", "z");
+      page.gets();
+      t.emit("keydown", { key: "z", code: "KeyZ" });
+      inserts("z");
+      page.gets();
+      expect(page.at).toMatchObject({ sent: ["hello z"], field: { text: "z" } });
+    });
+
     /** The focus stays in the field; what an IME makes of its letters goes where they are, if they are. */
-    const pressed = async (editable: boolean, by: "tap" | "click", focus: "kept" | "back") => {
+    const pressed = async (
+      editable: boolean,
+      by: "tap" | "click",
+      focus: "kept" | "back",
+      word = "wor",
+    ) => {
       const t = setup({ editable });
       const page = live(t, () => "send");
       t.focus();
       t.type("hello ");
       t.emit("compositionstart", { data: "" });
-      t.set("hello wor");
-      t.emit("input", { isComposing: true, inputType: "insertCompositionText", data: "wor" });
+      t.set(`hello ${word}`);
+      t.emit("input", { isComposing: true, inputType: "insertCompositionText", data: word });
       const button = t.doc.createElement("button");
       button.closest = () => button;
       // One that does not say that it sends takes the focus.

@@ -2058,6 +2058,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     }
     if ([...event.key].length === 1 && !shortcut) {
       session.lastKey = { key: { key: event.key, shift: event.shiftKey }, event };
+      // One of its own, be it the same as a word that was sent in the middle.
+      session.cutAt = Number.NEGATIVE_INFINITY;
       return;
     }
     session.lastKey = null;
