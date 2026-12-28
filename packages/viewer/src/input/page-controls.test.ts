@@ -68,12 +68,16 @@ describe("fieldBottom", () => {
 describe("sendBlockedFor", () => {
   interface Button {
     does: "send" | "stop";
-    is?: "inert" | "disabled" | "hidden";
+    is?: "inert" | "disabled" | "hidden" | "invisible" | "untouchable";
   }
   /** Whether Enter sends nothing from a field that has these beside it. */
   const blocked = (...buttons: Button[]) => {
+    const getComputedStyle = ({ is }: Button) => ({
+      visibility: is === "invisible" ? "hidden" : "visible",
+      pointerEvents: is === "untouchable" ? "none" : "auto",
+    });
     const shown = buttons.map(({ does, is }) => ({
-      does,
+      ...{ does, is, ownerDocument: { defaultView: { getComputedStyle } } },
       disabled: is === "disabled",
       getAttribute: () => null,
       getClientRects: () => (is === "hidden" ? [] : [{}]),
@@ -94,7 +98,7 @@ describe("sendBlockedFor", () => {
   });
 
   it("is not so where the page has its button to stop out of the way, and the text not yet", () => {
-    for (const is of ["inert", "hidden"] as const)
+    for (const is of ["inert", "hidden", "invisible", "untouchable"] as const)
       expect(blocked({ does: "stop", is }, { does: "send", is: "disabled" })).toBe(false);
     expect(blocked({ does: "stop" }, { does: "send", is: "inert" })).toBe(true);
   });

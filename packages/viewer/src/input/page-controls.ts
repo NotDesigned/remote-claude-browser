@@ -61,7 +61,11 @@ const CONTROLS_BELOW_PX = 120;
 const isShown = (element: Element) =>
   typeof element.getClientRects !== "function" || element.getClientRects().length > 0;
 /** Not one that is faded out under another, which the page has in its place and nobody can press. */
-const isThere = (button: Element) => isShown(button) && button.closest("[inert]") === null;
+const isThere = (button: Element) => {
+  if (!isShown(button) || button.closest("[inert]") !== null) return false;
+  const { visibility, pointerEvents } = button.ownerDocument.defaultView!.getComputedStyle(button);
+  return visibility === "visible" && pointerEvents !== "none";
+};
 
 /**
  * The bottom of what the person needs in sight to use the field: of its text that shows (a long draft
