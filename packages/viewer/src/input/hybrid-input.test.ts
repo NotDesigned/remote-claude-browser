@@ -1946,9 +1946,31 @@ describe("hybrid input: editing hosts", () => {
     expect(t.read().text).toBe("");
   });
 
+  it("asks for the page's copy at once where that has its focus nowhere after the first Enter", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("one");
+    t.settle("one");
+    pressEnter(t);
+    pressEnter(t);
+    t.reconciles.length = 0;
+    t.settleOutside();
+    expect(t.reconciles).toHaveLength(1);
+    t.set("", 0);
+    t.hybrid.patched();
+    expect(t.read().text).toBe("");
+    t.type("two");
+    t.settle("two");
+    pressEnter(t);
+    expect(t.read().text).toBe("");
+  });
+
   it("breaks the line where one types on while a reply is written, too, which Enter cannot join", () => {
     const t = setup({ editable: true });
-    const stop = { getAttribute: () => null, closest: () => null };
+    const defaultView = {
+      getComputedStyle: () => ({ visibility: "visible", pointerEvents: "auto" }),
+    };
+    const stop = { getAttribute: () => null, closest: () => null, ownerDocument: { defaultView } };
     const querySelectorAll = (selector: string) => (selector.includes("stop") ? [stop] : []);
     Object.assign(t.field, { parentElement: { querySelectorAll, parentElement: null } });
     t.focus();

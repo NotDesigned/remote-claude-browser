@@ -1842,6 +1842,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
    */
   const settleEnter = ({ iseq, edit }: SettledAck) => {
     const m = mark;
+    // Nothing is known of Enter, and the page has its focus in no field any more, as one that takes it away
+    // when it sends: its copy tells.
+    const isUnknown = m?.by === "enter" && m.session.enter === undefined;
+    if (isUnknown && edit === null && m.session.field.kind === "editable" && idle())
+      return void verify(m.session, true);
     if (m === null || !edit || edit.hash === "" || edit.node !== nodeId(m.session)) return;
     const { session } = m;
     const isIt = isReport(edit, session);
