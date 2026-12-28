@@ -608,15 +608,31 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
         await paste(" = 2;\nlet c = 3;\n\nreturn 4");
         await wait();
         await type(";");
-        // The focus leaves the field before the page has coloured that.
-        await person.press(".plus");
         await wait();
         const code = "let a = 1;\nlet b = 2;\nlet c = 3;\n\nreturn 4;";
         await holds(`${code}\n`);
-        await toField();
         await send(code);
         await answered();
       }
+    },
+    /** The focus leaves the field before the page has coloured what was typed. */
+    async left() {
+      const why = "what makes the code block shows until the page has made it";
+      await toField();
+      await allow({ why, texts: asTyped("```js\n"), isBehind: true }, async () => {
+        await type("```js");
+        await breakLine();
+        await wait();
+      });
+      await type("let a = 1");
+      await person.press(".plus");
+      await wait();
+      await holds("let a = 1\n");
+      await person.send(true);
+      sent.push("let a = 1");
+      await wait();
+      await holds("");
+      await answered();
     },
     /** Longer than the field shows, and kept by the page over a reload. */
     async draft() {
