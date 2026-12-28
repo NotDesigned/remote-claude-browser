@@ -2,16 +2,22 @@
  * Scrolls the last picture with the hand, before the page has answered.
  *
  * A wheel or a finger moves what scrolls of the picture (`px-areas`) at once, in this frame of the
- * screen, while its message is still on the way. What comes into view that way and is on no picture
- * yet is left as blank paper, never guessed. Each picture that comes back says by itself how far it
- * has scrolled from the one before (px-shift.ts), and is drawn where it belongs: exactly under what
- * was moved ahead of it. Once the page has taken every wheel, both show the same place, and the
+ * screen, while its message is still on the way. What comes into view that way and is not on the
+ * picture is left open, for page mode's copy of the page under it (px-under.ts); where that cannot
+ * say what is there, it is blank paper, never a guess. Each picture that comes back says by itself how
+ * far it has scrolled from the one before (px-shift.ts), and is drawn where it belongs: exactly under
+ * what was moved ahead of it. Once the page has taken every wheel, both show the same place, and the
  * picture is drawn plainly again.
  *
  * Headers and composers over the area stay where they are, and nothing that lay under one is taken
  * for text. Some are there only while it scrolls, such as a button to the end or a header on the way
- * up, so the page is asked again meanwhile. It says where such a thing may be, a little before or
- * after its pictures show it; each picture says whether it is on that one.
+ * up, so the page is asked again and again meanwhile. A picture shows such a thing before the page has
+ * said so, and moved with the text it would be seen where it is not. So only a picture that came before
+ * the page was asked is moved, once it has answered (`asked`, `answered`): all that stays over that one
+ * is known then. Until then the one before it is, a little further.
+ *
+ * What the page names may not be on a picture yet, or not any more: where moved text goes, each picture
+ * says whether it is on that one.
  *
  * A page that does not scroll as it was told (it takes wheels itself, its end came sooner) brings the
  * picture back to where the page is, and is not run ahead of again for a while.
@@ -28,9 +34,8 @@ import {
   type Marks,
   type Part,
 } from "./px-shift";
+import type { Rect, Under } from "./px-under";
 
-/** How much of what scrolls may be ahead of its picture: some of the text always stays in sight. */
-const MOST_AHEAD = 0.7;
 /** No word from the page this long after a wheel: the link, or the page, is gone. */
 const LOST_MS = 5_000;
 /** A page that took wheels this far and shows no scroll does not scroll by them. */
@@ -40,15 +45,14 @@ const DISTRUST_TIMES = 2;
 const DISTRUST_MS = 30_000;
 /** What takes the wheels itself, such as a map, reaches this far around where it did, and in between. */
 const DISTRUST_PX = 100;
-/** Pictures of earlier places, for a hand that turns back: this many, this much of the area apart. */
-const EARLIER = 3;
-const EARLIER_APART = 0.35;
 /** The page rounds each step for itself: a place found is off from what it was told by up to this. */
 const AMISS_PX = 24;
-/** The browser's own bar shades the first rows of a picture. */
+/** The browser's own bar shades the first rows of a picture, as what lies over it does those beside. */
 const EDGE_ROWS = 3;
 /** The way back from where the page did not go. */
 const RETURN_MS = 120;
+/** How many canvases are kept to draw into again: a phone allows a page only so much of them. */
+const SPARE = 1;
 /** Until a wheel has been timed, how long one takes to its picture. */
 const FIRST_DELAY_MS = 200;
 const MOST_DELAY_MS = 600;
@@ -56,13 +60,6 @@ const MOST_DELAY_MS = 600;
 interface Size {
   width: number;
   height: number;
-}
-
-export interface Rect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
 }
 
 const contains = (box: Rect, x: number, y: number) =>
@@ -113,7 +110,7 @@ export function areaAt(
   for (const area of areas) {
     if (!contains(area, x, y)) continue;
     if (area.blind) return null;
-    if (area.still.some((box) => box.inside !== true && contains(box, x, y))) continue;
+    if (area.still.some((box) => !box.inside && !box.gone && contains(box, x, y))) continue;
     if (dy < 0 ? area.top > 0 : area.top < area.max) return area;
   }
   return null;
@@ -121,10 +118,18 @@ export function areaAt(
 
 export interface PictureScrollOptions {
   canvas: HTMLCanvasElement;
+  /** What it would show without holes (px-holes.ts), while no scroll is on. */
+  whole?(): HTMLCanvasElement;
+  /** It has been drawn on. */
+  drawn?(): void;
   /** The page's size in CSS pixels. */
   size(): Size;
   /** Whether what the hand does reaches the page. */
   enabled(): boolean;
+  /** Page mode's copy of what scrolls here, if it has it. */
+  under?(x: number, y: number, area: ScrollArea): Under | null;
+  /** The picture goes ahead of the page now, or no longer does. */
+  ahead?(on: boolean): void;
   /** The picture stands still again: it is shown plainly, as one that has just come. */
   rest(picture: HTMLCanvasElement): void;
   now?(): number;
@@ -135,6 +140,9 @@ export interface PictureScrollOptions {
 
 export interface PictureScroll {
   areas(areas: ScrollArea[]): void;
+  /** The page is being asked what of it scrolls, and has said so (`areas` first, if it is something new). */
+  asked(): void;
+  answered(): void;
   /** The number for the next wheel's message. */
   number(): number;
   /** Whether what lies here is known to scroll, or is another document, which may. */
@@ -155,37 +163,38 @@ export interface PictureScroll {
   taken(n: number, shown: boolean): void;
   /** Whether a scroll is on. */
   on(): boolean;
+  /**
+   * Finds the place of page mode's copy while nobody scrolls and no picture comes: that takes a phone two
+   * frames, at a time when a hand has just begun.
+   */
+  prepare(): void;
   /** A picture came. False when no scroll is on: it is to be shown plainly. */
   picture(source: CanvasImageSource, width: number, height: number): boolean;
   dispose(): void;
 }
 
-/** A picture, the place of the page it shows, and which part of it is the page's own. */
-interface Layer {
-  canvas: HTMLCanvasElement;
-  at: number;
-  open: Rect[];
-}
-
 interface Still extends Rect {
-  /** Whether it lies over the newest picture; if not, the page's text is there. Unknown when new. */
-  over?: boolean;
-  /** The page has not named it any more when it was asked last. */
-  left: boolean;
+  /** Whether it lies over the newest picture; if not, the page's text is there. */
+  over: boolean;
 }
 
-interface Scroll {
+/** A picture, how many have come with it, and the place of the page it shows. */
+interface Shown {
+  picture: HTMLCanvasElement;
+  nth: number;
+  at: number;
+}
+
+interface Scroll extends Shown {
   area: ScrollArea;
   /** What may lie still over the area. */
   still: Still[];
   /** What of the area scrolls in the newest picture, in CSS pixels: all but what lies over that one. */
   open: Rect[];
-  /** Where the newest picture is, and where the hand is. */
-  at: number;
+  /** The newest picture that the page has answered about, whose text is moved: what of it is text. */
+  text: Shown & { open: Rect[] };
+  /** Where the hand is. */
   wanted: number;
-  /** Of the places pictures have shown, the one nearest to the hand, and how far that may be from it. */
-  nearest: number;
-  most: number;
   /** Where the page ends, up and down. */
   low: number;
   high: number;
@@ -199,13 +208,17 @@ interface Scroll {
   /** Whether a picture has scrolled at all since the scroll began. */
   followed: boolean;
   /** When each place was asked for, to time its picture. */
-  asked: { to: number; at: number }[];
-  picture: HTMLCanvasElement;
+  timed: { to: number; at: number }[];
   marks: Marks;
   /** The picture before the newest, and how many rows lie between them; null when that is not known. */
   before: { marks: Marks; shift: number } | null;
+  /** Page mode's copy here; not asked for before the hand has been followed once. */
+  under?: Under | null;
+  /** The picture whose text is moved has not said yet where the copy is to be. */
+  unseen: boolean;
+  /** The picture has been drawn where the hand is. */
+  moved: boolean;
   paper: string;
-  earlier: Layer[];
   toldAt: number;
   last: number;
   /** The way back to the page's own place: from where, since when. */
@@ -213,12 +226,18 @@ interface Scroll {
 }
 
 export function createPictureScroll(options: PictureScrollOptions): PictureScroll {
-  const { canvas, size, rest } = options;
+  const { canvas, size, rest, whole = () => canvas } = options;
   const now = options.now ?? (() => performance.now());
   const nextFrame = options.nextFrame ?? ((callback) => void requestAnimationFrame(callback));
   const createCanvas = options.createCanvas ?? (() => canvas.ownerDocument.createElement("canvas"));
   let areas: ScrollArea[] = [];
   let scroll: Scroll | null = null;
+  /** How many pictures have come. */
+  let pictures = 0;
+  /** The newest picture when the page was asked, until it answers. */
+  let asked: Shown | null = null;
+  /** While no scroll is on, the newest picture that the page has answered about. */
+  let answered: Shown | null = null;
   let count = 0;
   let delay = FIRST_DELAY_MS;
   let scheduled = false;
@@ -227,6 +246,8 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
   let start = { x: 0, y: 0 };
   let sampler: HTMLCanvasElement | null = null;
   const spare: HTMLCanvasElement[] = [];
+  /** The copy whose place was found on the newest picture. */
+  let prepared: { area: ScrollArea; nth: number; under: Under } | null = null;
 
   const copy = (source: CanvasImageSource, width: number, height: number): HTMLCanvasElement => {
     const target = spare.pop() ?? createCanvas();
@@ -263,7 +284,10 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     Math.max(1, Math.round((area.h * height) / size().height));
 
   /** Rows of the area that nothing lies still over, for the most part. */
-  const freeRows = ({ area, still }: Scroll, rows: number) => {
+  const freeRows = (
+    { area, still }: { area: ScrollArea; still: readonly Rect[] },
+    rows: number,
+  ) => {
     const wide = still.filter((box) => (intersection(box, area)?.w ?? 0) > area.w * 0.3);
     const scale = rows / area.h;
     return (row: number) => {
@@ -289,22 +313,45 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
   /** Looks which of what may lie over the area does on the newest picture. */
   const lookOver = (current: Scroll) => {
     const { area, marks, before, still } = current;
-    const come: Rect[] = [];
     for (const box of still) {
       const part = before !== null && before.shift !== 0 && partOf(box, area, marks.rows);
       const free = box.over === false;
       const along = part ? cameAlong(before!.marks, marks, before!.shift, part, free) : null;
-      const over = along === null ? (box.over ?? true) : !along;
-      if (over && box.over !== true) come.push(box);
-      box.over = over;
+      if (along !== null) box.over = !along;
     }
     current.open = without(
       area,
       still.filter(({ over }) => over),
     );
-    // The pictures before this one may have it already, or a part of it that slides in.
-    for (const layer of current.earlier)
-      layer.open = layer.open.flatMap((box) => without(box, come));
+  };
+
+  /** What of the area is text on the pictures that the page was asked about. */
+  const textIn = (area: ScrollArea): Rect[] => {
+    const now =
+      areas.find((one) => !one.blind && sameBox(one, area)) ??
+      areas.find((one) => !one.blind && contains(one, start.x, start.y));
+    const box = now && intersection(now, area);
+    return box ? without(box, now.still) : [];
+  };
+  /** A canvas that nothing refers to any more is drawn into again. */
+  const discard = (...old: (Shown | null | undefined)[]) => {
+    const used = [scroll, scroll?.text, asked, answered].map((one) => one?.picture);
+    for (const one of new Set(old.map((one) => one?.picture)))
+      if (one && !used.includes(one) && !spare.includes(one)) spare.push(one);
+    for (const one of spare.splice(SPARE)) one.width = one.height = 0;
+  };
+  /** How far down one picture is from the newest, if both show the same page. */
+  const placeOf = (one: Shown, area: ScrollArea, marks: Marks): number | null => {
+    if (one.nth === pictures) return 0;
+    const scale = marks.rows / area.h;
+    const before = marksOf(sample(one.picture, area, marks.rows), marks.rows);
+    const shift = shiftBetween(before, marks, {
+      usable: freeRows({ area, still: area.still }, marks.rows),
+      expected: 0,
+      low: -AMISS_PX * scale,
+      high: AMISS_PX * scale,
+    });
+    return typeof shift === "number" ? -shift / scale : shift === "blank" ? 0 : null;
   };
 
   const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
@@ -312,7 +359,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
   const draw = (current: Scroll) => {
     const context = canvas.getContext("2d");
     if (context === null) return;
-    const { picture } = current;
+    const { picture, text } = current;
     if (canvas.width !== picture.width) canvas.width = picture.width;
     if (canvas.height !== picture.height) canvas.height = picture.height;
     context.drawImage(picture, 0, 0);
@@ -322,10 +369,6 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       const share = clamp((now() - since) / RETURN_MS, 0, 1);
       shown = from + (current.at - from) * share;
     }
-    // A picture that comes late, from further back, does not take the hand back with it.
-    if (Math.abs(shown - current.at) < Math.abs(shown - current.nearest))
-      current.nearest = current.at;
-    shown = clamp(shown, current.nearest - current.most, current.nearest + current.most);
     const page = size();
     const scaleX = canvas.width / page.width;
     const scaleY = canvas.height / page.height;
@@ -342,39 +385,87 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
         h: Math.round((y + h) * scaleY) - top,
       };
     };
-    const open = current.open.map(pixels);
-    context.fillStyle = current.paper;
-    for (const { x, y, w, h } of open) context.fillRect(x, y, w, h);
-    for (const layer of [
-      ...current.earlier,
-      { canvas: picture, at: current.at, open: current.open },
-    ]) {
-      const offset = Math.round((layer.at - shown) * scaleY);
-      // A still page's picture has more pixels than those of one that moves.
-      const across = layer.canvas.width / canvas.width;
-      const down = layer.canvas.height / canvas.height;
-      for (const from of layer.open.map(pixels))
-        for (const to of open) {
-          // Only what was open in the picture, and lands where the area is open now.
-          const part = intersection({ ...from, y: from.y + offset }, to);
-          if (part === null) continue;
-          const { x, y, w, h } = part;
-          const top = (y - offset) * down;
-          context.drawImage(layer.canvas, x * across, top, w * across, h * down, x, y, w, h);
-        }
+    // Looking takes a frame or two at first, and the hand is to be followed at once.
+    if (current.unseen && current.moved) {
+      if (current.under === undefined)
+        current.under =
+          foundFor(current) ?? options.under?.(start.x, start.y, current.area) ?? null;
+      if (text.open.length > 0)
+        current.under?.look(text.picture, text.at, shown > text.at, text.open);
+      current.unseen = false;
     }
+    current.moved = true;
+    const open = current.open.map(pixels);
+    const taken = current.under?.show(shown) ?? null;
+    const lies = taken !== null;
+    context.fillStyle = current.paper;
+    for (const { x, y, w, h } of open)
+      if (lies) context.clearRect(x, y, w, h);
+      else context.fillRect(x, y, w, h);
+    const offset = Math.round((text.at - shown) * scaleY);
+    // The copy has those rows without the shade, and the line whole that the picture ends within.
+    const edge = lies ? Math.round(EDGE_ROWS * scaleY) : 0;
+    const end = Math.max(edge, Math.round((taken ?? 0) * scaleY));
+    const above = shown > text.at ? edge : end;
+    // The newest picture may have more pixels: one of a still page has.
+    const [across, down] = [text.picture.width / canvas.width, text.picture.height / canvas.height];
+    for (const from of text.open.map(pixels))
+      for (const to of open) {
+        // Only text, and what of it lands where the area is open now.
+        const left = { ...from, y: from.y + offset + above, h: from.h - edge - end };
+        const part = intersection(left, to);
+        if (part === null) continue;
+        const { x, y, w, h } = part;
+        const source = [x * across, (y - offset) * down, w * across, h * down] as const;
+        context.drawImage(text.picture, ...source, x, y, w, h);
+      }
   };
 
+  const redraw = (current: Scroll) => {
+    draw(current);
+    options.drawn?.();
+  };
+
+  const foundFor = ({ area, text }: Scroll): Under | null => {
+    const found = prepared;
+    prepared = null;
+    const isThis = found?.nth === text.nth && sameBox(found.area, area) && found.under.stands();
+    return isThis ? found.under : null;
+  };
+  const prepare = () => {
+    if (scroll !== null || !options.enabled()) return;
+    prepared = null;
+    // What of the picture is the page's own is known once the page has answered about it.
+    if (answered === null || answered.nth !== pictures) return;
+    const scrolls = areas.filter(({ blind, max }) => !blind && max > 0);
+    const area = scrolls.sort((a, b) => b.w * b.h - a.w * a.h)[0];
+    if (area === undefined) return;
+    const under = options.under?.(area.x + area.w / 2, area.y + area.h / 2, area);
+    const open = textIn(area);
+    if (!under || open.length === 0) return;
+    // One mostly goes back in a page that is not at its start.
+    under.look(answered.picture, 0, area.top <= 0, open);
+    prepared = { area, nth: pictures, under };
+  };
+
+  const drop = () => {
+    if (scroll === null) return;
+    scroll.under?.end();
+    // Another may begin before the page has said more.
+    answered = scroll.text.open.length > 0 ? scroll.text : null;
+    scroll = null;
+    options.ahead?.(false);
+  };
   const end = () => {
     if (scroll === null) return;
-    const { area, at, picture, earlier } = scroll;
-    scroll = null;
+    const last = scroll;
+    const { area, at } = last;
+    last.under?.show(at);
+    drop();
     // Until the page says so itself. It may have since the scroll began, for the same box.
     for (const now of areas) if (sameBox(now, area)) now.top = Math.max(0, area.top + at);
-    rest(picture);
-    spare.push(picture, ...earlier.map((layer) => layer.canvas));
-    // Enough for the next scroll to begin with: a phone allows a page only so much canvas.
-    spare.length = Math.min(spare.length, 2);
+    rest(last.picture);
+    discard(last);
   };
 
   const goBack = (current: Scroll) => {
@@ -388,7 +479,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     if (current === null) return;
     const at = now();
     if (current.returning === null && at - current.toldAt > LOST_MS) goBack(current);
-    draw(current);
+    redraw(current);
     if (current.returning !== null && at - current.returning.since >= RETURN_MS) return end();
     schedule();
   };
@@ -423,37 +514,56 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     if (distrusted(x, y) >= DISTRUST_TIMES) return false;
     const area = areaAt(areas, x, y, dy);
     if (area === null || canvas.width === 0 || canvas.height === 0) return false;
-    const open = without(area, area.still);
+    const still = area.still.map((box) => ({ ...box, over: !box.gone }));
+    const open = without(
+      area,
+      still.filter(({ over }) => over),
+    );
     if (open.length === 0) return false;
     start = { x, y };
     const { width, height } = canvas;
     const rows = rowsOf(height, area);
-    const pixels = sample(canvas, area, rows);
+    const newest: Shown = {
+      ...{ nth: pictures, at: 0 },
+      picture: copy(whole(), width, height),
+    };
+    const pixels = sample(newest.picture, area, rows);
+    const marks = marksOf(pixels, rows);
+    const place = answered && placeOf(answered, area, marks);
+    const text =
+      answered === null || place === null
+        ? { ...newest, open: [] }
+        : { ...answered, at: place, open: textIn(area) };
+    const next = asked && placeOf(asked, area, marks);
+    asked = asked && next !== null ? { ...asked, at: next } : null;
+    const before = answered;
+    answered = null;
     scroll = {
+      ...newest,
       area,
-      still: area.still.map((box) => ({ ...box, over: true, left: false })),
+      still,
       open,
-      at: 0,
+      text,
       wanted: 0,
-      nearest: 0,
-      most: Math.max(...open.map(({ h }) => h)) * MOST_AHEAD,
       low: -area.top,
       high: area.max - area.top,
       told: 0,
       taken: 0,
       takenUpTo: 0,
       waiting: [],
-      asked: [],
-      picture: copy(canvas, width, height),
-      marks: marksOf(pixels, rows),
+      timed: [],
+      marks,
       before: null,
+      unseen: true,
+      moved: false,
       paper: paperColour(pixels),
-      earlier: [],
       toldAt: now(),
       last: 0,
       followed: false,
       returning: null,
     };
+    discard(before);
+    options.ahead?.(true);
     schedule();
     return true;
   };
@@ -474,7 +584,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     scroll.toldAt = now();
     scroll.last = n;
     scroll.waiting.push({ n, to: scroll.told });
-    scroll.asked.push({ to: scroll.told, at: scroll.toldAt });
+    scroll.timed.push({ to: scroll.told, at: scroll.toldAt });
     schedule();
   };
 
@@ -482,10 +592,10 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
   const timePicture = (current: Scroll, moved: number) => {
     const down = moved > 0;
     let shown: { at: number } | undefined;
-    while (current.asked.length > 0) {
-      const { to } = current.asked[0]!;
+    while (current.timed.length > 0) {
+      const { to } = current.timed[0]!;
       if (down ? to > current.at + 1 : to < current.at - 1) break;
-      shown = current.asked.shift();
+      shown = current.timed.shift();
     }
     if (shown === undefined) return;
     delay += (Math.min(MOST_DELAY_MS, now() - shown.at) - delay) * 0.3;
@@ -498,18 +608,37 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       const now = current && next.find((area) => !area.blind && sameBox(area, current.area));
       if (!current || !now) return;
       const known = current.still;
-      const named = now.still.map((box) => ({
+      current.still = now.still.map((box) => ({
         ...box,
-        over: known.find((one) => sameBox(one, box))?.over,
-        left: false,
+        over: known.find((one) => sameBox(one, box))?.over ?? !box.gone,
       }));
-      // Its pictures take longer than its answers: what has just gone may be on the newest one.
-      const leaving = known.filter(
-        (one) => one.over && !one.left && !named.some((box) => sameBox(one, box)),
-      );
-      current.still = [...named, ...leaving.map((one) => ({ ...one, left: true }))];
       lookOver(current);
       schedule();
+    },
+    asked() {
+      const before = asked;
+      const newest = scroll ?? answered;
+      const { width, height } = canvas;
+      if (newest?.nth === pictures)
+        asked = { picture: newest.picture, nth: pictures, at: newest.at };
+      else if (width === 0 || height === 0) asked = null;
+      else
+        asked = {
+          ...{ nth: pictures, at: 0 },
+          picture: copy(whole(), width, height),
+        };
+      discard(before);
+    },
+    answered() {
+      const now = asked;
+      const before = scroll?.text ?? answered;
+      asked = null;
+      if (now && scroll) {
+        scroll.text = { ...now, open: textIn(scroll.area) };
+        scroll.unseen = true;
+        schedule();
+      } else answered = now ?? answered;
+      discard(now, before);
     },
     number: () => ++count,
     scrollable: (x, y) =>
@@ -523,6 +652,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     told,
     delay: () => delay,
     on: () => scroll !== null,
+    prepare,
     taken(n, shown) {
       const current = scroll;
       if (current === null || current.returning !== null) return;
@@ -544,11 +674,13 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     },
     picture(source, width, height) {
       const current = scroll;
+      pictures++;
       if (current === null) return false;
       const page = size();
       if (Math.abs(width / height - page.width / page.height) > 0.01) {
         // The page has another shape now: this picture is of another layout.
-        scroll = null;
+        drop();
+        discard(current);
         return false;
       }
       const scale = height / page.height;
@@ -574,21 +706,19 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
         high: (high + AMISS_PX) * scale,
       });
       const moved = typeof shift === "number" ? shift / scale : expected;
-      const last = current.earlier.at(-1);
-      // The page shows something else: nothing of what was there belongs next to it.
-      if (shift === null)
-        spare.push(current.picture, ...current.earlier.splice(0).map(({ canvas }) => canvas));
-      else if (
-        moved !== 0 &&
-        (last === undefined || Math.abs(last.at - current.at) > area.h * EARLIER_APART)
-      )
-        current.earlier.push({ canvas: current.picture, at: current.at, open: current.open });
-      else spare.push(current.picture);
-      if (current.earlier.length > EARLIER) spare.push(current.earlier.shift()!.canvas);
+      const last = { ...current };
       current.picture = next;
+      current.nth = pictures;
       current.marks = marks;
       current.before = typeof shift === "number" ? { marks: before, shift } : null;
       current.at += moved;
+      if (shift === null) {
+        // No text of the page before.
+        current.under?.lost();
+        current.text = { picture: next, nth: pictures, at: current.at, open: [] };
+        asked = null;
+      }
+      discard(last, last.text);
       lookOver(current);
       if (Math.abs(moved) > 0.5) {
         if (shift !== null) {
@@ -605,12 +735,11 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
         current.high = Math.max(current.high, current.at);
         current.low = Math.min(current.low, current.at);
       }
-      draw(current);
+      redraw(current);
       schedule();
       return true;
     },
-    dispose() {
-      scroll = null;
-    },
+    // The picture is whole again, as it may be shown once more (KEPT_PICTURES).
+    dispose: end,
   };
 }

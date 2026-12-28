@@ -5,6 +5,7 @@
 //   pnpm bench:picture                              (writes artifacts/picture-bench.json)
 //   pnpm bench:picture --out before.json --path grab --rtt 130 --only wheel,drag --device phone
 //   pnpm bench:picture --like                       (lines that are all alike, and what comes and goes)
+//   pnpm bench:picture --numbered                   (a list, whose lines differ by a number)
 //   pnpm bench:picture --compare before.json after.json
 //   pnpm test:picture-scroll                        (--check: fails when the picture waits for the
 //                                                    page, or shows it wrong)
@@ -17,7 +18,8 @@
 //
 // `drag` is a finger that moves, lets go at speed and leaves the rest to momentum, `wheels` a
 // trackpad. They say how far the picture is behind the hand, how often it changes, and what is wrong
-// in it: lines not there yet, lines that disagree, a header or composer that moved.
+// in it: lines not there yet, lines that disagree, a header or composer that moved. Where the picture
+// is clear, the lines are those of the page itself under it.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -67,6 +69,8 @@ const { values: args, positionals } = parseArgs({
     framed: { type: "boolean", default: false },
     /** Lines that all say the same, and a button and a header that come and go as it scrolls. */
     like: { type: "boolean", default: false },
+    /** Lines that differ by a number, and are some lines further up where the page is replayed. */
+    numbered: { type: "boolean", default: false },
     /** Milliseconds of every 100 the page keeps its main thread to itself. */
     busy: { type: "string", default: "0" },
     /** A video of so many pixels a side plays in the page: more than a slow link carries. */
@@ -141,7 +145,7 @@ interface Picture {
 }
 interface Trace {
   sent: { at: number; kind: string; bytes: number }[];
-  got: { at: number; seq?: number; bytes: number }[];
+  got: { at: number; seq?: number; bytes: number; answer?: boolean }[];
   decoded: (Partial<Picture> & { at: number; seq?: number })[];
   shown: Picture[];
   events: { at: number; type: string; y: number; dy?: number }[];
@@ -157,6 +161,8 @@ type Bench = Window & {
   bench: {
     socket: WebSocket;
     place(): Place | null;
+    /** How far down the page itself is here, and how much of it still has the picture's width. */
+    replayed(): { top: number; fitted: number };
     read(point?: { x: number; y: number }): Picture | null;
     watch(point?: { x: number; y: number }): void;
     stop(): Trace;
@@ -180,6 +186,11 @@ const result: Result = {};
 const wrong: string[] = [];
 /** Far below the round trip a check is made at, and above what a slow machine takes for a frame. */
 const AT_ONCE_MS = 150;
+const MOST_BACK_PX = 3;
+/** A round in which the picture stood still for longer, while it was to move, is told in the log. */
+const LONG_GAP_MS = 500;
+/** So often a moment. */
+const TOLD_MS = 100;
 const expectation = (key: string, what: string, holds: boolean) => {
   if (args.check && !holds) wrong.push(`${key}: ${what}`);
 };
@@ -291,7 +302,9 @@ async function runPath(path: string) {
       t: "nav",
       tab,
       action: "go",
-      url: fixtureUrl + (args.framed ? "framed" : args.like ? "?like" : ""),
+      url:
+        fixtureUrl +
+        (args.framed ? "framed" : args.like ? "?like" : args.numbered ? "?numbered" : ""),
     });
     // The page first, then its picture: a capture cannot begin on a page that is being left.
     await page.waitForFunction(
@@ -327,6 +340,10 @@ async function runPath(path: string) {
       { timeout: 60_000, polling: 100 },
     );
     await delay(2_500);
+    if (args.check && device === "desktop") {
+      await remote("bench.renew()");
+      await delay(2_500);
+    }
     if (Number(args.busy)) await remote(`bench.busy(${Number(args.busy)})`);
     if (Number(args.play)) {
       await remote(`bench.play(${Number(args.play)})`);
@@ -342,6 +359,19 @@ async function runPath(path: string) {
     if (only.has("wheel")) await single(stats, "wheel");
     if (only.has("wheels")) await run(stats, "wheels");
     if (only.has("drag") && device === "phone") await run(stats, "drag");
+    if (args.check) {
+      await say({ t: "mode", tab, mode: "dom" });
+      await page.waitForFunction(() => !document.querySelector("canvas.px-canvas"));
+      await delay(1_000);
+      // The page itself again, with the lines where its picture had them.
+      const { top, fitted } = await page.evaluate(() =>
+        (window as unknown as Bench).bench.replayed(),
+      );
+      const known = !args.framed && !args.like && !args.numbered;
+      const off = known ? Math.abs(top - Number(await remote("bench.place()"))) : 0;
+      expectation(key, `the page came back ${Math.round(off)} px off`, off <= 3);
+      expectation(key, `${fitted} boxes are as wide as in the picture still`, fitted === 0);
+    }
     await context.close();
   }
 }
@@ -496,6 +526,7 @@ async function single(scene: Scene, name: "press" | "wheel") {
 async function run(scene: Scene, name: "wheels" | "drag") {
   const { page, place, cdp, link, key } = scene;
   const rows: Record<string, number>[] = [];
+  let before: Record<string, number> = {};
   const count = Math.max(2, Math.ceil(rounds / 2));
   for (let round = -1; round < count; round += 1) {
     // Up and down in turn: a finger that goes down shows what is above.
@@ -548,11 +579,14 @@ async function run(scene: Scene, name: "wheels" | "drag") {
         `picture-${key.replaceAll(" ", "-")}-${name}-${round}.json`,
         JSON.stringify({ start, trace, events, down: link.down.slice(downBefore) }),
       );
-    if (round < 0) continue;
-    rows.push(measure(name, way, start, trace, events));
-    const top = args.framed
-      ? trace.shown.at(-1)!.top
-      : Number(await scene.remote("document.getElementById('scroller').scrollTop"));
+    const measured = measure(name, way, start, trace, events);
+    // The first begins with nothing known of where the page replayed belongs: it may be slower.
+    if (round < 0) {
+      before = measured;
+      continue;
+    }
+    rows.push(measured);
+    const top = args.framed ? trace.shown.at(-1)!.top : Number(await scene.remote("bench.place()"));
     rows.at(-1)!.offPage = Math.abs(trace.shown.at(-1)!.top! - top!);
     rows.at(-1)!.megabits =
       Math.round(
@@ -567,19 +601,42 @@ async function run(scene: Scene, name: "wheels" | "drag") {
       return [measure, round1(percentile(values, at) ?? undefined)];
     }),
   );
+  row.torn = Math.max(row.torn!, before.torn!);
+  row.blankFirst = before.blankWorst!;
   result[`${key} ${name}`] = row;
-  const { late, glidePx, smeared, back, torn, offPage } = row as Record<string, number>;
+  const { late, glidePx, smeared, back, torn, offPage, blankWorst, blankFirst } = row as Record<
+    string,
+    number
+  >;
   expectation(`${key} ${name}`, `${late} ms behind the hand`, late! < AT_ONCE_MS);
   expectation(`${key} ${name}`, `${smeared} frames with a moved header or button`, smeared === 0);
-  expectation(`${key} ${name}`, `went back by ${back} px`, back! <= 3);
+  expectation(`${key} ${name}`, `went back by ${back} px`, back! <= MOST_BACK_PX);
   expectation(`${key} ${name}`, `${torn} lines in the wrong place`, torn! <= 2);
   expectation(`${key} ${name}`, `came to rest ${offPage} px off the page`, offPage! <= 2);
+  // Little or nothing tells lines apart that are alike: what no picture shows of them stays blank.
+  if (!args.like && !args.numbered)
+    for (const blank of [blankFirst!, blankWorst!])
+      expectation(`${key} ${name}`, `${blank} % without its lines`, blank <= 10);
   if (name === "drag") expectation(`${key} drag`, `glided ${glidePx} px`, glidePx! > 400);
   console.log(
     `${`${key} ${name}`.padEnd(30)} ` +
       Object.entries(row)
         .map(([measure, value]) => `${measure} ${value}`)
         .join("  "),
+  );
+}
+
+/** What the screen showed a few times a second, and each picture that came: how far, and how much of it. */
+function story(way: number, start: number, began: number, trace: Trace): string {
+  const tell = ({ at, top, covered }: { at: number; top?: number; covered?: number }) =>
+    `${Math.round(at - began)}:${top === undefined ? "-" : Math.round(way * (top - start))}` +
+    `/${Math.round(100 * (covered ?? 0))}`;
+  let last = -Infinity;
+  const seen = trace.shown.filter(({ at }) => at - last >= TOLD_MS && (last = at));
+  const answers = trace.got.filter(({ at, answer }) => answer === true && at >= began);
+  return (
+    `the screen ${seen.map(tell).join(" ")} | pictures ${trace.decoded.map(tell).join(" ")}` +
+    ` | answers ${answers.map(({ at }) => Math.round(at - began)).join(" ")}`
   );
 }
 
@@ -636,13 +693,18 @@ function measure(
   let back = 0;
   for (let index = 1; index < moving.length; index += 1)
     back = Math.max(back, moving[index - 1]!.gone - moving[index]!.gone);
+  const worstGap = percentile(gaps, 1) ?? NaN;
+  if (args.check && (back > MOST_BACK_PX || worstGap > LONG_GAP_MS))
+    console.log(
+      `back by ${Math.round(back)}, ${Math.round(worstGap)} ms still: ${story(way, start, began, trace)}`,
+    );
   const input = events.filter(({ method }) => method === "Input.dispatchMouseEvent");
   return {
     first: first === undefined ? NaN : first.at - began,
     late: percentile(late, 0.5) ?? NaN,
     behindPx: percentile(behind, 0.5) ?? NaN,
     fps: moving.length > 1 ? (changes.length * 1000) / (lastChange!.at - first!.at) : NaN,
-    worstGap: percentile(gaps, 1) ?? NaN,
+    worstGap,
     /** Beyond the hand's own way, and for how long after it: momentum. */
     glidePx: (shown.at(-1)?.gone ?? NaN) - reach,
     restMs: lastChange === undefined ? NaN : lastChange.at - released,
@@ -662,6 +724,10 @@ function measure(
     ).length,
     programs: events.filter(({ kind }) => kind === "program").length,
     frames: trace.decoded.length,
+    /** How often the page said, while it moved, what lies over its text. */
+    answers: trace.got.filter(
+      ({ at, answer }) => answer === true && at >= began && at <= (lastChange?.at ?? 0),
+    ).length,
   };
 }
 

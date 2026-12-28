@@ -27,11 +27,23 @@ function play(target: Element, { frames, timing, composite, time, rate, still }:
   }
 }
 
-/** Plays what the page's scripts animate. */
-export function scriptAnimationReplay() {
+/** Plays what the page's scripts animate, except while that is `quiet`: a picture lies over it. */
+export function scriptAnimationReplay(quiet: () => boolean) {
   const playing = new Map<Element, (Animation | null)[]>();
+  /** What goes on once the copy is seen again. */
+  const resting = new Set<Animation>();
+  const quieten = (animation: Animation | null) => {
+    if (animation?.playState !== "running" || animation.playbackRate === 0) return;
+    // As good as over, if it ever is.
+    if (animation.effect?.getComputedTiming().endTime !== Infinity) return animation.finish();
+    animation.pause();
+    resting.add(animation);
+  };
   const end = (target: Element) => {
-    for (const animation of playing.get(target) ?? []) animation?.cancel();
+    for (const animation of playing.get(target) ?? []) {
+      animation?.cancel();
+      if (animation) resting.delete(animation);
+    }
     playing.delete(target);
   };
   /** Nothing more is told of these, and an endless one would go on costing time out of the page. */
@@ -50,8 +62,17 @@ export function scriptAnimationReplay() {
         if (target === null) continue;
         // The new ones first: between the two the element would show its own style.
         const now = animations.map((animation) => play(target, animation));
+        if (quiet()) now.forEach(quieten);
         end(target);
         if (now.length > 0) playing.set(target, now);
+      }
+    },
+    /** `quiet` says something else than before. */
+    quietened() {
+      if (quiet()) for (const all of playing.values()) all.forEach(quieten);
+      else {
+        for (const animation of resting) animation.play();
+        resting.clear();
       }
     },
   };

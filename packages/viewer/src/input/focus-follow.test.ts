@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Up } from "@mirror/protocol";
+import { editHash, type Up } from "@mirror/protocol";
 import { createFocusFollower, followsFocusByItself, typesText } from "./focus-follow";
 import { attachKeyCapture } from "./keys";
 
@@ -88,9 +88,15 @@ function setup(
     focus: vi.fn(() => (hiddenFocused = true)),
     hasFocus: () => hiddenFocused,
     blur: vi.fn(() => (hiddenFocused = false)),
+    isComposing: false,
+    composing: () => hidden.isComposing,
   };
   const focusMirror = vi.fn();
   const press = { outstanding: false };
+  const typed = { outstanding: false };
+  /** Fields that lie behind the page's picture. */
+  const unseen = new Set<FakeElement>();
+  const picture = { lies: false };
   const follower = createFocusFollower({
     rootDoc: doc as unknown as Document,
     getNode: (id) => (nodes.get(id) ?? null) as unknown as Node | null,
@@ -100,9 +106,12 @@ function setup(
     carry,
     handOver,
     pressOutstanding: () => press.outstanding,
+    outstanding: () => typed.outstanding,
+    sees: (field) => !unseen.has(field as unknown as FakeElement),
+    pictured: () => picture.lies,
   });
   follower.watch(doc as unknown as Document);
-  return { doc, body, field, follower, hidden, focusMirror, nodes, press };
+  return { doc, body, field, follower, hidden, focusMirror, nodes, press, typed, unseen, picture };
 }
 
 const key = (target: FakeElement, k: string, extra: Record<string, unknown> = {}) =>
@@ -156,6 +165,37 @@ describe("focus following", () => {
     const { hidden, follower } = setup();
     follower.remoteFocus({ id: 99, editable: true });
     expect(hidden.focus).toHaveBeenCalledOnce();
+  });
+
+  it("goes on in the page's field once that shows all that was typed into the hidden one", () => {
+    const { field, follower, hidden, nodes, typed } = setup();
+    nodes.delete(5);
+    follower.remoteFocus({ id: 5, editable: true });
+    expect(hidden.hasFocus()).toBe(true);
+    nodes.set(5, field);
+    const holds = (text: string, at = text.length) =>
+      follower.settled({ node: 5, len: text.length, hash: editHash(text), sel: [at, at] });
+    let composing = true;
+    Object.assign(hidden, { composing: () => composing });
+    field.value = "one";
+    holds("one");
+    composing = false;
+    // This replay is behind, or the page's caret is not where it would be here; or more is on its way.
+    follower.settled(undefined);
+    holds("one two");
+    holds("one", 1);
+    typed.outstanding = true;
+    holds("one");
+    follower.look();
+    expect(field.focus).not.toHaveBeenCalled();
+    typed.outstanding = false;
+    // Which of the two lines the caret is in nobody knows.
+    field.value = "one\n";
+    follower.look();
+    expect(field.focus).not.toHaveBeenCalled();
+    field.value = "one";
+    follower.look();
+    expect(field.focus).toHaveBeenCalledOnce();
   });
 
   it("gives the keys back to the mirror when the remote page has no field focused", () => {
@@ -229,6 +269,43 @@ describe("focus following", () => {
       expect(hidden.focus).not.toHaveBeenCalled();
     });
 
+    it("keeps a phone's keyboard open in the picture's hidden field, until the new one is seen", async () => {
+      const { doc, field, follower, hidden, nodes, typed, unseen, picture } = stranded(false);
+      picture.lies = true;
+      doc.fire("focusout", { target: field, relatedTarget: null });
+      await Promise.resolve();
+      expect(hidden.focus).toHaveBeenCalledOnce();
+      const next = new FakeElement("INPUT", doc);
+      nodes.set(6, next);
+      unseen.add(next);
+      follower.remoteFocus({ id: 6, editable: true });
+      expect(hidden.hasFocus()).toBe(true);
+      // What was typed there meanwhile is on its way.
+      unseen.delete(next);
+      typed.outstanding = true;
+      follower.look();
+      expect(next.focus).not.toHaveBeenCalled();
+      typed.outstanding = false;
+      follower.settled({ node: 6, len: 0, hash: editHash(""), sel: [0, 0] });
+      expect(next.focus).toHaveBeenCalledOnce();
+    });
+
+    it("ends no word that is composed in the hidden field as the new one comes", async () => {
+      const { doc, field, follower, hidden, nodes, picture } = stranded(false);
+      picture.lies = true;
+      doc.fire("focusout", { target: field, relatedTarget: null });
+      await Promise.resolve();
+      hidden.isComposing = true;
+      const next = new FakeElement("INPUT", doc);
+      nodes.set(6, next);
+      follower.settled({ node: 6, len: 0, hash: editHash(""), sel: [0, 0] });
+      follower.remoteFocus({ id: 6, editable: true });
+      expect(next.focus).not.toHaveBeenCalled();
+      hidden.isComposing = false;
+      follower.settled({ node: 6, len: 0, hash: editHash(""), sel: [0, 0] });
+      expect(next.focus).toHaveBeenCalledOnce();
+    });
+
     it("does not follow once the person pressed somewhere else", () => {
       const { doc, field, follower } = stranded(false);
       field.isConnected = true;
@@ -284,6 +361,24 @@ describe("focus following", () => {
         expect(doc.activeElement).toBe(next);
         expect(doc.selection.setBaseAndExtent).toHaveBeenCalledWith(next, 0, next, 0);
       }
+    });
+
+    it.each([
+      ["in the same change", false],
+      ["after it", true],
+    ])("goes on in it, seen through the picture or not yet, told so %s", async (_, later) => {
+      const { doc, next, follower, hidden, nodes, unseen } = replaced(true);
+      nodes.set(6, next);
+      unseen.add(next);
+      if (later) await Promise.resolve();
+      follower.remoteFocus({ id: 6, editable: true });
+      follower.remoteFocus({ id: 6, editable: true });
+      expect(doc.activeElement).toBe(next);
+      expect(hidden.focus).not.toHaveBeenCalled();
+      // It stays behind the picture after all, and another report says that the page is there.
+      follower.look();
+      follower.remoteFocus({ id: 6, editable: true });
+      expect(hidden.focus).toHaveBeenCalled();
     });
 
     it("carries the keys as the page's text, not as typing", async () => {

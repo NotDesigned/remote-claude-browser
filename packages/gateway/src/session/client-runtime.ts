@@ -249,11 +249,12 @@ export async function createClientRuntime(
     sessionFor: (target) => targets.get(target)?.sessionId,
   });
   const areas = createAreaWatch({
-    read: async (tab) => {
+    read: async (tab, isQuick) => {
       const session = targets.get(tab)?.sessionId;
-      return session === undefined ? undefined : readAreas(session);
+      return session === undefined ? undefined : readAreas(session, isQuick);
     },
-    publish: (tab, areas) => publish({ t: "px-areas", tab, areas }),
+    publish: (tab, areas) => publish({ t: "px-areas", tab, ...areas }),
+    asked: (tab, answered) => publish({ t: "px-asked", tab, answered }),
   });
   const acks = createAckScheduler({
     fence: (tab, n) => ownAgent.sendCmd(tab, { cmd: "fence", n }),

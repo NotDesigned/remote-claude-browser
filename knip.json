@@ -27,7 +27,7 @@
     },
     "packages/agent": {
       "entry": [
-        "src/{index,isolated-rtc,scroll-areas}.ts",
+        "src/{index,isolated-rtc,scroll-areas,text-fields}.ts",
         "src/page-proof.js",
         "test/*.acceptance.mjs"
       ],

@@ -4,8 +4,9 @@
  * A browser hands a message over when its last byte is there. While a large one is on its way over a
  * slow link, a page hears nothing, and could not tell that from a connection that is lost. So a page
  * that asks for it (`pieces` in its address) gets a message longer than PIECE_SIZE as several, one
- * right after the other: "+" and a piece, and "=" and the last one. No whole message begins like
- * that: JSON begins with "{", a binary frame with "P" or "V".
+ * right after the other: "+" and a piece, and "=" and the last one. After some of a text, "-" says that
+ * the rest does not come. No whole message begins like that: JSON begins with "{", a binary frame with
+ * "P" or "V".
  */
 import { isHighSurrogate } from "./chunk";
 
@@ -16,6 +17,7 @@ import { isHighSurrogate } from "./chunk";
 export const PIECE_SIZE = 64 * 1024;
 const MORE = "+";
 const LAST = "=";
+export const GIVEN_UP = "-";
 
 /** The message as it is sent: whole, or in pieces. */
 export function piecesOf(message: string | Uint8Array): (string | Uint8Array)[] {
@@ -48,9 +50,9 @@ export interface PieceJoiner {
 
 /** Puts the messages of one connection together again. */
 export function joinPieces(): PieceJoiner {
+  // The pieces of a binary message may come between those of a text.
   let text = "";
   let buffers: Uint8Array[] = [];
-  let joining = false;
   const joinedBuffers = () => {
     const whole = new Uint8Array(buffers.reduce((size, { length }) => size + length, 0));
     let at = 0;
@@ -62,20 +64,23 @@ export function joinPieces(): PieceJoiner {
   };
   return {
     add(data) {
+      if (data === GIVEN_UP) {
+        text = "";
+        return null;
+      }
       const isText = typeof data === "string";
       const mark = isText ? data[0] : String.fromCharCode(new Uint8Array(data)[0] ?? 0);
       if (mark !== MORE && mark !== LAST) return data;
       if (isText) text += data.slice(1);
       else buffers.push(new Uint8Array(data, 1));
-      joining = mark === MORE;
-      if (joining) return null;
+      if (mark === MORE) return null;
       const whole = isText ? text : joinedBuffers();
-      text = "";
-      buffers = [];
+      if (isText) text = "";
+      else buffers = [];
       return whole;
     },
     get joining() {
-      return joining;
+      return text !== "" || buffers.length > 0;
     },
   };
 }

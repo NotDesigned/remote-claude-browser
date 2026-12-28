@@ -720,6 +720,14 @@ async function main(): Promise<void> {
       const sample = await samplePixelView(driver);
       return sample !== undefined && sample !== firstPx ? sample : undefined;
     });
+    // The page's own copy goes on behind the picture, and is not heard there.
+    const behind = await driver.evaluate(
+      () =>
+        document
+          .querySelector<HTMLIFrameElement>("#mirror-host .mirror-stage:not([data-parked]) iframe")
+          ?.contentDocument?.querySelector<HTMLVideoElement>("#media")?.paused,
+    );
+    assert.equal(behind, true, "the video behind the picture plays");
     console.log(
       "rtc-media: synthetic encrypted event notice and advancing pixel fallback verified",
     );

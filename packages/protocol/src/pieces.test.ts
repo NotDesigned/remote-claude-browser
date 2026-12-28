@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { joinPieces, PIECE_SIZE, piecesOf } from "./pieces";
+import { GIVEN_UP, joinPieces, PIECE_SIZE, piecesOf } from "./pieces";
 
 /** As a WebSocket carries it: a text as UTF-8, bytes in a buffer of their own. */
 const carried = (piece: string | Uint8Array): string | ArrayBuffer =>
@@ -33,6 +33,30 @@ describe("a large message in pieces", () => {
     const wholes = piecesOf(frame).map((piece) => joiner.add(carried(piece)));
     expect(wholes.slice(0, -1)).toEqual([null, null]);
     expect(Buffer.from(wholes.at(-1) as ArrayBuffer).equals(frame)).toBe(true);
+  });
+
+  it("is whole again when a picture in pieces, or anything small, comes between its own", () => {
+    const joiner = joinPieces();
+    const text = "x".repeat(2 * PIECE_SIZE + 1);
+    const frame = new Uint8Array(PIECE_SIZE + 1).fill(7);
+    const [first, ...others] = piecesOf(text).map(carried);
+    expect(joiner.add(first!)).toBeNull();
+    expect(joiner.add('{"t":"pong"}')).toBe('{"t":"pong"}');
+    const between = piecesOf(frame).map((piece) => joiner.add(carried(piece)));
+    expect((between.at(-1) as ArrayBuffer).byteLength).toBe(frame.length);
+    expect(joiner.joining).toBe(true);
+    expect(others.map((piece) => joiner.add(piece)).at(-1)).toBe(text);
+    expect(joiner.joining).toBe(false);
+  });
+
+  it("is none of the next when its rest does not come", () => {
+    const joiner = joinPieces();
+    const [first] = piecesOf("x".repeat(PIECE_SIZE + 1));
+    expect(joiner.add(first as string)).toBeNull();
+    expect(joiner.add(GIVEN_UP)).toBeNull();
+    expect(joiner.joining).toBe(false);
+    const next = "y".repeat(PIECE_SIZE + 1);
+    expect(piecesOf(next).map((piece) => joiner.add(piece as string))).toEqual([null, next]);
   });
 
   it("leaves a small one as it is", () => {

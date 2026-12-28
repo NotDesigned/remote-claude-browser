@@ -57,6 +57,25 @@ describe("how far a picture has scrolled", () => {
       expect(shiftBetween(before, picture(600, text, 1000 + shift), all)).toBe(shift);
   });
 
+  it("is looked for where the page should be first, which takes a part of the time", () => {
+    const [before, after] = [picture(600, text, 1000), picture(600, text, 1037)];
+    const looks = (options: Partial<typeof all>) => {
+      let count = 0;
+      const samples = new Proxy(before.samples, {
+        get(target, at) {
+          count++;
+          return Reflect.get(target, at) as unknown;
+        },
+      });
+      expect(shiftBetween({ ...before, samples }, after, { ...all, ...options })).toBe(37);
+      return count;
+    };
+    const everywhere = looks({});
+    expect(looks({ expected: 40, low: -24, high: 64 })).toBeLessThan(everywhere * 0.6);
+    // And everywhere when it is not there.
+    expect(looks({ expected: -100, low: -124, high: -76 })).toBeGreaterThan(everywhere);
+  });
+
   it("is found under a header and a composer that stay, and an answer that grows", () => {
     const header = (y: number) => (column: number) => (y % 9 < 4 && column % 3 ? 90 : 200);
     const withHeader = (offset: number) => (y: number) =>

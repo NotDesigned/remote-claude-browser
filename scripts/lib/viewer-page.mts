@@ -33,6 +33,8 @@ export async function openViewer(options: {
   link: SlowLinkConfig;
   owner: string;
   context: BrowserContextOptions;
+  /** Opens in picture mode, and stays in it from page to page. */
+  picture?: boolean;
 }): Promise<ViewerPage> {
   const { gateway, owner } = options;
   const headers = { "x-mirror-e2e-owner": owner };
@@ -41,7 +43,11 @@ export async function openViewer(options: {
   const browser = await chromium.launch({
     executablePath: chromePath(),
     headless: true,
-    args: [`--host-resolver-rules=MAP ${host} 127.0.0.1:${proxy.port}`],
+    args: [
+      `--host-resolver-rules=MAP ${host} 127.0.0.1:${proxy.port}`,
+      // Without a graphics card the picture is drawn faster by the processor itself.
+      ...(options.picture ? ["--disable-accelerated-2d-canvas"] : []),
+    ],
   });
   const context = await browser.newContext({ ...options.context, extraHTTPHeaders: headers });
   await context.addInitScript(`if (window === top) {
@@ -62,7 +68,8 @@ export async function openViewer(options: {
   const { sid } = (await session.json()) as { sid: string };
   const page = await context.newPage();
   page.on("pageerror", (error) => console.error("viewer error", error.message));
-  await page.goto(`${gateway.origin}/?sid=${sid}&e2e-owner=${owner}&inputlab=1`);
+  const mode = options.picture ? "&mode=px" : "";
+  await page.goto(`${gateway.origin}/?sid=${sid}&e2e-owner=${owner}&inputlab=1${mode}`);
   return {
     page,
     link: proxy,

@@ -19,7 +19,7 @@
  * keyboard, which closes once nothing is focused, stays open, and no key lands on the page body
  * while the remote focus report is on its way.
  */
-import { editableText, type EditState, type RemoteFocus } from "@mirror/protocol";
+import { editHash, editableText, type EditState, type RemoteFocus } from "@mirror/protocol";
 import { caretToEnd } from "./caret-tail";
 import { deepActiveElement, editingHostOf, isTextEditable } from "./keys";
 import { pressSends } from "./page-controls";
@@ -29,11 +29,16 @@ export interface HiddenKeyboard {
   focus(point?: { clientX: number; clientY: number }): void;
   hasFocus(): boolean;
   blur(): void;
+  composing?(): boolean;
 }
 
 export interface FocusFollowOptions {
   rootDoc: Document;
   getNode(id: number): Node | null;
+  /** Whether the person sees the field; not every one behind the page's picture. */
+  sees?(field: Element): boolean;
+  /** A picture lies over the page: its hidden field takes the keys of any that is not seen, on a phone too. */
+  pictured?(): boolean;
   /** Created on first use, in the document around the replay. */
   hiddenKeyboard(): HiddenKeyboard | null;
   /** Desktop only: focus follows the remote page by itself. */
@@ -53,6 +58,8 @@ export interface FocusFollowOptions {
   handOver(gone: Element, field: Element): boolean;
   /** The page has not acknowledged the person's last press: a report may be from before it. */
   pressOutstanding(): boolean;
+  /** Nor something else that was done since. */
+  outstanding(): boolean;
   now?(): number;
 }
 
@@ -61,6 +68,11 @@ export const STRANDED_TYPING_MS = 5_000;
 
 export interface FocusFollower {
   remoteFocus(focus: RemoteFocus): void;
+  /**
+   * Other fields are seen than before: the one that the page has focused may be among them. Typing goes
+   * on there, once it shows all that the hidden one was given, at the end of it.
+   */
+  look(): void;
   /**
    * An acknowledgement settled, with what it says of the page's focused field (`undefined`: not
    * known). A report that came before the page acknowledged a press is followed only now, if the
@@ -101,16 +113,25 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
   let remote: RemoteFocus | null = null;
   /** `remote` came while a press was not acknowledged, and is not followed yet. */
   let early = false;
+  /** What the page's field held as it took the last input; undefined when this replay is behind that. */
+  let told: EditState | null | undefined = null;
   let composing = false;
   let pointerHeld = false;
   let typedAt = Number.NEGATIVE_INFINITY;
   const now = options.now ?? Date.now;
   const docs = new Set<Document>();
 
+  /**
+   * The field that has just taken the place of the one typed in, and focus with that. Whether it is seen,
+   * as the one before was, is known only once the picture over it has been looked at (`look`).
+   */
+  let inPlace: Element | null = null;
   const mirrorField = (focus: RemoteFocus): Element | null => {
     if (focus.id < 0) return null;
     const node = options.getNode(focus.id);
-    return isElement(node) && node.isConnected && isTextEditable(node) ? node : null;
+    if (!isElement(node) || !node.isConnected || !isTextEditable(node)) return null;
+    const isKnown = node === inPlace || takesPlace(node) || options.sees?.(node) !== false;
+    return isKnown ? node : null;
   };
   const hiddenHasFocus = () => options.hiddenKeyboard()?.hasFocus() === true;
   /** Someone selecting text here to copy it would lose the selection to a focus change. */
@@ -125,11 +146,17 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
     }
     return false;
   };
-  const busy = () => composing || pointerHeld || selectingLocally();
+  const busy = () =>
+    composing ||
+    options.hiddenKeyboard()?.composing?.() === true ||
+    pointerHeld ||
+    selectingLocally();
+  /** The picture's hidden field has it instead, and so keeps a phone's keyboard open. */
+  let isHeld = false;
   /** Typing a moment ago, and no field here has focus any more: the page took it away. */
   const stranded = () => {
     if (now() - typedAt > STRANDED_TYPING_MS || pointerHeld) return false;
-    if (hiddenHasFocus()) return false;
+    if (hiddenHasFocus()) return isHeld;
     const active = deepActiveElement(options.rootDoc);
     return active === null || !isTextEditable(active);
   };
@@ -179,6 +206,13 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
       : ((field as HTMLInputElement).value ?? "");
   /** The field (an editing host itself) last typed in: once the page removes it, see carryInto. */
   let typedIn: Element | null = null;
+  /** Whether the page has put a field where the one was that was typed in a moment ago. */
+  const takesPlace = (field: Element): boolean =>
+    typedIn !== null &&
+    // It may go a moment after the page's focus.
+    (!typedIn.isConnected || isSince(typedIn, field)) &&
+    now() - typedAt <= STRANDED_TYPING_MS &&
+    replacementOf(typedIn, field.ownerDocument) === field;
   /**
    * Keys typed after sending, before the page's new field reached this replay, went into the old
    * one, and the gateway typed them into the page's new field. They go on in `field` too, or its
@@ -186,6 +220,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
    */
   const carryInto = (field: Element, gone: Element) => {
     typedIn = null;
+    inPlace = field;
     // The replay was further behind: `gone` showed a field the page had removed already.
     if (options.handOver(gone, field) || gone.isConnected) return;
     const sent = textAtEnter.get(gone);
@@ -203,30 +238,43 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
     if (active !== null && isTextEditable(active)) return;
     const field = replacementOf(gone, doc);
     // Its replacement may come in a later change: focus follows the page there (moveTo).
-    if (field === null) return;
+    if (field === null) {
+      isHeld = options.pictured?.() === true;
+      if (isHeld) options.hiddenKeyboard()?.focus();
+      return;
+    }
     field.focus({ preventScroll: true });
     if (field.isContentEditable) caretToEnd(field);
     carryInto(field, gone);
   };
 
+  /**
+   * The field here lacks some of what the hidden one was given, or its caret is not at the end of it. A word
+   * that is composed there still ends as the focus goes: its letters would stand in the page as they are.
+   */
+  const isBehind = (focus: RemoteFocus): boolean => {
+    const field = hiddenHasFocus() ? mirrorField(focus) : null;
+    if (field === null) return false;
+    if (options.hiddenKeyboard()?.composing?.() === true) return true;
+    if (options.outstanding() || told === undefined) return true;
+    if (told?.node !== focus.id) return false;
+    const text = textOf(field);
+    // In which of the lines at its end that are empty the page's caret is, as in or under a code block, it
+    // does not say.
+    return told.hash !== editHash(text) || told.sel[1] < told.len || text.endsWith("\n");
+  };
+
   const moveTo = (focus: RemoteFocus): boolean => {
     const field = mirrorField(focus);
     if (field !== null) {
+      isHeld = false;
       if (deepActiveElement(options.rootDoc) !== field) {
         (field as HTMLElement).focus({ preventScroll: true });
         // An editing host takes focus with its caret at the start; typing continues at the end.
         if ((field as HTMLElement).isContentEditable) caretToEnd(field as HTMLElement);
       }
       // Focus follows the page into the field it put in place of the one being typed in.
-      const gone = typedIn;
-      if (
-        gone !== null &&
-        // It may go a moment after the page's focus.
-        (!gone.isConnected || isSince(gone, field)) &&
-        now() - typedAt <= STRANDED_TYPING_MS &&
-        replacementOf(gone, field.ownerDocument) === field
-      )
-        carryInto(field, gone);
+      if (takesPlace(field)) carryInto(field, typedIn!);
       return true;
     }
     const hidden = options.hiddenKeyboard();
@@ -237,8 +285,14 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
 
   const follower: FocusFollower = {
     current: () => remote,
+    look() {
+      inPlace = null;
+      if (remote !== null && !early && hiddenHasFocus()) follower.remoteFocus(remote);
+    },
     settled(edit) {
-      if (!early || remote === null || options.pressOutstanding()) return;
+      told = edit;
+      if (remote === null || options.pressOutstanding()) return;
+      if (!early) return follower.look();
       early = false;
       // Elsewhere by now: the page reports that too. (Below 0: in a frame the page cannot name.)
       if (edit === null || (edit !== undefined && edit.node >= 0 && edit.node !== remote.id))
@@ -259,13 +313,15 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
         return;
       }
       if (stranded()) {
-        // Only to a field the mirror shows: a phone must not get a hidden one instead.
-        if (mirrorField(focus) !== null || options.followsByItself) moveTo(focus);
+        // Only to a field the mirror shows: a phone must not get a hidden one instead, but the picture's.
+        const isShown = mirrorField(focus) !== null;
+        if (isShown ? !isBehind(focus) : options.followsByItself || options.pictured?.())
+          moveTo(focus);
         return;
       }
       early = options.pressOutstanding();
       if (early) return;
-      if (!options.followsByItself || !ours || busy()) return;
+      if (!options.followsByItself || !ours || busy() || isBehind(focus)) return;
       moveTo(focus);
     },
     routeTyping(event) {

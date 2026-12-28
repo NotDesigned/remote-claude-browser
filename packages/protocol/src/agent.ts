@@ -177,9 +177,9 @@ export interface ScrollArea extends Box {
   max: number;
   /**
    * What lies over it and does not move with it, such as a header or a composer. `inside`: a wheel
-   * there scrolls the area all the same.
+   * there scrolls the area all the same. `gone`: it does no longer, but a picture may show it still.
    */
-  still: (Box & { inside?: true })[];
+  still: (Box & { inside?: true; gone?: true })[];
   /**
    * Another document: that it scrolls is not known here. It begins at `x`, `y`, and `hit` is a point
    * at which it lies on top.
