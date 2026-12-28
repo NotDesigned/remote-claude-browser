@@ -24,13 +24,16 @@ const {
   redo,
   splitBlock,
   splitListItem,
-  textblockTypeInputRule,
   undo,
   wrappingInputRule,
 } = PMComposer.parts;
 
+const nodes = basicSchema.spec.nodes.update("code_block", {
+  ...basicSchema.spec.nodes.get("code_block"),
+  toDOM: () => ["div", ["pre", ["code", ["div", 0]]]],
+});
 const schema = new Schema({
-  nodes: addListNodes(basicSchema.spec.nodes, "paragraph block*", "block"),
+  nodes: addListNodes(nodes, "paragraph block*", "block"),
   marks: basicSchema.spec.marks,
 });
 const { bullet_list, ordered_list, list_item, code_block, hard_break, paragraph } = schema.nodes;
@@ -40,7 +43,6 @@ const rules = inputRules({
   rules: [
     wrappingInputRule(/^\s*[-+*]\s$/, bullet_list),
     wrappingInputRule(/^(\d+)\.\s$/, ordered_list, ([, order]) => ({ order: Number(order) })),
-    textblockTypeInputRule(/^```$/, code_block),
     marked(/\*\*([^*]+)\*\*$/, schema.marks.strong),
     marked(/`([^`]+)`$/, schema.marks.code),
   ],
@@ -51,6 +53,23 @@ function marked(pattern, mark) {
   );
 }
 
+/** Enter after "```" makes a code block of the line, and "```js" one of that language. */
+const openCode = (state, dispatch) => {
+  const { $from, empty } = state.selection;
+  const line = $from.parent;
+  const isAtEnd = empty && $from.parentOffset === line.content.size;
+  if (line.type !== paragraph || !isAtEnd || !/^```\w*$/.test(line.textContent)) return false;
+  const [start, end] = [$from.start(), $from.end()];
+  dispatch?.(state.tr.delete(start, end).setBlockType(start, start, code_block).scrollIntoView());
+  return true;
+};
+/** Under a code block there is a paragraph at all times: nobody could go on after it otherwise. */
+const paragraphUnderCode = new Plugin({
+  appendTransaction(_changes, _before, { doc, tr }) {
+    if (doc.lastChild.type !== code_block) return null;
+    return tr.insert(doc.content.size, paragraph.create());
+  },
+});
 /** Enter in the second empty line at the end of a code block goes on under it. */
 const leaveCode = (state, dispatch) => {
   const { $from, empty } = state.selection;
@@ -59,12 +78,12 @@ const leaveCode = (state, dispatch) => {
   if (code.type !== code_block || !isAtEnd || !code.textContent.endsWith("\n\n")) return false;
   const change = state.tr.delete($from.pos - 2, $from.pos);
   const under = change.selection.$from.after();
-  change.insert(under, paragraph.create());
   dispatch?.(change.setSelection(TextSelection.create(change.doc, under + 1)).scrollIntoView());
   return true;
 };
 /** A new paragraph; in a list the next item, or out of it from an empty one; in code a new line. */
 const breakLine = chainCommands(
+  openCode,
   leaveCode,
   newlineInCode,
   splitListItem(list_item),
@@ -109,6 +128,7 @@ export function mountEditor(place, options) {
       plugins: [
         new Plugin({ props: { handleKeyDown: (_, event) => onKey(event) } }),
         rules,
+        paragraphUnderCode,
         keymap({
           Enter: enterBreaks ? breakLine : send,
           "Shift-Enter": enterBreaks ? breakInside : breakLine,
