@@ -208,6 +208,12 @@ interface TabInput {
   press?: { x: number; y: number; vx: number; vy: number } | "dropped" | undefined;
   touch?: Point | undefined;
   /**
+   * A finger put down in a frame that has a process of its own. Chromium (measured in version 149) gives
+   * the frame the touch, and never the tap that comes of it: nothing there is pressed or gets the focus.
+   * So a finger that is lifted where it was is a mouse's click there; one that moves is a finger's drag.
+   */
+  tap?: Point | undefined;
+  /**
    * What lets go of a button or finger pressed in Chromium and not released yet: it stays down
    * until told otherwise, whatever happens to the page.
    */
@@ -443,6 +449,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
 
   /** Releases what Chromium still holds down, when the viewer's own release will not come. */
   function letGo(state: TabInput): void {
+    state.tap = undefined;
     if (state.release === undefined) return;
     const { sessionId, method, params } = state.release;
     state.release = undefined;
@@ -636,6 +643,23 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     if (!valid()) return false;
     if (msg.pointerType === "touch" && msg.kind !== "wheel") {
       const touch = { touchPoints: [{ x, y, id: 0 }], modifiers: msg.mods };
+      const { tap } = state;
+      state.tap = msg.kind === "down" && point.isApart ? { x, y } : undefined;
+      if (state.tap) return true;
+      if (tap && msg.kind === "up") {
+        const click = { ...tap, modifiers: msg.mods, clickCount: 1 };
+        for (const [type, buttons] of [
+          ["mouseMoved", 0],
+          ["mousePressed", 1],
+          ["mouseReleased", 0],
+        ] as const)
+          await give(sessionId, "Input.dispatchMouseEvent", {
+            ...{ ...click, type, buttons },
+            button: type === "mouseMoved" ? "none" : "left",
+          });
+        return true;
+      }
+      if (tap) await startTouch(state, sessionId, tap, msg.mods, give);
       if (msg.kind === "up") {
         const previous = state.touch;
         state.touch = undefined;
@@ -650,20 +674,10 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
           touchPoints: [],
           modifiers: msg.mods,
         });
-      } else {
+      } else if (msg.kind === "down") await startTouch(state, sessionId, { x, y }, msg.mods, give);
+      else {
         state.touch = { x, y };
-        if (msg.kind === "down") {
-          // Canceled, not ended, which a page would take for a tap.
-          state.release = {
-            sessionId,
-            method: "Input.dispatchTouchEvent",
-            params: { type: "touchCancel", touchPoints: [], modifiers: 0 },
-          };
-        }
-        await give(sessionId, "Input.dispatchTouchEvent", {
-          ...touch,
-          type: msg.kind === "down" ? "touchStart" : "touchMove",
-        });
+        await give(sessionId, "Input.dispatchTouchEvent", { ...touch, type: "touchMove" });
       }
       return true;
     }
@@ -729,6 +743,26 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
           letGo(state);
         return true;
     }
+  }
+
+  async function startTouch(
+    state: TabInput,
+    sessionId: string,
+    { x, y }: Point,
+    modifiers: number,
+    give: CdpSend,
+  ): Promise<void> {
+    state.touch = { x, y };
+    // Canceled, not ended, which a page would take for a tap.
+    state.release = {
+      sessionId,
+      method: "Input.dispatchTouchEvent",
+      params: { type: "touchCancel", touchPoints: [], modifiers: 0 },
+    };
+    await give(sessionId, "Input.dispatchTouchEvent", {
+      ...{ type: "touchStart", modifiers },
+      touchPoints: [{ x, y, id: 0 }],
+    });
   }
 
   /** Where the pointer goes in the page, or null when it is dropped. */
@@ -806,7 +840,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       }
       const { rx, ry } = press ?? target;
       const point = pointWithin(msg.tab, resolvedRect, rx, ry);
-      if (point !== null) return point;
+      if (point !== null) return { ...point, isApart: resolvedRect.isApart };
       failure = new Error("node is not shown in the page's viewport");
     }
     state.rectFallbacks += 1;
@@ -908,11 +942,12 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     if (!response.ok || !isRectResult(response.data))
       throw new Error(response.err ?? "rect command failed");
     if (resolved.frameHops.length === 0) return { rect: response.data };
-    return composeRemoteRect(
+    const composed = composeRemoteRect(
       response.data,
       resolved.frameHops,
       await frameRects(resolved.frameHops),
     );
+    return { ...composed, isApart: resolved.targetId !== tabId };
   }
 
   /** The rect of each frame element on the way to a node inside out-of-process frames. */
@@ -1046,6 +1081,8 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
 interface Point {
   x: number;
   y: number;
+  /** In a frame that has a process of its own. */
+  isApart?: boolean | undefined;
 }
 
 interface Bounds {
@@ -1058,6 +1095,7 @@ interface Bounds {
 interface ResolvedRect {
   rect: RectResult;
   iframeClip?: Bounds;
+  isApart?: boolean;
 }
 
 function composeRemoteRect(
