@@ -984,8 +984,11 @@ describe("P2 viewer pixel fallback", () => {
     expect(container.over).toBe(view.getCanvas());
     expect(container.over).not.toBe(canvases[0]);
 
+    // The phone has been turned since that tab was left.
+    container.clientWidth = 400;
     view.selectTab("tab-2");
     expect(container.over).toBe(canvases[1]);
+    expect(canvases[1]!.dataset.otherWidth).toBeDefined();
     view.handle({ t: "mode", tab: "tab-2", mode: "dom" });
     expect(container.over).toBeNull();
     // Page mode in one tab ends the pictures of the others, too.

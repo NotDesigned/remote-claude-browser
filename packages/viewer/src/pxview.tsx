@@ -266,6 +266,8 @@ export function createPxView(options: PxViewOptions): PxView {
       activeTab = tab;
       const last = kept.get(tab);
       if (last) add(last);
+      // The phone may have been turned since.
+      compareWidth();
     },
     resized: compareWidth,
     getCanvas: shown,
