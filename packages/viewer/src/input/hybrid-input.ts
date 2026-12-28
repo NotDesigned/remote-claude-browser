@@ -566,17 +566,12 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   /** The mark, if it is about this field. */
   const markOf = (session: Session): EnterMark | null =>
     mark !== null && mark.session === session ? mark : null;
-  /** Any edit goes at once: also where the page has had the time to clear the field, and has the text still. */
-  const isLoose = (m: EnterMark) =>
-    m.loose ||
-    (m.shown.did === "kept" &&
-      now() - m.at >= KEPT_MS &&
-      lastAck !== null &&
-      lastAck.iseq >= m.iseq);
+  /** The page has had the time to clear its field since, and shows the text still. */
+  const isKeptLong = (m: EnterMark) => m.shown.did === "kept" && now() - m.at >= KEPT_MS;
   /** The same, where the text that may be sent is kept apart from what is typed. */
   const apartIn = (session: Session): EnterMark | null => {
     const m = markOf(session);
-    return m !== null && isLoose(m) ? null : m;
+    return m?.loose ? null : m;
   };
   /** The field was emptied here, and the page may have its text still. */
   const isEmptied = (session: Session) => markOf(session)?.shown.did === "sent";
@@ -674,6 +669,8 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const { model, texts } = session;
     session.model = next;
     const m = markOf(session);
+    // Without an edit that waits, the field here has what the page has.
+    if (m !== null && !isWaiting(m)) m.local = next.text;
     if (m !== null) m.shown.page = next;
     if (session.field.kind !== "editable" || model.text === next.text) return;
     if (texts.push(model.text) > TEXTS_KEPT) texts.shift();
@@ -906,7 +903,14 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       const planned = forPage(marked, before, next, lastKey?.key ?? null);
       if (before !== null) from = planned.from;
       target = planned.target;
-      if (target !== next) scheduleRelease();
+      // An editor's copy tells whether the page has the text still, once it had the time to clear it.
+      const since = now() - marked.at;
+      if (target !== next)
+        scheduleRelease(
+          session.field.kind === "editable"
+            ? Math.max(SELECTION_SETTLE_MS, KEPT_MS - since)
+            : RELEASE_MS,
+        );
       // Nothing for the page: its own changes (clearing what was sent) are not held back.
       if (target.text === session.model.text) return scheduleSync();
     }
@@ -959,7 +963,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     // Enter is no edit of the text, and what is typed where the page's caret is goes there in any case.
     const isEnter = key?.key === "Enter" && !key.shift;
     const isThere = prefix === end && m.session.selKnown && sameSel(before ?? next, m.shown.page);
-    const waits = waited || !(isInside || isLoose(m) || isEnter || isThere);
+    const waits = waited || !(isInside || m.loose || isEnter || isThere);
     ({
       here: m.here,
       typed: m.typed,
@@ -1012,7 +1016,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   const settleWaiting = (session: Session) => {
     const m = markOf(session);
     if (m === null || !isWaiting(m)) return;
-    if (idle() && pageText(session) === session.model.text) release(session);
+    if ((idle() || isKeptLong(m)) && pageText(session) === session.model.text) release(session);
     else dropWaiting(session);
   };
   const scheduleRelease = (ms = RELEASE_MS) => {
@@ -1028,7 +1032,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         return;
       }
       // In sight again by then, it may be cleared yet, and what was typed since stays apart from it.
-      if (ms < RELEASE_MS && !isEmptied(session)) return scheduleRelease();
+      if (ms < RELEASE_MS && !isEmptied(session) && !isWaiting(mark)) return scheduleRelease();
       if (session.field.kind === "editable") {
         if (isEmptied(session)) {
           // Not known to have been sent by now (no acknowledgement showed the page cleared): the
@@ -2509,7 +2513,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         // The page still holds the sent text: the edits of it that wait are shown, and sent at the release.
         session.native = false;
         writeIn(session, mark.local, session.localSel);
-        if (check || isLoose(mark)) return release(session);
+        if (check) return release(session);
       }
       if (session !== null && session.field.kind === "editable") {
         session.native = session.rewritten = false;

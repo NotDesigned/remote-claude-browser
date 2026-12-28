@@ -3197,6 +3197,26 @@ describe("hybrid input: editing hosts", () => {
     }
   });
 
+  it("takes no text that the page has cleared for an edit that waits, as one comes back to the field", async () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("hello");
+    t.settle("hello");
+    const control = t.doc.createElement("button");
+    control.closest = (selector: string) => (selector === SEND_CONTROLS ? control : null) as never;
+    t.doc.emit(fakeEvent("mousedown", { target: control }));
+    t.doc.activeElement = null;
+    t.emit("focusout");
+    await Promise.resolve();
+    t.clear();
+    t.set("");
+    t.focus();
+    t.hybrid.patched();
+    t.advance(KEPT_MS);
+    t.hybrid.patched();
+    expect([t.read().text, t.log()]).toEqual(["", []]);
+  });
+
   it("shows an edit that waits also as the page's copy comes, and sends it at the next press", () => {
     const t = setup({ editable: true });
     t.focus();

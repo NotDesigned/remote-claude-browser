@@ -243,9 +243,18 @@ export function domField(element: Element): HybridField | null {
         const { prefix, suffix } = commonEnds(current, next);
         const from = editablePoint<Node>(host, prefix);
         const to = editablePoint<Node>(host, current.length - suffix);
-        if (from !== null && to !== null) {
+        const inserted = next.slice(prefix, next.length - suffix);
+        const isInOne = from !== null && from.container === to?.container;
+        if (
+          isInOne &&
+          from.container.nodeType === 3 &&
+          inserted !== "" &&
+          !inserted.includes("\n")
+        ) {
+          // In the text itself, as a browser edits it: it goes with that where the page takes it away.
+          (from.container as Text).replaceData(from.offset, to!.offset - from.offset, inserted);
+        } else if (from !== null && to !== null) {
           const range = deleteBetween(host, from, to);
-          const inserted = next.slice(prefix, next.length - suffix);
           if (inserted !== "") {
             dropPlaceholder(range.startContainer);
             // Line breaks as <br>, as a browser makes them; one that ends its block gets the
