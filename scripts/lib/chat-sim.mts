@@ -92,7 +92,8 @@ export async function openSim(
     await remote(`void (window.sim = undefined, ${way})`);
     const isThere = async () => (await remote("window.sim !== undefined")) || undefined;
     await waitFor("the site", isThere, { timeoutMs: 20_000, pollMs: 50 });
-    if (picture) return;
+    // Nobody presses in a page before they see it: a press goes to the field that is seen, of the page before.
+    if (picture) return await delay(link.rttMs + 100);
     await viewer.mirror.locator("html:not([data-was]) #composer").waitFor({ timeout: 20_000 });
     await viewer.shows((await remote("document.documentElement.dataset.page")) as string);
   };
