@@ -81,17 +81,19 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
   // A chat of its own begins with the first message; the coding conversation is a long one.
   const more = Object.fromEntries(new URLSearchParams(args.with));
   const address = sim.address(start, { messages: 200, speed: 80, ...more });
+  /** Their own: a scene may make it slower. */
+  const link = { ...LINK };
   const person = await openSim(address, {
     gateway,
     device,
     owner: `${device}-${page}`,
-    link: LINK,
+    link,
     picture,
   });
   const { viewer, remote, type, breakLine } = person;
   const problems: string[] = [];
   const watchHere = () =>
-    watchTyping(viewer.page, { evaluate: remote }, { link: LINK, card: ".composer" });
+    watchTyping(viewer.page, { evaluate: remote }, { link, card: ".composer" });
   /** None on a picture. */
   let watch: TypingWatch | undefined;
   const allow = (what: Allowance, body: () => Promise<void>) =>
@@ -262,9 +264,8 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       page === "chat" && {
         async slow() {
           const breaks = device === "phone";
-          const { rttMs } = LINK;
-          LINK.rttMs = 600;
-          const answer = () => delay(LINK.rttMs * 2 + 400);
+          link.rttMs = 600;
+          const answer = () => delay(link.rttMs * 2 + 400);
           try {
             for (const text of breaks ? ["one\n", "one\ntwo\nthree", "- one\ntwo"] : ["one"]) {
               await forget();
@@ -290,7 +291,7 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
               await clear();
             }
           } finally {
-            LINK.rttMs = rttMs;
+            link.rttMs = RTT_MS;
           }
         },
       }),
