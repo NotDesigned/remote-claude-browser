@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.19.7] - 2026-12-28
+
+### 新增
+
+无
+
+### 变更
+
 - 第一次在一个网站的输入框里按回车后马上接着打字，前面的内容不再先消失一会儿（例如在手机上写列表时）。
 - 点发送后马上接着打字，而网页过了一秒才清空输入框时，接着打的字不再丢失。
 - 修复：网页没有收下的消息（例如到了限额）改过再发时，发出去的就是看到的文字，不会是改之前的。
@@ -1604,7 +1622,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.6...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.7...HEAD
+[0.19.7]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.6...v0.19.7
 [0.19.6]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.5...v0.19.6
 [0.19.5]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.4...v0.19.5
 [0.19.4]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.3...v0.19.4
