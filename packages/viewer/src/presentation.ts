@@ -322,6 +322,7 @@ export function createPresentation(options: PresentationOptions) {
     const said = tab === null ? undefined : pixels?.said(tab);
     behind.lay(said?.areas ?? []);
     fields.told(driver ? (said?.fields ?? []) : [], said?.areas);
+    pixels?.copied();
   };
   let toLie = false;
   const liesSoon = () => {
@@ -353,6 +354,7 @@ export function createPresentation(options: PresentationOptions) {
       canInput: () => driver && ready,
       under: (x, y, area) => createUnder(under, x, y, area),
       ahead: fields.scrolling,
+      calm: options.calm,
       beforePress: options.beforePress,
       onPaint() {
         options.onPaint();

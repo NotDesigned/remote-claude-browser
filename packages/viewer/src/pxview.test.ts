@@ -2,7 +2,7 @@
 import type { Up } from "@mirror/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { MOVE_INTERVAL_MS } from "./input/pointer";
-import { createPxView } from "./pxview";
+import { createPxView, type PxViewOptions } from "./pxview";
 
 type Listener = (event: never) => void;
 
@@ -218,7 +218,7 @@ function edit(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function pixelInputFixture() {
+function pixelInputFixture(options: Partial<PxViewOptions> = {}) {
   const container = new FakeContainer();
   const sent: Up[] = [];
   const image = new FakeImage();
@@ -226,6 +226,7 @@ function pixelInputFixture() {
     container: container as unknown as HTMLElement,
     send: (message) => sent.push(message),
     createImage: () => image as unknown as HTMLImageElement,
+    ...options,
   });
   view.selectTab("tab-1");
   view.handle({ t: "mode", tab: "tab-1", mode: "px" });
@@ -255,6 +256,45 @@ it("knows a picture of the page from before the phone was turned, until the next
   view.resized();
   expect(dataset.otherWidth).toBeUndefined();
   view.destroy();
+});
+
+it("finds the page that lies under it once no picture has come for a while", () => {
+  vi.useFakeTimers();
+  try {
+    const look = vi.fn();
+    const { view, image } = pixelInputFixture({
+      calm: (work) => work(),
+      under: () => ({ look, show: () => null, lost: () => {}, end: () => {} }),
+    });
+    const areas = [{ x: 0, y: 0, w: 800, h: 400, top: 100, max: 900, still: [] }];
+    /** The page is asked about its newest picture, and answers. */
+    const answers = () => {
+      view.handle({ t: "px-asked", tab: "tab-1", answered: false });
+      view.handle({ t: "px-areas", tab: "tab-1", areas });
+      view.handle({ t: "px-asked", tab: "tab-1", answered: true });
+    };
+    answers();
+    // Something on the page moves.
+    for (let at = 0; at < 5; at++) {
+      vi.advanceTimersByTime(500);
+      view.handle({ t: "px", tab: "tab-1", data: "next", w: 800, h: 400 });
+      image.onload!();
+      answers();
+    }
+    expect(look).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(5_000);
+    expect(look).toHaveBeenCalledTimes(1);
+    // The page under it is another now.
+    view.copied();
+    vi.advanceTimersByTime(5_000);
+    expect(look).toHaveBeenCalledTimes(2);
+    view.copied();
+    view.destroy();
+    vi.advanceTimersByTime(5_000);
+    expect(look).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 describe("selecting text in the picture", () => {

@@ -28,6 +28,8 @@ type AreasMessage = Extract<Down, { t: "px-areas" }>;
 
 /** How many tabs left in the picture keep their last one, each some megabytes. */
 const KEPT_PICTURES = 4;
+/** After so long without a picture the page has come to rest: a caret in it blinks twice as often. */
+const STILL_MS = 1_000;
 
 export interface PxViewOptions {
   container: HTMLElement;
@@ -44,6 +46,8 @@ export interface PxViewOptions {
   createImage?: () => HTMLImageElement;
   /** A picture reached the canvas. */
   onPaint?(): void;
+  /** Calls back once nobody waits for this browser. */
+  calm?(work: () => void): void;
 }
 
 export interface PxView {
@@ -55,6 +59,8 @@ export interface PxView {
   said(tab: TabId): AreasMessage | undefined;
   /** The hidden field that takes the picture's keys. */
   keyboard(): PxKeyboard | null;
+  /** Page mode's copy under the picture is another, or laid out anew: its place is to be found again. */
+  copied(): void;
   /** Whether a hand is on the picture, or what it scrolled has not come to rest. */
   busy(): boolean;
   /** The box that it is in has another size. */
@@ -114,6 +120,14 @@ export function createPxView(options: PxViewOptions): PxView {
     else delete canvas.dataset.otherWidth;
   };
 
+  /** The next hand finds the copy in its place, unless pictures go on coming until then. */
+  let preparing: ReturnType<typeof setTimeout> | undefined;
+  const prepareSoon = () => {
+    clearTimeout(preparing);
+    if (options.calm)
+      preparing = setTimeout(() => options.calm!(() => surface?.scroll.prepare()), STILL_MS);
+  };
+
   const painted = (tab: TabId, view: PixelSurface) => {
     if (view.input === undefined) {
       options.container.append(view.canvas);
@@ -128,8 +142,8 @@ export function createPxView(options: PxViewOptions): PxView {
     }
     compareWidth();
     options.onPaint?.();
+    prepareSoon();
   };
-
   const prepareSurface = (tab: TabId): PixelSurface => {
     if (surface !== null) return surface;
     const canvas = options.container.ownerDocument.createElement("canvas");
@@ -247,8 +261,10 @@ export function createPxView(options: PxViewOptions): PxView {
         scrolls,
         () => surface?.input ?? (shown() === null ? null : ONLY_SEEN),
       ),
+    copied: prepareSoon,
     destroy() {
       destroyed = true;
+      clearTimeout(preparing);
       reset();
       if (activeTab !== null) forget(activeTab);
       modes.clear();

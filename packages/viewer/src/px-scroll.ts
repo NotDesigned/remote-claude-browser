@@ -159,6 +159,11 @@ export interface PictureScroll {
   taken(n: number, shown: boolean): void;
   /** Whether a scroll is on. */
   on(): boolean;
+  /**
+   * Finds the place of page mode's copy while nobody scrolls and no picture comes: that takes a phone two
+   * frames, at a time when a hand has just begun.
+   */
+  prepare(): void;
   /** A picture came. False when no scroll is on: it is to be shown plainly. */
   picture(source: CanvasImageSource, width: number, height: number): boolean;
   dispose(): void;
@@ -237,6 +242,8 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
   let start = { x: 0, y: 0 };
   let sampler: HTMLCanvasElement | null = null;
   const spare: HTMLCanvasElement[] = [];
+  /** The copy whose place was found on the newest picture. */
+  let prepared: { area: ScrollArea; nth: number; under: Under } | null = null;
 
   const copy = (source: CanvasImageSource, width: number, height: number): HTMLCanvasElement => {
     const target = spare.pop() ?? createCanvas();
@@ -377,7 +384,8 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     // Looking takes a frame or two at first, and the hand is to be followed at once.
     if (current.unseen && current.moved) {
       if (current.under === undefined)
-        current.under = options.under?.(start.x, start.y, current.area) ?? null;
+        current.under =
+          foundFor(current) ?? options.under?.(start.x, start.y, current.area) ?? null;
       if (text.open.length > 0)
         current.under?.look(text.picture, text.at, shown > text.at, text.open);
       current.unseen = false;
@@ -407,6 +415,27 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
         const source = [x * across, (y - offset) * down, w * across, h * down] as const;
         context.drawImage(text.picture, ...source, x, y, w, h);
       }
+  };
+
+  const foundFor = ({ area, text }: Scroll): Under | null => {
+    const found = prepared;
+    prepared = null;
+    return found && found.nth === text.nth && sameBox(found.area, area) ? found.under : null;
+  };
+  const prepare = () => {
+    if (scroll !== null || !options.enabled()) return;
+    prepared = null;
+    // What of the picture is the page's own is known once the page has answered about it.
+    if (answered === null || answered.nth !== pictures) return;
+    const scrolls = areas.filter(({ blind, max }) => !blind && max > 0);
+    const area = scrolls.sort((a, b) => b.w * b.h - a.w * a.h)[0];
+    if (area === undefined) return;
+    const under = options.under?.(area.x + area.w / 2, area.y + area.h / 2, area);
+    const open = textIn(area);
+    if (!under || open.length === 0) return;
+    // One mostly goes back in a page that is not at its start.
+    under.look(answered.picture, 0, area.top <= 0, open);
+    prepared = { area, nth: pictures, under };
   };
 
   const drop = () => {
@@ -606,6 +635,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     told,
     delay: () => delay,
     on: () => scroll !== null,
+    prepare,
     taken(n, shown) {
       const current = scroll;
       if (current === null || current.returning !== null) return;

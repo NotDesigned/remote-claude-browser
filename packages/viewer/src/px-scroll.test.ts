@@ -104,7 +104,7 @@ const area = (over: Partial<ScrollArea> = {}): ScrollArea => ({
   ...over,
 });
 
-function setup(areas = [area()], enabled = true, look: Look = {}, under?: Under) {
+function setup(areas = [area()], enabled = true, look: Look = {}, under?: Under | (() => Under)) {
   let clock = 0;
   const frames: (() => void)[] = [];
   const canvas = pictureAt(1000, look);
@@ -113,7 +113,7 @@ function setup(areas = [area()], enabled = true, look: Look = {}, under?: Under)
     canvas: canvas as unknown as HTMLCanvasElement,
     size: () => ({ width: WIDTH, height: HEIGHT }),
     enabled: () => enabled,
-    ...(under && { under: () => under }),
+    ...(under && { under: typeof under === "function" ? under : () => under }),
     rest(picture) {
       rested.push(picture as unknown as FakeCanvas);
       canvas.pixels = [...(picture as unknown as FakeCanvas).pixels];
@@ -244,6 +244,37 @@ describe("a picture that scrolls with the hand", () => {
     expect(canvas.pixels[HEADER]).toBe(CLEAR);
     comes(1100, { line: (y) => ink(y + 77777) });
     expect(asked).toContain("lost");
+  });
+
+  it.each([
+    ["finds the place of the page itself while nobody scrolls", ink, 1],
+    // It shows another page, or another part of this one: what was found is none of it.
+    ["finds it again once another picture has come", (y: number) => ink(y + 77777), 2],
+  ])("%s", (_, line, places) => {
+    const asked: unknown[] = [];
+    let made = 0;
+    const { scroll, wheel, frame, isNew, comes, answers } = setup([area()], true, {}, () => {
+      const nth = ++made;
+      return {
+        look: () => void asked.push(`${nth} looks`),
+        show: () => (asked.push(`${nth} shows`), null),
+        lost: () => {},
+        end: () => {},
+      };
+    });
+    isNew(1000);
+    // The page has not said yet what of this picture is its own.
+    scroll.prepare();
+    expect(asked).toEqual([]);
+    answers();
+    scroll.prepare();
+    expect(asked).toEqual(["1 looks"]);
+    if (places > 1) comes(1000, { line });
+    for (let at = 0; at < 2; at++) {
+      wheel(-50);
+      frame();
+    }
+    expect(asked.slice(1)).toEqual([`${places} looks`, `${places} shows`]);
   });
 
   it("leaves in its place what comes over the page only as it scrolls", () => {
