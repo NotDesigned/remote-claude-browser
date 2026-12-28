@@ -302,6 +302,7 @@ export function createPresentation(options: PresentationOptions) {
   const fields = createFieldHoles({
     frame,
     canvas: () => pixels?.getCanvas() ?? null,
+    cut: (holes) => pixels?.cut(holes),
     typing: options.typing,
     typed: options.typed,
     calm: options.calm,

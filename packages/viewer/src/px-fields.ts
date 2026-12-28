@@ -173,6 +173,8 @@ export interface FieldHolesOptions {
   /** The frame of the copy, which lies where the picture does. */
   frame(): HTMLIFrameElement | null;
   canvas(): HTMLCanvasElement | null;
+  /** Cuts these boxes of it out, and none of those before. */
+  cut(holes: readonly Box[]): void;
   /** Whether something typed here is still on its way to the page. */
   typing(): boolean;
   /** Takes note of what has been typed here: what it returns says whether the page has that. */
@@ -300,13 +302,7 @@ export function createFieldHoles(options: FieldHolesOptions): FieldHoles {
       });
     }
     // One that comes to lie over another: twice cut out is not cut out at all.
-    const path = holes
-      .flatMap((hole, at) => without(hole, holes.slice(0, at)))
-      .map(({ x, y, w, h }) => `M${x} ${y}h${w}v${h}h${-w}z`)
-      .join("");
-    const whole = `M0 0h${Math.ceil(from.width)}v${Math.ceil(from.height)}h${-Math.ceil(from.width)}z`;
-    const clip = path && `path(evenodd, "${whole}${path}")`;
-    if (canvas.style.clipPath !== clip) canvas.style.clipPath = clip;
+    options.cut(holes.flatMap((hole, at) => without(hole, holes.slice(0, at))));
     return there;
   };
 

@@ -185,7 +185,7 @@ const press = ({ viewer: { page }, phone }: Person, x: number, y: number) =>
 async function pressOn(who: Person, selector: string): Promise<void> {
   // Its fields are seen through a picture once the page has said where they are.
   await who.viewer.page.waitForFunction(
-    () => document.querySelector<HTMLElement>("#mirror-host .px-canvas")?.style.clipPath !== "",
+    () => document.querySelector<HTMLElement>("#mirror-host .px-glass")?.style.clipPath !== "",
     null,
     { timeout: 20_000, polling: 50 },
   );

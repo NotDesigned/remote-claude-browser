@@ -131,7 +131,7 @@ try {
       covered: document.querySelectorAll("#mirror-host [data-unstyled]").length,
       hole: /M20 (\d+)/.exec(
         document
-          .querySelector<HTMLElement>("#mirror-host .px-canvas")!
+          .querySelector<HTMLElement>("#mirror-host .px-glass")!
           .style.clipPath.replace("M 20", "M20"),
       )?.[1],
     }));

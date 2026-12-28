@@ -198,7 +198,7 @@ try {
       return at.every(([x, y]) =>
         document
           .elementFromPoint(box.left + box.width * x, box.top + box.height * y)
-          .matches(".px-canvas"),
+          .matches(".px-glass"),
       );
     });
     // One in a new size is put together step by step, and only then takes the place of the other.

@@ -27,6 +27,7 @@ vi.mock("./pxview", () => ({
         done.push(`picture of ${tab}`);
       },
       getCanvas: () => null,
+      cut: () => {},
       said: () => undefined,
       keyboard: () => null,
       copied: () => {},

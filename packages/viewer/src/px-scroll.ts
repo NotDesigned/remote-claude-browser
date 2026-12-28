@@ -118,6 +118,10 @@ export function areaAt(
 
 export interface PictureScrollOptions {
   canvas: HTMLCanvasElement;
+  /** What it would show without holes (px-holes.ts), while no scroll is on. */
+  whole?(): HTMLCanvasElement;
+  /** It has been drawn on. */
+  drawn?(): void;
   /** The page's size in CSS pixels. */
   size(): Size;
   /** Whether what the hand does reaches the page. */
@@ -222,7 +226,7 @@ interface Scroll extends Shown {
 }
 
 export function createPictureScroll(options: PictureScrollOptions): PictureScroll {
-  const { canvas, size, rest } = options;
+  const { canvas, size, rest, whole = () => canvas } = options;
   const now = options.now ?? (() => performance.now());
   const nextFrame = options.nextFrame ?? ((callback) => void requestAnimationFrame(callback));
   const createCanvas = options.createCanvas ?? (() => canvas.ownerDocument.createElement("canvas"));
@@ -417,6 +421,11 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       }
   };
 
+  const redraw = (current: Scroll) => {
+    draw(current);
+    options.drawn?.();
+  };
+
   const foundFor = ({ area, text }: Scroll): Under | null => {
     const found = prepared;
     prepared = null;
@@ -470,7 +479,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     if (current === null) return;
     const at = now();
     if (current.returning === null && at - current.toldAt > LOST_MS) goBack(current);
-    draw(current);
+    redraw(current);
     if (current.returning !== null && at - current.returning.since >= RETURN_MS) return end();
     schedule();
   };
@@ -514,9 +523,12 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     start = { x, y };
     const { width, height } = canvas;
     const rows = rowsOf(height, area);
-    const pixels = sample(canvas, area, rows);
+    const newest: Shown = {
+      ...{ nth: pictures, at: 0 },
+      picture: copy(whole(), width, height),
+    };
+    const pixels = sample(newest.picture, area, rows);
     const marks = marksOf(pixels, rows);
-    const newest: Shown = { picture: copy(canvas, width, height), nth: pictures, at: 0 };
     const place = answered && placeOf(answered, area, marks);
     const text =
       answered === null || place === null
@@ -610,7 +622,11 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       if (newest?.nth === pictures)
         asked = { picture: newest.picture, nth: pictures, at: newest.at };
       else if (width === 0 || height === 0) asked = null;
-      else asked = { picture: copy(canvas, width, height), nth: pictures, at: 0 };
+      else
+        asked = {
+          ...{ nth: pictures, at: 0 },
+          picture: copy(whole(), width, height),
+        };
       discard(before);
     },
     answered() {
@@ -719,7 +735,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
         current.high = Math.max(current.high, current.at);
         current.low = Math.min(current.low, current.at);
       }
-      draw(current);
+      redraw(current);
       schedule();
       return true;
     },

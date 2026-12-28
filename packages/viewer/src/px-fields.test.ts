@@ -61,14 +61,15 @@ function setup({ glass, film, behind }: { glass?: boolean; film?: Box; behind?: 
   const here = other ? [field, other] : [field];
   const canvas = {
     dataset: {} as Record<string, string>,
-    style: { clipPath: "" },
     getBoundingClientRect: whole,
   };
+  let holes: readonly Box[] = [];
   const frame = { contentDocument: document, clientWidth: 400, getBoundingClientRect: whole };
   const all: ScrollArea[] = [{ x: 0, y: 0, w: 400, h: 700, top: 0, max: 900, still: [] }];
   const fields = createFieldHoles({
     frame: () => frame as unknown as HTMLIFrameElement,
     canvas: () => canvas as unknown as HTMLCanvasElement,
+    cut: (now) => (holes = now),
     typing: () => typing,
     typed() {
       const last = typed;
@@ -80,15 +81,12 @@ function setup({ glass, film, behind }: { glass?: boolean; film?: Box; behind?: 
   return {
     ...{ fields, field, canvas },
     looks: () => looks,
-    seen: () => canvas.style.clipPath !== "",
+    seen: () => holes.length > 0,
     /** Whether the page is seen through the picture there. */
     open: (x: number, y: number) =>
-      [...canvas.style.clipPath.matchAll(/M(\d+) (\d+)h(\d+)v(\d+)/g)].filter((part) => {
-        const [left, top, w, h] = part.slice(1).map(Number) as [number, number, number, number];
-        return x >= left && x < left + w && y >= top && y < top + h;
-      }).length %
-        2 ===
-      0,
+      holes.filter(
+        (hole) => x >= hole.x && x < hole.x + hole.w && y >= hole.y && y < hole.y + hole.h,
+      ).length === 1,
     /** The page says how high it has the field, and where it ends there. */
     says: (high: number, at = 600) => fields.told([{ x: 20, y: at - high, w: 360, h: high }], all),
     grows(to: number) {

@@ -5,10 +5,11 @@
  * picture has come yet (px-under.ts), and it is there at once when the picture ends.
  */
 import { createHandScroll } from "./px-hand";
+import { createPictureHoles, type PictureHoles } from "./px-holes";
 import { createPictureScroll, type PictureScroll, type PictureScrollOptions } from "./px-scroll";
 import { createVideoStream, videoOption, type VideoStream } from "./px-video";
 import { GRID_COLUMNS, changedTiles, type TileGrid } from "./px-tiles";
-import type { Down, TabId, SocketUp } from "@mirror/protocol";
+import type { Box, Down, TabId, SocketUp } from "@mirror/protocol";
 import { attachPxKeyboard, type PxKeyboard } from "./px-ime";
 import { frameTransform } from "./input/keyboard-reveal";
 import { createTouchMouseFilter, MOVE_INTERVAL_MS } from "./input/pointer";
@@ -55,6 +56,8 @@ export interface PxView {
   selectTab(tab: TabId): void;
   /** The picture that is seen, which may be the last one of a tab that is back. */
   getCanvas(): HTMLCanvasElement | null;
+  /** Cuts these boxes out of it, and none of those before: the page under it is seen and pressed there. */
+  cut(holes: readonly Box[]): void;
   /** What the page in a tab's picture said last of what scrolls there, and of its fields. */
   said(tab: TabId): AreasMessage | undefined;
   /** The hidden field that takes the picture's keys. */
@@ -73,8 +76,12 @@ export interface PxView {
   destroy(): void;
 }
 
-interface PixelSurface {
+interface Seen {
   canvas: HTMLCanvasElement;
+  holes: PictureHoles;
+}
+
+interface PixelSurface extends Seen {
   painter: ReturnType<typeof createPxFramePainter>;
   scroll: PictureScroll;
   input?: ReturnType<typeof attachPxInput>;
@@ -89,14 +96,21 @@ export function createPxView(options: PxViewOptions): PxView {
   /** Of each tab's page: it can be told before the first picture comes. */
   const said = new Map<TabId, AreasMessage>();
   /** The last pictures of tabs that were left, the oldest first: one is there at once on return. */
-  const kept = new Map<TabId, HTMLCanvasElement>();
+  const kept = new Map<TabId, Seen>();
   /** How many video frames have come. */
   let frames = 0;
 
-  const shown = () =>
-    surface?.input ? surface.canvas : (activeTab !== null && kept.get(activeTab)) || null;
+  const inView = (): Seen | null =>
+    surface?.input ? surface : (activeTab !== null && kept.get(activeTab)) || null;
+  const shown = () => inView()?.canvas ?? null;
+  const add = ({ canvas, holes }: Seen) => options.container.append(canvas, holes.glass);
+  const remove = ({ canvas, holes }: Seen) => {
+    canvas.remove();
+    holes.glass.remove();
+  };
   const forget = (tab: TabId) => {
-    kept.get(tab)?.remove();
+    const last = kept.get(tab);
+    if (last) remove(last);
     kept.delete(tab);
   };
 
@@ -107,7 +121,7 @@ export function createPxView(options: PxViewOptions): PxView {
     surface.painter.dispose();
     surface.input?.detach();
     surface.scroll.dispose();
-    surface.canvas.remove();
+    remove(surface);
     surface = null;
   };
 
@@ -130,10 +144,11 @@ export function createPxView(options: PxViewOptions): PxView {
 
   const painted = (tab: TabId, view: PixelSurface) => {
     if (view.input === undefined) {
-      options.container.append(view.canvas);
+      add(view);
       forget(tab);
       view.input = attachPxInput({
         canvas: view.canvas,
+        glass: view.holes.glass,
         scroll: view.scroll,
         tab,
         send: options.send,
@@ -150,9 +165,10 @@ export function createPxView(options: PxViewOptions): PxView {
     canvas.className = "px-canvas";
     canvas.tabIndex = 0;
     canvas.setAttribute("aria-label", "Pixel browser view");
-    const scroll = createCanvasScroll(canvas, options);
+    const holes = createPictureHoles(canvas, () => scroll.on());
+    const scroll = createCanvasScroll(canvas, holes, options);
     const painter = createPxFramePainter(options.createImage);
-    const view: PixelSurface = { canvas, painter, scroll };
+    const view: PixelSurface = { canvas, holes, painter, scroll };
     scroll.areas(said.get(tab)?.areas ?? []);
     surface = view;
     return view;
@@ -168,7 +184,7 @@ export function createPxView(options: PxViewOptions): PxView {
     const before = frames;
     const show = (picture: Picture) => {
       if (frames > before && view.scroll.on()) return;
-      showPicture(view.canvas, view.scroll, picture);
+      showPicture(view, picture);
       painted(message.tab, view);
     };
     const decode = () => view.painter.enqueue(message, show);
@@ -181,7 +197,7 @@ export function createPxView(options: PxViewOptions): PxView {
       onFrame(frame, w, h) {
         try {
           const view = prepareSurface(tab);
-          showPicture(view.canvas, view.scroll, {
+          showPicture(view, {
             source: frame,
             width: frame.displayWidth,
             height: frame.displayHeight,
@@ -240,17 +256,20 @@ export function createPxView(options: PxViewOptions): PxView {
     selectTab(tab) {
       if (destroyed || tab === activeTab) return;
       if (activeTab !== null) {
-        kept.get(activeTab)?.remove();
-        if (surface?.input && modes.get(activeTab) === "px") kept.set(activeTab, surface.canvas);
+        const last = kept.get(activeTab);
+        if (last) remove(last);
+        if (surface?.input && modes.get(activeTab) === "px")
+          kept.set(activeTab, { canvas: surface.canvas, holes: surface.holes });
       }
       for (const oldest of kept.keys()) if (kept.size > KEPT_PICTURES) kept.delete(oldest);
       reset();
       activeTab = tab;
       const last = kept.get(tab);
-      if (last) options.container.append(last);
+      if (last) add(last);
     },
     resized: compareWidth,
     getCanvas: shown,
+    cut: (holes) => inView()?.holes.cut(holes),
     said: (tab) => said.get(tab),
     keyboard: () => surface?.input?.keyboard ?? null,
     busy: () => surface?.input !== undefined && (surface.input.hand.on() || surface.scroll.on()),
@@ -368,26 +387,29 @@ function pictureGrid(
 /** The scroll that moves this canvas's picture, and shows its last one plainly when it is over. */
 function createCanvasScroll(
   canvas: HTMLCanvasElement,
+  holes: PictureHoles,
   { canInput: enabled = () => true, under, ahead }: PxViewOptions,
 ): PictureScroll {
   return createPictureScroll({
     canvas,
+    whole: holes.whole,
+    drawn: holes.moved,
     size: () => logicalSize(canvas),
     enabled,
     ...(under && { under }),
     ...(ahead && { ahead }),
     rest(picture) {
-      const context = canvas.getContext("2d");
-      if (context === null) return;
       const { width, height } = logicalSize(canvas);
-      paintPicture(canvas, context, {
+      const last = {
         source: picture,
         width: picture.width,
         height: picture.height,
         logicalWidth: width,
         logicalHeight: height,
         sharp: sharpPictures.has(canvas),
-      });
+      };
+      paintPicture(canvas, holes.whole(), last);
+      holes.drawn();
     },
   });
 }
@@ -411,9 +433,7 @@ function screenDensity(
 }
 
 /** A picture goes where the hand has moved the page, or, with none on it, is simply shown. */
-function showPicture(canvas: HTMLCanvasElement, scroll: PictureScroll, picture: Picture): void {
-  const context = canvas.getContext("2d");
-  if (context === null) return;
+function showPicture({ canvas, holes, scroll }: PixelSurface, picture: Picture): void {
   const { width, height } = picture;
   const page = {
     width: positiveDimension(picture.logicalWidth),
@@ -427,28 +447,35 @@ function showPicture(canvas: HTMLCanvasElement, scroll: PictureScroll, picture: 
   if (picture.sharp) sharpPictures.add(canvas);
   else sharpPictures.delete(canvas);
   if (scroll.picture(picture.source, width, height)) sharpGrids.delete(canvas);
-  else paintPicture(canvas, context, picture);
+  else {
+    paintPicture(canvas, holes.whole(), picture);
+    holes.drawn();
+  }
   // Pixel for pixel: stretched over the box, all its text would blur for that last pixel or two.
   const shown = screenDensity(canvas, page, canvas);
   canvas.style.width = shown === null ? "" : `${canvas.width / shown}px`;
+  holes.fit();
 }
 
 /**
  * Draws one picture. The canvas holds every device pixel received, while page coordinates stay in
  * `logicalWidth`/`logicalHeight`. Moving frames stop at CSS pixels and a still page's sharp frame has
- * every device pixel, so the larger canvas stays while the two show the same page shape.
+ * every device pixel, so the larger canvas stays while the two show the same page shape. `whole`: where
+ * it is drawn, which is not on the canvas itself where that has holes.
  */
 function paintPicture(
   canvas: HTMLCanvasElement,
-  context: CanvasRenderingContext2D,
+  whole: HTMLCanvasElement,
   { source, width, height, sharp }: Picture,
 ): void {
+  const context = whole.getContext("2d");
+  if (context === null) return;
   const sameShape =
-    canvas.height > 0 && Math.abs(canvas.width / canvas.height - width / height) < 0.01;
+    whole.height > 0 && Math.abs(whole.width / whole.height - width / height) < 0.01;
   const previous = sameShape ? sharpGrids.get(canvas) : undefined;
   const grid = previous || sharp ? pictureGrid(canvas, source, width, height) : null;
   // Any frame below the canvas's resolution patches it rather than replacing it.
-  const lowerResolution = !sharp || width < canvas.width;
+  const lowerResolution = !sharp || width < whole.width;
   const tiles =
     lowerResolution && previous && grid
       ? changedTiles(previous, grid, (grid.columns * grid.rows) / 4)
@@ -456,26 +483,26 @@ function paintPicture(
   if (tiles && grid) {
     // A small change, such as a blinking caret, leaves the sharp picture around it intact.
     // One copy for all of them: a video frame has its colours converted each time it is drawn.
-    const whole = patches.get(canvas) ?? canvas.ownerDocument.createElement("canvas");
-    patches.set(canvas, whole);
-    if (whole.width !== width) whole.width = width;
-    if (whole.height !== height) whole.height = height;
-    whole.getContext("2d")?.drawImage(source, 0, 0, width, height);
-    const tileWidth = canvas.width / grid.columns;
-    const tileHeight = canvas.height / grid.rows;
-    const toSource = width / canvas.width;
+    const patch = patches.get(canvas) ?? canvas.ownerDocument.createElement("canvas");
+    patches.set(canvas, patch);
+    if (patch.width !== width) patch.width = width;
+    if (patch.height !== height) patch.height = height;
+    patch.getContext("2d")?.drawImage(source, 0, 0, width, height);
+    const tileWidth = whole.width / grid.columns;
+    const tileHeight = whole.height / grid.rows;
+    const toSource = width / whole.width;
     for (const { column, row } of tiles) {
       const x = Math.floor(column * tileWidth);
       const y = Math.floor(row * tileHeight);
       const w = Math.ceil(tileWidth);
       const h = Math.ceil(tileHeight);
-      context.drawImage(whole, x * toSource, y * toSource, w * toSource, h * toSource, x, y, w, h);
+      context.drawImage(patch, x * toSource, y * toSource, w * toSource, h * toSource, x, y, w, h);
     }
     sharpGrids.set(canvas, grid);
     return;
   }
-  if (canvas.width !== width) canvas.width = width;
-  if (canvas.height !== height) canvas.height = height;
+  if (whole.width !== width) whole.width = width;
+  if (whole.height !== height) whole.height = height;
   context.drawImage(source, 0, 0, width, height);
   if (sharp && grid) sharpGrids.set(canvas, grid);
   else sharpGrids.delete(canvas);
@@ -530,6 +557,8 @@ function decodePxFrame(
 
 interface PxInputOptions {
   canvas: HTMLCanvasElement;
+  /** Over the canvas, and takes what a hand does to it. */
+  glass: HTMLElement;
   scroll: PictureScroll;
   tab: TabId;
   send(message: SocketUp): void;
@@ -546,7 +575,7 @@ type PxPointerEvent = Pick<MouseEvent, "clientX" | "clientY"> & PointerFields;
 /** What of an event says where it is. */
 type Place = Pick<MouseEvent, "clientX" | "clientY">;
 
-/** Attach input directly to the canvas; nodeId=-1 is the frozen wire's node-less sentinel. */
+/** Attach input directly to the picture; nodeId=-1 is the frozen wire's node-less sentinel. */
 function attachPxInput(options: PxInputOptions) {
   const now = options.now ?? Date.now;
   const schedule = options.setTimer ?? setTimeout;
@@ -612,7 +641,7 @@ function attachPxInput(options: PxInputOptions) {
     }
   };
   const onDragMove = (event: MouseEvent) => {
-    if (event.target !== options.canvas) onMove(event);
+    if (event.target !== options.glass) onMove(event);
   };
   const stopDragging = () => {
     dragging = false;
@@ -622,7 +651,7 @@ function attachPxInput(options: PxInputOptions) {
     if (!event.isTrusted || mouseFilter.ignore(event)) return;
     const wasDragging = dragging;
     if (event.buttons === 0) stopDragging();
-    if (event.target !== options.canvas && !wasDragging) return;
+    if (event.target !== options.glass && !wasDragging) return;
     sendPendingMove();
     sendPointer(event, "up");
   };
@@ -710,29 +739,29 @@ function attachPxInput(options: PxInputOptions) {
     hand.stop();
   };
 
-  options.canvas.addEventListener("mousemove", onMove);
-  options.canvas.addEventListener("mousedown", onDown);
-  // Not on the canvas alone: a selection often ends outside it.
+  options.glass.addEventListener("mousemove", onMove);
+  options.glass.addEventListener("mousedown", onDown);
+  // Not on the glass alone: a selection often ends outside it.
   page.addEventListener("mouseup", onUp);
-  options.canvas.addEventListener("wheel", onWheel, { passive: false });
-  options.canvas.addEventListener("contextmenu", onContextMenu);
+  options.glass.addEventListener("wheel", onWheel, { passive: false });
+  options.glass.addEventListener("contextmenu", onContextMenu);
   const touchOptions = { passive: false } as const;
-  options.canvas.addEventListener("touchstart", onTouchStart, touchOptions);
-  options.canvas.addEventListener("touchmove", onTouchMove, touchOptions);
-  options.canvas.addEventListener("touchend", onTouchEnd, touchOptions);
-  options.canvas.addEventListener("touchcancel", onTouchCancel, touchOptions);
+  options.glass.addEventListener("touchstart", onTouchStart, touchOptions);
+  options.glass.addEventListener("touchmove", onTouchMove, touchOptions);
+  options.glass.addEventListener("touchend", onTouchEnd, touchOptions);
+  options.glass.addEventListener("touchcancel", onTouchCancel, touchOptions);
   const detach = () => {
-    options.canvas.removeEventListener("mousemove", onMove);
-    options.canvas.removeEventListener("mousedown", onDown);
+    options.glass.removeEventListener("mousemove", onMove);
+    options.glass.removeEventListener("mousedown", onDown);
     page.removeEventListener("mouseup", onUp);
     stopDragging();
-    options.canvas.removeEventListener("wheel", onWheel);
+    options.glass.removeEventListener("wheel", onWheel);
     keyboard.dispose();
-    options.canvas.removeEventListener("contextmenu", onContextMenu);
-    options.canvas.removeEventListener("touchstart", onTouchStart);
-    options.canvas.removeEventListener("touchmove", onTouchMove);
-    options.canvas.removeEventListener("touchend", onTouchEnd);
-    options.canvas.removeEventListener("touchcancel", onTouchCancel);
+    options.glass.removeEventListener("contextmenu", onContextMenu);
+    options.glass.removeEventListener("touchstart", onTouchStart);
+    options.glass.removeEventListener("touchmove", onTouchMove);
+    options.glass.removeEventListener("touchend", onTouchEnd);
+    options.glass.removeEventListener("touchcancel", onTouchCancel);
     touch = null;
     hand.stop();
     if (timer !== null) cancel(timer);

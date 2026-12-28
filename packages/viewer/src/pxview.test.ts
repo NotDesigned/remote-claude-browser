@@ -11,7 +11,7 @@ interface FakeDocument {
   removeEventListener(type: string, listener: Listener): void;
   activeElement: FakeCanvas | FakeTextarea | null;
   defaultView: { devicePixelRatio: number };
-  createElement(name: string): FakeCanvas | FakeTextarea;
+  createElement(name: string): FakeCanvas | FakeTextarea | FakeGlass;
   body: { appendChild(input: FakeTextarea): FakeTextarea };
 }
 
@@ -117,9 +117,11 @@ class FakeCanvas {
   removeEventListener(type: string, listener: Listener) {
     this.listeners.get(type)?.delete(listener);
   }
-  /** Events bubble up to the document, as they do from a real canvas. */
+  /** What lies over it, and takes what a hand does there. */
+  glass: FakeGlass | null = null;
+  /** Events bubble up to the document, as they do from a real glass. */
   fire(type: string, event: object) {
-    const dispatched = { target: this, ...event } as never;
+    const dispatched = { target: this.glass, ...event } as never;
     for (const listener of this.listeners.get(type) ?? []) listener(dispatched);
     for (const listener of this.documentListeners.get(type) ?? []) listener(dispatched);
   }
@@ -132,6 +134,18 @@ class FakeCanvas {
     if (this.parent?.over === this) this.parent.over = null;
     this.parent = null;
   }
+}
+
+class FakeGlass {
+  readonly style: Record<string, string> = {};
+  canvas!: FakeCanvas;
+  addEventListener(type: string, listener: Listener) {
+    this.canvas.addEventListener(type, listener);
+  }
+  removeEventListener(type: string, listener: Listener) {
+    this.canvas.removeEventListener(type, listener);
+  }
+  remove() {}
 }
 
 class FakeContainer {
@@ -156,6 +170,7 @@ class FakeContainer {
       if (name === "canvas")
         return Object.assign(this.canvas, { ownerDocument: this.ownerDocument });
       if (name === "textarea") return new FakeTextarea(this.ownerDocument);
+      if (name === "div") return new FakeGlass();
       throw new Error(`unexpected element ${name}`);
     },
     body: { appendChild: (input) => this.appendChild(input) },
@@ -167,9 +182,11 @@ class FakeContainer {
     return input;
   }
 
-  append(child: FakeCanvas) {
+  append(child: FakeCanvas, glass: FakeGlass) {
     this.over = child;
     child.parent = this;
+    glass.canvas = child;
+    child.glass = glass;
   }
 }
 
