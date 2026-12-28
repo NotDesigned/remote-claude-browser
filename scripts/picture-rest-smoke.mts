@@ -162,7 +162,7 @@ async function work(device: "phone" | "computer"): Promise<void> {
       }
     console.log(`ok   ${device}, a press beside the field, after a change there`);
     if (device === "phone") {
-      await there(`edit.value = "line\\n".repeat(40); 0`);
+      await there(`change("menu", false); edit.value = "line\\n".repeat(40); 0`);
       await delay(RTT_MS + 500);
       const { x, y } = (await mirror.locator("#edit").boundingBox())!;
       const middle = { x: x + 150, y: y + 30 };
