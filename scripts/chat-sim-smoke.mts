@@ -226,13 +226,20 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
         ? ["two", "what makes the list shows until the page has made it"]
         : ["二", "it is not known that Enter sends here until the page has answered it"];
       const made = asTyped(next).map((typed) => `\n${typed}`);
-      for (const first of ["one", "- one"]) {
+      // At once, or once the page has answered: its list is on its way then, and not here.
+      const pauses: Array<[first: string, pauseMs: number]> = [
+        ["one", 0],
+        ["- one", 0],
+      ];
+      if (breaks) pauses.push(["- one", RTT_MS * 2]);
+      for (const [first, pauseMs] of pauses) {
         await forget();
         await toField();
         const texts = [...asTyped(first), ...["", "\n", ...made].map((more) => first + more)];
         await allow(breaks ? { why, texts } : { why, isGuess: true }, async () => {
           await type(first);
           await keyboard.press("Enter");
+          await delay(pauseMs);
           if (breaks) await type(next);
           else await person.compose("er", next);
           await wait();
