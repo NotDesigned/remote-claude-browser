@@ -705,7 +705,7 @@ export function createUnder(
         return { element, at: top + (isThere ? known : exactly + low) + at, line: y + off + at };
       };
       /** The same by lines from all over the picture: those near its edge may say nothing. */
-      const byMany = (by: number, reach: number): Held | null => {
+      const byMany = (by: number, reach: number, isFar: boolean): Held | null => {
         const words = wordsBetween(area.y - by, area.y + area.h - by, spreadLines);
         if (words.length < LEAST_FOUND) return null;
         words.sort((a, b) => Math.abs(a.y + by - edge) - Math.abs(b.y + by - edge));
@@ -728,9 +728,10 @@ export function createUnder(
               return { off, fit: fitAt(off, most) };
             }),
             undefined,
-            { least: ALIKE_MANY, clearly: CLEARLY_MANY },
+            { least: isFar ? ALIKE : ALIKE_MANY, clearly: CLEARLY_MANY },
           );
-        const off = placeOf(LEAST_MANY) ?? placeOf(words.length);
+        // Another page has some words of this one, too: far from where it should be all of them have to say it.
+        const off = (isFar ? null : placeOf(LEAST_MANY)) ?? placeOf(words.length);
         if (off === null) return null;
         const each = isFew(off) ? ALIKE_ALONE : ALIKE;
         const there = words.flatMap((one) => {
@@ -746,11 +747,16 @@ export function createUnder(
       held = null;
       const isTried = performance.now() < again;
       const reach = sure && !isMissed ? REACH_PX : FIRST_REACH_PX;
-      for (const by of guesses(picture, edge, open, known ?? 0))
+      const tried: number[] = [];
+      for (const by of guesses(picture, edge, open, known ?? 0)) {
+        tried.push(by);
         if ((held = near(by, reach)) !== null) break;
+      }
       const wasMissed = isMissed;
       isMissed = held === null;
-      if (!isTried) held ??= byMany(known ?? 0, FIRST_REACH_PX);
+      // At the edge there may be code, and further off what says where it is.
+      if (!isTried)
+        for (const [nth, by] of tried.entries()) held ??= byMany(by, FIRST_REACH_PX, nth > 0);
       isExact = held !== null || sure;
       const isNew = held !== null;
       // What was found stays there until it is found elsewhere.
