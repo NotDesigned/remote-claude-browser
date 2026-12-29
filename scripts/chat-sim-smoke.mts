@@ -376,10 +376,17 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       /** A press in the new composer in the middle of a word: that goes into it, and one goes on behind it. */
       async tapped() {
         const start = page === "chat" ? "/chat" : "/code";
-        for (const pauseMs of [0, 150, 300, 300]) {
+        // Pressed at once, the field is not seen through the picture yet: its text comes by the hidden one.
+        const rounds = [
+          [1_000, 0],
+          [1_000, 150],
+          [1_000, 300],
+          [0, 300],
+        ] as Array<[number, number]>;
+        for (const [lookMs, pauseMs] of rounds) {
           await person.visit(sim.address(start, { speed: 80, focus: 1, mount: 400 }));
           await begin();
-          await delay(1_000);
+          await delay(lookMs);
           await toField();
           await type("hello");
           await wait();

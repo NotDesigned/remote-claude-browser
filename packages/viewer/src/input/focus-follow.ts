@@ -268,6 +268,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
     const field = mirrorField(focus);
     if (field !== null) {
       isHeld = false;
+      const isFromHidden = hiddenHasFocus();
       if (deepActiveElement(options.rootDoc) !== field) {
         (field as HTMLElement).focus({ preventScroll: true });
         // An editing host takes focus with its caret at the start; typing continues at the end.
@@ -275,6 +276,8 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
       }
       // Focus follows the page into the field it put in place of the one being typed in.
       if (takesPlace(field)) carryInto(field, typedIn!);
+      // What was typed into the hidden one was typed in this.
+      if (isFromHidden) [typedIn, typedAt] = [editingHostOf(field) ?? field, now()];
       return true;
     }
     const hidden = options.hiddenKeyboard();

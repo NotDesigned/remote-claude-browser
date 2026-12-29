@@ -291,6 +291,24 @@ describe("focus following", () => {
       expect(next.focus).toHaveBeenCalledOnce();
     });
 
+    it("holds one who has typed into the hidden field, and goes on in the page's", async () => {
+      const { doc, field, follower, hidden, nodes, picture } = setup();
+      picture.lies = true;
+      nodes.delete(5);
+      follower.remoteFocus({ id: 5, editable: true });
+      nodes.set(5, field);
+      follower.look();
+      expect(doc.activeElement).toBe(field);
+      // The follower sees no key of what is typed there, nor the press on the picture that sends it.
+      hidden.blur();
+      hidden.focus.mockClear();
+      field.isConnected = false;
+      doc.activeElement = null;
+      doc.fire("focusout", { target: field, relatedTarget: null });
+      await Promise.resolve();
+      expect(hidden.focus).toHaveBeenCalledOnce();
+    });
+
     it("ends no word that is composed in the hidden field as the new one comes", async () => {
       const { doc, field, follower, hidden, nodes, picture } = stranded(false);
       picture.lies = true;
