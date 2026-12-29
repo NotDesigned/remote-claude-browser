@@ -281,22 +281,25 @@ it("takes the mode chosen in a tab that has just closed for the tab that is next
 });
 
 it("writes how the microphone went to the log, and passes none of that to the page", async () => {
-  const [sent, lines]: [unknown[], string[]] = [[], []];
+  const lines: string[] = [];
   const log = vi.spyOn(console, "log").mockImplementation((line: string) => void lines.push(line));
-  const page = { send: (method: string, params: object) => (sent.push([method, params]), {}) };
   const { runtime, connect, close } = await oneSession(() => ({}), {
     browser: { ownsTarget: () => true },
   });
-  Object.assign(runtime.account, { browser: page, sessionTargets: new Map([["page", "T1"]]) });
+  // A frame for the page is one look for it.
+  let passed = 0;
+  const targets = { [Symbol.iterator]: () => (passed++, [][Symbol.iterator]()) };
+  Object.assign(runtime.account, { sessionTargets: targets });
   try {
     const { socket } = await connect("a");
     const report: MicReport = {
       ...{ isOn: false, seconds: 2, frames: 0, held: 0, level: "silent", renewed: 4 },
       ...{ context: "interrupted", rate: 24_000, route: "direct" },
     };
-    socket.send(encodeMsg({ t: "mic-pcm", tab: "T1", pcm: "AAAA", report }));
-    await vi.waitFor(() => expect(lines).toContainEqual(expect.stringMatching(/^voice: s1 mic/)));
-    expect(sent).toEqual([]);
+    const frame = { t: "mic-pcm", tab: "T1", pcm: "AAAA" } as const;
+    for (const message of [frame, { ...frame, report }, frame]) socket.send(encodeMsg(message));
+    await vi.waitFor(() => expect(passed).toBe(2));
+    expect(lines).toContainEqual(expect.stringMatching(/^voice: s1 microphone was on for 2 s, 0 /));
   } finally {
     log.mockRestore();
     await close();

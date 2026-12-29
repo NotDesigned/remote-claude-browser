@@ -239,7 +239,7 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
 
   function end() {
     if (wanted === null) return;
-    report(wanted, false);
+    if (wanted.isTold) report(wanted, false);
     wanted = null;
     if (timer !== null) clearTimeout(timer);
     release();

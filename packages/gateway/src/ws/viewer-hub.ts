@@ -245,7 +245,10 @@ export function createViewerHub(deps: ViewerHubDeps) {
         else console.log(micLine(runtime.sid, message.report));
         return;
       case "mic-state":
-        if (!message.ok) micTabs.delete(message.tab);
+        if (!message.ok) {
+          console.log(`voice: ${runtime.sid} microphone was not allowed, or there is none`);
+          micTabs.delete(message.tab);
+        }
         sendVoice(runtime.account, message.tab, { state: message.ok });
         return;
       case "held":
