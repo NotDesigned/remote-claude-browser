@@ -4,7 +4,8 @@
  * What scrolls in it is as wide as in the page itself. The page in a picture is zoomed, which leaves its
  * scrollbars half as wide, and those of a phone or a Mac take no room at all. So the text beside one
  * would be a few pixels aside here, or broken into other lines, and nothing of the copy could stand for
- * the picture. Nobody sees the copy's bars there: a border as wide as the page's takes the place of each.
+ * the picture. Nobody sees the copy's bars there: a border as wide as the page's takes the place of each,
+ * and of the room that a page leaves for one on the other side (`scrollbar-gutter`).
  *
  * And nothing in it moves by itself. What the page fades in or lets shine is seen in the picture, and
  * would keep a phone drawing here for nobody.
@@ -24,7 +25,7 @@ const LOOK_MS = 250;
 /** The page's last changes come to the copy that much later (mirror-parts.ts), and what they move is over. */
 const LATE_MS = 1_000;
 
-/** The bar's width: not in the element's style, which is the page's to write. */
+/** The bars' widths: not in the element's style, which is the page's to write. */
 const BAR = "data-mirror-bar";
 /** Nor is the browser to move what is held in its place here. Safari had no scrollbar-width before 18.2. */
 const RULES = `
@@ -69,12 +70,20 @@ interface Found {
   top: number;
 }
 
-/** The innermost that has the area's box, a scrollbar aside, of those that scroll up and down there. */
+/** Room for a scrollbar is left of the text, too. */
+const hasRoomBefore = ({ scrollbarGutter }: CSSStyleDeclaration) =>
+  /both-edges/.test(scrollbarGutter);
+
+/**
+ * The innermost that has the area's box, a scrollbar aside, of those that scroll up and down there, and that
+ * no other area has `taken`.
+ */
 export function scrollerAt(
   document: Document,
   x: number,
   y: number,
   area: ScrollArea,
+  taken: ReadonlySet<Element> = new Set(),
 ): Found | null {
   let left = 0;
   let top = 0;
@@ -91,35 +100,55 @@ export function scrollerAt(
   }
   const root = within.scrollingElement as HTMLElement | null;
   const view = within.defaultView!;
-  const fits = (scroller: Element, x: number, y: number) =>
-    near(x, area.x) &&
+  const fits = (scroller: Element, x: number, y: number, by = ROUNDING_PX) =>
+    near(x, area.x, by) &&
     near(y, area.y) &&
     near(scroller.clientWidth, area.w, MOST_PX) &&
     near(scroller.clientHeight, area.h, MOST_PX);
+  let best: { scroller: HTMLElement; off: number } | null = null;
   for (; hit !== null && hit !== root && hit !== within.documentElement; hit = hit.parentElement) {
-    if (hit.scrollHeight - hit.clientHeight <= 1) continue;
-    if (!/auto|scroll/.test(view.getComputedStyle(hit).overflowY)) continue;
+    if (hit.scrollHeight - hit.clientHeight <= 1 || taken.has(hit)) continue;
+    const style = view.getComputedStyle(hit);
+    if (!/auto|scroll/.test(style.overflowY)) continue;
     const box = hit.getBoundingClientRect();
-    if (fits(hit, left + box.left + hit.clientLeft, top + box.top + hit.clientTop))
-      return { scroller: hit as HTMLElement, left, top };
+    const by = hasRoomBefore(style) ? MOST_PX : ROUNDING_PX;
+    const begins = left + box.left + hit.clientLeft;
+    if (!fits(hit, begins, top + box.top + hit.clientTop, by)) continue;
+    // One in another of nearly the same box: the nearer, and of two alike the innermost.
+    const off = Math.abs(begins - area.x) + Math.abs(hit.clientWidth - area.w);
+    if (best === null || off < best.off) best = { scroller: hit as HTMLElement, off };
   }
+  if (best !== null) return { scroller: best.scroller, left, top };
   return root && fits(root, left, top) ? { scroller: root, left, top } : null;
 }
 
-/** How wide the page's bar is; null where the copy leaves as much beside it already. */
-function barOf({ scroller, left }: Found, area: ScrollArea): number | null {
+/** How much room the page has on either side of the text for a bar. */
+interface Bars {
+  before: number;
+  after: number;
+}
+
+/** Null where the copy leaves as much there already. */
+function barsOf({ scroller, left }: Found, area: ScrollArea): Bars | null {
   const document = scroller.ownerDocument;
   const view = document.defaultView!;
   const box = scroller.getBoundingClientRect();
-  const end = area.x + area.w - left;
-  const border = parseFloat(view.getComputedStyle(scroller).borderRightWidth);
+  const [start, end] = [area.x - left, area.x + area.w - left];
+  const style = view.getComputedStyle(scroller);
+  const border = parseFloat(style.borderRightWidth);
   const isRoot = scroller === document.scrollingElement;
   const inner = isRoot ? box.right - border : box.left + scroller.clientLeft + scroller.clientWidth;
-  if (near(inner, end)) return null;
+  const hasRoom = !isRoot && hasRoomBefore(style);
+  if (near(inner, end) && (!hasRoom || near(box.left + scroller.clientLeft, start))) return null;
   // One with a border of its own keeps that.
-  if (border > 0 && !scroller.hasAttribute(BAR)) return null;
-  const bar = (isRoot ? view.innerWidth : box.right) - end;
-  return bar >= 0 && bar <= MOST_PX ? Math.round(bar * 100) / 100 : null;
+  const own = Math.max(border, hasRoom ? parseFloat(style.borderLeftWidth) : 0);
+  if (own > 0 && !scroller.hasAttribute(BAR)) return null;
+  const [before, after] = [
+    hasRoom ? start - box.left : 0,
+    (isRoot ? view.innerWidth : box.right) - end,
+  ].map((bar) => Math.round(bar * 100) / 100) as [number, number];
+  const isBar = (bar: number) => bar >= 0 && bar <= MOST_PX;
+  return isBar(before) && isBar(after) ? { before, after } : null;
 }
 
 function addRule(document: Document, rule: string) {
@@ -144,14 +173,17 @@ export function keepHeight(field: HTMLElement, height: number | null) {
 }
 
 /** What it shows stays in its place. */
-function setBar(scroller: HTMLElement, bar: number | null) {
+function setBars(scroller: HTMLElement, bars: Bars | null) {
   const end = atEnd(scroller);
   const seen = inSight(scroller);
-  if (bar === null) scroller.removeAttribute(BAR);
+  if (bars === null) scroller.removeAttribute(BAR);
   else {
-    const rule = `[${BAR}="${bar}"] { border-right-width: ${bar}px !important; }`;
+    const { before, after } = bars;
+    const name = before > 0 ? `${before} ${after}` : String(after);
+    const left = before > 0 ? ` border-left: ${before}px solid transparent !important;` : "";
+    const rule = `[${BAR}="${name}"] { border-right-width: ${after}px !important;${left} }`;
     addRule(scroller.ownerDocument, rule);
-    scroller.setAttribute(BAR, String(bar));
+    scroller.setAttribute(BAR, name);
   }
   if (end) scroller.scrollTop = scroller.scrollHeight;
   else putBack(scroller, seen);
@@ -196,15 +228,17 @@ export function createBehind({ copy, moved, calm }: BehindOptions): Behind {
     scrollers = new Map();
     if (!document) return;
     for (const one of documentsIn(document)) setRules(one, true);
-    for (const area of areas) {
+    // What is around another first: the bars it gets move what is in it.
+    for (const area of [...areas].reverse()) {
       const x = area.x + area.w / 2;
       for (const height of HEIGHTS) {
-        const found = scrollerAt(document, x, area.y + area.h * height, area);
+        const taken = new Set(scrollers.values());
+        const found = scrollerAt(document, x, area.y + area.h * height, area, taken);
         if (found === null) continue;
         scrollers.set(area, found.scroller);
-        const bar = barOf(found, area);
-        if (bar === null) break;
-        setBar(found.scroller, bar);
+        const bars = barsOf(found, area);
+        if (bars === null) break;
+        setBars(found.scroller, bars);
         moved(found.scroller);
         break;
       }
@@ -251,7 +285,7 @@ export function createBehind({ copy, moved, calm }: BehindOptions): Behind {
       if (!document || !sheets.has(document)) return;
       for (const one of documentsIn(document)) {
         for (const scroller of one.querySelectorAll<HTMLElement>(`[${BAR}]`)) {
-          setBar(scroller, null);
+          setBars(scroller, null);
           moved(scroller);
         }
         setRules(one, false);

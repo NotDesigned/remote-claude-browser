@@ -6,7 +6,9 @@
  * from the page, and which of the page's positions a picture shows, nobody knows (px-shift.ts). So the
  * copy is placed by what both show: words of it, drawn as it draws them, are looked for in the picture,
  * near where the two meet. Where they are not there, or not where their neighbours are, the copy is
- * laid out otherwise or shows something else, and nothing of it is shown.
+ * laid out otherwise or shows something else, and nothing of it is shown. Code is often in another font
+ * here, and not found: what was found before it stands beyond it, too, if its lines are as far apart in
+ * the picture as here, and else until the copy may be too far off.
  *
  * Positions are the page's CSS pixels. `at` is where a picture is, as px-scroll.ts counts it.
  */
@@ -30,6 +32,8 @@ const FAR_PX = 160;
 const NEAREST = 5;
 /** And of the very nearest this many, and one more, all but one must be there. */
 const LEAST_FOUND = 3;
+/** Fewer do where they need only be where they were. */
+const LEAST_KNOWN = 2;
 /**
  * How alike some words and a picture are at least, 1 being the same: it may be blurred, and drawn by
  * another browser with another font. Of words that are not there a third is.
@@ -63,6 +67,28 @@ const AROUND_TRIES = 2;
 const ROUGH_STEP = 3;
 /** That takes a while, and is not tried again for each picture. */
 const AGAIN_MS = 500;
+/**
+ * Where the nearest lines say nothing, as code in another font or a picture, lines from all over the picture
+ * do: so many of them together are never this much alike by chance.
+ */
+const ALIKE_MANY = 0.25;
+const CLEARLY_MANY = 0.1;
+const LEAST_MANY = 6;
+/** So many lines, one as far from the next as the other, say how far that is. */
+const LEAST_LINES = 6;
+/** Further apart are only those with others in between, or blank ones. */
+const MOST_BLANK = 2;
+/** Of what is in the picture beside them, no more than this width is looked at. */
+const PITCH_WIDTH_PX = 320;
+/** In another font lines are higher or lower by no more than this share, and it is looked for in such steps. */
+const PITCH_REACH = 0.15;
+const PITCH_STEP = 0.0025;
+/** Of all that the rows differ by, so much comes back with each line. */
+const LEAST_EVEN = 0.3;
+/** What may be further off than this from where the page has it is not shown. */
+const MOST_OFF_PX = 10;
+/** Where nothing says how far apart lines are, that is so after as much of a screen in which none was found. */
+const MOST_MISSED = 1 / 3;
 
 export interface Rect {
   x: number;
@@ -135,18 +161,20 @@ interface Said {
 /** A line that the picture ends within is no higher. */
 const LINE_PX = 40;
 
-/** Something of the copy, and where the page has it. */
+/** Something of the copy, and where the page has it; and the line in it that was found, which may be far down it. */
 interface Held {
   element: Element;
   at: number;
+  line: number;
 }
 
 export interface Under {
   /**
    * Learns from a picture, which is at `at`, where the page has what the copy has: at its lower end, or
-   * at the upper. `open` is the part of it that is the page's own.
+   * at the upper. `open` is the part of it that is the page's own. Gives how much further down than that the
+   * picture is, where that was only guessed (`far`); null when it does not say.
    */
-  look(picture: HTMLCanvasElement, at: number, down: boolean, open: readonly Rect[]): void;
+  look(picture: HTMLCanvasElement, at: number, down: boolean, open: readonly Rect[]): number | null;
   /**
    * Puts the copy where the page is at `to`. Null when it does not say what is there. Else how much of
    * the picture's end it stands for as well: a line that the picture ends within would be drawn half by
@@ -155,6 +183,11 @@ export interface Under {
   show(to: number): number | null;
   /** The page shows something else than before. */
   lost(): void;
+  /**
+   * It has gone so far from one picture to the next that they have nothing in common: where the next one is
+   * was only guessed, and the copy is looked for further around on it.
+   */
+  far(): void;
   /** Whether the copy still has what scrolls there: a page may put another in its place that looks as it. */
   stands(): boolean;
   /** The scroll is over, and the copy follows the page by itself again. */
@@ -252,11 +285,12 @@ export function alike(said: readonly { words: string; column: number }[]): boole
 export function clearlyBest(
   fits: readonly { off: number; fit: number }[],
   known?: number,
+  { least, clearly } = { least: ALIKE, clearly: CLEARLY },
 ): number | null {
   let best = { off: 0, fit: 0 };
   for (const one of fits) if (one.fit > best.fit) best = one;
   const rivals = fits.filter(({ off }) => Math.abs(off - best.off) > APART_PX);
-  if (best.fit >= ALIKE && !rivals.some(({ fit }) => fit > best.fit - CLEARLY)) return best.off;
+  if (best.fit >= least && !rivals.some(({ fit }) => fit > best.fit - clearly)) return best.off;
   const stays = known !== undefined && Math.abs(best.off - known) <= SAME_PX;
   return stays && best.fit > LEAST_ALIKE ? known : null;
 }
@@ -290,6 +324,62 @@ export function spreadLines<Line extends { like: boolean }>(all: Line[]): Line[]
         { length: AROUND_WORDS },
         (_, at) => lines[Math.floor((at * lines.length) / AROUND_WORDS)]!,
       );
+}
+
+/**
+ * The first of these heights, in their order, that are the middles of lines one as far from the next as the
+ * other, blank ones left out: the first and the last of them, and how far that is. Null where there are too few.
+ */
+export function evenLines(heights: readonly number[]) {
+  const ys = heights.filter((y, at) => at === 0 || Math.abs(y - heights[at - 1]!) > SAME_PX);
+  for (let first = 0; first + LEAST_LINES <= ys.length; first++) {
+    const near = Math.abs(ys[first + 1]! - ys[first]!);
+    let [last, count] = [first, 0];
+    for (; last + 1 < ys.length; last++) {
+      const apart = Math.abs(ys[last + 1]! - ys[last]!) / near;
+      const times = Math.round(apart);
+      if (times < 1 || times > MOST_BLANK + 1 || Math.abs(apart - times) * near > SAME_PX / 2)
+        break;
+      count += times;
+    }
+    if (last - first + 1 < LEAST_LINES) continue;
+    const [a, b] = [ys[first]!, ys[last]!];
+    return { from: Math.min(a, b), to: Math.max(a, b), pitch: Math.abs(b - a) / count };
+  }
+  return null;
+}
+
+/** How much is written in each row: letters go from dark to light and back. */
+const inkOf = ({ width, height, samples }: Grey): number[] =>
+  Array.from({ length: height }, (_, row) => {
+    let sum = 0;
+    for (let at = row * width + 1; at < (row + 1) * width; at++)
+      sum += Math.abs(samples[at]! - samples[at - 1]!);
+    return sum / width;
+  });
+
+/**
+ * How far apart lines are, by how much is written in each row of them: about so far. What comes back at that
+ * distance adds up over all of them, and at no other. Null when nothing does.
+ */
+export function pitchOf(ink: readonly number[], about: number): number | null {
+  const mean = ink.reduce((sum, one) => sum + one, 0) / ink.length;
+  const all = ink.reduce((sum, one) => sum + Math.abs(one - mean), 0);
+  let best = { pitch: 0, sum: 0 };
+  const [least, most] = [about * (1 - PITCH_REACH), about * (1 + PITCH_REACH)];
+  const step = about * PITCH_STEP;
+  for (let pitch = least; pitch <= most; pitch += step) {
+    let [a, b] = [0, 0];
+    for (let row = 0; row < ink.length; row++) {
+      const turn = (2 * Math.PI * row) / pitch;
+      a += (ink[row]! - mean) * Math.cos(turn);
+      b += (ink[row]! - mean) * Math.sin(turn);
+    }
+    const sum = Math.hypot(a, b);
+    if (sum > best.sum) best = { pitch, sum };
+  }
+  const isAtEnd = best.pitch < least + step || best.pitch > most - step;
+  return isAtEnd || best.sum < all * LEAST_EVEN ? null : best.pitch;
 }
 
 /** Null where the copy has no such box to scroll. */
@@ -363,7 +453,14 @@ export function createUnder(
       pad.fillText(words, box.left - x, Math.round(line));
       const elementTop = element.getBoundingClientRect().top + top;
       const low = Math.round(line) - line;
-      return { element, top: elementTop, x: x + left, y: y + top, low, drawn: grey() };
+      return {
+        element,
+        top: elementTop,
+        x: x + left,
+        y: y + top,
+        low,
+        drawn: grey(),
+      };
     });
   };
 
@@ -399,12 +496,63 @@ export function createUnder(
       return place;
     };
     /** How well those of them that come first and have room fit together, that much further down. */
-    const together = (off: number, step: number) => {
-      const some = words.filter((one) => room(one, off)).slice(0, NEAREST);
+    const together = (off: number, step: number, most = NEAREST, least = LEAST_FOUND) => {
+      const some = words.filter((one) => room(one, off)).slice(0, most);
       const all = some.reduce((sum, one) => sum + fit(one, off, step), 0);
-      return { off, fit: some.length < LEAST_FOUND ? 0 : all / some.length };
+      return { off, fit: some.length < least ? 0 : all / some.length };
     };
     return { find, room, together };
+  };
+
+  /**
+   * By how much of a pixel the page and its copy may be further apart with each one near the edge of a picture,
+   * where no words are found: in another font lines may be higher here, or lower. `known`: the copy is so much
+   * further up.
+   */
+  const strayNear = (
+    picture: HTMLCanvasElement,
+    edge: number,
+    down: boolean,
+    known: number,
+    open: readonly Rect[],
+  ): number => {
+    const unknown = MOST_OFF_PX / (area.h * MOST_MISSED);
+    const range = scroller.ownerDocument.createRange();
+    const [from, to] = down ? [edge - area.h / 2, edge] : [edge, edge + area.h / 2];
+    const rows: { y: number; left: number }[] = [];
+    for (const text of textBetween(scroller, from - known - top, to - known - top)) {
+      range.selectNodeContents(text);
+      for (const box of range.getClientRects()) {
+        const y = (box.top + box.bottom) / 2 + top + known;
+        const isOpen = [y - box.height, y + box.height].every((one) =>
+          open.some((other) => one >= other.y && one <= other.y + other.h),
+        );
+        if (isOpen && box.width >= 1) rows.push({ y, left: box.left + left });
+      }
+    }
+    rows.sort((a, b) => (down ? b.y - a.y : a.y - b.y));
+    const lines = evenLines(rows.map(({ y }) => y));
+    if (lines === null) return unknown;
+    const x = Math.min(...rows.map((one) => one.left));
+    const height = Math.round(lines.to - lines.from + lines.pitch);
+    const scale = picture.width / options.width();
+    clean(PITCH_WIDTH_PX, height);
+    const part = [x, lines.from - lines.pitch / 2, PITCH_WIDTH_PX, height].map(
+      (one) => one * scale,
+    );
+    pad.drawImage(
+      picture,
+      ...(part as [number, number, number, number]),
+      0,
+      0,
+      PITCH_WIDTH_PX,
+      height,
+    );
+    const pitch = pitchOf(inkOf(grey()), lines.pitch);
+    if (pitch === null) return unknown;
+    const stray = Math.abs(pitch / lines.pitch - 1);
+    // The rows of a picture do not say it more exactly.
+    return stray * area.h < MOST_OFF_PX ? 0 : stray;
   };
 
   /** How far from a height of the page the next gap between its lines is, that way. */
@@ -426,6 +574,13 @@ export function createUnder(
   let taken = 0;
   /** The last that was found, which may be so still. */
   let last: Held | null = null;
+  /** What is held is as exact as the pictures say how far they are apart. */
+  let isExact = false;
+  /** The words near the edge said nothing the last time, which was with this edge of a picture there. */
+  let isMissed = false;
+  let asked = { edge: 0, down: false };
+  /** By so much the copy may be off by now, for all that was looked at since something was found. */
+  let off = 0;
   let again = 0;
   const topOf = (element: Element) => element.getBoundingClientRect().top + top;
 
@@ -460,12 +615,15 @@ export function createUnder(
       const edges = open.map((box) => (down ? box.y + box.h : box.y));
       const edge = down ? Math.max(...edges) : Math.min(...edges);
       const before = last?.element.isConnected ? last : null;
-      const sure = before !== null && before === held;
+      const stays = before !== null && before === held;
+      const sure = stays && isExact;
       const known = before === null ? null : before.at - at - topOf(before.element);
-      if (sure && Math.abs(before.at - at - edge) < FAR_PX) {
+      const isNear = (line: number) => Math.abs(line - at - edge) < FAR_PX;
+      if (sure && isNear(before.line) && isNear(asked.edge) && asked.down === down) {
         taken = toGap(edge - known!, down);
-        return;
+        return 0;
       }
+      const isGuessed = stays && !isExact;
       /** What the page has where, if it has what is near the edge about `by` further down. */
       const near = (by: number, reach: number): Held | null => {
         const end = edge - by;
@@ -490,23 +648,79 @@ export function createUnder(
           .map((off) => together(off, 1))
           .reduce((best, one) => (one.fit > best.fit ? one : best));
         const exactly = off + peak(together(off - 1, 1).fit, fit, together(off + 1, 1).fit);
-        const nearest = words.filter((one) => room(one, off)).slice(0, LEAST_FOUND + 1);
-        const there = nearest.filter(
-          (one) => rough === known || find(one, off - SAME_PX, off + SAME_PX) !== null,
-        );
-        const next = there.find((one) => nearest.indexOf(one) < 2);
-        if (next === undefined || there.length < LEAST_FOUND) return null;
-        const { element, top, low } = next;
+        const isKnown = known !== null && Math.abs(rough - known) <= SAME_PX;
+        // Of those that are where they were known to be, some may be in another font: only the others say so.
+        const most = isKnown ? NEAREST : LEAST_FOUND + 1;
+        const nearest = words.filter((one) => room(one, off)).slice(0, most);
+        const there = nearest.filter((one) => find(one, off - SAME_PX, off + SAME_PX) !== null);
+        const next = there.find((one) => isKnown || nearest.indexOf(one) < 2);
+        if (next === undefined || there.length < (isKnown ? LEAST_KNOWN : LEAST_FOUND)) return null;
+        const { element, top, low, y } = next;
         // Where the pictures were found to be since may be amiss, a little more each time.
-        const stays = rough === known && Math.abs(exactly + low - by) < SAME_PX;
-        return { element, at: top + (stays ? by : exactly + low) + at };
+        const isThere = isKnown && (fit < ALIKE || Math.abs(exactly + low - known) < SAME_PX);
+        return { element, at: top + (isThere ? known : exactly + low) + at, line: y + off + at };
+      };
+      /** The same by lines from all over the picture: those near its edge may say nothing. */
+      const byMany = (by: number, reach: number): Held | null => {
+        const words = wordsBetween(area.y - by, area.y + area.h - by, spreadLines);
+        if (words.length < LEAST_MANY) return null;
+        words.sort((a, b) => Math.abs(a.y + by - edge) - Math.abs(b.y + by - edge));
+        const { find, together } = finder(words, picture, open);
+        /** Where so many of the nearest are: a line may be broken otherwise here, further from the edge. */
+        const placeOf = (most: number) =>
+          clearlyBest(
+            Array.from({ length: 2 * reach + 1 }, (_, at) =>
+              together(Math.round(by) - reach + at, ROUGH_STEP, most, LEAST_MANY),
+            ),
+            undefined,
+            { least: ALIKE_MANY, clearly: CLEARLY_MANY },
+          );
+        const off = placeOf(LEAST_MANY) ?? placeOf(words.length);
+        if (off === null) return null;
+        const there = words.flatMap((one) => {
+          const place = find(one, off - SAME_PX, off + SAME_PX);
+          return place === null ? [] : [{ ...one, place }];
+        });
+        if (there.length < LEAST_FOUND) return null;
+        const { element, top, low, y, place } = there.reduce((a, b) =>
+          Math.abs(b.y + off - edge) < Math.abs(a.y + off - edge) ? b : a,
+        );
+        return { element, at: top + place + low + at, line: y + place + at };
       };
       held = null;
-      const reach = sure ? REACH_PX : FIRST_REACH_PX;
+      const isTried = performance.now() < again;
+      const reach = sure && !isMissed ? REACH_PX : FIRST_REACH_PX;
       for (const by of guesses(picture, edge, open, known ?? 0))
         if ((held = near(by, reach)) !== null) break;
+      const wasMissed = isMissed;
+      isMissed = held === null;
+      if (!isTried) held ??= byMany(known ?? 0, FIRST_REACH_PX);
+      isExact = held !== null || sure;
+      const isNew = held !== null;
+      // What was found stays there until it is found elsewhere.
+      if (stays) held ??= before;
       last = held ?? before;
-      if (held !== null) taken = toGap(edge - (held.at - at - topOf(held.element)), down);
+      if (!isMissed) off = 0;
+      else if (held !== null && !isGuessed) {
+        const by = held.at - at - topOf(held.element);
+        const isTurned = asked.down !== down;
+        const way = Math.abs(
+          (wasMissed && !isTurned && !isNew ? asked.edge : held.line) - at - edge,
+        );
+        // All of this picture was looked at. Between two of them the hand may have gone far, over what was not.
+        const seen = isNew || isTurned ? way : Math.min(FAR_PX, way);
+        off = (isNew || isTurned ? 0 : off) + seen * strayNear(picture, edge, down, by, open);
+      }
+      asked = { edge: at + edge, down };
+      if (off > MOST_OFF_PX) held = null;
+      if (held === null) return null;
+      const by = held.at - at - topOf(held.element);
+      taken = toGap(edge - by, down);
+      if (!isExact) return null;
+      const amiss = isGuessed ? known! - by : 0;
+      held.at += amiss;
+      held.line += amiss;
+      return amiss;
     },
     show(to) {
       if (held === null || !held.element.isConnected) return null;
@@ -520,6 +734,10 @@ export function createUnder(
     },
     lost() {
       held = null;
+    },
+    far() {
+      isExact = false;
+      again = 0;
     },
     stands: () => scroller.isConnected && scroller.ownerDocument.defaultView !== null,
     end: options.released,

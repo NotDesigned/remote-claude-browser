@@ -5,6 +5,8 @@
      `?like`: each line has the same words, and only while it scrolls the page has a button to its end
      and a header that slides in on the way up.
      `?numbered`: a list, whose lines differ by a number.
+     `?code`: every other screen of it is code, which the bench has drawn higher and with another font where the
+     page is replayed.
      Far above what is scrolled over, boxes have a scrollbar here and none where the page is replayed:
      its lines are a line and a bit further up there, and those of the list ten, whose numbers look
      most alike. And they begin further to the right in a wider page: the one replayed has to be as
@@ -81,6 +83,9 @@
         white-space: nowrap;
         overflow: hidden;
       }
+      .code p {
+        font-family: monospace;
+      }
       #thread {
         padding: 48px 0 8px 12px;
       }
@@ -136,6 +141,7 @@
       const query = new URLSearchParams(location.search);
       const like = query.has("like");
       const numbered = query.has("numbered");
+      const code = query.has("code");
       let scroller = document.getElementById("scroller");
       let thread = document.getElementById("thread");
       let seed = 7;
@@ -143,7 +149,11 @@
       const line = () => Array.from({ length: 30 }, word).join(" ");
       const same = line();
       let html = "";
-      for (let row = 0; row < 3000; row++) {
+      const ROWS = 3000;
+      /** How many lines there have been, of the 4096 that a barcode can tell apart. */
+      let made = 0;
+      const rowHtml = () => {
+        const row = made++;
         let cells = '<i class="clock"></i>',
           parity = 0;
         for (let bit = 0; bit < 12; bit++) {
@@ -152,9 +162,12 @@
           cells += `<i class="${on ? "on" : ""}"></i>`;
         }
         cells += `<i class="${parity ? "" : "on"}"></i>`;
-        if (row % 200 === 100 && row < 700)
-          html += '<div class="wide"></div>'.repeat(numbered && row === 100 ? 23 : 1);
-        html += `<div class="row">${cells}<p>${like ? same : numbered ? `Order ${10000 + row} shipped` : line()}</p></div>`;
+        return `<div class="row${code && row % 40 < 20 ? " code" : ""}">${cells}<p>${like ? same : numbered ? `Order ${10000 + row} shipped` : line()}</p></div>`;
+      };
+      while (made < ROWS) {
+        if (made % 200 === 100 && made < 700)
+          html += '<div class="wide"></div>'.repeat(numbered && made === 100 ? 23 : 1);
+        html += rowHtml();
       }
       thread.innerHTML = html;
       scroller.scrollTop = 40000;
@@ -198,6 +211,35 @@
         [scroller, thread] = [next, next.firstElementChild];
         scroller.scrollTop = top;
         watch();
+      };
+      /**
+       * What is above the lines in sight changes, over a screen of it: others stand there, there are `more`
+       * of them, or `fewer`; or nothing does, but the page goes `elsewhere` by itself. Gives how far down
+       * each line is then.
+       */
+      bench.change = (what) => {
+        const rows = [...thread.querySelectorAll(".row")];
+        const first = rows.findIndex((row) => row.getBoundingClientRect().bottom > 0);
+        const [from, to] = what === "others" ? [first - 22, first - 2] : [first - 14, first - 4];
+        if (what === "elsewhere") scroller.scrollTop -= 900;
+        else {
+          if (what !== "fewer")
+            rows[from].insertAdjacentHTML(
+              "beforebegin",
+              Array.from({ length: to - from }, rowHtml).join(""),
+            );
+          if (what !== "more") for (const row of rows.slice(from, to)) row.remove();
+        }
+        const places = {};
+        for (const row of thread.querySelectorAll(".row")) {
+          const bits = [...row.children].slice(1, 13);
+          const number = bits.reduce(
+            (sum, bit, at) => sum | (bit.className === "on" ? 1 << at : 0),
+            0,
+          );
+          places[number] = row.offsetTop - thread.offsetTop - 48;
+        }
+        return places;
       };
       const button = document.getElementById("button");
       button.addEventListener("mousedown", () => {

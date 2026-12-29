@@ -12,6 +12,7 @@
   const DOCK = 100;
   /** What lies over the lines beside the barcodes: the page's button to its end, and its place. */
   const BUTTON = { x: 140, bottom: 112, height: 36 };
+  /** `places`: how far down each line is on the page now, where they are not one under the other. */
   const probe = { sent: [], got: [], decoded: [], shown: [], events: [], watching: false };
   window.bench = probe;
 
@@ -50,20 +51,24 @@
   };
   /**
    * The lines that the copy under the picture has, which may be only some of the page's, and where
-   * they lie in it. Measured again only when there are others (the copy is as high as the page before
-   * it has them all): asking it at each frame what is where took a slow machine a third of its frames.
+   * they lie in it. Measured again only when there are others: asking it at each frame what is where took a slow machine a third of its frames.
    */
   let copied = {};
+  const changes = new MutationObserver(() => (copied.height = 0));
   const linesOf = (thread) => {
-    const [height, count] = [thread.scrollHeight, thread.childElementCount];
-    if (copied.thread !== thread || copied.height !== height || copied.count !== count) {
+    const height = thread.scrollHeight;
+    if (copied.thread !== thread) {
+      changes.disconnect();
+      changes.observe(thread, { childList: true });
+    }
+    if (copied.thread !== thread || copied.height !== height) {
       const { top } = thread.getBoundingClientRect();
       const lines = Array.from(thread.querySelectorAll(".row"), (line) => {
         const bits = [...line.children].slice(1, 13);
         const row = bits.reduce((row, bit, at) => row | (bit.className === "on" ? 1 << at : 0), 0);
         return { row, top: line.getBoundingClientRect().top - top };
       });
-      copied = { thread, height, count, lines };
+      copied = { thread, height, lines };
     }
     return copied.lines;
   };
@@ -92,7 +97,19 @@
     /** The page itself is seen there, under the picture. */
     const clear = (y) => data[(y * strip.width + CELL / 2) * 4 + 3] === 0;
     const tops = [];
+    const seen = [];
     let covered = 0;
+    let old = 0;
+    /** A line of the page says how far that is scrolled, by where it is. */
+    const see = (row, y, isCopy) => {
+      const place = probe.places ? probe.places[row] : row * ROW;
+      if (place === undefined) old++;
+      else {
+        tops.push(place - y + HEADER);
+        seen.push({ y, isCopy, top: place - y });
+      }
+      covered += Math.min(ROW, last - y);
+    };
     const first = HEADER + 2;
     const last = height - DOCK - 2;
     for (let y = first + 1; y < last; y++) {
@@ -108,14 +125,13 @@
           parity ^= 1;
         }
       if (dark(13, at) === (parity === 1)) continue;
-      covered += Math.min(ROW, last - y);
-      tops.push(row * ROW - y + HEADER);
+      see(row, y, false);
     }
     if (Array.from({ length: last - first }, (_, y) => first + y).some(clear))
       for (const { row, y } of replayed(height)) {
-        if (y <= first || y >= last || !clear(y)) continue;
-        covered += Math.min(ROW, last - y);
-        tops.push(row * ROW - y + HEADER);
+        // Of a few pixels at the end of the picture nobody can tell a line.
+        if (y <= first || y >= last || !clear(y) || !clear(Math.min(y + 8, last - 1))) continue;
+        see(row, y, true);
       }
     const pixel = (x, y) => [
       ...data.slice((y * strip.width + x) * 4, (y * strip.width + x) * 4 + 3),
@@ -133,12 +149,22 @@
       const placed = y > button - 3 && y < button + BUTTON.height + 2;
       if (!placed && near(pixel(BUTTON.x - LEFT, y), [255, 0, 255])) astray++;
     }
+    seen.sort((a, b) => a.y - b.y);
     const sorted = [...tops].sort((a, b) => a - b);
     const top = sorted[sorted.length >> 1];
     return {
       top,
-      // Lines of the picture that disagree about where the page is.
+      // Lines of the picture that disagree about where the page is, and those that it has no longer.
       torn: tops.filter((value) => Math.abs(value - top) > 2).length,
+      old,
+      // How far apart the page and its picture are where they meet.
+      seam: Math.max(
+        0,
+        ...seen.map((one, nth) => {
+          const next = seen[nth + 1];
+          return next && next.isCopy !== one.isCopy ? Math.abs(next.top - one.top) : 0;
+        }),
+      ),
       covered: Math.min(1, (covered + ROW) / (last - first)),
       // The header or the composer not where it belongs, and rows of the header or button elsewhere.
       smeared,
@@ -222,18 +248,21 @@
     probe.events = [];
     const run = (probe.run = {});
     const frame = () => {
-      if (probe.run !== run) return;
+      if (probe.run !== run) {
+        sizes.disconnect();
+        return ruler.remove();
+      }
       const picture = probe.read(probe.point);
       if (picture) probe.shown.push({ at: now(), ...picture });
       requestAnimationFrame(after);
     };
-    // After the page's own callbacks of the frame.
-    const after = () => {
-      const channel = new MessageChannel();
-      channel.port1.onmessage = frame;
-      channel.port2.postMessage(null);
-    };
-    frame();
+    // After the page's own callbacks of the frame, and before what comes with the next message: only that is
+    // seen. A box that gets another size is told of just then.
+    const ruler = document.documentElement.appendChild(document.createElement("i"));
+    ruler.style.cssText = "position:fixed;height:0";
+    const after = () => (ruler.style.width = ruler.style.width === "1px" ? "2px" : "1px");
+    const sizes = new ResizeObserver(frame);
+    sizes.observe(ruler);
   };
   probe.stop = () => {
     probe.run = undefined;

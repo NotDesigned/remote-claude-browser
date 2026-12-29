@@ -222,6 +222,7 @@ jobs:
               pnpm run test:mobile-input
               pnpm run test:tap-target
               pnpm run test:picture-scroll
+              pnpm run test:picture-read
               pnpm run test:picture-rest
               IME_MIDDLE_PICTURE=1 IME_MIDDLE_ROUNDS=3 IME_MIDDLE_ONLY=none,drop,replace,breaks,press,remount,seen,unseen,button pnpm run test:ime-middle
               pnpm run test:rtc-media

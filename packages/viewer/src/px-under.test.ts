@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   alike,
   clearlyBest,
+  evenLines,
   likeness,
   nearestLines,
   peak,
+  pitchOf,
   spreadLines,
   textBetween,
   type Grey,
@@ -103,6 +105,13 @@ describe("where a copy of the page belongs", () => {
     expect(clearlyBest(fits({ [-80]: 0.75, [-40]: 0.83, 0: 0.78, 40: 0.76 }))).toBeNull();
   });
 
+  it("is told by many lines together, though each of them fits badly", () => {
+    const many = { least: 0.25, clearly: 0.1 };
+    expect(clearlyBest(fits({ 24: 0.31 }))).toBeNull();
+    expect(clearlyBest(fits({ 24: 0.31 }), undefined, many)).toBe(24);
+    expect(clearlyBest(fits({ 0: 0.31, 24: 0.27 }), undefined, many)).toBeNull();
+  });
+
   it("is known to less than a pixel", () => {
     const fit = (off: number) => 0.9 - 0.1 * (off - 0.3) ** 2;
     expect(peak(fit(-1), fit(0), fit(1))).toBeCloseTo(0.3);
@@ -168,5 +177,43 @@ describe("the text between two heights", () => {
     expect(thread(1_000, -20_000, { stuck: 401 }).between(0, 200)).toEqual([400, 402, 403]);
     expect(thread(1_000, 0).between(-300, -100)).toEqual([]);
     expect(thread(1_000, -50_000).between(0, 300)).toEqual([]);
+  });
+});
+
+describe("how far apart lines are", () => {
+  it("is said by those that are one as far from the next as the other, blank ones left out", () => {
+    const code = [0, 20, 40, 80, 100, 120, 140].map((y) => 300 + y);
+    expect(evenLines(code)).toEqual({ from: 300, to: 440, pitch: 20 });
+    // From the edge inwards: up from the lower one. A heading and a paragraph lie before them there.
+    const all = [...code, 480, 512, 536].reverse();
+    expect(evenLines(all)).toEqual({ from: 300, to: 440, pitch: 20 });
+    // Two spans of one line are not two lines.
+    expect(evenLines(code.flatMap((y) => [y, y + 1]))?.pitch).toBeCloseTo(20, 0);
+    expect(evenLines(code.slice(0, 5))).toBeNull();
+    expect(evenLines([0, 20, 50, 70, 110, 121, 160])).toBeNull();
+  });
+
+  /** Ink of lines so far apart, each of its own length, the third of five blank. */
+  const inkOf = (pitch: number, lines = 8) =>
+    Array.from({ length: Math.round(pitch * lines) }, (_, row) => {
+      const line = Math.floor(row / pitch);
+      const isLetters = Math.abs(row / pitch - line - 0.5) < 0.2 && line % 5 !== 2;
+      return isLetters ? 10 + ((line * 7) % 11) : (row * 7) % 3;
+    });
+
+  it("is read off the rows of a picture to a hundredth", () => {
+    for (const pitch of [19.5, 20, 24, 30])
+      for (const other of [0.9, 1 / 1.07, 1, 1.05, 1.1])
+        expect(Math.abs(pitchOf(inkOf(pitch), pitch * other)! / pitch - 1)).toBeLessThan(0.0125);
+  });
+
+  it("is not known where nothing comes back with each line", () => {
+    expect(pitchOf(new Array<number>(200).fill(0), 20)).toBeNull();
+    expect(pitchOf(inkOf(31), 20)).toBeNull();
+    const picture = Array.from(
+      { length: 240 },
+      (_, row) => (Math.imul(row, 0x9e3779b1) >>> 24) / 8,
+    );
+    expect(pitchOf(picture, 20)).toBeNull();
   });
 });

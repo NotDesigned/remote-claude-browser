@@ -6,6 +6,8 @@
 //   pnpm bench:picture --out before.json --path grab --rtt 130 --only wheel,drag --device phone
 //   pnpm bench:picture --like                       (lines that are all alike, and what comes and goes)
 //   pnpm bench:picture --numbered                   (a list, whose lines differ by a number)
+//   pnpm bench:picture --code                       (half of it is code, whose lines are higher here)
+//   pnpm bench:picture --only changes               (lines out of sight change between two scrolls, or in one)
 //   pnpm bench:picture --compare before.json after.json
 //   pnpm test:picture-scroll                        (--check: fails when the picture waits for the
 //                                                    page, or shows it wrong)
@@ -71,6 +73,8 @@ const { values: args, positionals } = parseArgs({
     like: { type: "boolean", default: false },
     /** Lines that differ by a number, and are some lines further up where the page is replayed. */
     numbered: { type: "boolean", default: false },
+    /** Code, which this computer draws with another font, and whose lines are 2 px higher then. */
+    code: { type: "boolean", default: false },
     /** Milliseconds of every 100 the page keeps its main thread to itself. */
     busy: { type: "string", default: "0" },
     /** A video of so many pixels a side plays in the page: more than a slow link carries. */
@@ -138,6 +142,8 @@ interface Picture {
   at: number;
   top?: number;
   torn: number;
+  old: number;
+  seam: number;
   covered: number;
   smeared: number;
   astray: number;
@@ -160,6 +166,8 @@ interface Place {
 type Bench = Window & {
   bench: {
     socket: WebSocket;
+    /** How far down each line of the page is, once that has changed. */
+    places?: Record<number, number>;
     place(): Place | null;
     /** How far down the page itself is here, and how much of it still has the picture's width. */
     replayed(): { top: number; fitted: number };
@@ -187,6 +195,10 @@ const wrong: string[] = [];
 /** Far below the round trip a check is made at, and above what a slow machine takes for a frame. */
 const AT_ONCE_MS = 150;
 const MOST_BACK_PX = 3;
+/** As the page changes, it and its picture are not of the same moment for a frame or two. */
+const MOST_WRONG_MS = 100;
+/** A third of a line. */
+const SEAM_PX = 12;
 /** A round in which the picture stood still for longer, while it was to move, is told in the log. */
 const LONG_GAP_MS = 500;
 /** So often a moment. */
@@ -304,7 +316,15 @@ async function runPath(path: string) {
       action: "go",
       url:
         fixtureUrl +
-        (args.framed ? "framed" : args.like ? "?like" : args.numbered ? "?numbered" : ""),
+        (args.framed
+          ? "framed"
+          : args.like
+            ? "?like"
+            : args.numbered
+              ? "?numbered"
+              : args.code
+                ? "?code"
+                : ""),
     });
     // The page first, then its picture: a capture cannot begin on a page that is being left.
     await page.waitForFunction(
@@ -339,6 +359,13 @@ async function runPath(path: string) {
       null,
       { timeout: 60_000, polling: 100 },
     );
+    if (args.code)
+      await page.evaluate(() => {
+        const copy = document.querySelector<HTMLIFrameElement>("#mirror-host iframe")!;
+        const style = document.createElement("style");
+        style.textContent = ".code{height:42px!important}.code p{font-family:serif!important}";
+        copy.contentDocument!.documentElement.append(style);
+      });
     await delay(2_500);
     if (args.check && device === "desktop") {
       await remote("bench.renew()");
@@ -359,6 +386,7 @@ async function runPath(path: string) {
     if (only.has("wheel")) await single(stats, "wheel");
     if (only.has("wheels")) await run(stats, "wheels");
     if (only.has("drag") && device === "phone") await run(stats, "drag");
+    if (only.has("changes")) await changes(stats, device === "phone" ? "drag" : "wheels");
     if (args.check) {
       await say({ t: "mode", tab, mode: "dom" });
       await page.waitForFunction(() => !document.querySelector("canvas.px-canvas"));
@@ -367,7 +395,8 @@ async function runPath(path: string) {
       const { top, fitted } = await page.evaluate(() =>
         (window as unknown as Bench).bench.replayed(),
       );
-      const known = !args.framed && !args.like && !args.numbered;
+      const known =
+        !args.framed && !args.like && !args.numbered && !args.code && !only.has("changes");
       const off = known ? Math.abs(top - Number(await remote("bench.place()"))) : 0;
       expectation(key, `the page came back ${Math.round(off)} px off`, off <= 3);
       expectation(key, `${fitted} boxes are as wide as in the picture still`, fitted === 0);
@@ -522,9 +551,59 @@ async function single(scene: Scene, name: "press" | "wheel") {
   );
 }
 
-/** A finger or a trackpad that goes on for a while. */
+/** A finger flicks the page, or a trackpad goes on for a while. */
+async function moves({ page, place, cdp }: Scene, name: "wheels" | "drag", way: number) {
+  const x = place.x + 200;
+  const middle = place.y + place.height / 2;
+  if (name === "drag") {
+    let y = middle - way * -130;
+    const touch = (type: string, touchPoints: { x: number; y: number }[]) =>
+      cdp.send("Input.dispatchTouchEvent", { type: type as "touchStart", touchPoints });
+    await touch("touchStart", [{ x, y }]);
+    const begin = performance.now();
+    // 260 px in 240 ms, the last part at 1.2 px a millisecond: an ordinary flick.
+    for (let step = 1; step <= 15; step += 1) {
+      await delay(Math.max(0, begin + step * STEP_MS - performance.now()));
+      const at = (step * STEP_MS) / 240;
+      y = middle + way * 130 - way * 260 * (0.8 * at + 0.2 * at * at);
+      void touch("touchMove", [{ x, y }]);
+    }
+    await touch("touchEnd", []);
+  } else {
+    await page.mouse.move(x, middle);
+    const begin = performance.now();
+    for (let step = 1; step <= 60; step += 1) {
+      await delay(Math.max(0, begin + step * STEP_MS - performance.now()));
+      // A trackpad: faster and faster, then its own momentum.
+      const speed = step < 15 ? step / 15 : Math.exp(-(step - 15) / 15);
+      void page.mouse.wheel(0, way * Math.round(40 * speed));
+    }
+  }
+}
+
+/** Waits until the picture stands still, and gives how far down it is. */
+const still = (scene: Scene) =>
+  waitFor(
+    "a still picture",
+    async () => {
+      const one = await read(scene);
+      await delay(250);
+      const two = await read(scene);
+      return one?.top !== undefined && one.top === two?.top ? one.top : undefined;
+    },
+    { timeoutMs: 10_000, pollMs: 50 },
+  );
+
+/** For how long there was such a frame, all in all. */
+const lasting = <Seen extends { at: number }>(shown: readonly Seen[], is: (one: Seen) => boolean) =>
+  shown.reduce((sum, one, nth) => {
+    const until = shown[nth + 1]?.at ?? one.at + STEP_MS;
+    return sum + (is(one) ? until - one.at : 0);
+  }, 0);
+
+/** Many such in a row. */
 async function run(scene: Scene, name: "wheels" | "drag") {
-  const { page, place, cdp, link, key } = scene;
+  const { page, link, key } = scene;
   const rows: Record<string, number>[] = [];
   let before: Record<string, number> = {};
   const count = Math.max(2, Math.ceil(rounds / 2));
@@ -532,45 +611,11 @@ async function run(scene: Scene, name: "wheels" | "drag") {
     // Up and down in turn: a finger that goes down shows what is above.
     const way = round % 2 ? 1 : -1;
     await scene.remote("bench.inputs = []; bench.scrolls = []");
-    const start = await waitFor(
-      "a still picture",
-      async () => {
-        const one = await read(scene);
-        await delay(250);
-        const two = await read(scene);
-        return one?.top !== undefined && one.top === two?.top ? one.top : undefined;
-      },
-      { timeoutMs: 10_000, pollMs: 50 },
-    );
+    const start = await still(scene);
     await page.evaluate(() => (window as unknown as Bench).bench.watch());
     await collect(scene);
     const downBefore = link.down.length;
-    const x = place.x + 200;
-    const middle = place.y + place.height / 2;
-    if (name === "drag") {
-      let y = middle - way * -130;
-      const touch = (type: string, touchPoints: { x: number; y: number }[]) =>
-        cdp.send("Input.dispatchTouchEvent", { type: type as "touchStart", touchPoints });
-      await touch("touchStart", [{ x, y }]);
-      const begin = performance.now();
-      // 260 px in 240 ms, the last part at 1.2 px a millisecond: an ordinary flick.
-      for (let step = 1; step <= 15; step += 1) {
-        await delay(Math.max(0, begin + step * STEP_MS - performance.now()));
-        const at = (step * STEP_MS) / 240;
-        y = middle + way * 130 - way * 260 * (0.8 * at + 0.2 * at * at);
-        void touch("touchMove", [{ x, y }]);
-      }
-      await touch("touchEnd", []);
-    } else {
-      await page.mouse.move(x, middle);
-      const begin = performance.now();
-      for (let step = 1; step <= 60; step += 1) {
-        await delay(Math.max(0, begin + step * STEP_MS - performance.now()));
-        // A trackpad: faster and faster, then its own momentum.
-        const speed = step < 15 ? step / 15 : Math.exp(-(step - 15) / 15);
-        void page.mouse.wheel(0, way * Math.round(40 * speed));
-      }
-    }
+    await moves(scene, name, way);
     await delay(3_000);
     const trace = await page.evaluate(() => (window as unknown as Bench).bench.stop());
     const events = await collect(scene);
@@ -597,24 +642,29 @@ async function run(scene: Scene, name: "wheels" | "drag") {
     Object.keys(rows[0]!).map((measure) => {
       const values = rows.map((one) => one[measure]!).filter(Number.isFinite);
       // Mistakes count at their worst, times at their middle.
-      const at = /worst|torn|smeared|back|off/.test(measure) ? 1 : 0.5;
+      const at = /worst|torn|seam|smeared|back|off/.test(measure) ? 1 : 0.5;
       return [measure, round1(percentile(values, at) ?? undefined)];
     }),
   );
   row.torn = Math.max(row.torn!, before.torn!);
   row.blankFirst = before.blankWorst!;
   result[`${key} ${name}`] = row;
-  const { late, glidePx, smeared, back, torn, offPage, blankWorst, blankFirst } = row as Record<
-    string,
-    number
-  >;
+  const { late, glidePx, smeared, back, torn, seam, seamMs, offPage, blankWorst, blankFirst } =
+    row as Record<string, number>;
   expectation(`${key} ${name}`, `${late} ms behind the hand`, late! < AT_ONCE_MS);
   expectation(`${key} ${name}`, `${smeared} frames with a moved header or button`, smeared === 0);
   expectation(`${key} ${name}`, `went back by ${back} px`, back! <= MOST_BACK_PX);
-  expectation(`${key} ${name}`, `${torn} lines in the wrong place`, torn! <= 2);
+  if (args.code)
+    expectation(
+      `${key} ${name}`,
+      `the page is off its picture for ${seamMs} ms, by up to ${seam} px`,
+      seamMs! <= MOST_WRONG_MS,
+    );
+  else expectation(`${key} ${name}`, `${torn} lines in the wrong place`, torn! <= 2);
   expectation(`${key} ${name}`, `came to rest ${offPage} px off the page`, offPage! <= 2);
-  // Little or nothing tells lines apart that are alike: what no picture shows of them stays blank.
-  if (!args.like && !args.numbered)
+  // Little or nothing tells lines apart that are alike, or in another font as far as a picture shows: what is on
+  // none of them stays blank.
+  if (!args.like && !args.numbered && !args.code)
     for (const blank of [blankFirst!, blankWorst!])
       expectation(`${key} ${name}`, `${blank} % without its lines`, blank <= 10);
   if (name === "drag") expectation(`${key} drag`, `glided ${glidePx} px`, glidePx! > 400);
@@ -624,6 +674,52 @@ async function run(scene: Scene, name: "wheels" | "drag") {
         .map(([measure, value]) => `${measure} ${value}`)
         .join("  "),
   );
+}
+
+/**
+ * Lines that were read change, out of sight, between two scrolls or during one. No line that the page has no
+ * longer is seen for longer than the change is on its way, nor one where it is not.
+ */
+async function changes(scene: Scene, name: "wheels" | "drag") {
+  const { page, remote } = scene;
+  const change = async (what: string) => {
+    const places = (await remote(`bench.change("${what}")`)) as Record<number, number>;
+    await page.evaluate((now) => {
+      (window as unknown as Bench).bench.places = now;
+    }, places);
+  };
+  for (const during of [false, true])
+    for (const what of ["others", "more", "fewer", ...(during ? [] : ["elsewhere"])]) {
+      await still(scene);
+      const watch = () => page.evaluate(() => (window as unknown as Bench).bench.watch());
+      if (during) await watch();
+      await moves(scene, name, -1);
+      if (!during) await still(scene);
+      await moves(scene, name, 1);
+      if (!during) await still(scene);
+      await change(what);
+      if (!during) {
+        // While nobody does anything, the page's copy is told once a second.
+        await delay(1_200);
+        await watch();
+      }
+      await moves(scene, name, -1);
+      await delay(1_500);
+      const { shown } = await page.evaluate(() => (window as unknown as Bench).bench.stop());
+      const oldMs = Math.round(lasting(shown, ({ old }) => old > 0));
+      // One line may be cut at an edge.
+      const wrongMs = Math.round(lasting(shown, ({ torn }) => torn > 1));
+      const key = `${scene.key} ${what} ${during ? "during a scroll" : "between two"}`;
+      result[key] = { oldMs, wrongMs, frames: shown.length };
+      expectation(
+        key,
+        `${oldMs} ms with lines that the page has no longer`,
+        oldMs <= MOST_WRONG_MS,
+      );
+      expectation(key, `${wrongMs} ms with lines in the wrong place`, wrongMs <= MOST_WRONG_MS);
+      expectation(key, `${shown.length} frames`, shown.length > 30);
+      console.log(`${key.padEnd(50)} old ${oldMs} ms  wrong ${wrongMs} ms  frames ${shown.length}`);
+    }
 }
 
 /** What the screen showed a few times a second, and each picture that came: how far, and how much of it. */
@@ -714,6 +810,8 @@ function measure(
     ),
     blankWorst: Math.round(100 * Math.max(0, ...moving.map(({ covered }) => 1 - covered))),
     torn: Math.max(0, ...moving.map(({ torn }) => torn)),
+    seam: Math.max(0, ...moving.map(({ seam }) => seam)),
+    seamMs: Math.round(lasting(moving, ({ seam }) => seam > SEAM_PX)),
     // On the page of like lines the header comes and goes.
     smeared: moving.filter(({ smeared, astray }) => astray > 0 || (!args.like && smeared > 0))
       .length,

@@ -19,6 +19,7 @@ export type Device = "phone" | "computer";
 export type SimPage = "/chat" | `/chat/${string}` | "/code" | `/code/${string}`;
 /** What the address may say; index.html has the meanings. */
 export interface SimParams {
+  lang?: "zh";
   messages?: number;
   speed?: number;
   think?: number;
