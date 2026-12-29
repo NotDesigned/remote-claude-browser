@@ -103,6 +103,13 @@ describe("where a copy of the page belongs", () => {
     expect(clearlyBest(fits({ [-80]: 0.75, [-40]: 0.83, 0: 0.78, 40: 0.76 }))).toBeNull();
   });
 
+  it("is told by many lines together, though each of them fits badly", () => {
+    const many = { least: 0.25, clearly: 0.1 };
+    expect(clearlyBest(fits({ 24: 0.31 }))).toBeNull();
+    expect(clearlyBest(fits({ 24: 0.31 }), undefined, many)).toBe(24);
+    expect(clearlyBest(fits({ 0: 0.31, 24: 0.27 }), undefined, many)).toBeNull();
+  });
+
   it("is known to less than a pixel", () => {
     const fit = (off: number) => 0.9 - 0.1 * (off - 0.3) ** 2;
     expect(peak(fit(-1), fit(0), fit(1))).toBeCloseTo(0.3);

@@ -1,6 +1,7 @@
 /**
  * The conversation: a box that scrolls, with the turns in it, all made up here from a few words. The
- * header and the composer lie over its ends.
+ * header and the composer lie over its ends. In a coding one a question sticks to the top while its
+ * answer goes by under it, blurred.
  *
  * An answer comes word by word, as markdown does: a paragraph's text grows, a list gets items, a line
  * of code gets its colours when it is whole, a table its cells. The view follows the end while the
@@ -10,6 +11,9 @@ const WORDS =
   "the garden keeps a list of seeds and each bed asks for water when its soil is dry so a pump runs until the sensor says enough".split(
     " ",
   );
+/** As people write who put no spaces between their words. */
+const CHINESE =
+  "花园里的每一块地都有自己的传感器土壤干了水泵就会打开直到湿度够了才停下来昨天夜里下过雨所以今天早上只浇了两次如果风太大喷头会先等一会儿再继续番茄和豆角要的水不一样多记录都写在同一个文件里方便以后对照";
 const CODE = `// Water every bed that is dry.
 const LIMIT = 0.35;
 export async function water(beds) {
@@ -20,6 +24,7 @@ export async function water(beds) {
   }
 }`.split("\n");
 
+let chinese = false;
 let seed = 7;
 const random = (below) => {
   seed = (seed * 1103515245 + 12345) % 2147483648;
@@ -30,8 +35,35 @@ const phrase = (count) =>
 const sentence = (count) =>
   `${phrase(count)} **${phrase(2)}** ${phrase(3)} \`${phrase(1)}\` ${phrase(4)}.`;
 
+const signs = (count) => {
+  const from = random(CHINESE.length - count);
+  return CHINESE.slice(from, from + count);
+};
+/** Clauses with a comma between them, some of them with a word or a number of another script. */
+const clauses = (count) =>
+  Array.from({ length: count }, () =>
+    random(4) === 0 ? `${signs(4)} ${phrase(1)} ${signs(5)}` : signs(8 + random(12)),
+  ).join("，") + "。";
+
 /** The blocks of an answer that begins with this line. */
-const answer = (first) => [
+const answer = (first) => (chinese ? inChinese(first) : inEnglish(first));
+const inChinese = (first) => [
+  { tag: "p", text: first },
+  ...Array.from({ length: 3 + random(3) }, () => [
+    { tag: "h3", text: signs(5 + random(4)) },
+    {
+      tag: "ul",
+      items: Array.from(
+        { length: 2 + random(3) },
+        () => `**${signs(6 + random(4))}：**${clauses(2 + random(3))}`,
+      ),
+    },
+    { tag: "p", text: clauses(3 + random(4)) },
+  ]).flat(),
+  { tag: "pre", lines: CODE.slice(0, 5 + random(5)) },
+  { tag: "p", text: clauses(3) },
+];
+const inEnglish = (first) => [
   { tag: "p", text: first },
   { tag: "p", text: sentence(18 + random(20)) },
   { tag: "ul", items: Array.from({ length: 2 + random(3) }, () => sentence(5)) },
@@ -94,8 +126,13 @@ function* writeBlock(turn, { tag, text, items, lines, rows }) {
   }
 }
 
-/** Mounts a conversation in `place`; `messages`: how many turns are there already; `said`: these after them. */
-export function mountConversation(place, { messages, said, kind }) {
+/**
+ * Mounts a conversation in `place`; `messages`: how many turns are there already; `said`: these after
+ * them; `lang`: "zh" for answers in Chinese; `near`: only what is no further than so many pixels from the
+ * view is in the page, with an empty box as high as the rest, or as that is supposed to be.
+ */
+export function mountConversation(place, { messages, said, kind, lang, near }) {
+  chinese = lang === "zh";
   const scroller = add(place, "div", "scroller");
   scroller.setAttribute("tabindex", "-1");
   const thread = add(scroller, "div", "thread");
@@ -103,25 +140,55 @@ export function mountConversation(place, { messages, said, kind }) {
   toEnd.setAttribute("aria-label", "To the end");
   toEnd.hidden = true;
 
+  /** What was asked, and the answers to it: the question sticks to the top no longer than those go on. */
+  let exchange = thread;
   const question = (text) => {
-    const turn = add(thread, "div", "turn asked");
+    if (kind === "coding") exchange = add(thread, "div", "exchange");
+    const turn = add(exchange, "div", "turn asked");
+    if (kind === "coding") add(turn, "div", "veil");
+    const said = add(turn, "div", "said");
     // As typed: each line of it one of its own.
-    for (const line of text.split("\n")) add(turn, "p").textContent = line;
+    for (const line of text.split("\n")) add(said, "p").textContent = line;
     return turn;
   };
   function* reply(text) {
-    const turn = add(thread, "div", "turn answered");
+    const turn = add(exchange, "div", "turn answered");
     if (kind === "coding") add(turn, "div", "tool").textContent = `Read ${1 + random(9)} files`;
     for (const block of answer(text)) yield* writeBlock(turn, block);
     add(turn, "div", "tools").innerHTML = "<button>Copy</button><button>Again</button>";
   }
   const whole = (steps) => Array.from(steps);
   for (let turn = 0; turn < messages; turn++)
-    if (turn % 2 === 0) question(phrase(4 + random(20)));
-    else whole(reply(sentence(12)));
+    if (turn % 2 === 0) question(chinese ? clauses(1) : phrase(4 + random(20)));
+    else whole(reply(chinese ? clauses(3) : sentence(12)));
   for (const { by, text } of said)
     if (by === "person") question(text);
     else whole(reply(text));
+
+  // ------------------------------------------------------------------ what is far leaves the page
+  if (near > 0) {
+    const SUPPOSED = 900;
+    const far = new Map();
+    const look = () => {
+      const { top, bottom } = scroller.getBoundingClientRect();
+      for (const one of thread.children) {
+        const box = one.getBoundingClientRect();
+        const isNear = box.bottom > top - near && box.top < bottom + near;
+        if (isNear && far.has(one)) {
+          one.replaceChildren(...far.get(one));
+          one.style.height = "";
+          far.delete(one);
+        } else if (!isNear && !far.has(one) && one !== exchange) {
+          far.set(one, [...one.childNodes]);
+          one.style.height = `${one.dataset.seen ? box.height : SUPPOSED}px`;
+          one.replaceChildren();
+        }
+        if (isNear) one.dataset.seen = "";
+      }
+    };
+    scroller.addEventListener("scroll", look);
+    requestAnimationFrame(look);
+  }
 
   // ------------------------------------------------------------------ the end is followed
   let isAtEnd = true;

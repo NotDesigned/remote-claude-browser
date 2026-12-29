@@ -111,6 +111,38 @@ main.coding-start .dock {
   bottom: auto;
 }
 
+/* A coding conversation has its header over it, and not over its text. A question stays at the top while its
+   answer goes by, and what goes by is blurred there, less and less towards the lower edge. */
+.coding header {
+  background: var(--paper);
+  border-bottom: 1px solid var(--edge);
+}
+.coding .middle {
+  top: 48px;
+  height: calc(100% - 48px);
+}
+.coding .thread {
+  padding-top: 0;
+}
+.coding .asked {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  margin: 0;
+  padding: 20px 0 24px;
+}
+.coding .said {
+  position: relative;
+}
+.veil {
+  position: absolute;
+  inset: 0 -8px;
+  backdrop-filter: blur(8px);
+  background: linear-gradient(var(--paper), transparent);
+  mask: linear-gradient(#000 60%, transparent);
+  pointer-events: none;
+}
+
 /* Beside a coding conversation, where there is room: what it has done. */
 aside {
   display: none;
@@ -139,7 +171,7 @@ aside {
   margin: 0 0 20px;
   overflow-wrap: break-word;
 }
-.asked {
+.said {
   width: fit-content;
   max-width: 85%;
   margin-left: auto;
@@ -153,6 +185,9 @@ aside {
 }
 .answered > * {
   margin: 0 0 12px;
+}
+.answered h3 {
+  font-size: 15px;
 }
 .answered pre {
   padding: 12px;

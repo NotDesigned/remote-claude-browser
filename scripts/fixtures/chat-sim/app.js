@@ -20,6 +20,8 @@ const options = {
   layout: params.get("layout") ?? "class",
   refuse: params.get("refuse") === "1",
   mount: number("mount", 0),
+  lang: params.get("lang") ?? "en",
+  near: number("near", 0),
 };
 
 /** The colours of code are the page's own, not the style sheet's. */
@@ -63,6 +65,8 @@ function show() {
         kind: isCode ? "coding" : "chat",
         messages: began ? 0 : options.messages,
         said: saidIn(path),
+        lang: options.lang,
+        near: options.near,
       });
   const composer = mountComposer(dock, {
     kind: !isCode ? "chat" : isNew ? "start" : "coding",

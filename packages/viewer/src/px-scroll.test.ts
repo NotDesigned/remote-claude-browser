@@ -200,6 +200,65 @@ describe("a picture that scrolls with the hand", () => {
     expect(comes(1150)).toBe(false);
   });
 
+  describe("over what pictures have shown before", () => {
+    /** Reads on by 300, in two steps, and stops there. */
+    const reads = (it: ReturnType<typeof setup>, look: Look = {}) => {
+      it.wheel(150);
+      it.frame();
+      it.comes(1150, look);
+      const last = it.wheel(150);
+      it.frame();
+      it.comes(1300, look);
+      it.scroll.taken(last, true);
+      expect(it.scroll.on()).toBe(false);
+    };
+
+    it("has all of it at once for a hand that goes back", () => {
+      const it = setup();
+      reads(it);
+      it.wheel(-300);
+      it.frame();
+      // All but the rows that the header shades.
+      expect(it.canvas.pixels.slice(HEADER + 3)).toEqual(pictureAt(1000).pixels.slice(HEADER + 3));
+      expect(it.canvas.pixels[HEADER - 1]).toBe(1);
+      // Above that nothing has been seen.
+      it.wheel(-100);
+      it.frame();
+      expect(it.canvas.pixels[HEADER + 50]).toBe(PAPER);
+      expect(it.canvas.pixels[HEADER + 104]).toBe(ink(HEADER + 104 + 900));
+    });
+
+    it("finds it on a page that has moved a little since", () => {
+      const it = setup();
+      reads(it);
+      it.comes(1312);
+      it.wheel(-200);
+      it.frame();
+      expect(it.canvas.pixels[HEADER + 50]).toBe(ink(HEADER + 50 + 1112));
+    });
+
+    it("gives it up on another page, and beyond a place where the page has changed", () => {
+      const other = (y: number) => ink(y + 77777);
+      const gone = setup();
+      reads(gone);
+      gone.comes(1300, { line: other });
+      gone.wheel(-200);
+      gone.frame();
+      expect(gone.canvas.pixels[HEADER + 50]).toBe(PAPER);
+
+      const changed = setup();
+      reads(changed);
+      changed.wheel(-150);
+      changed.frame();
+      expect(changed.canvas.pixels[HEADER + 50]).toBe(ink(HEADER + 50 + 1150));
+      // Above that place, 30 rows have come into the page.
+      changed.comes(1150, { line: (y) => ink(y < 1330 ? y - 30 : y) });
+      changed.wheel(-100);
+      changed.frame();
+      expect(changed.canvas.pixels[HEADER + 50]).toBe(PAPER);
+    });
+  });
+
   it("shows the page itself where no picture is, once that knows what is there", () => {
     let knows: number | null = null;
     const asked: unknown[] = [];
@@ -208,9 +267,10 @@ describe("a picture that scrolls with the hand", () => {
       true,
       {},
       {
-        look: (_picture, at, down) => void asked.push(["look", at, down]),
+        look: (_picture, at, down) => (asked.push(["look", at, down]), null),
         show: (to) => (asked.push(to), knows),
         lost: () => void asked.push("lost"),
+        far: () => void asked.push("far"),
         stands: () => true,
         end: () => {},
       },
@@ -247,6 +307,44 @@ describe("a picture that scrolls with the hand", () => {
     expect(asked).toContain("lost");
   });
 
+  it("leaves the page itself in its place where that has gone further than a picture is high", () => {
+    const said: string[] = [];
+    const amiss = 40;
+    const { wheel, frame, canvas, scroll, isNew, answers } = setup(
+      [area()],
+      true,
+      {},
+      {
+        look: () => (said.push("look"), amiss),
+        show: () => 0,
+        lost: () => void said.push("lost"),
+        far: () => void said.push("far"),
+        stands: () => true,
+        end: () => {},
+      },
+    );
+    wheel(400);
+    frame();
+    const last = wheel(400);
+    frame();
+    said.length = 0;
+    scroll.taken(last, false);
+    // Nothing of the picture before is on this one: nor does that say that it is another page.
+    isNew(1800);
+    frame();
+    expect(said).toEqual(["far"]);
+    // The page has not said yet what of it is text.
+    wheel(50);
+    frame();
+    expect(canvas.pixels[HEIGHT / 2]).toBe(CLEAR);
+    // The page itself says then that this one was further down than was thought.
+    answers();
+    frame();
+    frame();
+    expect(said).toEqual(["far", "look"]);
+    expect(canvas.pixels[HEIGHT / 2]).toBe(ink(HEIGHT / 2 + 1800 + 50 - amiss));
+  });
+
   it.each([
     ["finds the place of the page itself while nobody scrolls", ink, true, 1],
     // It shows another page, or another part of this one: what was found is none of it.
@@ -258,9 +356,10 @@ describe("a picture that scrolls with the hand", () => {
     const { scroll, wheel, frame, isNew, comes, answers } = setup([area()], true, {}, () => {
       const nth = ++made;
       return {
-        look: () => void asked.push(`${nth} looks`),
+        look: () => (asked.push(`${nth} looks`), null),
         show: () => (asked.push(`${nth} shows`), null),
         lost: () => {},
+        far: () => {},
         stands: () => stands,
         end: () => {},
       };
@@ -292,8 +391,8 @@ describe("a picture that scrolls with the hand", () => {
       canvas.pixels.map((pixel, y) => (pixel === 2 ? y : -1)).filter((y) => y >= 0);
     const place = Array.from({ length: BUTTON.h }, (_, at) => BUTTON.y + at);
     expect(shown()).toEqual(place);
-    // The text it lies over on the picture is on none.
-    expect(canvas.pixels[250]).toBe(PAPER);
+    // The text it lies over on the picture is from the one before.
+    expect(canvas.pixels[250]).toBe(ink(1160 + 250));
     comes(1160, { button: true });
     wheel(150);
     frame();

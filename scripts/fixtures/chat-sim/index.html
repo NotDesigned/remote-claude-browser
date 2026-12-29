@@ -10,8 +10,11 @@
   /chat                          a new chat. The first message goes on at /chat/new-…, in this document
   /chat/garden                   a chat that is under way
   /code                          the coding start page: a field two lines high at least
-  /code/garden                   a coding conversation: its composer is one row until it has two lines
+  /code/garden                   a coding conversation: its composer is one row until it has two lines, and a
+                                 question stays at the top while its answer goes by under it, blurred
 
+  ?lang=zh                       the answers are in Chinese, with headings and lists
+  ?near=<px>                     turns further from the view than this are not in the page (0: all are)
   ?messages=<n>                  turns that are there already (40)
   ?speed=<n>                     words of the answer a second (25)
   ?think=<ms>                    until the answer begins (600)
@@ -38,8 +41,8 @@
   What the real pages have, and this has not:
   - React, which renders between a key and what it changes; several elements for each button, long lists of classes, a
     large script. `work` stands for all that, at one place only.
-  - Turns that leave the page when they are far from the view (scroll/chat.html), blocks of thinking and of tools that
-    open and close, pictures, artifacts and other frames, menus and dialogs in a layer of their own.
+  - Blocks of thinking and of tools that open and close, pictures, artifacts and other frames, menus and dialogs in a
+    layer of their own.
   - Files and pictures in the composer, a long paste that becomes a file, the menu of an "@", dictation
     (composer.html), a spoken conversation. The buttons for these do nothing.
   - Their fonts, their dark look, and whatever moves there bit by bit.

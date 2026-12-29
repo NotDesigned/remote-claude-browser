@@ -283,7 +283,7 @@ it("finds the page that lies under it once no picture has come for a while", () 
       calm: (work) => work(),
       under: () => ({
         ...{ look, show: () => null, stands: () => true },
-        ...{ lost: () => {}, end: () => {} },
+        ...{ lost: () => {}, far: () => {}, end: () => {} },
       }),
     });
     const areas = [{ x: 0, y: 0, w: 800, h: 400, top: 100, max: 900, still: [] }];

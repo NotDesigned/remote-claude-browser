@@ -613,10 +613,10 @@ async function run(scene: Scene, name: "wheels" | "drag") {
   expectation(`${key} ${name}`, `went back by ${back} px`, back! <= MOST_BACK_PX);
   expectation(`${key} ${name}`, `${torn} lines in the wrong place`, torn! <= 2);
   expectation(`${key} ${name}`, `came to rest ${offPage} px off the page`, offPage! <= 2);
-  // Little or nothing tells lines apart that are alike: what no picture shows of them stays blank.
-  if (!args.like && !args.numbered)
-    for (const blank of [blankFirst!, blankWorst!])
-      expectation(`${key} ${name}`, `${blank} % without its lines`, blank <= 10);
+  // Little or nothing tells lines apart that are alike: what no picture has shown of them, as on the first
+  // way over them, stays blank.
+  for (const blank of args.like || args.numbered ? [blankWorst!] : [blankFirst!, blankWorst!])
+    expectation(`${key} ${name}`, `${blank} % without its lines`, blank <= 10);
   if (name === "drag") expectation(`${key} drag`, `glided ${glidePx} px`, glidePx! > 400);
   console.log(
     `${`${key} ${name}`.padEnd(30)} ` +

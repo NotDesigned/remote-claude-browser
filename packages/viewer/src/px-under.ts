@@ -63,6 +63,13 @@ const AROUND_TRIES = 2;
 const ROUGH_STEP = 3;
 /** That takes a while, and is not tried again for each picture. */
 const AGAIN_MS = 500;
+/**
+ * Where the nearest lines say nothing, as code in another font or a picture, lines from all over the picture
+ * do: so many of them together are never this much alike by chance.
+ */
+const ALIKE_MANY = 0.25;
+const CLEARLY_MANY = 0.1;
+const LEAST_MANY = 6;
 
 export interface Rect {
   x: number;
@@ -144,9 +151,10 @@ interface Held {
 export interface Under {
   /**
    * Learns from a picture, which is at `at`, where the page has what the copy has: at its lower end, or
-   * at the upper. `open` is the part of it that is the page's own.
+   * at the upper. `open` is the part of it that is the page's own. Gives how much further down than that the
+   * picture is, where that was only guessed (`far`); null when it does not say.
    */
-  look(picture: HTMLCanvasElement, at: number, down: boolean, open: readonly Rect[]): void;
+  look(picture: HTMLCanvasElement, at: number, down: boolean, open: readonly Rect[]): number | null;
   /**
    * Puts the copy where the page is at `to`. Null when it does not say what is there. Else how much of
    * the picture's end it stands for as well: a line that the picture ends within would be drawn half by
@@ -155,6 +163,11 @@ export interface Under {
   show(to: number): number | null;
   /** The page shows something else than before. */
   lost(): void;
+  /**
+   * It has gone so far from one picture to the next that they have nothing in common: where the next one is
+   * was only guessed, and the copy is looked for further around on it.
+   */
+  far(): void;
   /** Whether the copy still has what scrolls there: a page may put another in its place that looks as it. */
   stands(): boolean;
   /** The scroll is over, and the copy follows the page by itself again. */
@@ -252,11 +265,12 @@ export function alike(said: readonly { words: string; column: number }[]): boole
 export function clearlyBest(
   fits: readonly { off: number; fit: number }[],
   known?: number,
+  { least, clearly } = { least: ALIKE, clearly: CLEARLY },
 ): number | null {
   let best = { off: 0, fit: 0 };
   for (const one of fits) if (one.fit > best.fit) best = one;
   const rivals = fits.filter(({ off }) => Math.abs(off - best.off) > APART_PX);
-  if (best.fit >= ALIKE && !rivals.some(({ fit }) => fit > best.fit - CLEARLY)) return best.off;
+  if (best.fit >= least && !rivals.some(({ fit }) => fit > best.fit - clearly)) return best.off;
   const stays = known !== undefined && Math.abs(best.off - known) <= SAME_PX;
   return stays && best.fit > LEAST_ALIKE ? known : null;
 }
@@ -399,10 +413,10 @@ export function createUnder(
       return place;
     };
     /** How well those of them that come first and have room fit together, that much further down. */
-    const together = (off: number, step: number) => {
-      const some = words.filter((one) => room(one, off)).slice(0, NEAREST);
+    const together = (off: number, step: number, most = NEAREST, least = LEAST_FOUND) => {
+      const some = words.filter((one) => room(one, off)).slice(0, most);
       const all = some.reduce((sum, one) => sum + fit(one, off, step), 0);
-      return { off, fit: some.length < LEAST_FOUND ? 0 : all / some.length };
+      return { off, fit: some.length < least ? 0 : all / some.length };
     };
     return { find, room, together };
   };
@@ -426,6 +440,8 @@ export function createUnder(
   let taken = 0;
   /** The last that was found, which may be so still. */
   let last: Held | null = null;
+  /** What is held is as exact as the pictures say how far they are apart. */
+  let isExact = false;
   let again = 0;
   const topOf = (element: Element) => element.getBoundingClientRect().top + top;
 
@@ -460,12 +476,14 @@ export function createUnder(
       const edges = open.map((box) => (down ? box.y + box.h : box.y));
       const edge = down ? Math.max(...edges) : Math.min(...edges);
       const before = last?.element.isConnected ? last : null;
-      const sure = before !== null && before === held;
+      const stays = before !== null && before === held;
+      const sure = stays && isExact;
       const known = before === null ? null : before.at - at - topOf(before.element);
       if (sure && Math.abs(before.at - at - edge) < FAR_PX) {
         taken = toGap(edge - known!, down);
-        return;
+        return 0;
       }
+      const isGuessed = stays && !isExact;
       /** What the page has where, if it has what is near the edge about `by` further down. */
       const near = (by: number, reach: number): Held | null => {
         const end = edge - by;
@@ -491,22 +509,61 @@ export function createUnder(
           .reduce((best, one) => (one.fit > best.fit ? one : best));
         const exactly = off + peak(together(off - 1, 1).fit, fit, together(off + 1, 1).fit);
         const nearest = words.filter((one) => room(one, off)).slice(0, LEAST_FOUND + 1);
+        const isKnown = known !== null && Math.abs(rough - known) <= SAME_PX;
         const there = nearest.filter(
-          (one) => rough === known || find(one, off - SAME_PX, off + SAME_PX) !== null,
+          (one) => isKnown || find(one, off - SAME_PX, off + SAME_PX) !== null,
         );
         const next = there.find((one) => nearest.indexOf(one) < 2);
         if (next === undefined || there.length < LEAST_FOUND) return null;
         const { element, top, low } = next;
         // Where the pictures were found to be since may be amiss, a little more each time.
-        const stays = rough === known && Math.abs(exactly + low - by) < SAME_PX;
-        return { element, at: top + (stays ? by : exactly + low) + at };
+        const isThere = isKnown && (fit < ALIKE || Math.abs(exactly + low - known) < SAME_PX);
+        return { element, at: top + (isThere ? known : exactly + low) + at };
+      };
+      /** The same by lines from all over the picture: those near its edge may say nothing. */
+      const byMany = (by: number, reach: number): Held | null => {
+        const words = wordsBetween(area.y - by, area.y + area.h - by, spreadLines);
+        if (words.length < LEAST_MANY) return null;
+        words.sort((a, b) => Math.abs(a.y + by - edge) - Math.abs(b.y + by - edge));
+        const { find, together } = finder(words, picture, open);
+        /** Where so many of the nearest are: a line may be broken otherwise here, further from the edge. */
+        const placeOf = (most: number) =>
+          clearlyBest(
+            Array.from({ length: 2 * reach + 1 }, (_, at) =>
+              together(Math.round(by) - reach + at, ROUGH_STEP, most, LEAST_MANY),
+            ),
+            undefined,
+            { least: ALIKE_MANY, clearly: CLEARLY_MANY },
+          );
+        const off = placeOf(LEAST_MANY) ?? placeOf(words.length);
+        if (off === null) return null;
+        const there = words.flatMap((one) => {
+          const place = find(one, off - SAME_PX, off + SAME_PX);
+          return place === null ? [] : [{ ...one, place }];
+        });
+        if (there.length < LEAST_FOUND) return null;
+        const { element, top, low, place } = there.reduce((a, b) =>
+          Math.abs(b.y + off - edge) < Math.abs(a.y + off - edge) ? b : a,
+        );
+        return { element, at: top + place + low + at };
       };
       held = null;
+      const isTried = performance.now() < again;
       const reach = sure ? REACH_PX : FIRST_REACH_PX;
       for (const by of guesses(picture, edge, open, known ?? 0))
         if ((held = near(by, reach)) !== null) break;
+      if (!sure && !isTried) held ??= byMany(known ?? 0, FIRST_REACH_PX);
+      isExact = held !== null || sure;
+      // What was found stays there until it is found elsewhere.
+      if (stays) held ??= before;
       last = held ?? before;
-      if (held !== null) taken = toGap(edge - (held.at - at - topOf(held.element)), down);
+      if (held === null) return null;
+      const off = held.at - at - topOf(held.element);
+      taken = toGap(edge - off, down);
+      if (!isExact) return null;
+      const amiss = isGuessed ? known! - off : 0;
+      held.at += amiss;
+      return amiss;
     },
     show(to) {
       if (held === null || !held.element.isConnected) return null;
@@ -520,6 +577,10 @@ export function createUnder(
     },
     lost() {
       held = null;
+    },
+    far() {
+      isExact = false;
+      again = 0;
     },
     stands: () => scroller.isConnected && scroller.ownerDocument.defaultView !== null,
     end: options.released,

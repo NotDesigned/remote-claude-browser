@@ -3,8 +3,8 @@
  *
  * A wheel or a finger moves what scrolls of the picture (`px-areas`) at once, in this frame of the
  * screen, while its message is still on the way. What comes into view that way and is not on the
- * picture is left open, for page mode's copy of the page under it (px-under.ts); where that cannot
- * say what is there, it is blank paper, never a guess. Each picture that comes back says by itself how
+ * picture is there from the pictures before (px-tape.ts), or is left open, for page mode's copy of the page
+ * under it (px-under.ts); where that cannot say what is there, it is blank paper, never a guess. Each picture that comes back says by itself how
  * far it has scrolled from the one before (px-shift.ts), and is drawn where it belongs: exactly under
  * what was moved ahead of it. Once the page has taken every wheel, both show the same place, and the
  * picture is drawn plainly again.
@@ -34,6 +34,7 @@ import {
   type Marks,
   type Part,
 } from "./px-shift";
+import { createTape } from "./px-tape";
 import type { Rect, Under } from "./px-under";
 
 /** No word from the page this long after a wheel: the link, or the page, is gone. */
@@ -47,6 +48,8 @@ const DISTRUST_MS = 30_000;
 const DISTRUST_PX = 100;
 /** The page rounds each step for itself: a place found is off from what it was told by up to this. */
 const AMISS_PX = 24;
+/** Two pictures with less of their text in common than this do not say how far they are apart. */
+const LEAST_COMMON = 0.15;
 /** The browser's own bar shades the first rows of a picture, as what lies over it does those beside. */
 const EDGE_ROWS = 3;
 /** The way back from where the page did not go. */
@@ -99,6 +102,9 @@ export function without(box: Rect, holes: readonly Rect[]): Rect[] {
     });
   return left;
 }
+
+const largest = (boxes: readonly Rect[]): Rect | undefined =>
+  [...boxes].sort((a, b) => b.w * b.h - a.w * a.h)[0];
 
 /** The area a wheel at the point scrolls that way, or null when it is not known to scroll any. */
 export function areaAt(
@@ -216,6 +222,8 @@ interface Scroll extends Shown {
   under?: Under | null;
   /** The picture whose text is moved has not said yet where the copy is to be. */
   unseen: boolean;
+  /** Where this picture and those after it are is a guess: they have nothing in common with the one before. */
+  guessed: number | null;
   /** The picture has been drawn where the hand is. */
   moved: boolean;
   paper: string;
@@ -246,6 +254,12 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
   let start = { x: 0, y: 0 };
   let sampler: HTMLCanvasElement | null = null;
   const spare: HTMLCanvasElement[] = [];
+  const tape = createTape(createCanvas);
+  /** Keeps what of a picture is text, as far as the page has said what that is. */
+  const keep = ({ picture, at, open }: Shown & { open: readonly Rect[] }) => {
+    const box = largest(open);
+    if (box) tape.add(picture, size(), at, box);
+  };
   /** The copy whose place was found on the newest picture. */
   let prepared: { area: ScrollArea; nth: number; under: Under } | null = null;
 
@@ -390,8 +404,16 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       if (current.under === undefined)
         current.under =
           foundFor(current) ?? options.under?.(start.x, start.y, current.area) ?? null;
-      if (text.open.length > 0)
-        current.under?.look(text.picture, text.at, shown > text.at, text.open);
+      if (text.open.length > 0 && text.nth >= (current.guessed ?? 0)) {
+        const amiss =
+          current.under?.look(text.picture, text.at, shown > text.at, text.open) ?? null;
+        if (amiss !== null && current.guessed !== null) {
+          for (const one of new Set([current, text, asked]))
+            if (one !== null && one.nth >= current.guessed) one.at += amiss;
+          tape.rebase(-amiss);
+          current.guessed = null;
+        }
+      }
       current.unseen = false;
     }
     current.moved = true;
@@ -407,18 +429,19 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     const edge = lies ? Math.round(EDGE_ROWS * scaleY) : 0;
     const end = Math.max(edge, Math.round((taken ?? 0) * scaleY));
     const above = shown > text.at ? edge : end;
+    // Only text, and what of it lands where the area is open now.
+    const parts = text.open.map(pixels).flatMap((from) => {
+      const left = { ...from, y: from.y + offset + above, h: from.h - edge - end };
+      return open.flatMap((to) => intersection(left, to) ?? []);
+    });
+    const rest = open.flatMap((box) => without(box, parts));
+    tape.draw(canvas, page, shown, rest, lies ? Math.max(EDGE_ROWS, taken) : 0);
     // The newest picture may have more pixels: one of a still page has.
     const [across, down] = [text.picture.width / canvas.width, text.picture.height / canvas.height];
-    for (const from of text.open.map(pixels))
-      for (const to of open) {
-        // Only text, and what of it lands where the area is open now.
-        const left = { ...from, y: from.y + offset + above, h: from.h - edge - end };
-        const part = intersection(left, to);
-        if (part === null) continue;
-        const { x, y, w, h } = part;
-        const source = [x * across, (y - offset) * down, w * across, h * down] as const;
-        context.drawImage(text.picture, ...source, x, y, w, h);
-      }
+    for (const { x, y, w, h } of parts) {
+      const source = [x * across, (y - offset) * down, w * across, h * down] as const;
+      context.drawImage(text.picture, ...source, x, y, w, h);
+    }
   };
 
   const redraw = (current: Scroll) => {
@@ -461,6 +484,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     const last = scroll;
     const { area, at } = last;
     last.under?.show(at);
+    tape.rebase(at);
     drop();
     // Until the page says so itself. It may have since the scroll began, for the same box.
     for (const now of areas) if (sameBox(now, area)) now.top = Math.max(0, area.top + at);
@@ -522,6 +546,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     if (open.length === 0) return false;
     start = { x, y };
     const { width, height } = canvas;
+    const page = size();
     const rows = rowsOf(height, area);
     const newest: Shown = {
       ...{ nth: pictures, at: 0 },
@@ -538,6 +563,10 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     asked = asked && next !== null ? { ...asked, at: next } : null;
     const before = answered;
     answered = null;
+    const seen = largest(text.open.length > 0 ? text.open : open);
+    if (seen) tape.begin(newest.picture, page, seen);
+    else tape.clear();
+    keep(text);
     scroll = {
       ...newest,
       area,
@@ -555,6 +584,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       marks,
       before: null,
       unseen: true,
+      guessed: null,
       moved: false,
       paper: paperColour(pixels),
       toldAt: now(),
@@ -635,6 +665,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       asked = null;
       if (now && scroll) {
         scroll.text = { ...now, open: textIn(scroll.area) };
+        keep(scroll.text);
         scroll.unseen = true;
         schedule();
       } else answered = now ?? answered;
@@ -679,6 +710,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       const page = size();
       if (Math.abs(width / height - page.width / page.height) > 0.01) {
         // The page has another shape now: this picture is of another layout.
+        tape.clear();
         drop();
         discard(current);
         return false;
@@ -712,8 +744,16 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       current.marks = marks;
       current.before = typeof shift === "number" ? { marks: before, shift } : null;
       current.at += moved;
-      if (shift === null) {
+      const seen = largest(current.open)?.h ?? 0;
+      const isFar = seen - Math.abs(expected) < seen * LEAST_COMMON;
+      if (shift === null && (isFar || current.guessed !== null)) {
+        // Nor could there be any text of the picture before on it, wherever it is.
+        tape.clear();
+        current.under?.far();
+        current.guessed = pictures;
+      } else if (shift === null) {
         // No text of the page before.
+        tape.clear();
         current.under?.lost();
         current.text = { picture: next, nth: pictures, at: current.at, open: [] };
         asked = null;
@@ -740,6 +780,9 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       return true;
     },
     // The picture is whole again, as it may be shown once more (KEPT_PICTURES).
-    dispose: end,
+    dispose() {
+      end();
+      tape.clear();
+    },
   };
 }
