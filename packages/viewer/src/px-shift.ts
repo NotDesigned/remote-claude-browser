@@ -44,6 +44,11 @@ const UNLIKELY = 0.15;
 /** Of the rows compared, those that must be on both pictures; one that is not says a little against it. */
 const LEAST_OVERLAP = 0.1;
 const UNSEEN = 0.05;
+/**
+ * The few rows say more against it: where hardly any is on both pictures, those may all be blank, and
+ * such a place puts out none that may be the right one at all.
+ */
+const ROUGH_UNSEEN = SAME_ROWS + SAME_PAGE - ROUGH_MARGIN;
 
 /** A picture's part that scrolls, as `rows` rows of samples: of brightness, and then of colour. */
 export interface Marks {
@@ -189,7 +194,7 @@ export function shiftBetween(
     for (const shift of shifts) {
       const found = place(shift, rough, least + margin);
       if (found === null) continue;
-      least = Math.min(least, found.off + found.unseen);
+      least = Math.min(least, found.off + contrast * ROUGH_UNSEEN * (1 - found.share));
       likely.push(found);
     }
     likely.sort((a, b) => a.off - b.off);

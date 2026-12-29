@@ -9,10 +9,12 @@ import { devices, type CDPSession } from "playwright";
 import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { startChatSim } from "./lib/chat-sim.mts";
 import { startE2EGateway } from "./lib/e2e-gateway.mts";
+import { needsEncoder } from "./lib/encoder.mts";
 import { openViewer } from "./lib/viewer-page.mts";
 import { delay, watchdog } from "./lib/wait.mts";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through scripts/limited-run.sh");
+needsEncoder();
 const { values: args } = parseArgs({ options: { device: { type: "string" } } });
 const timer = watchdog(240_000);
 const LINK = { rttMs: 130, jitterMs: 6, stallRate: 0, lossRate: 0 };

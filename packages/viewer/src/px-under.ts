@@ -500,12 +500,12 @@ export function createUnder(
       return place;
     };
     /** How well those of them that come first and have room fit together, that much further down. */
-    const together = (off: number, step: number, most = NEAREST, least = LEAST_FOUND) => {
+    const together = (off: number, step: number, most = NEAREST) => {
       const some = words.filter((one) => room(one, off)).slice(0, most);
       const all = some.reduce((sum, one) => sum + fit(one, off, step), 0);
-      return { off, fit: some.length < least ? 0 : all / some.length };
+      return { off, fit: some.length < LEAST_FOUND ? 0 : all / some.length };
     };
-    return { find, room, together };
+    return { find, fit, room, together };
   };
 
   let least: boolean | undefined;
@@ -523,7 +523,7 @@ export function createUnder(
   /**
    * By how much of a pixel the page and its copy may be further apart with each one near the edge of a picture,
    * where no words are found: in another font lines may be higher here, or lower, unless the page itself says how
-   * high they are. `known`: the copy is so much further up.
+   * high they are. Null where nothing says it. `known`: the copy is so much further up.
    */
   const strayNear = (
     picture: HTMLCanvasElement,
@@ -531,8 +531,7 @@ export function createUnder(
     down: boolean,
     known: number,
     open: readonly Rect[],
-  ): number => {
-    const unknown = MOST_OFF_PX / (area.h * MOST_MISSED);
+  ): number | null => {
     const range = scroller.ownerDocument.createRange();
     const [from, to] = down ? [edge - area.h / 2, edge] : [edge, edge + area.h / 2];
     const view = scroller.ownerDocument.defaultView!;
@@ -548,7 +547,7 @@ export function createUnder(
         if (isOpen && box.width >= 1) rows.push({ y, box, element: text.parentElement! });
       }
     }
-    if (rows.length === 0) return unknown;
+    if (rows.length === 0) return null;
     rows.sort((a, b) => (down ? b.y - a.y : a.y - b.y));
     // Beside them there may be another column.
     let block = rows[0]!.element;
@@ -563,7 +562,7 @@ export function createUnder(
     );
     if (isGiven && !hasLeastSize()) return 0;
     const lines = evenLines(own.map(({ y }) => y));
-    if (lines === null) return unknown;
+    if (lines === null) return null;
     const width = Math.min(PITCH_WIDTH_PX, Math.round(column.width));
     const height = Math.round(lines.to - lines.from + lines.pitch);
     const scale = picture.width / options.width();
@@ -573,7 +572,7 @@ export function createUnder(
     ) as [number, number, number, number];
     pad.drawImage(picture, ...part, 0, 0, width, height);
     const pitch = pitchOf(inkOf(grey()), lines.pitch);
-    if (pitch === null) return unknown;
+    if (pitch === null) return null;
     const stray = Math.abs(pitch / lines.pitch - 1);
     // The rows of a picture do not say it more exactly.
     return stray * area.h < MOST_OFF_PX ? 0 : stray;
@@ -607,6 +606,8 @@ export function createUnder(
   let asked = { edge: 0, down: false };
   /** By so much the copy may be off by now, for all that was looked at since something was found. */
   let off = 0;
+  /** By how much with each pixel where nothing says it. */
+  const unknown = MOST_OFF_PX / (area.h * MOST_MISSED);
   let again = 0;
   const topOf = (element: Element) => element.getBoundingClientRect().top + top;
 
@@ -691,23 +692,30 @@ export function createUnder(
         const words = wordsBetween(area.y - by, area.y + area.h - by, spreadLines);
         if (words.length < LEAST_FOUND) return null;
         words.sort((a, b) => Math.abs(a.y + by - edge) - Math.abs(b.y + by - edge));
-        const { find, together } = finder(words, picture, open);
-        // Among much code there may be few that can be found at all: those must be all the more alike.
-        const [some, least, clearly, each] =
-          words.length < LEAST_MANY
-            ? [LEAST_FOUND, ALIKE_ALONE, CLEARLY, ALIKE_ALONE]
-            : [LEAST_MANY, ALIKE_MANY, CLEARLY_MANY, ALIKE];
+        const { find, fit, room } = finder(words, picture, open);
+        const mean = (all: number[]) => all.reduce((sum, one) => sum + one, 0) / all.length;
+        const isFew = (off: number) => words.filter((one) => room(one, off)).length < LEAST_MANY;
+        const fitAt = (off: number, most: number) => {
+          const some = words.filter((one) => room(one, off)).slice(0, most);
+          const fits = some.map((one) => fit(one, off, ROUGH_STEP));
+          if (!isFew(off)) return mean(fits);
+          // Among much code there may be few that can be found at all: those must be all the more alike.
+          const best = fits.sort((a, b) => b - a).slice(0, LEAST_FOUND);
+          return best.length === LEAST_FOUND && mean(best) >= ALIKE_ALONE ? mean(best) : 0;
+        };
         /** Where so many of the nearest are: a line may be broken otherwise here, further from the edge. */
         const placeOf = (most: number) =>
           clearlyBest(
-            Array.from({ length: 2 * reach + 1 }, (_, at) =>
-              together(Math.round(by) - reach + at, ROUGH_STEP, most, some),
-            ),
+            Array.from({ length: 2 * reach + 1 }, (_, at) => {
+              const off = Math.round(by) - reach + at;
+              return { off, fit: fitAt(off, most) };
+            }),
             undefined,
-            { least, clearly },
+            { least: ALIKE_MANY, clearly: CLEARLY_MANY },
           );
         const off = placeOf(LEAST_MANY) ?? placeOf(words.length);
         if (off === null) return null;
+        const each = isFew(off) ? ALIKE_ALONE : ALIKE;
         const there = words.flatMap((one) => {
           const place = find(one, off - SAME_PX, off + SAME_PX, 1, each);
           return place === null ? [] : [{ ...one, place }];
@@ -734,13 +742,17 @@ export function createUnder(
       if (!isMissed) off = 0;
       else if (held !== null && !isGuessed) {
         const by = held.at - at - topOf(held.element);
-        const isTurned = asked.down !== down;
-        const way = Math.abs(
-          (wasMissed && !isTurned && !isNew ? asked.edge : held.line) - at - edge,
-        );
-        // All of this picture was looked at. Between two of them the hand may have gone far, over what was not.
-        const seen = isNew || isTurned ? way : Math.min(FAR_PX, way);
-        off = (isNew || isTurned ? 0 : off) + seen * strayNear(picture, edge, down, by, open);
+        const stray = strayNear(picture, edge, down, by, open);
+        const far = Math.abs(held.line - at - edge);
+        // From what was found on, if this picture says it of all that. Else the hand may have gone far since the
+        // last one, over what none was asked about.
+        const isSeen = stray !== null && far <= area.h;
+        const from = wasMissed ? asked.edge : held.line;
+        const way = Math.min(FAR_PX, Math.abs(from - at - edge));
+        off =
+          isSeen || isNew || asked.down !== down
+            ? far * (stray ?? unknown)
+            : off + way * (stray ?? unknown);
       }
       asked = { edge: at + edge, down };
       if (off > MOST_OFF_PX) held = null;

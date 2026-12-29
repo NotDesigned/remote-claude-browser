@@ -64,6 +64,20 @@ describe("how far a picture has scrolled", () => {
       expect(shiftBetween(before, picture(600, text, 1000 + shift), all)).toBe(shift);
   });
 
+  it("is found where all that another place has in common is a few rows that look blank at first", () => {
+    // At its top there is what a quick look at a few columns misses, and at its end nothing.
+    const dots = (y: number) => (column: number) =>
+      column < 40 && column % 4 > 0 && y % 8 < 4 ? 30 : 250;
+    const page = (y: number) => (y < 90 ? dots(y) : y > 510 ? () => 250 : text(y));
+    // The page stands between two rows of the picture.
+    const between = (y: number) => (column: number) =>
+      0.8 * page(y)(column) + 0.2 * page(y + 1)(column);
+    for (const shift of [0, 30, -40]) {
+      const [before, after] = [picture(600, page), picture(600, between, shift)];
+      expect(shiftBetween(before, after, { ...all, low: -60, high: 60 })).toBe(shift);
+    }
+  });
+
   it("is looked for where the page should be first, which takes a part of the time", () => {
     const [before, after] = [picture(600, text, 1000), picture(600, text, 1037)];
     const looks = (options: Partial<typeof all>) => {

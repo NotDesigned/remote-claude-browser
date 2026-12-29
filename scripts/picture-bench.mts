@@ -37,6 +37,7 @@ import { percentile } from "./lib/ack-harness.mts";
 import { writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 import { freePort, startE2EGateway } from "./lib/e2e-gateway.mts";
+import { needsEncoder } from "./lib/encoder.mts";
 import { slowProxy, type SlowProxy } from "./lib/slow-link.mts";
 import { delay, waitFor, watchdog } from "./lib/wait.mts";
 
@@ -101,6 +102,7 @@ if (args.compare) {
   process.exit(0);
 }
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through scripts/limited-run.sh");
+if (args.path !== "jpeg") needsEncoder();
 /** The browser that is read off a display has one, never the desktop this was started from. */
 const display = args.path!.includes("grab") ? await ownDisplay() : undefined;
 
