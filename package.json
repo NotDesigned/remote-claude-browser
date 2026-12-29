@@ -52,7 +52,7 @@
     "test:picture-rest": "bash scripts/limited-run.sh tsx scripts/picture-rest-smoke.mts",
     "test:picture-read": "bash scripts/limited-run.sh tsx scripts/picture-read-smoke.mts",
     "test:picture-tabs": "bash scripts/limited-run.sh tsx scripts/picture-tabs-smoke.mts",
-    "test:picture-scroll": "bash scripts/limited-run.sh bash -c 'for page in \"--only wheel,drag\" \"--only drag --framed\" \"--only drag --like --rtt 130\" \"--only drag --numbered --rtt 130\" \"--only wheels --device desktop --rtt 130\"; do tsx scripts/picture-bench.mts --check --path cast --device phone --rtt 300 --loss 0 --rounds 2 --cpus 0 $page || failed=1; done; exit ${failed:-0}'",
+    "test:picture-scroll": "bash scripts/limited-run.sh bash -c 'for page in \"--only wheel,drag\" \"--only drag --framed\" \"--only drag --like --rtt 130\" \"--only drag --numbered --rtt 130\" \"--only wheels --device desktop --rtt 130\" \"--only changes --rtt 130\" \"--only changes --numbered --device desktop --rtt 130\"; do tsx scripts/picture-bench.mts --check --path cast --device phone --rtt 300 --loss 0 --rounds 2 --cpus 0 $page || failed=1; done; exit ${failed:-0}'",
     "test:mobile-input": "bash scripts/limited-run.sh tsx scripts/mobile-input-smoke.mts",
     "test:composer-input": "bash scripts/limited-run.sh tsx scripts/composer-input-smoke.mts",
     "test:input-races": "bash scripts/limited-run.sh tsx scripts/input-races-smoke.mts",

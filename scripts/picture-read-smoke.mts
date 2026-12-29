@@ -1,8 +1,7 @@
 // Somebody reads a long conversation on its picture (fixtures/chat-sim, a coding one, in Chinese): up over what
 // they have not seen yet, back down over what they have just read, up and down in turn. In every frame of the
-// screen the text goes on without a hole. What no picture has shown is there from the page under the picture
-// (px-under.ts), though its code is drawn with another font here, as on most people's computers, and what one has
-// shown is there from the pictures before (px-tape.ts).
+// screen the text goes on without a hole. What the last picture does not show is there from the page under it
+// (px-under.ts), though its code is drawn with another font here, as on most people's computers.
 //
 //   pnpm run test:picture-read [--device phone|computer]
 import { parseArgs } from "node:util";
