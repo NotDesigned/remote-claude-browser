@@ -36,7 +36,7 @@ import { ClientSessionError } from "../session/clients";
 import type { ClientSessions, SessionRuntimeRegistry } from "../session/runtime-registry";
 import { createRoleManager, type RoutedUp } from "./roles";
 import { createWsServer, type ViewerUp } from "./server";
-import { micLine } from "./viewer-log";
+import { atMost, micLine } from "./viewer-log";
 import type { ViewerConn, ViewerConnOpts } from "./viewerconn";
 
 /** A session that is only not there at this moment, or not this page's any more: it finds out. */
@@ -119,6 +119,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
   const viewers = new Map<string, Connection>();
   /** Tabs whose page is using its microphone (and their session), for a viewer that connects. */
   const micTabs = new Map<string, string>();
+  const logMic = atMost(10, (line) => console.log(line));
   let nextViewer = 1;
   const hasViewer = (sid: string) =>
     [...viewers.values()].some((connection) => connection.sid === sid);
@@ -242,11 +243,11 @@ export function createViewerHub(deps: ViewerHubDeps) {
       case "mic-pcm":
         if (message.report === undefined)
           sendVoice(runtime.account, message.tab, { pcm: message.pcm });
-        else console.log(micLine(runtime.sid, message.report));
+        else logMic(runtime.sid, micLine(runtime.sid, message.report));
         return;
       case "mic-state":
         if (!message.ok) {
-          console.log(`voice: ${runtime.sid} microphone was not allowed, or there is none`);
+          logMic(runtime.sid, `voice: ${runtime.sid} microphone was not allowed, or there is none`);
           micTabs.delete(message.tab);
         }
         sendVoice(runtime.account, message.tab, { state: message.ok });

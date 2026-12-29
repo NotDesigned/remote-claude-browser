@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import WebSocket from "ws";
 import { afterEach, expect, it, vi } from "vitest";
 import { createWsServer, KEEPALIVE_MS, type WsServer } from "./server";
-import { closedBy, micLine, span, viewerLog } from "./viewer-log";
+import { atMost, closedBy, micLine, span, viewerLog } from "./viewer-log";
 
 const PHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 Safari/604.1";
 
@@ -144,4 +144,20 @@ it("says how a capture of the microphone went, and nothing that is not of the ki
   const other = { isOn: true, seconds: "1\n2", level: "what I said", route: ["webrtc"] };
   expect(micLine("client-1", other)).toBe(nothing("is"));
   expect(micLine("client-1", null)).toBe(nothing("was"));
+});
+
+it("writes no more than some lines a minute for a session, however many its page sends", () => {
+  const lines: string[] = [];
+  let at = 0;
+  const log = atMost(
+    3,
+    (line) => lines.push(line),
+    () => at,
+  );
+  for (let line = 0; line < 100; line++) log("a", `a ${line}`);
+  log("b", "b");
+  expect(lines).toEqual(["a 0", "a 1", "a 2", "b"]);
+  at = 61_000;
+  log("a", "a later");
+  expect(lines.at(-1)).toBe("a later");
 });

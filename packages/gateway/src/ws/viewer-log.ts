@@ -81,6 +81,18 @@ export function micLine(sessionId: string, given: { [Of in keyof MicReport]?: un
   );
 }
 
+/** No more lines than so many a minute for each session: how many a page sends is its own. */
+export function atMost(lines: number, write: (line: string) => void = console.log, now = Date.now) {
+  const last = new Map<string, number[]>();
+  return (sessionId: string, line: string): void => {
+    for (const [id, at] of last) if (now() - at.at(-1)! > 60_000) last.delete(id);
+    const recent = (last.get(sessionId) ?? []).filter((at) => now() - at < 60_000);
+    if (recent.length >= lines) return;
+    last.set(sessionId, [...recent, now()]);
+    write(line);
+  };
+}
+
 export function span(ms: number): string {
   const seconds = ms / 1000;
   if (seconds < 10) return `${seconds.toFixed(1)} s`;

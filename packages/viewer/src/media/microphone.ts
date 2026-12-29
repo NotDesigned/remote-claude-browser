@@ -19,13 +19,20 @@ import {
 const CAPTURE_FRAME_SAMPLES = 2048;
 /** How often it is looked at. */
 const LOOK_MS = 500;
-/** Without a frame for so many looks it is set up anew. */
-const STALLED_LOOKS = 2;
-/** Nothing but silence since it opened, for so many: once more from the start, and then it is said. */
-const SILENT_LOOKS = 6;
-const SAID_LOOKS = 12;
-/** So often in a row, until sound comes, the person touches the page or comes back to it. */
-const MAX_TRIES = 4;
+/**
+ * Without a frame for so many looks it is set up anew, each time after more of them, and no more after the
+ * last until sound comes, the person touches the page or comes back to it. In a fresh context the first
+ * time: a headset takes seconds to give its first sound, and begins again as it is asked again.
+ */
+const STALLED_LOOKS = [2, 10, 20, 40];
+/** One that the device has ended, or muted, is not waited for. */
+const CUT_LOOKS = 2;
+/** Nothing but silence, for so many: the person is told, and the device asked again. */
+const SILENT_LOOKS = 16;
+/** The page waits for an answer no longer than a minute (agent/src/voice.ts): a later yes is for nobody. */
+const LATE_MS = 55_000;
+/** A question that has no answer for so long may never get one, and another is not to wait for it. */
+const FORGOTTEN_MS = 10_000;
 /** Less than one step of 16 bits, as of a microphone that is muted: a quiet room is louder. */
 const SILENT_PEAK = 1e-5;
 const LOUD_PEAK = 0.05;
@@ -80,6 +87,8 @@ export interface MicrophoneOptions {
   recording(on: boolean): void;
   /** Nobody looks at the page: a computer's goes on in the background, a phone's may stand still. */
   isHidden(): boolean;
+  /** Something is heard in the context there is. */
+  isPlaying(): boolean;
   /** It is on and gives nothing but silence, or is heard again. */
   onSilent(silent: boolean): void;
 }
@@ -113,7 +122,8 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
   let context: AudioContext | null = null;
   let unplug: (() => void) | null = null;
   /** The device is asked: one question at a time, whose answer is for who wants it by then. */
-  let isAsking = false;
+  let question: { since: number } | null = null;
+  const isAsking = () => question !== null && Date.now() - question.since < FORGOTTEN_MS;
   let timer: ReturnType<typeof setTimeout> | null = null;
   /** Since the last look, and for how many looks there was nothing. */
   let came = { frames: 0, peak: 0 };
@@ -121,6 +131,11 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
   let silent = 0;
   let hasSound = false;
   let tries = 0;
+  /** The person is told that it gives nothing. */
+  let isSaid = false;
+  const say = (silent: boolean) => {
+    if (isSaid !== silent) options.onSilent((isSaid = silent));
+  };
 
   const stopTracks = (given: MediaStream | null) => {
     for (const track of given?.getTracks() ?? []) track.stop();
@@ -136,9 +151,18 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
     timer = setTimeout(look, LOOK_MS);
   };
 
-  const record = (given: MediaStream, fresh: boolean) => {
+  /** One that cannot be recorded in this context is looked at as any other that gives nothing. */
+  const record = (given: MediaStream, isFresh: boolean) => {
+    watch();
+    try {
+      plug(given, isFresh);
+    } catch {
+      unplug = null;
+    }
+  };
+  const plug = (given: MediaStream, isFresh: boolean) => {
     unplug?.();
-    const within = (context = options.context(fresh));
+    const within = (context = options.context(isFresh));
     const source = within.createMediaStreamSource(given);
     const processor = within.createScriptProcessor(CAPTURE_FRAME_SAMPLES, 1, 1);
     const downsample = createDownsampler(within.sampleRate, VOICE_SAMPLE_RATE);
@@ -160,42 +184,54 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
       processor.disconnect();
       source.disconnect();
     };
-    watch();
   };
 
-  const ask = async () => {
-    if (isAsking) return;
-    isAsking = true;
+  const isLate = ({ isTold, since }: Wanted) => !isTold && Date.now() - since > LATE_MS;
+  const ask = async (isFresh: boolean) => {
+    if (isAsking()) return;
+    const mine = (question = { since: Date.now() });
     release();
     let given: MediaStream | null = null;
+    let isRefused = false;
     try {
       given = await options.getUserMedia({ audio: { ...MIC_CONSTRAINTS } });
-    } catch {
+    } catch (error) {
       // Not allowed, or there is none.
+      isRefused = (error as Error | null)?.name === "NotAllowedError";
     }
-    isAsking = false;
+    // Another was asked since: the first yes is taken.
+    if (question !== mine && (given === null || stream !== null)) return stopTracks(given);
+    question = null;
     if (wanted === null) return stopTracks(given);
-    const { tab, isTold, renewed } = wanted;
+    const { tab, isTold } = wanted;
+    if (isLate(wanted)) {
+      stopTracks(given);
+      given = null;
+    }
     if (given !== null) {
       stream = given;
       options.recording(true);
-      record(given, renewed > 0);
+      record(given, isFresh);
       wanted.isTold = true;
       if (!isTold) options.send({ t: "mic-state", tab, ok: true });
-    } else if (!isTold) {
+    } else if (!isTold || isRefused) {
       end();
       options.send({ t: "mic-state", tab, ok: false });
+      // Taken away in the middle: the page may show it as on, and nobody is asked over and over.
+      say(isTold);
     }
   };
 
   /** Set up anew: in a fresh context first, and with another answer of the device after that. */
   const renew = (isDeaf: boolean) => {
-    if (wanted === null || isAsking || tries >= MAX_TRIES) return;
+    if (wanted === null || isAsking() || tries >= STALLED_LOOKS.length) return;
+    // What plays goes on where frames come: it is not the context that is dead.
+    const isFresh = stalled > 0 || !options.isPlaying();
     tries += 1;
     wanted.renewed += 1;
     stalled = 0;
-    if (isDeaf || tries % 2 === 0 || stream === null) void ask();
-    else record(stream, true);
+    if (isDeaf || tries % 2 === 0 || stream === null) void ask(isFresh);
+    else record(stream, isFresh);
   };
 
   function look() {
@@ -203,28 +239,30 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
     watch();
     const { frames, peak } = came;
     came = { frames: 0, peak: 0 };
-    if (isAsking || options.isHidden()) return;
+    if (options.isHidden()) return;
     const track = stream?.getAudioTracks()[0];
     const isCut = track?.readyState === "ended" || track?.muted === true;
     stalled = frames === 0 ? stalled + 1 : 0;
     // As after a call: it may go on by itself, once it is told to.
     if (stalled === 1 && context?.state !== "running")
       void context?.resume().catch(() => undefined);
-    if (peak > SILENT_PEAK) {
-      if (silent >= SAID_LOOKS) options.onSilent(false);
-      silent = tries = 0;
-      hasSound = true;
-      return;
-    }
+    const isHeard = peak > SILENT_PEAK;
+    hasSound ||= isHeard;
     // Who has been heard may well say nothing for a while.
-    if (hasSound && stalled === 0 && !isCut) return void (silent = 0);
+    if (isHeard || (hasSound && stalled === 0 && !isCut)) {
+      if (isHeard) tries = 0;
+      silent = 0;
+      return say(false);
+    }
     silent += 1;
-    if (silent === SAID_LOOKS) {
-      options.onSilent(true);
+    if (silent === SILENT_LOOKS) {
+      say(true);
       report(wanted, true);
     }
-    if (stalled >= STALLED_LOOKS) renew(isCut);
-    else if (silent === SILENT_LOOKS || (isCut && silent === STALLED_LOOKS)) renew(true);
+    const most = isCut ? CUT_LOOKS : (STALLED_LOOKS[tries] ?? Infinity);
+    if (stalled >= most) renew(isCut);
+    else if (stalled === 0 && (silent === SILENT_LOOKS || (isCut && silent === CUT_LOOKS)))
+      renew(true);
   }
 
   const report = ({ tab, since, frames, held, peak, renewed }: Wanted, isOn: boolean) => {
@@ -241,23 +279,23 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
   };
 
   function end() {
+    say(false);
     if (wanted === null) return;
     if (wanted.isTold) report(wanted, false);
     wanted = null;
     if (timer !== null) clearTimeout(timer);
     release();
     context = null;
-    if (silent >= SAID_LOOKS) options.onSilent(false);
     options.recording(false);
   }
 
   return {
     set(tab, on) {
       if (!on) {
-        if (wanted?.tab === tab) end();
+        if (wanted === null || wanted.tab === tab) end();
         return;
       }
-      if (wanted?.tab === tab) {
+      if (wanted?.tab === tab && !isLate(wanted)) {
         if (wanted.isTold) options.send({ t: "mic-state", tab, ok: true });
         return;
       }
@@ -266,17 +304,18 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
       came = { frames: 0, peak: 0 };
       stalled = silent = tries = 0;
       hasSound = false;
-      void ask();
+      if (isAsking()) timer = setTimeout(() => void ask(false), FORGOTTEN_MS);
+      else void ask(false);
     },
     end,
     isOn: () => wanted !== null,
     touched(isDead) {
-      if (!isDead && stalled < STALLED_LOOKS) return;
+      if (!wanted?.isTold || (!isDead && stalled < STALLED_LOOKS[0]!)) return;
       tries = 0;
       renew(false);
     },
     seen() {
-      if (wanted === null || isAsking) return;
+      if (!wanted?.isTold) return;
       came = { frames: 0, peak: 0 };
       stalled = tries = 0;
       // What it gives now may be another thing than before.

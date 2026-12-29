@@ -58,11 +58,15 @@ export interface VoiceEnv {
   createStream(tracks: MediaStreamTrack[]): MediaStream;
   document: Document;
   /** Safari's navigator.audioSession, where there is one. */
-  audioSession?: { type: string } | undefined;
+  audioSession?: AudioSession | undefined;
 }
 
+type AudioSession = { type: string; state?: string } & Partial<
+  Pick<EventTarget, "addEventListener" | "removeEventListener">
+>;
+
 function browserEnv(): VoiceEnv {
-  const nav = navigator as Navigator & { audioSession?: { type: string } };
+  const nav = navigator as Navigator & { audioSession?: AudioSession };
   return {
     createContext: () => new AudioContext({ latencyHint: "interactive" }),
     getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
@@ -262,6 +266,7 @@ export function createVoiceLink(
     return context;
   };
 
+  const isPlaying = () => context !== null && context.currentTime < queue.endsAt();
   /** Only direct playback, which the echo canceller may not know about, holds the microphone. */
   const holdMic = (): boolean =>
     routeNow !== "webrtc" &&
@@ -311,6 +316,7 @@ export function createVoiceLink(
     // Safari: a voice call's session, whose processing cancels what this device plays.
     recording: (on) => setSession(on ? "play-and-record" : null),
     isHidden,
+    isPlaying,
     onSilent: onMicSilent,
   });
 
@@ -338,11 +344,21 @@ export function createVoiceLink(
         dropped += 1;
         return dropContext();
       }
-      if (still === 1 || (runs && currentTime < queue.endsAt()))
-        clockTimer = setTimeout(look, CLOCK_MS);
+      if (still === 1 || (runs && isPlaying())) clockTimer = setTimeout(look, CLOCK_MS);
     };
     clockTimer = setTimeout(look, CLOCK_MS);
   };
+
+  /** After a call, as Safari says, what was interrupted goes on once it is told to. */
+  let isInterrupted = false;
+  const onSession = () => {
+    const was = isInterrupted;
+    isInterrupted = env.audioSession?.state === "interrupted";
+    if (!was || isInterrupted || context === null) return;
+    getContext();
+    playElement();
+  };
+  env.audioSession?.addEventListener?.("statechange", onSession);
 
   return {
     setSender(next) {
@@ -397,6 +413,7 @@ export function createVoiceLink(
     },
     route: () => routeNow,
     dispose() {
+      env.audioSession?.removeEventListener?.("statechange", onSession);
       microphone.end();
       if (clockTimer !== null) clearTimeout(clockTimer);
       dropContext();
