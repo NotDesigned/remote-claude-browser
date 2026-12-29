@@ -14,6 +14,26 @@ export interface Theme {
 }
 
 /**
+ * Tells whether the device is dark, now and whenever that changes. Not in the background: iOS draws a page in
+ * both schemes there, for its app switcher, and stops it in between. What it is then, one asks on coming back.
+ */
+export function followDevice(
+  query: Pick<MediaQueryList, "matches" | "addEventListener" | "removeEventListener">,
+  page: Pick<Document, "hidden" | "addEventListener" | "removeEventListener">,
+  tell: (dark: boolean) => void,
+): () => void {
+  const look = () => {
+    if (!page.hidden) tell(query.matches);
+  };
+  query.addEventListener("change", look);
+  page.addEventListener("visibilitychange", look);
+  return () => {
+    query.removeEventListener("change", look);
+    page.removeEventListener("visibilitychange", look);
+  };
+}
+
+/**
  * `sid` is the ready session the choice is kept in step with, or null while there is none. This
  * page's choice goes first, and is repeated until a Claude page has taken it. Only then can a
  * change made under Settings come back.
@@ -31,10 +51,7 @@ export function useTheme(sid: string | null): Theme {
 
   useEffect(() => {
     const query = window.matchMedia?.("(prefers-color-scheme: dark)");
-    if (!query) return;
-    const update = () => setSystemDark(query.matches);
-    query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
+    return query && followDevice(query, document, setSystemDark);
   }, []);
 
   useEffect(() => {

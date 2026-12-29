@@ -4,6 +4,8 @@
  * this file, on a token nobody uses, and on text colours that lack contrast.
  */
 :root {
+  /* What a remote page without a background of its own lies on, in either theme. */
+  --page-paper: white;
   /* Colour: Claude's own warm paper and terracotta, so the frame does not clash with the page. */
   --bg: #faf9f5;
   --surface: #ffffff;
