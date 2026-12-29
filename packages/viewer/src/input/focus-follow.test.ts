@@ -88,6 +88,7 @@ function setup(
     focus: vi.fn(() => (hiddenFocused = true)),
     hasFocus: () => hiddenFocused,
     blur: vi.fn(() => (hiddenFocused = false)),
+    type: vi.fn(),
     isComposing: false,
     composing: () => hidden.isComposing,
   };
@@ -198,6 +199,23 @@ describe("focus following", () => {
     expect(field.focus).toHaveBeenCalledOnce();
   });
 
+  it("leaves the hidden field its focus where what sends is pressed, and nothing else", () => {
+    const { doc, follower, hidden, nodes } = setup();
+    const press = (isSend: boolean) => {
+      const target = new FakeElement("BUTTON", doc);
+      if (isSend) target.closest = () => target as never;
+      const event = { target, preventDefault: vi.fn() };
+      doc.fire("mousedown", event);
+      return event.preventDefault;
+    };
+    expect(press(true)).not.toHaveBeenCalled();
+    nodes.delete(5);
+    follower.remoteFocus({ id: 5, editable: true });
+    expect(hidden.hasFocus()).toBe(true);
+    expect(press(true)).toHaveBeenCalled();
+    expect(press(false)).not.toHaveBeenCalled();
+  });
+
   it("gives the keys back to the mirror when the remote page has no field focused", () => {
     const { hidden, follower, focusMirror } = setup();
     follower.remoteFocus({ id: 99, editable: true });
@@ -290,6 +308,24 @@ describe("focus following", () => {
       expect(next.focus).toHaveBeenCalledOnce();
     });
 
+    it("holds one who has typed into the hidden field, and goes on in the page's", async () => {
+      const { doc, field, follower, hidden, nodes, picture } = setup();
+      picture.lies = true;
+      nodes.delete(5);
+      follower.remoteFocus({ id: 5, editable: true });
+      nodes.set(5, field);
+      follower.look();
+      expect(doc.activeElement).toBe(field);
+      // The follower sees no key of what is typed there, nor the press on the picture that sends it.
+      hidden.blur();
+      hidden.focus.mockClear();
+      field.isConnected = false;
+      doc.activeElement = null;
+      doc.fire("focusout", { target: field, relatedTarget: null });
+      await Promise.resolve();
+      expect(hidden.focus).toHaveBeenCalledOnce();
+    });
+
     it("ends no word that is composed in the hidden field as the new one comes", async () => {
       const { doc, field, follower, hidden, nodes, picture } = stranded(false);
       picture.lies = true;
@@ -375,10 +411,12 @@ describe("focus following", () => {
       follower.remoteFocus({ id: 6, editable: true });
       expect(doc.activeElement).toBe(next);
       expect(hidden.focus).not.toHaveBeenCalled();
-      // It stays behind the picture after all, and another report says that the page is there.
+      // It is behind the picture still as that is looked at, and one types on in it.
+      doc.fire("keydown", { type: "keydown", key: "b", target: next });
       follower.look();
       follower.remoteFocus({ id: 6, editable: true });
-      expect(hidden.focus).toHaveBeenCalled();
+      expect(doc.activeElement).toBe(next);
+      expect(hidden.focus).not.toHaveBeenCalled();
     });
 
     it("carries the keys as the page's text, not as typing", async () => {
@@ -553,6 +591,13 @@ describe("typing outside any mirror field", () => {
     expect(hidden.focus).toHaveBeenCalledOnce();
     expect(sent).toEqual([]);
     doc.fire("keyup", key(body, "Process", { code: "Process", keyCode: 229 }));
+    expect(sent).toEqual([]);
+    expect(hidden.type).not.toHaveBeenCalled();
+    // The browser types no letter whose focus goes to another document in its keydown.
+    const letter = key(body, "j");
+    doc.fire("keydown", letter);
+    expect(hidden.type).toHaveBeenCalledExactlyOnceWith("j");
+    expect(letter.preventDefault).toHaveBeenCalled();
     expect(sent).toEqual([]);
   });
 

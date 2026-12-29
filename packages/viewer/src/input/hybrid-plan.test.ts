@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
+import { Mod } from "@mirror/protocol";
 import {
   brokenLines,
   commonEnds,
@@ -9,6 +10,7 @@ import {
   mapOffset,
   planHybridEdit,
   play,
+  playInput,
   restoreOps,
   walkOps,
   walkStart,
@@ -280,6 +282,29 @@ describe("hybrid selection moves", () => {
     expect(start(null, 48)).toBe(50);
     // Select All alone leaves the caret, and the boxes around it, where they were.
     expect(start({ anchor: 30, head: 30 }, 0, 50)).toBe(null);
+  });
+});
+
+describe("an input on its way to the page", () => {
+  const press = (key: string, mods = 0, kind: "down" | "up" = "down", text?: string) =>
+    ({ t: "key", tab: "t", kind, key, code: key, mods, ...(text && { text }) }) as const;
+
+  it("does in the field what a keyboard does there", () => {
+    const field = at("abc", 3);
+    expect(playInput(field, { t: "text", tab: "t", insert: "de" })).toEqual(at("abcde", 5));
+    expect(playInput(field, press("d"))).toEqual(at("abcd", 4));
+    expect(playInput(field, press("D", Mod.Shift, "down", "D"))).toEqual(at("abcD", 4));
+    expect(playInput(field, press("Enter"))).toEqual(at("abc\n", 4));
+    expect(playInput(field, press("Backspace"))).toEqual(at("ab", 2));
+    expect(playInput(field, press("ArrowLeft", Mod.Shift))).toEqual(at("abc", 3, 2));
+    expect(playInput(field, press("a", Mod.Ctrl))).toEqual(at("abc", 0, 3));
+    for (const nothing of [press("d", 0, "up"), press("Shift", Mod.Shift)])
+      expect(playInput(field, nothing)).toEqual(field);
+  });
+
+  it("is not known for what is no typing", () => {
+    for (const other of [press("Tab"), press("ArrowUp"), press("b", Mod.Ctrl), press("a", Mod.Alt)])
+      expect(playInput(at("abc", 3), other)).toBeNull();
   });
 });
 

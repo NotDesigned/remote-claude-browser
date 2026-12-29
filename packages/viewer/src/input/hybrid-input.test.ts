@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
-import { editHash, normalizeEditableText, type Up } from "@mirror/protocol";
+import { editHash, normalizeEditableText, type InputUp, type Up } from "@mirror/protocol";
 import {
   createHybridInput,
   createHybridLab,
@@ -67,6 +67,7 @@ function setup(
   next.setAttribute("contenteditable", "true");
   const nextEditable = fakeEditable(next);
   const sent: Up[] = [];
+  const typed: InputUp[] = [];
   let stamped = 0;
   let settledTo = 0;
   let clock = 1_000;
@@ -85,11 +86,12 @@ function setup(
     tab: () => "t",
     send: (message) => {
       sent.push(message);
-      if (message.t === "key" || message.t === "text") stamped += 1;
+      if (message.t === "key" || message.t === "text") stamped = typed.push(message);
       return true;
     },
     lastStamped: () => stamped,
     outstanding: () => stamped - settledTo,
+    onItsWay: () => typed.slice(settledTo),
     pressOutstanding: options.pressOutstanding ?? (() => false),
     getNodeId: (node) => (sameFields.includes(node as never) ? 7 : -1),
     nodeFor: (id) => (id === 7 ? (field as never) : null),
@@ -153,6 +155,10 @@ function setup(
       emit("keyup", { key: character, code: `Key${character.toUpperCase()}` });
     }
   };
+  /** Into the picture's hidden field, say. */
+  const typeElsewhere = (insert: string) => {
+    stamped = typed.push({ t: "text", tab: "t", insert });
+  };
   /** A native edit of another kind (paste, autocorrect, dictation, deletion): the field after it. */
   const edit = (inputType: string, text: string, anchor = text.length, head = anchor) => {
     emit("beforeinput", { inputType, isComposing: false });
@@ -192,9 +198,10 @@ function setup(
     hybrid.settled(ack);
   };
   /** And it has its focus in no field by then. */
-  const settleOutside = () => {
-    settledTo = stamped;
-    const ack = { tab: "t", iseq: stamped, mode: "page", fenced: true, edit: null, final: true };
+  const settleOutside = (until = stamped) => {
+    settledTo = until;
+    const final = until === stamped;
+    const ack = { tab: "t", iseq: until, mode: "page", fenced: true, edit: null, final };
     hybrid.settled(ack as unknown as SettledAck);
   };
   const advance = (ms: number) => {
@@ -272,6 +279,7 @@ function setup(
     emit,
     focus,
     type,
+    typeElsewhere,
     edit,
     settle,
     settleOutside,
@@ -3461,6 +3469,160 @@ describe("hybrid input: editing hosts", () => {
     }
   });
 
+  describe("in the editor for the next message, which the page mounts a while after it is sent", () => {
+    /** Sent by Enter, and typed on at once. */
+    const sent = (typed: string) => {
+      const t = setup({ editable: true });
+      t.focus();
+      t.type("one");
+      t.settle("one");
+      pressEnter(t);
+      const at = t.stamped();
+      for (const key of typed) {
+        if (key === "<") {
+          t.emit("keydown", { key: "Backspace", code: "Backspace" });
+          t.edit("deleteContentBackward", t.read().text.slice(0, -1));
+        } else t.type(key);
+      }
+      return {
+        ...t,
+        /** The page has taken so many of those by then, and had its focus nowhere. */
+        nowhere: (count = Infinity) => t.settleOutside(Math.min(t.stamped(), at + count * 2)),
+        mount: (text = "") => {
+          t.field.remove();
+          t.doc.body.append(t.next);
+          t.next.focus();
+          Object.assign(t.nextState, { text, anchor: text.length, head: text.length });
+          t.emit("focusin", { target: t.next });
+          expect(t.hybrid.handOver(t.field as never, t.next as never)).toBe(true);
+        },
+        /** The page has taken so many, and has this in it now. */
+        told: (text: string, count: number) => {
+          const until = Math.min(t.stamped(), at + count * 2);
+          t.settle(text, [text.length, text.length], -1, text.length, until);
+        },
+      };
+    };
+
+    it("shows nothing that the page had no field for", () => {
+      for (const text of ["", " on"]) {
+        const t = sent("ty");
+        t.nowhere();
+        t.mount(text);
+        expect(t.nextState.text).toBe(text);
+        expect(t.hybrid.model()?.text).toBe(text);
+      }
+    });
+
+    it("goes on with what the page has not told of yet", () => {
+      const t = sent("abc");
+      t.nowhere(2);
+      t.mount();
+      expect(t.nextState).toEqual({ text: "c", anchor: 1, head: 1 });
+      t.told("c", 3);
+      expect(t.nextState.text).toBe("c");
+      expect(t.others).not.toContain(true);
+    });
+
+    it("knows by what is in it what came before it", () => {
+      const t = sent("abcd");
+      t.mount("c");
+      expect(t.nextState).toEqual({ text: "cd", anchor: 2, head: 2 });
+    });
+
+    it("takes a letter back that was taken back", () => {
+      const t = sent("ab<c");
+      t.mount();
+      expect(t.nextState).toEqual({ text: "ac", anchor: 2, head: 2 });
+    });
+
+    it("lets go what turns out to have come before it, and keeps what is on its way", () => {
+      const t = sent("abcd");
+      t.mount();
+      expect(t.nextState.text).toBe("abcd");
+      t.told("bc", 3);
+      expect(t.nextState).toEqual({ text: "bcd", anchor: 3, head: 3 });
+      expect(t.hybrid.model()).toMatchObject({ text: "bcd", anchor: 3, selKnown: true });
+      t.told("bcd", 4);
+      expect(t.nextState.text).toBe("bcd");
+      expect(t.others).not.toContain(true);
+    });
+
+    it("takes it for what was typed where the page writes that otherwise, and presses no key there", () => {
+      // A Select All, to find the caret, would take the whole page while that has its focus nowhere.
+      for (const isTold of [false, true]) {
+        const t = sent("ab");
+        if (isTold) t.nowhere();
+        t.mount("A");
+        const text = isTold ? "A" : "ab";
+        expect(t.hybrid.model()).toMatchObject({ text, anchor: text.length, selKnown: true });
+      }
+    });
+
+    it("looks at a long text once", () => {
+      const pasted = "a line of a long text\n".repeat(5_000) + "end";
+      for (const [here, taken] of [
+        ["", "ab"],
+        ["", `ab${pasted}`],
+        ["b", "ab"],
+      ] as const) {
+        const t = sent("ab");
+        t.typeElsewhere(pasted);
+        t.typeElsewhere("c");
+        const began = performance.now();
+        t.mount(here);
+        const left = taken.slice(taken.length - 1);
+        expect(t.nextState.text).toBe(`${here === "" ? "ab" : "b"}${pasted}c`);
+        // The page's field has come after most of it.
+        t.settle(left, [1, 1], -1, 1, taken.length > 2 ? t.stamped() - 1 : t.stamped() - 2);
+        expect(t.nextState.text).toBe(`${left}${taken.length > 2 ? "" : pasted}c`);
+        expect(performance.now() - began).toBeLessThan(500);
+      }
+    });
+
+    it("breaks no line there for a second Enter", () => {
+      const t = sent("");
+      pressEnter(t);
+      t.mount();
+      expect(t.nextState.text).toBe("");
+    });
+
+    it("does the same where the page has emptied the one before at first", () => {
+      const t = sent("");
+      t.settle("");
+      t.type("ab");
+      t.settle("ab");
+      t.type("c");
+      t.mount();
+      expect(t.nextState).toEqual({ text: "c", anchor: 1, head: 1 });
+    });
+  });
+
+  it("stays behind what was on its way as one came into the field", () => {
+    for (const isAtOnce of [true, false]) {
+      const t = setup({ editable: true });
+      Object.assign(t.doc, { getSelection: () => ({ anchorNode: t.field }) });
+      t.typeElsewhere("zhong");
+      t.emit("mousedown");
+      t.focus();
+      t.emit("selectionchange");
+      const played = t.hybrid.playing();
+      t.set("zhong", 0);
+      played();
+      expect(t.read()).toEqual({ text: "zhong", anchor: 5, head: 5 });
+      if (!isAtOnce) {
+        // Where the caret is says the page: nothing is sent for it.
+        t.advance(1_000);
+        expect(t.log()).toEqual([]);
+        t.settle("zhong");
+      }
+      t.type("a");
+      expect(t.read().text).toBe("zhonga");
+      expect(t.log().at(-1)).toBe("char:a");
+      expect(t.log()).not.toContain("ArrowLeft");
+    }
+  });
+
   it("takes no new editor for the one that a button was pressed beside", () => {
     const t = setup({ editable: true });
     t.focus();
@@ -3496,6 +3658,22 @@ describe("hybrid input: editing hosts", () => {
     expect(t.nextState).toEqual({ text: "jakl", anchor: 2, head: 2 });
     expect(t.hybrid.model()).toMatchObject({ text: "jakl", anchor: 2, head: 2, selKnown: true });
     expect(t.log()).toEqual([]);
+  });
+
+  it("goes on at the caret in an editor that comes anew with the text written otherwise", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("hello");
+    t.settle("HELLO");
+    t.set("hello", 2);
+    t.type("a");
+    t.field.isConnected = false;
+    t.doc.body.append(t.next);
+    t.next.focus();
+    Object.assign(t.nextState, { text: "HELLO", anchor: 5, head: 5 });
+    expect(t.hybrid.handOver(t.field as never, t.next as never)).toBe(true);
+    expect(t.nextState).toEqual({ text: "heallo", anchor: 3, head: 3 });
+    expect(t.hybrid.model()).toMatchObject({ text: "heallo", anchor: 3, selKnown: true });
   });
 
   describe.each([true, false])(

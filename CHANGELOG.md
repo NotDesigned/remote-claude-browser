@@ -22,6 +22,28 @@
 
 无
 
+## [0.20.4] - 2026-12-29
+
+### 新增
+
+无
+
+### 变更
+
+- 修复：网页在第一条消息发送后过一会儿才放上新的输入框时（例如新对话），发送后马上接着打字或再按一次回车，输入框里的内容和网页的一致：以前可能显示网页没有收到的几个字，盖住后来打的，或者多出两行空行，一直到再打字才变回来。没有输入框的那一会儿打的字，网页本来就收不到，这里也不再显示。
+- 修复：画面模式下，拼音打到一半时点新的输入框，之后打的字母接在这个词后面，不会跑到它前面。
+- 修复：页面模式在电脑上点「发送」后马上接着打字，不再漏掉一个字母。
+- 修复：手机画面模式下点「发送」后马上接着打字，键盘偶尔收起、接着打的字全部丢失（输入框刚变高、透过画面点到发送按钮时）。
+- 连接断开时粘贴图片或文件会提示没有粘贴上，不再没有反应；画面模式下，拼音打到一半粘贴图片不再丢掉这个词
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
 ## [0.20.3] - 2026-12-29
 
 ### 新增
@@ -1720,7 +1742,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.3...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.4...HEAD
+[0.20.4]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.3...v0.20.4
 [0.20.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.2...v0.20.3
 [0.20.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.1...v0.20.2
 [0.20.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.0...v0.20.1

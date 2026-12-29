@@ -179,6 +179,8 @@ export function attachPxKeyboard(options: PxKeyboardOptions) {
     event.preventDefault();
     const files = options.onPasteFiles === undefined ? [] : pastedFiles(event.clipboardData);
     if (files.length > 0) options.onPasteFiles?.(options.tab, files);
+    // A picture alone leaves what is being composed as it is.
+    if (files.length > 0 && text === "") return;
     committedText = null;
     commit(text);
   };
@@ -197,6 +199,7 @@ export function attachPxKeyboard(options: PxKeyboardOptions) {
   input.addEventListener("paste", onPaste);
   return {
     focus,
+    type: sendText,
     flush,
     hasFocus: () => input.ownerDocument.activeElement === input,
     composing: () => guard.composing,

@@ -576,6 +576,11 @@ describe("P2 viewer pixel fallback", () => {
     expect(pasted).toHaveBeenCalledExactlyOnceWith("tab-1", [picture]);
     expect(paste.preventDefault).toHaveBeenCalled();
     expect(sent).toEqual([]);
+    // In the middle of a word, that goes on.
+    input.fire("compositionstart", { isTrusted: true, data: "" });
+    input.value = "ni";
+    input.fire("paste", paste);
+    expect(input.value).toBe("ni");
     view.destroy();
   });
 
