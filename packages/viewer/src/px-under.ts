@@ -241,21 +241,42 @@ function reachOf(children: NodeListOf<ChildNode>, from: number, to: number) {
   return { start: Math.max(0, low - ASTRAY), isPast };
 }
 
+/** The nearest around a text that has a box: what is `display: contents` has none, and is nowhere. */
+export function boxedAround(text: Text): Element {
+  let element = text.parentElement!;
+  while (element.getClientRects().length === 0 && element.parentElement !== null)
+    element = element.parentElement;
+  return element;
+}
+
 /** The text that lies between two heights of the window and scrolls, in the order of the page. */
 export function* textBetween(around: Element, from: number, to: number): Generator<Text> {
   const view = around.ownerDocument.defaultView!;
   const children = around.childNodes;
   const { start, isPast } = reachOf(children, from, to);
+  /**
+   * Whether what is in a box may lie there though the box does not: many sites wrap their page in something
+   * without a box of its own, or in one that is as high as the window or has nothing but floats in it.
+   */
+  const isBeyond = (child: Element, box: DOMRect): boolean => {
+    const bottom = box.top + child.scrollHeight;
+    const isLower = box.top < to && bottom > from && bottom > box.bottom + 1;
+    if (box.height > 0 && !isLower) return false;
+    const { display, overflowY } = view.getComputedStyle(child);
+    return display === "contents" || (isLower && overflowY === "visible");
+  };
   let past = 0;
   for (let at = start; at < children.length; at++) {
     const child = children[at]!;
     if (child.nodeType === 3) yield child as Text;
     if (child.nodeType !== 1) continue;
     const box = (child as Element).getBoundingClientRect();
-    if (box.height === 0) continue;
-    past = isPast(box) ? past + 1 : 0;
-    if (past > ASTRAY) return;
-    if (box.bottom <= from || box.top >= to) continue;
+    if (box.height > 0) {
+      past = isPast(box) ? past + 1 : 0;
+      if (past > ASTRAY) return;
+    }
+    const isThere = box.height > 0 && box.bottom > from && box.top < to;
+    if (!isThere && !isBeyond(child as Element, box)) continue;
     if (/fixed|sticky/.test(view.getComputedStyle(child as Element).position)) continue;
     yield* textBetween(child as Element, from, to);
   }
@@ -445,8 +466,8 @@ export function createUnder(
     });
     const sorted = [...lines.values()].sort((a, b) => a.box.top - b.box.top);
     return chosen(sorted).map(({ text, words, box }) => {
-      const element = text.parentElement!;
-      const style = scroller.ownerDocument.defaultView!.getComputedStyle(element);
+      const element = boxedAround(text);
+      const style = scroller.ownerDocument.defaultView!.getComputedStyle(text.parentElement!);
       // As this browser draws them there: what is left of a pixel counts too.
       const [x, y] = [Math.floor(box.left), Math.floor(box.top)];
       clean(Math.ceil(box.right) - x, Math.ceil(box.bottom) - y);
@@ -544,14 +565,14 @@ export function createUnder(
         const isOpen = [y - box.height, y + box.height].every((one) =>
           open.some((other) => one >= other.y && one <= other.y + other.h),
         );
-        if (isOpen && box.width >= 1) rows.push({ y, box, element: text.parentElement! });
+        if (isOpen && box.width >= 1) rows.push({ y, box, element: boxedAround(text) });
       }
     }
     if (rows.length === 0) return null;
     rows.sort((a, b) => (down ? b.y - a.y : a.y - b.y));
     // Beside them there may be another column.
     let block = rows[0]!.element;
-    while (/^inline/.test(view.getComputedStyle(block).display) && block !== scroller)
+    while (/^(inline|contents)/.test(view.getComputedStyle(block).display) && block !== scroller)
       block = block.parentElement!;
     const column = block.getBoundingClientRect();
     const own = rows.filter(({ box }) => box.left >= column.left - 1 && box.left < column.right);
@@ -618,7 +639,7 @@ export function createUnder(
     let nearest: Held | null = null;
     for (const text of textBetween(scroller, area.y - by - top, area.y + area.h - by - top)) {
       if (text.data.trim() === "") continue;
-      const element = text.parentElement!;
+      const element = boxedAround(text);
       const line = topOf(element) + by;
       const isNearer =
         nearest === null || Math.abs(line - middle) < Math.abs(nearest.line - at - middle);
