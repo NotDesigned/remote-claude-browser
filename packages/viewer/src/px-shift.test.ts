@@ -78,6 +78,25 @@ describe("how far a picture has scrolled", () => {
     }
   });
 
+  it("is found on a video's picture, which lacks the middle row and column of an odd size", () => {
+    // Signs of thin strokes, as all are that the page has no font for.
+    const signs = (y: number) => (column: number) => {
+      const [line, inLine] = [Math.floor(y / 24), ((y % 24) + 24) % 24];
+      if (inLine < 6 || inLine > 17 || column > 40 + (hash(line) % 80)) return 250;
+      const isEdge = inLine === 6 || inLine === 17;
+      return (isEdge && column % 6 < 5) || column % 6 === 0 || column % 6 === 4 ? 60 : 250;
+    };
+    for (const shift of [0, 30, -30]) {
+      // Beyond the middle all is a row further up, and by a part of a sample further left.
+      const video = (row: number) => (column: number) => {
+        const line = signs((row < 300 ? row : row + 1) + shift);
+        return column < 64 ? line(column) : (line(column) + line(column + 1)) / 2;
+      };
+      const found = shiftBetween(picture(600, signs), picture(600, video), all);
+      expect(typeof found === "number" ? Math.abs(found - shift) : found).toBeLessThanOrEqual(1);
+    }
+  });
+
   it("is looked for where the page should be first, which takes a part of the time", () => {
     const [before, after] = [picture(600, text, 1000), picture(600, text, 1037)];
     const looks = (options: Partial<typeof all>) => {

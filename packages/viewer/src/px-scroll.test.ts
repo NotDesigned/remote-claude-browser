@@ -45,13 +45,20 @@ class FakeCanvas {
       clearRect: (_x: number, y: number, _w: number, h: number) => {
         for (let row = y; row < y + h; row++) at(row, CLEAR);
       },
-      drawImage: (source: FakeCanvas, ...box: number[]) => {
+      imageSmoothingEnabled: true,
+      drawImage(source: FakeCanvas, ...box: number[]) {
         const [sy, sh, dy, dh] =
           box.length === 8
             ? [box[1]!, box[3]!, box[5]!, box[7]!]
-            : [0, source.height, 0, source.height];
-        for (let row = 0; row < dh; row++)
-          at(dy + row, source.pixels[Math.floor(sy + ((row + 0.5) * sh) / dh)]!);
+            : [0, source.height, 0, box[3] ?? source.height];
+        for (let row = 0; row < dh; row++) {
+          const from = sy + ((row + 0.5) * sh) / dh;
+          const above = Math.max(0, Math.floor(from - 0.5));
+          const share = this.imageSmoothingEnabled ? from - 0.5 - above : 0;
+          const near = source.pixels[share === 0 ? Math.floor(from) : above]!;
+          const next = source.pixels[Math.min(source.height - 1, above + 1)]!;
+          at(dy + row, share > 0 ? (1 - share) * near + share * next : near);
+        }
       },
       getImageData: (_x: number, _y: number, width: number, height: number) => ({
         data: Uint8ClampedArray.from({ length: width * height * 4 }, (_, index) => {
@@ -76,15 +83,20 @@ interface Look {
   button?: boolean | number;
   /** Pixels of the picture to one of the page. */
   sharp?: number;
+  /** As a video has it, which leaves the middle row out. */
+  isEven?: boolean;
 }
 
 /** What the page shows when it is scrolled this far, under a header that stays. */
-function pictureAt(top: number, { line = ink, header = true, button, sharp = 1 }: Look = {}) {
+function pictureAt(
+  top: number,
+  { line = ink, header = true, button, sharp = 1, isEven = false }: Look = {},
+) {
   const canvas = new FakeCanvas();
   canvas.width = WIDTH * sharp;
-  canvas.height = HEIGHT * sharp;
+  canvas.height = HEIGHT * sharp - (isEven ? 1 : 0);
   canvas.pixels = canvas.pixels.map((_, row) => {
-    const y = Math.floor(row / sharp);
+    const y = Math.floor(row / sharp) + (isEven && row >= HEIGHT / 2 ? 1 : 0);
     if (header && y < (header === true ? HEADER : header)) return 1;
     const at = button === true ? BUTTON.y : button;
     if (at && y >= at && y < at + BUTTON.h) return 2;
@@ -287,6 +299,36 @@ describe("a picture that scrolls with the hand", () => {
     frame();
     expect(said).toEqual(["far", "look"]);
     expect(canvas.pixels[HEIGHT / 2]).toBe(ink(HEIGHT / 2 + 1800 + 50 - amiss));
+  });
+
+  it("knows the page again on a picture of a video, which lacks the middle row", () => {
+    // Thin strokes: between two rows of them there is neither the one nor the other.
+    const line = (y: number) => (ink(y * 5) < 140 ? 40 : 240);
+    let made = 0;
+    const { wheel, frame, comes, isNew, scroll } = setup([area()], true, { line }, () => {
+      made++;
+      return {
+        look: () => null,
+        show: () => 0,
+        rebase: () => {},
+        lost: () => {},
+        far: () => {},
+        stands: () => true,
+        end: () => {},
+      };
+    });
+    const last = wheel(100);
+    frame();
+    frame();
+    comes(1100, { line });
+    scroll.taken(last, true);
+    expect(scroll.on()).toBe(false);
+    isNew(1100, { line, isEven: true });
+    wheel(50);
+    frame();
+    frame();
+    // Nothing has changed: the page itself is where the last scroll has left it.
+    expect(made).toBe(1);
   });
 
   it("shows no picture beside the page itself as long as nothing says where that picture is", () => {

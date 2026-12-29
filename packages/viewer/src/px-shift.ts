@@ -34,7 +34,7 @@ const LEAST_CONTRAST = 24;
  */
 const SAME_ROWS = 0.3;
 const SAME_PAGE = 0.25;
-/** How much worse the few rows may find the right shift than another. */
+/** How much worse the few rows may find the right shift than another, and than they should. */
 const ROUGH_MARGIN = 0.2;
 /** Places that differ by no more than this are the same to look at: lines with the same text. */
 const ALIKE = 6;
@@ -176,15 +176,19 @@ export function shiftBetween(
   const contrast = anywhere.reduce((sum, off) => sum + off, 0) / Math.max(1, anywhere.length);
   if (contrast < LEAST_CONTRAST) return "blank";
 
+  const margin = contrast * ROUGH_MARGIN;
   /** A place, by how much it differs, and how much of that page is on both pictures. */
   const place = (shift: number, way: Way, most: number) => {
     const found = compare(shift, way, most);
-    if (found === null || found.off > contrast * (SAME_ROWS + SAME_PAGE * found.share)) return null;
+    if (found === null) return null;
+    // A video has no odd sizes, and a row in the middle of the picture is left out for that: half of the rows
+    // may be one off, which only the closer look allows for.
+    const limit = contrast * (SAME_ROWS + SAME_PAGE * found.share) + (way === rough ? margin : 0);
+    if (found.off > limit) return null;
     return { shift, ...found, unseen: contrast * UNSEEN * (1 - found.share) };
   };
   type Place = NonNullable<ReturnType<typeof place>>;
   const middle = Math.min(most, Math.max(-most, Math.round(expected)));
-  const margin = contrast * ROUGH_MARGIN;
   const isLikely = (shift: number) => shift >= low && shift <= high;
   const alike = (off: number) => off * (1 + ALIKE_SHARE) + ALIKE;
   /** Of these shifts, those at which the pictures are most alike, and how much they differ there. */
