@@ -37,6 +37,7 @@ import { percentile } from "./lib/ack-harness.mts";
 import { writeArtifact } from "./lib/artifacts.mjs";
 import { chromePath } from "./lib/chrome.mjs";
 import { freePort, startE2EGateway } from "./lib/e2e-gateway.mts";
+import { needsEncoder } from "./lib/encoder.mts";
 import { slowProxy, type SlowProxy } from "./lib/slow-link.mts";
 import { delay, waitFor, watchdog } from "./lib/wait.mts";
 
@@ -101,6 +102,7 @@ if (args.compare) {
   process.exit(0);
 }
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through scripts/limited-run.sh");
+if (args.path !== "jpeg") needsEncoder();
 /** The browser that is read off a display has one, never the desktop this was started from. */
 const display = args.path!.includes("grab") ? await ownDisplay() : undefined;
 
@@ -348,22 +350,38 @@ async function runPath(path: string) {
       assert(response.ok, await response.clone().text());
       return ((await response.json()) as { value: unknown }).value;
     };
-    await page.waitForFunction(
-      () => {
-        const { bench } = window as unknown as Bench;
-        return (
-          document.querySelector('#mirror-host[data-input-ready="true"]') !== null &&
-          (bench.read()?.covered ?? 0) > 0.9
-        );
-      },
-      null,
-      { timeout: 60_000, polling: 100 },
-    );
+    await page
+      .waitForFunction(
+        () => {
+          const { bench } = window as unknown as Bench;
+          return (
+            document.querySelector('#mirror-host[data-input-ready="true"]') !== null &&
+            (bench.read()?.covered ?? 0) > 0.9
+          );
+        },
+        null,
+        { timeout: 60_000, polling: 100 },
+      )
+      .catch(async (error: unknown) => {
+        // It has happened on CI and nowhere else: what there was then is all that can be known of it.
+        const seen = await page.evaluate(() => {
+          const { bench } = window as unknown as Bench;
+          const canvas = document.querySelector<HTMLCanvasElement>("canvas.px-canvas");
+          return {
+            ready: document.querySelector<HTMLElement>("#mirror-host")?.dataset.inputReady,
+            canvas: canvas && [canvas.width, canvas.height],
+            covered: bench.read()?.covered,
+          };
+        });
+        console.log("no picture yet", JSON.stringify(seen), gateway.logs().slice(-4000));
+        throw error;
+      });
     if (args.code)
       await page.evaluate(() => {
         const copy = document.querySelector<HTMLIFrameElement>("#mirror-host iframe")!;
         const style = document.createElement("style");
-        style.textContent = ".code{height:42px!important}.code p{font-family:serif!important}";
+        style.textContent =
+          ".code{height:42px!important}.code p{font-family:serif!important;line-height:normal!important}";
         copy.contentDocument!.documentElement.append(style);
       });
     await delay(2_500);

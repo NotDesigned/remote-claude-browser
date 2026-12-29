@@ -44,6 +44,11 @@ const UNLIKELY = 0.15;
 /** Of the rows compared, those that must be on both pictures; one that is not says a little against it. */
 const LEAST_OVERLAP = 0.1;
 const UNSEEN = 0.05;
+/**
+ * The few rows say more against it: where hardly any is on both pictures, those may all be blank, and
+ * such a place puts out none that may be the right one at all.
+ */
+const ROUGH_UNSEEN = SAME_ROWS + SAME_PAGE - ROUGH_MARGIN;
 
 /** A picture's part that scrolls, as `rows` rows of samples: of brightness, and then of colour. */
 export interface Marks {
@@ -189,7 +194,7 @@ export function shiftBetween(
     for (const shift of shifts) {
       const found = place(shift, rough, least + margin);
       if (found === null) continue;
-      least = Math.min(least, found.off + found.unseen);
+      least = Math.min(least, found.off + contrast * ROUGH_UNSEEN * (1 - found.share));
       likely.push(found);
     }
     likely.sort((a, b) => a.off - b.off);
@@ -275,6 +280,29 @@ export function cameAlong(
   if (seen < LEAST_PART_ROWS) return null;
   if (other > seen * PART_ROWS) return false;
   return changed > seen * PART_ROWS ? true : null;
+}
+
+/** A picture that moves is less sharp than one that stands still: a row that differs by less is the same. */
+const CHANGED_ROW = 0.75 * OTHER_ROW;
+/** So few rows may differ where nothing has changed: a cursor blinks, and a word or two are written. */
+const CHANGED_ROWS = 0.05;
+/** Whether the second picture shows what the first one did, so many rows further up, and nothing else. */
+export function isUnchanged(
+  before: Marks,
+  after: Marks,
+  shift: number,
+  usable: (row: number) => boolean,
+): boolean {
+  let [rows, changed] = [0, 0];
+  for (let row = 0; row < after.rows; row++) {
+    const from = row + shift;
+    if (!usable(row) || from < 0 || from >= before.rows || !usable(from)) continue;
+    rows++;
+    // The page may stand between two rows.
+    const near = [from, from - 1, from + 1].filter((one) => one >= 0 && one < before.rows);
+    if (near.every((one) => difference(before, one, after, row, 1) > CHANGED_ROW)) changed++;
+  }
+  return rows > 0 && changed <= rows * CHANGED_ROWS;
 }
 
 /** The colour most of a picture is, which stands for what is not known of it yet. */

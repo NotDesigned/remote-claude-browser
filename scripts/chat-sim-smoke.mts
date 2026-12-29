@@ -17,6 +17,7 @@ import { parseArgs } from "node:util";
 import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { openSim, startChatSim, type Device } from "./lib/chat-sim.mts";
 import { startE2EGateway } from "./lib/e2e-gateway.mts";
+import { needsEncoder } from "./lib/encoder.mts";
 import { slowLinkConfig } from "./lib/slow-link.mts";
 import { watchTyping, type Allowance, type TypingWatch } from "./lib/typing-watch.mts";
 import { delay, waitFor, watchdog } from "./lib/wait.mts";
@@ -32,6 +33,7 @@ const { values: args } = parseArgs({
   },
 });
 const { picture } = args;
+if (picture) needsEncoder();
 const LINK = { ...slowLinkConfig({ SMOKE_RTT_MS: "130", ...process.env }), handshakes: 2 };
 const RTT_MS = LINK.rttMs;
 const timer = watchdog(600_000);

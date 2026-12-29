@@ -317,6 +317,40 @@ async function byTheDevice(name: string) {
   }
 }
 
+/** Light for a moment and dark again, before the first has been answered, as iOS does for its app switcher. */
+async function lightForAMoment(me: Person) {
+  const { page, name } = me;
+  const isDark = `matchMedia("(prefers-color-scheme: dark)").matches`;
+  const told: boolean[] = [];
+  const theme = /\/s\/[^/]+\/theme(?:\?|$)/;
+  await page.route(theme, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    told.push(route.request().postDataJSON().systemDark);
+    await delay(400);
+    // As a page of Claude takes it: this site has no such setting, and is told again and again.
+    await route.fulfill({ response: await route.fetch(), json: { applied: true } });
+  });
+  const isTold = (dark: boolean) =>
+    waitFor(`${name}: the word of it`, async () => told.at(-1) === dark || undefined, {
+      timeoutMs: 5_000,
+      pollMs: 10,
+    });
+  // To light and back, so that something is told whatever it was before.
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await isTold(colorScheme === "dark");
+    await delay(700);
+  }
+  await me.reaches("the page is told of a dark device", isDark, true);
+  await page.emulateMedia({ colorScheme: "light" });
+  await isTold(false);
+  await page.emulateMedia({ colorScheme: "dark" });
+  await delay(1_500);
+  assert.equal(await me.there(isDark), true, `${name}: dark again, the page is told so`);
+  await page.unroute(theme);
+  await page.emulateMedia({ colorScheme });
+}
+
 async function putAway(me: Person) {
   const { page, name, phone, viewport, remote } = me;
   const field = remote.locator("#field");
@@ -806,6 +840,7 @@ try {
     try {
       const all = [
         arrive,
+        lightForAMoment,
         putAway,
         readOn,
         useThem,
