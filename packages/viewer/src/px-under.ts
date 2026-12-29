@@ -241,6 +241,11 @@ function reachOf(children: NodeListOf<ChildNode>, from: number, to: number) {
   return { start: Math.max(0, low - ASTRAY), isPast };
 }
 
+/** For a canvas. The style's own `font` is empty where it cannot say all, such as other forms of some letters. */
+export const fontOf = (
+  style: Pick<CSSStyleDeclaration, "fontStyle" | "fontWeight" | "fontSize" | "fontFamily">,
+): string => `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+
 /** The nearest around a text that has a box: what is `display: contents` has none, and is nowhere. */
 export function boxedAround(text: Text): Element {
   let element = text.parentElement!;
@@ -471,7 +476,7 @@ export function createUnder(
       // As this browser draws them there: what is left of a pixel counts too.
       const [x, y] = [Math.floor(box.left), Math.floor(box.top)];
       clean(Math.ceil(box.right) - x, Math.ceil(box.bottom) - y);
-      pad.font = style.font;
+      pad.font = fontOf(style);
       if (style.letterSpacing !== "normal") pad.letterSpacing = style.letterSpacing;
       const { fontBoundingBoxAscent: ascent } = pad.measureText(words);
       const line = box.top - y + Math.round(ascent);
