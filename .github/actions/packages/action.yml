@@ -1,0 +1,25 @@
+name: Install Ubuntu packages
+description: >-
+  A mirror that stalls is left and asked again: once it held a job for ten of its fifteen minutes.
+inputs:
+  packages:
+    description: Their names, with spaces between them.
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        read -ra packages <<< "$PACKAGES"
+        install=(apt-get install -y -qq --no-install-recommends)
+        for try in 1 2 3; do
+          # Only what is loaded has a limit: the installation itself is not cut off half-way.
+          if sudo timeout 60 apt-get update -qq &&
+            sudo timeout 90 "${install[@]}" --download-only "${packages[@]}"; then
+            exec sudo "${install[@]}" "${packages[@]}"
+          fi
+          echo "::warning::Loading ${PACKAGES} failed or took too long (try ${try} of 3)"
+        done
+        exit 1

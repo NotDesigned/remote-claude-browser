@@ -146,11 +146,11 @@ jobs:
           pnpm run test:tab-rest
           pnpm run test:renderer-recovery
       # Read off a display, as in production: xwininfo and xdotool find and raise its windows.
+      - uses: ./.github/actions/packages
+        with:
+          packages: ffmpeg x11-utils xdotool
       - name: Test the picture and the tabs that pages open from it
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ffmpeg x11-utils xdotool
-          pnpm run test:picture-tabs
+        run: pnpm run test:picture-tabs
       - name: Test cross-site frame assumptions
         run: pnpm run probe:oopif
       # Recording in a real page: nested frames, canvas, masked passwords, shadow roots, Trusted Types, voice.
@@ -213,30 +213,29 @@ jobs:
             run: |
               pnpm run test:chat-sim --page code
           - name: "chat page, picture"
+            packages: ffmpeg
             run: |
-              sudo apt-get update -qq
-              sudo apt-get install -y -qq --no-install-recommends ffmpeg
               pnpm run test:chat-sim --picture --page chat
           - name: "coding page, picture"
+            packages: ffmpeg
             run: |
-              sudo apt-get update -qq
-              sudo apt-get install -y -qq --no-install-recommends ffmpeg
               pnpm run test:chat-sim --picture --page code
           # Nothing in sight moves by itself on a phone, nor by wheel on a computer.
           - name: scrolling
             run: |
               pnpm run test:scroll --rounds 1 --only read,older,above-changes,nobody,drift,pinned,virtual-read,images,images-unanchored,artifact-read,artifact-jump,artifact-font,artifact-panel-picture,rebuild,open,open-middle,open-top,open-page-top,open-late,open-fling,open-read-on,open-offline,open-tab
           - name: "picture, scrolled"
+            packages: ffmpeg x11-utils xdotool
             run: |
-              sudo apt-get update -qq
-              sudo apt-get install -y -qq --no-install-recommends ffmpeg x11-utils xdotool
-              pnpm run test:pixel-ui
               pnpm run test:picture-scroll
+          - name: "picture, read"
+            packages: ffmpeg x11-utils xdotool
+            run: |
+              pnpm run test:pixel-ui
               pnpm run test:picture-read
           - name: "picture, touch"
+            packages: ffmpeg
             run: |
-              sudo apt-get update -qq
-              sudo apt-get install -y -qq --no-install-recommends ffmpeg
               pnpm run test:mobile-input
               pnpm run test:tap-target
               pnpm run test:picture-rest
@@ -248,9 +247,8 @@ jobs:
               pnpm run test:frame-colours chrome webkit firefox
           # Claude's voice is heard once and does not come back as the microphone.
           - name: sound
+            packages: ffmpeg
             run: |
-              sudo apt-get update -qq
-              sudo apt-get install -y -qq --no-install-recommends ffmpeg
               pnpm run test:rtc-media
               pnpm run test:voice-echo
               # The same in the engine of the iPhone's browser.
@@ -263,6 +261,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: ./.github/actions/setup
       - run: pnpm run build
+      - uses: ./.github/actions/packages
+        if: matrix.packages
+        with:
+          packages: ${{ matrix.packages }}
       - name: Test it
         run: ${{ matrix.run }}
 
