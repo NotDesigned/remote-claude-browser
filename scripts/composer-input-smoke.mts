@@ -901,8 +901,9 @@ async function slowPage({ label, page, remote, mirrored, type, compose }: Mirror
     await type(start!);
     await compose(pinyin!, text!);
     if (end) await type(end);
-    // Enter once the page has applied what was typed (a person reads before sending).
-    await page.waitForTimeout(900 + index * 300);
+    // Enter once the page has applied what was typed (a person reads before sending), be it that the link
+    // stalled as well (up to 600 ms).
+    await page.waitForTimeout(1_200 + index * 300);
     await page.keyboard.press("Enter");
     expected.push(`${start}${text}${end}`);
     await page.waitForTimeout(1_500);
