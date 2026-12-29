@@ -604,6 +604,12 @@ export function createViewerHub(deps: ViewerHubDeps) {
       if (!runtime || registry.isClosing(sid) || !reachesTab(runtime, activate)) return;
       await bringToFront(runtime, activate);
     },
+    /** The page of a tab is another now, or crashed: it says nothing any more, and the microphone was its own. */
+    pageGone(sid: string, tab: string): void {
+      if (micTabs.get(tab) !== sid) return;
+      micTabs.delete(tab);
+      publish(sid, { t: "mic", tab, on: false });
+    },
     /** A tab of the session went away. */
     forgetTab(sid: string, tab: string): void {
       if (micTabs.get(tab) === sid) micTabs.delete(tab);
