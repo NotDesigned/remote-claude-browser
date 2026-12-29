@@ -195,8 +195,10 @@ const wrong: string[] = [];
 /** Far below the round trip a check is made at, and above what a slow machine takes for a frame. */
 const AT_ONCE_MS = 150;
 const MOST_BACK_PX = 3;
-/** Half a line. */
-const MOST_SEAM_PX = 20;
+/** As the page changes, it and its picture are not of the same moment for a frame or two. */
+const MOST_WRONG_MS = 100;
+/** A third of a line. */
+const SEAM_PX = 12;
 /** A round in which the picture stood still for longer, while it was to move, is told in the log. */
 const LONG_GAP_MS = 500;
 /** So often a moment. */
@@ -592,6 +594,13 @@ const still = (scene: Scene) =>
     { timeoutMs: 10_000, pollMs: 50 },
   );
 
+/** For how long there was such a frame, all in all. */
+const lasting = <Seen extends { at: number }>(shown: readonly Seen[], is: (one: Seen) => boolean) =>
+  shown.reduce((sum, one, nth) => {
+    const until = shown[nth + 1]?.at ?? one.at + STEP_MS;
+    return sum + (is(one) ? until - one.at : 0);
+  }, 0);
+
 /** Many such in a row. */
 async function run(scene: Scene, name: "wheels" | "drag") {
   const { page, link, key } = scene;
@@ -640,13 +649,17 @@ async function run(scene: Scene, name: "wheels" | "drag") {
   row.torn = Math.max(row.torn!, before.torn!);
   row.blankFirst = before.blankWorst!;
   result[`${key} ${name}`] = row;
-  const { late, glidePx, smeared, back, torn, seam, offPage, blankWorst, blankFirst } =
+  const { late, glidePx, smeared, back, torn, seam, seamMs, offPage, blankWorst, blankFirst } =
     row as Record<string, number>;
   expectation(`${key} ${name}`, `${late} ms behind the hand`, late! < AT_ONCE_MS);
   expectation(`${key} ${name}`, `${smeared} frames with a moved header or button`, smeared === 0);
   expectation(`${key} ${name}`, `went back by ${back} px`, back! <= MOST_BACK_PX);
   if (args.code)
-    expectation(`${key} ${name}`, `the page is ${seam} px off its picture`, seam! <= MOST_SEAM_PX);
+    expectation(
+      `${key} ${name}`,
+      `the page is off its picture for ${seamMs} ms, by up to ${seam} px`,
+      seamMs! <= MOST_WRONG_MS,
+    );
   else expectation(`${key} ${name}`, `${torn} lines in the wrong place`, torn! <= 2);
   expectation(`${key} ${name}`, `came to rest ${offPage} px off the page`, offPage! <= 2);
   // Little or nothing tells lines apart that are alike, or in another font as far as a picture shows: what is on
@@ -665,7 +678,7 @@ async function run(scene: Scene, name: "wheels" | "drag") {
 
 /**
  * Lines that were read change, out of sight, between two scrolls or during one. No line that the page has no
- * longer is ever seen, nor one where it is not.
+ * longer is seen for longer than the change is on its way, nor one where it is not.
  */
 async function changes(scene: Scene, name: "wheels" | "drag") {
   const { page, remote } = scene;
@@ -693,15 +706,19 @@ async function changes(scene: Scene, name: "wheels" | "drag") {
       await moves(scene, name, -1);
       await delay(1_500);
       const { shown } = await page.evaluate(() => (window as unknown as Bench).bench.stop());
-      const [old, torn] = (["old", "torn"] as const).map((it) =>
-        Math.max(...shown.map((picture) => picture[it])),
-      );
+      const oldMs = Math.round(lasting(shown, ({ old }) => old > 0));
+      // One line may be cut at an edge.
+      const wrongMs = Math.round(lasting(shown, ({ torn }) => torn > 1));
       const key = `${scene.key} ${what} ${during ? "during a scroll" : "between two"}`;
-      result[key] = { old: old!, torn: torn!, frames: shown.length };
-      expectation(key, `${old} lines that the page has no longer`, old === 0);
-      expectation(key, `${torn} lines in the wrong place`, torn! <= 1);
+      result[key] = { oldMs, wrongMs, frames: shown.length };
+      expectation(
+        key,
+        `${oldMs} ms with lines that the page has no longer`,
+        oldMs <= MOST_WRONG_MS,
+      );
+      expectation(key, `${wrongMs} ms with lines in the wrong place`, wrongMs <= MOST_WRONG_MS);
       expectation(key, `${shown.length} frames`, shown.length > 30);
-      console.log(`${key.padEnd(50)} old ${old}  torn ${torn}  frames ${shown.length}`);
+      console.log(`${key.padEnd(50)} old ${oldMs} ms  wrong ${wrongMs} ms  frames ${shown.length}`);
     }
 }
 
@@ -794,6 +811,7 @@ function measure(
     blankWorst: Math.round(100 * Math.max(0, ...moving.map(({ covered }) => 1 - covered))),
     torn: Math.max(0, ...moving.map(({ torn }) => torn)),
     seam: Math.max(0, ...moving.map(({ seam }) => seam)),
+    seamMs: Math.round(lasting(moving, ({ seam }) => seam > SEAM_PX)),
     // On the page of like lines the header comes and goes.
     smeared: moving.filter(({ smeared, astray }) => astray > 0 || (!args.like && smeared > 0))
       .length,

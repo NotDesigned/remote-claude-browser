@@ -248,18 +248,21 @@
     probe.events = [];
     const run = (probe.run = {});
     const frame = () => {
-      if (probe.run !== run) return;
+      if (probe.run !== run) {
+        sizes.disconnect();
+        return ruler.remove();
+      }
       const picture = probe.read(probe.point);
       if (picture) probe.shown.push({ at: now(), ...picture });
       requestAnimationFrame(after);
     };
-    // After the page's own callbacks of the frame.
-    const after = () => {
-      const channel = new MessageChannel();
-      channel.port1.onmessage = frame;
-      channel.port2.postMessage(null);
-    };
-    frame();
+    // After the page's own callbacks of the frame, and before what comes with the next message: only that is
+    // seen. A box that gets another size is told of just then.
+    const ruler = document.documentElement.appendChild(document.createElement("i"));
+    ruler.style.cssText = "position:fixed;height:0";
+    const after = () => (ruler.style.width = ruler.style.width === "1px" ? "2px" : "1px");
+    const sizes = new ResizeObserver(frame);
+    sizes.observe(ruler);
   };
   probe.stop = () => {
     probe.run = undefined;
