@@ -22,13 +22,16 @@
 // into the microphone inside the browser.
 //
 // And the microphone comes back: the browser's own contexts and tracks are stopped behind the
-// viewer's back, as a phone does to a page in the background, and asked for twice at once. In
-// Playwright's WebKit there is no capture device, so a tone of the page's own stands in for it
-// there. It is no iPhone: what iOS does to a context, a track or the audio session is not in it.
+// viewer's back, as a phone does to a page in the background, and asked for twice at once.
 //
 // VOICE_SMOKE_BROWSER=chromium (default) or webkit picks the viewer's engine; CHROME_PATH picks
 // the Chromium binary (Playwright's own by default); VOICE_SMOKE_CDP connects to a Chromium that
-// is already running (e.g. the one in the server image) for the "server" part instead.
+// is already running (e.g. the one in the server image) for the "server" part instead;
+// VOICE_SMOKE_ONLY=server or viewer runs one of the two.
+//
+// Playwright's WebKit has no capture device: a tone of the page's own stands in for it there. And its
+// WebRTC makes noise of any sound that a page sends itself, so what is played that way is not looked
+// at. It is no iPhone: what iOS does to a context, a track or the audio session is not in it.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -351,13 +354,13 @@ async function lateMicrophone(browser: Browser) {
 
 /** What the viewer plays, on either path, after a stall and while the path changes. */
 async function viewerSounds(browser: Browser, engine: string) {
-  for (const route of ["webrtc", "direct"]) {
+  for (const route of engine === "webkit" ? ["direct"] : ["webrtc", "direct"]) {
     const context = await browser.newContext(
       engine === "chromium" ? { permissions: ["microphone"] } : {},
     );
     const page = await context.newPage();
     await load(page, "marks.js", "viewer.js");
-    await page.mouse.click(5, 5);
+    const stopTapping = await tapping(page);
     const result = await page.evaluate(
       async ({ stall, route }) => {
         const { marks, frames, recordSpeaker } = Marks;
@@ -401,6 +404,7 @@ async function viewerSounds(browser: Browser, engine: string) {
       },
       { stall: STALL, route },
     );
+    stopTapping();
     await context.close();
     const heard = heardIn([result.recording], STALL.marks * 2);
     console.log(`sound (${engine}, ${route}), a stall and a reconnect: ${heard.join(" ")}`);
@@ -514,7 +518,7 @@ async function viewerSide(browser: Browser, engine: string) {
   );
   const page = await context.newPage();
   await load(page, "viewer.js");
-  await page.mouse.click(5, 5);
+  const stopTapping = await tapping(page);
   const result = await page.evaluate(async () => {
     const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
     const voice = (window as any).ViewerVoice;
@@ -635,6 +639,7 @@ async function viewerSide(browser: Browser, engine: string) {
       elementsAfterDispose: document.querySelectorAll("audio").length,
     };
   });
+  stopTapping();
   await context.close();
   console.log(`viewer (${engine}):`, JSON.stringify(result));
   assert.equal(result.elementsBeforeVoice, 0, "nothing is set up before voice is used");
@@ -660,16 +665,24 @@ async function viewerSide(browser: Browser, engine: string) {
   assert.equal(result.elementsAfterDispose, 0);
 }
 
+/**
+ * WebKit starts a new context as someone acts, or while the page records from a device, which it does not
+ * here: somebody goes on tapping. What it returns ends that.
+ */
+async function tapping(page: Page): Promise<() => void> {
+  const tap = () => page.mouse.click(5, 5);
+  await tap();
+  const taps = setInterval(() => void tap().catch(() => undefined), 500);
+  return () => clearInterval(taps);
+}
+
 /** What a phone does to a page in the background, or a page that changes its mind, does to the microphone. */
 async function comesBack(browser: Browser, engine: string) {
   const context = await browser.newContext();
   const page = await context.newPage();
   await page.addInitScript(toneForMicrophone);
   await load(page, "viewer.js");
-  // WebKit starts a new context as someone acts, or while the page records from a device, which it does not
-  // here: somebody goes on tapping.
-  const taps = setInterval(() => void page.mouse.click(5, 5).catch(() => undefined), 500);
-  await page.mouse.click(5, 5);
+  const stopTapping = await tapping(page);
   const result = await page.evaluate(async () => {
     const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
     const { asked } = window as unknown as { asked: { times: number; most: number } };
@@ -733,7 +746,7 @@ async function comesBack(browser: Browser, engine: string) {
     link.dispose();
     return { scenes, reports, isOpen, asked: asked.times - times, most: asked.most };
   });
-  clearInterval(taps);
+  stopTapping();
   await context.close();
   console.log(`comes back (${engine}):`, JSON.stringify(result));
   const silent = ["as its context is stopped", "off"];
@@ -755,21 +768,23 @@ const args = [
   "--autoplay-policy=no-user-gesture-required",
 ];
 try {
-  const cdp = process.env.VOICE_SMOKE_CDP;
-  const chrome =
-    cdp !== undefined
-      ? await chromium.connectOverCDP(cdp)
-      : // As the server runs it: no capture device, no fake one either.
-        await chromium.launch({
-          executablePath: process.env.CHROME_PATH,
-          args: ["--mute-audio"],
-        });
-  try {
-    await serverSide(chrome);
-    await pageSounds(chrome);
-    await lateMicrophone(chrome);
-  } finally {
-    await chrome.close();
+  if (process.env.VOICE_SMOKE_ONLY !== "viewer") {
+    const cdp = process.env.VOICE_SMOKE_CDP;
+    const chrome =
+      cdp !== undefined
+        ? await chromium.connectOverCDP(cdp)
+        : // As the server runs it: no capture device, no fake one either.
+          await chromium.launch({
+            executablePath: process.env.CHROME_PATH,
+            args: ["--mute-audio"],
+          });
+    try {
+      await serverSide(chrome);
+      await pageSounds(chrome);
+      await lateMicrophone(chrome);
+    } finally {
+      await chrome.close();
+    }
   }
   if (process.env.VOICE_SMOKE_ONLY !== "server") {
     const viewer =
