@@ -2415,14 +2415,15 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
     const tab = options.tab();
     if (session === null || tab === null) return;
     if (session !== current || markOf(session) !== null) return void (coming = null);
-    if (personDirty(session)) return;
+    const isThere = edit?.node === nodeId(session);
+    // One in which the page has no focus is let go as a whole (settleAway).
+    if (personDirty(session) || (away?.session === session && !isThere)) return;
     const { text, anchor, head } = session.model;
     const rest = options
       .onItsWay(tab)
       .reduce<FieldState | null>((at, input) => at && playInput(at, input), atEnd(""));
     if (rest === null || !text.endsWith(rest.text)) return;
     const had = text.slice(0, text.length - rest.text.length);
-    const isThere = edit?.node === nodeId(session);
     const hash = isThere ? edit.hash : editHash("");
     let gone = 0;
     while (gone <= had.length && editHash(had.slice(gone)) !== hash) gone++;
