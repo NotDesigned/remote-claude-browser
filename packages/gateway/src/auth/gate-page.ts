@@ -38,8 +38,13 @@ export function renderGatePage(error?: string, oidcLabel?: string): string {
     if (chosen !== "light" && chosen !== "dark") chosen = system.matches ? "dark" : "light";
     document.documentElement.dataset.theme = chosen;
   };
+  /* Not in the background: iOS draws a page in both schemes there, and stops it in between. */
+  var follow = function () {
+    if (!document.hidden) show();
+  };
   show();
-  system.addEventListener("change", show);
+  system.addEventListener("change", follow);
+  document.addEventListener("visibilitychange", follow);
 })();
 </script>
 <style>${STYLE}</style>
