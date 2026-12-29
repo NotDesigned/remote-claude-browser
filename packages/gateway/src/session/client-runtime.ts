@@ -103,6 +103,8 @@ export interface ClientRuntimeDeps {
   onNavigated(account: Account, sid: string, message: { tab: string; url: string }): void;
   /** A tab of the workspace went away (closed, or its target detached). */
   onTabClosed?(sid: string, tab: string): void;
+  /** Its page is another now, or crashed. */
+  onPageGone?(sid: string, tab: string): void;
   /** Each tab's live tree (MIRROR_LIVE_TREE); absent or false keeps the legacy store. */
   liveTree?: LiveTreeOptions | false;
   /** A tab became active: catch the session's viewers up on it, each with what it lacks. */
@@ -319,7 +321,9 @@ export async function createClientRuntime(
   scoped.onSessionEvent("Page.frameNavigated", (sessionId, event) => {
     if (event.frame.parentId !== undefined) return;
     const page = pages().find((target) => target.sessionId === sessionId);
-    if (page) input.resetTab(page.targetId);
+    if (!page) return;
+    input.resetTab(page.targetId);
+    deps.onPageGone?.(sid, page.targetId);
   });
   // Claude's side panel takes its place from the page beside it as it opens, and leaves it as it
   // goes; and a window is not as wide for its other tabs.
@@ -392,6 +396,7 @@ export async function createClientRuntime(
     hubFor: (tab) => tabs.hubFor(tab),
     publish,
     onCrash(tab) {
+      deps.onPageGone?.(sid, tab);
       viewport.resetTab(tab);
       input.resetTab(tab);
       publish({ t: "resync", tab });
