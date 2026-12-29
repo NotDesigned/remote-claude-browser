@@ -99,7 +99,7 @@ async function oneSession(
     },
     recovery: { status: () => [], ...own.recovery },
     navigation: { states: () => [ON_ITS_WAY] },
-    viewport: { removeViewer: () => undefined },
+    viewport: { removeViewer: () => undefined, handle: () => undefined },
     input: { valueStatusMessages: () => [] },
     acks: { greet: () => ({}) },
     pixels: { modeFor: () => "dom", seenChanged: () => undefined, ...own.pixels },

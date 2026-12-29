@@ -250,6 +250,9 @@ export function createViewerHub(deps: ViewerHubDeps) {
           logMic(runtime.sid, `voice: ${runtime.sid} microphone was not allowed, or there is none`);
           micTabs.delete(message.tab);
         }
+        // A yes that no page waits for any more: only what is known here is switched off again later.
+        else if (!micTabs.has(message.tab))
+          return publish(runtime.sid, { t: "mic", tab: message.tab, on: false });
         sendVoice(runtime.account, message.tab, { state: message.ok });
         return;
       case "held":

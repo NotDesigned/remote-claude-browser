@@ -107,6 +107,16 @@ try {
     await pages[0].evaluate(() => window.fixtureStream.getAudioTracks()[0].readyState),
     "live",
   );
+  // The viewer says yes again when its device is another one: the page is still listening.
+  assert.deepEqual(
+    await pages[0].evaluate(() => {
+      window.fixtureEvents = [];
+      window.fixtureBridge.receive({ state: true });
+      return window.fixtureEvents.map(({ mic }) => mic);
+    }),
+    [],
+    "the microphone goes off under a page that listens",
+  );
   await pages[0].evaluate(() => window.fixtureStream.getTracks().forEach((track) => track.stop()));
   // There is no camera, so the page gets nothing: the person's microphone may not be left on for it.
   const both = await pages[0].evaluate(async () => {
