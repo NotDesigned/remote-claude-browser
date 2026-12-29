@@ -184,9 +184,10 @@ describe("how far apart lines are", () => {
   it("is said by those that are one as far from the next as the other, blank ones left out", () => {
     const code = [0, 20, 40, 80, 100, 120, 140].map((y) => 300 + y);
     expect(evenLines(code)).toEqual({ from: 300, to: 440, pitch: 20 });
-    // From the edge inwards: up from the lower one. A heading and a paragraph lie before them there.
-    const all = [...code, 480, 512, 536].reverse();
-    expect(evenLines(all)).toEqual({ from: 300, to: 440, pitch: 20 });
+    // From the edge inwards: up from the lower one. A heading and a line lie before them there.
+    expect(evenLines([...code, 480, 512].reverse())).toEqual({ from: 300, to: 440, pitch: 20 });
+    // But what more lines are nearer to it is not said by these.
+    expect(evenLines([...code, 480, 512, 536].reverse())).toBeNull();
     // Two spans of one line are not two lines.
     expect(evenLines(code.flatMap((y) => [y, y + 1]))?.pitch).toBeCloseTo(20, 0);
     expect(evenLines(code.slice(0, 5))).toBeNull();

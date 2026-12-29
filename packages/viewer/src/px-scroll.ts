@@ -28,6 +28,7 @@ import type { ScrollArea } from "@mirror/protocol";
 import {
   MARK_COLUMNS,
   cameAlong,
+  isUnchanged,
   marksOf,
   paperColour,
   shiftBetween,
@@ -253,7 +254,12 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
   let sampler: HTMLCanvasElement | null = null;
   const spare: HTMLCanvasElement[] = [];
   /** The copy whose place was found on the newest picture. */
-  let prepared: { area: ScrollArea; nth: number; under: Under } | null = null;
+  let prepared: {
+    area: ScrollArea;
+    picture: HTMLCanvasElement;
+    marks: Marks;
+    under: Under;
+  } | null = null;
 
   const copy = (source: CanvasImageSource, width: number, height: number): HTMLCanvasElement => {
     const target = spare.pop() ?? createCanvas();
@@ -340,24 +346,29 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     return box ? without(box, now.still) : [];
   };
   /** A canvas that nothing refers to any more is drawn into again. */
-  const discard = (...old: (Shown | null | undefined)[]) => {
-    const used = [scroll, scroll?.text, asked, answered].map((one) => one?.picture);
+  const discard = (...old: ({ picture: HTMLCanvasElement } | null | undefined)[]) => {
+    const used = [scroll, scroll?.text, asked, answered, prepared].map((one) => one?.picture);
     for (const one of new Set(old.map((one) => one?.picture)))
       if (one && !used.includes(one) && !spare.includes(one)) spare.push(one);
     for (const one of spare.splice(SPARE)) one.width = one.height = 0;
   };
-  /** How far down one picture is from the newest, if both show the same page. */
-  const placeOf = (one: Shown, area: ScrollArea, marks: Marks): number | null => {
-    if (one.nth === pictures) return 0;
-    const scale = marks.rows / area.h;
-    const before = marksOf(sample(one.picture, area, marks.rows), marks.rows);
-    const shift = shiftBetween(before, marks, {
-      usable: freeRows({ area, still: area.still }, marks.rows),
+  /** How much further down a page is on the second picture, if both show the same one and hardly apart. */
+  const shiftIn = (before: Marks, after: Marks, area: ScrollArea): number | null => {
+    const scale = after.rows / area.h;
+    const shift = shiftBetween(before, after, {
+      usable: freeRows({ area, still: area.still }, after.rows),
       expected: 0,
       low: -AMISS_PX * scale,
       high: AMISS_PX * scale,
     });
-    return typeof shift === "number" ? -shift / scale : shift === "blank" ? 0 : null;
+    return typeof shift === "number" ? shift / scale : shift === "blank" ? 0 : null;
+  };
+  /** How far down one picture is from the newest, if both show the same page. */
+  const placeOf = (one: Shown, area: ScrollArea, marks: Marks): number | null => {
+    if (one.nth === pictures) return 0;
+    const before = marksOf(sample(one.picture, area, marks.rows), marks.rows);
+    const down = shiftIn(before, marks, area);
+    return down === null ? null : -down;
   };
 
   const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
@@ -397,8 +408,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     const turns = current.looked !== down && Math.abs(shown - text.at) > TURN_PX;
     if ((current.looked === null || turns) && current.moved) {
       if (current.under === undefined)
-        current.under =
-          foundFor(current) ?? options.under?.(start.x, start.y, current.area) ?? null;
+        current.under = options.under?.(start.x, start.y, current.area) ?? null;
       if (text.open.length > 0 && text.nth >= (current.guessed ?? 0)) {
         const amiss = current.under?.look(text.picture, text.at, down, text.open) ?? null;
         if (amiss !== null && current.guessed !== null) {
@@ -447,26 +457,47 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     options.drawn?.();
   };
 
-  const foundFor = ({ area, text }: Scroll): Under | null => {
+  /**
+   * The copy whose place is known, if what scrolls here still shows the same, or is hardly further. Where something
+   * of it has changed since, what is beyond that may be elsewhere on the page.
+   */
+  const takePrepared = (area: ScrollArea, marks: Marks): Under | null => {
     const found = prepared;
     prepared = null;
-    const isThis = found?.nth === text.nth && sameBox(found.area, area) && found.under.stands();
-    return isThis ? found.under : null;
+    if (found === null || !sameBox(found.area, area) || !found.under.stands()) return null;
+    // One of a page at rest may have other pixels than those of a scroll.
+    const { rows: height } = marks;
+    const before =
+      found.marks.rows === height
+        ? found.marks
+        : marksOf(sample(found.picture, area, height), height);
+    discard(found);
+    const down = shiftIn(before, marks, area);
+    if (down === null) return null;
+    const rows = Math.round((down * height) / area.h);
+    const usable = freeRows({ area, still: area.still }, height);
+    if (!isUnchanged(before, marks, rows, usable)) return null;
+    found.under.rebase(down);
+    return found.under;
   };
   const prepare = () => {
     if (scroll !== null || !options.enabled()) return;
-    prepared = null;
     // What of the picture is the page's own is known once the page has answered about it.
     if (answered === null || answered.nth !== pictures) return;
     const scrolls = areas.filter(({ blind, max }) => !blind && max > 0);
     const area = scrolls.sort((a, b) => b.w * b.h - a.w * a.h)[0];
     if (area === undefined) return;
-    const under = options.under?.(area.x + area.w / 2, area.y + area.h / 2, area);
     const open = textIn(area);
-    if (!under || open.length === 0) return;
+    if (open.length === 0) return;
+    const { picture } = answered;
+    const rows = rowsOf(picture.height, area);
+    const marks = marksOf(sample(picture, area, rows), rows);
+    const under =
+      takePrepared(area, marks) ?? options.under?.(area.x + area.w / 2, area.y + area.h / 2, area);
+    if (!under) return;
     // One mostly goes back in a page that is not at its start.
-    under.look(answered.picture, 0, area.top <= 0, open);
-    prepared = { area, nth: pictures, under };
+    under.look(picture, 0, area.top <= 0, open);
+    prepared = { area, picture, marks, under };
   };
 
   const drop = () => {
@@ -481,8 +512,13 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     if (scroll === null) return;
     const last = scroll;
     const { area, at } = last;
-    last.under?.show(at);
+    const lies = (last.under?.show(at) ?? null) !== null && last.guessed === null;
     drop();
+    // The next one mostly begins there.
+    if (lies) {
+      last.under!.rebase(at);
+      prepared = { area, picture: last.picture, marks: last.marks, under: last.under! };
+    }
     // Until the page says so itself. It may have since the scroll began, for the same box.
     for (const now of areas) if (sameBox(now, area)) now.top = Math.max(0, area.top + at);
     rest(last.picture);
@@ -557,6 +593,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
         : { ...answered, at: place, open: textIn(area) };
     const next = asked && placeOf(asked, area, marks);
     asked = asked && next !== null ? { ...asked, at: next } : null;
+    const under = takePrepared(area, marks) ?? undefined;
     const before = answered;
     answered = null;
     scroll = {
@@ -576,6 +613,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       marks,
       before: null,
       looked: null,
+      under,
       guessed: null,
       moved: false,
       paper: paperColour(pixels),
