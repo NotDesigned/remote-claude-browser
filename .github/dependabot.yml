@@ -1,9 +1,12 @@
 version: 2
+# rebase-strategy disabled: an update that waits is not tested anew with every commit on main. CPA's, which
+# merges by itself, stays up to date.
 updates:
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: weekly
+    rebase-strategy: disabled
     groups:
       development-dependencies:
         dependency-type: development
@@ -28,13 +31,16 @@ updates:
     directory: /client
     schedule:
       interval: weekly
+    rebase-strategy: disabled
   # Images named in the Compose files (Caddy).
   - package-ecosystem: docker-compose
     directories: [/, /client]
     schedule:
       interval: weekly
+    rebase-strategy: disabled
   # The workflows and the composite actions they share, whose pinned actions need updates too.
   - package-ecosystem: github-actions
     directories: ["/", "/.github/actions/*"]
     schedule:
       interval: weekly
+    rebase-strategy: disabled
