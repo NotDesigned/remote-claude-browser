@@ -207,6 +207,9 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
     const track = stream?.getAudioTracks()[0];
     const isCut = track?.readyState === "ended" || track?.muted === true;
     stalled = frames === 0 ? stalled + 1 : 0;
+    // As after a call: it may go on by itself, once it is told to.
+    if (stalled === 1 && context?.state !== "running")
+      void context?.resume().catch(() => undefined);
     if (peak > SILENT_PEAK) {
       if (silent >= SAID_LOOKS) options.onSilent(false);
       silent = tries = 0;

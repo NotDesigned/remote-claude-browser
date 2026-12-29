@@ -300,11 +300,8 @@ export function createVoiceLink(
     getUserMedia: env.getUserMedia,
     send: (message) => send?.(message),
     context(fresh) {
-      // Safari settles its session, and the rate of the device, as the microphone opens: a context from
-      // before that may be interrupted, or stand still, unless it is heard.
-      const isHeard = context !== null && context.currentTime < queue.endsAt();
-      const isSafari = env.audioSession !== undefined;
-      if (fresh || context?.state !== "running" || (isSafari && !isHeard)) dropContext();
+      // The one there is first: it was made as the person acted, which a browser may ask of another.
+      if (fresh || context?.state === "closed") dropContext();
       const within = getContext();
       tryLoopback();
       return within;

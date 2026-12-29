@@ -589,19 +589,19 @@ describe("a microphone that gives nothing", () => {
     d.link.dispose();
   });
 
-  it("starts in a context of its own in Safari, whose session changes with it", async () => {
+  it("goes on in the context that the person started, where that only has to be told to", async () => {
     const d = device();
     d.link.unlock();
+    d.context().state = "suspended";
+    d.context().resume = async () => void (d.context().state = "running");
     d.link.setMic("t1", true);
-    await flush();
-    expect(d.contexts.map(({ state }) => state)).toEqual(["closed", "running"]);
-    expect(d.recording()).toEqual([d.context()]);
-    // Not while something is heard in the one there is.
-    d.link.play(encodeVoiceSamples(new Float32Array(24_000).fill(0.5)));
-    d.link.setMic("t1", false);
-    d.link.setMic("t1", true);
-    await flush();
-    expect(d.contexts).toHaveLength(2);
+    await d.pass(1_000, () => says(d.context()));
+    d.context().state = "suspended";
+    await d.pass(600);
+    expect(d.context().state).toBe("running");
+    await d.pass(2_000, () => says(d.context()));
+    expect(d.contexts).toHaveLength(1);
+    expect(d.pcm()).toHaveLength(30);
     d.link.dispose();
   });
 

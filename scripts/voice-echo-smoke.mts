@@ -92,7 +92,8 @@ async function load(page: Page, ...names: string[]) {
 function toneForMicrophone() {
   const asked = { times: 0, open: 0, most: 0 };
   Object.assign(window, { asked });
-  navigator.mediaDevices.getUserMedia = async () => {
+  // On the prototype: WebKit lets go of `navigator.mediaDevices`, with all that was put on it.
+  MediaDevices.prototype.getUserMedia = async () => {
     asked.times += 1;
     asked.open += 1;
     asked.most = Math.max(asked.most, asked.open);
@@ -665,6 +666,9 @@ async function comesBack(browser: Browser, engine: string) {
   const page = await context.newPage();
   await page.addInitScript(toneForMicrophone);
   await load(page, "viewer.js");
+  // WebKit starts a new context as someone acts, or while the page records from a device, which it does not
+  // here: somebody goes on tapping.
+  const taps = setInterval(() => void page.mouse.click(5, 5).catch(() => undefined), 500);
   await page.mouse.click(5, 5);
   const result = await page.evaluate(async () => {
     const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -728,6 +732,7 @@ async function comesBack(browser: Browser, engine: string) {
     link.dispose();
     return { scenes, reports, isOpen, asked: asked.times - times, most: asked.most };
   });
+  clearInterval(taps);
   await context.close();
   console.log(`comes back (${engine}):`, JSON.stringify(result));
   const silent = ["as its context is stopped", "off"];
