@@ -8,6 +8,24 @@
 
 ### 新增
 
+无
+
+### 变更
+
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.20.10] - 2026-12-29
+
+### 新增
+
 - 网关日志在每次用完麦克风时记一行：多久、有没有声音、重新打开过几次（不含声音和文字），见[排障 · 语音没有反应](docs/troubleshooting.md#语音没有反应)。
 - 麦克风开着却几秒没有声音时，工作台会提示检查麦克风。
 
@@ -1836,7 +1854,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.9...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.10...HEAD
+[0.20.10]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.9...v0.20.10
 [0.20.9]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.8...v0.20.9
 [0.20.8]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.7...v0.20.8
 [0.20.7]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.6...v0.20.7
