@@ -351,6 +351,7 @@ export async function startClientGateway(
           startUrl: settings.startUrl,
           onNavigated: (account, sid, { tab, url }) =>
             void cpaOAuth?.capture(account.id, sid, tab, url),
+          onPageGone: (sid, tab) => hub.pageGone(sid, tab),
           onTabClosed: (sid, tab) => {
             hub.forgetTab(sid, tab);
             notifications.forgetTab(sid, tab);

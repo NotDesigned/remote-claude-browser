@@ -191,6 +191,28 @@ it("tells whoever connects where each tab is, which was told to those connected 
   }
 });
 
+it("switches the device's microphone off once the page that asked for it is gone", async () => {
+  const { hub, connect, close } = await oneSession();
+  try {
+    const { received } = await connect("a");
+    const mics = () => received.flatMap((message) => (message.t === "mic" ? [message.on] : []));
+    // The page beside it, or one that never asked, has nothing to do with it.
+    hub.pageGone("s1", "T1");
+    hub.onVoice("s1", "T1", { mic: true }, {} as never);
+    hub.pageGone("s1", "T2");
+    hub.pageGone("s2", "T1");
+    expect(hub.usesMic("T1")).toBe(true);
+    hub.pageGone("s1", "T1");
+    expect(hub.usesMic("T1")).toBe(false);
+    await vi.waitFor(() => expect(mics()).toEqual([true, false]));
+    // The next page of the tab may ask for it again.
+    hub.onVoice("s1", "T1", { mic: true }, {} as never);
+    await vi.waitFor(() => expect(mics()).toEqual([true, false, true]));
+  } finally {
+    await close();
+  }
+});
+
 it("tells a page that its session cannot open, unless it only has to try again", async () => {
   let failure: Error = new ClientSessionError(503, "EXIT_TIMEOUT", "检查出口超时");
   const { refused, close } = await oneSession(() => ({
