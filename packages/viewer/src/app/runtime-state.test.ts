@@ -58,6 +58,12 @@ describe("mirror runtime state", () => {
     expect(run(failed, { type: "active-tab", tab: "b" }).claudePanelFailed).toBe(false);
   });
 
+  it("says that the microphone gives nothing, until it does", () => {
+    const silent = run(start(), { type: "mic-silent", silent: true });
+    expect(silent.micSilent).toBe(true);
+    expect(run(silent, { type: "mic-silent", silent: false }).micSilent).toBe(false);
+  });
+
   it("remembers what typing was given up in, over a new connection, until the page has more", () => {
     const lost = run(
       start(),

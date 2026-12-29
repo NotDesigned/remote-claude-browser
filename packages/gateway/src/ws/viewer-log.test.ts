@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import WebSocket from "ws";
 import { afterEach, expect, it, vi } from "vitest";
 import { createWsServer, KEEPALIVE_MS, type WsServer } from "./server";
-import { closedBy, span, viewerLog } from "./viewer-log";
+import { atMost, closedBy, micLine, span, viewerLog } from "./viewer-log";
 
 const PHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 Safari/604.1";
 
@@ -127,4 +127,37 @@ it("names what a close code means", () => {
   expect(closedBy(1005, "")).toBe("the page closed it");
   expect(closedBy(1009, "")).toBe("code 1009");
   expect([span(400), span(12_000), span(60 * 60_000)]).toEqual(["0.4 s", "12 s", "60 min"]);
+});
+
+it("says how a capture of the microphone went, and nothing that is not of the kind", () => {
+  const report = {
+    ...{ isOn: false, seconds: 12, frames: 140, held: 3, level: "quiet", renewed: 1 },
+    ...{ context: "running", rate: 48_000, route: "webrtc" },
+  };
+  expect(micLine("client-1", report)).toBe(
+    "voice: client-1 microphone was on for 12 s, 140 frames, quiet, 3 held back, renewed 1×, " +
+      "context running at 48000 Hz, sound by webrtc",
+  );
+  const nothing = (is: string) =>
+    `voice: client-1 microphone ${is} on for ? s, ? frames, ?, ? held back, renewed ?×, ` +
+    "context ? at ? Hz, sound by ?";
+  const other = { isOn: true, seconds: "1\n2", level: "what I said", route: ["webrtc"] };
+  expect(micLine("client-1", other)).toBe(nothing("is"));
+  expect(micLine("client-1", null)).toBe(nothing("was"));
+});
+
+it("writes no more than some lines a minute for a session, however many its page sends", () => {
+  const lines: string[] = [];
+  let at = 0;
+  const log = atMost(
+    3,
+    (line) => lines.push(line),
+    () => at,
+  );
+  for (let line = 0; line < 100; line++) log("a", `a ${line}`);
+  log("b", "b");
+  expect(lines).toEqual(["a 0", "a 1", "a 2", "b"]);
+  at = 61_000;
+  log("a", "a later");
+  expect(lines.at(-1)).toBe("a later");
 });

@@ -253,6 +253,9 @@ jobs:
               sudo apt-get install -y -qq --no-install-recommends ffmpeg
               pnpm run test:rtc-media
               pnpm run test:voice-echo
+              # The same in the engine of the iPhone's browser.
+              pnpm exec playwright install --with-deps webkit
+              VOICE_SMOKE_BROWSER=webkit VOICE_SMOKE_ONLY=viewer pnpm run test:voice-echo
     env:
       CHROME_PATH: /usr/bin/google-chrome
       IME_MIDDLE_SHARD: ${{ matrix.shard }}

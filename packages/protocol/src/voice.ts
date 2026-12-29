@@ -2,6 +2,23 @@
 export const VOICE_SAMPLE_RATE = 24_000;
 const MAX_SAMPLE = 32_767;
 
+/** How a capture of the device's microphone went, for the gateway's log: nothing of what was said. */
+export interface MicReport {
+  /** It goes on, and has given nothing but silence for a while. */
+  isOn: boolean;
+  seconds: number;
+  frames: number;
+  /** Of those, not sent, as the page's own sound was likely in them. */
+  held: number;
+  level: "silent" | "quiet" | "loud";
+  /** The audio context's state and rate at its end, and how the page's sound was played. */
+  context: string;
+  rate: number;
+  route: string;
+  /** How often it was set up anew, as nothing came. */
+  renewed: number;
+}
+
 export function encodeVoiceSamples(samples: Float32Array): string {
   let binary = "";
   for (const sample of samples) {

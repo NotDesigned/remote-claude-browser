@@ -3,7 +3,7 @@
  * it lost. Without them a page that was hidden, a link that broke and a restart look the same.
  * A line names the session, never an address or a person.
  */
-import { VIEWER_REPLACED_CODE } from "@mirror/protocol";
+import { VIEWER_REPLACED_CODE, type MicReport } from "@mirror/protocol";
 
 const HOUR_MS = 60 * 60_000;
 
@@ -63,6 +63,34 @@ export function closedBy(code: number, reason: string): string {
     default:
       return `code ${code}`;
   }
+}
+
+/**
+ * What a page says of a capture of its device's microphone: with none of its frames, or silent ones, it is
+ * the device that gives nothing, and else the way from here to the page. It comes from outside.
+ */
+export function micLine(sessionId: string, given: { [Of in keyof MicReport]?: unknown } | null) {
+  const { isOn, seconds, frames, held, level, context, rate, route, renewed } = given ?? {};
+  const word = (value: unknown) =>
+    typeof value === "string" && /^[a-z]{1,20}$/.test(value) ? value : "?";
+  const count = (value: unknown) => (Number.isSafeInteger(value) ? `${value as number}` : "?");
+  return (
+    `voice: ${sessionId} microphone ${isOn === true ? "is" : "was"} on for ${count(seconds)} s, ` +
+    `${count(frames)} frames, ${word(level)}, ${count(held)} held back, renewed ${count(renewed)}×, ` +
+    `context ${word(context)} at ${count(rate)} Hz, sound by ${word(route)}`
+  );
+}
+
+/** No more lines than so many a minute for each session: how many a page sends is its own. */
+export function atMost(lines: number, write: (line: string) => void = console.log, now = Date.now) {
+  const last = new Map<string, number[]>();
+  return (sessionId: string, line: string): void => {
+    for (const [id, at] of last) if (now() - at.at(-1)! > 60_000) last.delete(id);
+    const recent = (last.get(sessionId) ?? []).filter((at) => now() - at < 60_000);
+    if (recent.length >= lines) return;
+    last.set(sessionId, [...recent, now()]);
+    write(line);
+  };
 }
 
 export function span(ms: number): string {

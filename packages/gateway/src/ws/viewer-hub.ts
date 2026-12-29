@@ -36,6 +36,7 @@ import { ClientSessionError } from "../session/clients";
 import type { ClientSessions, SessionRuntimeRegistry } from "../session/runtime-registry";
 import { createRoleManager, type RoutedUp } from "./roles";
 import { createWsServer, type ViewerUp } from "./server";
+import { atMost, micLine } from "./viewer-log";
 import type { ViewerConn, ViewerConnOpts } from "./viewerconn";
 
 /** A session that is only not there at this moment, or not this page's any more: it finds out. */
@@ -118,6 +119,7 @@ export function createViewerHub(deps: ViewerHubDeps) {
   const viewers = new Map<string, Connection>();
   /** Tabs whose page is using its microphone (and their session), for a viewer that connects. */
   const micTabs = new Map<string, string>();
+  const logMic = atMost(10, (line) => console.log(line));
   let nextViewer = 1;
   const hasViewer = (sid: string) =>
     [...viewers.values()].some((connection) => connection.sid === sid);
@@ -239,10 +241,18 @@ export function createViewerHub(deps: ViewerHubDeps) {
           publish(runtime.sid, { t: "mic", tab: message.tab, on: true });
         return;
       case "mic-pcm":
-        sendVoice(runtime.account, message.tab, { pcm: message.pcm });
+        if (message.report === undefined)
+          sendVoice(runtime.account, message.tab, { pcm: message.pcm });
+        else logMic(runtime.sid, micLine(runtime.sid, message.report));
         return;
       case "mic-state":
-        if (!message.ok) micTabs.delete(message.tab);
+        if (!message.ok) {
+          logMic(runtime.sid, `voice: ${runtime.sid} microphone was not allowed, or there is none`);
+          micTabs.delete(message.tab);
+        }
+        // A yes that no page waits for any more: only what is known here is switched off again later.
+        else if (!micTabs.has(message.tab))
+          return publish(runtime.sid, { t: "mic", tab: message.tab, on: false });
         sendVoice(runtime.account, message.tab, { state: message.ok });
         return;
       case "held":
@@ -583,11 +593,13 @@ export function createViewerHub(deps: ViewerHubDeps) {
         if (isSeen(sid) || isTalking(sid)) publish(sid, { t: "audio", tab, pcm: message.audio });
         return;
       }
-      if (message.mic) micTabs.set(tab, sid);
+      // With nobody connected there is no device to ask, so the page should not wait for one, and
+      // who connects later is not asked for a page that was told no.
+      const isAsked = message.mic && hasViewer(sid);
+      if (isAsked) micTabs.set(tab, sid);
       else micTabs.delete(tab);
-      publish(sid, { t: "mic", tab, on: message.mic });
-      // With nobody connected there is no device to ask, so the page should not wait for one.
-      if (message.mic && !hasViewer(sid)) sendVoice(account, tab, { state: false });
+      publish(sid, { t: "mic", tab, on: isAsked });
+      if (message.mic && !isAsked) sendVoice(account, tab, { state: false });
     },
     /** Ends the session's connections; with `ended`, they are told it is over for good. */
     disconnectSession(sid: string, ended: boolean): void {

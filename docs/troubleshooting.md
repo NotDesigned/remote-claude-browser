@@ -109,6 +109,18 @@ curl --verbose http://127.0.0.1:3010/healthz
 
 页面自己发现的断线，重新连上时另记一行 `viewer: <会话> back after …`，写明断了多久、试了几次、页面看到的原因：`silent` 和 `unanswered` 是连接还在但服务器没有声音（换网络、信号差），`code-1006` 是连接被中途切断，`code-1012` 是网关重启。没有这一行的断开，使用者当时没在看。
 
+## 语音没有反应
+
+网页上的麦克风显示已打开，但说的话没有变成文字时，看网关日志里这个会话以 `voice:` 开头的行。每次用完麦克风记一行，不含声音和文字，例如：
+
+`voice: client-1 microphone was on for 12 s, 140 frames, loud, 3 held back, renewed 1×, context running at 48000 Hz, sound by webrtc`
+
+- `0 frames`：设备一段声音也没有给，`renewed` 是工作台重新打开的次数，`context` 是浏览器音频上下文最后的状态（`interrupted` 是被系统打断）。
+- `silent`：给的全是静音，麦克风被静音、被别的应用占用，或系统没有允许。`is on for` 开头的行是还开着的时候记的，这时工作台也提示了使用者。
+- `held back`：Claude 出声时没有发送的段数。只有 `sound by direct` 时才会多，那台设备上建不起通话播放（见[使用 · 语音](usage.md#语音)）。
+- `loud` 或 `quiet`，段数也正常：声音已经到了网关，问题在网页一侧。
+- `microphone was not allowed, or there is none`：设备的浏览器拒绝了，或没有麦克风。
+
 ## 页面空白或错位
 
 先在页面模式里等同步完成，再切到画面模式。容易让页面模式出问题的网站特征：封闭的 shadow DOM、多层嵌套的跨域 iframe、只用 canvas 或 WebGL 的界面、不常见的 CSS、快速替换整个文档。

@@ -1,6 +1,7 @@
 /**
  * The viewer's side of Claude's microphone and sound: it records from this device when the remote
- * page asks to, and plays what the remote page plays. See agent/src/voice.ts for the other side.
+ * page asks to (microphone.ts), and plays what the remote page plays. See agent/src/voice.ts for the
+ * other side.
  *
  * Echo: this device's speaker plays Claude's voice while its microphone listens, so the voice
  * reaches the microphone again unless the device's echo canceller removes it. Echo cancellers only
@@ -12,15 +13,14 @@
  * through Web Audio directly and the microphone is held back while it plays (half duplex): Claude
  * cannot be interrupted by voice then, but it no longer hears itself.
  */
-import type { TabId, Up } from "@mirror/protocol";
 import {
   VOICE_SAMPLE_RATE,
   createVoiceQueue,
   decodeVoiceSamples,
-  encodeVoiceSamples,
+  type TabId,
 } from "@mirror/protocol";
+import { createMicrophone, type VoiceUp } from "./microphone";
 
-const CAPTURE_FRAME_SAMPLES = 2048;
 /** Sound starts this far ahead, to ride out uneven arrival. */
 const PLAY_LEAD_S = 0.15;
 /** Later than this and answering in time matters more than playing everything. */
@@ -29,43 +29,9 @@ const PLAY_MAX_LAG_S = 2;
 const LOOPBACK_TIMEOUT_MS = 5_000;
 /** Direct playback holds the microphone back this long after the sound, for the room's tail. */
 const HALF_DUPLEX_TAIL_S = 0.3;
-
-/**
- * The microphone is asked for with the browser's voice processing on. Echo cancellation is what
- * keeps Claude from hearing itself; nothing here may turn it, or the processing it comes with, off.
- */
-export const MIC_CONSTRAINTS: MediaTrackConstraints = Object.freeze({
-  echoCancellation: true,
-  noiseSuppression: true,
-  autoGainControl: true,
-});
-
-/** Averages down to the voice rate, keeping its place between frames. */
-export function createDownsampler(fromRate: number, toRate: number) {
-  const step = fromRate / toRate;
-  let carrySum = 0;
-  let carryCount = 0;
-  let position = 0;
-  return (input: Float32Array): Float32Array => {
-    if (fromRate === toRate) return input.slice();
-    const output = new Float32Array(Math.ceil((input.length + carryCount) / step) + 1);
-    let written = 0;
-    for (const sample of input) {
-      carrySum += sample;
-      carryCount += 1;
-      position += 1;
-      if (position >= step) {
-        output[written++] = carrySum / carryCount;
-        carrySum = 0;
-        carryCount = 0;
-        position -= step;
-      }
-    }
-    return output.subarray(0, written);
-  };
-}
-
-type VoiceUp = Extract<Up, { t: "mic-pcm" | "mic-state" }>;
+/** How often the clock of the context is looked at while it plays; standing for two of them, it is dead. */
+const CLOCK_MS = 500;
+const MOST_DROPPED = 4;
 
 /** How the remote page's sound reaches the speaker. */
 export type VoiceRoute = "pending" | "webrtc" | "direct";
@@ -76,6 +42,8 @@ export interface VoiceLink {
   setMic(tab: TabId, on: boolean): void;
   /** Browsers only start sound from a user's action, so every action tries again. */
   unlock(): void;
+  /** The page is in view again: what a phone left dead of it in the background is made anew. */
+  seen(): void;
   /** For tests and diagnostics. */
   route(): VoiceRoute;
   dispose(): void;
@@ -90,11 +58,15 @@ export interface VoiceEnv {
   createStream(tracks: MediaStreamTrack[]): MediaStream;
   document: Document;
   /** Safari's navigator.audioSession, where there is one. */
-  audioSession?: { type: string } | undefined;
+  audioSession?: AudioSession | undefined;
 }
 
+type AudioSession = { type: string; state?: string } & Partial<
+  Pick<EventTarget, "addEventListener" | "removeEventListener">
+>;
+
 function browserEnv(): VoiceEnv {
-  const nav = navigator as Navigator & { audioSession?: { type: string } };
+  const nav = navigator as Navigator & { audioSession?: AudioSession };
   return {
     createContext: () => new AudioContext({ latencyHint: "interactive" }),
     getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
@@ -109,6 +81,7 @@ function browserEnv(): VoiceEnv {
 }
 
 interface Loopback {
+  isUp(): boolean;
   close(): void;
 }
 
@@ -129,6 +102,7 @@ function startLoopback(
   let ready = false;
   let received: MediaStreamTrack | null = null;
   let connected = false;
+  const isUp = () => /^(connected|completed)$/.test(receiver.iceConnectionState);
   const settle = () => {
     if (closed || ready || received === null || !connected) return;
     ready = true;
@@ -154,11 +128,10 @@ function startLoopback(
   };
   // ICE state rather than connectionState: older Safari only has this one.
   receiver.oniceconnectionstatechange = () => {
-    const state = receiver.iceConnectionState;
-    if (state === "connected" || state === "completed") {
+    if (isUp()) {
       connected = true;
       settle();
-    } else if (state === "failed") fail();
+    } else if (receiver.iceConnectionState === "failed") fail();
   };
   sender.addTrack(track, stream);
   void (async () => {
@@ -170,6 +143,7 @@ function startLoopback(
     await sender.setRemoteDescription(answer);
   })().catch(fail);
   return {
+    isUp,
     close() {
       closed = true;
       sender.close();
@@ -178,7 +152,11 @@ function startLoopback(
   };
 }
 
-export function createVoiceLink(env: VoiceEnv = browserEnv()): VoiceLink {
+/** `onMicSilent`: the microphone is on and gives nothing but silence, or no longer. */
+export function createVoiceLink(
+  onMicSilent: (silent: boolean) => void = () => undefined,
+  env: VoiceEnv = browserEnv(),
+): VoiceLink {
   let send: ((message: VoiceUp) => void) | null = null;
   let context: AudioContext | null = null;
   /** Every sound goes here, then into the WebRTC path and, while that is not up, the speaker. */
@@ -190,9 +168,10 @@ export function createVoiceLink(env: VoiceEnv = browserEnv()): VoiceLink {
   let element: HTMLAudioElement | null = null;
   /** On the clock of `context`, and made with it. */
   let queue = createVoiceQueue(PLAY_LEAD_S, PLAY_MAX_LAG_S);
-  let wantedTab: TabId | null = null;
-  let stopCapture: (() => void) | null = null;
   let sessionTypeBefore: string | null = null;
+  let clockTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Contexts thrown away in a row, as their clock stood. */
+  let dropped = 0;
 
   const playElement = () => {
     if (element === null) return;
@@ -282,14 +261,18 @@ export function createVoiceLink(env: VoiceEnv = browserEnv()): VoiceLink {
       routeNow = "pending";
       toSpeaker(true);
     }
-    if (context.state !== "running") void context.resume();
+    // Refused while it is interrupted, and without a user's action.
+    if (context.state !== "running") void context.resume().catch(() => undefined);
     return context;
   };
 
+  const isPlaying = () => context !== null && context.currentTime < queue.endsAt();
   /** Only direct playback, which the echo canceller may not know about, holds the microphone. */
   const holdMic = (): boolean =>
     routeNow !== "webrtc" &&
     context !== null &&
+    // Nothing was played in one that is new, with its clock near 0.
+    queue.endsAt() > 0 &&
     context.currentTime < queue.endsAt() + HALF_DUPLEX_TAIL_S;
 
   const setSession = (type: string | null) => {
@@ -308,57 +291,85 @@ export function createVoiceLink(env: VoiceEnv = browserEnv()): VoiceLink {
     }
   };
 
-  const startCapture = async (tab: TabId): Promise<void> => {
-    let stream: MediaStream;
-    try {
-      stream = await env.getUserMedia({ audio: { ...MIC_CONSTRAINTS } });
-    } catch {
-      if (wantedTab === tab) wantedTab = null;
-      send?.({ t: "mic-state", tab, ok: false });
-      return;
-    }
-    if (wantedTab !== tab) {
-      for (const track of stream.getTracks()) track.stop();
-      return;
-    }
-    // Safari: a voice call's session, whose processing cancels what this device plays.
-    setSession("play-and-record");
-    const capture = getContext();
-    tryLoopback();
-    const source = capture.createMediaStreamSource(stream);
-    const processor = capture.createScriptProcessor(CAPTURE_FRAME_SAMPLES, 1, 1);
-    const downsample = createDownsampler(capture.sampleRate, VOICE_SAMPLE_RATE);
-    processor.onaudioprocess = (event) => {
-      const samples = downsample(event.inputBuffer.getChannelData(0));
-      if (samples.length === 0 || holdMic()) return;
-      send?.({ t: "mic-pcm", tab, pcm: encodeVoiceSamples(samples) });
-    };
-    source.connect(processor);
-    // A processor only runs while connected to an output; it writes nothing to it.
-    processor.connect(capture.destination);
-    stopCapture = () => {
-      processor.onaudioprocess = null;
-      processor.disconnect();
-      source.disconnect();
-      for (const track of stream.getTracks()) track.stop();
-      setSession(null);
-    };
-    send?.({ t: "mic-state", tab, ok: true });
+  /** The next sound, or the microphone, gets another. */
+  const dropContext = () => {
+    if (context === null) return;
+    closeLoopback();
+    void context.close().catch(() => undefined);
+    context = output = outbound = null;
+    routeNow = "pending";
   };
 
-  const endCapture = () => {
-    wantedTab = null;
-    stopCapture?.();
-    stopCapture = null;
+  const isHidden = () => env.document.visibilityState === "hidden";
+  const microphone = createMicrophone({
+    getUserMedia: env.getUserMedia,
+    send: (message) => send?.(message),
+    context(fresh) {
+      // The one there is first: it was made as the person acted, which a browser may ask of another.
+      if (fresh || context?.state === "closed") dropContext();
+      const within = getContext();
+      tryLoopback();
+      return within;
+    },
+    route: () => routeNow,
+    isHeld: holdMic,
+    // Safari: a voice call's session, whose processing cancels what this device plays.
+    recording: (on) => setSession(on ? "play-and-record" : null),
+    isHidden,
+    isPlaying,
+    onSilent: onMicSilent,
+  });
+
+  /**
+   * Whether what is played is heard: Safari can leave a context that says it runs while its clock stands.
+   * With the microphone on its frames show that as well. `isBack`: the page is in view again, and one that
+   * does not go on by itself is no better.
+   */
+  const watchClock = (isBack = false) => {
+    if (clockTimer !== null && !isBack) return;
+    if (clockTimer !== null) clearTimeout(clockTimer);
+    let last = context?.currentTime ?? 0;
+    let still = 0;
+    const look = () => {
+      clockTimer = null;
+      if (context === null || microphone.isOn() || isHidden()) return;
+      const { state, currentTime } = context;
+      const runs = state === "running";
+      still = runs && currentTime !== last ? 0 : still + 1;
+      last = currentTime;
+      if (still === 0) dropped = 0;
+      // Without a user's action yet, a context waits for one.
+      if (!runs && !isBack) return;
+      if (still >= 2 && dropped < MOST_DROPPED) {
+        dropped += 1;
+        return dropContext();
+      }
+      if (still === 1 || (runs && isPlaying())) clockTimer = setTimeout(look, CLOCK_MS);
+    };
+    clockTimer = setTimeout(look, CLOCK_MS);
   };
+
+  /** After a call, as Safari says, what was interrupted goes on once it is told to. */
+  let isInterrupted = false;
+  const onSession = () => {
+    const was = isInterrupted;
+    isInterrupted = env.audioSession?.state === "interrupted";
+    if (!was || isInterrupted) return;
+    // The call may have had the microphone meanwhile.
+    microphone.seen();
+    if (context === null) return;
+    getContext();
+    playElement();
+  };
+  env.audioSession?.addEventListener?.("statechange", onSession);
 
   return {
     setSender(next) {
-      send = next;
+      if (next !== null) return void (send = next);
       // Without the connection nothing can leave this device, so the microphone goes off too, and
       // the WebRTC path until there is sound again.
-      if (next !== null) return;
-      endCapture();
+      microphone.end();
+      send = null;
       closeLoopback();
       if (context !== null) {
         routeNow = "pending";
@@ -377,33 +388,38 @@ export function createVoiceLink(env: VoiceEnv = browserEnv()): VoiceLink {
         source.connect(output!);
         return source;
       });
+      watchClock();
     },
-    setMic(tab, on) {
-      if (!on) {
-        if (wantedTab === tab) endCapture();
-        return;
-      }
-      if (wantedTab === tab) {
-        if (stopCapture !== null) send?.({ t: "mic-state", tab, ok: true });
-        return;
-      }
-      endCapture();
-      wantedTab = tab;
-      void startCapture(tab);
-    },
+    setMic: microphone.set,
     unlock() {
+      dropped = 0;
+      // Interrupted, as Safari calls it, it may not start again; one made as the person acts does.
+      const isDead = context !== null && !/^(running|suspended)$/.test(context.state);
+      microphone.touched(isDead);
+      if (isDead && !microphone.isOn()) dropContext();
       getContext();
       playElement();
     },
+    seen() {
+      dropped = 0;
+      microphone.seen();
+      if (context === null) return;
+      if (routeNow === "webrtc" && loopback?.isUp() === false) {
+        closeLoopback();
+        routeNow = "pending";
+        toSpeaker(true);
+        if (microphone.isOn()) tryLoopback();
+      }
+      getContext();
+      playElement();
+      watchClock(true);
+    },
     route: () => routeNow,
     dispose() {
-      endCapture();
-      closeLoopback();
-      void context?.close();
-      context = null;
-      output = null;
-      outbound = null;
-      routeNow = "pending";
+      env.audioSession?.removeEventListener?.("statechange", onSession);
+      microphone.end();
+      if (clockTimer !== null) clearTimeout(clockTimer);
+      dropContext();
     },
   };
 }
