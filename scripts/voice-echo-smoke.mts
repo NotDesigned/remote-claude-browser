@@ -707,12 +707,13 @@ async function comesBack(browser: Browser, engine: string) {
     link.setMic("t1", true);
     await sleep(1000);
     scenes["the microphone"] = await listen();
-    // Interrupted: its light is on, and no frame comes.
+    // Interrupted for good: its light is on, and no frame comes.
+    contexts.at(-1)!.resume = () => new Promise(() => undefined);
     await contexts.at(-1)!.suspend();
     scenes["as its context is stopped"] = await listen();
     await sleep(1000);
     scenes["a context stopped behind it"] = await listen();
-    // On the way back to the page.
+    // On the way back to the page, it goes on once it is told to.
     await contexts.at(-1)!.suspend();
     link.seen();
     await sleep(1500);
