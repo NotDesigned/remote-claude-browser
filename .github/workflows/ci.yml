@@ -241,6 +241,11 @@ jobs:
               pnpm run test:tap-target
               pnpm run test:picture-rest
               IME_MIDDLE_PICTURE=1 IME_MIDDLE_ROUNDS=3 IME_MIDDLE_ONLY=none,drop,replace,breaks,press,remount,seen,unseen,button pnpm run test:ime-middle
+          # What each engine does for itself: an iPhone has Safari's, whichever browser one uses there.
+          - name: "Safari's engine, Firefox's"
+            run: |
+              pnpm exec playwright install --with-deps webkit firefox
+              pnpm run test:frame-colours chrome webkit firefox
           # Claude's voice is heard once and does not come back as the microphone.
           - name: sound
             run: |
