@@ -363,7 +363,8 @@ async function runPath(path: string) {
       await page.evaluate(() => {
         const copy = document.querySelector<HTMLIFrameElement>("#mirror-host iframe")!;
         const style = document.createElement("style");
-        style.textContent = ".code{height:42px!important}.code p{font-family:serif!important}";
+        style.textContent =
+          ".code{height:42px!important}.code p{font-family:serif!important;line-height:normal!important}";
         copy.contentDocument!.documentElement.append(style);
       });
     await delay(2_500);

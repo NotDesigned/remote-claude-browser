@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { MARK_COLUMNS, cameAlong, marksOf, paperColour, shiftBetween } from "./px-shift";
+import {
+  MARK_COLUMNS,
+  cameAlong,
+  isUnchanged,
+  marksOf,
+  paperColour,
+  shiftBetween,
+} from "./px-shift";
 
 /** A page as pixels: `line(y)` gives a row's brightness, or its colour, in each column. */
 function picture(
@@ -155,4 +162,25 @@ describe("a part of the picture", () => {
 it("takes the colour there is most of for paper", () => {
   const pixels = [250, 249, 245, 255, 30, 30, 30, 255, 251, 249, 245, 255];
   expect(paperColour(pixels)).toBe("rgb(251 249 245)");
+});
+
+describe("whether a page still shows what it did", () => {
+  const before = picture(600, text, 1000);
+  const usable = () => true;
+
+  it("is so for one that is hardly further, less sharp, or has a word more", () => {
+    expect(isUnchanged(before, picture(600, text, 1012), 12, usable)).toBe(true);
+    const blurred = (y: number) => (column: number) =>
+      0.86 * text(y)(column) + 0.07 * (text(y)(column - 1) + text(y)(column + 1));
+    expect(isUnchanged(before, picture(600, blurred, 1000), 0, usable)).toBe(true);
+    const more = (y: number) => (Math.floor(y / 24) === 50 ? () => 250 : text(y));
+    expect(isUnchanged(before, picture(600, more, 1000), 0, usable)).toBe(true);
+  });
+
+  it("is not where something has opened or closed in it", () => {
+    for (const by of [-72, 72]) {
+      const opened = (y: number) => text(y < 1400 ? y : y - by);
+      expect(isUnchanged(before, picture(600, opened, 1000), 0, usable)).toBe(false);
+    }
+  });
 });

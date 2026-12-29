@@ -277,6 +277,28 @@ export function cameAlong(
   return changed > seen * PART_ROWS ? true : null;
 }
 
+/** So few rows may differ where nothing has changed: a cursor blinks, and a word or two are written. */
+const CHANGED_ROWS = 0.05;
+/** Whether the second picture shows what the first one did, so many rows further up, and nothing else. */
+export function isUnchanged(
+  before: Marks,
+  after: Marks,
+  shift: number,
+  usable: (row: number) => boolean,
+): boolean {
+  let [rows, changed] = [0, 0];
+  for (let row = 0; row < after.rows; row++) {
+    const from = row + shift;
+    if (!usable(row) || from < 0 || from >= before.rows || !usable(from)) continue;
+    rows++;
+    // The page may stand between two rows.
+    const near = [from, from - 1, from + 1].filter((one) => one >= 0 && one < before.rows);
+    // A picture that moves is less sharp than one that stands still.
+    if (near.every((one) => difference(before, one, after, row, 1) > OTHER_ROW / 2)) changed++;
+  }
+  return rows > 0 && changed <= rows * CHANGED_ROWS;
+}
+
 /** The colour most of a picture is, which stands for what is not known of it yet. */
 export function paperColour(pixels: ArrayLike<number>): string {
   const counts = new Map<number, number>();

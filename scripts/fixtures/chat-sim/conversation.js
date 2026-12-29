@@ -47,20 +47,28 @@ const clauses = (count) =>
 
 /** The blocks of an answer that begins with this line. */
 const answer = (first) => (chinese ? inChinese(first) : inEnglish(first));
+/** A heading, and under it a list or a few lines of code with a word about them, as people ask for. */
+const section = () =>
+  random(2) === 0
+    ? [
+        { tag: "h3", text: signs(5 + random(4)) },
+        {
+          tag: "ul",
+          items: Array.from(
+            { length: 2 + random(3) },
+            () => `**${signs(6 + random(4))}：**${clauses(2 + random(3))}`,
+          ),
+        },
+        { tag: "p", text: clauses(3 + random(4)) },
+      ]
+    : [
+        { tag: "h3", text: signs(5 + random(4)) },
+        { tag: "p", text: clauses(1 + random(3)) },
+        { tag: "pre", lines: CODE.slice(0, 7 + random(3)) },
+      ];
 const inChinese = (first) => [
   { tag: "p", text: first },
-  ...Array.from({ length: 3 + random(3) }, () => [
-    { tag: "h3", text: signs(5 + random(4)) },
-    {
-      tag: "ul",
-      items: Array.from(
-        { length: 2 + random(3) },
-        () => `**${signs(6 + random(4))}：**${clauses(2 + random(3))}`,
-      ),
-    },
-    { tag: "p", text: clauses(3 + random(4)) },
-  ]).flat(),
-  { tag: "pre", lines: CODE.slice(0, 5 + random(5)) },
+  ...Array.from({ length: 4 + random(4) }, section).flat(),
   { tag: "p", text: clauses(3) },
 ];
 const inEnglish = (first) => [

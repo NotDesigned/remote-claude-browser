@@ -78,6 +78,8 @@ const LEAST_MANY = 6;
 const LEAST_LINES = 6;
 /** Further apart are only those with others in between, or blank ones. */
 const MOST_BLANK = 2;
+/** With more others before them they say nothing of those. */
+const MOST_BEFORE = 2;
 /** Of what is in the picture beside them, no more than this width is looked at. */
 const PITCH_WIDTH_PX = 320;
 /** In another font lines are higher or lower by no more than this share, and it is looked for in such steps. */
@@ -183,6 +185,8 @@ export interface Under {
   show(to: number): number | null;
   /** The page shows something else than before. */
   lost(): void;
+  /** What was at `at` is at 0 from now on: another scroll begins there. */
+  rebase(at: number): void;
   /**
    * It has gone so far from one picture to the next that they have nothing in common: where the next one is
    * was only guessed, and the copy is looked for further around on it.
@@ -332,7 +336,7 @@ export function spreadLines<Line extends { like: boolean }>(all: Line[]): Line[]
  */
 export function evenLines(heights: readonly number[]) {
   const ys = heights.filter((y, at) => at === 0 || Math.abs(y - heights[at - 1]!) > SAME_PX);
-  for (let first = 0; first + LEAST_LINES <= ys.length; first++) {
+  for (let first = 0; first <= MOST_BEFORE && first + LEAST_LINES <= ys.length; first++) {
     const near = Math.abs(ys[first + 1]! - ys[first]!);
     let [last, count] = [first, 0];
     for (; last + 1 < ys.length; last++) {
@@ -504,10 +508,22 @@ export function createUnder(
     return { find, room, together };
   };
 
+  let least: boolean | undefined;
+  /** Whether the person has a least size for letters: one that is told by what becomes of a tiny one. */
+  const hasLeastSize = (): boolean => {
+    if (least !== undefined) return least;
+    const { documentElement: root, defaultView: view } = scroller.ownerDocument;
+    const tiny = root.appendChild(scroller.ownerDocument.createElement("i"));
+    tiny.style.cssText = "position:fixed;visibility:hidden;font-size:1px";
+    least = parseFloat(view!.getComputedStyle(tiny).fontSize) > 1;
+    tiny.remove();
+    return least;
+  };
+
   /**
    * By how much of a pixel the page and its copy may be further apart with each one near the edge of a picture,
-   * where no words are found: in another font lines may be higher here, or lower. `known`: the copy is so much
-   * further up.
+   * where no words are found: in another font lines may be higher here, or lower, unless the page itself says how
+   * high they are. `known`: the copy is so much further up.
    */
   const strayNear = (
     picture: HTMLCanvasElement,
@@ -519,35 +535,43 @@ export function createUnder(
     const unknown = MOST_OFF_PX / (area.h * MOST_MISSED);
     const range = scroller.ownerDocument.createRange();
     const [from, to] = down ? [edge - area.h / 2, edge] : [edge, edge + area.h / 2];
-    const rows: { y: number; left: number }[] = [];
+    const view = scroller.ownerDocument.defaultView!;
+    const rows: { y: number; box: DOMRect; element: Element }[] = [];
     for (const text of textBetween(scroller, from - known - top, to - known - top)) {
+      if (text.data.trim() === "") continue;
       range.selectNodeContents(text);
       for (const box of range.getClientRects()) {
         const y = (box.top + box.bottom) / 2 + top + known;
         const isOpen = [y - box.height, y + box.height].every((one) =>
           open.some((other) => one >= other.y && one <= other.y + other.h),
         );
-        if (isOpen && box.width >= 1) rows.push({ y, left: box.left + left });
+        if (isOpen && box.width >= 1) rows.push({ y, box, element: text.parentElement! });
       }
     }
+    if (rows.length === 0) return unknown;
     rows.sort((a, b) => (down ? b.y - a.y : a.y - b.y));
-    const lines = evenLines(rows.map(({ y }) => y));
+    // Beside them there may be another column.
+    let block = rows[0]!.element;
+    while (/^inline/.test(view.getComputedStyle(block).display) && block !== scroller)
+      block = block.parentElement!;
+    const column = block.getBoundingClientRect();
+    const own = rows.filter(({ box }) => box.left >= column.left - 1 && box.left < column.right);
+    // Where the page itself says how high its lines are they are so here, whatever the font: unless this browser
+    // draws no letters as small as those.
+    const isGiven = own.every(
+      ({ element }) => view.getComputedStyle(element).lineHeight !== "normal",
+    );
+    if (isGiven && !hasLeastSize()) return 0;
+    const lines = evenLines(own.map(({ y }) => y));
     if (lines === null) return unknown;
-    const x = Math.min(...rows.map((one) => one.left));
+    const width = Math.min(PITCH_WIDTH_PX, Math.round(column.width));
     const height = Math.round(lines.to - lines.from + lines.pitch);
     const scale = picture.width / options.width();
-    clean(PITCH_WIDTH_PX, height);
-    const part = [x, lines.from - lines.pitch / 2, PITCH_WIDTH_PX, height].map(
+    clean(width, height);
+    const part = [column.left + left, lines.from - lines.pitch / 2, width, height].map(
       (one) => one * scale,
-    );
-    pad.drawImage(
-      picture,
-      ...(part as [number, number, number, number]),
-      0,
-      0,
-      PITCH_WIDTH_PX,
-      height,
-    );
+    ) as [number, number, number, number];
+    pad.drawImage(picture, ...part, 0, 0, width, height);
     const pitch = pitchOf(inkOf(grey()), lines.pitch);
     if (pitch === null) return unknown;
     const stray = Math.abs(pitch / lines.pitch - 1);
@@ -568,6 +592,8 @@ export function createUnder(
     return by > LINE_PX ? 0 : by;
   };
 
+  /** How far down the page is at 0. */
+  let start = area.top;
   /** What the page has where, near the end that is scrolled to. */
   let held: Held | null = null;
   /** How much of the picture's end the copy stands for. */
@@ -663,22 +689,27 @@ export function createUnder(
       /** The same by lines from all over the picture: those near its edge may say nothing. */
       const byMany = (by: number, reach: number): Held | null => {
         const words = wordsBetween(area.y - by, area.y + area.h - by, spreadLines);
-        if (words.length < LEAST_MANY) return null;
+        if (words.length < LEAST_FOUND) return null;
         words.sort((a, b) => Math.abs(a.y + by - edge) - Math.abs(b.y + by - edge));
         const { find, together } = finder(words, picture, open);
+        // Among much code there may be few that can be found at all: those must be all the more alike.
+        const [some, least, clearly, each] =
+          words.length < LEAST_MANY
+            ? [LEAST_FOUND, ALIKE_ALONE, CLEARLY, ALIKE_ALONE]
+            : [LEAST_MANY, ALIKE_MANY, CLEARLY_MANY, ALIKE];
         /** Where so many of the nearest are: a line may be broken otherwise here, further from the edge. */
         const placeOf = (most: number) =>
           clearlyBest(
             Array.from({ length: 2 * reach + 1 }, (_, at) =>
-              together(Math.round(by) - reach + at, ROUGH_STEP, most, LEAST_MANY),
+              together(Math.round(by) - reach + at, ROUGH_STEP, most, some),
             ),
             undefined,
-            { least: ALIKE_MANY, clearly: CLEARLY_MANY },
+            { least, clearly },
           );
         const off = placeOf(LEAST_MANY) ?? placeOf(words.length);
         if (off === null) return null;
         const there = words.flatMap((one) => {
-          const place = find(one, off - SAME_PX, off + SAME_PX);
+          const place = find(one, off - SAME_PX, off + SAME_PX, 1, each);
           return place === null ? [] : [{ ...one, place }];
         });
         if (there.length < LEAST_FOUND) return null;
@@ -728,9 +759,21 @@ export function createUnder(
       const off = topOf(element) - (at - to);
       if (Math.abs(off) < 0.5) return taken;
       scroller.scrollTo({ top: scroller.scrollTop + off, behavior: "instant" });
-      options.placed(scroller, area.top + to);
+      options.placed(scroller, start + to);
       // The copy may end sooner than the page.
       return Math.abs(topOf(element) - (at - to)) < SAME_PX ? taken : null;
+    },
+    rebase(at) {
+      const line = held === null ? NaN : held.line - at - area.y;
+      // What has happened since where nobody saw it may have moved what is out of sight.
+      if (!(line > 0 && line < area.h)) held = last = null;
+      for (const one of new Set([held, last]))
+        if (one !== null) {
+          one.at -= at;
+          one.line -= at;
+        }
+      asked.edge -= at;
+      start += at;
     },
     lost() {
       held = null;

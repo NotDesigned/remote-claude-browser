@@ -211,6 +211,7 @@ describe("a picture that scrolls with the hand", () => {
         look: (_picture, at, down) => (asked.push(["look", at, down]), null),
         show: (to) => (asked.push(to), knows),
         lost: () => void asked.push("lost"),
+        rebase: () => {},
         far: () => void asked.push("far"),
         stands: () => true,
         end: () => {},
@@ -259,6 +260,7 @@ describe("a picture that scrolls with the hand", () => {
         look: () => (said.push("look"), amiss),
         show: () => 0,
         lost: () => void said.push("lost"),
+        rebase: () => {},
         far: () => void said.push("far"),
         stands: () => true,
         end: () => {},
@@ -296,6 +298,7 @@ describe("a picture that scrolls with the hand", () => {
         look: () => amiss,
         show: () => 0,
         lost: () => {},
+        rebase: () => {},
         far: () => {},
         stands: () => true,
         end: () => {},
@@ -334,6 +337,7 @@ describe("a picture that scrolls with the hand", () => {
         look: () => (asked.push(`${nth} looks`), null),
         show: () => (asked.push(`${nth} shows`), null),
         lost: () => {},
+        rebase: () => {},
         far: () => {},
         stands: () => stands,
         end: () => {},
@@ -351,7 +355,50 @@ describe("a picture that scrolls with the hand", () => {
       wheel(-50);
       frame();
     }
-    expect(asked.slice(1)).toEqual([`${places} looks`, `${places} shows`]);
+    // Until the hand has been followed once, nothing is looked for.
+    const known = places === 1 ? ["1 shows"] : [];
+    expect(asked.slice(1)).toEqual([...known, `${places} looks`, `${places} shows`]);
+  });
+
+  it("goes on from where the last scroll has left the page itself, if that is still there", () => {
+    const said: string[] = [];
+    let made = 0;
+    const { wheel, frame, comes, isNew, scroll } = setup([area()], true, {}, () => {
+      const nth = ++made;
+      return {
+        look: () => (said.push(`${nth} looks`), null),
+        show: (to) => (said.push(`${nth} at ${to}`), 0),
+        rebase: (at) => void said.push(`${nth} from ${at}`),
+        lost: () => {},
+        far: () => {},
+        stands: () => true,
+        end: () => {},
+      };
+    });
+    const scrolls = (from: number) => {
+      const last = wheel(100);
+      frame();
+      frame();
+      comes(from + 100);
+      scroll.taken(last, true);
+      expect(scroll.on()).toBe(false);
+    };
+    scrolls(1000);
+    expect(said.slice(-2)).toEqual(["1 at 100", "1 from 100"]);
+    // The page has moved a little by itself since.
+    isNew(1112);
+    said.length = 0;
+    wheel(50);
+    frame();
+    expect(said).toEqual(["1 from 12", "1 at 50"]);
+    comes(1162);
+    scroll.taken(3, true);
+    // Something has opened in it now: what is beyond that is elsewhere.
+    isNew(1162, { line: (y) => ink(y < 1500 ? y : y - 200) });
+    wheel(50);
+    frame();
+    frame();
+    expect(made).toBe(2);
   });
 
   it("leaves in its place what comes over the page only as it scrolls", () => {
