@@ -834,6 +834,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     },
     calm,
     onFields: () => fieldListeners.forEach((listener) => listener()),
+    onPasteFiles: uploadPastedFiles,
     beforePress({ x, y }) {
       // What is under the hand is looked for in the page as it is now.
       mirror.wake();

@@ -563,6 +563,22 @@ describe("P2 viewer pixel fallback", () => {
     view.destroy();
   });
 
+  it("hands on a picture that is pasted, and types no text for it", () => {
+    const pasted = vi.fn();
+    const { view, input, sent } = pixelInputFixture({ onPasteFiles: pasted });
+    const picture = new File(["…"], "image.png", { type: "image/png" });
+    const paste = {
+      isTrusted: true,
+      clipboardData: { getData: () => "", items: [], files: [picture] },
+      preventDefault: vi.fn(),
+    };
+    input.fire("paste", paste);
+    expect(pasted).toHaveBeenCalledExactlyOnceWith("tab-1", [picture]);
+    expect(paste.preventDefault).toHaveBeenCalled();
+    expect(sent).toEqual([]);
+    view.destroy();
+  });
+
   it("accepts committed native input without key events and ignores synthetic composition", () => {
     const { view, input, sent } = pixelInputFixture();
     input.fire("compositionstart", { isTrusted: false, data: "" });

@@ -681,6 +681,36 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       await send("/remember water");
       await answered();
     },
+    /** A picture that was copied is pasted: into the field, and as one has only looked at the page. */
+    ...(device === "computer" && {
+      async image() {
+        await viewer.page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+        await viewer.page.evaluate(async () => {
+          const canvas = Object.assign(document.createElement("canvas"), { width: 40, height: 30 });
+          canvas.getContext("2d")!.fillRect(0, 0, 20, 30);
+          const image = await new Promise<Blob>((done) => canvas.toBlob((blob) => done(blob!)));
+          await navigator.clipboard.write([new ClipboardItem({ "image/png": image })]);
+        });
+        const attached = `[...document.querySelectorAll(".attached img")].map((it) => it.naturalWidth).join()`;
+        const comes = (want: string) =>
+          waitFor("the picture", async () => (await remote(attached)) === want || undefined, {
+            timeoutMs: 6_000,
+            pollMs: 50,
+          }).catch(async () =>
+            problems.push(`the page has the pictures "${await remote(attached)}", not "${want}"`),
+          );
+        await toField();
+        await type("look");
+        await keyboard.press("Control+v");
+        await comes("40");
+        await holds("look");
+        await person.press(".facts");
+        await delay(RTT_MS * 2);
+        await keyboard.press("Control+v");
+        await comes("40,40");
+        await clear();
+      },
+    }),
     /** Enter makes the block, over a paragraph that stays there: what is typed goes into the block. */
     /** Its words get elements of their own as the page colours them, under the caret as well. */
     async code() {
