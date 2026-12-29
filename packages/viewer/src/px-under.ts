@@ -34,6 +34,8 @@ const NEAREST = 5;
 const LEAST_FOUND = 3;
 /** Fewer do where they need only be where they were. */
 const LEAST_KNOWN = 2;
+/** Far from where they should be, so many of the lines have to be there. */
+const MOST_OF_FAR = 0.75;
 /**
  * How alike some words and a picture are at least, 1 being the same: it may be blurred, and drawn by
  * another browser with another font. Of words that are not there a third is.
@@ -243,8 +245,9 @@ function reachOf(children: NodeListOf<ChildNode>, from: number, to: number) {
 
 /** For a canvas. The style's own `font` is empty where it cannot say all, such as other forms of some letters. */
 export const fontOf = (
-  style: Pick<CSSStyleDeclaration, "fontStyle" | "fontWeight" | "fontSize" | "fontFamily">,
-): string => `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  style: Pick<CSSStyleDeclaration, "font" | "fontStyle" | "fontWeight" | "fontSize" | "fontFamily">,
+): string =>
+  style.font || `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
 
 /** The nearest around a text that has a box: what is `display: contents` has none, and is nowhere. */
 export function boxedAround(text: Text): Element {
@@ -268,7 +271,11 @@ export function* textBetween(around: Element, from: number, to: number): Generat
     const isLower = box.top < to && bottom > from && bottom > box.bottom + 1;
     if (box.height > 0 && !isLower) return false;
     const { display, overflowY } = view.getComputedStyle(child);
-    return display === "contents" || (isLower && overflowY === "visible");
+    // The body's own is the window's, unless the root has one.
+    const isWindows =
+      child === child.ownerDocument.body &&
+      view.getComputedStyle(child.parentElement!).overflowY === "visible";
+    return display === "contents" || (isLower && (overflowY === "visible" || isWindows));
   };
   let past = 0;
   for (let at = start; at < children.length; at++) {
@@ -444,6 +451,16 @@ export function createUnder(
   };
 
   /**
+   * What says where a text is. Null where the nearest box goes on beyond the view: it does not move with the text
+   * when the page changes in it further up.
+   */
+  const anchorOf = (text: Text): Element | null => {
+    const element = boxedAround(text);
+    const isOwn = element === text.parentElement;
+    return isOwn || element.getBoundingClientRect().height <= area.h ? element : null;
+  };
+
+  /**
    * Of the words that lie between two heights of the page, some for each line, and of the lines those
    * `chosen`: the first of the line, as the further along it, the further aside they are in another
    * browser, but rather some that no other line has, or nearly.
@@ -451,7 +468,8 @@ export function createUnder(
   const wordsBetween = (from: number, to: number, chosen: (lines: Said[]) => Said[]): Words[] => {
     const range = scroller.ownerDocument.createRange();
     const said: Omit<Said, "like">[] = [];
-    for (const text of textBetween(scroller, from - top, to - top))
+    for (const text of textBetween(scroller, from - top, to - top)) {
+      if (anchorOf(text) === null) continue;
       for (const { 0: words, index } of text.data.matchAll(WORDS)) {
         range.setStart(text, index);
         range.setEnd(text, index + words.length);
@@ -463,6 +481,7 @@ export function createUnder(
         if (left + box.left < area.x || left + box.right > area.x + area.w) continue;
         said.push({ text, words, box });
       }
+    }
     const lines = new Map<number, Said>();
     const like = alike(said.map(({ words, box }) => ({ words, column: Math.round(box.left) })));
     said.forEach((one, at) => {
@@ -644,7 +663,8 @@ export function createUnder(
     let nearest: Held | null = null;
     for (const text of textBetween(scroller, area.y - by - top, area.y + area.h - by - top)) {
       if (text.data.trim() === "") continue;
-      const element = boxedAround(text);
+      const element = anchorOf(text);
+      if (element === null) continue;
       const line = topOf(element) + by;
       const isNearer =
         nearest === null || Math.abs(line - middle) < Math.abs(nearest.line - at - middle);
@@ -732,7 +752,11 @@ export function createUnder(
       };
       /** The same by lines from all over the picture: those near its edge may say nothing. */
       const byMany = (by: number, reach: number, isFar: boolean): Held | null => {
-        const words = wordsBetween(area.y - by, area.y + area.h - by, spreadLines);
+        const words = wordsBetween(area.y - by, area.y + area.h - by, (lines) =>
+          spreadLines(
+            isFar ? lines.filter(({ text }) => !text.parentElement!.closest("pre, code")) : lines,
+          ),
+        );
         if (words.length < LEAST_FOUND) return null;
         words.sort((a, b) => Math.abs(a.y + by - edge) - Math.abs(b.y + by - edge));
         const { find, fit, room } = finder(words, picture, open);
@@ -764,7 +788,9 @@ export function createUnder(
           const place = find(one, off - SAME_PX, off + SAME_PX, 1, each);
           return place === null ? [] : [{ ...one, place }];
         });
-        if (there.length < LEAST_FOUND) return null;
+        // Rows that are nearly the same are elsewhere, too, but not all of them.
+        const most = isFar ? words.filter((one) => room(one, off)).length * MOST_OF_FAR : 0;
+        if (there.length < Math.max(LEAST_FOUND, most)) return null;
         const { element, top, low, y, place } = there.reduce((a, b) =>
           Math.abs(b.y + off - edge) < Math.abs(a.y + off - edge) ? b : a,
         );

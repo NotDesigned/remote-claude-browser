@@ -3,6 +3,7 @@ import {
   alike,
   clearlyBest,
   evenLines,
+  fontOf,
   likeness,
   nearestLines,
   peak,
@@ -192,6 +193,21 @@ describe("the text between two heights", () => {
     // Not what is cut off there, nor what is not shown at all.
     expect(seen(box(-1_000, 700, lines, { ...low, overflowY: "hidden" }))).toEqual([]);
     expect(seen(box(0, 0, lines, { display: "none", scrollHeight: 0 }))).toEqual([]);
+    // What the body cuts off aside is the window's to scroll, unless the root has a rule of its own.
+    const bodyIn = (root: object) => {
+      const body = box(-1_000, 700, lines, { ...low, overflowY: "auto", parentElement: root });
+      return Object.assign(body, { ownerDocument: { defaultView: view, body } });
+    };
+    expect(seen(bodyIn({}))).toEqual(["20", "21"]);
+    expect(seen(bodyIn({ overflowY: "auto" }))).toEqual([]);
+  });
+
+  it("is drawn in the page's font, of which the style may say more than it can in one line, or less", () => {
+    const parts = { fontStyle: "italic", fontWeight: "500", fontSize: "16px", fontFamily: "Inter" };
+    // It asks for other forms of some letters.
+    expect(fontOf({ font: "", ...parts })).toBe("italic 500 16px Inter");
+    const condensed = "italic 500 condensed 16px / 24px Inter";
+    expect(fontOf({ font: condensed, ...parts })).toBe(condensed);
   });
 
   it("is all there where some have no place, lie over others, or go upwards", () => {
