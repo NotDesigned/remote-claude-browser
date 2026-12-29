@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.20.5] - 2026-12-29
+
+### 新增
+
+无
+
+### 变更
+
 - 画面模式：滚动时文字中间不再空出一大块。主要是 claude.ai 的聊天和 Claude Code：它们在正文两侧都给滚动条留了空位，查看端因此一直找不到下面回放里对应的区域，滚出来的地方只能空着。边缘正好是代码、而使用者电脑上的等宽字体和服务器的不同时，或者服务器很忙、画面隔得很远时，也会这样，现在都能补上；认不准位置时仍然留白，不显示可能不对的内容
 
 ### 移除
@@ -1742,7 +1760,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.4...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.5...HEAD
+[0.20.5]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.4...v0.20.5
 [0.20.4]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.3...v0.20.4
 [0.20.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.2...v0.20.3
 [0.20.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.1...v0.20.2
