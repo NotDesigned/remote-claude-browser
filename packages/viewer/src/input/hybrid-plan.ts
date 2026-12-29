@@ -157,7 +157,7 @@ export const MODIFIER_KEYS = new Set([
   "OS",
 ]);
 
-/** The same for an input as it goes to the page; null for one that is no typing. */
+/** What a field that holds `at` holds once this input has come to it (play); null for one that is no typing. */
 export function playInput(at: FieldState, input: InputUp): FieldState | null {
   if (input.t === "text") return play(at, { t: "insert", text: input.insert });
   if (input.t !== "key") return null;
