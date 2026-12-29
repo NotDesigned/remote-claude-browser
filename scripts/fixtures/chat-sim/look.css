@@ -69,6 +69,8 @@ header {
 .scroller {
   height: 100%;
   overflow-y: auto;
+  /* As the real pages have it: room for a scrollbar on both sides. */
+  scrollbar-gutter: stable both-edges;
   outline: none;
 }
 .thread {
