@@ -21,6 +21,7 @@ export type SimPage = "/chat" | `/chat/${string}` | "/code" | `/code/${string}`;
 export interface SimParams {
   lang?: "zh";
   messages?: number;
+  wrapped?: 1;
   speed?: number;
   think?: number;
   trip?: number;

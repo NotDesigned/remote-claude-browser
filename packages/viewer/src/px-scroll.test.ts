@@ -121,9 +121,10 @@ function setup(areas = [area()], enabled = true, look: Look = {}, under?: Under 
   const frames: (() => void)[] = [];
   const canvas = pictureAt(1000, look);
   const rested: FakeCanvas[] = [];
+  const page = { width: WIDTH, height: HEIGHT };
   const scroll = createPictureScroll({
     canvas: canvas as unknown as HTMLCanvasElement,
-    size: () => ({ width: WIDTH, height: HEIGHT }),
+    size: () => page,
     enabled: () => enabled,
     ...(under && { under: typeof under === "function" ? under : () => under }),
     rest(picture) {
@@ -149,6 +150,7 @@ function setup(areas = [area()], enabled = true, look: Look = {}, under?: Under 
   };
   answers(areas);
   return {
+    page,
     scroll,
     answers,
     isNew,
@@ -331,6 +333,48 @@ describe("a picture that scrolls with the hand", () => {
     expect(made).toBe(1);
   });
 
+  it("looks for the page itself on the newest picture, not on one before it, if that is asked about", () => {
+    const looks: number[] = [];
+    const { wheel, frame, isNew, answers, scroll } = setup([area()], true, {}, () => ({
+      look: (_, at) => (looks.push(Math.round(at)), null),
+      show: () => null,
+      rebase: () => {},
+      lost: () => {},
+      far: () => {},
+      stands: () => true,
+      end: () => {},
+    }));
+    isNew(1010);
+    scroll.asked();
+    for (let at = 0; at < 3; at++) {
+      wheel(20);
+      frame();
+    }
+    // The older one is 10 px further up. To look all around on it would take time, and not be done again so soon.
+    expect(looks).toEqual([]);
+    scroll.answered();
+    frame();
+    expect(looks).toEqual([0]);
+    answers();
+  });
+
+  it("knows to the row how far it has gone when the page itself has got another height", () => {
+    const line = (y: number) => ink(y * 5);
+    const [y, h] = [100, 500];
+    const all = setup([area({ y, h, still: [] })], true, { line, header: false });
+    all.wheel(20);
+    all.frame();
+    // By so little that the picture has as many pixels as before.
+    all.page.height = HEIGHT + 4;
+    all.comes(1020, { line, header: false });
+    all.wheel(80);
+    all.frame();
+    const row = 200;
+    expect(all.canvas.pixels[row]).toBe(
+      line(row + 1020 + Math.round((80 * HEIGHT) / (HEIGHT + 4))),
+    );
+  });
+
   it("shows no picture beside the page itself as long as nothing says where that picture is", () => {
     let amiss: number | null = null;
     const { wheel, frame, canvas, scroll, isNew, answers } = setup(
@@ -368,16 +412,18 @@ describe("a picture that scrolls with the hand", () => {
 
   it.each([
     ["finds the place of the page itself while nobody scrolls", ink, true, 1],
+    // It would not look all around for it again so soon.
+    ["looks for it anew where that found nothing", ink, true, 2, null],
     // It shows another page, or another part of this one: what was found is none of it.
     ["finds it again once another picture has come", (y: number) => ink(y + 77777), true, 2],
     ["finds it again once the page has put another thread there", ink, false, 2],
-  ])("%s", (_, line, stands, places) => {
+  ])("%s", (_, line, stands, places, found: number | null = 0) => {
     const asked: unknown[] = [];
     let made = 0;
     const { scroll, wheel, frame, isNew, comes, answers } = setup([area()], true, {}, () => {
       const nth = ++made;
       return {
-        look: () => (asked.push(`${nth} looks`), null),
+        look: () => (asked.push(`${nth} looks`), found),
         show: () => (asked.push(`${nth} shows`), null),
         lost: () => {},
         rebase: () => {},

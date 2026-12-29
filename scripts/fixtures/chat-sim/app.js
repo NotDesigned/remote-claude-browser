@@ -22,6 +22,7 @@ const options = {
   mount: number("mount", 0),
   lang: params.get("lang") ?? "en",
   near: number("near", 0),
+  wrapped: params.get("wrapped") === "1",
 };
 
 /** The colours of code are the page's own, not the style sheet's. */
@@ -67,6 +68,7 @@ function show() {
         said: saidIn(path),
         lang: options.lang,
         near: options.near,
+        wrapped: options.wrapped,
       });
   const composer = mountComposer(dock, {
     kind: !isCode ? "chat" : isNew ? "start" : "coding",

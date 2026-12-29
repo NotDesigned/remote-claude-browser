@@ -73,6 +73,10 @@ header {
   scrollbar-gutter: stable both-edges;
   outline: none;
 }
+.wrapped {
+  display: contents;
+  font-feature-settings: "tnum";
+}
 .thread {
   max-width: 760px;
   margin: 0 auto;

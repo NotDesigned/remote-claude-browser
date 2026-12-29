@@ -168,6 +168,32 @@ describe("the text between two heights", () => {
     expect(long.measured()).toBeLessThan(short.measured() + 40);
   });
 
+  it("is found in what the whole page is wrapped in, which has no box, or a lower one", () => {
+    const view = {
+      getComputedStyle: ({ display = "block", overflowY = "visible" }: Record<string, string>) => ({
+        ...{ display, overflowY, position: "static" },
+      }),
+    };
+    const box = (top: number, height: number, childNodes: unknown[], more = {}) => ({
+      ...{ nodeType: 1, childNodes, ownerDocument: { defaultView: view }, scrollHeight: height },
+      getBoundingClientRect: () => ({ top, height, bottom: top + height }),
+      ...more,
+    });
+    const lines = Array.from({ length: 40 }, (_, nth) =>
+      box(50 * nth - 1_000, 50, [{ nodeType: 3, data: String(nth) }]),
+    );
+    const seen = (...around: unknown[]) =>
+      [...textBetween(box(0, 700, around) as unknown as Element, 0, 100)].map(({ data }) => data);
+    expect(seen(box(0, 0, lines, { display: "contents" }))).toEqual(["20", "21"]);
+    // As high as the window, with the page scrolled on; and with nothing but floats in it.
+    const low = { scrollHeight: 2_000 };
+    expect(seen(box(-1_000, 700, lines, low))).toEqual(["20", "21"]);
+    expect(seen(box(-1_000, 0, lines, low))).toEqual(["20", "21"]);
+    // Not what is cut off there, nor what is not shown at all.
+    expect(seen(box(-1_000, 700, lines, { ...low, overflowY: "hidden" }))).toEqual([]);
+    expect(seen(box(0, 0, lines, { display: "none", scrollHeight: 0 }))).toEqual([]);
+  });
+
   it("is all there where some have no place, lie over others, or go upwards", () => {
     const hidden = (nth: number) => nth % 3 !== 0 || (nth > 400 && nth < 600);
     expect(thread(1_000, -19_900, { hidden }).between(0, 700)).toEqual([399]);
