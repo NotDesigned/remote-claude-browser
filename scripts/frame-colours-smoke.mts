@@ -45,22 +45,29 @@ for (const [engine, launch] of Object.entries(ENGINES)) {
           .frameLocator("#follows")
           .locator("html")
           .evaluate(() => (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
-        const picture = (await page.locator("#plain").screenshot()).toString("base64");
-        const paper = await page.evaluate(async (data) => {
-          const image = Object.assign(new Image(), { src: `data:image/png;base64,${data}` });
-          await image.decode();
-          const canvas = document.createElement("canvas");
-          [canvas.width, canvas.height] = [image.width, image.height];
-          const ink = canvas.getContext("2d")!;
-          ink.drawImage(image, 0, 0);
-          return [...ink.getImageData(image.width / 2, image.height - 20, 1, 1).data]
-            .slice(0, 3)
-            .join();
-        }, picture);
-        const isRight = told === device && paper === "255,255,255";
+        /** What lies under a page that names no ground of its own. */
+        const groundOf = async (frame: string) => {
+          const picture = (await page.locator(frame).screenshot()).toString("base64");
+          return page.evaluate(async (data) => {
+            const image = Object.assign(new Image(), { src: `data:image/png;base64,${data}` });
+            await image.decode();
+            const canvas = document.createElement("canvas");
+            [canvas.width, canvas.height] = [image.width, image.height];
+            const ink = canvas.getContext("2d")!;
+            ink.drawImage(image, 0, 0);
+            return [...ink.getImageData(image.width / 2, image.height - 20, 1, 1).data]
+              .slice(0, 3)
+              .join();
+          }, picture);
+        };
+        const [paper, ground] = [await groundOf("#plain"), await groundOf("#follows")];
+        // Its text is light on a dark device: so is its ground to be dark.
+        const isDark = ground.split(",").every((shade) => Number(shade) < 128);
+        const isRight =
+          told === device && paper === "255,255,255" && isDark === (device === "dark");
         if (!isRight) wrong += 1;
         console.log(
-          `${isRight ? "ok   " : "WRONG"} ${engine} ${browser.version()}, ${device} device, workbench ${theme}: a page is told ${told}, one without colours is ${paper}`,
+          `${isRight ? "ok   " : "WRONG"} ${engine} ${browser.version()}, ${device} device, workbench ${theme}: a page is told ${told} and lies on ${ground}, one without colours on ${paper}`,
         );
       }
     } finally {

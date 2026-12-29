@@ -5,6 +5,7 @@ import { apiRequest } from "../api";
 import { viewStorage } from "./view-storage";
 
 const THEME_CHECK_MS = 3_000;
+const DEVICE_DARK = "(prefers-color-scheme: dark)";
 
 export interface Theme {
   preference: ThemePreference;
@@ -44,13 +45,13 @@ export function useTheme(sid: string | null): Theme {
     return stored === "light" || stored === "dark" ? stored : "auto";
   });
   const [systemDark, setSystemDark] = useState(
-    () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false,
+    () => window.matchMedia?.(DEVICE_DARK).matches ?? false,
   );
   const theme: "light" | "dark" =
     preference === "auto" ? (systemDark ? "dark" : "light") : preference;
 
   useEffect(() => {
-    const query = window.matchMedia?.("(prefers-color-scheme: dark)");
+    const query = window.matchMedia?.(DEVICE_DARK);
     return query && followDevice(query, document, setSystemDark);
   }, []);
 
@@ -65,6 +66,8 @@ export function useTheme(sid: string | null): Theme {
     if (sid === null) return;
     let active = true;
     const send = async () => {
+      // Until it answers nobody knows which of the two it has: one who goes back to the last is to say so again.
+      syncedThemeRef.current = null;
       const { applied } = await apiRequest("POST /s/:sid/theme", {
         params: { sid },
         body: { theme: preference, systemDark },
@@ -73,6 +76,9 @@ export function useTheme(sid: string | null): Theme {
     };
     const sync = async () => {
       if (document.hidden) return;
+      // On coming back the device's word may be late, and then comes without an event.
+      const isDark = window.matchMedia?.(DEVICE_DARK).matches ?? false;
+      if (isDark !== systemDark) return setSystemDark(isDark);
       if (syncedThemeRef.current !== themeKey) {
         await send();
         return;

@@ -83,7 +83,8 @@
    frame, and Safari takes none for a light one. */
 .mirror-replayer > .replayer-wrapper > iframe {
   border: 0;
-  background: var(--page-paper);
+  /* In the frame's scheme: under a page of the same one, which is clear, and white under any other. */
+  background: Canvas;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {

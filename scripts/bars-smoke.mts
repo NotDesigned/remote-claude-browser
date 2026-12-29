@@ -317,6 +317,25 @@ async function byTheDevice(name: string) {
   }
 }
 
+/** Light for a moment and dark again, before the first has been answered, as iOS does for its app switcher. */
+async function lightForAMoment(me: Person) {
+  const { page } = me;
+  const isDark = `matchMedia("(prefers-color-scheme: dark)").matches`;
+  await page.emulateMedia({ colorScheme: "dark" });
+  await me.reaches("the page is told of a dark device", isDark, true);
+  await page.route("**/s/*/theme", async (route) => {
+    await delay(400);
+    await route.continue();
+  });
+  await page.emulateMedia({ colorScheme: "light" });
+  await delay(60);
+  await page.emulateMedia({ colorScheme: "dark" });
+  await delay(1_500);
+  await me.reaches("the page is told of the dark device again", isDark, true);
+  await page.unroute("**/s/*/theme");
+  await page.emulateMedia({ colorScheme });
+}
+
 async function putAway(me: Person) {
   const { page, name, phone, viewport, remote } = me;
   const field = remote.locator("#field");
@@ -806,6 +825,7 @@ try {
     try {
       const all = [
         arrive,
+        lightForAMoment,
         putAway,
         readOn,
         useThem,
