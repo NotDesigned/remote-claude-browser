@@ -95,8 +95,22 @@ function deleteBetween(host: Node, from: EditablePoint<Node>, to: EditablePoint<
   const first = blockAt(from);
   const last = blockAt(to);
   const range = host.ownerDocument!.createRange();
-  range.setStart(from.container, from.offset);
-  range.setEnd(to.container, to.offset);
+  const cover = () => {
+    range.setStart(from.container, from.offset);
+    range.setEnd(to.container, to.offset);
+  };
+  cover();
+  // Many go at once: for each that goes by itself Chromium looks at all the ranges there are, and it leaves
+  // thousands of a paste.
+  const box = range.commonAncestorContainer as Element;
+  const nodes = [...box.childNodes];
+  const [begin, end] = [from, to].map((point) =>
+    nodes.findIndex((node) => node.contains(point.container)),
+  ) as [number, number];
+  if (begin >= 0 && end - begin > nodes.length / 2) {
+    box.replaceChildren(...nodes.slice(0, begin + 1), ...nodes.slice(end));
+    cover();
+  }
   range.deleteContents();
   // An empty text beside the break of a line that is emptied would make that a line of its own (editableText).
   for (const { container } of [from, to])

@@ -206,6 +206,8 @@ jobs:
           - name: "chat pages"
             run: |
               pnpm run test:chat-sim
+          - name: "chat pages, picture"
+            run: |
               pnpm run test:chat-sim --picture
           # Nothing in sight moves by itself on a phone, nor by wheel on a computer.
           - name: scrolling

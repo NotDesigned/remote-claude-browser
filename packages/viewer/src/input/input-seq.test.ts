@@ -97,6 +97,8 @@ describe("input over lost connections", () => {
     expect(sent()).toEqual(["3 d"]);
     // Taken, but not acknowledged yet.
     expect(sequencer.outstanding("T1")).toBe(3);
+    const texts = sequencer.onItsWay("T1").map((input) => input.t === "text" && input.insert);
+    expect(texts).toEqual(["a", "b", "d"]);
   });
 
   it("sends again only what the gateway has not taken, before anything new", () => {

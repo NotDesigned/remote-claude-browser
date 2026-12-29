@@ -199,6 +199,7 @@ export function attachPxKeyboard(options: PxKeyboardOptions) {
   input.addEventListener("paste", onPaste);
   return {
     focus,
+    type: sendText,
     flush,
     hasFocus: () => input.ownerDocument.activeElement === input,
     composing: () => guard.composing,

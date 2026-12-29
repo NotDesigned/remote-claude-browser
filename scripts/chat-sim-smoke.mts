@@ -4,9 +4,10 @@
 // that is there again after a reload. In every frame the field here is held against the page's
 // (lib/typing-watch.mts), and at the end of each scene the text, here and there, and what was sent.
 //
-// With --picture they look at the page's picture, which has no field to watch: there it is what the page has
-// got. The browser of a test has no window, so the picture is Chromium's own (Page.startScreencast), not read
-// off a display as in production; what types into it is the same.
+// With --picture they look at the page's picture: there it is what the page has got, but for a composer that
+// comes late (gap), whose text is watched in the copy that is seen through the picture. The browser of a test
+// has no window, so the picture is Chromium's own (Page.startScreencast), not read off a display as in
+// production; what types into it is the same.
 //
 //   pnpm run test:chat-sim [--picture] [--device phone|computer] [--page chat|code] [--only <scene>,…]
 //                          [--with clear=300&layout=move]
@@ -105,6 +106,7 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
   const faults = async (isLong = false) =>
     ((await watch?.faults()) ?? []).filter(
       (what) =>
+        (!picture || what.includes(": text: ")) &&
         (page === "chat" || !what.includes(": place: the field")) &&
         // A long draft's bar to scroll with takes some of its width on a computer, in the page alone.
         !(isLong && device === "computer" && what.includes(": layout: the composer is")),
@@ -333,7 +335,74 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       await send("typed on");
       await answered();
     },
+    /**
+     * The page has its new composer only a moment after the first message. What is typed until then goes
+     * nowhere, and what is typed after that is in it: here as there, and at no time anything else.
+     */
+    async gap() {
+      const start = page === "chat" ? "/chat" : "/code";
+      const mount = 400;
+      const line = "typed on beside the answer";
+      for (const [pauseMs, isTwice] of [[0], [60], [300], [60, true]] as Array<[number, true?]>) {
+        await person.visit(sim.address(start, { speed: 80, focus: 1, mount }));
+        await begin();
+        if (picture) {
+          await delay(1_000);
+          // The copy under it has the field that is seen through it.
+          watch = await watchHere();
+        }
+        await toField();
+        await type("hello");
+        await wait();
+        await person.send();
+        sent.push("hello");
+        // The one that sent is gone here by then, and the next one comes a round trip after the page's.
+        const isNext = delay(mount - 50).then(() => watch!.restart());
+        await delay(pauseMs);
+        if (isTwice) await keyboard.press("Enter");
+        else await type(line);
+        await isNext;
+        await wait();
+        const has = String(await remote("sim.composer.text()"));
+        if (isTwice ? has !== "" : has === "" || !line.endsWith(has))
+          problems.push(`the page's field has ${JSON.stringify(has)} of what was typed`);
+        await holds(has);
+        await answered();
+        problems.push(...(await faults()));
+      }
+      if (picture) watch = undefined;
+    },
     ...(picture && {
+      /** A press in the new composer in the middle of a word: that goes into it, and one goes on behind it. */
+      async tapped() {
+        const start = page === "chat" ? "/chat" : "/code";
+        // Pressed at once, the field is not seen through the picture yet: its text comes by the hidden one.
+        const rounds = [
+          [1_000, 0],
+          [1_000, 150],
+          [1_000, 300],
+          [0, 300],
+        ] as Array<[number, number]>;
+        for (const [lookMs, pauseMs] of rounds) {
+          await person.visit(sim.address(start, { speed: 80, focus: 1, mount: 400 }));
+          await begin();
+          await delay(lookMs);
+          await toField();
+          await type("hello");
+          await wait();
+          await person.send(true);
+          sent.push("hello");
+          await delay(300);
+          await person.compose("zhong");
+          await delay(900);
+          await person.toField();
+          await delay(pauseMs);
+          await type("abc");
+          await wait();
+          await holds("zhongabc");
+          await answered();
+        }
+      },
       /** A word that is composed as the new composer comes: it stays whole, and ends there. */
       async whole() {
         const start = page === "chat" ? "/chat" : "/code";

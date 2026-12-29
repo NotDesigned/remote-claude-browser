@@ -209,8 +209,9 @@ interface TabInput {
   touch?: Point | undefined;
   /**
    * A finger put down in a frame that has a process of its own. Chromium (measured in version 149) gives
-   * the frame the touch, and never the tap that comes of it: nothing there is pressed or gets the focus.
-   * So a finger that is lifted where it was is a mouse's click there; one that moves is a finger's drag.
+   * the frame the touch, and of the tap that comes of it nothing, or one that lands too high, by about as
+   * much as the frame is down the page, on what is above. So a finger that is lifted where it was is a
+   * mouse's click there; one that moves is a finger's drag.
    */
   tap?: Point | undefined;
   /**
