@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.20.8] - 2026-12-29
+
+### 新增
+
+无
+
+### 变更
+
 - 画面模式：回答里有许多小段代码时，滚动也不再空出一块。以前每次重新开始滚动都要再找一遍下面回放的位置，眼前多半是代码时找不到；连着滚过几段代码后也会放弃。现在上一次滚动停下时的位置接着用，网页写明了代码行高的就一直用下去
 - 画面模式：滚动中不再偶尔整片空白半秒。两张画面里正好有几行空白对得上时，查看端会把同一个网页当成另一页；滑得快时，回放可能差出 10 像素以上也要晚一步才发现
 
@@ -1797,7 +1815,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.7...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.8...HEAD
+[0.20.8]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.7...v0.20.8
 [0.20.7]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.6...v0.20.7
 [0.20.6]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.5...v0.20.6
 [0.20.5]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.4...v0.20.5
