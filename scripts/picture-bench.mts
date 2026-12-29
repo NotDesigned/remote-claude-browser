@@ -350,17 +350,32 @@ async function runPath(path: string) {
       assert(response.ok, await response.clone().text());
       return ((await response.json()) as { value: unknown }).value;
     };
-    await page.waitForFunction(
-      () => {
-        const { bench } = window as unknown as Bench;
-        return (
-          document.querySelector('#mirror-host[data-input-ready="true"]') !== null &&
-          (bench.read()?.covered ?? 0) > 0.9
-        );
-      },
-      null,
-      { timeout: 60_000, polling: 100 },
-    );
+    await page
+      .waitForFunction(
+        () => {
+          const { bench } = window as unknown as Bench;
+          return (
+            document.querySelector('#mirror-host[data-input-ready="true"]') !== null &&
+            (bench.read()?.covered ?? 0) > 0.9
+          );
+        },
+        null,
+        { timeout: 60_000, polling: 100 },
+      )
+      .catch(async (error: unknown) => {
+        // It has happened on CI and nowhere else: what there was then is all that can be known of it.
+        const seen = await page.evaluate(() => {
+          const { bench } = window as unknown as Bench;
+          const canvas = document.querySelector<HTMLCanvasElement>("canvas.px-canvas");
+          return {
+            ready: document.querySelector<HTMLElement>("#mirror-host")?.dataset.inputReady,
+            canvas: canvas && [canvas.width, canvas.height],
+            covered: bench.read()?.covered,
+          };
+        });
+        console.log("no picture yet", JSON.stringify(seen), gateway.logs().slice(-4000));
+        throw error;
+      });
     if (args.code)
       await page.evaluate(() => {
         const copy = document.querySelector<HTMLIFrameElement>("#mirror-host iframe")!;

@@ -282,6 +282,8 @@ export function cameAlong(
   return changed > seen * PART_ROWS ? true : null;
 }
 
+/** A picture that moves is less sharp than one that stands still: a row that differs by less is the same. */
+const CHANGED_ROW = 0.75 * OTHER_ROW;
 /** So few rows may differ where nothing has changed: a cursor blinks, and a word or two are written. */
 const CHANGED_ROWS = 0.05;
 /** Whether the second picture shows what the first one did, so many rows further up, and nothing else. */
@@ -298,8 +300,7 @@ export function isUnchanged(
     rows++;
     // The page may stand between two rows.
     const near = [from, from - 1, from + 1].filter((one) => one >= 0 && one < before.rows);
-    // A picture that moves is less sharp than one that stands still.
-    if (near.every((one) => difference(before, one, after, row, 1) > OTHER_ROW / 2)) changed++;
+    if (near.every((one) => difference(before, one, after, row, 1) > CHANGED_ROW)) changed++;
   }
   return rows > 0 && changed <= rows * CHANGED_ROWS;
 }

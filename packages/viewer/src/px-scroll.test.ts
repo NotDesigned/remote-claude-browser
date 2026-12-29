@@ -130,8 +130,9 @@ function setup(areas = [area()], enabled = true, look: Look = {}, under?: Under 
   /** A picture that the page has not been asked about yet. */
   const isNew = (top: number, look: Look = {}) => {
     const picture = pictureAt(top, look);
-    const shown = scroll.picture(picture as unknown as CanvasImageSource, WIDTH, HEIGHT);
-    if (!shown) canvas.pixels = picture.pixels;
+    const { width, height } = picture;
+    const shown = scroll.picture(picture as unknown as CanvasImageSource, width, height);
+    if (!shown) Object.assign(canvas, { width, height, pixels: picture.pixels });
     return shown;
   };
   answers(areas);
@@ -385,8 +386,8 @@ describe("a picture that scrolls with the hand", () => {
     };
     scrolls(1000);
     expect(said.slice(-2)).toEqual(["1 at 100", "1 from 100"]);
-    // The page has moved a little by itself since.
-    isNew(1112);
+    // The page has moved a little by itself since, and at rest its picture has more pixels.
+    isNew(1112, { sharp: 2 });
     said.length = 0;
     wheel(50);
     frame();

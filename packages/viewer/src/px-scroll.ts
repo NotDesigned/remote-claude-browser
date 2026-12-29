@@ -254,7 +254,12 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
   let sampler: HTMLCanvasElement | null = null;
   const spare: HTMLCanvasElement[] = [];
   /** The copy whose place was found on the newest picture. */
-  let prepared: { area: ScrollArea; marks: Marks; under: Under } | null = null;
+  let prepared: {
+    area: ScrollArea;
+    picture: HTMLCanvasElement;
+    marks: Marks;
+    under: Under;
+  } | null = null;
 
   const copy = (source: CanvasImageSource, width: number, height: number): HTMLCanvasElement => {
     const target = spare.pop() ?? createCanvas();
@@ -341,8 +346,8 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     return box ? without(box, now.still) : [];
   };
   /** A canvas that nothing refers to any more is drawn into again. */
-  const discard = (...old: (Shown | null | undefined)[]) => {
-    const used = [scroll, scroll?.text, asked, answered].map((one) => one?.picture);
+  const discard = (...old: ({ picture: HTMLCanvasElement } | null | undefined)[]) => {
+    const used = [scroll, scroll?.text, asked, answered, prepared].map((one) => one?.picture);
     for (const one of new Set(old.map((one) => one?.picture)))
       if (one && !used.includes(one) && !spare.includes(one)) spare.push(one);
     for (const one of spare.splice(SPARE)) one.width = one.height = 0;
@@ -460,12 +465,18 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     const found = prepared;
     prepared = null;
     if (found === null || !sameBox(found.area, area) || !found.under.stands()) return null;
-    if (found.marks.rows !== marks.rows) return null;
-    const down = shiftIn(found.marks, marks, area);
+    // One of a page at rest may have other pixels than those of a scroll.
+    const { rows: height } = marks;
+    const before =
+      found.marks.rows === height
+        ? found.marks
+        : marksOf(sample(found.picture, area, height), height);
+    discard(found);
+    const down = shiftIn(before, marks, area);
     if (down === null) return null;
-    const rows = Math.round((down * marks.rows) / area.h);
-    const usable = freeRows({ area, still: area.still }, marks.rows);
-    if (!isUnchanged(found.marks, marks, rows, usable)) return null;
+    const rows = Math.round((down * height) / area.h);
+    const usable = freeRows({ area, still: area.still }, height);
+    if (!isUnchanged(before, marks, rows, usable)) return null;
     found.under.rebase(down);
     return found.under;
   };
@@ -486,7 +497,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     if (!under) return;
     // One mostly goes back in a page that is not at its start.
     under.look(picture, 0, area.top <= 0, open);
-    prepared = { area, marks, under };
+    prepared = { area, picture, marks, under };
   };
 
   const drop = () => {
@@ -506,7 +517,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     // The next one mostly begins there.
     if (lies) {
       last.under!.rebase(at);
-      prepared = { area, marks: last.marks, under: last.under! };
+      prepared = { area, picture: last.picture, marks: last.marks, under: last.under! };
     }
     // Until the page says so itself. It may have since the scroll began, for the same box.
     for (const now of areas) if (sameBox(now, area)) now.top = Math.max(0, area.top + at);

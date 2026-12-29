@@ -611,6 +611,23 @@ export function createUnder(
   let again = 0;
   const topOf = (element: Element) => element.getBoundingClientRect().top + top;
 
+  /** Some text in the middle of what is seen at `at`, instead of what the copy was placed by. */
+  const inSight = (one: Held, at: number): Held | null => {
+    const by = one.at - at - topOf(one.element);
+    const middle = area.y + area.h / 2;
+    let nearest: Held | null = null;
+    for (const text of textBetween(scroller, area.y - by - top, area.y + area.h - by - top)) {
+      if (text.data.trim() === "") continue;
+      const element = text.parentElement!;
+      const line = topOf(element) + by;
+      const isNearer =
+        nearest === null || Math.abs(line - middle) < Math.abs(nearest.line - at - middle);
+      if (isNearer && line > area.y && line < area.y + area.h)
+        nearest = { element, at: line + at, line: line + at };
+    }
+    return nearest;
+  };
+
   /** How much further down than here a picture may have what is near its edge, likely ones first. */
   function* guesses(
     picture: HTMLCanvasElement,
@@ -777,8 +794,8 @@ export function createUnder(
     },
     rebase(at) {
       const line = held === null ? NaN : held.line - at - area.y;
-      // What has happened since where nobody saw it may have moved what is out of sight.
-      if (!(line > 0 && line < area.h)) held = last = null;
+      // What happens until then where nobody sees it may move what is out of sight.
+      if (!(line > 0 && line < area.h)) held = last = held && off === 0 ? inSight(held, at) : null;
       for (const one of new Set([held, last]))
         if (one !== null) {
           one.at -= at;
