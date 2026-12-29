@@ -590,11 +590,13 @@ export function createViewerHub(deps: ViewerHubDeps) {
         if (isSeen(sid) || isTalking(sid)) publish(sid, { t: "audio", tab, pcm: message.audio });
         return;
       }
-      if (message.mic) micTabs.set(tab, sid);
+      // With nobody connected there is no device to ask, so the page should not wait for one, and
+      // who connects later is not asked for a page that was told no.
+      const isAsked = message.mic && hasViewer(sid);
+      if (isAsked) micTabs.set(tab, sid);
       else micTabs.delete(tab);
-      publish(sid, { t: "mic", tab, on: message.mic });
-      // With nobody connected there is no device to ask, so the page should not wait for one.
-      if (message.mic && !hasViewer(sid)) sendVoice(account, tab, { state: false });
+      publish(sid, { t: "mic", tab, on: isAsked });
+      if (message.mic && !isAsked) sendVoice(account, tab, { state: false });
     },
     /** Ends the session's connections; with `ended`, they are told it is over for good. */
     disconnectSession(sid: string, ended: boolean): void {

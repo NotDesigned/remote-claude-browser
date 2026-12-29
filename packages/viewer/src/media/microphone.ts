@@ -317,7 +317,7 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
     seen() {
       if (!wanted?.isTold) return;
       came = { frames: 0, peak: 0 };
-      stalled = tries = 0;
+      stalled = silent = tries = 0;
       // What it gives now may be another thing than before.
       hasSound = false;
       watch();

@@ -379,7 +379,11 @@ export function installVoiceBridge(
   const openMic = (): Promise<boolean> => {
     if (micOpen) return Promise.resolve(true);
     return new Promise((resolve) => {
-      const timer = setTimeout(() => answer(false), MIC_ANSWER_TIMEOUT_MS);
+      const timer = setTimeout(() => {
+        answer(false);
+        // A yes after this is for nobody.
+        if (micWaiters.length === 0 && !micOpen) send({ mic: false });
+      }, MIC_ANSWER_TIMEOUT_MS);
       const answer = (granted: boolean) => {
         clearTimeout(timer);
         const at = micWaiters.indexOf(answer);
@@ -617,6 +621,11 @@ export function installVoiceBridge(
     receive(value) {
       const message = value as Partial<{ state: boolean; pcm: string }>;
       if (typeof message.state === "boolean") {
+        if (message.state && micWaiters.length === 0 && micTracks === 0) {
+          // Asked for by who waits no longer, or by the page before this one.
+          micOpen = false;
+          return send({ mic: false });
+        }
         micOpen = message.state;
         if (message.state && !micGrantedOnce) {
           micGrantedOnce = true;

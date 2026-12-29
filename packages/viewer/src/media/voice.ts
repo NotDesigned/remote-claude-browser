@@ -354,7 +354,10 @@ export function createVoiceLink(
   const onSession = () => {
     const was = isInterrupted;
     isInterrupted = env.audioSession?.state === "interrupted";
-    if (!was || isInterrupted || context === null) return;
+    if (!was || isInterrupted) return;
+    // The call may have had the microphone meanwhile.
+    microphone.seen();
+    if (context === null) return;
     getContext();
     playElement();
   };

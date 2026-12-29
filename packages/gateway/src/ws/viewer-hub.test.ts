@@ -63,25 +63,6 @@ it("a tab is left before another one comes, and is in front again if none came",
   await hub.close();
 });
 
-it("forgets which tabs use the microphone when they close or their session stops", async () => {
-  const hub = createHub();
-  const account = { browser: {}, sessionTargets: new Map() } as unknown as VoiceTarget;
-  try {
-    hub.onVoice("s1", "tab-a", { mic: true }, account);
-    hub.onVoice("s1", "tab-b", { mic: true }, account);
-    hub.onVoice("s2", "tab-c", { mic: true }, account);
-    expect(hub.micTabCount).toBe(3);
-    hub.forgetTab("s1", "tab-a");
-    expect(hub.micTabCount).toBe(2);
-    hub.disconnectSession("s1", false);
-    expect(hub.micTabCount).toBe(1);
-    hub.onVoice("s2", "tab-c", { mic: false }, account);
-    expect(hub.micTabCount).toBe(0);
-  } finally {
-    await hub.close?.();
-  }
-});
-
 /** Where the session's tab is: on its way to a site that has not answered. */
 const ON_ITS_WAY: Down = {
   t: "chrome",
@@ -186,6 +167,48 @@ it("tells whoever connects where each tab is, which was told to those connected 
   const { connect, close } = await oneSession();
   try {
     expect((await connect("late")).received).toContainEqual(ON_ITS_WAY);
+  } finally {
+    await close();
+  }
+});
+
+it("forgets which tabs use the microphone when they close or their session stops", async () => {
+  const { hub, connect, close } = await oneSession();
+  const account = {} as never;
+  try {
+    await connect("a");
+    for (const tab of ["T1", "T2", "T3"]) hub.onVoice("s1", tab, { mic: true }, account);
+    expect(hub.micTabCount).toBe(3);
+    hub.forgetTab("s1", "T1");
+    expect(hub.micTabCount).toBe(2);
+    hub.onVoice("s1", "T2", { mic: false }, account);
+    expect(hub.micTabCount).toBe(1);
+    hub.disconnectSession("s1", false);
+    expect(hub.micTabCount).toBe(0);
+  } finally {
+    await close();
+  }
+});
+
+it("asks nobody later for a page that was told no, as nobody was there", async () => {
+  const told: unknown[] = [];
+  const { hub, connect, close } = await oneSession(() => ({}), {
+    browser: { ownsTarget: () => true },
+  });
+  // The page is told no by way of its targets: none here, but looked for.
+  const account = {
+    browser: {},
+    sessionTargets: { [Symbol.iterator]: () => (told.push(0), [][Symbol.iterator]()) },
+  } as never;
+  try {
+    hub.onVoice("s1", "T1", { mic: true }, account);
+    expect(told).toHaveLength(1);
+    expect(hub.usesMic("T1")).toBe(false);
+    const { socket, received } = await connect("a");
+    // As with a phone's keyboard, or one that is turned.
+    socket.send(encodeMsg({ t: "view", tab: "T1", w: 400, h: 700, dpr: 2 } as never));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(received.filter(({ t }) => t === "mic")).toEqual([]);
   } finally {
     await close();
   }

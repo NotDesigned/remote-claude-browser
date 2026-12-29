@@ -119,6 +119,36 @@ try {
   });
   assert.equal(both.error, "NotFoundError");
   assert.notEqual(both.mic, true, "the microphone is on, and the page has no track to stop");
+  // A yes for nobody: the page has stopped asking, or it was the one before it that asked.
+  const late = await pages[0].evaluate(async () => {
+    window.fixtureEvents = [];
+    window.fixtureBridge.receive({ state: true });
+    const told = window.fixtureEvents.map(({ mic }) => mic);
+    // And it is asked for again where the page wants it after that.
+    window.fixtureEvents = [];
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const asked = window.fixtureEvents.map(({ mic }) => mic);
+    stream.getTracks().forEach((track) => track.stop());
+    return { told, asked };
+  });
+  assert.deepEqual(late, { told: [false], asked: [true] }, "a yes that nobody waits for");
+  // Nobody answers: the page gives up after a minute, and says so.
+  const unanswered = await pages[1].evaluate(async () => {
+    const { setTimeout } = window;
+    window.setTimeout = (callback, ms) => setTimeout(callback, ms === 60_000 ? 20 : ms);
+    window.fixtureBridge.receive = ((receive) => (value) => {
+      if (window.fixtureAnswers) receive(value);
+    })(window.fixtureBridge.receive);
+    window.fixtureAnswers = false;
+    window.fixtureEvents = [];
+    const error = await navigator.mediaDevices.getUserMedia({ audio: true }).then(
+      () => null,
+      ({ name }) => name,
+    );
+    window.setTimeout = setTimeout;
+    return { error, told: window.fixtureEvents.map(({ mic }) => mic) };
+  });
+  assert.deepEqual(unanswered, { error: "NotAllowedError", told: [true, false] });
   console.log(
     "Voice native interfaces, denied/granted capture, real tracks and two-page isolation passed",
   );
