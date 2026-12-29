@@ -74,12 +74,16 @@ interface Found {
 const hasRoomBefore = ({ scrollbarGutter }: CSSStyleDeclaration) =>
   /both-edges/.test(scrollbarGutter);
 
-/** The innermost that has the area's box, a scrollbar aside, of those that scroll up and down there. */
+/**
+ * The innermost that has the area's box, a scrollbar aside, of those that scroll up and down there, and that
+ * no other area has `taken`.
+ */
 export function scrollerAt(
   document: Document,
   x: number,
   y: number,
   area: ScrollArea,
+  taken: ReadonlySet<Element> = new Set(),
 ): Found | null {
   let left = 0;
   let top = 0;
@@ -101,15 +105,20 @@ export function scrollerAt(
     near(y, area.y) &&
     near(scroller.clientWidth, area.w, MOST_PX) &&
     near(scroller.clientHeight, area.h, MOST_PX);
+  let best: { scroller: HTMLElement; off: number } | null = null;
   for (; hit !== null && hit !== root && hit !== within.documentElement; hit = hit.parentElement) {
-    if (hit.scrollHeight - hit.clientHeight <= 1) continue;
+    if (hit.scrollHeight - hit.clientHeight <= 1 || taken.has(hit)) continue;
     const style = view.getComputedStyle(hit);
     if (!/auto|scroll/.test(style.overflowY)) continue;
     const box = hit.getBoundingClientRect();
     const by = hasRoomBefore(style) ? MOST_PX : ROUNDING_PX;
-    if (fits(hit, left + box.left + hit.clientLeft, top + box.top + hit.clientTop, by))
-      return { scroller: hit as HTMLElement, left, top };
+    const begins = left + box.left + hit.clientLeft;
+    if (!fits(hit, begins, top + box.top + hit.clientTop, by)) continue;
+    // One in another of nearly the same box: the nearer, and of two alike the innermost.
+    const off = Math.abs(begins - area.x) + Math.abs(hit.clientWidth - area.w);
+    if (best === null || off < best.off) best = { scroller: hit as HTMLElement, off };
   }
+  if (best !== null) return { scroller: best.scroller, left, top };
   return root && fits(root, left, top) ? { scroller: root, left, top } : null;
 }
 
@@ -219,10 +228,12 @@ export function createBehind({ copy, moved, calm }: BehindOptions): Behind {
     scrollers = new Map();
     if (!document) return;
     for (const one of documentsIn(document)) setRules(one, true);
-    for (const area of areas) {
+    // What is around another first: the bars it gets move what is in it.
+    for (const area of [...areas].reverse()) {
       const x = area.x + area.w / 2;
       for (const height of HEIGHTS) {
-        const found = scrollerAt(document, x, area.y + area.h * height, area);
+        const taken = new Set(scrollers.values());
+        const found = scrollerAt(document, x, area.y + area.h * height, area, taken);
         if (found === null) continue;
         scrollers.set(area, found.scroller);
         const bars = barsOf(found, area);
