@@ -334,23 +334,29 @@ const RESOLVER_THREADS = 32;
  */
 function hostResolver(namespace) {
   /** @typedef {Awaited<ReturnType<RuntimeClient["resolveBrowser"]>>} Addresses */
-  /** @type {ChildProcess | undefined} */
-  let child;
-  /** Names it has not answered: each may still hold one of its threads. */
-  let unanswered = 0;
-  /** @type {Map<string, (addresses?: Addresses) => void>} */
-  const waiting = new Map();
+  /**
+   * The process that answers now. `waiting`: the names asked of this one, as another's end is not theirs.
+   * `unanswered`: how many it left without an answer, each of which may still hold one of its threads.
+   * @typedef {{ child: ChildProcess, waiting: Map<string, (addresses?: Addresses) => void>, unanswered: number }} Resolver
+   */
+  /** @type {Resolver | undefined} */
+  let resolver;
   /** @type {Map<string, Promise<Addresses>>} */
   const lookups = new Map();
 
   const started = () => {
-    if (child && !hasExited(child)) return child;
-    child = spawnInNamespace(namespace, [...AS_BROWSER, process.execPath, "-e", HOST_RESOLVER], {
-      stdio: ["pipe", "pipe", "ignore"],
-      // A lookup holds one of these threads; names that nobody answers must not hold them all.
-      env: { ...browserEnv(), UV_THREADPOOL_SIZE: String(RESOLVER_THREADS) },
-    });
-    unanswered = 0;
+    if (resolver && !hasExited(resolver.child)) return resolver;
+    const child = spawnInNamespace(
+      namespace,
+      [...AS_BROWSER, process.execPath, "-e", HOST_RESOLVER],
+      {
+        stdio: ["pipe", "pipe", "ignore"],
+        // A lookup holds one of these threads; names that nobody answers must not hold them all.
+        env: { ...browserEnv(), UV_THREADPOOL_SIZE: String(RESOLVER_THREADS) },
+      },
+    );
+    /** @type {Resolver["waiting"]} */
+    const waiting = new Map();
     child.stdin?.on("error", () => {});
     child.once("exit", () => {
       for (const answer of waiting.values()) answer();
@@ -366,16 +372,20 @@ function hostResolver(namespace) {
         }
       },
     );
-    return child;
+    return (resolver = { child, waiting, unanswered: 0 });
   };
 
   /** @type {(hostname: string) => Promise<Addresses>} */
   const ask = (hostname) =>
     new Promise((done, fail) => {
+      const asked = started();
+      const { child, waiting } = asked;
       const timer = setTimeout(() => {
         waiting.get(hostname)?.();
-        // With too few threads left it answers nothing: the next name starts another.
-        if (++unanswered >= RESOLVER_THREADS / 2) child?.kill("SIGKILL");
+        if (++asked.unanswered < RESOLVER_THREADS / 2) return;
+        // With too few threads left it answers nothing: the next name starts another, before this one has ended.
+        child.kill("SIGKILL");
+        if (resolver === asked) resolver = undefined;
       }, 5000);
       waiting.set(hostname, (addresses) => {
         clearTimeout(timer);
@@ -383,7 +393,7 @@ function hostResolver(namespace) {
         if (addresses) done(addresses);
         else fail(new Error("Host lookup failed"));
       });
-      started().stdin?.write(`${JSON.stringify(hostname)}\n`);
+      child.stdin?.write(`${JSON.stringify(hostname)}\n`);
     });
 
   return {
@@ -397,7 +407,7 @@ function hostResolver(namespace) {
       }
       return pending;
     },
-    stop: () => child?.stdin?.end(),
+    stop: () => resolver?.child.stdin?.end(),
   };
 }
 
