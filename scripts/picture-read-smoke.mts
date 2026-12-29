@@ -3,9 +3,13 @@
 // screen the text goes on without a hole. What the last picture does not show is there from the page under it
 // (px-under.ts), though its code is drawn with another font here, as on most people's computers.
 //
-//   pnpm run test:picture-read [--device phone|computer]
+// The picture is read off a display, as in production, or is Chromium's screencast, which a browser without one
+// has: that comes at the page's own size, and the encoder makes odd ones even.
+//
+//   pnpm run test:picture-read [--path grab|cast] [--device phone|computer] [--lang zh|en] [--wrapped]
 import { parseArgs } from "node:util";
 import { devices, type CDPSession } from "playwright";
+import { ownDisplay } from "../packages/gateway/src/browser/own-display.test-util";
 import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { startChatSim } from "./lib/chat-sim.mts";
 import { startE2EGateway } from "./lib/e2e-gateway.mts";
@@ -15,7 +19,16 @@ import { delay, watchdog } from "./lib/wait.mts";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through scripts/limited-run.sh");
 needsEncoder();
-const { values: args } = parseArgs({ options: { device: { type: "string" } } });
+const { values: args } = parseArgs({
+  options: {
+    path: { type: "string", default: "cast" },
+    device: { type: "string" },
+    lang: { type: "string", default: "zh" },
+    wrapped: { type: "boolean", default: false },
+  },
+});
+const isGrabbed = args.path === "grab";
+const display = isGrabbed ? await ownDisplay() : undefined;
 const timer = watchdog(240_000);
 const LINK = { rttMs: 130, jitterMs: 6, stallRate: 0, lossRate: 0 };
 /** Between two lines of the page there is never so much. */
@@ -33,7 +46,14 @@ const sim = await startChatSim();
 const gateway = await startE2EGateway({
   scratch: await ScratchDirectory.make("picture-read"),
   password: "picture-read-only",
-  env: { MIRROR_START_URL: sim.address("/code/read", { lang: "zh" }) },
+  env: {
+    MIRROR_START_URL: sim.address("/code/read", {
+      ...(args.lang === "zh" && { lang: "zh" }),
+      ...(args.wrapped && { wrapped: 1 }),
+    }),
+    CHROME_HEADFUL: isGrabbed ? "1" : "0",
+    ...(isGrabbed ? {} : { MIRROR_SCREEN_GRAB: "0" }),
+  },
 });
 await gateway.ready(60_000);
 
@@ -184,7 +204,7 @@ async function read(device: keyof typeof DEVICES): Promise<string[]> {
             : 0),
         0,
       );
-      const told = `${device}, ${name}: ${Math.round(lasting)} ms with a hole in the text, the highest ${Math.max(...holes)} px, in ${frames.length} frames`;
+      const told = `${args.path}${args.wrapped ? ", wrapped" : ""}, ${device}, ${name}: ${Math.round(lasting)} ms with a hole in the text, the highest ${Math.max(...holes)} px, in ${frames.length} frames`;
       const isRight = lasting <= MOST_MS && frames.length > 60;
       console.log(`${isRight ? "ok  " : "WRONG"} ${told}`);
       if (!isRight) wrong.push(told);
@@ -204,5 +224,6 @@ try {
   clearTimeout(timer);
   await gateway.stop();
   sim.close();
+  display?.close();
 }
 process.exit();

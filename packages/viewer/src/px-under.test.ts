@@ -3,6 +3,7 @@ import {
   alike,
   clearlyBest,
   evenLines,
+  fontOf,
   likeness,
   nearestLines,
   peak,
@@ -166,6 +167,47 @@ describe("the text between two heights", () => {
     expect(short.between(0, 700)).toEqual(Array.from({ length: 14 }, (_, at) => 40 + at));
     expect(long.between(0, 700)).toEqual(Array.from({ length: 14 }, (_, at) => 10_000 + at));
     expect(long.measured()).toBeLessThan(short.measured() + 40);
+  });
+
+  it("is found in what the whole page is wrapped in, which has no box, or a lower one", () => {
+    const view = {
+      getComputedStyle: ({ display = "block", overflowY = "visible" }: Record<string, string>) => ({
+        ...{ display, overflowY, position: "static" },
+      }),
+    };
+    const box = (top: number, height: number, childNodes: unknown[], more = {}) => ({
+      ...{ nodeType: 1, childNodes, ownerDocument: { defaultView: view }, scrollHeight: height },
+      getBoundingClientRect: () => ({ top, height, bottom: top + height }),
+      ...more,
+    });
+    const lines = Array.from({ length: 40 }, (_, nth) =>
+      box(50 * nth - 1_000, 50, [{ nodeType: 3, data: String(nth) }]),
+    );
+    const seen = (...around: unknown[]) =>
+      [...textBetween(box(0, 700, around) as unknown as Element, 0, 100)].map(({ data }) => data);
+    expect(seen(box(0, 0, lines, { display: "contents" }))).toEqual(["20", "21"]);
+    // As high as the window, with the page scrolled on; and with nothing but floats in it.
+    const low = { scrollHeight: 2_000 };
+    expect(seen(box(-1_000, 700, lines, low))).toEqual(["20", "21"]);
+    expect(seen(box(-1_000, 0, lines, low))).toEqual(["20", "21"]);
+    // Not what is cut off there, nor what is not shown at all.
+    expect(seen(box(-1_000, 700, lines, { ...low, overflowY: "hidden" }))).toEqual([]);
+    expect(seen(box(0, 0, lines, { display: "none", scrollHeight: 0 }))).toEqual([]);
+    // What the body cuts off aside is the window's to scroll, unless the root has a rule of its own.
+    const bodyIn = (root: object) => {
+      const body = box(-1_000, 700, lines, { ...low, overflowY: "auto", parentElement: root });
+      return Object.assign(body, { ownerDocument: { defaultView: view, body } });
+    };
+    expect(seen(bodyIn({}))).toEqual(["20", "21"]);
+    expect(seen(bodyIn({ overflowY: "auto" }))).toEqual([]);
+  });
+
+  it("is drawn in the page's font, of which the style may say more than it can in one line, or less", () => {
+    const parts = { fontStyle: "italic", fontWeight: "500", fontSize: "16px", fontFamily: "Inter" };
+    // It asks for other forms of some letters.
+    expect(fontOf({ font: "", ...parts })).toBe("italic 500 16px Inter");
+    const condensed = "italic 500 condensed 16px / 24px Inter";
+    expect(fontOf({ font: condensed, ...parts })).toBe(condensed);
   });
 
   it("is all there where some have no place, lie over others, or go upwards", () => {

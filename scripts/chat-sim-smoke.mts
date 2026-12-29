@@ -150,18 +150,18 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
     await person.send();
     sent.push(text);
     if (next !== "") await type(next);
+    /** The last message in sight. */
     const shown = async () => {
+      const last = `[...document.querySelectorAll(".asked")].at(-1)?.querySelectorAll("p") ?? []`;
       const lines = picture
-        ? await remote(`[...document.querySelectorAll(".asked p")].map((p) => p.textContent)`)
-        : await viewer.mirror.locator(".asked p").allTextContents();
+        ? await remote(`[...(${last})].map((p) => p.textContent)`)
+        : await viewer.mirror.locator(".asked").last().locator("p").allTextContents();
       return (lines as string[]).join("\n");
     };
-    await waitFor("the message", async () => (await shown()).endsWith(text) || undefined, {
+    await waitFor("the message", async () => (await shown()) === text || undefined, {
       timeoutMs: 5_000,
       pollMs: 50,
-    }).catch(async () =>
-      problems.push(`the message shown is ${differs((await shown()).slice(-text.length), text)}`),
-    );
+    }).catch(async () => problems.push(`the message shown is ${differs(await shown(), text)}`));
     await holds(next);
   };
   /** The answer is written, and its end in sight, as the reader has not gone from it. */
@@ -202,6 +202,21 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
     await viewer.page.keyboard.press("Backspace");
     await holds("");
     await wait();
+  };
+
+  /**
+   * On a picture its copy has the field that is seen through it. Where a scene goes by what the person sees
+   * there, which can be another text than the page's for a while, it is looked at as well.
+   */
+  const seen = (body: () => Promise<void>) => async () => {
+    if (!picture) return body();
+    watch = await watchHere();
+    try {
+      await body();
+      problems.push(...(await faults()));
+    } finally {
+      watch = undefined;
+    }
   };
 
   const scenes: Record<string, () => Promise<void>> = {
@@ -428,7 +443,7 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       },
     }),
     /** The page does not take the message, as at a limit: it is here again soon, and one goes on with it. */
-    async refused() {
+    refused: seen(async () => {
       const why = "a message is gone here until it is known that the page has it still";
       await toField();
       await type("hello");
@@ -449,9 +464,9 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       await holds("hello again");
       await send("hello again");
       await answered();
-    },
+    }),
     /** Typed on at once, and then the text itself put right: what is sent the next time is what one sees. */
-    async corrected() {
+    corrected: seen(async () => {
       const why = "a message is gone here until it is known that the page has it still";
       await toField();
       await type("hello");
@@ -470,7 +485,7 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       await remote("void (sim.options.refuse = false)");
       await send("hel");
       await answered();
-    },
+    }),
     ...(device === "computer" && {
       /** The first Enter of a site taken back at once: the message is there again, and one goes on behind it. */
       async undone() {

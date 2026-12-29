@@ -259,13 +259,24 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     picture: HTMLCanvasElement;
     marks: Marks;
     under: Under;
+    /** It has found its place. */
+    isPlaced: boolean;
   } | null = null;
 
-  const copy = (source: CanvasImageSource, width: number, height: number): HTMLCanvasElement => {
+  const copy = (
+    source: CanvasImageSource,
+    width: number,
+    height: number,
+    smooth = true,
+  ): HTMLCanvasElement => {
     const target = spare.pop() ?? createCanvas();
     if (target.width !== width) target.width = width;
     if (target.height !== height) target.height = height;
-    target.getContext("2d")?.drawImage(source, 0, 0, width, height);
+    const context = target.getContext("2d");
+    if (context === null) return target;
+    context.imageSmoothingEnabled = smooth;
+    context.drawImage(source, 0, 0, width, height);
+    context.imageSmoothingEnabled = true;
     return target;
   };
 
@@ -294,6 +305,25 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
   };
   const rowsOf = (height: number, area: ScrollArea) =>
     Math.max(1, Math.round((area.h * height) / size().height));
+
+  /**
+   * The samples of a picture to compare with those of a newer one. A video has no odd sizes: the encoder leaves
+   * the middle row and column of the page's picture out for that, and beyond them all is one off (px-video.ts).
+   * One of the page at rest has them, and is made like the other.
+   */
+  const marksLike = (
+    picture: HTMLCanvasElement,
+    { width, height }: { width: number; height: number },
+    area: ScrollArea,
+    rows: number,
+  ): Marks => {
+    const off = [picture.width - width, picture.height - height].map(Math.abs);
+    if (Math.max(...off) !== 1) return marksOf(sample(picture, area, rows), rows);
+    const like = copy(picture, width, height, false);
+    const marks = marksOf(sample(like, area, rows), rows);
+    spare.push(like);
+    return marks;
+  };
 
   /** Rows of the area that nothing lies still over, for the most part. */
   const freeRows = (
@@ -364,9 +394,14 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     return typeof shift === "number" ? shift / scale : shift === "blank" ? 0 : null;
   };
   /** How far down one picture is from the newest, if both show the same page. */
-  const placeOf = (one: Shown, area: ScrollArea, marks: Marks): number | null => {
+  const placeOf = (
+    one: Shown,
+    area: ScrollArea,
+    newest: HTMLCanvasElement,
+    marks: Marks,
+  ): number | null => {
     if (one.nth === pictures) return 0;
-    const before = marksOf(sample(one.picture, area, marks.rows), marks.rows);
+    const before = marksLike(one.picture, newest, area, marks.rows);
     const down = shiftIn(before, marks, area);
     return down === null ? null : -down;
   };
@@ -461,16 +496,22 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
    * The copy whose place is known, if what scrolls here still shows the same, or is hardly further. Where something
    * of it has changed since, what is beyond that may be elsewhere on the page.
    */
-  const takePrepared = (area: ScrollArea, marks: Marks): Under | null => {
+  const takePrepared = (
+    area: ScrollArea,
+    newest: HTMLCanvasElement,
+    marks: Marks,
+  ): Under | null => {
     const found = prepared;
     prepared = null;
     if (found === null || !sameBox(found.area, area) || !found.under.stands()) return null;
     // One of a page at rest may have other pixels than those of a scroll.
     const { rows: height } = marks;
-    const before =
-      found.marks.rows === height
-        ? found.marks
-        : marksOf(sample(found.picture, area, height), height);
+    // The page's own height may be another one, by a few pixels, and the picture's not.
+    const isSame =
+      found.picture.width === newest.width &&
+      found.picture.height === newest.height &&
+      found.marks.rows === height;
+    const before = isSame ? found.marks : marksLike(found.picture, newest, area, height);
     discard(found);
     const down = shiftIn(before, marks, area);
     if (down === null) return null;
@@ -493,11 +534,12 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     const rows = rowsOf(picture.height, area);
     const marks = marksOf(sample(picture, area, rows), rows);
     const under =
-      takePrepared(area, marks) ?? options.under?.(area.x + area.w / 2, area.y + area.h / 2, area);
+      takePrepared(area, picture, marks) ??
+      options.under?.(area.x + area.w / 2, area.y + area.h / 2, area);
     if (!under) return;
     // One mostly goes back in a page that is not at its start.
-    under.look(picture, 0, area.top <= 0, open);
-    prepared = { area, picture, marks, under };
+    const isPlaced = under.look(picture, 0, area.top <= 0, open) !== null;
+    prepared = { area, picture, marks, under, isPlaced };
   };
 
   const drop = () => {
@@ -517,7 +559,8 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     // The next one mostly begins there.
     if (lies) {
       last.under!.rebase(at);
-      prepared = { area, picture: last.picture, marks: last.marks, under: last.under! };
+      const { picture, marks } = last;
+      prepared = { area, picture, marks, under: last.under!, isPlaced: true };
     }
     // Until the page says so itself. It may have since the scroll began, for the same box.
     for (const now of areas) if (sameBox(now, area)) now.top = Math.max(0, area.top + at);
@@ -586,14 +629,20 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     };
     const pixels = sample(newest.picture, area, rows);
     const marks = marksOf(pixels, rows);
-    const place = answered && placeOf(answered, area, marks);
+    const place = answered && placeOf(answered, area, newest.picture, marks);
     const text =
       answered === null || place === null
         ? { ...newest, open: [] }
         : { ...answered, at: place, open: textIn(area) };
-    const next = asked && placeOf(asked, area, marks);
+    const next = asked && placeOf(asked, area, newest.picture, marks);
     asked = asked && next !== null ? { ...asked, at: next } : null;
-    const under = takePrepared(area, marks) ?? undefined;
+    // One that did not find its place may not look all around for it again so soon. A new one may.
+    const lost = prepared?.isPlaced === false ? prepared : null;
+    if (lost !== null) prepared = null;
+    discard(lost);
+    const under = takePrepared(area, newest.picture, marks) ?? undefined;
+    // Nor is it looked for on the older picture when the page is about to answer for the newest.
+    const isOlder = under === undefined && asked !== null && asked.nth > text.nth;
     const before = answered;
     answered = null;
     scroll = {
@@ -612,7 +661,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       timed: [],
       marks,
       before: null,
-      looked: null,
+      looked: isOlder ? dy > 0 : null,
       under,
       guessed: null,
       moved: false,
@@ -750,8 +799,9 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       const next = copy(source, width, height);
       const marks = marksOf(sample(next, area, rows), rows);
       const { picture } = current;
-      const before =
-        current.marks.rows === rows ? current.marks : marksOf(sample(picture, area, rows), rows);
+      const isSame =
+        picture.width === width && picture.height === height && current.marks.rows === rows;
+      const before = isSame ? current.marks : marksLike(picture, next, area, rows);
       // The page is where it was, or on its way to where the wheels it has not taken yet ask it to be.
       const ahead = current.waiting.filter(({ n }) => n > current.takenUpTo).map(({ to }) => to);
       const ways = [current.at, ...(ahead.length > 0 ? ahead : [current.taken])].map(
