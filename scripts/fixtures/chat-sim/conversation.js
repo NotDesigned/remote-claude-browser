@@ -137,13 +137,14 @@ function* writeBlock(turn, { tag, text, items, lines, rows }) {
 /**
  * Mounts a conversation in `place`; `messages`: how many turns are there already; `said`: these after
  * them; `lang`: "zh" for answers in Chinese; `near`: only what is no further than so many pixels from the
- * view is in the page, with an empty box as high as the rest, or as that is supposed to be.
+ * view is in the page, with an empty box as high as the rest, or as that is supposed to be;
+ * `wrapped`: the turns are in something without a box of its own.
  */
-export function mountConversation(place, { messages, said, kind, lang, near }) {
+export function mountConversation(place, { messages, said, kind, lang, near, wrapped }) {
   chinese = lang === "zh";
   const scroller = add(place, "div", "scroller");
   scroller.setAttribute("tabindex", "-1");
-  const thread = add(scroller, "div", "thread");
+  const thread = add(wrapped ? add(scroller, "div", "wrapped") : scroller, "div", "thread");
   const toEnd = add(place, "button", "to-end");
   toEnd.setAttribute("aria-label", "To the end");
   toEnd.hidden = true;

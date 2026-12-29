@@ -6,7 +6,7 @@
 // The picture is read off a display, as in production, or is Chromium's screencast, which a browser without one
 // has: that comes at the page's own size, and the encoder makes odd ones even.
 //
-//   pnpm run test:picture-read [--path grab|cast] [--device phone|computer] [--lang zh|en]
+//   pnpm run test:picture-read [--path grab|cast] [--device phone|computer] [--lang zh|en] [--wrapped]
 import { parseArgs } from "node:util";
 import { devices, type CDPSession } from "playwright";
 import { ownDisplay } from "../packages/gateway/src/browser/own-display.test-util";
@@ -24,6 +24,7 @@ const { values: args } = parseArgs({
     path: { type: "string", default: "cast" },
     device: { type: "string" },
     lang: { type: "string", default: "zh" },
+    wrapped: { type: "boolean", default: false },
   },
 });
 const isGrabbed = args.path === "grab";
@@ -46,7 +47,10 @@ const gateway = await startE2EGateway({
   scratch: await ScratchDirectory.make("picture-read"),
   password: "picture-read-only",
   env: {
-    MIRROR_START_URL: sim.address("/code/read", args.lang === "zh" ? { lang: "zh" } : {}),
+    MIRROR_START_URL: sim.address("/code/read", {
+      ...(args.lang === "zh" && { lang: "zh" }),
+      ...(args.wrapped && { wrapped: 1 }),
+    }),
     CHROME_HEADFUL: isGrabbed ? "1" : "0",
     ...(isGrabbed ? {} : { MIRROR_SCREEN_GRAB: "0" }),
   },
@@ -200,7 +204,7 @@ async function read(device: keyof typeof DEVICES): Promise<string[]> {
             : 0),
         0,
       );
-      const told = `${args.path}, ${device}, ${name}: ${Math.round(lasting)} ms with a hole in the text, the highest ${Math.max(...holes)} px, in ${frames.length} frames`;
+      const told = `${args.path}${args.wrapped ? ", wrapped" : ""}, ${device}, ${name}: ${Math.round(lasting)} ms with a hole in the text, the highest ${Math.max(...holes)} px, in ${frames.length} frames`;
       const isRight = lasting <= MOST_MS && frames.length > 60;
       console.log(`${isRight ? "ok  " : "WRONG"} ${told}`);
       if (!isRight) wrong.push(told);
