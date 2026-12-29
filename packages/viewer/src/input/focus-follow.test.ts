@@ -199,6 +199,23 @@ describe("focus following", () => {
     expect(field.focus).toHaveBeenCalledOnce();
   });
 
+  it("leaves the hidden field its focus where what sends is pressed, and nothing else", () => {
+    const { doc, follower, hidden, nodes } = setup();
+    const press = (isSend: boolean) => {
+      const target = new FakeElement("BUTTON", doc);
+      if (isSend) target.closest = () => target as never;
+      const event = { target, preventDefault: vi.fn() };
+      doc.fire("mousedown", event);
+      return event.preventDefault;
+    };
+    expect(press(true)).not.toHaveBeenCalled();
+    nodes.delete(5);
+    follower.remoteFocus({ id: 5, editable: true });
+    expect(hidden.hasFocus()).toBe(true);
+    expect(press(true)).toHaveBeenCalled();
+    expect(press(false)).not.toHaveBeenCalled();
+  });
+
   it("gives the keys back to the mirror when the remote page has no field focused", () => {
     const { hidden, follower, focusMirror } = setup();
     follower.remoteFocus({ id: 99, editable: true });

@@ -349,6 +349,12 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
         if (isEditor && isElement(target) && pressSends(target)) sends(typedIn!, doc);
         else typedAt = Number.NEGATIVE_INFINITY;
       };
+      // One types on after sending, also in the hidden field, where what sends is pressed here: on the page
+      // itself, or through the picture where its field grows.
+      const press = (event: MouseEvent) => {
+        const { target } = event;
+        if (isElement(target) && pressSends(target) && hiddenHasFocus()) event.preventDefault();
+      };
       const up = () => (pointerHeld = false);
       // A release outside this document never reaches it; a move without a button tells.
       const move = (event: PointerEvent) => {
@@ -376,6 +382,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
       doc.addEventListener("compositionstart", start, true);
       doc.addEventListener("compositionend", end, true);
       doc.addEventListener("pointerdown", down, true);
+      doc.addEventListener("mousedown", press, true);
       doc.addEventListener("pointerup", up, true);
       doc.addEventListener("pointercancel", up, true);
       doc.addEventListener("pointermove", move, true);
@@ -387,6 +394,7 @@ export function createFocusFollower(options: FocusFollowOptions): FocusFollower 
         doc.removeEventListener("compositionstart", start, true);
         doc.removeEventListener("compositionend", end, true);
         doc.removeEventListener("pointerdown", down, true);
+        doc.removeEventListener("mousedown", press, true);
         doc.removeEventListener("pointerup", up, true);
         doc.removeEventListener("pointercancel", up, true);
         doc.removeEventListener("pointermove", move, true);
