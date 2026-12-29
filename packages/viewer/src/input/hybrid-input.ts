@@ -2371,30 +2371,38 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         input.key === "Enter" &&
         !(input.mods & Mod.Shift) &&
         !breaksLine(from));
-    const reached = (start: string, taken: readonly InputUp[]): FieldState | null => {
+    /** `isAll`: the page has all of them; else the first may have come to it before its field. */
+    const reached = (start: string, isAll: boolean): FieldState | null => {
       let field = atEnd(start);
-      let isHere = start === here;
-      for (const input of taken) {
+      // Where in all of them that field may begin, and whether it has come to what is here by then.
+      let begins = [{ at: 0, isHere: start === here }];
+      for (const input of inputs) {
         const next = sends(input) ? atEnd("") : playInput(field, input);
-        if (next === null) return null;
-        isHere ||= next.text === here;
-        field = next;
+        if (sends(input)) begins = [{ at: 0, isHere: begins.some(({ isHere }) => isHere) }];
+        else if (next === null) {
+          if (isAll) return null;
+          begins = [];
+        }
+        field = next ?? atEnd("");
+        const { text, anchor, head } = field;
+        while (begins.length > 0 && begins.at(-1)!.at > Math.min(anchor, head)) begins.pop();
+        const it = begins.find(({ at }) => at === text.length - here.length);
+        if (it && text.endsWith(here)) it.isHere = true;
+        if (!isAll && begins.at(-1)?.at !== text.length)
+          begins.push({ at: text.length, isHere: here === "" });
       }
-      return isHere ? field : null;
+      const at = begins.find(({ isHere }) => isHere)?.at;
+      if (at === undefined) return null;
+      return { text: field.text.slice(at), anchor: field.anchor - at, head: field.head - at };
     };
     const edit = lastAck?.iseq === options.lastStamped(tab) - inputs.length ? lastAck.edit : null;
-    if (edit?.node === options.getNodeId(target))
-      for (let at = 0; at <= here.length; at++) {
-        const start = here.slice(0, at);
-        const field = editHash(start) === edit.hash ? reached(start, inputs) : null;
-        if (field !== null) return field;
-      }
-    // Of those on their way, too, the first may have come to the page before its field.
-    for (let gone = 0; gone <= inputs.length; gone++) {
-      const field = reached("", inputs.slice(gone));
+    if (edit?.node === options.getNodeId(target)) {
+      const breaks = (edit.breaks ?? 0) - breaksIn(here.slice(0, edit.len));
+      const start = here.slice(0, edit.len + Math.max(0, breaks));
+      const field = editHash(start) === edit.hash ? reached(start, true) : null;
       if (field !== null) return field;
     }
-    return null;
+    return reached("", false);
   };
   const carry = (target: Element, page: FieldState | null) => {
     const session = active() ? sessionAt(target) : null;
@@ -2424,11 +2432,14 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       .reduce<FieldState | null>((at, input) => at && playInput(at, input), atEnd(""));
     if (rest === null || !text.endsWith(rest.text)) return;
     const had = text.slice(0, text.length - rest.text.length);
-    const hash = isThere ? edit.hash : editHash("");
-    let gone = 0;
-    while (gone <= had.length && editHash(had.slice(gone)) !== hash) gone++;
+    // The page tells how long its text is, without the breaks at its end: only one end of this can be that.
+    const { length } = normalizeEditableText(had);
+    let gone = had.length;
+    if (isThere) gone = length - edit.len;
+    if (isThere && edit.len === 0) gone = Math.max(length, had.length - (edit.breaks ?? Infinity));
+    if (gone < 0 || (isThere && editHash(had.slice(gone)) !== edit.hash)) return;
     if (gone === 0 && isThere) coming = null;
-    if (gone === 0 || gone > had.length) return;
+    if (gone === 0) return;
     const to = (offset: number) => Math.max(0, offset - gone);
     pageHolds(session, { text: text.slice(gone), anchor: to(anchor), head: to(head) });
     note(`${gone} went nowhere`);
@@ -2699,11 +2710,13 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         // A button that says nothing of sending has nothing to do with it; and one that sends has where
         // no more is in it than was typed since.
         if (m.by !== "enter" && !(m.by === "send" && (next !== null || text === ""))) return false;
-        carry(target, next);
+        carry(target, next ?? atEnd(typedSince(m)));
         const session = current;
         if (session?.field.element !== target || tab === null) return true;
         // The page may have mounted it without its focus, and has told of that if it has it there.
         const isThere = remoteFocusId === nodeId(session);
+        // No key goes to a page without it, to find its caret: a Select All would take the whole page.
+        session.selKnown ||= !isThere;
         away = isThere ? null : { session, text: options.lastStamped(tab) + 1, goes: true };
         return true;
       }
@@ -2713,8 +2726,12 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       // With none of the texts that the editor before had, it is one for the next message.
       const isOld = text !== "" && [...from.texts, from.model.text].includes(text);
       if (m === null && from.field.kind === "editable" && !isOld) {
-        carry(target, inNext(from, target, text));
-        return true;
+        const next = inNext(from, target, text);
+        // One with a text that does not come of what was typed is the same, which writes it otherwise.
+        if (next !== null || text === "") {
+          carry(target, next);
+          return true;
+        }
       }
       const session = goOnIn(from, target as HTMLElement, !idle() || text === localText(from));
       if (session !== null) holdEcho(session);

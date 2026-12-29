@@ -3548,6 +3548,38 @@ describe("hybrid input: editing hosts", () => {
       expect(t.others).not.toContain(true);
     });
 
+    it("takes it for what was typed where the page writes that otherwise, and presses no key there", () => {
+      // A Select All, to find the caret, would take the whole page while that has its focus nowhere.
+      for (const isTold of [false, true]) {
+        const t = sent("ab");
+        if (isTold) t.nowhere();
+        t.mount("A");
+        const text = isTold ? "A" : "ab";
+        expect(t.hybrid.model()).toMatchObject({ text, anchor: text.length, selKnown: true });
+      }
+    });
+
+    it("looks at a long text once", () => {
+      const pasted = "a line of a long text\n".repeat(5_000) + "end";
+      for (const [here, taken] of [
+        ["", "ab"],
+        ["", `ab${pasted}`],
+        ["b", "ab"],
+      ] as const) {
+        const t = sent("ab");
+        t.typeElsewhere(pasted);
+        t.typeElsewhere("c");
+        const began = performance.now();
+        t.mount(here);
+        const left = taken.slice(taken.length - 1);
+        expect(t.nextState.text).toBe(`${here === "" ? "ab" : "b"}${pasted}c`);
+        // The page's field has come after most of it.
+        t.settle(left, [1, 1], -1, 1, taken.length > 2 ? t.stamped() - 1 : t.stamped() - 2);
+        expect(t.nextState.text).toBe(`${left}${taken.length > 2 ? "" : pasted}c`);
+        expect(performance.now() - began).toBeLessThan(500);
+      }
+    });
+
     it("breaks no line there for a second Enter", () => {
       const t = sent("");
       pressEnter(t);
@@ -3626,6 +3658,22 @@ describe("hybrid input: editing hosts", () => {
     expect(t.nextState).toEqual({ text: "jakl", anchor: 2, head: 2 });
     expect(t.hybrid.model()).toMatchObject({ text: "jakl", anchor: 2, head: 2, selKnown: true });
     expect(t.log()).toEqual([]);
+  });
+
+  it("goes on at the caret in an editor that comes anew with the text written otherwise", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("hello");
+    t.settle("HELLO");
+    t.set("hello", 2);
+    t.type("a");
+    t.field.isConnected = false;
+    t.doc.body.append(t.next);
+    t.next.focus();
+    Object.assign(t.nextState, { text: "HELLO", anchor: 5, head: 5 });
+    expect(t.hybrid.handOver(t.field as never, t.next as never)).toBe(true);
+    expect(t.nextState).toEqual({ text: "heallo", anchor: 3, head: 3 });
+    expect(t.hybrid.model()).toMatchObject({ text: "heallo", anchor: 3, selKnown: true });
   });
 
   describe.each([true, false])(
