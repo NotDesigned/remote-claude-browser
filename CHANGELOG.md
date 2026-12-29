@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.20.9] - 2026-12-29
+
+### 新增
+
+无
+
+### 变更
+
 - 修复（隐私）：网页正在用麦克风时，它被重新载入、换了网址或崩溃，本机的麦克风现在会马上关掉。以前网页来不及说一声，麦克风一直开着，声音也一直发给网关（网关不再转给任何网页）
 
 ### 移除
@@ -1815,7 +1833,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.8...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.9...HEAD
+[0.20.9]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.8...v0.20.9
 [0.20.8]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.7...v0.20.8
 [0.20.7]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.6...v0.20.7
 [0.20.6]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.5...v0.20.6
