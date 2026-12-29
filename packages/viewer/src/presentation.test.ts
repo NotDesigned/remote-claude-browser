@@ -134,6 +134,7 @@ function fixture(
     onPlaced: vi.fn(),
     onReleased: vi.fn(),
     beforePress: () => false,
+    onPasteFiles: () => undefined,
     typing: () => false,
     typed: () => () => true,
     onFields: vi.fn(),

@@ -454,3 +454,19 @@ main:is(.chat, .chat-start) .dock {
 .start .facts {
   display: none;
 }
+
+.attached {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 12px 0;
+  list-style: none;
+}
+.attached:empty {
+  display: none;
+}
+.attached img {
+  width: 64px;
+  height: 64px;
+  border-radius: 8px;
+}

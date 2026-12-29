@@ -34,6 +34,8 @@ const VOICE = button("voice", "Use voice", "M4 8v4M8 5v10M12 7v6M16 8v4");
 const html = (hint) => `
   <div class="menu" role="listbox" aria-label="Commands" hidden></div>
   <form class="card">
+    <input class="files" type="file" multiple hidden>
+    <ul class="attached"></ul>
     <div class="inner">
       <div class="above"></div>
       <div class="beside">
@@ -111,6 +113,18 @@ export function mountComposer(place, options) {
       part("seat").insertAdjacentHTML("beforeend", VOICE);
       seat(textOf(view));
     }, VOICE_COMES_MS);
+
+  // ------------------------------------------------------------------ the pictures that go with it
+  part("plus").addEventListener("click", () => part("files").click());
+  part("files").addEventListener("change", ({ target }) => {
+    for (const file of target.files) {
+      const picture = part("attached").appendChild(document.createElement("li"));
+      picture.append(
+        Object.assign(new Image(), { src: URL.createObjectURL(file), alt: file.name }),
+      );
+    }
+    target.value = "";
+  });
 
   // ------------------------------------------------------------------ the menu of commands
   const menu = part("menu");

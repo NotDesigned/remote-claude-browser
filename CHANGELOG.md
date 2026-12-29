@@ -22,6 +22,24 @@
 
 无
 
+## [0.20.3] - 2026-12-29
+
+### 新增
+
+无
+
+### 变更
+
+- 修复：画面模式下可以粘贴图片和文件了，和页面模式一样作为附件传给网页（以前没有反应，例如 Claude Code 的输入框）。页面模式里焦点在网页自己的特殊输入框时也一样
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
 ## [0.20.2] - 2026-12-28
 
 ### 新增
@@ -1702,7 +1720,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.2...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.3...HEAD
+[0.20.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.2...v0.20.3
 [0.20.2]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.1...v0.20.2
 [0.20.1]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.19.8...v0.20.0
