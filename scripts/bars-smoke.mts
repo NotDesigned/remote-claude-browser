@@ -294,6 +294,21 @@ async function arrive(me: Person) {
 }
 
 /** Puts them away while a sentence is half typed, and uses the page. */
+/** The page here goes by the device, light or dark, as the remote one is told to: a frame's own scheme is not in its way. */
+async function byTheDevice(me: Person) {
+  const { page, name } = me;
+  const isDark = `matchMedia("(prefers-color-scheme: dark)").matches`;
+  for (const scheme of ["dark", "light", colorScheme] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await me.reaches(`the page is told that the device is ${scheme}`, isDark, scheme === "dark");
+    const here = await page
+      .frameLocator("#mirror-host iframe")
+      .locator("html")
+      .evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches);
+    assert.equal(here, scheme === "dark", `${name}: the page here on a ${scheme} device`);
+  }
+}
+
 async function putAway(me: Person) {
   const { page, name, phone, viewport, remote } = me;
   const field = remote.locator("#field");
@@ -782,6 +797,7 @@ try {
     try {
       const all = [
         arrive,
+        byTheDevice,
         putAway,
         readOn,
         useThem,
